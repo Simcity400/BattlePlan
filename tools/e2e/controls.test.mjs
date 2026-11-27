@@ -738,3 +738,198 @@ test('chartTooltips fails when an offscreen widget stays loading past timeout an
   strongText = 'United Kingdom';
   assert.equal(fn(doc), true, 'true once picker closes and visible header matches');
 });
+
+test('host coverage reuses a restored shared icon edit for the same family and widget kind', () => {
+  const hostCovered = new Map();
+  const control = { kind: 'icon', label: 'Change icon colour', context: '', nth: 0, disabled: false };
+  const next = { control, family: 'bars', kind: 'factories', placement: 'Overview: Factories', hostCovered, failedBefore: false };
+  const first = 'Economy: Factories';
+  const edit = { pass: true, check: true, input: 1 };
+  const back = { pass: true, check: false, input: 2 };
+
+  for (const results of [[edit], [edit, { ...back, pass: false }], [{ ...edit, timing: ['over budget'] }, back]]) {
+    controls.markHostCovered(hostCovered, 'bars', 'factories', control, first, results);
+    assert.equal(controls.hostOnlySkip(next), null);
+  }
+  controls.markHostCovered(hostCovered, 'bars', 'factories', control, first, [edit, back]);
+  assert.equal(controls.hostOnlySkip(next), first);
+  assert.equal(controls.hostOnlySkip({ ...next, family: 'table' }), null);
+  assert.equal(controls.hostOnlySkip({ ...next, kind: 'fuel' }), null);
+  assert.equal(controls.hostOnlySkip({ ...next, failedBefore: true }), null);
+  assert.equal(controls.hostOnlySkip({ ...next, control: { ...control, disabled: true } }), null);
+  const counted = `controls-session|controls|widget/settings|${next.placement}: ${control.label}: back`;
+  const acceptedSettings = controls.acceptedSettingLabels({ entries: [
+    { recording: 'fixture', interaction: counted },
+    { recording: 'other-fixture', interaction: counted },
+    { recording: 'fixture', interaction: counted.replace('controls-session', 'other-session') },
+  ] }, 'fixture', 'controls-session');
+  assert.deepEqual(acceptedSettings, [`${next.placement}: ${control.label}: back`]);
+  assert.equal(controls.hostOnlySkip({ ...next, acceptedSettings }), null);
+  for (const kind of ['title', 'size', 'video-export', 'country', 'pin', 'date']) {
+    const placementControl = { ...control, kind };
+    controls.markHostCovered(hostCovered, 'bars', 'factories', placementControl, first, [edit, back]);
+    assert.equal(controls.hostOnlySkip({ ...next, control: placementControl }), null);
+  }
+});
+
+test('reconcile uses one-evaluate fast path when owned menu stays open and settled, and falls back to reopen on closed menu or drift', async () => {
+  assert.equal(typeof controls.reconcile, 'function', 'reconcile must be exported');
+  const widget = { key: 'w-rec', title: 'Factories', view: null };
+  const sw = { kind: 'switch', index: 0, label: 'Totals', context: 'totals', nth: 0, disabled: false, state: true };
+  let evals = 0;
+  let clicks = 0;
+  let menuOpen = true;
+  let swState = true;
+  const fails = [];
+  const records = [];
+  const fakeSession = {
+    holds: async expr => (expr.includes('aria-expanded') ? menuOpen : false),
+    locate: async () => null,
+    until: async () => { menuOpen = true; return true; },
+    click: async () => { clicks++; menuOpen = true; },
+    hover: async () => {},
+    frames: async () => {},
+    escape: async () => {},
+    record: async r => { records.push(r); return r; },
+    fail: async (_a, _i, label, reason) => { fails.push({ label, reason }); },
+    app: {
+      click: async () => { clicks++; swState = true; },
+      evaluate: async expr => {
+        evals++;
+        if (expr.includes('fastReconcile') || (expr.includes('details:not([open])') && expr.includes('discoverInMenu'))) {
+          return menuOpen ? [{ ...sw, state: swState }] : null;
+        }
+        if (expr.includes('discoverInMenu')) return [{ ...sw, state: swState }];
+        if (expr.includes('graphicsStateInMenu')) return 'none';
+        if (expr.includes('getBoundingClientRect')) return { x: 10, y: 10 };
+        return null;
+      },
+    },
+  };
+
+  await controls.reconcile(fakeSession, 'Economy', widget, [sw], sw);
+  assert.equal(evals, 1, 'clean open menu reconcile must complete in a single evaluate');
+  assert.equal(clicks, 0);
+  assert.deepEqual(fails, []);
+
+  evals = 0;
+  menuOpen = false;
+  swState = false;
+  await controls.reconcile(fakeSession, 'Economy', widget, [sw], { ...sw, label: 'Other' });
+  assert.ok(clicks >= 2, 'closed menu with drifted state must reopen and putBack');
+  assert.equal(swState, true, 'drifted state restored');
+  assert.deepEqual(fails, []);
+  assert.ok(records.some(r => r.label.includes('dependants set back')));
+});
+
+test('Pin to now checks an adjacent hour and restores the original pin and clock', async () => {
+  const { Coverage } = await import('./coverage.mjs');
+  const clicks = [];
+  const fails = [];
+  const pins = [];
+  const maxHour = 100;
+  let hour, pinned, gaps;
+  const widget = { key: 'w-pin', title: 'Factories', view: null };
+  const pinCtrl = { kind: 'pin', index: 0, label: 'Pin to now', context: '', nth: 0, disabled: false };
+  const doc = { querySelectorAll: () => [{
+    getClientRects: () => [1],
+    closest: () => ({ textContent: `Holding ${pinned}` }),
+    dataset: { pinCoverage: JSON.stringify({ first: 0, last: maxHour, gaps }) },
+  }] };
+  const evaluate = expr => new Function('document', `return (${expr});`)(doc);
+  const fakeSession = {
+    tier: 'full',
+    everFailed: () => false,
+    holds: async expr => expr.includes('aria-expanded'),
+    locate: async () => null,
+    until: async () => true,
+    hover: async () => {},
+    frames: async () => {},
+    escape: async () => {},
+    timeline: async () => ({ min: 0, max: maxHour, value: hour }),
+    click: async sel => {
+      clicks.push(sel);
+      if (sel.includes('Next hour')) hour++;
+      else if (sel.includes('Previous hour')) hour--;
+      else if (sel.includes('.setting-row button.button.small')) { pinned = hour; pins.push(pinned); }
+    },
+    step: async (_a, _i, _l, action, options) => {
+      assert.equal(options.changes.key, widget.key);
+      assert.equal(evaluate(options.done), false);
+      await action();
+      assert.equal(evaluate(options.done), true);
+      return { pass: true, reasons: [] };
+    },
+    fail: async (_a, _i, label, reason) => { fails.push({ label, reason }); },
+    app: {
+      evaluate: async expr => {
+        if (expr.includes('discoverInMenu')) return [pinCtrl];
+        if (expr.includes('graphicsStateInMenu')) return 'none';
+        if (expr.includes('closest(\'.setting-row\')')) return evaluate(expr);
+        return null;
+      },
+    },
+  };
+  const cases = [
+    { start: 99, target: 100, gaps: [] },
+    { start: 100, target: 99, gaps: [] },
+    { start: 50, target: 49, gaps: [[51, 51]] },
+    { start: 50, target: 74, gaps: [[49, 49], [51, 51]] },
+    { start: 50, target: 74, gaps: [], accepted: true },
+  ];
+  for (const scenario of cases) {
+    const { start, target } = scenario;
+    gaps = scenario.gaps;
+    fakeSession.acceptedSettings = scenario.accepted ? ['Economy: Factories: Pin to now'] : [];
+    hour = pinned = start;
+    clicks.length = pins.length = 0;
+    await controls.exercise(fakeSession, 'Economy', widget, pinCtrl, { known: new Set(), cover: new Coverage() }, null);
+    assert.equal(hour, start);
+    assert.deepEqual(pins, [target, start]);
+    const clockClicks = clicks.filter(sel => sel.includes('Next hour') || sel.includes('Previous hour'));
+    const distance = Math.abs(target - start);
+    assert.equal(clockClicks.length, 2 * distance);
+    assert.match(clockClicks[0], target > start ? /Next hour/ : /Previous hour/);
+    assert.match(clockClicks[distance], target > start ? /Previous hour/ : /Next hour/);
+  }
+  assert.deepEqual(fails, []);
+});
+
+test('fastReconcileExpr and widgetFamilyExpr compile and enforce menu, details, graphics, and family-fallback invariants', () => {
+  const swEl = el('input', { attrs: { role: 'switch' }, checked: true });
+  const closedDetails = el('details', { children: [el('summary', { text: 'Advanced' })] });
+  const loadingMap = el('div', { className: 'map-appearance' });
+  const menu = el('div', { className: 'ui-popover widget-settings-menu', attrs: { id: 'm1', 'data-popover-open': '' }, children: [swEl] });
+  const trigger = el('button', { attrs: { 'data-widget-settings': '', popovertarget: 'm1', 'aria-expanded': 'true' } });
+  const doc = {
+    querySelector: sel => (sel.includes('w-1') ? trigger : null),
+    getElementById: id => (id === 'm1' ? menu : null),
+  };
+  const runFast = new Function('document', `return (${controls.fastReconcileExpr({ key: 'w-1' })});`);
+  const found = runFast(doc);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].kind, 'switch');
+
+  menu.children.push(closedDetails);
+  closedDetails.parentElement = menu;
+  assert.equal(runFast(doc), null, 'returns null when a collapsible details section is closed');
+  menu.children.pop();
+
+  menu.children.push(loadingMap);
+  loadingMap.parentElement = menu;
+  assert.equal(runFast(doc), null, 'returns null while map graphics are still loading');
+  menu.children.pop();
+
+  trigger.setAttribute('aria-expanded', 'false');
+  assert.equal(runFast(doc), null, 'returns null when widget does not own the open menu');
+
+  const bodyTable = el('div', { className: 'fh-body', attrs: { 'data-family': 'table' } });
+  const tableArt = el('article', { className: 'dash-widget kind-scoreboard', attrs: { 'data-widget': 'w-t' }, children: [bodyTable] });
+  const mapArt = el('article', { className: 'dash-widget kind-map', attrs: { 'data-widget': 'w-m' } });
+  const unmountedArt = el('article', { className: 'dash-widget kind-factories', attrs: { 'data-widget': 'w-u' } });
+  const famDoc = { querySelector: sel => (sel.includes('w-t') ? tableArt : sel.includes('w-m') ? mapArt : sel.includes('w-u') ? unmountedArt : null) };
+  const evalFam = key => new Function('document', `return (${controls.widgetFamilyExpr(key)});`)(famDoc);
+  assert.equal(evalFam('w-t'), 'table');
+  assert.equal(evalFam('w-m'), 'map');
+  assert.equal(evalFam('w-u'), null);
+});
