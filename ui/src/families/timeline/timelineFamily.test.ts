@@ -6,9 +6,9 @@ import type { CategoryInfo, IdeaHistoryReply, IdeaHolding, IdeaInfo, IdeaLook } 
 import { ideaTimelineProjection } from '../../widgets/idea-timeline/ideaTimelineProjection.ts';
 import { createBoundedReadView } from '../boundedView.ts';
 import { timelineHostAdapter } from './hostAdapter.ts';
-import { frameTimeline, LEGEND_HEIGHT, METERS_HEADER_HEIGHT, METERS_ROW_HEIGHT, placeTimeline } from './layout.ts';
-import { coalescedSpans, resolutionFor } from './resolution.ts';
-import { timelineLane, nextDayStart, type FamilyTimelineBinding } from './laneView.ts';
+import { frameTimeline, hourToX, LEGEND_HEIGHT, METERS_HEADER_HEIGHT, METERS_ROW_HEIGHT, placeTimeline } from './layout.ts';
+import { coalescedSpans, paintedSpans, resolutionFor } from './resolution.ts';
+import { timelineLane, type FamilyTimelineBinding } from './laneView.ts';
 import { registerFamilyProjection } from '../registry.ts';
 import { timelineModel } from './helpers.ts';
 import type { PaintInput } from '../../draw/lane.ts';
@@ -60,6 +60,111 @@ function project(hour: number, displayed = hour): TimelineModel {
 }
 
 const lane = (model: TimelineModel, key: string): TimelineLane => model.lanes.find(item => item.key === key)!;
+const measure = { save() {}, restore() {}, measureText: (text: string) => ({ width: text.length * 6 }) } as never;
+
+test('timeline playback moves the playhead and open span between proven readings while keeping labels recorded', () => {
+  const fromHour = FIRST + 100;
+  const toHour = FIRST + 110;
+  const from = timelineModel({
+    hour: fromHour as TimelineModel['hour'], firstHour: FIRST, labelWidth: 120,
+    lanes: [{ key: 'lane', kind: 'item', label: 'Recorded label', auditValue: 'from', spans: [{
+      id: 'span', firstHour: FIRST, lastHour: fromHour, color: '#4f86f7', label: 'Recorded span', open: true,
+    }] }],
+  });
+  const to = timelineModel({
+    hour: toHour as TimelineModel['hour'], firstHour: FIRST, labelWidth: 120,
+    lanes: [{ key: 'lane', kind: 'item', label: 'Recorded label', auditValue: 'to', spans: [{
+      id: 'span', firstHour: FIRST, lastHour: toHour, color: '#4f86f7', label: 'Recorded span', open: true,
+    }] }],
+  });
+  const binding = { expanded: {}, width: 600, height: 200, scrollTop: 0 } as FamilyTimelineBinding;
+  const surface = { width: 600, height: 200, dpr: 1 };
+  const start = timelineLane.layout(from, binding, surface, LANE_THEME, measure, fromHour, { previous: null, now: 0, speed: 1 });
+  const end = timelineLane.layout(to, binding, surface, LANE_THEME, measure, toHour, { previous: null, now: 0, speed: 1 });
+  assert.equal(start.frame.endHour, fromHour + 1);
+  assert.equal(start.frame.playhead, fromHour);
+  const moving = timelineLane.playback!.frame({ model: from, layout: start, hour: fromHour, binding, theme: LANE_THEME } as never, to, 0.5, () => end, true);
+  assert.notEqual(moving, false);
+  assert.notEqual(moving, null);
+  if (!moving) return;
+  const shown = moving.model.lanes[0]!.spans[0]!;
+  assert.equal(moving.model.lanes[0]!.label, 'Recorded label');
+  assert.equal(shown.label, 'Recorded span');
+  assert.equal(shown.lastHour, fromHour);
+  assert.equal(moving.layout.frame.recordedHour, fromHour);
+  const painted = paintedSpans(moving.layout.resolution, moving.model.lanes[0]!, moving.layout.frame)[0]!;
+  const head = (hourToX(start.frame, fromHour) + hourToX(end.frame, toHour)) / 2;
+  assert.ok(Math.abs(painted.x1 - head) < 1e-8, 'the open span paints through the interpolated playhead');
+});
+
+test('timeline playback cuts when a later reading adds a span or a proof gap', () => {
+  const firstSpan = { id: 'old', firstHour: FIRST, lastHour: FIRST + 50, color: '#4f86f7', open: false };
+  const base = timelineModel({
+    hour: (FIRST + 100) as TimelineModel['hour'], firstHour: FIRST, labelWidth: 120,
+    lanes: [{ key: 'lane', kind: 'item', label: 'Lane', auditValue: 'lane', spans: [firstSpan] }],
+  });
+  const added = timelineModel({
+    hour: (FIRST + 110) as TimelineModel['hour'], firstHour: FIRST, labelWidth: 120,
+    lanes: [{ key: 'lane', kind: 'item', label: 'Lane', auditValue: 'lane', spans: [firstSpan, {
+      id: 'new', firstHour: FIRST + 110, lastHour: FIRST + 110, color: '#4f86f7', open: true,
+    }] }],
+  });
+  const gap = timelineModel({
+    hour: (FIRST + 110) as TimelineModel['hour'], firstHour: FIRST, labelWidth: 120,
+    unobserved: [{ firstHour: FIRST + 101, lastHour: FIRST + 105 }],
+    lanes: base.lanes,
+  });
+  const binding = { expanded: {}, width: 600, height: 200, scrollTop: 0 } as FamilyTimelineBinding;
+  const surface = { width: 600, height: 200, dpr: 1 };
+  const start = timelineLane.layout(base, binding, surface, LANE_THEME, measure, FIRST + 100, { previous: null, now: 0, speed: 1 });
+  const end = timelineLane.layout(added, binding, surface, LANE_THEME, measure, FIRST + 110, { previous: null, now: 0, speed: 1 });
+  assert.equal(timelineLane.playback!.frame({ model: base, layout: start, hour: FIRST + 100, now: 0 } as never, added, 0.5, () => end, true), null);
+  const gapEnd = timelineLane.layout(gap, binding, surface, LANE_THEME, measure, FIRST + 110, { previous: null, now: 0, speed: 1 });
+  assert.equal(timelineLane.playback!.frame({ model: base, layout: start, hour: FIRST + 100, now: 0 } as never, gap, 0.5, () => gapEnd, true), null);
+  const unread = { ...base, unobserved: [{ firstHour: FIRST + 100, lastHour: FIRST + 100 }] };
+  assert.equal(timelineLane.playback!.frame({ model: unread, layout: start, hour: FIRST + 102, binding } as never, unread, 0.5, () => gapEnd, true), null,
+    'a trailing gap stays unread while the same reply is held');
+  assert.equal(timelineLane.playback!.frame({ model: base, layout: start, hour: FIRST + 100, binding } as never, { ...base, incomplete: true }, .5, () => end, true), null);
+});
+
+test('timeline playback cuts when the next viewport has no room for a recorded diamond label', () => {
+  const binding = { expanded: {}, width: 600, height: 200, scrollTop: 0 } as FamilyTimelineBinding;
+  const surface = { width: 600, height: 200, dpr: 1 };
+  const model = timelineModel({
+    hour: (FIRST + 23) as TimelineModel['hour'], firstHour: FIRST, labelWidth: 120,
+    lanes: [{
+      key: 'traits', kind: 'item', label: 'Traits', auditValue: 'Traits',
+      spans: [5, 9].map((offset, index) => ({
+        id: String(index), firstHour: FIRST + offset, lastHour: FIRST + offset,
+        color: '#fff', open: false, diamond: { color: '#fff', text: 'Trait' },
+      })),
+    }],
+  });
+  const next = { ...model, hour: (FIRST + 47) as TimelineModel['hour'] };
+  const layout = (model: TimelineModel) => timelineLane.layout(model, binding, surface, LANE_THEME, measure, model.hour, { previous: null, now: 0, speed: 1 });
+  assert.equal(timelineLane.playback!.frame({ model, layout: layout(model), hour: model.hour, binding, theme: LANE_THEME } as never, next, .5, () => layout(next), true), null);
+});
+
+test('timeline playback holds top-axis label visibility until the recorded hour', () => {
+  const binding = { expanded: {}, width: 480, height: 200, scrollTop: 0 } as FamilyTimelineBinding;
+  const surface = { width: 480, height: 200, dpr: 1 };
+  const model = timelineModel({
+    hour: (FIRST + 23) as TimelineModel['hour'], firstHour: FIRST, labelWidth: 72, axisPosition: 'top',
+    lanes: [{ key: 'traits', kind: 'item', label: 'Traits', auditValue: 'Traits', spans: [] }],
+  });
+  const next = { ...model, hour: (FIRST + 24) as TimelineModel['hour'] };
+  const layout = (model: TimelineModel) => timelineLane.layout(model, binding, surface, LANE_THEME, measure, model.hour, { previous: null, now: 0, speed: 1 });
+  const from = layout(model);
+  const to = layout(next);
+  assert.notDeepEqual(from.frame.axisLabels?.map(label => label.hour), to.frame.axisLabels?.map(label => label.hour));
+  assert.equal(timelineLane.playback!.frame({ model, layout: from, hour: model.hour, binding, theme: LANE_THEME } as never, next, .95, () => to, true), null);
+});
+
+test('a moving window can change the hover hour of the same span', () => {
+  const hit = (spanId: string, hour: number) => encodeTimelineHit({ kind: 'span', laneKey: 'lane', spanId, hour });
+  assert.ok(timelineLane.playback!.sameHit!(hit('held', FIRST), hit('held', FIRST + 1)));
+  assert.equal(timelineLane.playback!.sameHit!(hit('held', FIRST), hit('new', FIRST + 1)), false);
+});
 
 test('at the displayed hour nothing later is drawn, and a held item runs square into the playhead', () => {
   const at = H(1937, 3);
@@ -111,12 +216,6 @@ test('expanded state hides children of closed lanes, and hits encode lane, span 
   assert.deepEqual(timelineHostAdapter.parseHit!(token), { key: 'm', subject: 'm', hour: hit!.hour, kind: 'span', toggle: false, inspectToken: token });
   const toggle = hitTimeline(layout, resolution, 20, layout.lanes[0]!.y + 5, 0);
   assert.equal(timelineHostAdapter.parseHit!(encodeTimelineHit(toggle))?.toggle, true);
-});
-
-test('the picture repaints at each new day so the playhead and open bars follow the clock between content changes', () => {
-  assert.equal(nextDayStart(H(1940, 3, 4)), H(1940, 3, 5));
-  assert.equal(nextDayStart(H(1940, 3, 4) + 13), H(1940, 3, 5));
-  assert.equal(nextDayStart(H(1940, 12, 31) + 23), H(1941));
 });
 
 test('a pointer over a painted bar hits that bar, even when an earlier bar ends within the slack, and keeps its own hour', () => {
@@ -196,7 +295,7 @@ test('a hover over an unchanged model neither re-projects nor re-places, and pai
   }
 });
 
-test('a timeline lane equals a fresh paint after a seek back, a correction and an opened lane, and draws once per day while quiet', () => {
+test('a timeline lane equals a fresh paint after a seek back, a correction and an opened lane, and stays quiet at the same hour', () => {
   registerFamilyProjection<TimelineProjection<Record<string, never>>>({
   family: 'timeline',
     kind: 'test-timeline-lane',
@@ -214,7 +313,7 @@ test('a timeline lane equals a fresh paint after a seek back, a correction and a
   const held = binding([lane('Winter War', true), child]);
   const surface = { width: 600, height: 240, dpr: 1 };
   const at = FIRST + 1000 + 5;
-  assert.equal(assertQuietFrames(() => createLaneView(timelineLane, () => {}), { label: 'quiet', binding: held, hour: at }, 30, surface), nextDayStart(at));
+  assert.equal(assertQuietFrames(() => createLaneView(timelineLane, () => {}), { label: 'quiet', binding: held, hour: at }, 30, surface), at + 1);
   assertFreshPaint(() => createLaneView(timelineLane, () => {}), [
     { label: 'held', binding: held, hour: at, check: true },
     { label: 'a day later', binding: held, hour: at + 30, speed: 24 },

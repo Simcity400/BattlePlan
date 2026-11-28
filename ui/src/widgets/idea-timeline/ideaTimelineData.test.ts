@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validOption } from '../../dashboard/options.ts';
 import type { OptionField } from '../../dashboard/options';
+import { createBoundedReadView } from '../../families/boundedView.ts';
+import { spiritHistoryProjection } from '../spirit-history/spiritHistoryProjection.ts';
 import { chosenCategory, lanesFor, lawLevel, timelineCategories } from './ideaTimelineData.ts';
+import { ideaTimelineProjection } from './ideaTimelineProjection.ts';
 import type { CategoryInfo, IdeaCharacter, IdeaHistoryReply, IdeaHolding, IdeaInfo, IdeaLook } from '../../generated/dashboard';
 
 const idea = (token: string, slot: string | null, category: string | null = 'government'): IdeaInfo => ({ token, category, slot, law: false, designer: false,
@@ -46,6 +49,30 @@ const REPLY = replyOf(1000, [
   { token: 'adv_two', first: 50, last: 400 },
   { token: 'adv_three', first: 320, last: 600 },
 ]);
+
+for (const [projection, laneKey] of [[ideaTimelineProjection, 'economy'], [spiritHistoryProjection, 'spirit']] as const) {
+  test(`${projection.kind} keeps reporting a trailing unread stretch with a retained projection`, () => {
+    const data = replyOf(200, [
+      { token: 'low_levy', first: 10, last: 199, info: idea('low_levy', 'economy') },
+      { token: 'spirit', first: 10, last: 199, info: idea('spirit', null, 'country') },
+    ]);
+    const reply: IdeaHistoryReply = {
+      ...data, nextChange: 206, unrecorded: 'Ideas were not read at this hour',
+      unobserved: [{ firstHour: 200, lastHour: 200 }],
+      holdings: data.holdings.map(holding => ({ ...holding, end: { kind: 'lastSeen' } })),
+    };
+    const panels = new Map([['main', reply]]);
+    const start = createBoundedReadView({ hour: 200, panels });
+    const shown = createBoundedReadView({ hour: 203, panels });
+    const options = { category: '', showEnded: true, iconsOnBars: true, firstHour: 0, surface: '#161616' };
+    const model = projection.project(start, options);
+    assert.equal(model.nextChangeAt, 206);
+    const tip = (hour: number) => projection.tooltip!(model, { kind: 'lane', laneKey, hour }, shown, options);
+    assert.equal(tip(203)?.items?.[0]?.value, 'Not recorded');
+    assert.equal(tip(203)?.hour, 203);
+    assert.equal(tip(9)?.items?.[0]?.value, projection.kind === 'idea-timeline' ? 'Empty' : 'Not held');
+  });
+}
 
 test('a mod category is offered with its own name, and one the mod removed is gone', () => {
   const modded: CategoryInfo[] = [

@@ -71,7 +71,7 @@ interface RouteAnchor {
 interface WidgetState {
   id: number; lane: number; kind?: string; cost: number; subs: Map<object, number>; view: string; model?: unknown; mounted: boolean; route: RouteState | null;
   stripReset?: () => void;
-  installListeners: Set<() => void>; dateListeners: Set<() => void>; playbackHoverListeners?: Set<() => void>;
+  installListeners: Set<() => void>; dateListeners: Set<() => void>; playbackHoverListeners?: Set<(sameTarget: boolean) => void>;
   binding: Binding; surfaces: readonly PageSurface<ImageBitmap>[];
   held: Map<string, unknown>; error?: Failure; wire?: unknown; stamp: number | undefined; payloads: { own: ReadonlySet<number>; statics: ReadonlySet<number>; identity: ReadonlySet<number> };
 }
@@ -655,7 +655,7 @@ export class Pipeline {
       return;
     }
     if (message.type === 'playback-hover') {
-      this.widgets.get(message.widget)?.playbackHoverListeners?.forEach(listener => listener());
+      this.widgets.get(message.widget)?.playbackHoverListeners?.forEach(listener => listener(message.sameTarget));
       return;
     }
     if (message.type === 'scrubbed') {
@@ -1101,7 +1101,7 @@ export class Pipeline {
     this.postLane(widget.lane, { type: 'pointer', widget: id, surface, point, ...(installed !== undefined ? { installed } : {}), ...(trackHover ? { trackHover: true } : {}) });
   }
 
-  onPlaybackHover(id: number, listener: () => void) {
+  onPlaybackHover(id: number, listener: (sameTarget: boolean) => void) {
     const widget = this.widgets.get(id);
     if (!widget) return () => {};
     const listeners = widget.playbackHoverListeners ??= new Set();

@@ -16,6 +16,8 @@ export interface PaintedSpan {
   readonly span: TimelineSpan;
   readonly x0: number;
   readonly x1: number;
+  readonly width: number;
+  readonly centre: number;
 }
 
 export function resolutionFor(previous: TimelineResolution | null, model: TimelineModel, layout: TimelineLayout): TimelineResolution {
@@ -90,14 +92,24 @@ export function spanUnder(resolution: TimelineResolution, painted: TimelineSpan,
   return best;
 }
 
-export function paintedSpans(resolution: TimelineResolution, lane: TimelineLane, layout: TimelineLayout): PaintedSpan[] {
+export function paintedSpans(resolution: TimelineResolution, lane: TimelineLane, layout: TimelineLayout): readonly PaintedSpan[] {
+  const moving = layout.painted?.get(lane.key);
+  if (moving) return moving;
   const out: PaintedSpan[] = [];
+  const openUntil = layout.playhead ?? layout.endHour;
   for (const span of coalescedSpans(resolution, lane)) {
+    if (span.firstHour > openUntil) continue;
     const x0 = Math.max(layout.plotLeft, hourToX(layout, span.firstHour));
     if (x0 >= layout.plotRight) continue;
-    const x1 = span.open ? layout.plotRight : Math.min(layout.plotRight, hourToX(layout, span.lastHour + 1));
-    if (x1 <= layout.plotLeft) continue;
-    out.push({ span, x0, x1: Math.max(x0 + 1.5, x1) });
+    const end = span.open ? Math.min(layout.plotRight, hourToX(layout, openUntil)) : Math.min(layout.plotRight, hourToX(layout, span.lastHour + 1));
+    if (end <= layout.plotLeft && !(span.open && span.firstHour === openUntil)) continue;
+    const x1 = Math.max(x0 + 1.5, end);
+    const width = lane.kind === 'group' ? Math.max(2, x1 - x0)
+      : span.histogram ? Math.max(2, x1 - x0 - 1)
+      : span.halves ? x1 - x0
+      : Math.max(1.5, x1 - x0 - (span.open ? 0 : 1));
+    const centre = span.diamond ? Math.max(layout.plotLeft + 4, Math.min(layout.plotRight - 4, x0)) : (x0 + x1) / 2;
+    out.push({ span, x0, x1, width, centre });
   }
   return out;
 }

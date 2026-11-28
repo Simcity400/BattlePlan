@@ -5,6 +5,10 @@ import { measureColour, neutralColour } from '../../charts/palette.ts';
 import { HOUR_EPOCH } from '../../dashboard/calendar.ts';
 import { setToken } from '../../dashboard/options.ts';
 import { createBoundedReadView } from '../../families/boundedView.ts';
+import type { FamilyTooltipField } from '../../families/host/tooltips.ts';
+import { createLaneView } from '../../families/laneRuntime.ts';
+import { driveLane, installRecordingCanvas, LANE_THEME } from '../../families/laneRuntime.fixture.ts';
+import { timelineLane, type FamilyTimelineBinding } from '../../families/timeline/laneView.ts';
 import { deriveTimelineAudit } from '../../families/timeline/model.ts';
 import { formatDateOnly } from '../../families/valueFormat.ts';
 import type { BoundKind, ResearchBound, ResearchHistoryReply, ResearchItem, ResearchSlotsReply } from '../../generated/dashboard';
@@ -220,4 +224,35 @@ test('a hover at an earlier hour of an open block or an idle slot reads the slot
   const playhead = researchProjection.tooltip!(model, { kind: 'span', laneKey: 'slot:0', spanId: gamma.id, hour: at }, answered, opt)!;
   assert.equal(value(playhead, 'Progress')?.value, '81%', 'at the playhead the live progress stays');
   assert.equal(value(playhead, 'Days left')?.value, '29');
+});
+
+test('keyboard focus and audit keep an idle research slot open through the displayed hour of a retained reply', () => {
+  const binding: FamilyTimelineBinding<typeof opt> = {
+    family: 'timeline', kind: 'research', options: opt, sources: {},
+    staticPanels: { main: replyAt(at), slots: slotsReply(at) },
+    width: 720, height: 320, scrollTop: 0, theme: LANE_THEME, audit: true,
+    selectedKey: null, focusedKey: 'slot:1', expanded: {}, pauseFlush: 0,
+  };
+  const canvas = installRecordingCanvas();
+  try {
+    const lane = driveLane(createLaneView(timelineLane, () => {}), canvas.canvases, { width: 720, height: 320, dpr: 1 });
+    lane.paint({ label: 'First frame', binding, hour: at });
+    const shown = at + 5;
+    const fields = lane.paint({ label: 'Retained reply', binding, hour: shown }).fields;
+    const tip = (fields.focusTooltip?.value as FamilyTooltipField).text;
+    const audit = fields.audit?.value as { rows: ReturnType<typeof deriveTimelineAudit> };
+    assert.equal(tip?.payload?.items?.find(entry => entry.label === 'Status')?.value, 'Idle');
+    assert.equal(tip?.hour, shown);
+    assert.equal(audit.rows.find(row => row.key === 'slot:1')?.value?.split('|')[1], `${day(100)}-${day(130)},${day(140)}-${shown}`);
+  } finally {
+    canvas.restore();
+  }
+});
+
+test('an idle research slot keeps reporting a trailing unread stretch with a retained projection', () => {
+  const history = replyAt(at, { coverage: [span(day(0), at - 1)], slots: [{ index: 1, availability: [span(day(140), at - 1)], items: [] }] });
+  const model = researchProjection.project(viewAt(at, history), opt);
+  const shown = at + 5;
+  const tip = researchProjection.tooltip!(model, { kind: 'lane', laneKey: 'slot:1', hour: shown }, viewAt(shown, history), opt);
+  assert.equal(value(tip, 'Status')?.value, 'Not recorded');
 });

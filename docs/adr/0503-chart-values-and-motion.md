@@ -20,4 +20,6 @@ Two-sided bars interpolate the left and right painted widths from successive pro
 
 Heat matrix cells blend their recorded paint colours and ring geometry between two proven readings. Cell text, labels, legends and tooltips remain at the recorded hour. Changes to axis membership or order, layout, legend or scale cut to the recorded picture. Within a stable matrix, a partial row or a change to cell membership or mark holds that row. A matrix without a proven successor holds its last recorded picture.
 
+Timelines use the same playback clock and proof to interpolate the painted playhead, span bounds and time window between successive proven hours. A reply that proves an unchanged stretch can supply both hours. The recorded view uses the displayed hour for the playhead and includes the full last hour in the plot so marks starting at that hour have room. Labels and marks come from the current recorded picture, and new marks and spans appear at their recorded hour. A change in lane or span membership, order, style or label fit cuts to the recorded picture, as do gaps, incomplete readings, refusals and seeks. A missing successor holds the recorded picture. Pausing uses the same geometry at the exact paused hour.
+
 [Axis values](../../ui/src/charts/valueAxis.ts)

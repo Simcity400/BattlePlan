@@ -34,13 +34,17 @@ interface ResearchSpanMeta {
 interface ResearchLaneMeta {
   readonly slotIndex: number;
   readonly openedHour: number | null;
-  readonly availability: readonly HourSpan[];
+  readonly availability: readonly (HourSpan & { readonly open: boolean })[];
 }
 
 const nextDayAfter = (hour: number) => (Math.floor(hour / 24) + 1) * 24;
 
 function throughHour(spans: readonly HourSpan[], answered: number, hour: number): HourSpan[] {
   return spans.map(span => (span.lastHour === answered && hour > answered ? { firstHour: span.firstHour, lastHour: hour } : span));
+}
+
+function availabilityThrough(availability: ResearchLaneMeta['availability'], hour: number): HourSpan[] {
+  return availability.map(span => span.open && span.lastHour < hour ? { ...span, lastHour: hour } : span);
 }
 
 function unobservedSpans(coverage: readonly HourSpan[], firstHour: number, hour: number): HourSpan[] {
@@ -142,6 +146,7 @@ function itemSpans(slotIndex: number, item: ResearchItem, reply: ResearchHistory
 export const researchProjection: TimelineProjection<ResearchTimelineOptions> = registerFamilyProjection<TimelineProjection<ResearchTimelineOptions>>({
   family: 'timeline',
   kind: 'research',
+  playback: () => true,
 
   nextChange(readView) {
     return nextChangeOf(readView.panel<ResearchHistoryReply>('main'), readView.panel<ResearchSlotsReply>('slots'), readView.hour);
@@ -179,7 +184,7 @@ export const researchProjection: TimelineProjection<ResearchTimelineOptions> = r
     const completedColour = mix(measureColour('intelCoverage', opt.surface), opt.surface, 0.5);
 
     const lanes: TimelineLane[] = reply.slots.map(slot => {
-      const availability = throughHour(slot.availability, reply.hour, hour);
+      const availability = slot.availability.map(span => ({ ...span, open: span.lastHour === reply.hour }));
       const openedHour = availability[0]?.firstHour ?? null;
       const spans: TimelineSpan[] = [];
       let hasOpenItem = false;
@@ -241,7 +246,7 @@ export const researchProjection: TimelineProjection<ResearchTimelineOptions> = r
         label,
         spans,
         ...(openedRecorded && openedHour !== null ? { openedMarker: { hour: openedHour, label: 'opened' } } : {}),
-        auditValue: `${label}|${availability.map(span => `${span.firstHour}-${span.lastHour}`).join(',')}`,
+        auditValue: at => `${label}|${availabilityThrough(availability, at).map(span => `${span.firstHour}-${span.lastHour}`).join(',')}`,
         meta: laneMeta,
       };
     });
@@ -260,6 +265,7 @@ export const researchProjection: TimelineProjection<ResearchTimelineOptions> = r
       legend,
       summaryText: `${formatScalar(reply.completed, 'integer')} completed`,
       summaryPartial: reply.partial,
+      incomplete: Boolean(slotsNow?.missing),
       notes: headNote ? [headNote] : undefined,
       warnings,
       nextChangeAt,
@@ -280,12 +286,13 @@ export const researchProjection: TimelineProjection<ResearchTimelineOptions> = r
         hour: at,
         items: [{ label: 'Status', value, tone: 'muted' as const }, ...extra],
       });
-      if (inHourSpans(model.unobserved, at)) return status('Not recorded');
+      if (inHourSpans(model.unobserved, Math.min(at, model.hour))) return status('Not recorded');
       if (laneMeta?.openedHour != null && at < laneMeta.openedHour) {
         return status('Not yet opened', [{ label: 'Opened', value: formatDateOnly(laneMeta.openedHour) }]);
       }
-      if (laneMeta && laneMeta.availability.length && !runAt(laneMeta.availability, at)) {
-        const before = laneMeta.availability.filter(span => span.lastHour < at).at(-1);
+      const availability = laneMeta && availabilityThrough(laneMeta.availability, readView.hour);
+      if (availability?.length && !runAt(availability, at)) {
+        const before = availability.filter(span => span.lastHour < at).at(-1);
         return status('Closed', before ? [{ label: 'Closed', value: formatDateOnly(before.lastHour + 1) }] : []);
       }
       const hitRead = laneMeta ? slotsHit.reply?.slots.find(item => item.index === laneMeta.slotIndex) : undefined;

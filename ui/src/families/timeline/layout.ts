@@ -1,4 +1,6 @@
 import { visibleLanes, type TimelineLane, type TimelineModel } from './model.ts';
+import type { PaintedSpan } from './resolution.ts';
+import type { PlacedTimeAxisLabel, TimeAxisTick } from '../../draw/kit.ts';
 
 export const LANE_HEIGHT = 38;
 export const LANE_HEIGHT_COMPACT = 26;
@@ -50,6 +52,11 @@ export interface TimelinePlacement {
 
 export interface TimelineLayout extends TimelinePlacement {
   readonly endHour: number;
+  readonly playhead?: number;
+  readonly recordedHour?: number;
+  readonly painted?: ReadonlyMap<string, readonly PaintedSpan[]>;
+  readonly ticks?: readonly TimeAxisTick[];
+  readonly axisLabels?: readonly PlacedTimeAxisLabel[];
 }
 
 export function laneHeight(lane: TimelineLane, compact: boolean): number {
@@ -126,8 +133,8 @@ export function placeTimeline(
   };
 }
 
-export function frameTimeline(placement: TimelinePlacement, hour: number): TimelineLayout {
-  return { ...placement, endHour: Math.max(placement.startHour + 1, hour) };
+export function frameTimeline(placement: TimelinePlacement, hour: number, playhead?: number): TimelineLayout {
+  return { ...placement, endHour: Math.max(placement.startHour + 1, hour), playhead };
 }
 
 export function visibleRange(layout: TimelinePlacement, scrollTop: number): readonly [first: number, end: number] {

@@ -172,6 +172,8 @@ export type PlaybackPaint = (
 ) => PlaybackDraw | 'empty' | 'release';
 
 export interface PlaybackRenderer {
+  readonly sampleEveryHour?: true;
+  sameHit?(installed: string | null, painted: string | null): boolean;
   paint: PlaybackPaint;
   unavailableFrom(picture: PlaybackPicture): number | undefined;
 }
@@ -239,7 +241,7 @@ export interface LaneHost<B extends Bitmap> {
   later(run: () => void): void;
   schedule?(run: () => void): void;
   hit?(widget: number, key: string | null, installedId?: number, owner?: string): void;
-  playbackHover?(widget: number): void;
+  playbackHover?(widget: number, sameTarget: boolean): void;
   served?(frame: { seek: number; target: number; exact: boolean; changed: number; ms: number; cancelled?: boolean; motionDiagnostics?: MotionDiagnostics; costs?: [widget: number, cost: number][] }): void;
   scrubbed?(frame: StripFrame, samples: readonly ScrubSample[]): void;
   budget?: number;
@@ -1418,7 +1420,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     const held = this.widgets.get(widget);
     if (!held) return;
     const inst = this.pointerInstallation(held, installed);
-    const key = point ? this.hitAt(held, point, inst) : null;
+    const key = point ? this.hitAt(held, point, inst, trackHover ? held.hover?.key : null) : null;
     if (!point) delete held.hover;
     else if (trackHover) held.hover = { point, key, installedId: installed ?? inst?.id ?? null };
     this.host.hit?.(widget, key, installed ?? inst?.id, inst?.owner);
@@ -1432,7 +1434,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     return named && (named.owner === undefined || owner === undefined || named.owner === owner) ? named : null;
   }
 
-  private hitAt(widget: Widget, point: [number, number], installed: Sent | null) {
+  private hitAt(widget: Widget, point: [number, number], installed: Sent | null, retained: string | null = null) {
     if (!installed?.hit) return null;
     if (!this.playbackOwners.has(widget.id)) {
       if (installed.staged && (this.lastSpeed ?? 0) > 0 && this.staged.get(widget.id)?.get(installed.id)?.playback) return null;
@@ -1440,22 +1442,28 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     }
     const playback = widget.playback;
     const painted = playback?.painted;
-    if (!painted || installed.binding !== playback.binding.generation || installed.supply !== playback.supply
-      || installed.lo < painted.draw.from || installed.lo >= painted.draw.until
-      || installed.pictures.length !== painted.pictures.length
-      || !installed.pictures.every((picture, i) => samePicture(picture, painted.pictures[i]))) return null;
+    if (!painted || installed.binding !== playback.binding.generation || installed.supply !== playback.supply) return null;
+    const sameHit = playback.renderer.sameHit;
+    const sameReading = installed.lo >= painted.draw.from && installed.lo < painted.draw.until
+      && installed.pictures.length === painted.pictures.length
+      && installed.pictures.every((picture, i) => samePicture(picture, painted.pictures[i]));
+    if (!sameReading && (retained === null || !sameHit || installed.seek !== playback.seek)) return null;
     const key = installed.hit(point);
-    return painted.draw.hit(point) === key ? key : null;
+    const visible = painted.draw.hit(point);
+    if (!(sameHit?.(key, visible) ?? visible === key)) return null;
+    if (sameReading) return visible;
+    return sameHit?.(retained, key) ? retained : null;
   }
 
-  private refreshPlaybackHover(widget: Widget, acceptedId?: number) {
+  private refreshPlaybackHover(widget: Widget, acceptedId?: number, sameHit = widget.playback?.renderer.sameHit) {
     const hover = widget.hover;
     if (!hover) return;
     if (acceptedId !== undefined && (hover.installedId === null || acceptedId > hover.installedId)) hover.installedId = acceptedId;
-    const key = this.hitAt(widget, hover.point, this.pointerInstallation(widget, hover.installedId));
+    const key = this.hitAt(widget, hover.point, this.pointerInstallation(widget, hover.installedId), hover.key);
     if (key === hover.key) return;
+    const sameTarget = key !== null && hover.key !== null && sameHit?.(hover.key, key) === true;
     hover.key = key;
-    this.host.playbackHover?.(widget.id);
+    this.host.playbackHover?.(widget.id, sameTarget);
   }
 
   exact(sub: number, hour: number, data: unknown, refused: string | null) {
@@ -2279,7 +2287,9 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       const hour = Math.floor(pos);
       try {
         const current = this.recordedPlayback(widget, hour, held.renderer);
-        const end = current?.proven && current.pictures.every(isPlaybackReading) ? current.through + 1 : Infinity;
+        const end = current?.proven && current.pictures.every(isPlaybackReading)
+          ? held.renderer.sampleEveryHour ? hour + 1 : current.through + 1
+          : Infinity;
         const next = Number.isFinite(end) && end <= (clock.lastHour ?? Infinity) + widget.binding.offset
           ? this.playbackPicture(widget, end) : null;
         const diagnostic: MotionSampleDiagnostic | undefined = diagnostics ? {} : undefined;
@@ -2669,9 +2679,10 @@ export class Lane<B extends { readonly width: number; close(): void }> {
 
   private completePlaybackDraw(widget: Widget, request: FrameRequest, playback: PlaybackRenderer | undefined, drawnEntry?: number) {
     const wasOwned = this.playbackOwners.delete(widget.id);
+    const sameHit = widget.playback?.renderer.sameHit;
     this.pausedBars.delete(widget.id);
     this.rememberPlayback(widget, playback, request.seek, request.speed > 0);
-    if (wasOwned && request.speed === 0 && widget.hover?.installedId === drawnEntry) this.refreshPlaybackHover(widget);
+    if (wasOwned && request.speed === 0 && widget.hover?.installedId === drawnEntry) this.refreshPlaybackHover(widget, undefined, sameHit);
   }
 
   private willPageRefuseDirect(widget: Widget, selected: Selected, target: number, request: FrameRequest): boolean {
