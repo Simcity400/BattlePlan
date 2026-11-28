@@ -48,6 +48,27 @@ test('a faction member tooltip keeps reporting a trailing unread stretch with a 
   assert.equal(tip?.items?.[0]?.value, 'Not recorded');
 });
 
+test('a faction member tooltip distinguishes a known absence from a faction-specific gap', () => {
+  const [faction] = factions;
+  const groups: CountryGroupReply = {
+    ...reply,
+    factions: [{ ...faction, members: faction.members.filter(member => member.tag !== 'ITA' || member.firstHour === 150) }],
+    countryIdentities: reply.countryIdentities.map(history => history.tag === 'HUN' ? holder('HUN', 2, 100, 359) : history),
+  };
+  const panels = new Map([['main', { hour: 400, nextChange: 405, groups }]]);
+  const opts = {
+    order: 'founded', members: 'joined', showEnded: true, firstHour: 0, branchFirstHour: 0,
+    surface: '#161616', selected: null, styles: {}, shared: {}, membership: null,
+  } as const;
+  const model = factionsProjection.project(createBoundedReadView({ hour: 400, panels }), opts);
+  const member = model.lanes.find(lane => lane.flagTag === 'ITA')!;
+  const shown = createBoundedReadView({ hour: 402, panels });
+  for (const [hour, expected] of [[349, 'Not a member'], [350, 'Not recorded'], [360, 'Not recorded']] as const) {
+    const tip = factionsProjection.tooltip!(model, { kind: 'lane', laneKey: member.key, hour }, shown, opts);
+    assert.equal(tip?.items?.[0]?.value, expected, `membership at hour ${hour}`);
+  }
+});
+
 test('a faction that has ended keeps the name it ended with, and one never named stays unnamed', () => {
   const dated = factionViews(reply, (faction, hour) => factionNameAt(faction, hour), id => `colour-${id}`);
   const pact = dated.find(view => view.id === factions[1].id)!, template = dated.find(view => view.id === factions[0].id)!;

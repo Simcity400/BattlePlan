@@ -137,43 +137,48 @@ function namedSide(war: CivilWar): number {
   return index < 0 ? 0 : index;
 }
 
-function sideMatchesSelected(
+function sideSelectionHour(
   side: CivilWarSide,
+  sideEnd: number,
   hour: number,
   selected: readonly string[],
   holders: Readonly<Record<string, readonly HolderRun[]>> | null,
   membership: Readonly<Record<string, HourRanges>> | null,
-): boolean {
-  const sideEnd = Math.min(side.lastHour, hour);
-  const overlaps = (ranges: HourRanges | undefined): boolean =>
-    !ranges || ranges.some(([lo, hi]) => lo <= sideEnd && hi >= side.firstHour);
+): number {
+  let match = Infinity;
   for (const key of selected) {
-    if (!overlaps(membership?.[key])) continue;
-    if (isSlotKey(key)) {
-      if (countryFromKey(key) === side.slot) return true;
-      continue;
+    const ranges = membership?.[key];
+    let memberFrom = side.firstHour;
+    if (ranges) {
+      memberFrom = Infinity;
+      for (const [first, last] of ranges) {
+        if (first <= sideEnd && last >= side.firstHour) memberFrom = Math.min(memberFrom, Math.max(first, side.firstHour));
+      }
     }
-    const holderRuns = holders?.[key];
-    if (holderRuns?.length) {
+    if (memberFrom >= match) continue;
+    if (isSlotKey(key)) {
+      if (countryFromKey(key) === side.slot) match = memberFrom;
+    } else {
+      const holderRuns = holders?.[key];
       for (let i = 0; i < side.tags.length; i++) {
         const entry = side.tags[i]!;
         const runFirst = Math.max(side.firstHour, entry.hour);
         const runLast = Math.min(sideEnd, (side.tags[i + 1]?.hour ?? Infinity) - 1);
         if (runFirst > runLast) continue;
-        if (holderRuns.some(run => run.tag === entry.tag && run.firstHour <= runLast && run.lastHour >= runFirst)) {
-          return true;
+        if (holderRuns?.length) {
+          for (const run of holderRuns) {
+            if (run.tag === entry.tag && run.firstHour <= runLast && run.lastHour >= runFirst) {
+              match = Math.min(match, Math.max(memberFrom, runFirst, run.firstHour));
+            }
+          }
+        } else if (entry.tag === key) {
+          match = Math.min(match, Math.max(memberFrom, runFirst));
         }
       }
-      continue;
     }
-    for (let i = 0; i < side.tags.length; i++) {
-      const entry = side.tags[i]!;
-      const runFirst = Math.max(side.firstHour, entry.hour);
-      const runLast = Math.min(sideEnd, (side.tags[i + 1]?.hour ?? Infinity) - 1);
-      if (runFirst <= runLast && entry.tag === key) return true;
-    }
+    if (match <= hour) break;
   }
-  return false;
+  return match;
 }
 
 interface ResolvedSide {
@@ -270,10 +275,11 @@ export const civilWarsProjection: TimelineProjection<CivilWarsProjectionOptions>
       return timelineModel({ ...base, empty: opt.countryReason, emptyKind: 'unavailable' });
     }
     if (!reply) return timelineModel(base);
-    const nextChangeAt = reply.nextChange ?? Infinity;
+    const replyChange = reply.nextChange ?? Infinity;
+    let nextChangeAt = replyChange;
     const unread = unknownHours([], reply.known, opt.branchFirstHour, reply.hour);
     const trailing = unread.at(-1);
-    if (trailing?.lastHour === reply.hour && hour > reply.hour) trailing.lastHour = Math.min(hour, nextChangeAt - 1);
+    if (trailing?.lastHour === reply.hour && hour > reply.hour) trailing.lastHour = Math.min(hour, replyChange - 1);
     const notes: string[] = [];
 
     if (!reply.known.length && !reply.wars.length) {
@@ -296,12 +302,21 @@ export const civilWarsProjection: TimelineProjection<CivilWarsProjectionOptions>
 
     for (const war of reply.wars) {
       if (war.firstHour > reply.hour) continue;
-      if (opt.selected && !war.sides.some(side => sideMatchesSelected(side, reply.hour, opt.selected!, opt.holders, opt.membership))) {
-        continue;
-      }
       const state = runState(war.atWar, reply.hour, unread);
       const ongoing = state.kind === 'held' || state.kind === 'unknown';
       if ((ongoing ? hour : fightingEnd(war)) < opt.firstHour) continue;
+      if (opt.selected) {
+        let match = Infinity;
+        for (const side of war.sides) {
+          const sideEnd = side.lastHour === reply.hour ? replyChange - 1 : side.lastHour;
+          match = Math.min(match, sideSelectionHour(side, sideEnd, hour, opt.selected, opt.holders, opt.membership));
+          if (match <= hour) break;
+        }
+        if (match > hour) {
+          nextChangeAt = Math.min(nextChangeAt, match);
+          continue;
+        }
+      }
       matchedTotal++;
       if (ongoing) ongoingCount++;
       if (!ongoing && !opt.showEnded) continue;

@@ -390,7 +390,7 @@ export const careerTimelineProjection: TimelineProjection<CareerTimelineOptions>
     if (meta?.kind === 'battle') {
       return {
         title: `${formatScalar(Number(meta.count), { decimals: 0 })} battles`,
-        subtitle: `${formatDateOnly(Number(meta.first))} – ${formatDateOnly(span?.open ? Math.min(readView.hour, Number(meta.monthLast)) : Number(meta.last))}`,
+        subtitle: `${formatDateOnly(Number(meta.first))} – ${formatDateOnly(Math.min(readView.hour, Number(meta.monthLast)))}`,
         hour: at,
         items: [
           { label: 'Won', value: formatScalar(Number(meta.won), { decimals: 0 }) },

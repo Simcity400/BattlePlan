@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readyArt } from '../../families/art/types.ts';
 import { createBoundedReadView } from '../../families/boundedView.ts';
+import type { ArtHandle } from '../../families/contract.ts';
 import { datedIdentity } from '../../families/identity/dated.fixture.ts';
+import { IdentityIndex } from '../../families/identity/index.ts';
+import { createSnapshotIdentityProvider } from '../../families/identity/provider.ts';
+import { projectScene } from '../../families/scene.ts';
 import type { WarObservation, WarParticipantRun, WarTimeline, WarTimelineReply } from '../../generated/dashboard';
 import { sideOf, validateWarTimeline, warSides, warsProjection, warTimelineProof, type WarsOptions } from './warsProjection.ts';
 
@@ -45,6 +50,43 @@ test('a war timeline reply holds nothing after its hour and proves up to its nex
   assert.throws(() => validateWarTimeline(reply(150, [war('1', 100, 200)])), /malformed/, 'a war cut after the hour asked is refused');
   assert.deepEqual(warTimelineProof(ok, [0, 200], 220), [200, 249]);
   assert.equal(warTimelineProof(ok, [0, 200], 250), null);
+});
+
+test('wars show a participant’s new identity at the recorded hour within a retained reply', () => {
+  const index = new IdentityIndex({ sourceId: 'fixture', revision: '1', branchId: '1', content: 1 });
+  index.ingestStyle({ tag: 'AAA', name: 'Alpha', color: [216, 155, 68], valid: [0, 204], flagChoice: { keys: ['old', null, null], reasons: [null, null, null] } }, 0);
+  index.ingestStyle({ tag: 'AAA', name: 'New Alpha', color: [143, 114, 199], valid: [205, 900], flagChoice: { keys: ['new', null, null], reasons: [null, null, null] } }, 205);
+  index.ingestStyle({ tag: 'CCC', name: 'Charlie', color: null, valid: [0, 900] }, 0);
+  const readers = {
+    identity: createSnapshotIdentityProvider(index),
+    art: { resolve: (handle: ArtHandle) => readyArt(handle.kind === 'flag' ? handle.choice : 'sprite') },
+  };
+  const at = (hour: number) => ({ ...reply(hour, [
+    war('w', 100, hour, { observations: [{ ...seen(true, ['AAA', 'BBB']), lastHour: hour }] }),
+    war('ended', 100, 175, { observations: [{ ...seen(true, ['AAA', 'BBB']), lastHour: 175 }] }),
+  ]), nextChange: 250 });
+  const retained = at(200);
+  const scene = { widget: 1, subs: [], pictures: [], model: null };
+  for (const view of ['gantt', 'countries'] as const) {
+    const options = { ...OPTIONS, view };
+    const project = (hour: number, data: WarTimelineReply) => projectScene(scene, { sources: {}, staticPanels: { main: data } }, hour, readers,
+      readView => warsProjection.project(readView, options));
+    const before = project(203, retained);
+    const later = project(205, retained);
+    const fresh = project(205, at(205));
+    const key = view === 'gantt' ? 'war:w:0' : 'country:AAA';
+    const alpha = (model: typeof later.model) => model.lanes.find(lane => lane.key === key)!;
+    assert.equal(alpha(before.model).label, 'Alpha');
+    assert.equal(alpha(fresh.model).label, 'New Alpha');
+    assert.notDeepEqual(alpha(before.model).flag, alpha(fresh.model).flag);
+    if (view === 'gantt') assert.notEqual(alpha(before.model).spans[0]?.color, alpha(fresh.model).spans[0]?.color);
+    assert.deepEqual(later.model, fresh.model);
+    assert.equal(before.boundary, 205);
+    const hit = { kind: 'span', laneKey: key, spanId: alpha(fresh.model).spans[0]!.id, hour: 200 } as const;
+    const tip = warsProjection.tooltip!(later.model, hit, later.view, options);
+    assert.deepEqual(tip, warsProjection.tooltip!(fresh.model, hit, fresh.view, options));
+    assert.equal(tip?.items?.[0]?.value, 'New Alpha, Charlie (joined Hour 150)');
+  }
 });
 
 test('a retained unread stretch and independent missing capitulations cut timeline motion', () => {

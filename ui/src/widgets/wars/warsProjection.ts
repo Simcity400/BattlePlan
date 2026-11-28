@@ -141,9 +141,9 @@ function endingOf(war: WarTimeline, sides: WarSides, replyHour: number, hour: nu
   return { ongoing: false, loser: null, text: 'Ended', detail: formatDateOnly(war.lastHour + 1), mark: 'ended' };
 }
 
-function sideLabel(readView: BoundedReadView, runs: readonly WarParticipantRun[], lead: string | null, at: number, dim: boolean): TimelineSideLabel {
+function sideLabel(readView: BoundedReadView, runs: readonly WarParticipantRun[], lead: string | null, at: number, rosterAt: number, dim: boolean): TimelineSideLabel {
   const leadLook = lead ? countryAt(readView, lead, at) : null;
-  const others = [...new Set(runs.filter(run => run.tag !== lead && run.lastHour >= at).map(run => run.tag))];
+  const others = [...new Set(runs.filter(run => run.tag !== lead && run.lastHour >= rosterAt).map(run => run.tag))];
   return {
     name: leadLook?.name ?? 'Country not recorded',
     flag: leadLook?.flag ?? unavailableArt('The side has no lead country recorded'),
@@ -168,7 +168,8 @@ function warLanes(readView: BoundedReadView, reply: WarTimelineReply, opt: WarsO
   const lanes: TimelineLane[] = [];
   for (const war of reply.wars) {
     const sides = warSides(war);
-    const at = Math.min(war.lastHour, hour);
+    const rosterAt = Math.min(war.lastHour, hour);
+    const at = war.lastHour >= reply.hour ? hour : rosterAt;
     const name = (tag: string) => countryAt(readView, tag, at).name;
     const ending = endingOf(war, sides, reply.hour, hour, name);
     const open = ending.ongoing;
@@ -182,7 +183,7 @@ function warLanes(readView: BoundedReadView, reply: WarTimelineReply, opt: WarsO
     };
     lanes.push({
       key, kind: 'item', label: `${name(sides.leads[0] ?? '?')} – ${name(sides.leads[1] ?? '?')}`, subtitle: dates, height: WAR_LANE,
-      sides: [sideLabel(readView, sides.attackers, sides.leads[0], at, ending.loser === 'attackers'), sideLabel(readView, sides.defenders, sides.leads[1], at, ending.loser === 'defenders')],
+      sides: [sideLabel(readView, sides.attackers, sides.leads[0], at, rosterAt, ending.loser === 'attackers'), sideLabel(readView, sides.defenders, sides.leads[1], at, rosterAt, ending.loser === 'defenders')],
       outcome: { mark: ending.mark, text: ending.text, detail: ending.detail, ...(ending.mark === 'flag' ? { flag: readView.art(SURRENDER_FLAG) } : {}) },
       expandable: true, defaultOpen: open, spans: [span],
       auditValue: `${war.id}|${dates}|${ending.text} ${ending.detail}`,
@@ -191,7 +192,8 @@ function warLanes(readView: BoundedReadView, reply: WarTimelineReply, opt: WarsO
     const capitulated = new Map(war.capitulations.map(item => [item.tag, item.hour]));
     const row = (runs: readonly WarParticipantRun[], index: number): TimelineLane => {
       const tag = runs[0]!.tag;
-      const look = countryAt(readView, tag, Math.min(runs.at(-1)!.lastHour, hour));
+      const last = runs.at(-1)!.lastHour;
+      const look = countryAt(readView, tag, open && last >= reply.hour ? hour : Math.min(last, hour));
       const late = runs[0]!.firstHour > war.firstHour;
       const fell = capitulated.get(tag);
       const fill = look.colour ? readableColour(look.colour, opt.surface) : colour(opt.surface, index + 2);
@@ -299,7 +301,8 @@ export const warsProjection: TimelineProjection<WarsOptions> = registerFamilyPro
     const war = meta && reply?.wars.find(item => item.id === meta.warId);
     if (!lane || !war || !reply) return lane ? { title: lane.label, hour: hit.hour ?? model.hour, items: [] } : null;
     const sides = warSides(war);
-    const at = Math.min(war.lastHour, model.hour);
+    const ongoing = war.lastHour >= reply.hour;
+    const at = ongoing ? readView.hour : Math.min(war.lastHour, readView.hour);
     const names = (runs: readonly WarParticipantRun[]) => [...new Set(runs.map(run => run.tag))].map(tag => {
       const first = runs.find(run => run.tag === tag)!;
       const name = countryAt(readView, tag, at).name;
@@ -308,7 +311,7 @@ export const warsProjection: TimelineProjection<WarsOptions> = registerFamilyPro
     const name = war.observations.at(-1)?.name;
     return {
       title: lane.label,
-      subtitle: `${formatDateOnly(war.firstHour)} – ${war.lastHour >= reply.hour ? 'ongoing' : formatDateOnly(war.lastHour)}${name && !name.known ? ' · name not recorded' : name?.known ? ` · ${name.text}` : ''}`,
+      subtitle: `${formatDateOnly(war.firstHour)} – ${ongoing ? 'ongoing' : formatDateOnly(war.lastHour)}${name && !name.known ? ' · name not recorded' : name?.known ? ` · ${name.text}` : ''}`,
       hour: hit.hour ?? model.hour,
       items: [
         { label: `Attackers (${new Set(sides.attackers.map(run => run.tag)).size})`, value: names(sides.attackers) || 'Not recorded' },

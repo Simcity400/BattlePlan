@@ -190,7 +190,7 @@ export const factionsProjection: TimelineProjection<FactionsOptions> = registerF
     const span = spanAt(lane, hit);
     const faction = model.lanes.find(item => item.key === lane.parentKey);
     const leads = view && lane.flagTag ? leaderAt(view.leaders, at) === lane.flagTag : false;
-    const unobserved = reply ? factionGaps(reply) : model.unobserved;
+    const unobserved = view?.unknown ?? (reply ? factionGaps(reply) : model.unobserved);
     return {
       title: lane.label,
       subtitle: faction?.label ?? 'Faction member',
