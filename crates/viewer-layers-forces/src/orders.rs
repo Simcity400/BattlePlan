@@ -186,7 +186,7 @@ fn declare(shared: &Shared, reader: &views::Reader, declared: &mut Vec<TableId>,
 fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timeline::Maker) {
     let mut declared = orders::memo_tables(false);
     let mut learned: Vec<TableId> = Vec::new();
-    let mut built: Option<(TableKey, (u32, bool))> = None;
+    let mut built: Option<(TableKey, (u32, bool), u64)> = None;
     let mut handled: Option<(u64, (u32, bool))> = None;
     let mut generation = 0;
     let mut build_seq = 0u64;
@@ -225,7 +225,7 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
         handled = Some((published, asked));
         timeline::mark(maker, Mark::Rows);
         let stands = through.max(newest.hour);
-        let key = (TableKey::of(&*newest, &declared), asked);
+        let key = (TableKey::of(&*newest, &declared), asked, rows_generation);
         if built.as_ref() == Some(&key) {
             let mut held = shared.lock();
             if held.generation == generation
