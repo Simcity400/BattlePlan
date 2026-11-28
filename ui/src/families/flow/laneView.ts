@@ -1,12 +1,14 @@
 import { collectArtUrls, type ArtUrlInput } from '../art/provider.ts';
 import type { LaneBinding, LaneFamily } from '../laneRuntime.ts';
 import { deriveFlowAudit, deriveFlowMirror, deriveFlowNav, findFlowTooltip, type FlowModel } from './model.ts';
-import { drawFlow, hitFlow, layoutFlow, type FlowLayout } from './painter.ts';
+import { movingFlow } from './motion.ts';
+import { drawFlow, hitFlow, layoutFlow, visibleFlow, type FlowLayout } from './painter.ts';
 
 export interface FamilyFlowBinding<TOptions = unknown> extends LaneBinding<TOptions> {
   readonly family: 'flow';
   readonly width: number;
   readonly height: number;
+  readonly reducedMotion?: boolean;
   readonly pauseFlush?: number;
 }
 
@@ -16,13 +18,23 @@ export const flowLane: LaneFamily<FamilyFlowBinding, FlowModel, FlowLayout> = {
   family: 'flow',
   boundary: () => Infinity,
   redraw: () => Infinity,
-  status: model => (model.refused !== undefined ? { refused: model.refused } : 'scene'),
+  playback: {
+    enabled: binding => !binding.motion && !binding.reducedMotion,
+    supports: (_model, form) => form === true,
+    unavailable: model => model.emptyKind === 'unavailable' || model.refused !== undefined,
+    frame(frame, next, fraction, nextLayout) {
+      if (frame.model === next) return false;
+      const layout = movingFlow(frame.model, next, frame.layout, nextLayout(), fraction, frame.binding.scrollTop, frame.surface.height);
+      return layout && { ...frame, layout };
+    },
+  },
+  status: model => (model.refused !== undefined ? { refused: model.refused } : model.emptyKind === 'unavailable' ? 'picture' : 'scene'),
   view: [],
   layout: (model, _binding, surface) => layoutFlow(model, surface.width, surface.height),
   paint(ctx, frame) {
     drawFlow(ctx, {
       model: frame.model,
-      layout: frame.layout,
+      layout: visibleFlow(frame.layout, frame.binding.scrollTop, frame.surface.height),
       theme: frame.theme,
       inspected: inspectedItem(frame.inspect),
       focused: frame.binding.focusedKey ?? null,
@@ -37,12 +49,13 @@ export const flowLane: LaneFamily<FamilyFlowBinding, FlowModel, FlowLayout> = {
     const payload = item ? findFlowTooltip(frame.model, item) : null;
     return payload && item ? { rowKey: item, payload } : null;
   },
-  structure({ model, layout }) {
+  structure({ model, layout, exactPlayback }) {
     return {
       meta: {
         empty: model.empty ?? null,
         emptyDetail: model.emptyDetail ?? null,
         emptyKind: model.emptyKind ?? 'empty',
+        ...(exactPlayback && model.emptyKind === 'unavailable' ? { playbackUnavailable: true } : {}),
         summaryText: model.summaryText ?? null,
         notes: model.notes ?? [],
         warnings: model.warnings ?? [],
