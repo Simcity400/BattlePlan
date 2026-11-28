@@ -89,6 +89,7 @@ export interface BarsSegment extends BarsPartReading {
 
 export interface BarsValueField {
   readonly value: Value;
+  readonly recordedSign?: -1 | 0 | 1;
   readonly format?: ValueFormat;
   readonly unit?: string;
   readonly compact?: boolean;
@@ -267,10 +268,12 @@ export function isSingleValueOrdered(model: BarsModel, form: BarsPlaybackForm = 
 }
 
 export function supportsBarsPlayback(model: BarsModel, form: BarsPlaybackForm): boolean {
-  if (form !== 'share') return isSingleValueOrdered(model, form);
-  return model.form === 'share' && !model.pickList && !model.twoSidedLayout
+  if (form === 'share') return model.form === 'share' && !model.pickList && !model.twoSidedLayout
     && model.rows.every(row => row.kind !== 'data' || (row.segments !== undefined
       && !row.target && !row.left && !row.right && !row.rightSide && !row.pair));
+  if (form === 'two-sided') return model.form === 'two-sided'
+    && model.rows.every(row => row.kind !== 'data' || (!row.target && !row.segments && !row.pair));
+  return isSingleValueOrdered(model, form);
 }
 
 export class FutureBarsDataError extends Error {

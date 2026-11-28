@@ -9,6 +9,7 @@ import { lossCausesModel, militaryAirModel, militaryAirParams, militaryAirSource
 export const airKillsLossesProjection: BarsProjection<MilitaryAirAtOptions> = registerFamilyProjection({
   kind: 'air-kills-losses',
   family: 'bars',
+  singleValueBars: () => 'two-sided',
   nextChange: () => Infinity,
   project: (readView, options) => militaryAirModel(readView, options),
 }, 'butterfly');
@@ -16,6 +17,7 @@ export const airKillsLossesProjection: BarsProjection<MilitaryAirAtOptions> = re
 export const airKillsLossesPairedProjection: BarsProjection<MilitaryAirAtOptions> = registerFamilyProjection({
   kind: 'air-kills-losses',
   family: 'bars',
+  singleValueBars: () => 'two-sided',
   nextChange: () => Infinity,
   project: (readView, options) => militaryAirModel(readView, options),
 }, 'paired');

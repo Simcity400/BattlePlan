@@ -90,7 +90,7 @@ const countries = {
 };
 
 export const casualtiesButterflyProjection: BarsProjection<CasualtiesOptions> = registerFamilyProjection({
-  kind: 'casualties', family: 'bars', nextChange: () => Infinity, project,
+  kind: 'casualties', family: 'bars', singleValueBars: () => 'two-sided', nextChange: () => Infinity, project,
 }, 'butterfly');
 
 export const casualtiesRaceProjection: BarsProjection<CasualtiesOptions> = registerFamilyProjection({

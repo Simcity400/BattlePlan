@@ -8,6 +8,7 @@ import { militaryAirModel, militaryAirParams, militaryAirSources, type MilitaryA
 export const bombingDamageProjection: BarsProjection<MilitaryAirAtOptions> = registerFamilyProjection({
   kind: 'bombing-damage',
   family: 'bars',
+  singleValueBars: () => 'two-sided',
   nextChange: () => Infinity,
   project: (readView, options) => militaryAirModel(readView, options),
 });
