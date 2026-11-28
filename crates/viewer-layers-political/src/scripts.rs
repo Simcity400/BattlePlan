@@ -97,10 +97,12 @@ pub struct Product {
     pub music: Option<(Hour, Arc<viewer_audio::Chances>)>,
     pub hour: Hour,
     pub complete: bool,
+    pub rows_generation: u64,
 }
 
 struct Job {
     frame: Arc<DecodedFrame>,
+    rows_generation: u64,
     choice: perspective::Choice,
     content: Held,
     raids: bool,
@@ -147,6 +149,7 @@ impl Open {
         let reader = views.reader_at(NAME, needs, Pace::Ready);
         let (jobs, receive) = mpsc::channel::<Work>();
         let (send, done) = landed::channel();
+        let progress = views.progress_notifier();
         std::thread::Builder::new().name(NAME.into()).spawn(move || {
             viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
             let mut evaluating = Evaluating::default();
@@ -173,6 +176,7 @@ impl Open {
                         music: None,
                         hour: job.frame.hour,
                         complete: true,
+                        rows_generation: job.rows_generation,
                     })
                 });
                 let (epoch, ns) = (job.epoch, started.elapsed().as_nanos() as u64);
@@ -180,6 +184,7 @@ impl Open {
                 if send.send(Done { product, missed, ns, epoch }).is_err() {
                     return;
                 }
+                progress();
             }
         })?;
         Ok(Self { reader, jobs, done, busy: false, seen: None, handed: false, handed_whole: false, evaluating: None })
@@ -253,7 +258,7 @@ impl Evaluating {
         if !missed.is_empty() {
             return None;
         }
-        Some(Product { raids, notes, music, hour: frame.hour, complete })
+        Some(Product { raids, notes, music, hour: frame.hour, complete, rows_generation: job.rows_generation })
     }
 
     fn music(&mut self, job: &Job, ours: Result<u32, String>, missed: &mut Missed) -> Option<(Hour, Arc<viewer_audio::Chances>)> {
@@ -397,7 +402,19 @@ fn blocking_catch_up(_scripts: &Scripts) -> bool {
 
 impl Scripts {
     pub fn new(held: Held) -> Self {
-        Self::with(held, PRIMED.get().cloned().unwrap_or_default())
+        use replay_data::rows::{BuildingRow, CountryBuildingResourceRow, DivisionEquipmentRow, ProjectRow, StateBaseResourceRow, mask};
+        let mut needs = PRIMED.get().cloned().unwrap_or_default();
+        joined(&mut needs, [
+            (TableId::StateBuildings, mask::<BuildingRow>(&["level", "healthy_level"])),
+            (TableId::StateBaseResources, mask::<StateBaseResourceRow>(&["amount"])),
+            (TableId::CountryBuildingResources, mask::<CountryBuildingResourceRow>(&["building", "count", "resource", "amount"])),
+            (TableId::DivisionEquipment, mask::<DivisionEquipmentRow>(&["variant_handle", "amount_raw"])),
+            (TableId::WingEquipment, u64::MAX),
+            (TableId::Projects, mask::<ProjectRow>(&["definition_id", "completed"])),
+            (TableId::Nukes, u64::MAX),
+            (TableId::RaidCooldowns, u64::MAX),
+        ]);
+        Self::with(held, needs)
     }
 
     pub fn with(content: Held, mut needs: Vec<Need>) -> Self {
@@ -543,7 +560,7 @@ impl Scripts {
 
     fn offer(&mut self, whole: bool) {
         let Some(open) = self.open.as_mut() else { return };
-        if let Some((frame, _, _)) = open.reader.newest_seek()
+        if let Some((frame, _, _, _)) = open.reader.newest_seek_with_schema()
             && !open.seen.as_ref().is_some_and(|seen| Arc::ptr_eq(seen, &frame))
         {
             if open.seen.is_some() && !open.handed {
@@ -555,10 +572,10 @@ impl Scripts {
         if open.busy || (open.handed && (!whole || open.handed_whole)) {
             return;
         }
-        let Some((frame, _, resets)) = open.reader.newest_seek() else { return };
+        let Some((frame, _, resets, rows_generation)) = open.reader.newest_seek_with_schema() else { return };
         let music = self.music_due(whole);
         let open = self.open.as_mut().expect("held above");
-        let job = Job { frame, choice: self.choice.clone(), content: self.content.clone(), raids: self.shown.0, music, whole, epoch: self.epoch, resets };
+        let job = Job { frame, rows_generation, choice: self.choice.clone(), content: self.content.clone(), raids: self.shown.0, music, whole, epoch: self.epoch, resets };
         if open.jobs.send(Work::Evaluate(Box::new(job))).is_ok() {
             (open.busy, open.handed, open.handed_whole) = (true, true, whole);
             open.evaluating = open.seen.as_ref().map(|frame| frame.hour);
@@ -580,7 +597,10 @@ impl Scripts {
         let music = self.shown.1;
         loop {
             let whole = self.product.as_ref().is_some_and(|product| {
-                product.hour == hour && product.complete && (!music || product.music.as_ref().is_some_and(|(at, _)| *at == hour))
+                self.open.as_ref().is_some_and(|open| product.rows_generation == open.reader.schema_version())
+                    && product.hour == hour
+                    && product.complete
+                    && (!music || product.music.as_ref().is_some_and(|(at, _)| *at == hour))
             });
             if whole && !self.open.as_ref().is_some_and(|open| open.busy) {
                 return Ok(());
@@ -619,9 +639,7 @@ impl Scripts {
                         }
                     },
                 };
-                if self.take(done) {
-                    return Ok(());
-                }
+                self.take(done);
                 continue;
             }
             let Some(frame) = open.reader.frame() else {
@@ -668,6 +686,7 @@ impl Layer for Scripts {
             drop(self.close());
             return Ok(());
         }
+        self.ensure_open();
         inputs.table(TableId::Countries, true)
     }
 
@@ -692,7 +711,11 @@ impl Layer for Scripts {
     }
 
     fn made_at(&self, head: Hour) -> bool {
-        self.shown == (false, false) || self.product.as_ref().is_some_and(|product| product.hour == head && product.complete)
+        self.shown == (false, false) || self.product.as_ref().is_some_and(|product| {
+            self.open.as_ref().is_some_and(|open| product.rows_generation == open.reader.schema_version())
+                && product.hour == head
+                && product.complete
+        })
     }
 
     fn behind_bound(&self) -> u32 {
