@@ -256,6 +256,7 @@ function toSideLabel(side: ResolvedSide): TimelineSideLabel {
 export const civilWarsProjection: TimelineProjection<CivilWarsProjectionOptions> = registerFamilyProjection<TimelineProjection<CivilWarsProjectionOptions>>({
   family: 'timeline',
   kind: 'civil-wars',
+  playback: () => true,
 
   nextChange(readView) {
     return readView.panel<CivilWarsReply>('main')?.nextChange ?? Infinity;

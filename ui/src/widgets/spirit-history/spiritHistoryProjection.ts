@@ -52,6 +52,7 @@ const ended = (holding: IdeaHolding) => holding.end.kind === 'ended' || holding.
 export const spiritHistoryProjection: TimelineProjection<SpiritHistoryOptions> = registerFamilyProjection<TimelineProjection<SpiritHistoryOptions>>({
   family: 'timeline',
   kind: 'spirit-history',
+  playback: () => true,
 
   nextChange(readView) {
     return readView.panel<IdeaHistoryReply>('main')?.nextChange ?? Infinity;
@@ -100,7 +101,7 @@ export const spiritHistoryProjection: TimelineProjection<SpiritHistoryOptions> =
         auditValue: `${name}|${subtitle}`,
       };
     });
-    return timelineModel({ ...base, lanes, unobserved: unobservedThrough(reply, hour), warnings: reply.warnings, nextChangeAt });
+    return timelineModel({ ...base, lanes, unobserved: unobservedThrough(reply, hour), incomplete: Boolean(reply.unrecorded), warnings: reply.warnings, nextChangeAt });
   },
 
   tooltip(model, hit, readView) {

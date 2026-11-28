@@ -142,6 +142,7 @@ function itemSpans(slotIndex: number, item: ResearchItem, reply: ResearchHistory
 export const researchProjection: TimelineProjection<ResearchTimelineOptions> = registerFamilyProjection<TimelineProjection<ResearchTimelineOptions>>({
   family: 'timeline',
   kind: 'research',
+  playback: () => true,
 
   nextChange(readView) {
     return nextChangeOf(readView.panel<ResearchHistoryReply>('main'), readView.panel<ResearchSlotsReply>('slots'), readView.hour);

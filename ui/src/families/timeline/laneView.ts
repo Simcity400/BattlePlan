@@ -1,13 +1,14 @@
-import { HOUR_EPOCH } from '../../dashboard/calendar.ts';
+import { computeTimeAxisTicks } from '../../draw/kit.ts';
 import { collectArtUrls } from '../art/provider.ts';
 import type { ArtResult, BoundedReadView, FamilyTheme, MirrorModel } from '../contract.ts';
 import type { FamilyNavTuple } from '../host/keyboard.ts';
 import type { FamilyTooltipPayload } from '../host/tooltips.ts';
-import type { LaneBinding, LaneFamily } from '../laneRuntime.ts';
-import { frameTimeline, placeTimeline, visibleRange, type TimelineLayout, type TimelinePlacement } from './layout.ts';
-import { resolutionFor, type TimelineResolution } from './resolution.ts';
-import { decodeTimelineHit, deriveTimelineAudit, encodeTimelineHit, laneByKey, spanAt, type TimelineHit, type TimelineLane, type TimelineModel, type TimelineProjection } from './model.ts';
-import { drawTimeline, hitTimeline } from './painter.ts';
+import { sameFieldValue, type LaneBinding, type LaneFamily, type LaneFrame } from '../laneRuntime.ts';
+import type { MotionSampleDiagnostic } from '../motion.ts';
+import { frameTimeline, hourToX, hoursPerPixel, placeTimeline, visibleRange, type TimelineLayout, type TimelinePlacement } from './layout.ts';
+import { paintedSpans, resolutionFor, type PaintedSpan, type TimelineResolution } from './resolution.ts';
+import { decodeTimelineHit, deriveTimelineAudit, encodeTimelineHit, laneByKey, spanAt, type TimelineHit, type TimelineLane, type TimelineModel, type TimelineProjection, type TimelineSpan } from './model.ts';
+import { drawTimeline, hitTimeline, laneDecoration, timelineAxisLabels } from './painter.ts';
 
 export interface FamilyTimelineBinding<TOptions = unknown> extends LaneBinding<TOptions> {
   readonly family: 'timeline';
@@ -18,21 +19,20 @@ export interface FamilyTimelineBinding<TOptions = unknown> extends LaneBinding<T
   readonly focusedKey: string | null;
   readonly expanded: Readonly<Record<string, boolean>>;
   readonly pauseFlush: number;
+  readonly reducedMotion?: boolean;
 }
 
 export interface TimelineExtentField {
   readonly height: number;
 }
 
-interface TimelineFrameLayout {
+export interface TimelineFrameLayout {
   readonly placement: TimelinePlacement;
   readonly frame: TimelineLayout;
   readonly resolution: TimelineResolution;
+  readonly measure: OffscreenCanvasRenderingContext2D;
 }
 
-export function nextDayStart(hour: number): number {
-  return hour + 24 - ((((Math.floor(hour) - HOUR_EPOCH) % 24) + 24) % 24);
-}
 function navOf(layout: TimelinePlacement): FamilyNavTuple[] {
   const nav: FamilyNavTuple[] = [];
   for (const placed of layout.lanes) {
@@ -131,18 +131,153 @@ function focusHit(model: TimelineModel, key: string, hour: number): TimelineHit 
   return current ? { kind: 'span', laneKey: key, spanId: current.id, hour } : { kind: 'lane', laneKey: key, hour };
 }
 
+function sameSpan(first: TimelineSpan, second: TimelineSpan): boolean {
+  const { lastHour, meta: _meta, ...shape } = first;
+  const { lastHour: endHour, meta: _endMeta, ...endShape } = second;
+  return (first.open || lastHour === endHour) && sameFieldValue(shape, endShape);
+}
+
+function sameLane(first: TimelineLane, second: TimelineLane): boolean {
+  if (first === second) return true;
+  const { spans, auditValue: _audit, meta: _meta, ...shape } = first;
+  const { spans: endSpans, auditValue: _endAudit, meta: _endMeta, ...endShape } = second;
+  return sameFieldValue(shape, endShape)
+    && spans.length === endSpans.length && spans.every((span, i) => sameSpan(span, endSpans[i]!));
+}
+
+function compatible(first: TimelineModel, second: TimelineModel, diagnostic?: MotionSampleDiagnostic): boolean {
+  if (first === second) return true;
+  if (first.lanes.length !== second.lanes.length || first.lanes.some((lane, i) => lane.key !== second.lanes[i]!.key)) {
+    if (diagnostic) {
+      const keys = new Set(second.lanes.map(lane => lane.key));
+      diagnostic.rowChange = keys.size === first.lanes.length && first.lanes.every(lane => keys.has(lane.key)) ? 'reorder' : 'membership';
+    }
+    return false;
+  }
+  return first.axisPosition === second.axisPosition
+    && first.iconsOnBars === second.iconsOnBars
+    && first.labelWidth === second.labelWidth
+    && first.outcomeWidth === second.outcomeWidth
+    && sameFieldValue(first.header, second.header)
+    && sameFieldValue(first.legend, second.legend)
+    && sameFieldValue(first.meters, second.meters)
+    && sameFieldValue(first.unobserved, second.unobserved)
+    && first.lanes.every((lane, i) => sameLane(lane, second.lanes[i]!));
+}
+
+function unavailable(model: TimelineModel): boolean {
+  return model.emptyKind === 'unavailable';
+}
+
+function sameHit(installed: string | null, painted: string | null): boolean {
+  if (installed === painted) return true;
+  const first = decodeTimelineHit(installed);
+  const second = decodeTimelineHit(painted);
+  return first !== null && second !== null && first.kind === second.kind && first.laneKey === second.laneKey && first.spanId === second.spanId;
+}
+
+const compatibleModels = new WeakMap<TimelineModel, WeakMap<TimelineModel, MotionSampleDiagnostic | true>>();
+
+function modelPair(first: TimelineModel, second: TimelineModel): MotionSampleDiagnostic | true {
+  if (first === second) return true;
+  let endpoints = compatibleModels.get(first);
+  if (!endpoints) compatibleModels.set(first, endpoints = new WeakMap());
+  let result = endpoints.get(second);
+  if (!result) {
+    const diagnostic: MotionSampleDiagnostic = {};
+    result = compatible(first, second, diagnostic) ? true : diagnostic;
+    endpoints.set(second, result);
+  }
+  return result;
+}
+
+function blend(first: number, second: number, fraction: number): number {
+  return first + (second - first) * fraction;
+}
+
+type TimelineFrame = LaneFrame<FamilyTimelineBinding, TimelineModel, TimelineFrameLayout>;
+
+function movingTimeline(frame: TimelineFrame, next: TimelineModel, fraction: number, nextLayout: () => TimelineFrameLayout, diagnostic?: MotionSampleDiagnostic): TimelineFrame | false | null {
+  const pair = modelPair(frame.model, next);
+  if (pair !== true) {
+    if (diagnostic) Object.assign(diagnostic, pair);
+    return null;
+  }
+  const from = frame.layout;
+  const to = nextLayout();
+  const lastHour = to.frame.playhead ?? to.frame.endHour;
+  if (!frame.model.lanes.length || frame.model.incomplete || next.incomplete || frame.model.summaryPartial || next.summaryPartial
+    || frame.model.unobserved.some(gap => gap.lastHour >= frame.model.hour && gap.firstHour <= lastHour)) return null;
+  const start = from.frame;
+  const end = to.frame;
+  const blendX = (x: number, nextX: number) => blend(x, nextX, fraction);
+  const ticks = start.ticks!;
+  const lastLabels = to.frame.axisLabels!;
+  const firstLabels = start.axisLabels!;
+  if (firstLabels.length !== lastLabels.length || firstLabels.some((label, i) => {
+    const nextLabel = lastLabels[i]!;
+    return label.hour !== nextLabel.hour || label.label !== nextLabel.label || label.major !== nextLabel.major;
+  })) return null;
+  const [first, stop] = visibleRange(start, frame.binding.scrollTop);
+  const spans = new Map<string, readonly PaintedSpan[]>();
+  let changed = start.startHour !== end.startHour || start.endHour !== end.endHour;
+  const measure = from.measure;
+  for (let i = first; i < stop; i++) {
+    const lane = start.lanes[i]!.lane;
+    const before = paintedSpans(from.resolution, lane, start);
+    const after = paintedSpans(to.resolution, end.lanes[i]!.lane, end);
+    if (before.length !== after.length || !sameFieldValue(laneDecoration(measure, before, lane, start, frame), laneDecoration(measure, after, lane, end, frame))) return null;
+    const moving: PaintedSpan[] = [];
+    for (const [index, a] of before.entries()) {
+      const b = after[index]!;
+      if (a.span.id !== b.span.id || !sameSpan(a.span, b.span)) return null;
+      changed ||= a.x0 !== b.x0 || a.x1 !== b.x1;
+      moving.push({
+        span: a.span, x0: blendX(a.x0, b.x0), x1: blendX(a.x1, b.x1),
+        width: blendX(a.width, b.width), centre: blendX(a.centre, b.centre),
+      });
+    }
+    spans.set(lane.key, moving);
+  }
+  const startHead = hourToX(start, start.playhead ?? start.endHour);
+  const endHead = hourToX(end, lastHour);
+  if (!changed && startHead === endHead) return false;
+  const scale = 1 / blendX(1 / hoursPerPixel(start), 1 / hoursPerPixel(end));
+  const startHour = start.startHour + (start.plotLeft - blendX(start.plotLeft, hourToX(end, start.startHour))) * scale;
+  const endHour = startHour + scale * (start.plotRight - start.plotLeft);
+  const shown: TimelineLayout = {
+    ...start, startHour, endHour,
+    playhead: startHour + (blendX(startHead, endHead) - start.plotLeft) * scale,
+    recordedHour: start.playhead,
+    painted: spans,
+    ticks,
+    axisLabels: firstLabels.map((label, i) => ({ ...label, x: blendX(label.x, lastLabels[i]!.x) })),
+  };
+  return { ...frame, layout: { ...from, frame: shown } };
+}
+
 export const timelineLane: LaneFamily<FamilyTimelineBinding, TimelineModel, TimelineFrameLayout> = {
   family: 'timeline',
   boundary: model => model.nextChangeAt,
-  redraw: (_model, hour) => nextDayStart(hour),
+  redraw: (_model, hour) => hour + 1,
+  playback: {
+    layoutAtReadingHour: true,
+    sameHit,
+    enabled: binding => !binding.motion && !binding.reducedMotion,
+    supports: (_model, form) => form === true,
+    unavailable,
+    frame: (frame, next, fraction, nextLayout, _form, diagnostic) => movingTimeline(frame, next, fraction, nextLayout, diagnostic),
+  },
   status: () => 'scene',
   view: ['expanded'],
-  layout(model, binding, surface, _theme, _measure, hour) {
+  layout(model, binding, surface, theme, measure, hour) {
     const placement = placementOf(model, surface.width, surface.height, binding.expanded);
-    const frame = frameTimeline(placement, Math.max(nextDayStart(hour) - 24, lastEvent(model)));
+    const frame = frameTimeline(placement, Math.max(hour, lastEvent(model)) + 1, hour);
     const resolution = resolutionFor(resolutions.get(placement) ?? null, model, frame);
     resolutions.set(placement, resolution);
-    return { placement, frame, resolution };
+    const ticks = computeTimeAxisTicks(frame.startHour, frame.endHour, frame.plotRight - frame.plotLeft);
+    const axisLabels = timelineAxisLabels(measure, ticks, frame, theme);
+    return { placement, frame: { ...frame, ticks, axisLabels }, resolution, measure };
   },
   paint(ctx, frame) {
     drawTimeline(ctx, {

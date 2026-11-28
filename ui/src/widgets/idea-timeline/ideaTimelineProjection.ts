@@ -17,6 +17,7 @@ export interface IdeaTimelineOptions {
 export const ideaTimelineProjection: TimelineProjection<IdeaTimelineOptions> = registerFamilyProjection<TimelineProjection<IdeaTimelineOptions>>({
   family: 'timeline',
   kind: 'idea-timeline',
+  playback: () => true,
 
   nextChange(readView) {
     return readView.panel<IdeaHistoryReply>('main')?.nextChange ?? Infinity;
@@ -56,7 +57,7 @@ export const ideaTimelineProjection: TimelineProjection<IdeaTimelineOptions> = r
         auditValue: `${group.label}|${subtitle}`,
       };
     });
-    return timelineModel({ ...base, lanes, unobserved: unobservedThrough(reply, hour), warnings: reply.warnings, nextChangeAt });
+    return timelineModel({ ...base, lanes, unobserved: unobservedThrough(reply, hour), incomplete: Boolean(reply.unrecorded), warnings: reply.warnings, nextChangeAt });
   },
 
   tooltip(model, hit, readView, opt) {

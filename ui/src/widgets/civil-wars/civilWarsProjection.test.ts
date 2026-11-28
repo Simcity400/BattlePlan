@@ -6,7 +6,7 @@ import { formatDateOnly } from '../../families/valueFormat.ts';
 import { datedIdentity } from '../../families/identity/dated.fixture.ts';
 import { assertQuietFrames, LANE_THEME } from '../../families/laneRuntime.fixture.ts';
 import { createLaneView } from '../../families/laneRuntime.ts';
-import { nextDayStart, timelineLane, type FamilyTimelineBinding } from '../../families/timeline/laneView.ts';
+import { timelineLane, type FamilyTimelineBinding } from '../../families/timeline/laneView.ts';
 import type { CivilWar, CivilWarSide, CivilWarsReply, HolderTag, HourSpan, SideExit } from '../../generated/dashboard';
 import {
   civilWarsDeclaration,
@@ -172,7 +172,7 @@ test('a civil wars reply holds nothing after its hour, proves up to nextChange, 
   assert.throws(() => validateCivilWarsReply(reply(10, [loop])), /malformed/);
 });
 
-test('a quiet stretch of played hours makes no extra civil-wars requests and paints at most once per day', () => {
+test('a quiet stretch reuses the civil-wars request and repeats no paints at the same hour', () => {
   const identity = datedIdentity({
     SPA: [{ from: 0, name: 'Nationalist Spain', colour: [216, 155, 68] }],
     SPR: [{ from: 0, name: 'Spain', colour: [143, 114, 199] }],
@@ -200,7 +200,7 @@ test('a quiet stretch of played hours makes no extra civil-wars requests and pai
   };
   const surface = { width: 720, height: 220, dpr: 1 };
   const nextWake = assertQuietFrames(() => createLaneView(timelineLane, () => {}), { label: 'civil-wars quiet', binding, hour: 400 }, 30, surface);
-  assert.equal(nextWake, nextDayStart(400));
+  assert.equal(nextWake, 400 + 1);
 
   for (let h = 400; h <= 450; h++) {
     assert.deepEqual(civilWarsProof(quietReply, [0, h], h), [400, 899]);

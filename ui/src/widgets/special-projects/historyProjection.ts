@@ -198,6 +198,7 @@ function repliesOf(readView: BoundedReadView, tags: readonly string[]): (Special
 export const specialProjectsHistoryProjection: TimelineProjection<SpecialProjectsHistoryOptions> = registerFamilyProjection<TimelineProjection<SpecialProjectsHistoryOptions>>({
   family: 'timeline',
   kind: 'special-projects',
+  playback: () => true,
 
   nextChange(readView, options) {
     const replies = repliesOf(readView, options.tags).filter((reply): reply is SpecialProjectsReply => reply !== undefined);

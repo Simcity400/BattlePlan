@@ -10,7 +10,7 @@ import { formatDateOnly } from '../../families/valueFormat.ts';
 import { datedIdentity } from '../../families/identity/dated.fixture.ts';
 import { assertQuietFrames, LANE_THEME } from '../../families/laneRuntime.fixture.ts';
 import { createLaneView } from '../../families/laneRuntime.ts';
-import { nextDayStart, timelineLane, type FamilyTimelineBinding } from '../../families/timeline/laneView.ts';
+import { timelineLane, type FamilyTimelineBinding } from '../../families/timeline/laneView.ts';
 import type { LeaderCareerReply, LeaderHourReply, LeaderRole } from '../../generated/dashboard';
 import {
   careerTimelineDeclaration,
@@ -197,7 +197,7 @@ test('general career timeline projects leader header KPIs, command bars, battle 
   ]);
 });
 
-test('leader career reply validates causality and paints once per day while quiet', () => {
+test('leader career reply validates causality and repeats no paints at the same hour', () => {
   const data = validateLeaderCareer(careerReply(AT, AT + 500));
   assert.throws(() => validateLeaderCareer({ ...data, nextChange: AT }), /malformed/);
 
@@ -220,7 +220,7 @@ test('leader career reply validates causality and paints once per day while quie
   };
   const surface = { width: 680, height: 360, dpr: 1 };
   const nextWake = assertQuietFrames(() => createLaneView(timelineLane, () => {}), { label: 'career-timeline quiet', binding, hour: AT }, 30, surface);
-  assert.equal(nextWake, nextDayStart(AT));
+  assert.equal(nextWake, AT + 1);
   assert.equal(careerTimelineDeclaration.kind, 'general-career');
 });
 

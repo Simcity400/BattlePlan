@@ -118,6 +118,7 @@ export interface TimelineModel {
   readonly outcomeWidth?: number;
   readonly summaryText?: string | null;
   readonly summaryPartial?: string | null;
+  readonly incomplete?: true;
   readonly empty?: string | null;
   readonly emptyKind?: 'empty' | 'unavailable';
   readonly warnings: readonly string[];

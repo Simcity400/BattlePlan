@@ -2,7 +2,7 @@ import { readableColour } from '../charts/palette.ts';
 import { datedPanel, datedRecord } from '../dashboard/follow/messages.fixture.ts';
 import type { Refusal } from '../dashboard/follow/page.ts';
 import { drawSplitBar } from '../draw/kit.ts';
-import { Lane, type Presented } from '../draw/lane.ts';
+import { Lane, type LaneHost, type Presented } from '../draw/lane.ts';
 import { parseColor } from '../shell/appearance/color.ts';
 import { DEFAULT_SEEDS, deriveColors } from '../shell/appearance/themes.ts';
 import { defaultArtFrame, readyArt } from './art/types.ts';
@@ -13,6 +13,8 @@ import { drawFamilyBars } from './bars/painter.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { registerFamilyProjection } from './registry.ts';
+import { timelineLane, type FamilyTimelineBinding } from './timeline/laneView.ts';
+import { timelineModel } from './timeline/helpers.ts';
 import { knownValue } from './value.ts';
 
 const colours = deriveColors(DEFAULT_SEEDS.dark);
@@ -23,23 +25,26 @@ const theme: FamilyTheme = {
   hatchEdge: colours.border, font: 'Segoe UI, sans-serif', fontSize: { small: 11, body: 12 }, lineWidth: 1, hatchSpacing: 6,
 };
 
-function rig(kind: string, dpr: number, values = [30, 150]) {
+function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'timeline' = 'bars') {
   let now = 1000;
   let serial = 0;
   let presented: Presented<ImageBitmap> | undefined;
   const queued: (() => void)[] = [];
-  const view = createLaneView(barsLane, () => {});
+  const served: Parameters<NonNullable<LaneHost<ImageBitmap>['served']>>[0][] = [];
+  const view = family === 'timeline' ? createLaneView(timelineLane, () => {}) : createLaneView(barsLane, () => {});
   const lane = new Lane<ImageBitmap>({
     lane: 0, lanes: 1, views: () => view, crop: async () => [], present: picture => { presented = picture; }, release() {},
+    served(reply) { if (family === 'timeline') served.push(reply); },
     fail: reason => { throw new Error(reason); }, later: draw => queued.push(draw), clock: () => now,
   });
   const canvas = new OffscreenCanvas(1, 1);
   lane.setLaneSurface(canvas, true);
   lane.follow(1, 'panel', 'p');
   lane.bindRoute(1, 1, 9, 1, 0);
-  lane.mount(1, [1], 'bars', {
-    family: 'bars', kind, view: 'main', options: {}, sources: { main: 1 }, scrollTop: 0, width: 481, height: 235, theme,
-  } satisfies FamilyBarsBinding);
+  const binding = { kind, view: 'main', options: {}, sources: { main: 1 }, scrollTop: 0, width: 481, height: 235, theme };
+  lane.mount(1, [1], family, family === 'timeline'
+    ? { ...binding, family, expanded: {}, pauseFlush: 0, selectedKey: null, focusedKey: null } satisfies FamilyTimelineBinding
+    : { ...binding, family } satisfies FamilyBarsBinding);
   lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width: 481, height: 235, dpr }] });
   const layout = (width = 490, scrollLeft = 0, slotX = 3) => lane.setLaneSlots({
     width, height: 250, dpr, scrollLeft, scrollTop: 0, clipPathFallback: false, surfaceColor: theme.surface, cornerRadius: 9,
@@ -55,13 +60,14 @@ function rig(kind: string, dpr: number, values = [30, 150]) {
   };
   const clock = (playing: boolean, position = 100, speed = playing ? 1 : 0) => lane.setClock({
     playing, speed, anchorPosition: position, anchorTimeMs: performance.timeOrigin + now, seek: 1, exactHour: Math.floor(position),
+    ...(family === 'timeline' ? { diagnostics: true } : {}),
   });
   const step = (elapsed = 200) => {
     now += elapsed;
     for (const draw of queued.splice(0)) draw();
   };
   return {
-    request, clock, step, layout,
+    request, clock, step, layout, served,
     pixels: (x = 0, y = 0, w = canvas.width, h = canvas.height) => canvas.getContext('2d')!.getImageData(x, y, w, h).data,
     later: () => lane.receive('panels', datedPanel(1, 104, 185)),
     revoke: () => lane.receive('panels', datedRecord(1, 101, 0, 'Withdrawn')),
@@ -334,3 +340,48 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
 (window as unknown as { checkReadoutClearance: typeof checkReadoutClearance }).checkReadoutClearance = checkReadoutClearance;
 (window as unknown as { checkSubpixelHatchTail: typeof checkSubpixelHatchTail }).checkSubpixelHatchTail = checkSubpixelHatchTail;
 (window as unknown as { checkStackedPairOutline: typeof checkStackedPairOutline }).checkStackedPairOutline = checkStackedPairOutline;
+
+async function checkTimelinePixels() {
+  const kind = 'timeline-pixel-settle';
+  registerFamilyProjection({
+    family: 'timeline', kind,
+    playback: () => true,
+    project(view) {
+      return timelineModel({
+        hour: view.hour, firstHour: 92, labelWidth: 120,
+        empty: view.refused('main'),
+        lanes: !view.panel('main') ? [] : [{
+          key: 'war', kind: 'item', label: 'War', auditValue: 'War',
+          spans: [{ id: 'war', firstHour: 96, lastHour: view.hour, color: theme.blue, open: true }],
+        }],
+      });
+    },
+  }, 'main');
+  const results = [];
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    const played = rig(kind, dpr, undefined, 'timeline');
+    const cold = rig(kind, dpr, undefined, 'timeline');
+    await played.request(100, 1);
+    played.clock(true);
+    await played.request(100, 1, true);
+    played.step(0);
+    await cold.request(100);
+    const exactFirst = changedBytes(played.pixels(), cold.pixels());
+    played.step(500);
+    const moving = changedBytes(played.pixels(), cold.pixels());
+    played.clock(false, 100.5);
+    await played.request(100);
+    played.step(0);
+    const paused = changedBytes(played.pixels(), cold.pixels());
+    played.clock(true, 100);
+    await played.request(100, 1, true);
+    played.step(1000);
+    await cold.request(101);
+    const exactLast = changedBytes(played.pixels(), cold.pixels());
+    const interpolated = played.served.some(sample => !sample.exact && sample.motionDiagnostics && sample.changed > 0);
+    results.push({ dpr, moving, paused, exactFirst, exactLast, interpolated });
+  }
+  return results;
+}
+
+(window as unknown as { checkTimelinePixels: typeof checkTimelinePixels }).checkTimelinePixels = checkTimelinePixels;

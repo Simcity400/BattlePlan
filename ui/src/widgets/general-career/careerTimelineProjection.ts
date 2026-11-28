@@ -215,6 +215,7 @@ function buildMeters(readView: BoundedReadView, hourReply: LeaderHourReply | und
 export const careerTimelineProjection: TimelineProjection<CareerTimelineOptions> = registerFamilyProjection<TimelineProjection<CareerTimelineOptions>>({
   family: 'timeline',
   kind: 'general-career',
+  playback: () => true,
 
   nextChange(readView) {
     return readView.panel<CareerPanel>('main')?.career?.nextChange ?? Infinity;
@@ -362,6 +363,7 @@ export const careerTimelineProjection: TimelineProjection<CareerTimelineOptions>
       ...(meters ? { meters } : {}),
       lanes,
       unobserved: gapsWithin(observed, opt.firstHour, hour),
+      incomplete: Boolean(hourReply.missing || career.missing || partial),
       warnings,
       notes,
       nextChangeAt: Math.min(replyChange, ...battleSpans.filter(span => span.open).map(span => (span.meta as BattleMonth).monthLast + 1)),

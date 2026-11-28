@@ -16,6 +16,16 @@ async function motionBrowser(url: string) {
   }
 }
 
+test('timeline playback matches both recorded endpoints and the paused picture at each device scale', async () => {
+  await withNativePage('timeline-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{ dpr: number; moving: number; paused: number; exactFirst: number; exactLast: number; interpolated: boolean }[]>('window.checkTimelinePixels()');
+    for (const { dpr, moving, paused, exactFirst, exactLast, interpolated } of results) {
+      assert.ok(interpolated && moving > 0, `no movement at DPR ${dpr}`);
+      assert.deepEqual([paused, exactFirst, exactLast], [0, 0, 0], `recorded pictures at DPR ${dpr}`);
+    }
+  });
+});
+
 test('bars settle to the same pixels as a cold draw after worker playback', async () => {
   await withNativePage('ordered-bars-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     for (const form of [true, 'target-markers', 'ordered-segments', 'share', 'two-sided']) {
