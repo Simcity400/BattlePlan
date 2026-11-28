@@ -1119,14 +1119,13 @@ impl<P: PlaybackProducts> MapSide<P> {
             return Ok(());
         }
         let _lap = replay_frame::cpu::scope("side.declare", Some("other"));
+        self.ready.fill(false);
+        self.recompose.fill(true);
         let Declaring { union: declared, reads, upstream, each } = declare(&self.entry, &mut self.layers, &view);
         if view.map_mode != self.view.map_mode {
             self.mode_settled.clear();
         }
         if view.perspective != self.view.perspective {
-            if let Some(at) = self.names.iter().position(|name| *name == "vision").filter(|&at| self.reads[at].is_ok()) {
-                (self.ready[at], self.recompose[at]) = (false, true);
-            }
             if let Some(overlay) = self.overlay.as_deref_mut() {
                 overlay.reset();
             }
