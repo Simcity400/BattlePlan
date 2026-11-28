@@ -764,6 +764,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     handed_viewer: Option<(viewer_foundation::perspective::Choice, u32)>,
     handed_resolved_viewer: Option<Option<u32>>,
     switched: Option<Instant>,
+    whole_next: bool,
     stepped: bool,
     #[cfg(any(test, feature = "test-support"))]
     settles_held: Arc<AtomicBool>,
@@ -923,6 +924,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             handed_viewer: None,
             handed_resolved_viewer: None,
             switched: None,
+            whole_next: false,
             stepped: false,
             #[cfg(any(test, feature = "test-support"))]
             settles_held: Arc::default(),
@@ -1124,13 +1126,17 @@ impl<P: PlaybackProducts> MapSide<P> {
         let Declaring { union: declared, reads, upstream, each } = declare(&self.entry, &mut self.layers, &view);
         if view.map_mode != self.view.map_mode {
             self.mode_settled.clear();
-            self.switched = Some(Instant::now());
+            self.whole_next = true;
         }
         if view.perspective != self.view.perspective {
+            if let Some(at) = self.names.iter().position(|name| *name == "vision").filter(|&at| self.reads[at].is_ok()) {
+                (self.ready[at], self.recompose[at]) = (false, true);
+            }
             if let Some(overlay) = self.overlay.as_deref_mut() {
                 overlay.reset();
             }
             self.switched = Some(Instant::now());
+            self.whole_next = true;
         }
         self.view = view;
         for (at, read) in reads.iter().enumerate() {
@@ -1256,7 +1262,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn frame_step(&mut self, head: Hour, settling: crate::layers::Settling, lay: bool, wait_compose: bool) -> io::Result<Frame> {
-        let settling = self.switched.map_or(settling, |_| crate::layers::Settling::Whole);
+        let settling = self.whole_next.then_some(crate::layers::Settling::Whole).unwrap_or(settling);
         self.frame += 1;
         (self.demand, self.landed) = (self.views.demand(), viewer_runtime::landed::count());
         self.vision.take_made();
@@ -1583,15 +1589,15 @@ impl<P: PlaybackProducts> MapSide<P> {
         frame.composing = self.composing || self.superseded;
         if !frame.composing {
             self.resets_shown = self.resets_taken;
-            self.view_shown.clone_from(&self.view);
             let resolved = self.viewer();
             if self.handed_resolved_viewer.is_some_and(|handed| handed != resolved) {
                 self.settle_all()?;
             }
             self.update_shown();
             if self.whole {
+                self.view_shown.clone_from(&self.view);
                 self.handed_resolved_viewer = Some(self.viewer());
-                self.switched = None;
+                self.whole_next = false;
             }
         }
         for ((part, shown), fresh) in frame.layers.iter_mut().zip(&self.shown).zip(&self.fresh) {
