@@ -762,6 +762,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     mode_settled: Vec<bool>,
     view_shown: View,
     handed_viewer: Option<(viewer_foundation::perspective::Choice, u32)>,
+    handed_resolved_viewer: Option<Option<u32>>,
     switched: Option<Instant>,
     stepped: bool,
     #[cfg(any(test, feature = "test-support"))]
@@ -920,6 +921,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             mode_settled: Vec::new(),
             view_shown: View::default(),
             handed_viewer: None,
+            handed_resolved_viewer: None,
             switched: None,
             stepped: false,
             #[cfg(any(test, feature = "test-support"))]
@@ -1119,11 +1121,10 @@ impl<P: PlaybackProducts> MapSide<P> {
             return Ok(());
         }
         let _lap = replay_frame::cpu::scope("side.declare", Some("other"));
-        self.ready.fill(false);
-        self.recompose.fill(true);
         let Declaring { union: declared, reads, upstream, each } = declare(&self.entry, &mut self.layers, &view);
         if view.map_mode != self.view.map_mode {
             self.mode_settled.clear();
+            self.switched = Some(Instant::now());
         }
         if view.perspective != self.view.perspective {
             if let Some(overlay) = self.overlay.as_deref_mut() {
@@ -1255,6 +1256,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn frame_step(&mut self, head: Hour, settling: crate::layers::Settling, lay: bool, wait_compose: bool) -> io::Result<Frame> {
+        let settling = self.switched.map_or(settling, |_| crate::layers::Settling::Whole);
         self.frame += 1;
         (self.demand, self.landed) = (self.views.demand(), viewer_runtime::landed::count());
         self.vision.take_made();
@@ -1582,7 +1584,15 @@ impl<P: PlaybackProducts> MapSide<P> {
         if !frame.composing {
             self.resets_shown = self.resets_taken;
             self.view_shown.clone_from(&self.view);
+            let resolved = self.viewer();
+            if self.handed_resolved_viewer.is_some_and(|handed| handed != resolved) {
+                self.settle_all()?;
+            }
             self.update_shown();
+            if self.whole {
+                self.handed_resolved_viewer = Some(self.viewer());
+                self.switched = None;
+            }
         }
         for ((part, shown), fresh) in frame.layers.iter_mut().zip(&self.shown).zip(&self.fresh) {
             (part.shown, part.reset_shown) = (*shown, *fresh);

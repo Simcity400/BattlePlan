@@ -1112,8 +1112,8 @@ impl Layer for Vision {
         Some(self.fold.retirement())
     }
 
-    fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        self.settle_dirty(mirrors, settling.waits())?;
+    fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> io::Result<()> {
+        self.settle_dirty(mirrors, true)?;
         [self.marked[1], self.marked[2]] = self.fold.marked();
         Ok(())
     }

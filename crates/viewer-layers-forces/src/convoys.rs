@@ -934,14 +934,6 @@ impl Convoys {
             (self.product, self.landed, self.product_for, self.product_hour) = (Arc::default(), None, None, None);
         }
         if self.vision.is_none() {
-            if !wait {
-                self.refused = None;
-                self.pending.clear();
-                self.stale = false;
-                (self.worker, self.in_flight, self.worker_bytes) = (None, 0, 0);
-                (self.product, self.landed, self.product_for, self.product_hour) = (Arc::default(), None, None, None);
-                return Ok(());
-            }
             self.refused = Some("The convoys layer is refused: it is given no vision of the viewing country yet".into());
             (self.pending, self.stale, self.since) = (Vec::new(), false, None);
             (self.worker, self.in_flight, self.worker_bytes) = (None, 0, 0);
