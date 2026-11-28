@@ -54,6 +54,7 @@ function firstSeen(pairs: readonly CipherPair[], side: 'owner' | 'target'): numb
 export const whoReadsWhomProjection: HeatMatrixProjection<DecryptionFilterOptions> = registerFamilyProjection({
   family: 'heat-matrix',
   kind: 'decryption',
+  playback: () => true,
   nextChange(readView, options): number {
     return decryptionNextChange(options.filter, readView.hour);
   },
@@ -86,10 +87,6 @@ export const whoReadsWhomProjection: HeatMatrixProjection<DecryptionFilterOption
     const targetsById = new Map(pairs.map(pair => [pair.target.id, pair.target]));
     const ownerIds = firstSeen(pairs, 'owner');
     const targetIds = firstSeen(pairs, 'target');
-    const rows = ownerIds.map(id => {
-      const held = byOwner.get(id)!;
-      return entity(held.country, ownerTotal(held.counts));
-    });
     const columns = targetIds.map(id => entity(country(targetsById.get(id)!)));
 
     const width = targetIds.length;
@@ -97,20 +94,23 @@ export const whoReadsWhomProjection: HeatMatrixProjection<DecryptionFilterOption
     const columnOf = new Map(targetIds.map((id, index) => [id, index]));
     const present = new Map<number, MatrixCell>();
     const byCell = new Map<number, CipherPair>();
+    const incompleteOwners = new Set<number>();
     for (const pair of pairs) {
       if (pair.owner.id === pair.target.id) continue;
       const owner = byOwner.get(pair.owner.id)!.country;
       const at = rowOf.get(pair.owner.id)! * width + columnOf.get(pair.target.id)!;
       byCell.set(at, pair);
-      const color = owner.colour ?? '';
+      const paint = owner.colour ? { color: owner.colour } : {};
       if (pair.status === 'broken') {
+        if (pair.thresholdRaw === null) incompleteOwners.add(pair.owner.id);
         const date = brokenText(pair.brokenAt) ?? 'Date not recorded';
-        present.set(at, { kind: 'value', mark: 'square', color, audit: `${pairKey(pair)}|broken|${date}`, selectable: true });
+        present.set(at, { kind: 'value', mark: 'square', ...paint, audit: `${pairKey(pair)}|broken|${date}`, selectable: true });
         continue;
       }
       const numbers = pair.thresholdRaw === null ? undefined : readCipherNumbers(live, pair, false);
       const percent = numbers ? percentOf(pair, numbers) : null;
       if (percent === null) {
+        incompleteOwners.add(pair.owner.id);
         const reason = pair.thresholdUnknown ?? (numbers?.missing || 'Progress not recorded');
         present.set(at, { kind: 'missing', reason, audit: `${pairKey(pair)}|not-recorded`, selectable: true });
       } else {
@@ -118,18 +118,25 @@ export const whoReadsWhomProjection: HeatMatrixProjection<DecryptionFilterOption
           kind: 'value',
           mark: 'ring',
           fraction: percent / 100,
-          color,
+          scale: pair.thresholdRaw ?? undefined,
+          ...paint,
           audit: `${pairKey(pair)}|${formatProgress(percent / 100)}`,
           selectable: true,
         });
       }
     }
+    const rows = ownerIds.map(id => {
+      const held = byOwner.get(id)!;
+      const row = entity(held.country, ownerTotal(held.counts));
+      return incompleteOwners.has(id) ? { ...row, partial: true as const } : row;
+    });
     return {
       hour: readView.hour,
       corner: 'Reads',
       rows,
       columns,
       cells: { present, absent: NO_ATTEMPT, self: SELF },
+      ...(reply.attemptsUnknown ? { partial: true } : {}),
       tooltip: (_row, _column, _cell, r, c) => {
         const pair = byCell.get(r * width + c);
         if (!pair) return null;

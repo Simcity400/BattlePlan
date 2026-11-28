@@ -2170,7 +2170,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
 
   private pausePlayback() {
     for (const widget of this.widgets.values()) {
-      if (widget.view === 'bars' && widget.binding.pin === null && this.isDirectTarget(widget.id)
+      if (widget.binding.pin === null && this.isDirectTarget(widget.id)
         && this.host.views(widget.view).playbackEligible?.(widget.id, widget.model)) this.pausedBars.add(widget.id);
     }
   }

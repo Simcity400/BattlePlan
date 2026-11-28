@@ -219,6 +219,7 @@ export interface IdentityResult {
   readonly kind: EntityKind;
   readonly key: string;
   readonly holder: FieldStatus<string>;
+  readonly countryHolderKey?: string;
   readonly tag?: FieldStatus<string>;
   readonly name: FieldStatus<string>;
   readonly colour?: FieldStatus<string>;

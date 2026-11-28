@@ -325,7 +325,7 @@ const PLACED: readonly Placed[] = [
   { id: 'card', family: 'card', adapter: cardHostAdapter, declaration: fixed('card'), hour: focusHour, panel: nationalFocusProjection.project(panel(focusHour, focusReply), {}) },
   { id: 'flow', family: 'flow', adapter: flowHostAdapter, declaration: fixed('flow'), hour: flowHour, panel: tradeFlowProjection.project(panel(flowHour, flowReply), {}) },
   { id: 'heat-lanes', family: 'heat-lanes', adapter: heatLanesHostAdapter, declaration: fixed('heat-lanes'), hour: lanesModel.hour, panel: lanesModel },
-  { id: 'heat-matrix', family: 'heat-matrix', adapter: heatMatrixHostAdapter, declaration: fixed('heat-matrix'), hour: matrixModel.hour, panel: matrixModel },
+  { id: 'heat-matrix', family: 'heat-matrix', adapter: heatMatrixHostAdapter, declaration: fixed('heat-matrix', { playback: () => true }), hour: matrixModel.hour, panel: matrixModel },
   { id: 'meters', family: 'meters', adapter: meterHostAdapter, declaration: fixed('meters'), hour: masteryHour, panel: doctrineMasteryProjection.project(panel(masteryHour, masteryReply, masteryLive), { folders: [], countryName: 'Germany' }) },
   { id: 'table', family: 'table', adapter: tableHostAdapter, declaration: registerFamilyProjection(tableProjection), hour: tableHour, panel: { rows: tableRows }, settings: tableSettings },
   { id: 'time-chart', family: 'time-chart', adapter: timeChartHostAdapter, declaration: fixed('time-chart', { variant: 'line', joinMode: 'join', measureTitle: 'Political power' }), hour: chartHour, panel: chartModel, extent: [H1936, chartHour] },
@@ -342,7 +342,7 @@ let playbackLayoutReads = 0;
 const boundingRect = Element.prototype.getBoundingClientRect;
 Element.prototype.getBoundingClientRect = function () { layoutReads++; return boundingRect.call(this); };
 
-interface Look { readonly layout: Layout; readonly width: number; readonly zoom: Readonly<Record<string, number>>; readonly motionAt?: number }
+interface Look { readonly layout: Layout; readonly width: number; readonly zoom: Readonly<Record<string, number>>; readonly motionAt?: number; readonly followMatrix?: boolean }
 const START_LAYOUT: Layout = PLACED.map((item, at) => ({ i: item.id, x: (at % 3) * 4, y: Math.floor(at / 3) * 8, w: 4, h: 8 }));
 let setLook: (look: Look) => void = () => {};
 let look: Look = { layout: START_LAYOUT, width: 0, zoom: {} };
@@ -362,7 +362,8 @@ function Dashboard() {
             <div className="dash-widget-scaled" style={{ zoom: state.zoom[item.id] ?? 1 }}>
               <FollowedWidgetKey.Provider value={item.id}>
                 <FamilyHost adapter={item.adapter} declaration={item.declaration} view="default" options={OPTIONS} label={item.id} subject={item.id} widget={widgetOf(item.id)}
-                  runtime={runtime} active subscriptions={NO_SUBSCRIPTIONS} staticSources={statics.get(item.id)!} offset={state.motionAt === undefined ? 0 : item.hour - 1000} pin={state.motionAt === undefined ? item.hour : null} bounds={BOUNDS}
+                  runtime={runtime} active subscriptions={NO_SUBSCRIPTIONS} staticSources={statics.get(item.id)!} offset={state.motionAt === undefined ? 0 : item.hour - 1000}
+                  pin={state.motionAt === undefined && !(item.family === 'heat-matrix' && state.followMatrix) ? item.hour : null} bounds={BOUNDS}
                   {...(item.family === 'table' ? { chrome: TableChrome as React.ComponentType<any> } : {})}
                   {...(item.extent ? { extent: item.extent } : {})} {...(item.settings ? { settings: item.settings } : {})} />
               </FollowedWidgetKey.Provider>
@@ -651,6 +652,23 @@ const api = {
     return { ...await settle(20_000), dpr: devicePixelRatio };
   },
   settle,
+  async pausedMatrixUnavailable() {
+    const hour = matrixModel.hour;
+    const model: HeatMatrixModel = {
+      hour, rows: [], columns: [], cells: { present: new Map(), absent: { kind: 'empty' } },
+      emptyKind: 'unavailable', empty: 'Trade was not recorded at this date.', emptyDetail: 'Daily deliveries were not read.',
+    };
+    statics.set('heat-matrix', { stamp: {}, hour, proof: [hour, hour], follows: true, panels: { main: model } });
+    clock.seek(hour);
+    setLook({ ...look, followMatrix: true });
+    await settle();
+    const state = document.querySelector('[data-widget="heat-matrix"] [data-state="unavailable"]');
+    return {
+      paused: !clock.getSnapshot().playing,
+      message: state?.querySelector('.widget-state-title')?.textContent,
+      detail: state?.querySelector('.widget-state-detail')?.textContent,
+    };
+  },
   placements,
   motionFrames: () => Object.fromEntries(motionFrames),
   async costFrames() {

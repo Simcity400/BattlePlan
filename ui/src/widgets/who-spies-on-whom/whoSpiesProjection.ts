@@ -133,14 +133,18 @@ export function projectOperativeMatrix(readView: BoundedReadView, options?: Oper
     activeColumns = keptColumns;
   }
 
+  const readHour = reply.readHour ?? hour;
   const axes = new Map<number, MatrixAxisEntity>();
   const entity = (index: number): MatrixAxisEntity => {
     const held = axes.get(index);
     if (held) return held;
     const country = reply.countries[index]!;
     const shown = resolveEntityFromReadView(readView, 'country', country.tag, hour, country.tag);
+    const holderAtReading = readHour === hour ? shown.countryHolderKey
+      : readHour < hour ? readView.who('country', country.tag, readHour).countryHolderKey : undefined;
     const made: MatrixAxisEntity = {
       id: country.tag,
+      holder: shown.countryHolderKey === holderAtReading ? holderAtReading ?? null : null,
       label: shown.label,
       shortLabel: country.tag,
       tag: country.tag,
@@ -152,7 +156,9 @@ export function projectOperativeMatrix(readView: BoundedReadView, options?: Oper
     return made;
   };
   const hasUnknownTarget = activeRows.some(row => row.unknownTarget.length > 0);
-  const rows = activeRows.map(row => entity(row.country));
+  const rows = activeRows.map(row => row.missing !== null || row.capacity.kind === 'missing' || row.unknownTarget.length
+    ? { ...entity(row.country), partial: true as const }
+    : entity(row.country));
   const columns = activeColumns.map(entity);
   const unknownColIndex = hasUnknownTarget ? columns.length : -1;
   if (hasUnknownTarget) {
@@ -168,7 +174,6 @@ export function projectOperativeMatrix(readView: BoundedReadView, options?: Oper
   for (const cell of activeCells) byPair.set(cell.row * width + cell.column, cell);
   const most = Math.max(1, mostRaw);
   const hasMissing = hasUnknownTarget || activeRows.some(row => row.missing !== null || row.capacity.kind === 'missing');
-  const readHour = reply.readHour ?? hour;
 
   const present = new Map<number, MatrixCell>();
   for (const [at, found] of byPair) {
@@ -230,6 +235,7 @@ export function projectOperativeMatrix(readView: BoundedReadView, options?: Oper
     cells,
     shape: 'wide',
     ramp: 'accent',
+    scale: [mostRaw, largestMaximum],
     corner: 'Spy ↓ · target →',
     margin: { header: 'Active / maximum', cell: margin },
     legend: {
@@ -269,6 +275,7 @@ export function projectOperativeMatrix(readView: BoundedReadView, options?: Oper
 export const operativeMatrixProjection: HeatMatrixProjection<OperativeMatrixOptions> = {
   kind: 'who-spies-on-whom',
   family: 'heat-matrix',
+  playback: () => true,
   project: (readView, options) => projectOperativeMatrix(readView, options),
   nextChange: (readView, options) => nextDatedMembershipChange(options, readView.hour),
 };

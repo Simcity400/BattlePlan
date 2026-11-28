@@ -18,4 +18,6 @@ Share bars interpolate the painted bounds of each segment and the hatched remain
 
 Two-sided bars interpolate the left and right painted widths from successive proven readings. This includes split-sides and stacked-pair layouts. Each present half moves independently when the opposite half is empty at both readings. A half appearing or disappearing, an unproven value, a sign transition in the recorded value, a changed side structure, or a layout change cuts to the recorded picture. War contribution checks the sign of each country's recorded amount. Side values and readouts remain recorded while their positions follow the interpolated widths.
 
+Heat matrix cells blend their recorded paint colours and ring geometry between two proven readings. Cell text, labels, legends and tooltips remain at the recorded hour. Changes to axis membership or order, layout, legend or scale cut to the recorded picture. Within a stable matrix, a partial row or a change to cell membership or mark holds that row. A matrix without a proven successor holds its last recorded picture.
+
 [Axis values](../../ui/src/charts/valueAxis.ts)
