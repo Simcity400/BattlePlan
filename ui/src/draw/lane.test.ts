@@ -262,6 +262,23 @@ test('playing past its confirmed hour, a time-dependent widget shows its newest 
   assert.equal(page.view(1).fields?.first, 30, 'with no newer data the newest known picture stays');
 });
 
+test('playing installs the newest proven picture when its coverage is behind the clock', async () => {
+  const probe: LaneView = {
+    paint: ({ hour, pictures }): Painted => {
+      const through = pictures[0]!.c;
+      if (hour > through) return { surfaces: [], fields: {}, motion: false, waiting: true };
+      return { surfaces: [], fields: { first: { value: pictures[0]!.h, content: String(pictures[0]!.h) } }, motion: false };
+    },
+  };
+  const { page, lane, mount, step } = rig({ probe });
+  mount(1, [{ id: 3, channel: 'panel' }], 'probe');
+  lane.bindRoute(3, ROUTE, NATIVE);
+  lane.receive('panels', panels([{ id: 3, hour: 10, kind: 'data', stepped: true, data: { hour: 10 } }]));
+  await step(20, { playing: true, speed: 1440, step: 24 });
+  assert.equal(page.view(1).mode, 'picture');
+  assert.equal(page.view(1).fields?.first, 10);
+});
+
 test('a statically dated time chart repaints at the newest hour its supply covers while playing, though its next change lies past that hour', async () => {
   const probe: LaneView = {
     next: (_scene, hour) => hour + 1,

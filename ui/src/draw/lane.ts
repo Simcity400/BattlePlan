@@ -2214,7 +2214,10 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     let picture = this.playbackPicture(widget, hour);
     while (picture && !picture.proven) {
       const start = renderer.unavailableFrom(picture);
-      if (start === undefined) break;
+      if (start === undefined) {
+        const proven = this.playbackPicture(widget, picture.through);
+        return proven?.proven ? proven : picture;
+      }
       picture = this.playbackPicture(widget, hour, start - 1);
     }
     return picture;
@@ -2652,7 +2655,8 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     if (!selected && request.speed > 0 && this.restorePlayback(widget, request)
       && this.host.views(widget.view).playbackEligible?.(widget.id, widget.model)) {
       const hour = Math.floor(this.livePlaybackPosition(widget, request));
-      const live = hour === this.targetOf(widget, request.now) ? null : this.playbackPicture(widget, hour);
+      const live = hour === this.targetOf(widget, request.now) ? null
+        : widget.playback ? this.recordedPlayback(widget, hour, widget.playback.renderer) : this.playbackPicture(widget, hour);
       if (live) {
         this.paintKeptDirect(widget, request, now, this.selectionOfPlayback(live, hour), true);
         return;
@@ -2955,6 +2959,14 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       const refresh = widget.playback !== undefined && widget.motion;
       const route = this.routeOf(widget);
       let selected = this.select(widget, target);
+      if (selected && widget.subs.length && request.speed > 0 && selected.c < target) {
+        const through = selected.c;
+        const cut = widget.subs.some(id => {
+          const latest = this.facts.select(id, target);
+          return latest !== null && latest.h > through && !isRecordedReading(latest);
+        });
+        if (!cut) selected = this.select(widget, through) ?? selected;
+      }
       if (selected && target > selected.c && widget.playback && this.ownsPlayback(widget, request.seek, request.speed > 0)) {
         const { renderer } = widget.playback;
         const expired = { pictures: selected.pictures, from: selected.h, hour: selected.c, through: selected.c, proven: false };

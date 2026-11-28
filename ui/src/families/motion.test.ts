@@ -458,7 +458,8 @@ describe('Ordered bar playback', () => {
     const trace = f.served.filter(frame => frame.motionDiagnostics);
     assert.equal(trace.length, 7);
     assert.equal(trace.reduce((count, frame) => count + frame.changed, 0), 0);
-    assert.equal(trace.reduce((count, frame) => count + (frame.motionDiagnostics?.skipped.unproven ?? 0), 0), 6);
+    assert.equal(trace.reduce((count, frame) => count + (frame.motionDiagnostics?.skipped.unproven ?? 0), 0), 0);
+    assert.equal(trace.reduce((count, frame) => count + frame.motionDiagnostics!.recorded, 0), 7);
   }));
 
   it('does not restore pixels after a refusal of a metadata-only entry', async () => withLane(async f => {
@@ -1453,7 +1454,8 @@ describe('Ordered bar playback', () => {
     f.canvas.clearOps();
     f.tick(0);
     assert.equal(f.barWidth(), exact);
-    assert.equal(f.served.at(-1)?.motionDiagnostics?.skipped.unproven, 1);
+    assert.equal(f.served.at(-1)?.motionDiagnostics?.skipped.unproven, undefined);
+    assert.equal(f.served.at(-1)?.motionDiagnostics?.recorded, 1);
     f.record(124, { value: 90 }, 2);
     f.clock(122.5, 1, 2, true);
     f.canvas.clearOps();

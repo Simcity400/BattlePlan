@@ -592,7 +592,6 @@ export class Page<B extends Bitmap = Bitmap> {
     if (shown && shown.binding === entry.binding && entry.id < shown.id) return 'superseded';
     if (at < entry.lo) return 'early';
     const c = this.effectiveC(widget, entry);
-    if (this.playing && entry.playbackUnavailable && at > Math.min(c, entry.hi)) return 'uncovered';
     if (at > entry.hi && (!this.playing || (shown && shown.binding === entry.binding && shown.lo >= entry.lo))) return 'superseded';
     if (!shown && Object.values(entry.fields).some(value => value === SAME)) return 'kept content';
     if (entry.mode === 'refused' && !this.playing && shown && at > c && !sameContent(entry.content, widget.content)) return 'uncovered';
