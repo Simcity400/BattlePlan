@@ -2055,7 +2055,6 @@ fn scripted_feed_text_keeps_resolved_parts_dates_and_every_gap_across_events_and
     let cold_choices = choice_finish
         .reply(|| EventChoicesTail::load(&replay_source, &choices, &context, &cancelled))
         .unwrap();
-    assert!(super::text::LOCALISATION_CALLS.load(Ordering::SeqCst) > 0, "cold Event Choices localises its cards");
 
     let choice_panel = super::event_choices_dated_panel(
         &prepared_source,

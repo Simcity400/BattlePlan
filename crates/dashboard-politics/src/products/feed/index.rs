@@ -153,7 +153,7 @@ fn presented_key(event: &FeedEvent, effects: bool) -> (u64, u64, i32, bool) {
 }
 
 impl Scanned {
-    pub(super) fn presentation_points(&self, choices: &Index<Item>, from: Option<i32>, limit: usize) -> Vec<Locator> {
+    pub(super) fn presentation_points(&self, choices: &Index<Item>, from: Option<i32>) -> Vec<Locator> {
         let mut points = Vec::new();
         for at in 0..choices.len() as u32 {
             let Item::Log { head, edges, .. } = &choices.get(at).payload else { continue };
@@ -165,7 +165,6 @@ impl Scanned {
         }
         points.sort_unstable();
         points.dedup();
-        points.truncate(limit);
         points
     }
 

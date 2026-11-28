@@ -108,7 +108,7 @@ impl Warming {
         let query = dashboard_base::queries::query(source, branch)?;
         let cancelled = AtomicBool::new(false);
         let choices = index::choices_for(source, &query, branch, Some(catalogue), &cancelled)?;
-        let points = scanned.presentation_points(&choices, self.hour, 512);
+        let points = scanned.presentation_points(&choices, self.hour);
         if points.is_empty() { return Ok(()); }
         let events = index::read_events(&query, &points)?;
         let names = Names::new(&query.holders);
