@@ -1343,7 +1343,7 @@ fn cards_dated_panel_with_arc<P: Product<Params = ScriptTailParams>>(list: List,
             None
         }
     } else { None };
-    let preparation = presentation.or(reserved);
+    let preparation = prepared.content.is_ok().then(|| presentation.or(reserved)).flatten();
     let owned = Owned::of(&query, source.replay());
     let followed = FollowedCards {
         events: Mutex::default(),
