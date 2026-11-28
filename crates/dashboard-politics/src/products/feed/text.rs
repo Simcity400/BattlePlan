@@ -19,6 +19,8 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex, PoisonError},
 };
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) const NAMING: [TableId; 9] = [
     TableId::Countries,
@@ -551,6 +553,8 @@ struct Art<'a, 'q> {
 
 impl Art<'_, '_> {
     fn localised(&self, token: &str, key: &str) -> Option<String> {
+        #[cfg(test)]
+        LOCALISATION_CALLS.fetch_add(1, Ordering::Relaxed);
         let load = || self.catalogue.localised(key, catalogue::View::Plain);
         self.index.map_or_else(load, |index| remember(&index.localisation, (token.to_owned(), key.to_owned()), || load().map(Arc::from)).map(|text| text.to_string()))
     }
@@ -581,6 +585,9 @@ impl Art<'_, '_> {
         drawn.get().clone()
     }
 }
+
+#[cfg(test)]
+pub(super) static LOCALISATION_CALLS: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn kept_naming(source: &dashboard_base::Source) -> Arc<Mutex<KeptNaming>> {
     source.state::<KeptNaming>()
@@ -616,6 +623,10 @@ impl<'q> Presenter<'q> {
     pub(super) fn with_assets(self, assets: Option<&'q super::assets::Warming>) -> Self {
         let assets = assets.filter(|assets| self.catalogue.is_some_and(|catalogue| assets.matches(catalogue)));
         Self { assets, ..self }
+    }
+
+    pub(super) fn prepared_row(&self, event: &FeedEvent) -> Option<super::index::HeldRow> {
+        self.assets.and_then(|assets| assets.row(event, self.effects))
     }
 
     pub fn without_effects(self) -> Self {

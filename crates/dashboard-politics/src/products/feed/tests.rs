@@ -1777,7 +1777,7 @@ fn a_listed_row_leaves_unexpanded_text_reasons_and_unshown_states_to_the_opened_
 
 #[test]
 fn scripted_feed_text_keeps_resolved_parts_dates_and_every_gap_across_events_and_decisions() {
-    use super::{EventFeedCategory, EventFeedGapField, EventFeedTail, EventFeedTailParams};
+    use super::{EventChoicesTail, EventFeedCategory, EventFeedGapField, EventFeedTail, EventFeedTailParams, ScriptTailParams};
     use dashboard_base::{
         products::{Finish, LoadContext, Product},
         test_fixtures::{source, visual_mods::{Machine, RED, png}},
@@ -1788,7 +1788,7 @@ fn scripted_feed_text_keeps_resolved_parts_dates_and_every_gap_across_events_and
         rows::{CountryAppearanceRow, CountryLinkRow, CountryRow, PoliticalPartyRow, PoliticsRow, Recorded, TableRows},
     };
     use replay_frame::frame::TableView;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     let machine = Machine::new("feed_scripted_gaps");
     machine.write("common/defines/fixture.lua", b"NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23}}");
@@ -2034,6 +2034,41 @@ fn scripted_feed_text_keeps_resolved_parts_dates_and_every_gap_across_events_and
     let followed = followed.value.as_ref().as_ref().unwrap();
     assert_eq!(counts(), (0, 0), "prepared step");
     assert_eq!(*followed, serde_json::to_value(&listed).unwrap());
+
+    let choices = ScriptTailParams {
+        branch_id: "1".into(),
+        hour: Some(hour),
+        from: None,
+        to: None,
+        countries: None,
+        group: None,
+        search: None,
+        row: None,
+        sort: None,
+        offset: None,
+        limit: 64,
+        events: None,
+        statuses: None,
+    };
+    let choice_finish = Finish::new(&replay_source, &context, true);
+    super::text::LOCALISATION_CALLS.store(0, Ordering::SeqCst);
+    let cold_choices = choice_finish
+        .reply(|| EventChoicesTail::load(&replay_source, &choices, &context, &cancelled))
+        .unwrap();
+    assert!(super::text::LOCALISATION_CALLS.load(Ordering::SeqCst) > 0, "cold Event Choices localises its cards");
+
+    let choice_panel = super::event_choices_dated_panel(
+        &prepared_source,
+        &prepared_load,
+        &serde_json::json!({ "panel": "event-choices-tail", "branchId": "1", "limit": 64 }),
+    )
+    .unwrap();
+    let prepared_assets = super::assets::held(&prepared_source, 1, &prepared_load).unwrap();
+    super::assets::wait_presentations(&prepared_assets).unwrap();
+    super::text::LOCALISATION_CALLS.store(0, Ordering::SeqCst);
+    let followed_choices = (choice_panel.exact().unwrap().advance)(hour, true, &cancelled, None);
+    assert_eq!(super::text::LOCALISATION_CALLS.load(Ordering::SeqCst), 0, "prepared Event Choices does no step-thread localisation");
+    assert_eq!(*followed_choices.value, Ok(serde_json::to_value(&cold_choices).unwrap()));
     let ev_listed = event_item(&listed, "native:1:1");
     assert_eq!(ev_listed.name.as_deref(), Some(format!("Synthland summit of 1939: {SCRIPTED_GAP} and {SCRIPTED_GAP}").as_str()));
     assert_eq!(ev_listed.gaps.len(), 2, "listed row keeps both title gaps");

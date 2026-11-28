@@ -153,6 +153,22 @@ fn presented_key(event: &FeedEvent, effects: bool) -> (u64, u64, i32, bool) {
 }
 
 impl Scanned {
+    pub(super) fn presentation_points(&self, choices: &Index<Item>, from: Option<i32>, limit: usize) -> Vec<Locator> {
+        let mut points = Vec::new();
+        for at in 0..choices.len() as u32 {
+            let Item::Log { head, edges, .. } = &choices.get(at).payload else { continue };
+            if from.is_some_and(|hour| head.hour < hour && edges.iter().all(|edge| edge.hour < hour)) {
+                continue;
+            }
+            points.push(*head);
+            points.extend(edges.iter().copied());
+        }
+        points.sort_unstable();
+        points.dedup();
+        points.truncate(limit);
+        points
+    }
+
     pub(super) fn place_points(&self) -> impl Iterator<Item = PlacePoint> + '_ {
         self.places.iter().copied()
     }

@@ -507,6 +507,11 @@ fn present_rows(query: &Query<'_>, scanned: &index::Scanned, events: &[&FeedEven
     let mut order: Vec<usize> = (0..events.len()).collect();
     order.sort_by_key(|&at| events[at].hour);
     let (request, mut held) = scanned.held_rows(presenter.content(), presenter.effects(), events);
+    for (at, event) in events.iter().enumerate() {
+        if let Some(prepared) = presenter.prepared_row(event) {
+            held[at] = Some(prepared);
+        }
+    }
     let mut made = Vec::new();
     for &at in &order {
         dashboard_text::metadata::check_cancel(cancelled)?;
