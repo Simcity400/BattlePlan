@@ -7,7 +7,9 @@ import { parseColor } from '../shell/appearance/color.ts';
 import { DEFAULT_SEEDS, deriveColors } from '../shell/appearance/themes.ts';
 import { defaultArtFrame, readyArt } from './art/types.ts';
 import { barsLane, type FamilyBarsBinding } from './bars/laneView.ts';
+import { layoutFamilyBars } from './bars/layout.ts';
 import type { BarsModel } from './bars/model.ts';
+import { drawFamilyBars } from './bars/painter.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { registerFamilyProjection } from './registry.ts';
@@ -89,6 +91,36 @@ function checkSubpixelHatchTail() {
     ], { ...theme, hatch: '#fff', hatchEdge: '#fff' }, moving ? { widths: [7.75, 0.25] } : undefined);
     return { dpr, moving, inside: changedBytes(background, column(firstOutside - 1)), outside: changedBytes(background, column(firstOutside)) };
   }));
+}
+
+function checkStackedPairOutline() {
+  const model: BarsModel = {
+    form: 'two-sided', twoSidedLayout: 'stacked-pair', hour: 100,
+    rows: [{
+      kind: 'data', key: 'fixture', label: knownValue('Fixture'),
+      left: { value: { value: knownValue(0) }, numeric: 0 },
+    }],
+  };
+  const layout = layoutFamilyBars(model, 490, 60, theme);
+  return [1, 1.25, 1.5, 2].map(dpr => {
+    const canvas = new OffscreenCanvas(Math.ceil(layout.width * dpr), Math.ceil(layout.height * dpr));
+    const ctx = canvas.getContext('2d')!;
+    ctx.scale(dpr, dpr);
+    const render = (leftWidth?: number) => drawFamilyBars(ctx, {
+      model, layout, theme, scrollTop: 0, now: 0, glideDuration: 0,
+      easedValues: leftWidth === undefined ? undefined : new Map([['fixture', { leftWidth }]]),
+    });
+    const first = Math.floor(layout.plotLeft * dpr);
+    const edge = Math.ceil((layout.plotLeft + 1) * dpr);
+    const inside = () => ctx.getImageData(first, 0, edge - first, canvas.height).data;
+    const outside = () => ctx.getImageData(edge, 0, 4, canvas.height).data;
+    render();
+    const empty = inside(), background = outside();
+    render(0);
+    const zero = changedBytes(empty, inside()) + changedBytes(background, outside());
+    render(1);
+    return { dpr, zero, inside: changedBytes(empty, inside()), outside: changedBytes(background, outside()) };
+  });
 }
 
 async function checkReadoutClearance() {
@@ -301,3 +333,4 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
 (window as unknown as { checkSettledPixels: typeof checkSettledPixels }).checkSettledPixels = checkSettledPixels;
 (window as unknown as { checkReadoutClearance: typeof checkReadoutClearance }).checkReadoutClearance = checkReadoutClearance;
 (window as unknown as { checkSubpixelHatchTail: typeof checkSubpixelHatchTail }).checkSubpixelHatchTail = checkSubpixelHatchTail;
+(window as unknown as { checkStackedPairOutline: typeof checkStackedPairOutline }).checkStackedPairOutline = checkStackedPairOutline;

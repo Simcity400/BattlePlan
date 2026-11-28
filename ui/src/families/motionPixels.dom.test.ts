@@ -71,6 +71,17 @@ test('an ordered split confines a subpixel hatched tail to its painted edge', as
   });
 });
 
+test('a stacked-pair outline stays inside its interpolated width', async () => {
+  await withNativePage('stacked-pair-outline', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const samples = await page.evaluate<{ dpr: number; zero: number; inside: number; outside: number }[]>('window.checkStackedPairOutline()');
+    for (const { dpr, zero, inside, outside } of samples) {
+      assert.equal(zero, 0, `zero width at DPR ${dpr}`);
+      assert.ok(inside > 0, `one-pixel outline at DPR ${dpr}`);
+      assert.equal(outside, 0, `beyond the outline at DPR ${dpr}`);
+    }
+  });
+});
+
 test('the shared host shows a proven refusal and reveals the held recorded bar after it expires', async () => {
   await withNativePage('ordered-bars-host-refusal', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
     const cdp = await motionBrowser(page.page);
