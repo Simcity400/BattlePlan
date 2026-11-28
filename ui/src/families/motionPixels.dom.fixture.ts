@@ -13,6 +13,9 @@ import { drawFamilyBars } from './bars/painter.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { registerFamilyProjection } from './registry.ts';
+import type { TimeChartBinding } from './time-chart/declaration.ts';
+import { timeChartLane } from './time-chart/laneView.ts';
+import type { TimeChartModel } from './time-chart/model.ts';
 import { knownValue } from './value.ts';
 
 const colours = deriveColors(DEFAULT_SEEDS.dark);
@@ -23,12 +26,12 @@ const theme: FamilyTheme = {
   hatchEdge: colours.border, font: 'Segoe UI, sans-serif', fontSize: { small: 11, body: 12 }, lineWidth: 1, hatchSpacing: 6,
 };
 
-function rig(kind: string, dpr: number, values = [30, 150]) {
+function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'time-chart' = 'bars') {
   let now = 1000;
   let serial = 0;
   let presented: Presented<ImageBitmap> | undefined;
   const queued: (() => void)[] = [];
-  const view = createLaneView(barsLane, () => {});
+  const view = family === 'bars' ? createLaneView(barsLane, () => {}) : createLaneView(timeChartLane, () => {});
   const lane = new Lane<ImageBitmap>({
     lane: 0, lanes: 1, views: () => view, crop: async () => [], present: picture => { presented = picture; }, release() {},
     fail: reason => { throw new Error(reason); }, later: draw => queued.push(draw), clock: () => now,
@@ -37,9 +40,10 @@ function rig(kind: string, dpr: number, values = [30, 150]) {
   lane.setLaneSurface(canvas, true);
   lane.follow(1, 'panel', 'p');
   lane.bindRoute(1, 1, 9, 1, 0);
-  lane.mount(1, [1], 'bars', {
-    family: 'bars', kind, view: 'main', options: {}, sources: { main: 1 }, scrollTop: 0, width: 481, height: 235, theme,
-  } satisfies FamilyBarsBinding);
+  const binding = { kind, view: 'main', options: {}, sources: { main: 1 }, scrollTop: 0, width: 481, height: 235, theme };
+  lane.mount(1, [1], family, family === 'bars'
+    ? { ...binding, family } satisfies FamilyBarsBinding
+    : { ...binding, family, extent: [0, 200] } satisfies TimeChartBinding);
   lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width: 481, height: 235, dpr }] });
   const layout = (width = 490, scrollLeft = 0, slotX = 3) => lane.setLaneSlots({
     width, height: 250, dpr, scrollLeft, scrollTop: 0, clipPathFallback: false, surfaceColor: theme.surface, cornerRadius: 9,
@@ -334,3 +338,47 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
 (window as unknown as { checkReadoutClearance: typeof checkReadoutClearance }).checkReadoutClearance = checkReadoutClearance;
 (window as unknown as { checkSubpixelHatchTail: typeof checkSubpixelHatchTail }).checkSubpixelHatchTail = checkSubpixelHatchTail;
 (window as unknown as { checkStackedPairOutline: typeof checkStackedPairOutline }).checkStackedPairOutline = checkStackedPairOutline;
+
+async function checkLineSettledPixels() {
+  const kind = 'lines-pixel-settle';
+  registerFamilyProjection({
+    kind, family: 'time-chart', playback: () => true,
+    project(view): TimeChartModel {
+      const value = Number(view.panel('main'));
+      const hour = view.hour;
+      return {
+        kind, mode: 'lines', measureTitle: 'Recorded line', hour, extent: [0, 200],
+        view: { x: [hour - 30, hour] }, yAxis: { format: 'number', fixed: [0, 100] },
+        series: [{ id: 'a', key: 'a', name: 'A', role: 'primary', color: theme.green,
+          points: [{ hour: 75, value: 70 }, { hour: 99, value: 20 }, { hour: 100, value: 30 },
+            ...(hour > 100 ? [{ hour, value }] : [])], endLabel: { name: 'A', value: String(value) } }],
+      };
+    },
+  }, 'main');
+  const results = [];
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    const played = rig(kind, dpr, [30, 90], 'time-chart');
+    const cold = rig(kind, dpr, [30, 90], 'time-chart');
+    await cold.request(100);
+    played.clock(true);
+    await played.request(100, 1);
+    played.step(0);
+    const first = changedBytes(cold.pixels(), played.pixels());
+    played.step(500);
+    const moving = changedBytes(cold.pixels(), played.pixels());
+    played.clock(false, 100.5);
+    await played.request(100);
+    const paused = changedBytes(cold.pixels(), played.pixels());
+    played.step();
+    const idle = changedBytes(cold.pixels(), played.pixels());
+    played.clock(true, 101);
+    await played.request(101, 1);
+    played.step(0);
+    await cold.request(101);
+    const last = changedBytes(cold.pixels(), played.pixels());
+    results.push({ dpr, first, moving, paused, idle, last });
+  }
+  return results;
+}
+
+(window as unknown as { checkLineSettledPixels: typeof checkLineSettledPixels }).checkLineSettledPixels = checkLineSettledPixels;

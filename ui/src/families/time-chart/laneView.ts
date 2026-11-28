@@ -1,13 +1,13 @@
 import { canvasMeasureText, type MeasureText } from '../../charts/textWidth.ts';
 import { TILE_ROSTER_FIELD } from '../../dashboard/tiles/view.ts';
 import type { FamilyNavTuple } from '../host/keyboard.ts';
-import type { LaneFamily, LaneFrame } from '../laneRuntime.ts';
+import { sameFieldValue, type LaneFamily, type LaneFrame } from '../laneRuntime.ts';
 import { formatDateOnly } from '../valueFormat.ts';
 import type { TimeChartBinding } from './declaration.ts';
 import { deriveTimeChartTooltip, hitTestTimeChart, parseChartInspect } from './hitTest.ts';
 import { hoverTimeChartLayout, layoutTimeChart, type TimeChartLayout } from './layout.ts';
-import type { TimeChartModel } from './model.ts';
-import { clearTimeChartBackdrop, collectVisibleChartArt, drawTimeChart, fitTimeChartLegend } from './painter.ts';
+import type { TimeChartModel, TimeChartSeriesModel } from './model.ts';
+import { appendedLineSegment, clearTimeChartBackdrop, collectVisibleChartArt, drawTimeChart, fitTimeChartLegend } from './painter.ts';
 import { rowMonthInspectKey } from './rows.ts';
 import type { LegendFit, TimeAxisTick } from '../../draw/kit.ts';
 import { timeChartCacheState } from './cacheControl.ts';
@@ -22,7 +22,9 @@ interface ChartLayout {
   readonly legend: LegendFit | null;
 }
 
-type ChartFrame = LaneFrame<TimeChartBinding, TimeChartModel, ChartLayout>;
+type ChartFrame = LaneFrame<TimeChartBinding, TimeChartModel, ChartLayout> & {
+  readonly playbackLayout?: ChartLayout;
+};
 
 function collectChangeHours(model: TimeChartModel, layout: TimeChartLayout): number[] {
   const minHour = layout.xDomain[0];
@@ -180,11 +182,122 @@ function shownLayout(layout: ChartLayout, inspect: string | null): TimeChartLayo
 
 const shownOf = (frame: ChartFrame) => shownLayout(frame.layout, frame.inspect);
 
+function overlaps(spans: Iterable<{ firstHour: number; lastHour: number }> | undefined, from: number, to: number): boolean {
+  if (!spans) return false;
+  for (const span of spans) if (span.firstHour <= to && span.lastHour >= from) return true;
+  return false;
+}
+
+function hasRecordedHead(series: TimeChartSeriesModel, hour: number): boolean {
+  const bounded = series.bounded;
+  if (overlaps(series.missingSpans, hour, hour) || overlaps(series.partialSpans, hour, hour)
+    || overlaps(bounded?.missing, hour, hour) || overlaps(bounded?.partial, hour, hour)) return false;
+  if (bounded) return (series.headHour ?? hour) === hour && series.headValue != null && Number.isFinite(series.headValue)
+    && (!bounded.headValue || bounded.headValue.kind === 'known' || bounded.headValue.kind === 'zero');
+  const point = series.points?.at(-1);
+  return point?.hour === hour && point.value !== null && Number.isFinite(point.value) && !point.approximate
+    && (point.min === point.max || (point.min == null && point.max == null));
+}
+
+function sameLine(first: TimeChartSeriesModel, next: TimeChartSeriesModel): boolean {
+  const a = first.identities;
+  const b = next.identities;
+  return first.key === next.key && first.name === next.name && first.color === next.color
+    && first.role === next.role && first.step === next.step && first.width === next.width
+    && first.opacity === next.opacity && first.area === next.area && first.negRed === next.negRed
+    && first.valueScale === next.valueScale && sameFieldValue(first.dash, next.dash)
+    && sameFieldValue(first.flag, next.flag) && sameFieldValue(first.icon, next.icon)
+    && a?.length === b?.length && (!a || a.every((run, i) => {
+      const following = b![i]!;
+      return run.firstHour === following.firstHour && run.name === following.name && run.color === following.color
+        && (i === a.length - 1 || run.lastHour === following.lastHour) && sameFieldValue(run.flag, following.flag);
+    }));
+}
+
+const segmentsByLayout = new WeakMap<TimeChartLayout, {
+  readonly end: TimeChartLayout;
+  readonly segments: ReadonlyMap<string, readonly [number, number]>;
+}>();
+
+function lineSegments(current: TimeChartModel, next: TimeChartModel, start: TimeChartLayout, end: TimeChartLayout) {
+  const cached = segmentsByLayout.get(start);
+  if (cached?.end === end) return cached.segments;
+  const nextById = new Map(next.series.map(line => [line.id, line]));
+  const segments = new Map<string, readonly [number, number]>();
+  for (const line of current.series) {
+    const successor = nextById.get(line.id);
+    if (!successor || !sameLine(line, successor) || !hasRecordedHead(line, current.hour) || !hasRecordedHead(successor, next.hour)) continue;
+    const segment = appendedLineSegment(line, start, current.hour, successor, end, next.hour);
+    if (segment) segments.set(line.id, segment);
+  }
+  segmentsByLayout.set(start, { end, segments });
+  return segments;
+}
+
+function lineMotion(frame: ChartFrame, next: TimeChartModel, fraction: number, nextLayout: () => ChartLayout): ChartFrame | false | null {
+  const current = frame.model;
+  const start = frame.layout.base;
+  const end = nextLayout().base;
+  const from = current.hour;
+  const to = next.hour;
+  if (!start || !end || next.hour !== from + 1 || current.series.length === 0 || current.series.length !== next.series.length
+    || start.left !== end.left || start.top !== end.top || start.plotWidth !== end.plotWidth || start.plotHeight !== end.plotHeight
+    || start.logShown !== end.logShown || !sameFieldValue(start.yDomain, end.yDomain) || !sameFieldValue(start.yTicks, end.yTicks)
+    || overlaps(current.gaps, from, to) || overlaps(next.gaps, from, to)
+    || !sameFieldValue(current.markers, next.markers) || current.selectedHour !== next.selectedHour) return null;
+
+  const span = start.xDomain[1] - start.xDomain[0];
+  if (span !== end.xDomain[1] - end.xDomain[0] || from < start.xDomain[0] || from > start.xDomain[1]
+    || to < end.xDomain[0] || to > end.xDomain[1]) return null;
+  const segments = lineSegments(current, next, start, end);
+  if (segments.size === 0) return null;
+
+  const blend = (a: number, b: number) => a + (b - a) * fraction;
+  const origin = blend(start.xDomain[0], end.xDomain[0]);
+  const window = [origin, origin + span] as const;
+  const projectX = (hour: number) => start.left + ((hour - origin) / span) * start.plotWidth;
+  const unprojectX = (x: number) => origin + ((x - start.left) / start.plotWidth) * span;
+  const playheadHour = blend(from, to);
+  const playheadX = projectX(playheadHour);
+  const lineTips = new Map<string, readonly [number, number]>();
+  for (const [id, [y0, y1]] of segments) lineTips.set(id, [playheadX, blend(y0, y1)]);
+  const base: TimeChartLayout = {
+    ...start,
+    xDomain: window,
+    lineDomain: start.xDomain,
+    toX: projectX,
+    fromX: unprojectX,
+    rawAxisTicks: start.rawAxisTicks.filter(tick => tick.hour >= window[0]),
+    playheadX,
+    playheadHour,
+    lineTips,
+    endLabels: start.endLabels.map(label => {
+      const anchorY = lineTips.get(label.seriesId)?.[1] ?? label.anchorY;
+      return { ...label, anchorY, hasLeader: Math.abs(label.y - anchorY) > 2 };
+    }),
+    selectedX: start.selectedX === null || end.selectedX === null ? start.selectedX : blend(start.selectedX, end.selectedX),
+    markers: start.markers.map(marker => ({ ...marker, x: projectX(marker.marker.hour) })),
+    gaps: start.gaps.map(gap => ({
+      ...gap,
+      x0: Math.max(start.left, projectX(start.fromX(gap.x0))),
+      x1: Math.max(start.left, projectX(start.fromX(gap.x1))),
+    })),
+  };
+  return { ...frame, playbackLayout: { ...frame.layout, base } };
+}
+
 export const timeChartLane: LaneFamily<TimeChartBinding, TimeChartModel, ChartLayout> = {
   family: 'time-chart',
   boundary: (_model, hour) => hour + 1,
   redraw: () => Infinity,
   status: () => 'scene',
+  playback: {
+    eachProvenHour: true,
+    enabled: binding => !binding.reducedMotion,
+    supports: (model, form) => form === true && model.mode === 'lines',
+    unavailable: model => model.empty?.kind === 'unavailable',
+    frame: (frame, next, fraction, nextLayout) => lineMotion(frame, next, fraction, nextLayout),
+  },
   view: ['zoom'],
   layout(projected, binding, surface, theme, measure) {
     const zoom = binding.zoom?.x;
@@ -195,14 +308,15 @@ export const timeChartLane: LaneFamily<TimeChartBinding, TimeChartModel, ChartLa
     const legend = base ? fitTimeChartLegend(model, base, theme, measureText) : null;
     return { model, base, width: surface.width, height: surface.height, font, measure: measureText, legend };
   },
-  paint(ctx, frame) {
-    const shown = shownOf(frame);
+  paint(ctx, frame: ChartFrame) {
+    const layout = frame.playbackLayout ?? frame.layout;
+    const shown = shownLayout(layout, frame.inspect);
     if (!shown) {
       clearTimeChartBackdrop(ctx);
       ctx.clearRect(0, 0, frame.surface.width, frame.surface.height);
       return false;
     }
-    drawTimeChart(ctx, frame.layout.model, shown, frame.theme, frame.inspect, frame.surface.dpr > 0 ? frame.surface.dpr : 1, frame.layout.legend, frame.art, { cacheBackdrop: true });
+    drawTimeChart(ctx, layout.model, shown, frame.theme, frame.inspect, frame.surface.dpr > 0 ? frame.surface.dpr : 1, layout.legend, frame.art, { cacheBackdrop: true });
     return false;
   },
   hit(frame, point) {

@@ -18,4 +18,6 @@ Share bars interpolate the painted bounds of each segment and the hatched remain
 
 Two-sided bars interpolate the left and right painted widths from successive proven readings. This includes split-sides and stacked-pair layouts. Each present half moves independently when the opposite half is empty at both readings. A half appearing or disappearing, an unproven value, a sign transition in the recorded value, a changed side structure, or a layout change cuts to the recorded picture. War contribution checks the sign of each country's recorded amount. Side values and readouts remain recorded while their positions follow the interpolated widths.
 
+Eligible line charts compare the cold traces of successive proven hours in their recorded windows. A line reveals one segment as the playhead advances if the successor's trace appends that segment to an otherwise identical trace. Each line holds its recorded shape when the trace changes elsewhere. The horizontal window can translate at a constant scale. Scale changes, seeks and incompatible chart layouts cut to the recorded picture. Labels, inspection and audit use the recorded values. Coarse tiles with internal breaks leave the span between their endpoints open when the break location is unknown.
+
 [Axis values](../../ui/src/charts/valueAxis.ts)

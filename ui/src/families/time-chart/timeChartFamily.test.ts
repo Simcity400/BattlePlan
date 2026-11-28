@@ -1226,6 +1226,23 @@ describe('time-chart picture authority', () => {
     const inside = sampleSeriesValueAt(withHead, base + 25, base + 30);
     assert.notEqual(inside?.value, 35, 'an hour inside the bin is not the head');
   });
+  it('gives the recorded head priority over a completed bucket range in plot inspection', () => {
+    const hour = H1936 + 1;
+    const line = makeTiledLine('GER', [makeBucket(hour - 1, hour, 30, 30, 45, 45)]);
+    const series = { id: 'GER', key: 'GER', name: 'Germany', color: '#e3a83b', role: 'primary' as const,
+      bounded: boundTiledSeries(line, displayedHour(hour)), headValue: 45, headHour: hour, endLabel: { value: '45' } };
+    const tooltipAt = (at: number, line = series) => {
+      const model = pictureModel(hour, { series: [line] });
+      const layout = layoutTimeChart(model, 600, 260, FONT, measure);
+      return deriveTimeChartTooltip(model, layout, `plot:${at}`)?.payload?.items?.[0];
+    };
+    assert.equal(tooltipAt(hour - 1)?.value, '30–45');
+    assert.equal(tooltipAt(hour)?.value, '45');
+    const withExact = { ...series, exact: { hour, value: 46 } };
+    assert.equal(tooltipAt(hour, withExact)?.value, '46');
+    const missing = { ...series, missingSpans: [{ firstHour: hour, lastHour: hour, reason: 'Missing reading' }] };
+    assert.equal(tooltipAt(hour, missing)?.missingReason, 'Missing reading');
+  });
 
   it('shows the declared exact hover reading, or its missing reason', () => {
     const base = Math.floor(H1936 / 96) * 96;
@@ -2843,7 +2860,8 @@ describe('time-chart PR 2 lines zero-Path2D drawing', () => {
     assert.equal(pathCalls.count, 0, 'cached line draw makes no Path2D vertex calls');
     assert.equal(pathAllocations.count, 0, 'cached line draw allocates no Path2D');
     assert.equal(addPathCalls.count, 0, 'cached line draw makes no Path2D.addPath calls');
-    assert.equal(clips, 1 + buf.subpathCount * 4, `only outer plot clip plus area/signed subpaths clip (clips=${clips})`);
+    const filledSubpaths = ref.subpaths.filter(path => path.length > 1).length;
+    assert.equal(clips, 1 + (buf.subpathCount + filledSubpaths) * 2, `only outer plot clip plus area/signed subpaths clip (clips=${clips})`);
 
     const tailOnlyModel: TimeChartModel = { ...model, series: series.slice(2) };
     const tailLayout = layoutTimeChart(tailOnlyModel, 720, 280, FONT, measure);

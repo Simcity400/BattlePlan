@@ -44,6 +44,7 @@ export interface TimeChartWidgetDeclaration<TProjectionOptions = Record<string, 
 
 export interface TimeChartBinding<TOptions = unknown> extends LaneBinding<TOptions> {
   readonly family: 'time-chart';
+  readonly reducedMotion?: boolean;
   readonly extent: readonly [number, number];
   readonly width: number;
   readonly height: number;

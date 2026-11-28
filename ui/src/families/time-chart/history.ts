@@ -21,20 +21,17 @@ export class LineTrace {
 
   private step: boolean;
   private scale: number;
-  private binHours: number;
   private sink: LineSink;
 
-  constructor(step: boolean, scale: number, binHours: number, sink: LineSink) {
+  constructor(step: boolean, scale: number, sink: LineSink) {
     this.step = step;
     this.scale = scale;
-    this.binHours = binHours;
     this.sink = sink;
   }
 
-  configure(step: boolean, scale: number, binHours: number, sink: LineSink): void {
+  configure(step: boolean, scale: number, sink: LineSink): void {
     this.step = step;
     this.scale = scale;
-    this.binHours = binHours;
     this.sink = sink;
     this.open = false;
     this.lastHour = 0;
@@ -46,7 +43,6 @@ export class LineTrace {
   copyFrom(other: LineTrace, sink: LineSink): void {
     this.step = other.step;
     this.scale = other.scale;
-    this.binHours = other.binHours;
     this.sink = sink;
     this.open = other.open;
     this.lastHour = other.lastHour;
@@ -63,6 +59,7 @@ export class LineTrace {
   }
 
   private to(hour: number, value: number): void {
+    if (this.lastHour === hour && this.lastValue === value) return;
     this.sink.line(hour, value);
     this.lastHour = hour;
     this.lastValue = value;
@@ -78,13 +75,18 @@ export class LineTrace {
     this.ended = true;
   }
 
-  bucket(b: ChartBucket | null | undefined, window: LineWindow): void {
+  bucket(b: ChartBucket | null | undefined, window: LineWindow, unknownBreak = false): void {
     if (!b || b.lastHour < window.from || b.firstHour > window.to) return;
-    if (this.open && (b.firstBreak || b.firstHour > this.prevLastHour + Math.max(1, this.binHours))) this.open = false;
+    if (b.firstBreak || b.firstHour > this.prevLastHour + 1) this.open = false;
     const scale = this.scale;
     const at = (hour: number, value: number) => this.point(Math.max(window.from, Math.min(window.to, hour)), value * scale);
-    if (this.step) {
-      at(b.firstHour, b.firstValue);
+    at(b.firstHour, b.firstValue);
+    if (b.hasBreak || unknownBreak) {
+      if (b.lastHour > b.firstHour) {
+        this.open = false;
+        at(b.lastHour, b.lastValue);
+      }
+    } else if (this.step) {
       if (b.minValue !== b.firstValue || b.maxValue !== b.firstValue) {
         if (b.minHour <= b.maxHour) {
           if (b.minValue !== b.firstValue) at(b.minHour, b.minValue);
@@ -96,7 +98,6 @@ export class LineTrace {
       }
       if (b.lastHour !== b.firstHour || b.lastValue !== b.firstValue) at(b.lastHour, b.lastValue);
     } else {
-      at(b.firstHour, b.firstValue);
       const loEnd = Math.min(b.firstValue, b.lastValue);
       const hiEnd = Math.max(b.firstValue, b.lastValue);
       const hasLower = b.minValue < loEnd;
@@ -119,7 +120,7 @@ export class LineTrace {
 
   run(r: Run, window: LineWindow): void {
     if (r.lastHour < window.from || r.firstHour > window.to) return;
-    if (r.breakBefore && this.open) this.open = false;
+    if (r.breakBefore || r.firstHour > this.prevLastHour + 1) this.open = false;
     const x0 = Math.max(r.firstHour, window.from);
     const x1 = Math.min(r.lastHour, window.to);
     const value = r.value * this.scale;
@@ -133,11 +134,12 @@ export class LineTrace {
     } else {
       this.to(x0, value);
     }
+    this.prevLastHour = r.lastHour;
     this.ended = true;
   }
 
   head(hour: number, value: number): void {
-    if (!this.ended) {
+    if (!this.open || hour > this.prevLastHour) {
       this.start(hour, value);
       this.ended = true;
       return;
@@ -260,11 +262,11 @@ export function lineHistory(bounded: BoundedSeries, step: boolean, scale: number
   const slice = closedSlice(bounded);
   const useRuns = slice !== bounded.buckets;
   const variants = variantsOf(histories, slice.source);
-  const key = `${useRuns ? 'r' : 'b'}${step ? 's' : 'l'}${scale}:${bounded.binHours}`;
+  const key = `${useRuns ? 'r' : 'b'}${step ? 's' : 'l'}${scale}`;
   let state = variants.get(key);
   if (!state || state.items > slice.closedLength) {
     state = { subpaths: [], trace: null!, from: Infinity, to: -Infinity, items: 0 };
-    state.trace = new LineTrace(step, scale, bounded.binHours, coordSink(state));
+    state.trace = new LineTrace(step, scale, coordSink(state));
     variants.set(key, state);
   }
   for (let i = state.items; i < slice.closedLength; i++) {

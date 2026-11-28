@@ -50,6 +50,7 @@ export const experienceProjection: TimeChartProjection<ExperienceOptions> = regi
   family: 'time-chart',
   variant: 'line',
   joinMode: 'join',
+  playback: () => true,
   measureTitle: 'Experience',
   project(readView: BoundedReadView, options: ExperienceOptions) {
     const hour = readView.hour;

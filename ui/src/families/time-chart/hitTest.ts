@@ -102,13 +102,34 @@ function sampleBoundedAt(
   return { value: bucket.lastValue * scale, min: bucket.minValue * scale, max: bucket.maxValue * scale, exact };
 }
 
+function missingReasonAt(series: TimeChartSeriesModel, hour: number, until: number): string | undefined {
+  const span = series.missingSpans?.find(span => span.firstHour <= hour && hour <= span.lastHour);
+  if (span) return span.reason;
+  const head = hour === (series.headHour ?? until) ? series.bounded?.headValue : undefined;
+  if (head && !('value' in head)) return head.reason;
+  const missing = series.bounded?.missing;
+  let lo = 0;
+  let hi = (missing?.length ?? 0) - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const span = missing!.at(mid)!;
+    if (hour < span.firstHour) hi = mid - 1;
+    else if (hour > span.lastHour) lo = mid + 1;
+    else return span.reason;
+  }
+  return undefined;
+}
+
 export function sampleSeriesValueAt(
   series: TimeChartSeriesModel,
   hour: number,
   until: number,
 ): { readonly value: number; readonly min: number; readonly max: number; readonly exact: boolean; readonly raw?: bigint; readonly denominator?: bigint } | null {
-  if (hour > until || series.missingSpans?.some(span => span.firstHour <= hour && hour <= span.lastHour)) return null;
+  if (hour > until || missingReasonAt(series, hour, until)) return null;
+  const head = hour === (series.headHour ?? until) && series.headValue != null && Number.isFinite(series.headValue)
+    ? { value: series.headValue, min: series.headValue, max: series.headValue, exact: true } : null;
   if (series.bounded) {
+    if (head) return head;
     const sampled = sampleBoundedAt(series.bounded, hour, series.valueScale ?? 1);
     if (sampled) return sampled;
   }
@@ -143,10 +164,7 @@ export function sampleSeriesValueAt(
       return pointSample(prev);
     }
   }
-  if (series.headValue != null && Number.isFinite(series.headValue) && hour === (series.headHour ?? until)) {
-    return { value: series.headValue, min: series.headValue, max: series.headValue, exact: true };
-  }
-  return null;
+  return head;
 }
 
 export function hitTestTimeChart(
@@ -389,6 +407,20 @@ function seriesTooltipItemsAt(model: TimeChartModel, hour: number, only?: string
       const look = seriesLookAt(s, hour);
       const flagUrl = artUrlOf(look.flag);
       const iconUrl = artUrlOf(s.icon);
+      const missingReason = missingReasonAt(s, hour, model.hour);
+      if (missingReason) {
+        entries.push({
+          sortVal: -Infinity,
+          item: {
+            label: look.name,
+            missingReason,
+            swatch: look.color,
+            tone: 'muted',
+            ...(flagUrl ? { countryFlag: { flag: flagUrl } } : {}),
+          },
+        });
+        continue;
+      }
       if (s.exact && s.exact.hour === hour) {
         if (s.exact.value === null) {
           entries.push({
@@ -415,20 +447,6 @@ function seriesTooltipItemsAt(model: TimeChartModel, hour: number, only?: string
             },
           });
         }
-        continue;
-      }
-      const missingSpan = s.missingSpans?.find(sp => hour >= sp.firstHour && hour <= sp.lastHour);
-      if (missingSpan) {
-        entries.push({
-          sortVal: -Infinity,
-          item: {
-            label: look.name,
-            missingReason: missingSpan.reason,
-            swatch: look.color,
-            tone: 'muted',
-            ...(flagUrl ? { countryFlag: { flag: flagUrl } } : {}),
-          },
-        });
         continue;
       }
       const sampled = sampleSeriesValueAt(s, hour, model.hour);

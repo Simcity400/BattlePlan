@@ -172,6 +172,7 @@ export type PlaybackPaint = (
 ) => PlaybackDraw | 'empty' | 'release';
 
 export interface PlaybackRenderer {
+  readonly eachProvenHour?: true;
   paint: PlaybackPaint;
   unavailableFrom(picture: PlaybackPicture): number | undefined;
 }
@@ -2170,7 +2171,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
 
   private pausePlayback() {
     for (const widget of this.widgets.values()) {
-      if (widget.view === 'bars' && widget.binding.pin === null && this.isDirectTarget(widget.id)
+      if (widget.binding.pin === null && this.isDirectTarget(widget.id)
         && this.host.views(widget.view).playbackEligible?.(widget.id, widget.model)) this.pausedBars.add(widget.id);
     }
   }
@@ -2279,9 +2280,12 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       const hour = Math.floor(pos);
       try {
         const current = this.recordedPlayback(widget, hour, held.renderer);
-        const end = current?.proven && current.pictures.every(isPlaybackReading) ? current.through + 1 : Infinity;
+        const end = current?.proven && current.pictures.every(isPlaybackReading)
+          ? held.renderer.eachProvenHour ? hour + 1 : current.through + 1
+          : Infinity;
         const next = Number.isFinite(end) && end <= (clock.lastHour ?? Infinity) + widget.binding.offset
-          ? this.playbackPicture(widget, end) : null;
+          ? current && end <= current.through ? { ...current, hour: end } : this.playbackPicture(widget, end)
+          : null;
         const diagnostic: MotionSampleDiagnostic | undefined = diagnostics ? {} : undefined;
         const nextProven = next?.proven && next.pictures.every(isPlaybackReading) ? next : null;
         const painted = this.drawPlaybackPicture(widget, target, current, nextProven, pos, diagnostic);

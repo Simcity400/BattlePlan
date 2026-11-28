@@ -157,6 +157,9 @@ export interface TimeChartLayout {
   readonly yTicks: readonly number[];
   readonly yTickLabels?: readonly string[];
   readonly playheadX: number;
+  readonly playheadHour?: number;
+  readonly lineDomain?: readonly [number, number];
+  readonly lineTips?: ReadonlyMap<string, readonly [number, number]>;
   readonly selectedX: number | null;
   readonly dateTabText: string;
   readonly dateTabX: number;

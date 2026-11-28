@@ -47,6 +47,7 @@ export const territoryLinesProjection: TimeChartProjection<TerritoryLinesOptions
   variant: 'line',
   joinMode: 'step',
   measureTitle: 'Territory',
+  playback: options => options.mode === 'countries' && options.countries.top === null,
   project(readView: BoundedReadView, options: TerritoryLinesOptions) {
     if (options.mode === 'factions') {
       return projectFactionTotalsLines(readView, options.factions);

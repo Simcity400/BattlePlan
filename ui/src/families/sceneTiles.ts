@@ -188,7 +188,8 @@ function clipHeadToWithin(
     const prefixRuns = runFirst <= hi
       ? [{ firstHour: runFirst, lastHour: hi, value, ...(breakBefore ? { breakBefore: true } : {}) }]
       : undefined;
-    return { headPoint: { hour: floored, value }, headValue: knownValue(value), ...(prefixRuns ? { prefixRuns } : {}) };
+    const headPoint = { hour: floored, value, ...(breakBefore && runFirst === floored ? { breakBefore: true } : {}) };
+    return { headPoint, headValue: knownValue(value), ...(prefixRuns ? { prefixRuns } : {}) };
   }
   const clipped: Run[] = [];
   for (const span of spans) {
@@ -203,8 +204,9 @@ function clipHeadToWithin(
     });
   }
   const coveredAtHead = spans.some(span => span.firstHour <= floored && floored <= span.lastHour);
+  const headRun = clipped.at(-1);
   return {
-    headPoint: coveredAtHead ? { hour: floored, value } : null,
+    headPoint: coveredAtHead ? { hour: floored, value, ...(headRun?.firstHour === floored && headRun.breakBefore ? { breakBefore: true } : {}) } : null,
     headValue: coveredAtHead ? knownValue(value) : undefined,
     ...(clipped.length ? { prefixRuns: clipped } : {}),
   };

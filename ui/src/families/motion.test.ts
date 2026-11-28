@@ -15,6 +15,12 @@ import type { BarsModel } from './bars/model.ts';
 import { RecordedPath2D } from './time-chart/path2d.fixture.ts';
 import { knownValue, notRecorded } from './value.ts';
 import { defaultArtFrame, readyArt } from './art/types.ts';
+import { TIME_CHART_VIEWS } from '../widgets/manifest/time-chart.ts';
+import type { ChartBucket } from '../charts/chartSummary.ts';
+import type { CountryLinesOptions } from './time-chart/countryLines.ts';
+import type { TimeChartBinding } from './time-chart/declaration.ts';
+import { timeChartLane } from './time-chart/laneView.ts';
+import type { TimeChartModel } from './time-chart/model.ts';
 
 const TEST_THEME: FamilyTheme = {
   surface: '#11161d',
@@ -306,7 +312,11 @@ registerFamilyProjection({ ...testProjection, kind: TWO_SIDED_KIND, singleValueB
 
 type TestBitmap = Bitmapped & { close(): void };
 
-async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void>, budget = Infinity) {
+function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void>, budget = Infinity) {
+  return withRecordingCanvas(() => run(fixture(budget)));
+}
+
+async function withRecordingCanvas(run: () => Promise<void>) {
   const prior = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
   Object.defineProperty(globalThis, 'OffscreenCanvas', {
     value: class {
@@ -328,7 +338,7 @@ async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void
     },
     configurable: true,
   });
-  try { await run(fixture(budget)); }
+  try { await run(); }
   finally {
     if (prior) Object.defineProperty(globalThis, 'OffscreenCanvas', prior);
     else Reflect.deleteProperty(globalThis, 'OffscreenCanvas');
@@ -2290,4 +2300,294 @@ describe('Ordered bar playback', () => {
     assert.ok(Math.abs(middle.width - (first.width + last.width) / 2) < .02);
     assert.ok(Math.abs(middle.oneHundred - (first.oneHundred + last.oneHundred) / 2) < 1);
   }));
+});
+
+function chartFixture(binding: TimeChartBinding) {
+  const { canvas, clearOps, snapshotOps } = makeRecordingCanvas(480, 240);
+  const later: (() => void)[] = [];
+  const samples: Parameters<NonNullable<LaneHost<TestBitmap>['served']>>[0][] = [];
+  let entry: Presented<TestBitmap>['entries'][number] | undefined;
+  const hits: (string | null)[] = [];
+  const hoverUpdates: number[] = [];
+  const view = createLaneView(timeChartLane, () => {});
+  const lane = new Lane<TestBitmap>({
+    lane: 0, lanes: 1, views: () => view, crop: async () => [], release() {},
+    present: drawn => { entry = drawn.entries.at(-1) ?? entry; }, served: reply => samples.push(reply),
+    hit: (_id, key) => hits.push(key), playbackHover: id => hoverUpdates.push(id),
+    fail: assert.fail, later: draw => later.push(draw), clock: () => 1000,
+  });
+  lane.setLaneSurface(canvas, true);
+  const subs = Object.values(binding.sources);
+  for (const id of subs) {
+    lane.follow(id, 'panel', 'series-state');
+    lane.bindRoute(id, 1, 9, 1, 0);
+  }
+  lane.mount(1, subs, 'time-chart', binding);
+  const surface = { generation: 1, owner: 'explicit', pin: null, offset: 0, surfaces: [{ width: 480, height: 240, dpr: 1 }] };
+  lane.bind(1, surface);
+  lane.setLaneSlots({
+    width: 480, height: 240, dpr: 1, scrollLeft: 0, scrollTop: 0, surfaceColor: TEST_THEME.surface,
+    cornerRadius: 0, clipPathFallback: false, slots: [{ widget: 1, x: 0, y: 0, w: 480, h: 240, visible: true }],
+  });
+  let serial = 0;
+  return {
+    lane, samples, hits, hoverUpdates, entry: () => entry,
+    rank: (options: CountryLinesOptions) => lane.bind(1, { ...surface, generation: 2, owner: 'ranked' }, { ...binding, options }),
+    record: (hour: number, value: unknown, source = 1, seek = 1) => lane.receive('panels', datedPanel(source, hour, value, seek)),
+    async request(hour: number, speed = 0, seek = 1, inspect?: string) {
+      clearOps();
+      lane.frame({ type: 'frame', serial: ++serial, now: hour, target: hour, exact: true, speed, seek, installed: [], refused: [], inspect: inspect ? [[1, inspect]] : [] });
+      for (let i = 0; i < 16; i++) await Promise.resolve();
+    },
+    tick(position: number, speed = 1, seek = 1) {
+      clearOps();
+      lane.setClock(baseClock({ playing: speed > 0, exactHour: Math.floor(position), anchorPosition: position,
+        speed, seek, diagnostics: true, anchorTimeMs: performance.timeOrigin + 1000 }));
+      for (const draw of later.splice(0)) draw();
+    },
+    ops: () => snapshotOps().flat(),
+  };
+}
+
+const chartBinding = { family: 'time-chart' as const, extent: [0, 200] as const, width: 480, height: 240, scrollTop: 0, theme: TEST_THEME };
+
+function chartBucket(firstHour: number, lastHour: number, firstValue: number, lastValue: number, firstBreak = false, hasBreak = false): ChartBucket {
+  return { firstHour, lastHour, firstValue, lastValue, lastValueHour: lastHour, minHour: firstHour, maxHour: lastHour,
+    minValue: firstValue, maxValue: lastValue, firstBreak, hasBreak };
+}
+
+function chartTile(buckets: ChartBucket[], binHours: number, runs?: { firstHour: number; lastHour: number; value: number }[]): NonNullable<TimeChartBinding['tiledBySource']> {
+  return { main: { A: { source: 'main', tag: 'A', head: 'main', decimals: 0, binHours,
+    from: buckets[0]!.firstHour, to: buckets.at(-1)!.lastHour, width: buckets.length, missing: [], parts: [], buckets, runs } } };
+}
+
+describe('Time-chart playback', () => {
+  it('produces a worker interpolation for every registered joined or keyed country view in this slice', async t => {
+    const entries = await Promise.all(TIME_CHART_VIEWS.map(entry => entry.loadSpec()));
+    for (const { kind, view, projection } of entries) {
+      if (!projection.playback) continue;
+      await t.test(`${kind}/${view}`, () => withRecordingCanvas(async () => {
+        const experience = kind === 'experience';
+        const percent = kind === 'occupation-trend';
+        const step = percent || kind === 'territory' || kind === 'nuclear-arsenal';
+        const firstValue = experience ? 80 : 30;
+        const lastValue = step ? firstValue : 45;
+        const settings = { yMin: 0, yMax: 100, log: false, windowHours: 80 };
+        const countries: CountryLinesOptions = {
+          tags: ['GER'], top: null, decimals: percent ? 5 : 0, digits: null, unavailable: null, endLabels: true,
+          second: null, options: {}, extent: chartBinding.extent, gaps: [], surface: TEST_THEME.surface, settings,
+        };
+        const options = experience ? { tag: 'GER', extent: [100, 200], gaps: [], surface: TEST_THEME.surface }
+          : kind === 'territory' ? { mode: 'countries', measureLabel: 'Territory', countries } : countries;
+        const names = experience ? ['army', 'navy', 'air'] : ['main'];
+        const scaled = (value: number, i: number) => experience ? (value + i * 2) * 32768 : value;
+        const f = chartFixture({
+          ...chartBinding, kind, view, options, sources: Object.fromEntries(names.map((name, i) => [name, i + 1])),
+          ...(kind === 'factories' ? { audit: true, focusedKey: 'plot:100' } : {}),
+          headSourceBySeries: Object.fromEntries(names.map(name => [name, { answerName: name, tags: ['GER'] }])),
+          tiledBySource: Object.fromEntries(names.map((source, i) => [source, {
+            GER: { source, tag: 'GER', head: source, decimals: 0, binHours: 16, from: 0, to: 111, width: 7,
+              buckets: Array(7).fill(null), runs: [
+                { firstHour: 90, lastHour: 99, value: scaled(90, i) },
+                { firstHour: 100, lastHour: step ? 101 : 100, value: scaled(firstValue, i) },
+                ...(!step ? [{ firstHour: 101, lastHour: 101, value: scaled(lastValue, i) }] : []),
+              ], missing: [], parts: [] },
+          }])),
+        });
+        for (let i = 0; i < names.length; i++) for (const [hour, value] of [[100, firstValue], [101, lastValue]] as const) {
+          const amount = percent ? value * 100000 : scaled(value, i);
+          f.record(hour, { decimals: countries.decimals, states: [{ country: 'GER', hour, run: { firstHour: hour, lastHour: hour, valueRaw: String(amount) } }] }, i + 1);
+        }
+        const tips = () => f.ops().filter(op => op.op === 'arc' && op.args[2] === 3.6).map(op => Number(op.args[1]));
+        await f.request(100, 1, 1, kind === 'factories' ? 'plot:100' : undefined);
+        const first = tips();
+        const fields = f.entry()?.fields;
+        f.tick(100.5);
+        assert.equal(f.samples.at(-1)?.changed, 1, JSON.stringify(f.samples.at(-1)?.motionDiagnostics));
+        const halfway = tips();
+        const text = f.ops().filter(op => op.op === 'fillText').map(op => op.args[0]);
+        assert.ok(text.includes(`${firstValue}${percent ? '%' : ''}`), JSON.stringify(text));
+        assert.ok(!text.includes(percent ? '45%' : '45'));
+        if (experience || kind === 'territory') {
+          await f.request(101);
+          const last = tips();
+          assert.equal(first.length, names.length);
+          assert.equal(halfway.length, names.length);
+          assert.equal(last.length, names.length);
+          for (const [i, y] of halfway.entries()) {
+            const a = first[i]!;
+            const b = last[i]!;
+            assert.equal(a === b, step);
+            assert.ok(Math.abs(y - (a + b) / 2) < 1e-6);
+          }
+        }
+        if (kind === 'factories') {
+          assert.equal(f.entry()?.fields, fields);
+          for (const key of ['tooltip', 'focusTooltip', 'audit']) {
+            const payload = JSON.stringify(fields?.[key]);
+            assert.match(payload, /"value":"30"/, key);
+            assert.doesNotMatch(payload, /"value":"45"/, key);
+          }
+          f.rank({ ...countries, tags: [], top: 1 });
+          await f.request(100, 1);
+          const observed = f.samples.length;
+          f.tick(100.75);
+          const ticks = f.samples.slice(observed).filter(sample => sample.motionDiagnostics);
+          assert.ok(ticks.every(sample => sample.changed === 0), JSON.stringify(ticks));
+          assert.equal(f.ops().length, 0, 'ranked selection releases the playback painter');
+        }
+      }));
+    }
+  });
+
+  it('cuts on unavailable endpoints, breaks, changed membership or identity, new scales and seeks', async t => {
+    const kind = 'worker-line-motion-cuts';
+    type Reading = { readonly value: number | null; readonly key?: string; readonly name?: string; readonly partial?: boolean;
+      readonly axis?: number; readonly gap?: boolean; readonly empty?: boolean; readonly fine?: boolean };
+    registerFamilyProjection({
+      kind, family: 'time-chart', playback: () => true,
+      project(view, options: { grow?: boolean }): TimeChartModel {
+        const reading = view.panel<Reading>('main');
+        const value = reading?.value ?? null;
+        const hour = view.hour;
+        const key = reading?.key ?? 'A';
+        const name = reading?.name ?? 'Alpha';
+        const bounded = view.series(reading?.fine ? 'fine' : 'main')?.get(key);
+        return {
+          kind, mode: 'lines', measureTitle: 'Measure', hour, extent: chartBinding.extent,
+          yAxis: { format: 'number', fixed: [0, reading?.axis ?? 100] },
+          ...(!options.grow ? { view: { x: [hour - 30, hour] } } : {}),
+          ...(reading?.gap ? { gaps: [{ firstHour: hour, lastHour: hour, reason: 'Gap' }] } : {}),
+          ...(reading?.empty ? { empty: { message: 'Unavailable', kind: 'unavailable' } } : {}),
+          series: [{ id: key, key, name, role: 'primary', color: BLUE, headHour: hour, headValue: value,
+            ...(bounded ? { bounded } : { points: [{ hour: 90, value: 60 },
+              ...Array.from({ length: hour - 99 }, (_, i) => ({ hour: i + 100, value: i + 100 === hour ? value : 30 }))] }),
+            endLabel: { name, value: `${value} units` },
+            ...(reading?.partial ? { partialSpans: [{ firstHour: hour, lastHour: hour, reason: 'Partial reading' }] } : {}) }],
+        };
+      },
+    });
+    const cases: [string, number, Reading | null][] = [
+      ['no successor', 101, null], ['proof gap', 102, { value: 45 }], ['recording gap', 101, { value: 45, gap: true }],
+      ['tile break', 101, { value: 45 }], ['internal tile break', 101, { value: 45 }],
+      ['recorded missing', 101, { value: null }], ['partial', 101, { value: 45, partial: true }],
+      ['refusal', 101, { value: 45, empty: true }], ['different member', 101, { key: 'B', value: 45 }],
+      ['different identity', 101, { name: 'New identity', value: 45 }], ['axis refit', 101, { value: 45, axis: 120 }],
+      ['seek', 101, { value: 45 }], ['growing hour scale', 101, { value: 45 }],
+    ];
+    for (const [reason, hour, reading] of cases) await t.test(reason, () => withRecordingCanvas(async () => {
+      const tiledBySource = reason === 'tile break'
+        ? chartTile([chartBucket(100, 100, 30, 30), chartBucket(101, 101, 45, 45, true)], 1)
+        : reason === 'internal tile break' ? chartTile([chartBucket(100, 101, 30, 45, false, true)], 2) : undefined;
+      const f = chartFixture({ ...chartBinding, kind, options: { grow: reason === 'growing hour scale' }, sources: { main: 1 }, ...(tiledBySource ? { tiledBySource } : {}) });
+      f.record(100, { value: 30 });
+      if (reading) f.record(hour, reading);
+      await f.request(100, 1);
+      f.tick(100.5, 1, reason === 'seek' ? 2 : 1);
+      assert.equal(f.samples.at(-1)?.changed, 0);
+      if (reason === 'seek') {
+        assert.deepEqual(f.ops(), []);
+      } else {
+        assert.equal(f.samples.at(-1)?.motionDiagnostics?.recorded, 1);
+        assert.ok(f.ops().some(op => op.op === 'fillText' && op.args[0] === '30 units'));
+        assert.ok(!f.ops().some(op => op.op === 'fillText' && op.args[0] === '45 units'));
+      }
+      if (reason === 'internal tile break') {
+        assert.deepEqual(f.ops().filter(op => op.strokeStyle === BLUE && op.op === 'lineTo'), []);
+        await f.request(101);
+        assert.deepEqual(f.ops().filter(op => op.strokeStyle === BLUE && op.op === 'lineTo'), [], 'the cold stroke at 101 leaves the coarse break open');
+      }
+    }));
+    const start = { firstHour: 98, lastHour: 98, value: 30 };
+    const at100 = { firstHour: 100, lastHour: 100, value: 30 };
+    const at101 = { firstHour: 101, lastHour: 101, value: 45 };
+    const holdCases = [
+      { name: 'an old fine run and a head with no history through either hour', runs: [start] },
+      { name: 'an old bucket and a head with no history through either hour', runs: undefined },
+      { name: 'a panel segment start beside fine runs', runs: [{ ...start, lastHour: 99 }, at100, at101], startsSegment: true },
+      { name: 'a successor that redraws the earlier flat run', runs: [{ ...start, lastHour: 100 }, at101] },
+      { name: 'a successor clipped at a different left edge', runs: [{ ...start, firstHour: 69, lastHour: 99 }, at100, at101] },
+    ];
+    for (const { name, runs, startsSegment } of holdCases) await t.test(name, () => withRecordingCanvas(async () => {
+      const f = chartFixture({
+        ...chartBinding, kind, options: {}, sources: { main: 1 },
+        tiledBySource: chartTile([chartBucket(98, 98, 30, 30)], 1, runs),
+        headSourceBySeries: { main: { answerName: 'main', tags: ['A'] } },
+      });
+      for (const [hour, value] of [[100, 30], [101, 45]] as const) f.record(hour, {
+        value, states: [{ country: 'A', run: { firstHour: hour, lastHour: hour, valueRaw: String(value), startsSegment: hour === 101 && startsSegment } }],
+      });
+      await f.request(100, 1);
+      f.tick(100.5);
+      assert.equal(f.samples.at(-1)?.changed, 0, name);
+      if (startsSegment) {
+        await f.request(101);
+        const strokes = f.ops().filter(op => op.strokeStyle === BLUE && op.op === 'lineTo');
+        assert.equal(strokes.length, 1, 'the painter joins 98 to 100 before the segment start');
+      }
+    }));
+    await t.test('holds when the successor replaces a coarse tile with fine history', () => withRecordingCanvas(async () => {
+      const coarse = chartTile([chartBucket(98, 99, 20, 25), chartBucket(100, 101, 30, 45)], 2);
+      const fine = chartTile([chartBucket(98, 98, 20, 20)], 1, [{ ...start, value: 20 },
+        { firstHour: 99, lastHour: 99, value: 28 }, at100, at101]);
+      const f = chartFixture({ ...chartBinding, kind, options: {}, sources: { main: 1 },
+        headSourceBySeries: { main: { answerName: 'main', tags: ['A'] } }, tiledBySource: { ...coarse, fine: fine.main! } });
+      f.record(100, { value: 30, states: [{ country: 'A', run: { firstHour: 100, lastHour: 100, valueRaw: '30' } }] });
+      f.record(101, { value: 45, fine: true });
+      await f.request(100, 1);
+      f.tick(100.5);
+      assert.equal(f.samples.at(-1)?.changed, 0);
+    }));
+    await t.test('holds when a clipped bucket exposes only its current head', () => withRecordingCanvas(async () => {
+      const f = chartFixture({
+        ...chartBinding, kind, options: {}, sources: { main: 1 },
+        tiledBySource: chartTile([chartBucket(96, 107, 30, 45, true)], 12),
+        headSourceBySeries: { main: { answerName: 'main', tags: ['A'] } },
+      });
+      for (const [hour, value] of [[100, 30], [101, 45]] as const) f.record(hour, {
+        value, states: [{ country: 'A', run: { firstHour: hour, lastHour: hour, valueRaw: String(value) } }],
+      });
+      await f.request(100, 1);
+      f.tick(100.5);
+      assert.equal(f.samples.at(-1)?.changed, 0);
+    }));
+    await t.test('draws no moving segment across an internal break in a clipped bucket', () => withRecordingCanvas(async () => {
+      const f = chartFixture({
+        ...chartBinding, kind, options: {}, sources: { main: 1 },
+        tiledBySource: chartTile([chartBucket(96, 107, 30, 45, false, true)], 12),
+        headSourceBySeries: { main: { answerName: 'main', tags: ['A'] } },
+      });
+      for (const [hour, value] of [[100, 30], [101, 45]] as const) f.record(hour, {
+        value, states: [{ country: 'A', run: { firstHour: hour, lastHour: hour, valueRaw: String(value) } }],
+      });
+      await f.request(100, 1);
+      for (const position of [100.01, 100.25, 100.5, 100.75, 100.99]) {
+        f.tick(position);
+        const segments = f.ops().filter(op => op.strokeStyle === BLUE && op.op === 'lineTo');
+        assert.deepEqual(segments, [], `drew a line across the break at ${position}`);
+        assert.equal(f.samples.at(-1)?.motionDiagnostics?.recorded, 1);
+      }
+    }));
+    await t.test('slides within a multi-hour proof and keeps the hour under a stationary pointer recorded', () => withRecordingCanvas(async () => {
+      const f = chartFixture({ ...chartBinding, kind, options: {}, sources: { main: 1 } });
+      f.record(100, { value: 30 });
+      f.record(123, undefined);
+      f.record(124, { value: 45 });
+      await f.request(110, 1);
+      const entry = f.entry()!;
+      const { plotRect } = entry.fields.meta as { plotRect: { left: number; top: number; width: number } };
+      const point: [number, number] = [plotRect.left + plotRect.width * .25 / 30, plotRect.top + 4];
+      f.tick(110);
+      f.lane.pointer(1, 0, point, entry.id, true);
+      assert.equal(f.hits.at(-1), 'plot:80');
+      f.tick(110.5);
+      assert.equal(f.samples.at(-1)?.motionDiagnostics?.proof?.next, 111);
+      assert.equal(f.samples.at(-1)?.changed, 1);
+      assert.deepEqual(f.hoverUpdates, []);
+      f.lane.pointer(1, 0, point, entry.id, true);
+      assert.equal(f.hits.at(-1), 'plot:80');
+      f.tick(111);
+      assert.deepEqual(f.hoverUpdates, [1]);
+    }));
+  });
 });

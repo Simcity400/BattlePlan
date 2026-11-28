@@ -194,7 +194,9 @@ export interface BoundedSeries {
   readonly runs?: BoundedSlice<Run>;
   readonly straddling: 'none' | 'cut' | 'loading';
   readonly straddlingFrom?: number;
+  readonly straddlingHasBreak?: true;
   readonly straddlingRuns?: readonly Run[];
+  readonly headBreakBefore?: true;
   readonly headValue?: Value;
   readonly missing: BoundedSlice<MissingSpan>;
   readonly partial?: BoundedSlice<MissingSpan>;

@@ -111,6 +111,7 @@ export interface LaneFamily<TBinding extends LaneBinding, TModel, TLayout> {
   readonly layoutTracksPlayback?: true;
   layoutHeld?(layout: TLayout): boolean;
   readonly playback?: {
+    readonly eachProvenHour?: true;
     enabled(binding: TBinding): boolean;
     supports(model: TModel, form: BarsPlaybackForm): boolean;
     unavailable(model: TModel): boolean;
@@ -490,13 +491,15 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
   const projectionOf = (binding: TBinding, widget: number) =>
     ensureBoundProjection<TModel, unknown>(binding, wakerOf(widget)) as FamilyProjection<TModel, unknown> | 'loading' | 'unknown';
   const invalidPlayback = new WeakSet<TBinding>();
+  const declaredPlayback = (binding: TBinding, projection: FamilyProjection<TModel, unknown>) =>
+    projection.playback?.(binding.options) || projection.singleValueBars?.(binding.options);
   const playbackForm = (binding: TBinding, projection: FamilyProjection<TModel, unknown>) =>
-    !invalidPlayback.has(binding) && family.playback?.enabled(binding) === true && projection.singleValueBars?.(binding.options);
+    !invalidPlayback.has(binding) && family.playback?.enabled(binding) === true && declaredPlayback(binding, projection);
   const reportInvalidPlayback = (binding: TBinding, form: BarsPlaybackForm) => {
     if (invalidPlayback.has(binding)) return;
     invalidPlayback.add(binding);
-    const name = form === true ? 'single-value' : form === 'target-markers' ? 'target-marker' : form === 'ordered-segments' ? 'ordered-segment' : form;
-    console.error(`Bars projection ${binding.kind}/${binding.view ?? 'main'} produced a form outside its ${name} guarantee`);
+    const name = form === true ? (family.family === 'bars' ? 'single-value' : 'playback') : form === 'target-markers' ? 'target-marker' : form === 'ordered-segments' ? 'ordered-segment' : form;
+    console.error(`${family.family} projection ${binding.kind}/${binding.view ?? 'main'} produced a form outside its ${name} guarantee`);
   };
   const sameInputs = (held: Held<TBinding, TModel, TLayout>, binding: TBinding, scene: Scene, hour: number): boolean =>
     held.projected !== null
@@ -810,7 +813,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       const shared = input.sharedSurface;
       const playbackOwnsPixels = input.playbackOwnsPixels === true;
       const direct = (shared || keep.workerCanvas) && input.binding.pin === null;
-      const form = playbackOwnsPixels ? projection.singleValueBars?.(binding.options) : direct && playbackForm(binding, projection);
+      const form = playbackOwnsPixels ? declaredPlayback(binding, projection) : direct && playbackForm(binding, projection);
       let animation = form ? family.playback : undefined;
       if (form && animation && !animation.supports(model, form)) {
         reportInvalidPlayback(binding, form);
@@ -1026,7 +1029,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
               && sameKey(item.dates, dates) && samePictures(item.parts, sample.pictures, true)) found = item;
           }
           if (found && sample.hour < found.until) return found;
-          let hour = found?.until ?? sample.from;
+          let hour = animation.eachProvenHour ? sample.hour : found?.until ?? sample.from;
           try {
             while (hour <= sample.hour) {
               const { projected, until } = projectAt({ ...input, pictures: sample.pictures }, hour, binding, projection, base, readersOf(keep), tiles);
@@ -1069,6 +1072,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           return { kind: moving ? 'interpolated' : 'exact', hit: point => family.hit(shown, point), from: exact.from, until: exact.until };
         };
         playback = {
+          ...(animation.eachProvenHour ? { eachProvenHour: true } : {}),
           paint,
           unavailableFrom(picture) {
             const visual = modelAt(picture);

@@ -169,6 +169,7 @@ export function buildCountryLinesView<TAux = unknown>(spec: CountryLinesSpec<TAu
     family: 'time-chart',
     variant: 'line',
     joinMode: spec.step ? 'step' : 'join',
+    playback: options => options.top === null,
     measureTitle: spec.title,
     project(readView: BoundedReadView, options: CountryLinesOptions): TimeChartModel {
       const hour = readView.hour;

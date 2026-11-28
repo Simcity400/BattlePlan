@@ -2,6 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { withNativePage } from '../../../tools/native-page.ts';
 
+test('line charts settle to cold pixels at either endpoint and on pause', async () => {
+  await withNativePage('line-chart-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{ dpr: number; first: number; moving: number; paused: number; idle: number; last: number }[]>(
+      'window.checkLineSettledPixels()');
+    assert.deepEqual(results.map(result => result.dpr), [1, 1.25, 1.5, 2]);
+    for (const { dpr, moving, first, paused, idle, last } of results) {
+      assert.ok(moving > 0, `expected motion at DPR ${dpr}`);
+      assert.deepEqual([first, paused, idle, last], [0, 0, 0, 0], `exact pixels at DPR ${dpr}`);
+    }
+  });
+});
+
 async function motionBrowser(url: string) {
   const { cdpSession } = await import(new URL('../../../tools/e2e/cdp.mjs', import.meta.url).href) as {
     cdpSession(url: string): Promise<{ send(method: string, params: Record<string, unknown>): Promise<unknown>; close(): void }>;

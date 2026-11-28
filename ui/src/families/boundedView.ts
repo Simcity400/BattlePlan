@@ -507,6 +507,7 @@ export function boundTiledSeries(
   let straddlingBucket: ChartBucket | undefined;
   let straddling: BoundedSeries['straddling'] = 'none';
   let straddlingFrom: number | undefined;
+  let straddlingHasBreak = false;
   let straddlingRuns: readonly Run[] | undefined;
   let bucketValidLo = -Infinity;
   let bucketValidHi = Infinity;
@@ -540,6 +541,7 @@ export function boundTiledSeries(
       } else {
         closedBuckets = binIdx;
         straddlingFrom = candidate.firstHour;
+        straddlingHasBreak = candidate.hasBreak;
         const cut = cutStraddlingBucket(
           candidate,
           hour,
@@ -585,12 +587,14 @@ export function boundTiledSeries(
     partialResult?.validLo ?? -Infinity,
     approxResult?.validLo ?? -Infinity,
   );
+  const headBreakBefore = options?.headPoint?.hour === hour && options.headPoint.breakBefore === true;
   const validHi = Math.min(
     bucketValidHi,
     runsResult?.validHi ?? Infinity,
     missingResult.validHi,
     partialResult?.validHi ?? Infinity,
     approxResult?.validHi ?? Infinity,
+    headBreakBefore ? hour : Infinity,
   );
 
   if (counter) counter.allocations++;
@@ -603,12 +607,14 @@ export function boundTiledSeries(
     ...(runsResult ? { runs: runsResult.slice } : {}),
     straddling,
     ...(straddlingFrom !== undefined ? { straddlingFrom } : {}),
+    ...(straddlingHasBreak ? { straddlingHasBreak: true } : {}),
     ...(straddlingRuns ? { straddlingRuns } : {}),
     ...(options?.headValue ? { headValue: options.headValue } : {}),
     missing: missingResult.slice,
     ...(partialResult ? { partial: partialResult.slice } : {}),
     ...(approxResult ? { approximate: approxResult.slice } : {}),
-    validInterval: [validLo, Math.max(validLo, validHi)],
+    ...(headBreakBefore ? { headBreakBefore: true } : {}),
+    validInterval: [headBreakBefore ? hour : validLo, Math.max(validLo, validHi)],
   };
 }
 
@@ -676,7 +682,8 @@ export class BoundedSeriesCursor {
       && this.lastLine === line
       && samePrefixRuns(this.lastPrefixRuns, options?.prefixRuns)
       && this.lastPrefixPoints === options?.prefixPoints
-      && (this.cached.straddling === 'none' || sameHeadPoint(this.lastHeadPoint, options?.headPoint))
+      && (this.cached.straddling === 'none' && !this.cached.headBreakBefore && !options?.headPoint?.breakBefore
+        || sameHeadPoint(this.lastHeadPoint, options?.headPoint))
       && sameHeadValue(this.lastHeadValue, options?.headValue)
       && h >= this.cached.validInterval[0]
       && h <= this.cached.validInterval[1]
