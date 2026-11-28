@@ -871,6 +871,7 @@ impl ScopedText<'_> {
             .take_or_empty(run, hour, self.variables.is_some());
         let mut last_result: Result<String, String> =
             Err("scripted localisation did not resolve".to_owned());
+        let mut retained = None;
         for _ in 0..=SCRIPTED_TABLES.len() {
             let scripted = dashboard_text::triggers::inputs::unrecorded(|| {
                 ScriptedText::new(&frame, &catalogue.localisation, content, root)
@@ -915,14 +916,7 @@ impl ScopedText<'_> {
                 if let (Some(validity), Some(inputs)) = (validity.as_deref_mut(), captured.as_ref()) {
                     validity.record(inputs);
                 }
-                if let (Some(cache), Some(key), Some(inputs)) =
-                    (self.localise_cache.as_ref(), reuse.as_ref(), captured.as_ref())
-                    && let Ok(result) = &last_result
-                    && let Some(through) = self.proven_through(run, hour, inputs)
-                {
-                    cache.lock().unwrap_or_else(|poison| poison.into_inner())
-                        .insert(key.clone(), result.clone(), inputs.clone(), hour, through);
-                }
+                retained = captured;
                 break;
             }
             let partial = match self.reader.read(run, hour, &needed, self.lexical, self.companions) {
@@ -952,8 +946,16 @@ impl ScopedText<'_> {
             Ok(expanded) => expanded,
             Err(why) => return Ok(Err(format!("localisation {key} holds {why}"))),
         };
-        Ok(plain_text(&expanded)
-            .map_err(|reason| format!("localisation {key}: its name holds {reason}")))
+        let shown = plain_text(&expanded)
+            .map_err(|reason| format!("localisation {key}: its name holds {reason}"));
+        if let (Some(cache), Some(reuse), Some(inputs), Ok(text)) =
+            (self.localise_cache.as_ref(), reuse.as_ref(), retained.as_ref(), shown.as_ref())
+            && let Some(through) = self.proven_through(run, hour, inputs)
+        {
+            cache.lock().unwrap_or_else(|poison| poison.into_inner())
+                .insert(reuse.clone(), text.clone(), inputs.clone(), hour, through);
+        }
+        Ok(shown)
     }
 }
 
@@ -1148,6 +1150,8 @@ mod tests {
                     " ROOT_KEY:0 \"[ROOT.GetName] Pact\"\n",
                     " OWNER_KEY:0 \"[1.owner.GetAdjective] Coin\"\n",
                     " TIER_KEY:0 \"[synth_tier_loc]\"\n",
+                    " COLOUR_TIER_KEY:0 \"§Y[synth_tier_loc]§!\"\n",
+                    " MARKED_TIER_KEY:0 \"¤[synth_tier_loc]\"\n",
                     " SYNTH_TIER_LOW:0 \"Tier Low\"\n",
                     " SYNTH_TIER_HIGH:0 \"Tier High\"\n",
                     " COND_KEY:0 \"[(ROOT.GetName?a:b)]\"\n",
@@ -1404,6 +1408,31 @@ mod tests {
                 focus_through, 105,
                 "linked other-country focus at 103 is ignored, while unlinked focus row at 106 bounds validity to 105"
             );
+        });
+    }
+
+    #[test]
+    fn a_retained_localisation_is_the_text_shown_and_a_refused_one_is_not_retained() {
+        with_script_game(|| {
+            let replay = synthetic_replay(100..=120);
+            let (cat, _dir) = synthetic_catalogue();
+            let cache = Arc::new(Mutex::new(LocaliseCache::default()));
+            let dates = Arc::new(Mutex::new(ReadDates::default()));
+            let scoped = ScopedText::new(&replay, &cat).with_localise_cache(Arc::clone(&cache), dates, (100, 120));
+            let localise = |hour: i32, key: &str| {
+                scoped.localise(0, hour, Scope::Country(7), key, &[], Some(&mut Validity::default()))
+            };
+            let held = || cache.lock().unwrap().entries.len();
+
+            assert_eq!(localise(100, "COLOUR_TIER_KEY").as_deref(), Ok("Tier Low"));
+            assert_eq!(held(), 1, "the coloured text is retained");
+            assert_eq!(localise(105, "COLOUR_TIER_KEY").as_deref(), Ok("Tier Low"), "the retained text is the text shown, without its colour codes");
+            assert_eq!(localise(110, "COLOUR_TIER_KEY").as_deref(), Ok("Tier High"), "the variable change at 110 ends the retained text");
+
+            let refused = localise(100, "MARKED_TIER_KEY");
+            assert!(refused.is_err(), "{refused:?}");
+            assert_eq!(held(), 1, "a refused text is not retained");
+            assert_eq!(localise(105, "MARKED_TIER_KEY"), refused, "the refusal is answered again, not a retained text");
         });
     }
 
