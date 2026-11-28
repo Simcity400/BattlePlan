@@ -7,7 +7,7 @@ use super::{
     cards::{List, ScriptEdge, ScriptOccurrence, edge},
     fold::{self, PlannedLine},
     index::{self, Feed, Item, Locator, ScriptStatus, Scanned, TitleKeys, kind_code},
-    present_all, present_rows,
+    present_rows,
     row::FeedEvent,
     text::{KeptNaming, kept_naming},
 };
@@ -31,7 +31,7 @@ use dashboard_world::products::place_name_runs::{self, PlacePoint, RowNames};
 use replay::campaign::Replay;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     io,
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
@@ -351,7 +351,7 @@ pub struct ScriptPageRow {
     pub live: bool,
     #[doc = " The card's status at the hour asked."]
     pub status: Option<ScriptStatus>,
-    pub occurrence: Option<ScriptOccurrence>,
+    pub occurrence: Option<Arc<ScriptOccurrence>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "export-types"), ts(optional))]
     pub not_recorded_reason: Option<String>,
@@ -482,9 +482,10 @@ fn answer(index: &Index<Item>, query: &Query<'_>, window: &Window<'_>, hour: i32
     )
 }
 
-fn locators(index: &Index<Item>, answer: &Answer, hour: i32) -> Vec<Locator> {
+fn locators(index: &Index<Item>, answer: &Answer, hour: i32, positions: impl IntoIterator<Item = usize>) -> Vec<Locator> {
     let mut out = Vec::new();
-    for shown in &answer.rows {
+    for position in positions {
+        let shown = &answer.rows[position];
         if let Item::Log { head, edges, .. } = &index.get(shown.at).payload {
             out.push(*head);
             out.extend(edges.iter().copied().filter(|edge| edge.hour <= hour));
@@ -945,9 +946,50 @@ pub(super) fn listed(rows: &mut [Option<EventFeedRow>], description: bool, windo
     }
 }
 
+struct HeldCard {
+    row: ScriptPageRow,
+    state: Option<u8>,
+    edges: Vec<u128>,
+    not_recorded: Option<(i32, String)>,
+    evidence: Vec<(i32, Notices, catalogue::OwnRefusals)>,
+}
+
+#[derive(Default)]
+struct CardPage {
+    hour: i32,
+    cards: HashMap<u32, HeldCard>,
+    aggregate: Option<(Vec<u32>, Notices, catalogue::OwnRefusals)>,
+}
+
+impl CardPage {
+    fn take(&mut self, at: u32, state: Option<u8>, edges: &[u128], not_recorded: Option<(i32, String)>, hour: i32) -> Option<HeldCard> {
+        if hour < self.hour {
+            return None;
+        }
+        let held = self.cards.get(&at)?;
+        if held.state != state || held.edges != edges || held.not_recorded != not_recorded {
+            return None;
+        }
+        self.cards.remove(&at)
+    }
+}
+
 struct FollowedCards {
     events: Mutex<index::CardEvents>,
     reader: Option<IndexedStateRecords>,
+    page: Mutex<CardPage>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static PRESENTED_CARDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn occurrence_edges(occurrence: &dashboard_query::log::occurrence::Occurrence<Item>, hour: i32) -> Vec<u128> {
+    match &occurrence.payload {
+        Item::Log { edges, .. } => edges.iter().filter(|edge| edge.hour <= hour).map(|edge| edge.key).collect(),
+        Item::Family(_) => Vec::new(),
+    }
 }
 
 fn load_cards_at(
@@ -968,7 +1010,33 @@ fn load_cards_at(
     let window = Window { from: params.from, to: params.to, selection: prepared.selection.as_ref(), search: params.search.as_deref(), sort: params.sort.as_ref(), offset: params.offset.as_deref(), limit: params.limit, sortable: if list == List::Decisions { &["country", "item", "cost", "status"] } else { &["country", "item", "choice"] } };
     let mut answer = answer(&prepared.index, query, &window, hour, kinds.as_deref(), states.as_deref(), true, &chips)?;
     let opened_row = only_row(&prepared.scanned, &prepared.index, params.row.as_deref(), &mut answer, hour);
-    let locators = locators(&prepared.index, &answer, hour);
+    let mut page = (list == List::EventChoices)
+        .then(|| followed.map(|held| std::mem::take(&mut *held.page.lock().unwrap_or_else(std::sync::PoisonError::into_inner))))
+        .flatten();
+    let mut held_cards: Vec<Option<HeldCard>> = (0..answer.rows.len()).map(|_| None).collect();
+    let mut missing = Vec::new();
+    for (position, shown) in answer.rows.iter().enumerate() {
+        let occurrence = prepared.index.get(shown.at);
+        let Item::Log { edges, .. } = &occurrence.payload else { return Err(invalid("A card holds no feed rows")) };
+        let edge_keys: Vec<u128> = edges.iter().filter(|edge| edge.hour <= hour).map(|edge| edge.key).collect();
+        let status = shown.state.and_then(ScriptStatus::of_code);
+        let not_recorded = (list == List::EventChoices && status == Some(ScriptStatus::NotRecorded))
+            .then(|| prepared.scanned.choice_break(occurrence.observed, hour))
+            .flatten()
+            .map(|(at, reason)| (at, reason.to_owned()));
+        let held = page.as_mut().and_then(|page| page.take(shown.at, shown.state, &edge_keys, not_recorded.clone(), hour));
+        if let Some(held) = held {
+            held_cards[position] = Some(held);
+        } else {
+            missing.push(position);
+        }
+    }
+    #[cfg(test)]
+    if list == List::EventChoices && followed.is_some() {
+        PRESENTED_CARDS.with(|count| count.set(count.get() + missing.len()));
+    }
+    let positions = if list == List::EventChoices && followed.is_some() { missing.iter().copied().collect::<Vec<_>>() } else { (0..answer.rows.len()).collect() };
+    let locators = locators(&prepared.index, &answer, hour, positions);
     let mut kept = followed.map(|held| std::mem::take(&mut *held.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner)));
     let exact;
     let read = match kept.as_mut() {
@@ -982,34 +1050,38 @@ fn load_cards_at(
     let mut notices = Notices::default();
     let presenter = Presenter::new(query, content_from(&prepared.content, &mut notices), Arc::clone(&prepared.kept));
     let presenter = if opened_row { presenter } else { presenter.without_effects() };
+
     let mut events: Vec<&FeedEvent> = Vec::new();
-    let mut spans: Vec<(usize, usize, bool)> = Vec::new();
-    for shown in &answer.rows {
+    let mut spans: Vec<(usize, usize, bool, usize)> = Vec::new();
+    for &position in &missing {
+        let shown = &answer.rows[position];
         let occurrence = prepared.index.get(shown.at);
         let Item::Log { head, edges, .. } = &occurrence.payload else { return Err(invalid("A card holds no feed rows")) };
         let first = events.len();
         for at in edges.iter().filter(|edge| edge.hour <= hour) {
-            events.push(read.get(&at.key).ok_or_else(|| invalid("A card's edge was not read back"))?);
+            let event = read.get(&at.key).ok_or_else(|| invalid("A card's edge was not read back"))?;
+            events.push(event);
         }
-        let opened = edges.first().is_some_and(|first| first == head) && events.get(first).is_some_and(|event| EventFeedKind::of_code(event.code).is_some_and(|kind| list.openers().contains(&kind)) && event.opener.is_none());
-        spans.push((first, events.len(), opened));
+        let opened = edges.first().is_some_and(|first| first == head)
+            && read.get(&head.key).is_some_and(|event| EventFeedKind::of_code(event.code).is_some_and(|kind| list.openers().contains(&kind)) && event.opener.is_none());
+        spans.push((first, events.len(), opened, position));
     }
-    let presented = present_all(query, &prepared.scanned, &events, &names, &presenter, &mut notices, cancelled)?;
-    let mut rows = Vec::with_capacity(answer.rows.len());
-    for (shown, (first, end, opened)) in answer.rows.iter().zip(spans) {
-        let occurrence = prepared.index.get(shown.at);
-        let mut card: Vec<Option<EventFeedRow>> = presented[first..end].to_vec();
+    let presented = present_rows(query, &prepared.scanned, &events, &names, &presenter, cancelled)?.rows;
+    for (first, end, opened, position) in spans.iter().copied() {
+        let mut card: Vec<Option<EventFeedRow>> = (first..end)
+            .map(|at| presented[at].as_ref().and_then(|(row, _)| row.clone()))
+            .collect();
         if list == List::Decisions {
             super::decision_state::enforce_same_incarnation(&events[first..end], &mut card);
         }
         if !opened_row {
             listed(&mut card, list == List::Decisions, list == List::Decisions);
         }
-        let mut edges: Vec<ScriptEdge> = events[first..end].iter().zip(card).filter_map(|(event, row)| row.map(|row| edge(event, row, prepared.scanned.partial_read(event.read_hour)))).collect();
+        let mut script_edges: Vec<ScriptEdge> = events[first..end].iter().zip(card).filter_map(|(event, row)| row.map(|row| edge(event, row, prepared.scanned.partial_read(event.read_hour)))).collect();
         if !opened_row {
-            let chosen = listed_choice(&edges);
+            let chosen = listed_choice(&script_edges);
             let mut named = false;
-            for edge in &mut edges {
+            for edge in &mut script_edges {
                 if named {
                     edge.row.item = None;
                 }
@@ -1019,22 +1091,83 @@ fn load_cards_at(
                 }
             }
         }
+        let shown = &answer.rows[position];
+        let occurrence = prepared.index.get(shown.at);
         let Item::Log { head, .. } = &occurrence.payload else { return Err(invalid("A card holds no feed rows")) };
         let id = read.get(&head.key).map(FeedEvent::id).ok_or_else(|| invalid("A card's head was not read back"))?;
         let status = shown.state.and_then(ScriptStatus::of_code);
         let not_recorded = (list == List::EventChoices && status == Some(ScriptStatus::NotRecorded))
             .then(|| prepared.scanned.choice_break(occurrence.observed, hour))
             .flatten();
-        rows.push(ScriptPageRow {
-            key: id.clone(),
-            hour: occurrence.date,
-            observed: occurrence.observed,
-            live: shown.live,
-            status,
-            occurrence: (!edges.is_empty()).then(|| ScriptOccurrence { id, opened, edges }),
-            not_recorded_reason: not_recorded.map(|(_, reason)| reason.to_owned()),
-            not_recorded_hour: not_recorded.map(|(at, _)| at),
+        let evidence = (first..end)
+            .filter_map(|at| presented[at].as_ref().map(|(_, source)| (events[at].hour, source.1.clone(), source.2.clone())))
+            .collect();
+        held_cards[position] = Some(HeldCard {
+            row: ScriptPageRow {
+                key: id.clone(),
+                hour: occurrence.date,
+                observed: occurrence.observed,
+                live: shown.live,
+                status,
+                occurrence: (!script_edges.is_empty()).then(|| Arc::new(ScriptOccurrence { id, opened, edges: script_edges })),
+                not_recorded_reason: not_recorded.map(|(_, reason)| reason.to_owned()),
+                not_recorded_hour: not_recorded.map(|(at, _)| at),
+            },
+            state: shown.state,
+            edges: occurrence_edges(occurrence, hour),
+            not_recorded: (list == List::EventChoices && status == Some(ScriptStatus::NotRecorded))
+                .then(|| prepared.scanned.choice_break(occurrence.observed, hour))
+                .flatten()
+                .map(|(at, reason)| (at, reason.to_owned())),
+            evidence,
         });
+    }
+    let card_keys = answer.rows.iter().map(|shown| shown.at).collect::<Vec<_>>();
+    let changed = page.as_ref().is_some_and(|page| !page.cards.is_empty()) || !missing.is_empty();
+    let mut rows = Vec::with_capacity(held_cards.len());
+    if let Some(page) = page.as_mut() {
+        let aggregate = (!changed)
+            .then(|| page.aggregate.as_ref())
+            .flatten()
+            .filter(|(held_keys, _, _)| held_keys == &card_keys)
+            .map(|(_, notices, own)| (notices.clone(), own.clone()));
+        let (held_notices, held_own) = aggregate.unwrap_or_else(|| {
+            let mut notices = Notices::default();
+            let mut own = catalogue::OwnRefusals::default();
+            let mut evidence = held_cards
+                .iter()
+                .flat_map(|held| held.as_ref().into_iter().flat_map(|held| held.evidence.iter()))
+                .collect::<Vec<_>>();
+            evidence.sort_by_key(|(hour, _, _)| *hour);
+            for (_, notices_for_card, own_for_card) in evidence {
+                notices.absorb(notices_for_card);
+                own.merge(own_for_card);
+            }
+            page.aggregate = Some((card_keys.clone(), notices.clone(), own.clone()));
+            (notices, own)
+        });
+        notices.absorb(&held_notices);
+        catalogue::credit(&held_own);
+        page.cards.clear();
+        for (shown, held) in answer.rows.iter().zip(held_cards) {
+            let held = held.expect("every followed card has a held row");
+            rows.push(held.row.clone());
+            page.cards.insert(shown.at, held);
+        }
+        page.hour = hour;
+    } else {
+        let mut evidence = held_cards
+            .iter()
+            .flat_map(|held| held.as_ref().into_iter().flat_map(|held| held.evidence.iter()))
+            .collect::<Vec<_>>();
+        evidence.sort_by_key(|(hour, _, _)| *hour);
+        for (_, notices_for_card, own) in evidence {
+            notices.absorb(notices_for_card);
+            catalogue::credit(own);
+        }
+        for held in held_cards.into_iter().map(|held| held.expect("every exact card has a held row")) {
+            rows.push(held.row);
+        }
     }
     content_refusals(&presenter, &mut notices)?;
     notices_for(prepared, answer.unattributed, list == List::EventChoices, params.from.unwrap_or(query.timeline.first), hour, &mut notices);
@@ -1053,6 +1186,9 @@ fn load_cards_at(
     dashboard_base::products::check_reply_budget(&reply)?;
     if let Some((held, kept)) = followed.zip(kept) {
         *held.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = kept;
+    }
+    if list == List::EventChoices && let Some(held) = followed {
+        *held.page.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = page.expect("followed cards retain their page");
     }
     Ok(reply)
 }
@@ -1196,6 +1332,7 @@ fn cards_dated_panel<P: Product>(list: List, source: &Source, load: &LoadContext
         events: Mutex::default(),
         reader: (list == List::EventChoices && prepared.scanned.unique_record_keys)
             .then(|| IndexedStateRecords::new(source.replay(), replay_data::rows::TableId::FeedEvents)),
+        page: Mutex::default(),
     };
     Ok(occurrences::occurrence_panel(source.tables(), finish, move |hour, cancelled| {
         let query = owned.query();
