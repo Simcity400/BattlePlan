@@ -496,21 +496,10 @@ fn tag(names: &Names, slot: Slot, hour: i32) -> Option<String> {
     }
 }
 
-pub(crate) fn present_all(query: &Query<'_>, scanned: &index::Scanned, events: &[&FeedEvent], names: &Names, presenter: &Presenter<'_>, notices: &mut Notices, cancelled: &AtomicBool) -> io::Result<Vec<Option<EventFeedRow>>> {
-    let PresentedRows { rows: presented, order } = present_rows(query, scanned, events, names, presenter, cancelled)?;
-    for at in order {
-        let Some((_, source)) = &presented[at] else { continue };
-        catalogue::credit(&source.2);
-        notices.absorb(&source.1);
-    }
-    Ok(presented.into_iter().map(|row| row.and_then(|(row, _)| row)).collect())
-}
-
 type PresentedRow = (Option<EventFeedRow>, index::HeldRow);
 
 struct PresentedRows {
     rows: Vec<Option<PresentedRow>>,
-    order: Vec<usize>,
 }
 
 fn present_rows(query: &Query<'_>, scanned: &index::Scanned, events: &[&FeedEvent], names: &Names, presenter: &Presenter<'_>, cancelled: &AtomicBool) -> io::Result<PresentedRows> {
@@ -542,7 +531,7 @@ fn present_rows(query: &Query<'_>, scanned: &index::Scanned, events: &[&FeedEven
             (row, held)
         })
     }).collect();
-    Ok(PresentedRows { rows, order })
+    Ok(PresentedRows { rows })
 }
 
 pub(crate) fn present(event: &FeedEvent, names: &Names, presenter: &Presenter<'_>, notices: &mut Notices) -> io::Result<Option<EventFeedRow>> {
