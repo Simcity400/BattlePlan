@@ -277,6 +277,7 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
         }
         held.marked[0] += 1;
         let stamp = held.published + 1;
+        let rows_generation = held.rows_generation;
         held.published = stamp;
         build_seq += 1;
         built = Some(key);
@@ -284,7 +285,7 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
             (generation, build_seq, stands),
             Made {
                 generation,
-                rows_generation: held.rows_generation,
+                rows_generation,
                 stamp,
                 hour: frame.hour,
                 ours,

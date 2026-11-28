@@ -313,11 +313,12 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
             }
         };
         let stamp = held.published + 1;
+        let rows_generation = held.rows_generation;
         held.published = stamp;
         build_seq += 1;
         held.made.publish(
             (generation, build_seq, stands),
-            Made { generation, rows_generation: held.rows_generation, stamp, hour: frame.hour, key: at.1.clone(), stands, frame: Some(frame), prepared: Arc::new(prepared), refusal },
+            Made { generation, rows_generation, stamp, hour: frame.hour, key: at.1.clone(), stands, frame: Some(frame), prepared: Arc::new(prepared), refusal },
         );
         standing = Some(at);
         held.answered.advance(stands);
