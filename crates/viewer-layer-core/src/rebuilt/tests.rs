@@ -362,6 +362,27 @@ fn reach(side: &mut MapSide, target: Hour) {
     }
 }
 
+fn reach_still(side: &mut MapSide, target: Hour) {
+    let cap = target.min(side.entry().playhead().timeline().last());
+    loop {
+        assert!(side.entry().playhead().error().is_none(), "the playhead stopped before hour {target}: {:?}", side.entry().playhead().error());
+        recorded::reads_landed(side);
+        let before = side.entry().playhead().step_state();
+        let head = before.0.unwrap_or(0).min(cap);
+        let frame = if side.composing() { side.frame_waiting(head) } else { side.frame_still(head) }.unwrap();
+        if !side.composing() && side.applied().is_some_and(|applied| applied >= target) {
+            return;
+        }
+        if side.composing() || frame.steps > 0 || frame.swapped.is_some() || frame.superseded {
+            continue;
+        }
+        let more = side
+            .wait_step_after(before, cap)
+            .unwrap_or_else(|error| panic!("the playhead stopped before hour {target}: {error}"));
+        assert!(more, "the map side reached hour {:?} (target {target}) without advancing: {}", side.applied(), recorded::seen(side));
+    }
+}
+
 fn wait_probe_product(side: &mut MapSide) {
     let at = side.applied().expect("the head has reached an hour");
     let _ = if side.composing() { side.frame_waiting(at) } else { side.frame(at) }.unwrap();
@@ -420,7 +441,7 @@ fn an_exact_layer_is_the_product_of_the_hour_each_step_applies() {
     };
     let next = hour + 4;
     assert!(next < 40, "the recording holds hour {next}");
-    reach(&mut side, next);
+    reach_still(&mut side, next);
     opener.join().unwrap();
     let applied = side.applied().unwrap();
     let probe = probe_of(&side);
