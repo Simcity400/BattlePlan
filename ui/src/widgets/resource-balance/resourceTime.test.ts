@@ -6,7 +6,10 @@ import { compileFollowPlan, readsWithoutFollow } from '../../families/broker.ts'
 import type { FamilyPlanContext } from '../../families/plan.ts';
 import type { TimeChartProjection, TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
 import { deriveTimeChartTooltip, hitTestTimeChart } from '../../families/time-chart/hitTest.ts';
+import { parseTimeChartHit } from '../../families/time-chart/hostAdapter.ts';
+import { chartNavStops } from '../../families/time-chart/laneView.ts';
 import { layoutTimeChart } from '../../families/time-chart/layout.ts';
+import { formatDateOnly } from '../../families/valueFormat.ts';
 import type { ResourceMonthsReply } from '../../generated/dashboard';
 import { TIME_CHART_VIEWS } from '../manifest/time-chart.ts';
 
@@ -56,18 +59,26 @@ test('the resource Time view reads one month reply at the hour and draws a row o
 
   const layout = layoutTimeChart(model, 800, 300, 'Segoe UI', text => text.length * 6.5);
   const frame = layout.rows!;
-  const steel = frame.rows.rows[0]!;
-  const notRead = steel.row.months[2]!;
-  const x = frame.toX((notRead.firstHour + notRead.lastHour) / 2);
-  const hit = hitTestTimeChart(model, layout, [x, steel.zeroY]);
-  assert.equal(hit, `cell:0:2@${notRead.firstHour}`);
-  const tip = deriveTimeChartTooltip(model, layout, hit);
-  assert.equal(tip?.payload?.title, 'Steel');
-  assert.equal(tip?.payload?.note, 'Not read');
-  const rubber = frame.rows.rows[1]!;
-  const last = rubber.row.months[3]!;
-  const lastTip = deriveTimeChartTooltip(model, layout, hitTestTimeChart(model, layout, [frame.toX(last.firstHour + 1), rubber.zeroY]));
-  assert.equal(lastTip?.payload?.note, '+3.54 a day');
+  const nav = chartNavStops(model, layout);
+  const notes = [['+120 a day', '+130 a day', 'Not read', '+140 a day'], ['−20 a day', '−5 a day', '+3 a day', '+3.54 a day']];
+  const hovered: string[] = [];
+  for (const { row, index, zeroY } of frame.rows.rows) {
+    for (const [monthIndex, month] of row.months.entries()) {
+      const point = [frame.toX((month.firstHour + month.lastHour) / 2), zeroY - Math.sign(month.value ?? 0) * 0.5] as const;
+      const hit = parseTimeChartHit(hitTestTimeChart(model, layout, point));
+      assert.equal(hit?.hour, month.firstHour, `the host accepts the ${row.name} month ${monthIndex} hit`);
+      assert.ok(hit);
+      const tip = deriveTimeChartTooltip(model, layout, hit.inspectToken);
+      assert.deepEqual(tip?.payload, {
+        title: row.name,
+        subtitle: `${formatDateOnly(month.firstHour)} – ${formatDateOnly(month.lastHour)}`,
+        note: notes[index]![monthIndex],
+      });
+      hovered.push(hit.key);
+    }
+  }
+  assert.deepEqual(nav.map(([key]) => key), hovered, 'keyboard inspection reaches every month that responds to hover');
+  assert.equal(parseTimeChartHit('cell:0:0@-1')?.hour, -1, 'engine hours are signed');
   assert.deepEqual(model.auditRows?.map(row => row.value), ['+144', 'Resource balance was not recorded in this month.']);
 
   const subset = projection.project(

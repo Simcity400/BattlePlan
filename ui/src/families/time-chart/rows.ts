@@ -140,26 +140,35 @@ export function hitChartRows(frame: RowsFrame, point: readonly [number, number])
   if (!placed) return null;
   if (px < frame.left || px > frame.left + frame.plotWidth) return `row:${placed.index}`;
   const index = placed.row.months.findIndex(month => px >= frame.toX(month.firstHour) && px < frame.toX(month.lastHour + 1));
-  return index < 0 ? `row:${placed.index}` : `cell:${placed.index}:${index}@${placed.row.months[index]!.firstHour}`;
+  return index < 0 ? `row:${placed.index}` : rowMonthInspectKey(placed.index, index, placed.row.months[index]!.firstHour);
 }
 
-export function parseRowsInspect(key: string | null | undefined): { readonly row: number; readonly month: number } | null {
-  const match = /^cell:(\d+):(\d+)@/.exec(key ?? '');
-  return match ? { row: Number(match[1]), month: Number(match[2]) } : null;
+export function rowMonthInspectKey(row: number, month: number, hour: number): string {
+  return `cell:${row}:${month}@${hour}`;
+}
+
+type RowsInspect =
+  | { readonly kind: 'row'; readonly row: number }
+  | { readonly kind: 'cell'; readonly row: number; readonly month: number; readonly hour: number };
+
+export function parseRowsInspect(key: string | null | undefined): RowsInspect | null {
+  const cell = /^cell:(\d+):(\d+)@(-?\d+)$/.exec(key ?? '');
+  if (cell) return { kind: 'cell', row: Number(cell[1]), month: Number(cell[2]), hour: Number(cell[3]) };
+  const rowMatch = /^row:(\d+)$/.exec(key ?? '');
+  return rowMatch ? { kind: 'row', row: Number(rowMatch[1]) } : null;
 }
 
 export function rowsTooltip(model: TimeChartModel, key: string | null | undefined): FamilyTooltipEntry | null {
-  const rowMatch = /^row:(\d+)$/.exec(key ?? '');
-  if (rowMatch && key) {
-    const row = model.rows?.[Number(rowMatch[1])];
-    if (!row) return null;
+  if (!key) return null;
+  const inspected = parseRowsInspect(key);
+  if (!inspected) return null;
+  const row = model.rows?.[inspected.row];
+  if (!row) return null;
+  if (inspected.kind === 'row') {
     return { hour: model.hour, rowKey: key, payload: { title: row.name, subtitle: formatDateOnly(model.hour), note: row.valueMissing ?? `${row.valueText} a day` } };
   }
-  const cell = parseRowsInspect(key);
-  if (!cell || !key) return null;
-  const row = model.rows?.[cell.row];
-  const month = row?.months[cell.month];
-  if (!row || !month) return null;
+  const month = row.months[inspected.month];
+  if (!month) return null;
   const span = `${formatDateOnly(month.firstHour)} – ${formatDateOnly(month.lastHour)}`;
   return {
     hour: month.firstHour,
