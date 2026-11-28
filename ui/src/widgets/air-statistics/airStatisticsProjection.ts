@@ -76,7 +76,7 @@ function project(readView: BoundedReadView, options: AirStatisticsOptions): Bars
 }
 
 export const airStatisticsProjection: BarsProjection<AirStatisticsOptions> = registerFamilyProjection({
-  kind: 'air-statistics', family: 'bars', nextChange: () => Infinity, project,
+  kind: 'air-statistics', family: 'bars', singleValueBars: () => 'two-sided', nextChange: () => Infinity, project,
 });
 
 const chosenChannel = (ctx: FamilyPlanContext) => ctx.options.channel ? contentKey(String(ctx.options.channel)) : DEFAULT_CHANNEL;

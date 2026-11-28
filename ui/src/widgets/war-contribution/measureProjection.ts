@@ -97,6 +97,7 @@ function captionSides(readView: BoundedReadView, group: ContributionGroup, measu
 export const warContributionMeasureProjection: BarsProjection<MeasureOptions> = registerFamilyProjection({
   kind: 'war-contribution',
   family: 'bars' as const,
+  singleValueBars: () => 'two-sided',
   nextChange(readView, options) {
     return warContributionNextChange(readView.hour, options);
   },

@@ -365,6 +365,7 @@ export function projectCasualtyOpponents(readView: BoundedReadView): BarsModel {
 export const casualtyOpponentsProjection: BarsProjection = {
   kind: 'casualties-between',
   family: 'bars',
+  singleValueBars: () => 'two-sided',
   project: readView => projectCasualtyOpponents(readView),
 };
 

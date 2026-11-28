@@ -213,8 +213,13 @@ function compatibleSegments(first: NonNullable<BarsDataRow['segments']>, second:
   });
 }
 
+function samePickList(first: BarsModel['pickList'], second: BarsModel['pickList']): boolean {
+  return JSON.stringify(first) === JSON.stringify(second);
+}
+
 function matchingRows(first: BarsModel, second: BarsModel, diagnostic?: MotionSampleDiagnostic): readonly BarsRow[] | null {
   if (first === second) return second.rows;
+  if (!samePickList(first.pickList, second.pickList)) return null;
   if (first.showAxis !== second.showAxis || first.rowHeight !== second.rowHeight || first.barHeight !== second.barHeight
     || first.caption !== second.caption || first.scaleUnit !== second.scaleUnit || !sameFormat(first.scaleFormat, second.scaleFormat)
     || first.leftHeader !== second.leftHeader || first.rightHeader !== second.rightHeader || first.readoutHeader !== second.readoutHeader) return null;
@@ -389,6 +394,75 @@ function shareMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLa
   return changed ? { ...frame, playbackValues } : false;
 }
 
+function measuredNumeric(field: BarsValueField | undefined, numeric: number | null | undefined): numeric is number {
+  const kind = field ? formatBarsValueField(field).kind : 'known';
+  return numeric !== null && numeric !== undefined && Number.isFinite(numeric)
+    && (kind === 'known' || kind === 'zero');
+}
+
+function twoSidedMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLayout: () => BarsLayout, diagnostic?: MotionSampleDiagnostic): BarsFrame | false | null {
+  const current = frame.model;
+  const endpoints = matchingRows(current, next, diagnostic);
+  if (!endpoints) return null;
+  const start = frame.layout;
+  const endLayout = nextLayout();
+  if (start.twoSidedLayout !== endLayout.twoSidedLayout
+    || start.plotLeft !== endLayout.plotLeft || start.plotRight !== endLayout.plotRight
+    || start.centerX !== endLayout.centerX || start.rightPlotLeft !== endLayout.rightPlotLeft
+    || start.rightPlotRight !== endLayout.rightPlotRight || start.showReadout !== endLayout.showReadout) return null;
+  const playbackValues = new Map<string, BarsEasedRow>();
+  let changed = false;
+  const blend = (from: number, to: number) => {
+    changed ||= from !== to;
+    return from + (to - from) * fraction;
+  };
+  const sideFraction = (value: number, scale: number) => value / Math.max(1e-6, scale);
+  const sideWidth = (fractionValue: number, span: number) => fractionValue > 0 ? Math.min(span, Math.max(2, fractionValue * span)) : 0;
+  for (const [i, row] of current.rows.entries()) {
+    if (row.kind !== 'data') continue;
+    const end = endpoints[i]!;
+    if (end.kind !== 'data') return null;
+    const eased: { numericFrac?: number; numericWidth?: number; leftFrac?: number; leftWidth?: number; rightFrac?: number; rightWidth?: number; rightSideFrac?: number; rightSideWidth?: number } = {};
+    if (start.twoSidedLayout === 'split-sides') {
+      if (Boolean(row.value) !== Boolean(end.value) || Boolean(row.rightSide) !== Boolean(end.rightSide)
+        || !row.value || !end.value || !row.rightSide || !end.rightSide
+        || !sameFormat(row.value.format, end.value.format)
+        || row.rightSide.key !== end.rightSide.key || barsLabelText(row.rightSide.label) !== barsLabelText(end.rightSide.label)
+        || row.rightSide.color !== end.rightSide.color || row.rightSide.media?.kind !== end.rightSide.media?.kind
+        || !sameFormat(row.rightSide.value.format, end.rightSide.value.format)
+        || !measuredNumeric(row.value, row.numeric) || !measuredNumeric(end.value, end.numeric)
+        || !measuredNumeric(row.rightSide.value, row.rightSide.numeric) || !measuredNumeric(end.rightSide.value, end.rightSide.numeric)) return null;
+      if ((row.numeric! < 0) !== (end.numeric! < 0) || (row.rightSide.numeric! < 0) !== (end.rightSide.numeric! < 0)) return null;
+      const leftSpan = Math.max(1, start.plotRight - start.plotLeft);
+      const rightSpan = Math.max(1, start.rightPlotRight - start.rightPlotLeft);
+      eased.numericWidth = blend(sideWidth(sideFraction(row.numeric!, start.scaleLeftMax), leftSpan), sideWidth(sideFraction(end.numeric!, endLayout.scaleLeftMax), leftSpan));
+      eased.rightSideWidth = blend(sideWidth(sideFraction(row.rightSide.numeric!, start.scaleRightMax), rightSpan), sideWidth(sideFraction(end.rightSide.numeric!, endLayout.scaleRightMax), rightSpan));
+    } else {
+      if (Boolean(row.left) !== Boolean(end.left) || Boolean(row.right) !== Boolean(end.right)
+        || !row.left || !end.left || !row.right || !end.right
+        || row.left.color !== end.left.color || row.right.color !== end.right.color
+        || !sameFormat(row.left.value.format, end.left.value.format) || !sameFormat(row.right.value.format, end.right.value.format)
+        || !measuredNumeric(row.left.value, row.left.numeric) || !measuredNumeric(end.left.value, end.left.numeric)
+        || !measuredNumeric(row.right.value, row.right.numeric) || !measuredNumeric(end.right.value, end.right.numeric)) return null;
+      if ((row.left.numeric! < 0) !== (end.left.numeric! < 0) || (row.right.numeric! < 0) !== (end.right.numeric! < 0)) return null;
+      const leftScale = start.twoSidedLayout === 'stacked-pair' ? start.scaleMax : start.scaleLeftMax;
+      const nextLeftScale = endLayout.twoSidedLayout === 'stacked-pair' ? endLayout.scaleMax : endLayout.scaleLeftMax;
+      const rightScale = start.twoSidedLayout === 'stacked-pair' ? start.scaleMax : start.scaleRightMax;
+      const nextRightScale = endLayout.twoSidedLayout === 'stacked-pair' ? endLayout.scaleMax : endLayout.scaleRightMax;
+      const leftSpan = start.twoSidedLayout === 'stacked-pair'
+        ? Math.max(1, start.plotWidth)
+        : Math.max(1, start.centerX - start.plotLeft - start.valueLeftGutter);
+      const rightSpan = start.twoSidedLayout === 'stacked-pair'
+        ? Math.max(1, start.plotWidth)
+        : Math.max(1, start.plotRight - start.centerX - start.valueRightGutter);
+      eased.leftWidth = blend(sideWidth(sideFraction(row.left.numeric!, leftScale), leftSpan), sideWidth(sideFraction(end.left.numeric!, nextLeftScale), leftSpan));
+      eased.rightWidth = blend(sideWidth(sideFraction(row.right.numeric!, rightScale), rightSpan), sideWidth(sideFraction(end.right.numeric!, nextRightScale), rightSpan));
+    }
+    playbackValues.set(row.key, eased);
+  }
+  return changed ? { ...frame, playbackValues } : false;
+}
+
 export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
   family: 'bars',
   boundary(model, hour) {
@@ -402,7 +476,8 @@ export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
     unavailable: model => model.emptyKind === 'unavailable',
     frame: (frame, next, fraction, nextLayout, form, diagnostic) => form === 'share'
       ? shareMotion(frame, next, fraction, nextLayout, diagnostic)
-      : orderedMotion(frame, next, fraction, nextLayout, form, diagnostic),
+      : form === 'two-sided' ? twoSidedMotion(frame, next, fraction, nextLayout, diagnostic)
+        : orderedMotion(frame, next, fraction, nextLayout, form, diagnostic),
   },
   status: model => (model.rows.length > 0 || model.empty !== undefined ? 'picture' : 'scene'),
   view: [],

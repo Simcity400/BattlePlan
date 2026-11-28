@@ -18,7 +18,7 @@ async function motionBrowser(url: string) {
 
 test('bars settle to the same pixels as a cold draw after worker playback', async () => {
   await withNativePage('ordered-bars-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
-    for (const form of [true, 'target-markers', 'ordered-segments', 'share']) {
+    for (const form of [true, 'target-markers', 'ordered-segments', 'share', 'two-sided']) {
       const { results, tinyEndpoints, histories, afterScroll, afterResize, afterTick, afterRefusal } = await page.evaluate<{
         results: { dpr: number; moving: number; paused: number }[];
         tinyEndpoints: { dpr: number; first: number; last: number }[];

@@ -166,7 +166,7 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
     family: 'bars', kind,
     singleValueBars: () => form,
     project(view): BarsModel {
-      const modelForm = form === 'share' ? 'share' : 'ordered';
+      const modelForm = form === 'share' ? 'share' : form === 'two-sided' ? 'two-sided' : 'ordered';
       const refused = view.refused('main');
       if (refused) return { form: modelForm, hour: view.hour, rows: [], empty: refused, emptyKind: 'unavailable' };
       const value = Number(view.panel('main'));
@@ -193,6 +193,12 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
               { key: 'dashed', label: 'Dashed', share: value < 100 ? .35 : .4, color: theme.red, hatched: true, value: knownValue(value) },
             ],
           } : {}),
+          ...(form === 'two-sided' ? {
+            value: undefined,
+            numeric: undefined,
+            left: { value: { value: knownValue(value) }, numeric: value, color: theme.red },
+            right: { value: { value: knownValue(value) }, numeric: value, color: theme.blue },
+          } : {}),
         }],
       };
     },
@@ -214,7 +220,7 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
     await cold.request(100);
     results.push({ dpr, moving, paused: changedBytes(cold.pixels(), played.pixels()) });
     const tinyValues = form === 'target-markers' ? [[0.1, 0], [0, 0.1]]
-      : form === 'ordered-segments' || form === 'share' ? [[0.1, 150], [150, 0.1]] : [];
+      : form === 'ordered-segments' || form === 'share' || form === 'two-sided' ? [[0.1, 150], [150, 0.1]] : [];
     for (const values of tinyValues) {
       const live = rig(kind, dpr, values);
       const endpoint = rig(kind, dpr, values);

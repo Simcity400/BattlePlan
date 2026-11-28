@@ -206,9 +206,10 @@ const KIND = 'worker-motion-test';
 const TARGET_KIND = `${KIND}-target`;
 const SEGMENT_KIND = `${KIND}-segments`;
 const SHARE_KIND = `${KIND}-share`;
+const TWO_SIDED_KIND = `${KIND}-two-sided`;
 const BLUE = '#4f86f7';
 const ORANGE = '#e97732';
-type Sample = { value: number | null; key?: string; form?: BarsModel['form']; target?: number | true; zeroTarget?: boolean; segments?: boolean; parts?: readonly (readonly [string, number])[]; shareRows?: readonly { key: string; value: number; parts: readonly (readonly [string, number, string?])[] }[]; segmentsIncomplete?: boolean; scale?: number; whole?: boolean; art?: boolean; renames?: readonly number[]; france?: number; sectionAt?: number; showSectionCount?: boolean };
+type Sample = { value: number | null; key?: string; form?: BarsModel['form']; target?: number | true; zeroTarget?: boolean; segments?: boolean; parts?: readonly (readonly [string, number])[]; shareRows?: readonly { key: string; value: number; parts: readonly (readonly [string, number, string?])[] }[]; segmentsIncomplete?: boolean; scale?: number; whole?: boolean; art?: boolean; renames?: readonly number[]; france?: number; sectionAt?: number; showSectionCount?: boolean; left?: number | null; right?: number | null; splitSides?: boolean; stackedPair?: boolean };
 
 const testProjection = registerFamilyProjection({
   family: 'bars',
@@ -243,6 +244,16 @@ const testProjection = registerFamilyProjection({
       ...(sample?.segments ? { segments: [{ key: 'part', label: 'Part', share: 1, color: BLUE, value }] } : {}),
       ...(sample?.parts ? { segments: sample.parts.map(([key, share], i) => ({ key, label: key, share, color: i ? ORANGE : BLUE, value })) } : {}),
       ...(sample?.segmentsIncomplete ? { segmentsIncomplete: true } : {}),
+      ...(sample?.form === 'two-sided' && sample.left !== undefined && sample.right !== undefined && !sample.splitSides ? {
+        value: undefined,
+        left: { value: { value: knownValue(sample.left ?? 0) }, numeric: sample.left, color: ORANGE },
+        right: { value: { value: knownValue(sample.right ?? 0) }, numeric: sample.right, color: BLUE },
+      } : {}),
+      ...(sample?.form === 'two-sided' && sample.left !== undefined && sample.right !== undefined && sample.splitSides ? {
+        value: { value: knownValue(sample.left ?? 0) },
+        numeric: sample.left,
+        rightSide: { key: 'right', label: knownValue('Right'), value: { value: knownValue(sample.right ?? 0) }, numeric: sample.right, color: BLUE },
+      } : {}),
     }];
     if (sample?.shareRows) {
       rows.splice(0, rows.length, ...sample.shareRows.map((shareRow, rowIndex) => ({
@@ -271,6 +282,7 @@ const testProjection = registerFamilyProjection({
       form: sample?.form ?? 'ordered',
       hour: view.hour,
       showAxis: sample?.form !== 'share',
+      ...(sample?.form === 'two-sided' && sample.splitSides ? { twoSidedLayout: 'split-sides' as const } : sample?.form === 'two-sided' && sample.stackedPair ? { twoSidedLayout: 'stacked-pair' as const } : {}),
       scaleMax: sample?.scale ?? 400,
       ...(nextRename !== undefined ? { nextChangeAt: nextRename } : {}),
       rows,
@@ -281,6 +293,7 @@ registerFamilyProjection({ ...testProjection, kind: `${KIND}-mixed`, singleValue
 registerFamilyProjection({ ...testProjection, kind: TARGET_KIND, singleValueBars: () => 'target-markers' }, 'main');
 registerFamilyProjection({ ...testProjection, kind: SEGMENT_KIND, singleValueBars: () => 'ordered-segments' }, 'main');
 registerFamilyProjection({ ...testProjection, kind: SHARE_KIND, singleValueBars: () => 'share' }, 'main');
+registerFamilyProjection({ ...testProjection, kind: TWO_SIDED_KIND, singleValueBars: () => 'two-sided' }, 'main');
 
 type TestBitmap = Bitmapped & { close(): void };
 
@@ -370,12 +383,12 @@ function fixture(budget: number) {
   lane.setLaneSurface(canvas.canvas, true);
   lane.follow(1, 'panel', 'p');
   lane.bindRoute(1, 1, 9, 1, 0);
-  const bind = (measure = 1, id = 1, reducedMotion = false, mixed: boolean | 'target' | 'segments' | 'share' = false, pin: number | null = null) => {
+  const bind = (measure = 1, id = 1, reducedMotion = false, mixed: boolean | 'target' | 'segments' | 'share' | 'two-sided' = false, pin: number | null = null) => {
     lane.payloads({ type: 'payloads', put: [[1, { s: 1 }], [10 + measure, measure]] });
     lane.bind(id, {
       generation: measure, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin,
     }, {
-      family: 'bars', kind: mixed === 'target' ? TARGET_KIND : mixed === 'segments' ? SEGMENT_KIND : mixed === 'share' ? SHARE_KIND : mixed ? `${KIND}-mixed` : KIND, view: 'main', options: measure, sources: { s: 1 }, scrollTop: 0,
+      family: 'bars', kind: mixed === 'target' ? TARGET_KIND : mixed === 'segments' ? SEGMENT_KIND : mixed === 'share' ? SHARE_KIND : mixed === 'two-sided' ? TWO_SIDED_KIND : mixed ? `${KIND}-mixed` : KIND, view: 'main', options: measure, sources: { s: 1 }, scrollTop: 0,
       width: 480, height: 240, theme: TEST_THEME, audit: true, reducedMotion,
       revisions: { options: 10 + measure, sources: 1 },
     } satisfies FamilyBarsBinding);

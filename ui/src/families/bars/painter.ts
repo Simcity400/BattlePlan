@@ -61,9 +61,13 @@ export interface BarsGlideOffset {
 
 export interface BarsEasedRow {
   readonly numericFrac?: number;
+  readonly numericWidth?: number;
   readonly leftFrac?: number;
+  readonly leftWidth?: number;
   readonly rightFrac?: number;
+  readonly rightWidth?: number;
   readonly rightSideFrac?: number;
+  readonly rightSideWidth?: number;
   readonly targetFrac?: number;
   readonly orderedGeometry?: OrderedBarGeometry;
   readonly segmentWidths?: readonly number[];
@@ -153,8 +157,8 @@ function drawStackedPair(ctx: Canvas2D, row: BarsDataRow, layout: BarsLayout, th
   const solidY = Math.round(middleY - h - 1.5);
   const outlineY = Math.round(middleY + 1.5);
   const sides = [
-    { measure: row.right, y: solidY, solid: true, frac: eased?.rightFrac },
-    { measure: row.left, y: outlineY, solid: false, frac: eased?.leftFrac },
+    { measure: row.right, y: solidY, solid: true, frac: eased?.rightFrac, width: eased?.rightWidth },
+    { measure: row.left, y: outlineY, solid: false, frac: eased?.leftFrac, width: eased?.leftWidth },
   ];
   const missing = sides.filter(side => side.measure && !measured(side.measure.value));
   if (missing.length === 2) {
@@ -168,8 +172,8 @@ function drawStackedPair(ctx: Canvas2D, row: BarsDataRow, layout: BarsLayout, th
         continue;
       }
       const rawFrac = side.frac !== undefined ? side.frac : (side.measure.numeric ?? 0) / layout.scaleMax;
-      if (rawFrac <= 0) continue;
-      const w = Math.min(span, Math.max(2, rawFrac * span));
+      if (rawFrac <= 0 && side.width === undefined) continue;
+      const w = side.width ?? Math.min(span, Math.max(2, rawFrac * span));
       if (side.solid) {
         drawBar(ctx, layout.plotLeft, side.y, w, h, fill, 'right');
       } else {
@@ -626,8 +630,8 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
           drawMissingMark(ctx, layout.plotLeft, middleY, leftSpan, theme, { align: 'right', notApplicable: leftFmt.kind === 'notApplicable' });
         } else {
           const leftFrac = eased?.numericFrac !== undefined ? eased.numericFrac : (row.numeric ?? 0) / layout.scaleLeftMax;
-          if (leftFrac > 0) {
-            const w = Math.min(leftSpan, Math.max(2, leftFrac * leftSpan));
+          if (leftFrac > 0 || eased?.numericWidth !== undefined) {
+            const w = eased?.numericWidth ?? Math.min(leftSpan, Math.max(2, leftFrac * leftSpan));
             drawBar(ctx, layout.plotRight - w, barY, w, layout.barHeight, barColor, 'left');
           }
           ctx.save();
@@ -656,8 +660,8 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
           ctx.fillText(rightFmt.text, layout.centerX + 18, middleY);
           ctx.restore();
           const rightFrac = eased?.rightSideFrac !== undefined ? eased.rightSideFrac : (right.numeric ?? 0) / layout.scaleRightMax;
-          if (rightFrac > 0) {
-            const w = Math.min(rightSpan, Math.max(2, rightFrac * rightSpan));
+          if (rightFrac > 0 || eased?.rightSideWidth !== undefined) {
+            const w = eased?.rightSideWidth ?? Math.min(rightSpan, Math.max(2, rightFrac * rightSpan));
             drawBar(ctx, layout.rightPlotLeft, barY, w, layout.barHeight, rightColor, 'right');
           }
         }
@@ -699,7 +703,7 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
           });
         } else {
           const leftFrac = eased?.leftFrac !== undefined ? eased.leftFrac : (row.left.numeric ?? 0) / layout.scaleLeftMax;
-          const w = leftFrac > 0 ? Math.min(leftAvail, Math.max(2, leftFrac * leftAvail)) : 0;
+          const w = eased?.leftWidth ?? (leftFrac > 0 ? Math.min(leftAvail, Math.max(2, leftFrac * leftAvail)) : 0);
           if (w > 0) drawBar(ctx, layout.centerX - w, barY, w, layout.barHeight, leftFill, 'left');
           ctx.save();
           ctx.font = `500 ${theme.fontSize.body}px ${theme.font}`;
@@ -719,7 +723,7 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
           });
         } else {
           const rightFrac = eased?.rightFrac !== undefined ? eased.rightFrac : (row.right.numeric ?? 0) / layout.scaleRightMax;
-          const w = rightFrac > 0 ? Math.min(rightAvail, Math.max(2, rightFrac * rightAvail)) : 0;
+          const w = eased?.rightWidth ?? (rightFrac > 0 ? Math.min(rightAvail, Math.max(2, rightFrac * rightAvail)) : 0);
           if (w > 0) drawBar(ctx, layout.centerX, barY, w, layout.barHeight, rightFill, 'right');
           ctx.save();
           ctx.font = `500 ${theme.fontSize.body}px ${theme.font}`;
