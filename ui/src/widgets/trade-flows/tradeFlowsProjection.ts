@@ -162,11 +162,12 @@ export function projectTradeMatrix(readView: BoundedReadView): HeatMatrixModel {
     const id = flowEndpointKey(endpoint);
     if (endpoint.slot === null) {
       const label = unknownEndpointLabel(endpoint);
-      return { id, label, shortLabel: '?', nameMissing: endpoint.unknown ?? label, flag: unavailableArt(endpoint.unknown ?? label) };
+      return { id, holder: null, label, shortLabel: '?', nameMissing: endpoint.unknown ?? label, flag: unavailableArt(endpoint.unknown ?? label) };
     }
     const shown = resolveEntityFromReadView(readView, 'country', countryKey(endpoint.slot), hour, endpoint.tag ?? UNKNOWN_COUNTRY, endpoint.unknown);
     return {
       id,
+      holder: endpoint.tag ? shown.countryHolderKey ?? null : null,
       label: shown.label,
       shortLabel: endpoint.tag ?? id,
       ...(endpoint.tag ? { tag: endpoint.tag } : {}),

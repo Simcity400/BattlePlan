@@ -10,7 +10,7 @@ import { barsLane, type FamilyBarsBinding } from './bars/laneView.ts';
 import type { BarsModel } from './bars/model.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
 import { heatMatrixLane, type FamilyHeatMatrixBinding } from './heat/matrixLaneView.ts';
-import type { HeatMatrixModel } from './heat/matrixModel.ts';
+import type { HeatMatrixModel, MatrixCell } from './heat/matrixModel.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { registerFamilyProjection } from './registry.ts';
 import { knownValue } from './value.ts';
@@ -79,25 +79,32 @@ function changedBytes(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
   return changed;
 }
 
-const MATRIX_KIND = 'heat-matrix-pixel-motion';
-registerFamilyProjection({
-  family: 'heat-matrix', kind: MATRIX_KIND, playback: () => true,
-  project(view): HeatMatrixModel {
-    const color = String(view.panel('main')) === '100' ? '#000000' : '#ffffff';
-    return {
-      hour: view.hour,
-      rows: [{ id: 'A', label: 'Alpha' }],
-      columns: [{ id: 'B', label: 'Beta' }],
-      cells: { present: new Map([[0, { kind: 'value', color, text: String(view.panel('main')), value: Number(view.panel('main')) }]]), absent: { kind: 'empty' } },
-    };
-  },
-}, 'main');
+const matrixMarks = {
+  fill: [{ kind: 'value', color: '#000000', text: '100' }, { kind: 'value', color: '#ffffff', text: '101' }],
+  alpha: [{ kind: 'value', color: 'rgba(230, 100, 20, 0.25)' }, { kind: 'value', color: 'rgba(30, 100, 230, 0.75)' }],
+  square: [{ kind: 'value', mark: 'square', color: '#000000' }, { kind: 'value', mark: 'square', color: '#ffffff' }],
+  ring: [{ kind: 'value', mark: 'ring', fraction: 0.2, color: '#aaccee' }, { kind: 'value', mark: 'ring', fraction: 0.8, color: '#aaccee' }],
+} satisfies Record<string, readonly [MatrixCell, MatrixCell]>;
+const matrixKind = (mark: string) => `heat-matrix-pixel-motion-${mark}`;
+for (const [mark, [first, last]] of Object.entries(matrixMarks)) {
+  registerFamilyProjection({
+    family: 'heat-matrix', kind: matrixKind(mark), playback: () => true,
+    project(view): HeatMatrixModel {
+      return {
+        hour: view.hour,
+        rows: [{ id: 'A', label: 'Alpha' }],
+        columns: [{ id: 'B', label: 'Beta' }],
+        cells: { present: new Map([[0, Number(view.panel('main')) === 100 ? first : last]]), absent: { kind: 'empty' } },
+      };
+    },
+  }, 'main');
+}
 
 async function checkMatrixSettledPixels() {
   const results = [];
-  for (const dpr of [1, 1.25, 1.5, 2]) {
-    const played = rig(MATRIX_KIND, dpr, [100, 101], 'heat-matrix');
-    const cold = rig(MATRIX_KIND, dpr, [100, 101], 'heat-matrix');
+  for (const mark of Object.keys(matrixMarks)) for (const dpr of [1, 1.25, 1.5, 2]) {
+    const played = rig(matrixKind(mark), dpr, [100, 101], 'heat-matrix');
+    const cold = rig(matrixKind(mark), dpr, [100, 101], 'heat-matrix');
     played.clock(true);
     await played.request(100, 1);
     played.step(0);
@@ -116,7 +123,7 @@ async function checkMatrixSettledPixels() {
     played.step(0);
     await cold.request(101);
     const last = changedBytes(cold.pixels(), played.pixels());
-    results.push({ dpr, moving, paused, pausedDraws, first, last });
+    results.push({ mark, dpr, moving, paused, pausedDraws, first, last });
   }
   return results;
 }

@@ -43,9 +43,10 @@ test('bars settle to the same pixels as a cold draw after worker playback', asyn
 
 test('heat matrix colours move between readings and settle at every device pixel ratio', async () => {
   await withNativePage('heat-matrix-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
-    const results = await page.evaluate<{ dpr: number; moving: number; paused: number; pausedDraws: number; first: number; last: number }[]>('window.checkMatrixSettledPixels()');
+    const results = await page.evaluate<{ mark: string; dpr: number; moving: number; paused: number; pausedDraws: number; first: number; last: number }[]>('window.checkMatrixSettledPixels()');
+    assert.equal(results.length, 16);
     for (const result of results) {
-      const detail = `DPR ${result.dpr}`;
+      const detail = `${result.mark} at DPR ${result.dpr}`;
       assert.ok(result.moving > 0, `no matrix colour movement at ${detail}`);
       assert.equal(result.paused, 0, `paused matrix picture differs at ${detail}`);
       assert.equal(result.pausedDraws, 0, `worker playback repainted while paused at ${detail}`);

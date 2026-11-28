@@ -32,6 +32,7 @@ type HeatMatrixFrame = LaneFrame<FamilyHeatMatrixBinding, HeatMatrixModel, HeatM
 
 function sameEntity(first: MatrixAxisEntity, second: MatrixAxisEntity): boolean {
   return first.id === second.id
+    && first.holder !== null
     && first.holder === second.holder
     && first.label === second.label
     && first.shortLabel === second.shortLabel
@@ -44,10 +45,13 @@ function sameEntity(first: MatrixAxisEntity, second: MatrixAxisEntity): boolean 
 
 function sameCellShape(first: MatrixCell, second: MatrixCell): boolean {
   if (first.kind !== second.kind) return false;
-  if (first.kind === 'value' && second.kind === 'value') return (first.mark ?? 'fill') === (second.mark ?? 'fill') && first.scale === second.scale;
+  if (first.kind === 'value' && second.kind === 'value') {
+    return (first.mark ?? 'fill') === (second.mark ?? 'fill') && first.scale === second.scale
+      && (first.color === undefined) === (second.color === undefined);
+  }
   if (first.kind === 'empty' && second.kind === 'empty') return first.mark === second.mark && first.label === second.label;
   if (first.kind === 'diagonal' && second.kind === 'diagonal') return Boolean(first.outlined) === Boolean(second.outlined);
-  return first.kind === 'missing' && second.kind === 'missing' && first.reason === second.reason;
+  return false;
 }
 
 const compatibleRows = new WeakMap<HeatMatrixModel, WeakMap<HeatMatrixModel, Map<number, boolean> | null>>();

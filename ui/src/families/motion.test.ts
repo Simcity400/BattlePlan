@@ -16,8 +16,10 @@ import { defaultArtFrame, readyArt } from './art/types.ts';
 import { layoutHeatMatrix } from './heat/matrixLayout.ts';
 import { heatMatrixLane } from './heat/matrixLaneView.ts';
 import type { HeatMatrixModel, MatrixCell } from './heat/matrixModel.ts';
-import type { MatrixValuePaint } from './heat/matrixPainter.ts';
+import { matrixValuePaint, type MatrixValuePaint } from './heat/matrixPainter.ts';
 import { createBoundedReadView } from './boundedView.ts';
+import { IdentityIndex } from './identity/index.ts';
+import { createSnapshotIdentityProvider } from './identity/provider.ts';
 import { normalizeView } from './manifest.ts';
 import { HEAT_MATRIX_VIEWS } from '../widgets/manifest/heat-matrix.ts';
 import { liveKey } from '../charts/live.ts';
@@ -2053,6 +2055,28 @@ const casualtyCountries = [...matrixCountries, matrixCountry('FRA', 2)].map((cou
   key: JSON.stringify([index + 1, index + 1]), shownHour: null, dealt: '20', taken: '20', missing: null }));
 const agent = (id: number) => ({ id: String(id), name: `Agent ${id}`, nameMissing: null });
 
+function matrixIdentity({ replacement = false, unresolved = false, colourArrives = false } = {}) {
+  const index = new IdentityIndex({ sourceId: 'fixture', revision: '1', branchId: '1', content: 1 }, [100, 101]);
+  const countries = [...matrixCountries, matrixCountry('FRA', 2)];
+  index.setFacts({
+    branchId: '1', known: [[100, 101]], names: countries.map(country => country.tag),
+    reasons: [], flags: [{ keys: ['flag', null, null], reasons: [null, null, null] }], warnings: [],
+    countries: countries.map(({ tag }, at) => ({
+      tag, runs: colourArrives && at === 0 ? [[100, at, -1, -1, 0], [101, at, 0x334455, -1, 0]] : [[100, at, 0x334455, -1, 0]],
+    })),
+  }, true);
+  index.setIdentities({
+    branchId: '1', known: [{ firstHour: 100, lastHour: 101 }], unknown: [], warnings: [],
+    countries: countries.map(({ tag, id }) => ({
+      tag, unresolved: [],
+      identities: id === 2 && unresolved ? [] : id === 2 && replacement
+        ? [{ slot: id, countryId: id, firstHour: 100, lastHour: 100 }, { slot: id, countryId: 20, firstHour: 101, lastHour: 101 }]
+        : [{ slot: id, countryId: id, firstHour: 100, lastHour: 101 }],
+    })),
+  });
+  return createSnapshotIdentityProvider(index);
+}
+
 function casualtyMatrixPanel(value: number, partial?: 'counter' | 'total') {
   const reason = 'Some casualties were not recorded';
   return {
@@ -2077,6 +2101,39 @@ function matrixTrade(value: number) {
   };
 }
 
+function matrixOperatives(value: number, readHour: number, missingCapacity = false) {
+  const cell = (row: number, column: number, count: number) => ({
+    row, column, home: false, operatives: Array.from({ length: count }, (_, id) => agent(id + row * 20)),
+  });
+  return {
+    countries: missingCapacity ? [...matrixCountries, matrixCountry('FRA', 2)] : matrixCountries,
+    columns: missingCapacity ? [0, 1, 2] : [0, 1], rows: matrixCountries.map((_, country) => ({
+      country,
+      capacity: country === 0 && missingCapacity ? { kind: 'missing', reason: 'Capacity not recorded' } : { kind: 'known', active: 8, maximum: 10 },
+      missing: null, unknownTarget: [],
+    })),
+    cells: [cell(0, 1, value), cell(1, 0, missingCapacity ? value : 10), ...(missingCapacity ? [cell(1, 2, 10)] : [])],
+    most: 10, largestMaximum: 10, pairs: [], readHour, missing: null, warnings: [],
+  };
+}
+
+function matrixCiphers(missingThreshold = false) {
+  const pair = {
+    owner: matrixCountries[0]!, target: matrixCountries[1]!, thresholdRaw: '1000000', thresholdUnknown: null,
+    bonusActive: 0, decrypting: 1, broken: false, status: 'decrypting', started: { hour: 90, upperBound: false }, brokenAt: null,
+    weekChangeTenths: 24, weekChangeUnknown: null,
+  };
+  const pairs = missingThreshold ? [
+    pair,
+    { ...pair, target: matrixCountry('FRA', 2), thresholdRaw: null, thresholdUnknown: 'Threshold not recorded' },
+    { ...pair, owner: matrixCountries[1]!, target: matrixCountry('FRA', 2) },
+  ] : [pair];
+  return {
+    pairs, counts: { broken: 0, decrypting: pairs.length, paused: 0, breakUnknown: 0 },
+    missing: null, attemptsUnknown: null, warnings: [],
+  };
+}
+
 const matrixSamples: Readonly<Record<string, {
   readonly source?: string;
   readonly options: unknown;
@@ -2089,12 +2146,7 @@ const matrixSamples: Readonly<Record<string, {
   },
   'decryption/matrix': {
     options: { filter: { passing: null, unrecorded: [], bounds: [] }, filterAll: true, side: 'decryptor' },
-    panel: () => ({
-      pairs: [{ owner: matrixCountries[0], target: matrixCountries[1], thresholdRaw: '1000000', thresholdUnknown: null,
-        bonusActive: 0, decrypting: 1, broken: false, status: 'decrypting', started: { hour: 90, upperBound: false }, brokenAt: null,
-        weekChangeTenths: 24, weekChangeUnknown: null }],
-      counts: { broken: 0, decrypting: 1, paused: 0, breakUnknown: 0 }, missing: null, attemptsUnknown: null, warnings: [],
-    }),
+    panel: () => matrixCiphers(),
     live: value => new Map([[liveKey('1:2', 'amount'), value * 100000]]),
   },
   'diplomatic-relations/default': {
@@ -2116,29 +2168,34 @@ const matrixSamples: Readonly<Record<string, {
   'trade-flows/matrix': { options: {}, panel: matrixTrade },
   'who-spies-on-whom/matrix': {
     options: {},
-    panel: (value, readHour) => ({
-      countries: matrixCountries, columns: [0, 1], rows: matrixCountries.map((_, country) => ({
-        country, capacity: { kind: 'known', active: 8, maximum: 10 }, missing: null, unknownTarget: [],
-      })),
-      cells: [0, 1].map(row => ({ row, column: 1 - row, home: false, operatives: Array.from({ length: row === 0 ? value : 10 }, (_, id) => agent(id + row * 10)) })),
-      most: 10, largestMaximum: 10, pairs: [], readHour, missing: null, warnings: [],
-    }),
+    panel: matrixOperatives,
   },
 };
+
+async function matrixProjector(name: string, identity = matrixIdentity()) {
+  const sample = matrixSamples[name]!;
+  const entry = HEAT_MATRIX_VIEWS.find(entry => `${entry.kind}/${normalizeView(entry.view)}` === name)!;
+  const { projection } = await entry.loadSpec();
+  const source = sample.source ?? 'main';
+  const flag = readyArt('fixture-flag', { frame: defaultArtFrame(16, 16) });
+  return {
+    playback: projection.playback?.(sample.options),
+    project(hour: number, value: number, panel = sample.panel(value, hour), live = sample.live?.(value)): HeatMatrixModel {
+      return projection.project(createBoundedReadView({
+        hour, panels: new Map([[source, panel]]), identity, art: { resolve: () => flag },
+        ...(live ? { live: new Map([[source, valuesOf(live, 'Not recorded')]]) } : {}),
+      }), sample.options);
+    },
+  };
+}
 
 describe('Heat matrix playback', () => {
   for (const entry of HEAT_MATRIX_VIEWS) {
     const name = `${entry.kind}/${normalizeView(entry.view)}`;
     it(`produces an interpolated frame for ${name}`, async () => {
-      const sample = matrixSamples[name];
-      assert.ok(sample, `Add recorded samples for ${name}`);
-      const { projection } = await entry.loadSpec();
-      assert.equal(projection.playback?.(sample.options), true);
-      const source = sample.source ?? 'main';
-      const project = (hour: number, value: number): HeatMatrixModel => projection.project(createBoundedReadView({
-        hour, panels: new Map([[source, sample.panel(value, hour)]]),
-        ...(sample.live ? { live: new Map([[source, valuesOf(sample.live(value), 'Not recorded')]]) } : {}),
-      }), sample.options);
+      assert.ok(matrixSamples[name], `Add recorded samples for ${name}`);
+      const { project, playback } = await matrixProjector(name);
+      assert.equal(playback, true);
       const first = project(100, 2);
       const moving = heatMatrixMidpoint(first, project(101, 6));
       assert.ok(moving, `${name} has compatible changing paint`);
@@ -2147,6 +2204,56 @@ describe('Heat matrix playback', () => {
       if (entry.kind === 'decryption') assert.equal(moving.playbackPaint.values().next().value?.fraction, .4);
     });
   }
+
+  it('holds an operative row with missing capacity while a complete row moves', async () => {
+    const { project } = await matrixProjector('who-spies-on-whom/matrix');
+    const first = project(100, 2, matrixOperatives(2, 100, true));
+    const last = project(101, 6, matrixOperatives(6, 101, true));
+    const moving = heatMatrixMidpoint(first, last);
+    assert.ok(moving);
+    assert.deepEqual([...moving.playbackPaint.keys()], [3]);
+    assert.deepEqual(first.rows.map(row => row.partial), [true, undefined]);
+  });
+
+  it('holds a cipher owner row with a missing threshold while a complete row moves', async () => {
+    const { project } = await matrixProjector('decryption/matrix');
+    const sample = (hour: number, value: number) => project(hour, value, matrixCiphers(true),
+      new Map(['1:2', '2:3'].map(pair => [liveKey(pair, 'amount'), value * 100000])));
+    const first = sample(100, 2);
+    const moving = heatMatrixMidpoint(first, sample(101, 6));
+    assert.ok(moving);
+    assert.deepEqual([...moving.playbackPaint.keys()], [3]);
+    assert.deepEqual(first.rows.map(row => row.partial), [true, undefined]);
+  });
+
+  for (const name of ['who-spies-on-whom/matrix', 'trade-flows/matrix']) {
+    it(`holds ${name} when a dated holder changes under the same label and flag`, async () => {
+      const { project } = await matrixProjector(name, matrixIdentity({ replacement: true }));
+      const first = project(100, 2);
+      const last = project(101, 6);
+      const before = first.columns[1]!;
+      const after = last.columns[1]!;
+      assert.deepEqual([before.id, before.label, before.flag], [after.id, after.label, after.flag]);
+      assert.equal(before.flag?.status, 'ready');
+      assert.equal(heatMatrixMidpoint(first, last), null);
+    });
+
+    it(`holds ${name} when neither endpoint has a recorded holder`, async () => {
+      const { project } = await matrixProjector(name, matrixIdentity({ unresolved: true }));
+      assert.equal(heatMatrixMidpoint(project(100, 2), project(101, 6)), null);
+    });
+  }
+
+  it('paints a fallback ring and holds the cipher row across a change in colour availability', async () => {
+    const { project } = await matrixProjector('decryption/matrix', matrixIdentity({ colourArrives: true }));
+    const first = project(100, 2);
+    const last = project(101, 6);
+    assert.equal(heatMatrixMidpoint(first, last), null);
+    const ring = first.cells.present.get(0);
+    assert.ok(ring?.kind === 'value');
+    assert.equal(ring.color, undefined);
+    assert.equal(matrixValuePaint(TEST_THEME, first.ramp, ring).color, TEST_THEME.accent);
+  });
 
   it('holds casualty rows with either an incomplete zero or a missing total while complete rows move', () => {
     for (const partial of ['counter', 'total'] as const) {
