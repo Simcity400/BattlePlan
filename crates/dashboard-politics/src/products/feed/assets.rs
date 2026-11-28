@@ -1,9 +1,10 @@
-use super::{EventFeedKind, FeedEvent, Names, Presenter, index::{self, Locator, Scanned}, present_rows, text, window};
+use super::{EventFeedKind, FeedEvent, Names, Presenter, index::{self, HeldRow, Item, Locator, Scanned}, present_row, text, window};
 use content_reader_events::events::{Event, LazyEvents};
 use content_reader_layers::content::diagnostics::Observed;
 use dashboard_base::{Source, catalogue::{self, Catalogue}, products::{ContentOptions, LoadContext, read_ahead::Preparation}};
 use dashboard_core::presentation::{Binding, Cancel};
-use replay_data::rows::Recorded;
+use dashboard_query::log::occurrence::{Index, IndexedStateRecords};
+use replay_data::rows::{Recorded, TableId};
 use std::{
     collections::HashMap,
     io,
@@ -71,7 +72,7 @@ pub(super) struct Warming {
     ready: RwLock<Ready>,
     presented_done: Arc<Preparation>,
     presented_started: AtomicBool,
-    presented: RwLock<HashMap<(u64, u64, i32, bool), super::index::HeldRow>>,
+    presented: OnceLock<HashMap<(u64, u64, i32), HeldRow>>,
 }
 
 impl Warming {
@@ -87,40 +88,38 @@ impl Warming {
         Some(self.ready.read().unwrap_or_else(PoisonError::into_inner).drawings.get(key.0)?.get(key.1)?.get().get().clone())
     }
 
-    pub(super) fn row(&self, event: &super::row::FeedEvent, effects: bool) -> Option<super::index::HeldRow> {
-        self.presented
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&(event.generation, event.sequence, event.read_hour, effects))
-            .cloned()
+    pub(super) fn row(&self, event: &FeedEvent) -> Option<HeldRow> {
+        self.presented.get()?.get(&(event.generation, event.sequence, event.read_hour)).cloned()
     }
 
-    pub(super) fn start_presentations(self: &Arc<Self>, source: &Arc<Source>, branch: u64, catalogue: &Arc<Catalogue>, scanned: &Arc<Scanned>) {
+    pub(super) fn start_presentations(self: &Arc<Self>, source: &Arc<Source>, branch: u64, catalogue: &Arc<Catalogue>, choices: &Arc<Index<Item>>, binding: &Arc<Binding>) {
         if self.presented_started.swap(true, Ordering::AcqRel) { return; }
-        let (job, source, catalogue, scanned, done) = (Arc::clone(self), Arc::clone(source), Arc::clone(catalogue), Arc::clone(scanned), Arc::clone(&self.done));
+        let (job, source, catalogue, choices, binding) = (Arc::clone(self), Arc::clone(source), Arc::clone(catalogue), Arc::clone(choices), Arc::clone(binding));
         self.presented_done.start("Event choices presentation read-ahead", move || {
-            done.wait()?;
-            job.build_presentations(&source, branch, &catalogue, &scanned)
+            source.in_scope(|| job.build_presentations(&source, branch, &catalogue, &choices, binding.flag()))
         });
     }
 
-    fn build_presentations(&self, source: &Arc<Source>, branch: u64, catalogue: &Arc<Catalogue>, scanned: &Arc<Scanned>) -> io::Result<()> {
+    fn build_presentations(&self, source: &Source, branch: u64, catalogue: &Arc<Catalogue>, choices: &Index<Item>, cancelled: &AtomicBool) -> io::Result<()> {
+        dashboard_text::metadata::check_cancel(cancelled)?;
         let query = dashboard_base::queries::query(source, branch)?;
-        let cancelled = AtomicBool::new(false);
-        let choices = index::choices_for(source, &query, branch, Some(catalogue), &cancelled)?;
-        let points = scanned.presentation_points(&choices, self.hour);
+        let points = index::choice_presentation_points(choices);
         if points.is_empty() { return Ok(()); }
-        let events = index::read_events(&query, &points)?;
+        let reader = IndexedStateRecords::new(source.replay(), TableId::FeedEvents);
+        let events = match index::read_indexed_events(&query, &points, &reader)? {
+            Some(events) => events,
+            None => index::read_events(&query, &points)?,
+        };
         let names = Names::new(&query.holders);
-        let presenter = Presenter::new(&query, Some(catalogue), text::kept_naming(source)).without_effects().with_assets(Some(self));
-        let ordered: Vec<&FeedEvent> = points.iter().filter_map(|point| events.get(&point.key)).collect();
-        let presented = present_rows(&query, scanned, &ordered, &names, &presenter, &cancelled)?.rows;
-        let mut prepared = self.presented.write().unwrap_or_else(PoisonError::into_inner);
-        for (event, row) in ordered.into_iter().zip(presented) {
-            if let Some((_, held)) = row {
-                prepared.insert((event.generation, event.sequence, event.read_hour, false), held);
-            }
+        let presenter = Presenter::new(&query, Some(catalogue), Arc::default()).without_effects().with_assets(Some(self));
+        let mut prepared = HashMap::with_capacity(events.len());
+        for event in points.iter().filter_map(|point| events.get(&point.key)) {
+            dashboard_text::metadata::check_cancel(cancelled)?;
+            let held = present_row(event, &names, &presenter)?;
+            prepared.insert((event.generation, event.sequence, event.read_hour), held);
         }
+        dashboard_text::metadata::check_cancel(cancelled)?;
+        let _ = self.presented.set(prepared);
         Ok(())
     }
 
@@ -195,6 +194,7 @@ pub(super) fn held(source: &Source, branch: u64, load: &LoadContext) -> Option<A
 
 #[cfg(test)]
 pub(super) fn wait_presentations(job: &Warming) -> io::Result<()> {
+    assert!(job.presented_started.load(Ordering::Acquire), "presentations were reserved but never started");
     job.presented_done.wait()
 }
 
@@ -205,28 +205,13 @@ pub(super) fn hold_presentations(job: &Warming) {
 }
 
 pub(super) fn reserve(source: &Source, branch: u64, hour: Option<i32>, load: &LoadContext) {
-    let _ = reserve_ready(source, branch, hour, load);
-}
-
-pub(super) fn reserve_ready(source: &Source, branch: u64, hour: Option<i32>, load: &LoadContext) -> io::Result<Option<Arc<Preparation>>> {
-    let Some(options) = load.content.as_ref() else { return Ok(None); };
+    let Some(options) = load.content.as_ref() else { return; };
     let key = key(branch, options);
     let state = source.state::<Jobs>();
     let mut jobs = state.lock().unwrap_or_else(PoisonError::into_inner);
     jobs.0.retain(|&(_, binding, _), job| binding >= key.1 && !matches!(job.done.result(), Some(Err(_))));
-    let job = jobs.0.entry(key).or_insert_with(|| Arc::new(Warming { hour, ..Warming::default() }));
-    job.done.pending()
+    jobs.0.entry(key).or_insert_with(|| Arc::new(Warming { hour, ..Warming::default() }));
 }
-
-pub(super) fn launch_presentations(source: &Arc<Source>, branch: u64, load: &LoadContext, catalogue: &Arc<Catalogue>, scanned: &Arc<Scanned>) -> Option<Arc<Preparation>> {
-    let options = load.content.as_ref()?;
-    let state = source.state::<Jobs>();
-    let jobs = state.lock().unwrap_or_else(PoisonError::into_inner);
-    let job = jobs.0.get(&key(branch, options))?;
-    job.start_presentations(source, branch, catalogue, scanned);
-    Some(Arc::clone(&job.presented_done))
-}
-
 
 pub(super) fn launch(source: &Source, branch: u64, load: &LoadContext, catalogue: &Arc<Catalogue>, scanned: &Arc<Scanned>) -> Option<Arc<Warming>> {
     let options = load.content.as_ref()?;

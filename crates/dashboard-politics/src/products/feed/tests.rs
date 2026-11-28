@@ -1806,7 +1806,7 @@ fn scripted_feed_text_keeps_resolved_parts_dates_and_every_gap_across_events_and
         rows::{CountryAppearanceRow, CountryLinkRow, CountryRow, PoliticalPartyRow, PoliticsRow, Recorded, TableRows},
     };
     use replay_frame::frame::TableView;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
 
     let machine = Machine::new("feed_scripted_gaps");
     machine.write("common/defines/fixture.lua", b"NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23}}");
@@ -1993,6 +1993,8 @@ fn scripted_feed_text_keeps_resolved_parts_dates_and_every_gap_across_events_and
     }]));
     let (replay_source, options) = machine.open_frames(vec![frame.clone()]);
     let (prepared_source, prepared_options) = machine.open_frames(vec![frame.clone()]);
+    let (cold_source, cold_options) = machine.open_frames(vec![frame.clone()]);
+    let (choice_source, choice_options) = machine.open_frames(vec![frame.clone()]);
     let (unfinished_source, unfinished_options) = machine.open_frames(vec![frame]);
     let unfinished_source = std::sync::Arc::new(unfinished_source);
     let unfinished_load = LoadContext { content: Some(unfinished_options) };
@@ -2071,11 +2073,13 @@ fn scripted_feed_text_keeps_resolved_parts_dates_and_every_gap_across_events_and
         events: None,
         statuses: None,
     };
-    let choice_finish = Finish::new(&replay_source, &context, true);
-    super::text::LOCALISATION_CALLS.store(0, Ordering::SeqCst);
+    let cold_load = LoadContext { content: Some(cold_options) };
+    let choice_finish = Finish::new(&cold_source, &cold_load, true);
+    super::text::LOCALISATION_CALLS.set(0);
     let cold_choices = choice_finish
-        .reply(|| EventChoicesTail::load(&replay_source, &choices, &context, &cancelled))
+        .reply(|| EventChoicesTail::load(&cold_source, &choices, &cold_load, &cancelled))
         .unwrap();
+    assert!(super::text::LOCALISATION_CALLS.get() > 0, "a cold exact read expands scripted text");
 
     let choice_request = serde_json::json!({ "panel": "event-choices-tail", "branchId": "1", "limit": 64 });
     super::assets::reserve(&unfinished_source, 1, Some(hour), &unfinished_load);
@@ -2086,17 +2090,14 @@ fn scripted_feed_text_keeps_resolved_parts_dates_and_every_gap_across_events_and
     assert!(!steps[0].pending, "the playback step completes while presentation preparation is still unfinished");
     assert_eq!(*steps[0].value, Ok(serde_json::to_value(&cold_choices).unwrap()));
 
-    let choice_panel = super::event_choices_dated_panel(
-        &prepared_source,
-        &prepared_load,
-        &choice_request,
-    )
-    .unwrap();
-    let prepared_assets = super::assets::held(&prepared_source, 1, &prepared_load).unwrap();
+    let choice_source = std::sync::Arc::new(choice_source);
+    let choice_load = LoadContext { content: Some(choice_options) };
+    let choice_panel = super::event_choices_dated_panel(&choice_source, &choice_load, &choice_request).unwrap();
+    let prepared_assets = super::assets::held(&choice_source, 1, &choice_load).unwrap();
     super::assets::wait_presentations(&prepared_assets).unwrap();
-    super::text::LOCALISATION_CALLS.store(0, Ordering::SeqCst);
+    super::text::LOCALISATION_CALLS.set(0);
     let followed_choices = (choice_panel.exact().unwrap().advance)(hour, true, &cancelled, None);
-    assert_eq!(super::text::LOCALISATION_CALLS.load(Ordering::SeqCst), 0, "prepared Event Choices does no step-thread localisation");
+    assert_eq!(super::text::LOCALISATION_CALLS.get(), 0, "prepared Event Choices does no step-thread localisation");
     assert_eq!(*followed_choices.value, Ok(serde_json::to_value(&cold_choices).unwrap()));
     let ev_listed = event_item(&listed, "native:1:1");
     assert_eq!(ev_listed.name.as_deref(), Some(format!("Synthland summit of 1939: {SCRIPTED_GAP} and {SCRIPTED_GAP}").as_str()));

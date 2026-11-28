@@ -1,4 +1,4 @@
-use dashboard_follow::panel::{AtHour, Panel, PendingPreparation, ProductRead, ProductReader};
+use dashboard_follow::panel::Panel;
 use dashboard_query::{
     Query,
     log::occurrence::{Answer, Direction, Order},
@@ -7,7 +7,7 @@ use dashboard_query::{
 use serde::{Deserialize, Serialize};
 use std::{
     io,
-    sync::{Arc, atomic::AtomicBool},
+    sync::atomic::AtomicBool,
 };
 #[cfg(any(test, feature = "export-types"))]
 use ts_rs::TS;
@@ -84,55 +84,6 @@ where
         let rows = reply.row_count() as u64;
         Ok((serde_json::to_value(reply)?, hour..=through, rows))
     })
-}
-
-pub fn occurrence_panel_with_preparation<R, F>(
-    executable: Option<engine_executable::executable_tables::Tables>,
-    finish: super::Finish,
-    preparation: Option<Arc<super::read_ahead::Preparation>>,
-    read: F,
-) -> Box<dyn Panel>
-where
-    R: OccurrenceReply + super::ReplyWarnings,
-    F: Fn(i32, &AtomicBool) -> io::Result<R> + Send + Sync + 'static,
-{
-    let panel = occurrence_panel(executable, finish, read);
-    let Some(preparation) = preparation else { return panel };
-    let exact = panel.exact().expect("an occurrence panel has an exact reader");
-    let advance = Arc::clone(&exact.advance);
-    let pending_advance: ProductReader = {
-        let preparation = Arc::clone(&preparation);
-        Arc::new(move |hour, seed, cancelled, step| {
-            if step.is_some() && preparation.result().is_none() {
-                return ProductRead { value: Arc::new(Ok(serde_json::Value::Null)), rows: 0, fresh: false, pending: true, live: None, lanes: Vec::new(), from: hour };
-            }
-            advance(hour, seed, cancelled, step)
-        })
-    };
-    let exact = AtHour { advance: pending_advance, cold: Arc::clone(&exact.cold), read: Arc::clone(&exact.read) };
-    let pending: PendingPreparation = Arc::new(move |_| {
-        if preparation.result().is_some() {
-            return None;
-        }
-        let preparation = Arc::clone(&preparation);
-        Some(Box::new(move |wake: dashboard_follow::panel::Wake| {
-            preparation.on_ready(Box::new(move |_| wake()))
-        }) as dashboard_follow::panel::OnPrepared)
-    });
-    Box::new(PreparedOccurrencePanel { panel, exact, pending })
-}
-
-struct PreparedOccurrencePanel {
-    panel: Box<dyn Panel>,
-    exact: AtHour,
-    pending: PendingPreparation,
-}
-
-impl Panel for PreparedOccurrencePanel {
-    fn exact(&self) -> Option<&dashboard_follow::panel::AtHour> { Some(&self.exact) }
-    fn pending_preparation(&self) -> Option<&PendingPreparation> { Some(&self.pending) }
-    fn tables(&self) -> &[replay_data::rows::TableId] { self.panel.tables() }
-    fn data(&mut self, frame: &replay_frame::frame::DecodedFrame) -> dashboard_follow::panel::PanelData { self.panel.data(frame) }
 }
 
 #[cfg(test)]

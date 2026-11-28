@@ -502,6 +502,15 @@ struct PresentedRows {
     rows: Vec<Option<PresentedRow>>,
 }
 
+fn present_row(event: &FeedEvent, names: &Names, presenter: &Presenter<'_>) -> io::Result<index::HeldRow> {
+    let (presented, own) = catalogue::capture(|| {
+        let mut said = Notices::default();
+        present(event, names, presenter, &mut said).map(|row| (row, said))
+    });
+    let (row, said) = presented?;
+    Ok(Arc::new((row, said, own)))
+}
+
 fn present_rows(query: &Query<'_>, scanned: &index::Scanned, events: &[&FeedEvent], names: &Names, presenter: &Presenter<'_>, cancelled: &AtomicBool) -> io::Result<PresentedRows> {
     let states = scanned.decision_states(query, events)?;
     let mut order: Vec<usize> = (0..events.len()).collect();
@@ -516,12 +525,7 @@ fn present_rows(query: &Query<'_>, scanned: &index::Scanned, events: &[&FeedEven
     for &at in &order {
         dashboard_text::metadata::check_cancel(cancelled)?;
         if held[at].is_none() {
-            let (presented, own) = catalogue::capture(|| {
-                let mut said = Notices::default();
-                present(events[at], names, presenter, &mut said).map(|row| (row, said))
-            });
-            let (row, said) = presented?;
-            let kept: index::HeldRow = Arc::new((row, said, own));
+            let kept = present_row(events[at], names, presenter)?;
             made.push((events[at], Arc::clone(&kept)));
             held[at] = Some(kept);
         }

@@ -1325,25 +1325,20 @@ fn cards_dated_panel_with_arc<P: Product<Params = ScriptTailParams>>(list: List,
     let params: ScriptTailParams = parse(P::KEY, asked)?;
     branch(&params.branch_id)?;
     let branch = branch_id(&params.branch_id).map_err(|error| error.to_string())?;
-    let reserved = if list == List::EventChoices {
-        P::PREPARE.expect("event choices preparation")(source_arc.expect("event choices source"), &params, load)
-            .map_err(|error| error.to_string())?
-    } else {
-        None
-    };
+    if list == List::EventChoices && params.row.is_none() {
+        super::assets::reserve(source, branch, params.hour, load);
+    }
     let query = dashboard_base::queries::query(source, branch).map_err(|error| error.to_string())?;
     let (finish, prepared) = dashboard_base::products::Finish::open(source, load, P::CONTENT_DEPENDENT, || prepare(source, &query, branch, load, Some(list), asked!(params), &AtomicBool::new(false)));
     let prepared = prepared.map_err(|error| error.to_string())?;
-    let presentation = if list == List::EventChoices
+    if list == List::EventChoices
+        && params.row.is_none()
+        && prepared.scanned.unique_record_keys
+        && let (Some(source), Some(options), Some(assets)) = (source_arc, load.content.as_ref(), &prepared.assets)
         && let Ok(catalogue) = prepared.content.as_ref()
     {
-        if let Some(source_arc) = source_arc {
-            super::assets::launch_presentations(source_arc, branch, load, catalogue, &prepared.scanned)
-        } else {
-            None
-        }
-    } else { None };
-    let preparation = prepared.content.is_ok().then(|| presentation.or(reserved)).flatten();
+        assets.start_presentations(source, branch, catalogue, &prepared.index, options.presentation.binding());
+    }
     let owned = Owned::of(&query, source.replay());
     let followed = FollowedCards {
         events: Mutex::default(),
@@ -1351,7 +1346,7 @@ fn cards_dated_panel_with_arc<P: Product<Params = ScriptTailParams>>(list: List,
             .then(|| IndexedStateRecords::new(source.replay(), replay_data::rows::TableId::FeedEvents)),
         page: Mutex::default(),
     };
-    Ok(occurrences::occurrence_panel_with_preparation(source.tables(), finish, preparation, move |hour, cancelled| {
+    Ok(occurrences::occurrence_panel(source.tables(), finish, move |hour, cancelled| {
         let query = owned.query();
         let hour = occurrences::cutoff(&query, Some(hour))?;
         load_cards_at(list, &prepared, &query, &params, hour, Some(&followed), cancelled)
@@ -1590,12 +1585,6 @@ pub struct EventChoicesTail;
 impl Product for EventChoicesTail {
     const KEY: &'static str = "event-choices-tail";
     const CONTENT_DEPENDENT: bool = true;
-    const PREPARE: Option<dashboard_base::products::read_ahead::Prepare<Self::Params>> = Some(|source, params, load| {
-        if params.row.is_none() {
-            return super::assets::reserve_ready(source, branch_id(&params.branch_id)?, params.hour, load);
-        }
-        Ok(None)
-    });
     const REPLAYS: bool = true;
     type Params = ScriptTailParams;
     const FIELDS: dashboard_base::products::Fields = CARD_FIELDS;
