@@ -100,6 +100,13 @@ fn status_at<'a>(statuses: &'a [StatusRun], reasons: &'a HashMap<u32, String>, h
     Some((run.status, reason))
 }
 
+fn incomplete_from(cells: &[Cell], position: usize) -> Option<i32> {
+    match cells.get(position) {
+        Some(Cell::Number(hour)) => Some(*hour as i32),
+        _ => None,
+    }
+}
+
 fn not_recorded(reason: impl Into<String>) -> Breakdown {
     breakdown::breakdown(&[Leaf { path: Vec::new(), amount: Amount::NotRecorded(reason.into()), count: None, last: None }], &Unrecorded::default())
 }
@@ -136,7 +143,6 @@ fn unknown_detail(span: &UnknownSpan) -> String {
         Some(detail) => plain_destruction_reason(detail),
         None => match span.reason {
             UnknownReason::Unread => "Equipment loss cause was not read at this hour",
-            UnknownReason::EndedAfterLastRead => "A lend-lease exchange ended after its last read",
             UnknownReason::DestructionWithheld => "Equipment destruction table was withheld",
             UnknownReason::DestructionGap => "Equipment destruction was not recorded",
             UnknownReason::DestructionUnresolved => "Equipment destruction owner was not resolved",
@@ -210,6 +216,7 @@ struct SegmentData {
     total_pos: usize,
     incomplete_pos: usize,
     covered: Covered,
+    exchange_ended_from: Option<i32>,
     ships: ShipIndex,
 }
 
@@ -276,13 +283,21 @@ impl LossesIndex {
             if let Some(next) = steps.get(at) {
                 tighten(&mut through, Some(next.hour));
             }
+            if let Some(cells) = steps[..at].last().and_then(|step| step.cells.as_deref()) {
+                tighten(&mut through, incomplete_from(cells, seg.incomplete_pos).filter(|&from| from > hour));
+            }
         }
         tighten(&mut through, seg.ships.next_after(hour));
-        for &(a, b, _) in &seg.covered.run {
+        tighten(&mut through, seg.exchange_ended_from.filter(|&from| from > hour));
+        for &(a, b, ref cells) in &seg.covered.run {
             if a > hour {
                 tighten(&mut through, Some(a));
             } else if b >= hour {
                 tighten(&mut through, b.checked_add(1));
+            }
+            if let Some(cells) = cells {
+                tighten(&mut through, cells.counted_from.filter(|&from| from > hour));
+                tighten(&mut through, cells.withheld_from.filter(|&from| from > hour));
             }
         }
         if combat_log {
@@ -295,7 +310,7 @@ impl LossesIndex {
             }
         } else {
             for &(a, b, ref cells) in &seg.covered.country {
-                if cells.as_ref().is_some_and(|cells| cells.exchanges_ended.unwrap_or(0) > 0 || cells.convoy_drops.unwrap_or(0) > 0) {
+                if cells.as_ref().is_some_and(|cells| cells.convoy_drops.unwrap_or(0) > 0) {
                     if a > hour {
                         tighten(&mut through, Some(a));
                     } else if b >= hour {
@@ -425,11 +440,7 @@ impl LossesIndex {
         let ships_unread = unread_reason(EquipmentLossCoverageRow::UNREAD_SHIPS);
         let convoys_unread = unread_reason(EquipmentLossCoverageRow::UNREAD_CONVOYS);
         let lend_lease_unread = unread_reason(EquipmentLossCoverageRow::UNREAD_LEND_LEASE).or_else(|| {
-            seg.covered
-                .ended(hour)
-                .into_iter()
-                .find(|span| span.first_hour <= hour && hour <= span.last_hour)
-                .map(|span| unknown_detail(&span))
+            seg.exchange_ended_from.filter(|&from| from <= hour).map(|_| "A lend-lease exchange ended after its last read".to_owned())
         });
 
         let mut by_source: BTreeMap<LossSource, Vec<(Option<u32>, Option<i64>, Option<i32>, Option<String>)>> = BTreeMap::new();
@@ -441,10 +452,7 @@ impl LossesIndex {
                         Some(Cell::Number(value)) => Some(value),
                         _ => None,
                     };
-                    let incomplete_from = match cells.get(seg.incomplete_pos).copied() {
-                        Some(Cell::Number(value)) => Some(value as i32),
-                        _ => None,
-                    };
+                    let incomplete_from = incomplete_from(cells, seg.incomplete_pos);
                     by_source.entry(source).or_default().push((variant, total, incomplete_from, None));
                 }
                 Reading::Absent => {}
@@ -607,6 +615,7 @@ fn build_index(source: &Source, query: &Query<'_>, params: &EquipmentLossesParam
             }
             let mut covered = Covered::default();
             covered.read(recording, stretch.run, coverage_key(slot, id), RUN_KEY, seg_first, seg_last)?;
+            let exchange_ended_from = covered.first_exchange_end();
             let listed = ships(&reader, stretch.run, LossCountry { slot, country_id: id }, seg_first, seg_last)?;
             let mut ship_rows = Vec::with_capacity(listed.len());
             for (signature, listed_hour, sink_hour, handle, count) in listed {
@@ -616,7 +625,7 @@ fn build_index(source: &Source, query: &Query<'_>, params: &EquipmentLossesParam
                 }
                 ship_rows.push(ShipRow { signature, listed_hour, sink_hour, variant, count });
             }
-            segments.push(SegmentData { first: seg_first, last: seg_last, totals, total_pos, incomplete_pos, covered, ships: ShipIndex::of(ship_rows) });
+            segments.push(SegmentData { first: seg_first, last: seg_last, totals, total_pos, incomplete_pos, covered, exchange_ended_from, ships: ShipIndex::of(ship_rows) });
         }
     }
     segments.sort_by_key(|seg| seg.first);

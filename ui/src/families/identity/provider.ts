@@ -11,6 +11,7 @@ import type {
 import type { IdentityBroker } from './broker.ts';
 import type { IdentityIndex } from './index.ts';
 import {
+  countryHolderKey,
   flagChoiceKey,
   identityKeyString,
   parseEntityKey,
@@ -81,9 +82,11 @@ export function identityResultFromIndex(
       ...(kind === 'country' || kind === 'faction' ? { colour: field } : {}),
     };
   } else if ('tag' in raw) {
+    const holder = raw.holder.kind === 'known' ? raw.holder.value : null;
     result = {
       kind, key, validInterval, nextChangeAt,
       holder: toFieldStatus(raw.holder, held => held.tag),
+      ...(holder ? { countryHolderKey: identityKeyString(countryHolderKey(holder.slot, holder.countryId)) } : {}),
       tag: toFieldStatus(raw.tag),
       name: toFieldStatus(raw.name),
       colour: colourStatus(raw.color),

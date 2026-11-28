@@ -72,6 +72,7 @@ export function splitStripes(
 
 export interface ResolvedEntityPresentation {
   readonly label: string;
+  readonly countryHolderKey?: string;
   readonly nameMissing?: string;
   readonly nameFailed?: { readonly reason: string; readonly retryable: boolean };
   readonly pending?: boolean;
@@ -117,6 +118,7 @@ export function resolveEntityFromReadView(
 
   return {
     label,
+    ...(identity.countryHolderKey !== undefined ? { countryHolderKey: identity.countryHolderKey } : {}),
     ...(nameMissing ? { nameMissing } : {}),
     ...(nameFailed ? { nameFailed } : {}),
     ...(pending ? { pending: true } : {}),

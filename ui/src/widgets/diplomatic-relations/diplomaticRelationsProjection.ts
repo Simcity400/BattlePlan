@@ -49,12 +49,14 @@ export function projectDiplomaticRelations(readView: BoundedReadView, options: D
       : null;
     return {
       id: owner.tag,
+      holder: owner.countryId,
       label: resolved.label,
       shortLabel: owner.tag,
       tag: owner.tag,
       ...(resolved.nameMissing ? { nameMissing: resolved.nameMissing } : {}),
       ...(resolved.flag ? { flag: resolved.flag } : {}),
       group,
+      ...(!owner.known ? { partial: true } : {}),
       meta: { countryId: owner.countryId, readHour: owner.readHour ?? null },
     };
   });
@@ -73,6 +75,7 @@ export function projectDiplomaticRelations(readView: BoundedReadView, options: D
     rows: entities,
     columns: entities,
     cells: { present, absent: rowIndex => rowDefault[rowIndex]! },
+    scale: reply.domain,
     legend: {
       gradient: { lowLabel: formatOpinion(low), highLabel: formatOpinion(high), stops: [negative, grey, positive] },
       ...(hasMissing ? { entries: [{ id: 'missing', label: 'Not recorded', color: grey, hatched: true }] } : {}),
@@ -91,6 +94,7 @@ export function projectDiplomaticRelations(readView: BoundedReadView, options: D
 export const diplomaticRelationsProjection: HeatMatrixProjection<DiplomaticRelationsProjectionOptions> = {
   kind: 'diplomatic-relations',
   family: 'heat-matrix',
+  playback: () => true,
   project: projectDiplomaticRelations,
 };
 

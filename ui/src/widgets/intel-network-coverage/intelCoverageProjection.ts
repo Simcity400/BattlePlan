@@ -50,6 +50,7 @@ export function projectIntelCoverage(readView: BoundedReadView, options: IntelCo
     const { tag, resolved } = shown[index]!;
     return {
       id: tag ?? `#${country.id}`,
+      holder: country.id,
       label: resolved.label,
       shortLabel: tag ?? '?',
       ...(tag ? { tag } : {}),
@@ -73,6 +74,8 @@ export function projectIntelCoverage(readView: BoundedReadView, options: IntelCo
     rows: entities,
     columns: entities,
     cells: { present, absent: unlisted ? { kind: 'missing', reason: unlisted } : { kind: 'empty', label: 'No network', selectable: false } },
+    scale: [reply.maxValue, reply.scale],
+    ...(unlisted ? { partial: true } : {}),
     legend: {
       gradient: { lowLabel: '0', highLabel: coverageText(reply.maxValue, reply.scale, options.measure), stops: [grey, accent] },
       entries: unlisted ? [{ id: 'missing', label: 'Not recorded', color: grey, hatched: true }] : [{ id: 'empty', label: 'No network', color: grey }],
@@ -104,6 +107,7 @@ export function projectIntelCoverage(readView: BoundedReadView, options: IntelCo
 export const intelCoverageProjection: HeatMatrixProjection<IntelCoverageProjectionOptions> = {
   kind: 'intel-network-coverage',
   family: 'heat-matrix',
+  playback: () => true,
   project: projectIntelCoverage,
 };
 
