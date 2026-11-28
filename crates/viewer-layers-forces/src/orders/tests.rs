@@ -530,10 +530,17 @@ fn a_plan_of_rows_behind_the_hour_applied_says_their_hour_and_never_current() {
 #[test]
 fn a_late_row_declaration_does_not_leave_the_old_plan_made_at_its_hour() {
     let (_entry, mut fed, mut layer, _plans) = gated("orders late declaration", campaign);
-    stands_at(&mut fed, &mut layer, 0);
+    for _ in 0..10_000 {
+        live(&mut fed, &mut layer, 0);
+        if layer.made_at(0) {
+            break;
+        }
+        std::thread::yield_now();
+    }
     assert!(layer.made_at(0));
     let reader = layer.rows.lock().unwrap().as_ref().cloned().expect("orders reader");
     reader.declare_only(&[TableId::Clock]);
+    layer.take();
     assert!(!layer.made_at(0), "clearing the reader frame invalidates the old plan");
 }
 

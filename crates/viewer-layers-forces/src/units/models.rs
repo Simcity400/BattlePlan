@@ -139,6 +139,7 @@ impl Asked {
 #[derive(Clone)]
 struct Made {
     generation: u64,
+    rows_generation: u64,
     stamp: u64,
     hour: Hour,
     key: Key,
@@ -171,6 +172,7 @@ impl Counts {
 struct Held {
     asked: Option<Asked>,
     generation: u64,
+    rows_generation: u64,
     made: viewer_runtime::landed::PublishedKeyed<(u64, u64, Hour), Made>,
     published: u64,
     answered: viewer_runtime::landed::Published<Option<Hour>>,
@@ -285,11 +287,13 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
             tables.extend(missed);
             tables.sort_unstable_by_key(|table| table.index());
             tables.dedup();
-            reader.declare_only(&tables);
             let mut held = shared.lock();
+            held.rows_generation += 1;
+            held.made.clear();
             (held.tables, held.working) = (tables.clone(), true);
             shared.done.notify_all();
             drop(held);
+            reader.declare_only(&tables);
             (built, standing, handled) = (None, None, None);
             continue;
         }
@@ -313,7 +317,7 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
         build_seq += 1;
         held.made.publish(
             (generation, build_seq, stands),
-            Made { generation, stamp, hour: frame.hour, key: at.1.clone(), stands, frame: Some(frame), prepared: Arc::new(prepared), refusal },
+            Made { generation, rows_generation: held.rows_generation, stamp, hour: frame.hour, key: at.1.clone(), stands, frame: Some(frame), prepared: Arc::new(prepared), refusal },
         );
         standing = Some(at);
         held.answered.advance(stands);
@@ -332,6 +336,7 @@ pub struct Models {
     lines: Option<(u64, Arc<Vec<ConvoyLine>>)>,
     made: Option<viewer_runtime::landed::Landed<Made>>,
     generation: u64,
+    rows_generation: u64,
     shipless: Option<Arc<PreparedModels>>,
     joined: Option<u64>,
     pub prepared: Option<(Hour, viewer_runtime::landed::Landed<Arc<PreparedModels>>)>,
@@ -357,7 +362,7 @@ impl Models {
             Ok(worker) => (Some(worker), None),
             Err(error) => (None, Some(format!("The unit models' worker cannot start: {error}"))),
         };
-        Self { shared, worker, reader, maker, lines: None, made: None, generation: 0, shipless: None, joined: None, prepared: None, refused, asked: None, prepared_for: None }
+        Self { shared, worker, reader, maker, lines: None, made: None, generation: 0, rows_generation: 0, shipless: None, joined: None, prepared: None, refused, asked: None, prepared_for: None }
     }
 
     pub fn maker(&self) -> timeline::Maker {
@@ -432,6 +437,13 @@ impl Models {
         let mut arrived = false;
         {
             let held = self.shared.lock();
+        if self.rows_generation != held.rows_generation {
+            self.rows_generation = held.rows_generation;
+            self.made = None;
+            self.prepared = None;
+            self.shipless = None;
+            self.joined = None;
+        }
             if let Some(made) = held.made.as_ref().filter(|made| made.generation == self.generation && perspective == Some(&made.key.0))
                 && self.made.as_ref().is_none_or(|ours| ours.stamp < made.stamp)
             {
@@ -479,7 +491,7 @@ impl Models {
     pub(super) fn made_at(&self, hour: Hour) -> bool {
         (self.worker.is_none() && self.refused.is_some()) || self.made.as_ref().is_some_and(|made| {
             made.generation == self.generation && self.asked.as_ref() == Some(&made.key)
-                && self.reader.has_rows_at(hour)
+                && made.rows_generation == self.rows_generation
                 && (made.stands == hour || (made.refusal.is_none() && made.stands > hour))
         })
     }

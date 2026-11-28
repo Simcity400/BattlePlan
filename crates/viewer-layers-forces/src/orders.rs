@@ -83,6 +83,7 @@ fn each<T: Debug>(field: &str, today: &[T], layer: &[T]) -> Option<(String, Stri
 #[derive(Clone)]
 struct Made {
     generation: u64,
+    rows_generation: u64,
     stamp: u64,
     hour: Hour,
     ours: u32,
@@ -96,6 +97,7 @@ struct Made {
 struct Held {
     asked: Option<(u32, bool)>,
     generation: u64,
+    rows_generation: u64,
     made: viewer_runtime::landed::PublishedKeyed<(u64, u64, Hour), Made>,
     published: u64,
     stopped: viewer_runtime::landed::Published<Option<String>>,
@@ -177,7 +179,10 @@ fn declare(shared: &Shared, reader: &views::Reader, declared: &mut Vec<TableId>,
     if tables != *declared {
         *declared = tables;
         reader.declare_only(declared);
-        let _held = shared.lock();
+        let mut held = shared.lock();
+        held.rows_generation += 1;
+        held.made.clear();
+        drop(held);
         shared.done.notify_all();
     }
 }
@@ -279,6 +284,7 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
             (generation, build_seq, stands),
             Made {
                 generation,
+                rows_generation: held.rows_generation,
                 stamp,
                 hour: frame.hour,
                 ours,
@@ -307,6 +313,7 @@ pub struct Orders {
     head: Option<Hour>,
     made: Option<viewer_runtime::landed::Landed<Made>>,
     generation: u64,
+    rows_generation: u64,
     refused: Option<String>,
     marked: [u64; 3],
 }
@@ -326,6 +333,7 @@ impl Orders {
             head: None,
             made: None,
             generation: 0,
+            rows_generation: 0,
             refused: None,
             marked: [0; 3],
         }
@@ -482,6 +490,10 @@ impl Orders {
         let published = {
             let held = self.shared.lock();
             self.marked = held.marked;
+            if self.rows_generation != held.rows_generation {
+                self.rows_generation = held.rows_generation;
+                self.made = None;
+            }
             if let Some(why) = held.stopped.as_ref() {
                 self.refused = Some(why.clone());
             }
@@ -648,8 +660,11 @@ impl Layer for Orders {
 
     fn made_at(&self, hour: Hour) -> bool {
         self.perspective().is_none()
-            || (self.made_for() == Some(hour)
-                && self.rows.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(|reader| reader.has_rows_at(hour)))
+            || self.made.as_ref().is_some_and(|made| {
+                made.rows_generation == self.rows_generation
+                    && made.generation == self.generation
+                    && made.stands == hour
+            })
     }
 
     fn held(&self) -> usize {
