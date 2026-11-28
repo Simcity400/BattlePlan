@@ -363,19 +363,23 @@ function shareMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLa
     if (!first.length) continue;
     const from = shareBarGeometry(layout.plotLeft, layout.plotWidth, first.map(segment => segment.share));
     const to = shareBarGeometry(layout.plotLeft, layout.plotWidth, last.map(segment => segment.share));
-    const currentSegments = first.map(segment => ({
+    const currentSegments = first.filter(segment => segment.share > 0).map(segment => ({
       share: segment.share, color: segment.color, hatched: segment.hatched,
       label: segment.inlineLabel ?? `${segment.label} ${formatShare(segment.share)}`,
       shortLabel: formatShare(segment.share), labelAlign: undefined,
     }));
-    const nextSegments = last.map(segment => ({
+    const nextSegments = last.filter(segment => segment.share > 0).map(segment => ({
       share: segment.share, color: segment.color, hatched: segment.hatched,
       label: segment.inlineLabel ?? `${segment.label} ${formatShare(segment.share)}`,
       shortLabel: formatShare(segment.share), labelAlign: undefined,
     }));
     const currentLabels = shareBarLabelDecisions(currentSegments, from.segments, measure);
     const nextLabels = shareBarLabelDecisions(nextSegments, to.segments, measure);
-    if (!sameLabels(currentLabels, nextLabels)) return null;
+    const narrowLabels = shareBarLabelDecisions(currentSegments, from.segments.map((bounds, i) => ({
+      x: bounds.x, width: Math.min(bounds.width, to.segments[i]!.width),
+    })), measure);
+    if (!sameLabels(currentLabels, nextLabels)
+      || !sameLabels(currentLabels, narrowLabels)) continue;
     playbackValues.set(row.key, { shareGeometry: {
       segments: from.segments.map((bounds, i) => blendBounds(bounds, to.segments[i]!)),
       remainder: blendBounds(from.remainder, to.remainder),
