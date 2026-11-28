@@ -1,5 +1,5 @@
 import { fitLine } from '../../charts/labels.ts';
-import { textWidth, type Canvas2D } from '../../charts/textWidth.ts';
+import { measureCanvasText, textWidth, type Canvas2D } from '../../charts/textWidth.ts';
 import { formatDateOnly } from '../valueFormat.ts';
 import {
   computeTimeAxisTicks,
@@ -14,6 +14,10 @@ import {
   drawTimeAxis,
   drawTimeAxisGrid,
   drawTimelineBar,
+  timeAxisLabels,
+  timelineBarContent,
+  type PlacedTimeAxisLabel,
+  type TimelineBarOptions,
   type TimeAxisTick,
 } from '../../draw/kit.ts';
 import { drawMediaSlot, resolveCachedArt, toArtSlotState } from '../art/adapters.ts';
@@ -38,7 +42,7 @@ import {
   type TimelineLayout,
 } from './layout.ts';
 import { laneOpen, type TimelineHit, type TimelineLane, type TimelineModel, type TimelineSideLabel, type TimelineSpan } from './model.ts';
-import { coalescedGaps, paintedSpans, spanUnder, type TimelineResolution } from './resolution.ts';
+import { coalescedGaps, paintedSpans, spanUnder, type PaintedSpan, type TimelineResolution } from './resolution.ts';
 
 export interface TimelinePaintInput {
   readonly model: TimelineModel;
@@ -296,11 +300,11 @@ function drawOutcome(ctx: Canvas2D, lane: TimelineLane, mid: number, input: Time
   ctx.restore();
 }
 
-function drawSplit(ctx: Canvas2D, span: TimelineSpan, x0: number, x1: number, mid: number, input: TimelinePaintInput): void {
+function drawSplit(ctx: Canvas2D, { span, x0, x1, width, centre }: PaintedSpan, mid: number, input: TimelinePaintInput): void {
   const { theme } = input;
   const [top, bottom] = span.halves!;
-  if (x1 - x0 < 3) {
-    const cx = (x0 + x1) / 2;
+  if (width < 3) {
+    const cx = centre;
     const r = DIAMOND / 2;
     for (const [fill, upper] of [[top, true], [bottom, false]] as const) {
       ctx.save();
@@ -316,7 +320,7 @@ function drawSplit(ctx: Canvas2D, span: TimelineSpan, x0: number, x1: number, mi
     return;
   }
   for (const [fill, y] of [[top, Math.round(mid - HALF - 0.5)], [bottom, Math.round(mid + 0.5)]] as const) {
-    drawTimelineBar(ctx, { x: x0, y, width: Math.max(1.5, x1 - x0), height: HALF, fill, theme, open: true, heldBefore: false, startBy: span.startBy, endUnseen: span.endUnseen });
+    drawTimelineBar(ctx, { x: x0, y, width, height: HALF, fill, theme, open: true, heldBefore: false, startBy: span.startBy, endUnseen: span.endUnseen });
   }
   if (span.endCap && !span.open) {
     ctx.save();
@@ -330,7 +334,7 @@ function drawSplit(ctx: Canvas2D, span: TimelineSpan, x0: number, x1: number, mi
 function drawMarks(ctx: Canvas2D, span: TimelineSpan, mid: number, input: TimelinePaintInput): void {
   const { layout, theme, artCache } = input;
   for (const mark of span.marks ?? []) {
-    if (mark.hour < layout.startHour || mark.hour > layout.endHour) continue;
+    if (mark.hour < layout.startHour || mark.hour > (layout.recordedHour ?? layout.playhead ?? layout.endHour)) continue;
     const x = hourToX(layout, mark.hour);
     drawMediaSlot(ctx, x - MARK / 2, mid, MARK, MARK, { kind: 'art', art: mark.art, resolvedName: mark.label }, theme, { artCache });
   }
@@ -339,11 +343,11 @@ function drawMarks(ctx: Canvas2D, span: TimelineSpan, mid: number, input: Timeli
 function drawGroupRule(ctx: Canvas2D, lane: TimelineLane, mid: number, input: TimelinePaintInput): void {
   const { layout, theme } = input;
   const painted = paintedSpans(input.resolution, lane, layout);
-  for (const { span, x0, x1 } of painted) {
+  for (const { span, x0, width } of painted) {
     drawTimelineBar(ctx, {
       x: x0,
       y: Math.round(mid - GROUP_RULE_HEIGHT / 2),
-      width: Math.max(2, x1 - x0),
+      width,
       height: GROUP_RULE_HEIGHT,
       fill: lane.ruleColor ?? span.color,
       theme,
@@ -351,47 +355,93 @@ function drawGroupRule(ctx: Canvas2D, lane: TimelineLane, mid: number, input: Ti
       endUnseen: span.endUnseen,
     });
   }
-  const last = painted.at(-1);
-  if (lane.endText) {
-    const x = (last ? last.x1 : layout.plotLeft) + 6;
-    if (layout.plotRight - x > 24) {
-      ctx.save();
-      ctx.font = `400 ${theme.fontSize.small}px ${theme.font}`;
-      ctx.fillStyle = theme.muted;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(fitLine(lane.endText, layout.plotRight - x, s => textWidth(ctx, s)).text, x, mid);
-      ctx.restore();
-    }
-  }
+  const label = groupEndLabel(ctx, painted, lane, layout, theme);
+  if (!label) return;
+  ctx.save();
+  ctx.font = `400 ${theme.fontSize.small}px ${theme.font}`;
+  ctx.fillStyle = theme.muted;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label.text, label.x, mid);
+  ctx.restore();
+}
+
+function groupEndLabel(ctx: Canvas2D, spans: readonly PaintedSpan[], lane: TimelineLane, layout: TimelineLayout, theme: FamilyTheme) {
+  const x = (spans.at(-1)?.x1 ?? layout.plotLeft) + 6;
+  const room = layout.plotRight - x;
+  if (!lane.endText || room <= 24) return null;
+  ctx.save();
+  ctx.font = `400 ${theme.fontSize.small}px ${theme.font}`;
+  const text = fitLine(lane.endText, room, s => textWidth(ctx, s)).text;
+  ctx.restore();
+  return { text, x };
 }
 
 function laneHasIcons(lane: TimelineLane): boolean {
   return lane.spans.some(span => span.icon !== undefined);
 }
 
-function drawOpenedMarker(ctx: Canvas2D, lane: TimelineLane, mid: number, input: TimelinePaintInput): void {
+type SpanStyle = Pick<TimelinePaintInput, 'model' | 'theme' | 'artCache'>;
+
+function spanBar(placed: PaintedSpan, lane: TimelineLane, mid: number, input: SpanStyle, icons: boolean): TimelineBarOptions {
+  const { span, x0, width } = placed;
+  const height = lane.barHeight ?? (icons ? BAR_HEIGHT_ICONS : BAR_HEIGHT);
+  return {
+    x: x0,
+    y: Math.round(mid - height / 2),
+    width,
+    height,
+    fill: span.color,
+    theme: input.theme,
+    open: span.open,
+    heldBefore: span.heldBefore,
+    startBy: span.startBy,
+    endUnseen: span.endUnseen,
+    ...(icons && span.icon ? { icon: toArtSlotState(resolveCachedArt(span.icon, input.artCache), span.label ?? lane.label) } : {}),
+    ...(span.label && height >= BAR_HEIGHT && width >= 44 ? { label: span.label } : {}),
+  };
+}
+
+export function laneDecoration(ctx: Canvas2D, painted: readonly PaintedSpan[], lane: TimelineLane, layout: TimelineLayout, input: SpanStyle): unknown {
+  if (lane.kind === 'heading') return null;
+  if (lane.kind === 'group') return groupEndLabel(ctx, painted, lane, layout, input.theme)?.text ?? null;
+  const icons = input.model.iconsOnBars && laneHasIcons(lane);
+  return {
+    marker: openedLabel(ctx, lane, layout, input.theme)?.align,
+    diamonds: diamondLabels(ctx, painted, layout, input.theme).map(({ index, text }) => [index, text]),
+    bars: painted.map(placed => {
+      const { span, width } = placed;
+      if (span.histogram || span.diamond) return null;
+      if (span.halves) return width < 3;
+      return timelineBarContent(ctx, spanBar(placed, lane, 0, input, icons));
+    }),
+  };
+}
+
+function openedLabel(ctx: Canvas2D, lane: TimelineLane, layout: TimelineLayout, theme: FamilyTheme) {
   const marker = lane.openedMarker;
-  if (!marker) return;
-  const { layout, theme } = input;
-  if (marker.hour <= layout.startHour || marker.hour > layout.endHour) return;
+  if (!marker || marker.hour <= layout.startHour || marker.hour > (layout.recordedHour ?? layout.playhead ?? layout.endHour)) return null;
   const x = hourToX(layout, marker.hour);
+  ctx.save();
+  ctx.font = `400 ${theme.fontSize.small}px ${theme.font}`;
+  const w = textWidth(ctx, marker.label);
+  ctx.restore();
+  if (x - 4 - w >= layout.plotLeft) return { text: marker.label, x: x - 4, align: 'right' as const };
+  const firstSpan = lane.spans[0];
+  const barLeft = firstSpan ? hourToX(layout, firstSpan.firstHour) : layout.plotRight;
+  return x + 4 + w <= Math.min(barLeft - 4, layout.plotRight) ? { text: marker.label, x: x + 4, align: 'left' as const } : null;
+}
+
+function drawOpenedMarker(ctx: Canvas2D, lane: TimelineLane, mid: number, input: TimelinePaintInput): void {
+  const { layout, theme } = input;
+  const label = openedLabel(ctx, lane, layout, theme);
+  if (!label) return;
   ctx.save();
   ctx.font = `400 ${theme.fontSize.small}px ${theme.font}`;
   ctx.fillStyle = theme.muted;
   ctx.textBaseline = 'middle';
-  const w = textWidth(ctx, marker.label);
-  if (x - 4 - w >= layout.plotLeft) {
-    ctx.textAlign = 'right';
-    ctx.fillText(marker.label, x - 4, mid);
-  } else {
-    const firstSpan = lane.spans[0];
-    const barLeft = firstSpan ? hourToX(layout, firstSpan.firstHour) : layout.plotRight;
-    if (x + 4 + w <= Math.min(barLeft - 4, layout.plotRight)) {
-      ctx.textAlign = 'left';
-      ctx.fillText(marker.label, x + 4, mid);
-    }
-  }
+  ctx.textAlign = label.align;
+  ctx.fillText(label.text, label.x, mid);
   ctx.restore();
 }
 
@@ -475,6 +525,30 @@ function drawHeader(ctx: Canvas2D, input: TimelinePaintInput): void {
   ctx.restore();
 }
 
+function timeAxisOf(layout: TimelineLayout) {
+  return {
+    ...layout,
+    playhead: layout.playhead ?? layout.endHour,
+    playheadLabel: formatDateOnly(layout.recordedHour ?? layout.playhead ?? layout.endHour),
+  };
+}
+
+export function timelineAxisLabels(ctx: Canvas2D, ticks: readonly TimeAxisTick[], layout: TimelineLayout, theme: FamilyTheme): readonly PlacedTimeAxisLabel[] {
+  const font = `400 ${theme.fontSize.small}px ${theme.font}`;
+  const measure = (text: string) => measureCanvasText(ctx, text, font);
+  if (layout.axisPosition === 'bottom') return timeAxisLabels(ticks, timeAxisOf(layout), measure);
+  const labels: PlacedTimeAxisLabel[] = [];
+  let lastRight = -Infinity;
+  for (const tick of ticks) {
+    const x = hourToX(layout, tick.hour);
+    if (x < layout.plotLeft - 2 || x > layout.plotRight - 14) continue;
+    if (x < lastRight + 8) continue;
+    labels.push({ hour: tick.hour, x, label: tick.label, major: tick.major !== false });
+    lastRight = x + measure(tick.label);
+  }
+  return labels;
+}
+
 function drawTopAxis(ctx: Canvas2D, ticks: readonly TimeAxisTick[], input: TimelinePaintInput): void {
   const { layout, theme } = input;
   ctx.save();
@@ -483,15 +557,7 @@ function drawTopAxis(ctx: Canvas2D, ticks: readonly TimeAxisTick[], input: Timel
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   const y = layout.axisTop + TOP_AXIS_HEIGHT / 2;
-  let lastRight = -Infinity;
-  for (const tick of ticks) {
-    const x = hourToX(layout, tick.hour);
-    if (x < layout.plotLeft - 2 || x > layout.plotRight - 14) continue;
-    const w = textWidth(ctx, tick.label);
-    if (x < lastRight + 8) continue;
-    ctx.fillText(tick.label, x, y);
-    lastRight = x + w;
-  }
+  for (const { label, x } of layout.axisLabels ?? timelineAxisLabels(ctx, ticks, layout, theme)) ctx.fillText(label, x, y);
   ctx.restore();
 }
 
@@ -555,11 +621,40 @@ function drawMeters(ctx: Canvas2D, input: TimelinePaintInput): void {
   ctx.restore();
 }
 
+const DIAMOND_RADIUS = 4.5;
+
+function diamondLabels(ctx: Canvas2D, spans: readonly PaintedSpan[], layout: TimelineLayout, theme: FamilyTheme) {
+  const labels: { index: number; text: string; x: number }[] = [];
+  if (layout.width < 560 || !spans.some(item => item.span.diamond?.text)) return labels;
+  const diamonds = spans.filter(item => item.span.diamond);
+  ctx.save();
+  ctx.font = `400 ${theme.fontSize.small}px ${theme.font}`;
+  let lastLabelRight = -Infinity;
+  for (const [index, item] of diamonds.entries()) {
+    const text = item.span.diamond?.text;
+    if (!text) continue;
+    const x = item.centre + DIAMOND_RADIUS + 5;
+    let nextX = layout.plotRight - 2;
+    for (let j = index + 1; j < diamonds.length; j++) {
+      if (diamonds[j]!.centre > item.centre + 1) {
+        nextX = diamonds[j]!.centre - DIAMOND_RADIUS - 6;
+        break;
+      }
+    }
+    const room = nextX - x;
+    if (x < lastLabelRight || room < 36) continue;
+    const fitted = fitLine(text, room, s => textWidth(ctx, s)).text;
+    labels.push({ index, text: fitted, x });
+    lastLabelRight = x + textWidth(ctx, fitted) + 10;
+  }
+  ctx.restore();
+  return labels;
+}
+
 function drawBars(ctx: Canvas2D, lane: TimelineLane, mid: number, input: TimelinePaintInput): void {
-  const { layout, model, theme, artCache } = input;
+  const { layout, model, theme } = input;
   const icons = model.iconsOnBars && laneHasIcons(lane);
   const barH = lane.barHeight ?? (icons ? BAR_HEIGHT_ICONS : BAR_HEIGHT);
-  const y = Math.round(mid - barH / 2);
   const painted = paintedSpans(input.resolution, lane, layout);
   const hasHistogram = lane.spans.some(span => span.histogram !== undefined);
   if (hasHistogram) {
@@ -573,90 +668,53 @@ function drawBars(ctx: Canvas2D, lane: TimelineLane, mid: number, input: Timelin
     ctx.stroke();
     ctx.restore();
   }
-  const diamondItems: { readonly cx: number; readonly color: string; readonly text?: string }[] = [];
-  for (const { span, x0, x1 } of painted) {
+  for (const placed of painted) {
+    const { span, x0, width } = placed;
     if (span.histogram) {
       const { positive, negative, max } = span.histogram;
       const halfMax = Math.max(4, Math.floor(barH / 2) - 1);
-      const w = Math.max(2, x1 - x0 - 1);
       ctx.save();
       if (positive > 0 && max > 0) {
         const h = Math.max(2, Math.round((positive / max) * halfMax));
         ctx.fillStyle = theme.green;
-        ctx.fillRect(x0, Math.round(mid) - h, w, h);
+        ctx.fillRect(x0, Math.round(mid) - h, width, h);
       }
       if (negative > 0 && max > 0) {
         const h = Math.max(2, Math.round((negative / max) * halfMax));
         ctx.fillStyle = theme.red;
-        ctx.fillRect(x0, Math.round(mid) + 1, w, h);
+        ctx.fillRect(x0, Math.round(mid) + 1, width, h);
       }
       ctx.restore();
       continue;
     }
-    if (span.diamond) {
-      const cx = Math.max(layout.plotLeft + 4, Math.min(layout.plotRight - 4, x0));
-      diamondItems.push({ cx, color: span.diamond.color, ...(span.diamond.text ? { text: span.diamond.text } : {}) });
-      continue;
-    }
+    if (span.diamond) continue;
     if (span.halves) {
-      drawSplit(ctx, span, x0, x1, mid, input);
+      drawSplit(ctx, placed, mid, input);
       drawMarks(ctx, span, mid, input);
       continue;
     }
-    const barW = Math.max(1.5, x1 - x0 - (span.open ? 0 : 1));
-    drawTimelineBar(ctx, {
-      x: x0,
-      y,
-      width: barW,
-      height: barH,
-      fill: span.color,
-      theme,
-      open: span.open,
-      heldBefore: span.heldBefore,
-      startBy: span.startBy,
-      endUnseen: span.endUnseen,
-      ...(icons && span.icon ? { icon: toArtSlotState(resolveCachedArt(span.icon, artCache), span.label ?? lane.label) } : {}),
-      ...(span.label && barH >= BAR_HEIGHT && barW >= 44 ? { label: span.label } : {}),
-    });
+    drawTimelineBar(ctx, spanBar(placed, lane, mid, input, icons));
     drawMarks(ctx, span, mid, input);
   }
-  if (diamondItems.length) {
-    const r = 4.5;
+  if (painted.some(item => item.span.diamond)) {
+    const r = DIAMOND_RADIUS;
     ctx.save();
-    for (const item of diamondItems) {
-      ctx.fillStyle = item.color;
+    for (const { span, centre } of painted) {
+      if (!span.diamond) continue;
+      ctx.fillStyle = span.diamond.color;
       ctx.beginPath();
-      ctx.moveTo(item.cx, mid - r);
-      ctx.lineTo(item.cx + r, mid);
-      ctx.lineTo(item.cx, mid + r);
-      ctx.lineTo(item.cx - r, mid);
+      ctx.moveTo(centre, mid - r);
+      ctx.lineTo(centre + r, mid);
+      ctx.lineTo(centre, mid + r);
+      ctx.lineTo(centre - r, mid);
       ctx.closePath();
       ctx.fill();
     }
-    if (layout.width >= 560) {
-      ctx.font = `400 ${theme.fontSize.small}px ${theme.font}`;
-      ctx.fillStyle = theme.muted;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      let lastLabelRight = -Infinity;
-      for (let i = 0; i < diamondItems.length; i++) {
-        const item = diamondItems[i]!;
-        if (!item.text) continue;
-        const tx = item.cx + r + 5;
-        let nextX = layout.plotRight - 2;
-        for (let j = i + 1; j < diamondItems.length; j++) {
-          if (diamondItems[j]!.cx > item.cx + 1) {
-            nextX = diamondItems[j]!.cx - r - 6;
-            break;
-          }
-        }
-        const avail = nextX - tx;
-        if (tx < lastLabelRight || avail < 36) continue;
-        const fitted = fitLine(item.text, avail, s => textWidth(ctx, s)).text;
-        ctx.fillText(fitted, tx, mid);
-        lastLabelRight = tx + textWidth(ctx, fitted) + 10;
-      }
-    }
+    ctx.font = `400 ${theme.fontSize.small}px ${theme.font}`;
+    ctx.fillStyle = theme.muted;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (const label of diamondLabels(ctx, painted, layout, theme)) ctx.fillText(label.text, label.x, mid);
     ctx.restore();
   }
 }
@@ -666,7 +724,7 @@ export function drawTimeline(ctx: Canvas2D, input: TimelinePaintInput): readonly
   ctx.clearRect(0, 0, layout.width, layout.height);
   ctx.fillStyle = theme.surface;
   ctx.fillRect(0, 0, layout.width, layout.height);
-  const ticks = computeTimeAxisTicks(layout.startHour, layout.endHour, layout.plotRight - layout.plotLeft);
+  const ticks = layout.ticks ?? computeTimeAxisTicks(layout.startHour, layout.endHour, layout.plotRight - layout.plotLeft);
 
   drawHeader(ctx, input);
 
@@ -712,8 +770,9 @@ export function drawTimeline(ctx: Canvas2D, input: TimelinePaintInput): readonly
     ctx.strokeStyle = theme.accent;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(layout.plotRight - 0.5, layout.bodyTop);
-    ctx.lineTo(layout.plotRight - 0.5, Math.min(bodyBottom, layout.bodyTop + layout.contentHeight));
+    const x = hourToX(layout, layout.playhead ?? layout.endHour) - 0.5;
+    ctx.moveTo(x, layout.bodyTop);
+    ctx.lineTo(x, Math.min(bodyBottom, layout.bodyTop + layout.contentHeight));
     ctx.stroke();
     ctx.restore();
   }
@@ -724,13 +783,9 @@ export function drawTimeline(ctx: Canvas2D, input: TimelinePaintInput): readonly
 
   if (layout.axisPosition === 'bottom') {
     drawTimeAxis(ctx, ticks, {
-      plotLeft: layout.plotLeft,
-      plotRight: layout.plotRight,
-      startHour: layout.startHour,
-      endHour: layout.endHour,
-      axisTop: layout.axisTop,
-      playhead: layout.endHour,
-      playheadLabel: formatDateOnly(layout.endHour),
+      ...timeAxisOf(layout),
+      labels: layout.axisLabels,
+      playheadLineTop: layout.playhead === undefined ? null : layout.bodyTop,
       theme,
     });
   }
@@ -747,7 +802,7 @@ export function hitTimeline(layout: TimelineLayout, resolution: TimelineResoluti
   if (lane.kind === 'heading') return null;
   if (lane.expandable && x < layout.labelWidth) return { kind: 'toggle', laneKey: lane.key };
   if (x < layout.plotLeft || x > layout.plotRight) return { kind: 'lane', laneKey: lane.key };
-  const hour = Math.floor(xToHour(layout, x));
+  const hour = Math.min(layout.recordedHour ?? layout.playhead ?? Infinity, Math.floor(xToHour(layout, x)));
   let nearest: { readonly span: TimelineSpan; readonly distance: number } | null = null;
   for (const { span, x0, x1 } of paintedSpans(resolution, lane, layout)) {
     const direct = x >= x0 && x < x1;

@@ -16,6 +16,16 @@ async function motionBrowser(url: string) {
   }
 }
 
+test('timeline playback matches both recorded endpoints and the paused picture at each device scale', async () => {
+  await withNativePage('timeline-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{ dpr: number; moving: number; paused: number; exactFirst: number; exactLast: number; interpolated: boolean }[]>('window.checkTimelinePixels()');
+    for (const { dpr, moving, paused, exactFirst, exactLast, interpolated } of results) {
+      assert.ok(interpolated && moving > 0, `no movement at DPR ${dpr}`);
+      assert.deepEqual([paused, exactFirst, exactLast], [0, 0, 0], `recorded pictures at DPR ${dpr}`);
+    }
+  });
+});
+
 test('bars settle to the same pixels as a cold draw after worker playback', async () => {
   await withNativePage('ordered-bars-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     for (const form of [true, 'target-markers', 'ordered-segments', 'share', 'two-sided']) {
@@ -120,6 +130,41 @@ test('a stationary pointer loses its tooltip on a painted row swap and recovers 
       assert.equal(result.installed, 101);
       assert.equal(result.replaced, true, 'the same pointer opens the new row tooltip with its recorded value');
       assert.equal(result.after, 'FRA');
+    } finally { cdp.close(); }
+  });
+});
+
+test('a stationary timeline pointer refreshes the dated tooltip in place while it stays on the same span', async () => {
+  await withNativePage('timeline-host-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const [point] = await page.evaluate<{ x: number; y: number }[]>('window.mountHostedTimelineHover()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkHostedTimelineHover()'), { closed: 0, hours: [101, 102, 103] });
+    } finally { cdp.close(); }
+  });
+});
+
+test('a stationary timeline tooltip survives a distinct reading before the page installs it', async () => {
+  await withNativePage('timeline-host-distinct-reading-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const [point] = await page.evaluate<{ x: number; y: number }[]>('window.mountHostedTimelineHover()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkTimelineHoverAcrossReadings()'), { behind: 100, held: true, refreshed: true, closed: 0 });
+    } finally { cdp.close(); }
+  });
+});
+
+test('moving to another timeline row clears the old tooltip while the replacement is pending', async () => {
+  await withNativePage('timeline-host-pending-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const [first, second] = await page.evaluate<{ x: number; y: number }[]>('window.mountHostedTimelineHover(true)');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...first });
+      await page.evaluate('window.pauseTimelineHoverReplacement()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...second });
+      assert.deepEqual(await page.evaluate('window.checkTimelineHoverReplacement()'), { pending: true, closed: true, replaced: true });
     } finally { cdp.close(); }
   });
 });

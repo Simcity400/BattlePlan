@@ -262,6 +262,7 @@ function countryLanes(readView: BoundedReadView, reply: WarTimelineReply, opt: W
 export const warsProjection: TimelineProjection<WarsOptions> = registerFamilyProjection<TimelineProjection<WarsOptions>>({
   family: 'timeline',
   kind: 'wars',
+  playback: () => true,
 
   nextChange(readView, opt) {
     return nextWarsChange(readView.panel<WarTimelineReply>('main'), readView.hour, opt.view);
@@ -282,7 +283,12 @@ export const warsProjection: TimelineProjection<WarsOptions> = registerFamilyPro
     const ongoing = reply.wars.filter(war => war.lastHour >= reply.hour).length;
     const summaryText = `${reply.wars.length} ${reply.wars.length === 1 ? 'war' : 'wars'} · ${ongoing} ongoing`;
     const lanes = opt.view === 'countries' ? countryLanes(readView, reply, opt) : warLanes(readView, reply, opt);
-    return timelineModel({ ...base, lanes, summaryText, unobserved: reply.unobserved, warnings: reply.warnings, nextChangeAt, ...(opt.view === 'gantt' ? { outcomeWidth: 200 } : {}) });
+    const unread = reply.unobserved.at(-1);
+    const unobserved = unread?.lastHour === reply.hour && hour > reply.hour
+      ? [...reply.unobserved.slice(0, -1), { ...unread, lastHour: Math.min(hour, (reply.nextChange ?? Infinity) - 1) }]
+      : reply.unobserved;
+    const incomplete = opt.view === 'gantt' && inHourSpans(reply.capitulationsUnobserved, reply.hour);
+    return timelineModel({ ...base, lanes, summaryText, unobserved, incomplete, warnings: reply.warnings, nextChangeAt, ...(opt.view === 'gantt' ? { outcomeWidth: 200 } : {}) });
   },
 
   tooltip(model, hit, readView) {
