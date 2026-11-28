@@ -140,6 +140,113 @@ function laneOn(created: { readonly ctx: Canvas2D }) {
   return createLaneView(timeChartLane, () => {});
 }
 
+describe('paused line strokes', () => {
+  const color = '#da255e';
+  const seriesOf = (bounded: ReturnType<typeof boundTiledSeries>, headValue?: number, step = false) => ({
+    id: 'GER', key: 'GER', name: 'Germany', color, role: 'primary' as const, bounded, headValue, step,
+  });
+  function paint(series: ReturnType<typeof seriesOf>, hour: number, window: readonly [number, number]) {
+    const model: TimeChartModel = {
+      kind: 'paused-line', measureTitle: 'Value', mode: 'lines', hour, extent: [95, 110],
+      view: { x: window }, yAxis: { format: 'number', fixed: [0, 50] }, series: [series],
+    };
+    const layout = layoutTimeChart(model, 600, 240, FONT, measure);
+    const { ctx } = mockCanvas(600, 240);
+    type Point = [number, number];
+    const strokes: Point[][] = [];
+    const dots: Point[] = [];
+    const point = (x: number, y: number): Point => [
+      Math.round(layout.fromX(x)), Math.round((layout.baseY - y) / layout.plotHeight * 50),
+    ];
+    let path: Point[] = [];
+    let dot: Point | undefined;
+    ctx.beginPath = () => { path = []; dot = undefined; };
+    ctx.moveTo = (x, y) => { path.push(point(x, y)); };
+    ctx.lineTo = (x, y) => { path.push(point(x, y)); };
+    ctx.arc = (x, y) => { dot = point(x, y); };
+    ctx.stroke = () => { if (ctx.strokeStyle === color && path.length > 1) strokes.push(path); };
+    ctx.fill = () => { if (ctx.fillStyle === color && dot) dots.push(dot); };
+    drawTimeChart(ctx, model, layout, LANE_THEME, null, 1, null);
+    return { strokes, dots };
+  }
+
+  function panelSeriesOf(line: TiledLine) {
+    const { summary } = line;
+    const value = { kind: 'panel' as const, bytes: null, refused: null, data: {
+      states: [{ tag: 'GER', run: { firstHour: 101, lastHour: 102, valueRaw: '15', startsSegment: true } }],
+    } };
+    const binding = {
+      tiledBySource: { main: { GER: { ...line, source: 'main', binHours: summary.tiles!.binHours,
+        from: summary.from, to: summary.to, width: summary.width, buckets: summary.buckets, runs: summary.runs } } },
+      headSourceBySeries: { main: { answerName: 'main', tags: ['GER'] } },
+    };
+    return (tiles: SceneTiles, hour: number) => {
+      const scene = {
+        widget: 1, model: null, subs: [{ id: 1, product: 'series-state', channel: 'pinned' as const }],
+        pictures: [{ h: hour, c: hour, value, refused: null, parts: [{ h: hour, c: hour, value }] }],
+      };
+      return seriesOf(tiles.series(scene as never, { sources: { main: 1 } }, binding, hour)!.get('main')!.get('GER')!, 15);
+    };
+  }
+
+  it('leaves a break inside a coarse bucket open', () => {
+    const line = makeTiledLine('GER', [{ ...makeBucket(100, 101, 10, 10, 15, 15), hasBreak: true }]);
+    assert.deepEqual(paint(seriesOf(boundTiledSeries(line, displayedHour(101)), 15), 101, [95, 105]).strokes, []);
+    const sparse = makeTiledLine('GER', [makeBucket(98, 100, 10), makeBucket(102, 102, 15)]);
+    const acrossBins = { ...sparse, summary: { ...sparse.summary, tiles: { binHours: 4, valueAt: () => null } } };
+    assert.deepEqual(paint(seriesOf(boundTiledSeries(acrossBins, displayedHour(102))), 102, [95, 105]).strokes, [[[98, 10], [100, 10]]]);
+  });
+
+  it('keeps the panel segment start on the next hour and on a direct seek', () => {
+    const line = makeTiledLine('GER', [makeBucket(100, 100, 10)]);
+    const fine: TiledLine = { ...line, summary: { ...line.summary, to: 102,
+      tiles: { binHours: 1, valueAt: () => null }, runs: [
+        { firstHour: 100, lastHour: 100, value: 10 }, { firstHour: 101, lastHour: 102, value: 15 },
+      ],
+    } };
+    const panelSeries = panelSeriesOf(fine);
+    const tiles = new SceneTiles();
+    assert.deepEqual(paint(panelSeries(tiles, 101), 101, [95, 105]).strokes, []);
+    for (const cursor of [tiles, new SceneTiles()]) {
+      const { strokes, dots } = paint(panelSeries(cursor, 102), 102, [95, 105]);
+      assert.deepEqual(strokes, [[[101, 15], [102, 15]]]);
+      assert.deepEqual(dots, [[100, 10]]);
+    }
+  });
+
+  it('clips the stroke with its samples at their recorded hours on both plot edges', () => {
+    const line = makeTiledLine('GER', [{ ...makeBucket(96, 106, 12, 5, 40, 20), minHour: 97, maxHour: 105 }]);
+    const series = seriesOf(boundTiledSeries(line, displayedHour(106)));
+    assert.deepEqual(paint(series, 106, [100, 104]).strokes, [[[96, 12], [97, 5], [105, 40], [106, 20]]]);
+    const fine: TiledLine = { ...line, summary: { ...line.summary, runs: [
+      { firstHour: 96, lastHour: 100, value: 12 }, { firstHour: 101, lastHour: 104, value: 5 },
+      { firstHour: 105, lastHour: 106, value: 40 },
+    ] } };
+    const fineSeries = seriesOf(boundTiledSeries(fine, displayedHour(106)), 40);
+    assert.deepEqual(paint(fineSeries, 106, [100, 104]).strokes, [[[96, 12], [101, 5], [105, 40], [106, 40]]]);
+  });
+
+  it('paints isolated extrema and keeps samples before a completed bucket’s segment start', () => {
+    const broken = makeTiledLine('GER', [{ ...makeBucket(100, 102, 10, 10, 40, 15), maxHour: 101, hasBreak: true }]);
+    const points = paint(seriesOf(boundTiledSeries(broken, displayedHour(102)), 15), 102, [95, 105]);
+    assert.deepEqual(points.dots, [[100, 10], [101, 40], [102, 15]]);
+    assert.deepEqual(points.strokes, []);
+
+    const closed = makeTiledLine('GER', [{ ...makeBucket(98, 101, 10, 10, 40, 15), maxHour: 99 }]);
+    const split = paint(panelSeriesOf(closed)(new SceneTiles(), 102), 102, [95, 105]);
+    assert.deepEqual(split.strokes, [[[98, 10], [99, 40]], [[101, 15], [102, 15]]]);
+
+    const missingStart = makeTiledLine('GER', [{ ...makeBucket(98, 102, 10, 10, 40, 15), maxHour: 99, hasBreak: true }]);
+    const marked = paint(panelSeriesOf(missingStart)(new SceneTiles(), 102), 102, [95, 105]);
+    assert.deepEqual(marked.dots, [[98, 10], [99, 40], [101, 15], [102, 15]]);
+    assert.deepEqual(marked.strokes, []);
+
+    const coincident = makeTiledLine('GER', [makeBucket(96, 101, 10, 10, 20, 10, 96)]);
+    const step = seriesOf(boundTiledSeries(coincident, displayedHour(101)), undefined, true);
+    assert.deepEqual(paint(step, 101, [95, 105]).strokes, [[[96, 10], [96, 20], [96, 10], [101, 10]]]);
+  });
+});
+
 describe('time-chart BoundedSeries & Foundation C integration', () => {
   it('paints and inspects a stack band with its dated look while plain bands keep one fill', () => {
     const old = { name: 'Earlier', color: '#aa5544', flag: { art: readyArt('early-flag') } };
@@ -1200,8 +1307,11 @@ describe('time-chart picture authority', () => {
     const layout = layoutTimeChart(model, 600, 260, FONT, measure);
     assert.ok(layout.yDomain[1] < 100, `y axis from the window: ${layout.yDomain[1]}`);
     assert.equal(layout.endLabels.length, 0, 'no end label when the playhead is outside the window');
-    const { subpaths } = buildLineSubpaths(model.series[0]!, layout, hour);
-    assert.ok(subpaths.flat().every(([, y]) => y >= layout.top - 1), 'no point drawn at the head value');
+    const { subpaths, end } = buildLineSubpaths(model.series[0]!, layout, hour);
+    assert.deepEqual(subpaths.filter(path => path.length > 1), [[
+      [layout.toX(base), layout.toY(10)], [layout.toX(base + 95), layout.toY(10)],
+    ]], 'the stroke through the viewport uses the bucket alone');
+    assert.equal(end, null, 'the head outside the viewport has no end dot');
   });
   it('never turns a missing head or an unwitnessed hour into an exact reading', () => {
     const base = Math.floor(H1936 / 96) * 96;
@@ -2843,7 +2953,8 @@ describe('time-chart PR 2 lines zero-Path2D drawing', () => {
     assert.equal(pathCalls.count, 0, 'cached line draw makes no Path2D vertex calls');
     assert.equal(pathAllocations.count, 0, 'cached line draw allocates no Path2D');
     assert.equal(addPathCalls.count, 0, 'cached line draw makes no Path2D.addPath calls');
-    assert.equal(clips, 1 + buf.subpathCount * 4, `only outer plot clip plus area/signed subpaths clip (clips=${clips})`);
+    const filledSubpaths = ref.subpaths.filter(path => path.length > 1).length;
+    assert.equal(clips, 1 + 2 * (ref.subpaths.length + filledSubpaths), `only outer plot clip plus area/signed subpaths clip (clips=${clips})`);
 
     const tailOnlyModel: TimeChartModel = { ...model, series: series.slice(2) };
     const tailLayout = layoutTimeChart(tailOnlyModel, 720, 280, FONT, measure);

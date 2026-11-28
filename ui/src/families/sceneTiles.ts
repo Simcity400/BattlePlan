@@ -308,6 +308,7 @@ export class SceneTiles {
         let headPoint: WitnessedPoint | null = null;
         let headValue: Value | undefined;
         let prefixRuns: readonly Run[] | undefined;
+        let segmentStart: BoundedSeries['segmentStart'];
         if (answer && head) {
           const row = headRow(answer, head, tag);
           const value = row >= 0 ? rowAmount(answer, row, head.decimals ?? line.decimals) : null;
@@ -334,10 +335,13 @@ export class SceneTiles {
               headPoint = clipped.headPoint;
               headValue = clipped.headValue;
               prefixRuns = clipped.prefixRuns;
+              if (found.run.startsSegment && found.run.firstHour !== undefined && clipped.prefixRuns?.some(run => run.firstHour === runFirst)) {
+                segmentStart = { hour: runFirst, value };
+              }
             }
           }
         }
-        const bounded = slot.cursor.advance(line, hour, { headPoint, headValue, ...(prefixRuns && !raw.runs ? { prefixRuns } : {}) });
+        const bounded = slot.cursor.advance(line, hour, { headPoint, headValue, segmentStart, ...(prefixRuns && !raw.runs ? { prefixRuns } : {}) });
         if (allTagsSame && prevTagKeys!.next().value === tag && prevByTag!.get(tag) === bounded) continue;
         if (allTagsSame) {
           allTagsSame = false;

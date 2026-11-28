@@ -90,7 +90,7 @@ async function runParitySuite(): Promise<{ readonly checked: number; readonly fa
         minHour: v0 <= v1 ? firstHour : lastHour,
         maxHour: v0 >= v1 ? firstHour : lastHour,
         firstBreak: false,
-        hasBreak: false,
+        hasBreak: (tag === 'ENG' || tag === 'SGN') && d === 190,
       });
     }
     return {

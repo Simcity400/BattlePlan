@@ -27,7 +27,7 @@ import { collectArtUrls, type ArtUrlInput } from '../art/provider.ts';
 import type { BoundedSeries, FamilyTheme } from '../contract.ts';
 import { formatDateOnly } from '../valueFormat.ts';
 import { parseChartInspect, sampleSeriesValueAt } from './hitTest.ts';
-import { historyFits, lineHistory, LineTrace, type HistorySubpath, type LineSink, type LineWindow } from './history.ts';
+import { lineHistory, LineTrace, type HistorySubpath, type LineSink } from './history.ts';
 import { formatChartAxisValue, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartSeriesLook, type ChartStackBand, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
 import { drawChartRows, parseRowsInspect } from './rows.ts';
@@ -142,33 +142,37 @@ interface LinePoints {
   readonly end: readonly [number, number] | null;
 }
 
-function headOf(series: TimeChartSeriesModel, window: LineWindow, until: number): readonly [number, number] | null {
+function headOf(series: TimeChartSeriesModel, until: number): readonly [number, number] | null {
   const headHour = series.headHour ?? until;
-  return series.headValue != null && Number.isFinite(series.headValue) && headHour >= window.from && headHour <= window.to ? [headHour, series.headValue] : null;
+  return series.headValue != null && Number.isFinite(series.headValue) ? [headHour, series.headValue] : null;
 }
 
-function traceBounded(trace: LineTrace, bounded: BoundedSeries, window: LineWindow, from: number): void {
+function cachedLineHistory(bounded: BoundedSeries, series: TimeChartSeriesModel, layout: TimeChartLayout) {
+  if (layout.logShown) return null;
+  const history = lineHistory(bounded, series.step === true, series.valueScale ?? 1);
+  const start = bounded.segmentStart;
+  if (start && start.hour <= history.to) {
+    const first = history.subpaths[0]?.coords;
+    if (first?.[0] !== start.hour || first[1] !== start.value * (series.valueScale ?? 1)) return null;
+  }
+  return history;
+}
+
+function traceBounded(trace: LineTrace, bounded: BoundedSeries, from: number): void {
+  trace.markSegmentStart(bounded.segmentStart);
   if (bounded.runs && bounded.runs.length > 0) {
-    for (let i = from; i < bounded.runs.length; i++) trace.run(bounded.runs.at(i)!, window);
+    for (let i = from; i < bounded.runs.length; i++) trace.run(bounded.runs.at(i)!);
   } else {
     const useStraddlingRuns = bounded.straddling === 'cut' && !!bounded.straddlingRuns?.length;
     const limit = useStraddlingRuns ? bounded.buckets.closedLength : bounded.buckets.length;
-    for (let i = from; i < limit; i++) trace.bucket(bounded.buckets.at(i), window);
+    for (let i = from; i < limit; i++) trace.bucket(bounded.buckets.at(i));
     if (useStraddlingRuns && from <= bounded.buckets.closedLength) {
       const tail = bounded.buckets.at(bounded.buckets.closedLength);
-      const runs = bounded.straddlingRuns!;
-      let prevEnd = trace.prevLastHour;
-      for (let r = 0; r < runs.length; r++) {
-        const run = runs[r]!;
-        if (trace.open && ((r === 0 && tail?.firstBreak) || run.firstHour > prevEnd + 1)) {
-          trace.open = false;
-        }
-        trace.run(run, window);
-        prevEnd = run.lastHour;
-      }
-      trace.prevLastHour = prevEnd;
+      if (tail?.firstBreak) trace.open = false;
+      for (const run of bounded.straddlingRuns!) trace.run(run);
     }
   }
+  trace.emitSegmentStart(Infinity);
 }
 
 export function buildLineSubpaths(series: TimeChartSeriesModel, layout: TimeChartLayout, until: number): LinePoints {
@@ -180,11 +184,11 @@ export function buildLineSubpaths(series: TimeChartSeriesModel, layout: TimeChar
       move: (hour: number, value: number) => { subpaths.push([[layout.toX(hour), layout.toY(value)]]); },
       line: (hour: number, value: number) => { subpaths[subpaths.length - 1]!.push([layout.toX(hour), layout.toY(value)]); },
     };
-    const trace = new LineTrace(series.step === true, series.valueScale ?? 1, bounded.binHours, sink);
-    traceBounded(trace, bounded, window, 0);
-    const head = headOf(series, window, until);
+    const trace = new LineTrace(series.step === true, series.valueScale ?? 1, sink);
+    traceBounded(trace, bounded, 0);
+    const head = headOf(series, until);
     if (head) trace.head(head[0], head[1]);
-    return { subpaths, end: trace.ended ? [layout.toX(trace.lastHour), layout.toY(trace.lastValue)] : null };
+    return { subpaths, end: trace.endIn(window) ? [layout.toX(trace.lastHour), layout.toY(trace.lastValue)] : null };
   }
   let end: readonly [number, number] | null = null;
   if (series.points && series.points.length > 0) {
@@ -298,7 +302,7 @@ function pushBufferPoint(buf: LineVertexBuffer, x: number, y: number): void {
 
 const scratchBuffer = createLineVertexBuffer();
 const scratchWindow = { from: 0, to: 0 };
-const scratchTrace = new LineTrace(false, 1, 1, { move() {}, line() {} });
+const scratchTrace = new LineTrace(false, 1, { move() {}, line() {} });
 const CEILING_DASH: readonly number[] = [5, 4];
 
 let stackXsBuf = new Float64Array(512);
@@ -336,24 +340,52 @@ const linearSinkState = {
   ySpan: 1,
   plotHeight: 1,
   open: false,
+  singleton: false,
+  pointX: 0,
+  pointY: 0,
   toX: null as ((h: number) => number) | null,
   toY: null as ((v: number) => number) | null,
 };
 
+function drawLinePoint(ctx: Canvas2D, x: number, y: number): void {
+  const fill = ctx.fillStyle;
+  ctx.beginPath();
+  ctx.arc(x, y, ctx.lineWidth / 2, 0, Math.PI * 2);
+  ctx.fillStyle = ctx.strokeStyle;
+  ctx.fill();
+  ctx.fillStyle = fill;
+}
+
+function finishDirectSubpath(): void {
+  const st = linearSinkState;
+  if (!st.open) return;
+  if (st.singleton) drawLinePoint(st.ctx!, st.pointX, st.pointY);
+  else st.ctx!.stroke();
+}
+
+function beginDirectSubpath(x: number, y: number): void {
+  const st = linearSinkState;
+  const ctx = st.ctx!;
+  finishDirectSubpath();
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  st.open = true;
+  st.singleton = true;
+  st.pointX = x;
+  st.pointY = y;
+}
+
 const directLinearSink: LineSink = {
   move(hour, value) {
     const st = linearSinkState;
-    const ctx = st.ctx!;
-    if (st.open) ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(
+    beginDirectSubpath(
       st.left + ((hour - st.x0) / st.xSpan) * st.plotWidth,
       st.top + (1 - (value - st.y0) / st.ySpan) * st.plotHeight,
     );
-    st.open = true;
   },
   line(hour, value) {
     const st = linearSinkState;
+    st.singleton = false;
     st.ctx!.lineTo(
       st.left + ((hour - st.x0) / st.xSpan) * st.plotWidth,
       st.top + (1 - (value - st.y0) / st.ySpan) * st.plotHeight,
@@ -364,14 +396,11 @@ const directLinearSink: LineSink = {
 const directGenericSink: LineSink = {
   move(hour, value) {
     const st = linearSinkState;
-    const ctx = st.ctx!;
-    if (st.open) ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(st.toX!(hour), st.toY!(value));
-    st.open = true;
+    beginDirectSubpath(st.toX!(hour), st.toY!(value));
   },
   line(hour, value) {
     const st = linearSinkState;
+    st.singleton = false;
     st.ctx!.lineTo(st.toX!(hour), st.toY!(value));
   },
 };
@@ -405,33 +434,6 @@ const bufferGenericSink: LineSink = {
     pushBufferPoint(st.buf!, st.toX!(hour), st.toY!(value));
   },
 };
-
-function emitHistorySubpathLinear(
-  ctx: Canvas2D,
-  sub: HistorySubpath,
-  left: number,
-  x0: number,
-  xSpan: number,
-  plotWidth: number,
-  top: number,
-  y0: number,
-  ySpan: number,
-  plotHeight: number,
-): void {
-  const coords = sub.coords;
-  const n = sub.count * 2;
-  ctx.beginPath();
-  ctx.moveTo(
-    left + ((coords[0]! - x0) / xSpan) * plotWidth,
-    top + (1 - (coords[1]! - y0) / ySpan) * plotHeight,
-  );
-  for (let i = 2; i < n; i += 2) {
-    ctx.lineTo(
-      left + ((coords[i]! - x0) / xSpan) * plotWidth,
-      top + (1 - (coords[i + 1]! - y0) / ySpan) * plotHeight,
-    );
-  }
-}
 
 function appendHistorySubpathLinear(
   buf: LineVertexBuffer,
@@ -478,6 +480,16 @@ function emitBufferSubpath(ctx: Canvas2D, buf: LineVertexBuffer, subIndex: numbe
   ctx.moveTo(coords[start]!, coords[start + 1]!);
   for (let i = start + 2; i < end; i += 2) {
     ctx.lineTo(coords[i]!, coords[i + 1]!);
+  }
+}
+
+function strokeBufferSubpath(ctx: Canvas2D, buf: LineVertexBuffer, subIndex: number, showPoints: boolean): void {
+  if (showPoints && buf.counts[subIndex] === 1) {
+    const start = buf.starts[subIndex]!;
+    drawLinePoint(ctx, buf.coords[start]!, buf.coords[start + 1]!);
+  } else {
+    emitBufferSubpath(ctx, buf, subIndex);
+    ctx.stroke();
   }
 }
 
@@ -541,8 +553,8 @@ export function fillLineBuffer(
   const bounded = series.bounded;
   scratchWindow.from = layout.xDomain[0];
   scratchWindow.to = layout.xDomain[1];
-  const history = bounded && !layout.logShown ? lineHistory(bounded, series.step === true, series.valueScale ?? 1) : null;
-  if (bounded && history && historyFits(history, scratchWindow)) {
+  const history = bounded ? cachedLineHistory(bounded, series, layout) : null;
+  if (bounded && history) {
     const x0 = layout.xDomain[0];
     const xSpan = layout.xDomain[1] - x0;
     const y0 = layout.yDomain[0];
@@ -556,9 +568,8 @@ export function fillLineBuffer(
       appendHistorySubpathLinear(out, subs[i]!, left, x0, xSpan, plotWidth, top, y0, ySpan, plotHeight);
     }
     const tailLen = bounded.runs && bounded.runs.length > 0 ? bounded.runs.length : bounded.buckets.length;
-    const headHour = series.headHour ?? until;
-    const hasHead = series.headValue != null && Number.isFinite(series.headValue) && headHour >= scratchWindow.from && headHour <= scratchWindow.to;
-    if (history.items < tailLen || hasHead) {
+    const head = headOf(series, until);
+    if (history.items < tailLen || head || bounded.segmentStart) {
       const st = linearSinkState;
       st.buf = out;
       st.left = left;
@@ -570,14 +581,14 @@ export function fillLineBuffer(
       st.ySpan = ySpan;
       st.plotHeight = plotHeight;
       scratchTrace.copyFrom(history.trace, bufferLinearSink);
-      if (history.items < tailLen) traceBounded(scratchTrace, bounded, scratchWindow, history.items);
-      if (hasHead) scratchTrace.head(headHour, series.headValue!);
-      if (scratchTrace.ended) {
+      traceBounded(scratchTrace, bounded, history.items);
+      if (head) scratchTrace.head(head[0], head[1]);
+      if (scratchTrace.endIn(scratchWindow)) {
         out.hasEnd = true;
         out.endX = left + ((scratchTrace.lastHour - x0) / xSpan) * plotWidth;
         out.endY = top + (1 - (scratchTrace.lastValue - y0) / ySpan) * plotHeight;
       }
-    } else if (history.trace.ended) {
+    } else if (history.trace.endIn(scratchWindow)) {
       out.hasEnd = true;
       out.endX = left + ((history.trace.lastHour - x0) / xSpan) * plotWidth;
       out.endY = top + (1 - (history.trace.lastValue - y0) / ySpan) * plotHeight;
@@ -589,13 +600,11 @@ export function fillLineBuffer(
     st.buf = out;
     st.toX = layout.toX;
     st.toY = layout.toY;
-    scratchTrace.configure(series.step === true, series.valueScale ?? 1, bounded.binHours, bufferGenericSink);
-    traceBounded(scratchTrace, bounded, scratchWindow, 0);
-    const headHour = series.headHour ?? until;
-    if (series.headValue != null && Number.isFinite(series.headValue) && headHour >= scratchWindow.from && headHour <= scratchWindow.to) {
-      scratchTrace.head(headHour, series.headValue);
-    }
-    if (scratchTrace.ended) {
+    scratchTrace.configure(series.step === true, series.valueScale ?? 1, bufferGenericSink);
+    traceBounded(scratchTrace, bounded, 0);
+    const head = headOf(series, until);
+    if (head) scratchTrace.head(head[0], head[1]);
+    if (scratchTrace.endIn(scratchWindow)) {
       out.hasEnd = true;
       out.endX = layout.toX(scratchTrace.lastHour);
       out.endY = layout.toY(scratchTrace.lastValue);
@@ -617,62 +626,33 @@ function strokeLineDirect(
   const bounded = series.bounded;
   scratchWindow.from = layout.xDomain[0];
   scratchWindow.to = layout.xDomain[1];
-  const history = bounded && !layout.logShown ? lineHistory(bounded, series.step === true, series.valueScale ?? 1) : null;
-  if (bounded && history && historyFits(history, scratchWindow)) {
-    const x0 = layout.xDomain[0];
-    const xSpan = layout.xDomain[1] - x0;
-    const y0 = layout.yDomain[0];
-    const ySpan = layout.yDomain[1] - y0;
-    const left = layout.left;
-    const plotWidth = layout.plotWidth;
-    const top = layout.top;
-    const plotHeight = layout.plotHeight;
-    const subs = history.subpaths;
-    const lastSub = subs.length - 1;
-    for (let i = 0; i < lastSub; i++) {
-      emitHistorySubpathLinear(ctx, subs[i]!, left, x0, xSpan, plotWidth, top, y0, ySpan, plotHeight);
-      ctx.stroke();
+  const history = bounded ? cachedLineHistory(bounded, series, layout) : null;
+  if (bounded && history) {
+    const st = linearSinkState;
+    st.ctx = ctx;
+    st.left = layout.left;
+    st.x0 = layout.xDomain[0];
+    st.xSpan = layout.xDomain[1] - st.x0;
+    st.plotWidth = layout.plotWidth;
+    st.top = layout.top;
+    st.y0 = layout.yDomain[0];
+    st.ySpan = layout.yDomain[1] - st.y0;
+    st.plotHeight = layout.plotHeight;
+    st.open = false;
+    for (const { coords, count } of history.subpaths) {
+      directLinearSink.move(coords[0]!, coords[1]!);
+      for (let i = 2; i < count * 2; i += 2) directLinearSink.line(coords[i]!, coords[i + 1]!);
     }
-    const tailLen = bounded.runs && bounded.runs.length > 0 ? bounded.runs.length : bounded.buckets.length;
-    const headHour = series.headHour ?? until;
-    const hasHead = series.headValue != null && Number.isFinite(series.headValue) && headHour >= scratchWindow.from && headHour <= scratchWindow.to;
-    if (history.items < tailLen || hasHead) {
-      const st = linearSinkState;
-      st.ctx = ctx;
-      st.left = left;
-      st.x0 = x0;
-      st.xSpan = xSpan;
-      st.plotWidth = plotWidth;
-      st.top = top;
-      st.y0 = y0;
-      st.ySpan = ySpan;
-      st.plotHeight = plotHeight;
-      if (lastSub >= 0) {
-        emitHistorySubpathLinear(ctx, subs[lastSub]!, left, x0, xSpan, plotWidth, top, y0, ySpan, plotHeight);
-        st.open = true;
-      } else {
-        st.open = false;
-      }
-      scratchTrace.copyFrom(history.trace, directLinearSink);
-      if (history.items < tailLen) traceBounded(scratchTrace, bounded, scratchWindow, history.items);
-      if (hasHead) scratchTrace.head(headHour, series.headValue!);
-      if (st.open) ctx.stroke();
-      st.ctx = null;
-      if (scratchTrace.ended) {
-        outEnd.hasEnd = true;
-        outEnd.x = left + ((scratchTrace.lastHour - x0) / xSpan) * plotWidth;
-        outEnd.y = top + (1 - (scratchTrace.lastValue - y0) / ySpan) * plotHeight;
-      }
-    } else {
-      if (lastSub >= 0) {
-        emitHistorySubpathLinear(ctx, subs[lastSub]!, left, x0, xSpan, plotWidth, top, y0, ySpan, plotHeight);
-        ctx.stroke();
-      }
-      if (history.trace.ended) {
-        outEnd.hasEnd = true;
-        outEnd.x = left + ((history.trace.lastHour - x0) / xSpan) * plotWidth;
-        outEnd.y = top + (1 - (history.trace.lastValue - y0) / ySpan) * plotHeight;
-      }
+    scratchTrace.copyFrom(history.trace, directLinearSink);
+    traceBounded(scratchTrace, bounded, history.items);
+    const head = headOf(series, until);
+    if (head) scratchTrace.head(head[0], head[1]);
+    finishDirectSubpath();
+    st.ctx = null;
+    if (scratchTrace.endIn(scratchWindow)) {
+      outEnd.hasEnd = true;
+      outEnd.x = layout.toX(scratchTrace.lastHour);
+      outEnd.y = layout.toY(scratchTrace.lastValue);
     }
     return;
   }
@@ -682,15 +662,13 @@ function strokeLineDirect(
     st.toX = layout.toX;
     st.toY = layout.toY;
     st.open = false;
-    scratchTrace.configure(series.step === true, series.valueScale ?? 1, bounded.binHours, directGenericSink);
-    traceBounded(scratchTrace, bounded, scratchWindow, 0);
-    const headHour = series.headHour ?? until;
-    if (series.headValue != null && Number.isFinite(series.headValue) && headHour >= scratchWindow.from && headHour <= scratchWindow.to) {
-      scratchTrace.head(headHour, series.headValue);
-    }
-    if (st.open) ctx.stroke();
+    scratchTrace.configure(series.step === true, series.valueScale ?? 1, directGenericSink);
+    traceBounded(scratchTrace, bounded, 0);
+    const head = headOf(series, until);
+    if (head) scratchTrace.head(head[0], head[1]);
+    finishDirectSubpath();
     st.ctx = null;
-    if (scratchTrace.ended) {
+    if (scratchTrace.endIn(scratchWindow)) {
       outEnd.hasEnd = true;
       outEnd.x = layout.toX(scratchTrace.lastHour);
       outEnd.y = layout.toY(scratchTrace.lastValue);
@@ -1407,7 +1385,8 @@ function drawTimeChartBackdrop(
             ctx.lineCap = 'round';
             const dash = s.dash?.length ? s.dash : s.role === 'ceiling' ? CEILING_DASH : null;
             if (dash) ctx.setLineDash([...dash]);
-            ctx.stroke(line.path);
+            if (s.bounded && line.count === 1) drawLinePoint(ctx, line.first[0], line.first[1]);
+            else ctx.stroke(line.path);
             ctx.restore();
           };
           const signed = s.negRed === true && layout.yDomain[0] < 0;
@@ -1550,8 +1529,7 @@ function drawTimeChartBackdrop(
           if (!stretches && !signed) {
             applyStroke(opacity, s.color, lineWidth, dash);
             for (let si = 0; si < subCount; si++) {
-              emitBufferSubpath(ctx, buf, si);
-              ctx.stroke();
+              strokeBufferSubpath(ctx, buf, si, !!s.bounded);
             }
           } else {
             const above = signed ? clipZeroY : plotClipBottom;
@@ -1570,8 +1548,7 @@ function drawTimeChartBackdrop(
                 ctx.strokeStyle = stretch.color;
                 ctx.lineWidth = lineWidth;
                 if (needsDashOverride) ctx.setLineDash([...targetDash]);
-                emitBufferSubpath(ctx, buf, si);
-                ctx.stroke();
+                strokeBufferSubpath(ctx, buf, si, !!s.bounded);
                 ctx.restore();
               }
               if (signed && layout.baseY + 4 > clipZeroY) {
@@ -1583,8 +1560,7 @@ function drawTimeChartBackdrop(
                 ctx.strokeStyle = tokens.shortage;
                 ctx.lineWidth = lineWidth;
                 if (needsDashOverride) ctx.setLineDash([...targetDash]);
-                emitBufferSubpath(ctx, buf, si);
-                ctx.stroke();
+                strokeBufferSubpath(ctx, buf, si, !!s.bounded);
                 ctx.restore();
               }
             }

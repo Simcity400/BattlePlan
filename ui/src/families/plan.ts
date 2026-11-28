@@ -195,6 +195,7 @@ export interface BoundedSeries {
   readonly straddling: 'none' | 'cut' | 'loading';
   readonly straddlingFrom?: number;
   readonly straddlingRuns?: readonly Run[];
+  readonly segmentStart?: { readonly hour: number; readonly value: number };
   readonly headValue?: Value;
   readonly missing: BoundedSlice<MissingSpan>;
   readonly partial?: BoundedSlice<MissingSpan>;

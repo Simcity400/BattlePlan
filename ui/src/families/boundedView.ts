@@ -487,6 +487,7 @@ export interface BoundSeriesOptions {
   readonly prefixRuns?: readonly Run[] | null;
   readonly prefixPoints?: readonly WitnessedPoint[] | null;
   readonly headPoint?: WitnessedPoint | null;
+  readonly segmentStart?: BoundedSeries['segmentStart'];
   readonly headValue?: Value;
   readonly counter?: BoundedWorkCounter;
   readonly straddle?: StraddleResume;
@@ -604,6 +605,7 @@ export function boundTiledSeries(
     straddling,
     ...(straddlingFrom !== undefined ? { straddlingFrom } : {}),
     ...(straddlingRuns ? { straddlingRuns } : {}),
+    ...(options?.segmentStart !== undefined ? { segmentStart: options.segmentStart } : {}),
     ...(options?.headValue ? { headValue: options.headValue } : {}),
     missing: missingResult.slice,
     ...(partialResult ? { partial: partialResult.slice } : {}),
@@ -656,6 +658,7 @@ export class BoundedSeriesCursor {
     prefixRuns?: readonly Run[] | null;
     prefixPoints?: readonly WitnessedPoint[] | null;
     headPoint?: WitnessedPoint | null;
+    segmentStart?: BoundedSeries['segmentStart'];
     headValue?: Value;
     counter?: BoundedWorkCounter;
     straddle: StraddleResume;
@@ -677,6 +680,7 @@ export class BoundedSeriesCursor {
       && samePrefixRuns(this.lastPrefixRuns, options?.prefixRuns)
       && this.lastPrefixPoints === options?.prefixPoints
       && (this.cached.straddling === 'none' || sameHeadPoint(this.lastHeadPoint, options?.headPoint))
+      && sameHeadPoint(this.cached.segmentStart, options?.segmentStart)
       && sameHeadValue(this.lastHeadValue, options?.headValue)
       && h >= this.cached.validInterval[0]
       && h <= this.cached.validInterval[1]
@@ -691,6 +695,7 @@ export class BoundedSeriesCursor {
     opts.prefixRuns = options?.prefixRuns;
     opts.prefixPoints = options?.prefixPoints;
     opts.headPoint = options?.headPoint;
+    opts.segmentStart = options?.segmentStart;
     opts.headValue = options?.headValue;
     opts.counter = options?.counter;
     const next = boundTiledSeries(line, h, opts);
