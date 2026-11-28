@@ -72,6 +72,13 @@ function check<O>(projection: BarsProjection<O>, options: O, expected: BarsPlayb
   ]) assert.ok(supportsBarsPlayback(projection.project(view, options), expected), context);
 }
 
+function checkEmpty<O>(projection: BarsProjection<O>, options: O, expected: BarsPlaybackForm): void {
+  const context = `${projection.kind} ${JSON.stringify(options)}`;
+  assert.equal(projection.singleValueBars?.(options), expected, context);
+  assert.ok(supportsBarsPlayback(projection.project(createBoundedReadView({ hour }), options), expected), context);
+  assert.ok(supportsBarsPlayback(projection.project(createBoundedReadView({ hour, refused: new Map([['main', 'Unavailable']]) }), options), expected), context);
+}
+
 const cases: Record<string, (projection: BarsProjection<unknown>) => void> = {
   'air-force-size/mix': projection => {
     for (const measure of ['planes', 'wings']) for (const ownership of ['roster', 'effective']) for (const group of booleans) {
