@@ -1801,6 +1801,19 @@ impl Scene {
         )
     }
 
+    pub fn withhold_map_buildings(&mut self, refused: Option<String>) {
+        self.map_buildings = None;
+        self.building_history = BuildingHistory::default();
+        if let Some(presentation) = &mut self.city_presentation {
+            presentation.reset();
+            let damage = map_display_data::buildings::CityDamage { refused, ..Default::default() };
+            presentation.set_shared_damage(&Arc::new(viewer_buildings::sprawl::Damage::from_display(&damage)));
+        }
+        if let Some(pass) = &mut self.sprawl {
+            pass.reset_animation();
+        }
+    }
+
     fn install_map_buildings(
         (buildings, history, cities, sprawl): (
             &mut Option<ModelPass>,

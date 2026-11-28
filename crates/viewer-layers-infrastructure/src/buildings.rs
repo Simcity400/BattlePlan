@@ -255,12 +255,20 @@ const READ: [TableId; 10] = [
 ];
 
 fn not_whole(mirror: Option<&Mirror>, table: TableId, hour: Option<i32>) -> Option<String> {
-    let hour = hour.map_or_else(|| "?".to_owned(), |hour| hour.to_string());
+    table_refusal(mirror, table).map(|why| {
+        let hour = hour.map_or_else(|| "?".to_owned(), |hour| hour.to_string());
+        format!("hour {hour} {why}")
+    })
+}
+
+fn table_refusal(mirror: Option<&Mirror>, table: TableId) -> Option<String> {
     match mirror {
-        Some(mirror) => mirror.not_recorded().map(|why| format!("hour {hour} {why}")),
-        None => Some(format!("hour {hour} {table:?} is not read by the map")),
+        Some(mirror) => mirror.not_recorded(),
+        None => Some(format!("{table:?} is not read by the map")),
     }
 }
+
+const CITY_TABLES: [TableId; 3] = [TableId::StateBuildings, TableId::ProvinceBuildings, TableId::LexicalTokens];
 
 pub struct Buildings {
     content: Arc<dyn Catalogue>,
@@ -1105,7 +1113,7 @@ impl Buildings {
 
     fn city_refusal(&self, mirrors: &Mirrors) -> Option<String> {
         let hour = mirrors.get(TableId::Provinces).and_then(Mirror::head);
-        for table in [TableId::StateBuildings, TableId::ProvinceBuildings, TableId::LexicalTokens] {
+        for table in CITY_TABLES {
             if let Some(why) = not_whole(mirrors.get(table), table, hour) {
                 return Some(why);
             }

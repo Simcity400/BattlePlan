@@ -1686,6 +1686,16 @@ fn a_step_joins_the_products_made_from_rows_at_the_head_and_stands_whole_at_its_
     let last = one_by_one[2];
     assert_eq!((frame.drawn, frame.oldest), (last.0, last.1), "merged steps leave the picture the steps one by one leave");
     assert_eq!(sum_of(merged.parts().unwrap().0.get(table(0)).unwrap(), Num::of(table(0), 0)), last.2, "and the same mirror");
+
+    let (mut live, entry) = made("joined at the bound");
+    let first = live.applied().unwrap();
+    for offset in 1..=crate::layers::BOUND + 1 {
+        let head = first + 4 * offset as i32;
+        entry.playhead().wait_newest(head).unwrap();
+        assert_eq!(live.frame_waiting(head).unwrap().applied, Some(head));
+        let expected = if offset <= crate::layers::BOUND { first } else { head };
+        assert_eq!(joined(&live).made, Some(expected), "the existing bound governs the unrelated join at hour {head}");
+    }
 }
 
 #[test]

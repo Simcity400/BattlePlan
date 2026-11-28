@@ -42,19 +42,26 @@ fn campaign(at: u32, store: &mut Store) {
 }
 
 #[test]
-fn retiring_a_map_interrupts_an_orders_join_whose_plan_has_not_arrived() {
+fn an_owed_orders_plan_yields_in_playback_and_waits_when_paused() {
     use std::sync::mpsc;
     use viewer_layer_core::layers::Settling;
 
     let (_entry, mut fed, mut layer, plans) = gated("retiring orders", busy);
+    stands_at(&mut fed, &mut layer, 0);
     plans.set(false);
     assert!(fed.drive(1));
+    let behind = viewer_layer_core::layers::BOUND + 1;
+    let live = Settling::step().behind_bound(behind, layer.behind_bound());
+    assert!(!live.waits());
+    layer.settle_at(1, live).unwrap();
+    assert_eq!(layer.made_for(), Some(0), "the map still has the first plan");
+    let paused = Settling::still().behind_bound(behind, layer.behind_bound());
     let retire = layer.retirement().unwrap();
     let (waiting, at_wait) = mpsc::channel();
     layer.shared.lock().on_wait = Some(Box::new(move || waiting.send(()).unwrap()));
 
     let outcome = std::thread::scope(|scope| {
-        let join = scope.spawn(|| layer.settle_at(1, Settling::Whole));
+        let join = scope.spawn(|| layer.settle_at(1, paused));
         let waited = at_wait.recv_timeout(LIMIT);
         retire();
         let outcome = join.join().unwrap();
@@ -64,6 +71,71 @@ fn retiring_a_map_interrupts_an_orders_join_whose_plan_has_not_arrived() {
     });
 
     assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::Interrupted);
+}
+
+#[test]
+fn changing_truncated_allied_inputs_withholds_the_earlier_plan() {
+    use viewer_layer_core::{layers::Upstream, playhead_host::mirror::{Mirror, Mirrors}};
+
+    fn recorded(at: u32, store: &mut Store) {
+        campaign(at, store);
+        for &table in orders::ALLIED_PLAN_TABLES {
+            let status = if table == TableId::FactionMembers { Status::Truncated { missing: at + 1 } } else { Status::Complete };
+            store.status(table.index(), status, true, Some(at as i32), true).unwrap();
+        }
+    }
+
+    let (entry, mut fed, mut layer, plans) = gated("changing allied coverage", recorded);
+    layer.show_allied = true;
+    layer.take_vision();
+    let upstream = Upstream::new(&[]);
+    let mut mirrors = Mirrors::default();
+    for &table in orders::ALLIED_PLAN_TABLES {
+        let mut lane = playhead::lane::Lane::new(Arc::clone(entry.pages()), 0, table.index(), &[], true).unwrap();
+        lane.seek(0).unwrap();
+        mirrors.insert(Box::new(Mirror::rebuild(&lane, &[])));
+    }
+    let mut factions = playhead::lane::Lane::new(Arc::clone(entry.pages()), 0, TableId::FactionMembers.index(), &[], true).unwrap();
+    layer.ask(&mirrors, &upstream).unwrap();
+    stands_at(&mut fed, &mut layer, 0);
+    assert!(layer.plan().is_some(), "the recorded part of the first plan is available");
+
+    plans.set(false);
+    assert!(fed.drive(1));
+    factions.seek(1).unwrap();
+    mirrors.insert(Box::new(Mirror::rebuild(&factions, &[])));
+    layer.head = Some(1);
+    layer.ask(&mirrors, &upstream).unwrap();
+    let withheld = layer.plan().is_none();
+    let refusal = layer.refused().map(str::to_owned);
+    layer.compose(&mirrors).unwrap();
+    let withheld_while_composing = layer.landed_plan().is_none();
+    plans.set(true);
+    assert!(withheld, "the held plan used different partial faction data");
+    assert!(refusal.unwrap().contains("FactionMembers"));
+    assert!(withheld_while_composing, "recomposition cannot reveal the earlier plan");
+    stands_at(&mut fed, &mut layer, 1);
+    assert!(layer.plan().is_some(), "the new plan uses the recorded part at hour 1");
+}
+
+#[test]
+fn a_seek_releases_the_join_waiting_for_an_old_plan() {
+    let (entry, mut fed, mut layer, plans) = gated("orders seek during join", busy);
+    stands_at(&mut fed, &mut layer, 0);
+    plans.set(false);
+    assert!(fed.drive(1));
+    let (waiting, at_wait) = std::sync::mpsc::channel();
+    layer.shared.lock().on_wait = Some(Box::new(move || waiting.send(()).unwrap()));
+    std::thread::scope(|scope| {
+        let join = scope.spawn(|| layer.settle_at(1, super::Settling::Whole));
+        let waited = at_wait.recv_timeout(LIMIT);
+        entry.playhead().seek(2);
+        let result = join.join().unwrap();
+        plans.set(true);
+        waited.expect("the whole settle waited on the old plan");
+        result.expect("the wait yields so the sought rows can be posted");
+    });
+    assert!(layer.plan().is_none(), "the pre-seek plan is withheld");
 }
 
 #[test]
@@ -305,6 +377,7 @@ fn after_a_seek_a_driven_settle_shows_the_plan_of_the_sought_hours_rows() {
 
 #[test]
 fn after_a_seek_back_the_plan_shown_at_the_sought_hour_is_made_from_its_rows() {
+    let upstream = viewer_layer_core::layers::Upstream::new(&[]);
     let entry = open(recorded::record("orders after a seek back", 40, ordering), Settings { step_threads: 1, fetch_threads: 1, ahead: 2, ring: 3, speed: 1.0, rate: 1.0, ..Settings::default() }).unwrap();
     entry.set_capture(CaptureMode::Full);
     let mut fed = Apart::new(&entry, 0).unwrap();
@@ -313,17 +386,22 @@ fn after_a_seek_back_the_plan_shown_at_the_sought_hour_is_made_from_its_rows() {
     layer.set_vision(Choice::default(), Arc::new(Vision::sharing(0, [])));
     entry.playhead().seek(0);
     assert!(fed.drive(30), "the store never reached hour 30");
+    layer.ask(fed.mirrors(), &upstream).unwrap();
     layer.settle_at(30, viewer_layer_core::layers::Settling::Whole).unwrap();
     assert!(layer.plan().is_some(), "a plan before the seek");
 
     let until = std::time::Instant::now() + LIMIT;
     entry.playhead().seek(4);
-    layer.compose(&viewer_layer_core::playhead_host::mirror::Mirrors::default()).unwrap();
+    layer.ask(fed.mirrors(), &upstream).unwrap();
+    assert!(layer.plan().is_none(), "an ask on the earlier mirrors cannot reveal a pre-seek plan");
     while entry.playhead().newest().is_none_or(|newest| newest <= 4) {
         assert!(std::time::Instant::now() < until, "the steps past the sought hour were never built");
         std::thread::yield_now();
     }
     assert!(fed.drive(4), "the store never reached the hour sought");
+    layer.compose(fed.mirrors()).unwrap();
+    layer.ask(fed.mirrors(), &upstream).unwrap();
+    assert_eq!(layer.inputs_since, Some(4), "the cutoff belongs to the seek that supplied the mirrors");
     layer.settle_at(4, viewer_layer_core::layers::Settling::Whole).unwrap();
     assert_eq!(layer.plan().unwrap().0, 4, "the plan shown at the sought hour is made from the rows at it");
 }
@@ -541,14 +619,14 @@ fn a_late_row_declaration_does_not_leave_the_old_plan_made_at_its_hour() {
 }
 
 #[test]
-fn a_compose_shows_the_plan_before_it_and_counts_none_until_one_is_made_after_the_reset() {
+fn a_compose_withholds_the_plan_until_one_is_made_after_the_reset() {
     use viewer_layer_core::layers::Published;
     let (_entry, mut fed, mut layer, _plans) = gated("orders composed", campaign);
     stands_at(&mut fed, &mut layer, 0);
     layer.compose(&viewer_layer_core::playhead_host::mirror::Mirrors::default()).unwrap();
     layer.take();
     assert_eq!(layer.published(), Published::Nothing, "no plan of this picture yet");
-    assert!(layer.plan().is_some(), "the plan of the picture before is still drawn");
+    assert!(layer.plan().is_none(), "the plan of the picture before is withheld");
     stands_at(&mut fed, &mut layer, 0);
     assert_eq!(layer.published(), Published::Current);
 }

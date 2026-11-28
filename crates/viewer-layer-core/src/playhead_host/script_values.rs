@@ -158,6 +158,27 @@ impl ScriptValues {
     pub(super) fn new(entry: &Arc<Entry>, written: TableWritten) -> Self {
         Self { columns: ExactColumns::new(entry, TABLE, written) }
     }
+
+    pub(super) fn refusal_at(&self, hour: Hour) -> Option<String> {
+        let source = &self.columns;
+        let capture = source.entry.capture.get().copied();
+        let not_recorded = |status: Option<Status>, reason: Option<&str>| super::mirror::not_recorded(TABLE, status, capture, reason);
+        match &source.written {
+            TableWritten::Withheld(reason) | TableWritten::Damaged(reason) => {
+                return not_recorded(Some(Status::Unavailable { reason: 0 }), Some(reason));
+            }
+            TableWritten::Unwritten => return not_recorded(Some(Status::NotRecorded), None),
+            TableWritten::Written => {}
+        }
+        let pieces = source.entry.playhead().timeline().pieces();
+        let Some(piece) = pieces.get(pieces.partition_point(|piece| piece.last < hour)).filter(|piece| piece.first <= hour) else {
+            return not_recorded(None, None);
+        };
+        match playhead::lane::table_status(&**source.entry.pages(), piece.run, TABLE.index(), hour) {
+            Ok((status, _, reason)) => not_recorded(Some(status), reason.as_deref()),
+            Err(error) => Some(format!("{TABLE:?} is unavailable: {error}")),
+        }
+    }
 }
 
 impl KeyedNumbers for ScriptValues {

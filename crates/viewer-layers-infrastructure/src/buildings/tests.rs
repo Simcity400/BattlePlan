@@ -41,7 +41,7 @@ fn at(state: u32, kind: &str, x: f32, adjacent_sea: u32) -> BuildingPosition {
     BuildingPosition { state, kind: kind.to_owned(), x, y: 0.0, z: x, rotation: 0.5, adjacent_sea }
 }
 
-fn catalogue() -> Arc<dyn Catalogue> {
+pub(super) fn catalogue() -> Arc<dyn Catalogue> {
     let kinds = [
         kind("infrastructure", 1, |_| {}),
         kind("industrial_complex", 2, |_| {}),

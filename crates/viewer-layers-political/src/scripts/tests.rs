@@ -143,7 +143,7 @@ fn cell<'a>(field: Field<'a>, strings: &BTreeMap<Vec<u8>, u32>) -> Cell<'a> {
     }
 }
 
-fn record(name: &str, frame: &DecodedFrame) -> Units {
+fn record(name: &str, frame: &DecodedFrame, status_at: impl Fn(TableId, u32, Status) -> Status) -> Units {
     let kinds = replay_recording::schema::schema().unwrap();
     let mut strings = BTreeMap::new();
     for view in &frame.tables {
@@ -173,7 +173,7 @@ fn record(name: &str, frame: &DecodedFrame) -> Units {
                 TableView::Unavailable { reason } => Status::Unavailable { reason: strings[reason.as_bytes()] },
                 TableView::NotRecorded { .. } => Status::NotRecorded,
             };
-            store.status(table.index(), status, true, Some(at as i32), true).unwrap();
+            store.status(table.index(), status_at(table, at, status), true, Some(at as i32), true).unwrap();
             if at == 0
                 && let TableView::Complete(rows) | TableView::Truncated { rows, .. } = view
             {
@@ -227,12 +227,16 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
+        Self::recorded(name, |_, _, status| status)
+    }
+
+    fn recorded(name: &str, status_at: impl Fn(TableId, u32, Status) -> Status) -> Self {
         let tables = content_reader_script::test_game::enter();
         let mut raids = test_support::unnamed_assets();
         test_support::set_counts(&mut raids);
         let raids = Arc::new(raids);
         let triggers = Arc::new(raids.trigger_content.clone());
-        let entry = open(record(name, &fixture()), hourly_steps()).unwrap();
+        let entry = open(record(name, &fixture(), status_at), hourly_steps()).unwrap();
         entry.set_capture(CaptureMode::Full);
         entry.playhead().seek(1);
         let mut fed = Apart::new(&entry, RECORDING.branch).unwrap();
@@ -385,15 +389,14 @@ fn a_stopped_picture_shows_the_scripts_product_of_its_own_hour() {
         assert_eq!(viewer_layer_core::layers::Layer::published(&scripts), viewer_layer_core::layers::Published::Current, "its product stands at the rows it has seen");
         stopped += 1;
     }
-    let evaluations: u64 = scripts.stats().evaluations.values().sum();
+    let waited = scripts.stats().waited;
     for _ in 0..8 {
-        let behind = (fixture.hour + 1 - scripts.product().expect("published above").hour) as u32;
-        step(&mut fixture, &mut scripts, Settling::step().behind_bound(behind, viewer_layer_core::layers::BOUND)).unwrap();
-        let behind = fixture.hour - scripts.product().expect("published above").hour;
-        assert!((0..viewer_layer_core::layers::BOUND as Hour).contains(&behind), "{behind} hours behind at hour {}", fixture.hour);
+        let settling = Settling::step().behind_bound(u32::MAX, scripts.behind_bound());
+        assert!(!settling.waits());
+        step(&mut fixture, &mut scripts, settling).unwrap();
     }
-    assert!(scripts.stats().evaluations.values().sum::<u64>() > evaluations, "the cycle is evaluated at the publication's rate");
-    assert!(scripts.stats().rated > 0, "the music chances' rate withheld reads of them while the hours ran");
+    assert_eq!(scripts.stats().waited, waited);
+    scripts.asked_at = Some(scripts.clock.now());
     let withheld = scripts.stats().rated;
     assert!(!scripts.music_due(false), "inside its interval the rate withholds the chances");
     assert_eq!(scripts.stats().rated, withheld + 1);
@@ -404,7 +407,99 @@ fn a_stopped_picture_shows_the_scripts_product_of_its_own_hour() {
     let stopped_at = fixture.hour;
     scripts.applied = Some(stopped_at);
     fixture.posted();
-    asked(&mut scripts, Settling::Whole).unwrap();
+    let paused = Settling::still().behind_bound(u32::MAX, scripts.behind_bound());
+    asked(&mut scripts, paused).unwrap();
+    assert!(scripts.stats().waited > waited, "a paused picture waits for its scripts");
     assert_eq!(scripts.stats().ran_out, 0);
     assert_eq!(published(&scripts, ours, stopped_at), Some(today(&fixture, stopped_at, ours)), "the picture the hours stopped on is its own hour's");
+}
+
+#[test]
+fn a_delayed_raid_product_is_withheld_after_an_input_recovers() {
+    delayed_script_product(TableId::WarRelations);
+}
+
+#[test]
+fn a_delayed_script_product_is_withheld_after_keyed_variable_coverage_recovers() {
+    delayed_script_product(TableId::ScriptVariableValues);
+}
+
+fn delayed_script_product(table: TableId) {
+    use super::{Done, Missed, Product};
+    use viewer_layer_core::{layers::Upstream, playhead_host::mirror::{Mirror, Mirrors}};
+
+    let mut fixture = Fixture::recorded(&format!("{table:?} input recovery"), |held, hour, status| {
+        if held != table { status } else if hour == 1 { Status::NotRecorded } else { Status::Complete }
+    });
+    let needs = [Need::every(table)];
+    let mut scripts = fixture.scripts(if table == TableId::ScriptVariableValues { &[] } else { &needs });
+    scripts.ensure_open();
+    fixture.posted();
+    let pages = Arc::clone(fixture.views.entry().pages());
+    let mirror_at = |hour| {
+        let mut mirrors = Mirrors::default();
+        if table != TableId::ScriptVariableValues {
+            let mut lane = playhead::lane::Lane::new(Arc::clone(&pages), 0, table.index(), &[], true).unwrap();
+            lane.seek(hour).unwrap();
+            mirrors.insert(Box::new(Mirror::rebuild(&lane, &[])));
+        }
+        mirrors
+    };
+    let upstream = Upstream::new(&[]);
+    let hour = fixture.hour;
+    scripts.ask(&mirror_at(hour), &upstream).unwrap();
+    assert!(scripts.notes(0).unwrap()[0].contains(&format!("{table:?}")));
+    let epoch = scripts.epoch;
+
+    fixture.step();
+    scripts.applied = Some(fixture.hour);
+    scripts.ask(&mirror_at(fixture.hour), &upstream).unwrap();
+    let seek = scripts.open.as_ref().unwrap().reader.source_seek();
+    let (send, receive) = viewer_runtime::landed::channel();
+    scripts.open.as_mut().unwrap().done = receive;
+    let reply = |hour, raids| Done {
+        product: Some(Product {
+            raids: Some(Arc::new(raids)), notes: None,
+            music: Some((hour, Arc::new(viewer_audio::Chances { weights: vec![Some(1.0)], refusals: Vec::new() }))),
+            hour, complete: true, rows_generation: 0, seek, viewer: Some(0),
+        }),
+        missed: Missed::new(), ns: 0, epoch, seek,
+    };
+    let refused = raids::RaidIcons::unavailable(&self::fixture(), 0, format!("{table:?} was missing"));
+    send.send(reply(hour, refused)).ok().unwrap();
+    scripts.receive();
+    assert!(scripts.raids(RECORDING.branch, 0).is_none(), "the late product from before recovery is withheld");
+    assert!(scripts.music_at().is_none(), "music chances from before recovery are withheld too");
+
+    let current = raids::RaidIcons { built_for: Some((RECORDING.branch, fixture.hour, 0)), ..Default::default() };
+    send.send(reply(fixture.hour, current)).ok().unwrap();
+    scripts.receive();
+    assert!(scripts.raids(RECORDING.branch, 0).is_some(), "the product built after recovery is shown");
+    assert_eq!(scripts.music_at().map(|(hour, _)| hour), Some(fixture.hour));
+}
+
+#[test]
+fn a_script_reply_from_before_a_seek_is_discarded_even_before_local_recomposition() {
+    use super::{Done, Missed, Product};
+
+    let mut fixture = Fixture::new("scripts seek");
+    let mut scripts = fixture.scripts(&[]);
+    scripts.ensure_open();
+    fixture.posted();
+    let seek = scripts.open.as_ref().unwrap().reader.seek();
+    let epoch = scripts.epoch;
+    let hour = fixture.hour;
+    let (send, receive) = viewer_runtime::landed::channel();
+    let open = scripts.open.as_mut().unwrap();
+    open.done = receive;
+    open.busy = true;
+    let product = Product { raids: None, notes: None, music: None, hour, complete: true, rows_generation: 0, seek, viewer: None };
+    fixture.views.entry().playhead().seek(hour + 1);
+    assert_eq!(scripts.open.as_ref().unwrap().reader.seek(), seek);
+    assert_ne!(scripts.open.as_ref().unwrap().reader.source_seek(), seek);
+    assert_eq!(scripts.epoch, epoch);
+    send.send(Done { product: Some(product), missed: Missed::new(), ns: 0, epoch, seek }).ok().unwrap();
+    scripts.receive();
+    assert!(scripts.product.is_none(), "the worker's pre-seek reply is never installed");
+    assert_eq!(scripts.stats().stale, 1);
 }

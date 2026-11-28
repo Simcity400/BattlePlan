@@ -167,10 +167,10 @@ impl Settling {
         Self::Step { late: true }
     }
 
-    pub fn behind_bound(self, behind: u32, bound: u32) -> Self {
+    pub fn behind_bound(self, behind: u32, bound: Option<u32>) -> Self {
         match self {
             Self::Whole => Self::Whole,
-            Self::Step { late } => Self::Step { late: late || behind >= bound },
+            Self::Step { late } => Self::Step { late: late || bound.is_some_and(|bound| behind >= bound) },
         }
     }
 
@@ -206,6 +206,19 @@ impl RetirementFlag {
 
     pub fn requested(&self) -> bool {
         self.0.load(Ordering::Acquire)
+    }
+
+    pub fn receive<T>(&self, receiver: &viewer_runtime::landed::Receiver<T>) -> io::Result<Option<viewer_runtime::landed::Landed<T>>> {
+        loop {
+            if self.requested() {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            match receiver.recv_timeout(Self::POLL) {
+                Ok(value) => return Ok(Some(value)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 }
 
@@ -274,8 +287,8 @@ pub trait Layer: Send {
         true
     }
 
-    fn behind_bound(&self) -> u32 {
-        BOUND
+    fn behind_bound(&self) -> Option<u32> {
+        Some(BOUND)
     }
 
     fn wants_ahead(&self) -> bool {

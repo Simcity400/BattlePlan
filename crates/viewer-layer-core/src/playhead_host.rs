@@ -1403,6 +1403,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         } else {
             self.standing.step(self.applied, Instant::now());
         }
+        let live = !settling.waits() && !self.stepped;
         let settles_lap = replay_frame::cpu::scope("side.settles", Some("other"));
         if !self.composing {
             let composing = compose.iter().any(|&wanted| wanted) && !composed_here;
@@ -1527,7 +1528,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                         part.ready_at_hour = Some(layer.published() == crate::layers::Published::Current);
                     }
                     let published = layer.published();
-                    self.standing.settled(at, self.names[at], published, Instant::now(), bound)?;
+                    self.standing.settled(at, self.names[at], published, Instant::now(), bound, live)?;
                 }
             }
             if let Some(hour) = applied_now.filter(|_| dated.contains(&true)) {
@@ -1560,10 +1561,12 @@ impl<P: PlaybackProducts> MapSide<P> {
                     part.ready_at_hour = Some(layer.published() == crate::layers::Published::Current);
                 }
                 let published = layer.published();
-                self.standing.settled(at, self.names[at], published, Instant::now(), bound)?;
+                self.standing.settled(at, self.names[at], published, Instant::now(), bound, live)?;
             }
             if !self.stepped && self.standing.hours_stopped() {
-                let drawn: Vec<(usize, &'static str)> = (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at] && !compose[at]).map(|at| (at, self.names[at])).collect();
+                let drawn: Vec<(usize, &'static str)> = (0..self.layers.len())
+                    .filter(|&at| self.reads[at].is_ok() && self.ready[at] && !compose[at] && (!live || self.layers[at].behind_bound().is_some()))
+                    .map(|at| (at, self.names[at])).collect();
                 self.standing.stopped_whole(&drawn)?;
             }
             watch.lap(&mut frame.stages, 4);

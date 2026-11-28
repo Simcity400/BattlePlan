@@ -1215,6 +1215,10 @@ pub struct Views {
 }
 
 impl Views {
+    pub fn script_variables_refused(&self, hour: Hour) -> Option<String> {
+        self.shared.script_values.refusal_at(hour)
+    }
+
     pub fn show_through(&self, hour: Option<Hour>) {
         self.shared.display.store(hour.map_or(NOT_SHOWN, i64::from), Ordering::Release);
     }
@@ -1985,6 +1989,10 @@ impl Reader {
 
     pub fn through(&self, frame: *const DecodedFrame) -> Option<Hour> {
         self.through_seek(frame).map(|(hour, _)| hour)
+    }
+
+    pub fn source_seek(&self) -> u64 {
+        self.shared.entry.playhead().epoch()
     }
 
     pub fn through_seek(&self, frame: *const DecodedFrame) -> Option<(Hour, u64)> {

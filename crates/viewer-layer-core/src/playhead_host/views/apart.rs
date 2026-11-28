@@ -60,6 +60,11 @@ impl Apart {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn mirrors(&self) -> &mirror::Mirrors {
+        &self.mirrors
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn drive(&mut self, hour: Hour) -> bool {
         let entry = Arc::clone(&self.entry);
         self.declare_demand();
