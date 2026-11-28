@@ -11,6 +11,8 @@ import { layoutFamilyBars } from './bars/layout.ts';
 import type { BarsModel } from './bars/model.ts';
 import { drawFamilyBars } from './bars/painter.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
+import { heatLanesLane, type FamilyHeatLanesBinding } from './heat/lanesLaneView.ts';
+import type { HeatLanesModel, HeatLanesProjection } from './heat/lanesModel.ts';
 import { heatMatrixLane, type FamilyHeatMatrixBinding } from './heat/matrixLaneView.ts';
 import type { HeatMatrixModel, MatrixCell } from './heat/matrixModel.ts';
 import { createLaneView } from './laneRuntime.ts';
@@ -27,19 +29,20 @@ const theme: FamilyTheme = {
   hatchEdge: colours.border, font: 'Segoe UI, sans-serif', fontSize: { small: 11, body: 12 }, lineWidth: 1, hatchSpacing: 6,
 };
 
-function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'heat-matrix' | 'timeline' = 'bars') {
+function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'heat-matrix' | 'timeline' | 'heat-lanes' = 'bars') {
   let now = 1000;
   let serial = 0;
   let presented: Presented<ImageBitmap> | undefined;
   const queued: (() => void)[] = [];
   const served: Parameters<NonNullable<LaneHost<ImageBitmap>['served']>>[0][] = [];
   const view = family === 'timeline' ? createLaneView(timelineLane, () => {})
+    : family === 'heat-lanes' ? createLaneView(heatLanesLane, () => {})
     : family === 'heat-matrix' ? createLaneView(heatMatrixLane, () => {}) : createLaneView(barsLane, () => {});
   let playbackDraws = 0;
   const lane = new Lane<ImageBitmap>({
     lane: 0, lanes: 1, views: () => view, crop: async () => [], present: picture => { presented = picture; }, release() {},
     served(reply) {
-      if (family === 'timeline') served.push(reply);
+      if (family === 'timeline' || family === 'heat-lanes') served.push(reply);
       if (reply.motionDiagnostics) playbackDraws += reply.changed + reply.motionDiagnostics.recorded;
     },
     fail: reason => { throw new Error(reason); }, later: draw => queued.push(draw), clock: () => now,
@@ -53,7 +56,8 @@ function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'he
     ? { ...binding, family, expanded: {}, pauseFlush: 0, selectedKey: null, focusedKey: null } satisfies FamilyTimelineBinding
     : family === 'heat-matrix'
       ? { ...binding, family, scrollLeft: 0 } satisfies FamilyHeatMatrixBinding
-      : { ...binding, family } satisfies FamilyBarsBinding);
+      : family === 'heat-lanes' ? { ...binding, family } satisfies FamilyHeatLanesBinding
+        : { ...binding, family } satisfies FamilyBarsBinding);
   lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width: 481, height: 235, dpr }] });
   const layout = (width = 490, scrollLeft = 0, slotX = 3) => lane.setLaneSlots({
     width, height: 250, dpr, scrollLeft, scrollTop: 0, clipPathFallback: false, surfaceColor: theme.surface, cornerRadius: 9,
@@ -69,7 +73,7 @@ function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'he
   };
   const clock = (playing: boolean, position = 100, speed = playing ? 1 : 0) => lane.setClock({
     playing, speed, anchorPosition: position, anchorTimeMs: performance.timeOrigin + now, seek: 1, exactHour: Math.floor(position),
-    ...(family === 'timeline' || family === 'heat-matrix' ? { diagnostics: true } : {}),
+    ...(family !== 'bars' ? { diagnostics: true } : {}),
   });
   const step = (elapsed = 200) => {
     now += elapsed;
@@ -445,3 +449,53 @@ async function checkTimelinePixels() {
 }
 
 (window as unknown as { checkTimelinePixels: typeof checkTimelinePixels }).checkTimelinePixels = checkTimelinePixels;
+
+async function checkHeatLanePixels() {
+  const kind = 'heat-lanes-pixel-settle';
+  registerFamilyProjection<HeatLanesProjection>({
+    family: 'heat-lanes', kind,
+    playback: () => true,
+    project(view): HeatLanesModel {
+      const hour = view.hour;
+      return {
+        hour, firstHour: 92, lastHour: hour, playhead: hour, dayHours: 24,
+        rows: !view.panel('main') ? [] : [{ id: 'region', label: 'Region', runs: [
+          { firstHour: 92, lastHour: 96, readHour: 96, cell: { kind: 'solid', color: theme.red } },
+          { firstHour: 97, lastHour: hour, readHour: hour, cell: { kind: 'solid', color: theme.blue } },
+        ] }],
+      };
+    },
+  }, 'main');
+  const results = [];
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    const played = rig(kind, dpr, undefined, 'heat-lanes');
+    const cold = rig(kind, dpr, undefined, 'heat-lanes');
+    await played.request(100, 1);
+    played.clock(true);
+    await played.request(100, 1, true);
+    played.step(0);
+    await cold.request(100);
+    const exactFirst = changedBytes(played.pixels(), cold.pixels());
+    played.step(500);
+    const moving = changedBytes(played.pixels(), cold.pixels());
+    played.clock(false, 100.5);
+    await played.request(100);
+    played.step(0);
+    const paused = changedBytes(played.pixels(), cold.pixels());
+    played.clock(true, 100);
+    await played.request(100, 1, true);
+    played.step(1000);
+    await cold.request(101);
+    const exactLast = changedBytes(played.pixels(), cold.pixels());
+    played.clock(false, 100);
+    await played.request(100);
+    played.step(0);
+    await cold.request(100);
+    const backward = changedBytes(played.pixels(), cold.pixels());
+    const interpolated = played.served.some(sample => !sample.exact && sample.motionDiagnostics && sample.changed > 0);
+    results.push({ dpr, moving, paused, exactFirst, exactLast, backward, interpolated });
+  }
+  return results;
+}
+
+(window as unknown as { checkHeatLanePixels: typeof checkHeatLanePixels }).checkHeatLanePixels = checkHeatLanePixels;

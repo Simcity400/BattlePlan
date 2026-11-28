@@ -1,5 +1,6 @@
 import { ROW_SECTION_HEIGHT, rowGripBox, rowRemoveBox } from '../../draw/kit.ts';
-import type { HeatLaneCell, HeatLaneLegend, HeatLaneRegions, HeatLaneRow, HeatLaneRun } from './lanesModel.ts';
+import { interpolatePosition } from '../motion.ts';
+import type { HeatLaneCell, HeatLaneLegend, HeatLaneRegions, HeatLaneRow, HeatLaneRun, HeatLanesModel } from './lanesModel.ts';
 
 export const LANE_NAME_WIDTH = 168;
 export const LANE_NAME_COMPACT_WIDTH = 116;
@@ -23,6 +24,7 @@ export interface HeatLanesLayout {
   readonly readoutWidth: number;
   readonly showReadout: boolean;
   readonly showFlags: boolean;
+  readonly mutedAuto: boolean;
   readonly plotLeft: number;
   readonly plotWidth: number;
   readonly plotTop: number;
@@ -53,6 +55,15 @@ export interface LayoutHeatLanesInput {
   readonly legend?: HeatLaneLegend;
   readonly requestedReadoutWidth?: number;
   readonly requestedRowHeight?: number;
+}
+
+export function layoutLanesModel(model: HeatLanesModel, width: number, height: number, scrollTop = 0): HeatLanesLayout {
+  return layoutHeatLanes({
+    width, height, scrollTop,
+    firstHour: model.firstHour, lastHour: model.lastHour, displayedHour: model.hour,
+    rows: model.rows, regions: model.regions, legend: model.legend,
+    requestedReadoutWidth: model.readoutWidth, requestedRowHeight: model.rowHeight,
+  });
 }
 
 export function layoutHeatLanes(input: LayoutHeatLanesInput): HeatLanesLayout {
@@ -126,6 +137,7 @@ export function layoutHeatLanes(input: LayoutHeatLanesInput): HeatLanesLayout {
     readoutWidth,
     showReadout,
     showFlags,
+    mutedAuto: input.regions !== undefined || input.rows.some(row => row.pinned),
     plotLeft,
     plotWidth,
     plotTop,
@@ -184,7 +196,7 @@ export interface PixelLaneSpan {
   readonly cell: HeatLaneCell;
 }
 
-function sameLaneCell(a: HeatLaneCell, b: HeatLaneCell): boolean {
+export function sameLaneCell(a: HeatLaneCell, b: HeatLaneCell, shareTolerance = 0): boolean {
   if (a === b) return true;
   if (a.kind !== b.kind) return false;
   switch (a.kind) {
@@ -206,7 +218,7 @@ function sameLaneCell(a: HeatLaneCell, b: HeatLaneCell): boolean {
       for (let i = 0; i < a.parts.length; i++) {
         const pa = a.parts[i]!;
         const q = pb.parts[i]!;
-        if (pa.id !== q.id || pa.color !== q.color || Math.abs(pa.share - q.share) > 1e-4) return false;
+        if (pa.id !== q.id || pa.color !== q.color || Math.abs(pa.share - q.share) > shareTolerance) return false;
       }
       return true;
     }
@@ -266,7 +278,7 @@ export function projectLaneRunsToPixels(
       const clippedFirst = Math.max(firstHour, run.firstHour);
       const clippedLast = Math.min(effectiveLast, displayedHour, run.lastHour);
       if (clippedFirst > clippedLast) continue;
-      if (cell && end + 1 === clippedFirst && sameLaneCell(cell, run.cell)) {
+      if (cell && end + 1 === clippedFirst && sameLaneCell(cell, run.cell, 1e-4)) {
         end = clippedLast;
         continue;
       }
@@ -310,6 +322,35 @@ export function projectLaneRunsToPixels(
   return out;
 }
 
+const paintedLanes = new WeakMap<HeatLanesLayout, WeakMap<readonly HeatLaneRun[], readonly PixelLaneSpan[]>>();
+
+export function laneSpans(layout: HeatLanesLayout, runs: readonly HeatLaneRun[]): readonly PixelLaneSpan[] {
+  let rows = paintedLanes.get(layout);
+  if (!rows) paintedLanes.set(layout, rows = new WeakMap());
+  let spans = rows.get(runs);
+  if (!spans) {
+    spans = projectLaneRunsToPixels(runs, layout.firstHour, layout.lastHour, layout.displayedHour, layout.plotLeft, layout.plotWidth);
+    rows.set(runs, spans);
+  }
+  return spans;
+}
+
+export interface MovingHeatLanes {
+  readonly fraction: number;
+  readonly from: HeatLanesLayout;
+  readonly to: HeatLanesLayout;
+  readonly playhead: number;
+  readonly playheadX: number;
+  readonly rows: ReadonlyMap<number, readonly PixelLaneSpan[] | null>;
+}
+
+export function heatLanesHourX(layout: HeatLanesLayout, hour: number, moving?: MovingHeatLanes): number {
+  const x = hourToLaneX(hour, layout.firstHour, layout.lastHour, layout.plotLeft, layout.plotWidth);
+  if (!moving) return x;
+  const to = moving.to;
+  return interpolatePosition(x, hourToLaneX(hour, to.firstHour, to.lastHour, to.plotLeft, to.plotWidth), moving.fraction);
+}
+
 function rowAtOrBelow(tops: readonly number[], y: number): number {
   let lo = 0;
   let hi = tops.length;
@@ -335,6 +376,7 @@ export function hitHeatLanes(
   layout: HeatLanesLayout,
   rows: readonly HeatLaneRow[],
   toolsRow: number | null = null,
+  moving?: MovingHeatLanes,
 ): LaneHit {
   if (x < 0 || x > layout.width || y < layout.plotTop || y > layout.height - layout.axisHeight) return null;
   const relY = y - layout.plotTop + scrollTop;
@@ -351,6 +393,15 @@ export function hitHeatLanes(
     if (inside(rowGripBox(LANE_PAD, middleY))) return { kind: 'grip', rowIndex };
   }
   if (x >= layout.plotLeft && x <= layout.plotLeft + layout.plotWidth) {
+    const following = moving?.rows.get(rowIndex);
+    if (moving && following) {
+      const start = laneSpans(moving.from, rows[rowIndex]!.runs).at(-1)!;
+      const end = following.at(-1)!;
+      if (x > interpolatePosition(start.x + start.width, end.x + end.width, moving.fraction)) return null;
+      const perHour = heatLanesHourX(layout, layout.firstHour + 1, moving) - layout.plotLeft;
+      const hour = Math.min(layout.displayedHour, Math.floor(layout.firstHour + (x - layout.plotLeft) / perHour));
+      return { kind: 'lane', rowIndex, hour };
+    }
     const hour = laneXToHour(x, layout.firstHour, layout.lastHour, layout.plotLeft, layout.plotWidth);
     return hour > layout.displayedHour ? null : { kind: 'lane', rowIndex, hour };
   }

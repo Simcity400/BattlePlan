@@ -143,18 +143,22 @@ export interface HeatLanesProjection<TOptions = Record<string, never>> extends F
   nextChange?(readView: BoundedReadView, options: TOptions): number;
 }
 
-export function laneInspectKey(rowIndex: number, hour: number | null): string {
-  return hour === null ? `#${rowIndex}` : `#${rowIndex}@${Math.floor(hour)}`;
+export function laneInspectKey(rowIndex: number, hour: number | null, id?: string): string {
+  const address = hour === null ? `#${rowIndex}` : `#${rowIndex}@${Math.floor(hour)}`;
+  return id === undefined ? address : `${address}|${id}`;
 }
 
-export function parseLaneInspectKey(key: string | null): { readonly rowIndex: number; readonly hour: number | null } | null {
+export function parseLaneInspectKey(key: string | null): { readonly rowIndex: number; readonly hour: number | null; readonly id?: string } | null {
   if (!key || !key.startsWith('#')) return null;
-  const at = key.indexOf('@');
-  const rowIndex = Number(at < 0 ? key.slice(1) : key.slice(1, at));
+  const separator = key.indexOf('|');
+  const address = separator < 0 ? key : key.slice(0, separator);
+  const identity = separator < 0 ? {} : { id: key.slice(separator + 1) };
+  const at = address.indexOf('@');
+  const rowIndex = Number(at < 0 ? address.slice(1) : address.slice(1, at));
   if (!Number.isInteger(rowIndex) || rowIndex < 0) return null;
-  if (at < 0) return { rowIndex, hour: null };
-  const hour = Number(key.slice(at + 1));
-  return Number.isFinite(hour) ? { rowIndex, hour: Math.floor(hour) } : null;
+  if (at < 0) return { rowIndex, hour: null, ...identity };
+  const hour = Number(address.slice(at + 1));
+  return Number.isFinite(hour) ? { rowIndex, hour: Math.floor(hour), ...identity } : null;
 }
 
 export interface HeatLaneIdentity {

@@ -25,6 +25,11 @@ import { matrixValuePaint, type MatrixValuePaint } from './heat/matrixPainter.ts
 import { IdentityIndex } from './identity/index.ts';
 import { createSnapshotIdentityProvider } from './identity/provider.ts';
 import { HEAT_MATRIX_VIEWS } from '../widgets/manifest/heat-matrix.ts';
+import { HEAT_LANES_VIEWS } from '../widgets/manifest/heat-lanes.ts';
+import { heatLanesLane, type FamilyHeatLanesBinding } from './heat/lanesLaneView.ts';
+import { heatLanesHourX, laneSpans, type MovingHeatLanes } from './heat/lanesLayout.ts';
+import type { HeatLaneCell, HeatLanesModel, HeatLanesProjection } from './heat/lanesModel.ts';
+import type { AirTimelineReply, ConvoyHealthReply, NavalSupremacyReply, RegionalWeatherReply } from '../generated/dashboard.ts';
 import { liveKey } from '../charts/live.ts';
 import { valuesOf } from '../test-support/liveValues.ts';
 import { projectCasualtyMatrix } from '../widgets/casualties-between/casualtiesBetweenProjection.ts';
@@ -2740,4 +2745,126 @@ describe('registered timeline playback', () => {
       }
     });
   }
+});
+
+function heatLanePanels(kind: string, hour: number, retainedFrom = hour): ReadonlyMap<string, unknown> {
+  const firstHour = 96;
+  const lastHour = retainedFrom;
+  const base = { firstHour, lastHour, gaps: [], warnings: [], rankMissing: null, empty: null, activeUnlisted: { ids: [], missing: null } };
+  switch (kind) {
+    case 'air-superiority-timeline': return new Map([['now', {
+      ...base, dayHours: 24, days: [lastHour], excluded: [0], sides: [], legend: [], viewpoint: null,
+      scale: 100000, badBelow: 0, goodAbove: 0,
+      rows: [{ region: 5, name: 'Fixture region', nameMissing: null, pinned: false,
+        cells: [[1, { kind: 'sides', lead: { kind: 'contested' }, parts: [], viewpoints: [], unknown: [], noAirObject: [], filtered: false }]] }],
+    } satisfies AirTimelineReply]]);
+    case 'convoy-health': return new Map([['now', {
+      ...base, branchId: '1', tag: 'GER', view: 'regions', validThrough: hour, scale: 100000,
+      known: [[{ firstHour, lastHour }], [], []], unheld: [], deals: [], leases: [], resources: [],
+      regions: [{ region: 5, name: 'Fixture region', missing: null, pinned: false, efficiency: [],
+        cells: [{ firstHour, lastHour, state: { kind: 'efficiency', value: 62500n } }], readout: { kind: 'efficiency', value: 62500n } }],
+    } satisfies ConvoyHealthReply]]);
+    case 'naval-supremacy': return new Map([['now', {
+      ...base, firstDayHour: firstHour, dayHours: 24, validThrough: hour, days: 1, unknown: [],
+      viewerName: 'Fixture country', legend: [], scale: 100000,
+      regions: [{ id: '5', name: 'Fixture region', pinned: false, ownShips: { kind: 'counted', ships: 0 }, enemyShips: { kind: 'counted', ships: 0 },
+        runs: [{ firstDay: 0, lastDay: 0, control: -1, friendly: '1', enemy: '9', share: '10000', own: '0' }] }],
+    } satisfies NavalSupremacyReply]]);
+    case 'weather-by-region': return new Map([['weather', {
+      ...base, validThrough: hour, dayHours: 24, flags: [{ id: 'light_rain', name: 'Light rain' }], modifiers: [],
+      regions: [{ id: '5', name: 'Fixture region' }], temperature: 'available', legend: [],
+      columns: { days: 1, columns: [{ firstHour, lastHour, readHour: lastHour, sampledHour: lastHour, recorded: 1 }],
+        regions: [{ id: '5', pinned: false, observed: [1], clear: [0], measures: [{ id: 'light_rain', days: [1] }] }] },
+    } satisfies RegionalWeatherReply]]);
+    default: throw new Error(`No heat-lanes fixture for ${kind}`);
+  }
+}
+
+function heatLaneSample(first: HeatLanesModel, next: HeatLanesModel, hour = first.hour, fraction = .5) {
+  const surface = { width: 700, height: 300, dpr: 1 };
+  const binding: FamilyHeatLanesBinding = { family: 'heat-lanes', kind: 'motion-fixture', ...surface, scrollTop: 0, theme: TEST_THEME, options: {}, sources: {} };
+  const measure = makeRecordingCanvas().canvas.getContext('2d')!;
+  const layout = (model: HeatLanesModel) => heatLanesLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 1 });
+  const frame = { binding, theme: TEST_THEME, model: first, layout: layout(first), hour, inspect: null } as Parameters<typeof heatLanesLane.hit>[0];
+  const moving = heatLanesLane.playback!.frame(frame, next, fraction, () => layout(next), true) as
+    (typeof frame & { readonly moving: MovingHeatLanes }) | null;
+  return { frame, moving };
+}
+
+describe('heat-lanes playback', () => {
+  for (const entry of HEAT_LANES_VIEWS) {
+    const view = normalizeView(entry.view);
+    it(`${entry.kind}/${view} continues a recorded heat lane`, async () => {
+      const projection = (await entry.loadSpec()).projection as HeatLanesProjection<unknown>;
+      registerFamilyProjection(projection, view);
+      const options = { surface: TEST_THEME.surface, historyStart: 96, tiles: 0, show: 'conditions', view: 'regions' };
+      const binding: FamilyHeatLanesBinding = { family: 'heat-lanes', kind: entry.kind, view, options, sources: {}, scrollTop: 0, width: 700, height: 300, theme: TEST_THEME };
+      const lane = createLaneView(heatLanesLane, () => {});
+      assert.equal(lane.playbackEligible?.(1, binding), true);
+      assert.equal(lane.playbackEligible?.(1, { ...binding, reducedMotion: true }), false);
+      const at = (hour: number, retainedFrom = hour) => createBoundedReadView({ hour, panels: heatLanePanels(entry.kind, hour, retainedFrom) });
+      const first = projection.project(at(100), options);
+      const next = projection.project(at(101), options);
+      const { moving } = heatLaneSample(first, next);
+      assert.ok(moving && moving.moving.rows.get(0));
+      assert.equal(moving.model, first);
+      if (entry.kind !== 'air-superiority-timeline') {
+        assert.equal(projection.nextChange?.(at(100, 99), options), Infinity);
+        const held = heatLanePanels(entry.kind, 101, 100);
+        const projected = (hour: number) => projection.project(createBoundedReadView({ hour, panels: held }), options);
+        const from = createBoundedReadView({ hour: 100, panels: held });
+        assert.equal(projection.nextChange?.(from, options), 101);
+        assert.deepEqual(projected(100).rows.map(row => row.runs.at(-1)?.lastHour), first.rows.map(row => row.runs.at(-1)?.lastHour));
+        assert.deepEqual(projected(101).rows.map(row => row.runs.at(-1)?.lastHour), next.rows.map(row => row.runs.at(-1)?.lastHour));
+        assert.ok(heatLaneSample(projected(100), projected(101)).moving?.moving.rows.get(0));
+      }
+    });
+  }
+
+  const blue: HeatLaneCell = { kind: 'solid', color: '#0000ff', label: 'Recorded blue' };
+  const red: HeatLaneCell = { kind: 'solid', color: '#ff0000', label: 'Recorded red' };
+  const missing: HeatLaneCell = { kind: 'missing', reason: 'Reading missing' };
+  const partial: HeatLaneCell = { kind: 'parts', look: 'split', parts: [{ id: 'blue', label: 'Blue', color: '#0000ff', share: .75 }] };
+  const model = (hour: number, cells: readonly HeatLaneCell[]): HeatLanesModel => ({
+    hour, firstHour: 96, lastHour: 108, dayHours: 24, playhead: hour,
+    rows: cells.map((cell, i) => ({ id: `lane-${i}`, label: `Lane ${i}`, runs: [{ firstHour: 99, lastHour: hour, readHour: hour, cell }] })),
+  });
+
+  it('moves a proven edge and playhead while cuts and missing lanes keep the recorded paint and tooltip', () => {
+    const first = model(100, [blue, blue, missing, blue, partial]);
+    const next = model(101, [blue, missing, blue, red, partial]);
+    const { frame, moving } = heatLaneSample(first, next);
+    assert.ok(moving);
+    const motion = moving.moving;
+    assert.equal(motion.playhead, 100.5);
+    assert.ok(motion.playheadX > heatLanesHourX(frame.layout, 100));
+    const start = laneSpans(motion.from, first.rows[0]!.runs).at(-1)!;
+    const end = motion.rows.get(0)?.at(-1)!;
+    assert.ok(end.x + end.width > start.x + start.width);
+    assert.deepEqual([...motion.rows.values()].slice(1), [null, null, null, null]);
+    const x = start.x + start.width + (end.x + end.width - start.x - start.width) / 4;
+    const y = frame.layout.plotTop + frame.layout.rowHeight / 2;
+    const key = heatLanesLane.hit(moving, [x, y]);
+    assert.equal(key, 'lane:#0@100|lane-0');
+    assert.equal(heatLanesLane.tooltip(moving, key, false)?.payload?.exactValue, 'Recorded blue');
+    assert.equal(heatLanesLane.hit(frame, [x, y]), null);
+    assert.equal(heatLanesLane.tooltip(frame, 'lane:#2@100|lane-2', false)?.payload?.missingReason, 'Reading missing');
+    assert.equal(heatLanesLane.playback!.sameHit?.(key, 'lane:#0@101|other-lane'), false);
+  });
+
+  it('cuts on gaps, unavailable readings, and changes to lane identity or plot layout', () => {
+    const first = model(100, [blue, red]);
+    const next = model(101, [blue, red]);
+    for (const incompatible of [
+      { ...next, gaps: [{ firstHour: 101, lastHour: 101 }] },
+      { ...next, refused: 'Reading refused' },
+      { ...next, waiting: true },
+      { ...next, rows: next.rows.slice().reverse() },
+      { ...next, rows: next.rows.slice(1) },
+      { ...next, firstHour: 97 },
+      { ...next, rowHeight: 18 },
+      model(102, [blue, red]),
+    ]) assert.equal(heatLaneSample(first, incompatible).moving, null);
+    assert.equal(heatLaneSample(first, next, 99).moving, null);
+  });
 });

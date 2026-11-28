@@ -375,6 +375,7 @@ function nextWeatherChange(readView: BoundedReadView): number {
 export const weatherProjection: HeatLanesProjection<WeatherProjectionOptions> = {
   kind: 'weather-by-region',
   family: 'heat-lanes',
+  playback: () => true,
   project: projectWeather,
   nextChange: nextWeatherChange,
 };

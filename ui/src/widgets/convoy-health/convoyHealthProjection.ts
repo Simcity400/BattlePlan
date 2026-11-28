@@ -355,6 +355,7 @@ function nextConvoyChange(readView: BoundedReadView): number {
 export const convoyHealthProjection: HeatLanesProjection<ConvoyProjectionOptions> = {
   kind: 'convoy-health',
   family: 'heat-lanes',
+  playback: () => true,
   project: projectConvoyHealth,
   nextChange: nextConvoyChange,
 };

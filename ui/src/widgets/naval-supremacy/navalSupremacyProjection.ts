@@ -381,7 +381,16 @@ const COMMON = {
 export const supremacySharesProjection: BarsProjection<SupremacyOptions> = {
   kind: 'naval-supremacy', family: 'bars', singleValueBars: () => 'share', project: projectSupremacyShares,
 };
-export const supremacyTimelineProjection: HeatLanesProjection<SupremacyOptions> = { kind: 'naval-supremacy', family: 'heat-lanes', project: projectSupremacyTimeline };
+export const supremacyTimelineProjection: HeatLanesProjection<SupremacyOptions> = {
+  kind: 'naval-supremacy',
+  family: 'heat-lanes',
+  playback: () => true,
+  project: projectSupremacyTimeline,
+  nextChange(readView) {
+    const now = readView.panel<NavalSupremacyReply>('now');
+    return now && readView.hour < now.validThrough ? readView.hour + 1 : Infinity;
+  },
+};
 
 export const supremacySharesDeclaration: BarsWidgetDeclaration<SupremacyOptions> = {
   ...COMMON,

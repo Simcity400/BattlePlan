@@ -333,6 +333,7 @@ export function projectAirTimeline(readView: BoundedReadView, options: AirTimeli
 export const airTimelineProjection: HeatLanesProjection<AirTimelineProjectionOptions> = {
   kind: 'air-superiority-timeline',
   family: 'heat-lanes',
+  playback: () => true,
   project: projectAirTimeline,
 };
 

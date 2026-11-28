@@ -3,7 +3,6 @@ import { ellipsise } from '../../charts/labels.ts';
 import { textWidth, type Canvas2D } from '../../charts/textWidth.ts';
 import {
   computeTimeAxisTicks,
-  contextWidgetKey,
   contrastInkForFill,
   drawAddRow,
   drawCrosshairLine,
@@ -26,6 +25,7 @@ import {
   resolveKitTokens,
   ROW_REMOVE_SIZE,
   ROW_SECTION_HEIGHT,
+  type TimeAxisTick,
 } from '../../draw/kit.ts';
 import { REGION_ADD_KEY } from '../regions/regionRows.ts';
 import { mix } from '../../shell/appearance/color.ts';
@@ -33,14 +33,15 @@ import { resolveCachedArt, toArtSlotState } from '../art/adapters.ts';
 import type { LaneArtCache } from '../art/laneCache.ts';
 import { collectArtUrls } from '../art/provider.ts';
 import type { FamilyTheme } from '../contract.ts';
+import { interpolatePosition } from '../motion.ts';
 import { drawHatchRect } from '../valueCanvas.ts';
 import { formatDateOnly } from '../valueFormat.ts';
 import {
-  hourToLaneX,
+  heatLanesHourX,
   LANE_PAD,
-  projectLaneRunsToPixels,
-  LanePixels,
+  laneSpans,
   type HeatLanesLayout,
+  type MovingHeatLanes,
 } from './lanesLayout.ts';
 import type { HeatLaneRow, HeatLanesModel } from './lanesModel.ts';
 import { marginColour, splitStripes } from './scale.ts';
@@ -56,6 +57,7 @@ export interface DrawHeatLanesInput {
   readonly selectedRowId: string | null;
   readonly focusedRowId: string | null;
   readonly artCache?: LaneArtCache;
+  readonly moving?: MovingHeatLanes;
 }
 
 export function collectVisibleLaneArt(
@@ -203,10 +205,18 @@ function drawInRunLabel(
   ctx.restore();
 }
 
-const paintedLanes = new WeakMap<object, LanePixels[]>();
+const axisTicks = new WeakMap<HeatLanesLayout, { readonly dayHours: number; readonly ticks: readonly TimeAxisTick[] }>();
+
+function ticksOf(layout: HeatLanesLayout, dayHours: number): readonly TimeAxisTick[] {
+  const cached = axisTicks.get(layout);
+  if (cached?.dayHours === dayHours) return cached.ticks;
+  const ticks = computeTimeAxisTicks(layout.firstHour, layout.lastHour, layout.plotWidth, dayHours);
+  axisTicks.set(layout, { dayHours, ticks });
+  return ticks;
+}
 
 export function drawHeatLanes(ctx: Canvas2D, input: DrawHeatLanesInput): void {
-  const { model, layout, theme, scrollTop, hoveredRow, hoveredAdd = false, hoveredHour, selectedRowId, focusedRowId, artCache } = input;
+  const { model, layout, theme, scrollTop, hoveredRow, hoveredAdd = false, hoveredHour, selectedRowId, focusedRowId, artCache, moving } = input;
   const tokens = resolveKitTokens(theme);
 
   ctx.save();
@@ -259,7 +269,6 @@ export function drawHeatLanes(ctx: Canvas2D, input: DrawHeatLanesInput): void {
   const laneBarHeight = Math.max(8, layout.rowHeight - laneBarPad * 2);
   const laneRadius = 3;
 
-  const mutedAuto = model.regions !== undefined || model.rows.some(row => row.pinned);
   const autoNameColor = tokens.autoName;
   for (const section of layout.sections) {
     const sy = layout.plotTop + section.top - scrollTop;
@@ -272,10 +281,6 @@ export function drawHeatLanes(ctx: Canvas2D, input: DrawHeatLanesInput): void {
     if (focusedRowId === REGION_ADD_KEY) drawRowFocusRing(ctx, 0, ay, layout.width, layout.rowHeight, theme, 2);
     drawAddRow(ctx, LANE_PAD, ay + layout.rowHeight / 2, layout.plotLeft, layout.plotLeft + layout.plotWidth, model.regions.addLabel, theme);
   }
-  const key = contextWidgetKey(ctx);
-  let pixels = paintedLanes.get(key);
-  if (!pixels) paintedLanes.set(key, pixels = []);
-  pixels.length = layout.endRow - layout.firstRow;
   for (let i = layout.firstRow; i < layout.endRow; i++) {
     const row = model.rows[i]!;
     const y = layout.plotTop + layout.rowTops[i]! - scrollTop;
@@ -303,7 +308,7 @@ export function drawHeatLanes(ctx: Canvas2D, input: DrawHeatLanesInput): void {
       fontSize: theme.fontSize.body,
       weight: 400,
       maxLines: 1,
-      color: row.nameMissing || row.labelValue?.kind === 'pending' ? theme.muted : mutedAuto && !row.pinned ? autoNameColor : theme.text,
+      color: row.nameMissing || row.labelValue?.kind === 'pending' ? theme.muted : layout.mutedAuto && !row.pinned ? autoNameColor : theme.text,
     });
     if (tools) {
       drawRowGrip(ctx, LANE_PAD, y + layout.rowHeight / 2, theme);
@@ -318,34 +323,30 @@ export function drawHeatLanes(ctx: Canvas2D, input: DrawHeatLanesInput): void {
     ctx.fill();
     ctx.clip();
 
-    const spans = projectLaneRunsToPixels(
-      row.runs,
-      layout.firstHour,
-      layout.lastHour,
-      layout.displayedHour,
-      layout.plotLeft,
-      layout.plotWidth,
-      pixels[i - layout.firstRow] ??= new LanePixels(),
-    );
+    const spans = laneSpans(moving?.from ?? layout, row.runs);
+    const following = moving?.rows.get(i);
 
     for (let s = 0; s < spans.length; s++) {
       const span = spans[s]!;
-      if (span.width <= 0) continue;
+      const end = following?.[s];
+      const x = end ? interpolatePosition(span.x, end.x, moving!.fraction) : span.x;
+      const width = end ? interpolatePosition(span.width, end.width, moving!.fraction) : span.width;
+      if (width <= 0) continue;
       const cell = span.cell;
       if (cell.kind === 'clear') continue;
       if (cell.kind === 'gap') {
-        drawGapBand(ctx, span.x, barY, span.width, laneBarHeight, theme);
+        drawGapBand(ctx, x, barY, width, laneBarHeight, theme);
         continue;
       }
       if (cell.kind === 'missing') {
-        drawHatchRect(ctx, span.x, barY, span.width, laneBarHeight, 0, theme);
+        drawHatchRect(ctx, x, barY, width, laneBarHeight, 0, theme);
         continue;
       }
       if (cell.kind === 'solid') {
         ctx.fillStyle = cell.color;
-        ctx.fillRect(span.x, barY, span.width, laneBarHeight);
+        ctx.fillRect(x, barY, width, laneBarHeight);
         if (cell.label) {
-          drawInRunLabel(ctx, cell.label, span.x, barY, span.width, laneBarHeight, cell.color, theme, cell.textColor);
+          drawInRunLabel(ctx, cell.label, x, barY, width, laneBarHeight, cell.color, theme, cell.textColor);
         }
         continue;
       }
@@ -354,20 +355,20 @@ export function drawHeatLanes(ctx: Canvas2D, input: DrawHeatLanesInput): void {
         let filled = 0;
         for (const stripe of stripes) {
           ctx.fillStyle = stripe.color;
-          ctx.fillRect(span.x, stripe.top, span.width, stripe.height);
+          ctx.fillRect(x, stripe.top, width, stripe.height);
           filled += stripe.height;
         }
-        if (filled < laneBarHeight - 0.5) drawHatchRect(ctx, span.x, barY + filled, span.width, laneBarHeight - filled, 0, theme);
+        if (filled < laneBarHeight - 0.5) drawHatchRect(ctx, x, barY + filled, width, laneBarHeight - filled, 0, theme);
         if (cell.label && stripes.length === 1) {
-          drawInRunLabel(ctx, cell.label, span.x, barY, span.width, laneBarHeight, stripes[0]!.color, theme);
+          drawInRunLabel(ctx, cell.label, x, barY, width, laneBarHeight, stripes[0]!.color, theme);
         }
       } else {
         const fill = cell.color ?? marginColour(cell.parts, theme.grey);
         if (fill) {
           ctx.fillStyle = fill;
-          ctx.fillRect(span.x, barY, span.width, laneBarHeight);
+          ctx.fillRect(x, barY, width, laneBarHeight);
           if (cell.label) {
-            drawInRunLabel(ctx, cell.label, span.x, barY, span.width, laneBarHeight, fill, theme);
+            drawInRunLabel(ctx, cell.label, x, barY, width, laneBarHeight, fill, theme);
           }
         }
       }
@@ -395,43 +396,41 @@ export function drawHeatLanes(ctx: Canvas2D, input: DrawHeatLanesInput): void {
       const gFirst = Math.max(layout.firstHour, gap.firstHour);
       const gLast = Math.min(layout.lastHour, layout.displayedHour, gap.lastHour);
       if (gFirst > gLast) continue;
-      const gx0 = hourToLaneX(gFirst, layout.firstHour, layout.lastHour, layout.plotLeft, layout.plotWidth);
-      const gx1 = hourToLaneX(gLast + 1, layout.firstHour, layout.lastHour, layout.plotLeft, layout.plotWidth);
+      const gx0 = heatLanesHourX(layout, gFirst, moving);
+      const gx1 = heatLanesHourX(layout, gLast + 1, moving);
       if (gx1 > gx0) {
         drawGapBand(ctx, gx0, rowsTop, Math.max(1, gx1 - gx0), rowsBottom - rowsTop, theme);
       }
     }
   }
 
-  if (model.playhead !== null && model.playhead >= layout.firstHour && model.playhead <= layout.lastHour) {
-    const px = hourToLaneX(model.playhead, layout.firstHour, layout.lastHour, layout.plotLeft, layout.plotWidth);
+  const playheadInRange = model.playhead !== null && model.playhead >= layout.firstHour && model.playhead <= layout.lastHour;
+  if (playheadInRange) {
+    const px = moving?.playheadX ?? heatLanesHourX(layout, model.playhead!);
     drawPlayheadLine(ctx, px, layout.plotTop, bodyBottom, theme);
   }
 
-  if (hoveredHour !== null && hoveredHour >= layout.firstHour && hoveredHour <= layout.displayedHour) {
-    const hx = hourToLaneX(hoveredHour, layout.firstHour, layout.lastHour, layout.plotLeft, layout.plotWidth);
-    drawCrosshairLine(ctx, hx, layout.plotTop, bodyBottom, theme);
-  }
+  const hoverX = hoveredHour !== null && hoveredHour >= layout.firstHour && hoveredHour <= layout.displayedHour
+    ? heatLanesHourX(layout, hoveredHour, hoveredRow !== null && moving?.rows.get(hoveredRow) ? moving : undefined) : null;
+  if (hoverX !== null) drawCrosshairLine(ctx, hoverX, layout.plotTop, bodyBottom, theme);
 
   ctx.restore();
 
   drawRowHairline(ctx, 0, layout.width, bodyBottom, theme, 'normal');
-  const ticks = computeTimeAxisTicks(layout.firstHour, layout.lastHour, layout.plotWidth, model.dayHours);
-  const playheadInRange = model.playhead !== null && model.playhead >= layout.firstHour && model.playhead <= layout.lastHour;
-  const hoverInRange = hoveredHour !== null && hoveredHour >= layout.firstHour && hoveredHour <= layout.displayedHour;
-  drawTimeAxis(ctx, ticks, {
+  drawTimeAxis(ctx, ticksOf(moving?.from ?? layout, model.dayHours), {
     plotLeft: layout.plotLeft,
     plotRight: layout.plotLeft + layout.plotWidth,
     startHour: layout.firstHour,
     endHour: layout.lastHour,
-    toX: hour => hourToLaneX(hour, layout.firstHour, layout.lastHour, layout.plotLeft, layout.plotWidth),
+    toX: hour => moving && hour === moving.playhead ? moving.playheadX
+      : hour === hoveredHour && hoverX !== null ? hoverX : heatLanesHourX(layout, hour, moving),
     axisTop: bodyBottom,
     labelY: bodyBottom + layout.axisHeight / 2,
     tabY: bodyBottom + 1,
-    playhead: playheadInRange ? model.playhead : null,
+    playhead: playheadInRange ? moving?.playhead ?? model.playhead : null,
     playheadLabel: playheadInRange ? formatDateOnly(model.playhead!) : '',
-    hover: hoverInRange ? hoveredHour : null,
-    hoverLabel: hoverInRange ? formatDateOnly(hoveredHour!) : undefined,
+    hover: hoverX !== null ? hoveredHour : null,
+    hoverLabel: hoverX !== null ? formatDateOnly(hoveredHour!) : undefined,
     playheadLineTop: null,
     hairline: 'none',
     tickMarks: false,

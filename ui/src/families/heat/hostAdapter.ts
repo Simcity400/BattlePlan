@@ -2,7 +2,7 @@ import { displayedHour } from '../boundedView.ts';
 import type { FamilyHostAdapter, ParsedFamilyHit } from '../host/adapter.ts';
 import { parseRegionHitKey } from '../regions/regionRows.ts';
 import type { LaneActivation } from './lanesDeclaration.ts';
-import { layoutHeatLanes } from './lanesLayout.ts';
+import { layoutLanesModel } from './lanesLayout.ts';
 import { matrixWindow } from './matrixLayout.ts';
 import type { FamilyHeatLanesBinding } from './lanesLaneView.ts';
 import {
@@ -143,6 +143,7 @@ export const heatLanesHostAdapter: FamilyHostAdapter<HeatLanesModel, unknown, Fa
   mirror: 'table',
   auditOwnerId: -3,
   defaultSize: [360, 220],
+  buildBinding: ctx => ({ reducedMotion: ctx.reducedMotion }),
   parseHit: parseHeatLanesHit,
   inspectToken: key => `lane:${key}`,
   getScrollExtent: fields => {
@@ -158,7 +159,7 @@ export const heatLanesHostAdapter: FamilyHostAdapter<HeatLanesModel, unknown, Fa
       rowIndex = ext.rows.findIndex(r => r.id === hit.key);
     }
     const row = rowIndex >= 0 ? ext.rows[rowIndex] : undefined;
-    if (!row) return null;
+    if (!row || (parsed?.id !== undefined && row.id !== parsed.id)) return null;
     const hour = displayedHour(parsed?.hour ?? hit.hour ?? installed.hour);
     const activation: LaneActivation = { row, rowIndex, hour };
     return {
@@ -172,19 +173,7 @@ export const heatLanesHostAdapter: FamilyHostAdapter<HeatLanesModel, unknown, Fa
     };
   },
   deriveAuditRows: (model, _hour, { viewport }) => {
-    const layout = layoutHeatLanes({
-      width: viewport.width,
-      height: viewport.height,
-      scrollTop: viewport.scrollTop,
-      firstHour: model.firstHour,
-      lastHour: model.lastHour,
-      displayedHour: model.hour,
-      rows: model.rows,
-      regions: model.regions,
-      legend: model.legend,
-      requestedReadoutWidth: model.readoutWidth,
-      requestedRowHeight: model.rowHeight,
-    });
+    const layout = layoutLanesModel(model, viewport.width, viewport.height, viewport.scrollTop);
     return deriveLanesAudit(model, { firstRow: layout.firstRow, endRow: layout.endRow });
   },
   auditOrdered: true,
