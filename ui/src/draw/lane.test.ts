@@ -264,6 +264,7 @@ test('playing past its confirmed hour, a time-dependent widget shows its newest 
 
 test('playing installs the newest proven picture when its coverage is behind the clock', async () => {
   const probe: LaneView = {
+    next: (_scene, hour) => hour + 1,
     paint: ({ hour, pictures }): Painted => {
       const through = pictures[0]!.c;
       if (hour > through) return { surfaces: [], fields: {}, motion: false, waiting: true };

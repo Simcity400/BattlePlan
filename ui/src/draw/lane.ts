@@ -2965,7 +2965,11 @@ export class Lane<B extends { readonly width: number; close(): void }> {
           const latest = this.facts.select(id, target);
           return latest !== null && latest.h > through && !isRecordedReading(latest);
         });
-        if (!cut) selected = this.select(widget, through) ?? selected;
+        if (!cut) {
+          const window = selected.window;
+          const proven = this.select(widget, through);
+          if (proven) selected = { ...proven, window: [proven.window[0], window[1]] };
+        }
       }
       if (selected && target > selected.c && widget.playback && this.ownsPlayback(widget, request.seek, request.speed > 0)) {
         const { renderer } = widget.playback;
