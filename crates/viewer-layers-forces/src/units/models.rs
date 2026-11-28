@@ -172,7 +172,6 @@ impl Counts {
 struct Held {
     asked: Option<Asked>,
     generation: u64,
-    rows_generation: u64,
     made: viewer_runtime::landed::PublishedKeyed<(u64, u64, Hour), Made>,
     published: u64,
     answered: viewer_runtime::landed::Published<Option<Hour>>,
@@ -251,6 +250,7 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
         let Some((through, seek)) = reader.through_seek(Arc::as_ptr(&newest)) else {
             continue;
         };
+        let rows_generation = reader.schema_version();
         if seek != reader.seek() {
             reader.wait_newer(published, LOOK);
             continue;
@@ -288,8 +288,6 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
             tables.sort_unstable_by_key(|table| table.index());
             tables.dedup();
             let mut held = shared.lock();
-            held.rows_generation += 1;
-            held.made.clear();
             (held.tables, held.working) = (tables.clone(), true);
             shared.done.notify_all();
             drop(held);
@@ -313,7 +311,6 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
             }
         };
         let stamp = held.published + 1;
-        let rows_generation = held.rows_generation;
         held.published = stamp;
         build_seq += 1;
         held.made.publish(
@@ -337,7 +334,6 @@ pub struct Models {
     lines: Option<(u64, Arc<Vec<ConvoyLine>>)>,
     made: Option<viewer_runtime::landed::Landed<Made>>,
     generation: u64,
-    rows_generation: u64,
     shipless: Option<Arc<PreparedModels>>,
     joined: Option<u64>,
     pub prepared: Option<(Hour, viewer_runtime::landed::Landed<Arc<PreparedModels>>)>,
@@ -363,7 +359,7 @@ impl Models {
             Ok(worker) => (Some(worker), None),
             Err(error) => (None, Some(format!("The unit models' worker cannot start: {error}"))),
         };
-        Self { shared, worker, reader, maker, lines: None, made: None, generation: 0, rows_generation: 0, shipless: None, joined: None, prepared: None, refused, asked: None, prepared_for: None }
+        Self { shared, worker, reader, maker, lines: None, made: None, generation: 0, shipless: None, joined: None, prepared: None, refused, asked: None, prepared_for: None }
     }
 
     pub fn maker(&self) -> timeline::Maker {
@@ -438,13 +434,6 @@ impl Models {
         let mut arrived = false;
         {
             let held = self.shared.lock();
-        if self.rows_generation != held.rows_generation {
-            self.rows_generation = held.rows_generation;
-            self.made = None;
-            self.prepared = None;
-            self.shipless = None;
-            self.joined = None;
-        }
             if let Some(made) = held.made.as_ref().filter(|made| made.generation == self.generation && perspective == Some(&made.key.0))
                 && self.made.as_ref().is_none_or(|ours| ours.stamp < made.stamp)
             {
@@ -492,7 +481,7 @@ impl Models {
     pub(super) fn made_at(&self, hour: Hour) -> bool {
         (self.worker.is_none() && self.refused.is_some()) || self.made.as_ref().is_some_and(|made| {
             made.generation == self.generation && self.asked.as_ref() == Some(&made.key)
-                && made.rows_generation == self.rows_generation
+                && made.rows_generation == self.reader.schema_version()
                 && (made.stands == hour || (made.refusal.is_none() && made.stands > hour))
         })
     }

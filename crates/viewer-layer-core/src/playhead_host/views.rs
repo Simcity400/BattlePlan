@@ -1886,6 +1886,11 @@ pub struct Reader {
 }
 
 impl Reader {
+    pub fn schema_version(&self) -> u64 {
+        let readers = lock(&self.shared.readers);
+        Self::place(&readers, self.id).map_or(0, |at| readers[at].schema_ver)
+    }
+
     pub fn notify_progress(&self) {
         self.shared.notify_progress();
     }
