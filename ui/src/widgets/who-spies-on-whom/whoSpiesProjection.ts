@@ -152,7 +152,7 @@ export function projectOperativeMatrix(readView: BoundedReadView, options?: Oper
     return made;
   };
   const hasUnknownTarget = activeRows.some(row => row.unknownTarget.length > 0);
-  const rows = activeRows.map(row => entity(row.country));
+  const rows = activeRows.map(row => row.missing === null ? entity(row.country) : { ...entity(row.country), partial: true as const });
   const columns = activeColumns.map(entity);
   const unknownColIndex = hasUnknownTarget ? columns.length : -1;
   if (hasUnknownTarget) {
@@ -230,6 +230,7 @@ export function projectOperativeMatrix(readView: BoundedReadView, options?: Oper
     cells,
     shape: 'wide',
     ramp: 'accent',
+    scale: [mostRaw, largestMaximum],
     corner: 'Spy ↓ · target →',
     margin: { header: 'Active / maximum', cell: margin },
     legend: {
@@ -269,6 +270,7 @@ export function projectOperativeMatrix(readView: BoundedReadView, options?: Oper
 export const operativeMatrixProjection: HeatMatrixProjection<OperativeMatrixOptions> = {
   kind: 'who-spies-on-whom',
   family: 'heat-matrix',
+  playback: () => true,
   project: (readView, options) => projectOperativeMatrix(readView, options),
   nextChange: (readView, options) => nextDatedMembershipChange(options, readView.hour),
 };

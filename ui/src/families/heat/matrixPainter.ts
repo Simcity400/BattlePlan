@@ -24,7 +24,7 @@ import type { FamilyTheme } from '../contract.ts';
 import { drawHatchRect } from '../valueCanvas.ts';
 import type { HeatMatrixLayout } from './matrixLayout.ts';
 import { MATRIX_COLUMN_NAME_ANGLE, MATRIX_COLUMN_NAME_HEIGHT, MATRIX_PAD, MATRIX_TRAILING_GAP } from './matrixLayout.ts';
-import { matrixCellAt, type HeatMatrixModel, type MatrixAxisEntity, type MatrixRamp } from './matrixModel.ts';
+import { matrixCellAt, type HeatMatrixModel, type MatrixAxisEntity, type MatrixCell, type MatrixRamp } from './matrixModel.ts';
 
 const MARK_SQUARE_PX = 14;
 const MARK_RING_RADIUS_PX = 6.2;
@@ -38,6 +38,7 @@ export interface DrawHeatMatrixInput {
   readonly scrollTop: number;
   readonly hoveredCell: { readonly row: number; readonly column: number } | null;
   readonly focusedCell: { readonly row: number; readonly column: number } | null;
+  readonly playbackPaint?: ReadonlyMap<number, MatrixValuePaint>;
   readonly artCache?: LaneArtCache;
 }
 
@@ -67,6 +68,16 @@ function resolveEntityFlag(
 export function rampColour(theme: FamilyTheme, ramp: MatrixRamp | undefined, intensity: number): string {
   const tone = ramp === 'red' ? theme.red : ramp === 'amber' ? theme.amber : theme.accent;
   return mix(theme.surface, tone, 0.22 + 0.78 * Math.max(0, Math.min(1, intensity)));
+}
+
+export interface MatrixValuePaint {
+  readonly color: string;
+  readonly fraction?: number;
+}
+
+export function matrixValuePaint(theme: FamilyTheme, ramp: MatrixRamp | undefined, cell: Extract<MatrixCell, { kind: 'value' }>): MatrixValuePaint {
+  const color = cell.color ?? rampColour(theme, ramp, cell.intensity ?? 1);
+  return cell.mark === 'ring' ? { color, fraction: Math.max(0, Math.min(1, cell.fraction ?? 0)) } : { color };
 }
 
 function drawCellText(ctx: Canvas2D, text: string, x: number, y: number, w: number, h: number, color: string, theme: FamilyTheme): void {
@@ -152,7 +163,7 @@ function drawColumnName(ctx: Canvas2D, label: string, x: number, bottom: number,
 }
 
 export function drawHeatMatrix(ctx: Canvas2D, input: DrawHeatMatrixInput): void {
-  const { model, layout, theme, scrollLeft, scrollTop, hoveredCell, focusedCell, artCache } = input;
+  const { model, layout, theme, scrollLeft, scrollTop, hoveredCell, focusedCell, playbackPaint, artCache } = input;
   const tokens = resolveKitTokens(theme);
 
   ctx.save();
@@ -274,22 +285,22 @@ export function drawHeatMatrix(ctx: Canvas2D, input: DrawHeatMatrixInput): void 
           ctx.roundRect(cx, cy, innerW, innerH, radius);
           ctx.fill();
         }
-      } else if (item.mark === 'square') {
-        const side = Math.min(MARK_SQUARE_PX, innerW, innerH);
-        ctx.fillStyle = item.color ?? rampColour(theme, model.ramp, item.intensity ?? 1);
-        ctx.beginPath();
-        ctx.roundRect(x + (cw - side) / 2, y + (ch - side) / 2, side, side, radius);
-        ctx.fill();
-      } else if (item.mark === 'ring') {
-        drawProgressRing(ctx, x + cw / 2, y + ch / 2, MARK_RING_RADIUS_PX, item.fraction ?? 0, item.color ?? rampColour(theme, model.ramp, item.intensity ?? 1), theme);
       } else {
-        const fill = item.color ?? rampColour(theme, model.ramp, item.intensity ?? 1);
-        ctx.fillStyle = fill;
-        ctx.beginPath();
-        ctx.roundRect(cx, cy, innerW, innerH, radius);
-        ctx.fill();
-        if (item.text) {
-          drawCellText(ctx, item.text, cx, cy, innerW, innerH, contrastInkForFill(fill, theme), theme);
+        const paint = playbackPaint?.get(r * model.columns.length + c) ?? matrixValuePaint(theme, model.ramp, item);
+        if (item.mark === 'square') {
+          const side = Math.min(MARK_SQUARE_PX, innerW, innerH);
+          ctx.fillStyle = paint.color;
+          ctx.beginPath();
+          ctx.roundRect(x + (cw - side) / 2, y + (ch - side) / 2, side, side, radius);
+          ctx.fill();
+        } else if (item.mark === 'ring') {
+          drawProgressRing(ctx, x + cw / 2, y + ch / 2, MARK_RING_RADIUS_PX, paint.fraction ?? 0, paint.color, theme);
+        } else {
+          ctx.fillStyle = paint.color;
+          ctx.beginPath();
+          ctx.roundRect(cx, cy, innerW, innerH, radius);
+          ctx.fill();
+          if (item.text) drawCellText(ctx, item.text, cx, cy, innerW, innerH, contrastInkForFill(paint.color, theme), theme);
         }
       }
 

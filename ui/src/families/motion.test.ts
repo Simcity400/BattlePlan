@@ -13,6 +13,16 @@ import type { BarsModel } from './bars/model.ts';
 import { RecordedPath2D } from './time-chart/path2d.fixture.ts';
 import { knownValue, notRecorded } from './value.ts';
 import { defaultArtFrame, readyArt } from './art/types.ts';
+import { layoutHeatMatrix } from './heat/matrixLayout.ts';
+import { heatMatrixLane } from './heat/matrixLaneView.ts';
+import type { HeatMatrixModel, MatrixCell } from './heat/matrixModel.ts';
+import type { MatrixValuePaint } from './heat/matrixPainter.ts';
+import { createBoundedReadView } from './boundedView.ts';
+import { normalizeView } from './manifest.ts';
+import { HEAT_MATRIX_VIEWS } from '../widgets/manifest/heat-matrix.ts';
+import { liveKey } from '../charts/live.ts';
+import { valuesOf } from '../test-support/liveValues.ts';
+import { projectCasualtyMatrix } from '../widgets/casualties-between/casualtiesBetweenProjection.ts';
 
 const TEST_THEME: FamilyTheme = {
   surface: '#11161d',
@@ -2024,4 +2034,156 @@ describe('Ordered bar playback', () => {
     assert.ok(Math.abs(middle.width - (first.width + last.width) / 2) < .02);
     assert.ok(Math.abs(middle.oneHundred - (first.oneHundred + last.oneHundred) / 2) < 1);
   }));
+});
+
+function heatMatrixMidpoint(first: HeatMatrixModel, last: HeatMatrixModel, scrollLeft = 0, scrollTop = 0) {
+  const layoutOf = (model: HeatMatrixModel) => layoutHeatMatrix({
+    width: 260, height: 150, scrollLeft: 0, scrollTop: 0, rows: model.rows, columns: model.columns,
+    legend: model.legend, shape: model.shape, margin: model.margin !== undefined,
+  });
+  const frame = { model: first, layout: layoutOf(first), theme: TEST_THEME, binding: { scrollLeft, scrollTop } } as never;
+  return heatMatrixLane.playback!.frame(frame, last, 0.5, () => layoutOf(last), true) as
+    (ReturnType<NonNullable<typeof heatMatrixLane.playback>['frame']> & { readonly playbackPaint: ReadonlyMap<number, MatrixValuePaint> }) | false | null;
+}
+
+const matrixTags = ['ENG', 'GER'];
+const matrixCountry = (tag: string, index: number) => ({ tag, id: index + 1, factionId: null, factionName: null, factionNameMissing: null });
+const matrixCountries = matrixTags.map(matrixCountry);
+const casualtyCountries = [...matrixCountries, matrixCountry('FRA', 2)].map((country, index) => ({ ...country, slot: index + 1, countryId: index + 1,
+  key: JSON.stringify([index + 1, index + 1]), shownHour: null, dealt: '20', taken: '20', missing: null }));
+const agent = (id: number) => ({ id: String(id), name: `Agent ${id}`, nameMissing: null });
+
+function casualtyMatrixPanel(value: number, partial?: 'counter' | 'total') {
+  const reason = 'Some casualties were not recorded';
+  return {
+    countries: casualtyCountries.map((country, row) => row === 0 && partial === 'total' ? { ...country, dealt: null, missing: reason } : country),
+    order: casualtyCountries.map(country => country.key),
+    rows: casualtyCountries.map(({ key }, row) => ({ key, cells: [
+      { key: casualtyCountries[(row + 1) % 3]!.key, dealt: String(row === 2 ? 10 : value), missing: null, incomplete: null },
+      ...(row === 0 && partial === 'counter' ? [{ key: casualtyCountries[2]!.key, dealt: '0', missing: null, incomplete: reason }] : []),
+    ] })),
+    most: '10', largestDealt: '20', subject: null, opponents: [], largestSide: '0', missing: null, warnings: [],
+  };
+}
+
+function matrixTrade(value: number) {
+  const link = (from: number | null, to: number | null, total: number) => ({ from, to, total: String(total), others: null, amounts: [], missing: null });
+  const side = (links: ReturnType<typeof link>[]) => ({ links, total: '20', missing: null, unranked: null });
+  return {
+    endpoints: matrixCountries.map(({ tag, id }) => ({ key: String(id), slot: id, tag, collective: false, unknown: null })),
+    links: [link(0, 1, value), link(1, 0, 10)], senders: side([link(0, null, value), link(1, null, 10)]),
+    receivers: side([link(null, 0, 10), link(null, 1, value)]), table: [], subject: null, decimals: 0, parts: [],
+    incoming: side([]), outgoing: side([]), largest: '20', largestLink: '10', missing: null, warnings: [],
+  };
+}
+
+const matrixSamples: Readonly<Record<string, {
+  readonly source?: string;
+  readonly options: unknown;
+  panel(value: number, hour: number): unknown;
+  live?(value: number): ReadonlyMap<string, number>;
+}>> = {
+  'casualties-between/matrix': {
+    options: {},
+    panel: value => casualtyMatrixPanel(value),
+  },
+  'decryption/matrix': {
+    options: { filter: { passing: null, unrecorded: [], bounds: [] }, filterAll: true, side: 'decryptor' },
+    panel: () => ({
+      pairs: [{ owner: matrixCountries[0], target: matrixCountries[1], thresholdRaw: '1000000', thresholdUnknown: null,
+        bonusActive: 0, decrypting: 1, broken: false, status: 'decrypting', started: { hour: 90, upperBound: false }, brokenAt: null,
+        weekChangeTenths: 24, weekChangeUnknown: null }],
+      counts: { broken: 0, decrypting: 1, paused: 0, breakUnknown: 0 }, missing: null, attemptsUnknown: null, warnings: [],
+    }),
+    live: value => new Map([[liveKey('1:2', 'amount'), value * 100000]]),
+  },
+  'diplomatic-relations/default': {
+    source: 'relations', options: { order: 'name', surface: TEST_THEME.surface },
+    panel: value => ({
+      owners: matrixCountries.map(({ tag, id }) => ({ tag, countryId: id, known: true, reason: null })),
+      pairs: [{ row: 1, column: 0, cell: { kind: 'value', opinion: -40 } },
+        ...(value > 2 ? [{ row: 0, column: 1, cell: { kind: 'value', opinion: -10 } }] : [])],
+      domain: [-40, 0], chosenMissing: null, warnings: [],
+    }),
+  },
+  'intel-network-coverage/default': {
+    source: 'coverage', options: { measure: 'covered', surface: TEST_THEME.surface },
+    panel: (value, readHour) => ({
+      displayed: matrixCountries, pairs: [{ row: 0, column: 1, value }, { row: 1, column: 0, value: 10 }],
+      maxValue: 10, scale: 1, chosenMissing: null, unlisted: null, readHour, missing: null, warnings: [],
+    }),
+  },
+  'trade-flows/matrix': { options: {}, panel: matrixTrade },
+  'who-spies-on-whom/matrix': {
+    options: {},
+    panel: (value, readHour) => ({
+      countries: matrixCountries, columns: [0, 1], rows: matrixCountries.map((_, country) => ({
+        country, capacity: { kind: 'known', active: 8, maximum: 10 }, missing: null, unknownTarget: [],
+      })),
+      cells: [0, 1].map(row => ({ row, column: 1 - row, home: false, operatives: Array.from({ length: row === 0 ? value : 10 }, (_, id) => agent(id + row * 10)) })),
+      most: 10, largestMaximum: 10, pairs: [], readHour, missing: null, warnings: [],
+    }),
+  },
+};
+
+describe('Heat matrix playback', () => {
+  for (const entry of HEAT_MATRIX_VIEWS) {
+    const name = `${entry.kind}/${normalizeView(entry.view)}`;
+    it(`produces an interpolated frame for ${name}`, async () => {
+      const sample = matrixSamples[name];
+      assert.ok(sample, `Add recorded samples for ${name}`);
+      const { projection } = await entry.loadSpec();
+      assert.equal(projection.playback?.(sample.options), true);
+      const source = sample.source ?? 'main';
+      const project = (hour: number, value: number): HeatMatrixModel => projection.project(createBoundedReadView({
+        hour, panels: new Map([[source, sample.panel(value, hour)]]),
+        ...(sample.live ? { live: new Map([[source, valuesOf(sample.live(value), 'Not recorded')]]) } : {}),
+      }), sample.options);
+      const first = project(100, 2);
+      const moving = heatMatrixMidpoint(first, project(101, 6));
+      assert.ok(moving, `${name} has compatible changing paint`);
+      assert.equal(moving.model, first);
+      assert.ok(moving.playbackPaint.size);
+      if (entry.kind === 'decryption') assert.equal(moving.playbackPaint.values().next().value?.fraction, .4);
+    });
+  }
+
+  it('holds casualty rows with either an incomplete zero or a missing total while complete rows move', () => {
+    for (const partial of ['counter', 'total'] as const) {
+      const project = (hour: number, value: number) => projectCasualtyMatrix(createBoundedReadView({
+        hour, panels: new Map([['main', casualtyMatrixPanel(value, partial)]]),
+      }));
+      const moving = heatMatrixMidpoint(project(100, 2), project(101, 6));
+      assert.ok(moving, partial);
+      assert.deepEqual([...moving.playbackPaint.keys()], [5], partial);
+    }
+  });
+
+  it('blends a scrolled cell, holds a mismatched row, and cuts at a changed scale despite identical legend text', () => {
+    const axis = Array.from({ length: 40 }, (_, index) => ({ id: String(index), label: String(index) }));
+    const changing = 24 * axis.length + 23;
+    const cut = 25 * axis.length + 23;
+    const lost = 25 * axis.length + 39;
+    const make = (hour: number, color: string, missing = false): HeatMatrixModel => ({
+      hour, rows: axis, columns: axis, scale: ['100000'],
+      cells: {
+        present: new Map<number, MatrixCell>([
+          [changing, { kind: 'value', color, text: String(hour) }],
+          [cut, { kind: 'value', color }],
+          [lost, missing ? { kind: 'missing', reason: 'Not recorded' } : { kind: 'value', color }],
+        ]),
+        absent: { kind: 'empty' },
+      },
+    });
+    const first = make(100, '#000000');
+    const last = make(101, '#ffffff', true);
+    const moving = heatMatrixMidpoint(first, last, 23 * 26, 24 * 26);
+    assert.ok(moving);
+    assert.equal(moving.model, first, 'cell readouts and inspection still use the recorded model');
+    assert.deepEqual([...moving.playbackPaint], [[changing, { color: 'rgba(128, 128, 128, 1)', fraction: undefined }]]);
+    assert.equal(heatMatrixMidpoint(first, { ...last, scale: ['100001'] }, 23 * 26, 24 * 26), null);
+    assert.equal(heatMatrixMidpoint(first, { ...last, columns: [...axis].reverse() }, 23 * 26, 24 * 26), null);
+    const otherHolder = axis.map((column, index) => index === 23 ? { ...column, holder: 700 } : column);
+    assert.equal(heatMatrixMidpoint(first, { ...last, columns: otherHolder }, 23 * 26, 24 * 26), null);
+  });
 });

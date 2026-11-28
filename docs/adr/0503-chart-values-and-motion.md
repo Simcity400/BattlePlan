@@ -16,4 +16,6 @@ Ordered segmented bars interpolate the cold painted segment widths, including th
 
 Share bars interpolate the painted bounds of each segment and the hatched remainder using the gutters and completeness rule of each recorded endpoint. The remainder can shrink to zero in a complete bar. Readouts and inline percentages keep their recorded values. Segment keys, order, active membership, labels and styles must agree, and the plot and readout columns must stay in place. A missing or partial share breakdown cuts even if its visible segments agree. Without a proven successor the bar holds.
 
+Heat matrix cells blend their recorded paint colours and ring geometry between two proven readings. Cell text, labels, legends and tooltips remain at the recorded hour. Changes to axis membership or order, layout, legend or scale cut to the recorded picture. Within a stable matrix, a partial row or a change to cell membership or mark holds that row. A matrix without a proven successor holds its last recorded picture.
+
 [Axis values](../../ui/src/charts/valueAxis.ts)

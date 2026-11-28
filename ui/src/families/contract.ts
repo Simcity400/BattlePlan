@@ -82,6 +82,7 @@ export type BarsPlaybackForm = true | 'target-markers' | 'ordered-segments' | 's
 export interface FamilyProjection<TModel, TOptions> {
   readonly kind: string;
   readonly family: FamilyId;
+  playback?(options: TOptions): boolean;
   singleValueBars?(options: TOptions): BarsPlaybackForm | false;
   project(readView: BoundedReadView, options: TOptions): TModel;
   nextChange?(readView: BoundedReadView, options: TOptions): number;

@@ -54,6 +54,7 @@ function firstSeen(pairs: readonly CipherPair[], side: 'owner' | 'target'): numb
 export const whoReadsWhomProjection: HeatMatrixProjection<DecryptionFilterOptions> = registerFamilyProjection({
   family: 'heat-matrix',
   kind: 'decryption',
+  playback: () => true,
   nextChange(readView, options): number {
     return decryptionNextChange(options.filter, readView.hour);
   },
@@ -118,6 +119,7 @@ export const whoReadsWhomProjection: HeatMatrixProjection<DecryptionFilterOption
           kind: 'value',
           mark: 'ring',
           fraction: percent / 100,
+          scale: pair.thresholdRaw ?? undefined,
           color,
           audit: `${pairKey(pair)}|${formatProgress(percent / 100)}`,
           selectable: true,
@@ -130,6 +132,7 @@ export const whoReadsWhomProjection: HeatMatrixProjection<DecryptionFilterOption
       rows,
       columns,
       cells: { present, absent: NO_ATTEMPT, self: SELF },
+      ...(reply.attemptsUnknown ? { partial: true } : {}),
       tooltip: (_row, _column, _cell, r, c) => {
         const pair = byCell.get(r * width + c);
         if (!pair) return null;

@@ -207,6 +207,8 @@ export function projectTradeMatrix(readView: BoundedReadView): HeatMatrixModel {
     cells: { present, absent: notes.length ? { kind: 'missing', reason: notes.join(' ') } : { kind: 'empty', label: 'No trade', audit: '0' }, self: { kind: 'diagonal', text: '—' } },
     shape: 'wide',
     ramp: 'accent',
+    scale: [reply.largestLink, reply.decimals],
+    ...(notes.length ? { partial: true } : {}),
     corner: 'Exporter ↓ · importer →',
     legend: {
       gradient: { lowLabel: '0', highLabel: `${formatCompactScalar(BigInt(reply.largestLink), shownFmt).text} per day`, stops: [] },
@@ -235,6 +237,7 @@ export function projectTradeMatrix(readView: BoundedReadView): HeatMatrixModel {
 export const tradeMatrixProjection: HeatMatrixProjection = {
   kind: 'trade-flows',
   family: 'heat-matrix',
+  playback: () => true,
   project: readView => projectTradeMatrix(readView),
 };
 
