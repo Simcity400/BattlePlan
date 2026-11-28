@@ -598,7 +598,10 @@ impl Scripts {
         let music = self.shown.1;
         loop {
             let whole = self.product.as_ref().is_some_and(|product| {
-                product.hour == hour && product.complete && (!music || product.music.as_ref().is_some_and(|(at, _)| *at == hour))
+                self.open.as_ref().is_some_and(|open| product.rows_generation == open.reader.schema_version())
+                    && product.hour == hour
+                    && product.complete
+                    && (!music || product.music.as_ref().is_some_and(|(at, _)| *at == hour))
             });
             if whole && !self.open.as_ref().is_some_and(|open| open.busy) {
                 return Ok(());
