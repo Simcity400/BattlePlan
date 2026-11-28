@@ -209,7 +209,7 @@ const SHARE_KIND = `${KIND}-share`;
 const TWO_SIDED_KIND = `${KIND}-two-sided`;
 const BLUE = '#4f86f7';
 const ORANGE = '#e97732';
-type Sample = { value: number | null; key?: string; form?: BarsModel['form']; target?: number | true; zeroTarget?: boolean; segments?: boolean; parts?: readonly (readonly [string, number])[]; shareRows?: readonly { key: string; value: number; parts: readonly (readonly [string, number, string?])[] }[]; segmentsIncomplete?: boolean; scale?: number; whole?: boolean; art?: boolean; renames?: readonly number[]; france?: number; sectionAt?: number; showSectionCount?: boolean; left?: number | null; right?: number | null; splitSides?: boolean; stackedPair?: boolean };
+type Sample = { value: number | null; key?: string; form?: BarsModel['form']; target?: number | true; zeroTarget?: boolean; segments?: boolean; parts?: readonly (readonly [string, number])[]; shareRows?: readonly { key: string; value: number; parts: readonly (readonly [string, number, string?])[] }[]; segmentsIncomplete?: boolean; scale?: number; whole?: boolean; art?: boolean; renames?: readonly number[]; france?: number; sectionAt?: number; showSectionCount?: boolean; left?: number | null; right?: number | null; splitSides?: boolean; stackedPair?: boolean; pickList?: boolean };
 
 const testProjection = registerFamilyProjection({
   family: 'bars',
@@ -283,6 +283,7 @@ const testProjection = registerFamilyProjection({
       hour: view.hour,
       showAxis: sample?.form !== 'share',
       ...(sample?.form === 'two-sided' && sample.splitSides ? { twoSidedLayout: 'split-sides' as const } : sample?.form === 'two-sided' && sample.stackedPair ? { twoSidedLayout: 'stacked-pair' as const } : {}),
+      ...(sample?.pickList ? { pickList: { rows: [], selectedKey: null } } : {}),
       scaleMax: sample?.scale ?? 400,
       ...(nextRename !== undefined ? { nextChangeAt: nextRename } : {}),
       rows,
@@ -452,6 +453,77 @@ function topRowPoint(nav: unknown): [number, number] {
 }
 
 describe('Ordered bar playback', () => {
+  it('interpolates two-sided bars while keeping their recorded values', async () => withLane(async f => {
+    f.bind(1, 1, false, 'two-sided');
+    f.record(100, { form: 'two-sided', value: null, left: 20, right: 30, scale: 100 });
+    f.record(101, { form: 'two-sided', value: null, left: 60, right: 10, scale: 100 });
+    const width = (color: string) => {
+      const op = f.operations().find(item => (item.op === 'fillRect' || item.op === 'roundRect') && item.fillStyle === color);
+      assert.ok(op, `expected side ${color}`);
+      return Number(op.args[2]);
+    };
+    await f.request(100);
+    const first = [width(ORANGE), width(BLUE)];
+    f.canvas.clearOps();
+    await f.request(101);
+    const last = [width(ORANGE), width(BLUE)];
+    for (const fraction of [.25, .5, .75, .99]) {
+      f.canvas.clearOps();
+      f.clock(100 + fraction, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 1);
+      assert.ok(Math.abs(width(ORANGE) - (first[0]! + (last[0]! - first[0]!) * fraction)) < .02);
+      assert.ok(Math.abs(width(BLUE) - (first[1]! + (last[1]! - first[1]!) * fraction)) < .02);
+      assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '20'));
+      assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '30'));
+    }
+    f.canvas.clearOps();
+    f.clock(100.5, 0);
+    await f.request(100);
+    assert.deepEqual([width(ORANGE), width(BLUE)], first);
+  }));
+
+  it('cuts two-sided motion when a side loses proof or changes sign', async () => {
+    for (const next of [
+      { form: 'two-sided' as const, value: null, left: null, right: 10, scale: 100 },
+      { form: 'two-sided' as const, value: null, left: -20, right: 10, scale: 100 },
+    ]) await withLane(async f => {
+      f.bind(1, 1, false, 'two-sided');
+      f.record(100, { form: 'two-sided', value: null, left: 20, right: 30, scale: 100 });
+      f.record(101, next);
+      await f.request(100);
+      const edge = (color: string) => f.operations().filter(op => (op.op === 'fillRect' || op.op === 'roundRect') && op.fillStyle === color).at(-1)?.args[2];
+      const before = [edge(ORANGE), edge(BLUE)];
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0);
+      assert.deepEqual([edge(ORANGE), edge(BLUE)], before);
+    });
+  });
+
+  it('uses the same two-sided motion for split-sides and stacked-pair layouts', async () => {
+    for (const variant of ['splitSides', 'stackedPair'] as const) await withLane(async f => {
+      f.bind(1, 1, false, 'two-sided');
+      f.record(100, { form: 'two-sided', value: null, left: 20, right: 30, scale: 100, [variant]: true });
+      f.record(101, { form: 'two-sided', value: null, left: 60, right: 10, scale: 100, [variant]: true });
+      await f.request(100);
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 1, variant);
+      assert.ok(f.operations().some(op => op.op === 'roundRect' || op.op === 'fillRect'), variant);
+    });
+  });
+
+  it('keeps two-sided playback eligible when the projection supplies a pick list', async () => withLane(async f => {
+    f.bind(1, 1, false, 'two-sided');
+    f.record(100, { form: 'two-sided', value: null, left: 20, right: 30, scale: 100, pickList: true });
+    f.record(101, { form: 'two-sided', value: null, left: 60, right: 10, scale: 100, pickList: true });
+    await f.request(100);
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 1);
+  }));
+
   it('holds the recorded picture when factory playback outruns the delivered proof', async () => withLane(async f => {
     const base = 60788000;
     f.record(base + 28, { value: 30 });
