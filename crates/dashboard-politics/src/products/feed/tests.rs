@@ -1349,7 +1349,7 @@ fn feed_tails_answer_one_occurrence_query_by_observation_cutoff_and_occurrence_d
         (104, None, 1),
         (105, Some(1), 1),
         (106, None, 0),
-        (110, None, 0),
+        (110, None, 3),
         (100, None, 1),
         (105, Some(3), 3),
     ] {
