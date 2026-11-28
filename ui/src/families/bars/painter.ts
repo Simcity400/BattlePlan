@@ -40,6 +40,8 @@ import {
   BARS_VALUE_GAP,
   fitOrderedNameWidth,
   isWholeScaleFormat,
+  twoSidedBarSpan,
+  twoSidedBarWidth,
   visibleBarsRange,
   type BarsLayout,
 } from './layout.ts';
@@ -61,9 +63,13 @@ export interface BarsGlideOffset {
 
 export interface BarsEasedRow {
   readonly numericFrac?: number;
+  readonly numericWidth?: number;
   readonly leftFrac?: number;
+  readonly leftWidth?: number;
   readonly rightFrac?: number;
+  readonly rightWidth?: number;
   readonly rightSideFrac?: number;
+  readonly rightSideWidth?: number;
   readonly targetFrac?: number;
   readonly orderedGeometry?: OrderedBarGeometry;
   readonly segmentWidths?: readonly number[];
@@ -153,9 +159,9 @@ function drawStackedPair(ctx: Canvas2D, row: BarsDataRow, layout: BarsLayout, th
   const solidY = Math.round(middleY - h - 1.5);
   const outlineY = Math.round(middleY + 1.5);
   const sides = [
-    { measure: row.right, y: solidY, solid: true, frac: eased?.rightFrac },
-    { measure: row.left, y: outlineY, solid: false, frac: eased?.leftFrac },
-  ];
+    { side: 'right', measure: row.right, y: solidY, frac: eased?.rightFrac, width: eased?.rightWidth },
+    { side: 'left', measure: row.left, y: outlineY, frac: eased?.leftFrac, width: eased?.leftWidth },
+  ] as const;
   const missing = sides.filter(side => side.measure && !measured(side.measure.value));
   if (missing.length === 2) {
     const kind = formatBarsValueField(row.right!.value).kind;
@@ -167,17 +173,23 @@ function drawStackedPair(ctx: Canvas2D, row: BarsDataRow, layout: BarsLayout, th
         drawHatchRect(ctx, layout.plotLeft, side.y, Math.min(span, 10), h, 0, theme);
         continue;
       }
-      const rawFrac = side.frac !== undefined ? side.frac : (side.measure.numeric ?? 0) / layout.scaleMax;
-      if (rawFrac <= 0) continue;
-      const w = Math.min(span, Math.max(2, rawFrac * span));
-      if (side.solid) {
+      const w = side.width ?? twoSidedBarWidth(layout, side.side, side.measure.numeric, side.frac);
+      if (w <= 0) continue;
+      if (side.side === 'right') {
         drawBar(ctx, layout.plotLeft, side.y, w, h, fill, 'right');
       } else {
+        const strokeWidth = Math.min(1, w / 2, h / 2);
+        const inset = strokeWidth / 2;
         ctx.save();
+        if (strokeWidth < 1) {
+          ctx.beginPath();
+          ctx.rect(layout.plotLeft, side.y, w, h);
+          ctx.clip();
+        }
         ctx.strokeStyle = fill;
-        ctx.lineWidth = 1;
+        ctx.lineWidth = strokeWidth;
         ctx.beginPath();
-        ctx.roundRect(layout.plotLeft + 0.5, side.y + 0.5, Math.max(1, w - 1), h - 1, [0, 2, 2, 0]);
+        ctx.roundRect(layout.plotLeft + inset, side.y + inset, w - strokeWidth, h - strokeWidth, [0, 2, 2, 0]);
         ctx.stroke();
         ctx.restore();
       }
@@ -621,15 +633,11 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
     if (model.form === 'two-sided' && layout.twoSidedLayout === 'split-sides') {
       if (row.value) {
         const leftFmt = formatBarsValueField(row.value);
-        const leftSpan = Math.max(1, layout.plotRight - layout.plotLeft);
         if (leftFmt.kind === 'notRecorded' || leftFmt.kind === 'notApplicable') {
-          drawMissingMark(ctx, layout.plotLeft, middleY, leftSpan, theme, { align: 'right', notApplicable: leftFmt.kind === 'notApplicable' });
+          drawMissingMark(ctx, layout.plotLeft, middleY, twoSidedBarSpan(layout, 'left'), theme, { align: 'right', notApplicable: leftFmt.kind === 'notApplicable' });
         } else {
-          const leftFrac = eased?.numericFrac !== undefined ? eased.numericFrac : (row.numeric ?? 0) / layout.scaleLeftMax;
-          if (leftFrac > 0) {
-            const w = Math.min(leftSpan, Math.max(2, leftFrac * leftSpan));
-            drawBar(ctx, layout.plotRight - w, barY, w, layout.barHeight, barColor, 'left');
-          }
+          const w = eased?.numericWidth ?? twoSidedBarWidth(layout, 'left', row.numeric, eased?.numericFrac);
+          drawBar(ctx, layout.plotRight - w, barY, w, layout.barHeight, barColor, 'left');
           ctx.save();
           ctx.font = `500 ${theme.fontSize.body}px ${theme.font}`;
           ctx.fillStyle = leftFmt.kind === 'zero' ? theme.muted : theme.text;
@@ -642,11 +650,10 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
       if (row.rightSide) {
         const right = row.rightSide;
         const rightFmt = formatBarsValueField(right.value);
-        const rightSpan = Math.max(1, layout.rightPlotRight - layout.rightPlotLeft);
         const rightMuted = barsLabelMuted(right.label);
         const rightColor = barsLabelMissing(right.label) ? theme.grey : (right.color ?? theme.accent);
         if (rightFmt.kind === 'notRecorded' || rightFmt.kind === 'notApplicable') {
-          drawMissingMark(ctx, layout.rightPlotLeft, middleY, rightSpan, theme, { align: 'left', notApplicable: rightFmt.kind === 'notApplicable' });
+          drawMissingMark(ctx, layout.rightPlotLeft, middleY, twoSidedBarSpan(layout, 'right'), theme, { align: 'left', notApplicable: rightFmt.kind === 'notApplicable' });
         } else {
           ctx.save();
           ctx.font = `500 ${theme.fontSize.body}px ${theme.font}`;
@@ -655,11 +662,8 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
           ctx.textBaseline = 'middle';
           ctx.fillText(rightFmt.text, layout.centerX + 18, middleY);
           ctx.restore();
-          const rightFrac = eased?.rightSideFrac !== undefined ? eased.rightSideFrac : (right.numeric ?? 0) / layout.scaleRightMax;
-          if (rightFrac > 0) {
-            const w = Math.min(rightSpan, Math.max(2, rightFrac * rightSpan));
-            drawBar(ctx, layout.rightPlotLeft, barY, w, layout.barHeight, rightColor, 'right');
-          }
+          const w = eased?.rightSideWidth ?? twoSidedBarWidth(layout, 'right', right.numeric, eased?.rightSideFrac);
+          drawBar(ctx, layout.rightPlotLeft, barY, w, layout.barHeight, rightColor, 'right');
         }
         const rawRightLabel = barsLabelText(right.label);
         const shownRightLabel = rightMuted ? rawRightLabel : (disambiguatedRightNames.get(right.key) ?? rawRightLabel);
@@ -685,8 +689,6 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
     }
 
     if (model.form === 'two-sided') {
-      const leftAvail = Math.max(1, layout.centerX - layout.plotLeft - layout.valueLeftGutter);
-      const rightAvail = Math.max(1, layout.plotRight - layout.centerX - layout.valueRightGutter);
       const leftFill = row.left?.color ?? mix(barColor, theme.surface, 0.42);
       const rightFill = row.right?.color ?? barColor;
 
@@ -698,8 +700,7 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
             notApplicable: leftFmt.kind === 'notApplicable',
           });
         } else {
-          const leftFrac = eased?.leftFrac !== undefined ? eased.leftFrac : (row.left.numeric ?? 0) / layout.scaleLeftMax;
-          const w = leftFrac > 0 ? Math.min(leftAvail, Math.max(2, leftFrac * leftAvail)) : 0;
+          const w = eased?.leftWidth ?? twoSidedBarWidth(layout, 'left', row.left.numeric, eased?.leftFrac);
           if (w > 0) drawBar(ctx, layout.centerX - w, barY, w, layout.barHeight, leftFill, 'left');
           ctx.save();
           ctx.font = `500 ${theme.fontSize.body}px ${theme.font}`;
@@ -718,8 +719,7 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
             notApplicable: rightFmt.kind === 'notApplicable',
           });
         } else {
-          const rightFrac = eased?.rightFrac !== undefined ? eased.rightFrac : (row.right.numeric ?? 0) / layout.scaleRightMax;
-          const w = rightFrac > 0 ? Math.min(rightAvail, Math.max(2, rightFrac * rightAvail)) : 0;
+          const w = eased?.rightWidth ?? twoSidedBarWidth(layout, 'right', row.right.numeric, eased?.rightFrac);
           if (w > 0) drawBar(ctx, layout.centerX, barY, w, layout.barHeight, rightFill, 'right');
           ctx.save();
           ctx.font = `500 ${theme.fontSize.body}px ${theme.font}`;

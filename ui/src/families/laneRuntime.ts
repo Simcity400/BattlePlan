@@ -490,10 +490,10 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
   const projectionOf = (binding: TBinding, widget: number) =>
     ensureBoundProjection<TModel, unknown>(binding, wakerOf(widget)) as FamilyProjection<TModel, unknown> | 'loading' | 'unknown';
   const invalidPlayback = new WeakSet<TBinding>();
-  const declaredForm = (binding: TBinding, projection: FamilyProjection<TModel, unknown>) =>
-    projection.playback?.(binding.options) || projection.singleValueBars?.(binding.options);
+  const declaredPlayback = (binding: TBinding, projection: FamilyProjection<TModel, unknown>) =>
+    projection.playback?.(binding.options) ?? projection.singleValueBars?.(binding.options);
   const playbackForm = (binding: TBinding, projection: FamilyProjection<TModel, unknown>) =>
-    !invalidPlayback.has(binding) && family.playback?.enabled(binding) === true && declaredForm(binding, projection);
+    !invalidPlayback.has(binding) && family.playback?.enabled(binding) === true && declaredPlayback(binding, projection);
   const reportInvalidPlayback = (binding: TBinding, form: BarsPlaybackForm) => {
     if (invalidPlayback.has(binding)) return;
     invalidPlayback.add(binding);
@@ -812,7 +812,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       const shared = input.sharedSurface;
       const playbackOwnsPixels = input.playbackOwnsPixels === true;
       const direct = (shared || keep.workerCanvas) && input.binding.pin === null;
-      const form = playbackOwnsPixels ? declaredForm(binding, projection) : direct && playbackForm(binding, projection);
+      const form = playbackOwnsPixels ? declaredPlayback(binding, projection) : direct && playbackForm(binding, projection);
       let animation = form ? family.playback : undefined;
       if (form && animation && !animation.supports(model, form)) {
         reportInvalidPlayback(binding, form);

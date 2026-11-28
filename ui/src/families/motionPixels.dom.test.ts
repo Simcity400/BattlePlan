@@ -18,7 +18,7 @@ async function motionBrowser(url: string) {
 
 test('bars settle to the same pixels as a cold draw after worker playback', async () => {
   await withNativePage('ordered-bars-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
-    for (const form of [true, 'target-markers', 'ordered-segments', 'share']) {
+    for (const form of [true, 'target-markers', 'ordered-segments', 'share', 'two-sided']) {
       const { results, tinyEndpoints, histories, afterScroll, afterResize, afterTick, afterRefusal } = await page.evaluate<{
         results: { dpr: number; moving: number; paused: number }[];
         tinyEndpoints: { dpr: number; first: number; last: number }[];
@@ -77,6 +77,17 @@ test('an ordered split confines a subpixel hatched tail to its painted edge', as
       const at = `${moving ? 'moving' : 'cold'} split at DPR ${dpr}`;
       assert.ok(inside > 0, `the hatch is visible inside the ${at}`);
       assert.equal(outside, 0, `background just beyond the ${at}`);
+    }
+  });
+});
+
+test('a stacked-pair outline stays inside its interpolated width', async () => {
+  await withNativePage('stacked-pair-outline', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const samples = await page.evaluate<{ dpr: number; zero: number; inside: number; outside: number }[]>('window.checkStackedPairOutline()');
+    for (const { dpr, zero, inside, outside } of samples) {
+      assert.equal(zero, 0, `zero width at DPR ${dpr}`);
+      assert.ok(inside > 0, `one-pixel outline at DPR ${dpr}`);
+      assert.equal(outside, 0, `beyond the outline at DPR ${dpr}`);
     }
   });
 });

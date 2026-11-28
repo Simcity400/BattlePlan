@@ -92,6 +92,7 @@ function missingRow(readView: BoundedReadView, key: string, reason: string): Bar
 export const lendLeaseBalanceProjection: BarsProjection<LendLeaseBalanceOptions> = registerFamilyProjection({
   kind: LEND_LEASE_BALANCE,
   family: 'bars',
+  singleValueBars: () => 'two-sided',
   nextChange(readView, options) {
     return Math.min(nextMembershipChange(options.membership, readView.hour), nextRangesChange(options.unobserved, readView.hour));
   },
