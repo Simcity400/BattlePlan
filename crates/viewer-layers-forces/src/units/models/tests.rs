@@ -279,6 +279,7 @@ fn steps_faster_than_a_build_keep_the_latest_finished_models() {
     assert_eq!(models(&side).stands(), Some(0), "the models of hour 0: {:?}", models(&side).refused);
     let first = Arc::clone(&models(&side).prepared.as_ref().expect("models made").1);
 
+    gated.hold();
     *joins.lock().unwrap() = Some(Settling::step());
     step_to(&mut side, 1);
     until("the build of hour 1", || gated.begun().len() > 1);

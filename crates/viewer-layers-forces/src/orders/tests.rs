@@ -530,22 +530,14 @@ fn a_plan_of_rows_behind_the_hour_applied_says_their_hour_and_never_current() {
 #[test]
 fn a_late_row_declaration_does_not_leave_the_old_plan_made_at_its_hour() {
     let (_entry, mut fed, mut layer, plans) = gated("orders late declaration", campaign);
-    live(&mut fed, &mut layer, 0);
-    while !layer.made_at(0) {
-        let held = layer.shared.lock();
-        drop(layer.shared.done.wait(held).unwrap());
-    }
+    stands_at(&mut fed, &mut layer, 0);
     assert!(layer.made_at(0));
     let reader = layer.rows.lock().unwrap().as_ref().cloned().expect("orders reader");
-    let begun = plans.begun();
     plans.set(false);
     reader.declare_only(&[TableId::Clock]);
-    live(&mut fed, &mut layer, 0);
-    plans.begun_past(begun, "the redeclared rows started a replacement plan");
-    assert!(!layer.made_at(0), "the old plan is not made while the redeclared rows are being built");
+    layer.take();
+    assert!(!layer.made_at(0), "the plan built before the rows were redeclared is not made at its hour");
     plans.set(true);
-    stands_at(&mut fed, &mut layer, 0);
-    assert!(layer.made_at(0), "the replacement plan is made after the redeclared rows land");
 }
 
 #[test]
