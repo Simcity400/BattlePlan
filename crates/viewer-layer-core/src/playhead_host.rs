@@ -1590,12 +1590,18 @@ impl<P: PlaybackProducts> MapSide<P> {
         if !frame.composing {
             self.resets_shown = self.resets_taken;
             let resolved = self.viewer();
-            if self.handed_resolved_viewer.is_some_and(|handed| handed != resolved) {
+            let viewer_changed = self.handed_resolved_viewer.is_some_and(|handed| handed != resolved);
+            if viewer_changed {
                 self.settle_all()?;
             }
             self.update_shown();
-            if self.whole {
+            if !viewer_changed {
                 self.view_shown.clone_from(&self.view);
+            }
+            if self.whole {
+                if viewer_changed {
+                    self.view_shown.clone_from(&self.view);
+                }
                 self.handed_resolved_viewer = Some(self.viewer());
                 self.whole_next = false;
             }
