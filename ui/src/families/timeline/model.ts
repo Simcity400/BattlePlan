@@ -205,3 +205,10 @@ export function decodeTimelineHit(token: string | null | undefined): TimelineHit
     ...(Number.isFinite(hour) ? { hour } : {}),
   };
 }
+
+export function sameTimelineHit(firstKey: string | null, secondKey: string | null): boolean {
+  if (firstKey === secondKey) return true;
+  const first = decodeTimelineHit(firstKey);
+  const second = decodeTimelineHit(secondKey);
+  return first !== null && second !== null && first.kind === second.kind && first.laneKey === second.laneKey && first.spanId === second.spanId;
+}

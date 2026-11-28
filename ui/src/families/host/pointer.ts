@@ -66,6 +66,7 @@ export interface FamilyPointerBindingOptions {
   readonly getViewportHeight: () => number;
   readonly getInstalled?: () => InstalledPicture | null;
   readonly parseHit?: (hitKey: string | null, installed: InstalledPicture | null) => ParsedFamilyHit | FamilyPointerHit | null;
+  readonly sameHoverTarget?: (first: string | null, second: string | null) => boolean;
   readonly inspectToken?: (key: string) => string;
   readonly onHoverChange?: (hit: ParsedFamilyHit | null) => void;
   readonly onHoverHit?: (hit: ParsedFamilyHit | null) => void;
@@ -121,6 +122,7 @@ export function bindFamilyPointer(options: FamilyPointerBindingOptions): FamilyP
     isBlocked,
     getViewportHeight,
     getInstalled,
+    sameHoverTarget,
     onHoverChange,
     onHoverHit,
     gestures,
@@ -133,6 +135,7 @@ export function bindFamilyPointer(options: FamilyPointerBindingOptions): FamilyP
   let pointerDown: PointerDownState | null = null;
   let lastHoverKey: string | null = null;
   let lastHoverHour: number | undefined;
+  let lastHoverToken: string | null = null;
   let lastHoverPicture: number | undefined;
   let hoverVisit = 0;
 
@@ -140,8 +143,9 @@ export function bindFamilyPointer(options: FamilyPointerBindingOptions): FamilyP
 
   const tokenFor = (hit: ParsedFamilyHit): string => hit.inspectToken ?? inspectToken(hit.key);
 
-  const notifyHover = (hit: ParsedFamilyHit | null, picture?: number) => {
+  const notifyHover = (hit: ParsedFamilyHit | null, picture?: number, token: string | null = null) => {
     if (inspectedHitRef) inspectedHitRef.current = hit;
+    lastHoverToken = token;
     const nextKey = hit?.key ?? null;
     const nextHour = hit?.hour;
     const moved = nextKey !== lastHoverKey || nextHour !== lastHoverHour;
@@ -189,10 +193,15 @@ export function bindFamilyPointer(options: FamilyPointerBindingOptions): FamilyP
       }
       const parsed = parseHit(hitKey, moved);
       const nextKey = parsed?.key ?? null;
-      const changed = nextKey !== inspectedKeyRef.current;
+      const token = parsed ? tokenFor(parsed) : null;
+      const changed = sameHoverTarget ? !sameHoverTarget(lastHoverToken, token) : nextKey !== inspectedKeyRef.current;
+      if (sameHoverTarget && changed && lastHoverToken !== null) {
+        tooltips.cancelHoverOpen();
+        tooltips.hideIfUnpinned();
+      }
       inspectedKeyRef.current = nextKey;
-      notifyHover(parsed, moved?.id);
-      pipeline.inspect(pipe, parsed ? tokenFor(parsed) : null);
+      notifyHover(parsed, moved?.id, token);
+      pipeline.inspect(pipe, token);
       if (!nextKey) {
         tooltips.cancelHoverOpen();
         if (!focusInsideRef.current) tooltips.hideIfUnpinned();
@@ -201,7 +210,8 @@ export function bindFamilyPointer(options: FamilyPointerBindingOptions): FamilyP
       if (changed || (pointerMode === 'continuous' && tooltips.isHoverShown())) {
         tooltips.scheduleHoverOpen(() => {
           const tipField = pipeline.view(pipe)?.fields?.tooltip as FamilyTooltipField | undefined;
-          const tip = tipField?.text && tipField.text.rowKey === inspectedKeyRef.current ? tipField.text : null;
+          const tip = tipField?.text && tipField.text.rowKey === inspectedKeyRef.current
+            && (!sameHoverTarget || tipField.key === lastHoverToken) ? tipField.text : null;
           return {
             tip,
             pos: lastPointerRef.current,

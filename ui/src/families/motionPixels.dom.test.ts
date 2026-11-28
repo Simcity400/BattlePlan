@@ -123,9 +123,33 @@ test('a stationary timeline pointer refreshes the dated tooltip in place while i
   await withNativePage('timeline-host-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
     const cdp = await motionBrowser(page.page);
     try {
-      const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedTimelineHover()');
+      const [point] = await page.evaluate<{ x: number; y: number }[]>('window.mountHostedTimelineHover()');
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
       assert.deepEqual(await page.evaluate('window.checkHostedTimelineHover()'), { closed: 0, hours: [101, 102, 103] });
+    } finally { cdp.close(); }
+  });
+});
+
+test('a stationary timeline tooltip survives a distinct reading before the page installs it', async () => {
+  await withNativePage('timeline-host-distinct-reading-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const [point] = await page.evaluate<{ x: number; y: number }[]>('window.mountHostedTimelineHover()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkTimelineHoverAcrossReadings()'), { behind: 100, held: true, refreshed: true, closed: 0 });
+    } finally { cdp.close(); }
+  });
+});
+
+test('moving to another timeline row clears the old tooltip while the replacement is pending', async () => {
+  await withNativePage('timeline-host-pending-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const [first, second] = await page.evaluate<{ x: number; y: number }[]>('window.mountHostedTimelineHover(true)');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...first });
+      await page.evaluate('window.pauseTimelineHoverReplacement()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...second });
+      assert.deepEqual(await page.evaluate('window.checkTimelineHoverReplacement()'), { pending: true, closed: true, replaced: true });
     } finally { cdp.close(); }
   });
 });

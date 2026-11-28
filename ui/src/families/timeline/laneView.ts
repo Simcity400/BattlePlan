@@ -7,7 +7,7 @@ import { sameFieldValue, type LaneBinding, type LaneFamily, type LaneFrame } fro
 import type { MotionSampleDiagnostic } from '../motion.ts';
 import { frameTimeline, hourToX, hoursPerPixel, placeTimeline, visibleRange, type TimelineLayout, type TimelinePlacement } from './layout.ts';
 import { paintedSpans, resolutionFor, type PaintedSpan, type TimelineResolution } from './resolution.ts';
-import { decodeTimelineHit, deriveTimelineAudit, encodeTimelineHit, laneByKey, spanAt, type TimelineHit, type TimelineLane, type TimelineModel, type TimelineProjection, type TimelineSpan } from './model.ts';
+import { decodeTimelineHit, deriveTimelineAudit, encodeTimelineHit, laneByKey, sameTimelineHit, spanAt, type TimelineHit, type TimelineLane, type TimelineModel, type TimelineProjection, type TimelineSpan } from './model.ts';
 import { drawTimeline, hitTimeline, laneDecoration, timelineAxisLabels } from './painter.ts';
 
 export interface FamilyTimelineBinding<TOptions = unknown> extends LaneBinding<TOptions> {
@@ -169,13 +169,6 @@ function unavailable(model: TimelineModel): boolean {
   return model.emptyKind === 'unavailable';
 }
 
-function sameHit(installed: string | null, painted: string | null): boolean {
-  if (installed === painted) return true;
-  const first = decodeTimelineHit(installed);
-  const second = decodeTimelineHit(painted);
-  return first !== null && second !== null && first.kind === second.kind && first.laneKey === second.laneKey && first.spanId === second.spanId;
-}
-
 const compatibleModels = new WeakMap<TimelineModel, WeakMap<TimelineModel, MotionSampleDiagnostic | true>>();
 
 function modelPair(first: TimelineModel, second: TimelineModel): MotionSampleDiagnostic | true {
@@ -262,7 +255,7 @@ export const timelineLane: LaneFamily<FamilyTimelineBinding, TimelineModel, Time
   redraw: (_model, hour) => hour + 1,
   playback: {
     layoutAtReadingHour: true,
-    sameHit,
+    sameHit: sameTimelineHit,
     enabled: binding => !binding.motion && !binding.reducedMotion,
     supports: (_model, form) => form === true,
     unavailable,
