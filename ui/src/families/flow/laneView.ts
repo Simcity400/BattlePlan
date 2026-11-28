@@ -13,12 +13,14 @@ export interface FamilyFlowBinding<TOptions = unknown> extends LaneBinding<TOpti
 }
 
 const inspectedItem = (inspect: string | null): string | null => (inspect?.startsWith('node:') || inspect?.startsWith('ribbon:') ? inspect : null);
+const layouts = new WeakMap<FlowModel, { width: number; height: number; layout: FlowLayout }>();
 
 export const flowLane: LaneFamily<FamilyFlowBinding, FlowModel, FlowLayout> = {
   family: 'flow',
   boundary: () => Infinity,
   redraw: () => Infinity,
   playback: {
+    layoutAtReadingHour: true,
     enabled: binding => !binding.motion && !binding.reducedMotion,
     supports: (_model, form) => form === true,
     unavailable: model => model.emptyKind === 'unavailable' || model.refused !== undefined,
@@ -30,7 +32,13 @@ export const flowLane: LaneFamily<FamilyFlowBinding, FlowModel, FlowLayout> = {
   },
   status: model => (model.refused !== undefined ? { refused: model.refused } : model.emptyKind === 'unavailable' ? 'picture' : 'scene'),
   view: [],
-  layout: (model, _binding, surface) => layoutFlow(model, surface.width, surface.height),
+  layout(model, _binding, { width, height }) {
+    const cached = layouts.get(model);
+    if (cached?.width === width && cached.height === height) return cached.layout;
+    const layout = layoutFlow(model, width, height);
+    layouts.set(model, { width, height, layout });
+    return layout;
+  },
   paint(ctx, frame) {
     drawFlow(ctx, {
       model: frame.model,

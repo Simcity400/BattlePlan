@@ -16,12 +16,12 @@ async function motionBrowser(url: string) {
   }
 }
 
-test('flow playback matches both recorded endpoints, pause and backward steps at each device scale', async () => {
+test('flow playback matches recorded endpoints, unchanged hours, pause and backward steps at each device scale', async () => {
   await withNativePage('flow-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
-    const results = await page.evaluate<{ dpr: number; moving: number; paused: number; exactFirst: number; exactLast: number; backward: number; interpolated: boolean }[]>('window.checkFlowPixels()');
-    for (const { dpr, moving, paused, exactFirst, exactLast, backward, interpolated } of results) {
+    const results = await page.evaluate<{ dpr: number; moving: number; paused: number; exactFirst: number; unchanged: number; exactUnchanged: number; exactLast: number; backward: number; interpolated: boolean }[]>('window.checkFlowPixels()');
+    for (const { dpr, moving, paused, exactFirst, unchanged, exactUnchanged, exactLast, backward, interpolated } of results) {
       assert.ok(interpolated && moving > 0, `no movement at DPR ${dpr}`);
-      assert.deepEqual([paused, exactFirst, exactLast, backward], [0, 0, 0, 0], `recorded pictures at DPR ${dpr}`);
+      assert.deepEqual([paused, exactFirst, unchanged, exactUnchanged, exactLast, backward], [0, 0, 0, 0, 0, 0], `recorded pictures at DPR ${dpr}`);
     }
   });
 });

@@ -30,7 +30,7 @@ const theme: FamilyTheme = {
   hatchEdge: colours.border, font: 'Segoe UI, sans-serif', fontSize: { small: 11, body: 12 }, lineWidth: 1, hatchSpacing: 6,
 };
 
-function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'heat-matrix' | 'timeline' | 'flow' = 'bars') {
+function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 150], family: 'bars' | 'heat-matrix' | 'timeline' | 'flow' = 'bars') {
   let now = 1000;
   let serial = 0;
   let presented: Presented<ImageBitmap> | undefined;
@@ -67,7 +67,7 @@ function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'he
   });
   layout();
   for (const [i, value] of values.entries()) {
-    lane.receive('panels', datedPanel(1, 100 + i, family === 'flow' ? flowReply(value) : value));
+    lane.receive('panels', datedPanel(1, 100 + i, family === 'flow' && value !== undefined ? flowReply(value) : value));
   }
   const request = async (now: number, speed = 0, acknowledge = false, refused: Refusal[] = []) => {
     const installed = acknowledge ? (presented?.entries ?? []).map(({ id, widget, binding }) => ({ id, widget, binding })) : [];
@@ -458,11 +458,11 @@ async function checkFlowPixels() {
   registerFamilyProjection({ ...tradeFlowProjection, kind }, 'main');
   const results = [];
   for (const dpr of [1, 1.25, 1.5, 2]) {
-    const played = rig(kind, dpr, [0, 90], 'flow');
-    const cold = rig(kind, dpr, [0, 90], 'flow');
+    const played = rig(kind, dpr, [0, undefined, 90], 'flow');
+    const cold = rig(kind, dpr, [0, undefined, 90], 'flow');
     await cold.request(100);
     const first = cold.pixels();
-    await cold.request(101);
+    await cold.request(102);
     const last = cold.pixels();
     await played.request(100, 1);
     played.clock(true);
@@ -470,13 +470,17 @@ async function checkFlowPixels() {
     played.step(0);
     const exactFirst = changedBytes(played.pixels(), first);
     played.step(500);
+    const unchanged = changedBytes(played.pixels(), first);
+    played.step(500);
+    const exactUnchanged = changedBytes(played.pixels(), first);
+    played.step(500);
     const moving = changedBytes(played.pixels(), first);
-    played.clock(false, 100.5);
-    await played.request(100);
+    played.clock(false, 101.5);
+    await played.request(101);
     played.step(0);
     const paused = changedBytes(played.pixels(), first);
-    played.clock(true, 100);
-    await played.request(100, 1, true);
+    played.clock(true, 101);
+    await played.request(101, 1, true);
     played.step(1000);
     const exactLast = changedBytes(played.pixels(), last);
     played.clock(false, 100);
@@ -484,7 +488,7 @@ async function checkFlowPixels() {
     played.step(0);
     const backward = changedBytes(played.pixels(), first);
     const interpolated = played.served.some(sample => !sample.exact && sample.motionDiagnostics && sample.changed > 0);
-    results.push({ dpr, moving, paused, exactFirst, exactLast, backward, interpolated });
+    results.push({ dpr, moving, paused, exactFirst, unchanged, exactUnchanged, exactLast, backward, interpolated });
   }
   return results;
 }
