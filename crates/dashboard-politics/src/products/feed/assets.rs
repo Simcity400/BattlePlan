@@ -1,4 +1,4 @@
-use super::{EventFeedKind, FeedEvent, Names, Presenter, index::{self, HeldRow, Item, Locator, Scanned}, present_row, text, window};
+use super::{EventFeedKind, FeedEvent, Names, Owned, Presenter, index::{self, HeldRow, Item, Locator, Scanned}, present_row, text, window};
 use content_reader_events::events::{Event, LazyEvents};
 use content_reader_layers::content::diagnostics::Observed;
 use dashboard_base::{Source, catalogue::{self, Catalogue}, products::{ContentOptions, LoadContext, read_ahead::Preparation}};
@@ -92,20 +92,20 @@ impl Warming {
         self.presented.get()?.get(&(event.generation, event.sequence, event.read_hour)).cloned()
     }
 
-    pub(super) fn start_presentations(self: &Arc<Self>, source: &Arc<Source>, branch: u64, catalogue: &Arc<Catalogue>, choices: &Arc<Index<Item>>, binding: &Arc<Binding>) {
+    pub(super) fn start_presentations(self: &Arc<Self>, owned: Owned, tables: Option<engine_executable::executable_tables::Tables>, catalogue: &Arc<Catalogue>, choices: &Arc<Index<Item>>, binding: &Arc<Binding>) {
         if self.presented_started.swap(true, Ordering::AcqRel) { return; }
-        let (job, source, catalogue, choices, binding) = (Arc::clone(self), Arc::clone(source), Arc::clone(catalogue), Arc::clone(choices), Arc::clone(binding));
+        let (job, catalogue, choices, binding) = (Arc::clone(self), Arc::clone(catalogue), Arc::clone(choices), Arc::clone(binding));
         self.presented_done.start("Event choices presentation read-ahead", move || {
-            source.in_scope(|| job.build_presentations(&source, branch, &catalogue, &choices, binding.flag()))
+            engine_executable::executable_tables::scope(tables, || job.build_presentations(&owned, &catalogue, &choices, binding.flag()))
         });
     }
 
-    fn build_presentations(&self, source: &Source, branch: u64, catalogue: &Arc<Catalogue>, choices: &Index<Item>, cancelled: &AtomicBool) -> io::Result<()> {
+    fn build_presentations(&self, owned: &Owned, catalogue: &Arc<Catalogue>, choices: &Index<Item>, cancelled: &AtomicBool) -> io::Result<()> {
         dashboard_text::metadata::check_cancel(cancelled)?;
-        let query = dashboard_base::queries::query(source, branch)?;
+        let query = owned.query();
         let points = index::choice_presentation_points(choices);
         if points.is_empty() { return Ok(()); }
-        let reader = IndexedStateRecords::new(source.replay(), TableId::FeedEvents);
+        let reader = IndexedStateRecords::new(Arc::clone(&owned.replay), TableId::FeedEvents);
         let events = match index::read_indexed_events(&query, &points, &reader)? {
             Some(events) => events,
             None => index::read_events(&query, &points)?,

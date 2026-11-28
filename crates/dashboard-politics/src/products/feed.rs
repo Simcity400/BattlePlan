@@ -33,8 +33,11 @@ use dashboard_base::{products::LoadContext, queries::country_ids::Names};
 use dashboard_base::{Source, catalogue::{self, Catalogue}};
 use dashboard_query::{
     Query,
+    identity::Holders,
     log::{self, FacetFilter},
+    timeline::Timeline,
 };
+use replay::campaign::Replay;
 use replay_data::rows::FeedEventRow;
 use row::{Columns, Slot};
 use serde::{Deserialize, Serialize};
@@ -45,6 +48,23 @@ pub use text::warm_naming;
 use ts_rs::TS;
 
 pub(crate) const LOG: &str = "feed-events";
+
+#[derive(Clone)]
+struct Owned {
+    replay: Arc<Replay>,
+    timeline: Arc<Timeline>,
+    holders: Arc<Holders>,
+}
+
+impl Owned {
+    fn of(query: &Query<'_>, replay: Arc<Replay>) -> Self {
+        Self { replay, timeline: Arc::clone(&query.timeline), holders: Arc::clone(&query.holders) }
+    }
+
+    fn query(&self) -> Query<'_> {
+        Query { replay: &self.replay, timeline: Arc::clone(&self.timeline), holders: Arc::clone(&self.holders) }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]

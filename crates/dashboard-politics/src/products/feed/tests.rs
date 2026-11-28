@@ -1993,10 +1993,10 @@ fn scripted_feed_text_keeps_resolved_parts_dates_and_every_gap_across_events_and
     }]));
     let (replay_source, options) = machine.open_frames(vec![frame.clone()]);
     let (prepared_source, prepared_options) = machine.open_frames(vec![frame.clone()]);
-    let (cold_source, cold_options) = machine.open_frames(vec![frame.clone()]);
-    let (choice_source, choice_options) = machine.open_frames(vec![frame.clone()]);
+    let later = source(1, hour + 1, Some(1));
+    let (cold_source, cold_options) = machine.open_frames(vec![frame.clone(), later.clone()]);
+    let (choice_source, choice_options) = machine.open_frames(vec![frame.clone(), later]);
     let (unfinished_source, unfinished_options) = machine.open_frames(vec![frame]);
-    let unfinished_source = std::sync::Arc::new(unfinished_source);
     let unfinished_load = LoadContext { content: Some(unfinished_options) };
     let prepared_source = std::sync::Arc::new(prepared_source);
     let prepared_load = LoadContext { content: Some(prepared_options) };
@@ -2088,11 +2088,15 @@ fn scripted_feed_text_keeps_resolved_parts_dates_and_every_gap_across_events_and
     let panel = super::event_choices_dated_panel(&unfinished_source, &unfinished_load, &choice_request).unwrap();
     let steps = played(unfinished_source.replay_ref(), panel.exact().unwrap(), hour, hour);
     assert!(!steps[0].pending, "the playback step completes while presentation preparation is still unfinished");
-    assert_eq!(*steps[0].value, Ok(serde_json::to_value(&cold_choices).unwrap()));
+    let exact = Finish::new(&replay_source, &context, true)
+        .reply(|| EventChoicesTail::load(&replay_source, &choices, &context, &cancelled))
+        .unwrap();
+    assert_eq!(*steps[0].value, Ok(serde_json::to_value(exact).unwrap()));
 
-    let choice_source = std::sync::Arc::new(choice_source);
     let choice_load = LoadContext { content: Some(choice_options) };
-    let choice_panel = super::event_choices_dated_panel(&choice_source, &choice_load, &choice_request).unwrap();
+    let mut later_request = choice_request;
+    later_request["hour"] = serde_json::json!(hour + 1);
+    let choice_panel = super::event_choices_dated_panel(&choice_source, &choice_load, &later_request).unwrap();
     let prepared_assets = super::assets::held(&choice_source, 1, &choice_load).unwrap();
     super::assets::wait_presentations(&prepared_assets).unwrap();
     super::text::LOCALISATION_CALLS.set(0);

@@ -3,7 +3,7 @@ mod page;
 use page::{FeedPage, ProjectedLine, StagedPage};
 
 use super::{
-    EventFeedCategory, EventFeedKind, EventFeedRow, EventFeedUnavailable, Names, Notices, Presenter, branch, content_from, content_refusals, families, invalid,
+    EventFeedCategory, EventFeedKind, EventFeedRow, EventFeedUnavailable, Names, Notices, Owned, Presenter, branch, content_from, content_refusals, families, invalid,
     cards::{List, ScriptEdge, ScriptOccurrence, edge},
     fold::{self, PlannedLine},
     index::{self, Feed, Item, Locator, ScriptStatus, Scanned, TitleKeys, kind_code},
@@ -22,13 +22,11 @@ use dashboard_base::{
 use dashboard_follow::panel::Panel;
 use dashboard_query::{
     Query,
-    identity::{Country, Holders},
+    identity::Country,
     log::occurrence::{Answer, Ask, Chip, DatedCursor, Index, IndexedStateRecords, Order, PlacedGap, Selection, Shown},
     series::ranked::GroupSelection,
-    timeline::Timeline,
 };
 use dashboard_world::products::place_name_runs::{self, PlacePoint, RowNames};
-use replay::campaign::Replay;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -385,22 +383,6 @@ impl OccurrenceReply for ScriptOccurrenceTailReply {
 
     fn row_count(&self) -> usize {
         self.rows.len()
-    }
-}
-
-struct Owned {
-    replay: Arc<Replay>,
-    timeline: Arc<Timeline>,
-    holders: Arc<Holders>,
-}
-
-impl Owned {
-    fn of(query: &Query<'_>, replay: Arc<Replay>) -> Self {
-        Self { replay, timeline: Arc::clone(&query.timeline), holders: Arc::clone(&query.holders) }
-    }
-
-    fn query(&self) -> Query<'_> {
-        Query { replay: &self.replay, timeline: Arc::clone(&self.timeline), holders: Arc::clone(&self.holders) }
     }
 }
 
@@ -1321,7 +1303,7 @@ fn cards_load(list: List, source: &Source, params: &ScriptTailParams, context: &
     load_cards_at(list, &prepared, &query, params, hour, None, cancelled)
 }
 
-fn cards_dated_panel_with_arc<P: Product<Params = ScriptTailParams>>(list: List, source: &Source, source_arc: Option<&Arc<Source>>, load: &LoadContext, asked: &serde_json::Value) -> Result<Box<dyn Panel>, String> {
+fn cards_dated_panel<P: Product>(list: List, source: &Source, load: &LoadContext, asked: &serde_json::Value) -> Result<Box<dyn Panel>, String> {
     let params: ScriptTailParams = parse(P::KEY, asked)?;
     branch(&params.branch_id)?;
     let branch = branch_id(&params.branch_id).map_err(|error| error.to_string())?;
@@ -1331,15 +1313,15 @@ fn cards_dated_panel_with_arc<P: Product<Params = ScriptTailParams>>(list: List,
     let query = dashboard_base::queries::query(source, branch).map_err(|error| error.to_string())?;
     let (finish, prepared) = dashboard_base::products::Finish::open(source, load, P::CONTENT_DEPENDENT, || prepare(source, &query, branch, load, Some(list), asked!(params), &AtomicBool::new(false)));
     let prepared = prepared.map_err(|error| error.to_string())?;
+    let owned = Owned::of(&query, source.replay());
     if list == List::EventChoices
         && params.row.is_none()
         && prepared.scanned.unique_record_keys
-        && let (Some(source), Some(options), Some(assets)) = (source_arc, load.content.as_ref(), &prepared.assets)
+        && let (Some(options), Some(assets)) = (load.content.as_ref(), &prepared.assets)
         && let Ok(catalogue) = prepared.content.as_ref()
     {
-        assets.start_presentations(source, branch, catalogue, &prepared.index, options.presentation.binding());
+        assets.start_presentations(owned.clone(), source.tables(), catalogue, &prepared.index, options.presentation.binding());
     }
-    let owned = Owned::of(&query, source.replay());
     let followed = FollowedCards {
         events: Mutex::default(),
         reader: (list == List::EventChoices && prepared.scanned.unique_record_keys)
@@ -1351,10 +1333,6 @@ fn cards_dated_panel_with_arc<P: Product<Params = ScriptTailParams>>(list: List,
         let hour = occurrences::cutoff(&query, Some(hour))?;
         load_cards_at(list, &prepared, &query, &params, hour, Some(&followed), cancelled)
     }))
-}
-
-fn cards_dated_panel<P: Product<Params = ScriptTailParams>>(list: List, source: &Source, load: &LoadContext, asked: &serde_json::Value) -> Result<Box<dyn Panel>, String> {
-    cards_dated_panel_with_arc::<P>(list, source, None, load, asked)
 }
 
 pub struct EventFeedActivity;
@@ -1605,8 +1583,8 @@ impl Product for EventChoicesTail {
     }
 }
 
-pub fn event_choices_dated_panel(source: &Arc<Source>, load: &LoadContext, asked: &serde_json::Value) -> Result<Box<dyn Panel>, String> {
-    cards_dated_panel_with_arc::<EventChoicesTail>(List::EventChoices, source, Some(source), load, asked)
+pub fn event_choices_dated_panel(source: &Source, load: &LoadContext, asked: &serde_json::Value) -> Result<Box<dyn Panel>, String> {
+    cards_dated_panel::<EventChoicesTail>(List::EventChoices, source, load, asked)
 }
 
 pub struct DecisionsTail;
