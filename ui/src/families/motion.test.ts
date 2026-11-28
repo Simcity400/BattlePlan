@@ -4,6 +4,8 @@ import { Lane, type Bitmapped, type LaneHost, type Presented } from '../draw/lan
 import { contextWidgetKey } from '../draw/kit.ts';
 import { datedPanel, datedRecord, message } from '../dashboard/follow/messages.fixture.ts';
 import { Page, SAME, type Ack, type Refusal } from '../dashboard/follow/page.ts';
+import type { WarContributionsReply, WarMeasureSide, WarsReply } from '../generated/dashboard.ts';
+import { MEASURE_VIEW, warContributionMeasureProjection, type MeasureOptions } from '../widgets/war-contribution/measureProjection.ts';
 import type { FamilyTheme } from './contract.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { type MotionClock } from './motion.ts';
@@ -590,6 +592,62 @@ describe('Ordered bar playback', () => {
       f.clock(100.5, 1, 1, true);
       f.tick(0);
       assert.equal(f.served.at(-1)?.changed, 0);
+    });
+  });
+
+  it('cuts War contribution motion when a recorded amount changes sign', async () => {
+    const viewpointSide = ['GER', 'ITA'], opposingSide = ['ENG'];
+    const measureSide = (tags: string[], amounts: readonly number[]): WarMeasureSide => ({
+      total: String(amounts.reduce((sum, amount) => sum + amount, 0)), shareOfWar: 5000, partial: false,
+      members: tags.map((tag, i) => {
+        const amount = amounts[i]!;
+        return { tag, value: String(amount), shareOfSide: Math.abs(amount) * 100, shareOfWar: Math.abs(amount) * 50, partial: false };
+      }),
+    });
+    for (const attackersAreViewpoint of [true, false]) await withLane(async f => {
+      const wars: WarsReply = {
+        branchId: '1', available: true, viewpoints: [], countryNames: [], unobserved: [], capitulationsUnobserved: [], warnings: [],
+        wars: [{ id: '1', firstHour: 100, lastHour: 102, startedBy: false, endedBy: false, participants: [], capitulations: [],
+          observations: [{ firstHour: 100, lastHour: 102, viewpointTag: 'GER', viewpointSide, opposingSide,
+            attackersAreViewpoint, representative: null, name: { text: 'War', known: true, reason: null, key: null } }],
+        }],
+      };
+      f.lane.bind(1, {
+        generation: 1, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin: null,
+      }, {
+        family: 'bars', kind: warContributionMeasureProjection.kind, view: MEASURE_VIEW,
+        options: { wars, saved: '1', measure: 'equipmentDamage' }, sources: { live: 1 }, scrollTop: 0,
+        width: 480, height: 240, theme: TEST_THEME,
+      } satisfies FamilyBarsBinding<MeasureOptions>);
+      for (const [hour, amounts] of [[100, [-80, 20]], [101, [70, 30]], [102, [60, 40]]] as const) {
+        const reply: WarContributionsReply = { branchId: '1', hour, available: true, missing: null, warnings: [], contributions: [{
+          viewpointSide, opposingSide, participants: [], reason: null,
+          measures: [{ key: 'equipmentDamage', viewpoint: measureSide(viewpointSide, amounts), opposing: measureSide(opposingSide, [100]) }],
+        }] };
+        f.lane.receive('panels', datedPanel(1, hour, reply));
+      }
+      const widths = () => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 12).map(op => Number(op.args[2]));
+      const column = attackersAreViewpoint ? 0 : 1;
+      await f.request(100);
+      const before = widths();
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0, 'a change in recorded sign cuts even when the shares are positive');
+      assert.deepEqual(widths().slice(-before.length), before);
+
+      f.canvas.clearOps();
+      await f.request(101);
+      const start = widths()[column]!;
+      assert.ok(before[column]! > start);
+      f.canvas.clearOps();
+      await f.request(102);
+      const end = widths()[column]!;
+      assert.ok(start > end);
+      f.canvas.clearOps();
+      f.clock(101.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 1, 'a same-sign change still moves');
+      assert.ok(Math.abs(widths()[column]! - (start + end) / 2) < .02);
     });
   });
 

@@ -39,9 +39,14 @@ function rowsOf(readView: BoundedReadView, group: ContributionGroup, measure: Wa
     const reason = contributionPartial(group.partial, typeof member !== 'string' && member.partial);
     const value = typeof member === 'string' ? notRecorded(missing) : shareOf(member, participation, missing, reason);
     const numeric = numericOf(value);
+    const amount = typeof member === 'string' ? undefined : member.value;
     return {
       key: `${side}:${tag}`, subject: tag, label: who.label,
-      media: who.media, color: who.color, value: { value, format: value.kind === 'zero' ? { decimals: 0 } : 'share' }, numeric,
+      media: who.media, color: who.color, numeric,
+      value: {
+        value, format: value.kind === 'zero' ? { decimals: 0 } : 'share',
+        ...(amount === undefined ? {} : { recordedSign: amount === '0' ? 0 : amount.startsWith('-') ? -1 : 1 }),
+      },
       ...(typeof member !== 'string' ? { tooltip: {
         title: barsLabelText(who.label), hour,
         get items() {

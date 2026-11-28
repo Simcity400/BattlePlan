@@ -89,6 +89,7 @@ export interface BarsSegment extends BarsPartReading {
 
 export interface BarsValueField {
   readonly value: Value;
+  readonly recordedSign?: -1 | 0 | 1;
   readonly format?: ValueFormat;
   readonly unit?: string;
   readonly compact?: boolean;

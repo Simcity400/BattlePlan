@@ -398,6 +398,7 @@ function compatibleSideReading(
   if (!Number.isFinite(from) || !Number.isFinite(to) || !sameFormat(first.format, second.format)) return false;
   const a = first.value, b = second.value;
   return (a.kind === 'known' || a.kind === 'zero') && (b.kind === 'known' || b.kind === 'zero')
+    && first.recordedSign === second.recordedSign
     && typeof a.value !== 'string' && typeof b.value !== 'string' && (a.value < 0) === (b.value < 0);
 }
 
