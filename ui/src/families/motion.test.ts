@@ -4,6 +4,8 @@ import { Lane, type Bitmapped, type LaneHost, type Presented } from '../draw/lan
 import { contextWidgetKey } from '../draw/kit.ts';
 import { datedPanel, datedRecord, message } from '../dashboard/follow/messages.fixture.ts';
 import { Page, SAME, type Ack, type Refusal } from '../dashboard/follow/page.ts';
+import type { WarContributionsReply, WarMeasureSide, WarsReply } from '../generated/dashboard.ts';
+import { MEASURE_VIEW, warContributionMeasureProjection, type MeasureOptions } from '../widgets/war-contribution/measureProjection.ts';
 import type { FamilyTheme } from './contract.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { type MotionClock } from './motion.ts';
@@ -64,6 +66,7 @@ interface CanvasOp {
   readonly args: readonly unknown[];
   readonly fillStyle: unknown;
   readonly strokeStyle: unknown;
+  readonly lineWidth: number;
   readonly font: string;
   readonly globalAlpha: number;
   readonly textAlign: string;
@@ -85,6 +88,7 @@ function makeRecordingCanvas(width = 960, height = 300) {
       args,
       fillStyle: ctx.fillStyle,
       strokeStyle: ctx.strokeStyle,
+      lineWidth: ctx.lineWidth,
       font: ctx.font,
       globalAlpha: ctx.globalAlpha,
       textAlign: ctx.textAlign,
@@ -218,9 +222,10 @@ const KIND = 'worker-motion-test';
 const TARGET_KIND = `${KIND}-target`;
 const SEGMENT_KIND = `${KIND}-segments`;
 const SHARE_KIND = `${KIND}-share`;
+const TWO_SIDED_KIND = `${KIND}-two-sided`;
 const BLUE = '#4f86f7';
 const ORANGE = '#e97732';
-type Sample = { value: number | null; key?: string; form?: BarsModel['form']; target?: number | true; zeroTarget?: boolean; segments?: boolean; parts?: readonly (readonly [string, number])[]; shareRows?: readonly { key: string; value: number; parts: readonly (readonly [string, number, string?])[] }[]; segmentsIncomplete?: boolean; scale?: number; whole?: boolean; art?: boolean; renames?: readonly number[]; france?: number; sectionAt?: number; showSectionCount?: boolean };
+type Sample = { value: number | null; key?: string; form?: BarsModel['form']; target?: number | true; zeroTarget?: boolean; segments?: boolean; parts?: readonly (readonly [string, number])[]; shareRows?: readonly { key: string; value: number; parts: readonly (readonly [string, number, string?])[] }[]; segmentsIncomplete?: boolean; scale?: number; whole?: boolean; art?: boolean; renames?: readonly number[]; france?: number; sectionAt?: number; showSectionCount?: boolean; left?: number | null; right?: number | null; splitSides?: boolean; stackedPair?: boolean; pickList?: boolean; color?: string; sideMagnitude?: 'absolute' | 'positive' };
 
 const testProjection = registerFamilyProjection({
   family: 'bars',
@@ -237,13 +242,18 @@ const testProjection = registerFamilyProjection({
     const value = numeric === null ? notRecorded('Missing') : knownValue(sample?.whole && numeric !== 0 ? BigInt(numeric) : numeric);
     const target = sample?.target === true ? 400 : sample?.target;
     const shortfall = target !== undefined && numeric !== null && target > numeric ? target - numeric : null;
+    const side = (recorded: number | null) => ({
+      value: { value: recorded === null ? notRecorded('Missing') : knownValue(sample?.whole ? BigInt(recorded) : recorded) },
+      numeric: recorded === null ? null : sample?.sideMagnitude === 'absolute'
+        ? Math.abs(recorded) : sample?.sideMagnitude === 'positive' ? Math.max(0, recorded) : recorded,
+    });
     const rows: BarsModel['rows'][number][] = [{
       kind: 'data',
       key: sample?.key ?? 'GER',
       label: knownValue(name ? `Renamed ${name}` : 'Germany'),
       value: { value },
       numeric,
-      color: BLUE,
+      color: sample?.color ?? BLUE,
       ...(sample?.art ? { media: { kind: 'flag', tag: 'GER',
         art: readyArt('art://motion-fixture', { frame: defaultArtFrame(20, 13) }) } } : {}),
       ...(target === undefined ? {} : {
@@ -255,6 +265,15 @@ const testProjection = registerFamilyProjection({
       ...(sample?.segments ? { segments: [{ key: 'part', label: 'Part', share: 1, color: BLUE, value }] } : {}),
       ...(sample?.parts ? { segments: sample.parts.map(([key, share], i) => ({ key, label: key, share, color: i ? ORANGE : BLUE, value })) } : {}),
       ...(sample?.segmentsIncomplete ? { segmentsIncomplete: true } : {}),
+      ...(sample?.form === 'two-sided' && !sample.splitSides ? {
+        value: undefined,
+        ...(sample.left !== undefined ? { left: { ...side(sample.left), color: ORANGE } } : {}),
+        ...(sample.right !== undefined ? { right: { ...side(sample.right), color: BLUE } } : {}),
+      } : {}),
+      ...(sample?.form === 'two-sided' && sample.splitSides ? {
+        ...(sample.left === undefined ? { value: undefined, numeric: undefined, label: undefined, color: undefined } : side(sample.left)),
+        ...(sample.right !== undefined ? { rightSide: { key: 'right', label: knownValue('Right'), ...side(sample.right), color: BLUE } } : {}),
+      } : {}),
     }];
     if (sample?.shareRows) {
       rows.splice(0, rows.length, ...sample.shareRows.map((shareRow, rowIndex) => ({
@@ -283,6 +302,8 @@ const testProjection = registerFamilyProjection({
       form: sample?.form ?? 'ordered',
       hour: view.hour,
       showAxis: sample?.form !== 'share',
+      ...(sample?.form === 'two-sided' && sample.splitSides ? { twoSidedLayout: 'split-sides' as const } : sample?.form === 'two-sided' && sample.stackedPair ? { twoSidedLayout: 'stacked-pair' as const } : {}),
+      ...(sample?.pickList ? { pickList: { rows: [], selectedKey: null } } : {}),
       scaleMax: sample?.scale ?? 400,
       ...(nextRename !== undefined ? { nextChangeAt: nextRename } : {}),
       rows,
@@ -293,6 +314,7 @@ registerFamilyProjection({ ...testProjection, kind: `${KIND}-mixed`, singleValue
 registerFamilyProjection({ ...testProjection, kind: TARGET_KIND, singleValueBars: () => 'target-markers' }, 'main');
 registerFamilyProjection({ ...testProjection, kind: SEGMENT_KIND, singleValueBars: () => 'ordered-segments' }, 'main');
 registerFamilyProjection({ ...testProjection, kind: SHARE_KIND, singleValueBars: () => 'share' }, 'main');
+registerFamilyProjection({ ...testProjection, kind: TWO_SIDED_KIND, singleValueBars: () => 'two-sided' }, 'main');
 
 type TestBitmap = Bitmapped & { close(): void };
 
@@ -382,12 +404,12 @@ function fixture(budget: number) {
   lane.setLaneSurface(canvas.canvas, true);
   lane.follow(1, 'panel', 'p');
   lane.bindRoute(1, 1, 9, 1, 0);
-  const bind = (measure = 1, id = 1, reducedMotion = false, mixed: boolean | 'target' | 'segments' | 'share' = false, pin: number | null = null) => {
+  const bind = (measure = 1, id = 1, reducedMotion = false, mixed: boolean | 'target' | 'segments' | 'share' | 'two-sided' = false, pin: number | null = null) => {
     lane.payloads({ type: 'payloads', put: [[1, { s: 1 }], [10 + measure, measure]] });
     lane.bind(id, {
       generation: measure, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin,
     }, {
-      family: 'bars', kind: mixed === 'target' ? TARGET_KIND : mixed === 'segments' ? SEGMENT_KIND : mixed === 'share' ? SHARE_KIND : mixed ? `${KIND}-mixed` : KIND, view: 'main', options: measure, sources: { s: 1 }, scrollTop: 0,
+      family: 'bars', kind: mixed === 'target' ? TARGET_KIND : mixed === 'segments' ? SEGMENT_KIND : mixed === 'share' ? SHARE_KIND : mixed === 'two-sided' ? TWO_SIDED_KIND : mixed ? `${KIND}-mixed` : KIND, view: 'main', options: measure, sources: { s: 1 }, scrollTop: 0,
       width: 480, height: 240, theme: TEST_THEME, audit: true, reducedMotion,
       revisions: { options: 10 + measure, sources: 1 },
     } satisfies FamilyBarsBinding);
@@ -450,7 +472,251 @@ function topRowPoint(nav: unknown): [number, number] {
   return [32, entry[6] + entry[7] / 2];
 }
 
+function sideWidth(f: ReturnType<typeof fixture>, color: string): number {
+  const op = f.operations().reverse().find(item => item.op === 'roundRect' && item.fillStyle === color);
+  assert.ok(op, `expected side ${color}`);
+  return Number(op.args[2]);
+}
+
+function outlineWidth(f: ReturnType<typeof fixture>): number {
+  const op = f.operations().find(item => item.op === 'roundRect' && item.strokeStyle === BLUE);
+  return op ? Number(op.args[2]) + op.lineWidth : 0;
+}
+
 describe('Ordered bar playback', () => {
+  it('interpolates two-sided bars while keeping their recorded values', async () => withLane(async f => {
+    f.bind(1, 1, false, 'two-sided');
+    f.record(100, { form: 'two-sided', value: null, left: 20, right: 30, scale: 100 });
+    f.record(101, { form: 'two-sided', value: null, left: 60, right: 10, scale: 100 });
+    const width = (color: string) => sideWidth(f, color);
+    await f.request(100);
+    const first = [width(ORANGE), width(BLUE)];
+    f.canvas.clearOps();
+    await f.request(101);
+    const last = [width(ORANGE), width(BLUE)];
+    for (const fraction of [.25, .5, .75, .99]) {
+      f.canvas.clearOps();
+      f.clock(100 + fraction, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 1);
+      assert.ok(Math.abs(width(ORANGE) - (first[0]! + (last[0]! - first[0]!) * fraction)) < .02);
+      assert.ok(Math.abs(width(BLUE) - (first[1]! + (last[1]! - first[1]!) * fraction)) < .02);
+      assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '20'));
+      assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '30'));
+    }
+    f.canvas.clearOps();
+    f.clock(100.5, 0);
+    await f.request(100);
+    assert.deepEqual([width(ORANGE), width(BLUE)], first);
+  }));
+
+  it('uses the exact endpoint scales below one millionth', async () => withLane(async f => {
+    f.bind(1, 1, false, 'two-sided');
+    f.record(100, { form: 'two-sided', value: null, left: 1e-7, right: 5e-8, scale: 1e-7 });
+    f.record(101, { form: 'two-sided', value: null, left: 2e-7, right: 5e-8, scale: 2e-7 });
+    const widths = () => [sideWidth(f, ORANGE), sideWidth(f, BLUE)];
+    await f.request(100);
+    const first = widths();
+    f.canvas.clearOps();
+    await f.request(101);
+    const last = widths();
+    assert.equal(first[0], last[0], 'the maximum fills the same span at both recorded hours');
+    assert.ok(last[1]! < first[1]!);
+    f.canvas.clearOps();
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 1);
+    assert.deepEqual(widths(), first.map((width, i) => (width + last[i]!) / 2));
+  }));
+
+  it('keeps zero and shrinking stacked-pair outlines within their interpolated widths', async () => {
+    const widths: number[] = [];
+    for (const left of [0, 0.1]) await withLane(async f => {
+      f.bind(1, 1, false, 'two-sided');
+      const base = { form: 'two-sided' as const, value: null, scale: 100, stackedPair: true };
+      f.record(100, { ...base, left, right: 30 });
+      f.record(101, { ...base, left: 0, right: 60 });
+      await f.request(100);
+      const first = outlineWidth(f);
+      assert.equal(first, left === 0 ? 0 : 2);
+      f.canvas.clearOps();
+      f.clock(100.75, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 1);
+      widths.push(outlineWidth(f));
+    });
+    assert.deepEqual(widths, [0, .5]);
+  });
+
+  it('cuts when recorded values change sign with nonnegative paint magnitudes', async () => {
+    for (const sideMagnitude of ['absolute', 'positive'] as const) await withLane(async f => {
+      f.bind(1, 1, false, 'two-sided');
+      const base = { form: 'two-sided' as const, value: null, scale: 100, whole: true, sideMagnitude };
+      f.record(100, { ...base, left: -2, right: 30 });
+      f.record(101, { ...base, left: 5, right: 10 });
+      await f.request(100);
+      const width = sideWidth(f, BLUE);
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0, sideMagnitude);
+      assert.equal(sideWidth(f, BLUE), width);
+    });
+  });
+
+  it('cuts when the country row color changes in a stacked pair', async () => withLane(async f => {
+    f.bind(1, 1, false, 'two-sided');
+    const base = { form: 'two-sided' as const, value: null, scale: 100, stackedPair: true };
+    f.record(100, { ...base, left: 20, right: 30, color: BLUE });
+    f.record(101, { ...base, left: 60, right: 10, color: ORANGE });
+    await f.request(100);
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 0);
+  }));
+
+  it('moves a split-side participant beside a consistently empty half', async () => {
+    for (const side of ['left', 'right'] as const) await withLane(async f => {
+      f.bind(1, 1, false, 'two-sided');
+      const base = { form: 'two-sided' as const, value: null, scale: 100, splitSides: true };
+      f.record(100, { ...base, [side]: 20 });
+      f.record(101, { ...base, [side]: 60 });
+      await f.request(100);
+      const first = sideWidth(f, BLUE);
+      f.canvas.clearOps();
+      await f.request(101);
+      const last = sideWidth(f, BLUE);
+      assert.ok(last > first, side);
+      f.canvas.clearOps();
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 1, side);
+      assert.ok(Math.abs(sideWidth(f, BLUE) - (first + last) / 2) < .02, side);
+    });
+  });
+
+  it('cuts split-side motion when a participant appears, disappears or loses proof', async () => {
+    const base = { form: 'two-sided' as const, value: null, scale: 100, splitSides: true };
+    for (const [right, nextRight] of [[undefined, 10], [30, undefined], [30, null]] as const) await withLane(async f => {
+      f.bind(1, 1, false, 'two-sided');
+      f.record(100, { ...base, left: 20, right });
+      f.record(101, { ...base, left: 60, right: nextRight });
+      await f.request(100);
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0);
+    });
+  });
+
+  it('cuts War contribution motion when a recorded amount changes sign', async () => {
+    const viewpointSide = ['GER', 'ITA'], opposingSide = ['ENG'];
+    const measureSide = (tags: string[], amounts: readonly number[]): WarMeasureSide => ({
+      total: String(amounts.reduce((sum, amount) => sum + amount, 0)), shareOfWar: 5000, partial: false,
+      members: tags.map((tag, i) => {
+        const amount = amounts[i]!;
+        return { tag, value: String(amount), shareOfSide: Math.abs(amount) * 100, shareOfWar: Math.abs(amount) * 50, partial: false };
+      }),
+    });
+    for (const attackersAreViewpoint of [true, false]) await withLane(async f => {
+      const wars: WarsReply = {
+        branchId: '1', available: true, viewpoints: [], countryNames: [], unobserved: [], capitulationsUnobserved: [], warnings: [],
+        wars: [{ id: '1', firstHour: 100, lastHour: 102, startedBy: false, endedBy: false, participants: [], capitulations: [],
+          observations: [{ firstHour: 100, lastHour: 102, viewpointTag: 'GER', viewpointSide, opposingSide,
+            attackersAreViewpoint, representative: null, name: { text: 'War', known: true, reason: null, key: null } }],
+        }],
+      };
+      f.lane.bind(1, {
+        generation: 1, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin: null,
+      }, {
+        family: 'bars', kind: warContributionMeasureProjection.kind, view: MEASURE_VIEW,
+        options: { wars, saved: '1', measure: 'equipmentDamage' }, sources: { live: 1 }, scrollTop: 0,
+        width: 480, height: 240, theme: TEST_THEME,
+      } satisfies FamilyBarsBinding<MeasureOptions>);
+      for (const [hour, amounts] of [[100, [-80, 20]], [101, [70, 30]], [102, [60, 40]]] as const) {
+        const reply: WarContributionsReply = { branchId: '1', hour, available: true, missing: null, warnings: [], contributions: [{
+          viewpointSide, opposingSide, participants: [], reason: null,
+          measures: [{ key: 'equipmentDamage', viewpoint: measureSide(viewpointSide, amounts), opposing: measureSide(opposingSide, [100]) }],
+        }] };
+        f.lane.receive('panels', datedPanel(1, hour, reply));
+      }
+      const widths = () => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 12).map(op => Number(op.args[2]));
+      const column = attackersAreViewpoint ? 0 : 1;
+      await f.request(100);
+      const before = widths();
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0, 'a change in recorded sign cuts even when the shares are positive');
+      assert.deepEqual(widths().slice(-before.length), before);
+
+      f.canvas.clearOps();
+      await f.request(101);
+      const start = widths()[column]!;
+      assert.ok(before[column]! > start);
+      f.canvas.clearOps();
+      await f.request(102);
+      const end = widths()[column]!;
+      assert.ok(start > end);
+      f.canvas.clearOps();
+      f.clock(101.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 1, 'a same-sign change still moves');
+      assert.ok(Math.abs(widths()[column]! - (start + end) / 2) < .02);
+    });
+  });
+
+  it('cuts two-sided motion when a side loses proof or changes sign', async () => {
+    for (const next of [
+      { form: 'two-sided' as const, value: null, left: null, right: 10, scale: 100 },
+      { form: 'two-sided' as const, value: null, left: -20, right: 10, scale: 100 },
+    ]) await withLane(async f => {
+      f.bind(1, 1, false, 'two-sided');
+      f.record(100, { form: 'two-sided', value: null, left: 20, right: 30, scale: 100 });
+      f.record(101, next);
+      await f.request(100);
+      const edge = (color: string) => f.operations().filter(op => (op.op === 'fillRect' || op.op === 'roundRect') && op.fillStyle === color).at(-1)?.args[2];
+      const before = [edge(ORANGE), edge(BLUE)];
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0);
+      assert.deepEqual([edge(ORANGE), edge(BLUE)], before);
+    });
+  });
+
+  it('uses the same two-sided motion for split-sides and stacked-pair layouts', async () => {
+    for (const variant of ['splitSides', 'stackedPair'] as const) await withLane(async f => {
+      f.bind(1, 1, false, 'two-sided');
+      f.record(100, { form: 'two-sided', value: null, left: 20, right: 30, scale: 100, [variant]: true });
+      f.record(101, { form: 'two-sided', value: null, left: 60, right: 10, scale: 100, [variant]: true });
+      const widths = () => variant === 'stackedPair' ? [outlineWidth(f), sideWidth(f, BLUE)] : f.operations()
+        .filter(op => op.op === 'roundRect' && op.fillStyle === BLUE).map(op => Number(op.args[2]));
+      await f.request(100);
+      const first = widths();
+      f.canvas.clearOps();
+      await f.request(101);
+      const last = widths();
+      assert.equal(first.length, 2, variant);
+      assert.notDeepEqual(first, last, variant);
+      f.canvas.clearOps();
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 1, variant);
+      const middle = widths();
+      assert.equal(middle.length, 2, variant);
+      for (const [i, width] of middle.entries()) {
+        assert.ok(Math.abs(width - (first[i]! + last[i]!) / 2) < .02, variant);
+      }
+    });
+  });
+
+  it('keeps two-sided playback eligible when the projection supplies a pick list', async () => withLane(async f => {
+    f.bind(1, 1, false, 'two-sided');
+    f.record(100, { form: 'two-sided', value: null, left: 20, right: 30, scale: 100, pickList: true });
+    f.record(101, { form: 'two-sided', value: null, left: 60, right: 10, scale: 100, pickList: true });
+    await f.request(100);
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 1);
+  }));
+
   it('holds the recorded picture when factory playback outruns the delivered proof', async () => withLane(async f => {
     const base = 60788000;
     f.record(base + 28, { value: 30 });

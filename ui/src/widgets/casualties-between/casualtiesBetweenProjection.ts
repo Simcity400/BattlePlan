@@ -321,15 +321,9 @@ export function projectCasualtyOpponents(readView: BoundedReadView): BarsModel {
   if (reply.subject === null ? reply.opponents.length > 0 : !countries.has(reply.subject)) return invalid('unknown subject key');
   if (!reply.opponents.length || reply.subject === null) return { form: 'two-sided', hour, rows: [], empty: 'No casualties with any opponent yet.', warnings: reply.warnings };
   const subject = countries.get(reply.subject)!;
-  const tagCounts = new Map<string, number>();
   const keys = new Set(reply.opponents.map(opponent => opponent.key));
   if (keys.size !== reply.opponents.length || keys.has(reply.subject)) return invalid('duplicate opponent key');
-  for (const opponent of reply.opponents) {
-    const country = countries.get(opponent.key);
-    if (!country) return invalid('unknown opponent key');
-    const tag = country.tag;
-    tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
-  }
+  if (reply.opponents.some(opponent => !countries.has(opponent.key))) return invalid('unknown opponent key');
   const resolved = reply.opponents.map(opponent => {
     const country = countries.get(opponent.key)!;
     const shown = countryRowPresentation(readView, country.tag, undefined, false, country.shownHour ?? hour);
@@ -344,12 +338,11 @@ export function projectCasualtyOpponents(readView: BoundedReadView): BarsModel {
   const labels = disambiguateLabels(resolved);
   const rows: BarsDataRow[] = resolved.map(({ opponent, country, shown }, at) => {
     const tag = country.tag;
-    const key = (tagCounts.get(tag) ?? 0) > 1 ? `${tag}#${country.slot}:${country.countryId}` : tag;
     const left = side(opponent.taken, opponent.missing, opponent.incomplete);
     const right = side(opponent.dealt, opponent.missing, opponent.incomplete);
     return {
       kind: 'data',
-      key,
+      key: JSON.stringify([subject.key, country.key]),
       subject: tag,
       label: shown.label.kind === 'known' ? knownValue(labels[at]!) : shown.label,
       media: shown.media,
@@ -373,6 +366,7 @@ export function projectCasualtyOpponents(readView: BoundedReadView): BarsModel {
 export const casualtyOpponentsProjection: BarsProjection = {
   kind: 'casualties-between',
   family: 'bars',
+  singleValueBars: () => 'two-sided',
   project: readView => projectCasualtyOpponents(readView),
 };
 

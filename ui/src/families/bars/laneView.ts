@@ -5,7 +5,7 @@ import type { BarsPlaybackForm } from '../contract.ts';
 import type { LaneBinding, LaneFamily, LaneFrame } from '../laneRuntime.ts';
 import type { MotionSampleDiagnostic } from '../motion.ts';
 import { glideDurationForSpeed } from '../table/painter.ts';
-import { barsAuditWindow, barsRangeForBand, barsScrollHeight, layoutFamilyBars, visibleBarsRange, type BarsLayout } from './layout.ts';
+import { barsAuditWindow, barsRangeForBand, barsScrollHeight, layoutFamilyBars, twoSidedBarScale, twoSidedBarWidth, visibleBarsRange, type BarsLayout } from './layout.ts';
 import { assertBarsModelValid, barsLabelText, deriveBarsAudit, deriveBarsMirror, deriveBarsTooltip, formatBarsValueField, supportsBarsPlayback, type BarsDataRow, type BarsModel, type BarsRow, type BarsValueField } from './model.ts';
 import { collectVisibleBarsIcons, drawFamilyBars, easeBarFraction, hitFamilyBars, orderedBarGeometry, type BarsEasedRow, type BarsGlideOffset } from './painter.ts';
 import { hitPickList, pickAudit, pickedKey, pickNav, pickTooltip } from './pickList.ts';
@@ -72,8 +72,6 @@ function isMeasuredField(field: BarsValueField | undefined): boolean {
 
 function rowFractions(row: BarsDataRow, form: BarsModel['form'], layout: BarsLayout): BarsEasedRow {
   const scaleMax = Math.max(1e-6, layout.scaleMax);
-  const scaleLeft = Math.max(1e-6, layout.scaleLeftMax);
-  const scaleRight = Math.max(1e-6, layout.scaleRightMax);
   const out: {
     numericFrac?: number;
     leftFrac?: number;
@@ -95,19 +93,17 @@ function rowFractions(row: BarsDataRow, form: BarsModel['form'], layout: BarsLay
     }
   } else if (form === 'two-sided' && layout.twoSidedLayout === 'split-sides') {
     if (isMeasuredField(row.value) && row.numeric !== undefined && row.numeric !== null) {
-      out.numericFrac = row.numeric / scaleLeft;
+      out.numericFrac = row.numeric / twoSidedBarScale(layout, 'left');
     }
     if (row.rightSide && isMeasuredField(row.rightSide.value) && row.rightSide.numeric !== undefined && row.rightSide.numeric !== null) {
-      out.rightSideFrac = row.rightSide.numeric / scaleRight;
+      out.rightSideFrac = row.rightSide.numeric / twoSidedBarScale(layout, 'right');
     }
   } else if (form === 'two-sided') {
-    const leftScale = layout.twoSidedLayout === 'stacked-pair' ? scaleMax : scaleLeft;
-    const rightScale = layout.twoSidedLayout === 'stacked-pair' ? scaleMax : scaleRight;
     if (row.left && isMeasuredField(row.left.value) && row.left.numeric !== undefined && row.left.numeric !== null) {
-      out.leftFrac = row.left.numeric / leftScale;
+      out.leftFrac = row.left.numeric / twoSidedBarScale(layout, 'left');
     }
     if (row.right && isMeasuredField(row.right.value) && row.right.numeric !== undefined && row.right.numeric !== null) {
-      out.rightFrac = row.right.numeric / rightScale;
+      out.rightFrac = row.right.numeric / twoSidedBarScale(layout, 'right');
     }
   } else {
     if (isMeasuredField(row.value) && row.numeric !== undefined && row.numeric !== null) {
@@ -213,8 +209,13 @@ function compatibleSegments(first: NonNullable<BarsDataRow['segments']>, second:
   });
 }
 
+function samePickList(first: BarsModel['pickList'], second: BarsModel['pickList']): boolean {
+  return JSON.stringify(first) === JSON.stringify(second);
+}
+
 function matchingRows(first: BarsModel, second: BarsModel, diagnostic?: MotionSampleDiagnostic): readonly BarsRow[] | null {
   if (first === second) return second.rows;
+  if (!samePickList(first.pickList, second.pickList)) return null;
   if (first.showAxis !== second.showAxis || first.rowHeight !== second.rowHeight || first.barHeight !== second.barHeight
     || first.caption !== second.caption || first.scaleUnit !== second.scaleUnit || !sameFormat(first.scaleFormat, second.scaleFormat)
     || first.leftHeader !== second.leftHeader || first.rightHeader !== second.rightHeader || first.readoutHeader !== second.readoutHeader) return null;
@@ -389,6 +390,66 @@ function shareMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLa
   return changed ? { ...frame, playbackValues } : false;
 }
 
+function compatibleSideReading(
+  first: BarsValueField | undefined, second: BarsValueField | undefined,
+  from: number | null | undefined, to: number | null | undefined,
+): boolean {
+  if (!first || !second) return first === second;
+  if (!Number.isFinite(from) || !Number.isFinite(to) || !sameFormat(first.format, second.format)) return false;
+  const a = first.value, b = second.value;
+  return (a.kind === 'known' || a.kind === 'zero') && (b.kind === 'known' || b.kind === 'zero')
+    && first.recordedSign === second.recordedSign
+    && typeof a.value !== 'string' && typeof b.value !== 'string' && (a.value < 0) === (b.value < 0);
+}
+
+function compatibleSide(first: BarsDataRow['left'], second: BarsDataRow['left']): boolean {
+  return first?.color === second?.color
+    && compatibleSideReading(first?.value, second?.value, first?.numeric, second?.numeric);
+}
+
+function twoSidedMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLayout: () => BarsLayout, diagnostic?: MotionSampleDiagnostic): BarsFrame | false | null {
+  const current = frame.model;
+  const endpoints = matchingRows(current, next, diagnostic);
+  if (!endpoints) return null;
+  const start = frame.layout;
+  const endLayout = nextLayout();
+  if (start.twoSidedLayout !== endLayout.twoSidedLayout
+    || start.plotLeft !== endLayout.plotLeft || start.plotRight !== endLayout.plotRight
+    || start.centerX !== endLayout.centerX || start.rightPlotLeft !== endLayout.rightPlotLeft
+    || start.rightPlotRight !== endLayout.rightPlotRight || start.showReadout !== endLayout.showReadout) return null;
+  const playbackValues = new Map<string, BarsEasedRow>();
+  let changed = false;
+  const blendWidth = (side: 'left' | 'right', first: number | null | undefined, last: number | null | undefined) => {
+    const from = twoSidedBarWidth(start, side, first);
+    const to = twoSidedBarWidth(endLayout, side, last);
+    changed ||= from !== to;
+    return from + (to - from) * fraction;
+  };
+  for (const [i, row] of current.rows.entries()) {
+    if (row.kind !== 'data') continue;
+    const end = endpoints[i]!;
+    if (end.kind !== 'data' || row.color !== end.color) return null;
+    if (start.twoSidedLayout === 'split-sides') {
+      const right = row.rightSide, nextRight = end.rightSide;
+      if (!compatibleSideReading(row.value, end.value, row.numeric, end.numeric)
+        || !compatibleSide(right, nextRight) || right?.key !== nextRight?.key || right?.subject !== nextRight?.subject
+        || right?.label.kind !== nextRight?.label.kind || barsLabelText(right?.label) !== barsLabelText(nextRight?.label)
+        || right?.media?.kind !== nextRight?.media?.kind) return null;
+      playbackValues.set(row.key, {
+        numericWidth: row.value ? blendWidth('left', row.numeric, end.numeric) : undefined,
+        rightSideWidth: right ? blendWidth('right', right.numeric, nextRight?.numeric) : undefined,
+      });
+    } else {
+      if (!compatibleSide(row.left, end.left) || !compatibleSide(row.right, end.right)) return null;
+      playbackValues.set(row.key, {
+        leftWidth: row.left ? blendWidth('left', row.left.numeric, end.left?.numeric) : undefined,
+        rightWidth: row.right ? blendWidth('right', row.right.numeric, end.right?.numeric) : undefined,
+      });
+    }
+  }
+  return changed ? { ...frame, playbackValues } : false;
+}
+
 export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
   family: 'bars',
   boundary(model, hour) {
@@ -402,7 +463,8 @@ export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
     unavailable: model => model.emptyKind === 'unavailable',
     frame: (frame, next, fraction, nextLayout, form, diagnostic) => form === 'share'
       ? shareMotion(frame, next, fraction, nextLayout, diagnostic)
-      : orderedMotion(frame, next, fraction, nextLayout, form, diagnostic),
+      : form === 'two-sided' ? twoSidedMotion(frame, next, fraction, nextLayout, diagnostic)
+        : orderedMotion(frame, next, fraction, nextLayout, form, diagnostic),
   },
   status: model => (model.rows.length > 0 || model.empty !== undefined ? 'picture' : 'scene'),
   view: [],
