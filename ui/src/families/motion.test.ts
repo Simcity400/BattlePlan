@@ -1184,6 +1184,32 @@ describe('Ordered bar playback', () => {
     assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '100'));
   }));
 
+  it('dates a late bar, its hover, accessible mirror and exact audit at the proven hour', async () => {
+    const paint = (hour: number, speed: number) => {
+      let entry: Presented<TestBitmap>['entries'][number] | undefined;
+      return withLane(async f => {
+        f.record(100, { value: 100, renames: [102, 103] });
+        f.record(102);
+        f.clock(hour, speed);
+        await f.request(hour, speed);
+        entry = f.presented.at(-1)?.entries[0];
+        assert.ok(entry);
+        await f.request(hour, speed, 1, true);
+        f.tick(0);
+        f.lane.pointer(1, 0, topRowPoint(entry.fields.nav), entry.id);
+        assert.deepEqual(f.hits, ['row:GER']);
+      }).then(() => entry!);
+    };
+    const exact = await paint(102, 0);
+    const late = await paint(106, 1);
+    assert.deepEqual([late.lo, late.c], [102, 102]);
+    const tooltip = late.fields.tooltip as { text: { hour: number } };
+    assert.equal(tooltip.text.hour, 102);
+    assert.match(JSON.stringify(late.fields.mirror), /Renamed 1/);
+    assert.deepEqual(late.fields.mirror, exact.fields.mirror);
+    assert.deepEqual(late.fields.audit, exact.fields.audit);
+  });
+
   it('leaves target bars without a playback guarantee on the exact page path', async () => withLane(async f => {
     f.bind(1, 1, false, true);
     f.record(100, { value: 100, target: true });
@@ -1396,6 +1422,7 @@ describe('Ordered bar playback', () => {
       }));
       f.record(103, { value: 300 });
       await f.request(100);
+      const first = f.presented.at(-1)!.entries[0]!;
       const start = f.barWidth();
       for (const [position, unavailable] of [[100.5, false], [101.5, true], [102.5, false]] as const) {
         f.canvas.clearOps();
@@ -1406,6 +1433,9 @@ describe('Ordered bar playback', () => {
         if (unavailable) assert.equal(f.served.at(-1)?.motionDiagnostics?.recorded, 1);
         else assert.equal(f.barWidth(), start);
       }
+      await f.request(102, 1, 1, [first]);
+      const latest = f.presented.at(-1)!.entries[0]!;
+      assert.deepEqual([latest.h, latest.c, latest.playbackUnavailable], [100, 100, undefined]);
       f.clock(103.5, 1);
       f.tick(0);
       assert.equal(f.barWidth(), start * 3);

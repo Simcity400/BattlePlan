@@ -263,21 +263,31 @@ test('playing past its confirmed hour, a time-dependent widget shows its newest 
 });
 
 test('playing installs the newest proven picture when its coverage is behind the clock', async () => {
+  const paintedHours: number[] = [];
   const probe: LaneView = {
-    next: (_scene, hour) => hour + 1,
+    next: () => 13,
     paint: ({ hour, pictures }): Painted => {
-      const through = pictures[0]!.c;
-      if (hour > through) return { surfaces: [], fields: {}, motion: false, waiting: true };
-      return { surfaces: [], fields: { first: { value: pictures[0]!.h, content: String(pictures[0]!.h) } }, motion: false };
+      paintedHours.push(hour);
+      if (hour !== pictures[0]!.c) return { surfaces: [], fields: {}, motion: false, waiting: true };
+      return { surfaces: [], fields: { first: { value: hour, content: String(hour) } }, motion: false };
     },
   };
   const { page, lane, mount, step } = rig({ probe });
   mount(1, [{ id: 3, channel: 'panel' }], 'probe');
   lane.bindRoute(3, ROUTE, NATIVE);
-  lane.receive('panels', panels([{ id: 3, hour: 10, kind: 'data', stepped: true, data: { hour: 10 } }]));
+  lane.receive('panels', panels([{ id: 3, hour: 10, kind: 'data', stepped: true, data: {} }, { id: 3, hour: 12, kind: 'stands' }]));
   await step(20, { playing: true, speed: 1440, step: 24 });
-  assert.equal(page.view(1).mode, 'picture');
-  assert.equal(page.view(1).fields?.first, 10);
+  assert.deepEqual([page.view(1).mode, page.view(1).through, page.view(1).fields?.first, paintedHours.at(-1)], ['picture', 12, 12, 12]);
+});
+
+test('a late picture exposes its proven interval to consumers even when its delivery window is open', async () => {
+  const { page, lane, mount, step, presented } = rig();
+  mount(1, [{ id: 3, channel: 'panel' }]);
+  lane.bindRoute(3, ROUTE, NATIVE);
+  lane.receive('panels', panels([{ id: 3, hour: 10, kind: 'data', data: {} }]));
+  await step(20, { playing: true, speed: 1440, step: 24 });
+  assert.equal(presented.flatMap(reply => reply.entries).at(-1)?.hi, Infinity);
+  assert.deepEqual(page.view(1).validInterval, [10, 10]);
 });
 
 test('a statically dated time chart repaints at the newest hour its supply covers while playing, though its next change lies past that hour', async () => {
@@ -393,6 +403,48 @@ test('addendum 3: a widget of two subscriptions installs their join, or waits wh
   await step(29);
   assert.equal(page.view(2).mode, 'picture', 'and installs once the clock reaches the hour that read answered');
   assert.deepEqual([page.view(2).h, page.view(2).through], [28, 28], 'the picture claims only the hours both its static read and its followed stream prove');
+});
+
+test('disjoint playback readings use the latest shared proof', async () => {
+  const { page, lane, mount, step } = rig();
+  mount(1, [{ id: 5, channel: 'panel' }, { id: 7, channel: 'panel' }]);
+  for (const id of [5, 7]) lane.bindRoute(id, ROUTE, NATIVE);
+  lane.receive('panels', panels([
+    { id: 5, hour: 28, kind: 'data', data: { shape: 'shared' } },
+    { id: 5, hour: 34, kind: 'stands' },
+    { id: 5, hour: 35, kind: 'data', data: { shape: 'ahead' } },
+    { id: 7, hour: 30, kind: 'data', data: {} },
+  ]));
+  await step(40, { playing: true, speed: 1440, step: 24 });
+  const view = page.view(1);
+  assert.deepEqual([view.mode, view.through, (view.fields?.['model:5'] as { structure: string } | undefined)?.structure], ['picture', 30, 'shared']);
+});
+
+test('a newer stop, refusal or not-recorded reading cuts a disjoint playback join', async () => {
+  for (const kind of ['stopped', 'refused', 'notRecorded'] as const) {
+    const { page, lane, mount, step } = rig();
+    mount(1, [{ id: 5, channel: kind === 'notRecorded' ? 'followed' : 'panel' }, { id: 7, channel: 'panel' }]);
+    for (const id of [5, 7]) lane.bindRoute(id, ROUTE, NATIVE);
+    lane.receive('panels', panels([{ id: 7, hour: 30, kind: 'data', data: {} }]));
+    if (kind === 'notRecorded') lane.receive('follow', message(30, [{ id: 5, answer: rows([1n], [1n]) }], false, NATIVE));
+    else lane.receive('panels', panels([{ id: 5, hour: 30, kind: 'data', data: {} }]));
+    await step(30, { playing: true, speed: 1440, step: 24 });
+    assert.equal(page.view(1).mode, 'picture');
+    const reason = `Cut at hour 35 (${kind})`;
+    if (kind === 'notRecorded') lane.receive('follow', message(35, [{ id: 5, answer: { notRecorded: reason } }], false, NATIVE));
+    else lane.receive('panels', panels([{ id: 5, hour: 35, kind, text: reason }]));
+    await step(40);
+    const view = page.view(1);
+    assert.deepEqual([view.mode, view.through, view.reason], [kind === 'stopped' ? 'failed' : 'refused', 35, reason]);
+    const open = { id: 5, hour: 41, kind: 'data', data: {} } satisfies PanelRow;
+    if (kind === 'notRecorded') lane.receive('follow', message(41, [{ id: 5, answer: rows([1n], [2n]) }], false, NATIVE));
+    else lane.receive('panels', panels([open]));
+    await step(41);
+    assert.equal(page.view(1).reason, reason, 'one resumed component cannot replace the cut with an older picture');
+    lane.receive('panels', panels([{ ...open, id: 7 }]));
+    await step(42);
+    assert.deepEqual([page.view(1).mode, page.view(1).through], ['picture', 41]);
+  }
 });
 
 test('R3-S2: a finite static proof is never left open to a later confirmation, on the followed or the panel channel', async () => {

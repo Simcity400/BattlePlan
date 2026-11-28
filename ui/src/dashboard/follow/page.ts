@@ -592,6 +592,7 @@ export class Page<B extends Bitmap = Bitmap> {
     if (shown && shown.binding === entry.binding && entry.id < shown.id) return 'superseded';
     if (at < entry.lo) return 'early';
     const c = this.effectiveC(widget, entry);
+    if (this.playing && entry.playbackUnavailable && at > Math.min(c, entry.hi)) return 'uncovered';
     if (at > entry.hi && (!this.playing || (shown && shown.binding === entry.binding && shown.lo >= entry.lo))) return 'superseded';
     if (!shown && Object.values(entry.fields).some(value => value === SAME)) return 'kept content';
     if (entry.mode === 'refused' && !this.playing && shown && at > c && !sameContent(entry.content, widget.content)) return 'uncovered';
@@ -722,7 +723,7 @@ export class Page<B extends Bitmap = Bitmap> {
     if (!shown) return { mode: widget.status, reason: widget.reason, ...(widget.waiting && widget.status === 'reading' ? { waiting: true as const } : {}), ...(widget.failureOrigin ? { failureOrigin: widget.failureOrigin } : {}), ...(widget.owner !== undefined ? { owner: widget.owner } : {}), target: at, binding: widget.binding, dim: false, tooltip: null };
     const tip = shown.fields.tooltip as { key: string; text: unknown } | undefined;
     const until = Math.min(shown.c, shown.hi), expired = !this.playing && at > until;
-    return { mode: shown.mode, reason: shown.reason, ...(shown.failureOrigin ? { failureOrigin: shown.failureOrigin } : {}), id: shown.id, ...(widget.owner !== undefined ? { owner: widget.owner } : {}), ...(shown.owner !== undefined ? { installedOwner: shown.owner } : {}), binding: widget.binding, installedBinding: shown.binding, gen: shown.gen, validInterval: [shown.lo, shown.hi] as const, ...(shown.viewport ? { viewport: shown.viewport } : {}), h: shown.h, through: Math.min(at, until), painted: Math.min(Math.max(shown.h, shown.lo), at, until), structure: shown.structure ?? structureOf(widget.content, shown.fields), target: at,
+    return { mode: shown.mode, reason: shown.reason, ...(shown.failureOrigin ? { failureOrigin: shown.failureOrigin } : {}), id: shown.id, ...(widget.owner !== undefined ? { owner: widget.owner } : {}), ...(shown.owner !== undefined ? { installedOwner: shown.owner } : {}), binding: widget.binding, installedBinding: shown.binding, gen: shown.gen, validInterval: [shown.lo, until] as const, ...(shown.viewport ? { viewport: shown.viewport } : {}), h: shown.h, through: Math.min(at, until), painted: Math.min(Math.max(shown.h, shown.lo), at, until), structure: shown.structure ?? structureOf(widget.content, shown.fields), target: at,
       dim: expired || shown.binding !== widget.binding, expired, fields: shown.fields,
       tooltip: tip && widget.inspect !== null && tip.key === widget.inspect ? tip.text : null };
   }

@@ -1,5 +1,5 @@
 import { positionAt, type MotionClock, type MotionDiagnostics, type MotionSampleDiagnostic, type MotionSkip } from '../families/motion.ts';
-import { Facts, changeWindow, followsChannel, joinComponents, samePicture, type Channel, type PanelRecord, type Picture, type Window } from '../dashboard/follow/facts.ts';
+import { Facts, changeWindow, followsChannel, joinComponents, samePicture, type Channel, type Component, type PanelRecord, type Picture, type Window } from '../dashboard/follow/facts.ts';
 import { MAX_EARLY, SAME, type Ack, type Bitmap, type Entry, type FailureOrigin, type FrameRequest, type Refusal } from '../dashboard/follow/page.ts';
 import { parseAnswer, parseDatedPanelRecord, parseFollowedFrame, type FollowedAnswer } from '../dashboard/follow/message.ts';
 import { patchAnswer } from '../dashboard/follow/tables.ts';
@@ -257,6 +257,7 @@ interface Sent {
   staged?: true;
   metadataOnly?: true;
   playbackUnavailable?: true;
+  cut?: true;
 }
 
 interface Supplied { stamp: number | undefined; statics: Readonly<Record<string, unknown>> | null; identity: { readonly id: number; readonly snapshot: unknown } | null }
@@ -356,7 +357,7 @@ const CELL = 0x8000_0000;
 const LOST = 'Answers that arrived before this reading was registered overflowed the early buffer and were lost';
 const EARLY_OVERFLOW = 'Early packets for a future seek overflowed the lane buffer and were lost';
 
-type Selected = { pictures: Picture<Value>[]; window: Window; h: number; c: number };
+type Selected = { pictures: Picture<Value>[]; window: Window; h: number; c: number; lateJoin?: true; cut?: { mode: 'failed' | 'refused'; reason: string } };
 
 const now = () => performance.now();
 
@@ -2213,6 +2214,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
   private recordedPlayback(widget: Widget, hour: number, renderer: PlaybackRenderer): PlaybackPicture | null {
     let picture = this.playbackPicture(widget, hour);
     while (picture && !picture.proven) {
+      if (widget.subs.length > 1 && this.latestPlaybackCut(widget, hour, picture.hour)) return null;
       const start = renderer.unavailableFrom(picture);
       if (start === undefined) {
         const proven = this.playbackPicture(widget, picture.through);
@@ -2452,6 +2454,11 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       const current = owner.sent.binding === widget.binding.generation;
       if (stillDated && current && (!widget.installed || widget.installed.id < owner.sent.id)) {
         widget.installed = owner.sent;
+        if (owner.sent.cut && widget.shown?.id === ack.id && (this.directPainted.get(widget.id) ?? -Infinity) <= ack.id
+          && !this.ownsPlayback(widget, this.pageSeek, playing)) {
+          const target = this.playbackTarget(widget.id);
+          if (target) this.clearDirectSlot(target.shared?.lane ?? null, target.shared?.slot, target.shared ? undefined : this.activeWorkerCanvas(widget.id));
+        }
         if (owner.sent.staged && sameOwner && widget.withdrawn === null) {
           const valid = staged && !stagedSeekChanged && !this.seekSuperseded(owner.sent.seek);
           if (valid && playing && !this.ownsPlayback(widget, this.pageSeek, playing) && staged.playback
@@ -2772,7 +2779,35 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     }
   }
 
-  private select(widget: Widget, target: number): Selected | null {
+  private latestPlaybackCut(widget: Widget, target: number, after: number) {
+    let cut: { index: number; picture: Picture<Value> } | undefined;
+    for (let index = 0; index < widget.subs.length; index++) {
+      const picture = this.facts.select(widget.subs[index]!, target, candidate => candidate.h > after && !isRecordedReading(candidate));
+      if (picture && (!cut || picture.h > cut.picture.h || (picture.h === cut.picture.h && stopOf(picture) !== null))) cut = { index, picture };
+    }
+    return cut;
+  }
+
+  private selectDisjointPlayback(widget: Widget, target: number, components: readonly Component<Value>[]): Selected | null {
+    let through = Infinity, until = Infinity;
+    for (const { picture, window } of components) {
+      through = Math.min(through, picture.c);
+      until = Math.min(until, window[1]);
+    }
+    const common = this.playbackPicture(widget, through);
+    const cut = this.latestPlaybackCut(widget, target, Math.max(common?.hour ?? -Infinity, (widget.binding.dated?.h ?? -Infinity) - 1));
+    if (cut) {
+      const stop = stopOf(cut.picture);
+      const pictures = components.map(({ picture }, index) => index === cut.index ? cut.picture : picture);
+      return { pictures, h: cut.picture.h, c: cut.picture.c, window: [cut.picture.h, until],
+        cut: { mode: stop === null ? 'refused' : 'failed', reason: stop ?? refusalOf(cut.picture)! } };
+    }
+    if (!common) return null;
+    const proven = this.select(widget, common.hour);
+    return proven && { ...proven, window: [common.hour, until], lateJoin: true };
+  }
+
+  private select(widget: Widget, target: number, playing = false): Selected | null {
     const pictures: Picture<Value>[] = [];
     let joined: { h: number; c: number; window: Window } | null;
     if (!widget.subs.length) {
@@ -2780,7 +2815,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       if (!dated || target < dated.h) return null;
       joined = { h: dated.h, c: dated.c, window: [dated.h, Infinity] };
     } else {
-      const components: { picture: Picture<Value>; window: Window }[] = [];
+      const components: Component<Value>[] = [];
       for (const id of widget.subs) {
         if (this.failedSubs.has(id)) return null;
         const sub = this.subs.get(id);
@@ -2794,6 +2829,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       }
       joined = joinComponents(components);
       const dated = widget.binding.dated;
+      if (!joined && playing && (!dated || target >= dated.h)) return this.selectDisjointPlayback(widget, target, components);
       if (joined && dated) {
         const lo = Math.max(joined.window[0], dated.h);
         const c = Math.min(joined.c, dated.c);
@@ -2813,8 +2849,15 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     return { pictures, window, h: joined.h, c: joined.c };
   }
 
+  private selectPlaying(widget: Widget, target: number): Selected | null {
+    const selected = this.select(widget, target, true);
+    if (!selected || selected.cut || selected.lateJoin || !widget.subs.length || selected.c >= target) return selected;
+    const proven = this.select(widget, selected.c);
+    return proven && proven.c >= selected.c ? { ...proven, window: [proven.window[0], selected.window[1]] } : selected;
+  }
+
   private isOpenFollowed(widget: Widget, selected: Selected): boolean {
-    if (!widget.subs.length || selected.window[1] !== Infinity || this.host.views(widget.view).next) return false;
+    if (selected.cut || selected.lateJoin || !widget.subs.length || selected.window[1] !== Infinity || this.host.views(widget.view).next) return false;
     if (widget.binding.dated && Number.isFinite(widget.binding.dated.c)) return false;
     const route = this.routeOf(widget);
     if (route === null) return false;
@@ -2829,7 +2872,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
   }
 
   private isOpenPanel(widget: Widget, selected: Selected): boolean {
-    if (!widget.subs.length || selected.window[1] !== Infinity || this.host.views(widget.view).next) return false;
+    if (selected.cut || selected.lateJoin || !widget.subs.length || selected.window[1] !== Infinity || this.host.views(widget.view).next) return false;
     if (widget.binding.dated && Number.isFinite(widget.binding.dated.c)) return false;
     const route = this.routeOf(widget);
     if (route === null) return false;
@@ -2844,7 +2887,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
   }
 
   private matches(sent: Sent | null, selected: Selected, target: number, binding: number, supply: number, inspect: string | null, route: number | null, seek: number) {
-    if (!sent || (sent.ephemeral && sent.seek !== seek) || sent.binding !== binding || sent.supply !== supply || sent.inspect !== inspect || sent.pictures.length !== selected.pictures.length) return false;
+    if (!sent || Boolean(sent.cut) !== Boolean(selected.cut) || (sent.ephemeral && sent.seek !== seek) || sent.binding !== binding || sent.supply !== supply || sent.inspect !== inspect || sent.pictures.length !== selected.pictures.length) return false;
     const confirmed = sent.open === 'followed' && route !== null
       ? Math.max(sent.c, this.routeConfirmedFollowed.get(route) ?? -Infinity)
       : sent.open === 'panel' && route !== null
@@ -2855,7 +2898,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
   }
 
   private canRedate(sent: Sent | null, selected: Selected, binding: number, supply: number, inspect: string | null, seek: number) {
-    return !!sent && (!sent.ephemeral || sent.seek === seek) && sent.binding === binding && sent.supply === supply && sent.inspect === inspect
+    return !!sent && !sent.cut && !selected.cut && (!sent.ephemeral || sent.seek === seek) && sent.binding === binding && sent.supply === supply && sent.inspect === inspect
       && sent.pictures.length === selected.pictures.length
       && sent.pictures.every((picture, at) => samePicture(picture, selected.pictures[at]))
       && sent.lo === selected.window[0]
@@ -2958,20 +3001,8 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       const key = inspect.get(widget.id) ?? null, target = pause ? this.targetOf(widget, request.now) : this.requestHourFor(widget, request);
       const refresh = widget.playback !== undefined && widget.motion;
       const route = this.routeOf(widget);
-      let selected = this.select(widget, target);
-      if (selected && widget.subs.length && request.speed > 0 && selected.c < target) {
-        const through = selected.c;
-        const cut = widget.subs.some(id => {
-          const latest = this.facts.select(id, target);
-          return latest !== null && latest.h > through && !isRecordedReading(latest);
-        });
-        if (!cut) {
-          const window = selected.window;
-          const proven = this.select(widget, through);
-          if (proven) selected = { ...proven, window: [proven.window[0], window[1]] };
-        }
-      }
-      if (selected && target > selected.c && widget.playback && this.ownsPlayback(widget, request.seek, request.speed > 0)) {
+      let selected = request.speed > 0 ? this.selectPlaying(widget, target) : this.select(widget, target);
+      if (selected && !selected.cut && target > selected.c && widget.playback && this.ownsPlayback(widget, request.seek, request.speed > 0)) {
         const { renderer } = widget.playback;
         const expired = { pictures: selected.pictures, from: selected.h, hour: selected.c, through: selected.c, proven: false };
         if (selected.pictures.some(part => refusalOf(part) !== null) || renderer.unavailableFrom(expired) !== undefined) {
@@ -3108,9 +3139,9 @@ export class Lane<B extends { readonly width: number; close(): void }> {
         let drewDirect = false;
         let handoverMetadata: Painted | undefined;
         const actual = this.targetOf(widget, request.now);
-        if (restorePlayback && (activeSelected.window[0] > actual || (request.speed > 0 && view.playbackEligible?.(widget.id, widget.model)))) {
-          const atNow = target === actual ? selected : this.select(widget, actual);
-          const visible = atNow && !this.willPageRefuseDirect(widget, atNow, actual, request) ? atNow : undefined;
+        if (!activeSelected.cut && restorePlayback && (activeSelected.window[0] > actual || (request.speed > 0 && view.playbackEligible?.(widget.id, widget.model)))) {
+          const atNow = target === actual ? selected : request.speed > 0 ? this.selectPlaying(widget, actual) : this.select(widget, actual);
+          const visible = atNow && !atNow.cut && !this.willPageRefuseDirect(widget, atNow, actual, request) ? atNow : undefined;
           const settled = this.settleKept(widget, request, start, visible);
           playbackOwnsPixels = this.ownsPlayback(widget, request.seek, request.speed > 0);
           if (playbackOwnsPixels) {
@@ -3123,6 +3154,11 @@ export class Lane<B extends { readonly width: number; close(): void }> {
         }
         for (let pass = 0; pass < 4; pass++) {
           try {
+            if (activeSelected.cut) {
+              ({ mode, reason } = activeSelected.cut);
+              if (mode === 'failed') failureOrigin = 'stream';
+              break;
+            }
             const stops = activeSelected.pictures.map(stopOf).filter(stop => stop !== null);
             const refusals = activeSelected.pictures.map(refusalOf);
             if (stops.length) {
@@ -3170,6 +3206,10 @@ export class Lane<B extends { readonly width: number; close(): void }> {
               }
               unpresentedDirect.delete(widget.id);
               continue serveWidgets;
+            }
+            if (painted.waiting && expired && pass < 3 && activeSelected.window[0] < activeSelected.c && activeSelected.pictures.every(isRecordedReading)) {
+              activeSelected = { ...activeSelected, window: [activeSelected.c, activeSelected.window[1]] };
+              continue;
             }
             if (pause === 'only') {
               if (painted.repainted) {
@@ -3222,7 +3262,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
           if (redate) pushRedated(redate);
           continue;
         }
-        if (!staged && !playbackOwnsPixels) {
+        if (!staged && !playbackOwnsPixels && !activeSelected.cut) {
           if (mode === 'picture' && !painted.waiting && (!pause || painted.repainted)) {
             this.completePlaybackDraw(widget, request, painted.playback);
           } else if (restorePlayback || pause) {
@@ -3462,7 +3502,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     const sent: Sent = { id, ...(widget.binding.owner !== undefined ? { owner: widget.binding.owner } : {}), request: this.pageRequests, seek, ephemeral: painted.ephemeral === true, pictures: selected.pictures, h: selected.h, c: selected.c, lo: selected.window[0], hi: selected.window[1],
       binding: widget.binding.generation, contents, fieldKeys, surfaceCount: painted.surfaces.length, mode, reason, open, ...(viewport ? { viewport } : {}), inspect: widget.inspect, hit: painted.hit, supply: widget.supply,
       model: widget.model, bindingSnapshot: widget.binding, subsSnapshot: widget.subs.map(id => this.subs.get(id)!), ...(staged ? { staged: true } : {}), ...(metadataOnly ? { metadataOnly: true } : {}),
-      ...(painted.playbackUnavailable ? { playbackUnavailable: true } : {}), ...(painted.layoutHeld ? { layoutHeld: true } : {}) };
+      ...(selected.cut ? { cut: true } : {}), ...(painted.playbackUnavailable ? { playbackUnavailable: true } : {}), ...(painted.layoutHeld ? { layoutHeld: true } : {}) };
     widget.withdrawn = null;
     widget.sent = { ...contents };
     widget.inflight = sent;
