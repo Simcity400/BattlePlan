@@ -28,11 +28,17 @@ export interface ActiveResearchRowMeta {
   readonly definition: ResearchDefinitionText | null;
 }
 
-const LIVE_SCALE = 1_000_000_000n;
+function liveRatio(live: number): readonly [bigint, bigint] {
+  const [mantissa, exponent] = live.toExponential().split('e') as [string, string];
+  const [whole, fraction = ''] = mantissa.replace('-', '').split('.') as [string, string?];
+  const digits = BigInt(whole + fraction) * (mantissa.startsWith('-') ? -1n : 1n);
+  const power = fraction.length - Number(exponent);
+  return power >= 0 ? [digits, 10n ** BigInt(power)] : [digits * 10n ** BigInt(-power), 1n];
+}
 
 function shownProgress(progress: ResearchProgress | null, live: number | undefined) {
   if (!progress?.baseDaysRaw) return null;
-  if (live !== undefined && Number.isFinite(live) && live >= 0) return progressOf(BigInt(Math.round(live * Number(LIVE_SCALE))), LIVE_SCALE);
+  if (live !== undefined && Number.isFinite(live)) return progressOf(...liveRatio(live));
   return progressOf(BigInt(progress.progressRaw), BigInt(progress.baseDaysRaw));
 }
 
