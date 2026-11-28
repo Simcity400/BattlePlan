@@ -1,3 +1,4 @@
+import { liveKey } from '../../charts/live.ts';
 import { contentTitle } from '../../dashboard/contentTitles.ts';
 import { countryFromKey } from '../../dashboard/countryKey.ts';
 import { unavailableArt, NO_ART } from '../../families/art/types.ts';
@@ -27,11 +28,16 @@ export interface ActiveResearchRowMeta {
   readonly definition: ResearchDefinitionText | null;
 }
 
-function recordedProgress(progress: ResearchProgress | null) {
+const LIVE_SCALE = 1_000_000_000n;
+
+function shownProgress(progress: ResearchProgress | null, live: number | undefined) {
   if (!progress?.baseDaysRaw) return null;
-  const base = BigInt(progress.baseDaysRaw);
+  if (live !== undefined && Number.isFinite(live) && live >= 0) return progressOf(BigInt(Math.round(live * Number(LIVE_SCALE))), LIVE_SCALE);
+  return progressOf(BigInt(progress.progressRaw), BigInt(progress.baseDaysRaw));
+}
+
+function progressOf(done: bigint, base: bigint) {
   if (base <= 0n) return null;
-  const done = BigInt(progress.progressRaw);
   const percent = done * 100n;
   const distance = done > base ? (done - base) * 100n : percent < 0n ? -percent : percent;
   let decimals = 2;
@@ -132,6 +138,7 @@ export const activeResearchProjection: MeterProjection<ActiveResearchProjectionO
       return { hour: readView.hour, layout: 'rows', empty: null };
     }
     const reply = validateResearchSlots(raw);
+    const live = readView.live('main');
     const now = { ...reply, hour: readView.hour };
     const items = activeSlots(options.history.history, now);
     const unreadable = !!reply.missing && items.every(item => item.kind === 'unavailable');
@@ -182,7 +189,9 @@ export const activeResearchProjection: MeterProjection<ActiveResearchProjectionO
         continue;
       }
 
-      const numbers = slotNumbers(item.read, readView.hour);
+      const liveVal = live?.get(liveKey(String(item.slot.index), 'progress'));
+      const progressNum = typeof liveVal === 'number' ? liveVal : typeof liveVal === 'bigint' ? Number(liveVal) : undefined;
+      const numbers = slotNumbers(item.read, readView.hour, progressNum);
 
       if (item.read.state.details?.remainingDays != null) {
         const boundary = item.read.state.firstHour + nextDayAfter(readView.hour - item.read.state.firstHour);
@@ -218,7 +227,7 @@ export const activeResearchProjection: MeterProjection<ActiveResearchProjectionO
       const name = techNameOf(options.history, item.read, item.token);
       const folder = folderNameFor(options.history, item.token, item.databaseIndex);
       const artResult = readView.art({ kind: 'technology', token: item.token, databaseIndex: item.databaseIndex });
-      const progress = recordedProgress(item.read.progress);
+      const progress = shownProgress(item.read.progress, progressNum);
       const pctText = progress?.text;
       const daysText = numbers.left === null ? undefined : numbers.days;
       const opened = openedResearch(item);
