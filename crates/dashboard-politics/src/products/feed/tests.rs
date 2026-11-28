@@ -1342,19 +1342,24 @@ fn feed_tails_answer_one_occurrence_query_by_observation_cutoff_and_occurrence_d
     let finish = dashboard_base::products::Finish::new(&replay_source, &context, EventChoicesTail::CONTENT_DEPENDENT);
     REQUESTED_EVENT_LOCATORS.set(0);
     PRESENTED_CARDS.set(0);
-    for (hour, new_locators) in [(100, None), (101, None), (102, None), (104, None), (105, Some(1)), (106, None), (110, None), (100, None), (105, Some(3))] {
+    for (hour, new_locators, expected_presented) in [
+        (100, None, 1),
+        (101, None, 0),
+        (102, None, 1),
+        (104, None, 1),
+        (105, Some(1), 1),
+        (106, None, 0),
+        (110, None, 0),
+        (100, None, 1),
+        (105, Some(3), 3),
+    ] {
         let (stepped, reads) = replay_recording::cells::count_reads(|| (choice_exact.advance)(hour, hour == 100, &cancel, None));
         let followed = REQUESTED_EVENT_LOCATORS.replace(0);
         let presented = PRESENTED_CARDS.replace(0);
         let exact = finish.reply(|| EventChoicesTail::load(&replay_source, &cards(hour, None, selection("GER")), &context, &cancel)).unwrap();
         let rebuilt = REQUESTED_EVENT_LOCATORS.replace(0);
         assert_eq!(*stepped.value, Ok(serde_json::to_value(exact).unwrap()), "event-choices-tail stepped vs exact at {hour}");
-        if hour == 101 {
-            assert_eq!(presented, 0, "a quiet followed card page does not present cards");
-        }
-        if hour == 102 || hour == 105 {
-            assert_eq!(presented, 1, "a changed or newly admitted card is presented once");
-        }
+        assert_eq!(presented, expected_presented, "followed card presentations at {hour}");
         if let Some(new_locators) = new_locators {
             assert!(stepped.fresh, "the news event enters at 105");
             assert_eq!(rebuilt, 4, "the exact page requests all four event locators");
