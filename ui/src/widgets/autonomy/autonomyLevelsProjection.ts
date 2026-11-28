@@ -156,7 +156,7 @@ function row(
     name: subject.name,
     subtitle: levelName,
     flag: { tag: subject.tag, result: subject.flag },
-    bar: { kind: 'threshold', fraction: known ? Math.max(0, Math.min(1, item.progressMilli! / 100_000)) : null, ticks: [], ends: true, ...(fill ? { color: fill } : {}), height: 7 },
+    bar: { kind: 'threshold', fraction: known ? item.progressMilli! / 100_000 : null, ticks: [], ends: true, ...(fill ? { color: fill } : {}), height: 7 },
     ...(figure ? { figure } : { figureMissing: true, figureMissingLabel: 'Not recorded' }),
     ...(sparkline ? { sparkline } : {}),
     spoken: `${subject.name}, ${levelName}, ${figure ?? `not recorded: ${item.progressUnknown}`} within level`,
@@ -168,6 +168,7 @@ function row(
 export const autonomyLevelsProjection: MeterProjection<AutonomyLevelsOptions> = registerFamilyProjection({
   family: 'meters',
   kind: 'autonomy',
+  playbackForm: () => true,
   nextChange(readView, options): number {
     return filterNext(options.filter, readView.hour);
   },

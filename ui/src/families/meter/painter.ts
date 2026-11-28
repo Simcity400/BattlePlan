@@ -14,6 +14,8 @@ import {
   drawThresholdMeter,
   drawTrackBar,
   resolveKitTokens,
+  thresholdTickX,
+  trackBarFillWidth,
 } from '../../draw/kit.ts';
 import { resolveCachedArt, toArtSlotState } from '../art/adapters.ts';
 import type { LaneArtCache } from '../art/laneCache.ts';
@@ -38,8 +40,9 @@ export interface MeterHitRect {
   readonly height: number;
 }
 
-interface PlacedRowItem {
+export interface PlacedRowItem {
   readonly kind: 'row';
+  readonly section: string;
   readonly x: number;
   readonly y: number;
   readonly width: number;
@@ -106,6 +109,42 @@ export interface MeterLayout {
   readonly itemBands: ReadonlyMap<string, readonly [number, number]>;
 }
 
+export interface MeterBarGeometry {
+  readonly fillWidth: number;
+  readonly tickXs: readonly (number | null)[];
+}
+
+function columnReadoutWidth(block: PlacedRowItem): number {
+  const dailyW = block.secondaryWidth ?? 58;
+  return block.width < 420 ? 44 : Math.max(96, (block.figureWidth ?? 72) + (dailyW > 0 ? dailyW + 10 : 0));
+}
+
+const columnNameWidth = (width: number) => Math.max(84, Math.min(200, Math.round(width * 0.36)));
+const cipherPairWidth = (width: number) => width >= 500 ? Math.min(300, Math.round(width * 0.42)) : Math.min(170, Math.round(width * 0.48));
+
+export function meterBarBox(block: PlacedRowItem, mode: MeterModel['layout']): { x: number; width: number } {
+  const { x, width, row } = block;
+  if (mode === 'columns') {
+    const nameW = columnNameWidth(width);
+    return { x: x + nameW + 10, width: Math.max(40, width - nameW - columnReadoutWidth(block) - 20) };
+  }
+  if (mode === 'ciphers') {
+    const pairW = cipherPairWidth(width);
+    return { x: x + pairW + 10, width: Math.max(40, width - pairW - 44 - 20) };
+  }
+  const barWidth = row.bar.kind === 'none' && row.muted ? 0 : Math.max(60, Math.min(240, Math.round(width * 0.28)));
+  const rightX = x + width - (width >= 460 ? 98 : 0) - (row.figureMissing || row.figure !== undefined ? 54 : 0);
+  return { x: rightX - barWidth, width: barWidth };
+}
+
+export function meterBarGeometry(box: { readonly x: number; readonly width: number }, bar: MeterRow['bar']): MeterBarGeometry | null {
+  if (bar.kind === 'none' || bar.fraction === null) return null;
+  return {
+    fillWidth: trackBarFillWidth(box.width, bar.fraction),
+    tickXs: bar.kind === 'threshold' ? bar.ticks.map(tick => thresholdTickX(box.x, box.width, tick.at)) : [],
+  };
+}
+
 function measureWithFont(ctx: Canvas2D, font: string, text: string): number {
   ctx.font = font;
   return textWidth(ctx, text);
@@ -162,7 +201,7 @@ export function layoutMeterModel(
       });
       y += headH + 2;
       for (const row of section.rows ?? []) {
-        blocks.push({ kind: 'row', x, y, width: colW, height: rowH, row, figureWidth, secondaryWidth });
+        blocks.push({ kind: 'row', section: section.key, x, y, width: colW, height: rowH, row, figureWidth, secondaryWidth });
         hits.push({ key: row.key, x, y, width: colW, height: rowH });
         itemBands.set(row.key, [y, rowH]);
         y += rowH;
@@ -219,7 +258,7 @@ export function layoutMeterModel(
       if (section.rows) {
         const rowH = 23;
         for (const row of section.rows) {
-          blocks.push({ kind: 'row', x: PAD_X, y, width: innerW, height: rowH, row });
+          blocks.push({ kind: 'row', section: section.key, x: PAD_X, y, width: innerW, height: rowH, row });
           hits.push({ key: row.key, x: PAD_X, y, width: innerW, height: rowH });
           itemBands.set(row.key, [y, rowH]);
           y += rowH;
@@ -301,7 +340,7 @@ export function layoutMeterModel(
     });
     y += headH + 4;
     for (const row of section.rows ?? []) {
-      blocks.push({ kind: 'row', x: PAD_X, y, width: innerW, height: rowH, row });
+      blocks.push({ kind: 'row', section: section.key, x: PAD_X, y, width: innerW, height: rowH, row });
       hits.push({ key: row.key, x: PAD_X, y, width: innerW, height: rowH });
       itemBands.set(row.key, [y, rowH]);
       y += rowH;
@@ -375,6 +414,26 @@ function drawMeterEnds(ctx: Canvas2D, x: number, midY: number, width: number, he
   ctx.restore();
 }
 
+function drawMeterBar(ctx: Canvas2D, block: PlacedRowItem, mode: MeterModel['layout'], theme: FamilyTheme, moving?: MeterBarGeometry): void {
+  const { row, y, height } = block;
+  const bar = row.bar;
+  if (bar.kind === 'none') return;
+  const box = meterBarBox(block, mode);
+  const midY = y + height / 2;
+  const geometry = moving ?? meterBarGeometry(box, bar);
+  const color = resolveBarColor(bar.color, theme);
+  if (bar.kind === 'threshold') {
+    if (mode === 'ciphers') return;
+    const h = bar.height ?? 7;
+    drawThresholdMeter(ctx, box.x, midY, box.width, h, bar.fraction, bar.ticks, color, theme, geometry ?? undefined);
+    if (mode === 'rows' && bar.ends) drawMeterEnds(ctx, box.x, midY, box.width, h, theme);
+  } else {
+    const h = bar.height ?? (mode === 'ciphers' ? 8 : mode === 'columns' ? 7 : 6);
+    if (bar.fraction === null) drawHatchRect(ctx, box.x, Math.round(midY - h / 2), box.width, h, 3, theme);
+    else drawTrackBar(ctx, box.x, midY, box.width, h, bar.fraction, color, theme, geometry?.fillWidth);
+  }
+}
+
 function drawStandardMeterRow(
   ctx: Canvas2D,
   block: PlacedRowItem,
@@ -383,7 +442,7 @@ function drawStandardMeterRow(
   selectedKey: string | null,
   focusedKey: string | null,
   artCache: LaneArtCache | undefined,
-  easedFractions?: ReadonlyMap<string, number>,
+  moving?: MeterBarGeometry,
 ): void {
   const { x, y, width, height, row } = block;
   const midY = y + height / 2;
@@ -417,12 +476,8 @@ function drawStandardMeterRow(
 
   const showDays = width >= 460;
   const daysW = showDays ? 88 : 0;
-  const pctW = 44;
-  const barW = row.bar.kind === 'none' && row.muted
-    ? 0
-    : Math.max(60, Math.min(240, Math.round(width * 0.28)));
-  const rightReserved = (barW > 0 ? barW + 10 : 0) + (row.figure !== undefined || row.figureMissing ? pctW + 10 : 0) + (showDays ? daysW + 10 : 0);
-  const nameW = Math.max(60, x + width - cursorX - rightReserved);
+  const box = meterBarBox(block, 'rows');
+  const nameW = Math.max(60, box.x - cursorX - (box.width > 0 ? 10 : 0));
 
   const showSubtitle = width >= 440 && !!row.subtitle;
   if (showSubtitle) {
@@ -517,7 +572,6 @@ function drawStandardMeterRow(
     } else {
       drawHatchRect(ctx, rightX - 11, Math.round(midY - 5.5), 11, 11, 2, theme);
     }
-    rightX -= pctW + 10;
   } else if (row.figure !== undefined) {
     ctx.save();
     ctx.font = `${VALUE_WEIGHT} 12px ${theme.font}`;
@@ -526,35 +580,9 @@ function drawStandardMeterRow(
     ctx.textBaseline = 'middle';
     ctx.fillText(row.figure, rightX, midY);
     ctx.restore();
-    rightX -= pctW + 10;
   }
 
-  if (barW > 0) {
-    const barX = rightX - barW;
-    if (row.bar.kind === 'track') {
-      const h = row.bar.height ?? 6;
-      if (row.bar.fraction === null) {
-        drawHatchRect(ctx, barX, Math.round(midY - h / 2), barW, h, 3, theme);
-      } else {
-        const fraction = easedFractions?.get(row.key) ?? row.bar.fraction;
-        drawTrackBar(ctx, barX, midY, barW, h, fraction, resolveBarColor(row.bar.color, theme), theme);
-      }
-    } else if (row.bar.kind === 'threshold') {
-      const fraction = row.bar.fraction === null ? null : (easedFractions?.get(row.key) ?? row.bar.fraction);
-      drawThresholdMeter(
-        ctx,
-        barX,
-        midY,
-        barW,
-        row.bar.height ?? 7,
-        fraction,
-        row.bar.ticks,
-        resolveBarColor(row.bar.color, theme),
-        theme,
-      );
-      if (row.bar.ends) drawMeterEnds(ctx, barX, midY, barW, row.bar.height ?? 7, theme);
-    }
-  }
+  drawMeterBar(ctx, block, 'rows', theme, moving);
 
   drawRowHairline(ctx, x, x + width, y + height, theme);
 }
@@ -566,7 +594,7 @@ function drawColumnMeterRow(
   inspectedKey: string | null,
   selectedKey: string | null,
   focusedKey: string | null,
-  easedFractions?: ReadonlyMap<string, number>,
+  moving?: MeterBarGeometry,
 ): void {
   const { x, y, width, height, row } = block;
   const midY = y + height / 2;
@@ -576,10 +604,8 @@ function drawColumnMeterRow(
 
   const narrow = width < 420;
   const dailyW = block.secondaryWidth ?? 58;
-  const valW = narrow ? 44 : Math.max(96, (block.figureWidth ?? 72) + (dailyW > 0 ? dailyW + 10 : 0));
-  const nameW = Math.max(84, Math.min(200, Math.round(width * 0.36)));
-  const barX = x + nameW + 10;
-  const barW = Math.max(40, width - nameW - valW - 20);
+  const valW = columnReadoutWidth(block);
+  const nameW = columnNameWidth(width);
 
   if (!narrow && row.subtitle) {
     ctx.save();
@@ -601,34 +627,15 @@ function drawColumnMeterRow(
     });
   }
 
-  if (row.bar.kind === 'threshold') {
-    const fraction = row.bar.fraction === null ? null : (easedFractions?.get(row.key) ?? row.bar.fraction);
-    drawThresholdMeter(
-      ctx,
-      barX,
-      midY,
-      barW,
-      row.bar.height ?? 7,
-      fraction,
-      row.bar.ticks,
-      resolveBarColor(row.bar.color, theme),
-      theme,
-    );
-  } else if (row.bar.kind === 'track') {
-    const h = row.bar.height ?? 7;
-    if (row.bar.fraction === null) {
-      drawHatchRect(ctx, barX, Math.round(midY - h / 2), barW, h, 3, theme);
-    } else {
-      const fraction = easedFractions?.get(row.key) ?? row.bar.fraction;
-      drawTrackBar(ctx, barX, midY, barW, h, fraction, resolveBarColor(row.bar.color, theme), theme);
-    }
-  } else if (row.bar.dash) {
+  drawMeterBar(ctx, block, 'columns', theme, moving);
+  if (row.bar.kind === 'none' && row.bar.dash) {
+    const box = meterBarBox(block, 'columns');
     ctx.save();
     ctx.font = `400 12px ${theme.font}`;
     ctx.fillStyle = theme.muted;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('\u2014', barX + barW / 2, midY);
+    ctx.fillText('\u2014', box.x + box.width / 2, midY);
     ctx.restore();
   }
 
@@ -692,7 +699,7 @@ function drawCipherMeterRow(
   selectedKey: string | null,
   focusedKey: string | null,
   artCache: LaneArtCache | undefined,
-  easedFractions?: ReadonlyMap<string, number>,
+  moving?: MeterBarGeometry,
 ): void {
   const { x, y, width, height, row } = block;
   const midY = y + height / 2;
@@ -701,10 +708,7 @@ function drawCipherMeterRow(
   if (focusedKey === row.key) drawRowFocusRing(ctx, x - 4, y, width + 8, height, theme, 0);
 
   const wide = width >= 500;
-  const pairW = wide ? Math.min(300, Math.round(width * 0.42)) : Math.min(170, Math.round(width * 0.48));
-  const pctW = 44;
-  const barX = x + pairW + 10;
-  const barW = Math.max(40, width - pairW - pctW - 20);
+  const pairW = cipherPairWidth(width);
 
   if (row.pair) {
     const flagY = Math.round(midY - 6.5);
@@ -747,15 +751,7 @@ function drawCipherMeterRow(
     ctx.restore();
   }
 
-  if (row.bar.kind === 'track') {
-    const h = row.bar.height ?? 8;
-    if (row.bar.fraction === null) {
-      drawHatchRect(ctx, barX, Math.round(midY - h / 2), barW, h, 3, theme);
-    } else {
-      const fraction = easedFractions?.get(row.key) ?? row.bar.fraction;
-      drawTrackBar(ctx, barX, midY, barW, h, fraction, resolveBarColor(row.bar.color, theme), theme);
-    }
-  }
+  drawMeterBar(ctx, block, 'ciphers', theme, moving);
 
   const rightX = x + width;
   if (row.figureMissing) {
@@ -842,11 +838,11 @@ export interface DrawMeterInput {
   readonly selectedKey: string | null;
   readonly focusedKey: string | null;
   readonly artCache?: LaneArtCache;
-  readonly easedFractions?: ReadonlyMap<string, number>;
+  readonly playbackGeometry?: ReadonlyMap<string, MeterBarGeometry>;
 }
 
 export function drawMeterModel(ctx: Canvas2D, input: DrawMeterInput): void {
-  const { layout, width, height, scrollLeft, scrollTop, theme, inspectedKey, selectedKey, focusedKey, artCache, easedFractions } = input;
+  const { layout, width, height, scrollLeft, scrollTop, theme, inspectedKey, selectedKey, focusedKey, artCache, playbackGeometry } = input;
   ctx.save();
   ctx.fillStyle = theme.surface;
   ctx.fillRect(0, 0, width, height);
@@ -870,11 +866,11 @@ export function drawMeterModel(ctx: Canvas2D, input: DrawMeterInput): void {
     } else if (block.kind === 'chip-line') {
       drawChipLineBlock(ctx, block, theme, inspectedKey, selectedKey, focusedKey, artCache);
     } else if (layout.mode === 'columns') {
-      drawColumnMeterRow(ctx, block, theme, inspectedKey, selectedKey, focusedKey, easedFractions);
+      drawColumnMeterRow(ctx, block, theme, inspectedKey, selectedKey, focusedKey, playbackGeometry?.get(block.row.key));
     } else if (layout.mode === 'ciphers') {
-      drawCipherMeterRow(ctx, block, theme, inspectedKey, selectedKey, focusedKey, artCache, easedFractions);
+      drawCipherMeterRow(ctx, block, theme, inspectedKey, selectedKey, focusedKey, artCache, playbackGeometry?.get(block.row.key));
     } else {
-      drawStandardMeterRow(ctx, block, theme, inspectedKey, selectedKey, focusedKey, artCache, easedFractions);
+      drawStandardMeterRow(ctx, block, theme, inspectedKey, selectedKey, focusedKey, artCache, playbackGeometry?.get(block.row.key));
     }
   }
   ctx.restore();

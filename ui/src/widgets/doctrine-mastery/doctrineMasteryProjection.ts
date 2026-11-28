@@ -64,6 +64,7 @@ function readTrackNumbers(
 export const doctrineMasteryProjection: MeterProjection<DoctrineMasteryProjectionOptions> = registerFamilyProjection({
   family: 'meters',
   kind: 'doctrine-mastery',
+  playbackForm: () => true,
   project(readView, options): MeterModel {
     const refused = readView.refused('main');
     if (refused) return { hour: readView.hour, layout: 'columns', refused };
@@ -115,7 +116,7 @@ export const doctrineMasteryProjection: MeterProjection<DoctrineMasteryProjectio
         const ratio = trackRatio(item, numbers.mastery);
         const tName = trackName(item);
         const subTitle = item.sub !== null ? choiceName(item.sub, tName) : 'No subdoctrine chosen';
-        const ticks = trackMarks(item, false).map(mark => ({ at: mark.at, reached: mark.reached }));
+        const ticks = trackMarks(item, false).map(mark => ({ key: mark.id, at: mark.at, reached: mark.reached }));
         const totalSteps = item.rewards.length;
 
         let subtitle: string;
@@ -199,6 +200,7 @@ export const doctrineMasteryProjection: MeterProjection<DoctrineMasteryProjectio
         const missingMastery = item.sub !== null && numbers.mastery === null;
         rows.push({
           key,
+          readingKey: item.sub?.id ?? undefined,
           name: subTitle,
           subtitle,
           muted: item.sub === null,

@@ -9,6 +9,8 @@ import { defaultArtFrame, readyArt } from './art/types.ts';
 import { barsLane, type FamilyBarsBinding } from './bars/laneView.ts';
 import type { BarsModel } from './bars/model.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
+import { meterLane, type FamilyMeterBinding } from './meter/laneView.ts';
+import type { MeterModel } from './meter/model.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { registerFamilyProjection } from './registry.ts';
 import { knownValue } from './value.ts';
@@ -21,12 +23,12 @@ const theme: FamilyTheme = {
   hatchEdge: colours.border, font: 'Segoe UI, sans-serif', fontSize: { small: 11, body: 12 }, lineWidth: 1, hatchSpacing: 6,
 };
 
-function rig(kind: string, dpr: number, values = [30, 150]) {
+function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'meters' = 'bars') {
   let now = 1000;
   let serial = 0;
   let presented: Presented<ImageBitmap> | undefined;
   const queued: (() => void)[] = [];
-  const view = createLaneView(barsLane, () => {});
+  const view = family === 'meters' ? createLaneView(meterLane, () => {}) : createLaneView(barsLane, () => {});
   const lane = new Lane<ImageBitmap>({
     lane: 0, lanes: 1, views: () => view, crop: async () => [], present: picture => { presented = picture; }, release() {},
     fail: reason => { throw new Error(reason); }, later: draw => queued.push(draw), clock: () => now,
@@ -35,9 +37,9 @@ function rig(kind: string, dpr: number, values = [30, 150]) {
   lane.setLaneSurface(canvas, true);
   lane.follow(1, 'panel', 'p');
   lane.bindRoute(1, 1, 9, 1, 0);
-  lane.mount(1, [1], 'bars', {
-    family: 'bars', kind, view: 'main', options: {}, sources: { main: 1 }, scrollTop: 0, width: 481, height: 235, theme,
-  } satisfies FamilyBarsBinding);
+  lane.mount(1, [1], family, {
+    family, kind, view: 'main', options: {}, sources: { main: 1 }, scrollTop: 0, width: 481, height: 235, theme,
+  } satisfies FamilyBarsBinding | FamilyMeterBinding);
   lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width: 481, height: 235, dpr }] });
   const layout = (width = 490, scrollLeft = 0, slotX = 3) => lane.setLaneSlots({
     width, height: 250, dpr, scrollLeft, scrollTop: 0, clipPathFallback: false, surfaceColor: theme.surface, cornerRadius: 9,
@@ -295,3 +297,49 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
 (window as unknown as { checkSettledPixels: typeof checkSettledPixels }).checkSettledPixels = checkSettledPixels;
 (window as unknown as { checkReadoutClearance: typeof checkReadoutClearance }).checkReadoutClearance = checkReadoutClearance;
 (window as unknown as { checkSubpixelHatchTail: typeof checkSubpixelHatchTail }).checkSubpixelHatchTail = checkSubpixelHatchTail;
+
+async function checkMeterSettledPixels() {
+  const results: { mode: string; dpr: number; moving: number; first: number; last: number; paused: number }[] = [];
+  for (const mode of ['rows', 'columns', 'ciphers'] as const) {
+    const kind = `meter-pixel-settle-${mode}`;
+    registerFamilyProjection({
+      family: 'meters', kind,
+      playbackForm: () => true,
+      project(view): MeterModel {
+        const value = Number(view.panel('main'));
+        return {
+          hour: view.hour,
+          layout: mode,
+          sections: [{ key: 'main', title: 'Progress', rows: [{
+            key: 'meter', name: 'Meter', bar: mode === 'columns' ? { kind: 'threshold', fraction: value / 100, ticks: [{ at: .5, reached: false }] } : { kind: 'track', fraction: value / 100, height: 8 }, figure: `${value}%`,
+            spoken: `${value}%`, audit: String(value),
+          }] }],
+        };
+      },
+    }, 'main');
+    for (const dpr of [1, 1.25, 1.5, 2]) {
+      const played = rig(kind, dpr, [20, 80], 'meters');
+      const cold = rig(kind, dpr, [20, 80], 'meters');
+      await cold.request(100);
+      const initial = cold.pixels();
+      played.clock(true);
+      await played.request(100, 1);
+      played.step(0);
+      const first = changedBytes(initial, played.pixels());
+      played.clock(true, 100.5);
+      played.step(0);
+      const moving = changedBytes(initial, played.pixels());
+      played.clock(true, 101);
+      played.step(0);
+      await cold.request(101);
+      const last = changedBytes(cold.pixels(), played.pixels());
+      played.clock(false, 100.5);
+      await played.request(100);
+      played.step(0);
+      results.push({ mode, dpr, moving, first, last, paused: changedBytes(initial, played.pixels()) });
+    }
+  }
+  return results;
+}
+
+(window as unknown as { checkMeterSettledPixels: typeof checkMeterSettledPixels }).checkMeterSettledPixels = checkMeterSettledPixels;

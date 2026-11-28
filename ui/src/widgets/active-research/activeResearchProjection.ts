@@ -91,6 +91,7 @@ function techNameOf(
 export const activeResearchProjection: MeterProjection<ActiveResearchProjectionOptions> = registerFamilyProjection({
   family: 'meters',
   kind: 'active-research',
+  playbackForm: () => true,
   nextChange(readView): number {
     const raw = readView.panel<unknown>('main');
     if (!raw) return Infinity;
@@ -228,6 +229,7 @@ export const activeResearchProjection: MeterProjection<ActiveResearchProjectionO
 
       rows.push({
         key,
+        readingKey: opened.firstObservedHour === null ? null : JSON.stringify([item.token, item.databaseIndex, opened.firstObservedHour]),
         name,
         subtitle: folder,
         art: { result: artResult, resolvedName: name, radius: 4 },

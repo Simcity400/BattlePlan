@@ -29,6 +29,7 @@ const flagOf = (country: ResolvedCountry): MeterFlag => ({ tag: country.tag, res
 export const decryptionProjection: MeterProjection<DecryptionFilterOptions> = registerFamilyProjection({
   family: 'meters',
   kind: 'decryption',
+  playbackForm: () => true,
   nextChange(readView, options): number {
     return decryptionNextChange(options.filter, readView.hour);
   },
@@ -59,6 +60,7 @@ export const decryptionProjection: MeterProjection<DecryptionFilterOptions> = re
         const title = `${owner.name} \u2192 ${target.name}`;
         return {
           key,
+          readingKey: pair.started ? JSON.stringify([pair.started.hour, pair.started.upperBound]) : null,
           name: title,
           pair: {
             ownerFlag: flagOf(owner),

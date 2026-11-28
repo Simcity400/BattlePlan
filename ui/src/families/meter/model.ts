@@ -1,6 +1,6 @@
 import { auditRow, type FamilyAuditRow } from '../auditRow.ts';
 import type { ThresholdTick } from '../../draw/kit.ts';
-import type { ArtResult, BoundedReadView, MirrorModel, MirrorRow } from '../contract.ts';
+import type { ArtResult, FamilyProjection, MirrorModel, MirrorRow } from '../contract.ts';
 import type { FamilyNavTuple } from '../host/keyboard.ts';
 import type { FamilyTooltipPayload } from '../host/tooltips.ts';
 
@@ -25,7 +25,7 @@ export type MeterBar =
   | {
       readonly kind: 'threshold';
       readonly fraction: number | null;
-      readonly ticks: readonly ThresholdTick[];
+      readonly ticks: readonly (ThresholdTick & { readonly key?: string })[];
       readonly ends?: boolean;
       readonly color?: string;
       readonly height?: number;
@@ -40,6 +40,7 @@ export interface MeterPairLabel {
 
 export interface MeterRow {
   readonly key: string;
+  readonly readingKey?: string | null;
   readonly name: string;
   readonly subtitle?: string;
   readonly muted?: boolean;
@@ -101,11 +102,8 @@ export interface MeterModel {
   readonly nextChangeAt?: number;
 }
 
-export interface MeterProjection<TOptions = unknown> {
+export interface MeterProjection<TOptions = unknown> extends FamilyProjection<MeterModel, TOptions> {
   readonly family: 'meters';
-  readonly kind: string;
-  project(readView: BoundedReadView, options: TOptions): MeterModel;
-  nextChange?(readView: BoundedReadView, options: TOptions): number;
 }
 
 export function deriveMeterNav(

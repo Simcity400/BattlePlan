@@ -503,7 +503,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
   private playbackQueued = false;
   private readonly playbackWidgets = new Set<number>();
   private readonly playbackOwners = new Set<number>();
-  private readonly pausedBars = new Set<number>();
+  private readonly playbackPauses = new Set<number>();
   private stagingSurface: SharedLaneCanvas | null = null;
   private readonly staged = new Map<number, Map<number, StagedPicture>>();
   private readonly stagedViews = new Set<number>();
@@ -732,7 +732,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     this.failedWidgets.add(widget.id);
     this.playbackWidgets.delete(widget.id);
     this.playbackOwners.delete(widget.id);
-    this.pausedBars.delete(widget.id);
+    this.playbackPauses.delete(widget.id);
     widget.halted = widget.binding.generation;
     widget.motion = false;
     widget.inflight = null;
@@ -899,7 +899,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
   unmount(widget: number) {
     this.playbackWidgets.delete(widget);
     this.playbackOwners.delete(widget);
-    this.pausedBars.delete(widget);
+    this.playbackPauses.delete(widget);
     this.strips?.delete(widget);
     this.scrubScenes?.widgets.delete(widget);
     const held = this.widgets.get(widget);
@@ -2138,7 +2138,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       if (this.serving) this.acks.push({ installed: request.installed, refused: request.refused });
       else this.applyAcks(request.installed, request.refused);
     }
-    if (request.speed === 0) for (const id of this.pausedBars) this.dirtyWidgets.add(id);
+    if (request.speed === 0) for (const id of this.playbackPauses) this.dirtyWidgets.add(id);
     const bare: FrameRequest = { ...request, installed: [], refused: [] };
     this.armPlayback();
     this.request = bare;
@@ -2160,7 +2160,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
   }
 
   private beginPlayback(seek: number) {
-    this.pausedBars.clear();
+    this.playbackPauses.clear();
     for (const id of this.playbackWidgets) {
       const widget = this.widgets.get(id);
       if (widget && this.ownsPlayback(widget, seek, true)) this.playbackOwners.add(id);
@@ -2170,8 +2170,8 @@ export class Lane<B extends { readonly width: number; close(): void }> {
 
   private pausePlayback() {
     for (const widget of this.widgets.values()) {
-      if (widget.view === 'bars' && widget.binding.pin === null && this.isDirectTarget(widget.id)
-        && this.host.views(widget.view).playbackEligible?.(widget.id, widget.model)) this.pausedBars.add(widget.id);
+      if (widget.binding.pin === null && this.isDirectTarget(widget.id)
+        && this.host.views(widget.view).playbackEligible?.(widget.id, widget.model)) this.playbackPauses.add(widget.id);
     }
   }
 
@@ -2576,7 +2576,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     for (const wid of this.dirtyWidgets) if (this.widgets.get(wid)?.forceFull && this.isDirectTarget(wid)) dirty.add(wid);
     for (const wid of dirty) {
       const widget = this.widgets.get(wid);
-      if (widget && !this.playbackOwners.has(wid) && !this.pausedBars.has(wid)
+      if (widget && !this.playbackOwners.has(wid) && !this.playbackPauses.has(wid)
         && !this.ownsPlayback(widget, request.seek, request.speed > 0)) this.paintKeptDirect(widget, request, now);
     }
   }
@@ -2669,7 +2669,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
 
   private completePlaybackDraw(widget: Widget, request: FrameRequest, playback: PlaybackRenderer | undefined, drawnEntry?: number) {
     const wasOwned = this.playbackOwners.delete(widget.id);
-    this.pausedBars.delete(widget.id);
+    this.playbackPauses.delete(widget.id);
     this.rememberPlayback(widget, playback, request.seek, request.speed > 0);
     if (wasOwned && request.speed === 0 && widget.hover?.installedId === drawnEntry) this.refreshPlaybackHover(widget);
   }
@@ -2946,7 +2946,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     const inspect = new Map(request.inspect);
     const candidates = this.frameCandidates(request, began, inspect);
     const nextCandidate = (wid: number) => {
-      const pause = request.speed === 0 && this.pausedBars.has(wid);
+      const pause = request.speed === 0 && this.playbackPauses.has(wid);
       const widget = this.widgets.get(wid);
       if (!widget || widget.halted === widget.binding.generation || this.failedWidgets.has(wid)) return null;
       this.stats.visited++;
@@ -2995,18 +2995,18 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       return { widget, selected, motion: shown && !widget.forceFull && !slotDirty, target, refresh,
         pause: pause ? (unchanged ? 'only' as const : 'exact' as const) : undefined };
     };
-    const pendingBars = new Set<number>();
+    const pendingPlayback = new Set<number>();
     for (const wid of this.playbackOwners) {
       const widget = this.widgets.get(wid);
-      if (widget && !this.pausedBars.has(wid) && this.restorePlayback(widget, request)) pendingBars.add(wid);
+      if (widget && !this.playbackPauses.has(wid) && this.restorePlayback(widget, request)) pendingPlayback.add(wid);
     }
     const due: (NonNullable<ReturnType<typeof nextCandidate>> | { widget: Widget; motion: false; selectInBudget: true })[] = [];
     for (const wid of candidates) {
-      if (this.pausedBars.has(wid) || this.playbackOwners.has(wid)) { pendingBars.add(wid); continue; }
+      if (this.playbackPauses.has(wid) || this.playbackOwners.has(wid)) { pendingPlayback.add(wid); continue; }
       const candidate = nextCandidate(wid);
       if (candidate) due.push(candidate);
     }
-    for (const wid of pendingBars) {
+    for (const wid of pendingPlayback) {
       const widget = this.widgets.get(wid);
       if (widget) due.push({ widget, motion: false, selectInBudget: true });
     }

@@ -16,4 +16,6 @@ Ordered segmented bars interpolate the cold painted segment widths, including th
 
 Share bars interpolate the painted bounds of each segment and the hatched remainder using the gutters and completeness rule of each recorded endpoint. The remainder can shrink to zero in a complete bar. Readouts and inline percentages keep their recorded values. Segment keys, order, active membership, labels and styles must agree, and the plot and readout columns must stay in place. A missing or partial share breakdown cuts even if its visible segments agree. Without a proven successor the bar holds.
 
+Meters interpolate the painted fill edges and matching threshold positions between successive proven readings. The recorded row positions, text, tick styles and track stay in place. A missing value or assignment identity, sign change, changed membership, order, label or style, or a shape that would cross into the recorded readout holds that row. A refusal, seek or proof gap cuts to the recorded picture. With no proven successor the meter holds, and pausing paints the recorded hour. Video exports draw meter shapes at recorded hours.
+
 [Axis values](../../ui/src/charts/valueAxis.ts)
