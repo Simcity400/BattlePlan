@@ -46,7 +46,8 @@ function readTrackNumbers(
   key: string,
 ): TrackNumbers {
   const read = (column: string): bigint | null => {
-    const val = live?.get(liveKey(key, column));
+    const cell = liveKey(key, column);
+    const val = live?.raw?.(cell) ?? live?.get(cell);
     if (val === undefined) return null;
     if (typeof val === 'bigint') return val;
     return typeof val === 'number' ? BigInt(Math.round(val)) : null;
@@ -64,7 +65,7 @@ function readTrackNumbers(
 export const doctrineMasteryProjection: MeterProjection<DoctrineMasteryProjectionOptions> = registerFamilyProjection({
   family: 'meters',
   kind: 'doctrine-mastery',
-  playbackForm: () => true,
+  playback: () => true,
   project(readView, options): MeterModel {
     const refused = readView.refused('main');
     if (refused) return { hour: readView.hour, layout: 'columns', refused };
@@ -201,6 +202,7 @@ export const doctrineMasteryProjection: MeterProjection<DoctrineMasteryProjectio
         rows.push({
           key,
           readingKey: item.sub?.id ?? undefined,
+          readingNegative: numbers.mastery === null ? undefined : numbers.mastery < 0n,
           name: subTitle,
           subtitle,
           muted: item.sub === null,

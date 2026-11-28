@@ -41,6 +41,7 @@ export interface MeterPairLabel {
 export interface MeterRow {
   readonly key: string;
   readonly readingKey?: string | null;
+  readonly readingNegative?: boolean;
   readonly name: string;
   readonly subtitle?: string;
   readonly muted?: boolean;

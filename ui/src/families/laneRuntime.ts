@@ -491,7 +491,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
     ensureBoundProjection<TModel, unknown>(binding, wakerOf(widget)) as FamilyProjection<TModel, unknown> | 'loading' | 'unknown';
   const invalidPlayback = new WeakSet<TBinding>();
   const declaredForm = (binding: TBinding, projection: FamilyProjection<TModel, unknown>) =>
-    projection.playbackForm?.(binding.options) ?? projection.singleValueBars?.(binding.options);
+    projection.playback?.(binding.options) || projection.singleValueBars?.(binding.options);
   const playbackForm = (binding: TBinding, projection: FamilyProjection<TModel, unknown>) =>
     !invalidPlayback.has(binding) && family.playback?.enabled(binding) === true && declaredForm(binding, projection);
   const reportInvalidPlayback = (binding: TBinding, form: BarsPlaybackForm) => {

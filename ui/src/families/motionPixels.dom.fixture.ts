@@ -304,7 +304,7 @@ async function checkMeterSettledPixels() {
     const kind = `meter-pixel-settle-${mode}`;
     registerFamilyProjection({
       family: 'meters', kind,
-      playbackForm: () => true,
+      playback: () => true,
       project(view): MeterModel {
         const value = Number(view.panel('main'));
         return {

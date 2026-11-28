@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Lane, type Bitmapped, type LaneHost, type Presented } from '../draw/lane.ts';
-import { contextWidgetKey } from '../draw/kit.ts';
+import { contextWidgetKey, resolveKitTokens } from '../draw/kit.ts';
 import { datedPanel, datedRecord, message } from '../dashboard/follow/messages.fixture.ts';
 import { Page, SAME, type Ack, type Refusal } from '../dashboard/follow/page.ts';
 import type { FamilyTheme } from './contract.ts';
@@ -399,9 +399,10 @@ function fixture(budget: number) {
     });
   };
   mount(1);
-  const mountMeter = (kind: string, view: string, options: unknown) => {
+  const mountMeter = (kind: string, view: string, options: unknown, focusedKey?: string) => {
     lane.mount(1, [1], 'meters', {
       family: 'meters', kind, view, options, sources: { main: 1 }, scrollTop: 0, width: 480, height: 240, theme: TEST_THEME,
+      focusedKey, audit: focusedKey !== undefined,
     } satisfies FamilyMeterBinding);
     lane.bind(1, { generation: 2, owner: 'meters', offset: 0, pin: null, surfaces: [{ width: 480, height: 240, dpr: 1 }] });
   };
@@ -451,13 +452,13 @@ function topRowPoint(nav: unknown): [number, number] {
 }
 
 const filter = { passing: null, bounds: [], unrecorded: [] };
-const coverage = [{ firstHour: 100, lastHour: 101 }];
+const coverage = [{ firstHour: 100, lastHour: 103 }];
 const research: ResearchData = {
   history: { coverage, slots: [{
     index: 0, availability: coverage, states: [], progress: [],
     entries: [{
       token: 'radio', databaseIndex: 1, technologyHandle: 1, continuityStartHour: 100, level: 0,
-      startedAfterHour: null, firstObservedHour: 100, lastObservedHour: 101, endedByHour: null,
+      startedAfterHour: null, firstObservedHour: 100, lastObservedHour: 103, endedByHour: null,
       outcomeObservedHour: null, outcome: 'active',
     }],
   }] },
@@ -530,7 +531,7 @@ describe('Meter playback', () => {
       const name = `${kind}/${view}`;
       const { options, read, figure, height } = meterCases[name]!;
       await t.test(name, async () => withLane(async f => {
-        assert.equal(projection.playbackForm?.(options), true);
+        assert.equal(projection.playback?.(options), true);
         f.mountMeter(kind, view!, options);
         f.lane.receive('panels', datedPanel(1, 100, read(100, 20)));
         f.lane.receive('panels', datedPanel(1, 101, read(101, 40)));
@@ -562,12 +563,90 @@ describe('Meter playback', () => {
     }
   });
 
+  it('holds Doctrine mastery across a sign change below the fill precision', async () => withLane(async f => {
+    const { kind, view } = await METER_VIEWS.find(view => view.kind === 'doctrine-mastery')!.loadSpec();
+    const { options, read } = meterCases[`${kind}/${view}`]!;
+    f.mountMeter(kind, view!, options);
+    f.lane.receive('panels', datedPanel(1, 100, read(100, -.00001)));
+    f.lane.receive('panels', datedPanel(1, 101, read(101, 40)));
+    await f.request(100);
+    f.canvas.clearOps();
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 0);
+    assert.ok(!f.operations().some(op => op.op === 'roundRect' && op.args[3] === 7 && op.fillStyle === BLUE));
+  }));
+
+  it('holds Autonomy progress with an unknown level while a known sibling moves', async () => withLane(async f => {
+    const { kind, view } = await METER_VIEWS.find(view => view.kind === 'autonomy')!.loadSpec();
+    const { options, read } = meterCases[`${kind}/${view}`]!;
+    f.mountMeter(kind, view!, options);
+    for (const [hour, value] of [[100, 20], [101, 40]] as const) {
+      const reply = read(hour, value) as AutonomyLevelsReply;
+      const subject = reply.subjects[0]!;
+      f.lane.receive('panels', datedPanel(1, hour, {
+        ...reply, subjects: [
+          { ...subject, level: null, levelsUnknown: 'Level not recorded' },
+          { ...subject, subject: 'ITA', subjectId: 3 },
+        ],
+      }));
+    }
+    const track = resolveKitTokens(TEST_THEME).barTrack;
+    const fills = () => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 7 && op.fillStyle !== track)
+      .map(op => Number(op.args[2]));
+    await f.request(100);
+    const cold = fills();
+    assert.equal(cold.length, 2);
+    f.canvas.clearOps();
+    await f.request(101);
+    const endpoint = fills();
+    f.canvas.clearOps();
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 1);
+    assert.deepEqual(fills(), [cold[0], (cold[1]! + endpoint[1]!) / 2]);
+  }));
+
+  for (const [name, rowKey, unit, readings] of [
+    ['autonomy/meters', 'subject:1:2', 'Within level', [[-1, '\u22121%'], [.5, '0.5%'], [102.345, '102.345%']]],
+    ['active-research/default', 'slot:0', 'Progress', [[125, '125%'], [.00001, '0.00001%'], [100.00001, '100.00001%'], [-1, '\u22121%']]],
+    ['doctrine-mastery/default', '0|0', 'Mastery', [[.00001, '0.00001 / 100', '0.00001 of 100']]],
+  ] as const) {
+    it(`preserves recorded readouts in ${name}`, async () => withLane(async f => {
+      const { kind, view } = await METER_VIEWS.find(view => `${view.kind}/${view.view}` === name)!.loadSpec();
+      const { options, read } = meterCases[name]!;
+      f.mountMeter(kind, view!, options, rowKey);
+      for (const [offset, [raw, figure, tooltip = figure]] of readings.entries()) {
+        const hour = 100 + offset;
+        f.lane.receive('panels', datedPanel(1, hour, read(hour, raw)));
+        f.canvas.clearOps();
+        await f.request(hour);
+        const operations = f.operations();
+        const labels = operations.filter(op => op.op === 'fillText');
+        const readout = labels.find(op => op.args[0] === figure);
+        assert.ok(readout, JSON.stringify(labels.map(op => op.args[0])));
+        if (kind === 'active-research') {
+          const track = operations.find(op => op.op === 'roundRect' && op.args[3] === 6 && op.fillStyle === resolveKitTokens(TEST_THEME).barTrack);
+          assert.ok(track);
+          const ctx = f.canvas.canvas.getContext('2d')!;
+          ctx.font = readout.font;
+          const readoutLeft = Number(readout.args[1]) - ctx.measureText(figure).width;
+          assert.ok(Number(track.args[0]) + Number(track.args[2]) < readoutLeft, `Track overlaps ${figure}`);
+        }
+        const entry = f.presented.at(-1)!.entries[0]!;
+        assert.ok(JSON.stringify(entry.fields.focusTooltip).includes(JSON.stringify({ label: unit, value: tooltip }).slice(1, -1)));
+        assert.ok(JSON.stringify(entry.fields.mirror).includes(figure));
+        assert.ok(JSON.stringify(entry.fields.audit).includes(figure));
+      }
+    }));
+  }
+
   it('moves only matched meter rows and interpolates the cold threshold positions', async () => withLane(async f => {
     const kind = 'threshold-motion-fixture';
     const row = (key: string, fraction: number | null, at: number, color?: string): MeterRow =>
       ({ key, name: key, bar: { kind: 'threshold', fraction, ticks: [{ key: 'tick', at, reached: false }], color }, spoken: key, audit: key });
     registerFamilyProjection({
-      family: 'meters', kind, playbackForm: () => true,
+      family: 'meters', kind, playback: () => true,
       project: read => read.panel<MeterModel>('main')!,
     }, 'main');
     const reading = (hour: number, rows: readonly MeterRow[]): MeterModel =>

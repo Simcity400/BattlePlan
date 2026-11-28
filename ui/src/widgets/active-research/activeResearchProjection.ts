@@ -1,12 +1,11 @@
-import { liveKey } from '../../charts/live.ts';
 import { contentTitle } from '../../dashboard/contentTitles.ts';
 import { countryFromKey } from '../../dashboard/countryKey.ts';
 import { unavailableArt, NO_ART } from '../../families/art/types.ts';
 import type { MeterWidgetDeclaration } from '../../families/meter/declaration.ts';
 import type { MeterModel, MeterProjection, MeterRow } from '../../families/meter/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { formatDateOnly } from '../../families/valueFormat.ts';
-import type { ResearchDefinitionText, ResearchSlotsReply } from '../../generated/dashboard';
+import { formatDateOnly, formatRational } from '../../families/valueFormat.ts';
+import type { ResearchDefinitionText, ResearchProgress, ResearchSlotsReply } from '../../generated/dashboard';
 import { researchArtwork, researchReadName, validateResearchReply, validateResearchSlots } from '../research/researchData.ts';
 import { slotNumbers } from '../research/researchSlots.ts';
 import type { ResearchData } from '../research/types';
@@ -26,6 +25,21 @@ export interface ActiveResearchRowMeta {
   readonly token: string;
   readonly databaseIndex: number;
   readonly definition: ResearchDefinitionText | null;
+}
+
+function recordedProgress(progress: ResearchProgress | null) {
+  if (!progress?.baseDaysRaw) return null;
+  const base = BigInt(progress.baseDaysRaw);
+  if (base <= 0n) return null;
+  const done = BigInt(progress.progressRaw);
+  const percent = done * 100n;
+  const distance = done > base ? (done - base) * 100n : percent < 0n ? -percent : percent;
+  let decimals = 2;
+  for (let scaled = distance * 100n; scaled > 0n && scaled < base; scaled *= 10n) decimals++;
+  return {
+    fraction: Number(done) / Number(base),
+    text: formatRational(percent, base, { maxDecimals: decimals, percent: true }),
+  };
 }
 
 const nextDayAfter = (hour: number) => (Math.floor(hour / 24) + 1) * 24;
@@ -91,7 +105,7 @@ function techNameOf(
 export const activeResearchProjection: MeterProjection<ActiveResearchProjectionOptions> = registerFamilyProjection({
   family: 'meters',
   kind: 'active-research',
-  playbackForm: () => true,
+  playback: () => true,
   nextChange(readView): number {
     const raw = readView.panel<unknown>('main');
     if (!raw) return Infinity;
@@ -118,7 +132,6 @@ export const activeResearchProjection: MeterProjection<ActiveResearchProjectionO
       return { hour: readView.hour, layout: 'rows', empty: null };
     }
     const reply = validateResearchSlots(raw);
-    const live = readView.live('main');
     const now = { ...reply, hour: readView.hour };
     const items = activeSlots(options.history.history, now);
     const unreadable = !!reply.missing && items.every(item => item.kind === 'unavailable');
@@ -169,9 +182,7 @@ export const activeResearchProjection: MeterProjection<ActiveResearchProjectionO
         continue;
       }
 
-      const liveVal = live?.get(liveKey(String(item.slot.index), 'progress'));
-      const progressNum = typeof liveVal === 'number' ? liveVal : typeof liveVal === 'bigint' ? Number(liveVal) : undefined;
-      const numbers = slotNumbers(item.read, readView.hour, progressNum);
+      const numbers = slotNumbers(item.read, readView.hour);
 
       if (item.read.state.details?.remainingDays != null) {
         const boundary = item.read.state.firstHour + nextDayAfter(readView.hour - item.read.state.firstHour);
@@ -207,7 +218,8 @@ export const activeResearchProjection: MeterProjection<ActiveResearchProjectionO
       const name = techNameOf(options.history, item.read, item.token);
       const folder = folderNameFor(options.history, item.token, item.databaseIndex);
       const artResult = readView.art({ kind: 'technology', token: item.token, databaseIndex: item.databaseIndex });
-      const pctText = numbers.fraction === null ? undefined : numbers.percent;
+      const progress = recordedProgress(item.read.progress);
+      const pctText = progress?.text;
       const daysText = numbers.left === null ? undefined : numbers.days;
       const opened = openedResearch(item);
       const meta: ActiveResearchRowMeta = {
@@ -233,14 +245,14 @@ export const activeResearchProjection: MeterProjection<ActiveResearchProjectionO
         name,
         subtitle: folder,
         art: { result: artResult, resolvedName: name, radius: 4 },
-        bar: { kind: 'track', fraction: numbers.fraction, height: 6 },
+        bar: { kind: 'track', fraction: progress?.fraction ?? null, height: 6 },
         figure: pctText,
-        figureMissing: numbers.fraction === null,
-        figureMissingLabel: numbers.fraction === null ? 'Not recorded' : undefined,
+        figureMissing: progress === null,
+        figureMissingLabel: progress === null ? 'Not recorded' : undefined,
         secondary: daysText,
         clickable: true,
-        spoken: `${name}${folder ? `, ${folder}` : ''}, ${numbers.percent}, ${numbers.days}`,
-        audit: `${name}|${numbers.percent}|${numbers.days}`,
+        spoken: `${name}${folder ? `, ${folder}` : ''}, ${pctText ?? 'Not recorded'}, ${numbers.days}`,
+        audit: `${name}|${pctText ?? 'Not recorded'}|${numbers.days}`,
         tooltip: {
           title: name,
           hour: readView.hour,
@@ -248,9 +260,9 @@ export const activeResearchProjection: MeterProjection<ActiveResearchProjectionO
             ...(folder ? [{ label: 'Category', value: folder }] : []),
             {
               label: 'Progress',
-              ...(numbers.fraction === null
+              ...(pctText === undefined
                 ? { missingReason: 'Research progress not recorded' }
-                : { value: numbers.percent }),
+                : { value: pctText }),
             },
             {
               label: 'Days left',

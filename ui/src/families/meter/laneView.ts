@@ -50,7 +50,8 @@ function compatibleBars(first: MeterRow, next: MeterRow): boolean {
   const a = first.bar;
   const b = next.bar;
   if (a.kind === 'none' || b.kind === 'none' || a.kind !== b.kind || a.fraction === null || b.fraction === null
-    || !Number.isFinite(a.fraction) || !Number.isFinite(b.fraction) || (a.fraction < 0) !== (b.fraction < 0)
+    || !Number.isFinite(a.fraction) || !Number.isFinite(b.fraction)
+    || (first.readingNegative ?? a.fraction < 0) !== (next.readingNegative ?? b.fraction < 0)
     || first.figureMissing || next.figureMissing || first.muted !== next.muted
     || (first.figure !== undefined) !== (next.figure !== undefined) || a.color !== b.color || a.height !== b.height) return false;
   if (a.kind !== 'threshold' || b.kind !== 'threshold') return true;

@@ -10,7 +10,7 @@ import type { MeterModel, MeterProjection, MeterRow } from '../../families/meter
 import { registerFamilyProjection } from '../../families/registry.ts';
 import type { BoundedReadView, BoundedSeries, DeclaredCountryFilter, FamilyPlanContext } from '../../families/plan.ts';
 import type { ArtResult } from '../../families/contract.ts';
-import { formatProgress } from '../../families/valueFormat.ts';
+import { formatProgress, formatScaledPercent } from '../../families/valueFormat.ts';
 import type { AutonomyLevelsReply, AutonomySubject, SubjectLevel } from '../../generated/dashboard';
 import { identityName } from '../../families/table/identityCell.ts';
 
@@ -138,7 +138,7 @@ function row(
   const order = item.level === null ? -1 : reply.levels.findIndex(level => level.token === item.level);
   const fill = order < 0 ? undefined : colour(surface, order);
   const known = item.progressMilli !== null;
-  const figure = known ? percentText(item.progressMilli!) : undefined;
+  const figure = known ? formatScaledPercent(BigInt(item.progressMilli!), 1000n) : undefined;
   const tile = (item.subjectSlot != null ? trend?.get(countryKey(item.subjectSlot)) : undefined)
     ?? (item.subject ? trend?.get(item.subject) : undefined);
   const sparkline = sampleSparkline(tile, readView.hour);
@@ -153,6 +153,7 @@ function row(
   ];
   return {
     key: `subject:${item.overlordId}:${item.subjectId}`,
+    readingKey: item.level,
     name: subject.name,
     subtitle: levelName,
     flag: { tag: subject.tag, result: subject.flag },
@@ -168,7 +169,7 @@ function row(
 export const autonomyLevelsProjection: MeterProjection<AutonomyLevelsOptions> = registerFamilyProjection({
   family: 'meters',
   kind: 'autonomy',
-  playbackForm: () => true,
+  playback: () => true,
   nextChange(readView, options): number {
     return filterNext(options.filter, readView.hour);
   },

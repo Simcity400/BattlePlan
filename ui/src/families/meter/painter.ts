@@ -134,7 +134,8 @@ export function meterBarBox(block: PlacedRowItem, mode: MeterModel['layout']): {
   }
   const barWidth = row.bar.kind === 'none' && row.muted ? 0 : Math.max(60, Math.min(240, Math.round(width * 0.28)));
   const rightX = x + width - (width >= 460 ? 98 : 0) - (row.figureMissing || row.figure !== undefined ? 54 : 0);
-  return { x: rightX - barWidth, width: barWidth };
+  const overflow = Math.max(0, (block.figureWidth ?? 0) + 6 - 54);
+  return { x: rightX - barWidth, width: Math.max(0, barWidth - overflow) };
 }
 
 export function meterBarGeometry(box: { readonly x: number; readonly width: number }, bar: MeterRow['bar']): MeterBarGeometry | null {
@@ -340,7 +341,8 @@ export function layoutMeterModel(
     });
     y += headH + 4;
     for (const row of section.rows ?? []) {
-      blocks.push({ kind: 'row', section: section.key, x: PAD_X, y, width: innerW, height: rowH, row });
+      const figureWidth = row.figure ? measureWithFont(ctx, FIGURE_FONT(theme), row.figure) : undefined;
+      blocks.push({ kind: 'row', section: section.key, x: PAD_X, y, width: innerW, height: rowH, row, figureWidth });
       hits.push({ key: row.key, x: PAD_X, y, width: innerW, height: rowH });
       itemBands.set(row.key, [y, rowH]);
       y += rowH;

@@ -29,7 +29,7 @@ const flagOf = (country: ResolvedCountry): MeterFlag => ({ tag: country.tag, res
 export const decryptionProjection: MeterProjection<DecryptionFilterOptions> = registerFamilyProjection({
   family: 'meters',
   kind: 'decryption',
-  playbackForm: () => true,
+  playback: () => true,
   nextChange(readView, options): number {
     return decryptionNextChange(options.filter, readView.hour);
   },
