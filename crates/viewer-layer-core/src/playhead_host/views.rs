@@ -675,6 +675,7 @@ struct Reading {
     keyed_views: Vec<(usize, Version, u64, Arc<BTreeSet<u64>>, SharedView, Option<view::HeadFailure>)>,
     frame: viewer_runtime::landed::PublishedKeyed<(Hour, u64, u64), (Arc<DecodedFrame>, Arc<[view::HeadFailure]>, (Hour, u64))>,
     schema_ver: u64,
+    frame_schema_ver: u64,
     published: u64,
     told: Option<Telling>,
     arriving: Vec<TableId>,
@@ -1316,6 +1317,7 @@ fn register(shared: &Shared, id: u64, name: &'static str, told: bool, pace: Pace
         keyed_views: Vec::new(),
         frame: Default::default(),
         schema_ver: 0,
+        frame_schema_ver: 0,
         published: 0,
         told: told.then(Telling::default),
         arriving: Vec::new(),
@@ -1745,6 +1747,7 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
             older.truncate(FRAMES_KEPT);
         }
         reading.frame.publish((hour, epoch, reading.schema_ver), (Arc::new(frame), Arc::from(failures), (hour, epoch)));
+        reading.frame_schema_ver = reading.schema_ver;
         published = true;
         reading.published += 1;
         reading.due_at = reading.pace.interval().map(|interval| Instant::now() + interval);
@@ -1957,15 +1960,23 @@ impl Reader {
     }
 
     pub fn newest(&self) -> Option<(Arc<DecodedFrame>, u64)> {
+        self.newest_with_schema().map(|(frame, published, _)| (frame, published))
+    }
+
+    pub fn newest_with_schema(&self) -> Option<(Arc<DecodedFrame>, u64, u64)> {
         let readers = lock(&self.shared.readers);
         let reading = readers.get(Self::place(&readers, self.id)?)?;
-        Some((reading.frame()?.clone(), reading.published))
+        Some((reading.frame()?.clone(), reading.published, reading.frame_schema_ver))
     }
 
     pub fn newest_seek(&self) -> Option<(Arc<DecodedFrame>, u64, u64)> {
+        self.newest_seek_with_schema().map(|(frame, published, stands, _)| (frame, published, stands))
+    }
+
+    pub fn newest_seek_with_schema(&self) -> Option<(Arc<DecodedFrame>, u64, u64, u64)> {
         let readers = lock(&self.shared.readers);
         let reading = readers.get(Self::place(&readers, self.id)?)?;
-        Some((reading.frame()?.clone(), reading.published, reading.stands()?.1))
+        Some((reading.frame()?.clone(), reading.published, reading.stands()?.1, reading.frame_schema_ver))
     }
 
     pub fn seek(&self) -> u64 {

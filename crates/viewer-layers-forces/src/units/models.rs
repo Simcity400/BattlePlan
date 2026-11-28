@@ -243,8 +243,7 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
         };
         let key = asked.key();
         let seen = handled.as_ref().map_or(0, |&(published, _)| published);
-        let rows_generation = reader.schema_version();
-        let Some((newest, published)) = reader.newest() else {
+        let Some((newest, published, rows_generation)) = reader.newest_with_schema() else {
             reader.wait_newer(seen, LOOK);
             continue;
         };

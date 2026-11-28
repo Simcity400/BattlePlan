@@ -207,8 +207,7 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
         };
         declare(shared, reader, &mut declared, &learned, asked.1);
         let seen = handled.map_or(0, |(published, _)| published);
-        let rows_generation = reader.schema_version();
-        let Some((newest, published)) = reader.newest() else {
+        let Some((newest, published, rows_generation)) = reader.newest_with_schema() else {
             reader.wait_newer(seen, LOOK);
             continue;
         };

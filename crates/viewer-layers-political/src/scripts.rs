@@ -560,8 +560,7 @@ impl Scripts {
 
     fn offer(&mut self, whole: bool) {
         let Some(open) = self.open.as_mut() else { return };
-        let rows_generation = open.reader.schema_version();
-        if let Some((frame, _, _)) = open.reader.newest_seek()
+        if let Some((frame, _, _, _)) = open.reader.newest_seek_with_schema()
             && !open.seen.as_ref().is_some_and(|seen| Arc::ptr_eq(seen, &frame))
         {
             if open.seen.is_some() && !open.handed {
@@ -573,7 +572,7 @@ impl Scripts {
         if open.busy || (open.handed && (!whole || open.handed_whole)) {
             return;
         }
-        let Some((frame, _, resets)) = open.reader.newest_seek() else { return };
+        let Some((frame, _, resets, rows_generation)) = open.reader.newest_seek_with_schema() else { return };
         let music = self.music_due(whole);
         let open = self.open.as_mut().expect("held above");
         let job = Job { frame, rows_generation, choice: self.choice.clone(), content: self.content.clone(), raids: self.shown.0, music, whole, epoch: self.epoch, resets };
@@ -640,9 +639,7 @@ impl Scripts {
                         }
                     },
                 };
-                if self.take(done) {
-                    return Ok(());
-                }
+                self.take(done);
                 continue;
             }
             let Some(frame) = open.reader.frame() else {
