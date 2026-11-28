@@ -9,7 +9,6 @@ use std::{collections::BTreeMap, io};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UnknownReason {
     Unread,
-    EndedAfterLastRead,
     DestructionWithheld,
     DestructionGap,
     DestructionUnresolved,
@@ -282,23 +281,14 @@ impl Held {
         out
     }
 
-    pub fn ended(&self, last_hour: i32) -> Vec<UnknownSpan> {
-        let mut out = Vec::new();
-        let mut before: Option<u32> = None;
-        for (first, _, cells) in &self.country {
-            let Some(cells) = cells else { continue };
-            let Some(now) = cells.exchanges_ended else { continue };
-            let rise = match before {
-                Some(before) if now >= before => now - before,
-                _ => now,
-            };
-            let from = cells.ended_from.unwrap_or(*first);
-            for _ in 0..rise {
-                out.push(UnknownSpan { first_hour: from, last_hour: last_hour.max(from), reason: UnknownReason::EndedAfterLastRead, detail: None });
-            }
-            before = Some(now);
-        }
-        out
+    pub fn first_exchange_end(&self) -> Option<i32> {
+        let mut before = 0;
+        self.country.iter().filter_map(|(first, _, cells)| {
+            let cells = cells.as_ref()?;
+            let now = cells.exchanges_ended?;
+            let previous = std::mem::replace(&mut before, now);
+            (now != 0 && now != previous).then_some(cells.ended_from.unwrap_or(*first))
+        }).min()
     }
 
     pub fn land(&self) -> Vec<CoverageSpan> {

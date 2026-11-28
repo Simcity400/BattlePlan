@@ -110,11 +110,10 @@ fn a_records_unread_hours_and_unavailable_hours_are_unknown_never_zero() {
 }
 
 #[test]
-fn each_ended_exchange_is_a_span_from_the_hour_its_batch_is_lost() {
+fn ended_exchanges_are_missing_from_the_earliest_recorded_end() {
     let country = |ended: u32, from: Option<i32>| Some(CountryCells { exchanges_ended: Some(ended), ended_from: from, ..CountryCells::default() });
     let held = Held { country: vec![(0, 9, country(0, None)), (10, 19, country(2, Some(8))), (20, 29, country(3, Some(15)))], ..Held::default() };
-    let spans: Vec<(i32, i32)> = held.ended(40).iter().map(|span| (span.first_hour, span.last_hour)).collect();
-    assert_eq!(spans, vec![(8, 40), (8, 40), (15, 40)]);
+    assert_eq!(held.first_exchange_end(), Some(8));
 }
 
 #[test]
@@ -623,7 +622,7 @@ fn at_hour_breakdown_gates_startup_withheld_supplemental_gaps_unavailable_totals
     };
     use replay::campaign::Replay;
     use replay_capture_spool::spool::Record;
-    use replay_data::rows::{CountryRow, EquipmentDestructionCoverage, EquipmentDestructionRow, Recorded, TableRows};
+    use replay_data::rows::{CountryRow, EquipmentDestructionCoverage, EquipmentDestructionRow, LendLeaseEquipmentRow, Recorded, TableRows};
     use replay_frame::{
         branches::{BranchReason, BranchStart, Parentage},
         frame::TableView,
@@ -668,11 +667,26 @@ fn at_hour_breakdown_gates_startup_withheld_supplemental_gaps_unavailable_totals
     };
 
     let parent_frames: Vec<_> = (100..=119)
-        .map(|hour| match hour {
-            100 => make_frame(1, hour, b"GER", partial("startup partial")),
-            101 => make_frame(1, hour, b"GER", vec![supplemental_marker("supplemental hooks unavailable"), complete_loss(500_000)]),
-            102..=105 => make_frame(1, hour, b"GER", vec![supplemental_marker("supplemental hooks unavailable")]),
-            _ => make_frame(1, hour, b"GER", Vec::new()),
+        .map(|hour| {
+            let mut frame = match hour {
+                100 => make_frame(1, hour, b"GER", partial("startup partial")),
+                101 => make_frame(1, hour, b"GER", vec![supplemental_marker("supplemental hooks unavailable"), complete_loss(500_000)]),
+                102..=105 => make_frame(1, hour, b"GER", vec![supplemental_marker("supplemental hooks unavailable")]),
+                _ => make_frame(1, hour, b"GER", Vec::new()),
+            };
+            if (108..112).contains(&hour) {
+                let table = TableId::LendLeaseEquipment.index();
+                *frame.tables[table] = TableView::Complete(TableRows::LendLeaseEquipment(vec![LendLeaseEquipmentRow {
+                    giver: 9001,
+                    receiver: 11,
+                    exchange: 1,
+                    kind: engine_resources::clend_lease_exchange::DELIVERED_KIND,
+                    variant: 7,
+                    amount_raw: 100_000,
+                }]));
+                frame.metrics.table_ns[table] = u64::from(hour == 108);
+            }
+            frame
         })
         .collect();
     let child_frames: Vec<_> = (120..=130)
@@ -720,6 +734,13 @@ fn at_hour_breakdown_gates_startup_withheld_supplemental_gaps_unavailable_totals
     assert_eq!(at_101.breakdown.total.state, BreakdownState::Partial, "supplemental-unavailable loss is partial with shares withheld: {:?}", at_101.breakdown);
     assert_eq!(at_101.breakdown.total.amount, Some(BreakdownAmount { numerator: "5".into(), denominator: "1".into() }));
     assert!(at_101.breakdown.parts.iter().all(|part| part.share.is_none()));
+
+    let at_108 = load(108);
+    assert!(at_108.breakdown.parts.iter().all(|part| part.key != "lendLeaseSunk"));
+    let at_109 = load(109);
+    let sunk = at_109.breakdown.parts.iter().find(|part| part.key == "lendLeaseSunk").expect("the exchange ended after its last read at 108");
+    assert_eq!(sunk.state, BreakdownState::NotRecorded);
+    assert_eq!(at_108.through, 108, "the next read discovers the exchange ending at 109");
 
     let at_120 = load(120);
     assert_eq!(at_120.breakdown.total.state, BreakdownState::NotRecorded, "child startup partial hour after tag change GER -> BBB is not recorded");
