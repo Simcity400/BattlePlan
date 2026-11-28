@@ -17,6 +17,15 @@ test('pausing a table restores the pixels of an exact fit at the same hour', asy
   }, [], false, ['--force-device-scale-factor=1.25']);
 });
 
+test('a paused heat matrix shows the recorded unavailable message and detail', async () => {
+  await withNativePage('paused-matrix-unavailable', '/ui/src/families/host/pixelExact.dom.fixture.tsx', async page => {
+    assert.ok((await page.evaluate<{ settled: boolean }>('window.pixelExact.mount()')).settled);
+    assert.deepEqual(await page.evaluate('window.pixelExact.pausedMatrixUnavailable()'), {
+      paused: true, message: 'Trade was not recorded at this date.', detail: 'Daily deliveries were not read.',
+    });
+  });
+});
+
 test('paused narrow fuel bars reserve the readout and its gutter at fractional DPR', async () => {
   await withNativePage('ordered-readout-gutter', '/ui/src/families/host/pixelExact.dom.fixture.tsx', async page => {
     const { dpr, plotLeft, plotRight, column, overlapPixels, nameInkInPlot } = await page.evaluate<{
