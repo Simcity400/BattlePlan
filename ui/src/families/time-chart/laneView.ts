@@ -8,6 +8,7 @@ import { deriveTimeChartTooltip, hitTestTimeChart, parseChartInspect } from './h
 import { hoverTimeChartLayout, layoutTimeChart, type TimeChartLayout } from './layout.ts';
 import type { TimeChartModel } from './model.ts';
 import { clearTimeChartBackdrop, collectVisibleChartArt, drawTimeChart, fitTimeChartLegend } from './painter.ts';
+import { rowMonthInspectKey } from './rows.ts';
 import type { LegendFit, TimeAxisTick } from '../../draw/kit.ts';
 import { timeChartCacheState } from './cacheControl.ts';
 
@@ -82,6 +83,17 @@ function hasPointSeries(model: TimeChartModel): boolean {
 }
 
 export function chartNavStops(model: TimeChartModel, layout: TimeChartLayout): readonly FamilyNavTuple[] {
+  if (layout.rows) {
+    const stops: FamilyNavTuple[] = [];
+    for (const { row, index } of layout.rows.rows.rows) {
+      for (const [monthIndex, month] of row.months.entries()) {
+        const key = rowMonthInspectKey(index, monthIndex, month.firstHour);
+        const name = `${row.name}, ${formatDateOnly(month.firstHour).replace(/^\d+\s+/, '')}`;
+        stops.push([key, name, stops.length, 0, '']);
+      }
+    }
+    return stops;
+  }
   if (model.mode === 'columns') {
     return layout.columns.map((col, index) => {
       if (col.kind === 'fold') {

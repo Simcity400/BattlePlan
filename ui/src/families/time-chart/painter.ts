@@ -1782,7 +1782,8 @@ export function drawTimeChart(
   ctx.clearRect(0, 0, layout.width, layout.height);
   if (layout.rows) {
     backdropCache.delete(contextWidgetKey(ctx));
-    drawChartRows(ctx, model, layout.rows, theme, parseRowsInspect(inspectKey), artCache);
+    const inspected = parseRowsInspect(inspectKey);
+    drawChartRows(ctx, model, layout.rows, theme, inspected?.kind === 'cell' ? inspected : null, artCache);
     return;
   }
 

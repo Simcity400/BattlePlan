@@ -5,6 +5,7 @@ import type { ActionTarget } from '../plan.ts';
 import type { TimeChartBinding } from './declaration.ts';
 import { parseChartInspect } from './hitTest.ts';
 import type { TimeChartModel } from './model.ts';
+import { parseRowsInspect } from './rows.ts';
 
 const MIN_ZOOM_SPAN_HOURS = 24;
 
@@ -42,7 +43,7 @@ function zoomOf(window: readonly [number, number]): { readonly x: readonly [numb
 
 export function parseTimeChartHit(hitKey: string | null): ParsedFamilyHit | null {
   if (!hitKey) return null;
-  const parsed = parseChartInspect(hitKey);
+  const parsed = parseChartInspect(hitKey) ?? parseRowsInspect(hitKey);
   if (!parsed) return null;
   const hour = 'hour' in parsed ? parsed.hour : undefined;
   const subject = 'seriesId' in parsed ? parsed.seriesId : hitKey;
