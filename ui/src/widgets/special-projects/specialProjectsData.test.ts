@@ -176,6 +176,18 @@ test('History lanes come from each country’s recorded statuses: one bar per wo
   assert.equal(later.lanes.length, 1, 'one country has no heading');
   assert.equal(later.lanes[0]!.subtitle?.startsWith('Completed'), true);
   assert.equal(specialProjectsHistoryProjection.nextChange!(createBoundedReadView({ hour: 60, panels }), options), 100, 'quiet until the next recorded status');
+
+  for (const [before, after] of [[30, 31], [19, 20]] as const) {
+    const start = createBoundedReadView({ hour: before, panels });
+    const held = specialProjectsHistoryProjection.project(start, options);
+    const end = createBoundedReadView({ hour: after, panels });
+    const fresh = specialProjectsHistoryProjection.project(end, options);
+    const played = after < Math.min(held.nextChangeAt, specialProjectsHistoryProjection.nextChange!(start, options)) ? held : fresh;
+    const rosterSpan = (model: typeof held) => model.lanes.find(lane => lane.key === 'BBB:BBB:p')?.spans[0];
+    assert.deepEqual(rosterSpan(played), rosterSpan(fresh), `playback with the retained reply at membership boundary ${after}`);
+    assert.equal(held.nextChangeAt, after);
+    assert.equal(specialProjectsHistoryProjection.nextChange!(start, options), after);
+  }
 });
 
 test('History marks a group roster gap as not recorded: bars cut by it have uncertain ends, its hours read Not recorded, and its edges are changes', async () => {

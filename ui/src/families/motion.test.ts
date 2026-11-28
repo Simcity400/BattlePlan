@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Lane, type Bitmapped, type LaneHost, type Presented } from '../draw/lane.ts';
 import { contextWidgetKey, resolveKitTokens } from '../draw/kit.ts';
+import { engineHour } from '../dashboard/calendar.ts';
 import { datedPanel, datedRecord, message } from '../dashboard/follow/messages.fixture.ts';
 import { Page, SAME, type Ack, type Refusal } from '../dashboard/follow/page.ts';
 import type { WarContributionsReply, WarMeasureSide, WarsReply } from '../generated/dashboard.ts';
@@ -9,6 +10,8 @@ import { MEASURE_VIEW, warContributionMeasureProjection, type MeasureOptions } f
 import type { FamilyTheme } from './contract.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { type MotionClock } from './motion.ts';
+import { createBoundedReadView } from './boundedView.ts';
+import { normalizeView } from './manifest.ts';
 import { registerFamilyProjection } from './registry.ts';
 import { barsLane, type FamilyBarsBinding } from './bars/laneView.ts';
 import type { BarsModel } from './bars/model.ts';
@@ -19,10 +22,8 @@ import { layoutHeatMatrix } from './heat/matrixLayout.ts';
 import { heatMatrixLane } from './heat/matrixLaneView.ts';
 import type { HeatMatrixModel, MatrixCell } from './heat/matrixModel.ts';
 import { matrixValuePaint, type MatrixValuePaint } from './heat/matrixPainter.ts';
-import { createBoundedReadView } from './boundedView.ts';
 import { IdentityIndex } from './identity/index.ts';
 import { createSnapshotIdentityProvider } from './identity/provider.ts';
-import { normalizeView } from './manifest.ts';
 import { HEAT_MATRIX_VIEWS } from '../widgets/manifest/heat-matrix.ts';
 import { liveKey } from '../charts/live.ts';
 import { valuesOf } from '../test-support/liveValues.ts';
@@ -31,7 +32,12 @@ import { meterLane, type FamilyMeterBinding } from './meter/laneView.ts';
 import type { MeterModel, MeterRow } from './meter/model.ts';
 import { METER_VIEWS } from '../widgets/manifest/meters.ts';
 import type { ResearchData } from '../widgets/research/types.ts';
-import type { AutonomyLevelsReply, DecryptionReply, DoctrineMasteryReply, ResearchSlotsReply } from '../generated/dashboard';
+import type { AutonomyLevelsReply, DecryptionReply, DoctrineMasteryReply } from '../generated/dashboard';
+import { TIMELINE_VIEWS } from '../widgets/manifest/timeline.ts';
+import { timelineLane, type FamilyTimelineBinding } from './timeline/laneView.ts';
+import type { TimelineModel } from './timeline/model.ts';
+import type { CountryGroupReply, IdeaHistoryReply, LeaderCareerReply, LeaderRole, ResearchHistoryReply, ResearchSlotsReply, SpecialProjectsReply, WarTimelineReply } from '../generated/dashboard.ts';
+import { datedIdentity } from './identity/dated.fixture.ts';
 
 const TEST_THEME: FamilyTheme = {
   surface: '#11161d',
@@ -2874,4 +2880,163 @@ describe('Heat matrix playback', () => {
     const otherHolder = axis.map((column, index) => index === 23 ? { ...column, holder: 700 } : column);
     assert.equal(heatMatrixMidpoint(first, { ...last, columns: otherHolder }, 23 * 26, 24 * 26), null);
   });
+});
+
+const TIMELINE_FIRST = engineHour({ year: 1936, month: 1, day: 1, hour: 1 })!;
+const TIMELINE_HOUR = TIMELINE_FIRST + 36;
+
+function timelineFixture(kind: string, hour: number, incomplete = false): ReadonlyMap<string, unknown> {
+  const firstHour = TIMELINE_FIRST;
+  const extent = { firstHour, lastHour: hour };
+  const member = (tag: string) => ({ tag, ...extent });
+  const groups: CountryGroupReply = {
+    branchId: '1', humans: [], factions: [], wars: [], warStarts: [], capitulations: [], identityChanges: [], warnings: [],
+    countryIdentities: ['GER', 'ITA'].map((tag, slot) => ({ tag, identities: [{ slot, countryId: slot + 1, ...extent }] })),
+    unobserved: { humans: [], factions: [], wars: [], unattributed: [] },
+  };
+  const atGroups = { hour, nextChange: null, groups };
+  const panel = (data: unknown) => new Map<string, unknown>([['main', data]]);
+  switch (kind) {
+    case 'wars':
+      return panel({
+        branchId: '1', hour, nextChange: null, available: true, viewpoints: [], capitulationsUnobserved: [], unobserved: [], warnings: [],
+        wars: [{
+          ...extent, id: '1', startedBy: false, endedBy: false, capitulations: [],
+          observations: [{ ...extent, viewpointTag: 'GER', viewpointSide: [], opposingSide: [], attackersAreViewpoint: true,
+            representative: ['GER', 'ITA'], name: { text: 'Fixture war', known: true, reason: null, key: null } }],
+          participants: [{ ...member('GER'), side: 'attacker', joinedBy: false, leftBy: false }, { ...member('ITA'), side: 'defender', joinedBy: false, leftBy: false }],
+        }],
+      } satisfies WarTimelineReply);
+    case 'civil-wars':
+      return panel({
+        branchId: '1', hour, nextChange: null, known: [extent], warnings: [],
+        wars: [{ id: '1', ...extent, atWar: [extent], outcome: null,
+          sides: ['GER', 'ITA'].map((tag, slot) => ({ ...extent, slot, tags: [{ hour: firstHour, tag }], parent: slot ? 0 : null, existedBefore: true, exit: null })) }],
+      });
+    case 'diplomatic-pacts':
+      return panel({
+        hour, nextChange: null, warnings: [], unobserved: [], kinds: [{ kind: 'guarantee', name: 'Guarantee' }],
+        pacts: [{ kind: 'guarantee', first: 'GER', second: 'ITA', startHour: firstHour, endHour: null,
+          firstSeen: firstHour, lastSeen: hour, held: true, endedBy: false, goneBy: null }],
+      });
+    case 'idea-timeline':
+    case 'spirit-history': {
+      const token = 'fixture-idea';
+      return panel({
+        branchId: '1', tag: 'GER', asked: 'GER', hour, nextChange: null, unrecorded: null, held: [0],
+        holdings: [{ ...extent, token, start: 'heldBefore', end: { kind: 'held' }, look: 0, slot: null, character: null }],
+        looks: [{ info: { token, category: 'fixture', slot: 'fixture-slot', law: true, designer: false, effects: [], targeted: [],
+          equipment: [], research: [], traits: [], tooltips: [], effectsKnown: true, unknown: null, nameMissing: null },
+          artwork: { token, name: 'Fixture holding', description: null, baseDurationDays: null, icon: null } }],
+        categories: [{ token: 'fixture', name: 'Fixture category', kind: kind === 'spirit-history' ? 'national_spirit' : null,
+          hidden: false, politicsTab: true, slots: [{ token: 'fixture-slot', name: 'Fixture slot', character: false, seats: 1, laws: [token] }] }],
+        unobserved: [], modifiers: [], texts: [], warnings: [],
+      } satisfies IdeaHistoryReply);
+    }
+    case 'general-career': {
+      const role: LeaderRole = { owner: 'GER', kind: 1, category: 0, rank: 'General', attributeNames: [null, null, null, null], maximumSkill: 9 };
+      const career = {
+        reference: '1', hour, nextChange: null, name: 'Fixture leader', portraitHour: null,
+        runs: [{ ...extent, role, skill: 1, components: [1, 1, 1, 1] }],
+        traitGains: [], traits: [], commands: [{ ...extent, formation: '1', kind: 'army', name: 'Fixture army' }],
+        battles: [], observed: [[firstHour, hour]], battlesPartialFrom: null, resultsMissing: '', missing: null, warnings: [],
+      } satisfies LeaderCareerReply;
+      return panel({ reference: '1', career, name: career.name, role, skill: 1, portrait: { image: null, missing: 'No portrait' },
+        fought: 0, won: 0, lost: 0, battlesPartialFrom: null, missing: null, warnings: [] });
+    }
+    case 'factions':
+      groups.factions.push({ ...extent, id: '1', name: 'Fixture faction', recordedName: 'Fixture faction', nameReason: null,
+        names: [{ ...extent, name: 'Fixture faction', reason: null, token: null }], members: [member('GER'), member('ITA')],
+        leaders: [member('GER')], incomplete: incomplete ? [{ firstHour: hour - 1, lastHour: hour }] : [] });
+      return panel(atGroups);
+    case 'subjects':
+      return new Map<string, unknown>([['groups', atGroups], ['main', { hour, nextChange: null, subjects: {
+        branchId: '1', warnings: [], unobserved: [], levels: [{ token: 'fixture-level', name: 'Fixture level', ordered: true }],
+        runs: [{ ...extent, overlord: 'GER', subject: 'ITA', startHour: firstHour, steps: [{ ...extent, level: 'fixture-level' }] }],
+      } }]]);
+    case 'research':
+      return panel({
+        hour, nextChange: null, unrecorded: null, partial: null, completed: 0, coverage: [extent], artwork: [], folders: [],
+        technologyFolders: [], definitions: [], unnamed: 'Fixture technology', warnings: [],
+        slots: [{ index: 0, availability: [extent], items: [{ token: 'fixture', databaseIndex: 1, firstObservedHour: firstHour,
+          outcome: 'active', pieces: [extent], start: { kind: 'heldBefore', hour: firstHour }, end: null, origin: null, tookDays: null }] }],
+      } satisfies ResearchHistoryReply);
+    case 'special-projects':
+      return new Map([['projects:GER', {
+        branchId: '1', tag: 'GER', unavailable: null, warnings: [],
+        shown: { through: null, running: [], unknown: [], completed: [], undated: 0 },
+        identities: [{ ...extent, slot: 1, countryId: 1 }], available: [extent], partial: [], unresolved: [], iterationTexts: { 0: 'No iterations' },
+        people: [{ assigned: false, id: null, name: null, portrait: null, missing: null }], reads: [],
+        presentations: [{ name: 'Fixture project', specialization: 'fixture', specializationName: 'Fixture', icon: null,
+          iconMissing: 'No icon', scientist: 0, lastScientist: null }],
+        projects: [{ id: '1', owner: 1, local: 1, firstRead: firstHour, firstState: 'running', entries: [], attempts: [],
+          statuses: [{ ...extent, readHour: firstHour, presentation: 0, progress: 5, state: 'running', iterations: 0,
+            scientistRead: null, lastScientistRead: null }] }],
+      } satisfies SpecialProjectsReply]]);
+    default: throw new Error(`No motion fixture for ${kind}`);
+  }
+}
+
+describe('registered timeline playback', () => {
+  for (const entry of TIMELINE_VIEWS) {
+    const view = normalizeView(entry.view);
+    it(`${entry.kind}/${view} produces an interpolated frame from its projection`, async () => {
+      const { projection } = await entry.loadSpec();
+      assert.equal(typeof projection.playback, 'function');
+      registerFamilyProjection(projection, view);
+      const options = {
+        firstHour: TIMELINE_FIRST, branchFirstHour: TIMELINE_FIRST, surface: TEST_THEME.surface,
+        view, colourBy: 'war', countryTag: 'GER', reference: '1', category: '', showEnded: true, iconsOnBars: true,
+        order: entry.kind === 'factions' ? 'founded' : 'first', members: 'joined', subjects: 'since',
+        selected: null, kinds: null, holders: null, membership: null, countryReason: null, styles: {}, shared: {},
+        tags: ['GER'], unobserved: [], folders: '', levelNames: true,
+      };
+      const binding: FamilyTimelineBinding = {
+        family: 'timeline', kind: entry.kind, view, options, sources: {}, width: 900, height: 340,
+        scrollTop: 0, expanded: {}, pauseFlush: 0, theme: TEST_THEME, selectedKey: null, focusedKey: null,
+      };
+      const lane = createLaneView(timelineLane, () => {});
+      assert.equal(lane.playbackEligible?.(1, binding), true);
+      assert.equal(lane.playbackEligible?.(1, { ...binding, reducedMotion: true }), false);
+      const identity = datedIdentity({ GER: [{ from: TIMELINE_FIRST, name: 'Fixture country' }], ITA: [{ from: TIMELINE_FIRST, name: 'Fixture neighbour' }] });
+      const model = (hour: number, incomplete = false): TimelineModel => projection.project(createBoundedReadView({
+        hour, identity, panels: timelineFixture(entry.kind, hour, incomplete),
+      }), options);
+      const anchor = entry.kind === 'civil-wars' ? TIMELINE_HOUR + 2 : TIMELINE_HOUR;
+      const first = model(anchor);
+      const next = model(anchor + 1);
+      const surface = { width: binding.width, height: binding.height, dpr: 1 };
+      const measure = makeRecordingCanvas().canvas.getContext('2d')!;
+      const layout = (model: TimelineModel) => timelineLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 1 });
+      assert.ok(first.lanes.some(lane => lane.spans.some(span => span.open)), 'the production projection supplies an open span');
+      const moving = timelineLane.playback!.frame({
+        binding, theme: TEST_THEME, model: first, layout: layout(first), hour: first.hour,
+      } as never, next, .5, () => layout(next), true);
+      assert.ok(moving, 'compatible proven readings interpolate');
+      assert.equal(moving.model, first, 'the current recorded model is kept intact');
+      if (entry.kind === 'research') {
+        const slots: ResearchSlotsReply = {
+          tag: 'GER', readHour: anchor, missing: 'Research slots were not recorded', slots: [],
+          grants: { nextId: null, grants: [], unavailable: null }, warnings: [],
+        };
+        const missingSlots = (hour: number) => projection.project(createBoundedReadView({
+          hour, identity, panels: new Map([...timelineFixture('research', hour), ['slots', slots]]),
+        }), options);
+        const missing = missingSlots(anchor);
+        const nextMissing = missingSlots(anchor + 1);
+        assert.deepEqual(missing.notes, [`Head: ${slots.missing}`]);
+        assert.ok(timelineLane.playback!.frame({
+          binding, theme: TEST_THEME, model: missing, layout: layout(missing), hour: missing.hour,
+        } as never, nextMissing, .5, () => layout(nextMissing), true) === null, 'a complete history does not animate when the slots reading reports missing');
+      }
+      if (entry.kind === 'factions') {
+        const partial = model(anchor, true);
+        assert.equal(partial.incomplete, true);
+        assert.deepEqual(partial.unobserved, [], 'independent roster coverage');
+        assert.equal(timelineLane.playback!.frame({
+          binding, theme: TEST_THEME, model: partial, layout: layout(partial), hour: partial.hour,
+        } as never, partial, .5, () => layout(partial), true), null);
+      }
+    });
+  }
 });

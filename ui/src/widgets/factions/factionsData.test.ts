@@ -34,6 +34,19 @@ const options: LaneOptions = { order: 'founded', members: 'joined', ended: true,
 const summaryName = (faction: FactionGroup) => ({ name: faction.name, reason: faction.nameReason });
 const views = factionViews(reply, summaryName, id => `colour-${id}`);
 
+test('a faction member tooltip keeps reporting a trailing unread stretch with a retained projection', () => {
+  const groups = { ...reply, unobserved: { ...reply.unobserved, factions: [{ firstHour: 401, lastHour: 401 }] } };
+  const panels = new Map([['main', { hour: 401, nextChange: 406, groups }]]);
+  const opts = {
+    order: 'founded', members: 'joined', showEnded: true, firstHour: 0, branchFirstHour: 0,
+    surface: '#161616', selected: null, styles: {}, shared: {}, membership: null,
+  } as const;
+  const model = factionsProjection.project(createBoundedReadView({ hour: 401, panels }), opts);
+  const member = model.lanes.find(lane => lane.kind === 'item')!;
+  const shown = createBoundedReadView({ hour: 403, panels });
+  const tip = factionsProjection.tooltip!(model, { kind: 'lane', laneKey: member.key, hour: 403 }, shown, opts);
+  assert.equal(tip?.items?.[0]?.value, 'Not recorded');
+});
 
 test('a faction that has ended keeps the name it ended with, and one never named stays unnamed', () => {
   const dated = factionViews(reply, (faction, hour) => factionNameAt(faction, hour), id => `colour-${id}`);

@@ -52,6 +52,7 @@ const ended = (holding: IdeaHolding) => holding.end.kind === 'ended' || holding.
 export const spiritHistoryProjection: TimelineProjection<SpiritHistoryOptions> = registerFamilyProjection<TimelineProjection<SpiritHistoryOptions>>({
   family: 'timeline',
   kind: 'spirit-history',
+  playback: () => true,
 
   nextChange(readView) {
     return readView.panel<IdeaHistoryReply>('main')?.nextChange ?? Infinity;
@@ -100,7 +101,7 @@ export const spiritHistoryProjection: TimelineProjection<SpiritHistoryOptions> =
         auditValue: `${name}|${subtitle}`,
       };
     });
-    return timelineModel({ ...base, lanes, unobserved: unobservedThrough(reply, hour), warnings: reply.warnings, nextChangeAt });
+    return timelineModel({ ...base, lanes, unobserved: unobservedThrough(reply, hour), incomplete: Boolean(reply.unrecorded), warnings: reply.warnings, nextChangeAt });
   },
 
   tooltip(model, hit, readView) {
@@ -112,11 +113,12 @@ export const spiritHistoryProjection: TimelineProjection<SpiritHistoryOptions> =
     const artNote = artTooltipItem('Icon', span ? span.icon : lane.icon);
     const missingArt = artNote ? [artNote] : [];
     if (!span || !reply) {
+      const unobserved = reply ? unobservedThrough(reply, readView.hour) : model.unobserved;
       return {
         title: lane.label,
         subtitle: 'National spirit',
         hour: at,
-        items: [{ label: 'Held', value: inHourSpans(model.unobserved, at) ? 'Not recorded' : 'Not held' }, ...missingArt],
+        items: [{ label: 'Held', value: inHourSpans(unobserved, at) ? 'Not recorded' : 'Not held' }, ...missingArt],
       };
     }
     const holding = (span.meta as { holding: IdeaHolding }).holding;

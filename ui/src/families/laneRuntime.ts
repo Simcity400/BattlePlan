@@ -111,6 +111,8 @@ export interface LaneFamily<TBinding extends LaneBinding, TModel, TLayout> {
   readonly layoutTracksPlayback?: true;
   layoutHeld?(layout: TLayout): boolean;
   readonly playback?: {
+    readonly layoutAtReadingHour?: true;
+    sameHit?(installed: string | null, painted: string | null): boolean;
     enabled(binding: TBinding): boolean;
     supports(model: TModel, form: BarsPlaybackForm): boolean;
     unavailable(model: TModel): boolean;
@@ -1009,12 +1011,18 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       if (form && animation && !playbackOwnsPixels) {
         const base = sceneSources(binding, projection.validateTail);
         const tiles = new SceneTiles();
-        type Visual = { parts: ReturnType<typeof snapshotPictures>; dates: readonly number[]; start: number; from: number; until: number; model: TModel; projected: typeof frame.projected; layout?: TLayout };
+        type Visual = { parts: ReturnType<typeof snapshotPictures>; dates: readonly number[]; start: number; from: number; until: number; model: TModel; projected: typeof frame.projected; layouts?: Map<number, TLayout> };
         const cache: Visual[] = [];
         let artRevision = keep.artRevision;
-        const layoutOf = (visual: Visual) => visual.layout ??= family.layout(
-          visual.model, binding, surface, theme, keep.ctx, visual.from, { previous: null, now: effectiveNow, speed: 0 },
-        );
+        const layoutOf = (visual: Visual, hour: number) => {
+          const layouts = visual.layouts ??= new Map();
+          const cached = layouts.get(hour);
+          if (cached !== undefined) return cached;
+          const layout = family.layout(visual.model, binding, surface, theme, keep.ctx, hour, { previous: null, now: effectiveNow, speed: 0 });
+          if (layouts.size === 2) layouts.delete(layouts.keys().next().value!);
+          layouts.set(hour, layout);
+          return layout;
+        };
         const modelAt = (sample: PlaybackPicture): Visual | null => {
           if (invalidPlayback.has(binding)) return null;
           if (artRevision !== keep.artRevision) {
@@ -1057,12 +1065,13 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             return 'empty';
           }
           const unavailable = animation.unavailable(exact.model);
-          const begin = exact.from;
+          const begin = animation.layoutAtReadingHour ? current.hour : exact.from;
           const to = !unavailable && next && position > begin && position < next.hour && exact.until >= next.hour ? modelAt(next) : null;
           if (invalidPlayback.has(binding)) return 'release';
           const fraction = to && next ? (position - begin) / (next.hour - begin) : 0;
-          const recorded = { ...frame, hour: exact.from, model: exact.model, layout: layoutOf(exact), projected: exact.projected, inspect };
-          const moving = to && !animation.unavailable(to.model) ? animation.frame(recorded, to.model, fraction, () => layoutOf(to), form, diagnostic) : null;
+          const recorded = { ...frame, hour: begin, model: exact.model, layout: layoutOf(exact, begin), projected: exact.projected, inspect };
+          const moving = to && next && !animation.unavailable(to.model)
+            ? animation.frame(recorded, to.model, fraction, () => layoutOf(to, animation.layoutAtReadingHour ? next.hour : to.from), form, diagnostic) : null;
           if (diagnostic && next) {
             diagnostic.reason = position <= begin ? 'recordedHour' : !to ? 'modelValidity' : moving === null ? 'incompatible' : 'unchanged';
           }
@@ -1071,6 +1080,8 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           return { kind: moving ? 'interpolated' : 'exact', hit: point => family.hit(shown, point), from: exact.from, until: exact.until };
         };
         playback = {
+          ...(animation.layoutAtReadingHour ? { sampleEveryHour: true as const } : {}),
+          ...(animation.sameHit ? { sameHit: animation.sameHit } : {}),
           paint,
           unavailableFrom(picture) {
             const visual = modelAt(picture);
