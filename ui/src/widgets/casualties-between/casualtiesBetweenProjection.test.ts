@@ -100,6 +100,19 @@ test('one country by opponent: taken on the left, dealt on the right, missing ne
   assert.equal(france!.left!.value.value.kind, 'notRecorded');
   assert.equal(model.scaleMax, 900);
   assert.equal(model.summaryText, undefined, 'a total that is not recorded is not shown');
+
+  const first = { ...opponents, opponents: [opponents.opponents[0]!] };
+  for (const key of [first.subject!, first.opponents[0]!.key]) {
+    const original = first.countries.find(item => item.key === key)!;
+    const replacement = country(original.tag, original.dealt, original.taken, original.slot, original.countryId + 1);
+    const next = {
+      ...first,
+      countries: first.countries.map(item => item.key === key ? replacement : item),
+      subject: first.subject === key ? replacement.key : first.subject,
+      opponents: first.opponents.map(item => item.key === key ? { ...item, key: replacement.key } : item),
+    };
+    assert.notEqual(projectCasualtyOpponents(view(next)).rows[0]!.key, poland!.key, key);
+  }
 });
 
 test('country keys must name their own holder and every opponent reply must resolve its subject', () => {

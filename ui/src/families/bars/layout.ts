@@ -154,6 +154,28 @@ export function barsScales(model: BarsModel, wantAxis: boolean): { readonly scal
   return { scaleMax, scaleLeftMax, scaleRightMax };
 }
 
+export function twoSidedBarSpan(layout: BarsLayout, side: 'left' | 'right'): number {
+  if (layout.twoSidedLayout === 'stacked-pair') return layout.plotWidth;
+  if (layout.twoSidedLayout === 'split-sides') {
+    return side === 'left' ? layout.plotWidth : Math.max(1, layout.rightPlotRight - layout.rightPlotLeft);
+  }
+  return side === 'left'
+    ? Math.max(1, layout.centerX - layout.plotLeft - layout.valueLeftGutter)
+    : Math.max(1, layout.plotRight - layout.centerX - layout.valueRightGutter);
+}
+
+export function twoSidedBarScale(layout: BarsLayout, side: 'left' | 'right'): number {
+  if (layout.twoSidedLayout === 'stacked-pair') return layout.scaleMax;
+  return side === 'left' ? layout.scaleLeftMax : layout.scaleRightMax;
+}
+
+export function twoSidedBarWidth(layout: BarsLayout, side: 'left' | 'right', numeric: number | null | undefined, easedFraction?: number): number {
+  const fraction = easedFraction ?? (numeric ?? 0) / twoSidedBarScale(layout, side);
+  if (fraction <= 0) return 0;
+  const span = twoSidedBarSpan(layout, side);
+  return Math.min(span, Math.max(2, fraction * span));
+}
+
 export function layoutFamilyBars(
   model: BarsModel,
   width: number,
