@@ -71,6 +71,7 @@ export const heatMatrixHostAdapter: FamilyHostAdapter<HeatMatrixModel, unknown, 
   mirror: 'table',
   auditOwnerId: -2,
   defaultSize: [320, 240],
+  buildBinding: ctx => ({ reducedMotion: ctx.reducedMotion }),
   parseHit: parseHeatMatrixHit,
   inspectToken: key => `cell:${key}`,
   getScrollExtent: fields => {

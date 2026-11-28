@@ -180,16 +180,22 @@ export function projectCasualtyMatrix(readView: BoundedReadView, options?: Casua
     return { country, shown, label: shown.label, loading: shown.pending === true };
   });
   const labels = disambiguateLabels(resolved);
+  const incompleteRows = new Set<number>();
+  for (const cell of activeCells) {
+    if (cell.dealt === null || cell.incomplete !== null) incompleteRows.add(cell.row);
+  }
   const entities: MatrixAxisEntity[] = resolved.map(({ country, shown }, at) => {
     const id = (tagCounts.get(country.tag) ?? 0) > 1 ? `${country.tag}#${country.slot}:${country.countryId}` : country.tag;
     return {
       id,
+      holder: country.key,
       label: labels[at]!,
       shortLabel: country.tag,
       tag: country.tag,
       ...(shown.nameMissing ? { nameMissing: shown.nameMissing } : {}),
       ...(shown.color ? { color: shown.color } : {}),
       ...(shown.flag ? { flag: shown.flag } : {}),
+      ...(country.dealt === null || incompleteRows.has(at) ? { partial: true } : {}),
     };
   });
   const width = entities.length;
@@ -238,6 +244,7 @@ export function projectCasualtyMatrix(readView: BoundedReadView, options?: Casua
     cells,
     shape: 'wide',
     ramp: 'red',
+    scale: [mostText, largestText],
     corner: 'Dealt by ↓ · to →',
     margin: { header: 'Dealt in total', cell: margin },
     legend: {
@@ -264,6 +271,7 @@ export function projectCasualtyMatrix(readView: BoundedReadView, options?: Casua
 export const casualtyMatrixProjection: HeatMatrixProjection<CasualtyMatrixOptions> = {
   kind: 'casualties-between',
   family: 'heat-matrix',
+  playback: () => true,
   project: (readView, options) => projectCasualtyMatrix(readView, options),
   nextChange: (readView, options) => nextDatedMembershipChange(
     options?.identityMembership != null ? { ...options, membership: options.identityMembership } : options,

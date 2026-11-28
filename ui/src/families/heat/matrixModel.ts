@@ -11,6 +11,7 @@ export interface MatrixGroup {
 
 export interface MatrixAxisEntity {
   readonly id: string;
+  readonly holder?: string | number | null;
   readonly label: string;
   readonly shortLabel?: string;
   readonly nameMissing?: string;
@@ -19,6 +20,7 @@ export interface MatrixAxisEntity {
   readonly group?: MatrixGroup | null;
   readonly color?: string;
   readonly trailing?: string;
+  readonly partial?: true;
   readonly meta?: unknown;
 }
 
@@ -31,6 +33,7 @@ export type MatrixCell =
       readonly intensity?: number;
       readonly mark?: MatrixValueMark;
       readonly fraction?: number;
+      readonly scale?: string;
       readonly text?: string;
       readonly value?: number | bigint;
       readonly tooltip?: FamilyTooltipPayload;
@@ -115,6 +118,8 @@ export interface HeatMatrixModel {
   readonly cells: MatrixCells;
   readonly shape?: 'square' | 'wide';
   readonly ramp?: MatrixRamp;
+  readonly scale?: readonly (string | number | bigint)[];
+  readonly partial?: true;
   readonly margin?: MatrixMargin;
   readonly legend?: MatrixLegend;
   readonly tooltip?: (row: MatrixAxisEntity, column: MatrixAxisEntity, cell: MatrixCell, rowIndex: number, columnIndex: number) => FamilyTooltipPayload | null;

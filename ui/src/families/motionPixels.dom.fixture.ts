@@ -11,6 +11,8 @@ import { layoutFamilyBars } from './bars/layout.ts';
 import type { BarsModel } from './bars/model.ts';
 import { drawFamilyBars } from './bars/painter.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
+import { heatMatrixLane, type FamilyHeatMatrixBinding } from './heat/matrixLaneView.ts';
+import type { HeatMatrixModel, MatrixCell } from './heat/matrixModel.ts';
 import { meterLane, type FamilyMeterBinding } from './meter/laneView.ts';
 import type { MeterModel } from './meter/model.ts';
 import { createLaneView } from './laneRuntime.ts';
@@ -25,23 +27,26 @@ const theme: FamilyTheme = {
   hatchEdge: colours.border, font: 'Segoe UI, sans-serif', fontSize: { small: 11, body: 12 }, lineWidth: 1, hatchSpacing: 6,
 };
 
-function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'meters' = 'bars') {
+function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'heat-matrix' | 'meters' = 'bars') {
   let now = 1000;
   let serial = 0;
   let presented: Presented<ImageBitmap> | undefined;
   const queued: (() => void)[] = [];
-  const view = family === 'meters' ? createLaneView(meterLane, () => {}) : createLaneView(barsLane, () => {});
+  const view = family === 'meters' ? createLaneView(meterLane, () => {})
+    : family === 'heat-matrix' ? createLaneView(heatMatrixLane, () => {}) : createLaneView(barsLane, () => {});
+  let playbackDraws = 0;
   const lane = new Lane<ImageBitmap>({
     lane: 0, lanes: 1, views: () => view, crop: async () => [], present: picture => { presented = picture; }, release() {},
     fail: reason => { throw new Error(reason); }, later: draw => queued.push(draw), clock: () => now,
+    served: frame => { if (frame.motionDiagnostics) playbackDraws += frame.changed + frame.motionDiagnostics.recorded; },
   });
   const canvas = new OffscreenCanvas(1, 1);
   lane.setLaneSurface(canvas, true);
   lane.follow(1, 'panel', 'p');
   lane.bindRoute(1, 1, 9, 1, 0);
   lane.mount(1, [1], family, {
-    family, kind, view: 'main', options: {}, sources: { main: 1 }, scrollTop: 0, width: 481, height: 235, theme,
-  } satisfies FamilyBarsBinding | FamilyMeterBinding);
+    family, kind, view: 'main', options: {}, sources: { main: 1 }, scrollTop: 0, scrollLeft: 0, width: 481, height: 235, theme,
+  } satisfies FamilyBarsBinding | FamilyMeterBinding | FamilyHeatMatrixBinding);
   lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width: 481, height: 235, dpr }] });
   const layout = (width = 490, scrollLeft = 0, slotX = 3) => lane.setLaneSlots({
     width, height: 250, dpr, scrollLeft, scrollTop: 0, clipPathFallback: false, surfaceColor: theme.surface, cornerRadius: 9,
@@ -57,6 +62,7 @@ function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'me
   };
   const clock = (playing: boolean, position = 100, speed = playing ? 1 : 0) => lane.setClock({
     playing, speed, anchorPosition: position, anchorTimeMs: performance.timeOrigin + now, seek: 1, exactHour: Math.floor(position),
+    ...(family === 'heat-matrix' ? { diagnostics: true } : {}),
   });
   const step = (elapsed = 200) => {
     now += elapsed;
@@ -68,6 +74,7 @@ function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'me
     later: () => lane.receive('panels', datedPanel(1, 104, 185)),
     revoke: () => lane.receive('panels', datedRecord(1, 101, 0, 'Withdrawn')),
     lastEntry: () => presented?.entries.at(-1),
+    playbackDraws: () => playbackDraws,
   };
 }
 
@@ -75,6 +82,55 @@ function changedBytes(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
   let changed = 0;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) changed++;
   return changed;
+}
+
+const matrixMarks = {
+  fill: [{ kind: 'value', color: '#000000', text: '100' }, { kind: 'value', color: '#ffffff', text: '101' }],
+  alpha: [{ kind: 'value', color: 'rgba(230, 100, 20, 0.25)' }, { kind: 'value', color: 'rgba(30, 100, 230, 0.75)' }],
+  square: [{ kind: 'value', mark: 'square', color: '#000000' }, { kind: 'value', mark: 'square', color: '#ffffff' }],
+  ring: [{ kind: 'value', mark: 'ring', fraction: 0.2, color: '#aaccee' }, { kind: 'value', mark: 'ring', fraction: 0.8, color: '#aaccee' }],
+} satisfies Record<string, readonly [MatrixCell, MatrixCell]>;
+const matrixKind = (mark: string) => `heat-matrix-pixel-motion-${mark}`;
+for (const [mark, [first, last]] of Object.entries(matrixMarks)) {
+  registerFamilyProjection({
+    family: 'heat-matrix', kind: matrixKind(mark), playback: () => true,
+    project(view): HeatMatrixModel {
+      return {
+        hour: view.hour,
+        rows: [{ id: 'A', label: 'Alpha' }],
+        columns: [{ id: 'B', label: 'Beta' }],
+        cells: { present: new Map([[0, Number(view.panel('main')) === 100 ? first : last]]), absent: { kind: 'empty' } },
+      };
+    },
+  }, 'main');
+}
+
+async function checkMatrixSettledPixels() {
+  const results = [];
+  for (const mark of Object.keys(matrixMarks)) for (const dpr of [1, 1.25, 1.5, 2]) {
+    const played = rig(matrixKind(mark), dpr, [100, 101], 'heat-matrix');
+    const cold = rig(matrixKind(mark), dpr, [100, 101], 'heat-matrix');
+    played.clock(true);
+    await played.request(100, 1);
+    played.step(0);
+    const initial = played.pixels();
+    await cold.request(100);
+    const first = changedBytes(cold.pixels(), initial);
+    played.step(500);
+    const moving = changedBytes(initial, played.pixels());
+    played.clock(false, 100.5);
+    const atPause = played.playbackDraws();
+    await played.request(100, 0, true);
+    played.step(0);
+    const pausedDraws = played.playbackDraws() - atPause;
+    const paused = changedBytes(initial, played.pixels());
+    played.clock(true, 101);
+    played.step(0);
+    await cold.request(101);
+    const last = changedBytes(cold.pixels(), played.pixels());
+    results.push({ mark, dpr, moving, paused, pausedDraws, first, last });
+  }
+  return results;
 }
 
 function checkSubpixelHatchTail() {
@@ -336,6 +392,7 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
 (window as unknown as { checkReadoutClearance: typeof checkReadoutClearance }).checkReadoutClearance = checkReadoutClearance;
 (window as unknown as { checkSubpixelHatchTail: typeof checkSubpixelHatchTail }).checkSubpixelHatchTail = checkSubpixelHatchTail;
 (window as unknown as { checkStackedPairOutline: typeof checkStackedPairOutline }).checkStackedPairOutline = checkStackedPairOutline;
+(window as unknown as { checkMatrixSettledPixels: typeof checkMatrixSettledPixels }).checkMatrixSettledPixels = checkMatrixSettledPixels;
 
 async function checkMeterSettledPixels() {
   const results: { mode: string; dpr: number; moving: number; first: number; last: number; paused: number }[] = [];
