@@ -198,6 +198,12 @@ pub(super) fn wait_presentations(job: &Warming) -> io::Result<()> {
     job.presented_done.wait()
 }
 
+#[cfg(test)]
+pub(super) fn hold_presentations(job: &Warming) {
+    assert!(!job.presented_started.swap(true, Ordering::AcqRel));
+    assert!(job.presented_done.result().is_none());
+}
+
 pub(super) fn reserve(source: &Source, branch: u64, hour: Option<i32>, load: &LoadContext) {
     let _ = reserve_ready(source, branch, hour, load);
 }

@@ -80,6 +80,24 @@ fn decisions_searches_beyond_page_two_and_sorts_the_whole_log_while_playing() { 
 fn event_choices_searches_beyond_page_two_and_sorts_the_whole_log_while_playing() { whole_log_search_sort("event-choices-tail"); }
 
 #[test]
+fn standalone_event_choices_does_not_park_on_preparation() {
+    use crate::registrations::FEED_EVENTCHOICESTAIL as product;
+    use dashboard_base::{products::LoadContext, test_fixtures::visual_mods::Machine};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let machine = Machine::new("event_choices_exact");
+    let (source, options) = machine.open();
+    let source = Arc::new(source);
+    let load = LoadContext { content: Some(options) };
+    let params = serde_json::json!({ "branchId": "1", "hour": 100, "limit": 64 });
+    if let Some(prepare) = product.prepare {
+        assert!(prepare(&source, &params, &load).unwrap().is_none(), "the service must reach the product load");
+    }
+    let reply = product.answer(&source, params, &load, &AtomicBool::new(false)).unwrap();
+    assert_eq!(reply["total"], "0");
+}
+
+#[test]
 fn event_feed_searches_beyond_page_two_and_sorts_the_whole_log_while_playing() { whole_log_search_sort("event-feed-tail"); }
 
 fn row(generation: u64, sequence: u64, set: &[(&str, Cell)]) -> Row {
@@ -1780,7 +1798,7 @@ fn scripted_feed_text_keeps_resolved_parts_dates_and_every_gap_across_events_and
     use super::{EventChoicesTail, EventFeedCategory, EventFeedGapField, EventFeedTail, EventFeedTailParams, ScriptTailParams};
     use dashboard_base::{
         products::{Finish, LoadContext, Product},
-        test_fixtures::{source, visual_mods::{Machine, RED, png}},
+        test_fixtures::{played, source, visual_mods::{Machine, RED, png}},
     };
     use dashboard_text::scripted_text::SCRIPTED_GAP;
     use replay_data::{
@@ -1974,7 +1992,10 @@ fn scripted_feed_text_keeps_resolved_parts_dates_and_every_gap_across_events_and
         windows: Default::default(),
     }]));
     let (replay_source, options) = machine.open_frames(vec![frame.clone()]);
-    let (prepared_source, prepared_options) = machine.open_frames(vec![frame]);
+    let (prepared_source, prepared_options) = machine.open_frames(vec![frame.clone()]);
+    let (unfinished_source, unfinished_options) = machine.open_frames(vec![frame]);
+    let unfinished_source = std::sync::Arc::new(unfinished_source);
+    let unfinished_load = LoadContext { content: Some(unfinished_options) };
     let prepared_source = std::sync::Arc::new(prepared_source);
     let prepared_load = LoadContext { content: Some(prepared_options) };
     let context = LoadContext { content: Some(options) };
@@ -2056,10 +2077,19 @@ fn scripted_feed_text_keeps_resolved_parts_dates_and_every_gap_across_events_and
         .reply(|| EventChoicesTail::load(&replay_source, &choices, &context, &cancelled))
         .unwrap();
 
+    let choice_request = serde_json::json!({ "panel": "event-choices-tail", "branchId": "1", "limit": 64 });
+    super::assets::reserve(&unfinished_source, 1, Some(hour), &unfinished_load);
+    let unfinished = super::assets::held(&unfinished_source, 1, &unfinished_load).unwrap();
+    super::assets::hold_presentations(&unfinished);
+    let panel = super::event_choices_dated_panel(&unfinished_source, &unfinished_load, &choice_request).unwrap();
+    let steps = played(unfinished_source.replay_ref(), panel.exact().unwrap(), hour, hour);
+    assert!(!steps[0].pending, "the playback step completes while presentation preparation is still unfinished");
+    assert_eq!(*steps[0].value, Ok(serde_json::to_value(&cold_choices).unwrap()));
+
     let choice_panel = super::event_choices_dated_panel(
         &prepared_source,
         &prepared_load,
-        &serde_json::json!({ "panel": "event-choices-tail", "branchId": "1", "limit": 64 }),
+        &choice_request,
     )
     .unwrap();
     let prepared_assets = super::assets::held(&prepared_source, 1, &prepared_load).unwrap();
