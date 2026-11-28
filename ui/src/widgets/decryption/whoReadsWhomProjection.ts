@@ -102,7 +102,7 @@ export const whoReadsWhomProjection: HeatMatrixProjection<DecryptionFilterOption
       byCell.set(at, pair);
       const paint = owner.colour ? { color: owner.colour } : {};
       if (pair.status === 'broken') {
-        if (pair.thresholdRaw === null) incompleteOwners.add(pair.owner.id);
+        if (percentOf(pair, readCipherNumbers(live, pair, false)) === null) incompleteOwners.add(pair.owner.id);
         const date = brokenText(pair.brokenAt) ?? 'Date not recorded';
         present.set(at, { kind: 'value', mark: 'square', ...paint, audit: `${pairKey(pair)}|broken|${date}`, selectable: true });
         continue;
