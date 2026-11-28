@@ -52,7 +52,7 @@ test('each spy view resolves a country only once per hour it consults', () => {
     ...bounded,
     who(kind, key, hour) {
       lookups.push(`${key}@${hour}`);
-      hours.add(hour);
+      if (hour !== undefined) hours.add(hour);
       return bounded.who(kind, key, hour);
     },
   };
