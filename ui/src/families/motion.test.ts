@@ -2117,7 +2117,7 @@ function matrixOperatives(value: number, readHour: number, missingCapacity = fal
   };
 }
 
-function matrixCiphers(missingThreshold = false) {
+function matrixCiphers(missingThreshold = false, brokenWithoutThreshold = false) {
   const pair = {
     owner: matrixCountries[0]!, target: matrixCountries[1]!, thresholdRaw: '1000000', thresholdUnknown: null,
     bonusActive: 0, decrypting: 1, broken: false, status: 'decrypting', started: { hour: 90, upperBound: false }, brokenAt: null,
@@ -2125,7 +2125,10 @@ function matrixCiphers(missingThreshold = false) {
   };
   const pairs = missingThreshold ? [
     pair,
-    { ...pair, target: matrixCountry('FRA', 2), thresholdRaw: null, thresholdUnknown: 'Threshold not recorded' },
+    {
+      ...pair, target: matrixCountry('FRA', 2), thresholdRaw: null, thresholdUnknown: 'Threshold not recorded',
+      ...(brokenWithoutThreshold ? { bonusActive: 1, decrypting: 0, broken: true, status: 'broken' } : {}),
+    },
     { ...pair, owner: matrixCountries[1]!, target: matrixCountry('FRA', 2) },
   ] : [pair];
   return {
@@ -2224,6 +2227,19 @@ describe('Heat matrix playback', () => {
     assert.ok(moving);
     assert.deepEqual([...moving.playbackPaint.keys()], [3]);
     assert.deepEqual(first.rows.map(row => row.partial), [true, undefined]);
+  });
+
+  it('holds a cipher owner row whose broken cipher has no recorded threshold while a complete row moves', async () => {
+    const { project } = await matrixProjector('decryption/matrix');
+    const sample = (hour: number, value: number) => project(hour, value, matrixCiphers(true, true),
+      new Map(['1:2', '2:3'].map(pair => [liveKey(pair, 'amount'), value * 100000])));
+    const first = sample(100, 2);
+    const moving = heatMatrixMidpoint(first, sample(101, 6));
+    assert.ok(moving);
+    assert.deepEqual([...moving.playbackPaint.keys()], [3]);
+    assert.deepEqual(first.rows.map(row => row.partial), [true, undefined]);
+    const broken = first.cells.present.get(1);
+    assert.ok(broken?.kind === 'value' && broken.mark === 'square', 'the recorded broken square is kept');
   });
 
   for (const name of ['who-spies-on-whom/matrix', 'trade-flows/matrix']) {
