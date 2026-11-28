@@ -241,7 +241,7 @@ export interface LaneHost<B extends Bitmap> {
   later(run: () => void): void;
   schedule?(run: () => void): void;
   hit?(widget: number, key: string | null, installedId?: number, owner?: string): void;
-  playbackHover?(widget: number): void;
+  playbackHover?(widget: number, sameTarget: boolean): void;
   served?(frame: { seek: number; target: number; exact: boolean; changed: number; ms: number; cancelled?: boolean; motionDiagnostics?: MotionDiagnostics; costs?: [widget: number, cost: number][] }): void;
   scrubbed?(frame: StripFrame, samples: readonly ScrubSample[]): void;
   budget?: number;
@@ -1451,14 +1451,15 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     return (playback.renderer.sameHit?.(key, visible) ?? visible === key) ? visible : null;
   }
 
-  private refreshPlaybackHover(widget: Widget, acceptedId?: number) {
+  private refreshPlaybackHover(widget: Widget, acceptedId?: number, sameHit = widget.playback?.renderer.sameHit) {
     const hover = widget.hover;
     if (!hover) return;
     if (acceptedId !== undefined && (hover.installedId === null || acceptedId > hover.installedId)) hover.installedId = acceptedId;
     const key = this.hitAt(widget, hover.point, this.pointerInstallation(widget, hover.installedId));
     if (key === hover.key) return;
+    const sameTarget = key !== null && hover.key !== null && sameHit?.(hover.key, key) === true;
     hover.key = key;
-    this.host.playbackHover?.(widget.id);
+    this.host.playbackHover?.(widget.id, sameTarget);
   }
 
   exact(sub: number, hour: number, data: unknown, refused: string | null) {
@@ -2674,9 +2675,10 @@ export class Lane<B extends { readonly width: number; close(): void }> {
 
   private completePlaybackDraw(widget: Widget, request: FrameRequest, playback: PlaybackRenderer | undefined, drawnEntry?: number) {
     const wasOwned = this.playbackOwners.delete(widget.id);
+    const sameHit = widget.playback?.renderer.sameHit;
     this.pausedBars.delete(widget.id);
     this.rememberPlayback(widget, playback, request.seek, request.speed > 0);
-    if (wasOwned && request.speed === 0 && widget.hover?.installedId === drawnEntry) this.refreshPlaybackHover(widget);
+    if (wasOwned && request.speed === 0 && widget.hover?.installedId === drawnEntry) this.refreshPlaybackHover(widget, undefined, sameHit);
   }
 
   private willPageRefuseDirect(widget: Widget, selected: Selected, target: number, request: FrameRequest): boolean {

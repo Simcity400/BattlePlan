@@ -8,7 +8,7 @@ import { createBoundedReadView } from '../../families/boundedView.ts';
 import { compileFollowPlan } from '../../families/broker.ts';
 import { formatDateOnly } from '../../families/valueFormat.ts';
 import { datedIdentity } from '../../families/identity/dated.fixture.ts';
-import { assertQuietFrames, LANE_THEME } from '../../families/laneRuntime.fixture.ts';
+import { assertQuietFrames, driveLane, installRecordingCanvas, LANE_THEME } from '../../families/laneRuntime.fixture.ts';
 import { createLaneView } from '../../families/laneRuntime.ts';
 import { timelineLane, type FamilyTimelineBinding } from '../../families/timeline/laneView.ts';
 import type { LeaderCareerReply, LeaderHourReply, LeaderRole } from '../../generated/dashboard';
@@ -321,11 +321,30 @@ test('with a Range, trait gains before it are not piled onto its first hour', ()
 test('the month of battles still running is an open bar that follows the playhead to the month end', () => {
   const read = H(1938, 1, 10);
   const career: LeaderCareerReply = { ...careerReply(read, H(1938, 3, 1)), observed: [[FIRST, read]],
-    runs: [{ firstHour: FIRST, lastHour: read, role, skill: 7, components: [6, 5, 5, 4] }], battles: careerReply().battles.slice(0, 2) };
+    runs: [{ firstHour: FIRST, lastHour: read, role, skill: 7, components: [6, 5, 5, 4] }], battles: careerReply().battles.slice(0, 1) };
   const model = projectAt(undefined, career);
   const bar = model.lanes.find(lane => lane.key === 'battles')!.spans[0]!;
   assert.equal(bar.open, true, 'painted to the playhead on each day redraw');
-  assert.equal(model.nextChangeAt, firstHourOfMonth(monthIndex(gameDate(read)!) + 1), 'projected again when the month ends');
+  const monthLast = firstHourOfMonth(monthIndex(gameDate(read)!) + 1) - 1;
+  const binding: FamilyTimelineBinding<CareerTimelineOptions> = {
+    family: 'timeline', kind: 'general-career', view: TIMELINE_VIEW, options: { ...OPTIONS, firstHour: H(1938, 1, 1) }, sources: {},
+    staticPanels: { main: { ...hourReply(), career } },
+    width: 1260, height: 320, scrollTop: 0, theme: LANE_THEME,
+    selectedKey: null, focusedKey: null, expanded: {}, pauseFlush: 0,
+  };
+  const canvas = installRecordingCanvas();
+  try {
+    const lane = () => driveLane(createLaneView(timelineLane, () => {}), canvas.canvases, { width: binding.width, height: binding.height, dpr: 1 });
+    const retained = lane();
+    retained.paint({ label: 'Open histogram', binding, hour: monthLast - 1 });
+    retained.paint({ label: 'Last hour with a retained reply', binding, hour: monthLast });
+    const fresh = lane();
+    fresh.paint({ label: 'Last hour with a fresh projection', binding, hour: monthLast });
+    assert.deepEqual(retained.picture(), fresh.picture());
+  } finally {
+    canvas.restore();
+  }
+  assert.equal(model.nextChangeAt, monthLast, 'the last hour closes the histogram');
 });
 
 test('the open month bar names the displayed hour as its end in its tooltip', () => {

@@ -118,3 +118,14 @@ test('a stationary pointer loses its tooltip on a painted row swap and recovers 
     } finally { cdp.close(); }
   });
 });
+
+test('a stationary timeline pointer refreshes the dated tooltip in place while it stays on the same span', async () => {
+  await withNativePage('timeline-host-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedTimelineHover()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkHostedTimelineHover()'), { closed: 0, hours: [101, 102, 103] });
+    } finally { cdp.close(); }
+  });
+});

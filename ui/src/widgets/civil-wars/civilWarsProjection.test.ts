@@ -208,6 +208,18 @@ test('a quiet stretch reuses the civil-wars request and repeats no paints at the
   assert.equal(civilWarsDeclaration.kind, 'civil-wars');
 });
 
+test('a retained civil wars reply shows its trailing unread interval through the displayed hour within its proof', () => {
+  const data = validateCivilWarsReply(reply(200, [
+    war('w', 100, 199, [side(1, tags([0, 'SPA']), 100, 199, null, true), side(2, tags([100, 'SPR']), 100, 199, 0)]),
+  ], { known: [{ firstHour: 0, lastHour: 199 }], nextChange: 206 }));
+  const panels = new Map([['main', data]]);
+  for (const hour of [200, 203, 205]) {
+    assert.deepEqual(civilWarsProof(data, [0, hour], hour), [200, 205]);
+    const model = civilWarsProjection.project(createBoundedReadView({ hour, panels }), OPTIONS);
+    assert.deepEqual(model.unobserved, [{ firstHour: 200, lastHour: hour }]);
+  }
+});
+
 test('the war ends where its fighting ends for the Range, the bar and the tooltip alike, and a war never fought has no dated end cap', () => {
   const identity = datedIdentity({ SPA: [{ from: 0, name: 'Spain' }], SPR: [{ from: 0, name: 'Republic' }] });
   const sides = [side(1, tags([0, 'SPA']), 100, 120, null, true), side(2, tags([100, 'SPR']), 100, 120, 0)];

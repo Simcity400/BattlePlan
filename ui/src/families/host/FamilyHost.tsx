@@ -1551,7 +1551,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
         pointerPos: lastPointerRef.current,
         hoverTip: hoverTip?.text ?? null,
         hoverFieldKey: hoverTip?.key ?? null,
-        keepHoverWhilePending: (activeAdapter.pointerMode ?? 'discrete') === 'continuous',
+        keepHoverWhilePending: activeAdapter.family === 'timeline' || activeAdapter.pointerMode === 'continuous',
         focusInside,
         focusedKey: focusedKeyRef.current,
         focusAnchor: focusAnchorRef.current,

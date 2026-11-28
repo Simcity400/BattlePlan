@@ -190,12 +190,13 @@ export const factionsProjection: TimelineProjection<FactionsOptions> = registerF
     const span = spanAt(lane, hit);
     const faction = model.lanes.find(item => item.key === lane.parentKey);
     const leads = view && lane.flagTag ? leaderAt(view.leaders, at) === lane.flagTag : false;
+    const unobserved = reply ? factionGaps(reply) : model.unobserved;
     return {
       title: lane.label,
       subtitle: faction?.label ?? 'Faction member',
       hour: at,
       items: [
-        ...(span ? [{ label: span.heldBefore ? 'Member before' : 'Joined', value: formatDateOnly(span.firstHour) }] : [{ label: 'Membership', value: inHourSpans(model.unobserved, at) ? 'Not recorded' : 'Not a member' }]),
+        ...(span ? [{ label: span.heldBefore ? 'Member before' : 'Joined', value: formatDateOnly(span.firstHour) }] : [{ label: 'Membership', value: inHourSpans(unobserved, at) ? 'Not recorded' : 'Not a member' }]),
         ...(span && leads ? [{ label: 'Role', value: 'Leader' }] : []),
       ],
     };

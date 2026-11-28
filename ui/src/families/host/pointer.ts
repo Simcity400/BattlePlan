@@ -213,16 +213,18 @@ export function bindFamilyPointer(options: FamilyPointerBindingOptions): FamilyP
     }, playbackHover);
   };
 
-  const stopPlaybackHover = playbackHover ? pipeline.onPlaybackHover(pipe, () => {
+  const stopPlaybackHover = playbackHover ? pipeline.onPlaybackHover(pipe, sameTarget => {
     const last = lastPointerRef.current;
     if (!last) return;
-    hoverVisit++;
-    tooltips.cancelHoverOpen();
-    if (inspectedKeyRef.current !== null) {
-      inspectedKeyRef.current = null;
-      notifyHover(null);
-      pipeline.inspect(pipe, null);
-      tooltips.hideIfUnpinned();
+    if (!sameTarget) {
+      hoverVisit++;
+      tooltips.cancelHoverOpen();
+      if (inspectedKeyRef.current !== null) {
+        inspectedKeyRef.current = null;
+        notifyHover(null);
+        pipeline.inspect(pipe, null);
+        tooltips.hideIfUnpinned();
+      }
     }
     if (!pointerDown?.dragging && !pointerDown?.rowDrag && !isBlocked()) hover(last.x, last.y);
   }) : undefined;

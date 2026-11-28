@@ -21,7 +21,7 @@ import { defaultArtFrame, readyArt } from './art/types.ts';
 import { TIMELINE_VIEWS } from '../widgets/manifest/timeline.ts';
 import { timelineLane, type FamilyTimelineBinding } from './timeline/laneView.ts';
 import type { TimelineModel } from './timeline/model.ts';
-import type { CountryGroupReply, IdeaHistoryReply, LeaderCareerReply, LeaderRole, ResearchHistoryReply, SpecialProjectsReply, WarTimelineReply } from '../generated/dashboard.ts';
+import type { CountryGroupReply, IdeaHistoryReply, LeaderCareerReply, LeaderRole, ResearchHistoryReply, ResearchSlotsReply, SpecialProjectsReply, WarTimelineReply } from '../generated/dashboard.ts';
 import { datedIdentity } from './identity/dated.fixture.ts';
 
 const TEST_THEME: FamilyTheme = {
@@ -2431,6 +2431,21 @@ describe('registered timeline playback', () => {
       } as never, next, .5, () => layout(next), true);
       assert.ok(moving, 'compatible proven readings interpolate');
       assert.equal(moving.model, first, 'the current recorded model is kept intact');
+      if (entry.kind === 'research') {
+        const slots: ResearchSlotsReply = {
+          tag: 'GER', readHour: anchor, missing: 'Research slots were not recorded', slots: [],
+          grants: { nextId: null, grants: [], unavailable: null }, warnings: [],
+        };
+        const missingSlots = (hour: number) => projection.project(createBoundedReadView({
+          hour, identity, panels: new Map([...timelineFixture('research', hour), ['slots', slots]]),
+        }), options);
+        const missing = missingSlots(anchor);
+        const nextMissing = missingSlots(anchor + 1);
+        assert.deepEqual(missing.notes, [`Head: ${slots.missing}`]);
+        assert.ok(timelineLane.playback!.frame({
+          binding, theme: TEST_THEME, model: missing, layout: layout(missing), hour: missing.hour,
+        } as never, nextMissing, .5, () => layout(nextMissing), true) === null, 'a complete history does not animate when the slots reading reports missing');
+      }
       if (entry.kind === 'factions') {
         const partial = model(anchor, true);
         assert.equal(partial.incomplete, true);

@@ -113,11 +113,12 @@ export const spiritHistoryProjection: TimelineProjection<SpiritHistoryOptions> =
     const artNote = artTooltipItem('Icon', span ? span.icon : lane.icon);
     const missingArt = artNote ? [artNote] : [];
     if (!span || !reply) {
+      const unobserved = reply ? unobservedThrough(reply, readView.hour) : model.unobserved;
       return {
         title: lane.label,
         subtitle: 'National spirit',
         hour: at,
-        items: [{ label: 'Held', value: inHourSpans(model.unobserved, at) ? 'Not recorded' : 'Not held' }, ...missingArt],
+        items: [{ label: 'Held', value: inHourSpans(unobserved, at) ? 'Not recorded' : 'Not held' }, ...missingArt],
       };
     }
     const holding = (span.meta as { holding: IdeaHolding }).holding;

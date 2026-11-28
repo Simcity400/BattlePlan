@@ -272,6 +272,8 @@ export const civilWarsProjection: TimelineProjection<CivilWarsProjectionOptions>
     if (!reply) return timelineModel(base);
     const nextChangeAt = reply.nextChange ?? Infinity;
     const unread = unknownHours([], reply.known, opt.branchFirstHour, reply.hour);
+    const trailing = unread.at(-1);
+    if (trailing?.lastHour === reply.hour && hour > reply.hour) trailing.lastHour = Math.min(hour, nextChangeAt - 1);
     const notes: string[] = [];
 
     if (!reply.known.length && !reply.wars.length) {

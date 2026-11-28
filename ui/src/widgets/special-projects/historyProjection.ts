@@ -125,7 +125,7 @@ function projectLane(readView: BoundedReadView, sourceKey: string, reply: Specia
   const info = reply.presentations[latest.presentation]!;
   const icon = productIconArt(readView, info.icon, info.iconMissing);
   const fill = colour(options.surface, ordinal);
-  const listed = options.membership?.[sourceKey] ?? options.membership?.[reply.tag];
+  const listed = membershipOf(sourceKey, reply, options);
   const ranges = listed && withoutHourRanges(listed, options.unobserved);
   const stretches: [number, number, boolean, number, number][] = [];
   for (const status of project.statuses) {
@@ -176,10 +176,16 @@ function projectLane(readView: BoundedReadView, sourceKey: string, reply: Specia
   };
 }
 
-function boundaries(replies: readonly SpecialProjectsReply[], unobserved: HourRanges): number[] {
+function membershipOf(sourceKey: string, reply: SpecialProjectsReply, options: SpecialProjectsHistoryOptions): HourRanges | undefined {
+  return options.membership?.[sourceKey] ?? options.membership?.[reply.tag];
+}
+
+function boundaries(replies: readonly (SpecialProjectsReply | undefined)[], options: SpecialProjectsHistoryOptions): number[] {
   const hours: number[] = [];
-  for (const [first, last] of unobserved) hours.push(first, last + 1);
-  for (const reply of replies) {
+  for (const [first, last] of options.unobserved) hours.push(first, last + 1);
+  for (const [index, reply] of replies.entries()) {
+    if (!reply) continue;
+    for (const [first, last] of membershipOf(options.tags[index]!, reply, options) ?? []) hours.push(first, last + 1);
     for (const project of reply.projects) for (const status of project.statuses) hours.push(status.firstHour, status.lastHour + 1);
     for (const span of reply.available) hours.push(span.firstHour, span.lastHour + 1);
     for (const span of reply.partial) hours.push(span.firstHour, span.lastHour + 1);
@@ -201,8 +207,7 @@ export const specialProjectsHistoryProjection: TimelineProjection<SpecialProject
   playback: () => true,
 
   nextChange(readView, options) {
-    const replies = repliesOf(readView, options.tags).filter((reply): reply is SpecialProjectsReply => reply !== undefined);
-    return nextBoundaryAfter(boundaries(replies, options.unobserved), readView.hour);
+    return nextBoundaryAfter(boundaries(repliesOf(readView, options.tags), options), readView.hour);
   },
 
   project(readView, options) {
@@ -211,7 +216,7 @@ export const specialProjectsHistoryProjection: TimelineProjection<SpecialProject
     const replies = repliesOf(readView, options.tags);
     if (!options.tags.length || replies.some(reply => reply === undefined)) return timelineModel(base);
     const shown = replies as SpecialProjectsReply[];
-    const nextChangeAt = nextBoundaryAfter(boundaries(shown, options.unobserved), hour);
+    const nextChangeAt = nextBoundaryAfter(boundaries(shown, options), hour);
     const warnings = [...new Set(shown.flatMap(reply => reply.warnings))];
     if (shown.every(reply => reply.unavailable)) {
       return timelineModel({ ...base, empty: shown[0]!.unavailable ?? 'Special projects were not recorded.', emptyKind: 'unavailable', warnings, nextChangeAt });

@@ -67,7 +67,8 @@ export const ideaTimelineProjection: TimelineProjection<IdeaTimelineOptions> = r
     const span = spanAt(lane, hit);
     if (!span || !reply) {
       const at = hit.hour ?? model.hour;
-      return { title: lane.label, hour: at, items: [{ label: 'Held', value: inHourSpans(model.unobserved, at) ? 'Not recorded' : 'Empty' }] };
+      const unobserved = reply ? unobservedThrough(reply, readView.hour) : model.unobserved;
+      return { title: lane.label, hour: at, items: [{ label: 'Held', value: inHourSpans(unobserved, at) ? 'Not recorded' : 'Empty' }] };
     }
     const holding = (span.meta as { holding: IdeaHolding }).holding;
     const look = lookOf(reply, holding);

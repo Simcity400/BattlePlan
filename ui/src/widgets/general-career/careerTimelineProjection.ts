@@ -366,7 +366,7 @@ export const careerTimelineProjection: TimelineProjection<CareerTimelineOptions>
       incomplete: Boolean(hourReply.missing || career.missing || partial),
       warnings,
       notes,
-      nextChangeAt: Math.min(replyChange, ...battleSpans.filter(span => span.open).map(span => (span.meta as BattleMonth).monthLast + 1)),
+      nextChangeAt: Math.min(replyChange, ...battleSpans.filter(span => span.open).map(span => (span.meta as BattleMonth).monthLast)),
     });
   },
 

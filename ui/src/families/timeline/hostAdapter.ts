@@ -32,7 +32,7 @@ export const timelineHostAdapter: FamilyHostAdapter<TimelineModel, unknown, Fami
     const extent = extentOf(fields);
     return extent ? { height: extent.height } : null;
   },
-  deriveAuditRows: model => deriveTimelineAudit(model),
+  deriveAuditRows: (model, hour) => deriveTimelineAudit(model, hour),
   auditOrdered: true,
   buildBinding: ctx => ({ expanded: ctx.expanded, reducedMotion: ctx.reducedMotion }),
 };

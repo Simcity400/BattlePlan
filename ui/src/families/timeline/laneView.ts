@@ -317,6 +317,6 @@ export const timelineLane: LaneFamily<FamilyTimelineBinding, TimelineModel, Time
     };
   },
   mirror: frame => mirrorOf(frame.layout.frame),
-  audit: frame => deriveTimelineAudit(frame.model),
+  audit: frame => deriveTimelineAudit(frame.model, frame.hour),
   visibleArt: frame => collectArt(frame.model, frame.layout.frame, frame.binding.scrollTop),
 };
