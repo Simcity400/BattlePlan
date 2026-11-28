@@ -21,6 +21,8 @@ const CALL: u8 = 0xe8;
 
 pub const KEYWORDS_DIGEST: &str =
     "bdcff1acaf45b0562819380c1c2c0dab053d16e9b18374545e8645f9ef0813fb";
+const REGISTRY_KEYWORDS_DIGEST_1_20_1: &str =
+    "dcbc76e2013dd6d3cbc6ee7853009f39a26b81c2bb7a8320f1737bf830772d00";
 pub const MODIFIERS_DIGEST: &str =
     "2c399037105446b0acbb08d9865541f94942f8894accd6ba4f91a100e0e57345";
 
@@ -161,6 +163,18 @@ impl KeywordTables {
             .as_ref()
             .map(|_| ())
             .map_err(|reason| unpinned("token ids", reason))
+    }
+
+    pub(super) fn verify_registry_ids(&self, build_1_20_1: bool) -> io::Result<()> {
+        if build_1_20_1 {
+            verify_digest(
+                "registry keywords",
+                canonical_rows(&self.names).as_bytes(),
+                REGISTRY_KEYWORDS_DIGEST_1_20_1,
+            )
+        } else {
+            self.fixed_ids()
+        }
     }
 
     pub fn fixed_token(&self, id: u32) -> io::Result<&'static str> {
@@ -998,10 +1012,10 @@ fn fixed_ids(
     (fixed_keywords, fixed_modifiers, content.finalize().into())
 }
 
-fn canonical_rows(rows: &[(u32, String)]) -> String {
+fn canonical_rows(rows: &[(u32, impl AsRef<str>)]) -> String {
     let mut canonical = String::new();
     for (id, name) in rows {
-        writeln!(canonical, "{id}\t{name}").expect("writing into a string cannot fail");
+        writeln!(canonical, "{id}\t{}", name.as_ref()).expect("writing into a string cannot fail");
     }
     canonical
 }

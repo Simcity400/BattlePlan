@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, fs, io, path::Path};
 
-use super::{leak_string, verify_digest};
+use super::{TABLES_BUILD_1_20_1, leak_string, verify_digest};
+use crate::build::ExecutableIdentity;
 
 const DOCUMENTATION_FILE: &str = "documentation/dynamic_variables_documentation.md";
 const SCOPE_HEADING: &str = "## Dynamic variables for scope ";
@@ -8,6 +9,8 @@ const GLOBAL_DIGEST: &str = "d53ce197135d0b5761e928a3f9d98aaa090945a0cc0040f697f
 const COUNTRY_DIGEST: &str = "02a404e2978857358947650ebe3707e85d53d0cb7912e64e53d16c4388c212f3";
 const STATE_DIGEST: &str = "0f68ad3d80b7fb287f8645191600899e3ddd2e5ec10a6d13f5b22280fb358c0e";
 const UNIT_LEADER_DIGEST: &str = "234247476dc1902370ec71cb263af291c56ddb3d1c16097291a3138d40b8754a";
+const UNIT_LEADER_DIGEST_1_20_1: &str =
+    "2ea2dbd0797894daf05e42980a987fa05618af110f7a021e4139fb98a98a86e9";
 const ORGANISATION_DIGEST: &str =
     "3793c302479ab950c505ed3fe798c1141f45201ad724b82c8f51616fc584a0a4";
 const PROJECT_DIGEST: &str = "6d3bcef388838cebd0d362eff5b25279c8c430f0c5f1dab0213449ee38cf9eb7";
@@ -50,9 +53,9 @@ impl VariableTables {
         bytes
     }
 
-    pub fn decode(game_dir: &Path) -> io::Result<Self> {
+    pub fn decode(game_dir: &Path, identity: &ExecutableIdentity) -> io::Result<Self> {
         let mut scopes = read_documentation(game_dir)?;
-        validate_documentation(&scopes)?;
+        validate_documentation(&scopes, identity)?;
         Ok(Self {
             global: publish_scope(&mut scopes, "global"),
             country: publish_scope(&mut scopes, "country"),
@@ -63,8 +66,8 @@ impl VariableTables {
         })
     }
 
-    pub fn verify(game_dir: &Path) -> io::Result<()> {
-        validate_documentation(&read_documentation(game_dir)?)
+    pub fn verify(game_dir: &Path, identity: &ExecutableIdentity) -> io::Result<()> {
+        validate_documentation(&read_documentation(game_dir)?, identity)
     }
 }
 
@@ -89,12 +92,15 @@ fn publish_scope(scopes: &mut BTreeMap<String, Vec<String>>, scope: &str) -> Vec
         .collect()
 }
 
-fn validate_documentation(scopes: &BTreeMap<String, Vec<String>>) -> io::Result<()> {
+fn validate_documentation(
+    scopes: &BTreeMap<String, Vec<String>>,
+    identity: &ExecutableIdentity,
+) -> io::Result<()> {
     for (scope, expected) in [
         ("global", GLOBAL_DIGEST),
         ("country", COUNTRY_DIGEST),
         ("state", STATE_DIGEST),
-        ("unit_leader", UNIT_LEADER_DIGEST),
+        ("unit_leader", unit_leader_digest(identity)),
         (ORGANISATION_SCOPE, ORGANISATION_DIGEST),
         ("special_project", PROJECT_DIGEST),
     ] {
@@ -108,6 +114,14 @@ fn validate_documentation(scopes: &BTreeMap<String, Vec<String>>) -> io::Result<
         verify_digest(&table, &canonical_names(names), expected)?;
     }
     Ok(())
+}
+
+fn unit_leader_digest(identity: &ExecutableIdentity) -> &'static str {
+    if TABLES_BUILD_1_20_1.matches(identity) {
+        UNIT_LEADER_DIGEST_1_20_1
+    } else {
+        UNIT_LEADER_DIGEST
+    }
 }
 
 fn canonical_names<S: AsRef<str>>(names: &[S]) -> Vec<u8> {
@@ -161,7 +175,7 @@ fn parse_documentation(text: &str) -> io::Result<BTreeMap<String, Vec<String>>> 
             continue;
         }
         if let (Some(scope), Some(name)) = (&scope, line.strip_prefix("### "))
-            && name != "Examples"
+            && !matches!(name, "Example" | "Examples")
             && is_identifier(name)
         {
             scopes
@@ -228,6 +242,7 @@ mod tests {
                     ## Dynamic variables for scope country\n\
                     ### omega_\n\
                     ### alpha2\n\
+                    ### Example\n\
                     ### Examples\n\
                     ```text\n\
                     ## Dynamic variables for scope fake\n\
@@ -278,7 +293,8 @@ mod tests {
 
     #[test]
     fn required_scope_is_not_an_empty_fallback() {
-        let error = validate_documentation(&BTreeMap::new()).unwrap_err();
+        let error = validate_documentation(&BTreeMap::new(), &ExecutableIdentity::of(b"test"))
+            .unwrap_err();
         assert!(error.to_string().contains("missing variable scope global"));
     }
 
@@ -287,7 +303,24 @@ mod tests {
         let scopes =
             parse_documentation("## Dynamic variables for scope global\n### replacement\n")
                 .unwrap();
-        assert!(validate_documentation(&scopes).is_err());
+        assert!(validate_documentation(&scopes, &ExecutableIdentity::of(b"test")).is_err());
+    }
+
+    #[test]
+    fn expanded_unit_leader_names_require_the_matching_executable() {
+        let mut identity = ExecutableIdentity {
+            size: TABLES_BUILD_1_20_1.exe_size,
+            sha256: TABLES_BUILD_1_20_1.exe_sha256,
+        };
+        assert_eq!(unit_leader_digest(&identity), UNIT_LEADER_DIGEST_1_20_1);
+        identity.sha256[0] ^= 1;
+        assert_eq!(unit_leader_digest(&identity), UNIT_LEADER_DIGEST);
+        let reference = crate::build::PINNED_BUILD;
+        let identity = ExecutableIdentity {
+            size: reference.exe_size,
+            sha256: reference.exe_sha256,
+        };
+        assert_eq!(unit_leader_digest(&identity), UNIT_LEADER_DIGEST);
     }
 
     #[test]
