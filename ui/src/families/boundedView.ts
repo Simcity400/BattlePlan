@@ -681,6 +681,7 @@ export class BoundedSeriesCursor {
       && this.lastPrefixPoints === options?.prefixPoints
       && (this.cached.straddling === 'none' || sameHeadPoint(this.lastHeadPoint, options?.headPoint))
       && sameHeadPoint(this.cached.segmentStart, options?.segmentStart)
+      && this.cached.segmentStart?.lastHour === options?.segmentStart?.lastHour
       && sameHeadValue(this.lastHeadValue, options?.headValue)
       && h >= this.cached.validInterval[0]
       && h <= this.cached.validInterval[1]

@@ -151,10 +151,7 @@ function cachedLineHistory(bounded: BoundedSeries, series: TimeChartSeriesModel,
   if (layout.logShown) return null;
   const history = lineHistory(bounded, series.step === true, series.valueScale ?? 1);
   const start = bounded.segmentStart;
-  if (start && start.hour <= history.to) {
-    const first = history.subpaths[0]?.coords;
-    if (first?.[0] !== start.hour || first[1] !== start.value * (series.valueScale ?? 1)) return null;
-  }
+  if (start && start.hour <= history.to) return null;
   return history;
 }
 
@@ -168,7 +165,7 @@ function traceBounded(trace: LineTrace, bounded: BoundedSeries, from: number): v
     for (let i = from; i < limit; i++) trace.bucket(bounded.buckets.at(i));
     if (useStraddlingRuns && from <= bounded.buckets.closedLength) {
       const tail = bounded.buckets.at(bounded.buckets.closedLength);
-      if (tail?.firstBreak) trace.open = false;
+      if (tail?.firstBreak) trace.closeSpan();
       for (const run of bounded.straddlingRuns!) trace.run(run);
     }
   }

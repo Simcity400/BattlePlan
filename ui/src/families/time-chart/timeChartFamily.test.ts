@@ -172,20 +172,21 @@ describe('paused line strokes', () => {
 
   function panelSeriesOf(line: TiledLine) {
     const { summary } = line;
-    const value = { kind: 'panel' as const, bytes: null, refused: null, data: {
-      states: [{ tag: 'GER', run: { firstHour: 101, lastHour: 102, valueRaw: '15', startsSegment: true } }],
-    } };
     const binding = {
       tiledBySource: { main: { GER: { ...line, source: 'main', binHours: summary.tiles!.binHours,
         from: summary.from, to: summary.to, width: summary.width, buckets: summary.buckets, runs: summary.runs } } },
       headSourceBySeries: { main: { answerName: 'main', tags: ['GER'] } },
     };
     return (tiles: SceneTiles, hour: number) => {
+      const run = hour < 103
+        ? { firstHour: 101, lastHour: 102, valueRaw: '15', startsSegment: true }
+        : { firstHour: 103, lastHour: 103, valueRaw: '20', startsSegment: false };
+      const value = { kind: 'panel' as const, bytes: null, refused: null, data: { states: [{ tag: 'GER', run }] } };
       const scene = {
         widget: 1, model: null, subs: [{ id: 1, product: 'series-state', channel: 'pinned' as const }],
         pictures: [{ h: hour, c: hour, value, refused: null, parts: [{ h: hour, c: hour, value }] }],
       };
-      return seriesOf(tiles.series(scene as never, { sources: { main: 1 } }, binding, hour)!.get('main')!.get('GER')!, 15);
+      return seriesOf(tiles.series(scene as never, { sources: { main: 1 } }, binding, hour)!.get('main')!.get('GER')!, Number(run.valueRaw));
     };
   }
 
@@ -197,20 +198,60 @@ describe('paused line strokes', () => {
     assert.deepEqual(paint(seriesOf(boundTiledSeries(acrossBins, displayedHour(102))), 102, [95, 105]).strokes, [[[98, 10], [100, 10]]]);
   });
 
-  it('keeps the panel segment start on the next hour and on a direct seek', () => {
+  it('uses the panel break at the open head and keeps the tile break after the value changes', () => {
     const line = makeTiledLine('GER', [makeBucket(100, 100, 10)]);
-    const fine: TiledLine = { ...line, summary: { ...line.summary, to: 102,
-      tiles: { binHours: 1, valueAt: () => null }, runs: [
-        { firstHour: 100, lastHour: 100, value: 10 }, { firstHour: 101, lastHour: 102, value: 15 },
-      ],
+    const firstRun = { firstHour: 100, lastHour: 100, value: 10, breakBefore: true };
+    const open: TiledLine = { ...line, summary: { ...line.summary, to: 103, width: 4,
+      tiles: { binHours: 1, valueAt: () => null }, runs: [firstRun],
+      buckets: [{ ...makeBucket(100, 100, 10), firstBreak: true }, null, null, null],
     } };
+    const fine: TiledLine = { ...open, summary: { ...open.summary, runs: [
+      firstRun, { firstHour: 101, lastHour: 102, value: 15, breakBefore: true },
+    ], buckets: [open.summary.buckets[0]!, { ...makeBucket(101, 101, 15), firstBreak: true }, makeBucket(102, 102, 15), null] } };
     const panelSeries = panelSeriesOf(fine);
     const tiles = new SceneTiles();
-    assert.deepEqual(paint(panelSeries(tiles, 101), 101, [95, 105]).strokes, []);
+    const openHead = panelSeriesOf(open)(tiles, 101);
+    assert.equal(openHead.bounded.segmentStart?.hour, 101);
+    assert.deepEqual(paint(openHead, 101, [95, 105]), { strokes: [], dots: [[100, 10], [101, 15]] });
     for (const cursor of [tiles, new SceneTiles()]) {
-      const { strokes, dots } = paint(panelSeries(cursor, 102), 102, [95, 105]);
-      assert.deepEqual(strokes, [[[101, 15], [102, 15]]]);
-      assert.deepEqual(dots, [[100, 10]]);
+      const closedHead = panelSeries(cursor, 102);
+      assert.equal(closedHead.bounded.segmentStart, undefined);
+      assert.deepEqual(paint(closedHead, 102, [95, 105]), { strokes: [[[101, 15], [102, 15]]], dots: [[100, 10]] });
+    }
+    for (const cursor of [tiles, new SceneTiles()]) {
+      const newHead = panelSeries(cursor, 103);
+      assert.equal(newHead.bounded.segmentStart, undefined);
+      assert.deepEqual(paint(newHead, 103, [95, 105]), { strokes: [[[101, 15], [103, 20]]], dots: [[100, 10]] });
+    }
+  });
+
+  it('finishes a joined held run at its last hour before a gap or break', () => {
+    const line = makeTiledLine('GER', [makeBucket(100, 104, 10, 10, 10, 10, 100)]);
+    const held = { firstHour: 100, lastHour: 104, value: 10 };
+    for (const [nextHour, breakBefore] of [[106, false], [105, true], [105, false]] as const) {
+      const fine: TiledLine = { ...line, summary: { ...line.summary, to: nextHour, runs: [
+        held, { firstHour: nextHour, lastHour: nextHour, value: 20, breakBefore },
+      ] } };
+      const painted = paint(seriesOf(boundTiledSeries(fine, displayedHour(nextHour))), nextHour, [95, 110]);
+      if (nextHour === 105 && !breakBefore) {
+        assert.deepEqual(painted, { strokes: [[[100, 10], [105, 20]]], dots: [] });
+      } else {
+        assert.deepEqual(painted, { strokes: [[[100, 10], [104, 10]]], dots: [[nextHour, 20]] });
+      }
+    }
+  });
+
+  it('keeps only the proven exterior joins of a broken bucket', () => {
+    for (const cut of [false, true]) {
+      const line = makeTiledLine('GER', [makeBucket(96, 99, 10),
+        { ...makeBucket(100, 103, 12, 4, 30, 15, 102), minHour: 101, maxHour: 101, firstBreak: cut, hasBreak: true },
+        { ...makeBucket(104, 104, 20), firstBreak: cut },
+      ]);
+      const coarse: TiledLine = { ...line, summary: { ...line.summary, tiles: { binHours: 4, valueAt: () => null } } };
+      const painted = paint(seriesOf(boundTiledSeries(coarse, displayedHour(104)), 20), 104, [95, 110]);
+      assert.deepEqual(painted, cut
+        ? { strokes: [[[96, 10], [99, 10]]], dots: [[100, 12], [101, 4], [101, 30], [102, 15], [103, 15], [104, 20]] }
+        : { strokes: [[[96, 10], [99, 10], [100, 12]], [[103, 15], [104, 20]]], dots: [[101, 4], [101, 30], [102, 15]] });
     }
   });
 
@@ -226,24 +267,50 @@ describe('paused line strokes', () => {
     assert.deepEqual(paint(fineSeries, 106, [100, 104]).strokes, [[[96, 12], [101, 5], [105, 40], [106, 40]]]);
   });
 
-  it('paints isolated extrema and keeps samples before a completed bucket’s segment start', () => {
+  it('paints isolated extrema and keeps the preceding bucket’s samples before the panel break', () => {
     const broken = makeTiledLine('GER', [{ ...makeBucket(100, 102, 10, 10, 40, 15), maxHour: 101, hasBreak: true }]);
     const points = paint(seriesOf(boundTiledSeries(broken, displayedHour(102)), 15), 102, [95, 105]);
     assert.deepEqual(points.dots, [[100, 10], [101, 40], [102, 15]]);
     assert.deepEqual(points.strokes, []);
 
-    const closed = makeTiledLine('GER', [{ ...makeBucket(98, 101, 10, 10, 40, 15), maxHour: 99 }]);
-    const split = paint(panelSeriesOf(closed)(new SceneTiles(), 102), 102, [95, 105]);
+    const closed = makeTiledLine('GER', [makeBucket(98, 100, 10, 10, 40, 40, 99)]);
+    const atBreak = panelSeriesOf(closed)(new SceneTiles(), 102);
+    const split = paint(atBreak, 102, [95, 105]);
     assert.deepEqual(split.strokes, [[[98, 10], [99, 40]], [[101, 15], [102, 15]]]);
-
-    const missingStart = makeTiledLine('GER', [{ ...makeBucket(98, 102, 10, 10, 40, 15), maxHour: 99, hasBreak: true }]);
-    const marked = paint(panelSeriesOf(missingStart)(new SceneTiles(), 102), 102, [95, 105]);
-    assert.deepEqual(marked.dots, [[98, 10], [99, 40], [101, 15], [102, 15]]);
-    assert.deepEqual(marked.strokes, []);
+    assert.deepEqual(paint({ ...atBreak, step: true }, 102, [95, 105]).strokes,
+      [[[98, 10], [99, 10], [99, 40], [100, 40]], [[101, 15], [102, 15]]]);
 
     const coincident = makeTiledLine('GER', [makeBucket(96, 101, 10, 10, 20, 10, 96)]);
     const step = seriesOf(boundTiledSeries(coincident, displayedHour(101)), undefined, true);
     assert.deepEqual(paint(step, 101, [95, 105]).strokes, [[[96, 10], [96, 20], [96, 10], [101, 10]]]);
+  });
+
+  it('paints the panel’s proven hold inside or after a broken bucket', () => {
+    for (const lastHour of [100, 102]) {
+      const value = lastHour === 100 ? 10 : 15;
+      const broken = makeTiledLine('GER', [{ ...makeBucket(98, lastHour, 10, 10, 40, value), maxHour: 99, hasBreak: true }]);
+      const panelSeries = panelSeriesOf(broken);
+      const tiles = new SceneTiles();
+      panelSeries(tiles, 101);
+      const series = panelSeries(tiles, 102);
+      const dots = lastHour === 100 ? [[98, 10], [99, 40], [100, 10]] : [[98, 10], [99, 40]];
+      for (const step of [false, true]) {
+        const headValue = lastHour === 100 ? undefined : series.headValue;
+        assert.deepEqual(paint({ ...series, step, headValue }, 102, [95, 105]), {
+          strokes: [[[101, 15], [102, 15]]], dots,
+        });
+      }
+    }
+  });
+
+  it('keeps the logical last value when the closing sample repeats an extremum', () => {
+    const line = makeTiledLine('GER', [
+      { ...makeBucket(100, 103, 7, 4, 9, 4), minHour: 103, hasBreak: true }, makeBucket(104, 104, 20),
+    ]);
+    const coarse: TiledLine = { ...line, summary: { ...line.summary, tiles: { binHours: 4, valueAt: () => null } } };
+    const at = (hour: number, value: number) => paint(seriesOf(boundTiledSeries(coarse, displayedHour(hour)), value), hour, [95, 110]);
+    assert.deepEqual(at(103, 4), { strokes: [], dots: [[100, 7], [103, 9], [103, 4]] });
+    assert.deepEqual(at(104, 20), { strokes: [[[103, 4], [104, 20]]], dots: [[100, 7], [103, 9]] });
   });
 });
 

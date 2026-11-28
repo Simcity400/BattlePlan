@@ -1,5 +1,5 @@
 import type { ChartBucket } from '../charts/chartSummary';
-import type { Run } from '../charts/series';
+import { runAt, type Run } from '../charts/series.ts';
 import { countryKey } from '../dashboard/countryKey.ts';
 import { rowKey, rowName, rowReason, type FollowedAnswer, type FollowedRows } from '../dashboard/follow/message.ts';
 import { rowAmount } from '../dashboard/follow/painters.ts';
@@ -335,8 +335,12 @@ export class SceneTiles {
               headPoint = clipped.headPoint;
               headValue = clipped.headValue;
               prefixRuns = clipped.prefixRuns;
-              if (found.run.startsSegment && found.run.firstHour !== undefined && clipped.prefixRuns?.some(run => run.firstHour === runFirst)) {
-                segmentStart = { hour: runFirst, value };
+              const segment = found.run.startsSegment && found.run.firstHour !== undefined && clipped.prefixRuns?.find(run => run.firstHour === runFirst);
+              if (segment) {
+                const tileRun = raw.runs && runAt(raw.runs, segment.lastHour);
+                if (tileRun?.firstHour !== runFirst || !tileRun.breakBefore || tileRun.value !== value) {
+                  segmentStart = { hour: runFirst, lastHour: segment.lastHour, value };
+                }
               }
             }
           }

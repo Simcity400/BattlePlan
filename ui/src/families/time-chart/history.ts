@@ -13,12 +13,14 @@ export interface LineWindow {
 }
 
 export class LineTrace {
-  open = false;
+  private open = false;
   lastHour = 0;
   lastValue = 0;
   private ended = false;
   private prevLastHour = -Infinity;
+  private heldRun = false;
   private segmentStart: BoundedSeries['segmentStart'];
+  private segmentEnd = -Infinity;
 
   private step: boolean;
   private scale: number;
@@ -39,7 +41,9 @@ export class LineTrace {
     this.lastValue = 0;
     this.ended = false;
     this.prevLastHour = -Infinity;
+    this.heldRun = false;
     this.segmentStart = undefined;
+    this.segmentEnd = -Infinity;
   }
 
   copyFrom(other: LineTrace, sink: LineSink): void {
@@ -51,7 +55,9 @@ export class LineTrace {
     this.lastValue = other.lastValue;
     this.ended = other.ended;
     this.prevLastHour = other.prevLastHour;
+    this.heldRun = other.heldRun;
     this.segmentStart = undefined;
+    this.segmentEnd = -Infinity;
   }
 
   private start(hour: number, value: number): void {
@@ -81,44 +87,62 @@ export class LineTrace {
     if (start && (!this.ended || start.hour > this.lastHour)) this.segmentStart = start;
   }
 
+  closeSpan(): void {
+    if (this.open && this.heldRun && this.prevLastHour > this.lastHour) this.to(this.prevLastHour, this.lastValue);
+    this.open = false;
+    this.heldRun = false;
+  }
+
   emitSegmentStart(through: number): void {
     const start = this.segmentStart;
-    if (!start || start.hour > through) return;
-    this.open = false;
-    this.point(start.hour, start.value * this.scale);
-    this.prevLastHour = Math.max(this.prevLastHour, start.hour);
-    this.segmentStart = undefined;
+    if (start && start.hour <= through) {
+      this.closeSpan();
+      this.point(start.hour, start.value * this.scale);
+      this.segmentEnd = start.lastHour;
+      this.prevLastHour = Math.max(this.prevLastHour, start.lastHour);
+      this.segmentStart = undefined;
+    }
+    if (through > this.segmentEnd && this.open && this.lastHour < this.segmentEnd) this.to(this.segmentEnd, this.lastValue);
   }
 
   private beginSpan(hour: number, breakBefore: boolean): void {
-    const markedStart = this.segmentStart?.hour === hour;
     this.emitSegmentStart(hour);
-    if ((breakBefore && !markedStart) || hour > this.prevLastHour + 1) this.open = false;
+    if (hour > this.segmentEnd && (breakBefore || hour > this.prevLastHour + 1)) this.closeSpan();
+    this.heldRun = false;
   }
 
   bucket(b: ChartBucket | null | undefined): void {
     if (!b) return;
     this.beginSpan(b.firstHour, b.firstBreak);
+    const last: [number, number] = [b.lastValueHour, b.lastValue];
+    const end: [number, number] = b.hasBreak && b.lastValueHour < b.lastHour ? [b.lastHour, b.lastValue] : last;
     const samples: [number, number][] = [
       [b.firstHour, b.firstValue], [b.minHour, b.minValue],
-      [b.maxHour, b.maxValue], [b.lastValueHour, b.lastValue],
+      [b.maxHour, b.maxValue], last,
     ];
+    if (end !== last) samples.push(end);
     samples.sort(([a], [b]) => a - b);
     for (let i = 0; i < samples.length; i++) {
-      const [hour, value] = samples[i]!;
+      const sample = samples[i]!;
+      const [hour, value] = sample;
+      if (this.step && !b.hasBreak && this.segmentStart && this.segmentStart.hour <= hour && this.lastHour >= b.firstHour) {
+        this.to(this.segmentStart.hour - 1, this.lastValue);
+      }
       this.emitSegmentStart(hour);
+      const held = hour <= this.segmentEnd;
+      if (held && value * this.scale !== this.lastValue) continue;
       if (b.hasBreak) {
-        if ((this.ended && this.lastHour === hour && this.lastValue === value * this.scale)
-          || samples.findIndex(sample => sample[0] === hour && sample[1] === value) !== i) continue;
-        this.open = false;
+        if (this.ended && this.lastHour === hour && this.lastValue === value * this.scale) continue;
+        if (i > 0 && sample !== last && sample !== end && samples.some((other, j) =>
+          (j < i || other === last || other === end) && other[0] === hour && other[1] === value)) continue;
+        if (i > 0 && !held) this.open = false;
       }
       this.point(hour, value * this.scale);
     }
     const holdEnd = this.segmentStart ? Math.min(b.lastHour, this.segmentStart.hour - 1) : b.lastHour;
     if (this.step && !b.hasBreak && holdEnd > this.lastHour) this.to(holdEnd, this.lastValue);
     this.emitSegmentStart(b.lastHour);
-    if (b.hasBreak) this.open = false;
-    this.prevLastHour = b.lastHour;
+    this.prevLastHour = Math.max(this.prevLastHour, b.lastHour);
   }
 
   run(r: Run): void {
@@ -129,8 +153,9 @@ export class LineTrace {
       this.to(this.segmentStart.hour - 1, value);
       this.emitSegmentStart(r.lastHour);
     }
-    if (this.step) this.to(r.lastHour, this.lastValue);
-    this.prevLastHour = r.lastHour;
+    if (this.step && r.lastHour > this.lastHour) this.to(r.lastHour, this.lastValue);
+    this.prevLastHour = Math.max(this.prevLastHour, r.lastHour);
+    this.heldRun = !this.step && r.lastHour > this.segmentEnd;
   }
 
   head(hour: number, value: number): void {
@@ -140,7 +165,7 @@ export class LineTrace {
       return;
     }
     if (this.ended && hour === this.lastHour && value === this.lastValue) return;
-    if (hour > this.prevLastHour + 1) this.open = false;
+    if (hour > this.prevLastHour + 1) this.closeSpan();
     this.point(hour, value);
   }
 
