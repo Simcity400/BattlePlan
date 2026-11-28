@@ -212,17 +212,6 @@ fn a_build_begins_only_for_rows_whose_declared_tables_changed() {
     assert!(models(&side).refused.as_deref().is_some_and(|why| why.contains("no unit models in this test")), "{:?}", models(&side).refused);
 }
 
-#[test]
-fn a_late_row_declaration_does_not_leave_the_old_models_made_at_their_hour() {
-    let joins = Arc::new(Mutex::new(None));
-    let (_entry, mut side) = side_of(clock("models late declaration", 2), Maker::new(Arc::new(Counted::default()), &[], &joins));
-    answered_at(&mut side, 0);
-    assert!(models(&side).made_at(0));
-    models(&side).reader.declare_only(&[TableId::Clock]);
-    side.frame(0).unwrap();
-    assert!(!models(&side).made_at(0), "clearing the reader frame invalidates the old models");
-}
-
 #[derive(Default)]
 struct Gated {
     begun: Mutex<Vec<Hour>>,
@@ -289,8 +278,20 @@ fn steps_faster_than_a_build_keep_the_latest_finished_models() {
     }
     assert_eq!(models(&side).stands(), Some(0), "the models of hour 0: {:?}", models(&side).refused);
     let first = Arc::clone(&models(&side).prepared.as_ref().expect("models made").1);
-
+    assert!(models(&side).made_at(0));
     gated.hold();
+    let begun = gated.begun().len();
+    models(&side).reader.declare_only(&[TableId::Clock]);
+    side.frame(0).unwrap();
+    until("the replacement models build", || gated.begun().len() > begun);
+    assert!(!models(&side).made_at(0), "the old models are not made while the redeclared rows are being built");
+    gated.open();
+    until("the replacement models", || {
+        side.frame(0).unwrap();
+        models(&side).made_at(0)
+    });
+    assert!(models(&side).made_at(0), "the replacement models are made after the redeclared rows land");
+
     *joins.lock().unwrap() = Some(Settling::step());
     step_to(&mut side, 1);
     until("the build of hour 1", || gated.begun().len() > 1);

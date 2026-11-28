@@ -243,6 +243,7 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
         };
         let key = asked.key();
         let seen = handled.as_ref().map_or(0, |&(published, _)| published);
+        let rows_generation = reader.schema_version();
         let Some((newest, published)) = reader.newest() else {
             reader.wait_newer(seen, LOOK);
             continue;
@@ -250,7 +251,6 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
         let Some((through, seek)) = reader.through_seek(Arc::as_ptr(&newest)) else {
             continue;
         };
-        let rows_generation = reader.schema_version();
         if seek != reader.seek() {
             reader.wait_newer(published, LOOK);
             continue;

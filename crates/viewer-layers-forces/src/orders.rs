@@ -207,6 +207,7 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
         };
         declare(shared, reader, &mut declared, &learned, asked.1);
         let seen = handled.map_or(0, |(published, _)| published);
+        let rows_generation = reader.schema_version();
         let Some((newest, published)) = reader.newest() else {
             reader.wait_newer(seen, LOOK);
             continue;
@@ -222,7 +223,6 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
             reader.wait_newer(published, LOOK);
             continue;
         }
-        let rows_generation = reader.schema_version();
         handled = Some((published, asked));
         timeline::mark(maker, Mark::Rows);
         let stands = through.max(newest.hour);
