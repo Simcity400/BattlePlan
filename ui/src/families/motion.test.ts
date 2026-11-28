@@ -208,7 +208,7 @@ const SEGMENT_KIND = `${KIND}-segments`;
 const SHARE_KIND = `${KIND}-share`;
 const BLUE = '#4f86f7';
 const ORANGE = '#e97732';
-type Sample = { value: number | null; key?: string; form?: BarsModel['form']; target?: number | true; zeroTarget?: boolean; segments?: boolean; parts?: readonly (readonly [string, number])[]; segmentsIncomplete?: boolean; scale?: number; whole?: boolean; art?: boolean; renames?: readonly number[]; france?: number; sectionAt?: number; showSectionCount?: boolean };
+type Sample = { value: number | null; key?: string; form?: BarsModel['form']; target?: number | true; zeroTarget?: boolean; segments?: boolean; parts?: readonly (readonly [string, number])[]; shareRows?: readonly { key: string; value: number; parts: readonly (readonly [string, number, string?])[] }[]; segmentsIncomplete?: boolean; scale?: number; whole?: boolean; art?: boolean; renames?: readonly number[]; france?: number; sectionAt?: number; showSectionCount?: boolean };
 
 const testProjection = registerFamilyProjection({
   family: 'bars',
@@ -244,6 +244,19 @@ const testProjection = registerFamilyProjection({
       ...(sample?.parts ? { segments: sample.parts.map(([key, share], i) => ({ key, label: key, share, color: i ? ORANGE : BLUE, value })) } : {}),
       ...(sample?.segmentsIncomplete ? { segmentsIncomplete: true } : {}),
     }];
+    if (sample?.shareRows) {
+      rows.splice(0, rows.length, ...sample.shareRows.map((shareRow, rowIndex) => ({
+        kind: 'data' as const,
+        key: shareRow.key,
+        label: knownValue(shareRow.key),
+        readout: { primary: `${shareRow.value} units` },
+        segments: shareRow.parts.map(([key, share, text], index) => ({
+          key, label: key, share, color: index % 2 ? ORANGE : BLUE, value: knownValue(shareRow.value),
+          inlineLabel: text ?? `${key} ${Math.round(share * 100)}%`,
+        })),
+        meta: { rowIndex },
+      })));
+    }
     if (sample?.france !== undefined) {
       const france = sample.france;
       rows.push({ kind: 'data', key: 'FRA', label: knownValue('France'), value: { value: knownValue(france) }, numeric: france, color: BLUE });
@@ -1444,6 +1457,42 @@ describe('Ordered bar playback', () => {
     f.tick(0);
     assert.equal(f.served.at(-1)?.changed, 0);
     assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === 'Navy 40%'));
+  }));
+
+  it('cuts only the share row whose first label no longer fits its narrow endpoint', async () => withLane(async f => {
+    f.bind(1, 1, false, 'share');
+    f.record(100, { form: 'share', value: 100, shareRows: [
+      { key: 'A', value: 100, parts: [['Army', .1, '10%'], ['Navy', .4, 'Navy 40%']] },
+      { key: 'B', value: 100, parts: [['Army', .4, 'Army 40%'], ['Navy', .3, 'Navy 30%']] },
+    ] });
+    f.record(101, { form: 'share', value: 100, shareRows: [
+      { key: 'A', value: 100, parts: [['Army', .45, '9%'], ['Navy', .55, 'Navy 55%']] },
+      { key: 'B', value: 100, parts: [['Army', .6, 'Army 60%'], ['Navy', .4, 'Navy 40%']] },
+    ] });
+    await f.request(100);
+    const edge = (y: number, color: string) => f.operations().filter(op => (op.op === 'fillRect' || op.op === 'roundRect') && op.fillStyle === color && Number(op.args[1]) === y).at(-1)?.args[2];
+    const first = [edge(12, BLUE), edge(38, BLUE)];
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 1);
+    assert.equal(edge(12, BLUE), first[0]);
+    assert.notEqual(edge(38, BLUE), first[1]);
+  }));
+
+  it('keeps zero-share prefixes aligned and rejects a positive segment reaching zero', async () => withLane(async f => {
+    f.bind(1, 1, false, 'share');
+    f.record(100, { form: 'share', value: 100, shareRows: [{ key: 'A', value: 100, parts: [['Zero', 0, '0%'], ['Positive', .3, '30%']] }] });
+    f.record(101, { form: 'share', value: 100, shareRows: [{ key: 'A', value: 100, parts: [['Zero', 0, '0%'], ['Positive', .6, '60%']] }] });
+    await f.request(100);
+    assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '30%'));
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 1);
+    await f.request(101);
+    f.record(102, { form: 'share', value: 100, shareRows: [{ key: 'A', value: 100, parts: [['Zero', 0, '0%'], ['Positive', 0, '0%']] }] });
+    f.clock(101.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 0);
   }));
 
   it('cuts target motion when a marker disappears or proof has a gap', async () => {
