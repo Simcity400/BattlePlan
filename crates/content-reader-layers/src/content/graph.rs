@@ -441,6 +441,7 @@ impl Graph {
         for entry in entries {
             entry.release();
         }
+        self.prune();
     }
 
     pub(super) fn release_sources(&self) {
@@ -1028,6 +1029,37 @@ mod tests {
             .unwrap();
         assert!(was_rebuilt);
         assert_eq!(*rebuilt.value::<u32>().unwrap(), 42);
+        graph.release();
+    }
+
+    #[test]
+    fn releasing_the_last_user_prunes_unheld_products_but_allows_rebuild() {
+        let graph = Graph::fresh();
+        let key = Key {
+            context: [3; 32],
+            parser: "prune after release",
+            schema: 1,
+            parameters: Vec::new(),
+        };
+        graph.acquire();
+        let (product, built) = graph
+            .product(key.clone(), None, |_| {
+                (Ok(7_u32), Vec::new(), diagnostics::Diagnostics::default())
+            })
+            .unwrap();
+        assert!(built);
+        drop(product);
+        graph.release();
+        assert!(graph.state.lock().unwrap().nodes.is_empty());
+
+        graph.acquire();
+        let (rebuilt, built) = graph
+            .product(key, None, |_| {
+                (Ok(8_u32), Vec::new(), diagnostics::Diagnostics::default())
+            })
+            .unwrap();
+        assert!(built);
+        assert_eq!(*rebuilt.value::<u32>().unwrap(), 8);
         graph.release();
     }
 }
