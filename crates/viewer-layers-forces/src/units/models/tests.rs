@@ -299,3 +299,29 @@ fn steps_faster_than_a_build_keep_the_latest_finished_models() {
     assert_eq!(begun.last(), Some(&8), "the hour it ends at is the newest rows': {begun:?}");
     assert!(begun.windows(2).all(|pair| pair[0] < pair[1]), "the hours it builds only move forward: {begun:?}");
 }
+
+#[test]
+fn a_late_row_declaration_does_not_leave_the_old_models_made_at_their_hour() {
+    let gated = Arc::new(Gated::default());
+    let joins = Arc::new(Mutex::new(Some(Settling::Whole)));
+    let (_entry, mut side) = side_of(clock("models late declaration", 12), Maker::new(Arc::clone(&gated) as Arc<dyn Select>, &[], &joins));
+    answered_at(&mut side, 0);
+    until("the first models", || {
+        side.frame(0).unwrap();
+        models(&side).made_at(0)
+    });
+
+    gated.hold();
+    let begun = gated.begun().len();
+    models(&side).reader.declare_only(&[TableId::Clock]);
+    side.frame(0).unwrap();
+    until("the replacement models build", || gated.begun().len() > begun);
+    assert!(!models(&side).made_at(0), "the old models are not made while the redeclared rows are being built");
+
+    gated.open();
+    until("the replacement models", || {
+        side.frame(0).unwrap();
+        models(&side).made_at(0)
+    });
+    assert!(models(&side).made_at(0), "the replacement models are made after the redeclared rows land");
+}
