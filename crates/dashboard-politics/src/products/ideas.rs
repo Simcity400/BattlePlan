@@ -7,7 +7,7 @@ use dashboard_base::products::{
     idea_format::{self, LocalisedText, ModifierFormat},
     politics_content::{PoliticsContent, politics_content},
     read_ahead::Prepare,
-    scoped_text::{self, CompanionTables, KeyedVariables, Lexical, Scope, ScopedText, Validity},
+    scoped_text::{self, CompanionTables, KeyedVariables, Lexical, LocaliseCache, Scope, ScopedText, Validity},
     validate_country,
 };
 use dashboard_core::dto::Artwork;
@@ -1037,9 +1037,16 @@ fn present_new(
         warnings.push(format!("Idea categories and laws may be incomplete: {gap}."));
     }
     warnings.extend(ideas.warnings.iter().filter(|(_, at)| **at <= hour).map(|(warning, _)| (*warning).to_owned()));
-    let scoped = ScopedText::new(query.replay, &content.catalogue)
+    let mut scoped = ScopedText::new(query.replay, &content.catalogue)
         .with_keyed_variables(Arc::clone(&read.variables)).with_lexical(&read.lexical)
         .with_companions(&read.companions);
+    if let Some(span) = query.timeline.at(hour) {
+        scoped = scoped.with_localise_cache(
+            Arc::clone(&kept.localise),
+            Arc::clone(&read.dates),
+            (span.first, span.last),
+        );
+    }
     let mut validity = Validity::default();
     let unnamed = NamingCountry::default();
     let mut looks: Vec<IdeaLook> = Vec::new();
@@ -1239,13 +1246,26 @@ struct HoldingPlan {
     holdings: Arc<[Holding]>,
 }
 
-#[derive(Default)]
 struct Presentation {
     content: Weak<PoliticsContent>,
     exact: Option<Exact>,
     holdings: Option<HoldingPlan>,
     past: VecDeque<(HistoricalKey, Box<[u8]>)>,
+    localise: Arc<Mutex<LocaliseCache>>,
     bytes: usize,
+}
+
+impl Default for Presentation {
+    fn default() -> Self {
+        Self {
+            content: Weak::new(),
+            exact: None,
+            holdings: None,
+            past: VecDeque::new(),
+            localise: Arc::new(Mutex::new(LocaliseCache::with_limit(PRESENTATION_BYTES))),
+            bytes: 0,
+        }
+    }
 }
 
 impl Presentation {

@@ -40,9 +40,83 @@ const VARIABLES: TableId = TableId::ScriptVariableValues;
 const COMPANION_TABLES: [TableId; 3] = [TableId::Characters, TableId::States, TableId::CountryCharacters];
 const COMPANION_BYTES: usize = 8 * 1024 * 1024;
 const SCRIPTED_WORLD_BYTES: usize = 16 * 1024 * 1024;
+const LOCALISED_CACHE_BYTES: usize = 512 * 1024;
 static UNSELECTED: LazyLock<[SharedView; TABLE_COUNT]> = LazyLock::new(|| {
     std::array::from_fn(|_| TableView::Unavailable { reason: NOT_SELECTED.into() }.into())
 });
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct LocaliseKey {
+    run: u32,
+    scope: Scope,
+    key: Box<str>,
+}
+
+struct LocaliseEntry {
+    result: String,
+    inputs: Inputs,
+    from: i32,
+    through: i32,
+    bytes: usize,
+}
+
+pub struct LocaliseCache {
+    entries: HashMap<LocaliseKey, LocaliseEntry>,
+    order: VecDeque<LocaliseKey>,
+    bytes: usize,
+    limit: usize,
+}
+
+impl Default for LocaliseCache {
+    fn default() -> Self {
+        Self { entries: HashMap::new(), order: VecDeque::new(), bytes: 0, limit: LOCALISED_CACHE_BYTES }
+    }
+}
+
+impl LocaliseCache {
+    pub fn with_limit(limit: usize) -> Self {
+        Self { limit, ..Self::default() }
+    }
+
+    fn insert(&mut self, key: LocaliseKey, result: String, inputs: Inputs, from: i32, through: i32) {
+        if through < from {
+            return;
+        }
+        let bytes = key.key.len() + result.len()
+            + std::mem::size_of::<LocaliseEntry>()
+            + inputs.retained_bytes();
+        if bytes > self.limit {
+            return;
+        }
+        if let Some(previous) = self.entries.remove(&key) {
+            self.bytes -= previous.bytes;
+            if let Some(position) = self.order.iter().position(|held| held == &key) {
+                self.order.remove(position);
+            }
+        }
+        while self.bytes + bytes > self.limit {
+            let Some(oldest) = self.order.pop_front() else { break };
+            if let Some(previous) = self.entries.remove(&oldest) {
+                self.bytes -= previous.bytes;
+            }
+        }
+        self.bytes += bytes;
+        self.order.push_back(key.clone());
+        self.entries.insert(key, LocaliseEntry { result, inputs, from, through, bytes });
+    }
+
+    fn get(&mut self, key: &LocaliseKey, hour: i32) -> Option<(String, Inputs)> {
+        let entry = self.entries.get(key)?;
+        if !(entry.from..=entry.through).contains(&hour) {
+            return None;
+        }
+        if let Some(position) = self.order.iter().position(|held| held == key) {
+            let key = self.order.remove(position).expect("cache order");
+            self.order.push_back(key);
+        }
+        Some((entry.result.clone(), entry.inputs.clone()))
+    }
+}
 
 pub struct Lexical(Arc<Mutex<LexicalCursor>>);
 
@@ -290,7 +364,7 @@ fn complete_values(cells: &TableState) -> bool {
         if unrecorded.as_ref().is_none_or(|bits| !bits.ones().any(|slot| cells.live().get(slot))))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Scope {
     Empty,
     Country(u32),
@@ -494,6 +568,9 @@ pub struct ScopedText<'a> {
     variables: Option<Arc<KeyedVariables>>,
     lexical: Option<&'a Lexical>,
     companions: Option<&'a CompanionTables>,
+    localise_cache: Option<Arc<Mutex<LocaliseCache>>>,
+    localise_dates: Option<Arc<Mutex<ReadDates>>>,
+    localise_span: Option<(i32, i32)>,
 }
 
 impl<'a> ScopedText<'a> {
@@ -505,6 +582,9 @@ impl<'a> ScopedText<'a> {
             variables: None,
             lexical: None,
             companions: None,
+            localise_cache: None,
+            localise_dates: None,
+            localise_span: None,
         }
     }
 
@@ -522,6 +602,18 @@ impl<'a> ScopedText<'a> {
         self.companions = Some(companions);
         self
     }
+
+    pub fn with_localise_cache(
+        mut self,
+        cache: Arc<Mutex<LocaliseCache>>,
+        dates: Arc<Mutex<ReadDates>>,
+        span: (i32, i32),
+    ) -> Self {
+        self.localise_cache = Some(cache);
+        self.localise_dates = Some(dates);
+        self.localise_span = Some(span);
+        self
+    }
 }
 
 impl ScopedText<'static> {
@@ -537,6 +629,9 @@ impl ScopedText<'static> {
             variables: None,
             lexical: None,
             companions: None,
+            localise_cache: None,
+            localise_dates: None,
+            localise_span: None,
         }
     }
 
@@ -565,6 +660,9 @@ impl ScopedText<'static> {
             variables: None,
             lexical: None,
             companions: None,
+            localise_cache: None,
+            localise_dates: None,
+            localise_span: None,
         }
     }
 }
@@ -620,7 +718,7 @@ impl ScopedText<'_> {
         key: &str,
         text: &str,
     ) -> Result<String, String> {
-        match self.expand_raw_checked(run, hour, scope, key, text, None) {
+        match self.expand_raw_checked(run, hour, scope, key, text, None, None) {
             Ok(result) => result,
             Err(error) => Err(format!("localisation {key}: {error}")),
         }
@@ -637,7 +735,7 @@ impl ScopedText<'_> {
         let Some(block) = self.reader.replay().and_then(|replay| replay.block_at(branch, hour)) else {
             return Ok(Err(format!("localisation {key}: hour {hour} is not recorded")));
         };
-        self.expand_raw_checked(block.run, hour, scope, key, text, None)
+        self.expand_raw_checked(block.run, hour, scope, key, text, None, None)
     }
 
     pub fn localise(
@@ -693,7 +791,20 @@ impl ScopedText<'_> {
             ));
             return Ok(String::new());
         }
-        let expanded = match self.expand_raw_checked(run, hour, scope, key, &raw, validity) {
+        let reuse = (validity.is_some() && arguments.is_empty()).then(|| LocaliseKey {
+            run,
+            scope,
+            key: key.into(),
+        });
+        if let Some(reuse) = reuse.as_ref()
+            && let Some((result, inputs)) = self.cached_localise(reuse, hour)
+        {
+            if let Some(validity) = validity {
+                validity.record(&inputs);
+            }
+            return result;
+        }
+        let expanded = match self.expand_raw_checked(run, hour, scope, key, &raw, validity, reuse) {
             Ok(result) => result,
             Err(error) => Err(format!("localisation {key}: {error}")),
         };
@@ -707,6 +818,26 @@ impl ScopedText<'_> {
         })
     }
 
+    fn cached_localise(&self, key: &LocaliseKey, hour: i32) -> Option<(Result<String, String>, Inputs)> {
+        let (result, inputs) = self.localise_cache.as_ref()?.lock().ok()?.get(key, hour)?;
+        Some((Ok(result), inputs))
+    }
+
+    fn proven_through(&self, run: u32, hour: i32, inputs: &Inputs) -> Option<i32> {
+        let replay = self.reader.replay()?;
+        let span = self.localise_span?;
+        let reads = inputs.footprint()?;
+        self.localise_dates.as_ref()?.lock().ok()?.through(
+            replay,
+            run,
+            reads,
+            span.0,
+            hour,
+            span.1,
+            &AtomicBool::new(false),
+        ).ok()
+    }
+
     fn expand_raw_checked(
         &self,
         run: u32,
@@ -715,6 +846,7 @@ impl ScopedText<'_> {
         key: &str,
         text: &str,
         mut validity: Option<&mut Validity>,
+        reuse: Option<LocaliseKey>,
     ) -> io::Result<Result<String, String>> {
         let Some(open) = text.find('[') else {
             return Ok(plain_text(text)
@@ -782,6 +914,14 @@ impl ScopedText<'_> {
             if needed.is_empty() {
                 if let (Some(validity), Some(inputs)) = (validity.as_deref_mut(), captured.as_ref()) {
                     validity.record(inputs);
+                }
+                if let (Some(cache), Some(key), Some(inputs)) =
+                    (self.localise_cache.as_ref(), reuse.as_ref(), captured.as_ref())
+                    && let Ok(result) = &last_result
+                    && let Some(through) = self.proven_through(run, hour, inputs)
+                {
+                    cache.lock().unwrap_or_else(|poison| poison.into_inner())
+                        .insert(key.clone(), result.clone(), inputs.clone(), hour, through);
                 }
                 break;
             }
@@ -1265,5 +1405,15 @@ mod tests {
                 "linked other-country focus at 103 is ignored, while unlinked focus row at 106 bounds validity to 105"
             );
         });
+    }
+
+    #[test]
+    fn localise_cache_requires_the_proven_hour_interval() {
+        let key = LocaliseKey { run: 3, scope: Scope::Country(7), key: "IDEA".into() };
+        let mut cache = LocaliseCache::default();
+        cache.insert(key.clone(), "cached".to_owned(), Inputs::default(), 100, 109);
+        assert_eq!(cache.get(&key, 100).map(|(result, _)| result), Some("cached".to_owned()));
+        assert!(cache.get(&key, 99).is_none());
+        assert!(cache.get(&key, 110).is_none());
     }
 }

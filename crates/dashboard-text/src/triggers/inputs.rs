@@ -1351,6 +1351,13 @@ impl Inputs {
     pub fn keys(&self) -> impl Iterator<Item = &Key> + '_ {
         self.reads.iter().map(|read| &read.key)
     }
+
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.reads.capacity() * std::mem::size_of::<Read>()
+            + self.footprint.capacity() * std::mem::size_of::<TableRead>()
+            + self.reads.len() * 1024
+    }
 }
 
 #[cfg(test)]
