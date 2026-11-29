@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { datedPlaybackVerdict, inputPictures, rankWidgetCosts, summarizeWidgetCosts } from './datedPlayback.mjs';
+import { playbackPasses } from './playbackScore.mjs';
 
 test('sweep input coverage marks gestures at the boundary and excludes hidden ink', () => {
   const source = readFileSync(new URL('./sweep.mjs', import.meta.url), 'utf8');
@@ -846,7 +847,7 @@ test('cost summary rejects unstable, missing, or stopped-clock windows and prese
   ]);
 });
 
-test('dated playback fails on playbackReasons, fails every placement on playing-window loss, and isolates overlapping sessions', () => {
+test('dated playback fails on playbackReasons, fails every placement on playing-window loss, and isolates overlapping sessions', async t => {
   const presented = Array.from({ length: 61 }, (_, i) => i * 1000 / 60);
   const makeRecords = session => [
     { t: 'tick', at: 0, hour: 0, speed: 1440, playing: true, session },
@@ -864,9 +865,27 @@ test('dated playback fails on playbackReasons, fails every placement on playing-
   const twoSessions = datedPlaybackVerdict([baseWindow('s1'), baseWindow('s2')], [...makeRecords('s1'), ...makeRecords('s2')]);
   assert.equal(twoSessions.pass, true, 'overlapping commit serials in separate sessions reconcile cleanly');
 
-  const withLoadingPlaceholder = datedPlaybackVerdict([{ ...baseWindow('s1'), playbackReasons: ['showed a loading placeholder for 120 ms (Ok)'] }], makeRecords('s1'));
-  assert.equal(withLoadingPlaceholder.pass, false);
-  assert.ok(withLoadingPlaceholder.reasons.some(r => r.includes('loading placeholder')));
+  const checkVerdict = (change, why) => {
+    const runId = 'run', fixture = 'sha256:fixture', playbackGroup = 'quick';
+    const binding = { fixture, branch: [0, 0, 10000], page: 'Heaviest', startHour: 0, placementIds: [['w', 'surface']],
+      viewport: [3840, 2160, 1], scroll: 0, speed: 1440, motion: 'full', seconds: 1 };
+    const window = { ...baseWindow('s1'), runId, playbackGroup, binding, area: 'playback-verdict', playbackPass: 'verdict', speed: 1440, scroll: 0 };
+    const score = { ...window, session: 's2', area: 'playback', playbackPass: 'score', pass: true };
+    const sessions = [window, score].map(row => ({ name: row.session, playbackPass: row.playbackPass, playbackGroup, sweepExit: 0, appExit: 0 }));
+    const { disturbed, missing } = playbackPasses([score, { ...window, ...change(window) }], { runId, fixture: { sha256: fixture }, sessions });
+    assert.deepEqual(missing, []);
+    const result = datedPlaybackVerdict(disturbed, makeRecords('s1'));
+    assert.equal(result.pass, false);
+    if (why) assert.ok(result.reasons.some(reason => reason.includes(why)));
+  };
+  await t.test('the verdict pass fails on a stuck-loading widget', () =>
+    checkVerdict(window => ({ widgets: [{ ...window.widgets[0], outcome: 'error', detail: 'still loading' }] }), 'still loading'));
+  await t.test('the verdict pass fails on a transient placeholder', () =>
+    checkVerdict(() => ({ playbackReasons: ['showed a loading placeholder for 120 ms (Ok)'] }), 'loading placeholder'));
+  await t.test('the verdict pass fails on a hidden expected placement', () =>
+    checkVerdict(window => ({ widgets: [{ ...window.widgets[0], visible: false }], expectedWidgets: ['w'] }), 'Missing judged placement'));
+  await t.test('the verdict pass fails on a wrong picture followed by a correct one', () =>
+    checkVerdict(window => ({ audit: [{ ...window.audit[0], at: 300, error: 'Wrong row' }, ...window.audit] })));
 
   const withPlayLoss = datedPlaybackVerdict([baseWindow('s1')], [...makeRecords('s1'), { t: 'lost', at: 500, from: 400, to: 600, source: 'ui', count: 5, session: 's1' }]);
   assert.equal(withPlayLoss.pass, false);

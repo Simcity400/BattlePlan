@@ -2,20 +2,37 @@
   if (window.__e2e) return;
   const p = window.__e2e = { inputs: [], events: [], loafs: [], frames: [], transitions: [], tracking: false, done: null, doneAt: null,
     mapStates: [], mapModes: {}, popoutStates: [], placeholders: { ms: 0, where: new Set() } };
+  const observers = [];
+  const observe = (type, callback, options = {}) => {
+    const observer = new PerformanceObserver(callback);
+    observer.observe({ type, ...options, buffered: true });
+    observers.push({ observer, type, options });
+  };
   try {
-    new PerformanceObserver(list => {
+    observe('event', list => {
       for (const e of list.getEntries()) p.events.push({ name: e.name, start: e.startTime, end: e.startTime + e.duration, run: e.processingEnd - e.processingStart, id: e.interactionId });
-    }).observe({ type: 'event', buffered: true, durationThreshold: 16 });
+    }, { durationThreshold: 16 });
   } catch { p.noEventTiming = true; }
   try {
-    new PerformanceObserver(list => {
+    observe('long-animation-frame', list => {
       for (const e of list.getEntries()) p.loafs.push({ start: e.startTime, dur: e.duration,
         top: (e.scripts || []).slice().sort((a, b) => b.duration - a.duration).slice(0, 3)
           .map(s => `${Math.round(s.duration)} ms ${s.invoker || ''} ${s.sourceFunctionName || ''} ${(s.sourceURL || '').split('/').pop()}:${s.sourceCharPosition}`) });
-    }).observe({ type: 'long-animation-frame', buffered: true });
+    });
   } catch {   }
-  for (const type of ['pointerdown', 'pointerup', 'pointermove', 'click', 'keydown', 'input', 'change', 'wheel'])
-    addEventListener(type, e => { if (e.isTrusted && p.inputs.length < 20000) p.inputs.push({ type, t: e.timeStamp }); }, { capture: true, passive: true });
+  const inputTypes = ['pointerdown', 'pointerup', 'pointermove', 'click', 'keydown', 'input', 'change', 'wheel'];
+  const input = e => { if (e.isTrusted && p.inputs.length < 20000) p.inputs.push({ type: e.type, t: e.timeStamp }); };
+  p.passiveObservation = active => {
+    for (const { observer, type, options } of observers) {
+      if (active) observer.observe({ type, ...options });
+      else observer.disconnect();
+    }
+    for (const type of inputTypes) {
+      if (active) addEventListener(type, input, { capture: true, passive: true });
+      else removeEventListener(type, input, true);
+    }
+  };
+  for (const type of inputTypes) addEventListener(type, input, { capture: true, passive: true });
 
   const PLACEHOLDER = '[data-state=loading], .skeleton, .spinner, .is-loading';
   const BUSY = '[aria-busy="true"]';
@@ -59,6 +76,8 @@
     return right > left && bottom > top;
   };
   const placeholderAt = e => e.closest('article.dash-widget')?.getAttribute('aria-label') ?? (e.className?.toString?.() || e.tagName).slice(0, 60);
+  p.shownOnScreen = shownOnScreen;
+  p.playbackPlaceholders = () => [...new Set(placeholders(true).map(placeholderAt))];
 
   p.listenMaps = () => {
     if (p.mapsListening) return true;
@@ -70,12 +89,22 @@
     });
     const modes = tauri.transformCallback(event => { p.mapModes[event.payload.viewId] = event.payload.modes; });
     const popout = tauri.transformCallback(event => { p.popoutStates.push({ ...event.payload, receivedAt: performance.timeOrigin + performance.now() }); });
-    p.mapsListening = Promise.all([
-      tauri.invoke('plugin:event|listen', { event: 'dashboard-map-state', target: { kind: 'Any' }, handler }),
-      tauri.invoke('plugin:event|listen', { event: 'dashboard-map-modes', target: { kind: 'Any' }, handler: modes }),
-      tauri.invoke('plugin:event|listen', { event: 'popout-state', target: { kind: 'Any' }, handler: popout }),
-    ]).then(() => true);
+    const handlers = [['dashboard-map-state', handler], ['dashboard-map-modes', modes], ['popout-state', popout]];
+    p.mapsListening = Promise.all(handlers.map(async ([event, handler]) => ({
+      event, handler, eventId: await tauri.invoke('plugin:event|listen', { event, target: { kind: 'Any' }, handler }),
+    })));
     return p.mapsListening;
+  };
+  p.unlistenMaps = async () => {
+    if (!p.mapsListening) return;
+    const listeners = await p.mapsListening;
+    p.mapsListening = null;
+    const tauri = window.__TAURI_INTERNALS__;
+    await Promise.all(listeners.map(async ({ event, handler, eventId }) => {
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener(event, eventId);
+      await tauri.invoke('plugin:event|unlisten', { event, eventId });
+      tauri.unregisterCallback(handler);
+    }));
   };
   p.mapState = (id, after, test) => p.mapStates.find(state => state.id === id && (state.drawnAt ?? 0) > after && test(state)) ?? null;
   const ERROR = '[data-state=error], [role=alert]';
@@ -286,10 +315,12 @@
   };
   let placeholderSince = null;
   let playbackWatch = false;
+  let playingOnly = false;
+  const playing = () => !!document.querySelector('button.header-play[aria-label="Pause"]');
   const placeholderEnd = at => { if (placeholderSince !== null) p.placeholders.ms += at - placeholderSince; placeholderSince = null; };
   const sampleFrame = () => {
     if (p.tracking || p.watching) {
-      const shown = placeholders(playbackWatch);
+      const shown = playingOnly && !playing() ? [] : placeholders(playbackWatch);
       placeholderEnd(p.frameStart);
       if (shown.length) {
         placeholderSince = p.frameStart;
@@ -392,14 +423,16 @@
       placeholderMs: (placeholderEnd(now), p.placeholders.ms), placeholderAt: [...p.placeholders.where], placeholderStill: [...new Set(placeholders().map(placeholderAt))],
       loafs: p.loafs.filter(l => l.dur >= 50 && l.start + l.dur >= p.t0).map(l => ({ dur: Math.round(l.dur), top: l.top })) };
   };
-  p.watch = (playback = false) => {
-    p.watching = true; playbackWatch = playback; placeholderSince = null; p.placeholders = { ms: 0, where: new Set() }; startLoop();
+  p.watch = (playback = false, onlyWhilePlaying = false) => {
+    p.watching = true; playbackWatch = playback; playingOnly = onlyWhilePlaying;
+    placeholderSince = null; p.placeholders = { ms: 0, where: new Set() }; startLoop();
   };
   p.unwatch = () => {
     placeholderEnd(performance.now());
     p.watching = false; stopLoopIfIdle();
-    const still = [...new Set(placeholders(playbackWatch).map(placeholderAt))];
+    const still = playingOnly && !playing() ? [] : [...new Set(placeholders(playbackWatch).map(placeholderAt))];
     playbackWatch = false;
+    playingOnly = false;
     return { ms: p.placeholders.ms, where: [...p.placeholders.where], still };
   };
   p.startFrames = () => { recordingFrames = true; startLoop(); };
