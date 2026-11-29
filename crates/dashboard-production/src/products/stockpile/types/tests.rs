@@ -54,33 +54,109 @@ fn stockpile_type_list_distinguishes_empty_from_unread_stock_and_keeps_witnesses
 }
 
 #[test]
-fn followed_stockpile_bars_keep_unchanged_naming_rows_between_dated_replies() {
+fn followed_stockpile_bars_read_new_owned_lines_and_skip_foreign_changes() {
     use dashboard_base::{SourceKey, test_fixtures::{played, replay, slot_hour, stockpile_frame}};
-    use replay_data::rows::TableId;
+    use replay_data::rows::{CountryRow, ProductionLineRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
     use std::sync::Arc;
 
     let first = slot_hour(TableId::Stockpiles) + 24;
-    let replay = replay((first - 1..=first + 3)
-        .map(|hour| stockpile_frame(hour, true, &[(20, 100_000)], Some(&[])))
-        .collect()).into_timelines(&Default::default()).unwrap();
+    let frames = (first - 1..=first + 3).map(|hour| {
+        let kind = engine_native::cproduction_status::equipment_line::KIND_MILITARY;
+        let owned = (hour == first + 3).then(|| [(20, 200_000, 100_000, kind)]);
+        let mut frame = stockpile_frame(hour, true, &[(20, 100_000)], Some(owned.as_ref().map_or(&[], |lines| lines.as_slice())));
+        let TableView::Complete(TableRows::Countries(countries)) = &mut *frame.tables[TableId::Countries.index()] else {
+            unreachable!("stockpile fixture records countries");
+        };
+        countries.insert(0, CountryRow { id: 21, canonical_slot: 8, tag: b"FRA".to_vec(), ..Default::default() });
+        let TableView::Complete(TableRows::ProductionLines(lines)) = &mut *frame.tables[TableId::ProductionLines.index()] else {
+            unreachable!("stockpile fixture records production lines");
+        };
+        lines.push(ProductionLineRow {
+            handle: 2,
+            country: 21,
+            kind,
+            variant: 10,
+            speed_raw: i64::from(hour.min(first + 2)) * 100_000,
+            cost_raw: 100_000,
+            ..Default::default()
+        });
+        frame.metrics.table_ns[TableId::ProductionLines.index()] = 1;
+        frame
+    });
+    let replay = replay(frames.collect()).into_timelines(&Default::default()).unwrap();
     let cancelled = false.into();
     let source = Arc::new(super::Source::from_replay(SourceKey { source_id: "stockpile-bars-warm-names".into(), revision: "1".into() },
         "synthetic.battleplan".into(), Arc::new(replay), &cancelled).unwrap());
     let context = super::LoadContext { content: None };
-    let panel = super::panel(&source, &context, &serde_json::json!({ "panel": "equipment-stockpile-types", "branchId": "1", "country": 7 })).unwrap();
-    let steps = played(source.replay_ref(), panel.exact().unwrap(), first, first + 3);
-    let mut warm = 0;
-    for step in steps {
-        let params = super::StockpileTypesParams { branch_id: "1".into(), country: super::Country::Slot(7), hour: step.hour };
-        let exact = <super::EquipmentStockpileTypes as super::Product>::load(&source, &params, &context, &cancelled).unwrap();
-        assert!(!exact.rows.is_empty(), "the requested stock is present");
-        assert_eq!(step.value.as_ref(), &Ok(serde_json::to_value(exact).unwrap()));
-        if step.hour > first {
-            assert_eq!((step.rows, step.visited), (0, 0), "the numeric and naming inputs were held");
-            warm += 1;
+    for slot in [7, 8] {
+        let panel = super::panel(&source, &context, &serde_json::json!({ "panel": "equipment-stockpile-types", "branchId": "1", "country": slot })).unwrap();
+        let steps = played(source.replay_ref(), panel.exact().unwrap(), first, first + 3);
+        let mut warm = 0;
+        for step in steps {
+            let params = super::StockpileTypesParams { branch_id: "1".into(), country: super::Country::Slot(slot), hour: step.hour };
+            let exact = <super::EquipmentStockpileTypes as super::Product>::load(&source, &params, &context, &cancelled).unwrap();
+            assert!(!exact.rows.is_empty(), "the requested stock is present");
+            assert_eq!(step.value.as_ref(), &Ok(serde_json::to_value(exact).unwrap()));
+            if step.hour <= first { continue; }
+            let owned_changed = (slot == 7) == (step.hour == first + 3);
+            if owned_changed {
+                assert!(step.rows > 0, "the selected country's line changed");
+            } else {
+                assert_eq!((step.rows, step.visited), (0, 0), "only another country changed a production line");
+                warm += 1;
+            }
         }
+        assert!(warm > 0);
     }
-    assert!(warm > 0);
+}
+
+#[test]
+fn followed_stockpile_bars_keep_witnessed_lines_at_a_truncated_opening() {
+    use dashboard_base::{SourceKey, test_fixtures::{CAMPAIGN, played, session, slot_hour}};
+    use replay_data::rows::{ClockRow, CountryLinkRow, CountryRow, ProductionLineRow, TableId};
+    use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+    use replay_journal::synthetic::{Input, Sample};
+    use std::sync::Arc;
+
+    let first = slot_hour(TableId::Stockpiles) + 24;
+    let branch = BranchStart { id: 1, session: 1, loaded_hour: None, first_hour: first, parent: Parentage::Unknown, reason: BranchReason::SessionStart };
+    let country = CountryRow { id: 9001, canonical_slot: 7, tag: b"GER".to_vec(), ..Default::default() };
+    let link = CountryLinkRow { id: 9001, canonical_slot: 7 };
+    let line = ProductionLineRow {
+        handle: 1,
+        country: 9001,
+        kind: engine_native::cproduction_status::equipment_line::KIND_MILITARY,
+        variant: 20,
+        speed_raw: 200_000,
+        cost_raw: 100_000,
+        ..Default::default()
+    };
+    let sample = Sample::FromReadBit;
+    let replay = replay::campaign::Replay::from_synthetic(recorder_derive::writers(), CAMPAIGN.into(), session(1), branch, first + 1, |frame, hour| {
+        frame.table(TableId::Clock, Input::Snapshot { rows: &[ClockRow { hour, ..Default::default() }], partial: None, read: true, sample })?;
+        frame.table(TableId::Countries, Input::Snapshot { rows: std::slice::from_ref(&country), partial: None, read: true, sample })?;
+        frame.table(TableId::CountryLinks, Input::Snapshot { rows: std::slice::from_ref(&link), partial: None, read: true, sample })?;
+        let rows = if hour == first { std::slice::from_ref(&line) } else { &[] };
+        frame.table(TableId::ProductionLines, Input::Snapshot { rows, partial: (hour == first).then_some(1), read: true, sample })
+    }).unwrap().into_timelines(&Default::default()).unwrap();
+    let cancelled = false.into();
+    let source = Arc::new(super::Source::from_replay(SourceKey { source_id: "stockpile-opening-lines".into(), revision: "1".into() },
+        "synthetic.battleplan".into(), Arc::new(replay), &cancelled).unwrap());
+    let context = super::LoadContext { content: None };
+    let panel = super::panel(&source, &context, &serde_json::json!({ "panel": "equipment-stockpile-types", "branchId": "1", "country": 7 })).unwrap();
+    for step in played(source.replay_ref(), panel.exact().unwrap(), first, first + 1) {
+        let params = super::StockpileTypesParams { branch_id: "1".into(), country: super::Country::Slot(7), hour: step.hour };
+        let exact = super::load(&source, &params, &context, &cancelled).unwrap();
+        if step.hour == first {
+            let witnessed = exact.rows.iter().flat_map(|row| &row.variants).find(|variant| variant.id == "20")
+                .expect("the witnessed production line identifies an otherwise absent variant");
+            assert!(witnessed.produced.missing.as_deref().is_some_and(|reason| reason.contains("read only in part")));
+        } else {
+            assert!(exact.rows.is_empty());
+        }
+        assert_eq!(step.value.as_ref(), &Ok(serde_json::to_value(exact).unwrap()));
+    }
 }
 
 #[test]
