@@ -7,6 +7,7 @@ import type { CountryFlagSize } from '../../generated/dashboard';
 import { flagEntryToArt } from '../art/adapters.ts';
 import type { ArtResolution } from '../art/types.ts';
 import { NO_ART, PENDING_ART, unavailableArt } from '../art/types.ts';
+import { keepEqual } from '../host/stableValue.ts';
 import { identityBrokerFor } from './broker.ts';
 import { IdentityIndex } from './index.ts';
 import {
@@ -178,6 +179,7 @@ export function useIdentities(
     readonly needIdentities?: boolean;
     readonly needGroups?: boolean;
     readonly branchBounds?: HourInterval;
+    readonly observeAnswers?: boolean;
   } = {},
 ): {
   readonly index: IdentityIndex | null;
@@ -201,11 +203,32 @@ export function useIdentities(
     (changed: () => void) => (active && scope ? broker.subscribe(scope, changed, recording ?? undefined, bounds) : NO_SUBSCRIBE()),
     [broker, active, scope, recording, bounds],
   );
-  const version = useSyncExternalStore(
-    subscribe,
-    () => (scope ? broker.versionOf(scope) : 0),
-    () => (scope ? broker.versionOf(scope) : 0),
-  );
+  const observed = options.observeAnswers ? asks : null;
+  const read = useMemo(() => {
+    if (!scope) return () => 0;
+    if (!observed) return () => broker.versionOf(scope);
+    let lastRevision = -1;
+    let version = 0;
+    let held: readonly (readonly [IdentityResult, DrawnFlagEntry | undefined])[] | undefined;
+    return () => {
+      const revision = broker.versionOf(scope);
+      if (!active || lastRevision === revision) return version;
+      lastRevision = revision;
+      const next = observed.map(({ key, hour }) => {
+        const answer = broker.resolve(scope, key, hour, recording ?? undefined, bounds);
+        const flag = needFlags && answer.kind === 'known' && 'flagChoice' in answer && answer.flagChoice.kind === 'known'
+          ? broker.flagFor(scope, flagSize, answer.flagChoice.value) : undefined;
+        return [answer, flag] as const;
+      });
+      const stable = keepEqual(held, next);
+      if (stable !== held) {
+        held = stable;
+        version++;
+      }
+      return version;
+    };
+  }, [broker, scope, observed, active, recording, bounds, needFlags, flagSize]);
+  const version = useSyncExternalStore(subscribe, read, read);
 
   const asksRef = useRef(asks);
   asksRef.current = asks;
@@ -461,6 +484,7 @@ export function useIdentityAtHead(
     flagSize: options.flagSize,
     needFlags: options.needFlags,
     branchBounds: bounds,
+    observeAnswers: true,
   });
   const results = useMemo(
     () => (hour === null ? [] : keys.map(key => state.resolve(key, hour))),
@@ -479,5 +503,4 @@ export {
   type FactionIdentityResult,
   type IdentityAsk,
   type IdentityKey,
-  type IdentitySnapshot,
 } from './types.ts';
