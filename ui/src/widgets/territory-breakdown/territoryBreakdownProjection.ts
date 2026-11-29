@@ -35,6 +35,7 @@ function country(readView: BoundedReadView, part: BreakdownPart): BreakdownPart 
   const identity = readView.who('country', key);
   return {
     ...part,
+    holder: identity.countryHolderKey ?? null,
     name: identityNameOr(readView, 'country', key, part.name),
     flag: identity.tag?.status === 'ready' ? identity.tag.value : part.name,
     flagArt: flagChoiceArt(readView, identity.flagChoice),
@@ -45,6 +46,7 @@ function country(readView: BoundedReadView, part: BreakdownPart): BreakdownPart 
 export const territoryBreakdownProjection: BreakdownProjection<TerritoryBreakdownOptions> = {
   family: 'breakdown',
   kind: 'territory-breakdown',
+  playback: () => true,
   project(readView: BoundedReadView, options: TerritoryBreakdownOptions): BreakdownModel {
     const reply = readView.panel<TerritoryBreakdownReply>('main');
     const verb = options.rule === 'owned' ? 'Owned' : 'Controlled';
