@@ -1702,13 +1702,17 @@ fn division_experience_compares_stored_value_and_rejects_refused_capture() {
             },
         },
     );
-    for (experience, pending_template, count, transition_count) in [
-        (Some(12_345_600), Some(555), 0, 0),
-        (Some(12_445_600), Some(555), 1, 0),
-        (None, Some(555), 1, 0),
-        (Some(12_345_600), Some(0), 0, 1),
-        (Some(12_345_600), None, 0, 1),
+    let daily = replay_data::cadence::DIVISION_STATUS_DAILY_SLOT as i32;
+    for (hour, forced_full, experience, pending_template, count, transition_count, carried) in [
+        (daily, false, Some(12_345_600), Some(555), 0, 0, false),
+        (daily, false, Some(12_445_600), Some(555), 1, 0, false),
+        (daily + 1, true, Some(12_445_600), Some(555), 1, 0, false),
+        (daily + 1, false, Some(12_445_600), Some(0), 0, 1, true),
+        (daily + 1, false, None, Some(555), 1, 0, false),
+        (daily, false, Some(12_345_600), Some(0), 0, 1, false),
+        (daily, false, Some(12_345_600), None, 0, 1, false),
     ] {
+        frame.hour = hour;
         set(
             &mut frame,
             TableId::DivisionStatus,
@@ -1721,7 +1725,12 @@ fn division_experience_compares_stored_value_and_rejects_refused_capture() {
                 ..Default::default()
             }]),
         );
-        let mut report = Report::default();
+        let mut report = Report {
+            hour,
+            forced_full,
+            read_hours: Some(BTreeMap::new()),
+            ..Report::default()
+        };
         compare_division_status(
             &frame,
             &saved,
@@ -1737,6 +1746,13 @@ fn division_experience_compares_stored_value_and_rejects_refused_capture() {
             .filter(|text| text.contains("experience"))
             .collect();
         assert_eq!(differences.len(), count, "{differences:?}");
+        assert_eq!(
+            report.limitations.iter().any(|(reason, subjects)| {
+                reason.contains("carried value")
+                    && subjects.iter().any(|subject| subject.starts_with("DivisionStatus.experience:"))
+            }),
+            carried
+        );
         assert_eq!(
             report
                 .differences

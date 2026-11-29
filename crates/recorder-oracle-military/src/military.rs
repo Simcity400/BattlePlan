@@ -5,6 +5,7 @@ use std::{
 
 use content_reader_save::Save;
 use recorder_oracle_support::support::equal;
+use replay_data::cadence::{Cadence, DIVISION_STATUS_DAILY_SLOT};
 use replay_data::{
     rows::CountryRow, rows::DivisionMovementRow, rows::DivisionRow, rows::DivisionStatusRow,
     rows::DivisionSupplyFooter, rows::Recorded, rows::TableId, rows::tables,
@@ -433,6 +434,10 @@ pub fn compare_division_status(
                 .collect::<BTreeMap<_, _>>()
         });
     let panels = frame.complete::<tables::DivisionPanelStats>().ok();
+    let experience_may_be_carried = report.read_hours.is_some()
+        && !report.full_refresh()
+        && !Cadence::Daily(DIVISION_STATUS_DAILY_SLOT).is_refresh(frame.hour);
+    let mut carried_experience = 0;
     let mut seen = BTreeSet::new();
     for row in rows {
         if row.division == 0 || !seen.insert(row.division) {
@@ -526,6 +531,11 @@ pub fn compare_division_status(
             "DivisionStatus.experience",
             &experience_label,
         ) {
+            Some(Some(_))
+                if experience_may_be_carried && saved.presentation.experience.is_some() =>
+            {
+                carried_experience += 1;
+            }
             Some(Some(value)) => report.scalar(
                 &format!("division status {}", row.division),
                 "experience",
@@ -825,6 +835,12 @@ pub fn compare_division_status(
         report.difference(format!("division status {id}"), "absent", "present");
     }
     report.compared("DivisionStatus", rows.len());
+    if carried_experience != 0 {
+        report.limitation(
+            "may hold a carried value outside the scheduled daily refresh or a full refresh",
+            format!("DivisionStatus.experience: {carried_experience} rows without a fresh save comparison"),
+        );
+    }
     report.limitation("The exact movement organisation pair compares its current value with the saved organisation. The effective maximum is an unsaved stat-block result; its rounded value is checked against the separately recorded display maximum", "DivisionStatus.movement_organisation maximum: runtime operand");
     report.limitation("invalid_orders_reason is the raw signed reason word selected after the counter's first invalid-order gate. Neither the unit writer nor the army writer serializes it; a separate same-width saved field is a different operand. A fresh save cannot certify this tooltip reason; matched counter hovers remain necessary", "DivisionStatus.invalid_orders_reason");
     report.limitation("border_combat_stats copies defense/soft/hard attack from the army stat cache for the exact active-state army union. The army writer does not save that cache; membership/location and saved HP/organisation checks do not certify these values", "DivisionStatus.border_combat_stats");
