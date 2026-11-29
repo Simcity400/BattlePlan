@@ -7,6 +7,7 @@
         --fixture <folder> --game-dir <the game folder> --out <report dir>
         [--tier full|quick] [--history <file>] [--pin all|product] [--record-replies <file>]
         [--state <dir>] [--stages copy,sweep,report] [--phases pages,...] [--cases id,...] [--pages page,...] [--pages-at <fraction>]
+        [--diagnostic-playback]
     python tools/e2e/suite.py accept --run <report dir> --reason "<the change it accepts>" [--state <dir>] [--counts <key> | --counts-file <JSON key list>]
     python tools/e2e/suite.py playback map|harness|dashboard ...   (tools/e2e/playback.py: the playback phase)
 
@@ -811,6 +812,7 @@ def run(args):
     record = {"commit": git_head(), "started": datetime.datetime.now().isoformat(timespec="seconds"), "phases": phases,
               "refreshHz": refresh_hz(), "tier": args.tier, "requested": [],
               "profile": args.profile, "cpuThrottle": args.cpu_throttle,
+              "playbackMode": "combined" if args.diagnostic_playback or not args.profile else "split",
               "cores": {**args.cores, "mask": f"{args.cores['mask']:#x}"} if args.cores else None,
               "confinement": None,
               "windowClient": list(args.window_client) if args.window_client else None,
@@ -882,6 +884,7 @@ def run(args):
                                               *(["--all-views"] if args.all_views else []),
                                               *(["--costs", args.costs] if args.costs else []),
                                               *(["--heaviest", args.heaviest] if args.heaviest is not None else []),
+                                              *(["--diagnostic-playback"] if args.diagnostic_playback else ["--split-playback"] if args.profile else []),
                                               *(["--record-replies", session["recordedReplies"]] if args.record_replies else []),
                                               seconds=3 * 3600)
             finally:
@@ -1561,6 +1564,7 @@ def parse(argv):
     run_command.add_argument("--pages", help="pages the playback and control phases visit, all by default")
     run_command.add_argument("--pages-at", type=float, help="share of the timeline (0 to 1) the pages-at phase visits every page at")
     run_command.add_argument("--profile", choices=tuple(PROFILES), help="named machine profile: weak (4 cores, 4x) or weak8 (4 cores, 8x)")
+    run_command.add_argument("--diagnostic-playback", action="store_true", help="run the original combined playback checks with disturbed timings")
     run_command.add_argument("--cpu-throttle", type=float, help="CPU throttle rate (>= 1); forwarded to Chromium and drawing-lane stretch()")
     run_command.add_argument("--cores", help="logical processor count or hex affinity mask applied to the app Job object and page")
     run_command.add_argument("--kinds", help="comma-separated widget kinds for the widget-costs phase (all registered kinds by default)")

@@ -10,6 +10,7 @@ function loadProbe(dom = {}) {
   const rafs = new Map();
   let nextRaf = 0, rafCalls = 0, now = 0;
   const microtasks = [];
+  const observed = new Set(), events = new Map();
   class FakeChannel {
     constructor() {
       this.port1 = { onmessage: null };
@@ -17,7 +18,8 @@ function loadProbe(dom = {}) {
     }
   }
   class FakeObserver {
-    observe() {}
+    observe({ type }) { this.type = type; observed.add(type); }
+    disconnect() { observed.delete(this.type); }
   }
   const sandbox = {
     window: null,
@@ -27,7 +29,8 @@ function loadProbe(dom = {}) {
     setTimeout: (fn) => { microtasks.push(fn); return 1; },
     MessageChannel: FakeChannel,
     PerformanceObserver: FakeObserver,
-    addEventListener: () => {},
+    addEventListener: (type, callback) => events.set(type, callback),
+    removeEventListener: (type, callback) => { if (events.get(type) === callback) events.delete(type); },
     __busy: dom.busy,
     document: {
       createElement: () => ({ width: 0, height: 0, getContext: () => ({ clearRect() {}, drawImage() {}, getImageData: () => ({ data: [] }) }) }),
@@ -53,8 +56,23 @@ function loadProbe(dom = {}) {
     pendingRafs: () => rafs.size,
     rafCalls: () => rafCalls,
     stepFrame,
+    observed, events,
   };
 }
+
+test('the score pass detaches passive performance observers and input listeners until it ends', () => {
+  const { probe, observed, events, pendingRafs } = loadProbe();
+  assert.equal(observed.size, 2);
+  assert.equal(events.size, 8);
+  probe.passiveObservation(false);
+  assert.equal(observed.size, 0);
+  assert.equal(events.size, 0);
+  assert.equal(pendingRafs(), 0);
+  probe.passiveObservation(true);
+  assert.equal(observed.size, 2);
+  assert.equal(events.size, 8);
+  assert.equal(pendingRafs(), 0);
+});
 
 test('probe schedules no animation frames while idle, and runs only while tracking, watching, or recording frame gaps', async () => {
   const host = loadProbe();

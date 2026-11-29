@@ -135,3 +135,26 @@ test('the report makes transient placeholders informational, keeps their duratio
   assert.equal(report().status, 1);
   assert.match(await readFile(path.join(out, 'e2e.md'), 'utf8'), /Example widget: still loading after 6 s/);
 });
+
+test('the weak-profile report keeps the score clock and verdict placeholder failures', async t => {
+  const out = await mkdtemp(path.join(tmpdir(), 'bp-playback-report-'));
+  t.after(() => rm(out, { recursive: true }));
+  const identity = { item: 'Example/1440', page: 'Example', speed: 1440, scroll: 0, session: 'test', pass: false };
+  const score = { ...identity, area: 'playback', playbackPass: 'score', reasons: ['clock did not advance at 1440 h/s'] };
+  const placeholder = 'showed a loading placeholder for 123 ms (Example)';
+  const disturbed = { ...identity, area: 'playback-verdict', playbackPass: 'verdict', reasons: [placeholder], playbackReasons: [placeholder] };
+  const sweep = { meta: { session: 'test', phases: ['playback'], pages: ['Example'], seeks: [], speeds: [1440] }, results: [score, disturbed], console: [] };
+  await writeFile(path.join(out, 'run.json'), JSON.stringify({ ...run, requested: ['playback'], playbackMode: 'split', sessions: [] }));
+  await writeFile(path.join(out, 'sweep-test.json'), JSON.stringify(sweep));
+  const report = spawnSync(process.execPath, [new URL('./report.mjs', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'),
+    '--run', path.join(out, 'run.json'), '--sweeps', out, '--perf', out, '--out', out], { encoding: 'utf8' });
+  assert.equal(report.status, 1, report.stderr);
+  const { sections } = JSON.parse(await readFile(path.join(out, 'e2e.json'), 'utf8'));
+  const row = title => sections.find(section => section.title.startsWith(title)).rows[0];
+  assert.equal(row('Weak-profile playback score').pass, false);
+  assert.match(row('Weak-profile playback score').cells.at(-1), /clock did not advance/);
+  assert.equal(row('Playback verdict pass').pass, false);
+  assert.ok(row('Playback verdict pass').cells.at(-1).includes(placeholder));
+  assert.equal(row('Dashboard playback at 1,440').pass, false);
+  assert.ok(row('Dashboard playback at 1,440').cells.at(-1).includes(placeholder));
+});

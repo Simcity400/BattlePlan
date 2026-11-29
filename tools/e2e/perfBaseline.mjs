@@ -71,7 +71,8 @@ export function trend(run, results, records, entries) {
       playingFrameMs: quantiles(frames.filter(r => r.playing).map(r => r.main)), playingIntervalMs: quantiles(frames.filter(r => r.playing).map(r => r.dt)) };
   });
   return { at: run.started, commit: run.commit, recording: run.fixture, sessions,
-    interactions: results.map(({ area, item, label, ms, timing, placeholderMs, placeholderAt, trace }) => ({ area, item, label, ms, timing, placeholderMs, placeholderAt,
+    interactions: results.map(({ area, item, label, ms, timing, placeholderMs, placeholderAt, trace, playbackPass, presentation, rendererCpuMsPerSecond }) => ({ area, item, label, ms, timing, placeholderMs, placeholderAt,
+      ...(playbackPass && { playbackPass, presentation, rendererCpuMsPerSecond }),
       ...(trace && { layout: { layouts: trace.layouts, dirtyObjects: trace.dirtyObjects, frames: trace.frames },
         mainThreadCpuMsPerFrame: Number.isFinite(trace.mainThreadCpuMs) && trace.frames > 0 ? trace.mainThreadCpuMs / trace.frames : null,
         traceElapsedMs: { main: trace.main, kinds: trace.kinds } }) })),

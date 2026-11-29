@@ -25,7 +25,8 @@ export const CAPTURE = `(() => {
   const text = new TextDecoder();
   const COMMANDS = { dashboard_product: 'product', dashboard_open_source: 'open' };
   const fetched = window.fetch;
-  window.fetch = function (input, init) {
+  const pending = new Set();
+  const captureFetch = function (input, init) {
     const promise = fetched.apply(this, arguments);
     const url = typeof input === 'string' ? input : input && input.url || '';
     const command = /^https?:\\/\\/ipc\\.localhost\\/([^/?]+)/.exec(url);
@@ -34,17 +35,25 @@ export const CAPTURE = `(() => {
     const at = performance.now(), hour = head();
     let args = null;
     try { args = typeof (init && init.body) === 'string' ? JSON.parse(init.body) : null; } catch { args = null; }
-    promise.then(response => response.clone().arrayBuffer().then(bytes => {
+    const capture = promise.then(response => response.clone().arrayBuffer().then(bytes => {
       held.push({ t: kind, at, ms: performance.now() - at, head: hour, args, ok: response.headers.get('Tauri-Response') === 'ok', reply: text.decode(bytes) });
-    })).catch(error => held.push({ t: kind, at, ms: performance.now() - at, head: hour, args, ok: false, reply: null, failed: String(error) }));
+    })).catch(error => held.push({ t: kind, at, ms: performance.now() - at, head: hour, args, ok: false, reply: null, failed: String(error) }))
+      .finally(() => pending.delete(capture));
+    pending.add(capture);
     return promise;
   };
-  const followed = new BroadcastChannel('recorded-follow');
+  let followed;
   let captureError;
-  followed.onmessage = ({ data }) => {
+  const onFollowed = ({ data }) => {
     if (data.error) { captureError = data.error; return; }
     for (const message of data) held.push({ t: 'follow', at: performance.now(), head: head(), message });
   };
+  const resume = () => {
+    window.fetch = captureFetch;
+    followed = new BroadcastChannel('recorded-follow');
+    followed.onmessage = onFollowed;
+  };
+  resume();
   const base64 = buffer => {
     const bytes = new Uint8Array(buffer);
     let out = '';
@@ -53,6 +62,12 @@ export const CAPTURE = `(() => {
     return btoa(out);
   };
   window.__replies = {
+    async pause() {
+      window.fetch = fetched;
+      followed.close();
+      await Promise.all(pending);
+    },
+    resume,
     mark(entry) { held.push({ t: 'mark', at: performance.now(), head: head(), ...entry }); },
     take(budget) {
       if (captureError) throw new Error(captureError);
@@ -80,11 +95,12 @@ export const CAPTURE = `(() => {
 
 function capturePulls() {
   let followed;
+  const pending = new Set();
   const read = Response.prototype.arrayBuffer;
-  Response.prototype.arrayBuffer = function () {
+  const capture = function () {
     const body = read.call(this);
     if (this.url && new URL(this.url).pathname === '/follow' && this.ok) {
-      body.then(buffer => {
+      const recorded = body.then(buffer => {
         if (!buffer.byteLength) return;
         followed ??= new BroadcastChannel('recorded-follow');
         const view = new DataView(buffer), packets = [];
@@ -99,9 +115,14 @@ function capturePulls() {
       }).catch(error => {
         followed ??= new BroadcastChannel('recorded-follow');
         followed.postMessage({ error: String(error) });
-      });
+      }).finally(() => pending.delete(recorded));
+      pending.add(recorded);
     }
     return body;
+  };
+  globalThis.__battleplanReplyCapture = async active => {
+    Response.prototype.arrayBuffer = active ? capture : read;
+    if (!active) await Promise.all(pending);
   };
 }
 
@@ -162,19 +183,14 @@ export class ReplyRecorder {
     await app.send('Inspector.enable');
     await app.evaluate(CAPTURE);
     const recorder = new ReplyRecorder(app, file);
-    recorder.detach = app.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
-      const send = (method, params) => app.send(method, params, 60_000, sessionId);
-      void (async () => {
-        try {
-          if (targetInfo.type === 'worker') {
-            const result = await send('Runtime.evaluate', { expression: `(${capturePulls})()` });
-            if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
-          }
-        } finally { await send('Runtime.runIfWaitingForDebugger', {}); }
-      })().catch(error => { recorder.failed = error; });
-    });
-    await app.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true,
-      filter: [{ type: 'worker' }, { exclude: true }] });
+    recorder.detach = [
+      app.on('Target.attachedToTarget', ({ sessionId, targetInfo, waitingForDebugger }) => {
+        if (targetInfo.type === 'worker') recorder.workers.set(sessionId, recorder.paused ? null : recorder.installWorker(sessionId));
+        if (waitingForDebugger) void recorder.releaseWorker(sessionId);
+      }),
+      app.on('Target.detachedFromTarget', ({ sessionId }) => recorder.workers.delete(sessionId)),
+    ];
+    await recorder.attachWorkers(true);
     await recorder.line({ kind: KIND, version: VERSION, formatDigest: format.digest, format: format.lines, app: { revision: app_revision }, recordedAt: new Date().toISOString() });
     return recorder;
   }
@@ -192,7 +208,38 @@ export class ReplyRecorder {
     this.counts = { open: 0, product: 0, follow: 0, mark: 0 };
     this.queue = Promise.resolve();
     this.partial = '';
-    this.timer = setInterval(() => { void this.take().catch(() => {}); }, 1000);
+    this.workers = new Map();
+    this.paused = false;
+    this.startTimer();
+  }
+
+  startTimer() { this.timer = setInterval(() => { void this.take().catch(() => {}); }, 1000); }
+
+  attachWorkers(waitForDebuggerOnStart) {
+    return this.app.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart, flatten: true,
+      filter: [{ type: 'worker' }, { exclude: true }] });
+  }
+
+  async workerEval(id, expression) {
+    try {
+      const result = await this.app.send('Runtime.evaluate', { expression, awaitPromise: true }, 60_000, id);
+      if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
+    } catch (error) {
+      if (this.workers.has(id)) throw error;
+    }
+  }
+
+  installWorker(id) {
+    const installed = this.workerEval(id, `(${capturePulls})(); globalThis.__battleplanReplyCapture(true)`);
+    void installed.catch(error => { this.failed = error; });
+    return installed;
+  }
+
+  async releaseWorker(id) {
+    try { await this.workers.get(id); }
+    catch (error) { this.failed = error; }
+    try { await this.app.send('Runtime.runIfWaitingForDebugger', {}, 60_000, id); }
+    catch (error) { if (this.workers.has(id)) this.failed = error; }
   }
 
   line(entry) {
@@ -228,10 +275,40 @@ export class ReplyRecorder {
     await this.take();
   }
 
+  async pause() {
+    clearInterval(this.timer);
+    this.paused = true;
+    await this.attachWorkers(false);
+    await this.queue;
+    await Promise.all([...this.workers].map(async ([id, installed]) => {
+      if (installed) {
+        await installed;
+        await this.workerEval(id, 'globalThis.__battleplanReplyCapture(false)');
+      }
+    }));
+    await this.app.evaluate('window.__replies.pause()');
+  }
+
+  async resume() {
+    await this.app.evaluate('window.__replies.resume()');
+    this.paused = false;
+    await Promise.all([...this.workers].map(async ([id, installed]) => {
+      if (installed) {
+        await installed;
+        return this.workerEval(id, 'globalThis.__battleplanReplyCapture(true)');
+      }
+      const ready = this.installWorker(id);
+      this.workers.set(id, ready);
+      return ready;
+    }));
+    await this.attachWorkers(true);
+    this.startTimer();
+  }
+
   async finish() {
     clearInterval(this.timer);
     await this.app.send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true });
-    this.detach();
+    for (const detach of this.detach) detach();
     await this.take();
     this.gzip.end();
     await this.closed;
