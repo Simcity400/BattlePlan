@@ -348,7 +348,6 @@ export function prepareLinePlayback(
       const missing = series.bounded ? spanOverlapping(spans, geometry.from, geometry.to) !== undefined
         : spans?.some(span => span.lastHour > geometry.from && span.firstHour < geometry.to);
       if (!series.bounded && !series.points?.length) {
-        if (series.area) heldArea = true;
         if (missing) visibleSeries.push(i);
         return null;
       }
@@ -360,7 +359,9 @@ export function prepareLinePlayback(
         ? series.bounded ? appendedLineValue(series, successor, first.hour) : inlineTail(series, successor, first.hour) : undefined;
       if (!series.bounded && value !== undefined) inlineCovered = true;
       const tipY = value == null || (layout.logShown && !series.step && value <= 0) ? null : layout.toY(value);
-      if (series.area && tipY === null) heldArea = true;
+      const reach = (series.width ?? 1.75) / 2 * (layout.xDomain[1] - layout.xDomain[0]) / layout.plotWidth;
+      if (series.area && tipY === null && visible.paths.some(path =>
+        path.points.at(-1)![0] + reach >= layout.xDomain[0] && path.points[0]![0] <= layout.xDomain[1] + 1)) heldArea = true;
       if (visible.paths.length || missing) visibleSeries.push(i);
       return {
         ...visible,
