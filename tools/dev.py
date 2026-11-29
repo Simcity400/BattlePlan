@@ -562,7 +562,7 @@ def measure_arguments(parser):
     target.add_argument("--game-dir", help="a game installation to read art from (read only); an empty stand-in by default")
     how = parser.add_argument_group("how it runs")
     how.add_argument("--seek", type=float, default=0.3, help="share of the branch to start at (default 0.3)")
-    how.add_argument("--speed", type=float, default=1440, help="game hours a second: 0.25, 1, 4, 24, 168, 720 or 1440 (default 1440)")
+    how.add_argument("--speed", type=float, default=1440, help="game hours a second: 0.25, 1, 4, 24, 60, 168, 720 or 1440 (default 1440)")
     how.add_argument("--seconds", type=float, default=4, help="seconds of play measured; 0 measures nothing (with --screenshot: a paused capture)")
     how.add_argument("--profile", choices=tuple(PROFILES), help="weak: 4 cores, page and drawing workers throttled 4x (ADR 1397)")
     how.add_argument("--throttle", type=float, help="CPU throttle for the page during the window (default 1, or the profile's)")
