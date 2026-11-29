@@ -259,6 +259,7 @@ export interface LinePlayback {
   readonly visibleSeries: LinePlaybackPair['visibleSeries'];
   readonly dots: LinePlaybackPair['dots'];
   readonly tails: LinePlaybackPair['tails'];
+  readonly recordedMarkers: TimeChartLayout['markers'];
   readonly stack?: StackTail;
   readonly column?: ColumnTail;
   readonly rows?: readonly (RowTail | null)[];
@@ -456,7 +457,7 @@ export function playbackLineFrame(
   if (!pair || pair.span > base.plotWidth * dpr) return null;
   const hour = first.hour + fraction;
   if (pair.column) return { hour, fraction, layout: base, lines: pair.lines, seriesIndex: pair.seriesIndex,
-    visibleSeries: pair.visibleSeries, dots: pair.dots, tails: pair.tails, column: pair.column };
+    visibleSeries: pair.visibleSeries, dots: pair.dots, tails: pair.tails, recordedMarkers: base.markers, column: pair.column };
   const firstWindow = pair.rows ? null : zoom ?? first.view?.x;
   const nextWindow = pair.rows ? null : zoom ?? next.view?.x;
   const rawStart = interpolatePosition(firstWindow?.[0] ?? first.extent[0], nextWindow?.[0] ?? next.extent[0], fraction);
@@ -478,7 +479,7 @@ export function playbackLineFrame(
     ...(pair.rows && base.rows ? { rows: { ...base.rows, xDomain: [start, stop], toX, axisTicks: ticks } } : {}),
   };
   return {
-    hour, fraction, layout, lines: pair.lines, seriesIndex: pair.seriesIndex, visibleSeries: pair.visibleSeries, dots: pair.dots, tails: pair.tails,
+    hour, fraction, layout, lines: pair.lines, seriesIndex: pair.seriesIndex, visibleSeries: pair.visibleSeries, dots: pair.dots, tails: pair.tails, recordedMarkers: base.markers,
     stack: pair.stack, rows: pair.rows,
   };
 }

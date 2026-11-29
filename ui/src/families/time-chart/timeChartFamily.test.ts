@@ -1549,6 +1549,9 @@ describe('time-chart picture authority', () => {
       assert.equal(paused?.hour, representative);
       assert.equal(paused?.payload?.title, formatDateOnly(representative));
       assert.deepEqual(deriveTimeChartTooltip(model, crowded, chartNavStops(model, crowded).find(([key]) => key.startsWith('marker:'))![0]), paused);
+      const carried = deriveTimeChartTooltip(model, crowded, `marker:0@${early}`);
+      assert.equal(carried?.hour, representative);
+      assert.equal(carried?.payload?.title, formatDateOnly(representative));
       assert.deepEqual(crowded.markers.map(({ x, kind }) => [x, kind]), [[crowded.toX(representative), badge ?? 'tick']]);
       assert.deepEqual(chartNavStops(model, crowded).filter(([key]) => key.startsWith('marker:')).map(([key]) => key), [hit]);
 

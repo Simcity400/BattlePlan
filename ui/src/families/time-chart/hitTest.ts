@@ -194,61 +194,62 @@ function recordedLineHit(model: TimeChartModel, layout: TimeChartLayout, hour: n
   return id;
 }
 
-interface HeldEnd {
-  readonly id: string;
-  readonly hour: number;
-  readonly y: number;
-}
-
 interface HeldEnds {
   readonly toY: TimeChartLayout['toY'];
   readonly py: number;
-  readonly playback: LinePlayback['lines'];
-  readonly ends: readonly HeldEnd[];
+  readonly lines: LinePlayback['lines'];
+  readonly hours: readonly number[];
+  readonly best: readonly { readonly id: string; readonly y: number }[];
 }
 
 const heldEnds = new WeakMap<TimeChartModel, HeldEnds>();
 
-function heldEndsNear(model: TimeChartModel, layout: TimeChartLayout, py: number, playback: LinePlayback): readonly HeldEnd[] {
+function heldEndsNear(model: TimeChartModel, layout: TimeChartLayout, py: number, playback: LinePlayback): HeldEnds {
   const cached = heldEnds.get(model);
-  if (cached && cached.toY === layout.toY && cached.py === py && cached.playback === playback.lines) return cached.ends;
-  const ends: HeldEnd[] = [];
+  if (cached && cached.toY === layout.toY && cached.py === py && cached.lines === playback.lines) return cached;
+  const nearest = new Map<number, { id: string; y: number }>();
   for (let i = 0; i < model.series.length; i++) {
-    const end = playback.lines[i]?.end;
-    if (!end || playback.lines[i]!.tipY !== null) continue;
-    const y = layout.toY(end[1]);
-    if (Math.abs(py - y) <= 9) ends.push({ id: model.series[i]!.id, hour: end[0], y });
+    const line = playback.lines[i];
+    if (!line?.end || line.tipY !== null) continue;
+    const y = layout.toY(line.end[1]);
+    const prior = nearest.get(line.end[0]);
+    if (Math.abs(py - y) <= 9 && (!prior || Math.abs(py - y) <= Math.abs(py - prior.y))) nearest.set(line.end[0], { id: model.series[i]!.id, y });
   }
-  heldEnds.set(model, { toY: layout.toY, py, playback: playback.lines, ends });
-  return ends;
+  const hours = [...nearest.keys()].sort((a, b) => a - b);
+  const held = { toY: layout.toY, py, lines: playback.lines, hours, best: hours.map(hour => nearest.get(hour)!) };
+  heldEnds.set(model, held);
+  return held;
 }
 
 function tailLineHit(model: TimeChartModel, layout: TimeChartLayout, px: number, py: number, at: number, playback: LinePlayback): string | null {
-  let bestId: string | null = null;
+  let bestKey: string | null = null;
   let bestDist = 9;
-  for (const end of heldEndsNear(model, layout, py, playback)) {
-    const d = Math.hypot(px - layout.toX(end.hour), py - end.y);
+  const { hours, best } = heldEndsNear(model, layout, py, playback);
+  const from = layout.fromX(px - 9);
+  const to = layout.fromX(px + 9);
+  for (let i = firstIndex(hours.length, n => hours[n]! < from); i < hours.length && hours[i]! <= to; i++) {
+    const d = Math.hypot(px - layout.toX(hours[i]!), py - best[i]!.y);
     if (d <= bestDist) {
       bestDist = d;
-      bestId = end.id;
+      bestKey = `line:${best[i]!.id}@${hours[i]!}`;
     }
   }
   const tipX = layout.toX(playback.hour);
   for (const i of playback.tails) {
     const moving = playback.lines[i]!;
     if (!moving.end || moving.tipY === null) continue;
-    const [from, value] = moving.end;
+    const [start, value] = moving.end;
     const recorded = layout.toY(value);
     const tip = interpolatePosition(recorded, moving.tipY, playback.fraction);
-    const span = playback.hour - from;
+    const span = playback.hour - start;
     const d = at > playback.hour ? Math.hypot(px - tipX, py - tip)
-      : Math.abs(py - interpolatePosition(recorded, tip, span > 0 ? Math.max(0, (at - from) / span) : 1));
+      : Math.abs(py - interpolatePosition(recorded, tip, span > 0 ? Math.max(0, (at - start) / span) : 1));
     if (d <= bestDist) {
       bestDist = d;
-      bestId = model.series[i]!.id;
+      bestKey = `line:${model.series[i]!.id}@${Math.floor(model.hour)}`;
     }
   }
-  return bestId ? `line:${bestId}@${Math.floor(model.hour)}` : null;
+  return bestKey;
 }
 
 function stackHit(model: TimeChartModel, layout: TimeChartLayout, hour: number, py: number, at: number, playback: LinePlayback | undefined): string | null {
@@ -277,11 +278,11 @@ function stackHit(model: TimeChartModel, layout: TimeChartLayout, hour: number, 
   return null;
 }
 
-export function hitTestTimeChart(
+function hitMovingTimeChart(
   model: TimeChartModel,
   layout: TimeChartLayout,
   point: readonly [number, number],
-  playback?: LinePlayback,
+  playback: LinePlayback,
 ): string | null {
   const [px, py] = point;
   if (px < 0 || py < 0 || px > layout.width || py > layout.height) return null;
@@ -300,7 +301,10 @@ export function hitTestTimeChart(
         best = m;
       }
     }
-    if (best) return `marker:${best.index}@${best.marker.hour}`;
+    if (best) {
+      const recorded = playback.recordedMarkers.find(mark => mark.index === best.index);
+      return recorded?.marker === best.marker ? `marker:${best.index}@${best.marker.hour}` : null;
+    }
   }
 
   if (px < layout.left || px > layout.left + layout.plotWidth || py < layout.top - 4 || py > layout.baseY + 4) {
@@ -335,22 +339,121 @@ export function hitTestTimeChart(
     }
   }
 
-  const strip = playback && at > model.hour ? playback : undefined;
-  if (strip && model.mode === 'lines') return tailLineHit(model, layout, px, py, at, strip) ?? `plot:${clampedHour}`;
-  if (strip && model.mode === 'stack' && at > strip.hour) return `plot:${clampedHour}`;
-  const moving = strip?.stack && !model.stack?.step ? strip : undefined;
+  const strip = at > model.hour;
+  if (strip && model.mode === 'lines') return tailLineHit(model, layout, px, py, at, playback) ?? `plot:${clampedHour}`;
+  if (strip && model.mode === 'stack' && at > playback.hour) return `plot:${clampedHour}`;
+  const moving = strip && playback.stack && !model.stack?.step ? playback : undefined;
   const held = moving ? undefined : seriesHits.get(model);
   let key: string | null;
   if (held && held.toY === layout.toY && held.hour === clampedHour && held.py === py) {
     key = held.key;
   } else {
-    key = model.mode === 'lines' ? recordedLineHit(model, layout, clampedHour, py)
+    const id = model.mode === 'lines' ? recordedLineHit(model, layout, clampedHour, py) : null;
+    key = id !== null ? `line:${id}@${clampedHour}`
       : model.mode === 'stack' && model.stack && model.stack.hours.length > 0 ? stackHit(model, layout, clampedHour, py, at, moving)
         : null;
-    if (key !== null && model.mode === 'lines') key = `line:${key}@${clampedHour}`;
     if (!moving) seriesHits.set(model, { toY: layout.toY, hour: clampedHour, py, key });
   }
   return key ?? `plot:${clampedHour}`;
+}
+
+export function hitTestTimeChart(
+  model: TimeChartModel,
+  layout: TimeChartLayout,
+  point: readonly [number, number],
+  playback?: LinePlayback,
+): string | null {
+  if (playback) return hitMovingTimeChart(model, layout, point, playback);
+  const [px, py] = point;
+  if (px < 0 || py < 0 || px > layout.width || py > layout.height) return null;
+  if (layout.rows) return hitChartRows(layout.rows, point);
+
+  for (const label of layout.endLabels) {
+    if (px >= label.x - 4 && px <= label.x + label.width + 4 && py >= label.y - label.height / 2 - 2 && py <= label.y + label.height / 2 + 2) {
+      return `label:${label.seriesId}`;
+    }
+  }
+
+  if (layout.markerLaneHeight > 0 && py >= layout.baseY && py <= layout.axisY + 2 && px >= layout.left - 8 && px <= layout.left + layout.plotWidth + 8) {
+    let best: (typeof layout.markers)[number] | null = null;
+    let bestDist = 11;
+    for (const m of layout.markers) {
+      const d = Math.abs(px - m.x);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = m;
+      }
+    }
+    if (best) return `marker:${best.index}@${best.marker.hour}`;
+  }
+
+  if (px < layout.left || px > layout.left + layout.plotWidth || py < layout.top - 4 || py > layout.baseY + 4) {
+    return null;
+  }
+
+  if (model.mode === 'columns') {
+    for (const col of layout.columns) {
+      if (px >= col.x && px <= col.x + col.width) {
+        if (col.kind === 'fold') {
+          const hour = col.foldMonths?.[0]?.firstHour;
+          return hour !== undefined ? `fold:${col.index}@${hour}` : `fold:${col.index}`;
+        }
+        const hour = col.month?.firstHour;
+        return hour !== undefined ? `month:${col.index}@${hour}` : `month:${col.index}`;
+      }
+    }
+    return null;
+  }
+
+  const rawHour = Math.round(layout.fromX(px));
+  const clampedHour = Math.max(Math.floor(layout.xDomain[0]), Math.min(Math.floor(model.hour), rawHour));
+
+  for (const gap of layout.gaps) {
+    if (!gapVisible(layout, gap)) continue;
+    const right = chartGapRight(layout, gap);
+    if (px <= right && px >= chartGapLeft(layout, gap, right)) {
+      const gapLast = Math.min(Math.floor(model.hour), Math.floor(gap.gap.lastHour));
+      const gapHour = Math.max(Math.floor(gap.gap.firstHour), Math.min(gapLast, clampedHour));
+      return `gap:${gap.index}@${gapHour}`;
+    }
+  }
+
+  if (model.mode === 'lines') {
+    let bestId: string | null = null;
+    let bestDist = 9;
+    for (const s of model.series) {
+      const sampled = sampleSeriesValueAt(s, clampedHour, model.hour);
+      if (!sampled) continue;
+      const sy = layout.toY(sampled.value);
+      const d = Math.abs(py - sy);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestId = s.id;
+      }
+    }
+    if (bestId) return `line:${bestId}@${clampedHour}`;
+  } else if (model.mode === 'stack' && model.stack && model.stack.hours.length > 0) {
+    const hours = model.stack.hours;
+    const at = firstIndex(hours.length, i => hours[i]! <= clampedHour) - 1;
+    if (at >= 0) {
+      let posAcc = 0;
+      let negAcc = 0;
+      for (const band of model.stack.bands) {
+        const v = band.values[at];
+        if (v == null || !Number.isFinite(v) || band.outside?.[at]) continue;
+        const base = v >= 0 ? posAcc : negAcc;
+        const yBot = layout.toY(base);
+        const yTop = layout.toY(base + v);
+        if (v >= 0) posAcc += v;
+        else negAcc += v;
+        if (py >= Math.min(yTop, yBot) && py <= Math.max(yTop, yBot)) {
+          return `line:${band.id}@${clampedHour}`;
+        }
+      }
+    }
+  }
+
+  return `plot:${clampedHour}`;
 }
 
 function formatExactFigure(value: number, model: TimeChartModel, format: ChartValueFormat, raw?: bigint, denominator?: bigint): string {
@@ -683,12 +786,8 @@ export function deriveTimeChartTooltip(
   }
 
   if (parsed.kind === 'marker') {
-    const found = layout.markers.find(marker => marker.index === parsed.index);
-    if (!found) return null;
-    const visible = found.members && parsed.hour !== undefined && parsed.hour !== found.marker.hour
-      ? found.members.filter(member => member.hour >= parsed.hour!) : null;
-    if (visible?.length === 0) return null;
-    const placed = visible ? { ...found, members: visible, marker: visible[0]! } : found;
+    const placed = layout.markers.find(marker => marker.index === parsed.index);
+    if (!placed) return null;
     const m = placed.marker;
     const eventItems: TooltipListItem[] = [];
     for (const marker of placed.members ?? [m]) {

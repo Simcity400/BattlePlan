@@ -1486,11 +1486,13 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     const sameReading = installed.lo >= painted.draw.from && installed.lo < painted.draw.until
       && installed.pictures.length === painted.pictures.length
       && installed.pictures.every((picture, i) => samePicture(picture, painted.pictures[i]));
-    if (sameReading) return painted.draw.hit(point);
-    if (retained === null || !sameHit || installed.seek !== playback.seek) return null;
+    if (sameReading && painted.draw.kind === 'interpolated') return painted.draw.hit(point);
+    if (!sameReading && (retained === null || !sameHit || installed.seek !== playback.seek)) return null;
     const key = installed.hit(point);
-    if (!sameHit(key, painted.draw.hit(point))) return null;
-    return sameHit(retained, key) ? retained : null;
+    const visible = painted.draw.hit(point);
+    if (!(sameHit?.(key, visible) ?? visible === key)) return null;
+    if (sameReading) return visible;
+    return sameHit?.(retained, key) ? retained : null;
   }
 
   private refreshPlaybackHover(widget: Widget, acceptedId?: number, sameHit = widget.playback?.renderer.sameHit) {
