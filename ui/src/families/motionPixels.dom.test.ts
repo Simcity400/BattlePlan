@@ -46,6 +46,18 @@ test('a line chart below one device pixel per hour keeps both recorded pictures'
   });
 });
 
+test('a shared canvas resize keeps the late chart lines from a paused seek', async () => {
+  await withNativePage('late-chart-tiles', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{ dpr: number; direct: boolean; late: boolean; paused: number }[]>('window.checkLateChartTiles()');
+    assert.equal(results.length, 8);
+    for (const { dpr, direct, late, paused } of results) {
+      const detail = `DPR ${dpr}, direct ${direct}`;
+      assert.ok(late, `late lines offered at ${detail}`);
+      assert.equal(paused, 0, `resized pixels match a cold render at ${detail}`);
+    }
+  });
+});
+
 test('remaining time-chart forms move and settle to cold pixels after pause, seek and backward step', async () => {
   await withNativePage('time-chart-shape-pixels', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     const results = await page.evaluate<{

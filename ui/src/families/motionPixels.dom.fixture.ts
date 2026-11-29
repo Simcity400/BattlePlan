@@ -3,6 +3,7 @@ import { datedPanel, datedRecord } from '../dashboard/follow/messages.fixture.ts
 import type { Refusal } from '../dashboard/follow/page.ts';
 import { drawSplitBar } from '../draw/kit.ts';
 import { Lane, type LaneHost, type Presented } from '../draw/lane.ts';
+import { cropSurfaces } from '../draw/laneDispatch.ts';
 import { parseColor } from '../shell/appearance/color.ts';
 import { DEFAULT_SEEDS, deriveColors } from '../shell/appearance/themes.ts';
 import { defaultArtFrame, readyArt } from './art/types.ts';
@@ -50,7 +51,7 @@ const theme: FamilyTheme = {
 };
 
 function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 150], family: 'bars' | 'heat-lanes' | 'heat-matrix' | 'meters' | 'timeline' | 'flow' | 'breakdown' | 'table' | 'time-chart' = 'bars',
-  config: BreakdownViewMode | { dedicated?: boolean; cold?: boolean; width?: number; scrollTop?: number; behind?: boolean; shape?: TableShapeCase } = 'parts') {
+  config: BreakdownViewMode | { dedicated?: boolean; cold?: boolean; width?: number; scrollTop?: number; behind?: boolean; shape?: TableShapeCase; bitmapFallback?: boolean } = 'parts') {
   const table = typeof config === 'string' ? undefined : config;
   const breakdown = typeof config === 'string' ? config : 'parts';
   let now = 1000;
@@ -69,7 +70,9 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     : family === 'flow' ? createLaneView(flowLane, () => {}) : createLaneView(barsLane, () => {});
   let playbackDraws = 0;
   const lane = new Lane<ImageBitmap>({
-    lane: 0, lanes: 1, views: () => view, crop: async () => [], present: picture => { presented = picture; }, release() {},
+    lane: 0, lanes: 1, views: () => view,
+    crop: table?.bitmapFallback ? cropSurfaces : async () => [],
+    present: picture => { presented = picture; }, release() {},
     served(reply) {
       if (family === 'timeline' || family === 'flow' || family === 'breakdown' || family === 'heat-lanes' || family === 'table' || family === 'time-chart') served.push(reply);
       if (reply.motionDiagnostics) playbackDraws += reply.changed + reply.motionDiagnostics.recorded;
@@ -107,12 +110,12 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
           ? { ...binding, family, extent: [0, 110] } satisfies TimeChartBinding
         : { ...binding, family } satisfies FamilyBarsBinding);
   lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width, height: 235, dpr }] });
-  const layout = (laneWidth = width + 9, scrollLeft = 0, slotX = 3) => {
+  const layout = (laneWidth = width + 9, scrollLeft = 0, slotX = 3, visible = true) => {
     const x = table ? Math.round(slotX * dpr) / dpr : slotX;
     const by = table ? Math.round(2 * dpr) / dpr : 2;
     lane.setLaneSlots({
       width: laneWidth, height: 250, dpr, scrollLeft, scrollTop: 0, clipPathFallback: false, surfaceColor: theme.surface, cornerRadius: 9,
-      slots: [{ widget: 1, x, y: 4, w: width, h: 235, bx: x, by, bw: width, bh: 238, visible: true }],
+      slots: [{ widget: 1, x, y: 4, w: width, h: 235, bx: x, by, bw: width, bh: 238, visible }],
     });
   };
   if (table?.dedicated) lane.setCanvas(1, canvas, true);
@@ -158,6 +161,7 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     request, clock, step, layout, served,
     pixels: (x = 0, y = 0, w = canvas.width, h = canvas.height) => canvas.getContext('2d')!.getImageData(x, y, w, h).data,
     later: () => lane.receive('panels', datedPanel(1, 104, 185)),
+    supply: (statics: unknown) => lane.supply(1, { statics }),
     revoke: () => lane.receive('panels', datedRecord(1, 101, 0, 'Withdrawn')),
     lastEntry: () => presented?.entries.at(-1),
     playbackDraws: () => playbackDraws,
@@ -891,6 +895,51 @@ async function checkLinePlaybackPixels() {
 }
 
 (window as unknown as { checkLinePlaybackPixels: typeof checkLinePlaybackPixels }).checkLinePlaybackPixels = checkLinePlaybackPixels;
+
+async function checkLateChartTiles() {
+  const kind = 'late-chart-tiles';
+  const runs = [{ firstHour: 98, lastHour: 99, value: 30 }, { firstHour: 100, lastHour: 101, value: 80 }];
+  const line = motionLine(runs);
+  registerFamilyProjection({
+    kind, family: 'time-chart', playback: () => true,
+    project: view => motionChart(view.hour, [{ ...line, bounded: view.series('main')?.get(line.key) }], 3),
+  }, 'main');
+  const tiles = {
+    tiledBySource: { main: { [line.key]: {
+      source: 'main', tag: line.key, head: 'chart', decimals: 0, binHours: 1, from: 0, to: 101, width: 481,
+      buckets: [], runs, missing: [], parts: [],
+    } } },
+  };
+  const results = [];
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    const cold = rig(kind, dpr, [30, 80], 'time-chart', {});
+    cold.layout(500, 0, 7);
+    cold.supply(tiles);
+    await cold.request(101);
+    for (const direct of [true, false]) {
+      const sought = rig(kind, dpr, [30, 80], 'time-chart', { bitmapFallback: !direct });
+      await sought.request(100, 0, true);
+      sought.seekChart();
+      await sought.request(101);
+      await sought.request(101, 0, true);
+      if (!direct) sought.layout(490, 0, 3, false);
+      const before = sought.lastEntry()?.id;
+      sought.supply(tiles);
+      await sought.request(101);
+      const offer = sought.lastEntry();
+      const bitmap = offer?.surfaces.find(part => part instanceof ImageBitmap);
+      const late = offer?.id !== before && offer?.repainted === true && (direct || (bitmap?.width ?? 0) > 0);
+      bitmap?.close();
+      sought.layout(500, 0, 7);
+      await sought.request(101);
+      await sought.request(101, 0, true);
+      results.push({ dpr, direct, late, paused: changedBytes(cold.pixels(), sought.pixels()) });
+    }
+  }
+  return results;
+}
+
+(window as unknown as { checkLateChartTiles: typeof checkLateChartTiles }).checkLateChartTiles = checkLateChartTiles;
 
 async function checkRemainingChartPixels() {
   const results = [];

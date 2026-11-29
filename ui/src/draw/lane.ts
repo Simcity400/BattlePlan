@@ -2677,7 +2677,8 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       if (shared) shared.lane.dirtySlots.delete(wid);
       if (worker && !shared) this.dirtyWorkerCanvases.delete(wid);
       this.stagedViews.delete(wid);
-      widget.forceFull = false;
+      const newest = Math.max(widget.inflight?.id ?? 0, this.directPainted.get(wid) ?? 0);
+      widget.forceFull = accepted !== null && newest > accepted.id;
     } catch {
       this.stats.restoreFailures++;
     }
