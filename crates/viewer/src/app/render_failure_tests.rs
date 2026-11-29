@@ -6,8 +6,7 @@ use viewer_runtime::test_support::TEST_HANG_GUARD;
 use viewer_world::scene_faults::Point;
 
 #[test]
-// quarantine: #1779 requires a verified replay, matching content, and a render device
-#[ignore = "requires BATTLEPLAN_SCENE_FAILURE_INPUT"]
+#[ignore = "verified replay/content and GPU; requires BATTLEPLAN_SCENE_FAILURE_INPUT"]
 fn a_failed_visual_reload_retries_the_same_recordings_seek_once() -> std::io::Result<()> {
     use dashboard_core::protocol::{MapPlayback, NativeEvent, replay_revision};
     use std::sync::mpsc;
