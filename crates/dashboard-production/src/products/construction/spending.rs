@@ -1,10 +1,10 @@
 
 use dashboard_base::products::Country;
-use super::{Content, Line, SpendingGap, col, gap_of, missing};
+use super::{Content, Line, RunLines, SpendingGap, col, gap_of, missing};
 use dashboard_base::{Source, products::LoadContext, queries::country_ids::{Names, RunLinks}};
 use dashboard_query::{Query, identity::Holder, timeline::Stretch};
 use replay_lanes::lanes::{Cell, Keys, Reading};
-use replay_data::rows::{TableId, TagHolderRow, key_field};
+use replay_data::rows::{ConstructionProjectRow as Project, TableId, TagHolderRow, key_field};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -22,13 +22,10 @@ pub struct ConstructionSpendingParams {
     pub country: Country,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "export-types"), derive(TS))]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpentStep {
     pub known_at: i32,
-    #[doc = " Fixed5; null where the total is not recorded (past what the recording holds)."]
-    pub total_raw: Option<String>,
+    pub total_raw: Option<i128>,
 }
 
 
@@ -55,6 +52,22 @@ pub(crate) type Delta = (i32, Option<i128>);
 fn read_within(complete: &[(i32, i32)], first: i32, last: i32) -> bool {
     let at = complete.partition_point(|&(_, end)| end < first);
     complete.get(at).is_some_and(|&(start, _)| start <= last)
+}
+
+pub(super) fn queue_checks(reads: &[(i32, i32)], complete: &[(i32, i32)], hour: i32, next: i32, witnessed: bool) -> BTreeSet<i32> {
+    let after = hour.saturating_add(1);
+    let mut checks = BTreeSet::new();
+    if after >= next {
+        return checks;
+    }
+    if witnessed {
+        checks.insert(after);
+    }
+    let first_read = reads.partition_point(|&(_, end)| end < after);
+    checks.extend(reads[first_read..].iter().take_while(|&&(start, _)| start < next).map(|&(start, _)| start.max(after)));
+    let first_end = complete.partition_point(|&(_, end)| end < hour);
+    checks.extend(complete[first_end..].iter().map(|&(_, end)| end.saturating_add(1)).take_while(|&end| end < next));
+    checks
 }
 
 pub(crate) fn deltas(steps: &[(i32, Option<Cell>)], read_from: i32, from: i32, opens_run: bool, complete: &[(i32, i32)]) -> Vec<Delta> {
@@ -107,10 +120,9 @@ pub(crate) fn totals(mut deltas: Vec<Delta>) -> Vec<SpentStep> {
             (Some(total), Some(by)) => Some(total + by),
             _ => None,
         };
-        let raw = total.map(|total| total.to_string());
         match out.last_mut() {
-            Some(step) if step.known_at == hour => step.total_raw = raw,
-            _ => out.push(SpentStep { known_at: hour, total_raw: raw }),
+            Some(step) if step.known_at == hour => step.total_raw = total,
+            _ => out.push(SpentStep { known_at: hour, total_raw: total }),
         }
     }
     out
@@ -389,6 +401,10 @@ impl Owners<'_> {
         let at = runs.partition_point(|&(_, _, end)| end < first);
         runs[at..].iter().copied().take_while(move |&(_, start, _)| start <= last).map(move |(owner, start, end)| (owner, start.max(first), end.min(last)))
     }
+
+    fn unresolved(&mut self, raw: u32) -> bool {
+        raw == 0 || self.within(raw, self.stretch.first, self.stretch.last).any(|(owner, ..)| owner.is_none())
+    }
 }
 
 fn read_stretch_steps(
@@ -488,18 +504,7 @@ fn read_stretch_steps(
                 held.push_kind(hour, kind);
             };
             apply_queue(held, step.hour, has_witness, witnessed, repaired_rose);
-            let mut checks = BTreeSet::new();
-            let after_step = step.hour.saturating_add(1);
-            if has_witness && after_step < hi { checks.insert(after_step); }
-            for &(s, e) in q_reads {
-                let at = s.max(after_step);
-                if at <= e && at < hi { checks.insert(at); }
-            }
-            for &(_, e) in q_complete {
-                let after = e.saturating_add(1);
-                if after > step.hour && after < hi { checks.insert(after); }
-            }
-            for h in checks {
+            for h in queue_checks(q_reads, q_complete, step.hour, hi, has_witness) {
                 apply_queue(held, h, false, GapKind::NEITHER, false);
             }
         }
@@ -583,17 +588,80 @@ fn first_building_hours(from: i32, spent: &BTreeMap<LeafKey, Vec<SpentStep>>, li
     first_at
 }
 
-fn owner_unknown_lines(query: &Query<'_>, run: u32, first: i32, last: i32) -> io::Result<BTreeSet<u64>> {
-    let history = dashboard_query::cost::storage(|| {
-        replay_lanes::lanes::history(query.replay.recording(), run, TableId::ConstructionProjects, &[col::OUTPUT_REASON], Keys::All, first, last)
+#[derive(Default)]
+struct ProjectSelection {
+    unowned: BTreeSet<u64>,
+    detailed: BTreeSet<u64>,
+    railways: HashMap<u64, RailwayHistory>,
+}
+
+#[derive(Default)]
+struct RailwayHistory {
+    owner: Option<(u32, i32)>,
+    owned: Option<(i32, i32)>,
+    building: Option<(i32, Option<u32>)>,
+}
+
+impl RailwayHistory {
+    fn finish_step(&mut self, next: i32, owners: &mut Owners<'_>) {
+        if self.owned.is_none() && let Some((owner, first)) = self.owner {
+            self.owned = owners
+                .within(owner, first, next.saturating_sub(1))
+                .find_map(|(owner, a, b)| (owner == Some(true) && a <= b).then_some((a, b)));
+        }
+    }
+
+    fn observe(&mut self, hour: i32, cells: Option<&[Cell]>, owners: &mut Owners<'_>) {
+        self.finish_step(hour, owners);
+        self.owner = cells.and_then(|cells| super::id32(cells, 0)).filter(|&raw| raw != 0).map(|raw| (raw, hour));
+        if let Some(cells) = cells {
+            self.building = Some((hour, super::id32(cells, 1)));
+        }
+    }
+}
+
+fn select_projects(query: &Query<'_>, stretch: &Stretch, lines: &RunLines, owners: &mut Owners<'_>, select_details: bool) -> io::Result<ProjectSelection> {
+    const COLUMNS: [usize; 5] = [col::COUNTRY, col::BUILDING_TYPE, col::OUTPUT_SINCE, col::OBSERVED_SINCE_CREATION, col::OUTPUT_REASON];
+    let recording = query.replay.recording();
+    let mut selection = ProjectSelection::default();
+    if select_details {
+        selection.railways.extend(lines.within(stretch.first, stretch.last).filter(|line| line.railway).map(|line| (line.id, RailwayHistory::default())));
+    }
+    let mut statuses = Vec::new();
+    let columns = if select_details { &COLUMNS[..] } else { &[col::OUTPUT_REASON] };
+    dashboard_query::cost::storage(|| {
+        replay_lanes::points::cells(
+            recording, stretch.run, TableId::ConstructionProjects, columns, Keys::All, stretch.first, stretch.last, Some(&mut statuses),
+            &mut |hour, key, cells| {
+                let key = key as u64;
+                if let Some(railway) = selection.railways.get_mut(&key) {
+                    railway.observe(hour, cells, owners);
+                }
+                if let Some(cells) = cells {
+                    let reason = super::number(cells, columns.len() - 1);
+                    if reason == Some(i64::from(Project::OUTPUT_OWNER_UNKNOWN)) {
+                        selection.unowned.insert(key);
+                    }
+                    if select_details
+                        && (reason != Some(i64::from(Project::OUTPUT_KNOWN))
+                            || super::number(cells, 1) == Some(i64::from(TagHolderRow::NONE))
+                            || (super::number(cells, 2).is_some()
+                                && (super::number(cells, 3) == Some(0)
+                                    || owners.unresolved(super::id32(cells, 0).unwrap_or(0)))))
+                    {
+                        selection.detailed.insert(key);
+                    }
+                }
+                true
+            },
+        )?;
+        replay_lanes::lanes::status_reasons(recording, stretch.run, TableId::ConstructionProjects, &statuses)?;
+        Ok::<_, io::Error>(())
     })?;
-    let unknown = i64::from(replay_data::rows::ConstructionProjectRow::OUTPUT_OWNER_UNKNOWN);
-    Ok(history
-        .keys
-        .iter()
-        .filter(|(_, steps)| steps.iter().any(|step| matches!(step.cells.as_deref(), Some([Cell::Number(value)]) if *value == unknown)))
-        .map(|(key, _)| *key as u64)
-        .collect())
+    for railway in selection.railways.values_mut() {
+        railway.finish_step(stretch.last.saturating_add(1), owners);
+    }
+    Ok(selection)
 }
 
 struct SeenLine { line: Line, history: LineHistory }
@@ -606,16 +674,26 @@ pub(crate) fn facts(source: &Source, query: &Query<'_>, country: &Country, conte
         dashboard_text::metadata::check_cancel(cancelled)?;
         let lines = crate::products::construction::cached_construction(source, stretch.run)?;
         let links = dashboard_base::queries::links(source, stretch.run)?;
-        let unowned = owner_unknown_lines(query, stretch.run, stretch.first, stretch.last)?;
         let mut owners = Owners { by_raw: HashMap::new(), links: &links, names: &names, country, stretch };
+        let select_details = query.timeline.stretches.len() == 1;
+        let mut selection = select_projects(query, stretch, &lines, &mut owners, select_details)?;
         let mut kept = Vec::new();
         for line in lines.within(stretch.first, stretch.last) {
             let possible = line.country.is_none_or(|raw| {
                 owners.within(raw, line.first.max(stretch.first), line.last.min(stretch.last)).any(|(owner, ..)| owner != Some(false))
             });
-            if possible || line.output_alone || unowned.contains(&line.id) {
+            if !possible && !line.output_alone && !selection.unowned.contains(&line.id) {
+                continue;
+            }
+            if !select_details || line.building == Some(TagHolderRow::NONE)
+                || line.output_reason != Project::OUTPUT_KNOWN || selection.detailed.contains(&line.id) {
                 seen.entry(line.id).or_insert_with(|| SeenLine { line: line.clone(), history: LineHistory::default() });
                 kept.push(line);
+            } else if let Some(railway) = selection.railways.remove(&line.id)
+                && let Some(owned) = railway.owned
+            {
+                let history = LineHistory { owned: vec![owned], buildings: railway.building.into_iter().collect(), ..LineHistory::default() };
+                seen.insert(line.id, SeenLine { line: line.clone(), history });
             }
         }
         let ids: Vec<u128> = kept.iter().map(|line| u128::from(line.id)).collect();

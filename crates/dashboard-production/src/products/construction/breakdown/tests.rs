@@ -7,7 +7,7 @@ use replay_data::rows::TagHolderRow;
 const NONE: u32 = TagHolderRow::NONE;
 
 fn steps(spent: &[(i32, Option<i64>)]) -> Vec<SpentStep> {
-    spent.iter().map(|&(known_at, total)| SpentStep { known_at, total_raw: total.map(|value| value.to_string()) }).collect()
+    spent.iter().map(|&(known_at, total)| SpentStep { known_at, total_raw: total.map(i128::from) }).collect()
 }
 
 fn facts() -> Facts {
@@ -147,6 +147,7 @@ fn repeated_breakdown_answers_reuse_the_held_index_without_rereading_storage() {
                 building_type: Recorded::Value(Some(7)),
                 target_state: Recorded::Value(Some(12)),
                 exact: true,
+                observed_since_creation: true,
                 ..Default::default()
             }]))
             .into();
@@ -199,6 +200,10 @@ fn repeated_breakdown_answers_reuse_the_held_index_without_rereading_storage() {
     assert_eq!(later.breakdown.total.state, BreakdownState::Known);
     assert_eq!(later.breakdown.total.amount, Some(BreakdownAmount { numerator: "6".into(), denominator: "1".into() }));
     assert_eq!(later.through, 110);
+
+    let query = dashboard_base::queries::query(&source, 1).unwrap();
+    let facts = super::facts(&source, &query, &Country::Slot(7), &load, &cancel).unwrap();
+    assert!(facts.lines.is_empty(), "exact building spending needs no project detail");
 }
 
 #[test]
@@ -1177,7 +1182,7 @@ fn gap_attribution_separates_witnessed_work_from_inferred_queue_state_and_buildi
             frame.tables[TableId::RailwayConstruction.index()] = TableView::Complete(TableRows::RailwayConstruction(Vec::new())).into();
             frame.tables[TableId::Provinces.index()] = TableView::Complete(TableRows::Provinces(Vec::new())).into();
             frame.tables[TableId::ConstructionLineOutput.index()] = TableView::Complete(TableRows::ConstructionLineOutput(vec![ConstructionLineOutputRow {
-                line: 9, railway: true, since_hour: 100, construction_raw: 100_000, exact: true,
+                line: 9, railway: true, since_hour: 100, construction_raw: 100_000, exact: true, observed_since_creation: true,
                 country: Recorded::Value(Some(9001)), ..Default::default()
             }]))
             .into();
@@ -1189,6 +1194,7 @@ fn gap_attribution_separates_witnessed_work_from_inferred_queue_state_and_buildi
         .collect();
     let (_, railway_src) = load_at("gap-free-railway", railway_frames);
     let railway_102 = ask(&railway_src, 102);
+    assert_eq!(railway_102.before_first_read, 0);
     let rail_new = railway_102.breakdown.parts.iter().find(|part| part.key == "new").expect("railway spending");
     assert_eq!(rail_new.children.len(), 1);
     assert_ne!(rail_new.children[0].key, "type:none", "gap-free railway spending keeps its recorded railway building type");

@@ -219,6 +219,12 @@ pub struct Stretch {
     pub read: Vec<(u16, u32)>,
 }
 
+enum StartRows<'a> {
+    All,
+    Keys(&'a [u128]),
+    Range(u128, u128),
+}
+
 #[derive(Debug, Default)]
 struct Tapped {
     events: Vec<TrackEvent>,
@@ -752,14 +758,18 @@ impl TableReader {
     }
 
     pub fn read_stretch(&mut self, recording: &Recording, to: u32) -> io::Result<Stretch> {
-        self.read_stretch_with_start(recording, to, None)
+        self.read_stretch_with_start(recording, to, StartRows::All)
     }
 
     pub fn read_stretch_for_keys(&mut self, recording: &Recording, to: u32, keys: &[u128]) -> io::Result<Stretch> {
-        self.read_stretch_with_start(recording, to, Some(keys))
+        self.read_stretch_with_start(recording, to, StartRows::Keys(keys))
     }
 
-    fn read_stretch_with_start(&mut self, recording: &Recording, to: u32, keys: Option<&[u128]>) -> io::Result<Stretch> {
+    pub fn read_stretch_for_range(&mut self, recording: &Recording, to: u32, low: u128, high: u128) -> io::Result<Stretch> {
+        self.read_stretch_with_start(recording, to, StartRows::Range(low, high))
+    }
+
+    fn read_stretch_with_start(&mut self, recording: &Recording, to: u32, selected: StartRows<'_>) -> io::Result<Stretch> {
         #[cfg(any(test, feature = "test-support"))]
         note_read(self.table(), |stats| stats.stretches += 1);
         if self.log.is_some() {
@@ -794,14 +804,20 @@ impl TableReader {
         }
         let view = self.view();
         let row = |slot, key| (slot, key, self.columns.iter().map(|&column| Held::of(&view, column, slot)).collect());
-        let (start, start_live): (Vec<_>, _) = match keys.filter(|keys| self.cells.has_unique_key_index() && keys.len() < view.live().count()) {
-            Some(keys) => {
+        let indexed = self.cells.has_unique_key_index();
+        let rows = || view.rows().filter_map(|slot| view.key(slot).map(|key| (slot, key)));
+        let (start, start_live): (Vec<_>, _) = match selected {
+            StartRows::Keys(keys) if indexed && keys.len() < view.live().count() => {
                 let mut start: Vec<_> = keys.iter().filter_map(|&key| view.slot(key).map(|slot| row(slot, key))).collect();
                 start.sort_unstable_by_key(|&(slot, ..)| slot);
                 start.dedup_by_key(|row| row.0);
                 (start, Some(view.live().clone()))
             }
-            None => (view.rows().filter_map(|slot| view.key(slot).map(|key| row(slot, key))).collect(), None),
+            StartRows::Range(low, high) if indexed => (
+                rows().filter(|&(_, key)| low <= key && key <= high).map(|(slot, key)| row(slot, key)).collect(),
+                Some(view.live().clone()),
+            ),
+            _ => (rows().map(|(slot, key)| row(slot, key)).collect(), None),
         };
         #[cfg(any(test, feature = "test-support"))]
         note_read(self.table(), |stats| stats.stretch_start_rows += start.len() as u64);
