@@ -473,22 +473,25 @@ impl Located {
         if !layout_checked {
             for (index, v) in VTABLES.iter().enumerate() {
                 let witnesses = slice(&WITNESSES, v.witnesses);
-                if witnesses.is_empty() && vtables[index].is_ok() {
-                    vtables[index] = Err(Reason::Unwitnessed);
+                if !witnesses.is_empty() && witnesses.iter().all(|&w| functions[w as usize].is_ok()) {
+                    continue;
                 }
-                if witnesses.iter().any(|&w| functions[w as usize].is_err())
-                    && !vtables[index].is_ok_and(|table| {
-                        LAYOUT_ALTERNATIVES.iter().any(|&(vtable, alternative)| {
-                            usize::from(vtable) == index
-                                && alternative.iter().all(|w| w.matches(image, &pdata, table))
-                        })
+                if vtables[index].is_ok_and(|table| {
+                    LAYOUT_ALTERNATIVES.iter().any(|&(vtable, alternative)| {
+                        usize::from(vtable) == index
+                            && alternative.iter().all(|w| w.matches(image, &pdata, table))
                     })
-                {
-                    if !v.veto && vtables[index].is_ok() {
-                        vtables[index] = Err(Reason::Layout(index as u16));
-                    } else if v.veto && layout.is_ok() {
-                        layout = Err(Reason::Layout(index as u16));
-                    }
+                }) {
+                    continue;
+                }
+                if !v.veto && vtables[index].is_ok() {
+                    vtables[index] = Err(if witnesses.is_empty() {
+                        Reason::Unwitnessed
+                    } else {
+                        Reason::Layout(index as u16)
+                    });
+                } else if v.veto && layout.is_ok() {
+                    layout = Err(Reason::Layout(index as u16));
                 }
             }
         }
