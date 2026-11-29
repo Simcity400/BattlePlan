@@ -16,6 +16,10 @@ use viewer_runtime::landed;
 
 type SceneInputs = ([u8; 32], Option<(i64, i64)>);
 
+fn rows_cover(mirrors: &Mirrors, hour: Hour) -> bool {
+    READ.into_iter().all(|table| mirrors.get(table).is_none_or(|mirror| mirror.in_gap() || mirror.head() == Some(hour)))
+}
+
 struct Installed {
     revision: u64,
     hour: Option<Hour>,
@@ -134,9 +138,7 @@ impl Work {
     }
 
     fn covers(&self, hour: Option<Hour>) -> bool {
-        self.model.columns.is_none() || hour.is_none_or(|hour| READ.into_iter().all(|table| {
-            self.mirrors.get(table).is_none_or(|mirror| mirror.in_gap() || mirror.head() == Some(hour))
-        }))
+        self.model.columns.is_none() || hour.is_none_or(|hour| rows_cover(&self.mirrors, hour))
     }
 
     fn settle(&mut self, compose: bool, covered: bool) -> io::Result<Option<Install>> {
@@ -768,7 +770,11 @@ impl Layer for BuildingsFed {
 
     fn made_at(&self, head: Hour) -> bool {
         !self.policy.may_lag() || (self.current_seek() && self.published() == Published::Current
-            && (self.declared_now().columns.is_none() || self.products.through() == Some(head)))
+            && (self.declared_now().columns.is_none() || (self.owed == 0 && self.products.through() == Some(head))))
+    }
+
+    fn rows_reach(&self, head: Hour, mirrors: &Mirrors) -> bool {
+        self.declared_now().columns.is_none() || rows_cover(mirrors, head)
     }
 
     fn shown_through(&self) -> Option<Hour> {
@@ -989,6 +995,18 @@ mod tests {
             assert!(continues, "the first full installation consumed the animation reset");
             Ok(())
         }).unwrap();
+
+        layer.given = Some((Choice::default(), Arc::new(Vision::sharing(1, []))));
+        let mut vision = Vision::sharing(1, []);
+        vision.set_visibility([(1, 255)]);
+        layer.set_vision(Choice::default(), Arc::new(vision));
+        let (send, receive) = mpsc::channel();
+        layer.jobs = Some(send);
+        let installed_request = layer.revision;
+        layer.settle(&work.mirrors, Settling::still()).unwrap();
+        assert!(matches!(receive.try_recv(), Ok(Job::Frame { stamp: Some(2), given: Some(_), .. })));
+        assert_eq!(layer.revision, installed_request, "the fog correction is for the same view");
+        assert!(!layer.made_at(2), "the earlier installation cannot answer while the fog correction is queued");
     }
 
     #[test]

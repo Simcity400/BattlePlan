@@ -6789,10 +6789,12 @@ impl Viewer {
             return Ok(());
         }
         let mut graphics = self.graphics;
-        if self.live_map().is_some_and(|side| side.has_lagging_buildings() && !side.buildings_drawable(&self.layer_view(), shown_hour)) {
+        let suspend_buildings = self.live_map().is_some_and(|side| side.has_lagging_buildings() && !side.buildings_drawable(&self.layer_view(), shown_hour));
+        if suspend_buildings {
             (graphics.buildings, graphics.city_sprawl) = (false, false);
         }
         let scene = self.scene.as_mut().unwrap();
+        scene.suspend_map_buildings(suspend_buildings);
         scene.track_paused_motion((paused_motion == PausedMotion::Live).then_some(shown_hour));
         let (device, queue) = (&state.device, &state.queue);
         if let Some(field) = layered_radar.as_deref().or(self.prepared_overlay.as_ref().map(|prepared| &*prepared.radar)) {

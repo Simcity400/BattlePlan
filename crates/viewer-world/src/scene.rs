@@ -332,6 +332,7 @@ pub struct Scene {
     city_presentation: Option<viewer_buildings::sprawl::Presentation>,
     map_buildings: Option<ModelPass>,
     building_history: BuildingHistory,
+    buildings_suspended: bool,
     mesh_limit: i32,
     railways: Option<RailPass>,
     aircraft: Option<(
@@ -1046,6 +1047,7 @@ impl Scene {
             city_presentation: None,
             map_buildings: None,
             building_history: BuildingHistory::default(),
+            buildings_suspended: false,
             mesh_limit: assets.mesh_limit,
             railways: None,
             trains: None,
@@ -1812,6 +1814,10 @@ impl Scene {
         if let Some(pass) = &mut self.sprawl {
             pass.reset_animation();
         }
+    }
+
+    pub fn suspend_map_buildings(&mut self, suspended: bool) {
+        self.buildings_suspended = suspended;
     }
 
     fn install_map_buildings(
@@ -2973,13 +2979,20 @@ impl Scene {
         self.beside_lane.start(move || beside.step());
         let (beside_lane, aircraft, sprawl, city_presentation) =
             (&mut self.beside_lane, &mut self.aircraft, &mut self.sprawl, &mut self.city_presentation);
+        let mut withheld_buildings;
+        let building_history = if self.buildings_suspended {
+            withheld_buildings = BuildingHistory::default();
+            &mut withheld_buildings
+        } else {
+            &mut self.building_history
+        };
         #[expect(clippy::mutable_key_type, reason = "asset keys cache display data outside equality and ordering")]
         let struck = step::Presentation {
             graphics: &self.graphics,
             trains: self.trains.as_mut(),
             unit_history: &mut self.unit_history,
-            building_history: &mut self.building_history,
-            map_buildings: self.map_buildings.as_mut(),
+            building_history,
+            map_buildings: self.map_buildings.as_mut().filter(|_| !self.buildings_suspended),
             unit_models: self.unit_models.as_mut(),
             unit_gates: self.unit_gates,
             visibility: self.visibility,

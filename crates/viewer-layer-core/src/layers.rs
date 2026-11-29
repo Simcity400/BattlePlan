@@ -278,6 +278,10 @@ pub trait Layer: Send {
         true
     }
 
+    fn rows_reach(&self, _head: Hour, _mirrors: &Mirrors) -> bool {
+        true
+    }
+
     fn behind_bound(&self) -> u32 {
         BOUND
     }
