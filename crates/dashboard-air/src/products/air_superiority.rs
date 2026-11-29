@@ -413,56 +413,94 @@ pub struct AirContext {
     resolver_warnings: Vec<String>,
 }
 
-pub(crate) struct HourScores {
-    pub operands: Operands,
+pub(crate) struct HourScores<'a> {
+    pub operands: Operands<&'a str>,
     pub pairs: BTreeMap<u32, Vec<Pair>>,
     pub active: BTreeSet<u32>,
 }
 
-fn slot_tags(holders: &Holders, hour: i32) -> HashMap<u32, &str> {
-    holders
+type ScoreReading = (u32, u32, i64, i64);
+
+struct ScoreOwners<'a> {
+    by_id: HashMap<u32, &'a str>,
+    aliases: HashSet<&'a str>,
+}
+
+fn score_owners<'a>(links: &[CountryLinkRow], holders: &'a Holders, present: &BTreeSet<String>, hour: i32) -> Option<ScoreOwners<'a>> {
+    if holders.unknown.iter().any(|(first, last, _)| *first <= hour && hour <= *last) {
+        return None;
+    }
+    let slots: HashMap<u32, &str> = holders
         .tags
         .iter()
-        .filter_map(|(tag, _)| match holders.at(tag, hour)?.holder {
+        .filter_map(|(tag, runs)| match runs.get(runs.partition_point(|run| run.last < hour)).filter(|run| run.first <= hour)?.holder {
             Holder::Found { slot, .. } => Some((slot, tag.as_str())),
             Holder::Unresolved => None,
         })
-        .collect()
+        .collect();
+    let by_id: HashMap<_, _> = links.iter().filter_map(|link| Some((link.id, *slots.get(&link.canonical_slot)?))).filter(|(_, tag)| present.contains(*tag)).collect();
+    let mut seen = HashSet::new();
+    let aliases = by_id.values().copied().filter(|tag| !seen.insert(*tag)).collect();
+    Some(ScoreOwners { by_id, aliases })
 }
 
-pub(crate) fn hour_scores(rows: &[RaidAirScoreRow], complete: bool, links: Option<&[CountryLinkRow]>, holders: &Holders, present: &Arc<BTreeSet<String>>, hour: i32) -> HourScores {
+pub(crate) fn hour_scores<'a>(rows: &[RaidAirScoreRow], complete: bool, links: Option<&[CountryLinkRow]>, holders: &'a Holders, present: &Arc<BTreeSet<String>>, hour: i32) -> HourScores<'a> {
+    let owners = links.and_then(|links| score_owners(links, holders, present, hour));
+    let mut scores = scores_with_owners(rows, complete, owners.as_ref(), present, None);
+    scores.active = rows.iter().filter(|row| row.friendly > 0 || row.enemy > 0).map(|row| row.region).collect();
+    scores
+}
+
+fn scores_with_owners<'a>(rows: &[RaidAirScoreRow], complete: bool, owners: Option<&ScoreOwners<'a>>, present: &Arc<BTreeSet<String>>, witnesses: Option<&[ScoreReading]>) -> HourScores<'a> {
     let mut operands = Operands { complete, present: Arc::clone(present), ..Operands::default() };
-    let mut active = BTreeSet::new();
-    for row in rows {
-        if row.friendly > 0 || row.enemy > 0 {
-            active.insert(row.region);
-        }
-    }
-    let unknown = holders.unknown.iter().any(|(first, last, _)| *first <= hour && hour <= *last);
-    let Some(links) = links.filter(|_| !unknown) else {
-        return HourScores { operands, pairs: BTreeMap::new(), active };
+    let Some(owners) = owners else {
+        return HourScores { operands, pairs: BTreeMap::new(), active: BTreeSet::new() };
     };
     operands.identity_known = true;
-    let slots = slot_tags(holders, hour);
-    let owners: HashMap<u32, &str> = links.iter().filter_map(|link| Some((link.id, *slots.get(&link.canonical_slot)?))).filter(|(_, tag)| present.contains(*tag)).collect();
+    let mut observe = |country, invalid| {
+        let Some(&tag) = owners.by_id.get(&country) else {
+            operands.unresolved = true;
+            return;
+        };
+        operands.witnessed.insert(tag);
+        if invalid {
+            operands.invalid.insert(tag);
+        }
+    };
+    if let Some(witnesses) = witnesses {
+        for &(country, _, friendly, enemy) in witnesses {
+            observe(country, friendly < 0 || enemy < 0);
+        }
+    }
+    let all_known = witnesses.is_some() && complete && !operands.unresolved && operands.invalid.is_empty();
     let mut supplied: BTreeMap<(u32, &str), &RaidAirScoreRow> = BTreeMap::new();
     for row in rows {
-        let Some(&tag) = owners.get(&row.country) else {
+        let Some(&tag) = owners.by_id.get(&row.country) else {
             operands.unresolved = true;
             continue;
         };
-        operands.witnessed.insert(tag.to_owned());
+        if witnesses.is_none() {
+            operands.witnessed.insert(tag);
+        }
         if row.friendly < 0 || row.enemy < 0 {
-            operands.invalid.insert(tag.to_owned());
+            if witnesses.is_none() {
+                operands.invalid.insert(tag);
+            }
+            continue;
+        }
+        if all_known && row.friendly == 0 && row.enemy == 0 && !owners.aliases.contains(tag) {
             continue;
         }
         supplied.entry((row.region, tag)).and_modify(|old| if row.country > old.country { *old = row }).or_insert(row);
     }
     let mut pairs: BTreeMap<u32, Vec<Pair>> = BTreeMap::new();
     for ((region, tag), row) in supplied {
+        if all_known && row.friendly == 0 && row.enemy == 0 {
+            continue;
+        }
         pairs.entry(region).or_default().push(Pair { tag: tag.to_owned(), raw: row.country, friendly: row.friendly, enemy: row.enemy });
     }
-    HourScores { operands, pairs, active }
+    HourScores { operands, pairs, active: BTreeSet::new() }
 }
 
 pub(crate) fn theatre_regions(theatres: &[AirTheatreRow], groups: &[AirTheatreGroupRow], members: &[AirTheatreMemberRow], wings: &[AirWingRow]) -> Result<BTreeMap<String, BTreeSet<u32>>, String> {
@@ -785,8 +823,8 @@ fn moment(frame: &DecodedFrame, params: &AirSuperiorityParams, holders: &Holders
     let empty = Arc::default();
     let present = epoch.map_or(&empty, |epoch| &epoch.present);
     let scores = hour_scores(rows, complete, frame.complete::<tables::CountryLinks>().ok(), holders, present, hour);
-    let sides: &[AssignedSide] = epoch.and_then(|epoch| epoch.sides.as_deref()).map_or(&[], Vec::as_slice);
-    let roster = epoch.and_then(|epoch| epoch.sides.as_ref()).map(|sides| Roster::new(sides));
+    let roster = epoch.and_then(|epoch| epoch.roster.as_ref());
+    let sides = roster.map_or(&[][..], Roster::sides);
     let viewpoint = viewpoint_name(params.viewpoint.as_ref(), params.viewpoint_country == Some(true), holders, hour);
     if params.mode == Some(AirMode::Viewpoint)
         && params.viewpoint_country == Some(true)
@@ -801,7 +839,7 @@ fn moment(frame: &DecodedFrame, params: &AirSuperiorityParams, holders: &Holders
         AirMode::Viewpoint => View::Side(sides.iter().position(|side| side.key == viewpoint).map(|at| at as u32)),
     };
     let viewpoint_country_style = (params.mode == Some(AirMode::Viewpoint) && params.viewpoint_country == Some(true) && !viewpoint.is_empty()).then(|| country_style_at(viewpoint, hour, resolver));
-    let compose = Compose::new(roster.as_ref(), &scores.operands, view);
+    let compose = Compose::new(roster, &scores.operands, view);
     let theatres = params.theatre_ids().map(|ids| selected_regions(frame, ids));
     let mut dictionary = Dictionary { sides, keep: params.side_keys(), at: BTreeMap::new() };
     let viewpoint_side = match view {
@@ -1121,10 +1159,10 @@ impl Product for AirSuperiorityChoices {
         let names = names(source, context);
         let mut warnings = names.warnings.clone();
         let mut last: BTreeMap<&str, &AssignedSide> = BTreeMap::new();
-        for side in index.epochs.iter().filter_map(|epoch| epoch.sides.as_deref()).flatten() {
+        for side in index.epochs.iter().filter_map(|epoch| epoch.roster.as_ref()).flat_map(Roster::sides) {
             last.insert(&side.key, side);
         }
-        let sides_missing = index.epochs.iter().find(|epoch| epoch.sides.is_none()).map(|epoch| {
+        let sides_missing = index.epochs.iter().find(|epoch| epoch.roster.is_none()).map(|epoch| {
             let reads = [TableId::WarRelations, TableId::Factions, TableId::FactionMembers, TableId::CountryLinks].map(Read::all);
             let why = at_hour::frame(&query, epoch.first, &reads, "Air sides").and_then(|frame| {
                 frame.complete::<tables::WarRelations>()?;

@@ -206,10 +206,19 @@ fn a_tag_s_rows_keep_its_greatest_raw_id_and_a_negative_score_is_not_read() {
     let links = [CountryLinkRow { id: 1, canonical_slot: 1 }, CountryLinkRow { id: 9, canonical_slot: 1 }, CountryLinkRow { id: 3, canonical_slot: 3 }];
     let present: Arc<BTreeSet<String>> = Arc::new(["ENG", "GER"].map(String::from).into());
     let rows = [score(9, 10, 70, 1), score(1, 10, 500, 1), score(3, 10, -1, 0), score(42, 12, 5, 5)];
-    let read = hour_scores(&rows, true, Some(&links), &holders(100), &present, 50);
+    let holders = holders(100);
+    let read = hour_scores(&rows, true, Some(&links), &holders, &present, 50);
     assert_eq!(read.pairs[&10], [Pair { tag: "ENG".into(), raw: 9, friendly: 70, enemy: 1 }]);
     assert!(read.operands.invalid.contains("GER") && read.operands.unresolved);
     assert_eq!(read.active, [10, 12].into());
+    let owners = score_owners(&links, &holders, &present, 50);
+    let neutral = [score(1, 10, 500, 1), score(9, 10, 0, 0), score(3, 10, 0, 0)];
+    let witnesses = [(1, 10, 500, 1), (9, 10, 0, 0), (3, 10, 0, 0)];
+    let summary = scores_with_owners(&neutral, true, owners.as_ref(), &present, Some(&witnesses));
+    assert!(summary.pairs.is_empty(), "The neutral alias wins over the older active raw ID");
+    assert!(summary.operands.witnessed.contains("GER"));
+    let partial = scores_with_owners(&neutral, false, owners.as_ref(), &present, Some(&witnesses));
+    assert_eq!(partial.pairs[&10].len(), 2);
 }
 
 #[test]
@@ -219,7 +228,10 @@ fn sides_are_assigned_once_per_stretch_of_unchanged_groups() {
     let index = index::build(groups, 0, 100);
     let spans: Vec<_> = index.epochs.iter().map(|epoch| (epoch.first, epoch.last)).collect();
     assert_eq!(spans, [(0, 59), (60, 100)]);
-    let late = index.epoch(80).unwrap().sides.as_ref().unwrap();
+    let late = index.epoch(80).unwrap().roster.as_ref().unwrap();
+    let at_end = index.epoch(100).unwrap().roster.as_ref().unwrap();
+    assert!(std::ptr::eq(late, at_end));
+    let late = late.sides();
     let pact = late.iter().find(|side| side.key == "f:7").unwrap();
     assert_eq!(pact.members, ["ENG", "FRA"], "FRA left the faction but fights GER beside it");
     assert_eq!(pact.co_belligerents, 1);
@@ -243,12 +255,12 @@ fn coalition_anchor_uses_majority_or_present_faction_and_solo_keeps_its_own() {
         identities: TAGS.iter().map(|(tag, id)| ((*tag).to_owned(), vec![Identity { first_hour: 0, last_hour: 100, slot: *id, country_id: *id }])).collect(),
     };
     let index = index::build(groups, 0, 100);
-    let early = index.epoch(10).unwrap().sides.as_ref().unwrap();
+    let early = index.epoch(10).unwrap().roster.as_ref().unwrap().sides();
     let ger = early.iter().find(|side| side.factions == [10]).unwrap();
     assert_eq!(ger.key, "f:10");
     assert_eq!(ger.colour_faction, None);
     assert_eq!(index.anchor(ger), Some(("GER".into(), 0)));
-    let late = index.epoch(90).unwrap().sides.as_ref().unwrap();
+    let late = index.epoch(90).unwrap().roster.as_ref().unwrap().sides();
     let coalition = late.iter().find(|side| side.factions == [10, 20]).unwrap();
     assert_eq!(coalition.key, "f:10");
     assert_eq!(coalition.faction, Some(10));
@@ -272,7 +284,7 @@ fn coalition_anchor_uses_majority_or_present_faction_and_solo_keeps_its_own() {
         identities: TAGS.iter().map(|(tag, id)| ((*tag).to_owned(), vec![Identity { first_hour: 0, last_hour: 100, slot: *id, country_id: *id }])).collect(),
     };
     let absent_index = index::build(absent_anchor, 0, 100);
-    let after_dissolve = absent_index.epoch(50).unwrap().sides.as_ref().unwrap();
+    let after_dissolve = absent_index.epoch(50).unwrap().roster.as_ref().unwrap().sides();
     let pact = after_dissolve.iter().find(|side| side.factions == [10, 20]).unwrap();
     assert_eq!(pact.key, "f:30");
     assert_eq!(pact.colour_faction, None);

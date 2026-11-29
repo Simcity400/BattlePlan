@@ -4,6 +4,7 @@ use dashboard_base::Source;
 use dashboard_world::products::groups::CountryGroupReply;
 use dashboard_core::config::LoadContext;
 use dashboard_query::{Query, identity::Holder};
+use replay_derive::air_superiority::compose::Roster;
 use std::{
     collections::{BTreeSet, HashMap},
     io,
@@ -14,7 +15,7 @@ pub struct Epoch {
     pub first: i32,
     pub last: i32,
     pub present: Arc<BTreeSet<String>>,
-    pub sides: Option<Arc<Vec<AssignedSide>>>,
+    pub roster: Option<Roster<'static>>,
 }
 
 pub struct AirIndex {
@@ -118,7 +119,7 @@ pub fn build(groups: Groups, first: i32, last: i32) -> AirIndex {
         let sides = assignment::indexed_roster(&groups, &index, start, &present).and_then(|sides| assignment::keyed(&groups, start, sides, &anchors));
         if let Some(previous) = epochs.last_mut()
             && *previous.present == present
-            && previous.sides.as_deref() == sides.as_ref()
+            && previous.roster.as_ref().map(Roster::sides) == sides.as_deref()
         {
             previous.last = end;
             continue;
@@ -127,7 +128,7 @@ pub fn build(groups: Groups, first: i32, last: i32) -> AirIndex {
             Some(previous) if *previous.present == present => Arc::clone(&previous.present),
             _ => Arc::new(present),
         };
-        epochs.push(Epoch { first: start, last: end, present, sides: sides.map(Arc::new) });
+        epochs.push(Epoch { first: start, last: end, present, roster: sides.map(Roster::owned) });
     }
     AirIndex { groups, anchors, epochs }
 }
@@ -143,6 +144,6 @@ pub fn index(source: &Source, branch: u64) -> io::Result<Arc<AirIndex>> {
     let query = dashboard_base::queries::query(source, branch)?;
     let reply = dashboard_world::products::groups::groups(source, &query, &branch.to_string(), &LoadContext { content: None }, &AtomicBool::new(false))?;
     let made = Arc::new(build(groups_of(&reply, &query), query.timeline.first, query.timeline.last));
-    state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0.insert(branch, Arc::clone(&made));
-    Ok(made)
+    let mut held = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    Ok(Arc::clone(held.0.entry(branch).or_insert(made)))
 }
