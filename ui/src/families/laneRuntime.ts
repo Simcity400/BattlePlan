@@ -112,6 +112,7 @@ export interface LaneFamily<TBinding extends LaneBinding, TModel, TLayout> {
   layoutHeld?(layout: TLayout): boolean;
   readonly playback?: {
     readonly layoutAtReadingHour?: true;
+    sampleEveryHour?(form: BarsPlaybackForm): boolean;
     sameHit?(installed: string | null, painted: string | null): boolean;
     enabled(binding: TBinding): boolean;
     supports(model: TModel, form: BarsPlaybackForm): boolean;
@@ -1031,6 +1032,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
 
       let playback: PlaybackRenderer | undefined;
       if (form && animation && !playbackOwnsPixels) {
+        const sampleEveryHour = animation.layoutAtReadingHour || animation.sampleEveryHour?.(form);
         const base = sceneSources(binding, projection.validateTail);
         const tiles = new SceneTiles();
         type VisualLayout = { basis: TLayout | null; layout: TLayout };
@@ -1090,13 +1092,13 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             return 'empty';
           }
           const unavailable = animation.unavailable(exact.model);
-          const begin = animation.layoutAtReadingHour ? current.hour : exact.from;
+          const begin = sampleEveryHour ? current.hour : exact.from;
           const to = !unavailable && next && (position > begin || (position === begin && animation.prepare))
             && position < next.hour && exact.until >= next.hour ? modelAt(next) : null;
           if (invalidPlayback.has(binding)) return 'release';
           const fraction = to && next ? (position - begin) / (next.hour - begin) : 0;
           const prior = keep.playbackReading;
-          const recordedLayout = layoutOf(exact, begin, layoutTracksPlayback ? prior?.drawn.layout ?? keep.layout : null);
+          const recordedLayout = layoutOf(exact, animation.layoutAtReadingHour ? begin : exact.from, layoutTracksPlayback ? prior?.drawn.layout ?? keep.layout : null);
           const sameReading = prior?.drawn.hour === begin;
           const proven = current.proven && !unavailable;
           const continuing = prior && proven && begin > prior.drawn.hour && begin <= prior.through + 1;
@@ -1123,7 +1125,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             ...(repaintUntil !== undefined ? { repaintUntil } : {}) };
         };
         playback = {
-          ...(animation.layoutAtReadingHour ? { sampleEveryHour: true as const } : {}),
+          ...(sampleEveryHour ? { sampleEveryHour: true as const } : {}),
           ...(animation.sameHit ? { sameHit: animation.sameHit } : {}),
           paint,
           unavailableFrom(picture) {

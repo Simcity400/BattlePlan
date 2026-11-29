@@ -8,6 +8,12 @@ import { Page, SAME, type Ack, type Refusal } from '../dashboard/follow/page.ts'
 import { PayloadSender } from '../dashboard/follow/payloads.ts';
 import type { WarContributionsReply, WarMeasureSide, WarsReply } from '../generated/dashboard.ts';
 import { MEASURE_VIEW, warContributionMeasureProjection, type MeasureOptions } from '../widgets/war-contribution/measureProjection.ts';
+import { airLossCausesProjection } from '../widgets/air-kills-losses/airKillsLossesProjection.ts';
+import type { MilitaryAirAtOptions } from '../widgets/bombing-damage/militaryAirAt.ts';
+import { resourceBalanceProjection } from '../widgets/resource-balance/resourceBalanceProjection.ts';
+import type { MilitaryAirAtReply, ResourceBalanceReply } from '../generated/dashboard.ts';
+import { colour, readableColour } from '../charts/palette.ts';
+import { countryKey } from '../dashboard/countryKey.ts';
 import type { FamilyTheme } from './contract.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { type MotionClock } from './motion.ts';
@@ -510,10 +516,10 @@ function fixture(budget: number, table: boolean) {
   const record = (hour: number, value?: Sample, seek = 1) => lane.receive('panels', datedPanel(1, hour, value, seek, 9));
   let serial = 0;
   const drain = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
-  const request = async (hour: number, speed = 0, seek = 1, acknowledge: boolean | Ack[] = false, exact = speed === 0, target = hour, refused: Refusal[] = []) => {
+  const request = async (hour: number, speed = 0, seek = 1, acknowledge: boolean | Ack[] = false, exact = speed === 0, target = hour, refused: Refusal[] = [], inspect = 'row:GER') => {
     const installed = Array.isArray(acknowledge) ? acknowledge
       : acknowledge ? (presented.at(-1)?.entries ?? []).map(({ widget, binding, id }) => ({ widget, binding, id })) : [];
-    lane.frame({ type: 'frame', serial: ++serial, seek, now: hour, target, exact, speed, installed, refused, inspect: [[1, 'row:GER']] });
+    lane.frame({ type: 'frame', serial: ++serial, seek, now: hour, target, exact, speed, installed, refused, inspect: [[1, inspect]] });
     await drain();
   };
   const clock = (anchorPosition: number, speed: number, seek = 1, diagnostics = false, lastHour?: number) => lane.setClock(baseClock({
@@ -1323,6 +1329,224 @@ describe('Meter playback', () => {
 });
 
 describe('Ordered bar playback', () => {
+  it('moves recorded air loss cause bounds while holding unproved or changed stacks', async t => {
+    const options: MilitaryAirAtOptions = {
+      surface: TEST_THEME.surface, family: 'airLosses', scale: 1, digits: 0, shownDecimals: 0,
+      leftHeader: 'Own losses', rightHeader: 'Destroyed', unit: 'Aircraft', ratio: false, group: false,
+      none: 'No aircraft lost yet.', filters: { regions: [], causes: [] },
+    };
+    const panel = (hour: number, combat: number, accidents: number): MilitaryAirAtReply => ({
+      family: 'airLosses', hour, validUntil: hour, countedFrom: 90, absent: [], warnings: [],
+      missing: null, rankMissing: null, unattributed: ['0', '0'],
+      rows: [{
+        tag: 'GER', identity: '1:1', segmentFirstHour: 90, dealt: '0', taken: String(combat + accidents),
+        complete: true, partial: null, ratioHundredths: null,
+        causes: [
+          { cause: 1, name: 'Combat', missing: null, taken: String(combat) },
+          { cause: 3, name: null, missing: 'Cause name unavailable', taken: String(accidents) },
+        ],
+      }],
+    });
+    const first = panel(100, 60, 40);
+    const last = panel(101, 80, 40);
+    const begin = async (f: ReturnType<typeof fixture>, next: MilitaryAirAtReply | undefined, hour = 101, initial = first) => {
+      f.lane.bind(1, { generation: 1, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin: null }, {
+        family: 'bars', kind: airLossCausesProjection.kind, view: 'breakdown', options, sources: { main: 1 },
+        scrollTop: 0, width: 480, height: 240, theme: TEST_THEME,
+      } satisfies FamilyBarsBinding<MilitaryAirAtOptions>);
+      f.lane.receive('panels', datedPanel(1, 100, initial));
+      if (initial.validUntil > initial.hour) f.lane.receive('panels', datedPanel(1, initial.validUntil));
+      if (next) f.lane.receive('panels', datedPanel(1, hour, next));
+      await f.request(100);
+    };
+    const colors = [1, 3].map(id => readableColour(colour(TEST_THEME.surface, id), TEST_THEME.surface));
+    const bounds = (f: ReturnType<typeof fixture>) => f.operations().filter(op =>
+      op.op === 'fillRect' && colors.some(color => color === op.fillStyle) && op.args[3] === 20).slice(-2)
+      .map(op => [Number(op.args[0]), Number(op.args[2]), op.fillStyle] as const);
+    await t.test('moves segment widths and positions while text and inspection stay on the recorded hour', () => withLane(async f => {
+      await begin(f, last);
+      const start = bounds(f);
+      assert.equal(start.length, 2);
+      f.canvas.clearOps();
+      await f.request(101);
+      const end = bounds(f);
+      assert.notDeepEqual(start, end);
+      f.canvas.clearOps();
+      f.clock(100.5, 1, 1, true);
+      await f.request(100, 1, 1, false, false, 100, [], 'row:1:1');
+      f.tick(0);
+      const middle = bounds(f);
+      assert.equal(middle.length, 2);
+      assert.equal(f.served.at(-1)?.changed, 1);
+      for (const [i, [x, width, color]] of middle.entries()) {
+        assert.ok(Math.abs(x - (start[i]![0] + end[i]![0]) / 2) < .01);
+        assert.ok(Math.abs(width - (start[i]![1] + end[i]![1]) / 2) < .01);
+        assert.equal(color, start[i]![2]);
+      }
+      const text = f.operations().filter(op => op.op === 'fillText').map(op => op.args[0]);
+      assert.ok(text.includes('100 lost') && text.includes('Combat 60%') && text.includes('Cause 3'));
+      assert.ok(!text.includes('120 lost') && !text.includes('Combat 66.7%'));
+      const tooltip = JSON.stringify(f.presented.flatMap(reply => reply.entries).at(-1)?.fields?.tooltip);
+      assert.match(tooltip, /100/);
+      assert.match(tooltip, /60 \(60%\)/);
+      assert.doesNotMatch(tooltip, /120/);
+      f.canvas.clearOps();
+      f.clock(101, 1);
+      f.tick(0);
+      assert.deepEqual(bounds(f), end);
+      f.canvas.clearOps();
+      f.clock(100, 0);
+      await f.request(100);
+      assert.deepEqual(bounds(f), start);
+    }));
+    await t.test('starts moving only in the hour before the next distinct reading', () => withLane(async f => {
+      const next = panel(103, 80, 40);
+      await begin(f, next, 103, { ...first, validUntil: 102 });
+      const cold = bounds(f);
+      for (const position of [101, 101.5, 102]) {
+        f.clock(position, 1, 1, true);
+        f.tick(0);
+        assert.deepEqual(bounds(f), cold, `at hour ${position}`);
+      }
+      f.clock(102.5, 1, 1, true);
+      f.tick(0);
+      assert.notDeepEqual(bounds(f), cold);
+      assert.equal(f.served.at(-1)?.changed, 1);
+    }));
+    for (const [direction, start, end] of [['shrinking', 62, 57], ['growing', 57, 62]] as const) {
+      await t.test(`holds a ${direction} segment when its recorded text does not fit the paint font at the narrower end`, () => withLane(async f => {
+        const longLabel = (reply: MilitaryAirAtReply): MilitaryAirAtReply => ({ ...reply, rows: [{
+          ...reply.rows[0]!, causes: [{ ...reply.rows[0]!.causes[0]!, name: 'Airbase bombing' }, reply.rows[0]!.causes[1]!],
+        }] });
+        f.canvas.canvas.getContext('2d')!.font = '400 10px Inter';
+        await begin(f, longLabel(panel(101, end, 100 - end)), 101, longLabel(panel(100, start, 100 - start)));
+        const cold = bounds(f);
+        assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === `Airbase bombing ${start}%`));
+        f.clock(100.9, 1, 1, true);
+        f.tick(0);
+        assert.deepEqual(bounds(f), cold);
+      }));
+    }
+    for (const [reason, next, hour] of [
+      ['appearing segment', { ...last, rows: [{ ...last.rows[0]!, causes: [...last.rows[0]!.causes, { cause: 5, name: 'Other', missing: null, taken: '1' }] }] }, 101],
+      ['disappearing segment', { ...last, rows: [{ ...last.rows[0]!, causes: last.rows[0]!.causes.slice(0, 1) }] }, 101],
+      ['reordered segments', { ...last, rows: [{ ...last.rows[0]!, causes: last.rows[0]!.causes.slice().reverse() }] }, 101],
+      ['changed cause identity', { ...last, rows: [{ ...last.rows[0]!, causes: last.rows[0]!.causes.map(cause => ({ ...cause, cause: cause.cause + 1 })) }] }, 101],
+      ['partial total', { ...last, rows: [{ ...last.rows[0]!, complete: false, partial: 'Events missing' }] }, 101],
+      ['changed holding interval', { ...last, rows: [{ ...last.rows[0]!, segmentFirstHour: 101 }] }, 101],
+      ['changed counting interval', { ...last, countedFrom: 99 }, 101],
+      ['refused reading', { ...last, rows: [], missing: 'Air losses unavailable' }, 101],
+      ['no successor', undefined, 101],
+      ['proof gap', panel(102, 80, 40), 102],
+    ] satisfies [string, MilitaryAirAtReply | undefined, number][]) await t.test(`holds across ${reason}`, () => withLane(async f => {
+      await begin(f, next, hour);
+      const start = bounds(f);
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0);
+      assert.deepEqual(bounds(f), start);
+    }));
+  });
+
+  it('moves the signed Resource balance extent through zero and holds an unproved scale', async t => {
+    const options = { country: countryKey(2), surface: TEST_THEME.surface };
+    const resources: ResourceBalanceReply['resources'] = [
+      { id: 1, token: 'oil', ordinal: 1, name: 'Oil', icon: null },
+      { id: 2, token: 'steel', ordinal: 1, name: 'Steel', icon: null },
+    ];
+    const reading = (resource: number, net: number) => ({ resource, net: String(net), supply: String(net + 100), demand: '100', missing: null });
+    const panel = (oil: number, steel: number): ResourceBalanceReply => ({
+      tag: 'FRA', decimals: 0, resources, pools: [1, 2], poolsMissing: null, deals: [], dealsMissing: 'Trade detail unavailable', warnings: [],
+      rows: oil < 0 ? [reading(1, oil), reading(2, steel)] : [reading(2, steel), reading(1, oil)], short: Number(oil < 0), unrecorded: 0,
+    });
+    const first = panel(-20, 40);
+    const last = panel(40, 80);
+    const begin = async (f: ReturnType<typeof fixture>, next: ResourceBalanceReply | undefined, holder?: { replace?: boolean; unresolved?: boolean }) => {
+      const payloads = new PayloadSender(message => f.lane.payloads(message));
+      const { wire } = payloads.acquire({
+        family: 'bars', kind: resourceBalanceProjection.kind, view: 'bars', options, sources: { main: 1 },
+        scrollTop: 0, width: 480, height: 240, theme: TEST_THEME,
+        identitySnapshot: flowIdentitySnapshot('track', holder),
+      } satisfies FamilyBarsBinding<typeof options>);
+      f.lane.bind(1, { generation: 1, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin: null }, wire);
+      f.lane.receive('panels', datedPanel(1, 100, first));
+      if (next) f.lane.receive('panels', datedPanel(1, 101, next));
+      await f.request(100);
+    };
+    const tokens = resolveKitTokens(TEST_THEME);
+    const oilColor = readableColour(colour(TEST_THEME.surface, 1), TEST_THEME.surface);
+    const extent = (f: ReturnType<typeof fixture>) => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 12
+      && (op.fillStyle === tokens.shortFill || op.fillStyle === oilColor)).at(-1);
+    const zero = (f: ReturnType<typeof fixture>) => f.operations().find(op => op.op === 'moveTo' && op.strokeStyle === tokens.zeroLine)?.args[0];
+    await t.test('blends cold extents on either side of a stationary zero line and keeps the rest of the reading', () => withLane(async f => {
+      await begin(f, last);
+      const before = extent(f);
+      const x = zero(f);
+      assert.ok(before && typeof x === 'number');
+      f.canvas.clearOps();
+      await f.request(101);
+      const after = extent(f);
+      assert.ok(after);
+      assert.equal(zero(f), x);
+      assert.notEqual(before.args[1], after.args[1], 'sort changes at the hour');
+      f.canvas.clearOps();
+      f.clock(100.25, 1, 1, true);
+      await f.request(100, 1, 1, false, false, 100, [], 'row:1');
+      for (const [fraction, sign] of [[.25, -1], [.5, 0], [.75, 1]] as const) {
+        f.canvas.clearOps();
+        f.clock(100 + fraction, 1, 1, true);
+        f.tick(0);
+        const op = extent(f);
+        assert.equal(zero(f), x);
+        if (sign === 0) assert.equal(op, undefined);
+        else {
+          assert.ok(op);
+          assert.equal(op.args[1], before.args[1]);
+          assert.equal(op.fillStyle, sign < 0 ? tokens.shortFill : oilColor);
+          assert.ok(Math.abs(Number(op.args[2]) - Number(before.args[2]) / 2) < .01);
+          assert.equal(sign < 0 ? Number(op.args[0]) + Number(op.args[2]) : op.args[0], after.args[0]);
+        }
+        const text = f.operations().filter(item => item.op === 'fillText').map(item => item.args[0]);
+        assert.ok(text.includes('−20') && text.includes('Short a day') && text.includes('80'));
+        assert.ok(!text.includes('+80') && !text.includes('180'));
+      }
+      const tooltip = JSON.stringify(f.presented.flatMap(reply => reply.entries).at(-1)?.fields?.tooltip);
+      assert.match(tooltip, /−20/);
+      assert.doesNotMatch(tooltip, /140/);
+      f.canvas.clearOps();
+      f.clock(101, 1);
+      f.tick(0);
+      assert.deepEqual(extent(f), after);
+      f.canvas.clearOps();
+      f.clock(100, 0);
+      await f.request(100);
+      assert.deepEqual(extent(f), before);
+    }));
+    for (const [reason, next] of [
+      ['missing max input', { ...last, rows: [{ resource: 2, net: null, supply: null, demand: null, missing: 'Unread' }, last.rows[1]!], unrecorded: 1 }],
+      ['refused reading', { ...last, rows: [], poolsMissing: 'Resources unavailable' }],
+      ['no successor', undefined],
+    ] satisfies [string, ResourceBalanceReply | undefined][]) await t.test(`holds across ${reason}`, () => withLane(async f => {
+      await begin(f, next);
+      const before = extent(f);
+      const x = zero(f);
+      assert.ok(before && typeof x === 'number');
+      f.clock(100.75, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0);
+      assert.deepEqual(extent(f), before);
+      assert.equal(zero(f), x);
+    }));
+    for (const holder of [{ replace: true }, { unresolved: true }]) await t.test(`holds for ${holder.replace ? 'a replaced' : 'an unresolved'} country holder`, () => withLane(async f => {
+      await begin(f, last, holder);
+      const before = extent(f);
+      f.clock(100.75, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0);
+      assert.deepEqual(extent(f), before);
+    }));
+  });
+
   it('interpolates two-sided bars while keeping their recorded values', async () => withLane(async f => {
     f.bind(1, 1, false, 'two-sided');
     f.record(100, { form: 'two-sided', value: null, left: 20, right: 30, scale: 100 });
