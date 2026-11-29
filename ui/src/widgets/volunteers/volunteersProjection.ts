@@ -6,6 +6,7 @@ import type { FlowProjection } from '../../families/flow/model.ts';
 export const volunteersProjection: FlowProjection = {
   family: 'flow',
   kind: 'volunteers',
+  playback: () => true,
   project: (readView, options) => projectCountryFlow(readView, {
     leftHeader: 'Hosted from',
     rightHeader: 'Sent to',

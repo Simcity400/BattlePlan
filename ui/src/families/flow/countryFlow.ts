@@ -144,6 +144,11 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
   const named = (end: Pick<FlowNode, 'label' | 'placeholder' | 'tag'>) => `${end.placeholder ?? barsLabelSpoken(end.label)}${end.tag ? ` [${end.tag}]` : ''}`;
   const bands = (link: FlowLink): FlowBand[] => link.amounts.filter(amount => amount.amount !== null).map(amount => ({ part: amount.part, numeric: scaledAmount(amount.amount!, decimals) }));
   const endpoints = reply.endpoints.map(endpoint => presentFlowEndpoint(readView, endpoint));
+  const holders = endpoints.map(endpoint => {
+    if (!endpoint.subject || !endpoint.tag || endpoint.unknown) return undefined;
+    const identity = readView.who('country', endpoint.subject);
+    return identity.holder.status === 'ready' && identity.holder.value === endpoint.tag ? identity.countryHolderKey : undefined;
+  });
   const keyOf = (index: number | null, side: FlowSide) => `${side}:${index === null ? 'others' : endpoints[index]!.key}`;
   const notes = (...sides: readonly ReplySide[]) => {
     const said = flowSideNotes(...sides);
@@ -170,13 +175,17 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
         ...(fold ? { fold } : {}),
         spoken: `${label}: ${detail(link)}`,
         audit: `${label} · ${detail(link)}`,
-        tooltip: { title: label, hour, items: items(link), ...(fold ? { note: 'Open to see these partners.' } : {}) },
+        get tooltip() {
+          return { title: label, hour, items: items(link), ...(fold ? { note: 'Open to see these partners.' } : {}) };
+        },
       };
     }
     const shown = endpoints[index]!;
+    const holder = holders[index];
     const missingReason = link.missing ?? shown.unknown;
     return {
       key,
+      ...(holder ? { holder } : {}),
       side,
       label: shown.label,
       ...(shown.placeholder ? { placeholder: shown.placeholder } : {}),
@@ -188,21 +197,30 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
       spoken: `${shown.placeholder ?? barsLabelSpoken(shown.label)}: ${detail(link)}${missingReason && link.missing === null && (shown.placeholder || shown.label.kind !== 'notRecorded' || shown.label.reason !== missingReason) ? ` (${missingReason})` : ''}`,
       audit: `${named(shown)} · ${detail(link)}${identityAudit(shown)}`,
       ...(shown.subject ? { subject: shown.subject } : {}),
-      tooltip: { title: barsLabelText(shown.label, 'Name', shown.placeholder ?? shown.tag), hour, items: [...items(link), ...identity(shown).filter(item => !missingReason || item.missingReason !== missingReason)], ...(missingReason ? { missingReason } : {}) },
+      get tooltip() {
+        return { title: barsLabelText(shown.label, 'Name', shown.placeholder ?? shown.tag), hour, items: [...items(link), ...identity(shown).filter(item => !missingReason || item.missingReason !== missingReason)], ...(missingReason ? { missingReason } : {}) };
+      },
     };
   };
 
-  const ribbon = (link: FlowLink, from: FlowNode, to: FlowNode): FlowRibbon => ({
-    key: `${from.key}>${to.key}`,
-    from: from.key,
-    to: to.key,
-    bands: bands(link),
-    ...(link.total === null ? { missing: true } : {}),
-    ...(from.others !== undefined || to.others !== undefined ? { others: true } : {}),
-    numeric: value(link.total),
-    audit: `${detail(link)}${identityAudit(from, to)}`,
-    tooltip: { title: text.ribbonTitle(barsLabelText(from.label, 'Name', from.placeholder ?? from.tag), barsLabelText(to.label, 'Name', to.placeholder ?? to.tag)), hour, items: [...items(link), ...identity(from, 'From name'), ...identity(to, 'To name')], ...(link.missing ? { missingReason: link.missing } : {}) },
-  });
+  const ribbon = (link: FlowLink, from: FlowNode, to: FlowNode): FlowRibbon => {
+    const title = text.ribbonTitle(barsLabelText(from.label, 'Name', from.placeholder ?? from.tag), barsLabelText(to.label, 'Name', to.placeholder ?? to.tag));
+    return {
+      key: `${from.key}>${to.key}`,
+      from: from.key,
+      to: to.key,
+      bands: bands(link),
+      ...(link.total === null ? { missing: true } : {}),
+      ...(from.others !== undefined || to.others !== undefined ? { others: true } : {}),
+      numeric: value(link.total),
+      audit: `${detail(link)}${identityAudit(from, to)}`,
+      tooltip: {
+        title, hour,
+        get items() { return [...items(link), ...identity(from, 'From name'), ...identity(to, 'To name')]; },
+        ...(link.missing ? { missingReason: link.missing } : {}),
+      },
+    };
+  };
 
   const unproven = (sides: readonly ReplySide[]) => blank(hour, {
     mode: reply.subject === null ? 'bipartite' : 'centred',
@@ -218,10 +236,12 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
       return incoming.missing || outgoing.missing ? unproven([incoming, outgoing]) : blank(hour, { empty: text.none, warnings: reply.warnings });
     }
     const subject = endpoints[reply.subject]!;
+    const holder = holders[reply.subject];
     const sideAudit = (label: string, side: ReplySide) => `${label} ${side.total === null ? `Not recorded: ${side.missing ?? text.notRecorded}` : exact(side.total)}`;
     const centreAudit = `${sideAudit(text.leftHeader, incoming)} · ${sideAudit(text.rightHeader, outgoing)}`;
     const centre: FlowNode = {
       key: keyOf(reply.subject, 'centre'),
+      ...(holder ? { holder } : {}),
       side: 'centre',
       label: subject.label,
       ...(subject.placeholder ? { placeholder: subject.placeholder } : {}),
@@ -253,6 +273,7 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
       rightHeader: text.rightHeader,
       ...(text.unitNote ? { unitNote: text.unitNote } : {}),
       notRecordedKey,
+      incomplete: Boolean(incoming.missing || outgoing.missing || incoming.unranked || outgoing.unranked),
       ...notes(incoming, outgoing),
       warnings: reply.warnings,
     };
@@ -284,6 +305,7 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
     rightHeader: text.groupRightHeader,
     ...(text.unitNote ? { unitNote: text.unitNote } : {}),
     notRecordedKey,
+    incomplete: Boolean(senders.missing || receivers.missing || senders.unranked || receivers.unranked),
     ...notes(senders, receivers),
     warnings: reply.warnings,
   };

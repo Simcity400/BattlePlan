@@ -13,15 +13,20 @@ import { FrameEngine } from '../engine/frame.ts';
 import type { DiplomacyPactsReply, EquipmentLossesReply } from '../generated/dashboard.ts';
 import { armySizeRaceProjection } from '../widgets/army-size/armySizeRaceProjection.ts';
 import { diplomaticPactsProjection } from '../widgets/diplomatic-pacts/diplomaticPactsProjection.ts';
-import { equipmentLossesBreakdown } from '../widgets/equipment-losses/equipmentLossesProjection.ts';
+import { tradeFlowProjection } from '../widgets/trade-flows/tradeFlowsProjection.ts';
 import { barsHostAdapter } from './bars/hostAdapter.ts';
 import { barsLane } from './bars/laneView.ts';
+import { flowHostAdapter } from './flow/hostAdapter.ts';
+import { flowLane } from './flow/laneView.ts';
+import { flowIdentitySnapshot, flowReply } from './flow/motion.fixture.ts';
+import { equipmentLossesBreakdown } from '../widgets/equipment-losses/equipmentLossesProjection.ts';
 import { breakdownHostAdapter } from './breakdown/hostAdapter.ts';
 import { breakdownDeclaration } from './breakdown/declaration.ts';
 import { breakdownLane } from './breakdown/laneView.ts';
 import FamilyHost from './host/FamilyHost.tsx';
 import type { FamilyTooltipField } from './host/tooltips.ts';
 import { createLaneView } from './laneRuntime.ts';
+import { registerFamilyProjection } from './registry.ts';
 import { timelineHostAdapter } from './timeline/hostAdapter.ts';
 import { timelineLane } from './timeline/laneView.ts';
 import { PLOT_GAP, RIGHT_PAD } from './timeline/layout.ts';
@@ -39,7 +44,7 @@ const until = async (ready: () => boolean) => {
   return false;
 };
 
-async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' = 'bars') {
+async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdown' = 'bars') {
   let port: MessagePort | undefined;
   let read: { id: number; route: number } | undefined;
   const client = {
@@ -80,6 +85,7 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' = 'ba
     else deliver(message);
   }), {
     views: (_kind, wake) => family === 'timeline' ? createLaneView(timelineLane, wake)
+      : family === 'flow' ? createLaneView(flowLane, wake)
       : family === 'breakdown' ? createLaneView(breakdownLane, wake) : createLaneView(barsLane, wake),
     crop: async canvases => Promise.all(canvases.map(canvas => createImageBitmap(canvas as OffscreenCanvas))),
     later: draw => requestAnimationFrame(draw),
@@ -104,8 +110,17 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' = 'ba
     viewport.remove();
   };
   try {
+    if (family === 'flow') registerFamilyProjection(tradeFlowProjection, 'flow');
     flushSync(() => root.render(<SharedSurfaceContext.Provider value={shared}>
-      {family === 'timeline' ? <FamilyHost adapter={timelineHostAdapter} declaration={diplomaticPactsProjection} view="default"
+      {family === 'flow' ? <FamilyHost adapter={flowHostAdapter} declaration={tradeFlowProjection} view="flow"
+        options={{}} identitySnapshot={flowIdentitySnapshot(source.id)}
+        label="Trade flows" subject="trade"
+        widget={{ id: 'flow', kind: 'trade-flows', configVersion: 1, title: 'Trade flows', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
+        runtime={runtime} active subscriptions={[{
+          name: 'main', source, branch: '1', offset: 0, query: { panel: 'trade-flow', branchId: '1' },
+          channel: 'panel', product: 'trade-flow',
+        }]} offset={0} pin={null} />
+        : family === 'timeline' ? <FamilyHost adapter={timelineHostAdapter} declaration={diplomaticPactsProjection} view="default"
         options={{ surface: '#16181d', countryTag: 'GER', kinds: null, showEnded: true, firstHour: 92 }}
         label="Diplomatic agreements" subject="diplomacy"
         widget={{ id: 'timeline', kind: 'diplomatic-pacts', configVersion: 1, title: 'Diplomatic agreements', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
@@ -155,6 +170,10 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' = 'ba
         })),
       } satisfies DiplomacyPactsReply, clock.getSnapshot().seekSequence, read!.route),
     });
+    const sendFlow = (hour: number, value: number) => port!.postMessage({
+      kind: 'panels',
+      bytes: datedPanel(read!.id, hour, flowReply(value), clock.getSnapshot().seekSequence, read!.route),
+    });
     const sendBreakdown = (hour: number, lead: number) => {
       const amount = (value: number) => ({ numerator: String(value), denominator: '1' });
       const data: EquipmentLossesReply = {
@@ -194,7 +213,7 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' = 'ba
       const anchor = clock.composedAt();
       return (offset: number, publish = true) => { now = anchor + offset; if (publish) frames.tick(now); };
     };
-    return { send, sendTimeline, sendBreakdown, initial, play, view, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close };
+    return { send, sendTimeline, sendFlow, sendBreakdown, initial, play, view, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close };
   } catch (error) {
     close();
     throw error;
@@ -385,9 +404,55 @@ async function checkTimelineHoverReplacement() {
   }
 }
 
+let hoverFlow: HostedMotion | null = null;
+
+async function mountHostedFlowHover() {
+  const flow = await mountHostedMotion('flow');
+  try {
+    flow.sendFlow(100, 30);
+    if (!await until(() => flow.sharedActive() && flow.view()?.through === 100 && !!flow.view()?.fields?.nav)) {
+      throw new Error('Initial flow did not install');
+    }
+    const output = flow.view()!;
+    const nav = output.fields!.nav as readonly (readonly unknown[])[];
+    const [, , , , , , top, height] = nav.find(([key]) => key === 'node:left:s2')!;
+    const box = flow.canvas().getBoundingClientRect();
+    hoverFlow = flow;
+    return { x: box.left + 32 * box.width / output.viewport!.width, y: box.top + (Number(top) + Number(height) / 2) * box.height / output.viewport!.height };
+  } catch (error) {
+    flow.close();
+    throw error;
+  }
+}
+
+async function checkHostedFlowHover() {
+  const flow = hoverFlow!;
+  const shown = () => tooltipStore.get()?.content.rows.find(row => row.label === 'Total')?.value;
+  try {
+    if (!await until(() => shown() === '30 per day')) throw new Error('The initial flow tooltip did not show 30 per day');
+    const tick = flow.play();
+    flow.sendFlow(101, 90);
+    flow.labels.clear();
+    if (!await until(() => {
+      tick(500);
+      return flow.labels.has('30') && flow.view()?.through === 100 && shown() === '30 per day';
+    })) throw new Error('Flow playback did not keep the recorded tooltip');
+    const during = shown();
+    if (!await until(() => {
+      tick(1000);
+      return flow.view()?.through === 101 && shown() === '90 per day';
+    })) throw new Error('The next flow tooltip did not install');
+    return { during, after: shown() };
+  } finally {
+    hoverFlow = null;
+    flow.close();
+  }
+}
+
 Object.assign(window, {
   checkHostedRefusal, mountHostedHover, checkHostedHover, mountHostedTimelineHover, checkHostedTimelineHover,
   checkTimelineHoverAcrossReadings, pauseTimelineHoverReplacement, checkTimelineHoverReplacement,
+  mountHostedFlowHover, checkHostedFlowHover,
 });
 
 

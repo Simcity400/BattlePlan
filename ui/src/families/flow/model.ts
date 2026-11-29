@@ -1,7 +1,7 @@
 import { auditCell, auditRow, type FamilyAuditRow } from '../auditRow.ts';
 import { barsLabelAudit } from '../bars/model.ts';
 import type { Value } from '../value.ts';
-import type { ArtResult, BoundedReadView, MirrorModel, MirrorRow } from '../contract.ts';
+import type { ArtResult, FamilyProjection, MirrorModel, MirrorRow } from '../contract.ts';
 import type { FamilyNavTuple } from '../host/keyboard.ts';
 import type { FamilyTooltipPayload } from '../host/tooltips.ts';
 import type { FlowLayout } from './painter.ts';
@@ -35,6 +35,7 @@ export interface FlowPartKey {
 
 export interface FlowNode {
   readonly key: string;
+  readonly holder?: string;
   readonly side: FlowSide;
   readonly label: Value<string>;
   readonly placeholder?: string;
@@ -80,6 +81,7 @@ export interface FlowModel {
   readonly rightHeader?: string;
   readonly unitNote?: string;
   readonly notRecordedKey?: boolean;
+  readonly incomplete?: boolean;
   readonly summaryText?: string | null;
   readonly notes?: readonly string[];
   readonly warnings?: readonly string[];
@@ -89,11 +91,8 @@ export interface FlowModel {
   readonly refused?: string;
 }
 
-export interface FlowProjection<TOptions = FlowProjectionOptions> {
+export interface FlowProjection<TOptions = FlowProjectionOptions> extends FamilyProjection<FlowModel, TOptions> {
   readonly family: 'flow';
-  readonly kind: string;
-  project(readView: BoundedReadView, options: TOptions): FlowModel;
-  nextChange?(readView: BoundedReadView, options: TOptions): number;
 }
 
 export function flowNodes(model: FlowModel): readonly FlowNode[] {

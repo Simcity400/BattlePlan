@@ -26,6 +26,7 @@ const exactAmountFormat = (decimals: number): ValueFormat => ({ decimals });
 export const tradeFlowProjection: FlowProjection = {
   family: 'flow',
   kind: 'trade-flows',
+  playback: () => true,
   project: (readView, options) => projectCountryFlow(readView, {
     leftHeader: 'Imports from',
     rightHeader: 'Exports to',
