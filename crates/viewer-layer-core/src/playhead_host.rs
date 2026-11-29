@@ -1952,9 +1952,14 @@ impl<P: PlaybackProducts> MapSide<P> {
             })
             .collect();
         let overlay = self.overlay.as_deref().map_or_else(String::new, |overlay| format!("the overlay stands at {:?}, missing {:?}, {}; ", overlay.hour(), overlay.missed(), overlay.loading().join("; ")));
+        let products: Vec<_> = self.layers.iter().enumerate().filter_map(|(at, layer)| {
+            (self.ready[at] && self.reads[at].is_ok() && !layer.made_at(head)).then(|| {
+                (layer.name(), layer.published(), self.mirrors.as_deref().is_some_and(|mirrors| layer.rows_reach(head, mirrors)))
+            })
+        }).collect();
         let (report, _, counters) = self.entry.playhead.held();
         format!(
-            "Hour {head} was not reached by the map's layers in a minute: {overlay}applied {:?}, newest decoded {:?}, composing {}, not composed {waiting:?}, steps held here {}, ring steps {}, fetches queued {}, jobs running {}, preparing {}, {counters:?}",
+            "Hour {head} was not reached by the map's layers in a minute: {overlay}applied {:?}, newest decoded {:?}, composing {}, not composed {waiting:?}, outstanding products (layer, publication, rows reach) {products:?}, steps held here {}, ring steps {}, fetches queued {}, jobs running {}, preparing {}, {counters:?}",
             self.applied,
             self.entry.playhead.newest(),
             self.composing,
