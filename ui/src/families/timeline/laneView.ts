@@ -4,7 +4,7 @@ import type { ArtResult, BoundedReadView, FamilyTheme, MirrorModel } from '../co
 import type { FamilyNavTuple } from '../host/keyboard.ts';
 import type { FamilyTooltipPayload } from '../host/tooltips.ts';
 import { sameFieldValue, type LaneBinding, type LaneFamily, type LaneFrame } from '../laneRuntime.ts';
-import type { MotionSampleDiagnostic } from '../motion.ts';
+import { interpolatePosition, type MotionSampleDiagnostic } from '../motion.ts';
 import { frameTimeline, hourToX, hoursPerPixel, placeTimeline, visibleRange, type TimelineLayout, type TimelinePlacement } from './layout.ts';
 import { paintedSpans, resolutionFor, type PaintedSpan, type TimelineResolution } from './resolution.ts';
 import { decodeTimelineHit, deriveTimelineAudit, encodeTimelineHit, laneByKey, sameTimelineHit, spanAt, type TimelineHit, type TimelineLane, type TimelineModel, type TimelineProjection, type TimelineSpan } from './model.ts';
@@ -184,10 +184,6 @@ function modelPair(first: TimelineModel, second: TimelineModel): MotionSampleDia
   return result;
 }
 
-function blend(first: number, second: number, fraction: number): number {
-  return first + (second - first) * fraction;
-}
-
 type TimelineFrame = LaneFrame<FamilyTimelineBinding, TimelineModel, TimelineFrameLayout>;
 
 function movingTimeline(frame: TimelineFrame, next: TimelineModel, fraction: number, nextLayout: () => TimelineFrameLayout, diagnostic?: MotionSampleDiagnostic): TimelineFrame | false | null {
@@ -203,7 +199,7 @@ function movingTimeline(frame: TimelineFrame, next: TimelineModel, fraction: num
     || frame.model.unobserved.some(gap => gap.lastHour >= frame.model.hour && gap.firstHour <= lastHour)) return null;
   const start = from.frame;
   const end = to.frame;
-  const blendX = (x: number, nextX: number) => blend(x, nextX, fraction);
+  const blendX = (x: number, nextX: number) => interpolatePosition(x, nextX, fraction);
   const ticks = start.ticks!;
   const lastLabels = to.frame.axisLabels!;
   const firstLabels = start.axisLabels!;
