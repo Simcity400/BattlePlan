@@ -1,5 +1,5 @@
 import { ellipsise } from '../../charts/labels.ts';
-import { textWidth, type Canvas2D } from '../../charts/textWidth.ts';
+import { textWidth, textWidthRevision, type Canvas2D } from '../../charts/textWidth.ts';
 import {
   DATE_COLUMN_WIDTH,
   drawDateColumn,
@@ -138,10 +138,19 @@ function drawListRow(ctx: Canvas2D, row: CardListRow, top: number, height: numbe
     line(ctx, row.none, x, middleY, room, `400 12.5px ${theme.font}`, theme.muted);
     return;
   }
-  ctx.font = `400 12.5px ${theme.font}`;
-  const shown = fitItems(row.items, room, text => textWidth(ctx, text));
+  const font = `400 12.5px ${theme.font}`;
+  const revision = textWidthRevision();
+  let fitted = fittedLists.get(row);
+  if (fitted?.font !== font || fitted.room !== room || fitted.revision !== revision) {
+    ctx.font = font;
+    fitted = { font, room, revision, shown: fitItems(row.items, room, text => textWidth(ctx, text)) };
+    fittedLists.set(row, fitted);
+  }
+  const shown = fitted.shown;
   line(ctx, shown, x, middleY, room, `400 12.5px ${theme.font}`, theme.text);
 }
+
+const fittedLists = new WeakMap<CardListRow, { readonly font: string; readonly room: number; readonly revision: number; readonly shown: string }>();
 
 function fitItems(items: readonly string[], room: number, measure: (text: string) => number): string {
   const all = items.join(', ');

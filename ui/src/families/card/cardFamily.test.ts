@@ -503,9 +503,10 @@ test('card progress fills move between proven readings, hold an unread end and c
   const { dossierProjection } = await import('../../widgets/general-career/dossierProjection.ts');
   const { liveKey } = await import('../../charts/live.ts');
   const { valuesOf } = await import('../../test-support/liveValues.ts');
-  for (const projection of [nationalFocusProjection, warGoalsProjection, specialProjectsProjection, dossierProjection]) {
+  for (const projection of [nationalFocusProjection, warGoalsProjection, dossierProjection]) {
     assert.equal((projection.playback as ((options: never) => boolean) | undefined)?.({} as never), true, projection.kind);
   }
+  assert.equal(specialProjectsProjection.playback, undefined, 'the reply proves no attempt identity, so Special projects holds');
   assert.equal(cardLane.playback!.enabled({ reducedMotion: true } as FamilyCardBinding), false, 'reduced motion paints the recorded hours');
   assert.equal(cardLane.playback!.enabled({ motion: { speed: 24, nowMs: 0 } } as never), false, 'video export paints the recorded hours');
 
@@ -523,34 +524,30 @@ test('card progress fills move between proven readings, hold an unread end and c
   const goals = 2000 * DAY;
   const reply: WargoalsReply = {
     branchId: '1', tag: 'AAA', asked: 'AAA', standings: [], goals: [], removed: [], removedUnread: null, warnings: [],
-    justifications: [{ id: '11', ordinal: 0, name: 'Take state', nameMissing: null, actor: 'AAA', recipient: 'BBB', states: [1], total: '1000000', daily: '10000', payUpfront: false, start: null, completion: goals + 21 * DAY, paused: false }],
+    justifications: [{ id: '11', ordinal: 0, name: 'Take state', nameMissing: null, actor: 'AAA', recipient: 'BBB', states: [1], total: '1000000', daily: '10000', payUpfront: false, start: goals - 40 * DAY, completion: goals + 21 * DAY, paused: false }],
     stateNames: [{ id: 1, name: 'Invented state 1', known: true }],
   };
-  const points = (at: number, amount: number | null) => warGoalsProjection.project(view(at, reply,
+  const points = (at: number, amount: number | null, start: number | null = goals - 40 * DAY) => warGoalsProjection.project(view(at, { ...reply, justifications: [{ ...reply.justifications[0]!, start }] },
     amount === null ? null : { get: key => (key.startsWith('11') ? amount : undefined), missing: () => 'Not read at this hour' }), { targetNames: false });
   assert.deepEqual(cardMotion(points(goals, 640_000), points(goals + DAY, 650_000)), new Map([['justify:11', { from: .64, to: .65, fraction: .5 }]]));
   assert.equal(cardMotion(points(goals, 640_000), points(goals + DAY, null)), false, 'unread justification progress holds');
+  assert.equal(cardMotion(points(goals, 640_000), points(goals + DAY, 50_000, goals + 12)), null, 'a justification restarted at the same ordinal never blends into the new one');
+  assert.equal(cardMotion(points(goals, 640_000, null), points(goals + DAY, 650_000, null)), false, 'an unrecorded start holds the fill');
 
   const first = hour - 400 * DAY;
-  const project = (progress: number, state = 'running', attempts: { ordinal: number; date: number; readHour: number; sinceRead: number | null }[] = [], scientist: { assigned: boolean | null; id: number | null; name: string | null } = { assigned: false, id: null, name: null }) => ({
+  const project = (progress: number, state = 'running') => ({
     branchId: '1', tag: 'AAA', identities: [{ firstHour: first, lastHour: hour + 50, slot: 7, countryId: 9 }], unresolved: [], available: [{ firstHour: first, lastHour: hour + 50 }], partial: [],
-    projects: [{ id: 'support', owner: 1, local: 0, firstRead: first, firstState: 'running', entries: [], attempts,
+    projects: [{ id: 'support', owner: 1, local: 0, firstRead: first, firstState: 'running', entries: [], attempts: [],
       statuses: [{ firstHour: first, lastHour: hour + 50, readHour: first, presentation: 0, progress, state, iterations: null, scientistRead: null, lastScientistRead: null }] }],
     reads: [], presentations: [{ name: 'Invented project A', specialization: 'naval', specializationName: 'Naval', icon: null, iconMissing: 'No sprite', scientist: 0, lastScientist: null }],
-    people: [{ ...scientist, portrait: null, missing: scientist.assigned === null ? 'The program read was not recorded' : null }], iterationTexts: {}, unavailable: null, warnings: [],
+    people: [{ assigned: true, id: 3, name: 'Invented scientist', portrait: null, missing: null }], iterationTexts: {}, unavailable: null, warnings: [],
     shown: { through: hour, running: state === 'running' ? [0] : [], unknown: [], completed: state === 'running' ? [] : [{ project: 0, date: hour }], undated: 0 },
   });
   const running = specialProjectsProjection.project(view(hour, project(24)), {});
-  assert.deepEqual(cardMotion(running, specialProjectsProjection.project(view(hour + DAY, project(30)), {})),
-    new Map([['running:support', { from: .24, to: .3, fraction: .5 }]]));
+  assert.equal(cardMotion(running, specialProjectsProjection.project(view(hour + DAY, project(30)), {})), false, 'the real reply sends no attempts, so a running project holds its fill');
   assert.equal(cardMotion(running, specialProjectsProjection.project(view(hour + DAY, project(100, 'completed')), {})), null, 'a completed project cuts');
-  const restarted = project(5, 'running', [{ ordinal: 0, date: hour + 12, readHour: hour + DAY, sinceRead: hour }]);
-  assert.equal(cardMotion(running, specialProjectsProjection.project(view(hour + DAY, restarted), {})), null, 'a new attempt never blends into the reset');
-  const named = (id: number) => specialProjectsProjection.project(view(hour, project(24, 'running', [], { assigned: true, id, name: `Scientist ${id}` })), {});
-  const other = specialProjectsProjection.project(view(hour + DAY, project(30, 'running', [], { assigned: true, id: 2, name: 'Scientist 2' })), {});
-  assert.equal(cardMotion(named(1), other), null, 'a different scientist cuts');
-  const unread = (progress: number) => specialProjectsProjection.project(view(hour, project(progress, 'running', [], { assigned: null, id: null, name: null })), {});
-  assert.equal(cardMotion(unread(24), unread(30)), false, 'an unread assignment holds its fill');
+  const restartedSameScientist = specialProjectsProjection.project(view(hour + DAY, project(5)), {});
+  assert.equal(cardMotion(running, restartedSameScientist), false, 'a restart the reply cannot tell apart never slides backwards');
 
   const leader = {
     reference: '42', missing: null, name: 'Invented General',

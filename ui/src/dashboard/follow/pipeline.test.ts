@@ -220,7 +220,7 @@ test('the worker clock keeps the playback start across speed changes and replace
   } finally { env.clock.setPlaying(false); env.close(); }
 });
 
-test('a restarted stream keeps the playback start of a slide in progress and replaces it on a seek', t => {
+test('a restarted pipeline tells its new lanes the preserved playback start, and a seek replaces it', t => {
   let now = 1000;
   t.mock.method(performance, 'now', () => now);
   const clock = new PlaybackController(new FrameEngine({ request() {} }));
@@ -249,7 +249,7 @@ test('a restarted stream keeps the playback start of a slide in progress and rep
   const restarted = clocks.filter(({ lane }) => lane >= 2);
   assert.ok(restarted.length > 0, 'the new lanes are told the clock');
   for (const { clock: told } of restarted) {
-    assert.equal(told.startPosition, 100, 'the slide continues from the playback start, not the retry');
+    assert.equal(told.startPosition, 100, 'the new lanes receive the playback start from before the restart');
     assert.equal(told.anchorPosition, 100.5);
   }
   clock.seek(300);

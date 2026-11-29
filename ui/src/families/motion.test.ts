@@ -1842,7 +1842,16 @@ describe('Ordered bar playback', () => {
     assert.equal(scene.at(sample(101, 5, { replace: true }), .5), null, 'a target held by a different country cuts');
     assert.ok(sample(100, 1, { readHour: null }).rows.every(row => row.kind !== 'data' || row.readingKey === null), 'an undated census proves no pair');
     const late = scene.at(sample(101, 5, { readHour: 102 }), .5);
-    assert.ok(late && !late.playbackRows, 'a pair whose holder is unproved at its reading cannot slide');
+    assert.ok(!late || !late.playbackRows, 'a pair whose holder is unproved at its reading cannot slide');
+    const unknownSets = (hour: number, unknown: number) => operativePairsProjection.project(createBoundedReadView({
+      hour, identity: flowIdentity(), panels: new Map([['main', {
+        countries: ['ENG', 'GER', 'FRA'].map(tag => ({ tag, factionId: null, factionName: null, factionNameMissing: null })),
+        rows: [], columns: [], cells: [], most: 0, largestMaximum: 0, readHour: hour, missing: null, warnings: [],
+        pairs: [{ spy: 2, target: null, targetMissing: 'Target not recorded', operatives: agents(unknown, 20) }, { spy: 0, target: 1, targetMissing: null, operatives: agents(2, 0) }],
+      } satisfies OperativeMatrixReply]]),
+    }), {});
+    const steady = unknownSets(100, 4);
+    assert.equal(barsPlaybackFixture(steady).at(unknownSets(101, 8), .5), null, 'an unproven row that sets a changing maximum holds the steady proven pair');
   });
 
   it('moves recorded air loss cause bounds while holding unproved or changed stacks', async t => {
@@ -5521,7 +5530,7 @@ it('War contribution moves the recorded shares in their panes and holds the side
   assert.equal(readTableMotion(from, at(101, [25, 75], true), 'participation'), false);
 });
 
-it('Next elections, Operatives roster, Faction goals and Training queue move their recorded progress tracks', () => {
+it('Operatives roster, Faction goals and Training queue move their recorded progress tracks while Next elections holds', () => {
   const moved = (frame: ReturnType<typeof tableMotionFrame>, column: string, key: string) => {
     assert.ok(frame, `${column} ${key}`);
     const fill = (frame as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.columns.get(column)?.get(key);

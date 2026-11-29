@@ -64,6 +64,7 @@ function justificationRow(reply: WargoalsReply, readView: BoundedReadView, entry
   return {
     kind: 'item',
     key: `justify:${entry.id}`,
+    readingKey: entry.start === null ? null : JSON.stringify([entry.start, entry.total]),
     ...titled(readView, entry.recipient, kindOf(entry.name, entry.nameMissing), options).row,
     place: placeOf(reply, readView, entry.states, [], []),
     meter: { fraction },
