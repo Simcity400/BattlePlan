@@ -389,12 +389,14 @@ pub fn first_present(recording: &Recording, run: u32, table: TableId, keys: &[u1
         return Ok(Vec::new());
     }
     let mut found = Vec::with_capacity(pending.len());
-    crate::points::witnessed_points(recording, run, table, &[], None, Keys::These(keys), from, to, &mut |point| {
-        if point.covered && pending.remove(&point.key) {
-            found.push((point.key, point.hour));
+    let mut statuses = Vec::new();
+    crate::points::cells(recording, run, table, &[0], Keys::These(keys), from, to, Some(&mut statuses), &mut |hour, key, cells| {
+        if cells.is_some() && pending.remove(&key) {
+            found.push((key, hour));
         }
-        !pending.is_empty()
+        true
     })?;
+    status_reasons(recording, run, table, &statuses)?;
     Ok(found)
 }
 
