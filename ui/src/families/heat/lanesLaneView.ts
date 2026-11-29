@@ -196,8 +196,9 @@ export const heatLanesLane: LaneFamily<FamilyHeatLanesBinding, HeatLanesModel, H
     if (hit.kind === 'remove' || hit.kind === 'grip') return regionHitKey(hit.kind, model.rows[hit.rowIndex]!.id);
     const row = model.rows[hit.rowIndex]!;
     const hour = hit.kind === 'lane' ? hit.hour : null;
-    const readingHour = hour === null ? model.hour : inspectedReading(model, hit.rowIndex, hour)?.hour ?? hour;
-    return `lane:${laneInspectKey(hit.rowIndex, hour, row.id, readingHour)}`;
+    const reading = hour === null ? null : inspectedReading(model, hit.rowIndex, hour);
+    const missing = reading?.missingReason === undefined ? '' : `!${encodeURIComponent(reading.missingReason)}`;
+    return `lane:${laneInspectKey(hit.rowIndex, hour, row.id, hour === null ? model.hour : `${reading?.hour ?? 'undated'}${missing}`)}`;
   },
   tooltip(frame, key, focus) {
     const { model } = frame;

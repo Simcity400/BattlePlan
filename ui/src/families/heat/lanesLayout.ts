@@ -428,7 +428,7 @@ export function hitHeatLanes(
     }
     const hour = laneXToHour(x, layout.firstHour, layout.lastHour, layout.plotLeft, layout.plotWidth);
     const terminal = laneSpans(layout, rows[rowIndex]!.runs).at(-1);
-    if (terminal && terminal.width > 0 && x >= terminal.x && x <= terminal.x + terminal.width) {
+    if (terminal && terminal.width > 0 && x >= terminal.x && x < terminal.x + terminal.width) {
       return { kind: 'lane', rowIndex, hour: hourInSpan(hour, terminal) };
     }
     return hour > layout.displayedHour ? null : { kind: 'lane', rowIndex, hour };

@@ -3269,6 +3269,24 @@ describe('heat-lanes playback', () => {
     assert.equal(newHit, oldHit);
   });
 
+  it('gives a reading that became missing its own hover key, and the hour after a finished run its own hit', () => {
+    const recorded = model(100, [blue]);
+    const row = recorded.rows[0]!;
+    const unread: HeatLanesModel = { ...recorded, inspect: () => ({ title: row.label, missingReason: 'Region not read' }) };
+    const { layout } = heatLaneSample(recorded, recorded).frame;
+    const point = [heatLanesHourX(layout, 100) + 1, layout.plotTop + layout.rowHeight / 2] as const;
+    const [before, after] = [recorded, unread].map(at => heatLanesLane.hit(heatLaneSample(at, at).frame, point));
+    assert.equal(before, 'lane:#0@100:100|lane-0');
+    assert.equal(after, 'lane:#0@100:undated!Region%20not%20read|lane-0');
+    assert.equal(heatLanesLane.playback!.sameHit?.(before!, after!), false);
+
+    const ended: HeatLanesModel = { ...recorded, rows: [{ ...row, runs: [{ firstHour: 96, lastHour: 99, readHour: 99, cell: blue }] }] };
+    const frame = heatLaneSample(ended, ended).frame;
+    const start = heatLanesHourX(frame.layout, 100);
+    assert.equal(laneSpans(frame.layout, ended.rows[0]!.runs).at(-1)!.x + laneSpans(frame.layout, ended.rows[0]!.runs).at(-1)!.width, start);
+    assert.match(heatLanesLane.hit(frame, [start, point[1]])!, /^lane:#0@100:/);
+  });
+
   it('cuts on gaps, unavailable readings, and changes to lane identity or plot layout', () => {
     const first = model(100, [blue, red]);
     const next = model(101, [blue, red]);
