@@ -174,8 +174,10 @@ fn the_window_is_ready_at_the_hosts_first_picture_and_loads_after_a_seek() {
     whole_at(&mut viewer, 2);
     let state = viewer.map_state(&target(2, false));
     assert_eq!((state.loading, state.hour, state.branch_id.as_deref()), (false, Some(2), Some("1")), "{state:?}");
+    viewer.perspective.country = viewer_foundation::perspective::Country::Tag("FRA".into());
+    assert!(viewer.load_complete(false, true), "on the frame of the country change the previously asked picture can finish loading");
     viewer.complete_first_picture(&mut playback);
-    assert!(!bootstrap.is_alive(), "the first complete picture takes over from the bootstrap");
+    assert!(!bootstrap.is_alive(), "the first complete picture releases the bootstrap before the same frame's country ask");
     gate.store(false, Ordering::Release);
     viewer.anchor_playback(at(8), false, 0.0, true, None, Instant::now(), LAST);
     frames_at(map(&mut viewer), 8, |side| !side.composing() && side.applied() == Some(8));
@@ -189,6 +191,48 @@ fn the_window_is_ready_at_the_hosts_first_picture_and_loads_after_a_seek() {
     whole_at(&mut viewer, 8);
     let state = viewer.map_state(&target(8, false));
     assert_eq!((state.loading, state.hour), (false, Some(8)), "{state:?}");
+}
+
+#[test]
+fn the_embedded_seek_is_reported_with_unsettled_layers_after_the_first_whole_picture() {
+    let (side, gate) = side("embedded seek stamp");
+    let mut viewer = viewer(side, 2);
+    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    map(&mut viewer).anchor(2, false, 0.0, true);
+    shown(map(&mut viewer), 2);
+    drawn(&mut viewer);
+    whole_at(&mut viewer, 2);
+    viewer.drawn_at = Some(1.0);
+    assert_eq!(viewer.drawn_stamp(), None);
+    viewer.complete_first_picture(&mut playback);
+    assert_eq!(viewer.drawn_stamp(), Some((BRANCH, 2, 1.0)));
+
+    gate.store(false, Ordering::Release);
+    viewer.anchor_playback(at(8), false, 0.0, true, None, viewer.last_step, LAST);
+    frames_at(map(&mut viewer), 8, |side| !side.composing() && side.applied() == Some(8));
+    assert_eq!(viewer.layers_on_screen(), Some((BRANCH, 2)));
+    viewer.rendered = viewer.playhead;
+    viewer.drawn_at = Some(2.0);
+    assert!(!viewer.presentation_ready(at(8), false));
+    assert_eq!(viewer.drawn_stamp(), Some((BRANCH, 8, 2.0)), "the embedded report can acknowledge hour 8 before the layers catch up");
+}
+
+#[test]
+fn a_playing_dashboard_request_at_the_last_hour_accepts_the_previous_hours_picture() {
+    let (side, _) = side("playing at end");
+    let mut viewer = viewer(side, LAST - 1);
+    map(&mut viewer).anchor(LAST - 1, false, 0.0, true);
+    shown(map(&mut viewer), LAST - 1);
+    drawn(&mut viewer);
+    whole_at(&mut viewer, LAST - 1);
+    viewer.playing = true;
+    viewer.speed = 1.0;
+    viewer.tick_playhead(1.0, LAST);
+    assert_eq!(viewer.playhead, Some(at(LAST)));
+    assert!(!viewer.playing);
+    assert!(viewer.presentation_ready(at(LAST), true));
+    assert!(!viewer.presentation_ready(at(LAST), false));
+    assert!(!viewer.map_state(&target(LAST, true)).loading);
 }
 
 #[test]
@@ -281,6 +325,8 @@ fn the_load_ends_only_once_the_picture_asked_for_is_whole() {
     shown(map(&mut viewer), 8);
     drawn(&mut viewer);
     assert!(viewer.load_complete(false, true), "every part shows hour 8");
+    map(&mut viewer).ask(View { camera_height: 4.0, ..View::default() }, crate::playhead_host::Head::Clock, None, None);
+    assert!(viewer.load_complete(false, true), "a camera-only ask does not invalidate the drawn picture");
     assert!(!viewer.load_complete(true, true) && !viewer.load_complete(false, false), "art decoding, or an overlay laid out before it, holds the load");
 }
 

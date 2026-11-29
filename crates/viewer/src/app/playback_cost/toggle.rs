@@ -149,7 +149,7 @@ fn layers_alone(viewer: &Viewer, drawn: Option<&[Choice]>, target: &[Choice]) ->
     drawn.is_some_and(|mods| ids(mods) == ids(target))
         && viewer.drew_frame
         && viewer.playhead.zip(viewer.playhead_map.as_ref()).is_some_and(|(head, side)| {
-            side.on_screen().is_some_and(|on| super::super::layers_show(&on, head.hour, false))
+            side.on_screen().is_some_and(|on| on.layers_show_at(head.hour, false))
         })
 }
 
