@@ -200,11 +200,121 @@ fn repeated_breakdown_answers_reuse_the_held_index_without_rereading_storage() {
     assert_eq!(later.breakdown.total.state, BreakdownState::Known);
     assert_eq!(later.breakdown.total.amount, Some(BreakdownAmount { numerator: "6".into(), denominator: "1".into() }));
     assert_eq!(later.through, 110);
-
-    let query = dashboard_base::queries::query(&source, 1).unwrap();
-    let facts = super::facts(&source, &query, &Country::Slot(7), &load, &cancel).unwrap();
-    assert!(facts.lines.is_empty(), "exact building spending needs no project detail");
 }
+
+#[test]
+fn damaged_project_detail_is_checked_only_for_a_country_that_reads_it() {
+    use super::{ConstructionBreakdown, ConstructionBreakdownParams};
+    use dashboard_base::{
+        Source, SourceKey,
+        products::{Country, LoadContext, Product},
+        test_fixtures::{CAMPAIGN, records, source},
+    };
+    use replay::campaign::Replay;
+    use replay_columnar::unit::restore::column_stream;
+    use replay_data::rows::{
+        BuildingConstructionRow, ConstructionCompletion, ConstructionLineEndRow, ConstructionLineOutputRow, CountryLinkRow,
+        CountryRow, Recorded, TableId, TableRows,
+    };
+    use replay_frame::frame::TableView;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let frames = (100..=104)
+        .map(|hour| {
+            let mut frame = source(1, hour, Some(1));
+            frame.tables[TableId::Countries.index()] = TableView::Complete(TableRows::Countries(vec![
+                CountryRow { id: 9001, canonical_slot: 7, tag: b"GER".to_vec(), ..Default::default() },
+                CountryRow { id: 9002, canonical_slot: 8, tag: b"FRA".to_vec(), ..Default::default() },
+            ])).into();
+            frame.tables[TableId::CountryLinks.index()] = TableView::Complete(TableRows::CountryLinks(vec![
+                CountryLinkRow { id: 9001, canonical_slot: 7 },
+                CountryLinkRow { id: 9002, canonical_slot: 8 },
+            ])).into();
+            let buildings = if hour < 102 {
+                vec![BuildingConstructionRow {
+                    id: 1, country: 9001, building_type: 7, target_state: 12, target_location: 12,
+                    cost: 300_000, created_hour: 100, amount: 1, ..Default::default()
+                }]
+            } else {
+                Vec::new()
+            };
+            let outputs = if hour <= 102 {
+                vec![ConstructionLineOutputRow {
+                    line: 1, since_hour: 100, construction_raw: i64::from(hour - 99) * 100_000, exact: true,
+                    observed_since_creation: true, ended: hour == 102,
+                    completion: Recorded::Value((hour == 102).then_some(ConstructionCompletion { hour, cancelled: false })),
+                    country: Recorded::Value(Some(9001)), building_type: Recorded::Value(Some(7)),
+                    target_state: Recorded::Value(Some(12)), ..Default::default()
+                }]
+            } else {
+                Vec::new()
+            };
+            frame.tables[TableId::BuildingConstruction.index()] = TableView::Complete(TableRows::BuildingConstruction(buildings)).into();
+            frame.tables[TableId::RailwayConstruction.index()] = TableView::Complete(TableRows::RailwayConstruction(Vec::new())).into();
+            frame.tables[TableId::Provinces.index()] = TableView::Complete(TableRows::Provinces(Vec::new())).into();
+            frame.tables[TableId::StateBuildings.index()] = TableView::Complete(TableRows::StateBuildings(Vec::new())).into();
+            frame.tables[TableId::ProvinceBuildings.index()] = TableView::Complete(TableRows::ProvinceBuildings(Vec::new())).into();
+            frame.tables[TableId::ConstructionLineOutput.index()] = TableView::Complete(TableRows::ConstructionLineOutput(outputs)).into();
+            for table in [TableId::Countries, TableId::CountryLinks, TableId::BuildingConstruction, TableId::RailwayConstruction,
+                TableId::Provinces, TableId::StateBuildings, TableId::ProvinceBuildings, TableId::ConstructionLineOutput] {
+                frame.metrics.table_ns[table.index()] = 1;
+            }
+            frame
+        })
+        .collect();
+    let replay = Replay::from_records(recorder_derive::writers(), CAMPAIGN.into(), &[records(1, frames)]).unwrap();
+    let recorded = replay.recording();
+    let (mut closed, mut finished_building) = (false, false);
+    replay_lanes::lanes::at_each(recorded, 0, TableId::ConstructionLineEnds, None, &[(102, ConstructionLineEndRow::key_of(102, 1))], &mut |_, _, row| {
+        closed = row.is_some();
+        Ok(())
+    }).unwrap();
+    replay_lanes::lanes::at_each(recorded, 0, TableId::ConstructionProjects, None, &[(102, 1)], &mut |_, _, row| {
+        finished_building = row.is_some_and(|(view, slot)| {
+            view.number(super::super::col::END, slot) == Some(i64::from(replay_data::rows::ConstructionProjectRow::FINISHED))
+                && view.number(super::super::col::OUTPUT_ALONE, slot) == Some(0)
+        });
+        Ok(())
+    }).unwrap();
+    assert!(closed && finished_building, "the census-owned building has a valid line-end summary");
+    let cancel = AtomicBool::new(false);
+    let open = |replay: Replay| {
+        Source::from_replay(
+            SourceKey { source_id: "construction-breakdown-damaged".into(), revision: "1".into() },
+            "synthetic.battleplan".into(),
+            Arc::new(replay.into_timelines(&Default::default()).unwrap()),
+            &cancel,
+        ).unwrap()
+    };
+    let ask = |source: &Source, slot| {
+        ConstructionBreakdown::load(
+            source,
+            &ConstructionBreakdownParams { branch_id: "1".into(), country: Country::Slot(slot), hour: 103 },
+            &LoadContext { content: None },
+            &cancel,
+        )
+    };
+    let clean = open(Replay::open(replay.bytes().to_vec()).unwrap());
+    let owner = ask(&clean, 7).unwrap();
+    assert_eq!(owner.breakdown.total.state, BreakdownState::Known);
+    assert!(owner.breakdown.total.amount.is_some());
+    let other = ask(&clean, 8).unwrap();
+
+    let project = recorded.table_entry(0, 0, TableId::ConstructionProjects.index()).unwrap();
+    let restore = project.unit.first.as_ref().unwrap();
+    for column in [super::super::col::COUNTRY, super::super::col::CONSTRUCTION_RAW] {
+        let (_, chunks) = restore.streams.iter().find(|(stream, _)| *stream == column_stream(column)).unwrap();
+        let chunk = &chunks[0].frame;
+        let mut bytes = replay.bytes().to_vec();
+        bytes[(chunk.offset + u64::from(chunk.stored) / 2) as usize] ^= 0x40;
+        let damaged = open(Replay::open(bytes).unwrap());
+
+        assert_eq!(ask(&damaged, 8).unwrap(), other, "country without projects must not read damaged column {column}");
+        let error = ask(&damaged, 7).unwrap_err();
+        assert!(error.to_string().contains("ConstructionProjects"), "owning country must report damaged column {column}: {error}");
+    }
+}
+
 
 #[test]
 fn new_work_flag_is_not_backdated_to_earlier_repair_charges() {
