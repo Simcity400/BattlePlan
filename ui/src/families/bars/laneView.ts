@@ -5,7 +5,7 @@ import type { BarsPlaybackForm } from '../contract.ts';
 import type { LaneBinding, LaneFamily, LaneFrame } from '../laneRuntime.ts';
 import type { MotionSampleDiagnostic } from '../motion.ts';
 import { glideDurationForSpeed } from '../table/painter.ts';
-import { barsAuditWindow, barsRangeForBand, barsScrollHeight, layoutFamilyBars, twoSidedBarScale, twoSidedBarWidth, visibleBarsRange, type BarsLayout } from './layout.ts';
+import { barsAuditWindow, barsRangeForBand, barsScaleForMax, barsScrollHeight, layoutFamilyBars, twoSidedBarScale, twoSidedBarWidth, visibleBarsRange, type BarsLayout } from './layout.ts';
 import { assertBarsModelValid, barsLabelText, deriveBarsAudit, deriveBarsMirror, deriveBarsTooltip, formatBarsValueField, supportsBarsPlayback, type BarsDataRow, type BarsModel, type BarsValueField } from './model.ts';
 import { collectVisibleBarsIcons, drawFamilyBars, easeBarFraction, hitFamilyBars, netBarExtent, orderedBarGeometry, type BarsEasedRow, type BarsGlideOffset } from './painter.ts';
 import { barsPlaybackWindow, type PaintedBarsRow } from './playbackRows.ts';
@@ -26,6 +26,7 @@ export interface FamilyBarsBinding<TOptions = unknown> extends LaneBinding<TOpti
 type BarsFrame = LaneFrame<FamilyBarsBinding, BarsModel, BarsLayout> & {
   readonly playbackValues?: ReadonlyMap<string, BarsEasedRow>;
   readonly playbackRows?: readonly PaintedBarsRow[];
+  readonly recordedScaleMax?: number;
 };
 
 interface Glide {
@@ -295,9 +296,12 @@ function orderedMotion(current: BarsModel, next: BarsModel, indices: readonly nu
   const holdPlot = start.showReadout && endLayout.plotRight > start.plotRight;
   const endPlotLeft = holdPlot ? start.plotLeft : endLayout.plotLeft;
   const endPlotWidth = holdPlot ? start.plotWidth : endLayout.plotWidth;
-  const plotChanged = start.plotLeft !== endPlotLeft || start.plotWidth !== endPlotWidth || start.scaleMax !== endLayout.scaleMax;
+  const scaleChanged = start.scaleMax !== endLayout.scaleMax;
+  const plotChanged = start.plotLeft !== endPlotLeft || start.plotWidth !== endPlotWidth || scaleChanged;
   const rows = new Map<string, EasedExtent>();
   let orderCompatible = true;
+  let provenStartMax = 0;
+  let provenEndMax = 0;
   for (const [i, row] of current.rows.entries()) {
     const end = next.rows[indices[i]!]!;
     if (row.kind === 'section') continue;
@@ -317,6 +321,8 @@ function orderedMotion(current: BarsModel, next: BarsModel, indices: readonly nu
       }
       continue;
     }
+    provenStartMax = Math.max(provenStartMax, Math.abs(row.numeric), Math.abs(row.target?.numeric ?? 0));
+    provenEndMax = Math.max(provenEndMax, Math.abs(end.numeric), Math.abs(end.target?.numeric ?? 0));
     const to = orderedBarGeometry(endPlotWidth, end.numeric / endLayout.scaleMax, end.target && end.target.numeric / endLayout.scaleMax);
     const firstSegments = row.segments;
     const lastSegments = end.segments;
@@ -344,6 +350,9 @@ function orderedMotion(current: BarsModel, next: BarsModel, indices: readonly nu
       }));
     }
   }
+  if (scaleChanged && !orderCompatible
+    && (barsScaleForMax(current, start.showAxis, provenStartMax) !== start.scaleMax
+      || barsScaleForMax(next, endLayout.showAxis, provenEndMax) !== endLayout.scaleMax)) return null;
   const plot = plotChanged ? (fraction: number) => {
     const plotWidth = blend(start.plotWidth, endPlotWidth, fraction);
     const plotLeft = blend(start.plotLeft, endPlotLeft, fraction);
@@ -587,7 +596,8 @@ function barsMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLay
     if (extent) playbackValues.set(key, extent(fraction));
   }
   return playbackRows || playbackValues.size || pair.motion.plot
-    ? { ...frame, layout: pair.motion.plot?.(fraction) ?? layout, playbackValues, playbackRows, hitFollowsPaint: playbackRows ? true : undefined }
+    ? { ...frame, layout: pair.motion.plot?.(fraction) ?? layout, playbackValues, playbackRows,
+      recordedScaleMax: layout.scaleMax, hitFollowsPaint: playbackRows ? true : undefined }
     : false;
 }
 
@@ -599,6 +609,7 @@ export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
   },
   redraw: () => Infinity,
   playback: {
+    retainsGeometryOnBitmapLoad: true,
     enabled: binding => !binding.reducedMotion && !binding.motion,
     supports: supportsBarsPlayback,
     unavailable: model => model.emptyKind === 'unavailable',
@@ -626,6 +637,7 @@ export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
       glideDuration: glide.duration,
       glide: glide.offsets,
       playbackRows: frame.playbackRows,
+      recordedScaleMax: frame.recordedScaleMax,
       ...(values ? { easedValues: values } : {}),
       artCache: frame.art,
       inspectedKey: inspected(frame.inspect)?.key ?? null,

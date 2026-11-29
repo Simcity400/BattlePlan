@@ -180,20 +180,30 @@ async function checkRankedBarsPixels() {
     family: 'bars', kind, singleValueBars: () => true,
     project(view): BarsModel {
       const later = Number(view.panel('main')) > 100;
-      const values = [['Alpha', later ? 40 : 100], ['Beta', later ? 150 : 30]] as const;
-      const rows = values.map(([key, value], index) => ({
-        kind: 'data' as const, key, label: knownValue(key), color: index === 0 ? theme.blue : theme.red,
-        numeric: value, value: { value: knownValue(value) },
-      }));
-      return { form: 'ordered', hour: view.hour, scaleMax: 200, rows: later ? rows.reverse() : rows };
+      const row = (key: string, label: string, value: number, color = theme.blue) => ({
+        kind: 'data' as const, key, label: knownValue(label), color, numeric: value, value: { value: knownValue(value) },
+      });
+      const alpha = row('alpha', 'Alpha', later ? 40 : 100);
+      const beta = row('beta', 'Beta', later ? 150 : 30, theme.red);
+      const prefix = 'Expeditionary Battalion of the Republic of the Long Mountains';
+      const rows = [
+        row('visible', `${prefix} North`, 8),
+        ...(later ? [beta, alpha] : [alpha, beta]),
+        ...Array.from({ length: 7 }, (_, i) => row(`spare-${i}`, `Spare ${i}`, 4)),
+        row('overscan', `${prefix} South`, 3),
+      ];
+      return { form: 'ordered', hour: view.hour, scaleMax: 200, rowHeight: 24, rows };
     },
   }, 'main');
   const values = Array.from({ length: 25 }, (_, i) => i === 0 ? 30 : i === 24 ? 150 : undefined);
   const results = [];
   for (const dpr of [1, 1.25, 1.5, 2]) {
+    const namePixels = (scene: ReturnType<typeof rig>) =>
+      scene.pixels(Math.floor(12 * dpr), Math.floor(10 * dpr), Math.ceil(201 * dpr), Math.ceil(22 * dpr));
     const cold = rig(kind, dpr, values);
     await cold.request(112);
     const first = cold.pixels();
+    const firstName = namePixels(cold);
     await cold.request(124);
     const last = cold.pixels();
     const played = rig(kind, dpr, values);
@@ -219,8 +229,9 @@ async function checkRankedBarsPixels() {
       const restart = changedBytes(first, resumed.pixels());
       resumed.step(500);
       const fractional = changedBytes(firstFraction, resumed.pixels());
+      const name = changedBytes(firstName, namePixels(resumed));
       resumed.step(11500);
-      results.push({ dpr, reset, moved: changedBytes(first, midpoint), exact, still, restart, fractional,
+      results.push({ dpr, reset, moved: changedBytes(first, midpoint), exact, still, restart, fractional, name,
         arrival: changedBytes(last, resumed.pixels()) });
     }
   }

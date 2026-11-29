@@ -1573,6 +1573,55 @@ describe('Ordered bar playback', () => {
     assert.equal(moving.playbackValues?.get('1')?.orderedGeometry?.fill, orderedBarGeometry(layout.plotWidth, 60 / layout.scaleMax).fill);
   });
 
+  it('holds a proven Casualties bar when missing completeness changes its shared scale', () => {
+    const reading = (hour: number, taken: number, other = 50) => {
+      const reply: SeriesRankReply = {
+        branchId: '1', hour, from: hour, until: hour, refused: null,
+        measures: ['taken', 'partial'].map(name => ({ name, decimals: 0 })),
+        rows: [taken, other].map((amount, index) => {
+          const slot = index + 1;
+          return {
+            country: slot, slot,
+            readings: [amount, index ? 0 : null].map(value => ({
+              country: slot, hour, drop: null, missing: value === null ? 'Completeness not recorded' : null,
+              run: value === null ? null : { valueRaw: String(value), firstHour: hour, lastHour: hour, slot, countryId: slot + 1,
+                startsSegment: false, segmentFirstHour: 100, firstExact: true, lastExact: true },
+            })),
+          };
+        }),
+      };
+      return casualtiesRaceProjection.project(createBoundedReadView({
+        hour, panels: new Map([['rank', reply]]), identity: flowIdentity(),
+      }), { view: 'race', includeUnknown: false, group: false });
+    };
+    const scene = barsPlaybackFixture(reading(100, 100));
+    const successor = reading(101, 200);
+    assert.notEqual(scene.layoutOf(successor).scaleMax, scene.frame.layout.scaleMax);
+    assert.ok(!scene.at(successor, .5));
+    const stable = barsPlaybackFixture(reading(100, 200));
+    const moving = stable.at(reading(101, 200, 80), .5);
+    assert.ok(moving && moving.playbackValues?.get(countryKey(2))?.orderedGeometry);
+  });
+
+  it('moves the recorded ordered-axis ticks and clips those outside the fractional plot', () => {
+    const model = (hour: number, scaleMax: number): BarsModel => ({
+      form: 'ordered', hour, scaleMax, showAxis: true,
+      rows: [{ kind: 'data', key: 'a', label: knownValue('A'), numeric: 40, value: { value: knownValue(40) } }],
+    });
+    const scene = barsPlaybackFixture(model(100, 200));
+    const ticks = () => scene.operations().filter(op => op.op === 'fillText' && op.font === `500 11px ${TEST_THEME.font}`);
+    barsLane.paint(scene.ctx, scene.frame);
+    const cold = ticks();
+    const moving = scene.at(model(101, 50), .5);
+    assert.ok(moving);
+    barsLane.paint(scene.ctx, moving);
+    const shown = ticks().slice(cold.length);
+    const inside = cold.filter(op => Number(op.args[0]) <= moving.layout.scaleMax);
+    assert.ok(inside.length > 1 && inside.length < cold.length);
+    assert.deepEqual(shown.map(op => op.args[0]), inside.map(op => op.args[0]));
+    assert.ok(Number(shown[1]!.args[1]) > Number(cold[1]!.args[1]), 'a recorded tick moves with the transform');
+  });
+
   it('cuts Territory rank playback when a reused slot has a different recorded country ID', () => {
     const reading = (hour: number, germany: number, countryId: number) => {
       const counts = hour === 100 ? [[1, germany], [2, 50]] : [[2, 50], [1, germany]];

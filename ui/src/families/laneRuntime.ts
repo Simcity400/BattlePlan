@@ -113,6 +113,7 @@ export interface LaneFamily<TBinding extends LaneBinding, TModel, TLayout> {
   layoutHeld?(layout: TLayout): boolean;
   readonly playback?: {
     readonly layoutAtReadingHour?: true;
+    readonly retainsGeometryOnBitmapLoad?: true;
     sampleEveryHour?(form: BarsPlaybackForm): boolean;
     sameHit?(installed: string | null, painted: string | null): boolean;
     enabled(binding: TBinding): boolean;
@@ -501,7 +502,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
 ): LaneView {
   type VisualLayout = { basis: TLayout | null; layout: TLayout };
   type PlaybackVisual = { parts: ReturnType<typeof snapshotPictures>; dates: readonly number[]; start: number; from: number; until: number; model: TModel; projected: BoundedReadView; layouts?: Map<number, VisualLayout>; recorded?: RecordedLayout<TBinding, TModel, TLayout> };
-  const barsPlaybackVisuals = new WeakMap<Held<TBinding, TModel, TLayout>, { key: readonly unknown[]; cache: PlaybackVisual[] }>();
+  const retainedPlaybackVisuals = new WeakMap<Held<TBinding, TModel, TLayout>, { key: readonly unknown[]; cache: PlaybackVisual[] }>();
   const stateKey = `lane:${family.family}`;
   const isBinding = (value: unknown): value is TBinding => !!value && typeof value === 'object'
     && (value as { family?: unknown }).family === family.family
@@ -1091,17 +1092,17 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         const sampleEveryHour = animation.layoutAtReadingHour || animation.sampleEveryHour?.(form);
         const base = sceneSources(binding, projection.validateTail);
         const tiles = retainRecorded ? keep.tiles : new SceneTiles();
-        const barsPlayback = family.family === 'bars';
-        const projectionArtRevision = () => barsPlayback ? keep.art.failureVersion : keep.artRevision;
+        const retainsGeometryOnBitmapLoad = animation.retainsGeometryOnBitmapLoad;
+        const projectionArtRevision = () => retainsGeometryOnBitmapLoad ? keep.art.failureVersion : keep.artRevision;
         let artRevision = projectionArtRevision();
         let artContentRevision = keep.art.revision;
         let cache: PlaybackVisual[] = [];
-        if (barsPlayback) {
+        if (retainsGeometryOnBitmapLoad) {
           const key = [binding, projection, input.binding.generation, input.seek, input.owner, ...viewFit,
             keep.index, keep.artResolutions, artRevision, artContentRevision];
-          const held = barsPlaybackVisuals.get(keep);
+          const held = retainedPlaybackVisuals.get(keep);
           if (held && sameKey(held.key, key)) cache = held.cache;
-          else barsPlaybackVisuals.set(keep, { key, cache });
+          else retainedPlaybackVisuals.set(keep, { key, cache });
         }
         const layoutOf = (visual: PlaybackVisual, hour: number, basis: TLayout | null) => {
           if (visual.recorded) {

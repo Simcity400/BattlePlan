@@ -201,13 +201,14 @@ test('bars settle to the same pixels as a cold draw after worker playback', asyn
 test('the bars race restarts at the recorded picture on a mid-stretch seek or pause and resume', async () => {
   await withNativePage('ranked-bars-pixel-motion', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     const results = await page.evaluate<{
-      dpr: number; reset: string; moved: number; exact: number; still: number; restart: number; fractional: number; arrival: number;
+      dpr: number; reset: string; moved: number; exact: number; still: number; restart: number; fractional: number; name: number; arrival: number;
     }[]>('window.checkRankedBarsPixels()');
     assert.equal(results.length, 8);
     for (const result of results) {
       assert.ok(result.moved > 0, `DPR ${result.dpr}`);
       assert.deepEqual([result.exact, result.still, result.restart, result.fractional, result.arrival],
         [0, 0, 0, 0, 0], `${result.reset} at DPR ${result.dpr}`);
+      assert.equal(result.name, 0, `a colliding overscan name keeps the same visible abbreviation after ${result.reset} at DPR ${result.dpr}`);
     }
   });
 });
