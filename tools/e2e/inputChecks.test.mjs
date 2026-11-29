@@ -15,6 +15,7 @@ import {
   selectQuickCatalogueCards,
 } from './sweepHelpers.mjs';
 import { classifyWidgetSnapshot } from './verdicts.mjs';
+import { capturePlaybackWindow, SCORE_CLOCK } from './playbackScore.mjs';
 
 const source = readFileSync(new URL('./sweep.mjs', import.meta.url), 'utf8');
 
@@ -156,6 +157,26 @@ test('createOutcomeWatcher scans once on playing transition, stops polling, and 
   const result = watcher.end();
   assert.equal(result.a.outcome, 'error');
   assert.equal(result.b.outcome, 'content');
+});
+
+test('a failed final widget scan still disconnects playback observers', () => {
+  let failScan = false;
+  const article = { dataset: { widget: 'w' } };
+  const active = new Set();
+  const grid = { querySelectorAll: () => {
+    if (failScan) throw new Error('final scan failed');
+    return [article];
+  } };
+  const watcher = createOutcomeWatcher({
+    grid, isPlaying: () => true, classify: () => ({ outcome: 'loading' }),
+    observe: (target, _options, cb) => { active.add(cb); return () => active.delete(cb); },
+    requestFrame: cb => { active.add(cb); return cb; },
+    cancelFrame: cb => active.delete(cb),
+  });
+  assert.equal(active.size, 2);
+  failScan = true;
+  assert.throws(() => watcher.end(), /final scan failed/);
+  assert.equal(active.size, 0);
 });
 
 test('playback outcome watcher distinguishes recovered loading, persistent loading, held pictures and failure', () => {
@@ -317,29 +338,68 @@ test('browser widget classifier expression delegates directly to classifyWidgetS
   });
 });
 
-test('the final playback snapshot keeps a held picture and catches newly visible loading', async () => {
-  const windowEnd = '} else await sleep(PLAY_SECONDS * 1000);';
-  const first = source.indexOf(windowEnd) + windowEnd.length;
-  const snapshot = source.slice(first, source.indexOf('await pausePlayback()', first));
-  const finish = new Function(`return async (app, dashboardInventory, mergeWidgetOutcomes, widgets) => {
-    ${snapshot}
-    return widgets;
-  }`)();
+test('the score window takes boundary snapshots without running suite code during playback', async () => {
+  let at = 10, playing = false;
   const calls = [];
+  const check = label => {
+    assert.ok(at < 20 || at >= 8020, `suite callback during score: ${label}`);
+    calls.push([label, at, playing]);
+  };
   const app = { evaluate: async expr => {
-    calls.push(typeof expr === 'string' ? 'end watcher' : 'snapshot');
-    return typeof expr === 'string' ? { failed: { outcome: 'error', detail: 'original failure' } } : expr;
+    if (expr === 'snapshot') { check(expr); return { at, playing }; }
+    assert.match(expr, new RegExp(SCORE_CLOCK));
+    check('mark');
+    return at;
   } };
-  const inventory = playback => ['held', 'loading', 'failed'].map(id => ({
-    id, ...classifyWidgetSnapshot({ probeState: id === 'held' && playback ? 'content' : 'loading' }, playback),
-  }));
-  const widgets = ['held', 'loading', 'failed'].map(id => ({ id, outcome: 'content' }));
-  assert.deepEqual(await finish(app, inventory, mergeWidgetOutcomes, widgets), [
-    { id: 'held', outcome: 'content' },
-    { id: 'loading', outcome: 'error', detail: 'still loading' },
-    { id: 'failed', outcome: 'error', detail: 'original failure' },
+  const result = await capturePlaybackWindow('score', {
+    app, snapshot: 'snapshot', play: async () => { check('play'); playing = true; at = 20; },
+    wait: async () => { assert.equal(playing, true); at += 8000; },
+    pause: async () => { check('pause'); playing = false; },
+  });
+  assert.deepEqual(result, { before: { at: 10, playing: false }, anchor: 10, after: { at: 8020, playing: true } });
+  assert.deepEqual(calls, [['snapshot', 10, false], ['mark', 10, false], ['play', 10, false],
+    ['snapshot', 8020, true], ['pause', 8020, true]]);
+  assert.equal(playing, false);
+});
+
+test('the verdict window retains observed failures and fails on missing outcomes or teardown errors', async () => {
+  const ready = id => ({ id, visible: true, outcome: 'content' });
+  const initial = ['held', 'failed', 'recovered'].map(ready);
+  const final = [...initial, { ...ready('loading'), outcome: 'loading', detail: 'still loading' }];
+  const outcomes = {
+    held: { outcome: 'content' }, failed: { outcome: 'error', detail: 'original failure' },
+    recovered: { outcome: 'not-recorded', detail: 'not recorded', loading: { frames: 1 } },
+    loading: { outcome: 'loading' },
+  };
+  const drive = async (observed, expectedError) => {
+    const calls = [];
+    const pending = capturePlaybackWindow('verdict', {
+      app: { evaluate: async expr => {
+        calls.push(expr);
+        if (expr === 'snapshot') return final;
+        if (observed instanceof Error) throw observed;
+        return observed;
+      } },
+      snapshot: 'snapshot', play: async () => calls.push('play'),
+      wait: async () => { calls.push('watch'); return initial; }, pause: async () => calls.push('pause'),
+      unwatch: async () => { calls.push('unwatch'); return ['placeholder during play']; },
+    });
+    if (expectedError) await assert.rejects(pending, expectedError);
+    const result = expectedError ? null : await pending;
+    assert.deepEqual(calls, ['play', 'watch', 'snapshot', '__e2e.endWidgetOutcomes()', ...(expectedError ? [] : ['unwatch']), 'pause']);
+    return result;
+  };
+  const result = await drive(outcomes);
+  assert.deepEqual(result.widgets, [
+    ready('held'),
+    { ...ready('failed'), outcome: 'error', detail: 'original failure' },
+    { ...ready('recovered'), ...outcomes.recovered },
+    { ...ready('loading'), outcome: 'error', detail: 'still loading' },
   ]);
-  assert.deepEqual(calls, ['snapshot', 'end watcher'], 'the watcher covers the final snapshot');
+  assert.deepEqual(result.outcomeReasons, ['failed: original failure', 'recovered: showed loading during playback', 'loading: still loading']);
+  assert.deepEqual(result.placeholders, ['placeholder during play']);
+  await drive({}, /missing playback widget outcomes/);
+  await drive(new Error('final scan failed'), /final scan failed/);
 });
 
 test('playback unsettled probe ignores hidden screen-reader aria-busy mirrors while flagging visible loading widgets', () => {

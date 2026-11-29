@@ -223,6 +223,38 @@ test('probe distinguishes a held family picture from a visible loading overlay',
   assert.equal(loading.held, frame);
 });
 
+test('the playback verdict counts placeholders only while the clock is playing', () => {
+  const spinner = makeEl({ classes: ['spinner'] });
+  const root = makeEl({ children: [spinner] });
+  let playing = false;
+  const host = loadProbe({
+    querySelector: sel => playing && sel === 'button.header-play[aria-label="Pause"]' ? {} : null,
+    querySelectorAll: sel => root.querySelectorAll(sel),
+  });
+  host.probe.watch(true, true);
+  host.stepFrame(16);
+  host.stepFrame(16);
+  playing = true;
+  root.__children = [];
+  host.stepFrame(16);
+  playing = false;
+  root.__children = [spinner];
+  host.stepFrame(16);
+  assert.equal(host.probe.unwatch().ms, 0);
+
+  host.probe.watch(true, true);
+  playing = true;
+  host.stepFrame(16);
+  host.stepFrame(16);
+  root.__children = [];
+  host.stepFrame(16);
+  const result = host.probe.unwatch();
+  assert.equal(result.ms, 32);
+  assert.deepEqual([...result.where], ['spinner']);
+  assert.deepEqual([...result.still], []);
+  assert.equal(host.pendingRafs(), 0);
+});
+
 test('settlement waits for a transient global spinner and leaves a persistent one named at timeout', async () => {
   const spinner = makeEl({ tag: 'span', classes: ['spinner'] });
   const root = makeEl({ children: [spinner] });

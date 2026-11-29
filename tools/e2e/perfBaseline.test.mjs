@@ -59,6 +59,25 @@ test('history contains trend totals rather than per-frame logs or trace stacks',
   assert.equal('frames' in history, false);
   assert.equal(JSON.stringify(history).includes('not trend data'), false);
 });
+test('history labels whole-session playback separately from the native score window', () => {
+  const sessions = [
+    { name: 'quick playback score', playbackPass: 'score' },
+    { name: 'quick playback verdict', playbackPass: 'verdict' },
+    { name: 'historical', phases: ['playback'] },
+  ];
+  const records = sessions.flatMap(({ name }, i) =>
+    [1, 2, 3].map(main => ({ session: name.replaceAll(' ', '-'), t: 'frame', playing: true, main: main * (i + 1), dt: 20 })));
+  const score = { area: 'playback', playbackPass: 'score', session: 'quick-playback-score',
+    seconds: 1.4, presentation: { p95: 16.667 }, rendererCpuMsPerSecond: 120 };
+  const history = trend({ ...run, playbackMode: 'split', sessions: sessions.slice(0, 2) }, [score], records, []);
+  assert.deepEqual(history.sessions.map(s => s.playbackMethod), ['score', 'verdict']);
+  assert.deepEqual(history.sessions.map(s => s.wholeSessionPlayback.frameMs.p50), [2, 4]);
+  assert.equal(history.sessions.some(s => Object.hasOwn(s, 'playingFrameMs') || Object.hasOwn(s, 'playingIntervalMs')), false);
+  const { playbackPass, presentation, rendererCpuMsPerSecond, seconds } = history.interactions[0];
+  assert.deepEqual({ playbackPass, presentation, rendererCpuMsPerSecond, seconds },
+    { playbackPass: 'score', presentation: { p95: 16.667 }, rendererCpuMsPerSecond: 120, seconds: 1.4 });
+  assert.equal(trend({ ...run, sessions: sessions.slice(2) }, [], records, []).sessions[0].playbackMethod, 'combined');
+});
 test('trace processor time uses the renderer thread clock and stays missing when its coverage is incomplete', () => {
   const task = { ph: 'X', name: 'RunTask', ts: 10, dur: 2000, tdur: 500, tid: 1, pid: 1 };
   const events = [{ ph: 'M', name: 'thread_name', tid: 1, pid: 1, args: { name: 'CrRendererMain' } }, task,
@@ -112,7 +131,7 @@ test('the report makes transient placeholders informational, keeps their duratio
   t.after(() => rm(folder, { recursive: true }));
   const work = path.join(folder, 'work'), out = path.join(folder, 'run');
   await mkdir(work); await mkdir(out);
-  const metadata = { ...run, requested: ['controls'], sessions: [] };
+  const metadata = { ...run, requested: ['controls'] };
   await writeFile(path.join(out, 'run.json'), JSON.stringify(metadata));
   const result = { area: 'startup', item: 'open', label: 'open', session: 'test', pass: false, ms: 150, reasons: ['showed a loading placeholder for 123 ms (spinner)'],
     perf: { family: 'open recording', start: 100, settled: 200, complete: true, scenario: 's' }, placeholderMs: 123, placeholderAt: ['spinner'] };
@@ -144,10 +163,11 @@ test('the weak-profile report keeps the score clock and verdict placeholder fail
   const placeholder = 'showed a loading placeholder for 123 ms (Example)';
   const disturbed = { ...identity, area: 'playback-verdict', playbackPass: 'verdict', reasons: [placeholder], playbackReasons: [placeholder] };
   const sweep = { meta: { session: 'test', phases: ['playback'], pages: ['Example'], seeks: [], speeds: [1440] }, results: [score, disturbed], console: [] };
-  await writeFile(path.join(out, 'run.json'), JSON.stringify({ ...run, requested: ['playback'], playbackMode: 'split', sessions: [] }));
+  await writeFile(path.join(out, 'run.json'), JSON.stringify({ ...run, requested: ['playback'], playbackMode: 'split' }));
   await writeFile(path.join(out, 'sweep-test.json'), JSON.stringify(sweep));
-  const report = spawnSync(process.execPath, [new URL('./report.mjs', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'),
-    '--run', path.join(out, 'run.json'), '--sweeps', out, '--perf', out, '--out', out], { encoding: 'utf8' });
+  const args = [new URL('./report.mjs', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'),
+    '--run', path.join(out, 'run.json'), '--sweeps', out, '--perf', out, '--out', out];
+  const report = spawnSync(process.execPath, args, { encoding: 'utf8' });
   assert.equal(report.status, 1, report.stderr);
   const { sections } = JSON.parse(await readFile(path.join(out, 'e2e.json'), 'utf8'));
   const row = title => sections.find(section => section.title.startsWith(title)).rows[0];
@@ -157,4 +177,17 @@ test('the weak-profile report keeps the score clock and verdict placeholder fail
   assert.ok(row('Playback verdict pass').cells.at(-1).includes(placeholder));
   assert.equal(row('Dashboard playback at 1,440').pass, false);
   assert.ok(row('Dashboard playback at 1,440').cells.at(-1).includes(placeholder));
+  const diagnostic = { ...identity, area: 'playback', session: 'quick', playbackPass: 'combined', speed: 24, reasons: [] };
+  await writeFile(path.join(out, 'sweep-quick.json'), JSON.stringify({
+    ...sweep, meta: { ...sweep.meta, session: 'quick', speeds: [24] }, results: [diagnostic],
+  }));
+  await writeFile(path.join(out, 'run.json'), JSON.stringify({ ...run, requested: ['playback'], playbackMode: 'combined',
+    sessions: [{ name: 'quick', phases: ['playback'], emptied: [], kept: [], sweepExit: 0, appExit: 0 }] }));
+  const regraded = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  assert.equal(regraded.status, 1, regraded.stderr);
+  const reused = JSON.parse(await readFile(path.join(out, 'e2e.json'), 'utf8'));
+  assert.equal(reused.sections.some(section => section.title.startsWith('Weak-profile playback score')), false);
+  const verdictRows = reused.sections.find(section => section.title.startsWith('Playback verdict pass')).rows;
+  assert.equal(verdictRows.length, 1);
+  assert.equal(verdictRows[0].cells[1], 24);
 });

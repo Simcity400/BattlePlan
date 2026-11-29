@@ -315,10 +315,12 @@
   };
   let placeholderSince = null;
   let playbackWatch = false;
+  let playingOnly = false;
+  const playing = () => !!document.querySelector('button.header-play[aria-label="Pause"]');
   const placeholderEnd = at => { if (placeholderSince !== null) p.placeholders.ms += at - placeholderSince; placeholderSince = null; };
   const sampleFrame = () => {
     if (p.tracking || p.watching) {
-      const shown = placeholders(playbackWatch);
+      const shown = playingOnly && !playing() ? [] : placeholders(playbackWatch);
       placeholderEnd(p.frameStart);
       if (shown.length) {
         placeholderSince = p.frameStart;
@@ -421,14 +423,16 @@
       placeholderMs: (placeholderEnd(now), p.placeholders.ms), placeholderAt: [...p.placeholders.where], placeholderStill: [...new Set(placeholders().map(placeholderAt))],
       loafs: p.loafs.filter(l => l.dur >= 50 && l.start + l.dur >= p.t0).map(l => ({ dur: Math.round(l.dur), top: l.top })) };
   };
-  p.watch = (playback = false) => {
-    p.watching = true; playbackWatch = playback; placeholderSince = null; p.placeholders = { ms: 0, where: new Set() }; startLoop();
+  p.watch = (playback = false, onlyWhilePlaying = false) => {
+    p.watching = true; playbackWatch = playback; playingOnly = onlyWhilePlaying;
+    placeholderSince = null; p.placeholders = { ms: 0, where: new Set() }; startLoop();
   };
   p.unwatch = () => {
     placeholderEnd(performance.now());
     p.watching = false; stopLoopIfIdle();
-    const still = [...new Set(placeholders(playbackWatch).map(placeholderAt))];
+    const still = playingOnly && !playing() ? [] : [...new Set(placeholders(playbackWatch).map(placeholderAt))];
     playbackWatch = false;
+    playingOnly = false;
     return { ms: p.placeholders.ms, where: [...p.placeholders.where], still };
   };
   p.startFrames = () => { recordingFrames = true; startLoop(); };

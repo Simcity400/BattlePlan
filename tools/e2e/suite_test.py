@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import suite
@@ -703,8 +704,130 @@ class CountAcceptanceTests(unittest.TestCase):
                 copied = root / name / "work" / "profile" / "local" / "BattlePlan" / "captures" / fixture.name
                 self.assertEqual(copied.read_bytes(), fixture.read_bytes())
 
+    def test_weak_playback_uses_two_cold_app_sessions_and_requires_clean_shutdown(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in (suite.APP_EXE, "hoi4.exe", *suite.SHADER_COMPILER, "example.battleplan"):
+                (root / name).touch()
+            for label, options, exit_code, roles in [
+                ("named", ["--profile", "weak"], 0, ["verdict", "score"]),
+                ("explicit", ["--cores", "4", "--cpu-throttle", "4"], 0, ["verdict", "score"]),
+                ("diagnostic", ["--profile", "weak", "--diagnostic-playback"], 0, ["combined"]),
+                ("dirty-shutdown", ["--profile", "weak"], 1, ["verdict"]),
+            ]:
+                with self.subTest(label=label):
+                    out = root / label
+                    events = []
+                    cache = out / "work" / "profile" / "webview"
+
+                    def launch(_args, _work, name, env):
+                        self.assertFalse(cache.exists())
+                        events.append(("launch", name, env["BATTLEPLAN_PERF_LOG"]))
+                        cache.mkdir()
+                        pid = len(events)
+
+                        def close():
+                            events.append(("close", pid))
+                            return exit_code
+                        return SimpleNamespace(port=pid, desktop_name="test", info=SimpleNamespace(pid=pid),
+                                               running=lambda: False, usage=lambda: (0, 0), close=close)
+
+                    def drive(script, _log, *args, seconds):
+                        self.assertEqual(script, "sweep.mjs")
+                        flags = dict(zip(args[::2], args[1::2]))
+                        events.append(("drive", flags))
+                        return 0
+
+                    argv = ["run", "--app", str(root), "--game-dir", str(root), "--user-dir", str(root),
+                            "--state", str(root / "state"), "--fixture", str(root), "--out", str(out),
+                            "--tier", "quick", "--phases", "playback", "--stages", "copy,sweep", *options]
+                    with patch.object(suite, "launch", launch), patch.object(suite, "driver", drive), \
+                         patch.object(suite, "machine_load", return_value={}), patch.object(suite, "system_affinity_mask", return_value=0xFFFF):
+                        self.assertEqual(suite.main(argv), 0)
+                    self.assertEqual([event[0] for event in events], ["launch", "drive", "close"] * len(roles))
+                    flags = [event[1] for event in events if event[0] == "drive"]
+                    self.assertEqual([f["--playback-pass"] for f in flags], roles)
+                    self.assertTrue(all(f["--phases"] == "playback" and f["--cpu-throttle"] == 4 for f in flags))
+                    if len(roles) == 2:
+                        self.assertEqual([f["--playback-group"] for f in flags], ["quick", "quick"])
+                        self.assertNotEqual(flags[0]["--session"], flags[1]["--session"])
+                        self.assertNotEqual(flags[0]["--app-pid"], flags[1]["--app-pid"])
+                        self.assertNotEqual(events[0][2], events[3][2])
+                    if exit_code:
+                        sessions = json.loads((out / "run.json").read_text())["sessions"]
+                        self.assertIn("did not shut down cleanly", sessions[-1]["error"])
+
+    def test_report_only_keeps_missing_verdict_and_wrong_picture_failures(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for has_verdict in (False, True):
+                with self.subTest(has_verdict=has_verdict):
+                    out = root / str(has_verdict)
+                    work = out / "work"
+                    work.mkdir(parents=True)
+                    score = {"area": "playback", "playbackPass": "score", "playbackGroup": "quick", "session": "quick-playback-score",
+                             "item": "Heaviest/1440", "page": "Heaviest", "speed": 1440, "scroll": 0, "pass": True, "reasons": []}
+                    verdict = {**score, "area": "playback-verdict", "playbackPass": "verdict", "session": "quick-playback-verdict",
+                               "from": 0, "to": 1000, "seconds": 1, "complete": True, "pressureMerges": 0,
+                               "presented": [i * 1000 / 60 for i in range(61)],
+                               "widgets": [{"id": "w", "kind": "table", "title": "Fuel", "visible": True, "surfaces": ["table"]}],
+                               "audit": [{"widget": "w", "surface": "table", "placement": 1, "at": 500, "error": "wrong fuel row"}],
+                               "inputs": {"actions": [{"kind": kind, "notApplicable": "synthetic", "at": 1100}
+                                                      for kind in ("rewind", "scrub", "pin", "speed", "scroll", "pause")],
+                                          "to": 1500, "presented": []}}
+                    sessions = []
+                    for row in ([score, verdict] if has_verdict else [score]):
+                        slug = row["session"]
+                        sessions.append({"name": slug.replace("-", " "), "phases": ["playback"],
+                                         "playbackPass": row["playbackPass"], "sweepExit": 0, "appExit": 0,
+                                         "emptied": [], "kept": [], "seconds": 1})
+                        meta = {"session": slug, "pages": ["Heaviest"], "phases": ["playback"], "speeds": [1440], "seeks": [],
+                                "playbackPass": row["playbackPass"]}
+                        (out / f"sweep-{slug}.json").write_text(json.dumps({"meta": meta, "results": [row], "console": []}), encoding="utf-8")
+                    if has_verdict:
+                        log = [{"t": "tick", "at": at, "hour": hour, "speed": 1440, "playing": True}
+                               for at, hour in ((0, 0), (1000, 1440))]
+                        log.append({"t": "commit", "at": 0, "serial": 1, "widgets": ["w"],
+                                    "changes": [{"widget": "w", "source": "table", "hour": 10, "previousHour": 0,
+                                                 "before": ["a"], "after": ["b"], "verified": True}]})
+                        for at in verdict["presented"]:
+                            hour = int(at * 1.44)
+                            log.extend([{"t": "picture", "at": at, "widget": "w", "surface": "table", "renderer": "page",
+                                         "placement": 1, "hour": hour, "head": hour, "eligibleHour": hour},
+                                        {"t": "workerFrame", "at": at, "playing": True, "changed": 1, "workMs": 0.1},
+                                        {"t": "frame", "at": at, "playing": True, "pictures": 1, "main": 1, "dt": 16,
+                                         "commitSequence": 1, "commits": int(at == 0)}])
+                        (work / "perf-quick-playback-verdict.jsonl").write_text(
+                            "\n".join(json.dumps(row, separators=(",", ":")) for row in log), encoding="utf-8")
+                    metadata = {"tier": "quick", "playbackMode": "split", "requested": ["playback"], "sessions": sessions}
+                    recorded = json.dumps(metadata).encode()
+                    (out / "run.json").write_bytes(recorded)
+                    code = suite.main(["run", "--app", str(root), "--game-dir", str(root), "--fixture", str(root),
+                                       "--out", str(out), "--state", str(root / "state"), "--stages", "report"])
+                    self.assertTrue((out / "e2e.json").exists(), (out / "report.log").read_text(encoding="utf-8"))
+                    self.assertEqual(code, 1)
+                    self.assertEqual((out / "run.json").read_bytes(), recorded)
+                    report = json.loads((out / "e2e.json").read_text(encoding="utf-8"))
+                    self.assertFalse(report["passed"])
+                    title = "Dashboard playback at 1,440" if has_verdict else "Weak-profile playback score"
+                    failure = "exact-read target" if has_verdict else "missing playback verdict pass"
+                    rows = next(section["rows"] for section in report["sections"] if section["title"].startswith(title))
+                    self.assertTrue(any(not row["pass"] and failure in str(row["cells"]) for row in rows), rows)
+                    if has_verdict:
+                        dated = json.loads((out / "dated-playback.json").read_text(encoding="utf-8"))
+                        self.assertEqual(dated["reasons"], ["A widget missed its dated presentation or exact-read target"])
+                        self.assertFalse(dated["placements"][0]["exact"])
+                        sessions[0].update(error="playback score unmeasured", sweepExit=None, appExit=None)
+                        (out / "run.json").write_text(json.dumps(metadata), encoding="utf-8")
+                        self.assertEqual(suite.main(["run", "--app", str(root), "--game-dir", str(root), "--fixture", str(root),
+                                                     "--out", str(out), "--state", str(root / "state"), "--stages", "report"]), 1)
+                        reused = json.loads((out / "e2e.json").read_text(encoding="utf-8"))
+                        rows = next(section["rows"] for section in reused["sections"] if section["title"].startswith("Weak-profile playback score"))
+                        self.assertEqual(len(rows), 1)
+                        self.assertFalse(rows[0]["pass"])
+                        self.assertIn("missing playback score pass", rows[0]["cells"][-1])
+
     def test_selected_only_archive_and_atomic_replace(self):
-        from unittest.mock import patch
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             state, run = root / "state", root / "run"

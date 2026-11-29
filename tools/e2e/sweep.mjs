@@ -15,7 +15,7 @@ import { classifyWidgetSnapshot, pageShown } from './verdicts.mjs';
 import { buildWidgetClassifierExpr, catalogueItemKey, createOutcomeWatcher, describeUncleanCataloguePage, finishCatalogueCard, measureIdleCost, mergeWidgetOutcomes, restoreCountHour, runThrottled, selectQuickCatalogueCards } from './sweepHelpers.mjs';
 import { TRACE_MARKS, describeNodes, startTrace, summariseTrace, summaryNodes } from './trace.mjs';
 import { ReplyRecorder } from './replies.mjs';
-import { SCORE_CLOCK, SCORE_TRACE, scoreBoundaries, scoreTiming } from './playbackScore.mjs';
+import { capturePlaybackWindow, SCORE_TRACE, scoreBoundaries, scoreTiming } from './playbackScore.mjs';
 import { allWidgetPages, costPages, HEAVIEST, HEAVIEST_COUNT, SCREEN, SHELL_HEADER_HEIGHT, VIEWS, screenMetrics, tallViewportHeight } from './allWidgets.mjs';
 
 const flag = (name, fallback = null) => { const at = process.argv.indexOf(name); return at < 0 ? fallback : process.argv[at + 1]; };
@@ -56,8 +56,10 @@ const fixture = !costFixture && onlyPages?.some(name => Object.hasOwn(VIEWS, nam
 const pageOf = name => fixture && Object.hasOwn(VIEWS, name) ? VIEWS[name].page : name;
 const pagesAt = flag('--pages-at') === null ? null : Number(flag('--pages-at'));
 const recordReplies = flag('--record-replies');
-const diagnosticPlayback = process.argv.includes('--diagnostic-playback');
-const splitPlayback = process.argv.includes('--split-playback') && !diagnosticPlayback;
+const playbackPass = flag('--playback-pass', 'combined');
+const playbackGroup = flag('--playback-group');
+if (!['combined', 'score', 'verdict'].includes(playbackPass) || (playbackPass !== 'combined' && !playbackGroup))
+  throw new Error('a split playback pass needs its playback group');
 if (pagesAt !== null && !(pagesAt >= 0 && pagesAt <= 1)) throw new Error(`--pages-at takes a share of the timeline from 0 to 1, not ${flag('--pages-at')}`);
 export const SEEKS = [['early', 0.05], ['mid-war', 0.5], ['late', 0.95]];
 const SEEK_STEP = 0.004;
@@ -124,7 +126,7 @@ const readConfinement = () => app.evaluate(`({
   lanes: window.__perf?.lanes?.() ?? null,
   expectedLanes: Math.max(1, (navigator.hardwareConcurrency || 2) - 2),
 })`);
-const meta = { session, tier, requestedPages: onlyPages, cpuThrottle: rate, coresCount, confinement: null, started: started.toISOString(), port, phases, epoch: s.epoch, pages: [], viewport: null, cataloguePage: CATALOGUE_PAGE, speeds, seeks: SEEKS, pictureSeek: PICTURE_SEEK };
+const meta = { session, playbackPass, playbackGroup, tier, requestedPages: onlyPages, cpuThrottle: rate, coresCount, confinement: null, started: started.toISOString(), port, phases, epoch: s.epoch, pages: [], viewport: null, cataloguePage: CATALOGUE_PAGE, speeds, seeks: SEEKS, pictureSeek: PICTURE_SEEK };
 const save = async () => {
   meta.recipe = s.recipe;
   await replies?.take();
@@ -439,7 +441,10 @@ async function watchWidgetOutcomes({ waitForPlaying = false } = {}) {
       cancelFrame: id => cancelAnimationFrame(id),
       waitForPlaying: ${Boolean(waitForPlaying)},
     });
-    __e2e.endWidgetOutcomes = () => watcher.end();
+    __e2e.endWidgetOutcomes = () => {
+      delete __e2e.endWidgetOutcomes;
+      return watcher.end();
+    };
   })()`);
 }
 
@@ -473,6 +478,7 @@ const dashboardInventory = (tracking = false) => `(() => {
 
 const scoreSnapshot = `(() => {
   const at = performance.timeOrigin + performance.now();
+  const playing = !!document.querySelector('button.header-play[aria-label="Pause"]');
   const widgets = ${dashboardInventory(true)};
   const articles = new Map([...document.querySelectorAll('article.dash-widget')].map(article => [article.dataset.widget, article]));
   for (const widget of widgets) {
@@ -482,7 +488,7 @@ const scoreSnapshot = `(() => {
       id: node.dataset.placement, surface: node.dataset.surface, visible: __e2e.shownOnScreen(node),
     }));
   }
-  return { at, widgets, placeholders: __e2e.playbackPlaceholders() };
+  return { at, playing, widgets, placeholders: __e2e.playbackPlaceholders() };
 })()`;
 
 async function scoreLog(file, start, types) {
@@ -498,13 +504,9 @@ async function scoreLog(file, start, types) {
   return records;
 }
 
-async function measurePlaybackScore(page, speed, scroll, expectedOnPage, observationsStopped) {
+async function measurePlaybackScore(page, speed, scroll, expectedOnPage) {
   const began = performance.now(), item = `${page}/${speed}`;
-  const identity = { area: 'playback', playbackPass: 'score', item, label: null, page, speed, scroll, seconds: PLAY_SECONDS, screenshot: false };
-  if (!observationsStopped) {
-    await s.record({ ...identity, pass: false, reasons: ['score unmeasured: an earlier verdict did not stop its observations'], complete: false });
-    return;
-  }
+  const identity = { area: 'playback', playbackPass, playbackGroup, item, label: null, page, speed, scroll, screenshot: false };
   let stopTrace, recording = false, quiet = false;
   try {
     await setSpeed(speed);
@@ -523,12 +525,10 @@ async function measurePlaybackScore(page, speed, scroll, expectedOnPage, observa
     await app.evaluate('(__e2e.passiveObservation(false), __e2e.unlistenMaps())');
     await app.send('Network.disable');
     stopTrace = await startTrace(app, SCORE_TRACE);
-    const before = await app.evaluate(scoreSnapshot);
-    const anchor = await app.evaluate(`performance.timeOrigin + performance.mark(${JSON.stringify(SCORE_CLOCK)}).startTime`);
-    await app.click(play.x, play.y);
-    await sleep((PLAY_SECONDS + 0.4) * 1000);
-    const after = await app.evaluate(scoreSnapshot);
-    await pausePlayback();
+    const { before, anchor, after } = await capturePlaybackWindow(playbackPass, {
+      app, snapshot: scoreSnapshot, play: () => app.click(play.x, play.y), pause: pausePlayback,
+      wait: () => sleep((PLAY_SECONDS + 0.4) * 1000),
+    });
     const events = await stopTrace();
     stopTrace = null;
     const summary = await app.evaluate('window.__perf.stop()', 120_000);
@@ -539,7 +539,9 @@ async function measurePlaybackScore(page, speed, scroll, expectedOnPage, observa
       if (name.startsWith(prefix) && /^\d+\.jsonl$/.test(name.slice(prefix.length)))
         records.push(...await scoreLog(path.join(work, name), 0, ['lost']));
     const expected = expectedOnPage ?? before.widgets.filter(widget => widget.visible).map(widget => widget.id);
-    const { reasons: timingReasons, ...timing } = scoreTiming(events, records, { anchor, end: after.at, seconds: PLAY_SECONDS, speed });
+    const { reasons: timingReasons, ...timing } = scoreTiming(events, records, {
+      anchor, end: after.at, seconds: PLAY_SECONDS, speed, playingAtEnd: after.playing,
+    });
     const reasons = [...scoreBoundaries(before, after, expected), ...timingReasons];
     if (!summary.complete && !Object.values(summary.losses ?? {}).some(loss => loss.count > 0)) reasons.push('the score perf log was incomplete');
     await s.record({ ...identity, ...timing, pass: true, reasons, widgets: before.widgets, endInventory: after.widgets,
@@ -832,7 +834,6 @@ async function playbackVisibility() {
 await phase('playback', async () => {
   if (!await s.holds('window.__perf')) throw new Error('the app was not started with BATTLEPLAN_PERF_LOG: playback cannot be measured');
   const requested = onlyPages ?? (quick ? QUICK_PLAYBACK.pages : meta.pages);
-  let observationsStopped = true;
   for (const requestedPage of requested) {
     const page = pageOf(requestedPage);
     if (!meta.pages.includes(page)) { await s.fail('playback', requestedPage, null, 'page missing from the recording'); continue; }
@@ -882,9 +883,12 @@ await phase('playback', async () => {
         requestAnimationFrame(() => requestAnimationFrame(() => done(true))); })`);
       for (const speed of pageSpeeds) {
         const allExpected = fixed?.view === 'screen' || fixed?.view === 'tall' ? fixture.pages[page].widgets.map(widget => widget.id) : null;
-        if (splitPlayback) await measurePlaybackScore(page, speed, scroll, allExpected, observationsStopped);
-        const area = splitPlayback ? 'playback-verdict' : 'playback';
-        const playbackPass = splitPlayback ? 'verdict' : 'combined';
+        if (playbackPass === 'score') {
+          await measurePlaybackScore(page, speed, scroll, allExpected);
+          continue;
+        }
+        const splitVerdict = playbackPass === 'verdict';
+        const area = splitVerdict ? 'playback-verdict' : 'playback';
         const began = performance.now();
         let trace = null, perfStopped = false, auditPending = false, auditBatchPending = false;
         try {
@@ -901,50 +905,46 @@ await phase('playback', async () => {
           trace = dated && await startTrace(app, ['disabled-by-default-display.framedisplayed', 'blink.user_timing']);
           const clockMark = trace && await app.evaluate("performance.timeOrigin + performance.mark('dated-playback-clock').startTime");
           await app.evaluate('window.__perf.start()');
-          await s.watch(true);
+          await s.watch(true, splitVerdict);
           const perfContext = await app.evaluate('__e2e.perfContext()');
           const perfScenario = { ...scopeScenario(s.recipe, { ...perfContext, page }, 'play'), speed, scroll };
           const from = s.epoch + await app.evaluate('performance.now()');
           if (dated) { await playbackVisibility(); await s.frames(2); }
           await settledForReplies();
           await replies?.mark('play', { page, speed });
+          const line = dated && await s.timeline();
           await watchWidgetOutcomes({ waitForPlaying: true });
-          await s.click('button.header-play[aria-label="Play"]');
-          await s.frames(2);
-          let widgets = await app.evaluate(dashboardInventory(true));
-          const expectedWidgets = (splitPlayback ? allExpected?.map(id => ({ id })) : undefined) ?? fixture?.pages[page]?.widgets
-            ?.filter(expected => requestedPage === HEAVIEST || !widgets.some(widget => widget.id === expected.id) || widgets.some(widget => widget.id === expected.id && widget.visible))
-            .map(({ id }) => ({ id }));
           const windowReasons = [];
+          const { initial, after: endInventory, widgets, outcomeReasons, placeholders } = await capturePlaybackWindow(playbackPass, {
+            app, snapshot: dashboardInventory(true), play: () => s.click('button.header-play[aria-label="Play"]'), pause: pausePlayback,
+            unwatch: splitVerdict ? () => s.unwatch() : undefined,
+            wait: async () => {
+              await s.frames(2);
+              const inventory = await app.evaluate(dashboardInventory(true));
+              if (dated) {
+                const endHour = line.value + Math.ceil((PLAY_SECONDS + 0.4) * speed);
+                if (endHour > line.max || !await s.until(`${Session.CLOCK_HOUR} >= ${endHour}`, 2 * PLAY_SECONDS * 1000 + 5000))
+                  windowReasons.push('Playback did not cover the requested game hours');
+              } else await sleep(PLAY_SECONDS * 1000);
+              return inventory;
+            },
+          });
+          const expectedWidgets = (splitVerdict ? allExpected?.map(id => ({ id })) : undefined) ?? fixture?.pages[page]?.widgets
+            ?.filter(expected => requestedPage === HEAVIEST || !initial.some(widget => widget.id === expected.id) || initial.some(widget => widget.id === expected.id && widget.visible))
+            .map(({ id }) => ({ id }));
           if (requestedPage === HEAVIEST) {
-            const hidden = (fixture?.pages[page]?.widgets ?? []).filter(expected => !widgets.some(widget => widget.id === expected.id && widget.visible));
+            const hidden = (fixture?.pages[page]?.widgets ?? []).filter(expected => !initial.some(widget => widget.id === expected.id && widget.visible));
             if (hidden.length) windowReasons.push(`${hidden.length} heaviest widgets not visible without scrolling: ${hidden.map(w => w.kind).join(', ')}`);
           }
-          if (splitPlayback && allExpected && requestedPage !== HEAVIEST) {
-            const hidden = allExpected.filter(id => !widgets.some(widget => widget.id === id && widget.visible));
-            if (hidden.length) windowReasons.push(`fixtures missing or hidden while playing: ${hidden.join(', ')}`);
-          }
-          if (dated) {
-            const line = await s.timeline();
-            const endHour = line.value + Math.ceil((PLAY_SECONDS + 0.4) * speed);
-            if (endHour > line.max || !await s.until(`${Session.CLOCK_HOUR} >= ${endHour}`, 2 * PLAY_SECONDS * 1000 + 5000))
-              windowReasons.push('Playback did not cover the requested game hours');
-          } else await sleep(PLAY_SECONDS * 1000);
-          const endInventory = await app.evaluate(dashboardInventory(true)).catch(() => null);
-          const observedOutcomes = await app.evaluate('__e2e.endWidgetOutcomes?.() ?? {}').catch(() => ({}));
-          widgets = mergeWidgetOutcomes(widgets, observedOutcomes);
-          if (Array.isArray(endInventory)) {
-            const byId = Object.fromEntries(endInventory.map(w => [w.id, w.outcome === 'loading' ? { ...w, outcome: 'error' } : w]));
-            widgets = mergeWidgetOutcomes(widgets, byId);
-          }
-          await pausePlayback();
-          if (splitPlayback && allExpected) {
-            const hidden = allExpected.filter(id => !endInventory?.some(widget => widget.id === id && widget.visible));
-            if (hidden.length) windowReasons.push(`fixtures missing or hidden at the end of playback: ${hidden.join(', ')}`);
+          if (splitVerdict && allExpected) {
+            for (const [when, inventory] of [['while playing', initial], ['at the end of playback', endInventory]]) {
+              const hidden = allExpected.filter(id => !inventory.some(widget => widget.id === id && widget.visible));
+              if (hidden.length) windowReasons.push(`fixtures missing or hidden ${when}: ${hidden.join(', ')}`);
+            }
           }
           await replies?.mark('pause', { page, speed });
           const to = s.epoch + await app.evaluate('performance.now()');
-          const playbackReasons = await s.unwatch();
+          const playbackReasons = splitVerdict ? [...outcomeReasons, ...placeholders] : await s.unwatch();
           const visibility = dated ? await app.evaluate('__e2e.endPlaybackVisibility()') : undefined;
           let presented, audit, pressureMerges, inputs, idleCost;
           if (trace) {
@@ -984,30 +984,31 @@ await phase('playback', async () => {
           const observedVisibility = visibility ?? inputs?.visibility;
           await throttle(1);
           const allReasons = [...windowReasons, ...playbackReasons, ...(dated ? (inputs?.failures ?? []) : [])];
-          await s.record({ area, playbackPass, item: `${page}/${speed}`, label: null, pass: true, reasons: allReasons, playbackReasons, from, to, seekStart, speed, page, scroll, visibility: observedVisibility, seconds: PLAY_SECONDS, widgets, expectedWidgets, lastHour: (await s.timeline()).max, passMs: performance.now() - began,
+          await s.record({ area, playbackPass, playbackGroup, item: `${page}/${speed}`, label: null, pass: true, reasons: allReasons, playbackReasons, from, to, seekStart, speed, page, scroll, visibility: observedVisibility, seconds: PLAY_SECONDS, widgets, expectedWidgets, lastHour: (await s.timeline()).max, passMs: performance.now() - began,
             perf: { family: 'play', context: perfContext, recipe: s.recipe, scenario: scenarioId(perfScenario), page, start: from, settled: to, complete: summary.complete },
             presented, pressureMerges, audit, inputs, idleCost, frames: summary.ui_frames, complete: summary.complete, losses: summary.losses, maps: summary.playback?.maps ?? null, screenshot: false });
         } catch (error) {
           if (trace) await trace().catch(() => {});
-          const observers = await app.evaluate('(__e2e.endWidgetOutcomes?.(), __e2e.endPlaybackVisibility?.(), __e2e.endInputs?.(), true)').catch(() => false);
+          const cleanup = await Promise.allSettled(['endWidgetOutcomes', 'endPlaybackVisibility', 'endInputs'].map(name => app.evaluate(`__e2e.${name}?.()`)));
           if (await app.evaluate(`!!document.querySelector('button.header-play[aria-label="Pause"]')`).catch(() => false))
             await s.click('button.header-play[aria-label="Pause"]').catch(() => {});
           const placeholders = await s.unwatch().then(() => true, () => false);
           await throttle(1).catch(() => {});
-          const auditEnded = !splitPlayback || !auditPending || !auditBatchPending && await app.evaluate(`(async () => {
+          const auditEnded = !splitVerdict || !auditPending || !auditBatchPending && await app.evaluate(`(async () => {
             for (;;) {
               const batch = await window.__perf.auditPicturesBatch(64);
               if (!batch || !Array.isArray(batch.results)) return false;
               if (batch.done) return true;
             }
           })()`, 120_000).catch(() => false);
-          observationsStopped &&= observers && placeholders && auditEnded;
           if (!perfStopped) await app.evaluate('window.__perf.stop()', 120_000).catch(() => {});
-          await s.record({ area, playbackPass, item: `${page}/${speed}`, label: null, pass: false, reasons: [`playback window failed: ${error.message}`], page, speed, scroll, seconds: PLAY_SECONDS, complete: false, passMs: performance.now() - began, screenshot: false });
+          await s.record({ area, playbackPass, playbackGroup, item: `${page}/${speed}`, label: null, pass: false, reasons: [`playback window failed: ${error.message}`], page, speed, scroll, seconds: PLAY_SECONDS, complete: false, passMs: performance.now() - began, screenshot: false });
+          if (splitVerdict && (!placeholders || !auditEnded || cleanup.some(result => result.status === 'rejected')))
+            throw new Error('playback verdict observations could not be stopped');
         }
       }
     }
-    await traceWindow(page);
+    if (playbackPass !== 'score') await traceWindow(page);
     await save();
   }
   await setSpeed(1);

@@ -21,8 +21,14 @@ const legacy = process.argv.includes('--legacy') || process.argv.includes('--leg
 const readJSON = async file => (file && existsSync(file) ? JSON.parse(await readFile(file, 'utf8')) : null);
 
 const run = await readJSON(files.run) ?? {};
+const sessions = Array.isArray(run.sessions) ? new Set(run.sessions.filter(s => !s.error).map(s => s.name.replaceAll(' ', '-'))) : null;
+const currentSession = session => !sessions || sessions.has(session);
+const sessionFiles = (names, pattern) => names.filter(name => {
+  const match = pattern.exec(name);
+  return match && currentSession(match[1]);
+}).sort();
 async function sweeps(folder) {
-  const names = folder ? (await readdir(folder).catch(() => [])).filter(name => /^sweep-.+\.json$/.test(name)).sort() : [];
+  const names = folder ? sessionFiles(await readdir(folder).catch(() => []), /^sweep-(.+)\.json$/) : [];
   if (!names.length) return null;
   const parts = await Promise.all(names.map(name => readJSON(path.join(folder, name))));
   const meta = { ...parts[0].meta, catalogue: parts.find(part => part.meta.catalogue)?.meta.catalogue,
@@ -33,7 +39,8 @@ const sweep = await sweeps(files.sweeps);
 
 async function perfRecords(folder, { keepQueries = false } = {}) {
   const names = folder ? await readdir(folder).catch(() => []) : [];
-  const classified = names.map(name => ({ name, info: classifyPerfFile(name) })).filter(entry => entry.info !== null);
+  const classified = names.map(name => ({ name, info: classifyPerfFile(name) }))
+    .filter(entry => entry.info && currentSession(entry.info.session));
   const pages = classified.filter(entry => entry.info.kind === 'page');
   const viewers = classified.filter(entry => entry.info.kind === 'viewer');
   if (!pages.length) return { records: null, mapRecords: [] };
@@ -340,15 +347,15 @@ if (sweep) {
   const { scores, disturbed, missing } = playbackPasses(results);
   if (scores.length || missing.length || (asked(run, 'playback') && run.playbackMode === 'split')) {
     const ms = value => value?.toFixed(2) ?? '–';
-    const scoreRows = scores.map(row => ({ pass: row.pass, cells: [row.page, row.speed, row.scroll, row.presentation?.count ?? '–',
+    const scoreRows = scores.map(row => ({ pass: row.pass, cells: [row.page, row.speed, row.scroll, ms(row.seconds), row.presentation?.count ?? '–',
       ms(row.presentation?.p50), ms(row.presentation?.p95), ms(row.presentation?.p99), ms(row.rendererCpuMsPerSecond),
       verdict(row.pass), why(row.reasons)] }));
-    const missingRows = missing.map(row => ({ pass: false, cells: [row.page, row.speed, row.scroll, '–', '–', '–', '–', '–',
+    const missingRows = missing.map(row => ({ pass: false, cells: [row.page, row.speed, row.scroll, '–', '–', '–', '–', '–', '–',
       verdict(false), why([`missing playback ${row.required} pass`])] }));
     section('Weak-profile playback score (60 native presentations per second, p95 at most 16.67 ms)',
-      ['Page', 'h/s', 'Scroll', 'Presents', 'p50 ms', 'p95 ms', 'p99 ms', 'Renderer CPU ms/s', 'Result', 'Why'],
+      ['Page', 'h/s', 'Scroll', 'Measured s', 'Presents', 'p50 ms', 'p95 ms', 'p99 ms', 'Renderer CPU ms/s', 'Result', 'Why'],
       [...scoreRows, ...missingRows, ...(!scoreRows.length && !missingRows.length ? [{ pass: false,
-        cells: ['–', '–', '–', '–', '–', '–', '–', '–', verdict(false), 'no score pass was measured'] }] : [])],
+        cells: ['–', '–', '–', '–', '–', '–', '–', '–', '–', verdict(false), 'no score pass was measured'] }] : [])],
       'Both passes must pass. The score checks the page at its boundaries. It can miss loading or visibility changes that clear between snapshots. Picture contents are checked in the verdict pass.');
   }
   section(`Playback verdict pass (disturbed timings, frame time against ${FRAME_BUDGET_MS.toFixed(1)} ms; dropped: an interval over 1.5 refreshes of the ${refresh ?? '?'} Hz display, failing on ${SUSTAINED_DROPS} or more in a row)`,
@@ -394,7 +401,7 @@ if (sweep) {
 
   const datedRuns = disturbed.filter(r => r.speed === 1440);
   let auditedPlacements = [];
-  if (datedRuns.length || sweep?.meta.sessions?.some(s => s.phases?.includes('playback'))) {
+  if (datedRuns.length || sweep?.meta.sessions?.some(s => s.phases?.includes('playback') && s.playbackPass !== 'score' && s.speeds?.includes(1440))) {
     const result = datedPlaybackVerdict(datedRuns, records ?? [], { legacy });
     auditedPlacements = result.placements;
     await writeFile(path.join(files.out, 'dated-playback.json'), JSON.stringify({ timing: 'disturbed', ...result }, null, 2));

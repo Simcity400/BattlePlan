@@ -800,6 +800,15 @@ def state_lock(state):
     return lock
 
 
+def write_report(out, work, state, history):
+    arguments = ["--run", out / "run.json", "--sweeps", out, "--perf", work, "--out", out,
+                 "--baseline", state / "visual-baseline", "--history", history, "--perf-baseline", state / "perf-baseline.json"]
+    code = driver("report.mjs", out / "report.log", *arguments, seconds=1800)
+    if code not in (0, 1):
+        raise RuntimeError(f"report.mjs failed (exit {code}); see {out / 'report.log'}")
+    return code
+
+
 def run(args):
     started = time.monotonic()
     args.out = Path(args.out).resolve()
@@ -808,18 +817,29 @@ def run(args):
     state.mkdir(parents=True, exist_ok=True)
     work = args.out / "work"
     stages = args.stages.split(",")
+    history = Path(args.history).resolve() if args.history else state / "history.json"
+    if "report" in stages and "sweep" not in stages:
+        if "copy" in stages:
+            raise RuntimeError("use --stages report to regrade an existing run without copying a recording")
+        if not (args.out / "run.json").is_file():
+            raise RuntimeError(f"no recorded run metadata in {args.out}")
+        return write_report(args.out, work, state, history)
+    weak = args.cores is not None and any(
+        args.cores["count"] == int(preset["cores"]) and args.cpu_throttle == preset["cpu_throttle"]
+        for preset in PROFILES.values()
+    )
+    split = weak and not args.diagnostic_playback
     phases = {}
     record = {"commit": git_head(), "started": datetime.datetime.now().isoformat(timespec="seconds"), "phases": phases,
               "refreshHz": refresh_hz(), "tier": args.tier, "requested": [],
               "profile": args.profile, "cpuThrottle": args.cpu_throttle,
-              "playbackMode": "combined" if args.diagnostic_playback or not args.profile else "split",
+              "playbackMode": "split" if split else "combined",
               "cores": {**args.cores, "mask": f"{args.cores['mask']:#x}"} if args.cores else None,
               "confinement": None,
               "windowClient": list(args.window_client) if args.window_client else None,
               "machine": {"logicalCpus": os.cpu_count(), "start": None, "end": None}}
     if args.ui:
         record["shell"] = {**shell_build(args.app), "ui": ui_bundle(args.ui)}
-    history = Path(args.history).resolve() if args.history else state / "history.json"
     if not (Path(args.game_dir) / "hoi4.exe").is_file():
         raise RuntimeError(f"{args.game_dir} holds no hoi4.exe")
     if not (Path(args.app) / "replay-desktop.exe").is_file():
@@ -849,17 +869,27 @@ def run(args):
             chosen = [phase for phase in session_phases.split(",") if (wanted is None or phase in wanted)
                       and (phase != "pages-at" or args.pages_at is not None)
                       and (phase != "widget-costs" or (wanted is not None and "widget-costs" in wanted))]
-            if chosen:
-                planned.append((name, chosen, environment))
-        for name, chosen, environment in planned:
-            record["requested"] += chosen
+            record["requested"].extend(phase for phase in chosen if phase not in record["requested"])
+            if split and "playback" in chosen:
+                other = [phase for phase in chosen if phase != "playback"]
+                if other:
+                    planned.append((name, other, environment, None, None))
+                for role in ("verdict", "score"):
+                    planned.append((f"{name} playback {role}", ["playback"], environment, role, name))
+            elif chosen:
+                planned.append((name, chosen, environment, "combined" if "playback" in chosen else None, None))
+        for name, chosen, environment, role, group in planned:
             began = time.monotonic()
             session = {"name": name, "phases": chosen, "emptied": list(CACHES), "kept": list(KEPT)}
+            if role:
+                session.update(playbackPass=role, playbackGroup=group)
             slug = name.replace(" ", "-")
             input_address = f"127.0.0.1:{free_port()}"
             if args.record_replies:
                 session["recordedReplies"] = recorded_replies(args.record_replies, slug, len(planned))
             try:
+                if role == "score" and record["sessions"][-1]["appExit"] != 0:
+                    raise RuntimeError("playback score unmeasured: the verdict app did not shut down cleanly")
                 cold_profile(work)
                 session["machine"] = {"before": machine_load(0)}
                 record["machine"]["start"] = record["machine"]["start"] or session["machine"]["before"]
@@ -884,7 +914,8 @@ def run(args):
                                               *(["--all-views"] if args.all_views else []),
                                               *(["--costs", args.costs] if args.costs else []),
                                               *(["--heaviest", args.heaviest] if args.heaviest is not None else []),
-                                              *(["--diagnostic-playback"] if args.diagnostic_playback else ["--split-playback"] if args.profile else []),
+                                              *(["--playback-pass", role] if role else []),
+                                              *(["--playback-group", group] if group else []),
                                               *(["--record-replies", session["recordedReplies"]] if args.record_replies else []),
                                               seconds=3 * 3600)
             finally:
@@ -904,12 +935,7 @@ def run(args):
     (args.out / "run.json").write_text(json.dumps(record, indent=1), encoding="utf-8")
     if "report" not in stages:
         return 0
-    arguments = ["--run", args.out / "run.json", "--sweeps", args.out, "--perf", work, "--out", args.out,
-                 "--baseline", state / "visual-baseline", "--history", history, "--perf-baseline", state / "perf-baseline.json"]
-    code = driver("report.mjs", args.out / "report.log", *arguments, seconds=1800)
-    if code not in (0, 1):
-        raise RuntimeError(f"report.mjs failed (exit {code}); see {args.out / 'report.log'}")
-    return code
+    return write_report(args.out, work, state, history)
 
 
 def git_head():
