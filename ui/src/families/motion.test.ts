@@ -16,7 +16,7 @@ import { normalizeView } from './manifest.ts';
 import { registerFamilyProjection } from './registry.ts';
 import { barsLane, type FamilyBarsBinding } from './bars/laneView.ts';
 import type { BarsModel } from './bars/model.ts';
-import { addPathCalls, pathCalls, RecordedPath2D } from './time-chart/path2d.fixture.ts';
+import { RecordedPath2D } from './time-chart/path2d.fixture.ts';
 import type { TimeChartBinding } from './time-chart/declaration.ts';
 import { timeChartLane } from './time-chart/laneView.ts';
 import { layoutTimeChart } from './time-chart/layout.ts';
@@ -25,7 +25,7 @@ import { drawTimeChart } from './time-chart/painter.ts';
 import { DEFAULT_POWER_SETTINGS } from './time-chart/settings.ts';
 import type { TimeChartModel } from './time-chart/model.ts';
 import { motionChart, motionLine } from './time-chart/playback.fixture.ts';
-import { appendedLineValue, playbackLineFrame } from './time-chart/playback.ts';
+import { appendedLineValue, playbackLineFrame, prepareLinePlayback } from './time-chart/playback.ts';
 import { knownValue, notRecorded } from './value.ts';
 import { defaultArtFrame, readyArt } from './art/types.ts';
 import { layoutHeatMatrix } from './heat/matrixLayout.ts';
@@ -3567,6 +3567,35 @@ describe('bounded line playback', () => {
     });
   }
 
+  it('moves only when an hour spans at least one device pixel in the current window', () => {
+    for (const window of [undefined, 100]) {
+      const first = motionChart(100, [motionLine(runs, 1)], window);
+      const next = motionChart(101, [motionLine(runs)], window);
+      const base = { ...layout(first), plotWidth: 50 };
+      for (const dpr of [1, 2, 3]) {
+        const frame = playbackLineFrame(first, next, base, .5, null, dpr);
+        assert.equal(frame !== null, window === undefined ? dpr > 2 : dpr >= 2);
+      }
+    }
+    const zoom = [50, 100] as const;
+    const first = { ...motionChart(100, [motionLine(runs, 1)]), view: { x: zoom } };
+    const next = motionChart(101, [motionLine(runs)]);
+    for (const plotWidth of [49, 50, 51]) {
+      assert.equal(playbackLineFrame(first, next, { ...layout(first), plotWidth }, .5, zoom, 1) !== null, plotWidth >= 50);
+    }
+  });
+
+  it('cuts at an hour when Grow to now crosses the device pixel threshold', () => {
+    const first = motionChart(99, [motionLine(runs, 1)]);
+    const next = motionChart(100, [motionLine(runs, 1)]);
+    const last = motionChart(101, [motionLine(runs)]);
+    assert.ok(playbackLineFrame(first, next, { ...layout(first), plotWidth: 100 }, .99));
+    assert.equal(playbackLineFrame(next, last, { ...layout(next), plotWidth: 100 }, 0), null);
+    for (const fraction of [.01, .5, .99]) {
+      assert.equal(playbackLineFrame(next, last, { ...layout(next), plotWidth: 100.5 }, fraction), null);
+    }
+  });
+
   it('reveals only an appended join or hold and saves a step change for the recorded hour', () => {
     assert.equal(appendedLineValue(motionLine(runs, 1), motionLine(runs), 100), 80);
     assert.equal(appendedLineValue(motionLine(runs, 1, true), motionLine(runs, 2, true), 100), 30);
@@ -3703,88 +3732,50 @@ describe('bounded line playback', () => {
     assert.deepEqual(ops[leader - 1]!.args, [moving.layout.toX(100) + 4, base.toY(30)]);
   });
 
-  it('reuses the raster history across fractional frames and recorded hours at 20,000 hours', () => withLane(async () => {
-    for (const length of [200, 20_000]) {
-      const runs = Array.from({ length: length + 3 }, (_, hour) => ({ firstHour: hour, lastHour: hour, value: 20 + hour % 60 }));
-      const first = motionChart(length, [motionLine(runs, length + 1)]);
-      const next = motionChart(length + 1, [motionLine(runs, length + 2)]);
-      const third = motionChart(length + 2, [motionLine(runs)]);
-      const base = layout(first);
-      const binding = { family: 'time-chart', kind: first.kind, options: {}, sources: {}, scrollTop: 0, extent: first.extent, width: 720, height: 270 } satisfies TimeChartBinding;
-      const surface = { width: 720, height: 270, dpr: 1 };
-      assert.equal(timeChartLane.playback?.enabled({ ...binding, reducedMotion: true }), false);
-      const frame = timeChartLane.layout(first, binding, surface, TEST_THEME, measure, length, { previous: null, now: 0, speed: 1 });
-      const paint = (moving: ReturnType<typeof playbackLineFrame>) =>
-        timeChartLane.paint(measure, { layout: frame, moving, surface, theme: TEST_THEME } as never);
-      paint(playbackLineFrame(first, next, base, .1));
-      const begin = [pathCalls.count, addPathCalls.count];
-      for (const fraction of [.11, .12, .13]) {
-        paint(playbackLineFrame(first, next, base, fraction));
-      }
-      assert.equal(pathCalls.count - begin[0]!, 3, 'each frame extends the prepared vector path by one vertex');
-      assert.equal(addPathCalls.count - begin[1]!, 3, 'each frame transforms only its prepared suffix');
-      const beforeNext = pathCalls.count;
-      const nextFrame = timeChartLane.layout(next, binding, surface, TEST_THEME, measure, length + 1, { previous: null, now: 0, speed: 1 });
-      const moving = playbackLineFrame(next, third, nextFrame.base!, .5);
-      timeChartLane.paint(measure, { layout: nextFrame, moving, surface, theme: TEST_THEME } as never);
-      assert.ok(pathCalls.count - beforeNext < 150, 'only the cut region needs a prepared vector path');
-      assert.equal(addPathCalls.count - begin[1]!, 4);
-    }
-  }));
-
-  it('keeps closed strips out of warm frame work and refreshes a large append once', () => withLane(async () => {
+  it('draws indexed line and missing-span geometry only around the visible window', () => {
+    const hour = 20_000;
+    const window = 24;
+    let painting = false;
+    const runs = new Proxy(Array.from({ length: hour + 2 }, (_, hour) => ({
+      firstHour: hour, lastHour: hour, value: 30 + hour % 20,
+    })), {
+      get(target, key, receiver) {
+        if (painting && typeof key === 'string' && /^\d+$/.test(key)) {
+          assert.ok(Number(key) >= hour - window - 1, `read historical run ${key}`);
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
     let spanReads = 0;
-    const observed = <T,>(spans: readonly T[]): readonly T[] => new Proxy(spans, {
+    const spans = new Proxy(Array.from({ length: 3_000 }, (_, i) => ({
+      firstHour: i * 6, lastHour: i * 6 + 1, reason: 'Not recorded',
+    })), {
       get(target, key, receiver) {
         if (typeof key === 'string' && /^\d+$/.test(key)) spanReads++;
         return Reflect.get(target, key, receiver);
       },
     });
-    const hour = 20_000;
-    const spans = Array.from({ length: 50 }, (_, i) => ({ firstHour: 100 + i * 10, lastHour: 103 + i * 10, reason: 'Gap' }));
-    const runs = [{ firstHour: 0, lastHour: hour - 28, value: 40 },
-      ...Array.from({ length: 31 }, (_, i) => ({ firstHour: hour - 27 + i, lastHour: hour - 27 + i, value: 30 + i }))];
-    const model = (at: number, length: number) => ({
-      ...motionChart(at, [{ ...motionLine(runs, length), missingSpans: observed(spans) }]), gaps: spans,
-    });
-    const first = model(hour, 1);
-    const next = model(hour + 1, 30);
-    const third = model(hour + 2, 31);
-    const firstLayout = layout(first);
-    const flat = layout(next);
-    const nextLayout = { ...flat, gaps: observed(flat.gaps) };
-    const ctx = makeRecordingCanvas().canvas.getContext('2d')!;
-    let rebuilds = 0;
-    const Raster = OffscreenCanvas;
-    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas')!;
-    Object.defineProperty(globalThis, 'OffscreenCanvas', {
-      ...descriptor,
-      value: class extends Raster {
-        constructor(width: number, height: number) {
-          super(width, height);
-          const ctx = this.getContext('2d')!;
-          const clear = ctx.clearRect;
-          ctx.clearRect = (...args) => { rebuilds++; clear.apply(ctx, args); };
-        }
-      },
-    });
-    const paint = (from: TimeChartModel, to: TimeChartModel, base: ReturnType<typeof layout>, fraction: number) => {
-      const moving = playbackLineFrame(from, to, base, fraction)!;
-      drawTimeChart(ctx, from, moving.layout, TEST_THEME, null, 1, null, undefined, { playback: moving });
-    };
-    try {
-      paint(first, next, firstLayout, .1);
-      assert.equal(rebuilds, 1);
-      paint(next, third, nextLayout, .1);
-      assert.equal(rebuilds, 2);
-      spanReads = 0;
-      for (const fraction of [.2, .5, .9]) paint(next, third, nextLayout, fraction);
-      assert.equal(rebuilds, 2);
-      assert.equal(spanReads, 0);
-    } finally {
-      Object.defineProperty(globalThis, 'OffscreenCanvas', descriptor);
+    const model = (at: number) => motionChart(at, [{ ...motionLine(runs, at + 1), missingSpans: spans }], window);
+    const first = model(hour);
+    const next = model(hour + 1);
+    const base = layout(first);
+    const canvas = makeRecordingCanvas();
+    assert.ok(prepareLinePlayback(first, next, base));
+    spanReads = 0;
+    painting = true;
+    for (const fraction of [.1, .5, .9]) {
+      const moving = playbackLineFrame(first, next, base, fraction)!;
+      let vertices = 0;
+      const visible = { ...moving.layout, toX(at: number) {
+        assert.ok(at >= hour - window - 1 && at <= moving.hour, `transformed historical hour ${at}`);
+        vertices++;
+        return moving.layout.toX(at);
+      } };
+      drawTimeChart(canvas.canvas.getContext('2d')!, first, visible, TEST_THEME, null, 1, null, undefined, { playback: moving });
+      assert.ok(vertices >= window && vertices < window * 2, `transformed ${vertices} hours`);
     }
-  }));
+    assert.ok(spanReads < 100, `indexed lookups visited ${spanReads} of ${spans.length} spans`);
+  });
 });
 
 describe('registered timeline playback', () => {

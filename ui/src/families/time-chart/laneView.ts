@@ -8,7 +8,7 @@ import { deriveTimeChartTooltip, hitTestTimeChart, parseChartInspect } from './h
 import { hoverTimeChartLayout, layoutTimeChart, type TimeChartLayout } from './layout.ts';
 import type { TimeChartModel } from './model.ts';
 import { clearTimeChartBackdrop, collectVisibleChartArt, drawTimeChart, fitTimeChartLegend } from './painter.ts';
-import { playbackLineFrame, releaseLineHistory, sameTimeChartHit, type LinePlayback } from './playback.ts';
+import { playbackLineFrame, prepareLinePlayback, sameTimeChartHit, type LinePlayback } from './playback.ts';
 import { rowMonthInspectKey } from './rows.ts';
 import type { LegendFit, TimeAxisTick } from '../../draw/kit.ts';
 import { timeChartCacheState } from './cacheControl.ts';
@@ -188,17 +188,20 @@ export const timeChartLane: LaneFamily<TimeChartBinding, TimeChartModel, ChartLa
   family: 'time-chart',
   boundary: (_model, hour) => hour + 1,
   redraw: () => Infinity,
-  releasePaint: releaseLineHistory,
   playback: {
     layoutAtReadingHour: true,
     enabled: binding => !binding.reducedMotion && !binding.motion,
     supports: (model, form) => form === true && model.mode === 'lines',
     unavailable: model => model.empty?.kind === 'unavailable',
     sameHit: sameTimeChartHit,
+    prepare: (frame, next) => {
+      const { base, model } = frame.layout;
+      if (base && model.hour === frame.hour) prepareLinePlayback(model, next, base, frame.binding.zoom?.x, frame.surface.dpr > 0 ? frame.surface.dpr : 1);
+    },
     frame: (frame, next, fraction): ChartFrame | null => {
       const { base, model } = frame.layout;
       if (!base || model.hour !== frame.hour) return null;
-      const moving = playbackLineFrame(model, next, base, fraction, frame.binding.zoom?.x);
+      const moving = playbackLineFrame(model, next, base, fraction, frame.binding.zoom?.x, frame.surface.dpr > 0 ? frame.surface.dpr : 1);
       return moving ? { ...frame, moving } : null;
     },
   },

@@ -10,6 +10,8 @@ import type { FactionTotalsAtReply } from '../../generated/dashboard';
 import { TIME_CHART_VIEWS } from '../manifest/time-chart.ts';
 import { resolveWidgetScopedOptions } from '../manifest.ts';
 import { withFactionTotalsStyles } from '../../families/time-chart/factionTotalsLines.ts';
+import { motionLine } from '../../families/time-chart/playback.fixture.ts';
+import { appendedLineValue } from '../../families/time-chart/playback.ts';
 import { factionStrengthLinesDeclaration, factionStrengthLinesProjection } from './factionStrengthLinesProjection.ts';
 
 function fakeIdentity(names: Readonly<Record<string, { readonly name: string; readonly color: string }>>): IdentityProvider {
@@ -311,6 +313,23 @@ test('a Top 1 hover reads the plotted faction at the hovered hour, never the fac
   const model = factionStrengthLinesProjection.project(view, factionStrengthLinesDeclaration.projectionOptions(ctx, { extent: [100, 600], surface: '#111111' }));
   assert.deepEqual(model.series.map(s => s.id), ['10']);
   assert.deepEqual(model.hoverDetail?.items.filter(item => item.value !== undefined && item.label !== 'Members').map(item => `${item.label}=${item.value}`), ['Axis=300']);
+});
+
+test('a former faction keeps its recorded line when an unknown panel row accompanies an appending tile', () => {
+  const ctx = makeCtx({ factions: [{ id: '10', tag: 'GER', firstHour: 100, lastHour: 299 }] });
+  const options = factionStrengthLinesDeclaration.projectionOptions(ctx, { extent: [100, 600], surface: '#111111' });
+  const runs = [{ firstHour: 100, lastHour: 300, value: 30 }, { firstHour: 301, lastHour: 301, value: 80 }];
+  const lineAt = (hour: number) => factionStrengthLinesProjection.project(createBoundedReadView({
+    hour: displayedHour(hour),
+    series: new Map([['main', new Map([['10', motionLine(runs, hour - 299).bounded!]])]]),
+    panels: new Map([['main', { decimals: 0, states: [{ country: '10', hour, run: null, missing: 'Unknown total' }] }]]),
+    identity: fakeIdentity({ 'faction:10': { name: 'Axis', color: '#6b7280' } }),
+  }), options).series[0]!;
+  const first = lineAt(300);
+  const next = lineAt(301);
+  assert.equal(first.id, '10');
+  assert.equal(first.headValue, null);
+  assert.equal(appendedLineValue(first, next, 300), null);
 });
 
 test('an unread faction roster says so, never "No factions", and a Top N it could change is not shown as proved', () => {

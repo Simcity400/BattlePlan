@@ -31,45 +31,37 @@ test('bounded line playback reveals only proven geometry and matches cold pixels
   });
 });
 
-test('bounded line cut keeps held lines above lower tips and paints translucent joins once', async () => {
-  await withNativePage('bounded-line-cut', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
-    const result = await page.evaluate('window.checkLineCutPixels()');
+test('a line chart below one device pixel per hour keeps both recorded pictures', async () => {
+  await withNativePage('bounded-line-pixel-threshold', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{ dpr: number; plotWidth: number; between: number; last: number; interpolated: number }[]>(
+      'window.checkLineThresholdPixels()',
+    );
+    assert.equal(results.length, 4);
+    for (const result of results) {
+      const expected = result.dpr * result.plotWidth >= 101;
+      assert.equal(result.interpolated, Number(expected), JSON.stringify(result));
+      assert.equal(result.between > 0, expected, JSON.stringify(result));
+      assert.equal(result.last, 0, JSON.stringify(result));
+    }
+  });
+});
+
+test('bounded line painter keeps held lines above lower tips and paints translucent joins once', async () => {
+  await withNativePage('bounded-line-paint-order', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const result = await page.evaluate('window.checkLinePainterPixels()');
     assert.ok(result.orderCold[0] > result.orderCold[1], JSON.stringify(result));
     assert.deepEqual(result.orderActual, result.orderCold);
     assert.equal(result.translucent, 0);
+    assert.equal(result.verticalPixels, 0);
+    assert.deepEqual(result.join, result.coldJoin);
   });
 });
 
-test('bounded line cut continues dashes in the cold direction', async () => {
+test('bounded line painter continues dashes in the cold direction', async () => {
   await withNativePage('bounded-line-dashes', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
-    const result = await page.evaluate('window.checkLineCutPixels()');
+    const result = await page.evaluate('window.checkLinePainterPixels()');
     assert.ok(result.coldDashes.some(Boolean) && result.coldDashes.some((visible: boolean) => !visible));
     assert.deepEqual(result.dashes, result.coldDashes, JSON.stringify(result));
-  });
-});
-
-test('bounded line history refreshes past half a device pixel without softening a fine stroke or opening a join', async () => {
-  await withNativePage('bounded-line-tolerance', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
-    const result = await page.evaluate('window.checkLineCutPixels()');
-    assert.equal(result.verticalPixels, 0, JSON.stringify(result));
-    assert.ok(result.coldJoin.every(Boolean), JSON.stringify(result));
-    assert.deepEqual(result.join, result.coldJoin, JSON.stringify(result));
-    assert.ok(result.inTolerance > .35 && result.inTolerance <= .5, JSON.stringify(result));
-    assert.equal(result.rasterChanged, 0, JSON.stringify(result));
-    assert.ok(result.centreDrift <= .5 && result.widthDrift <= .5, JSON.stringify(result));
-  });
-});
-
-test('bounded line history uses plot-sized backing and releases it on hide and unmount', async () => {
-  await withNativePage('bounded-line-layer-lifetime', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
-    const results = await page.evaluate<{ dedicated: boolean; hide: boolean; before?: [number, number]; after?: [number, number] }[]>(
-      'window.checkLineLayerLifetime()',
-    );
-    for (const result of results) {
-      assert.ok(result.before && result.before[0] > 0 && result.before[0] < 962 && result.before[1] > 0 && result.before[1] < 470,
-        JSON.stringify(result));
-      assert.deepEqual(result.after, [0, 0], JSON.stringify(result));
-    }
   });
 });
 

@@ -508,6 +508,7 @@ function projectDirectTiles(
       ...(item.bounded ? { bounded: item.bounded } : {}),
       headValue,
       headHour: hour,
+      headIncomplete: !item.active || item.missing !== null,
       absentReason,
       missingSpans: clipMissingSpans(missingSpansOf(item.bounded), item.faction.spans),
       endLabel: isTail || headValue === null || !options.endLabels

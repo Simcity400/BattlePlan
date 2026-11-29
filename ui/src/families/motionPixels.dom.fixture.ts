@@ -147,14 +147,6 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
   };
   return {
     request, clock, step, layout, served,
-    hide: () => {
-      if (table?.dedicated) lane.bind(1, { generation: 2, pin: null, offset: 0, surfaces: [{ width: 0, height: 235, dpr }] });
-      else lane.setLaneSlots({
-        width: width + 9, height: 250, dpr, scrollLeft: 0, scrollTop: 0, clipPathFallback: false, surfaceColor: theme.surface,
-        slots: [{ widget: 1, x: 3, y: 4, w: width, h: 235, visible: false }],
-      });
-    },
-    unmount: () => lane.unmount(1),
     pixels: (x = 0, y = 0, w = canvas.width, h = canvas.height) => canvas.getContext('2d')!.getImageData(x, y, w, h).data,
     later: () => lane.receive('panels', datedPanel(1, 104, 185)),
     revoke: () => lane.receive('panels', datedRecord(1, 101, 0, 'Withdrawn')),
@@ -808,7 +800,42 @@ async function checkLinePlaybackPixels() {
 
 (window as unknown as { checkLinePlaybackPixels: typeof checkLinePlaybackPixels }).checkLinePlaybackPixels = checkLinePlaybackPixels;
 
-function checkLineCutPixels() {
+async function checkLineThresholdPixels() {
+  const kind = 'line-device-pixel-threshold';
+  const runs = [{ firstHour: 0, lastHour: 100, value: 30 }, { firstHour: 101, lastHour: 101, value: 80 }];
+  const model = (hour: number) => motionChart(hour, [motionLine(runs, hour - 99)]);
+  registerFamilyProjection({ kind, family: 'time-chart', playback: () => true, project: view => model(view.hour) }, 'main');
+  const ctx = new OffscreenCanvas(1, 1).getContext('2d')!;
+  const layout = (width: number) => layoutTimeChart(model(100), width, 235, theme.font, (text, font) => {
+    ctx.font = font;
+    return ctx.measureText(text).width;
+  });
+  const margins = 200 - layout(200).plotWidth;
+  const results = [];
+  for (const dpr of [1, 2]) {
+    for (const plotWidth of [51, 101]) {
+      const chartWidth = plotWidth + margins;
+      const cold = rig(kind, dpr, [30, 80], 'time-chart', { width: chartWidth });
+      const played = rig(kind, dpr, [30, 80], 'time-chart', { width: chartWidth });
+      await cold.request(100);
+      const first = cold.pixels();
+      played.clock(true);
+      await played.request(100, 1, true);
+      played.step(500);
+      const between = changedBytes(first, played.pixels());
+      const interpolated = played.served.at(-1)?.changed;
+      played.step(500);
+      await cold.request(101);
+      const last = changedBytes(cold.pixels(), played.pixels());
+      results.push({ dpr, plotWidth: layout(chartWidth).plotWidth, between, last, interpolated });
+    }
+  }
+  return results;
+}
+
+(window as unknown as { checkLineThresholdPixels: typeof checkLineThresholdPixels }).checkLineThresholdPixels = checkLineThresholdPixels;
+
+function checkLinePainterPixels() {
   const width = 720;
   const height = 270;
   const dpr = 2;
@@ -824,7 +851,7 @@ function checkLineCutPixels() {
   });
   const paint = (ctx: OffscreenCanvasRenderingContext2D, first: ReturnType<typeof motionChart>, next: ReturnType<typeof motionChart>,
     fraction: number, reference?: ReturnType<typeof motionChart>) => {
-    const moving = playbackLineFrame(first, next, base(first), fraction)!;
+    const moving = playbackLineFrame(first, next, base(first), fraction, null, dpr)!;
     ctx.clearRect(0, 0, width, height);
     drawTimeChart(ctx, reference ?? first, moving.layout, theme, null, dpr, null, undefined, reference ? undefined : { playback: moving });
     return moving.layout;
@@ -851,7 +878,7 @@ function checkLineCutPixels() {
 
   const flat = (end: number, opacity: number, dash?: readonly number[]) => motionChart(end, [
     { ...motionLine([{ firstHour: 0, lastHour: end, value: 41 }]), ...green, opacity, dash },
-  ]);
+  ], 80);
   const alphaLayer = context();
   const flatLayout = paint(alphaLayer, flat(h, .45), flat(h + 1, .45), .5);
   paint(cold, flat(h, .45), flat(h + 1, .45), .5, flat(h + .5, .45));
@@ -904,68 +931,9 @@ function checkLineCutPixels() {
   const join = coverage(strip(verticalLayer, joinX, joinY, 11, 1));
   const coldJoin = coverage(strip(cold, joinX, joinY, 11, 1));
 
-  const longHour = 3000;
-  const longStep = 2250;
-  const longLayer = context();
-  const longFirst = vertical(longHour, longStep);
-  const longNext = vertical(longHour + 1, longStep);
-  const startLayout = paint(longLayer, longFirst, longNext, .01);
-  const longX = startLayout.toX(longStep) - 4;
-  const longY = startLayout.toY(43);
-  const initial = strip(longLayer, longX, longY, 17, 1);
-  const finalLayout = paint(longLayer, longFirst, longNext, .99);
-  const heldPixels = strip(longLayer, longX, longY, 17, 1);
-  paint(cold, longFirst, longNext, .99, vertical(longHour + .99, longStep));
-  const exactPixels = strip(cold, longX, longY, 17, 1);
-  const ink = (pixels: Uint8ClampedArray) => {
-    const alpha = Array.from({ length: pixels.length / 4 }, (_, i) => pixels[i * 4 + 3]! / 255);
-    const width = alpha.reduce((sum, a) => sum + a, 0);
-    const centre = alpha.reduce((sum, a, i) => sum + a * i, 0) / width;
-    return { width, centre };
-  };
-  const raster = ink(heldPixels);
-  const exact = ink(exactPixels);
   return {
     orderActual: [...orderActual], orderCold: [...orderCold], translucent, dashes, coldDashes, verticalPixels, join, coldJoin,
-    inTolerance: Math.abs(finalLayout.toX(longHour) - startLayout.toX(longHour)) * dpr,
-    rasterChanged: changedBytes(initial, heldPixels),
-    centreDrift: Math.abs(raster.centre - exact.centre),
-    widthDrift: Math.abs(raster.width - exact.width),
   };
 }
 
-(window as unknown as { checkLineCutPixels: typeof checkLineCutPixels }).checkLineCutPixels = checkLineCutPixels;
-
-async function checkLineLayerLifetime() {
-  const kind = 'bounded-line-layer-lifetime';
-  const runs = [{ firstHour: 0, lastHour: 100, value: 30 }, { firstHour: 101, lastHour: 101, value: 80 }];
-  registerFamilyProjection({
-    kind, family: 'time-chart', playback: () => true, project: view => motionChart(view.hour, [motionLine(runs, view.hour - 99)]),
-  }, 'main');
-  const results = [];
-  for (const dedicated of [false, true]) {
-    for (const hide of [false, true]) {
-      let layer: OffscreenCanvas | undefined;
-      const original = OffscreenCanvasRenderingContext2D.prototype.drawImage;
-      OffscreenCanvasRenderingContext2D.prototype.drawImage = function (...args: [CanvasImageSource, ...number[]]) {
-        if (args[0] instanceof OffscreenCanvas) layer = args[0];
-        Reflect.apply(original, this, args);
-      };
-      try {
-        const played = rig(kind, 2, [30, 80], 'time-chart', { dedicated });
-        played.clock(true);
-        await played.request(100, 1, true);
-        played.step(500);
-        const before = layer && [layer.width, layer.height];
-        if (hide) played.hide();
-        else played.unmount();
-        results.push({ dedicated, hide, before, after: layer && [layer.width, layer.height] });
-      } finally {
-        OffscreenCanvasRenderingContext2D.prototype.drawImage = original;
-      }
-    }
-  }
-  return results;
-}
-
-(window as unknown as { checkLineLayerLifetime: typeof checkLineLayerLifetime }).checkLineLayerLifetime = checkLineLayerLifetime;
+(window as unknown as { checkLinePainterPixels: typeof checkLinePainterPixels }).checkLinePainterPixels = checkLinePainterPixels;

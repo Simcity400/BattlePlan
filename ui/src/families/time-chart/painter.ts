@@ -28,12 +28,13 @@ import { resolveCachedArt, toArtSlotState } from '../art/adapters.ts';
 import type { LaneArtCache } from '../art/laneCache.ts';
 import { collectArtUrls, type ArtUrlInput } from '../art/provider.ts';
 import type { FamilyTheme } from '../contract.ts';
+import { interpolatePosition } from '../motion.ts';
 import { formatDateOnly } from '../valueFormat.ts';
 import { parseChartInspect, sampleSeriesValueAt } from './hitTest.ts';
-import { boundedLine } from './history.ts';
+import { boundedLine, firstIndex } from './history.ts';
 import { chartGapLeft, chartGapRight, chartMarkerX, formatChartAxisValue, gapVisible, markerVisible, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartSeriesLook, type ChartStackBand, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
-import { drawPlaybackLayers, playbackStroke, type LinePlayback } from './playback.ts';
+import type { LinePlayback, LinePlaybackPath } from './playback.ts';
 import { drawChartRows, parseRowsInspect } from './rows.ts';
 
 export function timeChartLegendSpec(model: TimeChartModel, artCache?: LaneArtCache, ink?: string): LegendStripSpec | null {
@@ -207,6 +208,7 @@ export interface LineVertexBuffer {
   coords: Float64Array;
   starts: Int32Array;
   counts: Int32Array;
+  offsets: number[];
   subpathCount: number;
   coordLen: number;
   hasEnd: boolean;
@@ -219,6 +221,7 @@ function createLineVertexBuffer(): LineVertexBuffer {
     coords: new Float64Array(512),
     starts: new Int32Array(16),
     counts: new Int32Array(16),
+    offsets: [],
     subpathCount: 0,
     coordLen: 0,
     hasEnd: false,
@@ -319,7 +322,14 @@ function strokeBufferSubpath(ctx: Canvas2D, buf: LineVertexBuffer, subIndex: num
     drawLinePoint(ctx, buf.coords[start]!, buf.coords[start + 1]!);
   } else {
     emitBufferSubpath(ctx, buf, subIndex);
-    ctx.stroke();
+    const offset = buf.offsets[subIndex] ?? 0;
+    if (offset === 0) ctx.stroke();
+    else {
+      const original = ctx.lineDashOffset;
+      ctx.lineDashOffset = original + offset;
+      ctx.stroke();
+      ctx.lineDashOffset = original;
+    }
   }
 }
 
@@ -376,20 +386,38 @@ export function fillLineBuffer(
   layout: TimeChartLayout,
   until: number,
   out: LineVertexBuffer = scratchBuffer,
+  playback?: LinePlayback,
+  moving?: LinePlaybackPath | null,
 ): LineVertexBuffer {
   out.subpathCount = 0;
   out.coordLen = 0;
   out.hasEnd = false;
+  out.offsets.length = 0;
   const bounded = series.bounded;
   if (bounded) {
-    const { paths, end } = boundedLine(series, bounded, until);
-    for (const path of paths) {
-      const [hour, value] = path[0]!;
-      pushBufferSubpath(out, layout.toX(hour), layout.toY(value));
-      for (let i = 1; i < path.length; i++) {
-        const [at, held] = path[i]!;
-        pushBufferPoint(out, layout.toX(at), layout.toY(held));
+    const appendPath = (points: readonly (readonly [number, number])[], projectY: (value: number) => number) => {
+      const [hour, value] = points[0]!;
+      pushBufferSubpath(out, layout.toX(hour), projectY(value));
+      for (let i = 1; i < points.length; i++) {
+        const [at, held] = points[i]!;
+        pushBufferPoint(out, layout.toX(at), projectY(held));
       }
+    };
+    let end;
+    if (moving && playback) {
+      end = moving.end;
+      const scale = layout.plotWidth / (layout.xDomain[1] - layout.xDomain[0]);
+      for (const path of moving.paths) {
+        out.offsets[out.subpathCount] = path.distance + path.horizontal * scale;
+        appendPath(path.points, y => y);
+        if (path.last && end && moving.tipY !== null) {
+          pushBufferPoint(out, layout.toX(playback.hour), interpolatePosition(layout.toY(end[1]), moving.tipY, playback.fraction));
+        }
+      }
+    } else {
+      const recorded = boundedLine(series, bounded, until);
+      end = recorded.end;
+      for (const path of recorded.paths) appendPath(path, layout.toY);
     }
     if (end && end[0] >= layout.xDomain[0] && end[0] <= layout.xDomain[1]) {
       out.hasEnd = true;
@@ -408,8 +436,10 @@ function strokeLineDirect(
   layout: TimeChartLayout,
   until: number,
   outEnd: { hasEnd: boolean; x: number; y: number },
+  playback?: LinePlayback,
+  moving?: LinePlaybackPath | null,
 ): void {
-  const buf = fillLineBuffer(series, layout, until, scratchBuffer);
+  const buf = fillLineBuffer(series, layout, until, scratchBuffer, playback, moving);
   for (let i = 0; i < buf.subpathCount; i++) {
     strokeBufferSubpath(ctx, buf, i, series.bounded !== undefined);
   }
@@ -463,7 +493,7 @@ function bandFill(ctx: Canvas2D, band: ChartStackBand, layout: TimeChartLayout, 
   return gradient ?? color ?? band.color;
 }
 
-function colourStretches(s: TimeChartSeriesModel, layout: TimeChartLayout, hour: number, start = layout.xDomain[0]): readonly { readonly color: string; readonly x0: number; readonly x1: number }[] | null {
+function colourStretches(s: TimeChartSeriesModel, layout: TimeChartLayout, hour: number): readonly { readonly color: string; readonly x0: number; readonly x1: number }[] | null {
   const runs = s.identities;
   if (!runs || runs.length < 2) return null;
   const out: { color: string; x0: number; x1: number }[] = [];
@@ -472,7 +502,7 @@ function colourStretches(s: TimeChartSeriesModel, layout: TimeChartLayout, hour:
   let high = runs.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
-    if (runs[mid]!.lastHour < start) low = mid + 1;
+    if (runs[mid]!.lastHour < layout.xDomain[0]) low = mid + 1;
     else high = mid;
   }
   const last = Math.min(hour, layout.xDomain[1]);
@@ -491,8 +521,8 @@ function colourStretches(s: TimeChartSeriesModel, layout: TimeChartLayout, hour:
   return out;
 }
 
-function drawChartGaps(ctx: Canvas2D, layout: TimeChartLayout, theme: FamilyTheme, gaps = layout.gaps, axis = false): void {
-  for (const gap of gaps) {
+function drawChartGaps(ctx: Canvas2D, layout: TimeChartLayout, theme: FamilyTheme, axis = false): void {
+  for (const gap of layout.gaps) {
     if (!gapVisible(layout, gap)) continue;
     const right = chartGapRight(layout, gap);
     const left = chartGapLeft(layout, gap, right);
@@ -506,80 +536,17 @@ function drawLineMissing(
   spans: TimeChartSeriesModel['missingSpans'],
 ): void {
   if (!spans) return;
-  for (const span of spans) {
+  const first = layout.recordedHour === undefined ? 0 : firstIndex(spans.length, i => spans[i]!.lastHour <= layout.xDomain[0]);
+  const end = Math.min(layout.xDomain[1], hour);
+  for (let i = first; i < spans.length; i++) {
+    const span = spans[i]!;
+    if (layout.recordedHour !== undefined && span.firstHour >= end) break;
     const start = Math.max(layout.xDomain[0], span.firstHour);
-    const stop = Math.min(layout.xDomain[1], hour, span.lastHour);
+    const stop = Math.min(end, span.lastHour);
     if (stop <= start) continue;
     const x = layout.toX(start);
     drawSeriesMissingStrip(ctx, x, layout.baseY - 6, Math.max(2, layout.toX(stop) - x), color, theme, 5);
   }
-}
-
-function drawPlaybackHistory(
-  ctx: Canvas2D, model: TimeChartModel, playback: LinePlayback, dpr: number, hover: string | null, theme: FamilyTheme, shortage: string,
-): void {
-  drawPlaybackLayers(ctx, playback, dpr, hover, playbackThemeKey(theme), (target, tail, cut) => {
-    const { layout } = playback;
-    const gaps = tail ? tail.gaps : layout.gaps;
-    drawChartGaps(target, layout, theme, gaps);
-    const top = layout.top - 2;
-    const bottom = layout.baseY + 2;
-    const defaultWidth = model.series.length > 2 ? 1.6 : 1.75;
-    const end = { hasEnd: false, x: 0, y: 0 };
-    target.save();
-    target.beginPath();
-    target.rect(layout.left, top, layout.plotWidth + 1, bottom - top);
-    target.clip();
-    target.lineJoin = 'round';
-    target.lineCap = 'round';
-    for (let i = model.series.length - 1; i >= 0; i--) {
-      const series = model.series[i]!;
-      const baseOpacity = series.opacity ?? (series.role === 'tail' ? 0.22 : series.role === 'ceiling' ? 0.55 : 1);
-      const opacity = hover && hover !== series.id ? Math.min(baseOpacity, 0.33) : baseOpacity;
-      target.save();
-      target.globalAlpha = opacity;
-      target.lineWidth = series.width ?? (series.role === 'tail' ? 1 : series.role === 'ceiling' ? 1.4 : defaultWidth);
-      target.setLineDash([...(series.dash?.length ? series.dash : series.role === 'ceiling' ? CEILING_DASH : [])]);
-      const stroke = tail ? playbackStroke(target, tail, i, playback, drawLinePoint)
-        : () => strokeLineDirect(target, series, layout, model.hour, end);
-      const signed = series.negRed && layout.yDomain[0] < 0;
-      const stretches = colourStretches(series, layout, model.hour, tail ? layout.fromX(cut) : layout.xDomain[0]);
-      if (!stretches && !signed) {
-        target.strokeStyle = series.color;
-        stroke();
-      } else {
-        const clipStroke = (colour: string, x0: number, x1: number, y0: number, y1: number) => {
-          if (x1 <= x0 || y1 <= y0) return;
-          target.save();
-          target.beginPath();
-          target.rect(x0, y0, x1 - x0, y1 - y0);
-          target.clip();
-          target.strokeStyle = colour;
-          stroke();
-          target.restore();
-        };
-        const above = signed ? layout.toY(0) : bottom;
-        if (stretches) {
-          for (const stretch of stretches) clipStroke(stretch.color, stretch.x0, stretch.x1, top, above);
-        } else {
-          clipStroke(series.color, 0, layout.width, top, above);
-        }
-        if (signed) clipStroke(shortage, 0, layout.width, above, layout.baseY + 4);
-      }
-      target.restore();
-      drawLineMissing(target, layout, model.hour, series.color, theme, tail ? tail.missing[i] : series.missingSpans);
-    }
-    target.restore();
-    drawChartGaps(target, layout, theme, gaps, true);
-  });
-}
-
-const playbackThemeKeys = new WeakMap<FamilyTheme, string>();
-
-function playbackThemeKey(theme: FamilyTheme): string {
-  let key = playbackThemeKeys.get(theme);
-  if (key === undefined) playbackThemeKeys.set(theme, key = backdropThemeKey(theme));
-  return key;
 }
 
 interface BackdropArtSnapshot {
@@ -774,7 +741,6 @@ function drawTimeChartBackdrop(
   legendFit: LegendFit | null | undefined,
   artCache: LaneArtCache | undefined,
   playback?: LinePlayback,
-  dpr = 1,
 ): void {
   const smallFont = `${theme.fontSize.small}px ${theme.font}`;
   const labelNameFont = `500 ${theme.fontSize.body}px ${theme.font}`;
@@ -829,7 +795,7 @@ function drawTimeChartBackdrop(
     ctx.restore();
   }
 
-  if (!playback) drawChartGaps(ctx, layout, theme);
+  drawChartGaps(ctx, layout, theme);
 
   if (model.mode === 'columns') {
     const hoveredColIdx = parsedInspect?.kind === 'month' || parsedInspect?.kind === 'fold' ? parsedInspect.index : -1;
@@ -1276,10 +1242,6 @@ function drawTimeChartBackdrop(
       const endDotColorOf = (s: TimeChartSeriesModel) =>
         s.negRed && s.headValue != null && s.headValue < 0 ? tokens.shortage : s.color;
 
-      if (playback) {
-        drawChartAxisRule(ctx, layout, tokens.zeroLine);
-        drawPlaybackHistory(ctx, model, playback, dpr, hoveredSeriesId, theme, tokens.shortage);
-      }
       ctx.save();
       ctx.beginPath();
       ctx.rect(layout.left, plotClipTop, plotClipWidth, layout.plotHeight + 4);
@@ -1309,17 +1271,17 @@ function drawTimeChartBackdrop(
         const lineWidth = s.width ?? (s.role === 'tail' ? 1 : s.role === 'ceiling' ? 1.4 : defaultPrimaryWidth);
         const dash = s.dash?.length ? s.dash : s.role === 'ceiling' ? CEILING_DASH : null;
         const signed = s.negRed === true && signedGlobal;
-        const stretches = playback ? null : colourStretches(s, layout, model.hour);
+        const stretches = colourStretches(s, layout, model.hour);
 
         const movingLine = playback?.lines[idx];
-        if (!playback && !s.area && !stretches && !signed) {
+        if (!s.area && !stretches && !signed) {
           applyStroke(opacity, s.color, lineWidth, dash);
-          strokeLineDirect(ctx, s, layout, model.hour, directEnd);
+          strokeLineDirect(ctx, s, layout, model.hour, directEnd, playback, movingLine);
           if (directEnd.hasEnd && s.endLabel) {
             endDots.push({ x: directEnd.x, y: directEnd.y, color: endDotColorOf(s), opacity });
           }
-        } else if (!playback) {
-          const buf = fillLineBuffer(s, layout, model.hour, scratchBuffer);
+        } else {
+          const buf = fillLineBuffer(s, layout, model.hour, scratchBuffer, playback, movingLine);
           const subCount = buf.subpathCount;
 
           if (s.area && subCount > 0) {
@@ -1420,12 +1382,7 @@ function drawTimeChartBackdrop(
           }
         }
 
-        const recordedEnd = movingLine?.end;
-        if (s.endLabel && recordedEnd && recordedEnd[0] >= layout.xDomain[0] && recordedEnd[0] <= layout.xDomain[1]) {
-          endDots.push({ x: layout.toX(recordedEnd[0]), y: layout.toY(recordedEnd[1]), color: endDotColorOf(s), opacity });
-        }
-
-        if (!playback && s.missingSpans && s.missingSpans.length > 0) {
+        if (s.missingSpans && s.missingSpans.length > 0) {
           ctx.save();
           ctx.globalAlpha = incomingAlpha;
           ctx.lineCap = incomingLineCap;
@@ -1567,10 +1524,8 @@ function drawTimeChartBackdrop(
     }
   }
 
-  if (!playback) {
-    drawChartAxisRule(ctx, layout, tokens.zeroLine);
-    drawChartGaps(ctx, layout, theme, layout.gaps, true);
-  }
+  drawChartAxisRule(ctx, layout, tokens.zeroLine);
+  drawChartGaps(ctx, layout, theme, true);
 }
 
 export interface DrawTimeChartOptions {
@@ -1601,7 +1556,7 @@ function playbackAxisLabels(ctx: Canvas2D, playback: LinePlayback, options: Time
   if (!cached || cached.ticks !== layout.rawAxisTicks || cached.font !== font || cached.revision !== revision || cached.hover !== hover) {
     const measure = (text: string) => measureCanvasText(ctx, text, font);
     const labels = timeAxisLabels(layout.rawAxisTicks, {
-      ...options, toX: base.toX, startHour: base.xDomain[0], endHour: base.xDomain[1], playhead: pair.model.hour,
+      ...options, toX: base.toX, startHour: base.xDomain[0], endHour: base.xDomain[1], playhead: layout.recordedHour!,
     }, measure).map(label => ({ ...label, half: measure(label.label) / 2 }));
     cached = { ticks: layout.rawAxisTicks, font, revision, hover, labels, visible: [] };
     axisLabelCache.set(pair, cached);
@@ -1761,7 +1716,7 @@ export function drawTimeChart(
   }
   if (!usedBackdrop) {
     if (!trackedBackdrop) backdropCache.delete(contextWidgetKey(ctx));
-    drawTimeChartBackdrop(ctx, model, layout, theme, tokens, parsedInspect, hoveredSeriesId, legendFit, artCache, options?.playback, dpr);
+    drawTimeChartBackdrop(ctx, model, layout, theme, tokens, parsedInspect, hoveredSeriesId, legendFit, artCache, options?.playback);
   }
 
   const smallFont = `${theme.fontSize.small}px ${theme.font}`;

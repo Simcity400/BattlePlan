@@ -21,6 +21,25 @@ export function boundedLine(series: TimeChartSeriesModel, bounded: BoundedSeries
   return boundedLineGeometry(bounded, series.valueScale ?? 1, headOf(series, until), series.step === true);
 }
 
+export function firstIndex(length: number, before: (index: number) => boolean): number {
+  let lo = 0;
+  let hi = length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (before(mid)) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+export function spanOverlapping<T extends { readonly firstHour: number; readonly lastHour: number }>(
+  spans: readonly T[] | undefined, from: number, to = from,
+): T | undefined {
+  if (!spans) return undefined;
+  const span = spans[firstIndex(spans.length, i => spans[i]!.lastHour < from)];
+  return span && span.firstHour <= to ? span : undefined;
+}
+
 export interface WitnessedItem {
   readonly firstHour: number;
   readonly lastHour: number;

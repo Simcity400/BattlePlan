@@ -116,11 +116,11 @@ export interface LaneFamily<TBinding extends LaneBinding, TModel, TLayout> {
     enabled(binding: TBinding): boolean;
     supports(model: TModel, form: BarsPlaybackForm): boolean;
     unavailable(model: TModel): boolean;
+    prepare?(frame: LaneFrame<TBinding, TModel, TLayout>, next: TModel): void;
     frame(frame: LaneFrame<TBinding, TModel, TLayout>, next: TModel, fraction: number, nextLayout: () => TLayout, form: BarsPlaybackForm, diagnostic?: MotionSampleDiagnostic): LaneFrame<TBinding, TModel, TLayout> | false | null;
   };
   layout(model: TModel, binding: TBinding, surface: Surface, theme: FamilyTheme, measure: OffscreenCanvasRenderingContext2D, hour: number, step: LaneStep<TModel, TLayout>): TLayout;
   keepsCanvas?(ctx: OffscreenCanvasRenderingContext2D, frame: LaneFrame<TBinding, TModel, TLayout>): boolean;
-  releasePaint?(key: object): void;
   onSpeed?(layout: TLayout, speed: number, continuity: number): void;
   paint(ctx: OffscreenCanvasRenderingContext2D, frame: LaneFrame<TBinding, TModel, TLayout>): boolean | number | { drew: boolean; next: boolean | number };
   hit(frame: LaneFrame<TBinding, TModel, TLayout>, point: readonly [number, number]): string | null;
@@ -444,9 +444,6 @@ export function lazyLaneView(family: string, load: LaneFamilyLoad, wake: (widget
     playbackEligible(widget, model) {
       return view?.playbackEligible?.(widget, model) ?? false;
     },
-    hide(state) {
-      view?.hide?.(state);
-    },
     unmount(widget, state) {
       waiting.delete(widget);
       failedGenerations.delete(widget);
@@ -488,11 +485,6 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
   options?: LaneRuntimeOptions,
 ): LaneView {
   const stateKey = `lane:${family.family}`;
-  const releaseHeldPaint = (held: Held<TBinding, TModel, TLayout> | undefined) => {
-    if (!held || !family.releasePaint) return;
-    family.releasePaint(held.widgetKey);
-    family.releasePaint(held.ctx);
-  };
   const isBinding = (value: unknown): value is TBinding => !!value && typeof value === 'object'
     && (value as { family?: unknown }).family === family.family
     && typeof (value as { kind?: unknown }).kind === 'string';
@@ -670,10 +662,6 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       return held && sameInputs(held, binding, scene, hour) ? Math.min(held.validUntil, Math.max(hour + 1, family.redraw(held.projected!.model, hour))) : null;
     },
 
-    hide(state): void {
-      releaseHeldPaint(state.get(stateKey) as Held<TBinding, TModel, TLayout> | undefined);
-    },
-
     unmount(widget: number, state: Map<string, unknown>): void {
       const waker = wakers.get(widget);
       if (waker) forgetProjectionWaiter(waker);
@@ -681,7 +669,6 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       failedGenerations.delete(widget);
       const held = state.get(stateKey) as Held<TBinding, TModel, TLayout> | undefined;
       if (!held) return;
-      releaseHeldPaint(held);
       held.flusher.cancel();
       held.art.dispose();
       releaseIndex(held.snapshot);
@@ -699,7 +686,6 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       const surface = input.binding.surfaces[0];
       const existing = state.get(stateKey) as Held<TBinding, TModel, TLayout> | undefined;
       if (!surface || surface.width <= 0 || surface.height <= 0) {
-        releaseHeldPaint(existing);
         resetMirror(existing);
         return WAITING;
       }
@@ -730,7 +716,6 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       const activeTarget: 'bitmap' | 'worker' | 'shared' = input.sharedSurface ? 'shared' : input.workerCanvas ? 'worker' : 'bitmap';
       let canvasSwitched = keep.lastTarget !== null && keep.lastTarget !== activeTarget;
       if (input.workerCanvas && keep.workerCanvas !== input.workerCanvas.canvas) {
-        releaseHeldPaint(keep);
         keep.workerCanvas = input.workerCanvas.canvas;
         keep.canvas = input.workerCanvas.canvas;
         keep.opaque = input.workerCanvas.opaque;
@@ -739,7 +724,6 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         keep.sharedPainted = false;
         canvasSwitched = true;
       } else if (!input.sharedSurface && !input.workerCanvas && keep.workerCanvas !== null) {
-        releaseHeldPaint(keep);
         const [bw, bh] = backing(surface);
         keep.workerCanvas = null;
         keep.canvas = new OffscreenCanvas(bw, bh);
@@ -748,10 +732,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         keep.drawKey = [];
         canvasSwitched = true;
       }
-      if (canvasSwitched) {
-        releaseHeldPaint(keep);
-        keep.drawKey = [];
-      }
+      if (canvasSwitched) keep.drawKey = [];
       keep.wake = wakerOf(input.widget);
 
       const [width, height, dpr] = backing(surface);
@@ -1110,7 +1091,8 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           }
           const unavailable = animation.unavailable(exact.model);
           const begin = animation.layoutAtReadingHour ? current.hour : exact.from;
-          const to = !unavailable && next && position > begin && position < next.hour && exact.until >= next.hour ? modelAt(next) : null;
+          const to = !unavailable && next && (position > begin || (position === begin && animation.prepare))
+            && position < next.hour && exact.until >= next.hour ? modelAt(next) : null;
           if (invalidPlayback.has(binding)) return 'release';
           const fraction = to && next ? (position - begin) / (next.hour - begin) : 0;
           const prior = keep.playbackReading;
@@ -1123,8 +1105,10 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           const recorded = { ...frame, hour: begin, model: exact.model, layout: recordedLayout, projected: exact.projected, inspect,
             ...(layoutTracksPlayback ? { before, changedAt, now, speed } : {}),
           };
-          const moving = to && next && !animation.unavailable(to.model)
-            ? animation.frame(recorded, to.model, fraction, () => layoutOf(to, animation.layoutAtReadingHour ? next.hour : to.from, layoutTracksPlayback ? recordedLayout : null), form, diagnostic) : null;
+          const successor = to && !animation.unavailable(to.model) ? to : null;
+          if (successor) animation.prepare?.(recorded, successor.model);
+          const moving = successor && next && fraction > 0
+            ? animation.frame(recorded, successor.model, fraction, () => layoutOf(successor, animation.layoutAtReadingHour ? next.hour : successor.from, layoutTracksPlayback ? recordedLayout : null), form, diagnostic) : null;
           if (diagnostic && next) {
             diagnostic.reason = position <= begin ? 'recordedHour' : !to ? 'modelValidity' : moving === null ? 'incompatible' : 'unchanged';
           }
