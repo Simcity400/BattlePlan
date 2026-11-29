@@ -97,6 +97,29 @@ def folders(args):
     return scratch.root(args.scratch), record.results_dir(args.results)
 
 
+def local_shell(folder, sha):
+    """The measuring shell compiled from this checkout with plain cargo, through the shared build cache (ADR 1001, local
+    build cache): no target folder of its own, so it lands in `target/release`."""
+    import suite
+    cargo = ["cargo", "build", "--release", "-p", suite.SHELL_PACKAGE, "--features", ",".join(suite.SHELL_FEATURES)]
+    placeholder = ROOT / "ui" / "dist"
+    made = not placeholder.exists()
+    if made:
+        placeholder.mkdir(parents=True)
+        (placeholder / "index.html").write_text(suite.SHELL_PLACEHOLDER_HTML, encoding="utf-8")
+    try:
+        subprocess.run(cargo, cwd=ROOT, check=True)
+    finally:
+        if made:
+            shutil.rmtree(placeholder)
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "target" / suite.SHELL_PROFILE / suite.APP_EXE, folder / suite.APP_EXE)
+    rust_dirty = bool(git("status", "--porcelain", "--untracked-files=no", "--", "crates", "Cargo.toml", "Cargo.lock"))
+    (folder / "shell-build.json").write_text(json.dumps({"source": "local cargo", "revision": sha, "rustDirty": rust_dirty,
+                                                         "cargo_arguments": cargo[1:]}, indent=1) + "\n", encoding="utf-8")
+    return folder
+
+
 def build(args):
     work = scratch.root(args.scratch)
     scratch.require_free(work)
@@ -107,15 +130,13 @@ def build(args):
     if (out / "build.json").exists():
         raise RuntimeError(f"{out} already holds a build; give a new folder")
     out.mkdir(parents=True, exist_ok=True)
-    python = sys.executable
-    suite = str(ROOT / "tools" / "e2e" / "suite.py")
+    python, suite = sys.executable, str(ROOT / "tools" / "e2e" / "suite.py")
     if args.shell_from:
         shell = Path(args.shell_from).resolve(strict=True)
     elif args.local_shell:
         if sha != head:
             raise RuntimeError("--local-shell compiles this checkout: check out the commit, or use the hosted shell")
-        shell = out / "shell"
-        subprocess.run([python, suite, "build", "--shell", "--out", str(shell)], cwd=ROOT, check=True)
+        shell = local_shell(out / "shell", sha)
     else:
         shell = out / "shell"
         command = [python, suite, "shell", "--commit", sha, "--out", str(shell)] + (["--dispatch"] if args.dispatch else [])
@@ -155,8 +176,7 @@ def build(args):
     finally:
         if source != ROOT:
             scratch.clean(source)
-    shell_record = next((json.loads((shell / name).read_text(encoding="utf-8")) for name in ("shell-build.json", "boat-artifacts.json")
-                         if (shell / name).is_file()), None)
+    shell_record = json.loads((shell / "shell-build.json").read_text(encoding="utf-8")) if (shell / "shell-build.json").is_file() else None
     info = {"commit": sha, "uiDirty": dirty, "shell": {"folder": str(shell), "sha256": file_sha256(shell / "replay-desktop.exe"),
             "built": shell_record}, "ui": {"folder": str(ui), "sha256": tree_sha256(ui),
             "files": sum(1 for p in ui.rglob("*") if p.is_file())}}
@@ -476,7 +496,7 @@ def parse(argv):
     one.add_argument("--out", required=True, help="new folder inside scratch")
     shell = one.add_mutually_exclusive_group()
     shell.add_argument("--shell-from", help="reuse a measuring shell already on disk (any UI bundle runs on it)")
-    shell.add_argument("--local-shell", action="store_true", help="compile the shell from this checkout (suite.py build --shell)")
+    shell.add_argument("--local-shell", action="store_true", help="compile the shell from this checkout with local cargo (ADR 1001, local build cache)")
     shell.add_argument("--dispatch", action="store_true", help="start the hosted shell build when the commit has none yet")
     one.add_argument("--working-tree", action="store_true", help="build this checkout's UI as it is, uncommitted changes included")
     one.add_argument("--label")
