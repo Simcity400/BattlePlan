@@ -2901,23 +2901,27 @@ pub(crate) static VTABLES: &[Vtable] = &[
 ];
 
 pub(crate) static LAYOUT_ALTERNATIVES: &[(u16, &[LayoutWitness])] = &[
+    (239, &[
+        LayoutWitness { len: 175, hash: 0x3adf06880c0591ba, position_hash: 0x201ad3efd8344ea7, slot: None },
+        LayoutWitness { len: 195, hash: 0x2675e5298511b41f, position_hash: 0xd0d26c71670217b1, slot: Some(1) },
+    ]),
     (29, &[
-        LayoutWitness { len: 167, hash: 0x52995ccc51f80d00, position_hash: 0xa941f7b92465a471 },
-        LayoutWitness { len: 275, hash: 0x00e6df8ef90fdf7c, position_hash: 0x971da43559ba1a8d },
-        LayoutWitness { len: 400, hash: 0x3b0e9ce1bb50c113, position_hash: 0x281973fa8d080411 },
-        LayoutWitness { len: 440, hash: 0x3cae5c23419c89e2, position_hash: 0xdaf47255dd215d3a },
-        LayoutWitness { len: 56, hash: 0x3c03fb70a1d3ea1b, position_hash: 0x729b6321001dfd69 },
-        LayoutWitness { len: 73, hash: 0x89fcfa8aa3a6de25, position_hash: 0x9beca91d244e52d7 },
+        LayoutWitness { len: 167, hash: 0x52995ccc51f80d00, position_hash: 0xa941f7b92465a471, slot: None },
+        LayoutWitness { len: 275, hash: 0x00e6df8ef90fdf7c, position_hash: 0x971da43559ba1a8d, slot: None },
+        LayoutWitness { len: 400, hash: 0x3b0e9ce1bb50c113, position_hash: 0x281973fa8d080411, slot: None },
+        LayoutWitness { len: 440, hash: 0x3cae5c23419c89e2, position_hash: 0xdaf47255dd215d3a, slot: None },
+        LayoutWitness { len: 56, hash: 0x3c03fb70a1d3ea1b, position_hash: 0x729b6321001dfd69, slot: Some(1) },
+        LayoutWitness { len: 73, hash: 0x89fcfa8aa3a6de25, position_hash: 0x9beca91d244e52d7, slot: Some(3) },
     ]),
     (88, &[
-        LayoutWitness { len: 440, hash: 0x3cae5c23419c89e2, position_hash: 0x79e3e436204d1445 },
-        LayoutWitness { len: 200, hash: 0x762cf7b275d7a429, position_hash: 0x2692a6e2d1f2dbb4 },
-        LayoutWitness { len: 798, hash: 0xe058e57a282b33d9, position_hash: 0xc9d79ef07dc550e7 },
+        LayoutWitness { len: 440, hash: 0x3cae5c23419c89e2, position_hash: 0x79e3e436204d1445, slot: None },
+        LayoutWitness { len: 200, hash: 0x762cf7b275d7a429, position_hash: 0x2692a6e2d1f2dbb4, slot: None },
+        LayoutWitness { len: 798, hash: 0xe058e57a282b33d9, position_hash: 0xc9d79ef07dc550e7, slot: None },
     ]),
     (87, &[
-        LayoutWitness { len: 277, hash: 0xfd7a87524ee9f6a8, position_hash: 0x3f4992f8aece0c7c },
-        LayoutWitness { len: 668, hash: 0xb5aa9adb0bb8a419, position_hash: 0x99be5e3f18c7ad62 },
-        LayoutWitness { len: 240, hash: 0x54e802b3dfb7c1b2, position_hash: 0xc326ade13bf2ab36 },
+        LayoutWitness { len: 277, hash: 0xfd7a87524ee9f6a8, position_hash: 0x3f4992f8aece0c7c, slot: None },
+        LayoutWitness { len: 668, hash: 0xb5aa9adb0bb8a419, position_hash: 0x99be5e3f18c7ad62, slot: None },
+        LayoutWitness { len: 240, hash: 0x54e802b3dfb7c1b2, position_hash: 0xc326ade13bf2ab36, slot: None },
     ]),
 ];
 

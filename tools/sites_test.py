@@ -75,11 +75,14 @@ def labels(text):
 
 class Layouts(unittest.TestCase):
     def test_alternative_witnesses_release_only_their_own_veto(self):
+        slots = {208: 100}
         image = SimpleNamespace(
             by_len={4: [80, 100]},
+            image_base=0,
             rtti=lambda: {(1, 0): [200], (2, 0): [400]},
             section=lambda _: ".text",
             slot_count=lambda _: 2,
+            u64=lambda address: slots.get(address, 0),
             fingerprint_at=lambda start, length, mask: start + length,
         )
         spec = {
@@ -89,12 +92,15 @@ class Layouts(unittest.TestCase):
             "data": [],
             "layout_alternatives": [{"vtable": 0, "witnesses": [
                 {"len": 4, "hash": 84, "position_hash": sites.layout_position(80, 200)},
-                {"len": 4, "hash": 104, "position_hash": sites.layout_position(100, 200)},
+                {"len": 4, "hash": 104, "position_hash": sites.layout_position(100, 200), "slot": 1},
             ]}],
         }
         self.assertEqual(sites.locate(image, spec, False)[3], "constructor of vtable 1 changed")
-        image.by_len[4] = [80, 101]
-        image.fingerprint_at = lambda start, length, mask: 84 if start == 80 else 104
+        slots[208] = 80
+        self.assertEqual(sites.locate(image, spec, False)[3], "constructor of vtable 0 changed")
+        slots[208] = 100
+        image.by_len[4] = [81, 100]
+        image.fingerprint_at = lambda start, length, mask: 104 if start == 100 else 84
         self.assertEqual(sites.locate(image, spec, False)[3], "constructor of vtable 0 changed")
         image.by_len[4] = [80, 100]
         image.fingerprint_at = lambda start, length, mask: start + length + (start == 100)
