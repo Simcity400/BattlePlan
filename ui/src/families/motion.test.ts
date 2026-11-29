@@ -18,7 +18,7 @@ import { operativePairsProjection } from '../widgets/who-spies-on-whom/whoSpiesP
 import type { MilitaryAirAtOptions } from '../widgets/bombing-damage/militaryAirAt.ts';
 import { resourceBalanceProjection } from '../widgets/resource-balance/resourceBalanceProjection.ts';
 import { resourceTimeProjection } from '../widgets/resource-balance/resourceTimeProjection.ts';
-import type { AirStatisticsReply, FactionPoolsReply, MilitaryAirAtReply, OperativeMatrixReply, ResourceBalanceReply, SeriesRankReply } from '../generated/dashboard.ts';
+import type { AirStatisticsReply, FactionPoolsReply, MilitaryAirAtReply, OperativeMatrixReply, ResourceBalanceReply, SeriesRankReply, TerritoryShareReply } from '../generated/dashboard.ts';
 import { colour, readableColour } from '../charts/palette.ts';
 import { countryKey } from '../dashboard/countryKey.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
@@ -4459,7 +4459,7 @@ function timelineFixture(kind: string, hour: number, incomplete = false): Readon
           iconMissing: 'No icon', scientist: 0, lastScientist: null }],
         projects: [{ id: '1', owner: 1, local: 1, firstRead: firstHour, firstState: 'running', entries: [], attempts: [],
           statuses: [{ ...extent, readHour: firstHour, presentation: 0, progress: 5, state: 'running', iterations: 0,
-            scientistRead: null, lastScientistRead: null }] }],
+            scientistRead: null, lastScientistRead: null, attemptFrom: null }] }],
       } satisfies SpecialProjectsReply]]);
     default: throw new Error(`No motion fixture for ${kind}`);
   }
@@ -5987,12 +5987,24 @@ describe('Flow playback', () => {
     for (const identity of [flowIdentity({ replace: true }), flowIdentity({ unresolved: true })]) {
       assert.equal(flowFrame(projectFlow(30, 100, flowReply(30), identity), projectFlow(90, 101, last, identity)), null);
     }
-    const folded = (value: number, hour: number) => {
+    const folded = (value: number, hour: number, members: CountryFlowReply['incoming']['links'][number]['folded'] = null) => {
       const reply = flowReply(value);
       const [first, second] = reply.incoming.links;
-      return projectFlow(value, hour, { ...reply, incoming: { ...reply.incoming, links: [first!, { ...second!, from: null, others: 2 }] } });
+      return projectFlow(value, hour, { ...reply, incoming: { ...reply.incoming, links: [first!, { ...second!, from: null, others: 2, folded: members }] } });
     };
     assert.equal(flowFrame(folded(30, 100), folded(90, 101)), null, 'matching aggregate counts do not identify the folded partners');
+    const partners: [number, number][] = [[2, 3], [9, 40]];
+    const moving = flowFrame(folded(30, 100, partners), folded(90, 101, partners));
+    assert.ok(moving, 'a fold that proves the same dated partners at both readings moves');
+    const fold = moving.layout.nodes.find(box => box.node.key === 'left:others')!;
+    const [before, after] = [flowLayout(folded(30, 100, partners)), flowLayout(folded(90, 101, partners))].map(layout => layout.nodes.find(box => box.node.key === 'left:others')!);
+    assert.equal(fold.height, before!.height + (after!.height - before!.height) * 0.5);
+    assert.equal(fold.node.figure, '30', 'the fold keeps its recorded figure');
+    assert.ok(moving.layout.ribbons.some(box => box.ribbon.from === 'left:others'), 'its ribbon moves with it');
+    for (const [label, changed] of [['a different partner', [[2, 3], [10, 40]]], ['a new holder in a folded slot', [[2, 3], [9, 41]]], ['an unproven fold', null]] as const) {
+      assert.equal(flowFrame(folded(30, 100, partners), folded(90, 101, changed as [number, number][] | null)), null, `${label} cuts`);
+      assert.equal(flowFrame(folded(30, 100, changed as [number, number][] | null), folded(90, 101, partners)), null, `${label} at the start cuts`);
+    }
   });
 
   it('moves a proven single-part flow when only its tooltip name is missing', () => {
@@ -6035,6 +6047,7 @@ function breakdownPanel(hour: number, lead: number, countries = false) {
   return {
     from: 90, hour, through: hour, breakdown, warnings: [], landSource: 'destruction', direction: 'taken',
     gained: null, gainedReason: null, lostAtCap: null, lostAtCapReason: null,
+    ...(countries ? { membership: { unread: 0, unresolved: 0 } } : {}),
   };
 }
 
@@ -6237,23 +6250,24 @@ describe('Breakdown playback', () => {
   it('holds Territory Share when the reply cannot prove the requested top countries', async () => {
     const { projection } = await BREAKDOWN_FAMILY_VIEWS.find(view => view.kind === 'territory')!.loadSpec();
     const binding = breakdownBinding('parts');
-    const reading = (hour: number, value: number, proven: boolean): BreakdownModel => {
+    const reading = (hour: number, value: number, membership: TerritoryShareReply['membership'], warnings: readonly string[] = []): BreakdownModel => {
       const panel = breakdownPanel(hour, value, true);
       panel.breakdown.parts[1] = { ...panel.breakdown.parts[1]!, key: '~rest', name: 'Rest of the world', other: true };
       return projection.project(createBoundedReadView({
-        hour, identity: breakdownIdentity, panels: new Map([['main', {
-          ...panel, measure: 'states',
-          warnings: proven ? [] : ["The top 1 is not proven: 1 countries' states are not recorded at this hour; they count in the rest of the world."],
-        }]]),
+        hour, identity: breakdownIdentity, panels: new Map([['main', { ...panel, measure: 'states', membership, warnings }]]),
       }), { ...binding.options, rule: 'owned', measure: 'states' });
     };
-    for (const [firstProven, nextProven] of [[false, false], [false, true], [true, false]] as const) {
-      const first = reading(100, 80, firstProven);
-      const next = reading(101, 70, nextProven);
-      assert.ok(first.total.known && next.total.known);
-      assert.equal(breakdownFrame(binding, first, next).at(.5), null);
+    const proven = { unread: 0, unresolved: 0 };
+    const unproven = [{ unread: 1, unresolved: 0 }, { unread: 0, unresolved: 1 }, null];
+    for (const membership of unproven) {
+      for (const [first, next] of [[reading(100, 80, membership), reading(101, 70, membership)], [reading(100, 80, membership), reading(101, 70, proven)], [reading(100, 80, proven), reading(101, 70, membership)]]) {
+        assert.ok(first!.total.known && next!.total.known);
+        assert.equal(breakdownFrame(binding, first!, next!).at(.5), null, `unproven ${JSON.stringify(membership)} holds without any warning text`);
+      }
     }
-    assert.ok(breakdownFrame(binding, reading(100, 80, true), reading(101, 70, true)).at(.5));
+    assert.ok(breakdownFrame(binding, reading(100, 80, proven), reading(101, 70, proven)).at(.5));
+    const worded = ["The top 1 is not proven: 1 countries' states are not recorded at this hour."];
+    assert.ok(breakdownFrame(binding, reading(100, 80, proven, worded), reading(101, 70, proven, worded)).at(.5), 'the reply proves its members whatever its warnings say');
   });
 
   it('reuses breakdown layout across held hours and refreshes it for theme and size changes', () => {

@@ -44,6 +44,7 @@ export interface FlowNode {
   readonly numeric: number | null;
   readonly figure: string;
   readonly others?: number;
+  readonly membership?: string;
   readonly fold?: FlowFold;
   readonly unknown?: string;
   readonly spoken: string;

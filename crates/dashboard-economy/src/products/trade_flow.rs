@@ -1,7 +1,7 @@
 use dashboard_base::products::{
     Country, LoadContext,
     at_hour::{At, AtHour, Edits, Held, Owner, Read, ReadsAt, before, field_columns, warnings_through},
-    flows::{CountryFlowReply, FlowEdge, FlowEnd, FlowEndpoint, FlowGap, FlowPart, FlowShape, build_flows},
+    flows::{CountryFlowReply, FlowEdge, FlowEnd, FlowEndpoint, FlowGap, FlowPart, FlowShape, build_flows, dated_holder},
     resources::{RESOURCE_DECIMALS, ResourceInfo, ResourceNaming},
     validate_country,
 };
@@ -373,6 +373,7 @@ impl AtHour for TradeFlow {
             table: params.table,
             not_recorded: NOT_RECORDED,
             unlinked: UNLINKED,
+            holder: &|slot| dated_holder(at.holders, slot, at.hour),
         };
         let mut reply = build_flows(&edges, &gaps, parts, RESOURCE_DECIMALS, &shape, &|end| FlowEndpoint::at(at.holders, end, at.hour, UNLINKED));
         reply.warnings.append(&mut warnings);
@@ -462,7 +463,7 @@ mod tests {
         let (rows, gaps) = witnessed_deals(&truncated).unwrap();
         assert_eq!(rows.len(), 2);
         let index: HashMap<u32, u32> = [(3, 0)].into_iter().collect();
-        let shape = FlowShape { subject: Some(2), chosen: None, between: false, limit: None, top: None, side_totals_only: false, table: false, not_recorded: NOT_RECORDED, unlinked: UNLINKED };
+        let shape = FlowShape { subject: Some(2), chosen: None, between: false, limit: None, top: None, side_totals_only: false, table: false, not_recorded: NOT_RECORDED, unlinked: UNLINKED, holder: &|_| None };
         let reply = build_flows(&edges(rows, &index, None), &gaps, vec![FlowPart { key: "oil".into(), name: None, name_missing: None, ordinal: 0, icon: None }], 0, &shape, &|end| FlowEndpoint::unidentified(end, String::new()));
         let partners = |side: &dashboard_base::products::flows::FlowSide, from: bool| -> Vec<Option<u32>> {
             side.links.iter().map(|link| if from { link.from } else { link.to }.and_then(|at| reply.endpoints[at as usize].slot)).collect()

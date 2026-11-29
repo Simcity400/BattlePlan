@@ -193,7 +193,7 @@ const flowHour = 60_810_000;
 const amount = (value: number) => String(value * 100_000);
 const sideOf = (links: FlowLink[], total: string | null) => ({ links, total, missing: null, unranked: null });
 const link = (from: number, to: number, parts: [number, number][]): FlowLink => ({
-  from, to, others: null, amounts: parts.map(([at, value]) => ({ part: at, amount: amount(value) })), total: amount(parts.reduce((sum, [, value]) => sum + value, 0)), missing: null,
+  from, to, others: null, amounts: parts.map(([at, value]) => ({ part: at, amount: amount(value) })), total: amount(parts.reduce((sum, [, value]) => sum + value, 0)), missing: null, folded: null,
 });
 const endpoint = (slot: number, tag: string) => ({ key: `s${slot}`, slot, tag, collective: false, unknown: null });
 const flowReply: CountryFlowReply = {

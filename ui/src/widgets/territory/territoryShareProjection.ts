@@ -19,12 +19,20 @@ export interface TerritoryShareOptions {
 const UNITS: Readonly<Record<TerritoryMeasure, string>> = { states: 'states', provinces: 'provinces', victoryPoints: 'victory points', area: AREA_UNIT };
 const SLOT = 'slot:';
 
+const count = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0;
+
 export function validateTerritoryShare(raw: unknown): TerritoryShareReply {
   const reply = raw as Partial<TerritoryShareReply> | null;
-  if (!reply || typeof reply.hour !== 'number' || typeof reply.measure !== 'string' || !reply.breakdown || !Array.isArray(reply.breakdown.parts) || !Array.isArray(reply.warnings)) {
+  const membership = reply?.membership;
+  if (!reply || typeof reply.hour !== 'number' || typeof reply.measure !== 'string' || !reply.breakdown || !Array.isArray(reply.breakdown.parts) || !Array.isArray(reply.warnings)
+    || (membership !== null && (typeof membership !== 'object' || !count(membership.unread) || !count(membership.unresolved)))) {
     throw new Error('Invalid territory share');
   }
   return reply as TerritoryShareReply;
+}
+
+function membershipProven(reply: TerritoryShareReply): boolean {
+  return reply.membership !== null && reply.membership.unread === 0 && reply.membership.unresolved === 0;
 }
 
 function country(readView: BoundedReadView, part: BreakdownPart): BreakdownPart {
@@ -59,7 +67,7 @@ export const territoryShareProjection: BreakdownProjection<TerritoryShareOptions
       periodLabel: options.rule === 'occupied' ? `Share of all occupied ${UNITS[options.measure]}` : `Share of world ${UNITS[options.measure]}`,
       total,
       parts,
-      ...(reply.warnings.some(warning => /^The top \d+ is not proven:/.test(warning)) ? { unprovenMembership: true } : {}),
+      ...(membershipProven(reply) ? {} : { unprovenMembership: true }),
       ...(reply.warnings.length ? { warnings: reply.warnings } : {}),
     };
     if (parts.length) return model;

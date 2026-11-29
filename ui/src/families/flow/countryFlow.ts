@@ -172,6 +172,7 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
         numeric: value(amount),
         figure: amount === null ? figure(amount) : formatScalar(BigInt(amount), plainFormat),
         others: others ?? 0,
+        ...(link.folded ? { membership: link.folded.map(([slot, holder]) => `${slot}:${holder}`).join(',') } : {}),
         ...(fold ? { fold } : {}),
         spoken: `${label}: ${detail(link)}`,
         audit: `${label} · ${detail(link)}`,

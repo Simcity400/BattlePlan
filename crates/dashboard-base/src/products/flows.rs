@@ -1,4 +1,4 @@
-use dashboard_query::identity::{Country, Holders};
+use dashboard_query::identity::{Country, Holder, Holders};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[cfg(any(test, feature = "export-types"))]
@@ -103,6 +103,8 @@ pub struct FlowLink {
     pub total: Option<String>,
     #[doc = " Why the total is not known, where an amount was not recorded."]
     pub missing: Option<String>,
+    #[doc = " A side's folded partners by slot, each with its dated holder: two readings that list the same fold the same partners. Null on any other link, or where a folded partner's holder is not known at the hour."]
+    pub folded: Option<Vec<(u32, u32)>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -236,6 +238,14 @@ pub struct FlowShape<'a> {
     pub table: bool,
     pub not_recorded: &'a str,
     pub unlinked: &'a str,
+    pub holder: &'a dyn Fn(u32) -> Option<u32>,
+}
+
+pub fn dated_holder(holders: &Holders, slot: u32, hour: i32) -> Option<u32> {
+    match holders.at(&Country::Slot(slot), hour)?.holder {
+        Holder::Found { id, .. } => Some(id),
+        Holder::Unresolved => None,
+    }
 }
 
 type Key = FlowEnd;
@@ -346,7 +356,7 @@ fn link(from: Option<u32>, to: Option<u32>, others: Option<u32>, grouped: &Group
         .map(|(part, _)| FlowAmount { part: part as u32, amount: grouped.sums[part].map(|sum| sum.to_string()) })
         .collect();
     let total = grouped.total();
-    FlowLink { from, to, others, amounts, total: total.map(|sum| sum.to_string()), missing: total.is_none().then(|| grouped.missing.clone().unwrap_or_else(|| not_recorded.to_owned())) }
+    FlowLink { from, to, others, amounts, total: total.map(|sum| sum.to_string()), missing: total.is_none().then(|| grouped.missing.clone().unwrap_or_else(|| not_recorded.to_owned())), folded: None }
 }
 
 struct Ranked {
@@ -375,6 +385,7 @@ fn rank(by: BTreeMap<Key, Grouped>, parts: usize, shape: &FlowShape<'_>, missing
     let mut kept = HashSet::new();
     let mut rest = Grouped::new(parts);
     let mut folded = 0u32;
+    let mut members = Some(Vec::new());
     for (at, (key, grouped)) in known.into_iter().enumerate() {
         if at < keep {
             let (from, to) = place(Some(names.of(key)));
@@ -383,11 +394,21 @@ fn rank(by: BTreeMap<Key, Grouped>, parts: usize, shape: &FlowShape<'_>, missing
         } else {
             rest.absorb(&grouped);
             folded += 1;
+            let member = key.slot().and_then(|slot| (shape.holder)(slot).map(|holder| (slot, holder)));
+            members = members.zip(member).map(|(mut members, member)| {
+                members.push(member);
+                members
+            });
         }
     }
     if folded > 0 {
         let (from, to) = place(None);
-        links.push(link(from, to, Some(folded), &rest, shape.not_recorded));
+        let mut fold = link(from, to, Some(folded), &rest, shape.not_recorded);
+        fold.folded = members.map(|mut members| {
+            members.sort_unstable();
+            members
+        });
+        links.push(fold);
     }
     for (key, grouped) in held {
         let (from, to) = place(Some(names.of(key)));
@@ -586,6 +607,10 @@ mod tests {
         FlowEdge { from: from.into(), to: to.into(), part, amount }
     }
 
+    fn dated(slot: u32) -> Option<u32> {
+        (slot != SPD).then_some(slot * 10)
+    }
+
     fn describe(key: Key) -> FlowEndpoint {
         match key.slot() {
             Some(slot) => FlowEndpoint { key: key.key(), slot: Some(slot), tag: Some(format!("S{slot}")), collective: false, unknown: None },
@@ -594,7 +619,7 @@ mod tests {
     }
 
     fn shape(subject: Option<u32>, limit: Option<usize>, table: bool) -> FlowShape<'static> {
-        FlowShape { subject, chosen: None, between: false, limit, top: None, side_totals_only: false, table, not_recorded: "not recorded", unlinked: "unlinked" }
+        FlowShape { subject, chosen: None, between: false, limit, top: None, side_totals_only: false, table, not_recorded: "not recorded", unlinked: "unlinked", holder: &dated }
     }
 
     fn build(edges: &[FlowEdge], parts: usize, shape: &FlowShape<'_>) -> CountryFlowReply {
@@ -640,6 +665,22 @@ mod tests {
         assert_eq!((reply.incoming.total.as_deref(), reply.incoming.missing.as_deref()), (Some("71"), None));
         assert_eq!(reply.outgoing.total.as_deref(), Some("92"));
         assert_eq!(reply.largest, "92");
+    }
+
+    #[test]
+    fn a_fold_names_its_partners_with_their_dated_holders_only_where_every_one_is_known() {
+        let fold = |side: &FlowSide| side.links.iter().find(|link| link.others.is_some()).map(|link| link.folded.clone());
+        let edges = [edge(HOL, USA, 0, Some(26)), edge(RAJ, USA, 0, Some(24)), edge(IRN, USA, 0, Some(9)), edge(TUR, USA, 0, Some(12))];
+        let reply = build(&edges, 1, &shape(Some(USA), Some(1), false));
+        assert_eq!(fold(&reply.incoming), Some(Some(vec![(RAJ, RAJ * 10), (TUR, TUR * 10), (IRN, IRN * 10)])), "the folded partners by slot, each with the holder dated at the hour");
+        assert!(reply.incoming.links.iter().filter(|link| link.others.is_none()).all(|link| link.folded.is_none()), "a named link folds nothing");
+        let unknown_holder = build(&[edge(HOL, USA, 0, Some(26)), edge(SPD, USA, 0, Some(9)), edge(TUR, USA, 0, Some(12))], 1, &shape(Some(USA), Some(1), false));
+        assert_eq!(fold(&unknown_holder.incoming), Some(None), "a folded partner whose holder is not known leaves the fold unproven");
+        let unlinked = build(&[edge(HOL, USA, 0, Some(26)), edge(FlowEnd::Raw(77), USA, 0, Some(9)), edge(TUR, USA, 0, Some(12))], 1, &shape(Some(USA), Some(1), false));
+        assert_eq!(fold(&unlinked.incoming), Some(None), "an unlinked partner cannot be proven the same country at two hours");
+        let group = build(&[edge(SOV, SPR, 0, Some(4)), edge(ITA, SPR, 0, Some(9)), edge(GER, SPR, 0, Some(2)), edge(POR, SPR, 0, Some(3))], 1, &shape(None, Some(2), false));
+        assert_eq!(fold(&group.senders), Some(Some(vec![(GER, GER * 10), (POR, POR * 10)])), "a group's sender fold proves its partners too");
+        assert!(group.links.iter().all(|link| link.folded.is_none()), "pair links follow their sides' folds");
     }
 
     #[test]

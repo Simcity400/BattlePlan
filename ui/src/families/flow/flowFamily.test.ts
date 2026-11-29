@@ -46,6 +46,7 @@ const link = (from: number | null, to: number | null, parts: [number, number | n
     amounts: parts.map(([part, value]) => ({ part, amount: value === null ? null : amount(value) })),
     total: known ? amount(parts.reduce((sum, [, value]) => sum + (value ?? 0), 0)) : null,
     missing: known ? null : 'A deal\'s daily delivery was not recorded at this hour',
+    folded: null,
   };
 };
 const view = (reply: unknown) => createBoundedReadView({ hour: HOUR, panels: new Map([['main', reply]]) });
@@ -154,7 +155,7 @@ test('licences from distinct unlinked givers stay distinct partners, a combined 
   const reason = 'The licence names a country the recording cannot link at this hour';
   const combined = 'The deal names a country the recording cannot link at this hour';
   const unnamed = 'Not a country at this hour';
-  const one = (from: number) => ({ from, to: 0, others: null, amounts: [{ part: 0, amount: '1' }], total: '1', missing: null });
+  const one = (from: number) => ({ from, to: 0, others: null, amounts: [{ part: 0, amount: '1' }], total: '1', missing: null, folded: null });
   const reply: CountryFlowReply = {
     ...base,
     decimals: 0,
@@ -313,7 +314,7 @@ test('a recorded 0.04 a day is drawn as under one tenth and read exactly with it
     ...base,
     endpoints: [endpoint(1, 'USA'), endpoint(2, 'HOL')],
     subject: 0,
-    incoming: side([{ from: 1, to: 0, others: null, amounts: [{ part: 0, amount: '4000' }], total: '4000', missing: null }], '4000'),
+    incoming: side([{ from: 1, to: 0, others: null, amounts: [{ part: 0, amount: '4000' }], total: '4000', missing: null, folded: null }], '4000'),
     largest: '4000',
     largestLink: '4000',
   };
@@ -486,7 +487,7 @@ test('hover gives the exact total where the drawn figure rounds, and counts carr
     ...base,
     endpoints: [endpoint(1, 'USA'), endpoint(2, 'HOL')],
     subject: 0,
-    incoming: side([{ from: 1, to: 0, others: null, amounts: [{ part: 0, amount: '9000' }, { part: 1, amount: '9000' }], total: '18000', missing: null }], '18000'),
+    incoming: side([{ from: 1, to: 0, others: null, amounts: [{ part: 0, amount: '9000' }, { part: 1, amount: '9000' }], total: '18000', missing: null, folded: null }], '18000'),
     largest: '18000',
     largestLink: '18000',
   };
@@ -503,7 +504,7 @@ test('hover gives the exact total where the drawn figure rounds, and counts carr
     parts: [{ key: 'divisions', name: 'Divisions', nameMissing: null, ordinal: 0, icon: null }],
     endpoints: [endpoint(1, 'USA'), endpoint(2, 'HOL')],
     subject: 0,
-    outgoing: side([{ from: 0, to: 1, others: null, amounts: [{ part: 0, amount: String(n) }], total: String(n), missing: null }], String(n)),
+    outgoing: side([{ from: 0, to: 1, others: null, amounts: [{ part: 0, amount: String(n) }], total: String(n), missing: null, folded: null }], String(n)),
     largest: String(n),
     largestLink: String(n),
   });

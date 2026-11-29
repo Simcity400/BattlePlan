@@ -1,7 +1,7 @@
 use dashboard_base::products::{
     Country, LoadContext,
     at_hour::{At, AtHour, Edits, ReadsAt, before, field_columns},
-    flows::{CountryFlowReply, FlowEdge, FlowEnd, FlowEndpoint, FlowGap, FlowPart, FlowShape, GapEnd, build_flows},
+    flows::{CountryFlowReply, FlowEdge, FlowEnd, FlowEndpoint, FlowGap, FlowPart, FlowShape, GapEnd, build_flows, dated_holder},
     validate_country,
 };
 use dashboard_base::Source;
@@ -168,6 +168,7 @@ impl AtHour for VolunteerFlow {
             table: false,
             not_recorded: NOT_RECORDED,
             unlinked: UNLINKED,
+            holder: &|slot| dated_holder(at.holders, slot, at.hour),
         };
         Ok(build_flows(&edges, &gaps, parts(), 0, &shape, &|end| FlowEndpoint::at(at.holders, end, at.hour, UNLINKED)))
     }
@@ -210,7 +211,7 @@ mod tests {
     }
 
     fn shape(subject: Option<u32>) -> FlowShape<'static> {
-        FlowShape { subject, chosen: None, between: false, limit: None, top: None, side_totals_only: false, table: false, not_recorded: NOT_RECORDED, unlinked: UNLINKED }
+        FlowShape { subject, chosen: None, between: false, limit: None, top: None, side_totals_only: false, table: false, not_recorded: NOT_RECORDED, unlinked: UNLINKED, holder: &|_| None }
     }
 
     fn flows(rows: &[MilitaryAidRow], subject: Option<u32>) -> CountryFlowReply {

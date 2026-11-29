@@ -22,11 +22,11 @@ function compatible(current: FlowModel, next: FlowModel, from: FlowLayout, to: F
     || (from.legendHeight > 0 && !sameFieldValue(current.parts, next.parts))) return false;
   return from.nodes.every(({ node: a }, index) => {
     const { node: b } = to.nodes[index]!;
-    return a.key === b.key && a.holder !== undefined && a.holder === b.holder
-      && a.tag === b.tag && reading(a.numeric) && reading(b.numeric);
+    const proven = a.others === undefined ? a.holder !== undefined && a.holder === b.holder : a.membership !== undefined && a.membership === b.membership;
+    return a.key === b.key && proven && a.tag === b.tag && reading(a.numeric) && reading(b.numeric);
   }) && from.ribbons.every(({ ribbon: a }, index) => {
     const { ribbon: b } = to.ribbons[index]!;
-    return a.key === b.key && !a.others && !b.others && !a.missing && !b.missing && reading(a.numeric) && reading(b.numeric)
+    return a.key === b.key && !a.missing && !b.missing && reading(a.numeric) && reading(b.numeric)
       && a.bands.length === b.bands.length && a.bands.every((band, at) => {
         const other = b.bands[at]!;
         const part = current.parts[band.part];

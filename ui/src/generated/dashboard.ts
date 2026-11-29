@@ -5595,7 +5595,11 @@ scientistRead: number | null,
 /**
  * The program read that last named `lastScientist`.
  */
-lastScientistRead: number | null, };
+lastScientistRead: number | null,
+/**
+ * The first hour of the attempt a running or paused status belongs to. A gap, another state, a drop in progress or an attempt the history proves starts a new one. None for any other state.
+ */
+attemptFrom: number | null, };
 export type OwnerRead = {
 /**
  * The Projects read of a raw owner that supplied the list at these hours.
@@ -5888,7 +5892,20 @@ countries: Array<CountryRef>,
  * A group: its members at the hour (or every member so far), resolved in Rust; replaces `countries`.
  */
 group?: GroupSelection, };
-export type TerritoryShareReply = { hour: number, measure: string, breakdown: Breakdown, warnings: Array<string>, };
+export type TerritoryMembership = {
+/**
+ * Countries whose amount is not recorded and that could rank among the parts.
+ */
+unread: number,
+/**
+ * Countries whose holder or tag is not known at the hour and that could be among the parts.
+ */
+unresolved: number, };
+export type TerritoryShareReply = { hour: number, measure: string, breakdown: Breakdown,
+/**
+ * The countries that could belong among the parts but are not proven at the hour; null where no totals were read.
+ */
+membership: TerritoryMembership | null, warnings: Array<string>, };
 export type TerritoryShareParamsAtHour = TerritoryShareParams & { hour: number };
 export type TerritoryTransfersParams = { branchId: string,
 /**
@@ -6005,7 +6022,11 @@ others: number | null, amounts: Array<FlowAmount>, total: string | null,
 /**
  * Why the total is not known, where an amount was not recorded.
  */
-missing: string | null, };
+missing: string | null,
+/**
+ * A side's folded partners by slot, each with its dated holder: two readings that list the same fold the same partners. Null on any other link, or where a folded partner's holder is not known at the hour.
+ */
+folded: Array<[number, number]> | null, };
 export type FlowSide = {
 /**
  * Known amounts largest first, ties by slot, the rest of them folded into one link; then every link whose amount or partner is unknown.

@@ -17,8 +17,8 @@ const fixture = (): SpecialProjectsReply => ({ branchId: '1', tag: 'tag with spa
   presentations:[{name:'Mod project name',specialization:'mod_kind',specializationName:'Mod science',icon:null,iconMissing:'Missing mod icon',scientist:0,lastScientist:null}],
   reads:[],
   projects:[{id:'episode',owner:9,local:3,firstRead:100,firstState:'running',statuses:[
-    {firstHour:100,lastHour:147,readHour:100,presentation:0,progress:17,state:'running',iterations:2,scientistRead:100,lastScientistRead:null},
-    {firstHour:148,lastHour:199,readHour:148,presentation:0,progress:100,state:'completed',iterations:3,scientistRead:100,lastScientistRead:null},
+    {firstHour:100,lastHour:147,readHour:100,presentation:0,progress:17,state:'running',iterations:2,scientistRead:100,lastScientistRead:null,attemptFrom:null},
+    {firstHour:148,lastHour:199,readHour:148,presentation:0,progress:100,state:'completed',iterations:3,scientistRead:100,lastScientistRead:null,attemptFrom:null},
   ],entries:[marker(140,148)],attempts:[]}],
 });
 
@@ -155,7 +155,7 @@ test('History lanes come from each country’s recorded statuses: one bar per wo
   const { specialProjectsHistoryProjection } = await import('./historyProjection.ts');
   const { createBoundedReadView } = await import('../../families/boundedView.ts');
   const status = (firstHour: number, lastHour: number, progress: number, state: 'running' | 'paused' | 'completed') =>
-    ({ firstHour, lastHour, readHour: firstHour, presentation: 0, progress, state, iterations: null, scientistRead: null, lastScientistRead: null });
+    ({ firstHour, lastHour, readHour: firstHour, presentation: 0, progress, state, iterations: null, scientistRead: null, lastScientistRead: null, attemptFrom: null });
   const reply = (tag: string, statuses: ReturnType<typeof status>[]) => ({
     ...fixture(), tag, identities: [{ firstHour: 0, lastHour: 300, slot: 5, countryId: 10 }],
     available: [{ firstHour: 0, lastHour: 39 }, { firstHour: 45, lastHour: 200 }], partial: [],
@@ -197,7 +197,7 @@ test('History marks a group roster gap as not recorded: bars cut by it have unce
     ...fixture(), tag: 'AAA', identities: [{ firstHour: 0, lastHour: 300, slot: 5, countryId: 10 }],
     available: [{ firstHour: 0, lastHour: 200 }], partial: [], unresolved: [],
     projects: [{ id: 'p', owner: 1, local: 0, firstRead: 10, firstState: 'running', entries: [], attempts: [],
-      statuses: [{ firstHour: 10, lastHour: 200, readHour: 10, presentation: 0, progress: 30, state: 'running', iterations: null, scientistRead: null, lastScientistRead: null }] }],
+      statuses: [{ firstHour: 10, lastHour: 200, readHour: 10, presentation: 0, progress: 30, state: 'running', iterations: null, scientistRead: null, lastScientistRead: null, attemptFrom: null }] }],
   };
   const panels = new Map<string, unknown>([['projects:AAA', reply]]);
   const options = { tags: ['AAA'], membership: { AAA: [[0, 300]] as const }, unobserved: [[50, 79]] as const, firstHour: 0, branchFirstHour: 0, surface: '#111111' };
@@ -238,8 +238,8 @@ test('R2-S6: History clips ended statuses, dates earlier span names and tooltip 
         firstRead: 10,
         firstState: 'running',
         statuses: [
-          { firstHour: 10, lastHour: 29, readHour: 10, presentation: 0, progress: 20, state: 'running', iterations: null, scientistRead: null, lastScientistRead: null },
-          { firstHour: 30, lastHour: 49, readHour: 30, presentation: 1, progress: 40, state: 'running', iterations: null, scientistRead: null, lastScientistRead: null },
+          { firstHour: 10, lastHour: 29, readHour: 10, presentation: 0, progress: 20, state: 'running', iterations: null, scientistRead: null, lastScientistRead: null, attemptFrom: null },
+          { firstHour: 30, lastHour: 49, readHour: 30, presentation: 1, progress: 40, state: 'running', iterations: null, scientistRead: null, lastScientistRead: null, attemptFrom: null },
         ],
         entries: [],
         attempts: [],

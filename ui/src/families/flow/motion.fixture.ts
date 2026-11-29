@@ -3,7 +3,7 @@ import type { IdentitySnapshot } from '../identity/types.ts';
 
 const tags = ['ENG', 'GER', 'FRA'];
 const link = (from: number | null, to: number | null, oil: number, steel = 0): FlowLink => ({
-  from, to, total: String(oil + steel), others: null, missing: null,
+  from, to, total: String(oil + steel), others: null, missing: null, folded: null,
   amounts: [{ part: 0, amount: String(oil) }, { part: 1, amount: String(steel) }],
 });
 const side = (...links: FlowLink[]): FlowSide => ({

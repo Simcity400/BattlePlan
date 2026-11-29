@@ -1364,7 +1364,7 @@ fn sparse_stretches_skip_re_reading_already_seen_completions() {
 #[test]
 fn the_card_at_an_hour_orders_running_by_progress_and_dates_a_completion_only_by_a_marker_of_that_attempt() {
     let info = |name: &str| ProjectPresentation { name: name.into(), specialization: None, specialization_name: None, icon: None, icon_missing: None, scientist: 0, last_scientist: None };
-    let status = |first_hour: i32, last_hour: i32, presentation: u32, state: ProjectState, progress: i32| ProjectStatus { first_hour, last_hour, read_hour: first_hour, presentation, progress, state, iterations: None, scientist_read: None, last_scientist_read: None };
+    let status = |first_hour: i32, last_hour: i32, presentation: u32, state: ProjectState, progress: i32| ProjectStatus { first_hour, last_hour, read_hour: first_hour, presentation, progress, state, iterations: None, scientist_read: None, last_scientist_read: None, attempt_from: None };
     let completion = |date: i32, read_hour: i32| ProjectEntry { ordinal: 0, date, completion: true, read_hour, counted: true, presentation: None };
     let project = |id: &str, first_state: ProjectState, statuses: Vec<ProjectStatus>, entries: Vec<ProjectEntry>| ProjectRecord { id: id.into(), owner: 1, local: 0, first_read: 10, first_state, statuses, entries, attempts: Vec::new() };
     let presentations = (0..8).map(|n| info(&format!("Invented project {n}"))).collect::<Vec<_>>();
@@ -1393,6 +1393,26 @@ fn the_card_at_an_hour_orders_running_by_progress_and_dates_a_completion_only_by
     assert_eq!(shown_at(&gapped, &presentations, &available, 40, &[]).completed, [ShownCompleted { project: 0, date: None }], "a marker across an unread gap does not link the attempt to its completion");
     let compact = vec![project("c", Running, vec![status(10, 19, 0, Running, 80), status(30, 50, 1, Completed, 100)], vec![completion(20, 20)])];
     assert_eq!(shown_at(&compact, &presentations, &available, 40, &[Some(20)]).completed, [ShownCompleted { project: 0, date: Some(20) }], "a compact Current reply dates the completion from its block's start, keeping each status's own bounds");
+}
+
+#[test]
+fn an_attempt_continues_only_through_adjoining_active_statuses_that_never_lose_progress_or_cross_a_proven_attempt() {
+    use super::{attempts_from, facts::{Attempt, Entry, Run}};
+    let run = |first: i32, last: i32, state: ProjectState, progress: i32| Run { first, last, read: first, look: 0, progress, state, iterations: None, scientist_read: None, last_scientist_read: None };
+    let proof = |read: i32| Attempt { read, since: None, entry: Entry { ordinal: 0, reward: 1, option: 1, date: read } };
+    let steady = [run(0, 9, ProjectState::Running, 10), run(10, 19, ProjectState::Running, 20), run(20, 29, ProjectState::Paused, 20), run(30, 39, ProjectState::Running, 35)];
+    assert_eq!(attempts_from(&steady, &[]), [Some(0); 4], "progress that grows or pauses stays one attempt");
+    let restarted = [run(0, 9, ProjectState::Running, 80), run(10, 19, ProjectState::Running, 5), run(20, 29, ProjectState::Running, 9)];
+    assert_eq!(attempts_from(&restarted, &[]), [Some(0), Some(10), Some(10)], "a drop in progress is a restart with the same scientist, never progress backwards");
+    let cancelled = [run(0, 9, ProjectState::Running, 40), run(10, 10, ProjectState::Cancelled, 40), run(11, 19, ProjectState::Running, 40)];
+    assert_eq!(attempts_from(&cancelled, &[]), [Some(0), None, Some(11)], "another state between starts a new attempt and has none itself");
+    let gapped = [run(0, 9, ProjectState::Running, 10), run(15, 19, ProjectState::Running, 30)];
+    assert_eq!(attempts_from(&gapped, &[]), [Some(0), Some(15)], "an unobserved gap may hide a restart");
+    assert_eq!(attempts_from(&steady, &[proof(5)]), [Some(0), Some(10), Some(10), Some(10)], "a proven attempt read inside a status starts a new attempt at the next status");
+    assert_eq!(attempts_from(&steady, &[proof(10)]), [Some(0), Some(10), Some(10), Some(10)], "a proven attempt read at a status's first hour starts the attempt there");
+    assert_eq!(attempts_from(&steady, &[proof(0), proof(45)]), [Some(0); 4], "proofs outside the stretch change nothing");
+    let unknown = [run(0, 9, ProjectState::Unknown, 10), run(10, 19, ProjectState::Completed, 100)];
+    assert_eq!(attempts_from(&unknown, &[]), [None, None], "a state that is not running or paused has no attempt");
 }
 
 #[test]

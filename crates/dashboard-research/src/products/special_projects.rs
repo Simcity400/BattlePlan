@@ -122,6 +122,8 @@ pub struct ProjectStatus {
     pub scientist_read: Option<i32>,
     #[doc = " The program read that last named `lastScientist`."]
     pub last_scientist_read: Option<i32>,
+    #[doc = " The first hour of the attempt a running or paused status belongs to. A gap, another state, a drop in progress or an attempt the history proves starts a new one. None for any other state."]
+    pub attempt_from: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1197,6 +1199,26 @@ fn spans(spans: &[(i32, i32)]) -> Vec<HourSpan> {
     spans.iter().map(|&(first, last)| HourSpan { first_hour: first, last_hour: last }).collect()
 }
 
+pub(crate) fn attempts_from(runs: &[facts::Run], proven: &[facts::Attempt]) -> Vec<Option<i32>> {
+    let active = |run: &facts::Run| matches!(run.state, ProjectState::Running | ProjectState::Paused);
+    let mut from = None;
+    let mut before: Option<&facts::Run> = None;
+    runs.iter()
+        .map(|run| {
+            let continues = before.is_some_and(|before| {
+                active(before) && before.last.checked_add(1) == Some(run.first) && run.progress >= before.progress && !proven.iter().any(|attempt| before.first < attempt.read && attempt.read <= run.first)
+            });
+            from = match (active(run), continues) {
+                (false, _) => None,
+                (true, true) => from,
+                (true, false) => Some(run.first),
+            };
+            before = Some(run);
+            from
+        })
+        .collect()
+}
+
 pub(crate) fn shown_runs(runs: &[facts::Run], hour: i32) -> Option<std::ops::RangeInclusive<usize>> {
     let at = runs.partition_point(|run| run.last < hour);
     let run = runs.get(at).filter(|run| run.first <= hour)?;
@@ -1343,10 +1365,11 @@ fn present(query: &Query<'_>, params: &SpecialProjectsParams, content: &ProjectC
             last_scientist,
         })
     };
-    let mut record = |country: (u32, u32), owner: u32, local: u32, first: (i32, ProjectState), runs: &[facts::Run], kept: &[&facts::Kept], attempts: &[facts::Attempt], naming: &mut Naming<'_>| {
+    let mut record = |country: (u32, u32), owner: u32, local: u32, first: (i32, ProjectState), runs: &[facts::Run], from: &[Option<i32>], kept: &[&facts::Kept], attempts: &[facts::Attempt], naming: &mut Naming<'_>| {
         let statuses: Vec<ProjectStatus> = runs
             .iter()
-            .map(|run| ProjectStatus {
+            .zip(from)
+            .map(|(run, &attempt_from)| ProjectStatus {
                 first_hour: run.first,
                 last_hour: run.last,
                 read_hour: run.read,
@@ -1356,6 +1379,7 @@ fn present(query: &Query<'_>, params: &SpecialProjectsParams, content: &ProjectC
                 iterations: run.iterations,
                 scientist_read: run.scientist_read,
                 last_scientist_read: run.last_scientist_read,
+                attempt_from,
             })
             .collect();
         let unnamed = |definition| facts::Look { definition, person: Person::Unknown("A history entry names no scientist.".into()), last: None };
@@ -1378,16 +1402,19 @@ fn present(query: &Query<'_>, params: &SpecialProjectsParams, content: &ProjectC
         for pick in &chosen {
             let project = pick.project;
             let runs: Vec<facts::Run> = pick.runs.iter().map(|&run| run.clone()).collect();
-            projects.push(record(project.country, project.owner, project.local, project.first, &runs, &pick.marker.into_iter().collect::<Vec<_>>(), &[], &mut naming));
+            let every = attempts_from(&project.runs, &facts.evidence_of(project).unwrap_or(&none).attempts);
+            let from: Vec<Option<i32>> = runs.iter().map(|run| every[project.runs.partition_point(|held| held.first < run.first)]).collect();
+            projects.push(record(project.country, project.owner, project.local, project.first, &runs, &from, &pick.marker.into_iter().collect::<Vec<_>>(), &[], &mut naming));
         }
     } else {
         for project in &facts.projects {
             let evidence = facts.evidence_of(project).unwrap_or(&none);
-            projects.push(record(project.country, project.owner, project.local, project.first, &project.runs, &evidence.entries.iter().collect::<Vec<_>>(), &evidence.attempts, &mut naming));
+            let from = attempts_from(&project.runs, &evidence.attempts);
+            projects.push(record(project.country, project.owner, project.local, project.first, &project.runs, &from, &evidence.entries.iter().collect::<Vec<_>>(), &evidence.attempts, &mut naming));
         }
         for (&(slot, id, owner, local), evidence) in facts.unlisted() {
             let first = evidence.entries.iter().map(|kept| kept.read).min().unwrap_or(i32::MAX);
-            projects.push(record((slot, id), owner, local, (first, ProjectState::Unknown), &[], &evidence.entries.iter().collect::<Vec<_>>(), &evidence.attempts, &mut naming));
+            projects.push(record((slot, id), owner, local, (first, ProjectState::Unknown), &[], &[], &evidence.entries.iter().collect::<Vec<_>>(), &evidence.attempts, &mut naming));
         }
     }
     let counts: BTreeSet<i32> = projects.iter().flat_map(|project| &project.statuses).filter_map(|status| status.iterations).collect();

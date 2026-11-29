@@ -1,6 +1,6 @@
 use dashboard_world::products::equipment_names::{self as names, EquipmentIcon, VariantName};
 
-use dashboard_base::products::{Country, validate_country, flows::{CountryFlowReply, FlowEdge, FlowEnd, FlowEndpoint, FlowGap, FlowPart, FlowShape, build_flows}};
+use dashboard_base::products::{Country, validate_country, flows::{CountryFlowReply, FlowEdge, FlowEnd, FlowEndpoint, FlowGap, FlowPart, FlowShape, build_flows, dated_holder}};
 use dashboard_base::{Source, products::{LoadContext, check_reply_budget, at_hour::{At, AtHour, Edits, Held, Owner, Read, ReadsAt, before, field_columns}}};
 use dashboard_follow::live::Source as Cell;
 use dashboard_query::{identity::Holders, series::ranked::GroupSelection};
@@ -352,6 +352,7 @@ impl AtHour for ProductionLicences {
             table: false,
             not_recorded: LICENCES_NOT_RECORDED,
             unlinked: LICENCE_UNLINKED,
+            holder: &|slot| dated_holder(at.holders, slot, at.hour),
         };
         let describe = |end: FlowEnd| match end {
             FlowEnd::Raw(raw) => FlowEndpoint::unidentified(end, licences.unlinked.get(&raw).cloned().unwrap_or_else(|| LICENCE_UNLINKED.to_owned())),
