@@ -19,7 +19,7 @@ fn the_ui_holds_the_current_contract() {
     let held = std::fs::read_to_string(&path).expect("the UI holds a contract file");
     assert!(
         held == contract,
-        "{} differs from the dashboard's contract: run this test with BATTLEPLAN_WRITE_CONTRACT=1 (python tools/boat.py test -p dashboard --lib -- the_ui_holds_the_current_contract)",
+        "{} differs from the dashboard's contract: run this test with BATTLEPLAN_WRITE_CONTRACT=1 (cargo test -p dashboard --lib -- the_ui_holds_the_current_contract)",
         path.display()
     );
 }

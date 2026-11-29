@@ -44,7 +44,7 @@ resumes; the pause counts toward neither the screen's duration nor its elapsed t
 The name is a plain file name; a trailing .hoi4 is dropped. The UI config then needs
 save_menu, save_name and save_confirm.
 -ClockDirectory holds the recorder.exe whose clock command reads the game clock
-(default: this checkout's .cargo-target/release); it is also passed to smoke.ps1.
+(default: this checkout's target/release); it is also passed to smoke.ps1.
 Ordinary recorder candidates require -MetricsTool pointing to a reader built for
 their replay format. Missing or incomplete metrics, failed drains, drops and write
 errors fail the screen. Bare-game references do not need a metrics reader.

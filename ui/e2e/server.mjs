@@ -14,7 +14,7 @@ export async function removeAdapter(root) {
 
 export async function startUI(ui, config, output) {
   if (/(?:^|[\\/])debug(?:[\\/]|$)/i.test(config.bridge)) throw Error(`Refusing debug bridge: ${config.bridge}`);
-  const root = path.join(output, 'bridge'), binary = path.join(root, '.cargo-target/debug/dashboard-bridge.exe');
+  const root = path.join(output, 'bridge'), binary = path.join(root, 'target/debug/dashboard-bridge.exe');
   const prior = { APPDATA: process.env.APPDATA, LOCALAPPDATA: process.env.LOCALAPPDATA };
   let server;
   const close = async () => {

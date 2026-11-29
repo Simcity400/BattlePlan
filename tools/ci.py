@@ -12,8 +12,8 @@ GitHub's hosted CI (.github/workflows/ci.yml) is the only test runner and the on
 runs `job` for its group, or for its share of a sharded job. `times` prepares a target folder
 restored from a cache, and `warm` fills one for the cache. `weights` writes the measured crate
 costs the legs are balanced by, from a cold run's timings and test report. `check` is a quick run
-here before a push: the jobs a change touches that compile and test nothing, so nothing goes to
-Boat. Exit 0 on success, 1 on a failure, 2 when a job that should have run could not.
+here before a push for jobs a change touches that compile and test nothing. Exit 0 on success,
+1 on a failure, 2 when a job that should have run could not.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -62,7 +62,7 @@ def nextest_deps_dir(command, root=ROOT, env=None):
             profile = part.split("=", 1)[1]
             break
     target_env = (os.environ if env is None else env).get("CARGO_TARGET_DIR")
-    target = Path(target_env) if target_env else root / ".cargo-target"
+    target = Path(target_env) if target_env else root / "target"
     return target / profile / "deps"
 
 
@@ -982,7 +982,7 @@ def live_units(messages):
 
 
 def prune(profile, live):
-    """Removes from a profile folder (such as `.cargo-target/debug`) every unit the last build did not
+    """Removes from a profile folder (such as `target/debug`) every unit the last build did not
     use, so a unit that comes back later (a feature or profile setting changed and changed back)
     is built again rather than found fresh against files it never saw; then the executables,
     which no runner reuses and which would fill the cache."""
