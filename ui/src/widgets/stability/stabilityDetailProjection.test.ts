@@ -546,6 +546,7 @@ describe('stability detail projections', () => {
       readonly answer?: Readonly<Record<string, string | null>>;
       readonly lifetime?: boolean;
       readonly breakAt?: number;
+      readonly catalogueMissing?: boolean;
     }
     const project = (hour: number, variant: Variant = {}) => {
       const series = new Map<string, BoundedSeries>();
@@ -553,7 +554,9 @@ describe('stability detail projections', () => {
       for (const [part, value] of Object.entries(readings)) {
         if (part === variant.drop) continue;
         const last = variant.lifetime && part === NEG_PART ? 120 : hour;
-        const line = seriesOf(100, last, value);
+        const recorded = seriesOf(100, last, value);
+        const line = last === hour ? recorded
+          : { ...recorded, missing: createBoundedSlice([{ firstHour: last + 1, lastHour: hour, reason: 'Not recorded here' }], 1) };
         series.set(keyId({ tag: 'GER', part }), variant.breakAt === undefined || part !== POS_PART ? line
           : { ...line, runs: createBoundedSlice([{ firstHour: 100, lastHour: variant.breakAt - 1, value },
             { firstHour: variant.breakAt, lastHour: last, value: value + 0.1, breakBefore: true }], 2) });
@@ -570,7 +573,8 @@ describe('stability detail projections', () => {
           kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
           countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
         }) },
-      }), baseOptions({ partSpans: variant.lifetime ? { [NEG_PART]: [{ firstHour: 100, lastHour: 120 }] } : undefined }));
+      }), baseOptions({ partSpans: variant.lifetime ? { [NEG_PART]: [{ firstHour: 100, lastHour: 120 }] } : undefined,
+        missingSpans: variant.catalogueMissing ? [{ firstHour: 150, lastHour: 151, reason: 'Modifier catalogue not recorded' }] : undefined }));
     };
     const frame = (variant: Variant = {}, next: Variant = variant) => {
       const first = project(150, variant);
@@ -587,6 +591,7 @@ describe('stability detail projections', () => {
       ['a required part without a series', { drop: NEG_PART }],
       ['a part without an answered head', { answer: { [NEG_PART]: null } }],
       ['a part whose answer disagrees with its plotted run', { answer: { [POS_PART]: '49999' } }],
+      ['a catalogue gap that can hide another part', { catalogueMissing: true }],
       ['a successor that starts a new segment', {}, { breakAt: 151 }],
     ] as const satisfies readonly (readonly [string, Variant, Variant?])[]) {
       assert.equal(frame(variant, next ?? variant), null, hold);

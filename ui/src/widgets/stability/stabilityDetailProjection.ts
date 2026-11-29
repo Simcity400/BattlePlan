@@ -743,19 +743,17 @@ function partsPlaybackHead(
   hour: number,
 ): ChartStackModel['playbackHead'] {
   const owner = options.ownerKey;
-  if (!owner || hour !== readView.hour || (options.spans && !runAt(options.spans, hour))) return undefined;
+  if (!owner || hour !== readView.hour || (options.spans && !runAt(options.spans, hour))
+    || options.missingSpans?.some(span => span.firstHour <= hour && hour <= span.lastHour)) return undefined;
   const holder = countryLineHolder(readView, owner);
   if (!holder) return undefined;
   let breakBefore = false;
   for (const part of options.parts) {
     const series = seriesMap.get(keyId({ tag: owner, part }));
-    if (!series || spanOverlapping(series.missing, hour) || spanOverlapping(series.partial, hour)) return undefined;
     const run = heads.get(part);
-    if (!run) {
-      const lifetime = options.partSpans?.[part];
-      if (lifetime && !runAt(lifetime, hour)) continue;
-      return undefined;
-    }
+    const lifetime = options.partSpans?.[part];
+    if (series && !run && lifetime && !runAt(lifetime, hour)) continue;
+    if (!series || !run || spanOverlapping(series.missing, hour) || spanOverlapping(series.partial, hour)) return undefined;
     const reading = headReading(readView, 'parts', { tag: owner, part, partBits: options.partBits }, DECIMALS, { denominator: 1n });
     if (!reading || !('value' in reading) || reading.answered !== true || reading.denominator !== BigInt(SCALE)
       || reading.raw?.toString() !== run.valueRaw) return undefined;

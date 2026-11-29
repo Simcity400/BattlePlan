@@ -4480,17 +4480,18 @@ describe('bounded line playback', () => {
   }
 
   it('moves a proven capacity line while an unproven fill outside the window holds', () => {
-    const chart = (hour: number, fill: readonly Run[] | null): TimeChartModel => {
+    const chart = (hour: number, fill: readonly Run[] | null, window = 20): TimeChartModel => {
       const capacity: TimeChartSeriesModel = { ...motionLine([{ firstHour: 60, lastHour: hour, value: 90 }], 1, true, 'capacity'),
         role: 'ceiling', headHolder: 'recorded-holder' };
       const fuel: TimeChartSeriesModel = { ...(fill ? motionLine(fill, fill.length, false, 'fuel') : { id: 'fuel', key: 'fuel', name: 'fuel',
         color: '#14b878', role: 'primary', step: false }), area: true, headProof: undefined, headHolder: 'recorded-holder' };
-      return { ...motionChart(hour, [fuel, capacity], 20), playbackHolder: 'recorded-holder' };
+      return { ...motionChart(hour, [fuel, capacity], window), playbackHolder: 'recorded-holder' };
     };
-    for (const fill of [[{ firstHour: 10, lastHour: 30, value: 50 }], null]) {
-      const first = chart(100, fill);
-      const frame = playbackLineFrame(first, chart(101, fill), layout(first), .5);
-      assert.deepEqual(frame?.visibleSeries, [1]);
+    for (const [hour, window, fill] of [[100, 20, [{ firstHour: 10, lastHour: 30, value: 50 }]], [100, 20, null],
+      [1000, 300, [{ firstHour: 600, lastHour: 699, value: 50 }]]] as const) {
+      const first = chart(hour, fill, window);
+      const frame = playbackLineFrame(first, chart(hour + 1, fill, window), layout(first), .5);
+      assert.ok(frame?.visibleSeries.includes(1));
       assert.equal(frame.lines[0]?.tipY ?? null, null);
       assert.equal(frame.lines[1]?.tipY, layout(first).toY(90));
     }

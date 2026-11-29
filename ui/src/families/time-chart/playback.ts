@@ -359,7 +359,8 @@ export function prepareLinePlayback(
         ? series.bounded ? appendedLineValue(series, successor, first.hour) : inlineTail(series, successor, first.hour) : undefined;
       if (!series.bounded && value !== undefined) inlineCovered = true;
       const tipY = value == null || (layout.logShown && !series.step && value <= 0) ? null : layout.toY(value);
-      if (series.area && tipY === null && visible.paths.length) heldArea = true;
+      if (series.area && tipY === null && visible.paths.some(path =>
+        path.points.at(-1)![0] >= layout.xDomain[0] && path.points[0]![0] <= layout.xDomain[1] + 1)) heldArea = true;
       if (visible.paths.length || missing) visibleSeries.push(i);
       return {
         ...visible,
