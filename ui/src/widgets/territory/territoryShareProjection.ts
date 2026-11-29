@@ -21,7 +21,7 @@ const SLOT = 'slot:';
 
 export function validateTerritoryShare(raw: unknown): TerritoryShareReply {
   const reply = raw as Partial<TerritoryShareReply> | null;
-  if (!reply || typeof reply.hour !== 'number' || typeof reply.measure !== 'string' || !reply.breakdown || !Array.isArray(reply.breakdown.parts) || !Array.isArray(reply.warnings)) {
+  if (!reply || typeof reply.hour !== 'number' || typeof reply.measure !== 'string' || !reply.breakdown || !Array.isArray(reply.breakdown.parts) || typeof reply.membershipProven !== 'boolean' || !Array.isArray(reply.warnings)) {
     throw new Error('Invalid territory share');
   }
   return reply as TerritoryShareReply;
@@ -59,7 +59,7 @@ export const territoryShareProjection: BreakdownProjection<TerritoryShareOptions
       periodLabel: options.rule === 'occupied' ? `Share of all occupied ${UNITS[options.measure]}` : `Share of world ${UNITS[options.measure]}`,
       total,
       parts,
-      ...(reply.warnings.some(warning => /^The top \d+ is not proven:/.test(warning)) ? { unprovenMembership: true } : {}),
+      ...(reply.membershipProven ? {} : { unprovenMembership: true }),
       ...(reply.warnings.length ? { warnings: reply.warnings } : {}),
     };
     if (parts.length) return model;

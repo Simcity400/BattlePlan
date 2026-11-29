@@ -8,6 +8,7 @@ import type { Surface } from '../../draw/lane.ts';
 import type { FamilyTheme } from '../contract.ts';
 import type { LaneBinding, LaneFamily, LaneFrame, LaneStep } from '../laneRuntime.ts';
 import { sameFieldValue } from '../laneRuntime.ts';
+import type { MotionSampleDiagnostic } from '../motion.ts';
 import { playbackRowWindow, type PaintedPlaybackRow } from '../playbackRows.ts';
 import { compareValues, valueNumber, type Value } from '../value.ts';
 import { formatScalar, formatValueState, valueStateProps } from '../valueFormat.ts';
@@ -1064,7 +1065,16 @@ interface TablePlaybackPair {
   readonly rowWindows?: readonly NonNullable<ReturnType<typeof playbackRowWindow>>[];
 }
 
-const playbackPairs = new WeakMap<TableLayout, { next: TableLayout; pair: TablePlaybackPair | null }>();
+const playbackPairs = new WeakMap<TableLayout, { next: TableLayout; pair: TablePlaybackPair | null; held?: MotionSampleDiagnostic['rowChange'] }>();
+
+function heldPairChange(layout: TableLayout, end: TableLayout, proof: TableFillPlayback, after: TableFillPlayback): MotionSampleDiagnostic['rowChange'] {
+  const shape = layout.shape, target = end.shape;
+  if (shape.totalCount !== target.totalCount || shape.orderKeys.length !== target.orderKeys.length
+    || shape.orderKeys.some(key => !target.rowIndex.has(key))) return 'membership';
+  if (!sameFillStructure(proof.structure, after.structure)) return 'reading';
+  if (!sameFillStructure(barRowStructure(shape), barRowStructure(target))) return 'label';
+  return undefined;
+}
 
 function isProvenOrderValue(value: Value | undefined): boolean {
   return value?.kind === 'known' || value?.kind === 'zero' || value?.kind === 'notApplicable';
@@ -1317,12 +1327,16 @@ function fillsBetween(
   return { fills: { columns: fills, ...(shapes.length ? { shapes: shapeFills } : {}) }, addRow, rowWindows };
 }
 
-function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, nextLayout: () => TableLayout): TableFrame | false | null {
+function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, nextLayout: () => TableLayout,
+  _form: unknown, diagnostic?: MotionSampleDiagnostic): TableFrame | false | null {
   const { model, layout } = frame;
   if (model === next) return false;
   const proof = model.fillPlayback;
   const after = next.fillPlayback;
-  if (!proof || !after || (proof.until ?? Infinity) <= next.hour) return null;
+  if (!proof || !after || (proof.until ?? Infinity) <= next.hour) {
+    if (diagnostic) diagnostic.rowChange = 'reading';
+    return null;
+  }
   const stable = (model.nextChangeAt ?? Infinity) > next.hour;
   const haveShapes = proof.shapeColumns?.length && after.shapeColumns?.length;
   const haveWidths = stable && (proof.columns.length && after.columns.length || proof.behindColumns?.length && after.behindColumns?.length);
@@ -1333,7 +1347,10 @@ function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, n
     held = { next: end, pair: fillsBetween(layout, end, proof, after, stable) };
     playbackPairs.set(layout, held);
   }
-  if (!held.pair) return null;
+  if (!held.pair) {
+    if (diagnostic) diagnostic.rowChange = held.held ??= heldPairChange(layout, end, proof, after);
+    return null;
+  }
   const { fills, addRow, rowWindows } = held.pair;
   const playbackRows = rowWindows?.map((window, pane) => {
     const rows = window(fraction);

@@ -73,6 +73,15 @@ pub struct AirStatisticsRegion {
     pub missing: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "export-types"), derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct AirStatisticsRanked {
+    #[serde(flatten)]
+    pub region: AirStatisticsRegion,
+    pub supplier: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -80,7 +89,7 @@ pub struct AirStatisticsReply {
     #[doc = " The hour of the read the rows hold; none when not known."]
     pub read_hour: Option<i32>,
     pub channels: Vec<AirStatisticsChannel>,
-    pub regions: Vec<AirStatisticsRegion>,
+    pub regions: Vec<AirStatisticsRanked>,
     #[doc = " Why the statistics are not shown at the hour, when they are not."]
     pub missing: Option<String>,
     #[doc = " The country's air theatres and their member wings' regions at the hour; none where"]
@@ -88,6 +97,7 @@ pub struct AirStatisticsReply {
     pub theatres: Option<Vec<AirMissionTheatre>>,
     #[doc = " Why the theatres are not known at the hour."]
     pub theatres_missing: Option<String>,
+    pub links_missing: Option<String>,
     pub warnings: Vec<String>,
 }
 
@@ -154,21 +164,27 @@ fn region(names: &Names, id: u32) -> AirStatisticsRegion {
     AirStatisticsRegion { region: id.to_string(), name, missing }
 }
 
-fn owners(frame: &DecodedFrame, owner: Owner, note: &mut Option<String>) -> Vec<u32> {
+pub(crate) struct Owners {
+    pub ids: Vec<u32>,
+    pub links_missing: Option<String>,
+}
+
+fn owners(frame: &DecodedFrame, owner: Owner) -> Owners {
+    let mut links_missing = None;
     let mut ids: Vec<u32> = match frame.complete::<tables::CountryLinks>() {
         Ok(links) => links.iter().filter(|link| link.canonical_slot == owner.slot).map(|link| link.id).collect(),
         Err(error) => {
-            *note = Some(format!("Only the country's own id's air statistics are shown: its other link ids are not known at this hour ({error})"));
+            links_missing = Some(format!("Only the country's own id's air statistics are shown: its other link ids are not known at this hour ({error})"));
             Vec::new()
         }
     };
     ids.push(owner.id);
     ids.sort_unstable();
     ids.dedup();
-    ids
+    Owners { ids, links_missing }
 }
 
-pub(crate) fn reply(rows: io::Result<&[AirStatisticsRow]>, owners: &[u32], read_hour: Option<i32>, channel: usize, names: &Names, live: &Cells, shown: &Shown) -> io::Result<AirStatisticsReply> {
+pub(crate) fn reply(rows: io::Result<&[AirStatisticsRow]>, owners: &Owners, read_hour: Option<i32>, channel: usize, names: &Names, live: &Cells, shown: &Shown) -> io::Result<AirStatisticsReply> {
     let mut warnings = names.warnings.clone();
     let (ours, enemy) = (channel_column(channel)?, channel_column(channel + PAIRS)?);
     let (regions, missing) = match rows {
@@ -176,7 +192,7 @@ pub(crate) fn reply(rows: io::Result<&[AirStatisticsRow]>, owners: &[u32], read_
         Ok(rows) => {
             let mut held: BTreeMap<u32, &AirStatisticsRow> = BTreeMap::new();
             let mut shared = 0usize;
-            for row in rows.iter().filter(|row| owners.binary_search(&row.country).is_ok()) {
+            for row in rows.iter().filter(|row| owners.ids.binary_search(&row.country).is_ok()) {
                 let kept = held.entry(row.region).or_insert(row);
                 if kept.country != row.country {
                     shared += 1;
@@ -203,7 +219,7 @@ pub(crate) fn reply(rows: io::Result<&[AirStatisticsRow]>, owners: &[u32], read_
                 let shown = region(names, id);
                 live.value(&shown.region, "ours", Cell { table: TableId::AirStatistics, column: ours, key }, 1.0);
                 live.value(&shown.region, "enemy", Cell { table: TableId::AirStatistics, column: enemy, key }, 1.0);
-                regions.push(shown);
+                regions.push(AirStatisticsRanked { region: shown, supplier: row.country });
             }
             (regions, None)
         }
@@ -211,7 +227,8 @@ pub(crate) fn reply(rows: io::Result<&[AirStatisticsRow]>, owners: &[u32], read_
     if let Err(why) = &names.regions {
         warnings.push(why.clone());
     }
-    Ok(AirStatisticsReply { read_hour, channels: names.channels.clone(), regions, missing, theatres: None, theatres_missing: None, warnings })
+    warnings.extend(owners.links_missing.clone());
+    Ok(AirStatisticsReply { read_hour, channels: names.channels.clone(), regions, missing, theatres: None, theatres_missing: None, links_missing: owners.links_missing.clone(), warnings })
 }
 
 impl AtHour for AirStatisticsAt {
@@ -234,7 +251,7 @@ impl AtHour for AirStatisticsAt {
 
     #[cfg(any(test, feature = "export-types"))]
     fn types() -> Vec<String> {
-        vec![AirStatisticsParams::decl(), AirStatisticsReply::decl(), AirStatisticsChannel::decl(), AirStatisticsRegion::decl(), AirMissionTheatre::decl()]
+        vec![AirStatisticsParams::decl(), AirStatisticsReply::decl(), AirStatisticsChannel::decl(), AirStatisticsRegion::decl(), AirStatisticsRanked::decl(), AirMissionTheatre::decl()]
     }
 
     fn owner(params: &Self::Params) -> Option<&Country> {
@@ -251,7 +268,7 @@ impl AtHour for AirStatisticsAt {
         match (owner, step) {
             (Some(_), 0) => THEATRE_TABLES.into_iter().map(Read::all).collect(),
             (Some(owner), 1) => {
-                let ranges = owners(held, owner, &mut None).into_iter().map(|id| (u128::from(id) << 32, u128::from(id) << 32 | u128::from(u32::MAX))).collect();
+                let ranges = owners(held, owner).ids.into_iter().map(|id| (u128::from(id) << 32, u128::from(id) << 32 | u128::from(u32::MAX))).collect();
                 let mut reads = vec![Read { table: TableId::AirStatistics, keys: Keys::Ranges(ranges) }];
                 reads.extend(theatre_wings(held, owner.slot));
                 reads
@@ -283,8 +300,7 @@ impl AtHour for AirStatisticsAt {
     fn reply(frame: &DecodedFrame, params: &Self::Params, at: &At<'_, Self::Context>) -> io::Result<Self::Reply> {
         let owner = at.owner.ok_or_else(|| dashboard_core::refused("Air statistics country is unavailable at this hour"))?;
         let read_hour = frame.tables[TableId::AirStatistics.index()].sampled_at();
-        let mut note = None;
-        let owners = owners(frame, owner, &mut note);
+        let owners = owners(frame, owner);
         let theatres = theatres_at(frame, owner.slot, &at.context.catalogue);
         let chosen: Option<BTreeSet<u32>> = (!params.regions.is_empty()).then(|| params.regions.iter().copied().collect());
         let in_theatres: Option<Result<BTreeSet<u32>, String>> = (!params.theatres.is_empty()).then(|| {
@@ -300,7 +316,6 @@ impl AtHour for AirStatisticsAt {
         };
         let top = if params.regions.is_empty() { params.top.map(|top| usize::try_from(top).unwrap_or(usize::MAX)) } else { None };
         let mut reply = reply(frame.complete::<tables::AirStatistics>(), &owners, read_hour, usize::from(params.channel), at.context, at.live, &Shown { regions, top })?;
-        reply.warnings.extend(note);
         if let Some(why) = refused {
             reply.missing.get_or_insert(why);
         }

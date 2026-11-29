@@ -57,7 +57,8 @@ function project(readView: BoundedReadView, options: AirStatisticsOptions): Bars
     const enemy = live?.raw?.(enemyKey) ?? (live?.get(enemyKey) as number | undefined);
     const shown = options.ratio ? ratio(ours, enemy) : null;
     return {
-      kind: 'data', key: region.region, subject: region.region, label: named.value,
+      kind: 'data', key: region.region, readingKey: reply.linksMissing === null ? String(region.supplier) : null,
+      subject: region.region, label: named.value,
       ...(colour ? { color: colour } : {}),
       left: side(ours, live?.missing(oursKey) ?? NOT_READ, channel),
       right: side(enemy, live?.missing(enemyKey) ?? NOT_READ, channel),
@@ -66,7 +67,7 @@ function project(readView: BoundedReadView, options: AirStatisticsOptions): Bars
   });
   return {
     ...base,
-    readingKey: null,
+    readingKey: reply.linksMissing === null ? 'links' : null,
     leftHeader: statisticName(channel.ours),
     rightHeader: statisticName(channel.enemy),
     ...(options.ratio ? { readoutHeader: 'Ratio' } : {}),

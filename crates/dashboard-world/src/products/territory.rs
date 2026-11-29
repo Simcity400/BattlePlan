@@ -109,6 +109,7 @@ pub struct TerritoryShareReply {
     pub hour: i32,
     pub measure: String,
     pub breakdown: Breakdown,
+    pub membership_proven: bool,
     pub warnings: Vec<String>,
 }
 
@@ -170,6 +171,7 @@ pub fn share(rows: &[TerritoryTotalRow], tags: &HashMap<u32, (&str, u32)>, ask: 
     let rest = |value: i128| leaf(Node::new(REST_OF_WORLD, "Rest of the world", u32::MAX).other(), value);
     let mut leaves = Vec::new();
     let mut warnings = Vec::new();
+    let mut membership_proven = true;
     match (ask.top, ask.chosen) {
         (Some(limit), None) => {
             let mut shown_sum: i128 = 0;
@@ -186,6 +188,7 @@ pub fn share(rows: &[TerritoryTotalRow], tags: &HashMap<u32, (&str, u32)>, ask: 
                 warnings.push("Some territory is held by countries no tag names at this hour; it counts in the rest of the world.".to_owned());
             }
             if !unread.is_empty() {
+                membership_proven = false;
                 warnings.push(format!(
                     "The top {limit} is not proven: {} countries' {} are not recorded at this hour; they count in the rest of the world.",
                     unread.len(),
@@ -214,7 +217,7 @@ pub fn share(rows: &[TerritoryTotalRow], tags: &HashMap<u32, (&str, u32)>, ask: 
         Ok(world) => known(world),
         Err(reason) => Amount::NotRecorded(reason),
     };
-    TerritoryShareReply { hour, measure: MEASURES[at].to_owned(), breakdown: breakdown::breakdown_of(&leaves, &total), warnings }
+    TerritoryShareReply { hour, measure: MEASURES[at].to_owned(), breakdown: breakdown::breakdown_of(&leaves, &total), membership_proven, warnings }
 }
 
 impl AtHour for TerritoryShare {
@@ -271,7 +274,7 @@ impl AtHour for TerritoryShare {
             .map(|(_, _, reason)| format!("Country tags are not known at this hour: {reason}"));
         let chosen = match at.context.chosen_slots(params.group.as_ref(), &params.countries, at.holders, at.hour)? {
             Ok(chosen) => chosen,
-            Err(refused) => return Ok(TerritoryShareReply { hour: frame.hour, measure: params.measure.clone(), breakdown: not_recorded(refused), warnings: Vec::new() }),
+            Err(refused) => return Ok(TerritoryShareReply { hour: frame.hour, measure: params.measure.clone(), breakdown: not_recorded(refused), membership_proven: false, warnings: Vec::new() }),
         };
         let reply = match frame.complete::<tables::TerritoryTotals>() {
             Ok(rows) => {
@@ -282,6 +285,7 @@ impl AtHour for TerritoryShare {
                 hour: frame.hour,
                 measure: params.measure.clone(),
                 breakdown: not_recorded(format!("Territory totals are not known at this hour: {error}")),
+                membership_proven: false,
                 warnings: Vec::new(),
             },
         };
@@ -790,9 +794,12 @@ mod tests {
         assert_eq!(partial.breakdown.total.amount, Some(BreakdownAmount { numerator: "12".into(), denominator: "1".into() }), "the recorded world stays the whole");
         assert_eq!(partial.breakdown.parts.iter().map(|part| part.key.as_str()).collect::<Vec<_>>(), ["slot:1", REST_OF_WORLD], "the rest of the world is the world less the named, exactly, the unread country inside it");
         assert!(partial.warnings.iter().any(|warning| warning.contains("top 10 is not proven")), "a top with an unread contender says it is not proven");
+        assert!(!partial.membership_proven, "a top with an unread contender does not prove its members");
+        assert!(owned.membership_proven && all.membership_proven && controlled.membership_proven, "a fully read top proves its members");
 
         let every = share(&unread_country, &tags, &ask(0, None), 500);
         assert_eq!(every.breakdown.total.state, BreakdownState::Known);
+        assert!(every.membership_proven, "every country is a part, the unread one by name");
         assert_eq!(every.breakdown.parts[0].share, Some(5.0 / 12.0), "a known country's share of the recorded world");
         assert_eq!(every.breakdown.parts.iter().map(|part| (part.key.as_str(), part.state)).collect::<Vec<_>>(), [("slot:1", BreakdownState::Known), ("slot:2", BreakdownState::NotRecorded)], "no land is claimed unheld while a country is unread");
     }

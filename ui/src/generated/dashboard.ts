@@ -758,7 +758,7 @@ export type AirStatisticsReply = {
 /**
  * The hour of the read the rows hold; none when not known.
  */
-readHour: number | null, channels: Array<AirStatisticsChannel>, regions: Array<AirStatisticsRegion>,
+readHour: number | null, channels: Array<AirStatisticsChannel>, regions: Array<AirStatisticsRanked>,
 /**
  * Why the statistics are not shown at the hour, when they are not.
  */
@@ -771,9 +771,14 @@ theatres: Array<AirMissionTheatre> | null,
 /**
  * Why the theatres are not known at the hour.
  */
-theatresMissing: string | null, warnings: Array<string>, };
+theatresMissing: string | null, linksMissing: string | null, warnings: Array<string>, };
 export type AirStatisticsChannel = { id: string, ours: string, enemy: string, divisor: number, };
 export type AirStatisticsRegion = { region: string, name: string | null,
+/**
+ * Why the name is not shown, without one.
+ */
+missing: string | null, };
+export type AirStatisticsRanked = { supplier: number, region: string, name: string | null,
 /**
  * Why the name is not shown, without one.
  */
@@ -5883,7 +5888,7 @@ countries: Array<CountryRef>,
  * A group: its members at the hour (or every member so far), resolved in Rust; replaces `countries`.
  */
 group?: GroupSelection, };
-export type TerritoryShareReply = { hour: number, measure: string, breakdown: Breakdown, warnings: Array<string>, };
+export type TerritoryShareReply = { hour: number, measure: string, breakdown: Breakdown, membershipProven: boolean, warnings: Array<string>, };
 export type TerritoryShareParamsAtHour = TerritoryShareParams & { hour: number };
 export type TerritoryTransfersParams = { branchId: string,
 /**

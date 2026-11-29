@@ -15,6 +15,7 @@ import { datedIdentity } from '../identity/dated.fixture.ts';
 import { resolveHeadSpan } from '../broker.ts';
 import { tableHostAdapter, type TableChromeState } from './hostAdapter.ts';
 import { tableLane, type FamilyTableBinding } from './laneView.ts';
+import type { MotionSampleDiagnostic } from '../motion.ts';
 import type { TablePlaybackFills } from './cellPainters.ts';
 import { registerFamilyProjection } from '../registry.ts';
 import type { ApmReply, CampaignClockReply, DivisionTemplatesReply, MarketLedgerTailReply, ScoreboardColumn, ScoreboardReply, ScriptPageRow } from '../../generated/dashboard';
@@ -841,6 +842,16 @@ test('behind-bar motion cuts when an equal-count icon replacement changes the pa
   tableLane.paint(measure, end);
   assert.ok([...marks.values()].includes('DO'));
   assert.equal(motionTo(replaced), null);
+  const named = (model: TableModel) => {
+    const diagnostic: MotionSampleDiagnostic = {};
+    assert.equal(tableLane.playback!.frame(frame, model, .5, () => frameOf(model).layout, true, diagnostic), null);
+    return diagnostic.rowChange;
+  };
+  assert.equal(named(replaced), 'label', 'a hold names the changed label');
+  const next = at(101, 80, 'Attack Order');
+  assert.equal(named({ ...next, fillPlayback: undefined }), 'reading', 'a reading without proof names the reading');
+  assert.equal(named({ ...next, fillPlayback: { ...next.fillPlayback!, structure: { fields: ['other holder'] } } }), 'reading', 'a changed proof names the reading');
+  assert.equal(named({ ...next, rows: [...next.rows, { key: 'new', name: 'New', cells: { score: { value: knownValue(1) } } }] }), 'membership', 'a new row names the membership');
   const skillChange = motionTo(at(101, 80, 'Attack Order', 3));
   assert.ok(skillChange, 'the skill badge number is a recorded figure');
   tableLane.paint(measure, skillChange);
