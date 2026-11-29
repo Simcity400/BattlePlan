@@ -22,16 +22,23 @@ import {
   drawWinRateCell,
   FLAG_SLOT_HEIGHT,
   FLAG_SLOT_WIDTH,
+  gappedSplitBarWidths,
+  netBarWidth,
   resolveKitTokens,
   ROW_CORNER_RADIUS,
+  splitBarWidths,
   trackBarFillWidth,
+  winRateBarFits,
+  winRateBarWidths,
   type ArtSlotState,
   type IconStripItem,
+  type SplitBarSegment,
 } from '../../draw/kit.ts';
 import { resolveCachedArt, toArtSlotState } from '../art/adapters.ts';
 import type { LaneArtCache } from '../art/laneCache.ts';
 import { readyArt, type ArtResult } from '../art/types.ts';
 import { formatValueState } from '../valueFormat.ts';
+import { valueNumber, type Value } from '../value.ts';
 import { drawFormattedValue, drawHatchRect, MISSING_BOX_SIZE, PARTIAL_TAB_GAP, PARTIAL_TAB_HEIGHT, PARTIAL_TAB_WIDTH } from '../valueCanvas.ts';
 import {
   DETAIL_CHIP_GAP,
@@ -112,6 +119,12 @@ export function treeTextStart(level: number, levels: number): number {
 export interface TablePlaybackFills {
   readonly fraction: number;
   readonly columns: ReadonlyMap<string, ReadonlyMap<string, readonly [number, number]>>;
+  readonly shapes?: ReadonlyMap<string, ReadonlyMap<string, CellShapePair>>;
+}
+
+interface CellShapePair {
+  readonly from: readonly number[];
+  readonly to: readonly number[];
 }
 
 export interface CellRenderContext {
@@ -292,6 +305,115 @@ function playbackWidth(rc: CellRenderContext, column: string, row: string): numb
   const playback = rc.playbackFills;
   const ends = playback?.columns.get(column)?.get(row);
   return playback && ends ? ends[0] + (ends[1] - ends[0]) * playback.fraction : undefined;
+}
+
+function shapeBlend(rc: CellRenderContext, column: string, row: string) {
+  const playback = rc.playbackFills;
+  const pair = playback?.shapes?.get(column)?.get(row);
+  return pair && playback ? (at: number) => pair.from[at]! + (pair.to[at]! - pair.from[at]!) * playback.fraction : undefined;
+}
+
+const PAIR_SPLIT_GAP = 2;
+
+function drawTableSplit(
+  rc: CellRenderContext, left: number, top: number, width: number, height: number,
+  segments: readonly SplitBarSegment[], row: string, column: string, gap = 0,
+) {
+  const blend = shapeBlend(rc, column, row);
+  const widths: number[] = [];
+  const painted = segments.flatMap((segment, i) => {
+    const moving = blend?.(i);
+    if (moving !== undefined) {
+      if (moving <= 0) return [];
+      widths.push(moving);
+    }
+    const fill = gap && !segment.hatched ? readableColour(segment.fill, rc.theme.surface) : segment.fill;
+    return [{ ...segment, fill, fraction: moving ?? segment.fraction }];
+  });
+  drawSplitBar(rc.ctx, left, top, width, height, painted, rc.theme, { gap, ...(blend ? { widths, paintGap: blend(2) } : {}) });
+}
+
+function signedReading(value: Value): number {
+  return value.kind === 'known' || value.kind === 'partial' ? Number(value.value) : 0;
+}
+
+function signedFraction(value: Value, fraction: number | null): number {
+  return fraction === null ? 0 : signedReading(value) < 0 ? -fraction : fraction;
+}
+
+function tintOpacity(signed: number, fraction: number | null): number {
+  return signed !== 0 && fraction !== null ? 0.18 + 0.5 * Math.max(0, Math.min(1, fraction)) : 0;
+}
+
+function complete(value: Value | undefined): boolean {
+  return value?.kind === 'known' || value?.kind === 'zero';
+}
+
+function completeNumber(value: Value | undefined): number | undefined {
+  if (!value || !complete(value)) return undefined;
+  const number = valueNumber(value);
+  return Number.isFinite(number) ? number : undefined;
+}
+
+function cellShapeEndpoint(
+  column: FamilyColumnLayout, cell: TableCell, model: CellPaintModel, fraction: number | null, sorted: string, total: boolean,
+): { readonly geometry: readonly number[]; readonly style?: number | string | null } | null {
+  if (cell.blank || cell.glyph || cell.statusKind || cell.barScaleUnproven || !complete(model.value)) return null;
+  const width = column.width - 2 * CELL_INSET - (column.leadInset ?? 0) - (column.trailInset ?? 0);
+  switch (column.cellKind) {
+    case 'stockpileNet': {
+      const share = cell.stockpile?.share;
+      if (cell.stockpile?.ai || share == null || !Number.isFinite(share)) return null;
+      const pixels = netBarWidth(width, share);
+      return width >= 2 * Math.abs(pixels) + 1 ? { geometry: [pixels] } : null;
+    }
+    case 'twoWay':
+      return width >= TWO_WAY_SLOT + TWO_WAY_GAP && completeNumber(model.value) !== undefined
+        ? { geometry: [signedFraction(model.value, fraction)] } : null;
+    case 'shaded': {
+      const signed = completeNumber(model.value);
+      const alpha = signed === undefined ? 0 : tintOpacity(signed, fraction);
+      return width > 0 && alpha > 0 ? { geometry: [alpha], style: Math.sign(signed!) } : null;
+    }
+    case 'winRate': {
+      const won = completeNumber(model.value), lost = completeNumber(cell.secondaryValue);
+      return winRateBarFits(width) && won !== undefined && lost !== undefined && won >= 0 && lost >= 0 && won + lost > 0
+        ? { geometry: winRateBarWidths(won, lost) } : null;
+    }
+    case 'share':
+      return sorted === column.key && !total && width >= SHARE_FIGURE_SLOT + SHARE_TRACK_GAP + SHARE_TRACK_WIDTH
+        && fraction !== null && completeNumber(cell.bar?.fraction) !== undefined
+        ? { geometry: [trackBarFillWidth(SHARE_TRACK_WIDTH, fraction)], style: model.countryColor } : null;
+  }
+  const bar = cell.splitBar;
+  const paired = column.headerGroup?.kind === 'pair' && cell.pair !== undefined;
+  if ((paired ? width <= PAIR_SPLIT_GAP || !cell.pair?.every(complete)
+    : !column.numeric || width < 12 || drawsPlainTrack(column) || (column.narrowed && column.narrow === 'total'))
+    || bar?.length !== 2 || bar.some(part => part.hatched || !Number.isFinite(part.fraction) || part.fraction < 0)
+    || Math.abs(bar[0]!.fraction + bar[1]!.fraction - 1) > Number.EPSILON) return null;
+  const gap = paired && bar.every(part => part.fraction > 0) ? PAIR_SPLIT_GAP : 0;
+  const widths = paired ? gappedSplitBarWidths(width, bar, gap) : splitBarWidths(0, Math.min(56, width), bar.map(part => part.fraction));
+  return { geometry: [...widths, gap], style: JSON.stringify([paired, ...bar.map(part => part.fill)]) };
+}
+
+export function cellShapePair(
+  column: FamilyColumnLayout, from: TableCell, start: CellPaintModel, startFraction: number | null,
+  to: TableCell, end: CellPaintModel, endFraction: number | null, sorted: string, total: boolean,
+  theme: TableTheme, measure: CellRenderContext['measure'],
+): CellShapePair | null {
+  const a = cellShapeEndpoint(column, from, start, startFraction, sorted, total);
+  const b = cellShapeEndpoint(column, to, end, endFraction, sorted, total);
+  if (!a || !b || a.style !== b.style || !a.geometry.some((part, at) => part !== b.geometry[at])) return null;
+  if (column.cellKind === 'twoWay') {
+    const shown = formatValueState(start.value, start.format);
+    if (shown.kind !== 'known' && shown.kind !== 'zero') return null;
+    const figure = signedText(shown.text, signedReading(start.value));
+    const width = column.width - 2 * CELL_INSET - (column.leadInset ?? 0) - (column.trailInset ?? 0);
+    const figureLeft = width - measure(figure, fontOf(theme, 13, 500));
+    const barRight = TWO_WAY_SLOT / 2 * (1 + Math.max(0, a.geometry[0]!, b.geometry[0]!));
+    if (barRight + TWO_WAY_GAP > figureLeft) return null;
+  }
+  return { from: a.geometry, to: b.geometry };
 }
 
 function drawInlineRuns(
@@ -528,10 +650,10 @@ export function drawApprovedCell(rc: CellRenderContext, args: CellDrawArgs): voi
       drawFormattedValue(ctx, formatted, { left, right, middle, endAligned: true, muted: item.row.muted }, theme, measure, fit);
       return;
     }
-    const signed = paintModel.value.kind === 'known' || paintModel.value.kind === 'partial' ? Number(paintModel.value.value) : 0;
+    const signed = signedReading(paintModel.value);
     if (right - left >= TWO_WAY_SLOT + TWO_WAY_GAP) {
       const grey = tokens.twoWayNeutral;
-      const share = fraction === null ? 0 : (signed < 0 ? -fraction : fraction);
+      const share = shapeBlend(rc, column.key, item.key)?.(0) ?? signedFraction(paintModel.value, fraction);
       drawTwoWayBar(ctx, left + TWO_WAY_SLOT / 2, middle, TWO_WAY_SLOT / 2, 12, share, grey, grey, theme);
     }
     const font = fontOf(theme, 13, 500);
@@ -550,11 +672,12 @@ export function drawApprovedCell(rc: CellRenderContext, args: CellDrawArgs): voi
       drawFormattedValue(ctx, formatted, { left, right, middle, endAligned: true, muted: item.row.muted }, theme, measure, fit);
       return;
     }
-    const signed = paintModel.value.kind === 'known' || paintModel.value.kind === 'partial' ? Number(paintModel.value.value) : 0;
-    if (signed !== 0 && fraction !== null) {
+    const signed = signedReading(paintModel.value);
+    const alpha = shapeBlend(rc, column.key, item.key)?.(0) ?? tintOpacity(signed, fraction);
+    if (alpha > 0) {
       ctx.save();
       ctx.fillStyle = signed > 0 ? theme.accent : tokens.shortFill;
-      ctx.globalAlpha = 0.18 + 0.5 * Math.max(0, Math.min(1, fraction));
+      ctx.globalAlpha = alpha;
       ctx.beginPath();
       ctx.roundRect(left, middle - Math.min(rowHeight - 4, 18) / 2, Math.max(0, right - left), Math.min(rowHeight - 4, 18), 3);
       ctx.fill();
@@ -611,8 +734,7 @@ export function drawApprovedCell(rc: CellRenderContext, args: CellDrawArgs): voi
       ctx.fill();
       ctx.restore();
     } else if (bar) {
-      drawSplitBar(ctx, left, barY, right - left, PAIR_BAR_HEIGHT,
-        bar.map(segment => (segment.hatched ? segment : { ...segment, fill: readableColour(segment.fill, theme.surface) })), theme, { gap: 2 });
+      drawTableSplit(rc, left, barY, right - left, PAIR_BAR_HEIGHT, bar, item.key, column.key, PAIR_SPLIT_GAP);
     }
     return;
   }
@@ -620,7 +742,7 @@ export function drawApprovedCell(rc: CellRenderContext, args: CellDrawArgs): voi
   if (kind === 'stockpileNet') {
     const sp = cell?.stockpile;
     if (!sp || sp.ai) return;
-    drawNetBar(ctx, left, Math.max(0, right - left), y, rowHeight, sp.share, theme);
+    drawNetBar(ctx, left, Math.max(0, right - left), y, rowHeight, sp.share, theme, shapeBlend(rc, column.key, item.key)?.(0));
     return;
   }
 
@@ -709,7 +831,8 @@ export function drawApprovedCell(rc: CellRenderContext, args: CellDrawArgs): voi
       drawMissingMark(ctx, left, middle, Math.max(0, right - left), theme, { align: 'right' });
       return;
     }
-    drawWinRateCell(ctx, left, right, middle, won, lost, theme);
+    const blend = shapeBlend(rc, column.key, item.key);
+    drawWinRateCell(ctx, left, right, middle, won, lost, theme, blend && [blend(0), blend(1), blend(2)]);
     return;
   }
 
@@ -1005,7 +1128,7 @@ export function drawApprovedCell(rc: CellRenderContext, args: CellDrawArgs): voi
     if (hasSplit && cell?.splitBar) {
       const barW = Math.min(56, avail);
       if (barW >= 12) {
-        drawSplitBar(ctx, right - barW, y + rowHeight - 7, barW, 3, cell.splitBar, theme);
+        drawTableSplit(rc, right - barW, y + rowHeight - 7, barW, 3, cell.splitBar, item.key, column.key);
       }
     }
     return;
@@ -1119,7 +1242,8 @@ function drawShareCell(
   const figureRight = right - tab;
   if (rc.sortedColumn === column.key && !item.isTotal && fraction !== null) {
     const trackX = figureRight - SHARE_FIGURE_SLOT - SHARE_TRACK_GAP - SHARE_TRACK_WIDTH;
-    if (trackX >= left) drawTrackBar(ctx, trackX, middle, SHARE_TRACK_WIDTH, SHARE_TRACK_HEIGHT, fraction, countryColor ?? theme.grey, theme);
+    if (trackX >= left) drawTrackBar(ctx, trackX, middle, SHARE_TRACK_WIDTH, SHARE_TRACK_HEIGHT, fraction, countryColor ?? theme.grey, theme,
+      shapeBlend(rc, column.key, item.key)?.(0));
   }
   ctx.save();
   ctx.font = font;

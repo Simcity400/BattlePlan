@@ -29,6 +29,7 @@ import { scoreboardProjection } from '../widgets/scoreboard/scoreboardProjection
 import { tableLane, type FamilyTableBinding } from './table/laneView.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
 import { scoreEnd, scoreStart, scoreboardMotionOptions, scoreboardMotionPanel, scoreboardMotionSettings } from './table/scoreMotion.fixture.ts';
+import { shapeMotionProjection, shapeMotionSettings, TABLE_SHAPES, type TableShapeCase } from './table/shapeMotion.fixture.ts';
 import { knownValue } from './value.ts';
 import { flowLane, type FamilyFlowBinding } from './flow/laneView.ts';
 import { flowIdentitySnapshot, flowReply } from './flow/motion.fixture.ts';
@@ -48,7 +49,7 @@ const theme: FamilyTheme = {
 };
 
 function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 150], family: 'bars' | 'heat-lanes' | 'heat-matrix' | 'meters' | 'timeline' | 'flow' | 'breakdown' | 'table' | 'time-chart' = 'bars',
-  config: BreakdownViewMode | { dedicated?: boolean; cold?: boolean; width?: number; scrollTop?: number; behind?: boolean } = 'parts') {
+  config: BreakdownViewMode | { dedicated?: boolean; cold?: boolean; width?: number; scrollTop?: number; behind?: boolean; shape?: TableShapeCase } = 'parts') {
   const table = typeof config === 'string' ? undefined : config;
   const breakdown = typeof config === 'string' ? config : 'parts';
   let now = 1000;
@@ -87,9 +88,10 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     : family === 'heat-matrix'
       ? { ...binding, family, scrollLeft: 0 } satisfies FamilyHeatMatrixBinding
       : family === 'table'
-        ? { ...binding, family, view: 'default', scrollLeft: table?.behind ? 0 : 80, scrollTop: table?.scrollTop ?? 0,
-          settings: table?.behind ? scoreboardMotionSettings() : productionMotionSettings(),
-          options: table?.behind ? scoreboardMotionOptions(!table.cold) : { country: 'GER', playEfficiency: !table?.cold },
+        ? { ...binding, family, view: 'default', scrollLeft: table?.behind || table?.shape ? 0 : 80, scrollTop: table?.scrollTop ?? 0,
+          settings: table?.shape ? shapeMotionSettings() : table?.behind ? scoreboardMotionSettings() : productionMotionSettings(),
+          options: table?.shape ? { shape: table.shape, cold: table.cold }
+            : table?.behind ? scoreboardMotionOptions(!table.cold) : { country: 'GER', playEfficiency: !table?.cold },
           ...(table?.behind ? { revisions: { identitySnapshot: 2 } } : {}),
         } satisfies FamilyTableBinding
       : family === 'meters'
@@ -115,6 +117,11 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
   if (table?.dedicated) lane.setCanvas(1, canvas, true);
   else layout();
   const tableReadings = () => {
+    if (table?.shape) {
+      lane.receive('panels', datedPanel(1, 100, {}, seek, 9));
+      lane.receive('panels', datedPanel(1, 101, { end: true, singleRateSide: table.shape === 'rate' }, seek, 9));
+      return;
+    }
     if (table?.behind) {
       lane.receive('panels', scoreboardMotionPanel(1, 100, seek, 9, scoreStart));
       lane.receive('panels', scoreboardMotionPanel(1, 101, seek, 9, scoreEnd));
@@ -623,12 +630,14 @@ async function checkTimelinePixels() {
 (window as unknown as { checkMeterSettledPixels: typeof checkMeterSettledPixels }).checkMeterSettledPixels = checkMeterSettledPixels;
 (window as unknown as { checkTimelinePixels: typeof checkTimelinePixels }).checkTimelinePixels = checkTimelinePixels;
 
-async function checkTablePixels(behind = false) {
+async function checkTablePixels(behind = false, shapes = false) {
   const results = [];
-  for (const dpr of [1, 1.25, 1.5, 2]) {
-    for (const dedicated of [false, true]) {
-      const table = { dedicated, width: dedicated ? 540 : 481, scrollTop: dedicated ? 12 : 0, behind };
-      const kind = behind ? scoreboardProjection.kind : productionLinesProjection.kind;
+  const surfaces = shapes ? [[1, false], [1.25, true]] as const
+    : [1, 1.25, 1.5, 2].flatMap(dpr => [[dpr, false], [dpr, true]] as const);
+  for (const shape of shapes ? TABLE_SHAPES : [undefined]) {
+    for (const [dpr, dedicated] of surfaces) {
+      const table = { dedicated, width: dedicated ? 540 : 481, scrollTop: dedicated ? 12 : 0, behind, shape };
+      const kind = shape ? shapeMotionProjection.kind : behind ? scoreboardProjection.kind : productionLinesProjection.kind;
       const played = rig(kind, dpr, undefined, 'table', table);
       const coldFirst = rig(kind, dpr, undefined, 'table', { ...table, cold: true });
       const coldLast = rig(kind, dpr, undefined, 'table', { ...table, cold: true });
@@ -655,7 +664,7 @@ async function checkTablePixels(behind = false) {
       await played.request(100, 0, true);
       played.step(0);
       const sought = changedBytes(played.pixels(), coldFirst.pixels());
-      results.push({ dpr, dedicated, moving, paused, exactFirst, exactLast, sought, interpolated });
+      results.push({ dpr, dedicated, shape, moving, paused, exactFirst, exactLast, sought, interpolated });
     }
   }
   return results;
