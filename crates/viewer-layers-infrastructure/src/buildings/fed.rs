@@ -829,7 +829,7 @@ mod tests {
         for table in READ {
             if let Some(hour) = table_hour(table) {
                 let columns: Vec<_> = (0..pages.kinds(table.index()).unwrap().len()).collect();
-                let mut lane = playhead::lane::Lane::new(Arc::clone(&pages), table.index(), 0, &columns, true).unwrap();
+                let mut lane = playhead::lane::Lane::new(Arc::clone(&pages), 0, table.index(), &columns, true).unwrap();
                 lane.seek(hour).unwrap();
                 mirrors.insert(Box::new(Mirror::rebuild(&lane, &columns)));
             }
