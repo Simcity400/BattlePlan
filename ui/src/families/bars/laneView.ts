@@ -7,7 +7,7 @@ import type { MotionSampleDiagnostic } from '../motion.ts';
 import { glideDurationForSpeed } from '../table/painter.ts';
 import { barsAuditWindow, barsRangeForBand, barsScrollHeight, layoutFamilyBars, twoSidedBarScale, twoSidedBarWidth, visibleBarsRange, type BarsLayout } from './layout.ts';
 import { assertBarsModelValid, barsLabelText, deriveBarsAudit, deriveBarsMirror, deriveBarsTooltip, formatBarsValueField, supportsBarsPlayback, type BarsDataRow, type BarsModel, type BarsRow, type BarsValueField } from './model.ts';
-import { collectVisibleBarsIcons, drawFamilyBars, easeBarFraction, hitFamilyBars, orderedBarGeometry, type BarsEasedRow, type BarsGlideOffset } from './painter.ts';
+import { collectVisibleBarsIcons, drawFamilyBars, easeBarFraction, hitFamilyBars, netBarExtent, orderedBarGeometry, type BarsEasedRow, type BarsGlideOffset } from './painter.ts';
 import { hitPickList, pickAudit, pickedKey, pickNav, pickTooltip } from './pickList.ts';
 import { barsRegionRows } from './shareRows.ts';
 import { regionHitKey } from '../regions/regionRows.ts';
@@ -265,7 +265,7 @@ function matchingRows(first: BarsModel, second: BarsModel, diagnostic?: MotionSa
       return null;
     }
     if (row.subject !== endpoint.subject || row.group !== endpoint.group || row.region !== endpoint.region
-      || row.media?.kind !== endpoint.media?.kind || !sameFormat(row.value?.format, endpoint.value?.format)
+      || row.media?.kind !== endpoint.media?.kind || (first.form !== 'stacked' && !sameFormat(row.value?.format, endpoint.value?.format))
       || Boolean(row.target) !== Boolean(endpoint.target) || !sameFormat(row.target?.format, endpoint.target?.format)
       || Boolean(row.readout) !== Boolean(endpoint.readout)) return null;
   }
@@ -450,6 +450,92 @@ function twoSidedMotion(frame: BarsFrame, next: BarsModel, fraction: number, nex
   return changed ? { ...frame, playbackValues } : false;
 }
 
+type EasedExtent = (fraction: number) => BarsEasedRow;
+type ExtentPair = {
+  readonly model: BarsModel;
+  readonly next: BarsModel;
+  readonly rows: ReadonlyMap<string, EasedExtent> | null;
+  readonly rowChange: MotionSampleDiagnostic['rowChange'];
+};
+const extentPairs = new WeakMap<BarsLayout, ExtentPair>();
+
+function knownReading(field: BarsValueField | undefined): boolean {
+  const value = field?.value;
+  return (value?.kind === 'known' || value?.kind === 'zero') && typeof value.value !== 'string';
+}
+
+function knownNet(row: BarsDataRow): boolean {
+  return Number.isFinite(row.numeric) && knownReading(row.value);
+}
+
+function knownNetScale(model: BarsModel): boolean {
+  return (model.scaleMax != null && Number.isFinite(model.scaleMax) && model.scaleMax > 0)
+    || model.rows.every(row => row.kind !== 'data' || knownNet(row));
+}
+
+function sameLegend(first: BarsModel['legend'] = [], second: BarsModel['legend'] = []): boolean {
+  return first.length === second.length && first.every((entry, i) => {
+    const next = second[i]!;
+    return entry.key === next.key && entry.label === next.label && entry.color === next.color
+      && Boolean(entry.hatched) === Boolean(next.hatched);
+  });
+}
+
+function prepareExtents(model: BarsModel, next: BarsModel, layout: BarsLayout, nextLayout: () => BarsLayout,
+  diagnostic: MotionSampleDiagnostic): ReadonlyMap<string, EasedExtent> | null {
+  const endpoints = matchingRows(model, next, diagnostic);
+  if (!endpoints || !sameLegend(model.legend, next.legend)) return null;
+  const net = model.form === 'net';
+  if (net && (!knownNetScale(model) || !knownNetScale(next))) return null;
+  const end = nextLayout();
+  if (layout.plotLeft !== end.plotLeft || layout.plotRight !== end.plotRight || layout.centerX !== end.centerX
+    || layout.showReadout !== end.showReadout || layout.showPair !== end.showPair || layout.bodyBottom !== end.bodyBottom) return null;
+
+  const rows = new Map<string, EasedExtent>();
+  for (const [i, row] of model.rows.entries()) {
+    const nextRow = endpoints[i]!;
+    if (row.kind !== 'data' || nextRow.kind !== 'data' || row.readingKey !== nextRow.readingKey) continue;
+    if (net) {
+      if (!knownNet(row) || !knownNet(nextRow) || row.color !== nextRow.color) continue;
+      const from = netBarExtent(layout, row.numeric);
+      const to = netBarExtent(end, nextRow.numeric);
+      if (from !== to) rows.set(row.key, fraction => ({ netExtent: from + (to - from) * fraction }));
+    } else {
+      const first = row.segments;
+      const last = nextRow.segments;
+      if (!first?.length || !last || row.segmentsIncomplete || nextRow.segmentsIncomplete
+        || (row.value && !knownReading(row.value)) || (nextRow.value && !knownReading(nextRow.value))
+        || !compatibleSegments(first, last, true) || first.every((segment, i) => segment.share === last[i]!.share)) continue;
+      const from = shareBarGeometry(layout.plotLeft, layout.plotWidth, first.map(segment => segment.share));
+      const to = shareBarGeometry(end.plotLeft, end.plotWidth, last.map(segment => segment.share));
+      const bounds = { from, to };
+      rows.set(row.key, fraction => ({ stackedTransition: { bounds, fraction } }));
+    }
+  }
+  return rows;
+}
+
+function extentMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLayout: () => BarsLayout,
+  diagnostic?: MotionSampleDiagnostic): BarsFrame | false | null {
+  const { model, layout, binding } = frame;
+  let pair = extentPairs.get(layout);
+  if (!pair || pair.model !== model || pair.next !== next) {
+    const changes: MotionSampleDiagnostic = {};
+    const rows = prepareExtents(model, next, layout, nextLayout, changes);
+    extentPairs.set(layout, pair = { model, next, rows, rowChange: changes.rowChange });
+  }
+  if (diagnostic && pair.rowChange) diagnostic.rowChange = pair.rowChange;
+  if (!pair.rows) return null;
+  const playbackValues = new Map<string, BarsEasedRow>();
+  const { first, last } = visibleBarsRange(layout, binding.scrollTop);
+  for (let i = first; i < last; i++) {
+    const key = model.rows[i]!.key;
+    const extent = pair.rows.get(key);
+    if (extent) playbackValues.set(key, extent(fraction));
+  }
+  return playbackValues.size ? { ...frame, playbackValues } : false;
+}
+
 export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
   family: 'bars',
   boundary(model, hour) {
@@ -464,7 +550,8 @@ export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
     frame: (frame, next, fraction, nextLayout, form, diagnostic) => form === 'share'
       ? shareMotion(frame, next, fraction, nextLayout, diagnostic)
       : form === 'two-sided' ? twoSidedMotion(frame, next, fraction, nextLayout, diagnostic)
-        : orderedMotion(frame, next, fraction, nextLayout, form, diagnostic),
+        : form === 'stacked' || form === 'net' ? extentMotion(frame, next, fraction, nextLayout, diagnostic)
+          : orderedMotion(frame, next, fraction, nextLayout, form, diagnostic),
   },
   status: model => (model.rows.length > 0 || model.empty !== undefined ? 'picture' : 'scene'),
   view: [],

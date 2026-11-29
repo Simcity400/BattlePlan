@@ -314,13 +314,13 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
     family: 'bars', kind,
     singleValueBars: () => form,
     project(view): BarsModel {
-      const modelForm = form === 'share' ? 'share' : form === 'two-sided' ? 'two-sided' : 'ordered';
+      const modelForm = form === true || form === 'target-markers' || form === 'ordered-segments' ? 'ordered' : form;
       const refused = view.refused('main');
       if (refused) return { form: modelForm, hour: view.hour, rows: [], empty: refused, emptyKind: 'unavailable' };
       const value = Number(view.panel('main'));
       const target = value <= 0.1 ? 0.1 : value + 40;
       return {
-        form: modelForm, hour: view.hour, scaleMax: 200, showAxis: form !== 'share',
+        form: modelForm, hour: view.hour, scaleMax: 200, showAxis: modelForm === 'ordered' || modelForm === 'two-sided',
         rows: [{
           kind: 'data', key: 'fixture', label: knownValue('Fixture country'), numeric: value, value: { value: knownValue(value) },
           media: { kind: 'flag', art: flag, tag: 'FIX' },
@@ -334,7 +334,7 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
               { key: 'dashed', label: 'Dashed', share: .75, color: theme.red, hatched: true, value: knownValue(value * .75) },
             ],
           } : {}),
-          ...(form === 'share' ? {
+          ...(form === 'share' || form === 'stacked' ? {
             readout: { primary: `${value} units` },
             segments: [
               { key: 'solid', label: 'Solid', share: value < 100 ? .45 : .6, color: theme.blue, value: knownValue(value) },
@@ -368,7 +368,7 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
     await cold.request(100);
     results.push({ dpr, moving, paused: changedBytes(cold.pixels(), played.pixels()) });
     const tinyValues = form === 'target-markers' ? [[0.1, 0], [0, 0.1]]
-      : form === 'ordered-segments' || form === 'share' || form === 'two-sided' ? [[0.1, 150], [150, 0.1]] : [];
+      : form === 'net' ? [[-0.1, 150], [150, -0.1]] : form !== true ? [[0.1, 150], [150, 0.1]] : [];
     for (const values of tinyValues) {
       const live = rig(kind, dpr, values);
       const endpoint = rig(kind, dpr, values);

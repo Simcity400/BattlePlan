@@ -154,6 +154,8 @@ const cases: Record<string, (projection: BarsProjection<unknown>) => void> = {
   'air-statistics/default': projection => checkEmpty(projection, { ...settings, channel: 'fighters', country: null, ratio: false }, 'two-sided'),
   'air-kills-losses/butterfly': projection => checkEmpty(projection, { ...settings, measure: 'taken', ratio: false, family: 'airLosses', scale: 100, digits: 0, shownDecimals: 0, none: 'None', group: false, filters: { regions: [], causes: [] } }, 'two-sided'),
   'air-kills-losses/paired': projection => checkEmpty(projection, { ...settings, measure: 'taken', ratio: false, family: 'airLosses', scale: 100, digits: 0, shownDecimals: 0, none: 'None', group: false, filters: { regions: [], causes: [] }, paired: { solid: 'Destroyed', outline: 'Own' } }, 'two-sided'),
+  'air-kills-losses/breakdown': projection => checkEmpty(projection, { ...settings, family: 'airLosses', filters: { regions: [], causes: [] } }, 'stacked'),
+  'resource-balance/bars': projection => checkEmpty(projection, { ...settings, country: 'GER' }, 'net'),
   'bombing-damage/default': projection => checkEmpty(projection, { ...settings, family: 'bombing', scale: 100, digits: 0, shownDecimals: 0, leftHeader: 'Taken', rightHeader: 'Dealt', unit: 'Levels', ratio: false, none: 'None', group: false, filters: { regions: [], causes: [] } }, 'two-sided'),
   'casualties/butterfly': projection => checkEmpty(projection, { ...settings, view: 'butterfly', includeUnknown: false }, 'two-sided'),
   'casualties-between/opponents': projection => checkEmpty(projection, {}, 'two-sided'),

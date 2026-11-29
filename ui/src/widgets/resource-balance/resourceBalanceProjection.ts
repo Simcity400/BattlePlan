@@ -35,6 +35,7 @@ function row(readView: BoundedReadView, info: ResourceInfo, ordinal: number, net
   return {
     kind: 'data',
     key: String(net.resource),
+    readingKey: JSON.stringify([info.token, info.ordinal]),
     subject: String(net.resource),
     label: info.name !== null && info.name.trim().length > 0 ? knownValue(resourceName(info)) : notRecorded('Resource name not recorded'),
     media: media(readView, info),
@@ -81,7 +82,7 @@ function project(readView: BoundedReadView, options: ResourceBalanceOptions): Ba
 }
 
 export const resourceBalanceProjection: BarsProjection<ResourceBalanceOptions> = registerFamilyProjection({
-  kind: 'resource-balance', family: 'bars', nextChange: () => Infinity, project,
+  kind: 'resource-balance', family: 'bars', singleValueBars: () => 'net', nextChange: () => Infinity, project,
 }, 'bars');
 
 const countryOf = (ctx: FamilyPlanContext) => selectedCountryKeys(ctx.widget.countries, ctx.track)[0] ?? defaultCountryKey(ctx.track) ?? null;
