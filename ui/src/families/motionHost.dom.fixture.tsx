@@ -11,12 +11,16 @@ import { PlaybackController } from '../dashboard/playback.ts';
 import { laneDispatch } from '../draw/laneDispatch.ts';
 import type { FromLane, ToLane } from '../draw/laneMessages.ts';
 import { FrameEngine } from '../engine/frame.ts';
-import type { DiplomacyPactsReply } from '../generated/dashboard.ts';
+import type { DiplomacyPactsReply, EquipmentLossesReply } from '../generated/dashboard.ts';
 import { armySizeRaceProjection } from '../widgets/army-size/armySizeRaceProjection.ts';
 import { diplomaticPactsProjection } from '../widgets/diplomatic-pacts/diplomaticPactsProjection.ts';
+import { equipmentLossesBreakdown } from '../widgets/equipment-losses/equipmentLossesProjection.ts';
 import { productionLinesProjection } from '../widgets/production-lines/productionLinesProjection.ts';
 import { barsHostAdapter } from './bars/hostAdapter.ts';
 import { barsLane } from './bars/laneView.ts';
+import { breakdownHostAdapter } from './breakdown/hostAdapter.ts';
+import { breakdownDeclaration } from './breakdown/declaration.ts';
+import { breakdownLane } from './breakdown/laneView.ts';
 import FamilyHost from './host/FamilyHost.tsx';
 import type { FamilyTooltipField } from './host/tooltips.ts';
 import { createLaneView } from './laneRuntime.ts';
@@ -31,6 +35,8 @@ import { formatDateHover, formatDateOnly } from './valueFormat.ts';
 import '../styles.css';
 import '../dashboard/dashboard.css';
 
+const lossesDeclaration = breakdownDeclaration(equipmentLossesBreakdown);
+
 const until = async (ready: () => boolean) => {
   for (let i = 0; i < 80; i++) {
     if (ready()) return true;
@@ -39,8 +45,8 @@ const until = async (ready: () => boolean) => {
   return false;
 };
 
-async function mountHostedMotion(kind: boolean | 'table' = false) {
-  const timeline = kind === true, table = kind === 'table';
+async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' | 'table' = 'bars') {
+  const table = family === 'table';
   let port: MessagePort | undefined;
   let read: { id: number; route: number } | undefined;
   const client = {
@@ -91,7 +97,8 @@ async function mountHostedMotion(kind: boolean | 'table' = false) {
     else deliver(message);
   }), {
     views: (_kind, wake) => table ? createLaneView(tableLane, wake)
-      : timeline ? createLaneView(timelineLane, wake) : createLaneView(barsLane, wake),
+      : family === 'timeline' ? createLaneView(timelineLane, wake)
+      : family === 'breakdown' ? createLaneView(breakdownLane, wake) : createLaneView(barsLane, wake),
     crop: async canvases => Promise.all(canvases.map(canvas => createImageBitmap(canvas as OffscreenCanvas))),
     later: draw => requestAnimationFrame(draw),
     clock: () => now,
@@ -141,7 +148,7 @@ async function mountHostedMotion(kind: boolean | 'table' = false) {
             channel: 'panel', product: 'production-lines-at',
           }]} offset={0} pin={null} />
       </Profiler>
-        : timeline ? <FamilyHost adapter={timelineHostAdapter} declaration={diplomaticPactsProjection} view="default"
+        : family === 'timeline' ? <FamilyHost adapter={timelineHostAdapter} declaration={diplomaticPactsProjection} view="default"
         options={{ surface: '#16181d', countryTag: 'GER', kinds: null, showEnded: true, firstHour: 92 }}
         label="Diplomatic agreements" subject="diplomacy"
         widget={{ id: 'timeline', kind: 'diplomatic-pacts', configVersion: 1, title: 'Diplomatic agreements', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
@@ -149,6 +156,14 @@ async function mountHostedMotion(kind: boolean | 'table' = false) {
           name: 'main', source, branch: '1', offset: 0, query: { panel: 'diplomatic-pacts', branchId: '1', country: { tag: 'GER' } },
           channel: 'panel', product: 'diplomatic-pacts',
         }]} offset={0} pin={null} />
+        : family === 'breakdown' ? <FamilyHost adapter={breakdownHostAdapter} declaration={lossesDeclaration.projection} view="default"
+          options={{ view: 'parts', namesInRing: false }}
+          label="Equipment losses" subject="equipment losses"
+          widget={{ id: 'breakdown', kind: 'equipment-losses', configVersion: 1, title: 'Equipment losses', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
+          runtime={runtime} active subscriptions={[{
+            name: 'main', source, branch: '1', offset: 0, query: { panel: 'equipment-losses', branchId: '1', country: 'GER' },
+            channel: 'panel', product: 'equipment-losses',
+          }]} offset={0} pin={null} />
         : <FamilyHost adapter={barsHostAdapter} declaration={armySizeRaceProjection} view="race"
         options={{ surface: '#16181d', top: 10, group: false, split: false, measure: 'divisions', countFor: 'owner' }}
         label="Army size" subject="armies"
@@ -189,6 +204,21 @@ async function mountHostedMotion(kind: boolean | 'table' = false) {
       port!.postMessage({ kind: 'panels', bytes: first ? productionMotionPanel(id, hour, seek, route) : datedPanel(id, hour, undefined, seek, route) });
       port!.postMessage({ kind: 'follow', bytes: productionMotionReading(hour, seek, route, efficiencies, first) });
     };
+    const sendBreakdown = (hour: number, lead: number) => {
+      const amount = (value: number) => ({ numerator: String(value), denominator: '1' });
+      const data: EquipmentLossesReply = {
+        hour, from: 90, through: hour, landSource: 'destruction', warnings: [],
+        breakdown: {
+          total: { amount: amount(100), state: 'known', reason: null }, unrecordedHours: 0,
+          parts: [lead, 100 - lead].map((value, ordinal) => ({
+            key: ordinal ? 'convoys' : 'land', name: ordinal ? 'Convoys' : 'Land', ordinal, nameMissing: null, other: false,
+            amount: amount(value), state: 'known', reason: null, share: value / 100, parentShare: value / 100,
+            count: null, art: null, last: null, children: [],
+          })),
+        },
+      };
+      port!.postMessage({ kind: 'panels', bytes: datedPanel(read!.id, hour, data, clock.getSnapshot().seekSequence, read!.route) });
+    };
     const overlay = () => mount.querySelector('.fh-overlay')?.textContent ?? null;
     const sharedActive = () => mount.querySelector('.fh-frame')?.getAttribute('data-shared-surface') === '1';
     const canvas = () => mount.querySelector<HTMLCanvasElement>('canvas.fh-canvas')!;
@@ -213,7 +243,7 @@ async function mountHostedMotion(kind: boolean | 'table' = false) {
       const anchor = clock.composedAt();
       return (offset: number, publish = true) => { now = anchor + offset; if (publish) frames.tick(now); };
     };
-    return { send, sendTimeline, sendTable, initial, play, view, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close,
+    return { send, sendTimeline, sendBreakdown, sendTable, initial, play, view, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close,
       trackWidths, counters: () => ({ commits, installReads }) };
   } catch (error) {
     close();
@@ -299,7 +329,7 @@ type HostedMotion = Awaited<ReturnType<typeof mountHostedMotion>>;
 let hoverTimeline: HostedMotion | null = null;
 
 async function mountHostedTimelineHover(twoPacts = false) {
-  const timeline = await mountHostedMotion(true);
+  const timeline = await mountHostedMotion('timeline');
   try {
     timeline.sendTimeline(100, twoPacts ? 'two-pacts' : 'one-pact');
     if (!await until(() => timeline.sharedActive() && timeline.view()?.through === 100 && !!timeline.view()?.fields?.nav)) {
@@ -461,3 +491,52 @@ Object.assign(window, {
   checkTimelineHoverAcrossReadings, pauseTimelineHoverReplacement, checkTimelineHoverReplacement,
   mountHostedTableHover, checkHostedTableMotion,
 });
+
+
+let hoverBreakdown: HostedMotion | null = null;
+
+async function mountHostedBreakdownHover() {
+  const breakdown = hoverBreakdown = await mountHostedMotion('breakdown');
+  try {
+    breakdown.sendBreakdown(100, 80);
+    if (!await until(() => breakdown.sharedActive() && breakdown.view()?.through === 100 && !!breakdown.view()?.fields?.nav)) {
+      throw new Error('Initial breakdown did not install');
+    }
+    const { fields, viewport } = breakdown.view()!;
+    const rows = fields!.nav as readonly (readonly unknown[])[];
+    const [, , , , , , top, height] = rows[1]!;
+    const box = breakdown.canvas().getBoundingClientRect();
+    const bodyTop = viewport!.width < 420 ? 44 : 46;
+    return { x: box.left + 42, y: box.top + (bodyTop + Number(top) + Number(height) / 2) * box.height / viewport!.height };
+  } catch (error) {
+    breakdown.close();
+    throw error;
+  }
+}
+
+async function checkHostedBreakdownHover() {
+  const breakdown = hoverBreakdown!;
+  const tip = () => (breakdown.view()?.fields?.tooltip as FamilyTooltipField | undefined)?.text;
+  const recorded = (hour: number, value: string) =>
+    tip()?.hour === hour && tip()?.rowKey === 'convoys' &&
+    tooltipStore.get()?.content.rows?.some(row => row.value === value) === true;
+  try {
+    if (!await until(() => recorded(100, '20 units'))) throw new Error('The initial Convoys tooltip did not open');
+    breakdown.sendBreakdown(101, 70);
+    const tick = breakdown.play();
+    const midpoint = await until(() => {
+      tick(500);
+      return breakdown.view()?.through === 100 && recorded(100, '20 units');
+    });
+    const next = await until(() => {
+      tick(1500);
+      return breakdown.view()?.through === 101 && recorded(101, '30 units');
+    });
+    return { midpoint, next };
+  } finally {
+    hoverBreakdown = null;
+    breakdown.close();
+  }
+}
+
+Object.assign(window, { mountHostedBreakdownHover, checkHostedBreakdownHover });
