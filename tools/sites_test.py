@@ -110,11 +110,19 @@ class Layouts(unittest.TestCase):
         self.assertEqual(sites.locate(image, spec, False)[3], "constructor of vtable 0 changed")
 
         image.slot_count = lambda _: 2
-        for vtable in spec["vtables"]:
-            vtable.update(witnesses=[], veto=False)
-        self.assertEqual(sites.locate(image, spec, False)[1], {0: 200, 1: "no constructor witnesses its layout"})
-        slots[208] = 80
-        self.assertEqual(sites.locate(image, spec, False)[1], dict.fromkeys((0, 1), "no constructor witnesses its layout"))
+        unwitnessed = "no constructor witnesses its layout"
+        for veto in (False, True):
+            with self.subTest(veto=veto):
+                for vtable in spec["vtables"]:
+                    vtable.update(witnesses=[], veto=veto)
+                slots[208] = 100
+                _, tables, _, layout = sites.locate(image, spec, False)
+                self.assertEqual(tables, {0: 200, 1: unwitnessed})
+                self.assertIsNone(layout)
+                slots[208] = 80
+                _, tables, _, layout = sites.locate(image, spec, False)
+                self.assertEqual(tables, dict.fromkeys((0, 1), unwitnessed))
+                self.assertIsNone(layout)
 
     def test_layout_evidence_selects_one_of_the_keys_sharing_a_name(self):
         keys = [{"name": "effects", "rva": rva, "kind": "vtable", "index": i}
@@ -139,6 +147,10 @@ class Layouts(unittest.TestCase):
             self.assertEqual(alternative["vtable"], 0)
         with patch.object(sites, "site_record", return_value={"layouts": {"effects": pin}}):
             with self.assertRaisesRegex(SystemExit, "ambiguous layout key effects"):
+                list(sites.layout_alternatives(spec, image, "new"))
+        keys[0]["name"] = "selected"
+        with patch.object(sites, "site_record", return_value={"layouts": {"0x10": pin, "selected": pin}}):
+            with self.assertRaisesRegex(SystemExit, "duplicate layout evidence for selected"):
                 list(sites.layout_alternatives(spec, image, "new"))
 
 

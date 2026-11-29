@@ -535,11 +535,12 @@ def locate(image, spec, layout_checked=True):
                 continue
             if any(layout_matches(image, vt[i], ws) for ws in alternatives[i]):
                 continue
-            if not v["veto"] and isinstance(vt[i], int):
+            if witnesses and v["veto"]:
+                if layout is None:
+                    layout = "constructor of vtable %d changed" % i
+            elif isinstance(vt[i], int):
                 vt[i] = ("the function witnessing its layout changed" if witnesses
                          else "no constructor witnesses its layout")
-            elif v["veto"] and layout is None:
-                layout = "constructor of vtable %d changed" % i
     return fn, vt, dt, layout
 
 
