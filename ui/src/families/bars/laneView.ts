@@ -217,7 +217,10 @@ function samePickList(first: BarsModel['pickList'], second: BarsModel['pickList'
 }
 
 function matchingRows(first: BarsModel, second: BarsModel, diagnostic: MotionSampleDiagnostic): readonly number[] | null {
-  if (first.readingKey === null || first.readingKey !== second.readingKey) return null;
+  if (first.readingKey === null || first.readingKey !== second.readingKey) {
+    diagnostic.rowChange = 'reading';
+    return null;
+  }
   if (!samePickList(first.pickList, second.pickList)) return null;
   if (first.showAxis !== second.showAxis || first.rowHeight !== second.rowHeight || first.barHeight !== second.barHeight
     || first.caption !== second.caption || first.scaleUnit !== second.scaleUnit || !sameFormat(first.scaleFormat, second.scaleFormat)
@@ -286,6 +289,15 @@ interface BarsMotion {
 
 function sameRowReading(first: BarsDataRow, next: BarsDataRow): boolean {
   return first.readingKey !== null && first.readingKey === next.readingKey;
+}
+
+function changedRowReading(model: BarsModel, next: BarsModel, indices: readonly number[], form: BarsPlaybackForm): boolean {
+  const whole = form === 'two-sided' || form === 'share';
+  return model.rows.some((row, i) => {
+    const end = next.rows[indices[i]!]!;
+    if (row.kind !== 'data' || end.kind !== 'data') return false;
+    return whole ? !sameRowReading(row, end) : row.readingKey != null && end.readingKey != null && row.readingKey !== end.readingKey;
+  });
 }
 
 function blend(from: number, to: number, fraction: number): number {
@@ -568,6 +580,7 @@ function prepareMotion(frame: BarsFrame, next: BarsModel, end: BarsLayout, form:
     : form === 'two-sided' ? twoSidedMotion(model, next, indices, layout, end)
       : form === 'stacked' || form === 'net' ? extentMotion(model, next, indices, layout, end)
         : orderedMotion(model, next, indices, layout, end, form);
+  if (!motion && changedRowReading(model, next, indices, form)) return { ...pair, rowChange: 'reading', motion: null };
   const reorder = reordered && motion?.orderCompatible !== false ? indices : undefined;
   return { ...pair, motion, reorder };
 }

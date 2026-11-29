@@ -11,7 +11,7 @@ export interface MotionClock {
 }
 
 export type MotionSkip = 'paused' | 'notEligible' | 'noRenderer' | 'pendingStage' | 'noBracket' | 'unproven' | 'recordedHour' | 'modelValidity' | 'incompatible' | 'unchanged' | 'budget';
-export type MotionRowChange = 'reorder' | 'membership' | 'label';
+export type MotionRowChange = 'reorder' | 'membership' | 'label' | 'reading';
 
 export interface MotionSampleDiagnostic {
   reason?: MotionSkip;

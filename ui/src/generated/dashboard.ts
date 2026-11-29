@@ -758,7 +758,7 @@ export type AirStatisticsReply = {
 /**
  * The hour of the read the rows hold; none when not known.
  */
-readHour: number | null, channels: Array<AirStatisticsChannel>, regions: Array<AirStatisticsRegion>,
+readHour: number | null, channels: Array<AirStatisticsChannel>, regions: Array<AirStatisticsRanked>,
 /**
  * Why the statistics are not shown at the hour, when they are not.
  */
@@ -771,9 +771,14 @@ theatres: Array<AirMissionTheatre> | null,
 /**
  * Why the theatres are not known at the hour.
  */
-theatresMissing: string | null, warnings: Array<string>, };
+theatresMissing: string | null, linksMissing: string | null, warnings: Array<string>, };
 export type AirStatisticsChannel = { id: string, ours: string, enemy: string, divisor: number, };
 export type AirStatisticsRegion = { region: string, name: string | null,
+/**
+ * Why the name is not shown, without one.
+ */
+missing: string | null, };
+export type AirStatisticsRanked = { supplier: number, yearSlot: number, yearWindowWrapped: number, region: string, name: string | null,
 /**
  * Why the name is not shown, without one.
  */
