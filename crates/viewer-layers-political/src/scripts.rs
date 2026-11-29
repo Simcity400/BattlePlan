@@ -1,6 +1,7 @@
 
-use viewer_layer_core::layers::{Carried, Inputs, Layer, Published, Rate, Settling, View};
-use viewer_layer_core::playhead_host::{MapSide, mirror::Mirrors, views::{Need, Pace, Reader as ViewReader, Views}};
+use viewer_layer_core::layers::{Carried, Inputs, Layer, Published, Rate, Retirement, RetirementFlag, Settling, Upstream, View};
+use viewer_layer_core::playhead_host::{MapSide, OrdersPolicy, mirror::Mirrors, views::{Need, Pace, Reader as ViewReader, Views}};
+use viewer_layer_core::vision::Vision;
 use dashboard_text::triggers::World;
 use playhead::Step;
 use replay_data::{
@@ -97,19 +98,30 @@ pub struct Product {
     pub music: Option<(Hour, Arc<viewer_audio::Chances>)>,
     pub hour: Hour,
     pub complete: bool,
-    pub rows_generation: u64,
+    request: Request,
+    viewer: Option<u32>,
+    music_evaluated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Request {
+    revision: u64,
+    seek: u64,
+    schema: u64,
+    shown: (bool, bool),
 }
 
 struct Job {
     frame: Arc<DecodedFrame>,
-    rows_generation: u64,
     choice: perspective::Choice,
     content: Held,
     raids: bool,
     music: bool,
     whole: bool,
-    epoch: u64,
-    resets: u64,
+    request: Request,
+    viewer: Option<Option<u32>>,
+    campaign: bool,
+    independent: bool,
 }
 
 enum Work {
@@ -121,11 +133,11 @@ struct Done {
     product: Option<Product>,
     missed: Missed,
     ns: u64,
-    epoch: u64,
+    request: Request,
 }
 
 struct Chain {
-    resets: u64,
+    request: Request,
     content: std::sync::Weak<RaidAssets>,
     country: perspective::Country,
     hour: Hour,
@@ -134,11 +146,11 @@ struct Chain {
 }
 
 struct Open {
-    reader: ViewReader,
+    reader: Arc<ViewReader>,
     jobs: mpsc::Sender<Work>,
     done: landed::Receiver<Done>,
     busy: bool,
-    seen: Option<Arc<DecodedFrame>>,
+    seen: Option<(Arc<DecodedFrame>, Request)>,
     handed: bool,
     handed_whole: bool,
     evaluating: Option<Hour>,
@@ -146,15 +158,16 @@ struct Open {
 
 impl Open {
     fn new(views: &Views, needs: &[Need]) -> io::Result<Self> {
-        let reader = views.reader_at(NAME, needs, Pace::Ready);
+        let reader = Arc::new(views.reader_at(NAME, needs, Pace::Ready));
         let (jobs, receive) = mpsc::channel::<Work>();
         let (send, done) = landed::channel();
         let progress = views.progress_notifier();
+        let views = views.clone();
         std::thread::Builder::new().name(NAME.into()).spawn(move || {
             viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
             let mut evaluating = Evaluating::default();
             for work in receive {
-                let job = match work {
+                let mut job = match work {
                     Work::Evaluate(job) => job,
                     Work::Free(held) => {
                         drop(held);
@@ -163,6 +176,9 @@ impl Open {
                 };
                 let started = Instant::now();
                 let mut missed = Missed::new();
+                if job.campaign {
+                    views.require_script_variables(Arc::make_mut(&mut job.frame));
+                }
                 let tables = job.content.tables;
                 let product = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     engine_executable::executable_tables::scope(tables, || evaluating.evaluate(&job, &mut missed))
@@ -176,12 +192,14 @@ impl Open {
                         music: None,
                         hour: job.frame.hour,
                         complete: true,
-                        rows_generation: job.rows_generation,
+                        request: job.request,
+                        viewer: job.viewer.flatten(),
+                        music_evaluated: true,
                     })
                 });
-                let (epoch, ns) = (job.epoch, started.elapsed().as_nanos() as u64);
+                let (request, ns) = (job.request, started.elapsed().as_nanos() as u64);
                 drop(job);
-                if send.send(Done { product, missed, ns, epoch }).is_err() {
+                if send.send(Done { product, missed, ns, request }).is_err() {
                     return;
                 }
                 progress();
@@ -194,7 +212,7 @@ impl Open {
         let _ = self.jobs.send(Work::Free(Box::new(held)));
     }
 
-    fn see(&mut self, frame: Option<Arc<DecodedFrame>>) {
+    fn see(&mut self, frame: Option<(Arc<DecodedFrame>, Request)>) {
         if let Some(old) = std::mem::replace(&mut self.seen, frame) {
             self.free(old);
         }
@@ -242,12 +260,17 @@ impl Evaluating {
     fn failed(&mut self, job: &Job) {
         self.chain = None;
         self.kept = None;
-        self.failed = Some(job.resets);
+        self.failed = Some(job.request.seek);
     }
 
     fn evaluate(&mut self, job: &Job, missed: &mut Missed) -> Option<Product> {
         let frame: &DecodedFrame = &job.frame;
-        let ours = learning(missed, || ours(frame, &job.choice)).map_err(|error| error.to_string());
+        let ours = if job.viewer == Some(None) {
+            Err("the map's vision did not resolve a viewing country".to_owned())
+        } else {
+            learning(missed, || ours(frame, &job.choice)).map_err(|error| error.to_string())
+        };
+        let viewer = ours.as_ref().ok().copied().or(job.viewer.flatten());
         let music = if job.music { self.music(job, ours.clone(), missed) } else { None };
         let (raids, notes, complete) = if job.raids {
             self.raids(job, ours, missed)
@@ -258,7 +281,7 @@ impl Evaluating {
         if !missed.is_empty() {
             return None;
         }
-        Some(Product { raids, notes, music, hour: frame.hour, complete, rows_generation: job.rows_generation })
+        Some(Product { raids, notes, music, hour: frame.hour, complete, request: job.request, viewer, music_evaluated: job.music })
     }
 
     fn music(&mut self, job: &Job, ours: Result<u32, String>, missed: &mut Missed) -> Option<(Hour, Arc<viewer_audio::Chances>)> {
@@ -283,23 +306,36 @@ impl Evaluating {
     fn raids(&mut self, job: &Job, ours: Result<u32, String>, missed: &mut Missed) -> (Option<Arc<RaidIcons>>, Option<(u32, Arc<Vec<String>>)>, bool) {
         let frame: &DecodedFrame = &job.frame;
         let assets = &job.content.raids;
-        let unavailable = |why: String| (Some(Arc::new(RaidIcons::unavailable(frame, 0, why))), None, true);
         let ours = match ours {
             Ok(ours) => ours,
-            Err(error) => return unavailable(error),
+            Err(error) => {
+                if job.independent {
+                    self.chain = None;
+                }
+                return unavailable_raids(frame, job.viewer.flatten().unwrap_or_default(), error);
+            }
         };
-        if self.failed == Some(job.resets) {
+        if self.failed == Some(job.request.seek) {
+            if job.campaign {
+                return unavailable_raids(frame, ours, "the Scripts worker failed during this seek".to_owned());
+            }
             return (None, None, true);
         }
         let restart = self.chain.as_ref().is_none_or(|chain| {
-            chain.resets != job.resets || !std::ptr::eq(chain.content.as_ptr(), Arc::as_ptr(assets)) || chain.country != job.choice.country || frame.hour < chain.hour
+            chain.request.seek != job.request.seek || (job.independent && chain.request != job.request)
+                || !std::ptr::eq(chain.content.as_ptr(), Arc::as_ptr(assets)) || chain.country != job.choice.country || frame.hour < chain.hour
         });
         if restart {
-            self.chain = Some(Chain { resets: job.resets, content: Arc::downgrade(assets), country: job.choice.country.clone(), hour: frame.hour, cycle: Cycle::new(frame.branch, ours), icons: IconCache::default() });
+            self.chain = Some(Chain { request: job.request, content: Arc::downgrade(assets), country: job.choice.country.clone(), hour: frame.hour, cycle: Cycle::new(frame.branch, ours), icons: IconCache::default() });
         }
         let world = match learning(missed, || World::new(frame, assets.trigger_content.facts())) {
             Ok(world) => world,
-            Err(reason) => return unavailable(reason.to_string()),
+            Err(reason) => {
+                if job.independent {
+                    self.chain = None;
+                }
+                return unavailable_raids(frame, if job.campaign { ours } else { 0 }, reason.to_string());
+            }
         };
         let paths = learning(missed, || HourPaths::new(assets, frame));
         let layer = learning(missed, || HourLayer::new(assets, &world, ours, &paths));
@@ -329,10 +365,18 @@ impl Evaluating {
             return (None, None, false);
         }
         let complete = cycle.complete();
-        chain.cycle = cycle;
-        chain.hour = frame.hour;
+        if job.independent && !cycle.withheld().is_empty() {
+            self.chain = None;
+        } else {
+            chain.cycle = cycle;
+            chain.hour = frame.hour;
+        }
         (Some(Arc::new(icons)), Some((ours, Arc::new(notes))), complete)
     }
+}
+
+fn unavailable_raids(frame: &DecodedFrame, viewer: u32, reason: String) -> (Option<Arc<RaidIcons>>, Option<(u32, Arc<Vec<String>>)>, bool) {
+    (Some(Arc::new(RaidIcons::unavailable(frame, viewer, reason))), None, true)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -381,13 +425,43 @@ pub struct Scripts {
     needs: Vec<Need>,
     open: Option<Open>,
     product: Option<Landed<Product>>,
+    policy: OrdersPolicy,
+    lag_after_first_picture: bool,
+    viewer: Option<Option<u32>>,
     applied: Option<Hour>,
     asked_at: Option<Duration>,
     pub clock: Clock,
     epoch: u64,
     stats: Stats,
+    retiring: RetirementFlag,
     #[cfg(test)]
     block_catch_up: bool,
+}
+
+#[derive(Clone)]
+pub struct Schema {
+    reader: Arc<ViewReader>,
+    version: u64,
+    revision: u64,
+    shown: (bool, bool),
+}
+
+impl std::fmt::Debug for Schema {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Schema").field("version", &self.version).field("revision", &self.revision).finish_non_exhaustive()
+    }
+}
+
+impl Schema {
+    pub fn current(&self) -> bool {
+        self.reader.schema_version() == self.version
+    }
+}
+
+impl PartialEq for Schema {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.reader, &other.reader) && self.version == other.version && self.revision == other.revision && self.shown == other.shown
+    }
 }
 
 #[cfg(test)]
@@ -401,6 +475,24 @@ fn blocking_catch_up(_scripts: &Scripts) -> bool {
 }
 
 impl Scripts {
+    pub fn for_first_picture(mut self, policy: OrdersPolicy) -> Self {
+        self.lag_after_first_picture = policy.may_lag();
+        self
+    }
+
+    fn campaign(&self) -> bool {
+        self.lag_after_first_picture || self.policy.may_lag()
+    }
+
+    pub fn same_request(held: &View, asked: &View) -> bool {
+        let shown = Self::shown_in(held);
+        shown == Self::shown_in(asked) && (shown == (false, false) || held.perspective == asked.perspective)
+    }
+
+    fn shown_in(view: &View) -> (bool, bool) {
+        (view.graphics.counter(view.graphics.raid_icons), view.sound)
+    }
+
     pub fn new(held: Held) -> Self {
         use replay_data::rows::{BuildingRow, CountryBuildingResourceRow, DivisionEquipmentRow, ProjectRow, StateBaseResourceRow, mask};
         let mut needs = PRIMED.get().cloned().unwrap_or_default();
@@ -428,22 +520,54 @@ impl Scripts {
             needs,
             open: None,
             product: None,
+            policy: OrdersPolicy::Bounded,
+            lag_after_first_picture: false,
+            viewer: None,
             applied: None,
             asked_at: None,
             clock: Clock::default(),
             epoch: 0,
             stats: Stats::default(),
+            retiring: RetirementFlag::default(),
             #[cfg(test)]
             block_catch_up: false,
         }
     }
 
     pub fn product(&self) -> Option<&Product> {
-        self.product.as_deref()
+        self.landed_product().map(|product| &**product)
+    }
+
+    pub fn schema(&self) -> Option<Schema> {
+        let open = self.open.as_ref()?;
+        Some(Schema { reader: Arc::clone(&open.reader), version: open.reader.schema_version(), revision: self.epoch, shown: self.shown })
+    }
+
+    fn landed_product(&self) -> Option<&Landed<Product>> {
+        self.product.as_ref().filter(|product| {
+            !self.policy.may_lag() || (self.request_current(product.request)
+                && self.viewer.is_none_or(|viewer| product.viewer == viewer))
+        })
+    }
+
+    fn request_current(&self, request: Request) -> bool {
+        self.open.as_ref().is_some_and(|open| {
+            request.revision == self.epoch && request.seek == open.reader.source_seek()
+                && request.schema == open.reader.schema_version() && request.shown == self.shown
+        })
+    }
+
+    fn exact_product(&self, hour: Hour) -> bool {
+        self.product.as_ref().is_some_and(|product| {
+            self.request_current(product.request) && self.viewer.is_none_or(|viewer| product.viewer == viewer)
+                && product.hour == hour && product.complete
+                && (!self.shown.1 || product.music_evaluated)
+                && (!self.shown.0 || product.raids.is_some())
+        })
     }
 
     pub fn raids(&self, branch: replay_data::BranchId, ours: u32) -> Option<Landed<Arc<RaidIcons>>> {
-        let product = self.product.as_ref()?;
+        let product = self.landed_product()?;
         let icons = product.raids.clone().filter(|icons| match icons.built_for {
             Some((built, _, country)) => (built, country) == (branch, ours),
             None => icons.report.worker_failed,
@@ -452,15 +576,15 @@ impl Scripts {
     }
 
     pub fn notes(&self, ours: u32) -> Option<Arc<Vec<String>>> {
-        self.product.as_ref()?.notes.as_ref().filter(|(country, _)| *country == ours).map(|(_, notes)| Arc::clone(notes))
+        self.product()?.notes.as_ref().filter(|(country, _)| *country == ours).map(|(_, notes)| Arc::clone(notes))
     }
 
     pub fn music_at(&self) -> Option<(Hour, Arc<viewer_audio::Chances>)> {
-        self.product.as_ref()?.music.clone()
+        self.product()?.music.clone()
     }
 
     pub fn landed_music(&self) -> Option<Landed<Arc<viewer_audio::Chances>>> {
-        let product = self.product.as_ref()?;
+        let product = self.landed_product()?;
         let (_, music) = product.music.as_ref()?;
         Some(product.as_ref().map(|_| Arc::clone(music)))
     }
@@ -519,7 +643,7 @@ impl Scripts {
     fn take(&mut self, done: Landed<Done>) -> bool {
         let Some(open) = &mut self.open else { return false };
         (open.busy, open.evaluating) = (false, None);
-        if done.epoch != self.epoch {
+        if done.request.revision != self.epoch || (self.policy.may_lag() && !self.request_current(done.request)) {
             self.stats.stale += 1;
             return false;
         }
@@ -533,6 +657,7 @@ impl Scripts {
         *self.stats.evaluations.entry(tenths).or_default() += 1;
         self.stats.learning += 1;
         joined(&mut self.needs, done.missed);
+        let open = self.open.as_mut().expect("held above");
         open.reader.declare_only_needs(&self.needs);
         open.see(None);
         (open.handed, open.handed_whole) = (false, false);
@@ -560,25 +685,29 @@ impl Scripts {
 
     fn offer(&mut self, whole: bool) {
         let Some(open) = self.open.as_mut() else { return };
-        if let Some((frame, _, _, _)) = open.reader.newest_seek_with_schema()
-            && !open.seen.as_ref().is_some_and(|seen| Arc::ptr_eq(seen, &frame))
-        {
+        let Some((frame, _, seek, schema)) = open.reader.newest_seek_with_schema() else { return };
+        let request = Request { revision: self.epoch, seek, schema, shown: self.shown };
+        let independent = self.policy.may_lag();
+        if independent && (seek != open.reader.source_seek() || schema != open.reader.schema_version()) {
+            return;
+        }
+        if !open.seen.as_ref().is_some_and(|(seen, at)| Arc::ptr_eq(seen, &frame) && (!independent || *at == request)) {
             if open.seen.is_some() && !open.handed {
                 self.stats.skipped += 1;
             }
-            open.see(Some(frame));
+            open.see(Some((Arc::clone(&frame), request)));
             (open.handed, open.handed_whole) = (false, false);
         }
         if open.busy || (open.handed && (!whole || open.handed_whole)) {
             return;
         }
-        let Some((frame, _, resets, rows_generation)) = open.reader.newest_seek_with_schema() else { return };
+        let campaign = self.campaign();
         let music = self.music_due(whole);
         let open = self.open.as_mut().expect("held above");
-        let job = Job { frame, rows_generation, choice: self.choice.clone(), content: self.content.clone(), raids: self.shown.0, music, whole, epoch: self.epoch, resets };
+        let job = Job { frame, choice: self.choice.clone(), content: self.content.clone(), raids: self.shown.0, music, whole, request, viewer: self.viewer, campaign, independent };
         if open.jobs.send(Work::Evaluate(Box::new(job))).is_ok() {
             (open.busy, open.handed, open.handed_whole) = (true, true, whole);
-            open.evaluating = open.seen.as_ref().map(|frame| frame.hour);
+            open.evaluating = open.seen.as_ref().map(|(frame, _)| frame.hour);
         }
     }
 
@@ -595,14 +724,19 @@ impl Scripts {
             if settling.strict() { Err(io::Error::other(why)) } else { Ok(()) }
         };
         let music = self.shown.1;
+        let independent = self.policy.may_lag();
+        let campaign = self.campaign();
         loop {
-            let whole = self.product.as_ref().is_some_and(|product| {
-                self.open.as_ref().is_some_and(|open| product.rows_generation == open.reader.schema_version())
+            if self.retiring.requested() {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            let whole = if campaign { self.exact_product(hour) } else { self.product.as_ref().is_some_and(|product| {
+                self.open.as_ref().is_some_and(|open| product.request.schema == open.reader.schema_version())
                     && product.hour == hour
                     && product.complete
                     && (!music || product.music.as_ref().is_some_and(|(at, _)| *at == hour))
-            });
-            if whole && !self.open.as_ref().is_some_and(|open| open.busy) {
+            }) };
+            if whole && (independent || !self.open.as_ref().is_some_and(|open| open.busy)) {
                 return Ok(());
             }
             let Some(open) = &mut self.open else { return Ok(()) };
@@ -611,33 +745,14 @@ impl Scripts {
                 return ran_out(format!("The {NAME} layer did not reach hour {hour} in {CATCH_UP:?}"), &mut self.stats);
             }
             if open.busy {
-                let done = match left {
-                    None => match open.done.recv() {
-                        Ok(done) => done,
-                        Err(_) => {
-                            open.busy = false;
-                            open.evaluating = None;
-                            return Err(io::Error::other(format!(
-                                "The {NAME} layer's worker stopped before answering for hour {hour}"
-                            )));
-                        }
-                    },
-                    Some(left) => match open.done.recv_timeout(left) {
-                        Ok(done) => done,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            open.busy = false;
-                            open.evaluating = None;
-                            return Err(io::Error::other(format!(
-                                "The {NAME} layer's worker stopped before answering for hour {hour}"
-                            )));
-                        }
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            return ran_out(
-                                format!("The {NAME} layer's worker did not answer for hour {hour}"),
-                                &mut self.stats,
-                            );
-                        }
-                    },
+                let poll = left.map_or(RetirementFlag::POLL, |left| left.min(RetirementFlag::POLL));
+                let done = match open.done.recv_timeout(poll) {
+                    Ok(done) => done,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        (open.busy, open.evaluating) = (false, None);
+                        return Err(io::Error::other(format!("The {NAME} layer's worker stopped before answering for hour {hour}")));
+                    }
                 };
                 self.take(done);
                 continue;
@@ -657,9 +772,29 @@ impl Scripts {
             }
         }
     }
+
+    fn resolve_viewer(&mut self, upstream: &Upstream<'_>) {
+        if !self.campaign() {
+            return;
+        }
+        self.set_viewer(upstream.get::<Vision>().map(Vision::ours));
+    }
+
+    fn set_viewer(&mut self, viewer: Option<Option<u32>>) {
+        if self.viewer != viewer {
+            self.viewer = viewer;
+            if let Some(open) = &mut self.open {
+                (open.handed, open.handed_whole) = (false, false);
+            }
+        }
+    }
 }
 
 impl Layer for Scripts {
+    fn retirement(&self) -> Option<Retirement> {
+        self.campaign().then(|| self.retiring.handle())
+    }
+
     fn name(&self) -> &'static str {
         NAME
     }
@@ -669,11 +804,15 @@ impl Layer for Scripts {
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
-        let shown = (view.graphics.counter(view.graphics.raid_icons), view.sound);
-        if shown != (false, false) && view.perspective != self.choice {
+        let shown = Self::shown_in(view);
+        let campaign = self.campaign();
+        if (shown != (false, false) && view.perspective != self.choice) || (campaign && shown != self.shown) {
             self.choice = view.perspective.clone();
             self.show(None);
             self.epoch += 1;
+            if campaign {
+                self.asked_at = None;
+            }
             if let Some(open) = &mut self.open {
                 (open.handed, open.handed_whole) = (false, false);
             }
@@ -711,36 +850,55 @@ impl Layer for Scripts {
     }
 
     fn made_at(&self, head: Hour) -> bool {
-        self.shown == (false, false) || self.product.as_ref().is_some_and(|product| {
-            self.open.as_ref().is_some_and(|open| product.rows_generation == open.reader.schema_version())
+        self.shown == (false, false) || if self.campaign() { self.exact_product(head) } else { self.product.as_ref().is_some_and(|product| {
+            self.open.as_ref().is_some_and(|open| product.request.schema == open.reader.schema_version())
                 && product.hour == head
                 && product.complete
-        })
+        }) }
     }
 
     fn behind_bound(&self) -> u32 {
         Rate::a_publication().behind()
     }
 
-    fn ask(&mut self, _mirrors: &Mirrors, _upstream: &viewer_layer_core::layers::Upstream<'_>) -> io::Result<bool> {
+    fn lags_while_playing(&self) -> bool {
+        self.policy.may_lag()
+    }
+
+    fn lags_at_playing_end(&self) -> bool {
+        false
+    }
+
+    fn first_picture_shown(&mut self, _view: &View) -> bool {
+        if std::mem::take(&mut self.lag_after_first_picture) {
+            self.policy = OrdersPolicy::MayLag;
+        }
+        false
+    }
+
+    fn ask(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<bool> {
         if self.shown == (false, false) {
             return Ok(false);
         }
         self.ensure_open();
+        self.resolve_viewer(upstream);
         self.receive();
         self.offer(false);
         self.ask_rows();
         Ok(true)
     }
 
-    fn join(&mut self, _mirrors: &Mirrors, _upstream: &viewer_layer_core::layers::Upstream<'_>, settling: Settling) -> io::Result<()> {
+    fn join(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         if self.shown == (false, false) {
             return Ok(());
         }
         self.ensure_open();
+        self.resolve_viewer(upstream);
         self.receive();
         if settling.waits() {
-            self.offer(true);
+            if !self.policy.may_lag() {
+                self.offer(true);
+            }
             self.catch_up(settling)?;
             self.ask_rows();
         }
@@ -748,20 +906,33 @@ impl Layer for Scripts {
     }
 
     fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()> {
-        let upstream = viewer_layer_core::layers::Upstream::new(&[]);
-        self.ask(mirrors, &upstream)?;
-        self.join(mirrors, &upstream, settling)
+        self.settle_with(mirrors, &Upstream::new(&[]), settling)
+    }
+
+    fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
+        self.ask(mirrors, upstream)?;
+        self.join(mirrors, upstream, settling)
     }
 
     fn carried(&self) -> Carried {
-        Carried { entities: usize::from(self.open.is_some() && self.product.as_ref().is_some_and(|product| !product.complete)) }
+        Carried { entities: usize::from(self.open.is_some() && self.product().is_some_and(|product| !product.complete)) }
     }
 
     fn published(&self) -> Published {
+        if self.campaign() && self.shown == (false, false) {
+            return Published::Current;
+        }
+        if self.policy.may_lag() {
+            return match (self.product(), self.applied) {
+                (Some(product), Some(hour)) if product.hour == hour => Published::Current,
+                (Some(product), _) => Published::Cadence(product.hour),
+                (None, _) => Published::Nothing,
+            };
+        }
         let Some(open) = &self.open else {
             return self.product.as_ref().map_or(Published::Nothing, |product| Published::Cadence(product.hour));
         };
-        let seen = open.seen.as_ref().map(|frame| frame.hour);
+        let seen = open.seen.as_ref().map(|(frame, _)| frame.hour);
         match (&self.product, seen) {
             (Some(product), Some(seen)) if product.hour >= seen => Published::Current,
             (Some(_), Some(seen)) if open.busy && open.evaluating == Some(seen) => Published::Current,

@@ -36,6 +36,38 @@ fn a_playing_seek_withholds_buildings_while_composition_holds_the_layers() {
 }
 
 #[test]
+fn a_named_scripts_declaration_refusal_completes_an_exact_campaign_window() {
+    use replay_data::rows::TableId;
+    use viewer_layer_core::playhead_host::OrdersPolicy;
+    use viewer_layer_core::test_support::recorded::record;
+    use viewer_layers_political::scripts::{Held, Scripts};
+
+    let mut units = record("withheld Scripts schema", 8, |_, _| {});
+    Arc::make_mut(&mut units.kinds)[TableId::Countries.index()].clear();
+    let assets = Arc::new(viewer_raids::map::raids::test_support::unnamed_assets());
+    let triggers = Arc::new(assets.trigger_content.clone());
+    let policy = OrdersPolicy::MayLag;
+    let layer = Scripts::with(Held::new(assets, triggers, None, None), Vec::new()).for_first_picture(policy);
+    let mut view = View::default();
+    (view.graphics.counters, view.graphics.raid_icons) = (true, true);
+    let vision = viewer_layer_core::vision::Vision::new(Arc::new(viewer_layer_core::vision::Content::new(Err("no fog in the fixture".to_owned()))));
+    let mut host = MapSide::with_orders_policy(open(units, quick()).unwrap(), vec![Box::new(vision), Box::new(layer)], view.clone(), policy).unwrap();
+    host.set_overlay(Box::new(StubOverlay { pending_refusal: Arc::default(), refused: false, hour: None }));
+    assert!(host.vision_refused().is_some_and(|why| why.contains("Countries")));
+    let mut side = SideThread::new(host, Arc::new(|| {})).unwrap();
+    side.anchor(2, false, 0.0, true);
+    side.ask(view, Head::Stepped(2), None, None);
+    let mut window = side.stepped_window(2).unwrap();
+    assert!(window.side().refusals().any(|(layer, why)| layer == viewer_layers_political::scripts::NAME && why.contains("Countries")));
+    window.take(super::Wants { warnings: true, highlight: false });
+    drop(window);
+    assert!(side.scripts_refused());
+    assert!(side.scripts_exact_at(2));
+    assert!(side.scripts_overlay_matches(None));
+    assert!(!side.products().overlay_coming());
+}
+
+#[test]
 fn the_first_playing_repaint_withholds_buildings_for_the_previous_recorded_country() {
     use replay_columnar::manifest::Status;
     use replay_columnar::state::Cell;
@@ -407,7 +439,10 @@ struct StubOverlay {
 
 impl viewer_layer_core::playhead_host::Overlaying<crate::map_open::Products> for StubOverlay {
     fn ask(&mut self, _ask: crate::overlay::Ask) {}
-    fn ask_step(&mut self, side: viewer_layer_core::playhead_host::OverlayStep<'_>, _whole: bool, _lay: bool, _moved: Arc<viewer_unit_reads::counter_move::MovedHours>) -> bool {
+    fn ask_step(&mut self, mut side: viewer_layer_core::playhead_host::OverlayStep<'_>, whole: bool, _lay: bool, _moved: Arc<viewer_unit_reads::counter_move::MovedHours>) -> bool {
+        if side.layers.registered::<viewer_layer_core::vision::Vision>().is_some() && side.vision(whole).is_err() {
+            return false;
+        }
         self.hour = side.applied;
         true
     }

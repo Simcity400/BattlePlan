@@ -154,6 +154,7 @@ struct DrawnMapRequest {
     branch: replay_data::BranchId,
     epoch: u64,
     country: Option<u32>,
+    scripts_schema: Option<viewer_layers_political::scripts::Schema>,
     view: viewer_layer_core::layers::View,
 }
 
@@ -2314,6 +2315,7 @@ impl Viewer {
             left,
             lay_ins,
             moved,
+            ..
         } = made;
         let current_epoch = self
             .counter_view
@@ -2697,10 +2699,14 @@ impl Viewer {
         }
         let request = self.scene_target.request.as_ref()?;
         let side = self.live_map()?;
+        let view = self.layer_view();
         (self.playhead.is_some_and(|head| head.branch == request.branch)
             && request.epoch == side.entry().playhead().epoch()
             && request.country == side.products().ours
-            && side.same_buildings_request(&request.view, &self.layer_view()))
+            && side.same_buildings_request(&request.view, &view)
+            && (!side.has_lagging_scripts() || (side.scripts_view_matches(&view)
+                && request.scripts_schema.as_ref() == side.scripts_schema()
+                && viewer_layers_political::scripts::Scripts::same_request(&request.view, &view))))
             .then_some(texture)
     }
 
@@ -2714,11 +2720,13 @@ impl Viewer {
             return;
         };
         let view = side.view();
+        let scripts_schema = side.scripts_schema();
         let country = self.overlay_tables.as_ref().map(|tables| tables.ours()).or(side.products().ours);
         if self.scene_target.request.as_ref().is_none_or(|held| {
             held.branch != branch || held.epoch != epoch || held.country != country || !side.same_buildings_request(&held.view, view)
+                || held.scripts_schema.as_ref() != scripts_schema || !viewer_layers_political::scripts::Scripts::same_request(&held.view, view)
         }) {
-            self.scene_target.request = Some(DrawnMapRequest { branch, epoch, country, view: view.clone() });
+            self.scene_target.request = Some(DrawnMapRequest { branch, epoch, country, scripts_schema: scripts_schema.cloned(), view: view.clone() });
         }
     }
 
@@ -2738,6 +2746,19 @@ impl Viewer {
                     !on.composing && on.drawn == Some(head.hour) && on.lagging_layers_at == Some(head.hour)
                 })))
         })
+    }
+
+    fn scripts_owed(&self) -> bool {
+        self.playhead.is_some_and(|head| self.live_map().is_some_and(|side| {
+            side.has_campaign_scripts() && (!self.playing || self.saves_a_frame() || side.scripts_still())
+                && !self.scripts_picture_matches(side, head.hour)
+        }))
+    }
+
+    fn scripts_picture_matches(&self, side: &viewer_playback::side::SideThread, hour: replay_data::Hour) -> bool {
+        !side.has_campaign_scripts() || side.scripts_view_matches(&self.layer_view()) && side.scripts_exact_at(hour)
+            && side.on_screen().is_some_and(|on| !on.composing && on.drawn == Some(hour))
+            && side.scripts_overlay_matches(self.overlay_tables.as_deref())
     }
 
     fn uses_map_seed(&self) -> bool {
@@ -2783,6 +2804,7 @@ impl Viewer {
         self.playhead_map.as_ref().is_some_and(|side| {
             (self.dashboard_map || !playing || side.answers_picture()) && side.mode_on_screen() == Some(&self.map_mode)
                 && (!side.has_lagging_buildings() || side.buildings_view_matches(&self.layer_view()))
+                && (playing || self.scripts_picture_matches(side, target.hour))
                 && side.on_screen().is_some_and(|on| {
                     if !side.products().overlay_coming() {
                         return on.layers_show_at(target.hour, playing);
@@ -4672,7 +4694,7 @@ impl Viewer {
             {
                 let presentation = Arc::clone(&self.counter_view.presentation);
                 let side = self.playhead_map.as_mut().expect("the map's side is open");
-                let settle_saved = saved && (stepped.is_some() || !side.has_lagging_buildings());
+                let settle_saved = saved && (stepped.is_some() || !(side.has_lagging_buildings() || side.has_lagging_scripts()));
                 let window = match stepped {
                     Some((view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask)) => {
                         side.ask(view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask);
@@ -5747,6 +5769,14 @@ impl Viewer {
             viewport: pixels,
             ui_scale,
         });
+        if self.scripts_owed() {
+            self.rendered = None;
+            let hour = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
+            self.wait_to_draw(hour, || "the map and Scripts did not show the requested hour".to_owned(), ui.ctx())?;
+            ui.ctx().request_repaint();
+            ui.put(egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
+            return Ok(());
+        }
         let hovered_name_province = point
             .filter(|_| !document.content.game_strategic_names)
             .and_then(|point| {
@@ -7162,12 +7192,10 @@ impl Viewer {
                         Some(format!("its overlay stood at hour {} while the map showed hour {shown_at}", rows.hour))
                     } else if let Some(why) = self.saved_overlay_camera_waiting(interface, overlay_camera, pixels, ui_scale) {
                         Some(why)
-                    } else if raids.pending {
-                        Some("its raid icons were still being built".to_owned())
-                    } else if !raids.cycle_complete() {
-                        Some(format!("its raid offers had evaluated {} of {} targets", raids.cycle.0, raids.cycle.1))
                     } else {
-                        None
+                        let raids_requested = self.dashboard_map || self.graphics.counter(self.graphics.raid_icons)
+                            && !self.live_map().is_some_and(viewer_playback::side::SideThread::scripts_refused);
+                        saved_raid_waiting(raids, raids_requested)
                     };
                     (stale, waiting)
                 }
@@ -8265,6 +8293,16 @@ fn combat_left_out(interface: bool, out: Option<String>, art_moved: bool) -> (Op
         (true, Some(_)) if art_moved => (None, true),
         (true, out) => (out, false),
     }
+}
+
+fn saved_raid_waiting(raids: &viewer_raids::map::raids::RaidReport, requested: bool) -> Option<String> {
+    if !requested {
+        return None;
+    }
+    if raids.pending {
+        return Some("its raid icons were still being built".to_owned());
+    }
+    (!raids.cycle_complete()).then(|| format!("its raid offers had evaluated {} of {} targets", raids.cycle.0, raids.cycle.1))
 }
 
 fn missed_tables(missed: &[replay_data::rows::TableId]) -> Option<String> {
