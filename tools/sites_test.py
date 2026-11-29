@@ -110,6 +110,26 @@ class Layouts(unittest.TestCase):
         self.assertEqual(sites.locate(image, spec, False)[3], "constructor of vtable 0 changed")
 
 
+class CodeAlternatives(unittest.TestCase):
+    def test_alternate_code_requires_its_build_and_a_unique_exact_function(self):
+        identity = bytes(range(32))
+        pins = {"code_alternatives": [{
+            "build": identity.hex(), "len": 40, "hash": 123, "head": 456,
+            "sites": [[16, 20]],
+        }]}
+        image = SimpleNamespace(matches=lambda *args: [100] if args == (40, (), 123) else [])
+        reference = {16: "changed", 18: "changed"}
+        self.assertEqual(sites.apply_code_alternatives(image, pins, reference, bytes(32)), reference)
+        self.assertEqual(sites.apply_code_alternatives(image, pins, reference, identity),
+                         {16: 120, 18: "changed"})
+        image.matches = lambda length, mask, fingerprint: [100, 200]
+        self.assertEqual(sites.apply_code_alternatives(image, pins, reference, identity),
+                         {16: "ambiguous alternate code", 18: "changed"})
+        image.matches = lambda length, mask, fingerprint: []
+        self.assertEqual(sites.apply_code_alternatives(image, pins, reference, identity),
+                         {16: "changed alternate code", 18: "changed"})
+
+
 class Declarations(unittest.TestCase):
     def test_each_site_takes_its_own_declaration_label_whatever_the_spacing(self):
         expected = {0x10: "ALONE", 0x20: "Join", 0x21: "Join", 0x30: "End",
@@ -250,7 +270,7 @@ const AFTER: Rva = Rva(0x54);
             seen = {}
             recorded = {"new": {0x10: 0x20, 0x11: 0x21}, "other": {0x10: 0x30, 0x99: 0x40}}
 
-            def report(image, spec, expected, checked):
+            def report(image, spec, expected, checked, identity=None):
                 seen[image] = expected
                 return {}, [], set(), set()
 

@@ -776,6 +776,14 @@ fn emit_selected(
     Ok(())
 }
 unsafe extern "system-unwind" fn tap(r: &Registers, index: usize) {
+    observe_tap(r, index, r.rdi);
+}
+
+unsafe extern "system-unwind" fn tap_timed_selection_postern(r: &Registers, index: usize) {
+    observe_tap(r, index, r.rbx);
+}
+
+fn observe_tap(r: &Registers, index: usize, timed_selection: usize) {
     let _timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     match index {
         0 | 1 => {
@@ -803,7 +811,7 @@ unsafe extern "system-unwind" fn tap(r: &Registers, index: usize) {
         14 => feed::decisions::retire(r.r8, true, true),
         15 => super::staging::stage(
             super::staging::Unit::TimedSelection,
-            super::staging::Witness::Selected { instance: r.rdi },
+            super::staging::Witness::Selected { instance: timed_selection },
         ),
         16 => super::staging::stage(
             super::staging::Unit::TargetedSelection,
@@ -917,9 +925,16 @@ pub(super) unsafe fn hooks(base: usize) -> Result<(Vec<Hook>, Vec<Tap>), String>
         {
             continue;
         }
-        let (at, original) = verify(site)?;
+        let code = engine_sites::code(base, site.rva)
+            .map_err(|cause| hook_failure(site, "sentinel", cause))?;
+        let original = super::hook_original::<16>(code, site)?;
+        let observer = if site.rva == sites::TIMED_SELECTION_RESULT.rva && code.is_alternate() {
+            tap_timed_selection_postern
+        } else {
+            tap
+        };
         taps.push(
-            unsafe { Tap::new(at, tap, index, original) }
+            unsafe { Tap::new(code.address, observer, index, original) }
                 .map_err(|cause| hook_failure(site, "construction", cause))?
                 .named(site.label()),
         );

@@ -579,10 +579,7 @@ fn run(
         |address: usize, bytes: &mut [u8]| engine_native_memory::Memory::copy(&memory, address, bytes);
     let image =
         engine_sites::Image::live(base, &copy).map_err(|_| "game executable headers unreadable")?;
-    let located = engine_sites::install(engine_sites::Located::locate(
-        &image,
-        engine_sites::layout_checked(&exe.sha256),
-    ));
+    let located = engine_sites::install(engine_sites::Located::locate_build(&image, &exe.sha256));
     let sites = located.summary();
     progress.step(
         format_args!(

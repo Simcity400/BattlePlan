@@ -67,9 +67,7 @@ pub fn install_file(file: &[u8], sha256: &[u8; 32], base: usize) -> Verified<&'s
         return Ok(located);
     }
     let owned = OwnedImage::new(file)?;
-    let mut located = Located::locate(&owned.image(base), layout_checked(sha256));
-    located.set_identity(*sha256);
-    Ok(install(located))
+    Ok(install(Located::locate_build(&owned.image(base), sha256)))
 }
 
 #[inline]
@@ -113,9 +111,14 @@ pub struct Code {
     pub end: usize,
     original: [u8; ORIGINAL],
     verified: usize,
+    alternate: bool,
 }
 
 impl Code {
+    pub fn is_alternate(&self) -> bool {
+        self.alternate
+    }
+
     pub fn original<const N: usize>(&self) -> Verified<[u8; N]> {
         if N > self.verified {
             return Err(Withheld::new(

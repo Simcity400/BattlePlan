@@ -415,6 +415,14 @@ pub(crate) fn definition(
 }
 
 unsafe extern "system-unwind" fn tap(registers: &Registers, index: usize) {
+    observe_tap(registers, index, false);
+}
+
+unsafe extern "system-unwind" fn tap_postern(registers: &Registers, index: usize) {
+    observe_tap(registers, index, true);
+}
+
+fn observe_tap(registers: &Registers, index: usize, postern: bool) {
     let _timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     match index {
         0 => {
@@ -456,7 +464,11 @@ unsafe extern "system-unwind" fn tap(registers: &Registers, index: usize) {
         }
         2 | 3 => option(registers.rbx, registers.rsi, registers.rdi as i32),
         4 => appended(registers.rbp, registers.rsi, registers.r12 as i32),
-        6 => appended(registers.r15, registers.r14, registers.r12 as i32),
+        6 => appended(
+            registers.r15,
+            if postern { registers.rbp } else { registers.r14 },
+            registers.r12 as i32,
+        ),
         5 => staging::stage(
             staging::Unit::AutoActivation,
             staging::Witness::Reactivated {
@@ -469,7 +481,7 @@ unsafe extern "system-unwind" fn tap(registers: &Registers, index: usize) {
             staging::Unit::ScriptedActivation,
             staging::Witness::Reactivated {
                 status: registers.r15,
-                definition: registers.r14,
+                definition: if postern { registers.rbp } else { registers.r14 },
                 instance: registers.rdi,
             },
         ),
@@ -695,12 +707,19 @@ fn verify_hook<const N: usize>(
     base: usize,
     site: native::Site,
 ) -> Result<(usize, [u8; 16]), String> {
-    let withheld = |cause| hook_failure(site, "sentinel", cause);
-    let code = engine_sites::code(base, site.rva).map_err(withheld)?;
-    let owned = code.original::<N>().map_err(withheld)?;
+    let code = engine_sites::code(base, site.rva)
+        .map_err(|cause| hook_failure(site, "sentinel", cause))?;
+    Ok((code.address, hook_original::<N>(code, site)?))
+}
+
+fn hook_original<const N: usize>(
+    code: engine_sites::Code,
+    site: native::Site,
+) -> Result<[u8; 16], String> {
+    let owned = code.original::<N>().map_err(|cause| hook_failure(site, "sentinel", cause))?;
     let mut original = [0; 16];
     original[..N].copy_from_slice(&owned);
-    Ok((code.address, original))
+    Ok(original)
 }
 
 /// # Safety
@@ -713,9 +732,12 @@ pub unsafe fn hooks(
     let verify = |site: native::Site| verify_hook::<16>(base, site);
     let mut taps = Vec::new();
     for (index, site) in native::TAPS.into_iter().enumerate() {
-        let (at, original) = verify(site)?;
+        let code = engine_sites::code(base, site.rva)
+            .map_err(|cause| hook_failure(site, "sentinel", cause))?;
+        let original = hook_original::<16>(code, site)?;
+        let observer = if code.is_alternate() { tap_postern } else { tap };
         taps.push(
-            unsafe { Tap::new(at, tap, index, original) }
+            unsafe { Tap::new(code.address, observer, index, original) }
                 .map_err(|cause| hook_failure(site, "construction", cause))?
                 .named(site.label()),
         );
