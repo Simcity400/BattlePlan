@@ -1769,6 +1769,11 @@ test('S23: page and pinned placements record changed, held, cleared and restored
     assert.deepEqual(shown(pinned), { widget: 'pinned', placement: pinned, route: 'pinned', version: 'failed:Not in this recording' }, 'a pinned failure is its own version');
     pipeline.pinnedNotice(pinned, -1000, null);
     pipeline.answer(pinned, -1000, { hour: 40, subject: 'fuel', rows: () => [] });
+    pipeline.pinnedNotice(pinned, -1001, 'loading');
+    assert.equal(shown(pinned)?.version, `loading+${fuel}@40`, 'a second owner loading beside a shown answer is part of the version');
+    pipeline.pinnedNotice(pinned, -1001, null);
+    pipeline.answer(pinned, -1000, null);
+    pipeline.answer(pinned, -1000, { hour: 40, subject: 'fuel', rows: () => [] });
     assert.equal(shown(pinned)?.version, `${fuel}@40`, 'restored pinned content returns to its first version');
   } finally { env.close(); measureWith(null); }
 });
@@ -1794,6 +1799,10 @@ test('S21: with perf logging off no lane is asked for versions, none are sent an
       await settle(() => pipeline.status(sub).status === 'followed');
       send(message(10, [{ id: sub, answer: { keys: [1n], columns: 1, values: [7n] } }], false, NATIVE, clock.getSnapshot().seekSequence));
       assert.ok(await settle(() => pipeline.view(id)?.mode === 'picture'));
+      const pinned = pipeline.acquire('pinned|0', { offset: 0, pin: 40 });
+      pipeline.pinnedNotice(pinned, -1000, 'failed:Not in this recording');
+      const kept = pipeline as unknown as { pinnedNotices?: Map<number, unknown>; shownVersions?: unknown };
+      assert.equal(kept.pinnedNotices === undefined && kept.shownVersions === undefined, !logging, 'pinned notices are kept only while logging');
     } finally { env.close(); measureWith(null); }
   };
   try {

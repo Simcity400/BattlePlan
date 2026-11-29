@@ -9,6 +9,7 @@ export interface VersionReport {
 export interface ShownPicture {
   readonly pictures: readonly Picture<unknown>[];
   readonly binding?: number;
+  readonly supply?: number;
   readonly mode?: Entry['mode'];
   readonly reason?: string;
 }
@@ -18,13 +19,17 @@ export interface ShownPlayback {
   readonly pictures: readonly Picture<unknown>[];
   readonly next: readonly Picture<unknown>[] | null;
   readonly position: number;
+  readonly binding?: number;
+  readonly supply?: number;
 }
 
 export type ShownSource = ShownPicture | ShownPlayback | null;
 
+export interface DrawnWidget { readonly binding: number; readonly supply: number; readonly installed?: Readonly<Record<string, string>> }
+
 export interface VersionLookups {
   sent(entry: number): ShownPicture | undefined;
-  binding(widget: number): number | undefined;
+  widget(widget: number): DrawnWidget | undefined;
   direct(widget: number): boolean;
 }
 
@@ -45,17 +50,17 @@ export function versionHash(text: string): string {
   return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
 }
 
-export function pictureVersion(binding: number, source: ShownPicture | ShownPlayback): string {
+export function pictureVersion(drawn: Pick<DrawnWidget, 'binding' | 'supply'>, source: ShownPicture | ShownPlayback): string {
   if ('mode' in source && source.mode !== undefined && source.mode !== 'picture') return `${source.mode}:${source.reason ?? ''}`;
-  const exact = `${'binding' in source && source.binding !== undefined ? source.binding : binding}|${pictureKey(source.pictures)}`;
+  const exact = `${source.binding ?? drawn.binding}|${source.supply ?? drawn.supply}|${pictureKey(source.pictures)}`;
   const moving = 'draw' in source && source.draw.kind === 'interpolated' && source.next;
   return moving ? `moving:${versionHash(`${exact}>${pictureKey(source.next!)}@${source.position}`)}` : `picture:${versionHash(exact)}`;
 }
 
 const KEPT_CONTENTS = 16;
 
-const contents = (entry: Entry) => Object.keys(entry.content).filter(key => key !== 'hour').sort()
-  .map(key => `${key}=${entry.content[key]}`).join('|');
+const contents = (content: Readonly<Record<string, string>>) => Object.keys(content).filter(key => key !== 'hour').sort()
+  .map(key => `${key}=${content[key]}`).join('|');
 
 const unchanged = (entry: Entry) => entry.mode === 'picture' && !entry.repainted
   && entry.surfaces.every(part => part === SAME) && Object.values(entry.fields).every(value => value === SAME);
@@ -81,29 +86,33 @@ export class VisibleVersions {
     this.presented = [];
     for (const batch of batches) for (const entry of batch) {
       if (entry.mode !== 'picture') { entries.push([entry.widget, entry.id, `${entry.mode}:${entry.reason ?? ''}`]); continue; }
-      const sent = lookups.sent(entry.id), key = contents(entry);
+      const sent = lookups.sent(entry.id), key = contents(entry.content), drawn = lookups.widget(entry.widget);
       let kept = this.kept.get(entry.widget);
       const held = unchanged(entry) ? kept?.get(key) : undefined;
-      const version = held ?? (sent ? pictureVersion(entry.binding, sent) : undefined);
+      const version = held ?? (sent && drawn ? pictureVersion({ binding: entry.binding, supply: drawn.supply }, sent) : undefined);
       if (version === undefined) continue;
       if (!kept) this.kept.set(entry.widget, kept = new Map());
       kept.delete(key);
       kept.set(key, version);
-      if (kept.size > KEPT_CONTENTS) kept.delete(kept.keys().next().value!);
+      const installed = drawn?.installed && contents(drawn.installed);
+      for (const old of kept.keys()) {
+        if (kept.size <= KEPT_CONTENTS) break;
+        if (old !== installed && old !== key) kept.delete(old);
+      }
       entries.push([entry.widget, entry.id, version]);
     }
     const direct: [number, string | null][] = [];
     for (const [widget, source] of this.shown) {
-      const binding = lookups.binding(widget);
-      if (binding === undefined) continue;
-      const version = source === null ? EMPTY_VERSION : pictureVersion(binding, source);
+      const drawn = lookups.widget(widget);
+      if (drawn === undefined) continue;
+      const version = source === null ? EMPTY_VERSION : pictureVersion(drawn, source);
       if (this.reported.get(widget) === version) continue;
       this.reported.set(widget, version);
       direct.push([widget, version]);
     }
     this.shown.clear();
     for (const widget of this.reported.keys()) {
-      if (lookups.binding(widget) !== undefined && lookups.direct(widget)) continue;
+      if (lookups.widget(widget) !== undefined && lookups.direct(widget)) continue;
       this.reported.delete(widget);
       direct.push([widget, null]);
     }

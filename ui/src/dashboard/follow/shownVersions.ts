@@ -7,15 +7,17 @@ export interface VersionRecord {
 }
 export interface VersionPlacement { id: number; widget: string }
 
-type Capture = { at: number; widget: string; route: VersionRoute; version?: string; entry?: number; dim: string } | { at: number; gone: true };
+type Capture = { at: number; widget: string; route: VersionRoute; version?: string; entry?: number; dim: string } | { at: number; gone: true } | { restart: true };
 
 export const MAX_PENDING_FRAMES = 240;
+export const MAX_UNADOPTED_ENTRIES = 64;
 
 export class ShownVersions {
   private readonly entries = new Map<number, Map<number, string>>();
   private readonly direct = new Map<number, string>();
   private readonly shown = new Map<number, { widget: string; version: string }>();
   private readonly pending = new Map<number, Capture[]>();
+  private readonly installed = new Map<number, number>();
   private readonly generation: number;
   private readonly emit: (record: VersionRecord) => void;
 
@@ -30,6 +32,7 @@ export class ShownVersions {
       let held = this.entries.get(widget);
       if (!held) this.entries.set(widget, held = new Map());
       held.set(entry, version);
+      if (held.size > MAX_UNADOPTED_ENTRIES) this.retire(widget, held);
     }
     for (const [widget, version] of report.direct) {
       if (version === null || !mounted(widget)) this.direct.delete(widget);
@@ -41,9 +44,40 @@ export class ShownVersions {
   forget(placement: number) {
     this.entries.delete(placement);
     this.direct.delete(placement);
+    this.installed.delete(placement);
   }
 
-  restart() { this.shown.clear(); }
+  restart() {
+    this.shown.clear();
+    for (const queued of this.pending.values()) queued.push({ restart: true });
+  }
+
+  finish() {
+    this.drain();
+    for (const [id, queued] of this.pending) this.lose(id, queued);
+    this.pending.clear();
+  }
+
+  private retire(id: number, held: Map<number, string>) {
+    const kept = new Set(this.referenced(id));
+    const installed = this.installed.get(id);
+    if (installed !== undefined) kept.add(installed);
+    for (const entry of held.keys()) {
+      if (held.size <= MAX_UNADOPTED_ENTRIES) break;
+      if (!kept.has(entry)) held.delete(entry);
+    }
+  }
+
+  private referenced(id: number): number[] {
+    return (this.pending.get(id) ?? []).flatMap(capture => 'entry' in capture && capture.entry !== undefined ? [capture.entry] : []);
+  }
+
+  private lose(id: number, queued: readonly Capture[]) {
+    const first = queued.find(capture => 'at' in capture);
+    if (!first || !('at' in first)) return;
+    this.emit({ at: first.at, widget: 'widget' in first ? first.widget : this.shown.get(id)?.widget ?? '', placement: id, generation: this.generation, version: null, lost: true });
+    this.shown.delete(id);
+  }
 
   capture(at: number, placements: Iterable<VersionPlacement>, view: (id: number) => WidgetView | null, pinned: (id: number) => string | undefined) {
     const seen = new Set<number>();
@@ -52,8 +86,9 @@ export class ShownVersions {
       if (!shown) continue;
       seen.add(id);
       const held = this.entries.get(id);
+      if (shown.id !== undefined) this.installed.set(id, shown.id);
       if (held && shown.id !== undefined) {
-        const floor = Math.min(shown.id, ...(this.pending.get(id) ?? []).flatMap(capture => 'entry' in capture && capture.entry !== undefined ? [capture.entry] : []));
+        const floor = Math.min(shown.id, ...this.referenced(id));
         for (const entry of held.keys()) if (entry < floor) held.delete(entry);
       }
       const answered = pinned(id), dim = shown.dim ? '|dim' : '';
@@ -77,7 +112,9 @@ export class ShownVersions {
     for (const [id, queued] of this.pending) {
       while (queued.length) {
         const capture = queued[0]!;
-        if ('gone' in capture) {
+        if ('restart' in capture) {
+          this.shown.delete(id);
+        } else if ('gone' in capture) {
           const shown = this.shown.get(id);
           if (shown) this.emit({ at: capture.at, widget: shown.widget, placement: id, generation: this.generation, version: null });
           this.shown.delete(id);
@@ -93,9 +130,7 @@ export class ShownVersions {
         queued.shift();
       }
       if (queued.length > MAX_PENDING_FRAMES) {
-        const first = queued[0]!;
-        this.emit({ at: first.at, widget: 'widget' in first ? first.widget : this.shown.get(id)?.widget ?? '', placement: id, generation: this.generation, version: null, lost: true });
-        this.shown.delete(id);
+        this.lose(id, queued);
         queued.length = 0;
       }
       if (!queued.length) this.pending.delete(id);

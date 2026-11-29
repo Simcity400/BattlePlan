@@ -2,7 +2,7 @@ import type { DrawSample, PictureSample } from '../draw/notifications';
 import type { MotionDiagnostics } from '../families/motion.ts';
 import type { VersionRecord } from '../dashboard/follow/shownVersions.ts';
 
-export interface VersionSource { capture(at: number): void; restart(): void }
+export interface VersionSource { capture(at: number): void; restart(): void; finish(): void }
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { attributeCommits, takeCommits } from './commitCount.ts';
@@ -698,6 +698,7 @@ export class PerfRecorder {
 
   async stop(): Promise<unknown> {
     await this.settleFrames();
+    for (const source of this.versionSources) source.finish();
     this.push({ t: 'stop', at: epoch(performance.now()) }, true);
     await this.flush();
     return invoke('perf_stop');

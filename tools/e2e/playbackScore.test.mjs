@@ -178,4 +178,17 @@ test('counts visible version changes per placement from the version shown when t
   assert.deepEqual([lost.versions[1].recorded, lost.visibleChanges], [false, null]);
   const restarted = scoreTiming(events, [...records, version(10, 2, 'X'), version(600, 2, 'X', 'page', { generation: 2 })], window, opts);
   assert.match(restarted.reasons.join(), /changed pipeline generation/);
+  const sparse = events.filter(event => event.name !== 'Display::FrameDisplayed' || [100_000, 250_000].includes(event.ts));
+  const between = scoreTiming(sparse, [...ticks, ...content, version(50, 1, 'A'), version(160, 1, 'B'), version(200, 1, 'A'), version(10, 2, 'X')], window, opts);
+  assert.deepEqual(between.versions.map(row => row.changes), [0, 0], 'a version shown only between presentations is not a visible change');
+});
+
+test('a notice that turns into content counts as a notice change, and the arriving placement has no baseline', () => {
+  const refusal = { ...widget, outcome: 'refusal', notice: 'Not supported', placements: [] };
+  const table = { ...widget, placements: [{ id: '9', surface: 'table', identity: 'table', visible: true }] };
+  const result = scoreTiming(events, [...ticks, { t: 'version', at: 500, widget: 'w', placement: 9, generation: 1, route: 'page', version: 'T' }],
+    window, { ...opts, before: snapshot([refusal]), after: snapshot([table]) });
+  assert.equal(result.noticeChanges, 1);
+  assert.deepEqual(result.versions.map(({ identity, recorded, arrived }) => [identity, recorded, arrived ?? false]), [['notice', false, false], ['table', false, true]]);
+  assert.equal(result.visibleChanges, null);
 });

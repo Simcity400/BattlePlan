@@ -641,10 +641,13 @@ export class Lane<B extends { readonly width: number; close(): void }> {
   }
 
   private reportVersions() {
-    if (!this.versions || this.serving) return;
+    if (!this.versions) return;
     this.diagnose(this.versions, versions => versions.report({
       sent: entry => this.presented.get(entry)?.sent,
-      binding: widget => this.widgets.get(widget)?.binding.generation,
+      widget: id => {
+        const widget = this.widgets.get(id);
+        return widget && { binding: widget.binding.generation, supply: widget.supply, ...widget.installed ? { installed: widget.installed.contents } : {} };
+      },
       direct: widget => this.isDirectTarget(widget),
     }));
   }
@@ -2318,7 +2321,8 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     held.painted = typeof drawn === 'object' && current ? { draw: drawn, pictures: current.pictures } : undefined;
     if (this.versions && drawn !== 'release') {
       const painted = held.painted;
-      this.diagnose(this.versions, versions => versions.show(widget.id, painted ? { ...painted, next: next?.pictures ?? null, position } : null));
+      const { generation: binding } = held.binding, supply = held.supply;
+      this.diagnose(this.versions, versions => versions.show(widget.id, painted ? { ...painted, next: next?.pictures ?? null, position, binding, supply } : null));
     }
     if (drawn === 'empty') {
       held.renderer.clear?.();

@@ -390,10 +390,10 @@ if (sweep) {
       ['Page', 'h/s', 'Scroll', 'Widget', 'Placement', 'Pipeline generation', 'Page adoptions', 'Notice changes', 'Notice'], contentRows,
       'The first sampled picture establishes a baseline. Visible notices are compared by text at the boundaries.');
     const versionRows = scores.flatMap(row => (row.versions ?? (row.content ?? []).map(({ widget, identity }) => ({ widget, identity, recorded: false }))).map(placement => ({ pass: true,
-      cells: [row.page, row.speed, row.scroll, placement.widget, placement.identity, placement.recorded ? placement.changes : placement.notice ? 'notice, compared by text' : 'not recorded',
+      cells: [row.page, row.speed, row.scroll, placement.widget, placement.identity, placement.recorded ? placement.changes : placement.notice ? 'notice, compared by text' : placement.arrived ? 'arrived during the window' : 'not recorded',
         placement.recorded ? Object.entries(placement.routes).map(([route, count]) => `${route} ${count}`).join(', ') || '–' : '–'] })));
     section('Visible content versions per dashboard placement', ['Page', 'h/s', 'Scroll', 'Widget', 'Placement', 'Version changes', 'By route'], versionRows,
-      'The product records the content version each placement shows at every presented frame, from page adoption, direct worker drawing or a pinned answer. A repaint of identical content keeps its version. A placement is counted only with a version from before the window; notices without a placement are compared by text at the boundaries.');
+      'The product records the content version each placement shows after every rendered frame, and the score counts changes between native presentations, from page adoption, direct worker drawing or a pinned answer. A repaint of identical content keeps its version. A placement is counted only with a version from before the window; notices without a placement are compared by text at the boundaries.');
     const pixelRows = scores.flatMap(row => (row.pixelCheck ?? []).map(sample => ({ pass: true,
       cells: [row.page, row.speed, row.scroll, sample.widget, sample.pixelsChanged ? 'changed' : 'held', sample.loggedChange == null ? 'not recorded' : sample.loggedChange ? 'changed' : 'held'] })));
     if (pixelRows.length) section('Boundary pixel check', ['Page', 'h/s', 'Scroll', 'Widget', 'Pixels', 'Page samples and notices'], pixelRows,

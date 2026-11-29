@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { WidgetView } from './page.ts';
-import { MAX_PENDING_FRAMES, ShownVersions, type VersionRecord } from './shownVersions.ts';
+import { MAX_PENDING_FRAMES, MAX_UNADOPTED_ENTRIES, ShownVersions, type VersionRecord } from './shownVersions.ts';
 
 const picture = (id: number, dim = false): WidgetView => ({ mode: 'picture', id, target: 0, dim, tooltip: null });
 const notice = (mode: WidgetView['mode'], reason?: string): WidgetView => ({ mode, ...reason ? { reason } : {}, target: 0, dim: false, tooltip: null });
@@ -69,4 +69,30 @@ test('a frame whose version never arrives is recorded as lost, never as a guess'
     h.capture(at);
   }
   assert.deepEqual(h.records.map(({ at, version, lost }) => [at, version, lost]), [[0, null, true]]);
+});
+
+test('a new recording gets its own baseline for a frame still waiting on its version, and finishing records what never arrived as lost', () => {
+  const h = harness();
+  h.views.set(1, picture(5));
+  h.capture(16);
+  h.versions.restart();
+  h.capture(32);
+  h.versions.take({ entries: [[1, 5, 'A']], direct: [] }, () => true);
+  assert.deepEqual(h.shown(), [[16, 'page', 'A'], [32, 'page', 'A']]);
+  h.views.set(1, picture(6));
+  h.capture(48);
+  h.versions.finish();
+  assert.deepEqual(h.records.map(({ at, version, lost }) => [at, version, lost]).at(-1), [48, null, true]);
+});
+
+test('offers the page never adopts are retired while the installed entry keeps its version', () => {
+  const h = harness();
+  h.versions.take({ entries: [[1, 1, 'A']], direct: [] }, () => true);
+  h.views.set(1, picture(1));
+  h.capture(16);
+  for (let entry = 2; entry <= 10_000; entry++) h.versions.take({ entries: [[1, entry, `v${entry}`]], direct: [] }, () => true);
+  const held = (h.versions as unknown as { entries: Map<number, Map<number, string>> }).entries.get(1)!;
+  assert.ok(held.size <= MAX_UNADOPTED_ENTRIES && held.get(1) === 'A', String(held.size));
+  h.capture(32);
+  assert.deepEqual(h.shown(), [[16, 'page', 'A']]);
 });

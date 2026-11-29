@@ -151,7 +151,7 @@ export function useHeadProduct<T, const K extends PanelKey>(runtime: WidgetRunti
     pipeline.answer(pipe, owner, data === undefined || at === null ? null : { hour: at, subject, rows: () => auditable ? panelAuditRows(product, data, exactLive(data)) : undefined });
     return () => pipeline.answer(pipe, owner, null);
   }, [pipeline, pipe, owner, pinned, data, at, subject, product, auditable]);
-  const pinnedNotice = pinned && data === undefined ? error ? `failed:${error.message}` : 'loading' : null;
+  const pinnedNotice = perfLog && pinned && data === undefined ? error ? `failed:${error.message}` : 'loading' : null;
   useLayoutEffect(() => {
     if (!perfLog || !pipeline || pipe === null || pinnedNotice === null) return;
     pipeline.pinnedNotice(pipe, owner, pinnedNotice);

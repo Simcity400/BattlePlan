@@ -948,7 +948,7 @@ test('S20: placements are captured after the frame renders, so a commit later in
     let committed = 'A';
     const captured: [number, string][] = [];
     let restarts = 0;
-    const stop = recorder.watchVersions({ capture: at => captured.push([at, committed]), restart: () => { restarts++; } });
+    const stop = recorder.watchVersions({ capture: at => captured.push([at, committed]), restart: () => { restarts++; }, finish: () => {} });
     requestAnimationFrame(() => { committed = 'B'; });
     env.runFrame(16);
     assert.deepEqual(captured, [[16, 'B']], 'the capture runs after every animation callback of its frame');

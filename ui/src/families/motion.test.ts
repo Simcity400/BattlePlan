@@ -6680,7 +6680,7 @@ describe('Visible content versions', () => {
     assert.deepEqual(ms[1], ms[0], 'time spent delivering versions is not charged to the reply or the scheduler');
   });
 
-  it('S22: time spent noting versions is outside the draw budget, and a report never lands inside a serve', async () => {
+  it('S22: time spent noting versions is outside the draw budget and the reply of a serve it interrupts, and a frame drawn during a serve is reported when drawn', async () => {
     const show = VisibleVersions.prototype.show;
     let costly: ReturnType<typeof fixture> | undefined;
     VisibleVersions.prototype.show = function (...args) { costly?.advance(6); return show.apply(this, args); };
@@ -6707,7 +6707,12 @@ describe('Visible content versions', () => {
 
     const replies: unknown[] = [];
     let delivering: ReturnType<typeof fixture> | undefined;
-    for (const versions of [undefined, () => delivering!.advance(1000)]) {
+    const during: string[] = [];
+    let serving = -1;
+    for (const versions of [undefined, (report: Report) => {
+      delivering!.advance(1000);
+      if (delivering!.served.length === serving) during.push(...report.direct.map(([, version]) => version ?? 'null'));
+    }]) {
       await withLane(async f => {
         delivering = f;
         for (const hour of [100, 101, 102]) f.record(hour, { value: hour - 60 });
@@ -6718,12 +6723,14 @@ describe('Visible content versions', () => {
           cornerRadius: 8, clipPathFallback: false, slots: [{ widget: 1, x: 0, y: 0, w: 480, h: 240, visible: false }] });
         f.lane.setLaneSlots({ width: 480, height: 240, dpr: 1, scrollTop: 0, scrollLeft: 0, surfaceColor: TEST_THEME.surface,
           cornerRadius: 8, clipPathFallback: false, slots: [{ widget: 1, x: 0, y: 0, w: 480, h: 240, visible: true }] });
-        f.duringPaint(() => f.tick(100));
+        f.duringPaint(() => { serving = f.served.length; f.tick(100); });
         await f.request(101, 1, 1, true);
+        serving = -1;
         replies.push(f.served.map(frame => [frame.changed, frame.ms]), f.stretched);
       }, Infinity, false, timeCharts, versions);
     }
     assert.deepEqual(replies.slice(2), replies.slice(0, 2), 'a playback report during a serve adds nothing to that serve');
+    assert.equal(during.length, 1, 'a playback frame drawn while a serve is running is reported when drawn, not overwritten by the serve');
   });
 
   it('S21: with logging off a direct playback frame keeps only what the product draws from', async () => withLane(async f => {
