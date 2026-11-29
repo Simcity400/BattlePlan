@@ -203,9 +203,10 @@ function buildScoreboardRow(
     };
   }
   const name = nameOf(countryCell, displayTag);
+  const nameRecorded = countryCell.value.kind === 'known';
   return hasPartial
-    ? { key, name, cells, tooltipNote: 'Partial values omit unrecorded inputs at this hour.' }
-    : { key, name, cells };
+    ? { key, name, nameRecorded, cells, tooltipNote: 'Partial values omit unrecorded inputs at this hour.' }
+    : { key, name, nameRecorded, cells };
 }
 
 function sameValue(a: Value, b: Value): boolean {
@@ -321,9 +322,10 @@ export const scoreboardProjection: TableProjection<ScoreboardProjectionOptions> 
             : { value, format, country: row.tag };
         }
         const name = nameOf(countryCell, row.tag);
+        const nameRecorded = countryCell.value.kind === 'known';
         return hasPartial
-          ? { key, name, cells, tooltipNote: 'Partial values omit unrecorded inputs at this hour.' }
-          : { key, name, cells };
+          ? { key, name, nameRecorded, cells, tooltipNote: 'Partial values omit unrecorded inputs at this hour.' }
+          : { key, name, nameRecorded, cells };
       });
       return {
         columns,

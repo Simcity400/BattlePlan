@@ -718,6 +718,7 @@ async function checkHostedTableMotion(behindBar = false) {
   const table = productionHost!;
   const label = behindBar ? 'Factories' : 'Efficiency';
   const first = behindBar ? '100' : '60%';
+  const incoming = behindBar ? '40' : '20%';
   const last = behindBar ? '200' : '80%';
   const currentTip = () => tooltipStore.get()?.content;
   const tipShows = (value: string) => currentTip()?.rows?.some(row => row.label === label && row.valueState?.kind === 'known' && row.valueState.text === value) === true;
@@ -727,10 +728,14 @@ async function checkHostedTableMotion(behindBar = false) {
     table.sendTable(101, behindBar ? scoreEnd : [80, 10]);
     const initialWidths = new Set(table.trackWidths);
     const before = table.counters();
-    tick(500, false);
+    tick(250, false);
     if (!await until(() => [...table.trackWidths].some(width => !initialWidths.has(width)))) throw new Error('The worker did not paint an intermediate width');
     const after = table.counters();
     const held = tipShows(first) && table.view()?.through === 100;
+    const followed = await until(() => {
+      tick(750);
+      return table.view()?.through === 100 && tipShows(incoming);
+    });
     table.labels.clear();
     tick(1000, false);
     if (!await until(() => table.labels.has(last))) throw new Error('The worker did not paint the recorded reorder');
@@ -740,7 +745,7 @@ async function checkHostedTableMotion(behindBar = false) {
       tick(1000);
       return table.view()?.through === 101 && tipShows(last);
     });
-    return { commits: after.commits - before.commits, installReads: after.installReads - before.installReads, held, behind, closed, replaced };
+    return { commits: after.commits - before.commits, installReads: after.installReads - before.installReads, held, followed, behind, closed, replaced };
   } finally {
     productionHost = null;
     table.close();
