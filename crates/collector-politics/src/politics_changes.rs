@@ -23,6 +23,8 @@ use std::{
 };
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
+static TARGETED_DECISION_COST_CALLS: AtomicU64 = AtomicU64::new(0);
+static MISSION_COMPLETION_CALLS: AtomicU64 = AtomicU64::new(0);
 const ELECTION_ON_ACTION_RETURN: Rva = Rva(0xbfb8ce);
 #[doc = " The daily relation and party boost cost calls return here with RDX the cost output."]
 const DAILY_RELATION_COST_RETURN: Rva = Rva(0xbfcf03);
@@ -2489,20 +2491,22 @@ unsafe fn entry_forward(
     }
     CONTEXT.set(context);
     match scope {
-        Scope::Decision
-            if !caller_matches(
+        Scope::Decision => {
+            if caller_matches(
                 current_base,
                 caller,
                 sites.and_then(|s| s.mission_completion),
                 engine_decisions::cdecision::MISSION_COMPLETION_RETURN_RVA,
-            ) =>
-        {
-            crate::script_event_observer::decision(
-                replay_data::event_feed_rows::EventFeedSource::DecisionSelected,
-                a,
-                b,
-                None,
-            )
+            ) {
+                MISSION_COMPLETION_CALLS.fetch_add(1, Ordering::Relaxed);
+            } else {
+                crate::script_event_observer::decision(
+                    replay_data::event_feed_rows::EventFeedSource::DecisionSelected,
+                    a,
+                    b,
+                    None,
+                );
+            }
         }
         Scope::DecisionTimeout => crate::script_event_observer::decision(
             replay_data::event_feed_rows::EventFeedSource::DecisionTimeoutEffect,
@@ -2691,6 +2695,10 @@ unsafe fn writer(
     context: Context,
 ) -> usize {
     let [a, b, c, d, fifth] = args;
+    let mut cause = caller_cause(caller);
+    if index <= 1 && cause == PowerCause::TargetedDecision {
+        TARGETED_DECISION_COST_CALLS.fetch_add(1, Ordering::Relaxed);
+    }
     flush(false);
     let mut previous = PENDING.get();
     let native_daily =
@@ -2748,7 +2756,6 @@ unsafe fn writer(
     {
         identity = parent.identity;
     }
-    let mut cause = caller_cause(caller);
     let requested = match index {
         0 | 1 => Some(b as i64),
         2 => before.map(i64::wrapping_neg),
@@ -3059,6 +3066,19 @@ pub fn refusals() -> impl serde::Serialize {
         "native_read_reasons": crate::status::map(FAILURE_NAMES.into_iter().zip(FAILURES.iter().map(|count| count.load(Ordering::Relaxed))).filter(|(_, count)| *count != 0)),
         "first_unlisted_native_read_reason": UNLISTED_FAILURE.get(),
     })
+}
+
+pub fn decision_hook_calls() -> impl serde::Serialize {
+    crate::status::map([
+        (
+            "politics_sites::TargetedDecision".into(),
+            TARGETED_DECISION_COST_CALLS.load(Ordering::Relaxed),
+        ),
+        (
+            engine_sites::name(engine_decisions::cdecision::MISSION_COMPLETION_RETURN_RVA),
+            MISSION_COMPLETION_CALLS.load(Ordering::Relaxed),
+        ),
+    ].into_iter())
 }
 #[cfg(test)]
 struct ActiveStatusMeta {
