@@ -20,13 +20,16 @@ export function followMapPlayback(clock: MapClock, track: BoundTrack, seek: Seek
   let active = true;
   let sending = false;
   let pending: Anchor | null = null;
+  let pendingSeek: Anchor | null = null;
   let last: Anchor | null = null;
   const flush = async () => {
     if (sending) return;
     sending = true;
     try {
       while (active && pending != null) {
-        const target = pending; pending = null;
+        const target = pendingSeek ?? pending;
+        pendingSeek = null;
+        if (target === pending) pending = null;
         try {
           await seek(track.source.path, track.source.revision, track.branch.id, target.hour, { playing: target.playing, seekSequence: target.seekSequence, fraction: target.fraction, hoursPerSecond: target.hoursPerSecond, composedAt: target.composedAt, clockId: target.clockId });
           if (active && target === last) onStatus(null);
@@ -47,11 +50,12 @@ export function followMapPlayback(clock: MapClock, track: BoundTrack, seek: Seek
     if (hour < track.branch.firstHour || hour > track.branch.lastHour) {
       last = target;
       outside = true;
-      pending = null;
+      pending = pendingSeek = null;
       onStatus(new Error('This date is outside the selected history. Choose a date within its recording.'));
       return;
     }
     if (!anchor && !outside) return;
+    if (!target.playing || !last || target.seekSequence !== last.seekSequence || target.hour < last.hour) pendingSeek = target;
     last = target;
     outside = false;
     pending = target;
@@ -60,7 +64,7 @@ export function followMapPlayback(clock: MapClock, track: BoundTrack, seek: Seek
   const unsubscribe = clock.subscribe(() => update(true));
   const unsubscribeFrame = clock.subscribeFrame(() => update(false));
   update(true);
-  const stop = () => { active = false; pending = null; unsubscribe(); unsubscribeFrame(); };
+  const stop = () => { active = false; pending = pendingSeek = null; unsubscribe(); unsubscribeFrame(); };
   return Object.assign(stop, { resend: () => { last = null; update(true); } });
 }
 

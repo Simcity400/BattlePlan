@@ -89,6 +89,10 @@ impl PageClock {
         self.origins.is_retired(origin)
     }
 
+    pub(crate) fn new_origin(&self, origin: &str) -> bool {
+        !origin.is_empty() && self.origins.active() != Some(origin)
+    }
+
     pub(crate) fn observe(
         &mut self,
         sample: Option<ClockSample<'_>>,

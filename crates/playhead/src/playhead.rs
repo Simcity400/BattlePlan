@@ -1410,6 +1410,12 @@ impl Playhead {
         (self.epoch(), clock.frame(now), speed)
     }
 
+    pub fn clock_position_at(&self, now: Instant) -> (f64, Option<f64>) {
+        let clock = lock_clock(&self.shared.clock);
+        let speed = (clock.playing() && clock.held().is_none()).then(|| clock.speed());
+        (clock.position(now), speed)
+    }
+
     pub fn head_from(&self, at: Hour, by: Duration) -> Option<Hour> {
         let last = self.shared.timeline.last();
         let clock = lock_clock(&self.shared.clock);

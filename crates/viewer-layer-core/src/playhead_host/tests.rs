@@ -1084,6 +1084,21 @@ fn stepped_frames_reach_every_hour_across_a_block_end() {
 }
 
 #[test]
+fn live_dashboard_playback_keeps_the_exact_rewind_after_an_export() {
+    let (recording, _) = record(1, BLOCK, busy);
+    let entry = open(units(recording, "export then play"), quick()).unwrap();
+    let composes = Arc::new(Mutex::new(0));
+    let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(Sum::new(&composes))], View::default()).unwrap();
+    entry.anchor(0, false, 0.0, true);
+    side.catch_up(8).unwrap();
+    entry.anchor(8, true, 1.0, false);
+    assert!(!entry.paused());
+
+    let frame = side.frame(7).unwrap();
+    assert!(frame.exact, "the first live frame seeks the earlier clock hour after the export advanced the side");
+}
+
+#[test]
 fn a_held_dependent_sees_every_change_published_while_it_was_held() {
     struct Publisher {
         frame: u64,

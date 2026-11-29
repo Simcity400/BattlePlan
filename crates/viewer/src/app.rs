@@ -325,11 +325,25 @@ struct HeldClock {
     at: Instant,
 }
 
+struct HeldView {
+    path: PathBuf,
+    revision: String,
+    clock: HeldClock,
+}
+
 #[derive(Debug, Default)]
 struct MapPresented {
     last: Option<(replay_data::BranchId, i32, Option<String>)>,
     seek: Option<u64>,
     reopened: bool,
+}
+
+struct SeekPicture {
+    target: Playhead,
+    id: Option<u64>,
+    resume: Option<(Playhead, dashboard_core::protocol::MapPlayback)>,
+    since: Instant,
+    expired: bool,
 }
 
 fn overlay_matches_continuity(
@@ -695,6 +709,7 @@ pub struct Viewer {
     harness_service: Option<Arc<dashboard::Service>>,
     embedded_open: Option<crate::embedded::OpenRequest>,
     embedded_seek: Option<crate::embedded::Seek>,
+    embedded_seek_picture: Option<SeekPicture>,
     revision: Option<String>,
     expected_revision: Option<String>,
     expected_open_id: Option<u64>,
@@ -718,8 +733,7 @@ pub struct Viewer {
     camera_manual: bool,
     settled_poses: bool,
     settled_capture: bool,
-    held_view: Option<(PathBuf, HeldClock)>,
-    held_clock: Option<HeldClock>,
+    held_view: Option<HeldView>,
     zoom: Motion,
     camera_mode: CameraMode,
     free_overlays: bool,
@@ -1298,6 +1312,7 @@ impl Viewer {
             harness_service: None,
             embedded_open: None,
             embedded_seek: None,
+            embedded_seek_picture: None,
             revision: None,
             expected_revision: None,
             expected_open_id: None,
@@ -1310,7 +1325,6 @@ impl Viewer {
             settled_capture: false,
             settled_poses: false,
             held_view: None,
-            held_clock: None,
             zoom: Motion::default(),
             camera_mode: if options.walk.is_some() {
                 CameraMode::Walk
@@ -1517,6 +1531,14 @@ impl Viewer {
         viewer
     }
 
+    fn orders_policy(&self) -> crate::playhead_host::OrdersPolicy {
+        if self.dashboard_map {
+            crate::playhead_host::OrdersPolicy::Bounded
+        } else {
+            crate::playhead_host::OrdersPolicy::MayLag
+        }
+    }
+
     pub(super) fn worker_pool(&mut self) -> std::io::Result<Arc<crate::worker_pool::WorkerPool>> {
         if let Some(pool) = &self.worker_pool {
             return Ok(Arc::clone(pool));
@@ -1640,9 +1662,19 @@ impl Viewer {
         settings
     }
 
-    fn layered_orders(&self) -> Option<LayeredOrders> {
+    fn orders_view_matches(&self, view: &viewer_layer_core::layers::View) -> bool {
+        let plans = self.graphics.battle_plans;
+        view.orders_request() == (&self.perspective, plans, plans && self.graphics.show_allied_plans)
+    }
+
+    fn layered_orders(&self, through: replay_data::Hour) -> Option<LayeredOrders> {
         let side = live_of(&self.playhead_map)?;
-        let plan = side.products().plan.as_deref().map(|(_, plan)| Arc::clone(plan));
+        let plan = if self.dashboard_map {
+            side.products().plan.as_deref().map(|(_, plan)| Arc::clone(plan))
+        } else {
+            (self.graphics.battle_plans && self.orders_view_matches(side.view()))
+                .then(|| side.orders_plan(through)).flatten().cloned()
+        };
         let routes = side.products().routes.as_deref().map(|(seq, _)| *seq);
         let raids = self.overlay_tables.as_ref().map(|tables| Arc::clone(tables.raid_arrows()));
         Some(LayeredOrders { plan, raids, routes })
@@ -1945,6 +1977,8 @@ impl Viewer {
         self.map_preferences_seen = None;
         self.playhead = None;
         self.seek_owed = false;
+        self.embedded_seek_picture = None;
+        self.held_view = None;
         self.opened = None;
         self.playing = false;
         self.export_closed("its recording closed");
@@ -2062,6 +2096,11 @@ impl Viewer {
         }
     }
 
+    fn host_seeks(&self, target: Target, origin: Option<&str>) -> bool {
+        self.map_animation_target.is_some_and(|old| target.seeks_from(old))
+            || (self.playhead.is_some() && origin.is_some_and(|origin| self.page_clock.new_origin(origin)))
+    }
+
     fn anchor_playback(
         &mut self,
         target: Playhead,
@@ -2113,6 +2152,19 @@ impl Viewer {
             self.presented.seek = side.on_screen().map(|on| on.resets);
         }
         side.anchor(hour, playing, speed, sought);
+    }
+
+    fn resume_after_seek(&mut self, target: Playhead, speed: f64, composed: crate::page_clock::ClockSample<'_>, now: Instant, last: i32) {
+        let Some(observed) = self.page_clock.observe(Some(composed), now) else { return };
+        let placed = placed_anchor(target, true, speed, observed.age, last);
+        let moving = placed.hour < last;
+        let (hour, fraction) = self.playhead_map.as_ref()
+            .map_or((placed.hour, placed.fraction), |side| side.entry().resume_after_seek(placed.hour, placed.fraction, moving, speed, now));
+        self.playhead = Some(Playhead { hour, fraction, ..target });
+        self.clock_anchor = Some((target, true, speed));
+        self.last_step = now;
+        self.speed = speed;
+        self.playing = hour < last;
     }
 
     fn side_opened(&mut self, side: viewer_playback::side::SideThread) {
@@ -2611,6 +2663,15 @@ impl Viewer {
         crate::playhead_host::whole_picture_drawn(true, drawn, ..)
     }
 
+    fn orders_owed(&self) -> bool {
+        !self.dashboard_map && !self.playing && self.playhead.is_some_and(|head| {
+            self.live_map().is_some_and(|side| side.names().contains(&"orders")
+                && !(self.orders_view_matches(side.view()) && side.on_screen().is_some_and(|on| {
+                    !on.composing && on.drawn == Some(head.hour) && on.lagging_layers_at == Some(head.hour)
+                })))
+        })
+    }
+
     fn uses_map_seed(&self) -> bool {
         (self.embedded.is_some() || self.dashboard_map)
             && self.capture.is_none()
@@ -2634,12 +2695,13 @@ impl Viewer {
 
     fn picture_whole(&self, target: Playhead, playing: bool) -> bool {
         self.playhead_map.as_ref().is_some_and(|side| {
-            side.mode_on_screen() == Some(&self.map_mode)
+            (self.dashboard_map || !playing || side.answers_picture()) && side.mode_on_screen() == Some(&self.map_mode)
                 && side.on_screen().is_some_and(|on| {
                     if !side.products().overlay_coming() {
                         return on.layers_show_at(target.hour, playing);
                     }
                     self.overlay_view.as_ref().is_some_and(|view| view.matches_mode(&self.map_mode))
+                        && (self.dashboard_map || playing || self.overlay_generation == side.products().overlay_generation)
                         && whole_picture(&on, self.overlay_hour(), target.hour, playing)
                 })
         })
@@ -3007,10 +3069,21 @@ impl Viewer {
             match path.canonicalize() {
                 Ok(canonical) => path = canonical,
                 Err(error) => {
+                    self.embedded_seek_picture = None;
+                    self.held_view = None;
                     self.error = Some(format!("{}: {error}", path.display()));
                     return;
                 }
             }
+        }
+        let same_reload = self.held_view.as_ref().is_some_and(|held| {
+            held.path == path && expected_revision.as_deref() == Some(held.revision.as_str())
+        });
+        if !same_reload {
+            self.embedded_seek_picture = None;
+            self.held_view = None;
+        }
+        if self.embedded.is_some() {
             if self.loading.is_some() {
                 self.embedded_open = Some(crate::embedded::OpenRequest {
                     path,
@@ -3044,12 +3117,6 @@ impl Viewer {
             self.failed_load("WGPU renderer is unavailable".to_owned(), ctx);
             return;
         }
-        let held_clock = self
-            .held_view
-            .take()
-            .filter(|(held, _)| *held == path)
-            .map(|(_, clock)| clock);
-        let held = held_clock.is_some();
         self.options.replay = Some(path.clone());
         let options = self.options.clone();
         let service = self.service();
@@ -3217,12 +3284,13 @@ impl Viewer {
                 viewer_runtime::worker_priority::at_least(Some(0), || wake.request_repaint());
             });
         match spawned {
-            Ok(_) => self.loading = Some(receiver),
-            Err(error) => {
-                self.failed_load(error.to_string(), ctx);
-                return;
-            }
+            Ok(_) => self.begin_open(receiver),
+            Err(error) => self.failed_load(error.to_string(), ctx),
         }
+    }
+
+    fn begin_open(&mut self, loading: mpsc::Receiver<Result<LoadedReplay, String>>) {
+        self.loading = Some(loading);
         self.opened = Some(Instant::now());
         self.combat.close();
         drop(self.replace_document(None));
@@ -3257,8 +3325,7 @@ impl Viewer {
         }
         self.map_error = None;
         self.playing = false;
-        self.held_clock = held_clock;
-        if held {
+        if self.held_view.is_some() {
             self.walk.forget_figure();
         } else {
             self.camera = self.options.camera;
@@ -3405,7 +3472,7 @@ impl Viewer {
                     fraction: f64::from(document.hour_fraction),
                 });
                 self.clock_anchor = None;
-                if let Some(held) = self.held_clock.take()
+                if let Some(held) = self.held_view.take().map(|held| held.clock)
                     && let Some(head) = held.playhead
                     && let Some((_, last)) = document.playback.range(head.branch)
                 {
@@ -4317,7 +4384,9 @@ impl Viewer {
         let result = engine_executable::executable_tables::scope(tables, || {
             self.draw_map(ui, state, document, view_id)
         });
-        self.ask_live(document);
+        if self.dashboard_map || !self.drew_frame {
+            self.ask_live(document);
+        }
         if !self.drew_frame {
             self.silence_unshown();
         }
@@ -4340,6 +4409,7 @@ impl Viewer {
             self.options.window_dump,
             drawing,
         );
+        let at = self.hold_seek_head(at);
         let view = viewer_layer_core::layers::View {
             map_mode: self.map_mode.clone(),
             perspective: self.perspective.clone(),
@@ -4403,6 +4473,15 @@ impl Viewer {
         }
     }
 
+    fn hold_seek_head(&self, at: crate::playhead_host::Head) -> crate::playhead_host::Head {
+        use crate::playhead_host::Head;
+        if at == Head::Clock && let Some(seek) = &self.embedded_seek_picture {
+            Head::Still(seek.target.hour)
+        } else {
+            at
+        }
+    }
+
     fn draw_map(
         &mut self,
         ui: &mut egui::Ui,
@@ -4460,7 +4539,7 @@ impl Viewer {
             self.playhead_opened = true;
             let at = crate::playhead_host::At { branch: clock.branch, hour: clock.hour, playing: self.playing, speed: self.speed };
             let ctx = ui.ctx().clone();
-            let opened = crate::playhead_host::open_document(document, Some(at), self.private_playhead, move || ctx.request_repaint());
+            let opened = crate::playhead_host::open_document(document, Some(at), self.private_playhead, self.orders_policy(), move || ctx.request_repaint());
             match opened {
                 Ok(opening) => self.playhead_opening = Some(opening),
                 Err(error) => self.playhead_refused = Some(refusal(&error)),
@@ -4648,7 +4727,6 @@ impl Viewer {
         }
         let map_error = self.map_error_of(document);
         self.hour_error(map_error, ui.ctx());
-        self.follow_continuity(&document.playback.replay().gaps);
         if let Some(error) = self.map_error.clone() {
             self.rendered = None;
             ui.centered_and_justified(|ui| {
@@ -4656,11 +4734,15 @@ impl Viewer {
             });
             return Ok(());
         }
-        if !self.picture_ready() {
+        let orders_owed = self.orders_owed();
+        if !self.picture_ready() || orders_owed {
             if profiling() {
                 profile_print(format!("PROFILE no_map frame {}", self.profile_frame));
             }
-            self.wait_to_draw(document.playback.hour(), || "no picture of it was composed".to_owned(), ui.ctx())?;
+            let asked = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
+            self.wait_to_draw(asked, || {
+                if orders_owed { "the map and Orders did not show the requested hour" } else { "no picture of it was composed" }.to_owned()
+            }, ui.ctx())?;
             self.rendered = None;
             ui.ctx().request_repaint();
             ui.centered_and_justified(|ui| {
@@ -4668,6 +4750,7 @@ impl Viewer {
             });
             return Ok(());
         }
+        self.follow_continuity(&document.playback.replay().gaps);
         if self.warming {
             self.rendered = None;
             return Ok(());
@@ -6673,7 +6756,7 @@ impl Viewer {
             request_animation_frame(ui.ctx(), map_timer.elapsed());
         }
         let layered_radar = self.playhead_map.as_ref().and_then(|side| side.products().radar.clone());
-        let layered = self.layered_orders();
+        let layered = self.layered_orders(shown_hour);
         let scene = self.scene.as_mut().unwrap();
         scene.track_paused_motion((paused_motion == PausedMotion::Live).then_some(shown_hour));
         let (device, queue) = (&state.device, &state.queue);
@@ -7201,6 +7284,9 @@ impl Viewer {
                 }
             }
         }
+        if !self.dashboard_map {
+            self.ask_live(document);
+        }
         self.complete_first_picture(&mut document.playback);
         if !self.shown_whole {
             let cover = rect.intersect(ui.clip_rect());
@@ -7640,7 +7726,7 @@ impl eframe::App for Viewer {
         engine_executable::executable_tables::scope(tables, || self.campaign_ui(ui, frame));
         drop(pass);
         self.trace_switch_frame();
-        crate::perf_log::frame_end(self.drawn_stamp().filter(|_| self.drawn_frame == crate::perf_log::frame_number()));
+        crate::perf_log::frame_end(self.presented_stamp().filter(|_| self.drawn_frame == crate::perf_log::frame_number()));
     }
 }
 
@@ -7885,13 +7971,17 @@ impl Viewer {
         };
         {
             let _other_cost = replay_frame::cpu::scope("frame.report", Some("other"));
-            self.report_embedded(ui.ctx());
+            self.report_embedded(ui.ctx(), drawn);
         }
         mark_frame_end();
         drawn
     }
 
     fn drawn_stamp(&self) -> Option<(replay_data::BranchId, replay_data::Hour, f64)> {
+        self.presented_stamp().filter(|_| self.rendered.is_some_and(|head| self.presentation_ready(head, false)))
+    }
+
+    fn presented_stamp(&self) -> Option<(replay_data::BranchId, replay_data::Hour, f64)> {
         let head = self.rendered.filter(|head| crate::playhead_host::whole_picture_drawn(self.shown_whole, Some(head.hour), ..))?;
         Some((head.branch, head.hour, self.drawn_at?))
     }
@@ -8040,11 +8130,13 @@ fn settle_models(side: &mut crate::playhead_host::MapSide, hour: replay_data::Ho
 
 fn settle_plan(side: &mut crate::playhead_host::MapSide, hour: replay_data::Hour, limit: Duration) -> Result<(), String> {
     let until = Instant::now() + limit;
+    let may_lag = side.orders_policy().may_lag();
     loop {
         let orders = side.draws("orders").then(|| side.parts().and_then(|(_, layers)| layers.iter().find_map(|layer| layer.any().downcast_ref::<viewer_layers_forces::orders::Orders>()))).flatten();
-        let Some(orders) = orders.filter(|orders| orders.perspective().is_some()) else { return Ok(()) };
+        let Some(orders) = orders.filter(|orders| may_lag || orders.perspective().is_some()) else { return Ok(()) };
         let made = orders.made_for();
-        if made == Some(hour) {
+        let ready = if may_lag { viewer_layer_core::layers::Layer::made_at(orders, hour) } else { made == Some(hour) };
+        if ready {
             return Ok(());
         }
         if Instant::now() >= until {
@@ -8108,6 +8200,8 @@ pub(crate) mod tests {
             sought,
             composing: false,
             settled: true,
+            epoch: 0,
+            lagging_layers_at: drawn,
             furthest: None,
             resets: 0,
         };
@@ -9833,6 +9927,8 @@ pub(crate) mod tests {
             revision: "100:20:0".into(),
             branch: 1,
             hour: 12,
+            id: None,
+            resume_hour: None,
             playback: None,
         };
         let target = seek.open_request();
@@ -9869,6 +9965,8 @@ pub(crate) mod tests {
             revision: "120:30:0".into(),
             branch: u64::MAX,
             hour: 12,
+            id: None,
+            resume_hour: None,
             playback: None,
         };
         let path = seek.path.as_path();

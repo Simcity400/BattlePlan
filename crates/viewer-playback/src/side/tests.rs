@@ -136,6 +136,89 @@ fn a_second_stepped_request_reuses_the_cached_window_after_a_seek_epoch_changes(
 }
 
 #[test]
+fn a_second_stepped_request_prepares_a_new_window_after_the_seek_epoch_changes() {
+    let composes = Arc::new(Mutex::new(0));
+    use viewer_layer_core::playhead_host::OrdersPolicy;
+
+    let (recording, _) = record(1, 8, busy);
+    let entry = open(units(recording, "campaign stepped cache after seek"), quick()).unwrap();
+    let side = MapSide::with_orders_policy(entry, vec![Box::new(Sum::new(&composes))], View::default(), OrdersPolicy::MayLag).unwrap();
+    let mut side = SideThread::new(side, Arc::new(|| {})).unwrap();
+    side.anchor(0, false, 1.0, true);
+    side.ask(View::default(), Head::Stepped(6), None, None);
+    let made = side.stepped_window(6).expect("the first stepped window").side().last_frame().made;
+
+    let before = side.entry().playhead().epoch();
+    side.entry().playhead().seek(2);
+    assert_ne!(side.entry().playhead().epoch(), before);
+    side.ask(View::default(), Head::Stepped(6), None, None);
+    let window = side.stepped_window(6).expect("the second stepped window");
+    assert!(window.side().last_frame().made > made, "the old preparation cannot answer the new seek");
+    assert_eq!(window.side().applied(), Some(6));
+}
+
+#[test]
+fn a_fixed_seek_finishes_while_another_map_runs_the_shared_clock() {
+    let composes = Arc::new(Mutex::new(0));
+    let mut fast = side("two maps share an entry", Box::new(Sum::new(&composes)));
+    let entry = Arc::clone(fast.entry());
+    let slow = MapSide::with_products(Arc::clone(&entry), vec![Box::new(Sum::new(&composes))], View::default()).unwrap();
+    let mut slow = SideThread::new(slow, Arc::new(|| {})).unwrap();
+    fast.anchor(3, false, 4.0, true);
+    fast.ask(View::default(), Head::Paced(3), None, None);
+    fast.wait_window(|side| side.on_screen().is_some_and(|on| on.layers_show_at(3, false))).unwrap();
+    entry.playhead().place(6);
+    fast.anchor(6, true, 4.0, false);
+    assert!(entry.playhead().playing());
+    slow.ask(View::default(), Head::Still(3), None, None);
+    slow.wait_window(|side| side.on_screen().is_some_and(|on| on.layers_show_at(3, false))).unwrap();
+    assert_eq!(slow.applied(), Some(3));
+}
+
+#[test]
+fn cached_readiness_expires_when_the_orders_reader_changes_schema() {
+    use replay_data::{rows::TableId, scope::CaptureMode};
+    use viewer_foundation::perspective::{Choice, Vision};
+    use viewer_gpu::ribbon_content::OrderField;
+    use viewer_layer_core::{playhead_host::{OrdersPolicy, views::tests::hourly_steps}, test_support::recorded::record};
+    use viewer_layers_forces::orders::{Orders, Plans};
+
+    struct EmptyPlans;
+    impl Plans for EmptyPlans {
+        fn build(&self, _frame: &replay_frame::frame::DecodedFrame, _ours: u32, _show_allied: bool) -> std::io::Result<OrderField> {
+            Ok(OrderField::default())
+        }
+    }
+
+    let recording = record("cached readiness after orders schema", 3, |hour, store| {
+        for table in viewer_counter_products::map::orders::memo_tables(false) {
+            store.status(table.index(), replay_columnar::manifest::Status::Complete, true, Some(hour as i32), true).unwrap();
+        }
+    });
+    let entry = open(recording, hourly_steps()).unwrap();
+    entry.set_capture(CaptureMode::Full);
+    let orders = Orders::with_policy(Arc::new(EmptyPlans), OrdersPolicy::MayLag);
+    orders.set_vision(Choice::default(), Arc::new(Vision::sharing(3, [])));
+    let map = MapSide::with_orders_policy(entry, vec![Box::new(orders)], View::default(), OrdersPolicy::MayLag).unwrap();
+    let mut side = SideThread::new(map, Arc::new(|| {})).unwrap();
+    side.anchor(0, false, 1.0, true);
+    side.ask(View::default(), Head::Stepped(0), None, None);
+    let mut window = side.stepped_window(0).expect("the plan of hour 0 is ready");
+    window.take(Default::default());
+    drop(window);
+    assert!(side.on_screen().unwrap().layers_show_at(0, false));
+    assert!(side.orders_plan(0).is_some());
+
+    let turn = super::lock(&side.shared.held);
+    let (reader, generation) = turn.side.layer_parts().drawn::<Orders>("orders").unwrap().schema().unwrap();
+    reader.declare_only(&[TableId::Clock]);
+    assert_ne!(reader.schema_version(), generation);
+    assert!(!side.shared.ready(&turn, 0));
+    assert!(!side.on_screen().unwrap().layers_show_at(0, false));
+    assert!(side.orders_plan(0).is_none());
+}
+
+#[test]
 fn a_stepped_frames_window_is_the_picture_of_exactly_its_hour() {
     let composes = Arc::new(Mutex::new(0));
     let mut side = side("stepped picture", Box::new(Sum::new(&composes)));

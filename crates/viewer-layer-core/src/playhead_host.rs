@@ -120,6 +120,22 @@ impl Entry {
         }
     }
 
+    pub fn resume_after_seek(&self, hour: Hour, fraction: f64, join_running: bool, speed: f64, now: Instant) -> (Hour, f64) {
+        self.follow_rate();
+        let mut held = lock(&self.anchors);
+        let (position, moving) = self.playhead.clock_position_at(now);
+        if join_running && moving == Some(speed) {
+            let hour = position.floor();
+            return (hour as Hour, position - hour);
+        }
+        if held.1.is_none_or(|(_, previous)| previous != speed.to_bits()) {
+            self.playhead.pace(speed);
+        }
+        self.playhead.anchor(f64::from(hour) + fraction, true, speed, now, false);
+        held.1 = Some((true, speed.to_bits()));
+        (hour, fraction)
+    }
+
     pub fn follow_rate(&self) {
         self.playhead.frame_rate(step_rate());
     }
@@ -291,10 +307,24 @@ impl<P: PlaybackProducts> Opening<P> {
 
 pub const OPENING: &str = "map reader opening";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OrdersPolicy {
+    #[default]
+    Bounded,
+    MayLag,
+}
+
+impl OrdersPolicy {
+    pub fn may_lag(self) -> bool {
+        self == Self::MayLag
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Head {
     Clock,
     Paced(Hour),
+    Still(Hour),
     Stepped(Hour),
 }
 
@@ -727,6 +757,7 @@ impl OverlayStep<'_> {
 
 pub struct MapSide<P: PlaybackProducts = NoProducts> {
     entry: Arc<Entry>,
+    orders_policy: OrdersPolicy,
     reader: Reader,
     consumer: Consumer,
     view: View,
@@ -770,6 +801,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     handed_viewer: Option<(viewer_foundation::perspective::Choice, u32)>,
     switched: Option<Instant>,
     stepped: bool,
+    allow_lag: bool,
     #[cfg(any(test, feature = "test-support"))]
     settles_held: Arc<AtomicBool>,
     declared_each: Vec<LayerDeclared>,
@@ -878,10 +910,22 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     pub fn with_products(entry: Arc<Entry>, layers: Vec<Box<dyn Layer>>, view: View) -> io::Result<Self> {
-        Self::with_readers(entry, layers, view, |_| ()).map(|(side, ())| side)
+        Self::with_orders_policy(entry, layers, view, OrdersPolicy::Bounded)
     }
 
-    pub fn with_readers<R>(entry: Arc<Entry>, mut layers: Vec<Box<dyn Layer>>, view: View, readers: impl FnOnce(&views::Store) -> R) -> io::Result<(Self, R)> {
+    pub fn with_orders_policy(entry: Arc<Entry>, layers: Vec<Box<dyn Layer>>, view: View, policy: OrdersPolicy) -> io::Result<Self> {
+        Self::with_policy_and_readers(entry, layers, view, policy, |_| ()).map(|(side, ())| side)
+    }
+
+    pub fn orders_policy(&self) -> OrdersPolicy {
+        self.orders_policy
+    }
+
+    pub fn with_readers<R>(entry: Arc<Entry>, layers: Vec<Box<dyn Layer>>, view: View, readers: impl FnOnce(&views::Store) -> R) -> io::Result<(Self, R)> {
+        Self::with_policy_and_readers(entry, layers, view, OrdersPolicy::Bounded, readers)
+    }
+
+    fn with_policy_and_readers<R>(entry: Arc<Entry>, mut layers: Vec<Box<dyn Layer>>, view: View, orders_policy: OrdersPolicy, readers: impl FnOnce(&views::Store) -> R) -> io::Result<(Self, R)> {
         let names: Vec<_> = layers.iter().map(|layer| layer.name()).collect();
         let counter_at = counters_at(&names);
         let views = views::Store::new(&entry);
@@ -914,6 +958,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         entry.maps.fetch_add(1, Ordering::AcqRel);
         let side = Self {
             entry,
+            orders_policy,
             reader,
             consumer,
             view,
@@ -959,6 +1004,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             handed_viewer: None,
             switched: None,
             stepped: false,
+            allow_lag: false,
             #[cfg(any(test, feature = "test-support"))]
             settles_held: Arc::default(),
             sight: None,
@@ -1249,13 +1295,15 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     pub fn frame(&mut self, head: Hour) -> io::Result<Frame> {
-        self.frame_within(head, crate::layers::Settling::step(), true)
+        self.stepped &= !self.orders_policy.may_lag();
+        self.frame_step(head, Settling::step(), true, false, self.entry.playhead.playing())
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn frame_waiting(&mut self, head: Hour) -> io::Result<Frame> {
+        self.stepped &= !self.orders_policy.may_lag();
         let was = self.consumer.set_blocking(true);
-        let result = self.frame_step(head, crate::layers::Settling::step(), true, true);
+        let result = self.frame_step(head, Settling::step(), true, true, self.entry.playhead.playing());
         self.consumer.set_blocking(was);
         result
     }
@@ -1263,7 +1311,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     #[cfg(any(test, feature = "test-support"))]
     pub fn frame_synced(&mut self, head: Hour) -> io::Result<Frame> {
         let was = self.consumer.set_blocking(true);
-        let result = self.frame_within(head, crate::layers::Settling::step(), true);
+        let result = self.frame(head);
         self.consumer.set_blocking(was);
         result
     }
@@ -1277,14 +1325,17 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     pub fn frame_still(&mut self, head: Hour) -> io::Result<Frame> {
-        self.frame_within(head, crate::layers::Settling::still(), true)
+        self.stepped &= !self.orders_policy.may_lag();
+        self.frame_step(head, Settling::still(), true, false, false)
     }
 
-    fn frame_within(&mut self, head: Hour, settling: crate::layers::Settling, lay: bool) -> io::Result<Frame> {
-        self.frame_step(head, settling, lay, false)
+    pub fn frame_at_playing_end(&mut self, head: Hour) -> io::Result<Frame> {
+        self.stepped &= !self.orders_policy.may_lag();
+        self.frame_step(head, Settling::still(), true, false, self.entry.playhead.holding().is_none())
     }
 
-    fn frame_step(&mut self, head: Hour, settling: crate::layers::Settling, lay: bool, wait_compose: bool) -> io::Result<Frame> {
+    fn frame_step(&mut self, head: Hour, settling: Settling, lay: bool, wait_compose: bool, allow_lag: bool) -> io::Result<Frame> {
+        self.allow_lag = allow_lag && self.orders_policy.may_lag();
         self.frame += 1;
         self.landed = viewer_runtime::landed::count();
         self.vision.take_made();
@@ -1454,8 +1505,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                     }
                     continue;
                 }
-                let bound = self.layers[at].behind_bound();
-                let settling = settling.behind_bound(self.standing.behind(at), bound);
+                let (settling, bound) = self.layer_settling(at, settling);
                 let (before, rest) = self.layers.split_at_mut(at);
                 let (layer, upstream) = (&mut rest[0], Upstream::new(before));
                 let part = &mut frame.layers[at];
@@ -1545,8 +1595,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 if !joins[at] {
                     continue;
                 }
-                let bound = self.layers[at].behind_bound();
-                let settling = settling.behind_bound(self.standing.behind(at), bound);
+                let (settling, bound) = self.layer_settling(at, settling);
                 let (before, rest) = self.layers.split_at_mut(at);
                 let (layer, upstream) = (&mut rest[0], Upstream::new(before));
                 let part = &mut frame.layers[at];
@@ -1564,7 +1613,9 @@ impl<P: PlaybackProducts> MapSide<P> {
                 self.standing.settled(at, self.names[at], published, Instant::now(), bound)?;
             }
             if !self.stepped && self.standing.hours_stopped() {
-                let drawn: Vec<(usize, &'static str)> = (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at] && !compose[at]).map(|at| (at, self.names[at])).collect();
+                let drawn: Vec<(usize, &'static str)> = (0..self.layers.len())
+                    .filter(|&at| self.reads[at].is_ok() && self.ready[at] && !compose[at] && !self.layers[at].lags_while_playing())
+                    .map(|at| (at, self.names[at])).collect();
                 self.standing.stopped_whole(&drawn)?;
             }
             watch.lap(&mut frame.stages, 4);
@@ -1641,28 +1692,46 @@ impl<P: PlaybackProducts> MapSide<P> {
         Ok(frame)
     }
 
+    fn layer_settling(&self, at: usize, settling: Settling) -> (Settling, Option<u32>) {
+        let layer = &self.layers[at];
+        if layer.lags_while_playing() {
+            return (if self.allow_lag { Settling::step() } else { Settling::still() }, None);
+        }
+        let bound = layer.behind_bound();
+        (settling.behind_bound(self.standing.behind(at), bound), Some(bound))
+    }
+
     fn update_shown(&mut self) {
         use crate::layers::Published;
         self.shown.resize(self.layers.len(), None);
         self.fresh.resize(self.layers.len(), false);
         self.mode_settled.resize(self.layers.len(), false);
-        let ready = self.reads.iter().zip(&self.ready).all(|(reads, &ready)| ready || reads.is_err());
-        let (mut whole, mut untimed_whole) = (ready, ready);
+        let ready = |at: usize| self.ready[at] || self.reads[at].is_err();
+        let mut whole = (0..self.layers.len()).all(|at| ready(at) || (self.allow_lag && self.layers[at].lags_while_playing()));
+        let mut untimed_whole = whole;
         let mut mode_settled = true;
         let (mut oldest, mut untimed_oldest): (Option<Hour>, Option<Hour>) = (None, None);
         let (mut every, mut untimed_every): (Option<Hour>, Option<Hour>) = (None, None);
         let (mut drawn, mut untimed_drawn) = (0, 0);
-        let mut fresh = whole;
+        let mut fresh = (0..self.layers.len()).all(ready);
         for (at, layer) in self.layers.iter().enumerate() {
             if !(self.reads[at].is_ok() && self.ready[at]) {
+                if layer.lags_while_playing() {
+                    (self.shown[at], self.fresh[at]) = (None, false);
+                }
                 continue;
             }
+            let published = layer.published();
             if layer.uploaded() {
-                (self.shown[at], self.fresh[at]) = match layer.published() {
+                (self.shown[at], self.fresh[at]) = match published {
                     Published::Current => (layer.shown_through().or(self.applied), true),
                     Published::At(hour) | Published::Cadence(hour) => (Some(hour), true),
                     Published::Nothing => (None, false),
                 };
+            }
+            if self.allow_lag && layer.lags_while_playing() {
+                fresh &= self.fresh[at];
+                continue;
             }
             let timed = layer.timed();
             if let Some(hour) = self.shown[at] {
@@ -1671,10 +1740,10 @@ impl<P: PlaybackProducts> MapSide<P> {
                     untimed_every = Some(untimed_every.map_or(hour, |held| held.min(hour)));
                 }
             }
-            if matches!(layer.published(), Published::Cadence(_)) {
+            if matches!(published, Published::Cadence(_)) && !layer.lags_while_playing() {
                 continue;
             }
-            self.mode_settled[at] |= layer.mode_ready() && layer.uploaded() && layer.carried().entities == 0 && !matches!(layer.published(), Published::Nothing);
+            self.mode_settled[at] |= layer.mode_ready() && layer.uploaded() && layer.carried().entities == 0 && !matches!(published, Published::Nothing);
             mode_settled &= self.mode_settled[at];
             fresh &= self.fresh[at];
             drawn += 1;
@@ -1784,7 +1853,7 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     fn frame_whole_step(&mut self, head: Hour, lay: bool) -> io::Result<Frame> {
         let was = self.consumer.set_blocking(true);
-        let result = self.frame_within(head, Settling::step(), lay);
+        let result = self.frame_step(head, Settling::step(), lay, false, false);
         self.consumer.set_blocking(was);
         result
     }
@@ -1925,7 +1994,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at]).all(|at| self.layers[at].made_at(head))
     }
 
-    fn exact_for_request(&self, head: Hour) -> bool {
+    pub fn exact_for_request(&self, head: Hour) -> bool {
         self.applied == Some(head) && !self.composing && !self.superseded && self.makers_home()
             && self.epoch == self.entry.playhead.epoch()
             && self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err()) && self.head_products_reached(head)
@@ -2343,13 +2412,18 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
         let drawn = (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at] && !matches!(self.layers[at].published(), Published::Cadence(_)));
         let whole = |at: usize| self.layers[at].carried().entities == 0 && self.layers[at].uploaded();
+        let lagging = || self.layers.iter().enumerate().filter(|(at, layer)| layer.lags_while_playing() && self.reads[*at].is_ok());
+        let lagging_layers_at = self.applied.filter(|&hour| lagging().all(|(at, layer)| self.ready[at] && layer.made_at(hour)));
         Some(OnScreen {
             head: self.last.head,
             drawn: self.drawn,
             sought: lock(&self.entry.anchors).0,
             composing: self.composing(),
-            settled: !self.composing() && drawn.clone().all(whole),
-            furthest: drawn.min_by_key(|&at| (self.shown.get(at).copied().flatten(), whole(at))).map(|at| self.names[at]),
+            settled: !self.composing() && (lagging().next().is_none() || lagging_layers_at == self.drawn) && drawn.clone().all(whole),
+            epoch: self.epoch,
+            lagging_layers_at,
+            furthest: drawn.filter(|&at| !self.allow_lag || !self.layers[at].lags_while_playing())
+                .min_by_key(|&at| (self.shown.get(at).copied().flatten(), whole(at))).map(|at| self.names[at]),
             resets: self.resets_shown,
         })
     }
@@ -2405,6 +2479,8 @@ pub struct OnScreen {
     pub sought: Option<Hour>,
     pub composing: bool,
     pub settled: bool,
+    pub epoch: u64,
+    pub lagging_layers_at: Option<Hour>,
     pub furthest: Option<&'static str>,
     pub resets: u64,
 }

@@ -4,7 +4,7 @@ use viewer_layers_counters::{air_mission_counters, base_counters, counters, gun_
 use viewer_layers_forces::{aircraft, convoys, intel_icons, orders, ships, units as ground_units};
 use viewer_layers_infrastructure::{buildings, intel, radar, rails, snow, sounds, strikes, trains};
 use viewer_layers_political::{labels, map_text, mode_fills, names, naval, occupation_marks, political, resource_icons};
-use viewer_layer_core::{layers::{Layer, SightInputs, View}, playhead_host::{At, PlaybackProducts, Side, combat::Asking, keep_registered, open, open_private, settings, units, views}};
+use viewer_layer_core::{layers::{Layer, SightInputs, View}, playhead_host::{At, OrdersPolicy, PlaybackProducts, Side, combat::Asking, keep_registered, open, open_private, settings, units, views}};
 use crate::{document::Content, overlay::{Ask, Made, Overlay}};
 use replay_data::Hour;
 use std::{io, sync::Arc};
@@ -45,12 +45,12 @@ impl Asking for Combat {
     }
 }
 
-pub fn for_document_at(document: &crate::document::Document, at: Option<At>) -> io::Result<MapSide> {
-    ForMap::of(document, at).made(false)
+pub fn for_document_at(document: &crate::document::Document, at: Option<At>, policy: OrdersPolicy) -> io::Result<MapSide> {
+    ForMap::of(document, at).made(false, policy)
 }
 
 pub fn for_document_private(document: &crate::document::Document, at: Option<At>) -> io::Result<MapSide> {
-    ForMap::of(document, at).made(true)
+    ForMap::of(document, at).made(true, OrdersPolicy::MayLag)
 }
 
 pub struct ForMap {
@@ -74,7 +74,7 @@ impl ForMap {
         }
     }
 
-    fn made(self, private: bool) -> io::Result<MapSide> {
+    fn made(self, private: bool, policy: OrdersPolicy) -> io::Result<MapSide> {
         let Self { content: document, replay, branch: recording, hour, at, weather } = self;
         let units = units::of(&replay, recording)?;
         let (engaged, branch) = (crate::engaged_index::lanes::shared(&replay, &units, recording, &viewer_foundation::perspective::Country::Recorded)?, recording);
@@ -120,10 +120,7 @@ impl ForMap {
                 ground_units::Units::new(Arc::clone(&document) as Arc<dyn ground_units::Ground>)
                     .in_window(Arc::clone(&document) as Arc<dyn ground_units::models::Select>),
             ),
-            Box::new({
-                let orders = orders::Orders::new(Arc::clone(&document) as Arc<dyn orders::Plans>).in_window();
-                orders
-            }),
+            Box::new(orders::Orders::with_policy(Arc::clone(&document) as Arc<dyn orders::Plans>, policy).in_window()),
             Box::new(buildings::BuildingsFed::new(buildings::Buildings::reading_vision(Arc::clone(&document) as Arc<dyn buildings::Catalogue>))),
             Box::new(naval::Naval::new(Arc::new(document.naval_dominance.clone()))),
             Box::new(engagements::Engagements::new(Some(engagements::Index { history: engaged, branch }), None).reading_vision()),
@@ -145,7 +142,7 @@ impl ForMap {
         ];
         keep_registered(&mut layers);
         let anchored = entry.anchored();
-        let mut side = MapSide::with_products(Arc::clone(&entry), layers, View::default())?;
+        let mut side = MapSide::with_orders_policy(Arc::clone(&entry), layers, View::default(), policy)?;
         side.set_branch(recording);
         side.set_sight(Arc::clone(&document));
         side.set_overlay(Box::new(Overlay::new(Arc::clone(&document))));
@@ -157,10 +154,10 @@ impl ForMap {
     }
 }
 
-pub fn open_document(document: &crate::document::Document, at: Option<At>, private: bool, wake: impl FnOnce() + Send + 'static) -> io::Result<Opening> {
+pub fn open_document(document: &crate::document::Document, at: Option<At>, private: bool, policy: OrdersPolicy, wake: impl FnOnce() + Send + 'static) -> io::Result<Opening> {
     let made = ForMap::of(document, at);
     Opening::spawn(move || {
-        let result = made.made(private);
+        let result = made.made(private, policy);
         wake();
         result
     })
