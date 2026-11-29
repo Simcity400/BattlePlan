@@ -192,9 +192,15 @@ impl Content {
     pub fn naval_candidate_provinces(&self, provinces: impl IntoIterator<Item = u32>) -> Vec<u32> {
         let (Ok(naval), Ok(regions)) = (self.naval(), self.regions()) else { return provinces.into_iter().collect(); };
         let mut out = BTreeSet::new();
+        let mut candidate_regions = BTreeSet::new();
         for province in provinces {
             out.insert(province);
-            if let Some(Ok(region)) = regions.region_of.get(&province) && let Some(candidates) = naval.candidates.get(region) {
+            if let Some(Ok(region)) = regions.region_of.get(&province) {
+                candidate_regions.insert(*region);
+            }
+        }
+        for region in candidate_regions {
+            if let Some(candidates) = naval.candidates.get(&region) {
                 out.extend(candidates.iter().copied());
             }
         }
