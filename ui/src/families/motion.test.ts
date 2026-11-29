@@ -1402,18 +1402,20 @@ describe('Ordered bar playback', () => {
       assert.notDeepEqual(bounds(f), cold);
       assert.equal(f.served.at(-1)?.changed, 1);
     }));
-    await t.test('holds a shrinking segment when its recorded text no longer fits the paint font', () => withLane(async f => {
-      const longLabel = (reply: MilitaryAirAtReply): MilitaryAirAtReply => ({ ...reply, rows: [{
-        ...reply.rows[0]!, causes: [{ ...reply.rows[0]!.causes[0]!, name: 'Airbase bombing' }, reply.rows[0]!.causes[1]!],
-      }] });
-      f.canvas.canvas.getContext('2d')!.font = '400 10px Inter';
-      await begin(f, longLabel(panel(101, 57, 43)), 101, longLabel(panel(100, 62, 38)));
-      const cold = bounds(f);
-      assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === 'Airbase bombing 62%'));
-      f.clock(100.9, 1, 1, true);
-      f.tick(0);
-      assert.deepEqual(bounds(f), cold);
-    }));
+    for (const [direction, start, end] of [['shrinking', 62, 57], ['growing', 57, 62]] as const) {
+      await t.test(`holds a ${direction} segment when its recorded text does not fit the paint font at the narrower end`, () => withLane(async f => {
+        const longLabel = (reply: MilitaryAirAtReply): MilitaryAirAtReply => ({ ...reply, rows: [{
+          ...reply.rows[0]!, causes: [{ ...reply.rows[0]!.causes[0]!, name: 'Airbase bombing' }, reply.rows[0]!.causes[1]!],
+        }] });
+        f.canvas.canvas.getContext('2d')!.font = '400 10px Inter';
+        await begin(f, longLabel(panel(101, end, 100 - end)), 101, longLabel(panel(100, start, 100 - start)));
+        const cold = bounds(f);
+        assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === `Airbase bombing ${start}%`));
+        f.clock(100.9, 1, 1, true);
+        f.tick(0);
+        assert.deepEqual(bounds(f), cold);
+      }));
+    }
     for (const [reason, next, hour] of [
       ['appearing segment', { ...last, rows: [{ ...last.rows[0]!, causes: [...last.rows[0]!.causes, { cause: 5, name: 'Other', missing: null, taken: '1' }] }] }, 101],
       ['disappearing segment', { ...last, rows: [{ ...last.rows[0]!, causes: last.rows[0]!.causes.slice(0, 1) }] }, 101],

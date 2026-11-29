@@ -100,8 +100,8 @@ function movingStackedGeometry(ctx: Canvas2D, segments: readonly ShareBarSegment
     const active = segments.filter(segment => segment.share > 0);
     const labels = shareBarLabelDecisions(active, from.segments, text => textWidth(ctx, text));
     const holds = labels.some(({ kind }, i) => {
-      const width = to.segments[i]!.width;
-      if (kind === 'none' || width >= from.segments[i]!.width) return false;
+      const width = Math.min(from.segments[i]!.width, to.segments[i]!.width);
+      if (kind === 'none' || from.segments[i]!.width === to.segments[i]!.width) return false;
       const segment = active[i]!;
       const text = (kind === 'full' ? segment.label : segment.shortLabel) ?? '';
       return width < 34 || measureCanvasText(ctx, text, `600 11px ${theme.font}`) > width - 12;
