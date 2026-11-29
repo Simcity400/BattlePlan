@@ -119,7 +119,7 @@ export interface LaneFamily<TBinding extends LaneBinding, TModel, TLayout> {
     enabled(binding: TBinding): boolean;
     supports(model: TModel, form: BarsPlaybackForm): boolean;
     unavailable(model: TModel): boolean;
-    prepare?(frame: LaneFrame<TBinding, TModel, TLayout>, next: TModel): void;
+    prepare?(frame: LaneFrame<TBinding, TModel, TLayout>, next: TModel, nextLayout: () => TLayout): void;
     frame(frame: LaneFrame<TBinding, TModel, TLayout>, next: TModel, fraction: number, nextLayout: () => TLayout, form: BarsPlaybackForm, diagnostic?: MotionSampleDiagnostic): LaneFrame<TBinding, TModel, TLayout> | false | null;
   };
   layout(model: TModel, binding: TBinding, surface: Surface, theme: FamilyTheme, measure: OffscreenCanvasRenderingContext2D, hour: number, step: LaneStep<TModel, TLayout>): TLayout;
@@ -1209,7 +1209,8 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
               const ready = successor && !animation.unavailable(successor.model) ? successor : null;
               if (exact && begin !== undefined && ready) {
                 const layout = layoutOf(exact, animation.layoutAtReadingHour ? begin : exact.from, null);
-                animation.prepare!({ ...frame, hour: begin, model: exact.model, layout, projected: exact.projected }, ready.model);
+                animation.prepare!({ ...frame, hour: begin, model: exact.model, layout, projected: exact.projected }, ready.model,
+                  () => layoutOf(ready, animation.layoutAtReadingHour ? nextHour : ready.from, null));
               }
               prepared = { ...bracket, successor: ready };
             } catch (error) {

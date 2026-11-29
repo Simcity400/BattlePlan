@@ -5,6 +5,7 @@ import { icDecimals } from '../../dashboard/icDecimals.ts';
 import type { OptionValue } from '../../dashboard/options';
 import type { BoundedReadView, SourcePlan } from '../../families/contract.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
+import { countryLineHolder } from '../../families/time-chart/seriesHelpers.ts';
 import type {
   TimeChartProjection,
   TimeChartWidgetDeclaration,
@@ -38,6 +39,7 @@ export interface SpendingMonthsOptions {
   readonly digits: number;
   readonly surface: string;
   readonly extent: readonly [number, number];
+  readonly branchFirstHour?: number;
 }
 
 const RAW_INT = /^-?\d{1,39}$/;
@@ -92,6 +94,7 @@ export function createSpendingMonthsView(spec: SpendingMonthsSpec): {
   const projection: TimeChartProjection<SpendingMonthsOptions> = registerFamilyProjection({
     kind: spec.kind,
     family: 'time-chart',
+    playback: () => true,
     variant: 'columns',
     joinMode: 'join',
     measureTitle: spec.name,
@@ -205,6 +208,13 @@ export function createSpendingMonthsView(spec: SpendingMonthsSpec): {
         const totalText = bar.totalRaw !== null
           ? formatExactIcText(bar.totalRaw, bar.totalDenominator, reply.decimals, options.digits)
           : '';
+        const scaleComplete = bar.totalRaw !== null && bar.parts.every(part => part.raw !== null && Number.isFinite(part.value) && !part.uncertain);
+        const playbackHour = bar.monthFirstHour <= hour && hour <= bar.monthLastHour
+          && (bar.monthFirstHour === bar.firstHour || (bar.firstHour === options.branchFirstHour && bar.firstHour - bar.monthFirstHour < 24))
+          && bar.lastHour <= hour
+          && (bar.lastHour === hour || (reply.nextChangeHour !== null && hour < reply.nextChangeHour))
+          && scaleComplete
+          ? hour : undefined;
         slots.push({
           year: bar.year,
           month: bar.month,
@@ -216,6 +226,8 @@ export function createSpendingMonthsView(spec: SpendingMonthsSpec): {
           ...(missingParts.length > 0 ? { missingParts } : {}),
           totalValue,
           totalText,
+          playbackHour,
+          scaleComplete,
           ...(bar.totalRaw === null ? { totalMissingReason: bar.totalReason ?? 'Spending not recorded.' } : {}),
           ...(bar.note ? { note: bar.note } : {}),
         });
@@ -268,6 +280,7 @@ export function createSpendingMonthsView(spec: SpendingMonthsSpec): {
         measureTitle: options.measureTitle,
         mode: 'columns',
         hour,
+        playbackHolder: countryLineHolder(readView, reply.tag),
         extent: options.extent,
         yAxis: { format: 'compact', min: 0 },
         series: [],
@@ -322,6 +335,7 @@ export function createSpendingMonthsView(spec: SpendingMonthsSpec): {
         digits: icDecimals(ctx.options, 5),
         surface,
         extent,
+        branchFirstHour: ctx.branch.firstHour,
       };
     },
   };

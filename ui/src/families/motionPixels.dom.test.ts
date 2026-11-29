@@ -46,6 +46,21 @@ test('a line chart below one device pixel per hour keeps both recorded pictures'
   });
 });
 
+test('remaining time-chart forms move and settle to cold pixels after pause, seek and backward step', async () => {
+  await withNativePage('time-chart-shape-pixels', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{
+      form: string; dpr: number; first: number; moving: number; paused: number; last: number; backward: number; seek: number; hold: number;
+    }[]>('window.checkRemainingChartPixels()');
+    assert.equal(results.length, 24);
+    for (const result of results) {
+      const { form, dpr, first, moving, paused, last, backward, seek, hold } = result;
+      assert.ok(moving > 0, JSON.stringify(result));
+      assert.deepEqual([first, paused, last, backward, seek], [0, 0, 0, 0, 0], `${form} at DPR ${dpr}`);
+      assert.equal(hold, 0, `${form} holds at DPR ${dpr}`);
+    }
+  });
+});
+
 test('bounded line painter keeps held lines above lower tips and paints translucent joins once', async () => {
   await withNativePage('bounded-line-paint-order', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     const result = await page.evaluate('window.checkLinePainterPixels()');

@@ -6,12 +6,14 @@ import type { BoundedReadView, FamilyPlanContext, SourcePlan } from '../../famil
 import { registerFamilyProjection } from '../../families/registry.ts';
 import type { TimeChartProjection, TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
 import type { ChartRowModel } from '../../families/time-chart/model.ts';
+import { branchGapsOf, countryLineHolder } from '../../families/time-chart/seriesHelpers.ts';
 import { formatScalar } from '../../families/valueFormat.ts';
 import type { ResourceMonthsReply } from '../../generated/dashboard';
 
 interface ResourceTimeOptions {
   readonly extent: readonly [number, number];
   readonly surface: string;
+  readonly gaps?: ReturnType<typeof branchGapsOf>;
 }
 
 function formatNet(value: number): string {
@@ -31,10 +33,13 @@ function validateResourceMonths(raw: unknown): ResourceMonthsReply {
 export const resourceTimeProjection: TimeChartProjection<ResourceTimeOptions> = registerFamilyProjection<TimeChartProjection<ResourceTimeOptions>>({
   kind: 'resource-balance',
   family: 'time-chart',
+  playback: () => true,
   variant: 'columns',
   measureTitle: 'Resource balance',
   project(readView: BoundedReadView, options: ResourceTimeOptions) {
     const reply = readView.panel<ResourceMonthsReply>('months');
+    const hour = readView.hour;
+    const proven = reply && reply.hour <= hour && (reply.hour === hour || (reply.nextChange !== null && hour < reply.nextChange));
     const rows: ChartRowModel[] = (reply?.resources ?? []).map(item => {
       const name = item.resource.name ?? item.resource.token;
       const handle = urlArtHandle(item.resource.icon);
@@ -52,6 +57,8 @@ export const resourceTimeProjection: TimeChartProjection<ResourceTimeOptions> = 
           valueText: month.net === null ? '' : formatNet(month.net),
           ...(month.missing ? { reason: month.missing } : {}),
           partial: month.recordedDays < month.days,
+          playbackHour: proven && month.lastHour === reply.hour && month.net !== null
+            && !month.missing && month.days > 0 && month.recordedDays === month.days ? hour : undefined,
         })),
       };
     });
@@ -59,7 +66,9 @@ export const resourceTimeProjection: TimeChartProjection<ResourceTimeOptions> = 
       kind: 'resource-balance',
       measureTitle: 'Net per day',
       mode: 'rows',
-      hour: readView.hour,
+      hour,
+      playbackHolder: reply ? countryLineHolder(readView, reply.tag) : null,
+      gaps: options.gaps,
       extent: options.extent,
       yAxis: { format: 'number' },
       series: [],
@@ -104,7 +113,7 @@ export const resourceTimeDeclaration: TimeChartWidgetDeclaration<ResourceTimeOpt
     };
   },
   projection: resourceTimeProjection,
-  projectionOptions(_ctx, { extent, surface }) {
-    return { extent, surface };
+  projectionOptions(ctx, { extent, surface }) {
+    return { extent, surface, gaps: branchGapsOf(ctx.branch) };
   },
 };

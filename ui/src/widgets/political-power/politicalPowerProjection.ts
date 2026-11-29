@@ -42,7 +42,7 @@ export const politicalPowerProjection: TimeChartProjection<PoliticalPowerOptions
   kind: 'political-power',
   family: 'time-chart',
   variant: 'line',
-  playback: options => options.tags.length !== 1 || !(options.settings ?? DEFAULT_POWER_SETTINGS).area,
+  playback: () => true,
   joinMode: 'join',
   measureTitle: 'Political power',
   project(readView: BoundedReadView, options: PoliticalPowerOptions) {
