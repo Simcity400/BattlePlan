@@ -4,7 +4,7 @@ use replay_data::rows::TableId;
 use replay_columnar::{
     manifest::Status,
     state::Kind,
-    store::{Strings, TableState, TableView, Value},
+    store::{Flags, Strings, TableState, TableView, Value},
     unit::{
         self, BLOCK, lists,
         reader::{Advanced, Cursor, Event, Lives, LogCursor, LogEvent, Part},
@@ -20,6 +20,7 @@ pub struct TableReadStats {
     pub opened: u64,
     pub restores: u64,
     pub stretches: u64,
+    pub stretch_start_rows: u64,
     pub backward_seeks: u64,
     pub visited_ordinals: u64,
     pub pinned: u64,
@@ -92,6 +93,7 @@ pub fn merge_read_sample(_sample: ReadSample) {
                     entry.opened += stats.opened;
                     entry.restores += stats.restores;
                     entry.stretches += stats.stretches;
+                    entry.stretch_start_rows += stats.stretch_start_rows;
                     entry.backward_seeks += stats.backward_seeks;
                     entry.visited_ordinals += stats.visited_ordinals;
                     entry.pinned += stats.pinned;
@@ -209,6 +211,7 @@ pub struct Stretch {
     pub from: u16,
     pub to: u16,
     pub start: Vec<(u32, u128, Vec<Held>)>,
+    pub start_live: Option<Flags>,
     pub events: Vec<TrackEvent>,
     pub inserted: Vec<(u16, u32, u128)>,
     pub deleted: Vec<(u16, u32, u128)>,
@@ -749,6 +752,14 @@ impl TableReader {
     }
 
     pub fn read_stretch(&mut self, recording: &Recording, to: u32) -> io::Result<Stretch> {
+        self.read_stretch_with_start(recording, to, None)
+    }
+
+    pub fn read_stretch_for_keys(&mut self, recording: &Recording, to: u32, keys: &[u128]) -> io::Result<Stretch> {
+        self.read_stretch_with_start(recording, to, Some(keys))
+    }
+
+    fn read_stretch_with_start(&mut self, recording: &Recording, to: u32, keys: Option<&[u128]>) -> io::Result<Stretch> {
         #[cfg(any(test, feature = "test-support"))]
         note_read(self.table(), |stats| stats.stretches += 1);
         if self.log.is_some() {
@@ -782,10 +793,17 @@ impl TableReader {
             return Err(invalid("A stretch is read by a reader keeping tracks"));
         }
         let view = self.view();
-        let start = view
-            .rows()
-            .filter_map(|slot| Some((slot, view.key(slot)?, self.columns.iter().map(|&column| Held::of(&view, column, slot)).collect())))
-            .collect();
+        let row = |slot, key| (slot, key, self.columns.iter().map(|&column| Held::of(&view, column, slot)).collect());
+        let (start, start_live): (Vec<_>, _) = match keys.filter(|keys| keys.len() < view.live().count()) {
+            Some(keys) => {
+                let mut start: Vec<_> = keys.iter().filter_map(|&key| view.slot(key).map(|slot| row(slot, key))).collect();
+                start.sort_unstable_by_key(|&(slot, ..)| slot);
+                (start, Some(view.live().clone()))
+            }
+            None => (view.rows().filter_map(|slot| view.key(slot).map(|key| row(slot, key))).collect(), None),
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        note_read(self.table(), |stats| stats.stretch_start_rows += start.len() as u64);
         let mut tapped = std::mem::take(&mut self.pending);
         tapped.events.retain(|event| from <= event.hour && event.hour <= last);
         tapped.read.retain(|&(hour, _)| from <= hour && hour <= last);
@@ -807,6 +825,7 @@ impl TableReader {
             from,
             to: last,
             start,
+            start_live,
             events,
             inserted: self.lives.inserted.clone(),
             deleted: self.lives.deleted.clone(),

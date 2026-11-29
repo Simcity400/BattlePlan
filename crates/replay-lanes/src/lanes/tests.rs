@@ -586,7 +586,12 @@ fn a_history_of_some_keys_is_those_keys_history() {
     }
     let held = recording.run(0).unwrap();
     let (first, last) = (held.first_hour, held.last_hour());
-    let three = checked(&recording, 0, TableId::Countries, &[tag], Keys::These(&[3]), first, last);
+    let (three, selected) = replay_recording::cells::count_reads(|| checked(&recording, 0, TableId::Countries, &[tag], Keys::These(&[3]), first, last));
+    let (_, all) = replay_recording::cells::count_reads(|| checked(&recording, 0, TableId::Countries, &[tag], Keys::All, first, last));
+    let selected = &selected[&TableId::Countries];
+    let all = &all[&TableId::Countries];
+    assert!(selected.stretch_start_rows <= selected.stretches);
+    assert!(selected.stretch_start_rows < all.stretch_start_rows);
     let text = three.texts.iter().position(|text| &**text == b"three").unwrap() as u32;
     let runs = three.runs(tag).unwrap();
     assert_eq!(runs.len(), 1);
