@@ -22,8 +22,8 @@ use viewer_world::scene_faults::{Point, Probe};
 #[derive(serde::Deserialize)]
 pub(crate) struct Input {
     replay: PathBuf,
-    game: PathBuf,
-    user: PathBuf,
+    pub(crate) game: PathBuf,
+    pub(crate) user: PathBuf,
     cache: PathBuf,
     output: PathBuf,
     pub(crate) branch: replay_data::BranchId,

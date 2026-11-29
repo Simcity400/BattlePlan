@@ -325,6 +325,12 @@ struct HeldClock {
     at: Instant,
 }
 
+struct HeldView {
+    path: PathBuf,
+    revision: String,
+    clock: HeldClock,
+}
+
 #[derive(Debug, Default)]
 struct MapPresented {
     last: Option<(replay_data::BranchId, i32, Option<String>)>,
@@ -727,8 +733,7 @@ pub struct Viewer {
     camera_manual: bool,
     settled_poses: bool,
     settled_capture: bool,
-    held_view: Option<(PathBuf, HeldClock)>,
-    held_clock: Option<HeldClock>,
+    held_view: Option<HeldView>,
     zoom: Motion,
     camera_mode: CameraMode,
     free_overlays: bool,
@@ -1320,7 +1325,6 @@ impl Viewer {
             settled_capture: false,
             settled_poses: false,
             held_view: None,
-            held_clock: None,
             zoom: Motion::default(),
             camera_mode: if options.walk.is_some() {
                 CameraMode::Walk
@@ -1974,6 +1978,7 @@ impl Viewer {
         self.playhead = None;
         self.seek_owed = false;
         self.embedded_seek_picture = None;
+        self.held_view = None;
         self.opened = None;
         self.playing = false;
         self.export_closed("its recording closed");
@@ -3065,17 +3070,18 @@ impl Viewer {
                 Ok(canonical) => path = canonical,
                 Err(error) => {
                     self.embedded_seek_picture = None;
+                    self.held_view = None;
                     self.error = Some(format!("{}: {error}", path.display()));
                     return;
                 }
             }
         }
-        let same_reload = self.held_view.as_ref().is_some_and(|(held, _)| held == &path)
-            && self.options.replay.as_ref() == Some(&path)
-            && expected_revision.is_some()
-            && self.revision == expected_revision;
+        let same_reload = self.held_view.as_ref().is_some_and(|held| {
+            held.path == path && expected_revision.as_deref() == Some(held.revision.as_str())
+        });
         if !same_reload {
             self.embedded_seek_picture = None;
+            self.held_view = None;
         }
         if self.embedded.is_some() {
             if self.loading.is_some() {
@@ -3284,10 +3290,6 @@ impl Viewer {
     }
 
     fn begin_open(&mut self, loading: mpsc::Receiver<Result<LoadedReplay, String>>) {
-        let held_clock = self.held_view.take()
-            .filter(|(path, _)| self.options.replay.as_ref() == Some(path))
-            .map(|(_, clock)| clock);
-        let held = held_clock.is_some();
         self.loading = Some(loading);
         self.opened = Some(Instant::now());
         self.combat.close();
@@ -3323,8 +3325,7 @@ impl Viewer {
         }
         self.map_error = None;
         self.playing = false;
-        self.held_clock = held_clock;
-        if held {
+        if self.held_view.is_some() {
             self.walk.forget_figure();
         } else {
             self.camera = self.options.camera;
@@ -3471,7 +3472,7 @@ impl Viewer {
                     fraction: f64::from(document.hour_fraction),
                 });
                 self.clock_anchor = None;
-                if let Some(held) = self.held_clock.take()
+                if let Some(held) = self.held_view.take().map(|held| held.clock)
                     && let Some(head) = held.playhead
                     && let Some((_, last)) = document.playback.range(head.branch)
                 {

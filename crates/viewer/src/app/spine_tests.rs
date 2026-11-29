@@ -290,7 +290,7 @@ fn a_visual_reload_carries_a_playing_seek_until_its_replacement_draws() {
     viewer.loading = None;
     viewer.awaiting_folders = false;
     viewer.shown_whole = false;
-    let held = viewer.held_clock.take().expect("the replacement keeps the paused clock");
+    let held = viewer.held_view.take().expect("the replacement keeps the paused clock").clock;
     viewer.playhead = held.playhead;
     viewer.clock_anchor = held.anchor;
     viewer.playing = held.playing;

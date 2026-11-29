@@ -1,5 +1,5 @@
 use job_priority::SpawnCarried as _;
-use super::{Capture, HeldClock, Playhead, SeekPicture, Viewer, VisualStale, seek_open_target};
+use super::{Capture, HeldClock, HeldView, Playhead, SeekPicture, Viewer, VisualStale, seek_open_target};
 use eframe::{egui, wgpu};
 use replay_data::rows::TableId;
 use replay_frame::frame::TableView;
@@ -524,24 +524,25 @@ impl Viewer {
             self.options.branch = Some(branch);
             self.options.hour = Some(hour);
         }
-        let clock = HeldClock {
-            playhead: self.playhead,
-            playing: self.playing,
-            anchor: self.clock_anchor,
-            at: self.last_step,
-        };
-        self.held_view = Some((
-            source
-                .path()
-                .canonicalize()
-                .unwrap_or_else(|_| source.path().to_path_buf()),
-            clock,
-        ));
+        let path = source.path().canonicalize().unwrap_or_else(|_| source.path().to_path_buf());
+        let revision = source.key().revision.clone();
+        if self.options.replay.as_ref() == Some(&path) && self.revision.as_ref() == Some(&revision) {
+            self.held_view = Some(HeldView {
+                path,
+                revision: revision.clone(),
+                clock: HeldClock {
+                    playhead: self.playhead,
+                    playing: self.playing,
+                    anchor: self.clock_anchor,
+                    at: self.last_step,
+                },
+            });
+        }
         self.playing = false;
         self.open(
             source.path().to_path_buf(),
             ctx,
-            Some(source.key().revision.clone()),
+            Some(revision),
             self.installed_open_id,
         );
         self.source = Some(source);
@@ -733,7 +734,7 @@ impl Viewer {
             return true;
         }
         let same_recording = self.document.as_ref().is_some_and(|document| seek.matches(&document.source_path, self.revision.as_deref()))
-            || (self.loading.is_some() && self.options.replay.as_ref().is_some_and(|path| seek.matches(path, self.expected_revision.as_deref())));
+            || self.held_view.as_ref().is_some_and(|held| seek.matches(&held.path, Some(&held.revision)));
         if let Some((target, held)) = self.embedded_seek_picture.as_mut().and_then(|picture| picture.resume.as_mut())
             .filter(|(target, held)| same_recording && target.branch == seek.branch && same_clock(held))
         {

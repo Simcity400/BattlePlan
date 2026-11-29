@@ -5,6 +5,128 @@ use viewer_gpu::camera::Placement;
 use viewer_runtime::test_support::TEST_HANG_GUARD;
 use viewer_world::scene_faults::Point;
 
+#[test]
+// quarantine: #1779 requires a verified replay, matching content, and a render device
+#[ignore = "requires BATTLEPLAN_SCENE_FAILURE_INPUT"]
+fn a_failed_visual_reload_retries_the_same_recordings_seek_once() -> std::io::Result<()> {
+    use dashboard_core::protocol::{MapPlayback, NativeEvent, replay_revision};
+    use std::sync::mpsc;
+
+    fn poll_loader(viewer: &mut Viewer, ctx: &egui::Context, repaint: &mpsc::Receiver<()>) {
+        assert!(viewer.loading.is_some(), "the background loader started");
+        while viewer.loading.is_some() {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| viewer.poll(ui.ctx()));
+            output.textures_delta.clear();
+            if viewer.loading.is_some() {
+                repaint.recv_timeout(TEST_HANG_GUARD).expect("the background loader answered");
+            }
+        }
+    }
+
+    let fixture = Fixture::load("reload-retry")?;
+    let path = fixture.document.source_path.clone();
+    let revision = replay_revision(&path)?;
+    let missing_content = fixture.output.join("incomplete-game");
+    std::fs::create_dir(&missing_content)?;
+    std::fs::File::create(missing_content.join("hoi4.exe"))?;
+    let different_path = fixture.output.join("different.battleplan");
+    std::fs::File::create(&different_path)?;
+    let different_path = different_path.canonicalize()?;
+    let config = Config { game_dir: fixture.input.game.clone(), user_dir: fixture.input.user.clone(), ..Config::default() };
+    let service = dashboard::Service::new(Arc::new(|_| true))?;
+    service.configure_content(&config, false)?;
+    let source = service.open_map(&path, Some(&revision)).map_err(std::io::Error::other)?;
+    let target = Playhead { branch: fixture.input.branch, hour: fixture.input.hour, fraction: 0.25 };
+    let last = fixture.document.playback.range(target.branch).unwrap().1;
+    assert!(target.hour < last, "the fixture needs room to resume playback");
+    let resume = Playhead { fraction: 0.5, ..target };
+    let viewport = [256, 144];
+    let camera = fixture.request(viewport).camera.placement();
+    let ctx = egui::Context::default();
+    let (wake, repaint) = mpsc::sync_channel(1);
+    ctx.set_request_repaint_callback(move |_| { let _ = wake.try_send(()); });
+
+    for retry in [&different_path, &path] {
+        let mut viewer = Viewer::create(
+            Config { game_dir: missing_content.clone(), ..config.clone() },
+            Options { branch: Some(target.branch), hour: Some(target.hour), replay: Some(path.clone()), camera: Some(camera), ..Options::default() },
+            None, Arc::new(Mutex::new(None)), None,
+            Some((fixture.state.device.clone(), fixture.state.queue.clone())),
+        );
+        viewer.harness_service = Some(Arc::clone(&service));
+        viewer.muted = true;
+        viewer.revision = Some(revision.clone());
+        viewer.anchor_playback(target, false, 1.0, true, None, viewer.last_step, last);
+        viewer.embedded_seek_picture = Some(SeekPicture {
+            target,
+            id: Some(9),
+            resume: Some((resume, MapPlayback {
+                playing: true, seek_sequence: 1, fraction: resume.fraction, hours_per_second: 1.0, composed_at: 0.0,
+                clock_id: "reload retry".into(),
+            })),
+            since: viewer.last_step,
+            expired: false,
+        });
+        viewer.reload_campaign_map(Arc::clone(&source), &ctx);
+        poll_loader(&mut viewer, &ctx, &repaint);
+        assert!(viewer.error.is_some() && viewer.document.is_none(), "the background load failed");
+        assert!(viewer.embedded_seek_picture.is_some(), "the failure leaves the seek pending");
+
+        viewer.config = config.clone();
+        viewer.open(retry.clone(), &ctx, Some(revision.clone()), None);
+        if retry == &different_path {
+            assert!(viewer.embedded_seek_picture.is_none(), "a different recording drops the seek");
+            poll_loader(&mut viewer, &ctx, &repaint);
+            continue;
+        }
+        assert_eq!(viewer.embedded_seek_picture.as_ref().and_then(|seek| seek.id), Some(9), "the same recording keeps its seek");
+        poll_loader(&mut viewer, &ctx, &repaint);
+        assert!(viewer.error.is_none(), "{:?}", viewer.error);
+        assert_eq!(viewer.playhead, Some(target));
+        assert!(!viewer.embedded_seek_drawn(true), "loading the recording has yet to draw the sought picture");
+        while !viewer.embedded_seek_drawn(viewer.drew_frame) {
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(256., 144.))),
+                ..Default::default()
+            }, |ui| {
+                viewer.follow_shown_maps(ui.ctx(), None);
+                if viewer.scene.is_some() {
+                    let mut document = viewer.document.take().unwrap();
+                    viewer.window_frame(ui, Some(&fixture.state), &mut document);
+                    viewer.document = Some(document);
+                }
+            });
+            output.textures_delta.clear();
+            assert!(viewer.error.is_none() && viewer.scene_error.is_none() && viewer.map_error.is_none(),
+                "{:?} {:?} {:?}", viewer.error, viewer.scene_error, viewer.map_error);
+            if !viewer.embedded_seek_drawn(viewer.drew_frame) {
+                repaint.recv_timeout(TEST_HANG_GUARD).expect("the replacement map requested a repaint");
+            }
+        }
+
+        // SAFETY: the desktop window is a valid parent for the test's hidden child window.
+        let parent = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow() } as usize;
+        let (window, _inputs) = crate::host::create_window(parent)?;
+        let (_commands, command_rx) = mpsc::channel();
+        let (events, event_rx) = mpsc::channel();
+        viewer.embedded = Some(crate::embedded::Parent::new(
+            window.clone(), command_rx, Arc::new(move |event| { let _ = events.send(event); }), Arc::clone(&service),
+        ).attach(&ctx)?);
+        viewer.report_embedded(&ctx, viewer.drew_frame);
+        viewer.report_embedded(&ctx, viewer.drew_frame);
+        assert_eq!(viewer.clock_anchor, Some((resume, true, 1.0)));
+        assert!(viewer.embedded_seek_picture.is_none());
+        drop(viewer.embedded.take());
+        window.destroy();
+        let acknowledgements: Vec<_> = event_rx.into_iter().filter_map(|event| match event {
+            NativeEvent::State { answered_seek: Some(id), drawn, .. } => drawn.map(|drawn| (id, drawn.hour)),
+            _ => None,
+        }).collect();
+        assert_eq!(acknowledgements, [(9, target.hour)]);
+    }
+    Ok(())
+}
+
 pub(super) fn target(fixture: &Fixture) -> dashboard_core::protocol::DashboardMapView {
     let bounds = dashboard_core::protocol::ViewBounds {
         x: 0,
