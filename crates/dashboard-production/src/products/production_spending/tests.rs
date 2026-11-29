@@ -1,10 +1,53 @@
 use super::{
-    Amount, Context, Design, Domain, ProductionSpendingScope, ProductionSpendingUnknown as Why, RepairRead, Row, Span, SpanRead, StockVariantName,
-    breakdown::{IndexedSpan, SpendingIndex},
+    Amount, Context, Design, Domain, ProductionSpendingParams, ProductionSpendingScope, ProductionSpendingUnknown as Why, RepairRead, RocketRead, Row, Span, SpanRead, StockVariantName,
+    breakdown::{IndexedSpan, SpendingIndex, load_point},
 };
 use dashboard_base::products::breakdown::{BreakdownAmount, BreakdownState};
 use replay_data::rows::OutputPurpose;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use replay_recording::columnar_frames::Recording;
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, sync::Arc};
+
+pub(crate) fn assert_missing_dockyard_prefix(recording: &Recording, span: Span, hour: i32) {
+    let params = ProductionSpendingParams {
+        branch_id: "1".into(), country: dashboard_base::products::Country::Slot(7), hour, from_hour: None,
+        scope: ProductionSpendingScope::DockyardPurposes, include_refits: true,
+    };
+    let reads = std::cell::RefCell::new(Vec::new());
+    let reply = load_point(recording, &params, |scoped| {
+        reads.borrow_mut().push(scoped);
+        let read = prefix_index_span(recording, span, scoped)?;
+        Ok(Arc::new(SpendingIndex {
+            from: span.first, to: span.last, country_label: "GER".into(), unknown: Vec::new(), unresolved: Vec::new(),
+            spans: vec![IndexedSpan::new(read, HashMap::new(), Vec::new())], rocket_source: None, warnings: Vec::new(),
+        }))
+    }).unwrap();
+    assert_eq!(reads.into_inner(), [true, false]);
+    assert_eq!(reply.through, hour + 2);
+    assert_eq!(reply.breakdown.total.state, BreakdownState::NotRecorded);
+    let new = reply.breakdown.parts.iter().find(|part| part.key == "new").unwrap();
+    assert_eq!(new.state, BreakdownState::NotRecorded);
+    assert_eq!(new.amount, None);
+
+    let params = ProductionSpendingParams { hour: span.last, scope: ProductionSpendingScope::AirPurposes, ..params };
+    let cutoff = span.last - 2;
+    let split = [Span { last: cutoff, ..span }, Span { first: cutoff + 1, breaks: true, ..span }];
+    let error = load_point(recording, &params, |scoped| {
+        let spans = split.iter().map(|&span| prefix_index_span(recording, span, scoped).map(|read| IndexedSpan::new(read, HashMap::new(), Vec::new()))).collect::<std::io::Result<_>>()?;
+        Ok(Arc::new(SpendingIndex {
+            from: span.first, to: span.last, country_label: "GER".into(), unknown: Vec::new(), unresolved: Vec::new(),
+            spans, rocket_source: None, warnings: Vec::new(),
+        }))
+    }).unwrap_err();
+    assert!(error.to_string().contains("Derived totals start at the fourth hour"));
+}
+
+fn prefix_index_span(recording: &Recording, span: Span, scoped: bool) -> std::io::Result<SpanRead> {
+    let mut read = SpanRead::read(recording, span, false, RocketRead::Skip, scoped)?;
+    if scoped {
+        read.point_metadata(recording, false)?;
+    }
+    Ok(read)
+}
 
 fn span(first: i32, last: i32, breaks: bool) -> Span {
     Span { run: 0, first, last, id: 7, breaks }
@@ -49,7 +92,7 @@ fn a_design_is_zero_without_a_row_and_rocket_and_the_total_sum_their_parts_or_sa
         (20, 29, Amount::Unknown(Why::LostOutput)),
     ]);
     assert_eq!(read.amounts(&(false, 99, Some(OutputPurpose::New.raw())), |row| row.spent)[0], (0, 9, Amount::Known(0)));
-    assert_eq!(read.rocket_total(), vec![
+    assert_eq!(read.rocket_total(None), vec![
         (0, 7, Amount::Known(0)),
         (8, 15, Amount::Known(40_000)),
         (16, 19, Amount::Known(42_000)),
@@ -57,7 +100,7 @@ fn a_design_is_zero_without_a_row_and_rocket_and_the_total_sum_their_parts_or_sa
         (25, 29, Amount::Known(42_000)),
     ]);
     assert_eq!(read.equipment(false), vec![(0, 9, Amount::Known(90_000)), (10, 14, Amount::Unknown(Why::NotRecorded)), (15, 29, Amount::Unknown(Why::SpendingUnavailable))]);
-    let total = super::zip(&read.equipment(true), &read.rocket_total(), |a, b| a.plus(*b));
+    let total = super::zip(&read.equipment(true), &read.rocket_total(None), |a, b| a.plus(*b));
     assert_eq!(total[0], (0, 7, Amount::Known(100_000)));
     assert_eq!(total.last(), Some(&(25, 29, Amount::Known(192_000))));
 }
