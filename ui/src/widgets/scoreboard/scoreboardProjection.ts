@@ -24,9 +24,9 @@ import {
   type CountryIdentitySnapshot,
   type IdentityBoundary,
 } from '../../families/table/identityCell.ts';
-import type { TableCell, TableColumnSpec, TableModel, TableProjection, TableRow } from '../../families/table/model.ts';
+import type { TableCell, TableColumnSpec, TableFillPlayback, TableModel, TableProjection, TableRow } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { encodeTableSettings, OFFERED, TABLE_SETTINGS_KEY, tableSettingsOf } from '../../families/table/settings.ts';
+import { behindBarsEnabled, encodeTableSettings, OFFERED, TABLE_SETTINGS_KEY, tableSettingsOf } from '../../families/table/settings.ts';
 import {
   notRecorded,
   partialValue,
@@ -61,6 +61,7 @@ export interface ScoreboardProjectionOptions {
   readonly unobserved?: HourRanges;
   readonly top: number | null;
   readonly rankMarkers: boolean;
+  readonly playBars?: boolean;
 }
 
 const columnFormatCache = new WeakMap<ScoreboardColumn, ValueFormat>();
@@ -169,6 +170,7 @@ function buildScoreboardRow(
   partials: readonly (FollowedAnswer | undefined)[],
   formats: readonly ValueFormat[],
   boundary: IdentityBoundary,
+  playBars: boolean,
 ): TableRow {
   const { key, displayTag, wireName } = entry;
   const countryCell = identityCellAt(readView, 'country', displayTag, hour, 'panel', boundary);
@@ -179,15 +181,14 @@ function buildScoreboardRow(
     const column = shown[i]!;
     const format = formats[i]!;
     let value: Value<NumericScalar>;
+    let barScaleUnproven = false;
     if (!column.available || !column.family) {
       value = notRecorded(column.reason ?? 'Unavailable');
     } else {
       const partialAns = partials[i];
-      let isPartialCell = false;
-      if (partialAns) {
-        const mark = valueFromNamedAnswer(partialAns, wireName);
-        if (mark.kind === 'known' && mark.value !== 0 && mark.value !== 0n) isPartialCell = true;
-      }
+      const mark = partialAns || (playBars && column.partial) ? valueFromNamedAnswer(partialAns, wireName) : undefined;
+      const isPartialCell = mark?.kind === 'known' && mark.value !== 0 && mark.value !== 0n;
+      barScaleUnproven = playBars && mark !== undefined && mark.kind !== 'known' && mark.kind !== 'zero';
       const base = valueFromNamedAnswer(answers[i], wireName);
       value = base;
       if (isPartialCell && (base.kind === 'known' || base.kind === 'zero')) {
@@ -195,9 +196,11 @@ function buildScoreboardRow(
         hasPartial = true;
       }
     }
-    cells[column.key] = countryColor !== undefined
-      ? { value, format, country: displayTag, countryColor }
-      : { value, format, country: displayTag };
+    cells[column.key] = {
+      value, format, country: displayTag,
+      ...(countryColor !== undefined ? { countryColor } : {}),
+      ...(barScaleUnproven ? { barScaleUnproven } : {}),
+    };
   }
   const name = nameOf(countryCell, displayTag);
   return hasPartial
@@ -218,7 +221,8 @@ function sameRow(before: TableRow, after: TableRow): boolean {
   for (const key in after.cells) {
     const a = before.cells[key];
     const b = after.cells[key]!;
-    if (!a || a.country !== b.country || a.art !== b.art || a.artKey !== b.artKey || a.countryColor !== b.countryColor || !sameValue(a.value, b.value)) return false;
+    if (!a || a.country !== b.country || a.art !== b.art || a.artKey !== b.artKey || a.countryColor !== b.countryColor
+      || a.barScaleUnproven !== b.barScaleUnproven || !sameValue(a.value, b.value)) return false;
   }
   return true;
 }
@@ -248,9 +252,24 @@ function sameRankedEntries(
   return seen.size === entries.length;
 }
 
+function scoreboardFillPlayback(readView: BoundedReadView, options: ScoreboardProjectionOptions, rows: readonly TableRow[],
+  hour: number, until: number, branch?: string): TableFillPlayback {
+  const holders = rows.map(row => {
+    const tag = row.cells.country?.country;
+    return [row.key, tag === undefined ? undefined : readView.who('country', tag, hour).countryHolderKey] as const;
+  });
+  return {
+    columns: [],
+    behindColumns: options.shown.map(column => column.key),
+    structure: holders.every(([, holder]) => holder !== undefined) ? { fields: [branch, Object.fromEntries(holders)] } : null,
+    until,
+  };
+}
+
 export const scoreboardProjection: TableProjection<ScoreboardProjectionOptions> = registerFamilyProjection({
   kind: 'scoreboard',
   family: 'table',
+  playback: options => options.playBars === true,
   nextChange(readView, options) {
     const hour = readView.hour;
     return Math.min(
@@ -278,9 +297,10 @@ export const scoreboardProjection: TableProjection<ScoreboardProjectionOptions> 
         return { columns, rows: [], hour: reply.hour, rowTimeBoundaries: false, empty: 'Group membership is unavailable at this time.', emptyKind: 'unavailable', rank: true, rankMarkers: options.rankMarkers, warnings: reply.warnings };
       }
       const formats = options.shown.map(columnFormat);
+      const boundary = newIdentityBoundary();
       const rows: TableRow[] = reply.rows.map(row => {
         const key = countryKey(row.country);
-        const countryCell = identityCellAt(readView, 'country', row.tag, reply.hour);
+        const countryCell = identityCellAt(readView, 'country', row.tag, reply.hour, 'panel', boundary);
         const cells: Record<string, TableCell> = { country: countryCell };
         const countryColor = countryCell.countryColor;
         let hasPartial = false;
@@ -312,6 +332,7 @@ export const scoreboardProjection: TableProjection<ScoreboardProjectionOptions> 
         rowTimeBoundaries: false,
         rank: true,
         rankMarkers: options.rankMarkers,
+        ...(options.playBars ? { fillPlayback: scoreboardFillPlayback(readView, options, rows, reply.hour, boundary.next, reply.branchId) } : {}),
         warnings: reply.warnings,
         ...(!rows.length ? { empty: 'No countries available for this selection.', emptyKind: 'unavailable' } : {}),
       };
@@ -383,7 +404,7 @@ export const scoreboardProjection: TableProjection<ScoreboardProjectionOptions> 
           const boundary = newIdentityBoundary();
           for (const idx of touchedIndices) {
             const prevRow = prevInc.model.rows[idx]!;
-            const built = buildScoreboardRow(prevInc.entries[idx]!, readView, hour, options.shown, nextAnswers, nextPartials, prevInc.formats, boundary);
+            const built = buildScoreboardRow(prevInc.entries[idx]!, readView, hour, options.shown, nextAnswers, nextPartials, prevInc.formats, boundary, options.playBars === true);
             if (sameRow(prevRow, built)) continue;
             if (!nextRows) nextRows = prevInc.model.rows.slice();
             nextRows[idx] = built;
@@ -452,7 +473,7 @@ export const scoreboardProjection: TableProjection<ScoreboardProjectionOptions> 
     const boundary = newIdentityBoundary();
     const rows = new Array<TableRow>(activeEntries.length);
     for (let i = 0; i < activeEntries.length; i++) {
-      const built = buildScoreboardRow(activeEntries[i]!, readView, hour, options.shown, answers, partials, formats, boundary);
+      const built = buildScoreboardRow(activeEntries[i]!, readView, hour, options.shown, answers, partials, formats, boundary, options.playBars === true);
       const before = held?.get(built.key);
       rows[i] = before && sameRow(before, built) ? before : built;
     }
@@ -463,6 +484,7 @@ export const scoreboardProjection: TableProjection<ScoreboardProjectionOptions> 
       rowTimeBoundaries: false,
       rank: true,
       rankMarkers: options.rankMarkers,
+      ...(options.playBars ? { fillPlayback: scoreboardFillPlayback(readView, options, rows, hour, boundary.next) } : {}),
       ...(!rows.length ? { empty: 'No countries available for this selection.', emptyKind: 'unavailable' } : {}),
     };
     if (activeEntries.length > 0) {
@@ -699,6 +721,7 @@ export const scoreboardDeclaration: TableWidgetDeclaration<ScoreboardProjectionO
       unobserved: top == null ? ctx.countries.unobserved : [],
       top,
       rankMarkers: ctx.options.rankMarkers === true,
+      playBars: behindBarsEnabled(ctx.settings, shown.map(column => column.key)),
     };
   },
   unavailable: ctx => {

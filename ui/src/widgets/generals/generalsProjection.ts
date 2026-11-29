@@ -7,8 +7,8 @@ import type { ArtHandle, BoundedReadView } from '../../families/plan.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
 import type { DeclaredCountryFilter, TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import { resolveIdentity, type CellArt } from '../../families/table/identityCell.ts';
-import { declareTableProjection, type DeclarativeColumnSpec, type TableCellIconItem, type TableProjection, type TooltipExtraRow } from '../../families/table/model.ts';
-import { TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { behindBarPlayback, declareTableProjection, type DeclarativeColumnSpec, type TableCellIconItem, type TableProjection, type TooltipExtraRow } from '../../families/table/model.ts';
+import { behindBarsEnabled, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, notApplicable, notRecorded, partialValue, textValue, zeroValue, type Value } from '../../families/value.ts';
 import type { LeaderKinds, LeaderSelection, SpriteFrame, UnitLeadersReply } from '../../generated/dashboard';
 import { COLUMNS, LEADERS_OPTION, TABLE_BASE } from './definition.ts';
@@ -17,7 +17,10 @@ import { leaderRows, portraitArt, traitDateText, validateLeaders, withheldLeader
 export interface GeneralsOptions {
   readonly filter: DeclaredCountryFilter;
   readonly kind: LeaderKinds;
+  readonly playBars?: boolean;
 }
+
+const BAR_COLUMNS = ['won', 'lost', 'fought', 'unresolved'];
 
 interface GeneralRow {
   readonly leader: LeaderRow;
@@ -146,6 +149,7 @@ function traitRows(row: LeaderRow): TooltipExtraRow[] {
 export const generalsProjection: TableProjection<GeneralsOptions> = declareTableProjection<UnitLeadersReply, GeneralRow, GeneralsOptions>({
   kind: 'generals',
   validate: validateLeaders,
+  playback: options => options.playBars === true,
   nextChange: (readView, options) => nextChangeAfter(options.filter.bounds, readView.hour),
   columns: generalsColumns,
   rowHeightMode: 'media',
@@ -190,6 +194,11 @@ export const generalsProjection: TableProjection<GeneralsOptions> = declareTable
     const count = new Set(withheld.map(row => row.reference)).size;
     return {
       rows,
+      ...(options.playBars && !state && shown.every(leader => leader.role.owner !== null) ? {
+        fillPlayback: behindBarPlayback(BAR_COLUMNS, [Object.fromEntries(shown.map(leader => [
+          leader.key, [leader.role, leader.row.name, owners.get(leader.role.owner!)?.value],
+        ]))], nextChangeAfter(options.filter.bounds, hour)),
+      } : {}),
       ...(state ? {
         titleSummary: `${count} not shown`,
         titleSummaryPartial: `${count} ${count === 1 ? 'leader' : 'leaders'} of these countries can’t be shown; Details lists why.\n${state.detail}`,
@@ -204,7 +213,7 @@ export const generalsProjection: TableProjection<GeneralsOptions> = declareTable
 });
 for (const choice of LEADERS_OPTION.choices) registerFamilyProjection(generalsProjection, choice.value);
 
-const optionsCache = new WeakMap<DeclaredCountryFilter, Map<LeaderKinds, GeneralsOptions>>();
+const optionsCache = new WeakMap<DeclaredCountryFilter, Map<string, GeneralsOptions>>();
 const kindOf = (value: unknown): LeaderKinds => (value === 'navy' ? 'navy' : 'land');
 
 export const generalsDeclaration: TableWidgetDeclaration<GeneralsOptions> = {
@@ -241,10 +250,12 @@ export const generalsDeclaration: TableWidgetDeclaration<GeneralsOptions> = {
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
   projectionOptions: ctx => {
     const kind = kindOf(ctx.options.leaders);
+    const playBars = behindBarsEnabled(ctx.settings, BAR_COLUMNS);
+    const key = `${kind}:${playBars}`;
     let byKind = optionsCache.get(ctx.countries.filter);
     if (!byKind) optionsCache.set(ctx.countries.filter, byKind = new Map());
-    let held = byKind.get(kind);
-    if (!held) byKind.set(kind, held = { filter: ctx.countries.filter, kind });
+    let held = byKind.get(key);
+    if (!held) byKind.set(key, held = { filter: ctx.countries.filter, kind, playBars });
     return held;
   },
   jumpToDate: true,

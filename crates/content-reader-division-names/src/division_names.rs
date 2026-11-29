@@ -47,19 +47,21 @@ impl Table {
 pub struct Database {
     groups: BTreeMap<Vec<u8>, (Table, Group)>,
     refused: BTreeSet<Vec<u8>>,
+    railway_only: BTreeMap<Vec<u8>, Vec<u8>>,
 }
 
 fn fold(key: &[u8]) -> Vec<u8> {
     key.to_ascii_lowercase()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unresolved {
     NoGroup,
     EmptyKey,
     GroupAbsent,
     NotArmy(Table),
     GroupRefused,
+    RailwayGunNamesUnavailable(Vec<u8>),
     UnassignedOrder,
     NoFallback,
     NotText,
@@ -84,6 +86,9 @@ impl std::fmt::Display for Unresolved {
             ),
             Self::GroupRefused => {
                 f.write_str("a name file that declares or could declare its name group was refused")
+            }
+            Self::RailwayGunNamesUnavailable(key) => {
+                write!(f, "Name group {}: railway_gun name groups are unsupported", key.escape_ascii())
             }
             Self::UnassignedOrder => f.write_str(
                 "its ordered name is not yet assigned (order 0 asks the simulation's allocator)",
@@ -138,7 +143,7 @@ impl Database {
         let key = fold(group_key);
         if key.is_empty() {
             return Err(
-                if self.refused.contains(&key) || self.groups.contains_key(&key) {
+                if self.refused.contains(&key) || self.groups.contains_key(&key) || self.railway_only.contains_key(&key) {
                     Unresolved::EmptyKey
                 } else {
                     Unresolved::NoGroup
@@ -147,6 +152,9 @@ impl Database {
         }
         if self.refused.contains(&key) {
             return Err(Unresolved::GroupRefused);
+        }
+        if self.railway_only.contains_key(&key) {
+            return Err(Unresolved::RailwayGunNamesUnavailable(group_key.to_vec()));
         }
         let group = match (self.groups.get(&key), table) {
             (None, _) => return Err(Unresolved::GroupAbsent),
@@ -189,8 +197,14 @@ impl Database {
     fn declare(&mut self, key: &[u8], table: Table, definition: Group) {
         let group = match self.groups.entry(fold(key)) {
             Entry::Occupied(entry) => &mut entry.into_mut().1,
-            Entry::Vacant(_) if table == Table::RailwayGun => return,
-            Entry::Vacant(entry) => &mut entry.insert((table, Group::default())).1,
+            Entry::Vacant(entry) if table == Table::RailwayGun => {
+                self.railway_only.entry(entry.into_key()).or_insert_with(|| key.to_vec());
+                return;
+            }
+            Entry::Vacant(entry) => {
+                self.railway_only.remove(entry.key());
+                &mut entry.insert((table, Group::default())).1
+            }
         };
         group.ordered.extend(definition.ordered);
         group.unordered.extend(definition.unordered);
@@ -527,6 +541,12 @@ fn read_name_directories(
             )
         }));
     }
+    warnings.extend(database.railway_only.values().map(|key| {
+        (
+            crate::DiagnosticKind::Refused,
+            Unresolved::RailwayGunNamesUnavailable(key.clone()).to_string(),
+        )
+    }));
     Ok((
         database,
         warnings,

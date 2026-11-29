@@ -25,8 +25,10 @@ import { registerFamilyProjection } from './registry.ts';
 import { timelineLane, type FamilyTimelineBinding } from './timeline/laneView.ts';
 import { timelineModel } from './timeline/helpers.ts';
 import { productionLinesProjection } from '../widgets/production-lines/productionLinesProjection.ts';
+import { scoreboardProjection } from '../widgets/scoreboard/scoreboardProjection.ts';
 import { tableLane, type FamilyTableBinding } from './table/laneView.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
+import { scoreEnd, scoreStart, scoreboardMotionOptions, scoreboardMotionPanel, scoreboardMotionSettings } from './table/scoreMotion.fixture.ts';
 import { knownValue } from './value.ts';
 import { flowLane, type FamilyFlowBinding } from './flow/laneView.ts';
 import { flowIdentitySnapshot, flowReply } from './flow/motion.fixture.ts';
@@ -47,7 +49,7 @@ const theme: FamilyTheme = {
 };
 
 function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 150], family: 'bars' | 'heat-lanes' | 'heat-matrix' | 'meters' | 'timeline' | 'flow' | 'breakdown' | 'table' | 'time-chart' = 'bars',
-  config: BreakdownViewMode | { dedicated?: boolean; cold?: boolean; width?: number; scrollTop?: number } = 'parts') {
+  config: BreakdownViewMode | { dedicated?: boolean; cold?: boolean; width?: number; scrollTop?: number; behind?: boolean } = 'parts') {
   const table = typeof config === 'string' ? undefined : config;
   const breakdown = typeof config === 'string' ? config : 'parts';
   let now = 1000;
@@ -80,13 +82,17 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
   const width = table?.width ?? 481;
   const binding = { kind, view: 'main', options: {}, sources: { main: 1 }, scrollTop: 0, width, height: 235, theme };
   if (family === 'flow') lane.payloads({ type: 'payloads', put: [[1, flowIdentitySnapshot('flow-pixels')]] });
+  if (table?.behind) lane.payloads({ type: 'payloads', put: [[2, flowIdentitySnapshot('scoreboard-pixels')]] });
   lane.mount(1, [1], family, family === 'timeline'
     ? { ...binding, family, expanded: {}, pauseFlush: 0, selectedKey: null, focusedKey: null } satisfies FamilyTimelineBinding
     : family === 'heat-matrix'
       ? { ...binding, family, scrollLeft: 0 } satisfies FamilyHeatMatrixBinding
       : family === 'table'
-        ? { ...binding, family, view: 'default', scrollLeft: 80, scrollTop: table?.scrollTop ?? 0, settings: productionMotionSettings(),
-          options: { country: 'GER', playEfficiency: !table?.cold } } satisfies FamilyTableBinding
+        ? { ...binding, family, view: 'default', scrollLeft: table?.behind ? 0 : 80, scrollTop: table?.scrollTop ?? 0,
+          settings: table?.behind ? scoreboardMotionSettings() : productionMotionSettings(),
+          options: table?.behind ? scoreboardMotionOptions(!table.cold) : { country: 'GER', playEfficiency: !table?.cold },
+          ...(table?.behind ? { revisions: { identitySnapshot: 2 } } : {}),
+        } satisfies FamilyTableBinding
       : family === 'meters'
         ? { ...binding, family } satisfies FamilyMeterBinding
       : family === 'flow'
@@ -110,6 +116,11 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
   if (table?.dedicated) lane.setCanvas(1, canvas, true);
   else layout();
   const tableReadings = () => {
+    if (table?.behind) {
+      lane.receive('panels', scoreboardMotionPanel(1, 100, seek, 9, scoreStart));
+      lane.receive('panels', scoreboardMotionPanel(1, 101, seek, 9, scoreEnd));
+      return;
+    }
     lane.receive('panels', productionMotionPanel(1, 100, seek, 9));
     lane.receive('follow', productionMotionReading(100, seek, 9, [20, 60], true));
     lane.receive('panels', datedPanel(1, 101, undefined, seek, 9));
@@ -559,12 +570,12 @@ async function checkTimelinePixels() {
 (window as unknown as { checkMeterSettledPixels: typeof checkMeterSettledPixels }).checkMeterSettledPixels = checkMeterSettledPixels;
 (window as unknown as { checkTimelinePixels: typeof checkTimelinePixels }).checkTimelinePixels = checkTimelinePixels;
 
-async function checkTablePixels() {
+async function checkTablePixels(behind = false) {
   const results = [];
   for (const dpr of [1, 1.25, 1.5, 2]) {
     for (const dedicated of [false, true]) {
-      const table = { dedicated, width: dedicated ? 540 : 481, scrollTop: dedicated ? 12 : 0 };
-      const kind = productionLinesProjection.kind;
+      const table = { dedicated, width: dedicated ? 540 : 481, scrollTop: dedicated ? 12 : 0, behind };
+      const kind = behind ? scoreboardProjection.kind : productionLinesProjection.kind;
       const played = rig(kind, dpr, undefined, 'table', table);
       const coldFirst = rig(kind, dpr, undefined, 'table', { ...table, cold: true });
       const coldLast = rig(kind, dpr, undefined, 'table', { ...table, cold: true });

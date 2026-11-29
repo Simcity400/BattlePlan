@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createBoundedReadView } from '../../families/boundedView.ts';
+import { datedIdentity } from '../../families/identity/dated.fixture.ts';
 import { knownValue, notRecorded, partialValue, zeroValue } from '../../families/value.ts';
 import type { DivisionEquipmentReply, EquipmentTemplate, EquipmentType } from '../../generated/dashboard';
 import { equipmentTemplateProjection, equipmentTypeProjection } from './divisionEquipmentProjection.ts';
@@ -94,4 +95,30 @@ test('a type row keeps its holdings when its designs were not read; its tooltip 
   assert.deepEqual(infantry!.cells.held!.value, knownValue(265141));
   const tip = typeof infantry!.tooltipExtra === 'function' ? infantry!.tooltipExtra() : infantry!.tooltipExtra;
   assert.deepEqual(tip?.find(row => row.label === 'Designs')?.value, notRecorded(unread));
+});
+
+const equipmentIdentity = datedIdentity({ GER: [
+  { from: 40, name: 'Germany', holderKey: 'old holder' },
+  { from: 49, name: 'Germany', holderKey: 'new holder' },
+  { from: 50, name: 'Germany' },
+] });
+
+test('equipment bars cut when a type or template is shown for a different dated holder', () => {
+  for (const projection of [equipmentTypeProjection, equipmentTemplateProjection]) {
+    const proof = (hour: number) => projection.project(createBoundedReadView({
+      hour, identity: equipmentIdentity, panels: new Map([['main', reply({ poolHour: hour })]]),
+    }), { playBars: true }).fillPlayback?.structure;
+    assert.ok(proof(48));
+    assert.ok(proof(49));
+    assert.notDeepEqual(proof(48), proof(49));
+    assert.equal(proof(50) ?? null, null);
+  }
+});
+
+test('incomplete division comparisons hold needs and shortfalls while independent holdings and division counts remain eligible', () => {
+  const view = createBoundedReadView({
+    hour: 48, identity: equipmentIdentity, panels: new Map([['main', reply({ unknownDivisions: 2 })]]),
+  });
+  assert.deepEqual(equipmentTypeProjection.project(view, { playBars: true }).fillPlayback?.behindColumns, ['held']);
+  assert.deepEqual(equipmentTemplateProjection.project(view, { playBars: true }).fillPlayback?.behindColumns, ['divisions']);
 });

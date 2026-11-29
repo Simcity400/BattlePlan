@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createBoundedReadView } from '../../families/boundedView.ts';
-import { resolveTableRows } from '../../families/table/model.ts';
+import { datedIdentity } from '../../families/identity/dated.fixture.ts';
+import { hasCompleteBarMaximum, resolveTableRows } from '../../families/table/model.ts';
+import { tableDefaults } from '../../families/table/settings.ts';
 import { battalionCount, priorityLabel, templateRows, validateDivisionTemplates } from './divisionTemplateData.ts';
 import { divisionTemplateProjection } from './divisionTemplateProjection.ts';
 import type { DivisionTemplatesReply, TemplateEntry } from '../../generated/dashboard';
@@ -12,6 +14,30 @@ const entry = (template: string, extra: Partial<TemplateEntry> = {}): TemplateEn
   trainingDays: 90, settingsMissing: null, ...extra });
 const reply = (templates: TemplateEntry[]): DivisionTemplatesReply => validateDivisionTemplates({ tag: 'GER', countFor: 'owner',
   templates, fieldedMissing: null, warnings: [] });
+
+test('missing Fielded counts leave the recorded Base combat width eligible for playback', () => {
+  const raw = { ...reply([entry('1', { fielded: null }), entry('2', { fielded: null })]), fieldedMissing: 'Fielded counts unavailable' };
+  const model = divisionTemplateProjection.project(createBoundedReadView({
+    hour: 50, panels: new Map([['main', raw]]),
+    identity: datedIdentity({ GER: [{ from: 0, name: 'Germany', holderKey: 'holder' }] }),
+  }), { countryName: 'Germany', canOpenDesigner: false, playBars: true });
+  assert.deepEqual(model.fillPlayback?.behindColumns, ['width']);
+});
+
+test('an unread combat width in a collapsed obsolete template holds the column', () => {
+  const columns = [
+    entry('1'),
+    entry('2', { obsolete: true, baseWidthRaw: null }),
+  ];
+  for (const missing of [true, false]) {
+    const model = divisionTemplateProjection.project(createBoundedReadView({
+      hour: 50, panels: new Map([['main', reply(missing ? columns : [columns[0]!, { ...columns[1]!, baseWidthRaw: '2000000' }])]]),
+    }), { countryName: 'Germany', canOpenDesigner: false });
+    const rows = resolveTableRows(model, tableDefaults(model.columns, { density: 'normal', sort: { column: 'width', direction: 'descending' } }));
+    assert.deepEqual(rows.map(row => row.key), ['1', 'obsolete']);
+    assert.equal(hasCompleteBarMaximum(rows, 'width'), !missing);
+  }
+});
 
 test('obsolete templates gather in one closed group after the current roster, in roster order', () => {
   const rows = templateRows(reply([entry('1'), entry('2', { obsolete: true, obsoleteHour: 59_000_000 }), entry('3'), entry('4', { obsolete: true })]));

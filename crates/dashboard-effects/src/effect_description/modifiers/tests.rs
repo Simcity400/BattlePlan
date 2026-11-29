@@ -1076,6 +1076,60 @@ fn dynamic_scope_values_and_rounded_duration_share_the_evaluator() {
 }
 
 #[test]
+fn dynamic_description_refuses_unverified_added_and_hidden_modifiers() {
+    game::enter();
+    let fixture = fixture();
+    let mut names = content_reader_script::key_names::KeyNames::default();
+    names.effects.modifiers.insert(b"attack".to_vec());
+    for gap in [None, Some("synthetic registry gap".into())] {
+        names.effects.modifiers_gap = gap;
+        let mut dynamic = content_reader_politics::dynamic_modifiers::Database::default();
+        let modifiers = content_reader_politics::dynamic_modifiers::parse(
+            b"SYN_DYNAMIC={attack=1 added_modifier={added_modifier={extra_rate=var:rate}}
+                hidden_modifier={hidden_rate=var:rate}}",
+            &names,
+        )
+        .unwrap();
+        dynamic.definitions.extend(modifiers.into_iter().map(|entry| (entry.name.clone(), entry)));
+        let description = fixture.render(
+            "fixture_grant_modifier={modifier=SYN_DYNAMIC}",
+            &mut fresh(),
+            Content { dynamic_modifiers: Some(&dynamic), ..Default::default() },
+        );
+        assert!(!description.text.contains("Attack"), "{}", description.text);
+        assert!(description.refusals.keys().any(|why| why.contains("extra_rate") && why.contains("hidden_rate")), "{:?}", description.refusals);
+    }
+}
+
+#[test]
+fn dynamic_literals_use_the_recorded_modifier_definitions_when_the_registry_has_a_gap() {
+    game::enter();
+    let fixture = fixture();
+    let mut names = content_reader_script::key_names::KeyNames::default();
+    names.effects.modifiers_gap = Some("synthetic registry gap".into());
+    for (source, missing) in [
+        (b"SYN_DYNAMIC={attack=1 added_modifier={defense=2}}".as_slice(), false),
+        (b"SYN_DYNAMIC={attack=1 hidden_modifier={unrecorded_rate=2}}".as_slice(), true),
+    ] {
+        let mut dynamic = content_reader_politics::dynamic_modifiers::Database::default();
+        let modifiers = content_reader_politics::dynamic_modifiers::parse(source, &names).unwrap();
+        dynamic.definitions.extend(modifiers.into_iter().map(|entry| (entry.name.clone(), entry)));
+        let description = fixture.render(
+            "fixture_grant_modifier={modifier=SYN_DYNAMIC}",
+            &mut fresh(),
+            Content { dynamic_modifiers: Some(&dynamic), ..Default::default() },
+        );
+        if missing {
+            assert!(!description.text.contains("Attack"), "{}", description.text);
+            assert!(description.refusals.keys().any(|why| why.contains("unrecorded_rate") && !why.contains("attack")), "{:?}", description.refusals);
+        } else {
+            assert!(description.refusals.is_empty(), "{:?}", description.refusals);
+            assert!(description.text.contains("Attack: \u{11}G+1.00\u{11}!"), "{}", description.text);
+        }
+    }
+}
+
+#[test]
 fn static_relation_and_province_descriptions_preserve_indentation() {
     game::enter();
     let fixture = fixture();

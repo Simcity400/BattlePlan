@@ -129,6 +129,20 @@ class CodeAlternatives(unittest.TestCase):
         self.assertEqual(sites.apply_code_alternatives(image, pins, reference, identity),
                          {16: "changed alternate code", 18: "changed"})
 
+    def test_short_reference_window_is_replaced_by_the_matching_alternate(self):
+        identity = bytes(range(32))
+        spec = {
+            "keys": [{"rva": 16, "name": "setter", "kind": "code", "index": 0}],
+            "functions": [{"start": 16, "len": 7, "tail": 9, "tail_mask": [], "tail_hash": 0}],
+            "code_alternatives": [{
+                "build": identity.hex(), "len": 40, "hash": 123, "sites": [[16, 0]],
+            }],
+        }
+        image = SimpleNamespace(img=bytes(200), matches=lambda *_: [120])
+        with patch.object(sites, "locate", return_value=([100], [], [], None)):
+            self.assertEqual(sites.report(image, spec, {16: 100}, False)[3], {16})
+            self.assertEqual(sites.report(image, spec, {16: 120}, False, identity)[3], set())
+
 
 class Declarations(unittest.TestCase):
     def test_each_site_takes_its_own_declaration_label_whatever_the_spacing(self):
