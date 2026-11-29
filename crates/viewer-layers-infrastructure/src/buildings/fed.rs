@@ -27,6 +27,11 @@ struct Installed {
     refusal: Option<String>,
 }
 
+struct PendingInstall {
+    install: Install,
+    revision: u64,
+}
+
 struct VisionCopy {
     state: (Option<u32>, bool, u64),
     refused: Option<String>,
@@ -67,15 +72,21 @@ enum Seeing {
     Seen { state: (Option<u32>, bool, u64), refused: Option<String>, whole: bool, bytes: Vec<(u32, Option<u8>)>, moved: Vec<u64> },
 }
 
+#[derive(Clone, Copy)]
+struct Request {
+    revision: u64,
+    policy: OrdersPolicy,
+}
+
 enum Job {
-    Reset { epoch: u64, revision: u64, hour: Option<Hour>, model: Option<Box<Buildings>>, mirrors: Box<Mirrors>, declared: Declared, seeing: Option<Seeing>, given: Option<(Choice, Arc<Vision>)>, scene: Option<SceneInputs> },
-    Frame { epoch: u64, revision: u64, stamp: Option<Hour>, declared: Option<Declared>, steps: Vec<Arc<Step>>, seeing: Option<Seeing>, given: Option<(Choice, Arc<Vision>)>, scene: Option<SceneInputs> },
+    Reset { epoch: u64, request: Request, hour: Option<Hour>, model: Option<Box<Buildings>>, mirrors: Box<Mirrors>, declared: Declared, seeing: Option<Seeing>, given: Option<(Choice, Arc<Vision>)>, scene: Option<SceneInputs> },
+    Frame { epoch: u64, request: Request, stamp: Option<Hour>, declared: Option<Declared>, steps: Vec<Arc<Step>>, seeing: Option<Seeing>, given: Option<(Choice, Arc<Vision>)>, scene: Option<SceneInputs> },
     Inspect(mpsc::Sender<Inspected>),
 }
 
 struct Made {
     epoch: u64,
-    revision: u64,
+    request: Request,
     stamp: Option<Hour>,
     answers: usize,
     covered: bool,
@@ -156,7 +167,7 @@ impl Work {
         self.model.make(bank, thresholds)
     }
 
-    fn made(&mut self, epoch: u64, revision: u64, stamp: Option<Hour>, answers: usize, covered: bool, result: io::Result<Option<Install>>) -> Made {
+    fn made(&mut self, epoch: u64, request: Request, stamp: Option<Hour>, answers: usize, covered: bool, result: io::Result<Option<Install>>) -> Made {
         let model = &mut self.model;
         let held = model.held() + self.mirrors.iter().map(Mirror::bytes).sum::<usize>();
         let (install, error) = match result {
@@ -165,7 +176,7 @@ impl Work {
         };
         Made {
             epoch,
-            revision,
+            request,
             stamp,
             answers,
             covered,
@@ -204,9 +215,9 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
                 }
                 continue;
             }
-            Job::Reset { epoch: of, revision: request, hour, model, mirrors, declared, seeing, given, scene } => {
+            Job::Reset { epoch: of, request, hour, model, mirrors, declared, seeing, given, scene } => {
                 epoch = of;
-                revision = request;
+                revision = request.revision;
                 let held = match (work.take(), model) {
                     (_, Some(model)) => Work { model, mirrors, vision: None, scene: None },
                     (Some(held), None) => Work { mirrors, ..held },
@@ -215,17 +226,17 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
                 let held = work.insert(held);
                 held.take(Some(declared), Vec::new(), seeing, given, scene);
                 let covered = revision == 0 || held.covers(hour);
-                let result = held.settle(true, covered);
-                held.made(epoch, revision, None, 1, covered, result)
+                let result = held.settle(true, !request.policy.may_lag() || covered);
+                held.made(epoch, request, None, 1, covered, result)
             }
             Job::Frame { epoch: of, .. } if of != epoch => continue,
-            Job::Frame { revision: request, stamp, declared, steps, seeing, given, scene, .. } => {
+            Job::Frame { request, stamp, declared, steps, seeing, given, scene, .. } => {
                 let Some(held) = &mut work else { continue };
                 held.take(declared, steps, seeing, given, scene);
                 let (mut stamp, mut answers, mut request) = (stamp, 1, request);
                 while let Ok(queued) = jobs.try_recv() {
                     match queued {
-                        Job::Frame { epoch: of, revision: asked, stamp: at, declared, steps, seeing, given, scene } if of == epoch => {
+                        Job::Frame { epoch: of, request: asked, stamp: at, declared, steps, seeing, given, scene } if of == epoch => {
                             held.take(declared, steps, seeing, given, scene);
                             (stamp, answers, request) = (at, answers + 1, asked);
                         }
@@ -236,19 +247,19 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
                         }
                     }
                 }
-                if revision != request {
+                if request.policy.may_lag() && revision != request.revision {
                     (held.model.cold, held.model.city_whole) = (true, true);
-                    revision = request;
                 }
+                revision = request.revision;
                 let covered = revision == 0 || held.covers(stamp.or_else(|| held.mirrors.get(TableId::Provinces).and_then(Mirror::head)));
-                let result = held.settle(false, covered);
-                if revision != 0 && held.model.refused.is_some() {
+                let result = held.settle(false, !request.policy.may_lag() || covered);
+                if request.policy.may_lag() && held.model.refused.is_some() {
                     (held.model.cold, held.model.city_whole) = (true, true);
                 }
-                held.made(epoch, revision, stamp, answers, covered, result)
+                held.made(epoch, request, stamp, answers, covered, result)
             }
         };
-        let notify = product.revision != 0;
+        let notify = product.request.policy.may_lag();
         if made.send(product).is_err() {
             return;
         }
@@ -269,6 +280,7 @@ pub struct BuildingsFed {
     schema: Option<[Vec<Kind>; READ.len()]>,
     revision: u64,
     shown_revision: Option<u64>,
+    shown_covered: bool,
     installed: Option<Installed>,
     jobs: Option<mpsc::Sender<Job>>,
     made: Option<landed::Receiver<Made>>,
@@ -282,7 +294,7 @@ pub struct BuildingsFed {
     seen_sent: Option<((Option<u32>, bool, u64), Option<String>)>,
     given: Option<(Choice, Arc<Vision>)>,
     scene: Option<SceneInputs>,
-    pending: Option<Install>,
+    pending: Option<PendingInstall>,
     cold_owed: bool,
     refused: Option<String>,
     error: Option<String>,
@@ -316,6 +328,7 @@ impl BuildingsFed {
             schema: None,
             revision: 0,
             shown_revision: None,
+            shown_covered: false,
             installed: None,
             jobs: None,
             made: None,
@@ -448,8 +461,18 @@ impl BuildingsFed {
 
     fn revise(&mut self) {
         self.revision += 1;
-        self.pending = None;
-        self.cold_owed = true;
+        if self.policy.may_lag() {
+            self.pending = None;
+            self.cold_owed = true;
+        }
+    }
+
+    fn tracks_request(&self) -> bool {
+        self.policy.may_lag() || self.lag_after_first_picture
+    }
+
+    fn request(&self) -> Request {
+        Request { revision: self.revision, policy: self.policy }
     }
 
     fn ready_for_request(&self) -> bool {
@@ -458,7 +481,7 @@ impl BuildingsFed {
 
     fn send_frame(&mut self, declared: Option<Declared>, steps: Vec<Arc<Step>>, seeing: Option<Seeing>, given: Option<(Choice, Arc<Vision>)>, scene: Option<SceneInputs>) {
         let stamp = self.products.applied_hour();
-        self.send(Job::Frame { epoch: self.epoch, revision: self.revision, stamp, declared, steps, seeing, given, scene });
+        self.send(Job::Frame { epoch: self.epoch, request: self.request(), stamp, declared, steps, seeing, given, scene });
     }
 
     fn withdraw(&mut self, gpu: &mut Gpu<'_>) {
@@ -481,7 +504,7 @@ impl BuildingsFed {
     }
 
     fn install_pending(&mut self, install: impl FnOnce(Install) -> io::Result<()>) -> io::Result<()> {
-        let (product, continues) = self.pending.take().expect("a product is pending");
+        let PendingInstall { install: (product, continues), revision } = self.pending.take().expect("a product is pending");
         let hour = product.hour;
         let may_lag = self.policy.may_lag();
         let continues = if may_lag { continues && !self.cold_owed } else { continues && !std::mem::take(&mut self.cold_owed) };
@@ -489,8 +512,8 @@ impl BuildingsFed {
         if may_lag {
             self.cold_owed = false;
         }
-        if may_lag || self.lag_after_first_picture {
-            self.installed = Some(Installed { revision: self.revision, hour: Some(hour), verified: self.products.shown(), refusal: None });
+        if self.tracks_request() {
+            self.installed = Some(Installed { revision, hour: Some(hour), verified: self.products.shown(), refusal: None });
         }
         Ok(())
     }
@@ -513,9 +536,9 @@ impl BuildingsFed {
                 };
                 if made.epoch == self.epoch {
                     self.owed -= made.answers;
-                    if made.covered {
+                    if made.covered || !made.request.policy.may_lag() {
                         self.products.receive(made.stamp, made);
-                    } else if made.revision == self.revision && let Some(error) = &made.error {
+                    } else if made.request.revision == self.revision && let Some(error) = &made.error {
                         self.error.get_or_insert_with(|| error.clone());
                     }
                 }
@@ -525,19 +548,20 @@ impl BuildingsFed {
         self.products.take(|made| due.push(made.into_inner()));
         for made in due {
             if self.policy.may_lag() {
-                if made.revision != self.revision {
+                if made.request.revision != self.revision {
                     continue;
                 }
-                self.shown_revision = Some(made.revision);
                 if made.refused.is_some() {
                     self.pending = None;
                     self.cold_owed = true;
                 }
             }
+            self.shown_revision = Some(made.request.revision);
+            self.shown_covered = made.covered;
             if let Some((product, continues)) = made.install {
                 if made.scene == self.scene {
-                    if let Some((_, held)) = self.pending.replace((product, continues)) {
-                        self.cold_owed |= !held;
+                    if let Some(held) = self.pending.replace(PendingInstall { install: (product, continues), revision: made.request.revision }) {
+                        self.cold_owed |= !held.install.1;
                     }
                 } else {
                     self.cold_owed |= !continues;
@@ -577,7 +601,7 @@ impl Layer for BuildingsFed {
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
         let result = self.spec.inputs(view, inputs);
-        if self.policy.may_lag() {
+        if self.tracks_request() {
             let same_schema = self.schema.as_ref().is_some_and(|held| held.iter().zip(READ).all(|(held, table)| held.as_slice() == inputs.schema_for(table)));
             if !same_schema {
                 self.schema = Some(READ.map(|table| inputs.schema_for(table).to_vec()));
@@ -587,7 +611,8 @@ impl Layer for BuildingsFed {
                 self.view = Some(view.clone());
                 self.declared_new = true;
             }
-        } else {
+        }
+        if !self.policy.may_lag() {
             self.declared_new = true;
         }
         self.declared = Some(Declared { columns: self.spec.columns, fog: self.spec.fog });
@@ -595,7 +620,7 @@ impl Layer for BuildingsFed {
     }
 
     fn views(&mut self, store: &Store) -> io::Result<()> {
-        if self.policy.may_lag() || self.lag_after_first_picture {
+        if self.tracks_request() {
             self.entry = Some(Arc::clone(store.handle().entry()));
             self.wake = Some(store.handle().progress_notifier());
         }
@@ -630,19 +655,19 @@ impl Layer for BuildingsFed {
         let declared = self.declared_now();
         self.declared_new = false;
         self.epoch += 1;
-        if self.policy.may_lag() {
+        if self.tracks_request() {
             self.seek = self.entry.as_ref().map(|entry| entry.playhead().epoch());
             self.revise();
         }
         self.owed = 0;
         self.products.compose(mirrors.get(TableId::Provinces).and_then(Mirror::head));
         self.waiting.clear();
-        if let Some((_, continues)) = self.pending.take() {
-            self.cold_owed |= !continues;
+        if let Some(held) = self.pending.take() {
+            self.cold_owed |= !held.install.1;
         }
         self.error = None;
         let scene = self.scene;
-        self.send(Job::Reset { epoch: self.epoch, revision: self.revision, hour: self.products.through(), model, mirrors: copies, declared, seeing, given, scene });
+        self.send(Job::Reset { epoch: self.epoch, request: self.request(), hour: self.products.through(), model, mirrors: copies, declared, seeing, given, scene });
         self.exchange(!self.policy.may_lag())
     }
 
@@ -676,10 +701,10 @@ impl Layer for BuildingsFed {
         }
         let declared = std::mem::take(&mut self.declared_new).then(|| self.declared_now());
         let vision = self.seen_sent.as_ref().map(|(state, refused)| (*state, refused.is_some()));
-        let before = self.policy.may_lag().then(|| self.given.clone()).flatten();
+        let before = self.tracks_request().then(|| self.given.clone()).flatten();
         let seeing = self.seeing(upstream);
         let given = self.take_given();
-        if self.policy.may_lag() && (
+        if self.tracks_request() && (
             vision != self.seen_sent.as_ref().map(|(state, refused)| (*state, refused.is_some()))
             || given.as_ref().is_some_and(|(choice, vision)| {
                 before.as_ref().is_none_or(|(old, prior)| (old, prior.ours(), prior.fog()) != (choice, vision.ours(), vision.fog()))
@@ -706,7 +731,7 @@ impl Layer for BuildingsFed {
         match gpu.content.products.display_binding() {
             Ok(bank) if self.scene != Some((bank, thresholds)) => {
                 self.scene = Some((bank, thresholds));
-                if may_lag {
+                if self.tracks_request() {
                     self.revise();
                 }
                 self.send_frame(None, Vec::new(), None, None, self.scene);
@@ -785,7 +810,7 @@ impl Layer for BuildingsFed {
 
     fn made_at(&self, head: Hour) -> bool {
         !self.policy.may_lag() || (self.current_seek() && self.published() == Published::Current
-            && (self.declared_now().columns.is_none() || (self.owed == 0 && self.products.through() == Some(head))))
+            && (self.declared_now().columns.is_none() || (self.owed == 0 && self.shown_covered && self.products.through() == Some(head))))
     }
 
     fn rows_reach(&self, head: Hour, mirrors: &Mirrors) -> bool {
@@ -800,17 +825,18 @@ impl Layer for BuildingsFed {
         self.policy.may_lag()
     }
 
-    fn first_picture_shown(&mut self, view: &View) -> bool {
+    fn first_picture_shown(&mut self, _view: &View) -> bool {
         if !std::mem::take(&mut self.lag_after_first_picture) {
             return false;
         }
         self.policy = OrdersPolicy::MayLag;
-        self.view = Some(view.clone());
-        self.schema = self.entry.as_ref().map(|entry| {
-            let inputs = Inputs::new(entry.kinds(), self.name());
-            READ.map(|table| inputs.schema_for(table).to_vec())
-        });
-        true
+        if self.pending.as_ref().is_some_and(|pending| pending.revision != self.revision) {
+            self.pending = None;
+        }
+        !self.current_seek() || (self.declared_now().columns.is_some()
+            && self.pending.is_none()
+            && self.installed.as_ref().is_none_or(|held| held.revision != self.revision)
+            && !(self.refused.is_some() && self.ready_for_request()))
     }
 
     fn scope(&mut self, sight: &Sight<'_>) -> Option<Scope> {
@@ -840,7 +866,7 @@ mod tests {
 
     fn answer(layer: &mut BuildingsFed, stamp: Option<Hour>, revision: u64) {
         let mut work = Work { model: Box::new(layer.spec.fresh()), mirrors: Box::default(), vision: None, scene: None };
-        let made = work.made(layer.epoch, revision, stamp, 1, true, Ok(None));
+        let made = work.made(layer.epoch, Request { revision, ..layer.request() }, stamp, 1, true, Ok(None));
         land(layer, made);
     }
 
@@ -927,7 +953,7 @@ mod tests {
                 work.take(Some(layer.declared_now()), Vec::new(), None, Some((Choice::default(), Arc::new(Vision::sharing(1, [])))), None);
                 layer.products.applied_through(10);
                 let complete = work.settle(true, true);
-                land(layer, work.made(layer.epoch, layer.revision, Some(10), 1, true, complete));
+                land(layer, work.made(layer.epoch, layer.request(), Some(10), 1, true, complete));
                 if installed {
                     install(layer);
                 }
@@ -935,7 +961,7 @@ mod tests {
                 let (send, queued) = mpsc::channel();
                 layer.jobs = Some(send);
                 layer.send_frame(None, Vec::new(), None, None, None);
-                assert!(matches!(queued.try_recv(), Ok(Job::Frame { stamp: Some(11), revision: 0, .. })));
+                assert!(matches!(queued.try_recv(), Ok(Job::Frame { stamp: Some(11), request: Request { policy: OrdersPolicy::Bounded, .. }, .. })));
             }
             assert_eq!(readiness(&bounded), (Published::At(10), true, true, installed, false));
             assert_eq!(readiness(&campaign), readiness(&bounded), "hour 11 is still in flight");
@@ -948,11 +974,65 @@ mod tests {
             }
             assert_eq!(readiness(&bounded), (Published::Current, true, true, true, false));
             assert_eq!(readiness(&campaign), readiness(&bounded), "hour 11 kept the earlier installation");
-            assert!(campaign.first_picture_shown(&View::default()));
+            assert!(!campaign.first_picture_shown(&View::default()));
             assert!(campaign.lags_while_playing());
             assert!(!campaign.made_at(10));
-            assert!(!campaign.uploaded());
+            assert!(campaign.made_at(11));
         }
+    }
+
+    #[test]
+    fn the_frame_after_first_presentation_keeps_buildings_during_a_held_reply() {
+        let mut layer = BuildingsFed::for_first_picture(Buildings::new(super::super::tests::catalogue()), OrdersPolicy::MayLag);
+        let view = View::default();
+        declare(&mut layer, &view, &replay_recording::schema::schema().unwrap());
+        let mut work = Work {
+            model: Box::new(layer.spec.fresh()),
+            mirrors: mirrors_at(10, |_| Some(10)),
+            vision: None,
+            scene: Some(([0; 32], None)),
+        };
+        layer.scene = work.scene;
+        work.take(Some(layer.declared_now()), Vec::new(), None, Some((Choice::default(), Arc::new(Vision::sharing(1, [])))), None);
+        layer.declared_new = false;
+        layer.products.applied_through(10);
+        let complete = work.settle(true, true);
+        let revision = layer.revision;
+        let made = work.made(layer.epoch, layer.request(), Some(10), 1, true, complete);
+        land(&mut layer, made);
+        layer.install_pending(|(product, _)| {
+            assert_eq!(product.hour, 10);
+            Ok(())
+        }).unwrap();
+
+        let (jobs, queued) = mpsc::channel();
+        let (reply, receive) = landed::channel();
+        layer.jobs = Some(jobs);
+        layer.made = Some(receive);
+        layer.products.applied_through(11);
+        layer.send_frame(None, Vec::new(), None, None, None);
+        let request = match queued.try_recv().unwrap() {
+            Job::Frame { stamp: Some(11), request, .. } => request,
+            _ => panic!("the held worker must have a job for hour 11"),
+        };
+
+        if layer.first_picture_shown(&view) {
+            layer.compose(&work.mirrors).unwrap();
+        }
+        layer.settle(&work.mirrors, Settling::step()).unwrap();
+        assert!(layer.ready_for_request(), "the unchanged request must keep the installed picture drawable");
+        assert_eq!(layer.installed_hour(), Some(10));
+        assert_eq!(layer.revision, revision);
+        assert!(matches!(queued.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(layer.uploaded());
+        assert_eq!(layer.installed_hour(), Some(10));
+        assert!(!layer.made_at(11), "the held worker cannot certify hour 11 for a stopped picture");
+
+        assert!(!work.covers(Some(11)));
+        reply.send(work.made(layer.epoch, request, Some(11), 1, false, Ok(None))).ok().unwrap();
+        layer.exchange(false).unwrap();
+        assert_eq!(layer.published(), Published::Current);
+        assert!(!layer.made_at(11), "the bounded reply has not verified the rows for hour 11");
     }
 
     #[test]
@@ -1024,7 +1104,7 @@ mod tests {
         let (send, receive) = landed::channel();
         layer.made = Some(receive);
         layer.owed = 1;
-        let made = worker.made(layer.epoch, 0, Some(10), 1, true, Ok(None));
+        let made = worker.made(layer.epoch, layer.request(), Some(10), 1, true, Ok(None));
         let reply = send.clone();
         layer.before_wait = Some(Box::new(move || { reply.send(made).ok().unwrap(); }));
         assert_eq!(layer.published(), Published::At(8));
@@ -1064,7 +1144,7 @@ mod tests {
         work.take(Some(layer.declared_now()), Vec::new(), None, Some((Choice::default(), Arc::new(Vision::sharing(1, [])))), None);
         let covered = work.covers(Some(2));
         let mixed = work.settle(true, covered);
-        let made = work.made(layer.epoch, layer.revision, Some(2), 1, covered, mixed);
+        let made = work.made(layer.epoch, layer.request(), Some(2), 1, covered, mixed);
         land(&mut layer, made);
         assert!(!layer.made_at(2));
         assert!(layer.pending.is_none());
@@ -1072,7 +1152,7 @@ mod tests {
         work.mirrors = mirrors_at(2, |_| Some(2));
         let covered = work.covers(Some(2));
         let complete = work.settle(true, covered);
-        let made = work.made(layer.epoch, layer.revision, Some(2), 1, covered, complete);
+        let made = work.made(layer.epoch, layer.request(), Some(2), 1, covered, complete);
         land(&mut layer, made);
         assert!(layer.made_at(2) && !layer.uploaded());
         layer.install_pending(|(empty, continues)| {
@@ -1082,7 +1162,10 @@ mod tests {
         }).unwrap();
         assert!(layer.uploaded());
 
-        layer.pending = Some((work.model.wired.clone().expect("the complete worker product"), true));
+        layer.pending = Some(PendingInstall {
+            install: (work.model.wired.clone().expect("the complete worker product"), true),
+            revision: layer.revision,
+        });
         layer.install_pending(|(_, continues)| {
             assert!(continues, "the first full installation consumed the animation reset");
             Ok(())

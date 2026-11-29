@@ -2751,7 +2751,7 @@ impl Viewer {
             return;
         }
         self.shown_whole = true;
-        if let Some(side) = &mut self.playhead_map {
+        if let Some(side) = &self.playhead_map {
             side.first_picture_shown();
         }
         if self.uses_map_seed() && let Some(frame) = playback.release_bootstrap_frame() {

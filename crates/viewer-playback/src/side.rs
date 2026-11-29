@@ -122,7 +122,6 @@ pub struct SideThread {
     sight: Option<Arc<crate::document::Content>>,
     views: views::Views,
     buildings: Option<viewer_layers_infrastructure::buildings::Placement>,
-    lagging_buildings: bool,
     products: Products,
     installs: Vec<Box<dyn Installs>>,
     install_failure: Option<String>,
@@ -165,7 +164,7 @@ impl SideThread {
                 advance(&shared);
             }
         })?;
-        Ok(Self { shared, entry, sight, views, buildings, lagging_buildings, products, installs, install_failure: None, doing, composed, thread: Some(thread), retirements, refused: None })
+        Ok(Self { shared, entry, sight, views, buildings, products, installs, install_failure: None, doing, composed, thread: Some(thread), retirements, refused: None })
     }
 
     pub fn ask(&self, view: View, at: Head, overlay: Option<overlay::Ask>, combat: Option<viewer_combat::Asking>) {
@@ -359,12 +358,11 @@ impl SideThread {
     }
 
     pub fn has_lagging_buildings(&self) -> bool {
-        self.lagging_buildings
+        self.products.lagging_buildings
     }
 
-    pub fn first_picture_shown(&mut self) {
+    pub fn first_picture_shown(&self) {
         if self.shared.orders_policy.may_lag() {
-            self.lagging_buildings = self.has_campaign_buildings();
             self.shared.first_picture_shown.store(true, Ordering::Release);
             self.shared.signal.notify_all();
         }
@@ -372,7 +370,7 @@ impl SideThread {
 
     pub fn buildings_view_matches(&self, asked: &View) -> bool {
         !self.has_lagging_buildings()
-            || self.products.lagging_buildings && self.products.on_screen.is_some_and(|on| on.epoch == self.entry.playhead().epoch())
+            || self.products.on_screen.is_some_and(|on| on.epoch == self.entry.playhead().epoch())
                 && self.same_buildings_request(&self.products.view, asked)
     }
 

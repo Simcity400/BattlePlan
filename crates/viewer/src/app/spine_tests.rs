@@ -285,16 +285,7 @@ fn a_recorded_country_change_withholds_the_previous_campaign_texture() {
 #[test]
 fn a_waiting_overlay_never_repaints_a_campaign_texture_for_another_request() {
     use crate::playhead_host::OrdersPolicy;
-    use viewer_buildings::map_buildings::{CityTerrain, Defines, MapBuildingAssets};
-    use viewer_layers_infrastructure::buildings::{Buildings, BuildingsFed, Catalogue};
-
-    struct EmptyMap(MapBuildingAssets);
-
-    impl Catalogue for EmptyMap {
-        fn assets(&self) -> &MapBuildingAssets { &self.0 }
-        fn city(&self) -> CityTerrain<'_> { CityTerrain { width: 0, height: 0, spawn_city: &[] } }
-        fn sprawl_cutoff(&self) -> f32 { 200.0 }
-    }
+    use viewer_layers_infrastructure::buildings::BuildingsFed;
 
     for dashboard in [false, true] {
         let policy = if dashboard { OrdersPolicy::Bounded } else { OrdersPolicy::MayLag };
@@ -302,9 +293,7 @@ fn a_waiting_overlay_never_repaints_a_campaign_texture_for_another_request() {
             store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
         });
         let entry = open(units, hourly_steps()).unwrap();
-        let defines = Defines { shrink_distance: 180.0, destroyed: 6_000_000, recovered: 8_000_000, damaged: 80_000, max_levels: 10, popup_speed: 5.0 };
-        let assets = MapBuildingAssets::stub(&Default::default(), defines, vec![], vec![], vec![], None);
-        let layer = BuildingsFed::with_policy(Buildings::new(Arc::new(EmptyMap(assets))), policy);
+        let layer = BuildingsFed::with_policy(empty_buildings(), policy);
         let mut side = MapSide::with_orders_policy(entry, vec![
             Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
             Box::new(layer),
@@ -343,6 +332,59 @@ fn a_waiting_overlay_never_repaints_a_campaign_texture_for_another_request() {
         viewer.follow_branch();
         assert_eq!(viewer.kept_map_texture(generation), changed, "the retained target can still contain the prior branch");
     }
+}
+
+fn empty_buildings() -> viewer_layers_infrastructure::buildings::Buildings {
+    use viewer_buildings::map_buildings::{CityTerrain, Defines, MapBuildingAssets};
+    use viewer_layers_infrastructure::buildings::{Buildings, Catalogue};
+
+    struct EmptyMap(MapBuildingAssets);
+
+    impl Catalogue for EmptyMap {
+        fn assets(&self) -> &MapBuildingAssets { &self.0 }
+        fn city(&self) -> CityTerrain<'_> { CityTerrain { width: 0, height: 0, spawn_city: &[] } }
+        fn sprawl_cutoff(&self) -> f32 { 200.0 }
+    }
+
+    let defines = Defines { shrink_distance: 180.0, destroyed: 6_000_000, recovered: 8_000_000, damaged: 80_000, max_levels: 10, popup_speed: 5.0 };
+    let assets = MapBuildingAssets::stub(&Default::default(), defines, vec![], vec![], vec![], None);
+    Buildings::new(Arc::new(EmptyMap(assets)))
+}
+
+#[test]
+fn a_pending_embedded_seek_is_acknowledged_on_the_first_picture() {
+    use crate::playhead_host::{Head, OrdersPolicy};
+    use viewer_layers_infrastructure::buildings::BuildingsFed;
+
+    let units = record("first campaign picture after a seek", LAST as u32 + 1, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let entry = open(units, hourly_steps()).unwrap();
+    let mut view = View::default();
+    (view.graphics.buildings, view.graphics.city_sprawl) = (false, false);
+    let mut side = MapSide::with_orders_policy(entry, vec![
+        Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
+        Box::new(BuildingsFed::for_first_picture(empty_buildings(), OrdersPolicy::MayLag)),
+    ], view.clone(), OrdersPolicy::MayLag).unwrap();
+    side.set_branch(BRANCH);
+    let mut viewer = viewer(side, 4);
+    viewer.graphics = view.graphics;
+    viewer.embedded_seek_picture = Some(super::SeekPicture {
+        target: at(4), id: Some(9), resume: None, since: viewer.last_step, expired: false,
+    });
+    map(&mut viewer).anchor(4, false, 0.0, true);
+    shown(map(&mut viewer), 4);
+    whole_at(&mut viewer, 4);
+    assert!(!viewer.embedded_seek_drawn(false));
+
+    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    assert!(viewer.finish_first_picture(&mut playback, false, true));
+    drawn(&mut viewer);
+    viewer.drawn_at = Some(1.0);
+    assert!(viewer.embedded_seek_drawn(true), "reporting this draw must acknowledge the pending seek");
+
+    map(&mut viewer).ask(view, Head::Still(4), None, None);
+    map(&mut viewer).wait_window(|side| side.has_lagging_buildings()).unwrap();
 }
 
 fn viewer(side: MapSide, hour: Hour) -> Viewer {
