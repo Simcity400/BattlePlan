@@ -3,11 +3,17 @@ import type { HourRanges } from '../../families/holders.ts';
 import { stripBinCoverage, type StripState } from './activityStrip.ts';
 
 function child(parent: HTMLElement, index: number, tag: 'span' | 'i'): HTMLElement {
-  return (parent.children.item(index) as HTMLElement | null) ?? parent.appendChild(parent.ownerDocument.createElement(tag));
+  const element = (parent.children.item(index) as HTMLElement | null) ?? parent.appendChild(parent.ownerDocument.createElement(tag));
+  if (element.hidden) element.hidden = false;
+  return element;
 }
 
-function trim(parent: HTMLElement, length: number) {
-  while (parent.children.length > length) parent.lastElementChild!.remove();
+function hideUnused(parent: HTMLElement, length: number) {
+  for (let index = length; index < parent.children.length; index++) {
+    const element = parent.children.item(index) as HTMLElement;
+    if (element.hidden) break;
+    element.hidden = true;
+  }
 }
 
 export function createActivityPicture(host: HTMLDivElement) {
@@ -67,9 +73,9 @@ export function createActivityPicture(host: HTMLDivElement) {
         if (segment.className !== className) segment.className = className;
         if (segment.style.height !== height) segment.style.height = height;
       }
-      trim(bar, segments);
+      hideUnused(bar, segments);
     }
-    trim(bars, strip.binCount);
+    hideUnused(bars, strip.binCount);
 
     const windowWidth = String(Math.max(6, Math.min(18, Math.round((3 / Math.max(1, strip.binCount)) * 100))));
     if (window.style.getPropertyValue('--efs-window-width') !== windowWidth) window.style.setProperty('--efs-window-width', windowWidth);
@@ -83,8 +89,10 @@ export function createActivityPicture(host: HTMLDivElement) {
       const position = String(frac);
       if (tick.className !== className) tick.className = className;
       if (tick.style.getPropertyValue('--efs-tick-position') !== position) tick.style.setProperty('--efs-tick-position', position);
-      if (tick.textContent !== label) tick.textContent = label;
+      const text = tick.firstChild as Text | null;
+      if (!text) tick.append(label);
+      else if (text.data !== label) text.data = label;
     }
-    trim(axis, tickCount);
+    hideUnused(axis, tickCount);
   };
 }
