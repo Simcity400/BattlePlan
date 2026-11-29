@@ -121,6 +121,21 @@ fn a_seek_while_catching_up_leaves_the_rows_driven_at_the_stepped_hour() {
 }
 
 #[test]
+fn a_second_stepped_request_reuses_the_cached_window_after_a_seek_epoch_changes() {
+    let composes = Arc::new(Mutex::new(0));
+    let mut side = side("stepped cache after seek", Box::new(Sum::new(&composes)));
+    side.ask(View::default(), Head::Stepped(6), None, None);
+    let made = side.stepped_window(6).expect("the first stepped window").side().last_frame().made;
+
+    let before = side.entry().playhead().epoch();
+    side.entry().playhead().seek(2);
+    assert_ne!(side.entry().playhead().epoch(), before);
+    side.ask(View::default(), Head::Stepped(6), None, None);
+    let window = side.stepped_window(6).expect("the second stepped window");
+    assert_eq!(window.side().last_frame().made, made, "the cache can still serve the earlier seek");
+}
+
+#[test]
 fn a_stepped_frames_window_is_the_picture_of_exactly_its_hour() {
     let composes = Arc::new(Mutex::new(0));
     let mut side = side("stepped picture", Box::new(Sum::new(&composes)));

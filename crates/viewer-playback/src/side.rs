@@ -1,5 +1,5 @@
 use crate::{map_open::{Combat, MapSide}, overlay};
-use viewer_layer_core::playhead_host::{Doing, Entry, Frame, Head, LayerParts, OnScreen, Overlaying, Waited, lock, views};
+use viewer_layer_core::playhead_host::{Doing, Entry, Frame, Head, LayerParts, OnScreen, Overlaying, Waited, lock, views, whole_picture_drawn};
 use viewer_layer_core::layers::{Gpu, Installs, Retirement, View, drawn_layer as drawn};
 use replay_data::Hour;
 use std::{
@@ -67,7 +67,7 @@ impl Ready {
     }
 
     fn answers(&self, hour: Hour, ask: &Ask) -> bool {
-        self.hour == hour
+        whole_picture_drawn(true, Some(self.hour), hour..=hour)
             && self.view == ask.view
             && self.combat == ask.combat.as_ref().map(viewer_combat::Asking::key)
             && match (&self.placed, &ask.overlay) {

@@ -541,6 +541,22 @@ fn a_late_row_declaration_does_not_leave_the_old_plan_made_at_its_hour() {
 }
 
 #[test]
+fn orders_without_a_viewing_country_finish_the_step_but_provide_no_drawn_hour() {
+    use viewer_layer_core::{layers::{Published, View}, playhead_host::MapSide};
+
+    let entry = open(recorded::record("orders without a viewing country", 2, campaign), Settings::default()).unwrap();
+    entry.set_capture(CaptureMode::Full);
+    entry.playhead().seek(0);
+    let mut side = MapSide::new(entry, vec![Box::new(Orders::new(Arc::new(Links)))], View::default()).unwrap();
+    side.catch_up(0).unwrap();
+    let orders = side.layer_parts().drawn::<Orders>("orders").expect("orders reads are present");
+    assert!(orders.refused().is_some_and(|why| why.contains("no vision of the viewing country")));
+    assert!(orders.made_at(0));
+    assert_eq!(orders.published(), Published::Nothing);
+    assert_eq!(side.on_screen().unwrap().drawn, None);
+}
+
+#[test]
 fn a_compose_shows_the_plan_before_it_and_counts_none_until_one_is_made_after_the_reset() {
     use viewer_layer_core::layers::Published;
     let (_entry, mut fed, mut layer, _plans) = gated("orders composed", campaign);

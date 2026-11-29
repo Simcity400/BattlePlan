@@ -2607,7 +2607,8 @@ impl Viewer {
     }
 
     fn picture_ready(&self) -> bool {
-        self.playhead_map.as_ref().is_some_and(|side| side.on_screen().is_some_and(|on| on.drawn.is_some()))
+        let drawn = self.playhead_map.as_ref().and_then(|side| side.on_screen()?.drawn);
+        crate::playhead_host::whole_picture_drawn(true, drawn, ..)
     }
 
     fn uses_map_seed(&self) -> bool {
@@ -2636,7 +2637,7 @@ impl Viewer {
             side.mode_on_screen() == Some(&self.map_mode)
                 && side.on_screen().is_some_and(|on| {
                     if !side.products().overlay_coming() {
-                        return layers_show(&on, target.hour, playing);
+                        return on.layers_show_at(target.hour, playing);
                     }
                     self.overlay_view.as_ref().is_some_and(|view| view.matches_mode(&self.map_mode))
                         && whole_picture(&on, self.overlay_hour(), target.hour, playing)
@@ -2697,7 +2698,7 @@ impl Viewer {
     fn follow_continuity(&mut self, gaps: &[replay_frame::branches::Gap]) -> Option<(Continuity, viewer_runtime::presentation::UnitRestart)> {
         let side = self.live_map()?;
         let on = side.on_screen()?;
-        let hour = on.drawn.filter(|_| !on.composing)?;
+        let hour = on.drawn.filter(|&hour| crate::playhead_host::whole_picture_drawn(!on.composing, Some(hour), ..))?;
         let branch = side.branch().or(self.playhead.map(|clock| clock.branch))?;
         let viewing = side.products().ours.map(|slot| slot.to_string());
         let sought = self.presented.reopened || self.presented.seek.is_some_and(|asked| on.resets > asked);
@@ -7891,7 +7892,7 @@ impl Viewer {
     }
 
     fn drawn_stamp(&self) -> Option<(replay_data::BranchId, replay_data::Hour, f64)> {
-        let head = self.rendered.filter(|_| self.shown_whole)?;
+        let head = self.rendered.filter(|head| crate::playhead_host::whole_picture_drawn(self.shown_whole, Some(head.hour), ..))?;
         Some((head.branch, head.hour, self.drawn_at?))
     }
 }
@@ -7991,20 +7992,13 @@ fn whole_picture(
     hour: i32,
     playing: bool,
 ) -> bool {
-    if !layers_show(on, hour, playing) {
+    if !on.layers_show_at(hour, playing) {
         return false;
     }
     match playing {
         false => overlay == Some(hour),
         true => overlay.is_none_or(|shown| on.drawn.is_none_or(|drawn| shown <= drawn) && on.sought.is_none_or(|sought| sought <= shown)),
     }
-}
-
-fn layers_show(on: &crate::playhead_host::OnScreen, hour: i32, playing: bool) -> bool {
-    on.drawn.is_some_and(|drawn| match playing {
-        true => on.sought.is_none_or(|sought| sought <= drawn && sought <= hour) && drawn <= on.head && drawn <= hour && !on.composing,
-        false => drawn == hour && on.settled,
-    })
 }
 
 fn refusal(error: &std::io::Error) -> String {

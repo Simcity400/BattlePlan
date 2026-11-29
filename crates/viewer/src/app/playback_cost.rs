@@ -1065,12 +1065,13 @@ pub(crate) fn measure(
         );
         absorb_textures(surface.as_mut(), &state, result.map_err(io::Error::other)?)?;
         let extra = extras.frame(&document, viewer.playhead_map.as_ref(), u64::from(index), crate::playhead_host::Head::Stepped(hour));
-        if !viewer.drew_frame || viewer.hour_on_screen(&document) != (branch, hour) {
+        let (shown_branch, shown_hour) = viewer.hour_on_screen(&document);
+        if shown_branch != branch || !crate::playhead_host::whole_picture_drawn(viewer.drew_frame, Some(shown_hour), hour..=hour) {
             let map = viewer.playhead_map.as_ref().map_or_else(|| "no playhead map".to_owned(), |side| side.with_side(crate::playhead_host::MapSide::shown_states));
             return Err(io::Error::other(format!(
                 "Hour {hour} was not submitted; no missing hour is counted as played (drew a frame {}, on screen {:?}; {map})",
                 viewer.drew_frame,
-                viewer.hour_on_screen(&document),
+                (shown_branch, shown_hour),
             )));
         }
         drain(&state)?;
@@ -1089,7 +1090,7 @@ pub(crate) fn measure(
         warning_frames += u32::from(!viewer.map_warnings.is_empty());
         drop(_other_cost);
         if let Some(side) = &viewer.playhead_map
-            && side.last_frame().drawn != Some(hour)
+            && !crate::playhead_host::whole_picture_drawn(true, side.last_frame().drawn, hour..=hour)
         {
             return Err(io::Error::other(format!("Hour {hour} was not drawn by the map's layers (they show {:?}; name, drawn, carried, upload left: {:?})", side.last_frame().drawn, side.with_side(crate::playhead_host::MapSide::layer_states))));
         }
