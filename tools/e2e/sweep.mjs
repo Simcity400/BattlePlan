@@ -17,6 +17,7 @@ import { TRACE_MARKS, describeNodes, startTrace, summariseTrace, summaryNodes } 
 import { ReplyRecorder } from './replies.mjs';
 import { capturePlaybackWindow, checkBoundaryPixels, playingWindow, SCORE_TRACE, scoreBoundaries, scoreTiming, windowBinding } from './playbackScore.mjs';
 import { allWidgetPages, costPages, HEAVIEST, HEAVIEST_COUNT, SCREEN, SHELL_HEADER_HEIGHT, VIEWS, screenMetrics, tallViewportHeight } from './allWidgets.mjs';
+import PRESETS from '../../ui/src/dashboard/playback-speeds.json' with { type: 'json' };
 
 const flag = (name, fallback = null) => { const at = process.argv.indexOf(name); return at < 0 ? fallback : process.argv[at + 1]; };
 const port = Number(flag('--port'));
@@ -73,7 +74,6 @@ const PICTURE_SEEK = SEEKS[1];
 export const SPEEDS = [24, 1440];
 const QUICK_PLAYBACK = { pages: ['Politics', 'Overview', 'Army'], speeds: [1440] };
 const GLANCE_AT = 0.5;
-const PRESETS = [0.25, 1, 4, 24, 60, 168, 720, 1440];
 const PLAY_SECONDS = Number((process.env.BATTLEPLAN_PLAY_SECONDS ?? process.env.HOI4_PLAY_SECONDS) ?? 8);
 const COST_SECONDS = Number(process.env.BATTLEPLAN_COST_SECONDS ?? 4);
 const COST_SPEEDS = (process.env.BATTLEPLAN_COST_SPEEDS ?? '1440').split(',').map(Number);
