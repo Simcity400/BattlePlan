@@ -18,6 +18,7 @@ if ($errors.Count) { throw $errors[0] }
 foreach ($definition in $driverAst.FindAll({param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
     $node.Name -in @(
+        'Get-PinnedGameBuild',
         'Get-SubstDriveNames', 'Resolve-LaunchUserDirectory', 'Write-LaunchSelection', 'Copy-ShaderCompiler',
         'Invoke-WithFocusRetry', 'Invoke-SequentialFocusInput', 'Get-UiRegionBox',
         'Test-UiPatchMatch', 'Resolve-UiDialogProbe', 'Resolve-SmokeUiProbes', 'Test-UiDialogState',
@@ -27,6 +28,17 @@ foreach ($definition in $driverAst.FindAll({param($node)
         'Get-ActiveSmokeTools', 'Invoke-FailureGamePause', 'Invoke-FailureRecorderCleanup'
     )
 }, $false)) { . ([scriptblock]::Create($definition.Extent.Text)) }
+
+$buildLiteral = 'pub const PINNED_BUILD: Build = Build { version: "1.0.0", exe_size: 2_000, exe_sha256: [0x12] };'
+$otherBuild = 'pub const OTHER: Build = Build { version: "2.0.0", exe_size: 3_000, exe_sha256: [0x34] };'
+$buildAlias = "pub const PINNED_BUILD: Build = REFERENCE;`r`n$otherBuild`r`n" + $buildLiteral.Replace('PINNED_BUILD', 'REFERENCE')
+foreach ($source in @($buildLiteral, $buildAlias)) {
+    $build = Get-PinnedGameBuild $source
+    if ($build.Groups[1].Value -ne '1.0.0' -or $build.Groups[2].Value -ne '2_000' -or $build.Groups[3].Value -ne '0x12') {
+        throw 'The smoke driver did not resolve the pinned game build declaration.'
+    }
+}
+
 try { $ScratchRoot = Resolve-LaunchUserDirectory $ScratchRoot }
 catch { throw "ScratchRoot prerequisite failed: supply an existing physical, hyphen-free directory without junctions, symbolic links or subst drives. $($_.Exception.Message)" }
 
