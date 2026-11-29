@@ -1584,7 +1584,7 @@ impl Viewer {
         );
         let shown = self.playhead_map.as_ref().and_then(|side| {
             side.on_screen()
-                .filter(|on| on.settled)
+                .filter(|on| on.exact_at(requested.1))
                 .and_then(|on| Some((side.branch().unwrap_or(requested.0), on.drawn?, self.map_error.is_some())))
         });
         let settled = crate::visual_fallback::settled(
@@ -2631,9 +2631,15 @@ impl Viewer {
             && self.picture_whole(target, playing)
     }
 
+    fn playing_at(&self, hour: i32, playing: bool) -> bool {
+        playing && self.playhead_map.as_ref().is_some_and(|side| side.entry().playhead().head_from(hour, Duration::ZERO).is_some())
+    }
+
     fn picture_whole(&self, target: Playhead, playing: bool) -> bool {
+        let playing = self.playing_at(target.hour, playing);
         self.playhead_map.as_ref().is_some_and(|side| {
-            side.mode_on_screen() == Some(&self.map_mode)
+            side.branch().is_none_or(|branch| branch == target.branch)
+                && side.mode_on_screen() == Some(&self.map_mode)
                 && side.on_screen().is_some_and(|on| {
                     if !side.products().overlay_coming() {
                         return layers_show(&on, target.hour, playing);
@@ -8001,10 +8007,11 @@ fn whole_picture(
 }
 
 fn layers_show(on: &crate::playhead_host::OnScreen, hour: i32, playing: bool) -> bool {
-    on.drawn.is_some_and(|drawn| match playing {
-        true => on.sought.is_none_or(|sought| sought <= drawn && sought <= hour) && drawn <= on.head && drawn <= hour && !on.composing,
-        false => drawn == hour && on.settled,
-    })
+    if playing {
+        on.drawn.is_some_and(|drawn| on.sought.is_none_or(|sought| sought <= drawn && sought <= hour) && drawn <= on.head && drawn <= hour && !on.composing)
+    } else {
+        on.exact_at(hour)
+    }
 }
 
 fn refusal(error: &std::io::Error) -> String {
@@ -8113,7 +8120,8 @@ pub(crate) mod tests {
             drawn,
             sought,
             composing: false,
-            settled: true,
+            ready_at: drawn,
+            epoch: 0,
             furthest: None,
             resets: 0,
         };

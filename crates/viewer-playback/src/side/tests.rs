@@ -161,15 +161,15 @@ fn a_paused_side_wakes_on_seek_mode_switch_and_landed_answer_and_stops_at_rest()
     }
 
     side.ask(View::default(), Head::Paced(3), None, None);
-    drive_until(&mut side, &woke_recv, |side| side.applied() == Some(3) && side.on_screen().is_some_and(|on| on.settled && on.drawn == Some(3)));
+    drive_until(&mut side, &woke_recv, |side| side.applied() == Some(3) && side.on_screen().is_some_and(|on| on.exact_at(3)));
 
     side.anchor(6, false, 0.0, true);
     side.ask(View::default(), Head::Paced(6), None, None);
-    drive_until(&mut side, &woke_recv, |side| side.applied() == Some(6) && side.on_screen().is_some_and(|on| on.settled && on.drawn == Some(6)));
+    drive_until(&mut side, &woke_recv, |side| side.applied() == Some(6) && side.on_screen().is_some_and(|on| on.exact_at(6)));
 
     let switched = View { map_mode: viewer_map_modes::map_mode::MapMode::Stock(viewer_map_modes::map_mode::Stock::Supply), ..View::default() };
     side.ask(switched.clone(), Head::Paced(6), None, None);
-    drive_until(&mut side, &woke_recv, |side| side.mode_on_screen() == Some(&switched.map_mode) && side.on_screen().is_some_and(|on| on.settled && on.drawn == Some(6)));
+    drive_until(&mut side, &woke_recv, |side| side.mode_on_screen() == Some(&switched.map_mode) && side.on_screen().is_some_and(|on| on.exact_at(6)));
 
     let ask_before = side.shared.asked().expect("ask held").serial;
     side.ask(switched.clone(), Head::Paced(6), None, None);
@@ -290,7 +290,7 @@ fn a_paused_side_with_an_overlay_rests_when_settled_and_wakes_on_refusal() {
     }
     side.anchor(0, false, 1.0, true);
     side.ask(View::default(), Head::Paced(4), None, None);
-    drive_until(&mut side, &woke_recv, |side| side.applied() == Some(4) && side.on_screen().is_some_and(|on| on.settled && on.drawn == Some(4)));
+    drive_until(&mut side, &woke_recv, |side| side.applied() == Some(4) && side.on_screen().is_some_and(|on| on.exact_at(4)));
     {
         let turn = super::lock(&side.shared.held);
         let ask = side.shared.asked().expect("ask held");

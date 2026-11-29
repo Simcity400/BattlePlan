@@ -1681,12 +1681,15 @@ impl<P: PlaybackProducts> MapSide<P> {
                     untimed_every = Some(untimed_every.map_or(hour, |held| held.min(hour)));
                 }
             }
-            if self.yields_while_playing(at) || matches!(published, Published::Cadence(_)) {
+            let bounded_cadence = layer.behind_bound().is_some() && matches!(published, Published::Cadence(_));
+            if !bounded_cadence {
+                fresh &= self.fresh[at];
+            }
+            if self.yields_while_playing(at) || bounded_cadence {
                 continue;
             }
             self.mode_settled[at] |= layer.mode_ready() && layer.uploaded() && layer.carried().entities == 0 && !matches!(published, Published::Nothing);
             mode_settled &= self.mode_settled[at];
-            fresh &= self.fresh[at];
             drawn += 1;
             untimed_drawn += u32::from(!timed);
             match (self.shown[at], timed) {
@@ -1944,10 +1947,14 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.motion == Motion::Playing && self.layers[at].behind_bound().is_none()
     }
 
-    fn whole_ready_at(&self, head: Hour) -> bool {
-        self.applied == Some(head) && !self.composing && !self.superseded && self.makers_home()
+    fn picture_ready_at(&self, head: Hour) -> bool {
+        self.applied == Some(head) && !self.composing()
             && self.epoch == self.entry.playhead.epoch()
-            && self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err()) && self.head_products_reached(head)
+            && self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err())
+    }
+
+    fn whole_ready_at(&self, head: Hour) -> bool {
+        self.picture_ready_at(head) && self.makers_home() && self.head_products_reached(head)
     }
 
     fn makers_home(&self) -> bool {
@@ -2365,18 +2372,20 @@ impl<P: PlaybackProducts> MapSide<P> {
         if self.failure.is_some() {
             return None;
         }
-        let drawn = (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at]
-            && !self.yields_while_playing(at) && !matches!(self.layers[at].published(), Published::Cadence(_)));
+        let layers = (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at]
+            && (self.layers[at].behind_bound().is_none() || !matches!(self.layers[at].published(), Published::Cadence(_))));
         let whole = |at: usize| self.layers[at].carried().entities == 0 && self.layers[at].uploaded();
-        let (sought, pace) = *lock(&self.entry.anchors);
-        let stopped = self.motion != Motion::Playing || matches!(pace, Some((false, _)));
+        let ready_at = self.applied.filter(|&hour| self.picture_ready_at(hour)
+            && self.view == self.view_shown && self.freed_layers_made_at(hour) && layers.clone().all(whole));
         Some(OnScreen {
             head: self.last.head,
             drawn: self.drawn,
-            sought,
+            sought: lock(&self.entry.anchors).0,
             composing: self.composing(),
-            settled: !self.composing() && drawn.clone().all(whole) && (!stopped || self.freed_layers_made_at(self.last.head)),
-            furthest: drawn.min_by_key(|&at| (self.shown.get(at).copied().flatten(), whole(at))).map(|at| self.names[at]),
+            ready_at,
+            epoch: self.epoch,
+            furthest: layers.filter(|&at| !self.yields_while_playing(at))
+                .min_by_key(|&at| (self.shown.get(at).copied().flatten(), whole(at))).map(|at| self.names[at]),
             resets: self.resets_shown,
         })
     }
@@ -2411,8 +2420,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             || self.mode.as_ref() != Some(&view.map_mode)
             || !self.whole
             || !self.makers_home()
-            || !self.freed_layers_made_at(head)
-            || !self.on_screen().is_some_and(|on| on.settled && on.drawn == Some(head))
+            || !self.on_screen().is_some_and(|on| on.exact_at(head))
             || self.overlay.as_deref().is_some_and(|overlay| overlay.offered_stale(self.layer_parts(), self.branch))
             || self.answers_waiting()
     }
@@ -2432,9 +2440,16 @@ pub struct OnScreen {
     pub drawn: Option<Hour>,
     pub sought: Option<Hour>,
     pub composing: bool,
-    pub settled: bool,
+    pub ready_at: Option<Hour>,
+    pub epoch: u64,
     pub furthest: Option<&'static str>,
     pub resets: u64,
+}
+
+impl OnScreen {
+    pub fn exact_at(&self, hour: Hour) -> bool {
+        !self.composing && self.ready_at == Some(hour) && self.drawn == Some(hour)
+    }
 }
 
 impl<P: PlaybackProducts> Drop for MapSide<P> {

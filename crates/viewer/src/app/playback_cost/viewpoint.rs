@@ -46,7 +46,7 @@ impl Seen {
 
 pub(in crate::app) fn seen(viewer: &Viewer, target: Option<&Target>, head: Option<Playhead>, playing: bool, layers: &mut Vec<crate::playhead_host::CaughtUp>) -> Seen {
     let whole = viewer.drew_frame && head.is_some_and(|head| viewer.presentation_ready(head, playing));
-    let ready = if playing { viewer.drew_frame } else { whole };
+    let ready = whole || (viewer.drew_frame && head.is_some_and(|head| viewer.playing_at(head.hour, playing)));
     let mut parts = Vec::new();
     let Some(side) = viewer.playhead_map.as_ref() else {
         return Seen { parts: vec![("map".into(), false, false)], whole, ready };

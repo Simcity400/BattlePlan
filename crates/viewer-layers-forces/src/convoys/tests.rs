@@ -471,7 +471,7 @@ fn a_refused_vision_carries_nothing_and_the_next_vision_reads_every_row_again() 
     assert_eq!(vision_layer(&side).ours(), None);
     assert!(layer(&side).refused().is_some_and(|why| why.contains("vision")), "{:?}", layer(&side).refused());
     assert_eq!((layer(&side).carried().entities, layer(&side).published(), layer(&side).in_flight), (0, Published::Current, 0), "a refused layer carries and publishes no work");
-    assert!(side.on_screen().is_some_and(|on| on.settled), "the held map settles while the vision is refused");
+    assert!(side.on_screen().is_some_and(|on| on.ready_at.is_some()), "the held map settles while the vision is refused");
     assert!(layer(&side).shown().is_none());
     frames_within(&mut side, 152, |side, _| !side.composing() && side.applied().is_some_and(|hour| hour >= 148));
     assert_eq!(vision_layer(&side).ours(), Some(3));

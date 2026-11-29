@@ -323,7 +323,14 @@ impl SideThread {
     }
 
     pub fn on_screen(&self) -> Option<OnScreen> {
-        self.products.on_screen
+        let mut on = self.products.on_screen?;
+        if on.ready_at.is_some()
+            && (on.epoch != self.entry.playhead().epoch()
+                || lock(&self.shared.ask).as_ref().is_some_and(|ask| ask.view != self.products.view))
+        {
+            on.ready_at = None;
+        }
+        Some(on)
     }
 
     pub fn failure(&self) -> Option<&str> {
@@ -696,7 +703,7 @@ pub struct Products {
     pub missed: Option<&'static str>,
     pub names: Vec<&'static str>,
     drawn: Vec<bool>,
-    pub on_screen: Option<OnScreen>,
+    on_screen: Option<OnScreen>,
     untimed: (Option<Hour>, Option<Hour>),
     pub failure: Option<String>,
     pub view: View,

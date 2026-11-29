@@ -610,16 +610,19 @@ fn a_plan_of_rows_behind_the_hour_applied_says_their_hour_and_never_current() {
     assert_eq!(layer.published(), Published::Current, "its rows stand at the hour applied");
 }
 
-#[test]
-fn the_live_map_advances_with_orders_owed_and_keeps_the_installed_plan_hour() {
-    use viewer_layer_core::{layers::{Published, View}, playhead_host::MapSide};
-
-    let entry = open(recorded::record("orders drawn hour", 60, busy), Settings { step_threads: 1, fetch_threads: 1, ahead: 2, ring: 3, speed: 1.0, rate: 1.0, ..Settings::default() }).unwrap();
+fn map_with_orders(name: &str, plans: Arc<dyn Plans>) -> viewer_layer_core::playhead_host::MapSide {
+    let entry = open(recorded::record(name, 60, busy), Settings { step_threads: 1, fetch_threads: 1, ahead: 2, ring: 3, speed: 1.0, rate: 1.0, ..Settings::default() }).unwrap();
     entry.set_capture(CaptureMode::Full);
+    viewer_layer_core::playhead_host::MapSide::new(entry, vec![Box::new(Orders::new(plans))], Default::default()).unwrap()
+}
+
+#[test]
+fn the_live_map_advances_with_orders_owed_and_the_still_picture_stands_at_the_plan_hour() {
+    use viewer_layer_core::{layers::Published, playhead_host::MapSide};
+
     let plans = Arc::new(Gated::default());
     plans.set(true);
-    let layer = Orders::new(Arc::clone(&plans) as Arc<dyn Plans>);
-    let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(layer)], View::default()).unwrap();
+    let mut side = map_with_orders("orders drawn hour", Arc::clone(&plans) as Arc<dyn Plans>);
     side.anchor(0, false, 1.0, true);
     side.catch_up(0).unwrap();
     side.anchor(0, true, 1.0, false);
@@ -636,8 +639,26 @@ fn the_live_map_advances_with_orders_owed_and_keeps_the_installed_plan_hour() {
     assert_eq!(side.layers_mut()[0].published(), Published::Current);
     plans.set(false);
     let shown = play_to(&mut side, 8);
+    let held = side.hold_settles();
+    let still = side.frame_still(8);
+    let untimed = side.untimed_hours();
+    drop(held);
     plans.set(true);
     assert_eq!(shown, (Some(8), Some(4), Some(4)));
+    let still = still.unwrap();
+    assert_eq!((still.drawn, untimed.0), (Some(4), Some(4)));
+    assert!(!side.on_screen().unwrap().exact_at(8));
+}
+
+#[test]
+fn a_seek_still_owes_orders_content_when_the_live_map_has_a_drawn_hour() {
+    let mut side = map_with_orders("orders reset freshness", Arc::new(Links));
+    side.anchor(4, true, 1.0, true);
+    recorded::frames_at(&mut side, 4, "the new live picture", |side, frame| frame.applied == Some(4) && !side.composing());
+    let frame = side.last_frame();
+    assert_eq!(frame.drawn, Some(4));
+    assert!(!frame.layers[0].reset_shown);
+    assert!(!frame.reset_shown, "the seek cannot report all content until Orders has published");
 }
 
 #[test]

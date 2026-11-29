@@ -348,15 +348,15 @@ mod tests {
         for _ in 0..=super::STOPPED + 1 {
             standings.step(Some(10), now);
             standings.settled(0, "political", Published::Current, now, Some(BOUND), true).unwrap();
-            standings.settled(1, "buildings", Published::Cadence(8), now, None, true).unwrap();
+            standings.settled(1, "orders", Published::Cadence(8), now, None, true).unwrap();
             standings.stopped_whole([(0, "political")], true).unwrap();
         }
         assert_eq!(standings.judges, 0);
-        let why = standings.stopped_whole([(0, "political"), (1, "buildings")], false).unwrap_err().to_string();
-        assert!(why.contains("buildings") && why.contains("stopped"), "{why}");
+        let why = standings.stopped_whole([(0, "political"), (1, "orders")], false).unwrap_err().to_string();
+        assert!(why.contains("orders") && why.contains("stopped"), "{why}");
         standings.judged = false;
-        standings.settled(1, "buildings", Published::Current, now, None, false).unwrap();
-        standings.stopped_whole([(0, "political"), (1, "buildings")], false).expect("caught up, the stopped picture is whole");
+        standings.settled(1, "orders", Published::Current, now, None, false).unwrap();
+        standings.stopped_whole([(0, "political"), (1, "orders")], false).expect("caught up, the stopped picture is whole");
     }
 
     #[test]

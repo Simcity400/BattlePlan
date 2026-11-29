@@ -22,6 +22,7 @@ const LAST: Hour = 11;
 
 struct Gated {
     open: Arc<AtomicBool>,
+    yielding: bool,
     next: Option<Hour>,
     published: Option<Hour>,
     viewed: bool,
@@ -61,6 +62,12 @@ impl Layer for Gated {
             false => self.published.map_or(Published::Nothing, Published::At),
         }
     }
+    fn behind_bound(&self) -> Option<u32> {
+        (!self.yielding).then_some(viewer_layer_core::layers::BOUND)
+    }
+    fn made_at(&self, hour: Hour) -> bool {
+        !self.yielding || self.published == Some(hour)
+    }
     fn held(&self) -> usize {
         0
     }
@@ -70,12 +77,16 @@ impl Layer for Gated {
 }
 
 fn side(name: &str) -> (MapSide, Arc<AtomicBool>) {
+    gated_side(name, false)
+}
+
+fn gated_side(name: &str, yielding: bool) -> (MapSide, Arc<AtomicBool>) {
     let units = record(name, LAST as u32 + 1, |at, store| {
         store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
     });
     let entry = open(units, hourly_steps()).unwrap();
     let gate = Arc::new(AtomicBool::new(true));
-    let layer = Gated { open: Arc::clone(&gate), next: None, published: None, viewed: false };
+    let layer = Gated { open: Arc::clone(&gate), yielding, next: None, published: None, viewed: false };
     let mut side = MapSide::with_products(entry, vec![Box::new(layer)], View::default()).unwrap();
     side.set_branch(BRANCH);
     (side, gate)
@@ -263,6 +274,55 @@ fn a_map_whose_overlay_is_not_laid_out_is_not_ready() {
     assert!(viewer.presentation_ready(at(2), false), "every part shows hour 2");
     viewer.overlay_missed = vec![TableId::Countries];
     assert!(!viewer.presentation_ready(at(2), false), "a read the overlay missed is still learned");
+}
+
+#[test]
+fn a_same_hour_pause_rejects_the_cached_live_picture_while_orders_are_behind() {
+    let (side, gate) = gated_side("spine cached pause", true);
+    let mut viewer = viewer(side, 4);
+    map(&mut viewer).anchor(3, true, 1.0, true);
+    shown(map(&mut viewer), 3);
+    gate.store(false, Ordering::Release);
+    shown(map(&mut viewer), 4);
+    drawn(&mut viewer);
+    whole_at(&mut viewer, 4);
+    assert!(viewer.presentation_ready(at(4), true));
+
+    let cached = map(&mut viewer).last_frame().made;
+    map(&mut viewer).anchor(4, false, 1.0, false);
+    assert!(viewer.map_state(&target(4, false)).loading);
+    assert_eq!(map(&mut viewer).last_frame().made, cached);
+
+    gate.store(true, Ordering::Release);
+    frames_at(map(&mut viewer), 4, |side| side.on_screen().is_some_and(|on| on.exact_at(4)));
+    assert!(!viewer.map_state(&target(4, false)).loading);
+
+    let other = View { perspective: viewer_foundation::perspective::Choice { country: viewer_foundation::perspective::Country::Tag("other".into()), ..Default::default() }, ..View::default() };
+    use viewer_layer_core::playhead_host::Head;
+    map(&mut viewer).ask(other, Head::Paced(4), None, None);
+    assert!(viewer.map_state(&target(4, false)).loading, "the cached picture is for the previous view");
+    map(&mut viewer).ask(View::default(), Head::Paced(4), None, None);
+    map(&mut viewer).entry().playhead().seek(4);
+    assert!(viewer.map_state(&target(4, false)).loading, "the cached picture is from before the seek");
+}
+
+#[test]
+fn a_playing_dashboard_anchor_at_the_recording_end_requires_the_exact_picture() {
+    let (side, gate) = gated_side("spine end while playing", true);
+    let mut viewer = viewer(side, LAST);
+    map(&mut viewer).anchor(LAST - 1, true, 1.0, true);
+    shown(map(&mut viewer), LAST - 1);
+    gate.store(false, Ordering::Release);
+    shown(map(&mut viewer), LAST);
+    drawn(&mut viewer);
+    whole_at(&mut viewer, LAST);
+    assert!(!viewer.presentation_ready(at(LAST), true), "the rendered sequence still owes the last picture");
+    assert!(viewer.map_state(&target(LAST, true)).loading);
+
+    gate.store(true, Ordering::Release);
+    frames_at(map(&mut viewer), LAST, |side| side.on_screen().is_some_and(|on| on.exact_at(LAST)));
+    assert!(viewer.presentation_ready(at(LAST), true));
+    assert!(!viewer.map_state(&target(LAST, true)).loading);
 }
 
 #[test]
