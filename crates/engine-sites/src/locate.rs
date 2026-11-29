@@ -612,7 +612,7 @@ impl Located {
         self.summary
     }
 
-    pub(crate) fn identity(&self) -> Option<&[u8; 32]> {
+    pub fn identity(&self) -> Option<&[u8; 32]> {
         self.identity.as_ref()
     }
 

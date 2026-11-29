@@ -663,7 +663,7 @@ fn read<L: Look>(
             let end = last.min((block + 1) * BLOCK - 1);
             let stretch = match &wanted {
                 Wanted::These(keys) => reader.read_stretch_for_keys(recording, end, keys)?,
-                Wanted::Range(low, high) => reader.read_stretch_for_range(recording, end, *low, *high)?,
+                Wanted::Range(..) | Wanted::Ranges(_) => reader.read_stretch_matching(recording, end, &|key| wanted.wants(key))?,
                 _ => reader.read_stretch(recording, end)?,
             };
             if let Some(out) = statuses.as_deref_mut() {

@@ -389,6 +389,43 @@ mod tests {
     }
 
     #[test]
+    fn fixed_keyword_refusal_withholds_the_existing_layout_dependents_by_name() {
+        use engine_executable::executable_tables::{
+            keywords::FIXED_NAMES_WITHHELD,
+            synthetic::{check_fixed_keyword_row, keyword_table},
+        };
+
+        let id = cpdx_lexer::IDLE_RESEARCH_TOKEN;
+        let table = keyword_table(vec![(id, "synthetic_wrong_name")], Vec::new(), true);
+        let reason = check_fixed_keyword_row(table, id).fixed_ids().unwrap_err();
+        let mut unknown_digest = inputs();
+        apply(&mut unknown_digest, &Err(FIXED_NAMES_WITHHELD)).unwrap();
+        let mut rejected_row = inputs();
+        apply(&mut rejected_row, &Err(reason)).unwrap();
+        for table in TableId::ALL {
+            if refused(&unknown_digest, table, FIXED_NAMES_WITHHELD) {
+                assert!(refused(&rejected_row, table, "idle research"), "{table:?}");
+                for family in FAMILIES
+                    .iter()
+                    .filter(|family| family.tables.contains(&table))
+                {
+                    assert!(refused(&rejected_row, table, family.name), "{table:?}");
+                }
+            } else {
+                assert_eq!(
+                    rejected_row[table.index()],
+                    unknown_digest[table.index()],
+                    "{table:?}"
+                );
+            }
+        }
+        assert_eq!(
+            task_force_eta_guard(Some(&Err(reason))),
+            task_force_eta_guard(Some(&Err(FIXED_NAMES_WITHHELD)))
+        );
+    }
+
+    #[test]
     fn retired_transport_families_never_appear_in_status_while_shared_keys_refuse_consumers() {
         for index in [
             modifier_keys::SPOTTING_CHANCE_AGAINST,
