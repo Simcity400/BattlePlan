@@ -270,7 +270,7 @@ const AFTER: Rva = Rva(0x54);
             seen = {}
             recorded = {"new": {0x10: 0x20, 0x11: 0x21}, "other": {0x10: 0x30, 0x99: 0x40}}
 
-            def report(image, spec, expected, checked):
+            def report(image, spec, expected, checked, identity=None):
                 seen[image] = expected
                 return {}, [], set(), set()
 
