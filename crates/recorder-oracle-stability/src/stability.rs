@@ -262,7 +262,7 @@ fn lines(frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use replay_data::{rows::CountryStabilityInputRow, rows::SliceReadRow, rows::TableRows};
+    use replay_data::rows::{ClockRow, CountryStabilityInputRow, SliceReadRow, TableRows};
     use replay_frame::frame::{FrameDecoder, FrameEncoder, Metrics, TableView};
 
     const HOUR: i32 = 100;
@@ -299,14 +299,23 @@ states={ 1={owner="GER"} } provinces={ 2={controller="GER"} }
         let mut frame = DecodedFrame {
             branch: 1,
             hour: HOUR,
-            tables: std::array::from_fn(|index| {
-                TableView::Complete(TableRows::empty(TableId::ALL[index]))
-            })
-            .map(Into::into),
+            tables: std::array::from_fn(|_| {
+                TableView::Unavailable {
+                    reason: "outside stability fixture".into(),
+                }
+                .into()
+            }),
             metrics: Metrics::default(),
         };
+        *frame.tables[TableId::Clock.index()] =
+            TableView::Complete(TableRows::Clock(vec![ClockRow {
+                hour: HOUR,
+                ..Default::default()
+            }]));
         *frame.tables[TableId::CountryStabilityInputs.index()] =
             TableView::Complete(TableRows::CountryStabilityInputs(rows));
+        *frame.tables[TableId::CountryStabilityLines.index()] =
+            TableView::Complete(TableRows::CountryStabilityLines(Vec::new()));
         *frame.tables[TableId::SliceReads.index()] =
             TableView::Complete(TableRows::SliceReads(vec![SliceReadRow {
                 table: TableId::CountryStabilityInputs.index() as u32,

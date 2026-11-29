@@ -858,7 +858,20 @@ fn naval_country_and_supply_membership_inputs_compare_with_saved_rules() {
             .iter()
             .any(|difference| difference.contains(".mission_regions"))
     );
-    let mut refused = frame.clone();
+    let mut refused = DecodedFrame {
+        branch: frame.branch,
+        hour: frame.hour,
+        tables: std::array::from_fn(|_| {
+            TableView::Unavailable {
+                reason: "outside fleet fixture".into(),
+            }
+            .into()
+        }),
+        metrics: Default::default(),
+    };
+    for table in [TableId::Clock, TableId::Fleets] {
+        refused.tables[table.index()] = frame.tables[table.index()].clone();
+    }
     set(
         &mut refused,
         TableRows::FleetCounterInputs(vec![FleetCounterInputRow {
