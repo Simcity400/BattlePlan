@@ -191,7 +191,7 @@ export const timeChartLane: LaneFamily<TimeChartBinding, TimeChartModel, ChartLa
   playback: {
     layoutAtReadingHour: true,
     enabled: binding => !binding.reducedMotion && !binding.motion,
-    supports: (model, form) => form === true && model.mode === 'lines',
+    supports: (_model, form) => form === true,
     unavailable: model => model.empty?.kind === 'unavailable',
     sameHit: sameTimeChartHit,
     prepare: (frame, next) => {

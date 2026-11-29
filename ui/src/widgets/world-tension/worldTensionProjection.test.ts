@@ -14,6 +14,7 @@ import { createSnapshotIdentityProvider } from '../../families/identity/provider
 import { deriveTimeChartTooltip, hitTestTimeChart } from '../../families/time-chart/hitTest.ts';
 import { layoutTimeChart } from '../../families/time-chart/layout.ts';
 import { buildLineSubpaths, drawTimeChart } from '../../families/time-chart/painter.ts';
+import { playbackLineFrame } from '../../families/time-chart/playback.fixture.ts';
 import type { Canvas2D, MeasureText } from '../../charts/textWidth.ts';
 import type { WorldTensionReply, WorldTensionStackReply } from '../../generated/dashboard';
 import { FAMILY_VIEWS } from '../familyManifest.ts';
@@ -90,6 +91,24 @@ function sampleStack(): WorldTensionStackReply {
 }
 
 describe('world-tension projections', () => {
+  it('moves the time axis across witnessed sparse contributor histories without adding a point', () => {
+    const data = sampleStack();
+    data.hours[2] = H1941 - 6;
+    const identity = makeIdentity();
+    const options = { extent: [H1941 - 12, H1941 + 25] as const, surface: '#111111', gaps: [] };
+    const model = (hour: number, reply = data) => worldTensionLinesProjection.project(createBoundedReadView({
+      hour, panels: new Map([['main', reply]]), identity: {
+        resolve: (kind, key, at) => ({ ...identity.resolve(kind, key, at), countryHolderKey: `country:holder:${key}` }),
+      },
+    }), options);
+    const first = model(H1941 + 1);
+    const base = layoutTimeChart(first, 720, 260, 'sans-serif', measure);
+    const moving = playbackLineFrame(first, model(H1941 + 2), base, .5);
+    assert.ok(moving);
+    assert.equal(moving.hour, H1941 + 1.5);
+    assert.ok(moving.lines.every(line => line?.tipY === null && line.end?.[0] === H1941 - 6));
+    assert.equal(playbackLineFrame(first, model(H1941 + 2, { ...data, nextChangeHour: H1941 + 2 }), base, .5), null);
+  });
   it('R3-S4: tension event inspection retains the recorded ratio behind the display cut', () => {
     const reply = sampleStack();
     reply.contributionScale = 3;

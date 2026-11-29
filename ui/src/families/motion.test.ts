@@ -26,12 +26,12 @@ import { RecordedPath2D } from './time-chart/path2d.fixture.ts';
 import type { TimeChartBinding } from './time-chart/declaration.ts';
 import { timeChartLane } from './time-chart/laneView.ts';
 import { layoutTimeChart } from './time-chart/layout.ts';
-import { deriveTimeChartTooltip, hitTestTimeChart } from './time-chart/hitTest.ts';
+import { deriveTimeChartTooltip, hitTestTimeChart, sampleSeriesValueAt } from './time-chart/hitTest.ts';
 import { commandPowerProjection } from '../widgets/command-power/commandPowerProjection.ts';
 import { drawTimeChart } from './time-chart/painter.ts';
 import { DEFAULT_POWER_SETTINGS } from './time-chart/settings.ts';
 import type { TimeChartModel } from './time-chart/model.ts';
-import { motionChart, motionLine, playbackLineFrame } from './time-chart/playback.fixture.ts';
+import { chartMotionForms, motionChart, motionLine, playbackLineFrame, shapeMotionChart } from './time-chart/playback.fixture.ts';
 import { appendedLineValue, playbackLineFrame as sampleLinePlayback, prepareLinePlayback } from './time-chart/playback.ts';
 import { knownValue, notRecorded } from './value.ts';
 import { defaultArtFrame, readyArt } from './art/types.ts';
@@ -44,6 +44,9 @@ import { createSnapshotIdentityProvider } from './identity/provider.ts';
 import { HEAT_MATRIX_VIEWS } from '../widgets/manifest/heat-matrix.ts';
 import { HEAT_LANES_VIEWS } from '../widgets/manifest/heat-lanes.ts';
 import { TIME_CHART_VIEWS } from '../widgets/manifest/time-chart.ts';
+import { supplyHealthProjection } from '../widgets/supply-health/supplyHealthProjection.ts';
+import { fuelHistoryChartProjection, fuelSeriesChartProjection } from '../widgets/fuel/fuelDetailProjection.ts';
+import { stabilityPartsChartProjection } from '../widgets/stability/stabilityDetailProjection.ts';
 import { heatLanesLane, type FamilyHeatLanesBinding } from './heat/lanesLaneView.ts';
 import { heatLanesHourX, laneSpans, type MovingHeatLanes } from './heat/lanesLayout.ts';
 import type { HeatLaneCell, HeatLanesModel, HeatLanesProjection } from './heat/lanesModel.ts';
@@ -275,6 +278,7 @@ function makeRecordingCanvas(width = 960, height = 300) {
     snapshotOps(): CanvasOp[][] {
       return [...opsByWidget.values()].map(list => list.slice());
     },
+    directOps: () => ownOps.slice(),
     stagedCopies() {
       return [...ownOps, ...[...opsByWidget.values()].flat()].filter(op => op.op === 'drawImage' && Array.isArray(op.args[0]));
     },
@@ -3752,20 +3756,127 @@ describe('bounded line playback', () => {
   const layout = (model: TimeChartModel) => layoutTimeChart(model, 720, 270, TEST_THEME.font, label => label.length * 6);
   const runs = [{ firstHour: 90, lastHour: 100, value: 30 }, { firstHour: 101, lastHour: 101, value: 80 }];
 
-  it('opts in the bounded line views and keeps inline histories, stacks, columns and rows at recorded hours', async () => {
+  it('declares playback for all registered time-chart forms with cold geometry', async () => {
     const entries = await Promise.all(TIME_CHART_VIEWS.map(entry => entry.loadSpec()));
-    assert.deepEqual(entries.filter(entry => entry.projection.playback).map(entry => `${entry.kind}/${normalizeView(entry.view)}`).sort(), [
-      'air-force-size/lines', 'air-kills-losses/lines', 'apm-graph/default', 'army-size/lines', 'autonomy/lines',
-      'command-power/default', 'equipment-produced/lines', 'equipment-stockpile/time', 'experience/default',
-      'faction-strength/lines', 'factories/lines', 'fuel-branches/time', 'fuel/default', 'game-score/lines',
-      'naval-losses/lines', 'navy-size/lines', 'nuclear-arsenal/lines', 'occupation-trend/lines', 'occupation-trend/mix',
-      'political-power/default', 'stability/default', 'territory/lines',
-    ]);
+    assert.deepEqual(entries.filter(entry => !entry.projection.playback).map(entry => `${entry.kind}/${normalizeView(entry.view)}`), []);
+    assert.equal(entries.length, 34);
+    for (const detail of [fuelHistoryChartProjection, fuelSeriesChartProjection, stabilityPartsChartProjection]) assert.ok(detail.playback);
     for (const kind of ['command-power', 'political-power', 'fuel']) {
       const projection = entries.find(entry => entry.kind === kind)!.projection;
-      assert.equal(projection.playback!({ tags: ['GER'], settings: { area: true }, area: true }), false);
+      assert.equal(projection.playback!({ tags: ['GER'], settings: { area: true }, area: true }), true);
       assert.equal(projection.playback!({ tags: ['GER'], settings: { area: false }, area: false }), true);
     }
+    const breakdown = entries.find(entry => entry.kind === 'army-size' && entry.view === 'breakdown')!.projection;
+    for (const measure of ['battalions', 'divisions', 'strength']) assert.equal(breakdown.playback?.({ measure }), measure === 'battalions');
+  });
+
+  for (const form of chartMotionForms) {
+    it(`${form} paints the halfway geometry and keeps recorded inspection until its hour`, () => {
+      const first = shapeMotionChart(form, 100);
+      const next = shapeMotionChart(form, 101);
+      const base = layout(first);
+      const frame = playbackLineFrame(first, next, base, .5);
+      assert.ok(frame);
+      const held = playbackLineFrame(first, shapeMotionChart(form, 101, false), base, .5);
+      if (form === 'area') assert.equal(held?.lines[0]?.tipY, null);
+      else assert.equal(held, null);
+      assert.equal(playbackLineFrame(first, next, base, 0), null);
+      assert.equal(playbackLineFrame(first, next, base, 1), null);
+      const canvas = makeRecordingCanvas();
+      const ctx = canvas.canvas.getContext('2d')!;
+      drawTimeChart(ctx, first, frame.layout, TEST_THEME, null, 1, null, undefined, { playback: frame });
+      const ops = canvas.directOps();
+      let key = 'plot:100';
+      if (form === 'area' || form === 'inline') {
+        const x = frame.layout.toX(100.5);
+        const y = base.toY(form === 'area' ? 55 : 30);
+        assert.ok(ops.some(op => op.op === 'lineTo' && op.args[0] === x && Math.abs(Number(op.args[1]) - y) < 1e-9));
+      } else if (form === 'stack' || form === 'step-stack') {
+        const x = frame.layout.toX(100.5);
+        for (const total of form === 'stack' ? [55, 75] : [30, 60]) {
+          assert.ok(ops.some(op => op.op === 'lineTo' && op.args[0] === x && Math.abs(Number(op.args[1]) - base.toY(total)) < 1e-9));
+        }
+      } else {
+        const fills = ops.filter(op => op.op === 'fillRect' && op.fillStyle === '#14b878');
+        assert.equal(fills.length, 2);
+        if (form === 'columns') {
+          assert.ok(Math.abs(Number(fills[0]!.args[3]) - base.plotHeight * .4) < 1e-9);
+          assert.ok(Math.abs(Number(fills[1]!.args[3]) - base.plotHeight * .55) < 1e-9);
+          key = 'month:1@24';
+        } else {
+          const reach = base.rows!.rows.rows[0]!.height * .38;
+          assert.ok(Math.abs(Number(fills[1]!.args[3]) - reach * .75) < 1e-9);
+          assert.ok(ops.some(op => op.op === 'fillText' && op.args[0] === '30'));
+          key = 'cell:0:1@24';
+        }
+      }
+      const recorded = deriveTimeChartTooltip(first, base, key);
+      assert.ok(recorded);
+      assert.deepEqual(deriveTimeChartTooltip(first, frame.layout, key), recorded);
+      assert.match(JSON.stringify(recorded), /30/);
+      assert.equal(frame.layout.endLabels, base.endLabels);
+    });
+  }
+
+  it('moves Supply health only when every band has an answered share from the same holder', () => {
+    const project = (hour: number, missing = false, holder = 'country:holder:1:1', broken = false, constant = false) => {
+      const states = ['noSupply', 'strained', 'inSupply'];
+      const readings = constant ? [[29, 31, 40], [29, 31, 40]] : [[25, 25, 50], [29, 31, 40], [31, 33, 36]];
+      const series = new Map(states.map((state, i) => {
+        const initial = { firstHour: 98, lastHour: constant ? hour : 100, value: readings[0]![i]! / 100 };
+        const runs = constant ? [initial] : [initial,
+          { firstHour: 101, lastHour: 101, value: readings[1]![i]! / 100, ...(broken && i === 1 ? { breakBefore: true } : {}) },
+          { firstHour: 102, lastHour: 102, value: readings[2]![i]! / 100 },
+        ];
+        const bounded = motionLine(runs, constant ? 1 : hour - 99).bounded!;
+        return [state, new Map([['GER', { ...bounded, decimals: 2 }]])] as const;
+      }));
+      const panels = new Map(states.flatMap((state, index) => missing && index === 1 ? [] : [[state, {
+        decimals: 2, states: [{ country: 'GER', missing: null, run: { valueRaw: String(readings[hour - 100]![index]) } }],
+      }] as const]));
+      return supplyHealthProjection.project(createBoundedReadView({
+        hour, series,
+        panels, identity: { resolve: (kind, key) => ({
+          kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+          countryHolderKey: holder, validInterval: [0, Infinity], nextChangeAt: Infinity,
+        }) },
+      }), { subject: 'GER', extent: [98, 120], gaps: [], surface: TEST_THEME.surface });
+    };
+    const first = project(100);
+    const second = project(101);
+    assert.deepEqual(playbackLineFrame(first, second, layout(first), .5)?.stack?.bands, [29, 31, 40]);
+    assert.deepEqual(playbackLineFrame(second, project(102), layout(second), .5)?.stack?.bands, [31, 33, 36]);
+    assert.equal(second.stack?.bands[0]?.endLabel?.value, '29%');
+    assert.equal(playbackLineFrame(first, project(101, true), layout(first), .5), null);
+    assert.equal(playbackLineFrame(first, project(101, false, 'country:holder:1:2'), layout(first), .5), null);
+    assert.equal(playbackLineFrame(first, project(101, false, 'country:holder:1:1', true), layout(first), .5), null);
+    const steady = (hour: number) => project(hour, false, 'country:holder:1:1', false, true);
+    const current = steady(100);
+    assert.deepEqual(playbackLineFrame(current, steady(101), layout(current), .5)?.stack?.bands, [29, 31, 40]);
+  });
+
+  it('finds inline hover readings and stack hits without scanning earlier samples', () => {
+    const hour = 20_000;
+    let visits = 0;
+    function counted<T>(data: readonly T[]): readonly T[] {
+      return new Proxy(data, { get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) visits++;
+        return Reflect.get(target, key, receiver);
+      } });
+    }
+    const line = { ...shapeMotionChart('inline', 100).series[0]!,
+      points: counted(Array.from({ length: hour }, (_, i) => ({ hour: i, value: i === hour - 4 ? null : i }))),
+    };
+    assert.equal(sampleSeriesValueAt(line, hour - 4, hour - 1), null);
+    assert.equal(sampleSeriesValueAt(line, hour - 3, hour - 1)?.value, hour - 3);
+    const chart = shapeMotionChart('stack', 100);
+    const stack = { ...chart.stack!, hours: counted(Array.from({ length: hour }, (_, i) => i)),
+      bands: chart.stack!.bands.map(band => ({ ...band, values: new Array<number>(hour).fill(30) })),
+    };
+    const model = { ...chart, hour, extent: [0, hour] as const, view: { x: [hour - 10, hour] as const }, stack };
+    const base = layout({ ...model, stack: { ...stack, hours: Array.from({ length: hour }, (_, i) => i) } });
+    assert.equal(hitTestTimeChart(model, base, [base.toX(hour - 2), base.toY(15)]), `line:A@${hour - 2}`);
+    assert.ok(visits < 64, `read ${visits} points`);
   });
 
   for (const [kind, view, sources = ['main']] of [
@@ -3838,6 +3949,11 @@ describe('bounded line playback', () => {
     for (const plotWidth of [49, 50, 51]) {
       assert.equal(playbackLineFrame(first, next, { ...layout(first), plotWidth }, .5, zoom, 1) !== null, plotWidth >= 50);
     }
+    const column = shapeMotionChart('columns', 100);
+    const later = shapeMotionChart('columns', 101);
+    const base = { ...layout(column), plotWidth: 51 };
+    assert.equal(playbackLineFrame(column, later, base, .5, null, 1), null);
+    assert.ok(playbackLineFrame(column, later, base, .5, null, 2));
   });
 
   it('cuts at an hour when Grow to now crosses the device pixel threshold', () => {

@@ -13,7 +13,8 @@ import {
   type TimeChartWidgetDeclaration,
 } from '../../families/time-chart/declaration.ts';
 import type { ChartColumnSegment, ChartLegendEntry, ChartMonthSlot, TimeChartModel } from '../../families/time-chart/model.ts';
-import type { ArmyLossesReply, ArmyLossMonthArmy, ArmyLossMonthBar, LossStack, LossView } from '../../generated/dashboard';
+import { countryLineHolder } from '../../families/time-chart/seriesHelpers.ts';
+import type { ArmyLossesReply, ArmyLossMonthArmy, ArmyLossMonthBar, ArmyLossPart, LossStack, LossView } from '../../generated/dashboard';
 
 export type LossMeasure = 'manpower' | 'equipment';
 export type LossLedger = 'combat' | 'attrition' | 'recovered' | 'enemy';
@@ -217,7 +218,7 @@ function wrapRaw(raw: bigint, wrapI32: boolean): bigint {
 
 function resolveBar(
   bar: ArmyLossMonthBar,
-  parts: readonly { readonly key: string; readonly label: string }[],
+  parts: readonly ArmyLossPart[],
   measure: LossMeasure,
   unitScale: number,
   wrapI32: boolean,
@@ -307,12 +308,15 @@ function resolveBar(
     segments,
     totalValue: toPlotted(totalRaw, unitScale),
     totalText: formatLossRaw(totalRaw, measure),
+    playbackHour: bar.firstHour <= hour && hour <= bar.lastHour && !!live && !!bar.liveRow
+      && parts.every(part => part.otherCount === 0) && bar.values.length === parts.length ? hour : undefined,
   };
 }
 
 export const armyLossesProjection: TimeChartProjection<ArmyLossesChartOptions> = registerFamilyProjection({
   kind: 'army-losses-by-month',
   family: 'time-chart',
+  playback: () => true,
   variant: 'columns',
   joinMode: 'join',
   measureTitle: 'Army losses',
@@ -446,6 +450,7 @@ export const armyLossesProjection: TimeChartProjection<ArmyLossesChartOptions> =
       measureTitle,
       mode: 'columns',
       hour,
+      playbackHolder: countryLineHolder(readView, options.countryKey ?? reply.tag),
       extent: options.extent,
       yAxis: { format: 'compact' },
       series: [],
