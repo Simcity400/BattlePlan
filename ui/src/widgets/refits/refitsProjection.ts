@@ -2,7 +2,7 @@ import { countryFromKey } from '../../dashboard/countryKey.ts';
 import type { TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import { declareTableProjection, type DeclarativeColumnSpec, type TableProjection, type TooltipExtraRow } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { isTrackDisplay, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { formatDateOnly, formatScalar } from '../../families/valueFormat.ts';
 import { knownValue, textValue, notApplicable, valueFromNullable, type Value } from '../../families/value.ts';
 import type { NavalRefitsReply, RefitLine, YardShip } from '../../generated/dashboard';
@@ -54,7 +54,7 @@ export const refitsProjection: TableProjection<RefitsOptions> = registerFamilyPr
         bar: (row, live) => row.kind === 'ship' ? { fraction: fraction(shipStrength(row.ship, live)) } : null },
       REFIT_COLUMNS[3]!,
     ],
-    rows: (reply, _live, _hour, _options, readView) => {
+    rows: (reply, _live, _hour, options, readView) => {
       if (reply.missing !== null) return { rows: [], empty: reply.missing, emptyKind: 'unavailable', warnings: reply.warnings };
       const rows: RefitRow[] = reply.lines.map(line => ({
         kind: 'line',
@@ -64,8 +64,8 @@ export const refitsProjection: TableProjection<RefitsOptions> = registerFamilyPr
       }));
       return {
         rows,
-        ...(reply.censusComplete && reply.lines.every(line => line.shipsMissing === null) ? {
-          fillPlayback: { structure: reply, columns: ['progress', 'strength'] },
+        ...(options.playFills ? {
+          fillPlayback: { structure: reply.censusComplete && reply.lines.every(line => line.shipsMissing === null) ? reply : null, columns: ['progress', 'strength'] },
         } : {}),
         ...(!rows.length
           ? reply.censusComplete
@@ -131,7 +131,7 @@ export const refitsDeclaration: TableWidgetDeclaration<RefitsOptions> = {
   projectionOptions: ctx => ({
     playFills: ['progress', 'strength'].some(key => {
       const setting = ctx.settings.columns[key];
-      return setting?.show && (setting.as === 'track' || setting.as === 'meterBefore' || setting.as === 'meterAfter');
+      return setting?.show && isTrackDisplay(setting.as);
     }),
   }),
   jumpToDate: true,

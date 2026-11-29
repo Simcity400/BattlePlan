@@ -161,8 +161,9 @@ export const occupiedStatesProjection: TableProjection<OccupiedProjectionOptions
       }));
       return {
         rows,
-        ...(reply.complete && !view.selectionUnknown && !unrecorded ? {
-          fillPlayback: { structure: reply, columns: ['resistance', 'compliance'], until: filterNext(options.filter, hour) },
+        ...(options.playFills ? {
+          fillPlayback: { structure: reply.complete && !view.selectionUnknown && !unrecorded ? reply : null,
+            columns: ['resistance', 'compliance'], until: filterNext(options.filter, hour) },
         } : {}),
         ...(empty !== null ? { empty, emptyKind: view.membership || view.selectionUnknown || !reply.complete ? 'unavailable' : 'empty' } : {}),
         ...(partial.length ? { titleSummary: 'Partial', titleSummaryPartial: partial.join(' ') } : {}),

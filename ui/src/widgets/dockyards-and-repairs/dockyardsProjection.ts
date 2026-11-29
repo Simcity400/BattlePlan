@@ -2,7 +2,7 @@ import { countryFromKey } from '../../dashboard/countryKey.ts';
 import type { TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import { declareTableProjection, type DeclarativeColumnSpec, type TableProjection, type TooltipExtraRow } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { isTrackDisplay, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, textValue, notApplicable, valueFromNullable, type Value } from '../../families/value.ts';
 import { formatScalar } from '../../families/valueFormat.ts';
 import type { NavalRepairsReply, RepairPort, YardShip } from '../../generated/dashboard';
@@ -64,7 +64,7 @@ export const dockyardsProjection: TableProjection<DockyardsOptions> = registerFa
     validate: validateRepairs,
     playback: options => options.playFills === true,
     columns: DOCK_COLUMNS,
-    rows: (reply, _live, _hour, _options, readView) => {
+    rows: (reply, _live, _hour, options, readView) => {
       const rows: DockRow[] = reply.ports.map(port => ({
         kind: 'port',
         key: String(port.province),
@@ -73,8 +73,8 @@ export const dockyardsProjection: TableProjection<DockyardsOptions> = registerFa
       }));
       return {
         rows,
-        ...(reply.censusComplete && reply.ports.every(port => port.queueMissing === null) ? {
-          fillPlayback: { structure: reply, columns: ['strength'] },
+        ...(options.playFills ? {
+          fillPlayback: { structure: reply.censusComplete && reply.ports.every(port => port.queueMissing === null) ? reply : null, columns: ['strength'] },
         } : {}),
         ...(!rows.length
           ? reply.censusComplete
@@ -134,7 +134,7 @@ export const dockyardsDeclaration: TableWidgetDeclaration<DockyardsOptions> = {
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
   projectionOptions: ctx => {
     const setting = ctx.settings.columns.strength;
-    return { playFills: setting?.show === true && (setting.as === 'track' || setting.as === 'meterBefore' || setting.as === 'meterAfter') };
+    return { playFills: setting?.show === true && isTrackDisplay(setting.as) };
   },
   jumpToDate: true,
 };

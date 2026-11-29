@@ -126,8 +126,12 @@ export const exilesProjection: TableProjection<ExilesProjectionOptions> = regist
       columns: EXILE_COLUMNS,
       rows,
       hour,
-      ...(reply.exilesMissing === null && membership === null && !unattributed && shown.every(exile => exile.tag !== null && exile.host !== null)
-        ? { fillPlayback: { structure: reply, columns: ['legitimacy'], until: filterNext(options.filter, hour) } } : {}),
+      ...(options.playLegitimacy ? {
+        fillPlayback: {
+          structure: reply.exilesMissing === null && membership === null && !unattributed && shown.every(exile => exile.tag !== null && exile.host !== null) ? reply : null,
+          columns: ['legitimacy'], until: filterNext(options.filter, hour),
+        },
+      } : {}),
       nextChangeAt: boundary.next,
       rowTimeBoundaries: false,
       ...(rows.length === 0
@@ -173,5 +177,5 @@ export const exilesDeclaration: TableWidgetDeclaration<ExilesProjectionOptions> 
   projection: exilesProjection,
   columns: EXILE_COLUMNS,
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
-  projectionOptions: ctx => ({ filter: ctx.countries.filter, playLegitimacy: ctx.settings.columns.legitimacy?.show === true }),
+  projectionOptions: ctx => ({ filter: ctx.countries.filter, playLegitimacy: ctx.settings?.columns.legitimacy?.show === true }),
 };

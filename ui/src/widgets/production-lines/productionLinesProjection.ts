@@ -204,7 +204,7 @@ export const productionLinesProjection: TableProjection<ProductionLinesProjectio
       columns,
       rows,
       hour,
-      fillPlayback: { structure: reply, columns: ['efficiency'] },
+      ...(options.playEfficiency ? { fillPlayback: { structure: reply, columns: ['efficiency'] } } : {}),
       warnings: reply.warnings,
       rowHeightMode: 'media',
     };

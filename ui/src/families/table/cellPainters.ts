@@ -3,7 +3,6 @@ import { rgbaColor } from '../../shell/appearance/color.ts';
 import {
   drawActionButton,
   drawArtSlot,
-  drawBar,
   drawBarBehindFigure,
   drawChevron,
   drawDateColumn,
@@ -22,6 +21,7 @@ import {
   FLAG_SLOT_WIDTH,
   resolveKitTokens,
   ROW_CORNER_RADIUS,
+  trackBarFillWidth,
   type ArtSlotState,
   type IconStripItem,
 } from '../../draw/kit.ts';
@@ -54,6 +54,7 @@ import type { CellPaintModel, FlatTableRow, TableCell } from './model.ts';
 import {
   CELL_INSET,
   COL_GAP,
+  isTrackDisplay,
   showsIcon,
   type TableBarsMode,
   type TableCanvasContext,
@@ -223,11 +224,7 @@ function trackReadout(
 }
 
 export function drawsPlainTrack(column: FamilyColumnLayout): boolean {
-  return column.cellKind === 'track' || column.display === 'track' || column.display === 'meterAfter' || column.display === 'meterBefore';
-}
-
-function trackFillWidth(width: number, fraction: number): number {
-  return width * Math.max(0, Math.min(1, fraction));
+  return column.cellKind === 'track' || isTrackDisplay(column.display);
 }
 
 export function trackEndpoint(
@@ -241,7 +238,7 @@ export function trackEndpoint(
 ) {
   const available = column.width - CELL_INSET * 2 - (column.leadInset ?? 0) - (column.trailInset ?? 0);
   const { trackW, numSlot } = trackReadout(theme, measure, text, cell.unitSuffix, available);
-  return { trackW, offset: figureStarts(column, { hideHeader }) ? 0 : available - numSlot - 10 - trackW, fill: trackFillWidth(trackW, fraction) };
+  return { trackW, offset: figureStarts(column, { hideHeader }) ? 0 : available - numSlot - 10 - trackW, fill: trackBarFillWidth(trackW, fraction) };
 }
 
 function drawInlineRuns(
@@ -744,10 +741,8 @@ export function drawApprovedCell(rc: CellRenderContext, args: CellDrawArgs): voi
     const starts = figureStarts(column, rc);
     if (tracked) {
       const trackX = starts ? left : right - numSlot - 10 - trackW;
-      const trackY = Math.round(middle - 3);
-      const width = rc.playbackFills?.get(column.key)?.get(item.key) ?? trackFillWidth(trackW, fraction);
-      drawBar(ctx, trackX, trackY, trackW, 6, tokens.barTrack);
-      drawBar(ctx, trackX, trackY, width, 6, paintModel.bar.alert ? tokens.shortFill : trackFillOf(column, theme));
+      const width = rc.playbackFills?.get(column.key)?.get(item.key);
+      drawTrackBar(ctx, trackX, middle, trackW, 6, fraction, paintModel.bar.alert ? tokens.shortFill : trackFillOf(column, theme), theme, width);
     }
     if (starts) {
       drawFigurePhrase(rc, formatted.text, suffix, tracked ? left + trackW + 10 : left, right, middle, valFont, suffixFont, figureColor);

@@ -322,7 +322,8 @@ function shapeOf(model: TableModel, binding: FamilyTableBinding, theme: FamilyTh
   const measuredWidths = prev && sameColumns && prev.widthKey === widthKey && sameFieldValue(prev.samples, samples)
     ? prev.measuredWidths
     : measureFixedColumnWidths(baseCols, settings, theme, measureText, samples, { hideHeader: model.hideHeader === true, flags });
-  const fixedWidths = prev && playing && sameView && sameSurface && sameColumns && prev.model.hideHeader === model.hideHeader
+  const holdWidths = playing && (!model.fillPlayback || binding.reducedMotion || binding.motion);
+  const fixedWidths = prev && holdWidths && sameView && sameSurface && sameColumns && prev.model.hideHeader === model.hideHeader
       && (prev.paneGeom?.width ?? prev.width) === layoutWidth
     ? holdColumnWidths(measuredWidths, prev.fixedWidths) : measuredWidths;
   const heldWidths = fixedWidths !== measuredWidths && Object.keys(fixedWidths).some(key => fixedWidths[key] !== measuredWidths[key]);
@@ -910,7 +911,7 @@ function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, n
   if (model === next) return false;
   const proof = model.fillPlayback;
   const after = next.fillPlayback;
-  if (!proof || !after || proof.structure !== after.structure || !sameFieldValue(proof.columns, after.columns)
+  if (!proof?.structure || !after || proof.structure !== after.structure || !sameFieldValue(proof.columns, after.columns)
     || Math.min(model.nextChangeAt ?? Infinity, proof.until ?? Infinity) <= next.hour) return null;
   const shape = layout.shape;
   const end = nextLayout();
