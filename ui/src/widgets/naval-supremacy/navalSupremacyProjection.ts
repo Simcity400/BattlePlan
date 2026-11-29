@@ -292,6 +292,7 @@ export function projectSupremacyTimeline(readView: BoundedReadView, options: Sup
     const runs = joined.runs;
     const terminal = region.runs[spanIndexAt(region.runs, lastDay, run => run.firstDay)];
     const terminalReading = terminal && terminal.control !== null && lastDay <= terminal.lastDay
+      && (terminal.share !== null || idle(terminal.friendly, terminal.enemy))
       ? [terminal.control, terminal.share, now.scale] : null;
     const readout = region.readout;
     let shown: HeatLaneReadout | undefined;

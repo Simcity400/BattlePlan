@@ -351,16 +351,23 @@ export function heatLanesHourX(layout: HeatLanesLayout, hour: number, moving?: M
   return interpolatePosition(x, hourToLaneX(hour, to.firstHour, to.lastHour, to.plotLeft, to.plotWidth), moving.fraction);
 }
 
+function hourInSpan(hour: number, span: PixelLaneSpan): number {
+  return Math.max(span.firstHour, Math.min(span.lastHour, hour));
+}
+
 function movingLaneHour(x: number, layout: HeatLanesLayout, moving: MovingHeatLanes, from: readonly PixelLaneSpan[], to: readonly PixelLaneSpan[]): number | null {
   const { fraction } = moving;
   const left = (index: number) => interpolatePosition(from[index]!.x, to[index]!.x, fraction);
   const width = (index: number) => interpolatePosition(from[index]!.width, to[index]!.width, fraction);
   const last = from.length - 1;
-  if (x > left(last) + width(last)) return null;
+  const terminalLeft = left(last);
+  const terminalWidth = width(last);
+  if (x > terminalLeft + terminalWidth) return null;
   const perHour = heatLanesHourX(layout, layout.firstHour + 1, moving) - layout.plotLeft;
   const hour = Math.min(layout.displayedHour, Math.floor(layout.firstHour + (x - layout.plotLeft) / perHour));
+  if (terminalWidth > 0 && x >= terminalLeft) return hourInSpan(hour, from[last]!);
   let lo = 0;
-  let hi = from.length;
+  let hi = last;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
     if (left(mid) <= x) lo = mid + 1;
@@ -369,7 +376,7 @@ function movingLaneHour(x: number, layout: HeatLanesLayout, moving: MovingHeatLa
   const i = lo - 1;
   const span = from[i];
   if (!span || width(i) <= 0 || x > left(i) + width(i)) return hour;
-  return Math.max(span.firstHour, Math.min(span.lastHour, hour));
+  return hourInSpan(hour, span);
 }
 
 function rowAtOrBelow(tops: readonly number[], y: number): number {
@@ -420,6 +427,10 @@ export function hitHeatLanes(
       return hour === null ? null : { kind: 'lane', rowIndex, hour };
     }
     const hour = laneXToHour(x, layout.firstHour, layout.lastHour, layout.plotLeft, layout.plotWidth);
+    const terminal = laneSpans(layout, rows[rowIndex]!.runs).at(-1);
+    if (terminal && terminal.width > 0 && x >= terminal.x && x <= terminal.x + terminal.width) {
+      return { kind: 'lane', rowIndex, hour: hourInSpan(hour, terminal) };
+    }
     return hour > layout.displayedHour ? null : { kind: 'lane', rowIndex, hour };
   }
   return { kind: 'row', rowIndex };

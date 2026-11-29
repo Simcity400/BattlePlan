@@ -49,6 +49,19 @@ test('a heat-lane pointer closes a replaced cell before the new reading installs
   });
 });
 
+test('a historical heat-lane tooltip stays open as the same run extends', async () => {
+  await withNativePage('heat-lanes-host-history-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedHeatLaneHover(true)');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkHostedHeatLaneHistory()'), { behind: 100, installed: true, stillOpen: true, closed: 0 });
+    } finally {
+      cdp.close();
+    }
+  });
+});
+
 test('bars settle to the same pixels as a cold draw after worker playback', async () => {
   await withNativePage('ordered-bars-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     for (const form of [true, 'target-markers', 'ordered-segments', 'share', 'two-sided']) {

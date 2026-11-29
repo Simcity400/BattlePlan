@@ -18,7 +18,7 @@ import { barsHostAdapter } from './bars/hostAdapter.ts';
 import { barsLane } from './bars/laneView.ts';
 import { heatLanesHostAdapter } from './heat/hostAdapter.ts';
 import { heatLanesLane } from './heat/lanesLaneView.ts';
-import { LANE_PAD } from './heat/lanesLayout.ts';
+import { LANE_NAME_COMPACT_WIDTH, LANE_NAME_WIDTH, LANE_PAD } from './heat/lanesLayout.ts';
 import FamilyHost from './host/FamilyHost.tsx';
 import type { FamilyTooltipField } from './host/tooltips.ts';
 import { createLaneView } from './laneRuntime.ts';
@@ -154,13 +154,17 @@ async function mountHostedMotion(mode: boolean | 'heat-lanes' = false) {
         })),
       } satisfies DiplomacyPactsReply, clock.getSnapshot().seekSequence, read!.route),
     });
-    const sendWeather = (hour: number, condition: 'light' | 'heavy') => port!.postMessage({
+    const sendWeather = (hour: number, condition: 'light' | 'heavy', history = false) => port!.postMessage({
       kind: 'panels', bytes: datedPanel(read!.id, hour, {
-        firstHour: 96, lastHour: hour, validThrough: hour, dayHours: 24, temperature: 'available',
+        firstHour: history ? 72 : 96, lastHour: hour, validThrough: hour, dayHours: 24, temperature: 'available',
         regions: [{ id: '5', name: 'Fixture region' }], flags: [{ id: 'light', name: 'Light rain' }, { id: 'heavy', name: 'Heavy rain' }], modifiers: [],
         columns: {
-          days: 1, columns: [{ firstHour: 96, lastHour: hour, readHour: hour, sampledHour: hour, recorded: 1 }],
-          regions: [{ id: '5', pinned: false, observed: [1], clear: [0], measures: [{ id: condition, days: [1] }] }],
+          days: 1, columns: [
+            ...(history ? [{ firstHour: 72, lastHour: 95, readHour: 95, sampledHour: 95, recorded: 1 }] : []),
+            { firstHour: 96, lastHour: hour, readHour: hour, sampledHour: hour, recorded: 1 },
+          ],
+          regions: [{ id: '5', pinned: false, observed: history ? [1, 1] : [1], clear: history ? [0, 0] : [0],
+            measures: [{ id: condition, days: history ? [1, 1] : [1] }] }],
         },
         legend: [], gaps: [], warnings: [], rankMissing: null, empty: null, activeUnlisted: { ids: [], missing: null },
       } satisfies RegionalWeatherReply, clock.getSnapshot().seekSequence, read!.route),
@@ -382,10 +386,10 @@ async function checkTimelineHoverReplacement() {
 
 let hoverHeatLanes: { host: HostedMotion; tick: ReturnType<HostedMotion['play']> } | null = null;
 
-async function mountHostedHeatLaneHover() {
+async function mountHostedHeatLaneHover(history = false) {
   const host = await mountHostedMotion('heat-lanes');
   try {
-    host.sendWeather(100, 'light');
+    host.sendWeather(100, 'light', history);
     if (!await until(() => host.sharedActive() && host.view()?.through === 100 && !!host.view()?.fields?.nav)) {
       throw new Error('Initial heat lanes did not install');
     }
@@ -393,12 +397,14 @@ async function mountHostedHeatLaneHover() {
     const row = (output.fields!.nav as readonly (readonly unknown[])[])[0]!;
     const meta = output.fields!.meta as { rowViewport: { top: number } };
     const box = host.canvas().getBoundingClientRect();
-    host.sendWeather(101, 'heavy');
+    const width = output.viewport!.width;
+    const nameWidth = width < 420 ? LANE_NAME_COMPACT_WIDTH : LANE_NAME_WIDTH;
+    host.sendWeather(101, history ? 'light' : 'heavy', history);
     const tick = host.play();
     tick(500);
     hoverHeatLanes = { host, tick };
     return {
-      x: box.left + (output.viewport!.width - LANE_PAD - 2) * box.width / output.viewport!.width,
+      x: box.left + (history ? nameWidth + LANE_PAD + 2 : width - LANE_PAD - 2) * box.width / width,
       y: box.top + (meta.rowViewport.top + Number(row[6]) + Number(row[7]) / 2) * box.height / output.viewport!.height,
     };
   } catch (error) {
@@ -429,8 +435,35 @@ async function checkHostedHeatLaneHover() {
   }
 }
 
+async function checkHostedHeatLaneHistory() {
+  const { host, tick } = hoverHeatLanes!;
+  const shows = () => {
+    const shown = tooltipStore.get()?.content;
+    return shown?.subtitle === formatDateHover(95) && shown.rows.some(row => row.label === 'Light rain');
+  };
+  let closed = 0;
+  try {
+    if (!await until(shows)) throw new Error('The historical weather tooltip did not open');
+    const stop = tooltipStore.subscribe(() => { if (!tooltipStore.get()) closed++; });
+    try {
+      host.labels.clear();
+      tick(1500, false);
+      if (!await until(() => host.labels.has('Light rain'))) throw new Error('The worker did not paint the extending weather run');
+      const behind = host.view()?.through;
+      const installed = await until(() => {
+        tick(1500);
+        return host.view()?.through === 101;
+      });
+      return { behind, installed, stillOpen: shows(), closed };
+    } finally { stop(); }
+  } finally {
+    hoverHeatLanes = null;
+    host.close();
+  }
+}
+
 Object.assign(window, {
   checkHostedRefusal, mountHostedHover, checkHostedHover, mountHostedTimelineHover, checkHostedTimelineHover,
   checkTimelineHoverAcrossReadings, pauseTimelineHoverReplacement, checkTimelineHoverReplacement,
-  mountHostedHeatLaneHover, checkHostedHeatLaneHover,
+  mountHostedHeatLaneHover, checkHostedHeatLaneHover, checkHostedHeatLaneHistory,
 });

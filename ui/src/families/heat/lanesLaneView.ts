@@ -71,6 +71,20 @@ function shown(frame: { readonly layout: HeatLanesLayout; readonly binding: { re
 
 type HeatLanesFrame = LaneFrame<FamilyHeatLanesBinding, HeatLanesModel, HeatLanesLayout> & { readonly moving?: MovingHeatLanes };
 
+const inspectedReadings = new WeakMap<HeatLanesModel, {
+  readonly rowIndex: number;
+  readonly hour: number | null;
+  readonly payload: ReturnType<typeof deriveLanesTooltip>;
+}>();
+
+function inspectedReading(model: HeatLanesModel, rowIndex: number, hour: number | null) {
+  const cached = inspectedReadings.get(model);
+  if (cached?.rowIndex === rowIndex && cached.hour === hour) return cached.payload;
+  const payload = deriveLanesTooltip(model, rowIndex, hour);
+  inspectedReadings.set(model, { rowIndex, hour, payload });
+  return payload;
+}
+
 function completeTerminalCell(row: HeatLaneRow, hour: number) {
   const run = findRunAtHour(row.runs, hour, hour);
   if (!run || run.readHour === null || row.terminalReading === null || run.cell.kind === 'missing' || run.cell.kind === 'gap') return null;
@@ -182,8 +196,7 @@ export const heatLanesLane: LaneFamily<FamilyHeatLanesBinding, HeatLanesModel, H
     if (hit.kind === 'remove' || hit.kind === 'grip') return regionHitKey(hit.kind, model.rows[hit.rowIndex]!.id);
     const row = model.rows[hit.rowIndex]!;
     const hour = hit.kind === 'lane' ? hit.hour : null;
-    const run = hour === null ? null : findRunAtHour(row.runs, hour, model.hour);
-    const readingHour = run && run.lastHour < model.hour ? run.readHour ?? model.hour : model.hour;
+    const readingHour = hour === null ? model.hour : inspectedReading(model, hit.rowIndex, hour)?.hour ?? hour;
     return `lane:${laneInspectKey(hit.rowIndex, hour, row.id, readingHour)}`;
   },
   tooltip(frame, key, focus) {
@@ -195,7 +208,7 @@ export const heatLanesLane: LaneFamily<FamilyHeatLanesBinding, HeatLanesModel, H
     }
     const hovered = inspectedLane(key);
     if (!hovered || (hovered.id !== undefined && model.rows[hovered.rowIndex]?.id !== hovered.id)) return null;
-    const payload = deriveLanesTooltip(model, hovered.rowIndex, hovered.hour);
+    const payload = inspectedReading(model, hovered.rowIndex, hovered.hour);
     return payload ? { ...(hovered.hour !== null ? { hour: hovered.hour } : {}), rowKey: key.slice(5), payload } : null;
   },
   structure({ model, layout, exactPlayback }) {
