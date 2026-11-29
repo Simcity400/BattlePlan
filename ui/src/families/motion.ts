@@ -24,6 +24,10 @@ export interface MotionDiagnostics {
   proof?: { widget: number; from: number; through: number; next: number | null };
 }
 
+export function interpolatePosition(first: number, second: number, fraction: number): number {
+  return first + (second - first) * fraction;
+}
+
 export function positionAt(clock: MotionClock, wallNowMs: number): number {
   if (!clock.playing || !(clock.speed > 0)) return clock.anchorPosition;
   const elapsedS = Math.max(0, wallNowMs - clock.anchorTimeMs) / 1000;

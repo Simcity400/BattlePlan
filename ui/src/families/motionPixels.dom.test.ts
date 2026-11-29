@@ -49,6 +49,42 @@ test('breakdown parts, ring and mosaic move and match recorded endpoints, pauses
   });
 });
 
+test('heat lanes move between hours and settle to cold pixels at each device scale', async () => {
+  await withNativePage('heat-lanes-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{ dpr: number; moving: number; paused: number; exactFirst: number; exactLast: number; backward: number; interpolated: boolean }[]>('window.checkHeatLanePixels()');
+    for (const { dpr, moving, paused, exactFirst, exactLast, backward, interpolated } of results) {
+      assert.ok(interpolated && moving > 0, `no movement at DPR ${dpr}`);
+      assert.deepEqual([paused, exactFirst, exactLast, backward], [0, 0, 0, 0], `recorded pictures at DPR ${dpr}`);
+    }
+  });
+});
+
+test('a heat-lane pointer closes a replaced cell before the new reading installs', async () => {
+  await withNativePage('heat-lanes-host-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedHeatLaneHover()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkHostedHeatLaneHover()'), { before: true, behind: 100, closed: true, after: true });
+    } finally {
+      cdp.close();
+    }
+  });
+});
+
+test('a historical heat-lane tooltip stays open as the same run extends', async () => {
+  await withNativePage('heat-lanes-host-history-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedHeatLaneHover(true)');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkHostedHeatLaneHistory()'), { behind: 100, installed: true, stillOpen: true, closed: 0 });
+    } finally {
+      cdp.close();
+    }
+  });
+});
+
 test('bars settle to the same pixels as a cold draw after worker playback', async () => {
   await withNativePage('ordered-bars-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     for (const form of [true, 'target-markers', 'ordered-segments', 'share', 'two-sided']) {
