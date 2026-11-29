@@ -171,6 +171,13 @@ pub const SHIP_ORGANISATION: Family = Family {
         keys::NAVAL_CRITICAL_EFFECT_FACTOR,
         keys::NAVY_WEATHER_PENALTY,
     ],
+    tokens: &[],
+    tables: &[TableId::ShipModels],
+};
+
+pub const NULL_DEFINITION: Family = Family {
+    name: "null native definition",
+    keys: &[],
     tokens: &[fixed::NULL_DEFINITION],
     tables: &[TableId::ShipModels],
 };
@@ -452,6 +459,8 @@ pub const RAID_SUCCESS: Family = Family {
     tables: &[TableId::RaidTooltipOperands],
 };
 
+pub const RAID_SUCCESS_MODIFIERS: Family = Family { tokens: &[], ..RAID_SUCCESS };
+
 pub const RAID_INTEL: Family = Family {
     name: "raid target intel",
     keys: &[keys::INTELLIGENCE_AGENCY_DEFENSE, keys::CRYPTO_STRENGTH],
@@ -490,6 +499,13 @@ pub const ORGANISATION_POLICY_COST: Family = Family {
     tables: &[TableId::IndustrialOrganisationPolicies],
 };
 
+pub const MARKET_PRICE: Family = Family {
+    name: "market price tokens",
+    keys: &[],
+    tokens: &[fixed::MARKET_LOW_PRICE, fixed::MARKET_NORMAL_PRICE, fixed::MARKET_HIGH_PRICE],
+    tables: &[TableId::CountryMarket, TableId::MarketContractTerms],
+};
+
 pub const FAMILIES: &[Family] = &[
     PRODUCTION_MODIFIERS,
     DESIGN_ORGANISATION_CHANGE,
@@ -509,6 +525,7 @@ pub const FAMILIES: &[Family] = &[
     SELECTED_ATTACK_FORT,
     RETREAT_BANS,
     SHIP_ORGANISATION,
+    NULL_DEFINITION,
     NAVAL_WEAPONS,
     NAVAL_SUMMARY,
     NAVAL_AIR,
@@ -555,41 +572,41 @@ pub const FAMILIES: &[Family] = &[
         tables: &[TableId::NavalPatrolMissionInputs],
     },
     Family {
-        name: "nuclear arsenal tokens",
-        keys: &[],
-        tokens: RAID_SUCCESS.tokens,
-        tables: &[TableId::Nukes],
-    },
-    Family {
         name: "railway building token",
         keys: &[],
         tokens: &[cbuilding_database::RAILWAY_TEMPLATE_TOKEN],
-        tables: &[TableId::RailwayConstruction],
+        tables: &[],
     },
     Family {
         name: "unselected native token",
         keys: &[],
         tokens: &[fixed::UNSELECTED],
-        tables: &[TableId::NavalRepairTaskForces, TableId::ProjectHistory, TableId::IndustrialOrganisationPolicies],
+        tables: &[TableId::NavalRepairTaskForces, TableId::ProjectHistory, TableId::IndustrialOrganisationDetails, TableId::Raids],
     },
+    MARKET_PRICE,
     Family {
-        name: "market price tokens",
-        keys: &[],
-        tokens: &[fixed::MARKET_LOW_PRICE, fixed::MARKET_NORMAL_PRICE, fixed::MARKET_HIGH_PRICE],
-        tables: &[TableId::MarketEvents],
-    },
-    Family {
-        name: "operative save keys",
+        name: "operative assignment and action save keys",
         keys: &[],
         tokens: &[
-            fixed::OPERATIVE_NAME, fixed::OPERATIVE_TARGET, fixed::OPERATIVE_ASSIGNMENT,
-            fixed::OPERATIVE_NATIONALITIES, fixed::OPERATIVE_BUILD_NETWORK,
+            fixed::OPERATIVE_ASSIGNMENT, fixed::OPERATIVE_BUILD_NETWORK,
             fixed::OPERATIVE_COUNTER_INTELLIGENCE, fixed::OPERATIVE_BOOST_IDEOLOGY,
             fixed::OPERATIVE_CONTROL_TRADE, fixed::OPERATIVE_DIPLOMATIC_PRESSURE,
             fixed::OPERATIVE_PROPAGANDA, fixed::OPERATIVE_QUIET_NETWORK,
-            fixed::OPERATIVE_ROOT_OUT_RESISTANCE, fixed::OPERATIVE_RECRUITMENT_POOL,
+            fixed::OPERATIVE_ROOT_OUT_RESISTANCE,
         ],
         tables: &[TableId::OperativeMemberships, TableId::OperativeMissions],
+    },
+    Family {
+        name: "operative membership save keys",
+        keys: &[],
+        tokens: &[fixed::OPERATIVE_NAME, fixed::OPERATIVE_NATIONALITIES, fixed::OPERATIVE_RECRUITMENT_POOL],
+        tables: &[TableId::OperativeMemberships],
+    },
+    Family {
+        name: "operative and intelligence target save key",
+        keys: &[],
+        tokens: &[fixed::OPERATIVE_TARGET],
+        tables: &[TableId::OperativeMemberships, TableId::OperativeMissions, TableId::IntelNetworks],
     },
     Family {
         name: "script effect tokens",
@@ -603,6 +620,10 @@ pub const FAMILIES: &[Family] = &[
 ];
 
 pub fn validate_recording(frame: &dyn DecodedSource, family: Family) -> Result<(), String> {
+    validate_tokens(frame, family)?;
+    if family.keys.is_empty() {
+        return Ok(());
+    }
     let definitions = frame
         .complete::<tables::ModifierDefinitions>()
         .map_err(|e| e.to_string());
@@ -625,6 +646,32 @@ pub fn validate_recording(frame: &dyn DecodedSource, family: Family) -> Result<(
             Some(tokens[at].literal == name)
         },
     )
+}
+
+fn validate_tokens(frame: &dyn DecodedSource, family: Family) -> Result<(), String> {
+    if family.tokens.is_empty() {
+        return Ok(());
+    }
+    let tokens = frame.lexical().map_err(|e| format!("{} refused: {e}", family.name))?;
+    fixed::require(family.tokens, |id| {
+        let at = tokens.binary_search_by_key(&id, |row| row.token).ok()?;
+        Some(tokens[at].literal.as_slice())
+    }).map_err(|reason| format!("{} refused: {reason}", family.name))
+}
+
+pub fn withhold_recorded_token_tables(frame: &mut crate::frame::DecodedFrame) {
+    use crate::frame::TableView;
+
+    for &family in FAMILIES.iter().filter(|family| !family.tables.is_empty()) {
+        if let Err(reason) = validate_tokens(frame, family) {
+            for &table in family.tables {
+                let held = &mut frame.tables[table.index()];
+                if matches!(&**held, TableView::Complete(_) | TableView::Truncated { .. }) {
+                    *held = TableView::Unavailable { reason: reason.clone() }.into();
+                }
+            }
+        }
+    }
 }
 
 pub fn validate_definitions(
@@ -743,7 +790,7 @@ mod tests {
         let frame = fixture();
         let encoded = FrameEncoder::new().encode(frame, true).unwrap();
         let decoded = FrameDecoder::new().apply(&encoded).unwrap();
-        for &family in FAMILIES {
+        for &family in FAMILIES.iter().filter(|family| family.tokens.is_empty()) {
             assert_eq!(
                 validate_recording(&decoded, family),
                 Ok(()),
@@ -751,6 +798,29 @@ mod tests {
                 family.name
             );
         }
+    }
+
+    #[test]
+    fn recorded_token_mismatch_refuses_its_family_without_modifier_definitions() {
+        let mut frame = fixture();
+        *frame.tables[TableId::ModifierDefinitions.index()] = TableView::Unavailable {
+            reason: "no modifier definitions".into(),
+        };
+        *frame.tables[TableId::LexicalTokens.index()] =
+            TableView::Complete(TableRows::LexicalTokens(vec![LexicalTokenRow {
+                token: fixed::IDLE_RESEARCH,
+                literal: b"rebound_idle".to_vec(),
+            }]));
+        let refusal = validate_recording(&frame, RESEARCH_IDLE).unwrap_err();
+        assert!(refusal.contains("research slots refused: idle research"));
+        assert!(refusal.contains("reference spelling"));
+        *frame.tables[TableId::ResearchSlots.index()] =
+            TableView::Complete(TableRows::ResearchSlots(Vec::new()));
+        *frame.tables[TableId::Nukes.index()] =
+            TableView::Complete(TableRows::Nukes(Vec::new()));
+        withhold_recorded_token_tables(&mut frame);
+        assert_eq!(frame.complete::<tables::Nukes>().unwrap().len(), 0);
+        assert!(frame.complete::<tables::ResearchSlots>().unwrap_err().to_string().contains(&refusal));
     }
 
     #[test]

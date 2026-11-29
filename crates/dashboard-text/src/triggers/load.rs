@@ -8,7 +8,7 @@ use super::{
     operands::shown,
 };
 
-const IF: u32 = 0x27C3;
+use engine_executable::executable_tables::fixed_tokens::{self, CONDITIONAL_EFFECT as IF};
 
 pub(super) enum Unit<'i, 't> {
     One(&'i Item, Child<'t>),
@@ -59,7 +59,10 @@ impl<'a> Evaluator<'_, 'a> {
         match self.child(item) {
             Ok(None) => {}
             Ok(Some(Child::Coded(token, _))) if token == IF => {
-                out.push(Unit::Chain(self.conditional(item, Key::If)));
+                match fixed_tokens::require_keyword_rows(&[IF]) {
+                    Ok(()) => out.push(Unit::Chain(self.conditional(item, Key::If))),
+                    Err(reason) => out.push(Unit::Unknown(Failure::from(reason))),
+                }
             }
             Ok(Some(child)) => out.push(Unit::One(item, child)),
             Err(why) => out.push(Unit::Unknown(why)),

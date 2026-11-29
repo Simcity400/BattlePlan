@@ -100,6 +100,7 @@ pub struct Projection<'a> {
     force: bool,
     scratch: &'a ProjectionScratch,
     sliced_skip: SlicedSkip,
+    sampled: &'static [TableId],
 }
 
 impl<'a> Projection<'a> {
@@ -200,6 +201,7 @@ impl<'a> Projection<'a> {
             force,
             scratch,
             sliced_skip: SlicedSkip::default(),
+            sampled: &[],
         }
     }
 
@@ -210,6 +212,11 @@ impl<'a> Projection<'a> {
 
     pub fn sliced_skip(&self) -> SlicedSkip {
         self.sliced_skip
+    }
+
+    pub fn with_sampled_tables(mut self, tables: &'static [TableId]) -> Self {
+        self.sampled = tables;
+        self
     }
 
     pub fn republish<S: TableSchema>(&self, witness: Option<Witness>) -> Option<TableInput> {
@@ -708,7 +715,7 @@ pub fn project_table<S: TableSchema, T>(
     convert: impl Fn(&T) -> S::Row,
 ) -> TableInput {
     let convert = |native: &T| displayed::<S>(convert(native));
-    let Some(projection) = projection else {
+    let Some(projection) = projection.filter(|projection| !projection.sampled.contains(&S::ID)) else {
         return table::<S, _>(outcome, source, convert).into();
     };
     crate::table_clock::timed(S::ID, || {

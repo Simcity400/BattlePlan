@@ -274,6 +274,7 @@ pub fn compare_ship(
             ))
         })?;
         if token == engine_native_memory::cpdx_lexer::FIXED15_TOKEN {
+            recorder_oracle_support::support::fixed_spelling(tokens, token)?;
             return Err(invalid(
                 "sunk ship class uses the fixed15 formatter token, not a directly serialized lexical spelling",
             ));

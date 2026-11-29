@@ -10,6 +10,7 @@ const INPUTS: &[TableId] = &[
     TableId::ProvinceBuildings,
     TableId::ConstructionLineOutput,
     TableId::Provinces,
+    TableId::LexicalTokens,
 ];
 
 fn writers() -> Vec<Box<dyn Writer>> {
@@ -139,6 +140,26 @@ fn landed(run: &mut Run, hour: &mut i32, until: i32, unstamped: &[TableId]) {
         step(run, hour, &edits);
     }
     idle(run, hour, until);
+}
+
+#[test]
+fn output_only_railway_project_keeps_progress_without_a_verified_building_type() {
+    let mut run = Run::new(writers, INPUTS);
+    let mut edits = Edits::default();
+    edits
+        .put(TableId::LexicalTokens, LexicalTokenRow {
+            token: RAILWAY_TEMPLATE_TOKEN,
+            literal: b"rebound_building".to_vec(),
+        })
+        .put(TableId::ConstructionLineOutput, ConstructionLineOutputRow {
+            railway: true,
+            ..output(1, 250, None)
+        });
+    run.hour(&edits);
+    let rows = run.rows::<P>(TableId::ConstructionProjects);
+    assert_eq!(rows[0].kind, P::RAILWAY);
+    assert_eq!(rows[0].building_type, None);
+    assert_eq!(rows[0].construction_raw, Recorded::Value(250));
 }
 
 #[test]

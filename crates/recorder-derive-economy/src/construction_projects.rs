@@ -4,6 +4,7 @@ use recorder_derive_framework::{
     framework::{Columns, Hour, Output, Read, Rows, Value, Watch, Writer, columns},
 };
 use engine_native_parts::cbuilding_database::RAILWAY_TEMPLATE_TOKEN;
+use engine_executable::executable_tables::fixed_tokens;
 use engine_native::cprovince::buildings::PROVINCE_FLAG;
 use replay_columnar::{
     leaf::{Reader, Writer as Bytes},
@@ -12,7 +13,7 @@ use replay_columnar::{
 use replay_data::{
     rows::{
         BuildingConstructionRow, BuildingRow, ConstructionLineEndRow, ConstructionLineOutputRow, ConstructionProjectRow, ConstructionRise, ProvinceRow,
-        RailwayConstructionRow, Recorded, TableId,
+        LexicalTokenRow, RailwayConstructionRow, Recorded, TableId,
     },
     value::EncodeValue,
 };
@@ -32,6 +33,7 @@ type Change = (i32, Levels, Levels);
 
 const LEVELS: [usize; 2] = columns::<BuildingRow, 2>(["level", "healthy_level"]);
 const PROVINCE_STATE: [usize; 1] = columns::<ProvinceRow, 1>(["state"]);
+const TOKEN_LITERAL: [usize; 1] = columns::<LexicalTokenRow, 1>(["literal"]);
 const BUILDING_LINE: [usize; 15] = columns::<BuildingConstructionRow, 15>([
     "country",
     "queue_ordinal",
@@ -99,12 +101,20 @@ const READS: &[Read] = &[
     Read { table: TableId::ProvinceBuildings, columns: Columns::These(&LEVELS), watch: Watch::Dropped, required: false },
     Read { table: TableId::ConstructionLineOutput, columns: Columns::These(&OUTPUT), watch: Watch::Changed, required: false },
     Read { table: TableId::Provinces, columns: Columns::These(&[]), watch: Watch::Changed, required: false },
+    Read { table: TableId::LexicalTokens, columns: Columns::These(&TOKEN_LITERAL), watch: Watch::Changed, required: false },
 ];
 
 const BUILDINGS: [(TableId, bool); 2] = [(TableId::StateBuildings, false), (TableId::ProvinceBuildings, true)];
 
 fn railway_key(province: u32) -> Key {
     (true, province, RAILWAY_TEMPLATE_TOKEN)
+}
+
+fn railway_template(hour: &Hour<'_>) -> Option<u32> {
+    let tokens = hour.table(TableId::LexicalTokens);
+    let spelling = |id: u32| hour.text(tokens.text(TOKEN_LITERAL[0], tokens.slot(u128::from(id))?)?);
+    fixed_tokens::require(&[RAILWAY_TEMPLATE_TOKEN], spelling).ok()?;
+    Some(RAILWAY_TEMPLATE_TOKEN)
 }
 
 fn daily(hour: i32) -> bool {
@@ -373,7 +383,10 @@ impl ConstructionProjects {
         view.slot(u128::from(province?)).and_then(|slot| number(&view, PROVINCE_STATE[0], slot)).map(|state| state as u32)
     }
 
-    fn buildings(&mut self, hour: &Hour<'_>) {
+    fn buildings(&mut self, hour: &Hour<'_>, railway: Option<u32>) {
+        if railway.is_none() {
+            self.families[1].lost = true;
+        }
         let whole = hour.fresh || BUILDINGS.iter().any(|&(table, _)| !hour.complete(table) || hour.changes(table).status_changed);
         if whole {
             self.families.iter_mut().for_each(|family| family.lost = true);
@@ -417,7 +430,7 @@ impl ConstructionProjects {
                     continue;
                 }
                 self.families[0].changes.entry(key).or_default().push((hour.hour, was, now));
-                if key == railway_key(key.1) {
+                if railway.is_some() && key == railway_key(key.1) {
                     self.families[1].changes.entry(key).or_default().push((hour.hour, was, now));
                 }
             }
@@ -550,7 +563,7 @@ impl ConstructionProjects {
         Ok(())
     }
 
-    fn read_railways(&mut self, hour: &Hour<'_>) -> io::Result<()> {
+    fn read_railways(&mut self, hour: &Hour<'_>, railway: Option<u32>) -> io::Result<()> {
         let view = hour.table(TableId::RailwayConstruction);
         let mut present: HashMap<u64, RailwayConstructionRow> = HashMap::new();
         for slot in view.rows() {
@@ -580,12 +593,12 @@ impl ConstructionProjects {
         let mut fresh: Vec<&RailwayConstructionRow> = present.values().filter(|line| !self.lines.get(&line.id).is_some_and(open)).collect();
         fresh.sort_unstable_by_key(|line| line.id);
         for line in fresh {
-            let keys: Vec<Key> = line.route.iter().map(|&province| railway_key(province)).collect();
+            let keys: Vec<Key> = line.route.iter().filter(|_| railway.is_some()).map(|&province| railway_key(province)).collect();
             let row = P {
                 line: line.id,
                 kind: P::RAILWAY,
                 country: line.country,
-                building_type: Some(RAILWAY_TEMPLATE_TOKEN),
+                building_type: railway,
                 target_state: Self::state_of(hour, line.route.first().copied()),
                 to_state: Self::state_of(hour, line.route.last().copied()),
                 route_provinces: Some(line.route.len() as u32),
@@ -607,11 +620,11 @@ impl ConstructionProjects {
             held.open = Some(Open { keys, remaining: line.amount, repair_levels: 0 });
             Self::run(held, line.active_factories, line.amount, 0, hour.hour);
         }
-        self.families[1] = Family { changes: HashMap::new(), lost: !BUILDINGS.iter().all(|&(table, _)| hour.complete(table)), read: Some(hour.hour) };
+        self.families[1] = Family { changes: HashMap::new(), lost: railway.is_none() || !BUILDINGS.iter().all(|&(table, _)| hour.complete(table)), read: Some(hour.hour) };
         Ok(())
     }
 
-    fn output_of(line: &mut Line, output: &ConstructionLineOutputRow, hour: &Hour<'_>) {
+    fn output_of(line: &mut Line, output: &ConstructionLineOutputRow, hour: &Hour<'_>, railway: Option<u32>) {
         let same_kind = output.railway == (line.row.kind == P::RAILWAY);
         if line.since.is_some_and(|since| since != output.since_hour) || !same_kind {
             line.restarted = true;
@@ -621,7 +634,7 @@ impl ConstructionProjects {
         if line.row.output_alone && same_kind {
             line.row.country = country.unwrap_or(0);
             if output.railway {
-                line.row.building_type = Some(RAILWAY_TEMPLATE_TOKEN);
+                line.row.building_type = railway;
                 line.row.target_state = Self::state_of(hour, recorded(&output.route_first));
                 line.row.to_state = Self::state_of(hour, recorded(&output.route_last));
             } else {
@@ -660,7 +673,7 @@ impl ConstructionProjects {
         }
     }
 
-    fn outputs(&mut self, hour: &Hour<'_>) -> io::Result<()> {
+    fn outputs(&mut self, hour: &Hour<'_>, railway: Option<u32>) -> io::Result<()> {
         let table = TableId::ConstructionLineOutput;
         if !hour.complete(table) {
             if hour.changes(table).status_changed || hour.fresh {
@@ -691,7 +704,7 @@ impl ConstructionProjects {
                 vacant.insert(Line { row, open: None, run: None, since: None, restarted: false, ended: None });
             }
             let line = self.lines.get_mut(&id).expect("line");
-            Self::output_of(line, &output, hour);
+            Self::output_of(line, &output, hour, railway);
             self.dirty.insert(id);
             let gone = line.open.is_none() && (line.row.output_alone || line.row.end != P::OPEN);
             if output.ended && gone && !self.closing.contains(&id) {
@@ -753,17 +766,24 @@ impl Writer for ConstructionProjects {
             self.dirty.remove(&id);
             out.delete(TableId::ConstructionProjects, u128::from(id));
         }
-        self.buildings(hour);
+        let railway = railway_template(hour);
+        for (&id, line) in &mut self.lines {
+            if line.row.kind == P::RAILWAY && line.row.building_type != railway {
+                line.row.building_type = railway;
+                self.dirty.insert(id);
+            }
+        }
+        self.buildings(hour, railway);
         for (table, family) in [(TableId::BuildingConstruction, 0), (TableId::RailwayConstruction, 1)] {
             if hour.table(table).sampled_at() == Some(hour.hour) && hour.complete(table) {
                 if family == 0 {
                     self.read_buildings(hour)?;
                 } else {
-                    self.read_railways(hour)?;
+                    self.read_railways(hour, railway)?;
                 }
             }
         }
-        self.outputs(hour)?;
+        self.outputs(hour, railway)?;
         for id in std::mem::take(&mut self.dirty) {
             if let Some(line) = self.lines.get(&id) {
                 let cells = cells(&line.row, out)?;

@@ -134,11 +134,10 @@ pub fn resource_inputs(
         rows.iter().map(|row| row.state),
         sampled,
     );
-    let infrastructure = token(
+    let infrastructure = recorder_oracle_support::support::fixed_spelling(
         names,
         engine_native_parts::cbuilding_database::INFRASTRUCTURE_TOKEN,
-    )
-    .map_err(|reason| invalid(format!("the infrastructure building {reason}")))?;
+    )?;
     let controllers: BTreeMap<u32, u32> = states
         .iter()
         .map(|state| (state.id, state.controller))

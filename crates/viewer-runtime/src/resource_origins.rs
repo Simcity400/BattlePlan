@@ -179,7 +179,7 @@ pub trait Values {
     fn input(&self, state: u32) -> Option<Input>;
     fn stored(&self, state: u32, token: u32) -> Option<(i64, i64)>;
     fn listed(&self, state: u32, token: u32) -> bool;
-    fn infrastructure(&self, state: u32) -> Option<(i16, i16)>;
+    fn infrastructure(&self, state: u32) -> Result<Option<(i16, i16)>, String>;
     fn operands(&self, state: u32, token: u32, controller: u32) -> Result<ResourceOperands, String>;
 }
 
@@ -279,7 +279,7 @@ fn amounts_for(
     }
     let bonus = values.content().bonuses[0];
     let damaged = values
-        .infrastructure(state)
+        .infrastructure(state)?
         .map_or(0, |(level, healthy)| i32::from(level) - i32::from(healthy));
     let oil = if values.oil() == Some(definition) {
         ONE.wrapping_add(values.oil_factor(controlled.slot).unwrap_or(0))
@@ -454,7 +454,7 @@ pub struct Hour<'a> {
     inputs: BTreeMap<u32, &'a StateResourceInputRow>,
     stored: BTreeMap<(u32, u32), &'a StateResourceRow>,
     listed: BTreeSet<(u32, u32)>,
-    infrastructure: BTreeMap<u32, (i16, i16)>,
+    infrastructure: Result<BTreeMap<u32, (i16, i16)>, String>,
     routes: BTreeMap<(u32, u32), u8>,
 }
 
@@ -487,12 +487,15 @@ impl<'a> Hour<'a> {
                 oil_factors.insert(slot, row.factor);
             }
         }
-        let infrastructure_token = INFRASTRUCTURE_TOKEN;
-        let infrastructure = table::<tables::StateBuildings>(frame)?
-            .iter()
-            .filter(|row| row.building_type == infrastructure_token)
-            .map(|row| (row.location, (row.level, row.healthy_level)))
-            .collect();
+        let infrastructure = engine_executable::executable_tables::fixed_tokens::require(
+            &[INFRASTRUCTURE_TOKEN], |id| spelled.get(&id).copied(),
+        ).and_then(|()| {
+            Ok(table::<tables::StateBuildings>(frame)?
+                .iter()
+                .filter(|row| row.building_type == INFRASTRUCTURE_TOKEN)
+                .map(|row| (row.location, (row.level, row.healthy_level)))
+                .collect())
+        });
         let mut routes = BTreeMap::new();
         for row in table::<tables::TradeRoutes>(frame)? {
             if row.class == ORIGIN_ROUTE_CLASS
@@ -653,8 +656,8 @@ impl Values for Hour<'_> {
         self.listed.contains(&(state, token))
     }
 
-    fn infrastructure(&self, state: u32) -> Option<(i16, i16)> {
-        self.infrastructure.get(&state).copied()
+    fn infrastructure(&self, state: u32) -> Result<Option<(i16, i16)>, String> {
+        self.infrastructure.as_ref().map(|rows| rows.get(&state).copied()).map_err(Clone::clone)
     }
 
     fn operands(&self, state: u32, token: u32, controller: u32) -> Result<ResourceOperands, String> {

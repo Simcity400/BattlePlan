@@ -36,9 +36,9 @@ pub fn compare_railway_buildings(
             report.limitation("the rail-info's observed null selected-building pointer is runtime state; independently saved status buildings do not certify this cache's null-to-absence equivalence", &label);
             continue;
         };
-        let name = *names
-            .get(&engine_native_parts::cbuilding_template::RAIL_WAY_TOKEN)
-            .ok_or_else(|| invalid("railway building token has no recorded spelling"))?;
+        let name = recorder_oracle_support::support::fixed_spelling(
+            names, engine_native_parts::cbuilding_template::RAIL_WAY_TOKEN,
+        )?;
         let Some(expected) = saved.province_buildings.get(&(row.province, name.to_vec())) else {
             report.difference(&label, health, "absent from saved province buildings");
             continue;
@@ -94,9 +94,9 @@ fn compare_selected_building(
         report.limitation("selected railway null building is a runtime cache pointer, not proof of an absent saved status building", label);
         return Ok(());
     };
-    let name = *names
-        .get(&engine_native_parts::cbuilding_template::RAIL_WAY_TOKEN)
-        .ok_or_else(|| invalid("railway building token has no recorded spelling"))?;
+    let name = recorder_oracle_support::support::fixed_spelling(
+        names, engine_native_parts::cbuilding_template::RAIL_WAY_TOKEN,
+    )?;
     report.compared("RailCooldowns.selection.building_level", 1);
     if let Some(expected) = saved.province_buildings.get(&(row.province, name.to_vec())) {
         report.scalar_checks += 1;

@@ -2859,7 +2859,10 @@ impl<S: Schedule> Processor<S> {
             force,
             &campaign.projection_scratch,
         )
-        .with_sliced_skip(sliced_skip);
+        .with_sliced_skip(sliced_skip)
+        .with_sampled_tables(collector_metadata::fixed_layout::fields_requiring_samples(
+            captured.fixed_layout.as_ref(),
+        ));
         span.finish();
         let (mut source, mut costs) = decoded_with_costs(
             captured,
@@ -9012,6 +9015,7 @@ mod tests {
         let key = engine_executable::modifier_keys::POWER_BALANCE_DAILY;
         let mut report = engine_fixed_layout::fixed_layout::Report {
             static_token_maximum: 0x6000,
+            retry_tokens: false,
             gap: Ok(()),
             modifiers: [Ok(()); engine_fixed_layout::fixed_layout::GAP as usize],
             tokens: [Ok(()); engine_fixed_layout::fixed_layout::TOKEN_IDS.len()],

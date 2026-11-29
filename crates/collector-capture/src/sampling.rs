@@ -3234,19 +3234,23 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
         let mut force_full = false;
         if let Some(clock) = entry {
             out_of_line(|| {
-                frame.fixed_layout = Some(match shared.fixed_layout.get() {
-                    Some(report) => Ok(*report),
-                    None => {
+                frame.fixed_layout = Some(engine_fixed_layout::fixed_layout::check_cached(
+                    &shared.fixed_layout,
+                    || {
                         let buffer = unsafe { &mut *shared.fixed_layout_buffer.get() };
                         engine_fixed_layout::fixed_layout::check(&memory, shared.base, buffer)
-                            .inspect(|report| _ = shared.fixed_layout.set(*report))
-                    }
-                });
+                    },
+                ));
             });
             let cadence = unsafe { &mut *shared.cadence.get() };
             let continuous = cadence.continuous(&clock);
             let recovery = shared.force_next.swap(false, Ordering::AcqRel);
             let refresh = shared.refresh_next.swap(false, Ordering::AcqRel) | requested;
+            if frame.fixed_layout.as_ref().is_some_and(|layout| {
+                layout.as_ref().is_ok_and(|report| report.retry_tokens)
+            }) {
+                shared.refresh_next.store(true, Ordering::Release);
+            }
             forget_unpublished_families(shared);
             phases.full_reasons = cadence.full_reasons(&clock)
                 | u8::from(recovery) * FULL_RECOVERY

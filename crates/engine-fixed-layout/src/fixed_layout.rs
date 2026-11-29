@@ -31,6 +31,7 @@ pub struct Report {
     pub gap: Result<(), &'static str>,
     pub modifiers: [Result<(), &'static str>; GAP as usize],
     pub tokens: [Result<(), &'static str>; TOKEN_IDS.len()],
+    pub retry_tokens: bool,
 }
 
 impl Report {
@@ -84,6 +85,20 @@ impl Report {
     }
 }
 
+pub fn check_cached(
+    cache: &std::sync::OnceLock<Report>,
+    check: impl FnOnce() -> Result<Report, &'static str>,
+) -> Result<Report, &'static str> {
+    if let Some(report) = cache.get() {
+        return Ok(*report);
+    }
+    check().inspect(|report| {
+        if !report.retry_tokens {
+            let _ = cache.set(*report);
+        }
+    })
+}
+
 const _: () = assert!(definition::TOKEN == definition::INDEX + 4);
 
 pub fn check(memory: &impl Memory, base: usize, buffer: &mut [u8]) -> Result<Report, &'static str> {
@@ -130,14 +145,19 @@ pub fn check(memory: &impl Memory, base: usize, buffer: &mut [u8]) -> Result<Rep
     }
     let static_token_maximum = witness.static_maximum();
     let mut tokens = [Ok(()); TOKEN_IDS.len()];
+    let mut retry_tokens = false;
     for (result, &id) in tokens.iter_mut().zip(TOKEN_IDS) {
         *result = keywords.fixed_token(id).and_then(|name| {
             if id > static_token_maximum {
-                Err("exceeds the static token maximum")
-            } else if !spells(id, name)? {
-                Err("token spells a different name")
-            } else {
-                Ok(())
+                return Err("exceeds the static token maximum");
+            }
+            match spells(id, name) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err("token spells a different name"),
+                Err(reason) => {
+                    retry_tokens = true;
+                    Err(reason)
+                }
             }
         });
     }
@@ -150,6 +170,7 @@ pub fn check(memory: &impl Memory, base: usize, buffer: &mut [u8]) -> Result<Rep
         gap,
         modifiers,
         tokens,
+        retry_tokens,
     })
 }
 
@@ -435,6 +456,35 @@ mod tests {
         assert_eq!(failure.reason, "executable token disagrees with its reference spelling");
         assert_eq!(report.failures().count(), 1);
         assert!(report.failure(&[modifier_keys::ARMY_SPEED_FACTOR], &[cpdx_lexer::FIXED15_TOKEN]).is_none());
+    }
+
+    #[test]
+    fn transient_token_read_refuses_its_consumer_and_recovers_next_hour() {
+        struct Reads {
+            fixture: Fixture,
+            fail: Cell<bool>,
+            address: usize,
+        }
+
+        impl Memory for Reads {
+            fn copy(&self, address: usize, bytes: &mut [u8]) -> bool {
+                (address != self.address || !self.fail.replace(false))
+                    && self.fixture.copy(address, bytes)
+            }
+        }
+
+        let id = cpdx_lexer::IDLE_RESEARCH_TOKEN;
+        for address in [NAMES + id as usize * 32, TEXT + id as usize * 128] {
+            let reads = Reads { fixture: Fixture::new(), fail: Cell::new(true), address };
+            let cache = std::sync::OnceLock::new();
+            let first = check_cached(&cache, || check(&reads, 0)).unwrap();
+            assert_eq!(first.failure(&[], &[id]).unwrap().name, "idle research");
+            assert!(first.failure(&[modifier_keys::ARMY_SPEED_FACTOR], &[]).is_none());
+            assert!(cache.get().is_none());
+            let next = check_cached(&cache, || check(&reads, 0)).unwrap();
+            assert!(next.failure(&[], &[id]).is_none());
+            assert_eq!(cache.get(), Some(&next));
+        }
     }
 
     #[test]

@@ -151,7 +151,8 @@ pub fn command(args: Vec<OsString>) -> io::Result<()> {
     if save_document.campaign_id() != replay.campaign_id.as_slice() {
         return Err(invalid("save campaign id differs from the replay"));
     }
-    let frame = select_frame(&replay, hour, requested_branch)?;
+    let mut frame = select_frame(&replay, hour, requested_branch)?;
+    replay_derive::fixed_layout::withhold_recorded_token_tables(&mut frame);
     let branch = replay
         .branches
         .iter()

@@ -1,7 +1,7 @@
 
 use crate::status::{self, DebugValue, DisplayValue};
 use engine_fixed_layout::fixed_layout::Report;
-use replay_data::rows::TABLE_COUNT;
+use replay_data::rows::{Recorded, TABLE_COUNT, TableId, TableRows};
 use replay_derive::{fixed_layout::FAMILIES, fixed_layout::Family};
 use replay_frame::{frame::TableInput, frame::TableView};
 use serde::Serialize;
@@ -52,10 +52,50 @@ fn refusal(layout: &Layout, family: Family) -> Option<FamilyReason> {
     Some(FamilyReason { family, refusal })
 }
 
+pub fn fields_requiring_samples(layout: Option<&Layout>) -> &'static [TableId] {
+    if layout.is_some_and(|layout| refusal(layout, replay_derive::fixed_layout::NULL_DEFINITION).is_some()) {
+        &[TableId::States, TableId::AirBaseRegistrations, TableId::AirWings]
+    } else {
+        &[]
+    }
+}
+
+fn withhold_null_definition_fields(tables: &mut [TableInput; TABLE_COUNT], layout: &Layout) {
+    for &table in fields_requiring_samples(Some(layout)) {
+        let TableInput::Sampled(TableView::Complete(rows) | TableView::Truncated { rows, .. }) =
+            &mut tables[table.index()]
+        else {
+            continue;
+        };
+        match rows {
+            TableRows::States(rows) => {
+                for row in rows {
+                    row.infrastructure = Recorded::NotRecorded;
+                }
+            }
+            TableRows::AirBaseRegistrations(rows) => {
+                for row in rows {
+                    if let Recorded::Value(Some(carrier)) = &mut row.carrier {
+                        carrier.pools = None;
+                    }
+                }
+            }
+            TableRows::AirWings(rows) => {
+                for row in rows {
+                    row.pool_subunit = Recorded::NotRecorded;
+                    row.raid_reference = Recorded::NotRecorded;
+                }
+            }
+            _ => unreachable!("fixed-field sample table"),
+        }
+    }
+}
+
 pub fn apply(tables: &mut [TableInput; TABLE_COUNT], layout: &Layout) -> io::Result<()> {
     if layout.is_ok_and(|report| report.is_verified()) {
         return Ok(());
     }
+    withhold_null_definition_fields(tables, layout);
     for table in replay_data::rows::TableId::ALL {
         let mut reason = String::new();
         for family in FAMILIES
@@ -87,6 +127,17 @@ pub fn status(report: Option<&Report>) -> impl Serialize + '_ {
         "refusals": status::sequence(FAMILIES.iter().copied().filter_map(move |family| {
             refusal(&Ok(*report), family).map(|reason| status::status!({
                 "tables": status::sequence(family.tables.iter().map(DebugValue)),
+                "fields": status::sequence(
+                    (family.tokens == replay_derive::fixed_layout::NULL_DEFINITION.tokens)
+                        .then_some([
+                            "States.infrastructure",
+                            "AirBaseRegistrations.carrier.pools",
+                            "AirWings.pool_subunit",
+                            "AirWings.raid_reference",
+                        ])
+                        .into_iter()
+                        .flatten()
+                ),
                 "reason": DisplayValue(reason),
             }))
         })),
@@ -132,6 +183,7 @@ mod tests {
             gap: Ok(()),
             modifiers: [Ok(()); GAP as usize],
             tokens: [Ok(()); TOKEN_IDS.len()],
+            retry_tokens: false,
         }
     }
 

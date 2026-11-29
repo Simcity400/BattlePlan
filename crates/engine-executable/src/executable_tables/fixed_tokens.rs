@@ -21,6 +21,38 @@ impl ReferenceToken {
     }
 }
 
+pub fn require<'a>(
+    ids: &[u32],
+    spelling: impl Fn(u32) -> Option<&'a [u8]>,
+) -> Result<(), String> {
+    for &id in ids {
+        let at = IDS.binary_search(&id).map_err(|_| format!("no reference token row for {id:#x}"))?;
+        let row = &ROWS[at];
+        let reason = match spelling(id) {
+            Some(bytes) => row.verify_spelling(bytes).err(),
+            None => Some("token missing from LexicalTokens"),
+        };
+        if let Some(reason) = reason {
+            return Err(format!("{} ({id:#x}): {reason}", row.label));
+        }
+    }
+    Ok(())
+}
+
+pub fn require_keyword_rows(ids: &[u32]) -> Result<(), String> {
+    let keywords = super::keywords();
+    for &id in ids {
+        let at = IDS.binary_search(&id).map_err(|_| format!("no reference token row for {id:#x}"))?;
+        let row = &ROWS[at];
+        let result = match &keywords {
+            Ok(keywords) => keywords.reference_token(at).map_err(str::to_owned),
+            Err(error) => Err(error.to_string()),
+        };
+        result.map_err(|reason| format!("{} ({id:#x}): {reason}", row.label))?;
+    }
+    Ok(())
+}
+
 macro_rules! reference_rows {
     ($($name:ident $id:literal $label:literal $digest:literal),* $(,)?) => {
         $(pub const $name: u32 = $id;)*

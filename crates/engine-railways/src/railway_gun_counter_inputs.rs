@@ -806,7 +806,7 @@ fn walk_impl(
             .fresh_observations
             .fill(FreshEtaObservations::default());
         scratch.named.pointers.fill(0);
-        *scratch.layout = layout.into_inner().and_then(Result::ok);
+        *scratch.layout = layout.into_inner().and_then(Result::ok).filter(|report| !report.retry_tokens);
     }
     Walk {
         outcome,

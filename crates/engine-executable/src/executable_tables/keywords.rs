@@ -184,6 +184,10 @@ impl KeywordTables {
         self.by_id(id).ok_or("fixed token missing from the executable keyword table")
     }
 
+    pub(super) fn reference_token(&self, row: usize) -> Result<(), &'static str> {
+        self.reference_tokens[row]
+    }
+
     pub fn static_keyword(&self, word: &[u8]) -> Option<(u32, &'static str)> {
         let end = word
             .iter()

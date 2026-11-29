@@ -12,6 +12,12 @@ use std::{
 
 pub type TokenNames<'a> = BTreeMap<u32, &'a [u8]>;
 
+pub fn fixed_spelling<'a>(tokens: &TokenNames<'a>, id: u32) -> io::Result<&'a [u8]> {
+    engine_executable::executable_tables::fixed_tokens::require(&[id], |id| tokens.get(&id).copied())
+        .map_err(invalid)?;
+    Ok(tokens[&id])
+}
+
 pub type Spellings<'a> = BTreeMap<content_reader_parser::tokens::Token, Option<&'a [u8]>>;
 
 pub type ContentRead<'a, T> = Result<&'a T, String>;
