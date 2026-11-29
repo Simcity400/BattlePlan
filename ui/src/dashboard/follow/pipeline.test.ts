@@ -198,6 +198,26 @@ test('a failed panel retires its route and refunds a late whole live-cell answer
   } finally { env.close(); }
 });
 
+test('the worker clock keeps the playback start across speed changes and replaces it on resume or seek', () => {
+  const env = inProcess();
+  try {
+    const { clock, posted } = env;
+    const lastClock = () => posted.flatMap(({ message }) => message.type === 'clock' ? [message.clock] : []).at(-1)!;
+    clock.seek(100);
+    clock.setPlaying(true);
+    assert.equal(lastClock().startPosition, 100);
+    clock.setSpeed(24);
+    assert.equal(lastClock().startPosition, 100);
+    clock.setPlaying(false);
+    assert.equal(lastClock().startPosition, undefined);
+    clock.setPlaying(true);
+    assert.equal(lastClock().startPosition, lastClock().anchorPosition);
+    clock.seek(112);
+    clock.setPlaying(true);
+    assert.equal(lastClock().startPosition, 112);
+  } finally { env.clock.setPlaying(false); env.close(); }
+});
+
 test('an in-flight clock command keeps only the newest pending anchor, including its seek', async () => {
   let release!: () => void, started!: () => void, latest!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });

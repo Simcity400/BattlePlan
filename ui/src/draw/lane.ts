@@ -192,7 +192,7 @@ export interface PlaybackPicture {
 }
 
 type HitTest = (point: readonly [number, number]) => string | null;
-type PlaybackDraw = { kind: 'exact' | 'interpolated'; hit: HitTest; from: number; until: number; repaintUntil?: number; repainted?: false };
+type PlaybackDraw = { kind: 'exact' | 'interpolated'; hit: HitTest; from: number; until: number; hitFollowsPaint?: true; repaintUntil?: number; repainted?: false };
 type PlaybackTarget = { canvas: OffscreenCanvas; shared: PaintInput['sharedSurface'] };
 
 export type PlaybackPaint = (
@@ -205,6 +205,7 @@ export type PlaybackPaint = (
   now?: number,
   speed?: number,
   dirty?: boolean,
+  startPosition?: number,
 ) => PlaybackDraw | 'empty' | 'release';
 
 export interface PlaybackRenderer {
@@ -1485,6 +1486,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     const sameReading = installed.lo >= painted.draw.from && installed.lo < painted.draw.until
       && installed.pictures.length === painted.pictures.length
       && installed.pictures.every((picture, i) => samePicture(picture, painted.pictures[i]));
+    if (sameReading && painted.draw.hitFollowsPaint) return painted.draw.hit(point);
     if (!sameReading && (retained === null || !sameHit || installed.seek !== playback.seek)) return null;
     const key = installed.hit(point);
     const visible = painted.draw.hit(point);
@@ -2279,10 +2281,11 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     position: number, diagnostic?: MotionSampleDiagnostic) {
     const held = widget.playback!;
     const previous = held.painted;
+    const startPosition = this.playbackClock?.startPosition;
     if (current && next) held.renderer.prepare?.(current, next);
     const drawn = current && current.pictures.every(picture => stopOf(picture) === null)
       ? held.renderer.paint(current, next, position, target.shared, widget.inspect, diagnostic, this.time(), this.playbackClock?.speed,
-        this.isDirectSlotDirty(widget.id))
+        this.isDirectSlotDirty(widget.id), startPosition === undefined ? undefined : startPosition + widget.binding.offset)
       : 'empty';
     held.painted = typeof drawn === 'object' && current ? { draw: drawn, pictures: current.pictures } : undefined;
     if (drawn === 'empty') {

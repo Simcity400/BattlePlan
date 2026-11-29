@@ -170,6 +170,7 @@ function projectResources(readView: BoundedReadView, reply: FactionPoolsReply, s
     return {
       kind: 'data',
       key: `resource:${entry.ordinal}`,
+      readingKey: entry.token,
       subject: String(entry.ordinal),
       label,
       media,
@@ -203,6 +204,7 @@ function projectManpower(readView: BoundedReadView, reply: FactionPoolsReply): B
     : 'Total not recorded';
   const rows: BarsDataRow[] = reply.manpower.map(entry => {
     const pres = memberPresentation(readView, entry.slot, entry.tag, entry.countryReason);
+    const holder = entry.slot === null ? null : readView.who('country', countryKey(entry.slot));
     const value = fixedValue(entry.amount, entry.missing);
     const numeric = entry.amount === null ? null : Number(BigInt(entry.amount));
     const formatted = value.kind === 'known' || value.kind === 'zero' ? formatValueState(value, 'integer') : null;
@@ -220,6 +222,7 @@ function projectManpower(readView: BoundedReadView, reply: FactionPoolsReply): B
     return {
       kind: 'data',
       key: `manpower:${entry.ordinal}`,
+      readingKey: holder?.holder.status === 'ready' && holder.holder.value === entry.tag ? holder.countryHolderKey ?? null : null,
       subject: entry.slot !== null ? countryKey(entry.slot) : (entry.tag ?? String(entry.ordinal)),
       label: pres.label,
       media: pres.media,
@@ -331,8 +334,8 @@ function projectPool(readView: BoundedReadView, options: FactionPooledStrengthOp
   if (panel === undefined) return { ...base, rows: [] };
   const reply = validateFactionPools(panel);
   if (reply.status !== 'ok') return nonOkModel(base, reply);
-  if (options.pool === 'resources') return projectResources(readView, reply, options.surface);
-  if (options.pool === 'manpower') return projectManpower(readView, reply);
+  if (options.pool === 'resources') return { ...projectResources(readView, reply, options.surface), readingKey: reply.faction };
+  if (options.pool === 'manpower') return { ...projectManpower(readView, reply), readingKey: reply.faction };
   if (options.pool === 'research') return projectResearch(readView, reply);
   return projectDoctrines(readView, reply);
 }
@@ -374,6 +377,7 @@ function makePoolView(pool: FactionPoolKind): {
   const projection: BarsProjection<FactionPooledStrengthOptions> = registerFamilyProjection({
     kind: 'faction-pooled-strength',
     family: 'bars',
+    singleValueBars: options => options.pool === pool && (pool === 'resources' || pool === 'manpower') ? 'ordered-readout' : false,
     nextChange: () => Infinity,
     project: projectPool,
   }, pool);

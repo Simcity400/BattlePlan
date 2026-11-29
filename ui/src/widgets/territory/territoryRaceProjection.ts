@@ -1,4 +1,4 @@
-import { rankSource } from '../../families/seriesRank.ts';
+import { rankReadingKey, rankSource } from '../../families/seriesRank.ts';
 import { validateRankReply } from '../../charts/race/measureRaceData.ts';
 import { countryKey } from '../../dashboard/countryKey.ts';
 import { measureOf, ruleOf, territoryMeasureLabel, territoryNote, territorySeriesMeasure, type TerritoryMeasure, type TerritoryRule } from '../../dashboard/territoryMeasure.ts';
@@ -81,6 +81,7 @@ function projectTerritoryCountries(readView: BoundedReadView, options: Territory
     rows.push({
       kind: 'data',
       key,
+      readingKey: rankReadingKey(item, state),
       subject: subjectTag,
       label: pres.label,
       media: pres.media,

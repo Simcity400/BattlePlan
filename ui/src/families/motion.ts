@@ -1,6 +1,7 @@
 export interface MotionClock {
   readonly playing: boolean;
   readonly anchorPosition: number;
+  readonly startPosition?: number;
   readonly anchorTimeMs: number;
   readonly speed: number;
   readonly seek: number;

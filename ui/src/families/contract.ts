@@ -77,7 +77,7 @@ export interface FamilyTheme {
   hatchSpacing: number;
 }
 
-export type BarsPlaybackForm = true | 'target-markers' | 'ordered-segments' | 'share' | 'two-sided' | 'stacked' | 'net';
+export type BarsPlaybackForm = true | 'target-markers' | 'ordered-segments' | 'ordered-readout' | 'share' | 'two-sided' | 'stacked' | 'net';
 
 export interface FamilyProjection<TModel, TOptions> {
   readonly kind: string;

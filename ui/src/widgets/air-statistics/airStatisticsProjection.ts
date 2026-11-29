@@ -66,6 +66,7 @@ function project(readView: BoundedReadView, options: AirStatisticsOptions): Bars
   });
   return {
     ...base,
+    readingKey: null,
     leftHeader: statisticName(channel.ours),
     rightHeader: statisticName(channel.enemy),
     ...(options.ratio ? { readoutHeader: 'Ratio' } : {}),

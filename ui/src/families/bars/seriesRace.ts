@@ -1,4 +1,4 @@
-import { rankSource } from '../seriesRank.ts';
+import { rankReadingKey, rankSource } from '../seriesRank.ts';
 import { validateRankReply } from '../../charts/race/measureRaceData.ts';
 import { countryKey } from '../../dashboard/countryKey.ts';
 import type { SeriesRankReply, SeriesRankRow } from '../../generated/dashboard';
@@ -106,6 +106,7 @@ function makeRow(readView: BoundedReadView, reply: SeriesRankReply, rankRow: Ser
   return {
     kind: 'data',
     key,
+    readingKey: rankReadingKey(rankRow, state),
     subject: key,
     label: pres.label,
     media: pres.media,

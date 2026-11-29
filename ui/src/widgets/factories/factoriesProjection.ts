@@ -1,4 +1,4 @@
-import { rankSource } from '../../families/seriesRank.ts';
+import { rankReadingKey, rankSource } from '../../families/seriesRank.ts';
 import { colour } from '../../charts/palette.ts';
 import { validateRankReply } from '../../charts/race/measureRaceData.ts';
 import { countryKey } from '../../dashboard/countryKey.ts';
@@ -254,7 +254,7 @@ export const factoriesProjection: BarsProjection<FactoriesProjectionOptions> = r
           state.run?.valueRaw ?? null,
           { kind: 'notRecorded', reason: state.missing ?? 'Not recorded at this hour' },
         );
-        rows.push(makeRow(readView, index, key, displayTag, key, value, options));
+        rows.push({ ...makeRow(readView, index, key, displayTag, key, value, options), readingKey: rankReadingKey(row, state) });
       }
       return {
         ...baseModel,

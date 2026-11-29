@@ -1,7 +1,13 @@
 import { validateRankReply } from '../charts/race/measureRaceData.ts';
 import { countryFromKey } from '../dashboard/countryKey.ts';
-import type { GroupSelection } from '../generated/dashboard';
+import type { GroupSelection, SeriesRankRow, SeriesState } from '../generated/dashboard';
 import type { FamilyPlanContext, SourceCoverage, SourceEntry } from './plan.ts';
+
+export function rankReadingKey(row: SeriesRankRow, state: SeriesState | null): string | null {
+  const run = state?.run;
+  return row.unnamed || !run || !Number.isSafeInteger(run.slot) || !Number.isSafeInteger(run.countryId) || !Number.isSafeInteger(run.segmentFirstHour)
+    ? null : `${run.slot}:${run.countryId}:${run.segmentFirstHour}`;
+}
 
 export function rankSource(
   ctx: Pick<FamilyPlanContext, 'branch' | 'track'>,

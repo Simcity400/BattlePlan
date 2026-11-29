@@ -1,4 +1,4 @@
-import { rankSource } from '../../families/seriesRank.ts';
+import { rankReadingKey, rankSource } from '../../families/seriesRank.ts';
 import { rankReading, validateRankReply } from '../../charts/race/measureRaceData.ts';
 import { countryKey } from '../../dashboard/countryKey.ts';
 import type { BarsWidgetDeclaration } from '../../families/bars/declaration.ts';
@@ -65,11 +65,13 @@ function project(readView: BoundedReadView, options: CasualtiesOptions): BarsMod
     const reasonOf = (measure: Measure) => reading(measure)?.missing ?? 'Casualties were not recorded at this hour.';
     const partial = raw(reading('partial'));
     const atLeast = partial !== null && partial !== 0n;
-    const knownTaken = raw(reading('taken'));
+    const takenReading = reading('taken');
+    const knownTaken = raw(takenReading);
     const unknown = raw(reading('unknown'));
     const taken = options.includeUnknown ? (knownTaken === null || unknown === null ? null : knownTaken + unknown) : knownTaken;
     const takenField = field(taken, atLeast, options.includeUnknown && unknown === null ? reasonOf('unknown') : reasonOf('taken'));
-    const shared = { kind: 'data' as const, key: tag, subject: tag, label: pres.label, media: pres.media, ...(pres.color ? { color: pres.color } : {}) };
+    const readingKey = partial === null ? null : rankReadingKey(rankRow, takenReading);
+    const shared = { kind: 'data' as const, key: tag, readingKey, subject: tag, label: pres.label, media: pres.media, ...(pres.color ? { color: pres.color } : {}) };
     if (!butterfly) return { ...shared, value: { ...takenField.field, label: 'Casualties taken' }, numeric: takenField.numeric };
     const dealtField = field(raw(reading('dealt')), atLeast, reasonOf('dealt'));
     return { ...shared, left: { value: takenField.field, numeric: takenField.numeric }, right: { value: dealtField.field, numeric: dealtField.numeric } };

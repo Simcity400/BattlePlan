@@ -132,6 +132,11 @@ function positiveScale(provided: number | null | undefined, fallback: number): n
   return fallback > 0 ? fallback : 1;
 }
 
+export function barsScaleForMax(model: BarsModel, wantAxis: boolean, dataMax: number): number {
+  const automatic = model.form !== 'two-sided' && wantAxis ? axisCeiling(dataMax, isWholeScaleFormat(model.scaleFormat)) : dataMax;
+  return positiveScale(model.scaleMax, automatic);
+}
+
 export function barsScales(model: BarsModel, wantAxis: boolean): { readonly scaleMax: number; readonly scaleLeftMax: number; readonly scaleRightMax: number } {
   let dataMax = 0;
   let dataLeftMax = 0;
@@ -147,8 +152,7 @@ export function barsScales(model: BarsModel, wantAxis: boolean): { readonly scal
     if (d.rightSide?.numeric !== undefined && d.rightSide.numeric !== null) dataRightMax = Math.max(dataRightMax, Math.abs(d.rightSide.numeric));
   }
   const sharedTwoSidedMax = Math.max(dataMax, dataLeftMax, dataRightMax);
-  const wholeScale = isWholeScaleFormat(model.scaleFormat);
-  const scaleMax = positiveScale(model.scaleMax, model.form === 'two-sided' ? sharedTwoSidedMax : wantAxis ? axisCeiling(dataMax, wholeScale) : dataMax);
+  const scaleMax = barsScaleForMax(model, wantAxis, model.form === 'two-sided' ? sharedTwoSidedMax : dataMax);
   const scaleLeftMax = positiveScale(model.scaleLeftMax ?? model.scaleMax, sharedTwoSidedMax);
   const scaleRightMax = positiveScale(model.scaleRightMax ?? model.scaleMax, sharedTwoSidedMax);
   return { scaleMax, scaleLeftMax, scaleRightMax };
