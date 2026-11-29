@@ -290,6 +290,10 @@ pub trait Layer: Send {
         false
     }
 
+    fn lags_at_playing_end(&self) -> bool {
+        true
+    }
+
     fn first_picture_shown(&mut self, _view: &View) -> bool {
         false
     }

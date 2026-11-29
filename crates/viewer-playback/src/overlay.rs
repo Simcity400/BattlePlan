@@ -210,6 +210,8 @@ pub struct Made {
     pub generation: u64,
     pub hour: Hour,
     pub branch: BranchId,
+    pub(crate) seek: u64,
+    pub(crate) scripts_schema: Option<viewer_layers_political::scripts::Schema>,
     pub prepared: PreparedOverlay,
     pub tables: Arc<OverlayTables>,
     pub rows: Arc<DecodedFrame>,
@@ -225,6 +227,78 @@ pub struct Made {
     pub moved: Arc<MovedHours>,
 }
 
+pub(crate) struct RaidOverlaySource {
+    pub branch: Option<BranchId>,
+    pub seek: u64,
+    pub viewer: Option<u32>,
+    pub schema: Option<viewer_layers_political::scripts::Schema>,
+}
+
+impl RaidOverlaySource {
+    pub(crate) fn current(layers: LayerParts<'_>, branch: Option<BranchId>, seek: u64) -> Option<Self> {
+        let scripts = layers.registered::<viewer_layers_political::scripts::Scripts>().filter(|scripts| scripts.lags_while_playing())?;
+        let viewer = viewer_layer_core::vision::drawn(layers).and_then(viewer_layer_core::vision::Vision::ours);
+        Some(Self { branch, seek, viewer, schema: scripts.schema() })
+    }
+
+    pub(crate) fn admits(&self, made: &Self) -> bool {
+        self.same_view(made) && made.matches_schema(self.schema.as_ref())
+    }
+
+    pub(crate) fn same_view(&self, made: &Self) -> bool {
+        (self.branch, self.seek, self.viewer) == (made.branch, made.seek, made.viewer) && self.viewer.is_some()
+    }
+
+    pub(crate) fn matches_schema(&self, schema: Option<&viewer_layers_political::scripts::Schema>) -> bool {
+        self.schema.as_ref() == schema && self.schema.as_ref().is_none_or(viewer_layers_political::scripts::Schema::current)
+    }
+}
+
+impl Made {
+    pub(crate) fn raid_source(&self) -> RaidOverlaySource {
+        RaidOverlaySource { branch: Some(self.branch), seek: self.seek, viewer: Some(self.tables.ours()), schema: self.scripts_schema.clone() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RaidAdmission {
+    Bounded,
+    Exact,
+    Playing,
+}
+
+impl RaidAdmission {
+    fn for_frame(independent: bool, playing: bool) -> Self {
+        match (independent, playing) {
+            (false, _) => Self::Bounded,
+            (true, false) => Self::Exact,
+            (true, true) => Self::Playing,
+        }
+    }
+
+    fn accepts(self, icons: &viewer_raids::map::raids::RaidIcons, branch: BranchId, hour: Hour, ours: u32) -> bool {
+        icons.drawable_at(branch, hour, ours) || (self == Self::Playing && icons.built_for.is_some_and(|(built, at, country)| {
+            built == branch && at <= hour && country == ours
+        }))
+    }
+
+    pub(crate) fn carry(self, icons: Arc<viewer_raids::map::raids::RaidIcons>, branch: BranchId, hour: Hour, ours: u32) -> Arc<viewer_raids::map::raids::RaidIcons> {
+        if self != Self::Bounded && self.accepts(&icons, branch, hour, ours) {
+            return icons;
+        }
+        viewer_raids::map::raids::RaidIcons::carried(icons, branch, hour, ours)
+    }
+}
+
+fn raid_request(side: &OverlayStep<'_>) -> (RaidAdmission, Option<viewer_layers_political::scripts::Schema>) {
+    use viewer_layers_political::scripts::Scripts;
+
+    let scripts = side.may_lag_target.then(|| side.layers.registered::<Scripts>()).flatten();
+    let independent = scripts.is_some_and(Layer::lags_while_playing);
+    let policy = RaidAdmission::for_frame(independent || (scripts.is_some() && !side.playing), side.playing);
+    (policy, scripts.and_then(Scripts::schema))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Tabled {
     branch: BranchId,
@@ -237,6 +311,7 @@ struct Tabled {
     labels: bool,
     need: Need,
     raids: Option<usize>,
+    raid_admission: RaidAdmission,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -326,6 +401,9 @@ struct Asking {
     published: Layered,
     draws: Kinds,
     left: LeftToLayers,
+    seek: u64,
+    raid_admission: RaidAdmission,
+    scripts_schema: Option<viewer_layers_political::scripts::Schema>,
 }
 
 fn post<P>(slot: &mut Option<Request<P>>, mut want: Request<P>) {
@@ -534,6 +612,9 @@ pub struct Lend<'a> {
     pub views: &'a views::Store,
     pub applied: Option<Hour>,
     pub branch: Option<BranchId>,
+    pub(crate) seek: u64,
+    pub(crate) raid_admission: RaidAdmission,
+    pub(crate) scripts_schema: Option<viewer_layers_political::scripts::Schema>,
     pub perspective: &'a Choice,
     pub vision: Result<Arc<Vision>, String>,
     pub engaged: Option<Arc<History>>,
@@ -710,7 +791,7 @@ impl Overlay {
     }
 
     pub fn ask_step(&mut self, lend: Lend<'_>) -> bool {
-        let Lend { views, applied, branch, perspective, vision, engaged, draws_labels, lay_ins, keys, published, draws, left, moved, whole, lay } = lend;
+        let Lend { views, applied, branch, seek, raid_admission, scripts_schema, perspective, vision, engaged, draws_labels, mut lay_ins, keys, published, draws, left, moved, whole, lay } = lend;
         self.ask_notes.clear();
         let (built, answer) = {
             let mut held = lock(&self.shared.held);
@@ -733,7 +814,7 @@ impl Overlay {
             let answered = if held.answered_stamp.0 == generation { held.answered_stamp.1 } else { 0 };
             (answered, held.answer.as_ref().is_some_and(|answer| answer.generation == generation && matches!(answer.outcome, Outcome::Laid { made: Some(_), .. })))
         });
-        let (Some(ask), Some(hour), true) = (self.ask.clone(), applied, branch.is_some()) else {
+        let (Some(ask), Some(hour), Some(branch)) = (self.ask.clone(), applied, branch) else {
             (self.offered, self.posted, self.suppressed, self.last_asked) = (None, false, false, None);
             self.rebuild_loading();
             return false;
@@ -747,6 +828,11 @@ impl Overlay {
                 return false;
             }
         };
+        if raid_admission != RaidAdmission::Bounded
+            && lay_ins.raids.as_ref().is_some_and(|icons| !raid_admission.accepts(icons, branch, hour, vision.ours()))
+        {
+            Arc::make_mut(&mut lay_ins).raids = None;
+        }
         let art = self.content.icons.lazy.version();
         let offered = Offered {
             keys: keys.clone(),
@@ -794,7 +880,7 @@ impl Overlay {
             moved,
             whole,
             lay,
-            asking: Asking { ask, perspective: perspective.clone(), vision, engaged, labels: draws_labels, lay_ins, keys, published, draws, left },
+            asking: Asking { ask, perspective: perspective.clone(), vision, engaged, labels: draws_labels, lay_ins, keys, published, draws, left, seek, raid_admission, scripts_schema },
         };
         {
             let mut held = lock(&self.shared.held);
@@ -1088,7 +1174,7 @@ impl Maker {
 
     fn make(&mut self, want: &Wanted, loading: &mut Vec<String>) -> Result<(Hour, Option<LayOutcome>), Gave> {
         self.declare(want.ask.need(&self.content.counters.defines).shown);
-        let (rows, stands, waited_from) = self.rows_at(want, loading)?;
+        let (rows, stands, seek, waited_from) = self.rows_at(want, loading)?;
         timeline::mark(self.marks, Mark::Rows);
         note_us("overlay.rows_us", waited_from);
         timeline::mark(self.marks, Mark::BuildBegan);
@@ -1104,6 +1190,7 @@ impl Maker {
             labels: want.labels,
             need: want.ask.need(&self.content.counters.defines),
             raids: want.lay_ins.raids.as_ref().map(|icons| Arc::as_ptr(&**icons) as usize),
+            raid_admission: want.raid_admission,
         };
         let status = if self.tabled.as_ref() == Some(&tabled) {
             TablesBuilt::Ready
@@ -1127,35 +1214,38 @@ impl Maker {
             timeline::mark(self.marks, Mark::BuildEnded);
             return Ok((stands, None));
         }
-        let made = self.lay(want, &rows, stands);
+        let made = self.lay(want, &rows, stands, seek);
         timeline::mark(self.marks, Mark::BuildEnded);
         Ok((stands, Some(made)))
     }
 
-    fn rows_at(&mut self, want: &Wanted, loading: &mut Vec<String>) -> Result<(Arc<DecodedFrame>, Hour, Instant), Gave> {
+    fn rows_at(&mut self, want: &Wanted, loading: &mut Vec<String>) -> Result<(Arc<DecodedFrame>, Hour, u64, Instant), Gave> {
         let started = Instant::now();
         let until = started + WHOLE;
         let (exact, hour) = (want.whole, want.hour);
         loop {
             let seen = self.rows.published();
-            let held = self.rows.frame();
-            if let Some(rows) = &held {
+            if want.raid_admission != RaidAdmission::Bounded && want.seek != self.rows.source_seek() {
+                return Err(Gave::Superseded);
+            }
+            let held = self.rows.newest_seek().filter(|(_, _, seek)| want.raid_admission == RaidAdmission::Bounded || *seek == want.seek);
+            if let Some((rows, _, seek)) = &held {
                 let stands = self.stands(rows);
                 let reached = if exact { rows.hour == hour } else { stands >= hour };
                 if reached && !exact && rows.hour > hour && self.superseded(want) {
                     return Err(Gave::Superseded);
                 }
                 if reached {
-                    return Ok((Arc::clone(rows), stands, started));
+                    return Ok((Arc::clone(rows), stands, *seek, started));
                 }
             }
             let tabled = self.tabled.as_ref().map(|tabled| tabled.hour);
-            match waits(exact, self.superseded(want), held.as_ref().map(|rows| rows.hour), tabled) {
+            match waits(exact, self.superseded(want), held.as_ref().map(|(rows, _, _)| rows.hour), tabled) {
                 Waits::Rows => {}
                 Waits::Build => {
-                    let rows = held.expect("the rows the ask is given up for");
+                    let (rows, _, seek) = held.expect("the rows the ask is given up for");
                     let stands = self.stands(&rows);
-                    return Ok((rows, stands, started));
+                    return Ok((rows, stands, seek, started));
                 }
                 Waits::Give => {
                     if !exact {
@@ -1231,7 +1321,7 @@ impl Maker {
         let mut spans = viewer_runtime::profiling::BuilderSpans::new(replay_frame::cpu::enabled());
         let engaged = want.engaged.as_deref();
         let (made, missed) = replay_frame::frame::discovering(|| {
-            at.hour_tables_at_head(&want.perspective, Arc::clone(&want.vision), raids, engaged, tabled.left_out, want.left, tabled.labels, tabled.need, &mut spans)
+            at.hour_tables_at_head(&want.perspective, Arc::clone(&want.vision), raids, want.raid_admission, engaged, tabled.left_out, want.left, tabled.labels, tabled.need, &mut spans)
         });
         if !missed.is_empty() {
             self.learn(&missed);
@@ -1259,7 +1349,7 @@ impl Maker {
         built
     }
 
-    fn lay(&mut self, want: &Wanted, rows: &Arc<DecodedFrame>, stands: Hour) -> LayOutcome {
+    fn lay(&mut self, want: &Wanted, rows: &Arc<DecodedFrame>, stands: Hour, seek: u64) -> LayOutcome {
         let started = Instant::now();
         if self.lay_in_keys != want.keys {
             self.lay_ins = Arc::clone(&want.lay_ins);
@@ -1342,6 +1432,8 @@ impl Maker {
             generation: want.generation,
             hour: stands,
             branch: rows.branch,
+            seek,
+            scripts_schema: want.scripts_schema.clone(),
             prepared,
             tables: Arc::new(tables.clone()),
             rows: Arc::clone(rows),
@@ -1426,10 +1518,12 @@ impl Overlaying<Products> for Overlay {
         let left = viewer_layers_political::left_to_layers::LeftToLayers::of(Some(side.layers));
         let draws_labels = side.layers.draws("labels");
         let engaged = side.engaged();
+        let (raid_admission, scripts_schema) = raid_request(&side);
+        let seek = side.seek;
         let vision = side.vision(whole).map(Landed::into_inner);
         let (applied, branch) = (side.applied, side.branch);
         let (perspective, views) = (side.perspective, side.views);
-        Overlay::ask_step(self, Lend { views, applied, branch, perspective, vision, engaged, draws_labels, lay_ins, keys, published, draws, left, moved, whole, lay })
+        Overlay::ask_step(self, Lend { views, applied, branch, seek, raid_admission, scripts_schema, perspective, vision, engaged, draws_labels, lay_ins, keys, published, draws, left, moved, whole, lay })
     }
 
     fn join(&mut self, layers: &[Box<dyn Layer>], perspective: &Choice, branch: Option<BranchId>, settling: Settling) -> bool {
@@ -1491,6 +1585,16 @@ impl Overlaying<Products> for Overlay {
     fn offered_stale(&self, layers: LayerParts<'_>, branch: Option<BranchId>) -> bool {
         Overlay::offered_stale(self, layers, branch)
     }
+
+    fn exact_products_match(&self, layers: LayerParts<'_>, branch: Option<BranchId>) -> bool {
+        if layers.registered::<viewer_layers_political::scripts::Scripts>().is_none() {
+            return true;
+        }
+        let ours = viewer_layer_core::vision::drawn(layers).and_then(viewer_layer_core::vision::Vision::ours);
+        let raids = branch.zip(ours).and_then(|(branch, ours)| viewer_layers_political::scripts::raids(layers, branch, ours))
+            .map(|icons| Arc::as_ptr(&*icons) as usize);
+        self.offered.as_ref().is_some_and(|offered| offered.raids == raids)
+    }
 }
 
 #[cfg(test)]
@@ -1498,6 +1602,83 @@ mod tests {
     use super::*;
     use crate::map_views::Presentation;
     use viewer_layer_core::test_support::MakingShownVision;
+
+    #[test]
+    fn a_still_frame_at_playing_end_rejects_older_raid_icons() {
+        use viewer_layer_core::playhead_host::{OrdersPolicy, open};
+        use viewer_layer_core::test_support::{host_recording::{Sum, busy, quick, record, units}, recorded::frames_at};
+        use viewer_layers_political::scripts::{Held as ScriptInputs, Scripts};
+        use viewer_raids::map::raids::RaidIcons;
+
+        struct RaidProbe {
+            earlier: Arc<RaidIcons>,
+            presented: Arc<Mutex<Vec<bool>>>,
+        }
+        impl Overlaying<Products> for RaidProbe {
+            fn ask(&mut self, _ask: Ask) {}
+            fn ask_step(&mut self, step: OverlayStep<'_>, whole: bool, _lay: bool, _moved: Arc<MovedHours>) -> bool {
+                assert!(!whole);
+                let icons = raid_request(&step).0.carry(Arc::clone(&self.earlier), step.branch.unwrap(), step.applied.unwrap(), 7);
+                lock(&self.presented).push(Arc::ptr_eq(&icons, &self.earlier));
+                true
+            }
+            fn join(&mut self, _layers: &[Box<dyn Layer>], _perspective: &Choice, _branch: Option<BranchId>, _settling: Settling) -> bool { true }
+            fn stepped(&mut self) {}
+            fn stands_at(&self, _hour: Hour) -> bool { false }
+            fn take(&mut self) -> Option<Landed<Made>> { None }
+            fn reset(&mut self) {}
+            fn generation(&self) -> u64 { 0 }
+            fn hour(&self) -> Option<Hour> { None }
+            fn loading(&self) -> &[String] { &[] }
+            fn missed(&self) -> &[TableId] { &[] }
+            fn refused(&self) -> bool { false }
+            fn needs_reask(&self) -> bool { false }
+            fn offered_stale(&self, _layers: LayerParts<'_>, _branch: Option<BranchId>) -> bool { false }
+        }
+
+        let (recording, _) = record(1, 8, busy);
+        let entry = open(units(recording, "older raids at playing end"), quick()).unwrap();
+        let assets = Arc::new(viewer_raids::map::raids::test_support::unnamed_assets());
+        let triggers = Arc::new(assets.trigger_content.clone());
+        let scripts = Scripts::with(ScriptInputs::new(assets, triggers, None, None), Vec::new()).for_first_picture(OrdersPolicy::MayLag);
+        let mut view = viewer_layer_core::layers::View { sound: false, ..Default::default() };
+        view.graphics.raid_icons = false;
+        let mut map = crate::map_open::MapSide::with_orders_policy(entry, vec![Box::new(Sum::new(&Arc::default())), Box::new(scripts)], view, OrdersPolicy::MayLag).unwrap();
+        map.set_branch(1);
+        let last = map.entry().playhead().timeline().last();
+        map.anchor(last, true, 1.0, true);
+        frames_at(&mut map, last, "the final hour", |map, frame| !map.composing() && map.entry().playhead().holding().is_none() && frame.drawn == Some(last));
+        assert!(map.first_picture_shown());
+        let presented = Arc::new(Mutex::new(Vec::new()));
+        let earlier = Arc::new(RaidIcons { built_for: Some((1, last - 1, 7)), ..RaidIcons::default() });
+        for (branch, hour, ours) in [(1, last - 2, 7), (2, last, 7), (1, last, 8)] {
+            assert!(RaidAdmission::Playing.carry(Arc::clone(&earlier), branch, hour, ours).report.pending);
+        }
+        map.set_overlay(Box::new(RaidProbe { earlier, presented: Arc::clone(&presented) }));
+        map.frame(last).unwrap();
+        map.frame_at_playing_end(last).unwrap();
+        assert_eq!(*lock(&presented), [true, false]);
+    }
+
+    #[test]
+    fn dashboard_raid_admission_keeps_the_exact_hour() {
+        use viewer_raids::map::raids::RaidIcons;
+
+        let icons = Arc::new(RaidIcons { built_for: Some((1, 40, 7)), ..RaidIcons::default() });
+        assert_eq!(RaidAdmission::for_frame(false, true), RaidAdmission::Bounded);
+        assert!(RaidAdmission::Bounded.carry(Arc::clone(&icons), 1, 41, 7).report.pending);
+        assert!(Arc::ptr_eq(&icons, &RaidAdmission::Bounded.carry(Arc::clone(&icons), 1, 40, 7)));
+    }
+
+    #[test]
+    fn a_late_raid_overlay_must_match_the_resolved_country_and_source_seek() {
+        let current = RaidOverlaySource { branch: Some(1), seek: 4, viewer: Some(7), schema: None };
+        let source = |branch, seek, viewer| RaidOverlaySource { branch: Some(branch), seek, viewer: Some(viewer), schema: None };
+        assert!(current.admits(&source(1, 4, 7)));
+        for made in [source(1, 4, 8), source(1, 3, 7), source(2, 4, 7)] {
+            assert!(!current.admits(&made));
+        }
+    }
 
     fn laid_on(on: &Arc<Presentation>) -> Laid {
         Laid {
