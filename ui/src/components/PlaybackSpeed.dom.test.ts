@@ -10,7 +10,12 @@ test('the speed menu reopened takes a click at once: its presets are shown where
     const reopened = await act<{ open: boolean; visibility: string; hits: boolean[] }>('reopened()');
     assert.equal(reopened.open, true);
     assert.equal(reopened.visibility, 'visible', 'reopened, the menu is shown in the task that opened it');
-    assert.ok(reopened.hits.length === 7 && reopened.hits.every(Boolean), `a click at each preset reaches it: ${JSON.stringify(reopened.hits)}`);
-    assert.deepEqual(await act('pick(6)'), [1440], 'the preset clicked is the speed taken');
+    assert.ok(reopened.hits.length === 8 && reopened.hits.every(Boolean), `a click at each preset reaches it: ${JSON.stringify(reopened.hits)}`);
+    const chosen: number[] = [];
+    for (const [index, speed] of [[3, 24], [4, 60], [5, 168], [4, 60], [3, 24], [7, 1440]] as const) {
+      if (chosen.length > 0) assert.equal(await act<{ open: boolean }>('reopened()').then(menu => menu.open), true);
+      chosen.push(speed);
+      assert.deepEqual(await act(`pick(${index})`), chosen);
+    }
   }));
 });

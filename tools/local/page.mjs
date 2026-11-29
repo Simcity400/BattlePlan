@@ -4,7 +4,7 @@ import { cdpSession, sleep } from '../e2e/cdp.mjs';
 import { pageShown } from '../e2e/verdicts.mjs';
 import { allWidgetPages, costPages, HEAVIEST, SHELL_HEADER_HEIGHT, screenMetrics } from '../e2e/allWidgets.mjs';
 
-const PRESETS = [0.25, 1, 4, 24, 168, 720, 1440];
+const PRESETS = [0.25, 1, 4, 24, 60, 168, 720, 1440];
 const LOAD = '.sidebar-menu button.sidebar-row[aria-label^="Load "]';
 const PAGE_ROW = '.sidebar-page-list button.sidebar-subrow';
 const WIDGET = '.dash-grid article.dash-widget[data-widget]';
@@ -55,9 +55,9 @@ const clickAt = async (x, y) => {
   await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
   await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
 };
-const click = async (selector, text = null, index = 0) => clickAt(...await until(`(() => {
+const click = async (selector, text = null) => clickAt(...await until(`(() => {
   const found = [...document.querySelectorAll(${JSON.stringify(selector)})]
-    .filter(e => e.checkVisibility() && (${JSON.stringify(text)} === null || e.textContent.trim() === ${JSON.stringify(text)}))[${index}];
+    .find(e => e.checkVisibility() && (${JSON.stringify(text)} === null || e.textContent.trim() === ${JSON.stringify(text)}));
   if (!found) return null;
   found.scrollIntoView({ block: 'center' });
   const r = found.getBoundingClientRect();
@@ -107,9 +107,25 @@ await until(pageShown(label));
 if (expected !== null) await until(`document.querySelectorAll(${JSON.stringify(WIDGET)}).length === ${expected}`);
 const needed = await evaluate('document.querySelector(".dash-grid-scroll")?.scrollHeight ?? 0');
 await app.send('Emulation.setDeviceMetricsOverride', { ...screenMetrics(Math.max(needed + SHELL_HEADER_HEIGHT, screen.height), screen), mobile: false });
+const speedMenu = '.playback-speed-menu:popover-open';
+const speedTooltip = `${speed} game ${speed === 1 ? 'hour' : 'hours'} per second`;
+const preset = `${speedMenu} button[data-preset][data-tooltip=${JSON.stringify(speedTooltip)}]`;
 await click('.header-speed');
-await click('.playback-speed-menu:popover-open .playback-speed-presets button', null, PRESETS.indexOf(speed));
-await until(`document.querySelector(".header-speed")?.dataset.tooltip?.startsWith(${JSON.stringify(`${speed} game hour`)})`);
+await until(`document.querySelector(${JSON.stringify(`${speedMenu} button[data-preset]`)})`);
+if (await evaluate(`!!document.querySelector(${JSON.stringify(preset)})`)) {
+  await click(preset);
+} else {
+  await click(`${speedMenu} .playback-speed-custom`);
+  const inputSelector = `${speedMenu} input[type=number]`;
+  await until(`document.querySelector(${JSON.stringify(inputSelector)})?.checkVisibility()`);
+  await evaluate(`(() => {
+    const input = document.querySelector(${JSON.stringify(inputSelector)});
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(String(speed))});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await click(`${speedMenu} button[type=submit]:enabled`);
+}
+await until(`document.querySelector(".header-speed")?.dataset.tooltip === ${JSON.stringify(speedTooltip)}`);
 const [x, y] = await evaluate(`(() => { const r = document.querySelector("input.header-timeline").getBoundingClientRect();
   return [r.left + 7 + ${seek} * (r.width - 14), r.top + r.height / 2]; })()`);
 await clickAt(x, y);
