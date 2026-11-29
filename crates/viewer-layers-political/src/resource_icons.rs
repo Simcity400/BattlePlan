@@ -125,12 +125,11 @@ struct Shared {
     grants: Result<BTreeMap<u32, Result<Vec<(u32, i64)>, String>>, String>,
     oil_factors: HashMap<u32, i64>,
     overrides: HashMap<u32, Vec<(u32, u32, u32, u32, i64)>>,
-    infrastructure: Result<(), String>,
 }
 
 impl Shared {
     fn unread() -> Self {
-        Self { definitions: Err(String::new()), grants: Err(String::new()), oil_factors: HashMap::new(), overrides: HashMap::new(), infrastructure: Err(String::new()) }
+        Self { definitions: Err(String::new()), grants: Err(String::new()), oil_factors: HashMap::new(), overrides: HashMap::new() }
     }
 }
 
@@ -319,10 +318,9 @@ impl ResourceIcons {
                 rows.sort_by_key(|row| row.0);
             }
         }
-        let infrastructure = engine_executable::executable_tables::fixed_tokens::require(&[INFRASTRUCTURE_TOKEN], spelled);
-        self.quiet = grants.as_ref().map_or_else(|_| Default::default(), |grants| grants.iter().filter(|(token, list)| (infrastructure.is_err() || **token != INFRASTRUCTURE_TOKEN) && list.as_ref().is_ok_and(Vec::is_empty)).map(|(token, _)| *token).collect());
-        let shared = Shared { definitions, grants, oil_factors, overrides, infrastructure };
-        if shared.definitions != self.shared.definitions || shared.grants != self.shared.grants || shared.infrastructure != self.shared.infrastructure {
+        self.quiet = grants.as_ref().map_or_else(|_| Default::default(), |grants| grants.iter().filter(|(token, list)| **token != INFRASTRUCTURE_TOKEN && list.as_ref().is_ok_and(Vec::is_empty)).map(|(token, _)| *token).collect());
+        let shared = Shared { definitions, grants, oil_factors, overrides };
+        if shared.definitions != self.shared.definitions || shared.grants != self.shared.grants {
             self.shared = shared;
             self.mark_all(mirrors);
             return;
@@ -559,11 +557,9 @@ impl Values for At<'_> {
         self.row(TableId::StateBaseResources, pair(state, token)).is_some()
     }
 
-    fn infrastructure(&self, state: u32) -> Result<Option<(i16, i16)>, String> {
-        self.layer.shared.infrastructure.clone()?;
-        Ok(self.row(TableId::StateBuildings, pair(state, INFRASTRUCTURE_TOKEN)).map(|(mirror, slot)| {
-            (mirror.number(self.columns.level, slot).value().unwrap_or(0), mirror.number(self.columns.healthy, slot).value().unwrap_or(0))
-        }))
+    fn infrastructure(&self, state: u32) -> Option<(i16, i16)> {
+        let (mirror, slot) = self.row(TableId::StateBuildings, pair(state, INFRASTRUCTURE_TOKEN))?;
+        Some((mirror.number(self.columns.level, slot).value().unwrap_or(0), mirror.number(self.columns.healthy, slot).value().unwrap_or(0)))
     }
 
     fn operands(&self, state: u32, token: u32, controller: u32) -> Result<ResourceOperands, String> {
@@ -702,15 +698,6 @@ impl Layer for ResourceIcons {
                 TableId::ResourceDefinitions | TableId::CountryOilFactors | TableId::CountryBuildingResources => self.refold = true,
                 TableId::LexicalTokens => {
                     let mirror = mirrors.get(table);
-                    let infrastructure = u128::from(INFRASTRUCTURE_TOKEN);
-                    self.refold |= changes.deleted().keys().unwrap_or_default().contains(&infrastructure)
-                        || changes.inserted().keys().unwrap_or_default().contains(&infrastructure)
-                        || mirror.is_some_and(|mirror| {
-                            changes.columns().iter().any(|column| {
-                                column.column() == columns.literal.column
-                                    && column.slots().iter().any(|&slot| mirror.key(slot) == Some(infrastructure))
-                            })
-                        });
                     let mut changed = Vec::new();
                     for (at, &slot) in changes.deleted().slots().iter().enumerate() {
                         if let Some(folded) = self.spelled_at.remove(&slot) {

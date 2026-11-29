@@ -1202,7 +1202,7 @@ fn strategic_witness_uses_full_region_states_and_active_building_vectors() {
         let mission = MissionCountrySources::read(frame, &links, &registry).unwrap();
         let wars = Wars::read(frame, &links).unwrap();
         let states = RegionStates::read(frame, &regions).unwrap();
-        let sources = StrategicTargetSources::read_with_railway_template(frame, &wars, &states, true).unwrap();
+        let sources = StrategicTargetSources::read(frame, &wars, &states).unwrap();
         sources.admit(mission.resolve(&wing).unwrap(), 7, reached)
     };
     let admit = |frame: &DecodedFrame, reached: &[u32]| full(frame, reached).found;

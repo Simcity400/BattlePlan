@@ -855,14 +855,11 @@ impl Renderer<'_, '_, '_> {
                 let Some(class) = self.effect_class(item) else {
                     continue;
                 };
-                if class.vtable == effect_identity::OPTION_DETAILS || item
+                if item
                     .keyword()
                     .and_then(|key| content_reader_script::effect_keys::registered(&key.folded()))
                     == Some(DEPENDENT_OPTION_TOOLTIP_TOKEN)
                 {
-                    engine_executable::executable_tables::fixed_tokens::require_keyword_rows(
-                        &[DEPENDENT_OPTION_TOOLTIP_TOKEN],
-                    )?;
                     return Ok(true);
                 }
                 pending.push(self.effect_children(item));

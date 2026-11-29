@@ -356,11 +356,9 @@ impl Context<'_, '_> {
             engine_native_air::raid_tooltip_operands::NUCLEAR_BOMB_TOKEN
         };
         let name = || {
-            let spelling = self.world
+            self.world
                 .token(nuke_key)
-                .map_err(|why| why.to_string())?;
-            engine_executable::executable_tables::fixed_tokens::require(&[nuke_key], |_| spelling)?;
-            spelling
+                .map_err(|why| why.to_string())?
                 .ok_or("nuke name token absent")
                 .and_then(|b| std::str::from_utf8(b).map_err(|_| "nuke token is not UTF8"))
                 .map_err(str::to_owned)

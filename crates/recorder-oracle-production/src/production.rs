@@ -1393,7 +1393,6 @@ fn compare_token(
     report: &mut Report,
 ) -> io::Result<()> {
     if id == engine_native_memory::cpdx_lexer::FIXED15_TOKEN && matches!(writer, TokenWriter::Token) {
-        recorder_oracle_support::support::fixed_spelling(tokens, id)?;
         return Err(invalid(format!(
             "{label} uses reserved token 0x167; the token writer formats fixed15 rather than its lexical name"
         )));

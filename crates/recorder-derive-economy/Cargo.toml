@@ -13,7 +13,6 @@ doctest = false
 test-support = ["recorder-derive-framework/test-support"]
 
 [dependencies]
-engine-executable.workspace = true
 engine-native-parts.workspace = true
 engine-fuel.workspace = true
 engine-native.workspace = true

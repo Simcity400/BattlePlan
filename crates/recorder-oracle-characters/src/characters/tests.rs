@@ -1313,7 +1313,7 @@ fn reserved_trait_formatter_fails_traits_after_independent_leader_comparison() {
     );
     assert_eq!(report.failed_comparisons.len(), 1);
     assert!(
-        report.failed_comparisons["UnitLeaderTraits"].contains("fixed15 formatter (0x167)")
+        report.failed_comparisons["UnitLeaderTraits"].contains("fixed15 formatter token 0x167")
     );
     assert_eq!(report.compared_tables["UnitLeaderTraits"], 1);
     assert_eq!(report.differences.len(), 1, "{:?}", report.differences);

@@ -123,10 +123,17 @@ fn keywords_out(out: &mut Out, table: &keywords::KeywordTables) {
     out.list(&table.modifier_names, |out, name| out.str(name));
 }
 
-fn keywords_in(input: &mut In, identity: &ExecutableIdentity) -> io::Result<keywords::KeywordTables> {
+fn keywords_in(
+    input: &mut In,
+    identity: &ExecutableIdentity,
+) -> io::Result<keywords::KeywordTables> {
     let names = input.list(|input| Ok((input.u32()?, input.leaked()?)))?;
     let modifier_names = input.list(In::leaked)?;
-    Ok(keywords::KeywordTables::recorded(names, modifier_names, Some(identity)))
+    Ok(keywords::KeywordTables::recorded(
+        names,
+        modifier_names,
+        Some(identity),
+    ))
 }
 
 fn trigger_reader_out(out: &mut Out, reader: &registries::TriggerReader) {
@@ -709,6 +716,34 @@ mod tests {
             folding,
             cursors,
         }
+    }
+
+    #[test]
+    fn recorded_keyword_digest_mismatch_keeps_names_but_withholds_fixed_ids() {
+        let mut table = tables(
+            Err(Withheld::new(FOLDING, "synthetic")),
+            Err(Withheld::new(CURSORS, "synthetic")),
+        );
+        let build = crate::build::BUILD_1_20_1;
+        table.identity = ExecutableIdentity {
+            size: build.exe_size,
+            sha256: build.exe_sha256,
+        };
+        let rows = vec![(17, "synthetic_name")];
+        let direct =
+            keywords::KeywordTables::recorded(rows.clone(), Vec::new(), Some(&table.identity));
+        table.keywords = Ok(keywords::KeywordTables::pinned(rows, Vec::new()));
+        assert_eq!(
+            table.keywords.as_ref().unwrap().fixed_token(17).unwrap(),
+            "synthetic_name"
+        );
+
+        let decoded = decode(&encode(&table)).unwrap();
+        let recorded = decoded.keywords.unwrap();
+        assert_eq!(recorded.fixed_ids(), direct.fixed_ids());
+        assert_eq!(recorded.fixed_ids(), Err(keywords::FIXED_NAMES_WITHHELD));
+        assert!(recorded.fixed_token(17).is_err());
+        assert_eq!(recorded.name(17), Some("synthetic_name"));
     }
 
     #[test]

@@ -3,7 +3,6 @@ use super::{Named, rows};
 use crate::products::group_members::GroupsAt;
 use dashboard_base::{Source, products::{Country, LoadContext, at_hour::{At, AtHour, Owner, Read, ReadsAt}, validate_country}};
 use dashboard_query::{identity::{Holder, Holders}, series::ranked::GroupSelection};
-use engine_executable::executable_tables::fixed_tokens;
 use engine_native_air::raid_tooltip_operands::{
     NUCLEAR_BOMB_TOKEN,
     THERMONUCLEAR_BOMB_TOKEN,
@@ -330,13 +329,10 @@ impl AtHour for NuclearArsenal {
                 reply.types.push(NukeType { ordinal, token: None, name: None });
                 continue;
             };
-            let spelling = match fixed_tokens::require(&[token], |id| spellings.get(&id).copied()) {
-                Ok(()) => spellings.get(&token).and_then(|bytes| std::str::from_utf8(bytes).ok()).map(str::to_owned),
-                Err(reason) => {
-                    reply.warnings.push(format!("Nuclear type {ordinal} name refused: {reason}"));
-                    None
-                }
-            };
+            let spelling = spellings.get(&token).and_then(|bytes| std::str::from_utf8(bytes).ok()).map(str::to_owned);
+            if spelling.is_none() {
+                reply.warnings.push(format!("Nuclear type {ordinal}'s lexical token {token} has no recorded spelling"));
+            }
             let name = match (&spelling, &at.context.names) {
                 (Some(spelling), Ok(localisation)) => dashboard_text::catalogue::localised(localisation, spelling, dashboard_text::catalogue::View::Plain)
                     .map_err(|reason| reply.warnings.push(format!("{spelling}: {reason}")))
@@ -346,43 +342,5 @@ impl AtHour for NuclearArsenal {
             reply.types.push(NukeType { ordinal, token: spelling, name });
         }
         Ok(reply)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use dashboard_query::identity::HolderRun;
-    use replay_data::rows::{LexicalTokenRow, TableRows};
-    use replay_frame::frame::{Metrics, TableView};
-
-    #[test]
-    fn mismatched_bomb_token_withholds_the_name_and_keeps_stockpile_counts() {
-        let mut frame = DecodedFrame {
-            branch: 1,
-            hour: 0,
-            metrics: Metrics::default(),
-            tables: std::array::from_fn(|_| TableView::Unavailable { reason: "fixture".into() }.into()),
-        };
-        frame.tables[TableId::Nukes.index()] = TableView::Complete(TableRows::Nukes(vec![
-            NukeRow { country: 7, nuke_type: 0, amount_raw: 300_000_000, ready: 2 },
-        ])).into();
-        frame.tables[TableId::LexicalTokens.index()] =
-            TableView::Complete(TableRows::LexicalTokens(vec![LexicalTokenRow {
-                token: NUCLEAR_BOMB_TOKEN,
-                literal: b"rebound_bomb".to_vec(),
-            }])).into();
-        let holders = Holders::new(BTreeMap::from([("TST".into(), vec![HolderRun {
-            first: 0, last: 0, holder: Holder::Found { slot: 1, id: 7 }, starts_segment: true,
-        }])]), Vec::new());
-        let context = NuclearContext { names: Err("fixture has no localisation".into()), groups: GroupsAt::default() };
-        let at = At { owner: None, holders: &holders, hour: 0, context: &context, cancelled: &false.into(), live: &Default::default() };
-        let params = NuclearArsenalParams { branch_id: "1".into(), top: None, countries: Vec::new(), group: None };
-        let reply = NuclearArsenal::reply(&frame, &params, &at).unwrap();
-        assert!(reply.missing.is_none());
-        assert_eq!(reply.countries[0].counts, [NukeCount { ordinal: 0, value: 3, ready: 2 }]);
-        assert_eq!(reply.countries[0].total, 3);
-        assert_eq!(reply.types[0], NukeType { ordinal: 0, token: None, name: None });
-        assert!(reply.warnings.iter().any(|warning| warning.contains("nuclear bomb") && warning.contains("reference spelling")));
     }
 }

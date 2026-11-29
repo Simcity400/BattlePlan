@@ -8,7 +8,7 @@ const COLLECTION_KEYS: u64 = 0x140A6A4C0;
 pub(super) const ELSE_TOKEN: u32 = 0x36D3;
 pub(super) const ELSE_IF_TOKEN: u32 = 0x38ED;
 
-use engine_executable::executable_tables::fixed_tokens::{self, POLITICAL_PARTY_EFFECT as POLITICAL_PARTY_TOKEN};
+const POLITICAL_PARTY_TOKEN: u32 = 0x3009;
 #[cfg(test)]
 mod tests;
 use crate::{key_names::{self, KeyNames, Load}, native::{Field, Shape}};
@@ -423,12 +423,7 @@ impl<'n> Shaper<'n> {
                         unit_bonus::shape(self.names, unit_bonus::Node::Bonus, field)
                             .map(Node::UnitBonus)
                     }
-                    Fallback::PoliticalPartyScript => {
-                        match fixed_tokens::require_keyword_rows(&[POLITICAL_PARTY_TOKEN]) {
-                            Ok(()) => Shape::EffectKeys(POLITICAL_PARTY_TOKEN),
-                            Err(reason) => Shape::Unsettled(reason),
-                        }
-                    }
+                    Fallback::PoliticalPartyScript => Shape::EffectKeys(POLITICAL_PARTY_TOKEN),
                     Fallback::EquipmentStatRegistry => {
                         registries::shape(self.names, crate::modifiers::Node::EquipmentBonus, field)
                             .map(Node::Registry)

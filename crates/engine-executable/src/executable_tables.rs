@@ -1,9 +1,9 @@
 
 pub mod auxiliary;
+mod fixed_tokens;
 pub mod commands;
 pub mod cursors;
 pub mod effect_identity;
-pub mod fixed_tokens;
 pub mod folding;
 pub mod keywords;
 pub mod numeric;
@@ -20,7 +20,7 @@ pub use pe::PeImage;
 pub use registries::TriggerReader;
 
 use crate::availability::{Verified, Withheld};
-use crate::build::{self, BUILD_1_20_1, ExecutableIdentity};
+use crate::build::{self, BUILD_1_20_1 as TABLES_BUILD_1_20_1, ExecutableIdentity};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;

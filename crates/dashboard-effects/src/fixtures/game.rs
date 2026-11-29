@@ -5,7 +5,6 @@ use std::sync::OnceLock;
 
 pub fn executable() -> Executable {
     let mut game = script_game::executable()
-        .pinned()
         .keyword(crate::effect_description::DEPENDENT_OPTION_TOOLTIP_TOKEN, "fixture_option_details")
         .effect_renderer("random", effect_identity::CHANCE_BRANCH)
         .effect_renderer("if", effect_identity::CONDITIONAL)

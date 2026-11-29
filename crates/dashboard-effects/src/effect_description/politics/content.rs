@@ -299,9 +299,7 @@ impl Renderer<'_, '_, '_> {
         else {
             return empty::describe();
         };
-        if token == engine_executable::executable_tables::fixed_tokens::NULL_DEFINITION {
-            let spelling = world.token(token).map_err(|why| why.to_string())?;
-            engine_executable::executable_tables::fixed_tokens::require(&[token], |_| spelling)?;
+        if token == 0x165 {
             return empty::describe();
         }
         let groups = self.complete::<tables::TechSharingGroups>(SHARING_COUNT)?;

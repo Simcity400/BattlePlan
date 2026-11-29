@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fs, io, path::Path};
 
-use super::{BUILD_1_20_1, leak_string, verify_digest};
+use super::{TABLES_BUILD_1_20_1, leak_string, verify_digest};
 use crate::build::ExecutableIdentity;
 
 const DOCUMENTATION_FILE: &str = "documentation/dynamic_variables_documentation.md";
@@ -117,7 +117,7 @@ fn validate_documentation(
 }
 
 fn unit_leader_digest(identity: &ExecutableIdentity) -> &'static str {
-    if BUILD_1_20_1.matches(identity) {
+    if TABLES_BUILD_1_20_1.matches(identity) {
         UNIT_LEADER_DIGEST_1_20_1
     } else {
         UNIT_LEADER_DIGEST
@@ -309,8 +309,8 @@ mod tests {
     #[test]
     fn expanded_unit_leader_names_require_the_matching_executable() {
         let mut identity = ExecutableIdentity {
-            size: BUILD_1_20_1.exe_size,
-            sha256: BUILD_1_20_1.exe_sha256,
+            size: TABLES_BUILD_1_20_1.exe_size,
+            sha256: TABLES_BUILD_1_20_1.exe_sha256,
         };
         assert_eq!(unit_leader_digest(&identity), UNIT_LEADER_DIGEST_1_20_1);
         identity.sha256[0] ^= 1;

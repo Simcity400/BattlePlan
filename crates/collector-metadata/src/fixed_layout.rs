@@ -1,7 +1,7 @@
 
 use crate::status::{self, DebugValue, DisplayValue};
 use engine_fixed_layout::fixed_layout::Report;
-use replay_data::rows::{Recorded, TABLE_COUNT, TableId, TableRows};
+use replay_data::rows::TABLE_COUNT;
 use replay_derive::{fixed_layout::FAMILIES, fixed_layout::Family};
 use replay_frame::{frame::TableInput, frame::TableView};
 use serde::Serialize;
@@ -52,50 +52,10 @@ fn refusal(layout: &Layout, family: Family) -> Option<FamilyReason> {
     Some(FamilyReason { family, refusal })
 }
 
-pub fn fields_requiring_samples(layout: Option<&Layout>) -> &'static [TableId] {
-    if layout.is_some_and(|layout| refusal(layout, replay_derive::fixed_layout::NULL_DEFINITION).is_some()) {
-        &[TableId::States, TableId::AirBaseRegistrations, TableId::AirWings]
-    } else {
-        &[]
-    }
-}
-
-fn withhold_null_definition_fields(tables: &mut [TableInput; TABLE_COUNT], layout: &Layout) {
-    for &table in fields_requiring_samples(Some(layout)) {
-        let TableInput::Sampled(TableView::Complete(rows) | TableView::Truncated { rows, .. }) =
-            &mut tables[table.index()]
-        else {
-            continue;
-        };
-        match rows {
-            TableRows::States(rows) => {
-                for row in rows {
-                    row.infrastructure = Recorded::NotRecorded;
-                }
-            }
-            TableRows::AirBaseRegistrations(rows) => {
-                for row in rows {
-                    if let Recorded::Value(Some(carrier)) = &mut row.carrier {
-                        carrier.pools = None;
-                    }
-                }
-            }
-            TableRows::AirWings(rows) => {
-                for row in rows {
-                    row.pool_subunit = Recorded::NotRecorded;
-                    row.raid_reference = Recorded::NotRecorded;
-                }
-            }
-            _ => unreachable!("fixed-field sample table"),
-        }
-    }
-}
-
 pub fn apply(tables: &mut [TableInput; TABLE_COUNT], layout: &Layout) -> io::Result<()> {
     if layout.is_ok_and(|report| report.is_verified()) {
         return Ok(());
     }
-    withhold_null_definition_fields(tables, layout);
     for table in replay_data::rows::TableId::ALL {
         let mut reason = String::new();
         for family in FAMILIES
@@ -127,17 +87,6 @@ pub fn status(report: Option<&Report>) -> impl Serialize + '_ {
         "refusals": status::sequence(FAMILIES.iter().copied().filter_map(move |family| {
             refusal(&Ok(*report), family).map(|reason| status::status!({
                 "tables": status::sequence(family.tables.iter().map(DebugValue)),
-                "fields": status::sequence(
-                    (family.tokens == replay_derive::fixed_layout::NULL_DEFINITION.tokens)
-                        .then_some([
-                            "States.infrastructure",
-                            "AirBaseRegistrations.carrier.pools",
-                            "AirWings.pool_subunit",
-                            "AirWings.raid_reference",
-                        ])
-                        .into_iter()
-                        .flatten()
-                ),
                 "reason": DisplayValue(reason),
             }))
         })),
@@ -183,7 +132,6 @@ mod tests {
             gap: Ok(()),
             modifiers: [Ok(()); GAP as usize],
             tokens: [Ok(()); TOKEN_IDS.len()],
-            retry_tokens: false,
         }
     }
 
@@ -385,23 +333,27 @@ mod tests {
     fn token_mismatch_refuses_its_consumers_by_name() {
         let idle = cresearch_slot::IDLE_HANDLE;
         let mut report = valid();
-        report.tokens[TOKEN_IDS.binary_search(&idle).unwrap()] =
-            Err("executable token disagrees with its reference spelling");
+        report.tokens[engine_fixed_layout::fixed_layout::tokens()
+            .unwrap()
+            .position(|token| token.id == idle)
+            .unwrap()] = Err("token spells a different name");
         let mut input = inputs();
         apply(&mut input, &Ok(report)).unwrap();
         for &table in RESEARCH_IDLE.tables {
             assert!(refused(
                 &input,
                 table,
-                &format!("research slots refused: idle research ({idle:#x})")
+                &format!("research slots refused: synthetic_token_{idle} ({idle:#x})")
             ));
         }
         assert!(untouched(&input, TableId::LexicalTokens));
 
         let fixed15 = cpdx_lexer::FIXED15_TOKEN;
         let mut report = valid();
-        report.tokens[TOKEN_IDS.binary_search(&fixed15).unwrap()] =
-            Err("exceeds the static token maximum");
+        report.tokens[engine_fixed_layout::fixed_layout::tokens()
+            .unwrap()
+            .position(|token| token.id == fixed15)
+            .unwrap()] = Err("exceeds the static token maximum");
         let mut input = inputs();
         let original = input.clone();
         apply(&mut input, &Ok(report)).unwrap();
@@ -412,7 +364,7 @@ mod tests {
             status["refusals"][0]["reason"]
                 .as_str()
                 .unwrap()
-                .contains(&format!("fixed15 formatter ({fixed15:#x})"))
+                .contains(&format!("synthetic_token_{fixed15} ({fixed15:#x})"))
         );
     }
 
@@ -433,6 +385,43 @@ mod tests {
         assert_eq!(
             serde_json::to_value(status(None)).unwrap()["state"],
             "unverified"
+        );
+    }
+
+    #[test]
+    fn fixed_keyword_refusal_withholds_the_existing_layout_dependents_by_name() {
+        use engine_executable::executable_tables::{
+            keywords::FIXED_NAMES_WITHHELD,
+            synthetic::{check_fixed_keyword_row, keyword_table},
+        };
+
+        let id = cpdx_lexer::IDLE_RESEARCH_TOKEN;
+        let table = keyword_table(vec![(id, "synthetic_wrong_name")], Vec::new(), true);
+        let reason = check_fixed_keyword_row(table, id).fixed_ids().unwrap_err();
+        let mut unknown_digest = inputs();
+        apply(&mut unknown_digest, &Err(FIXED_NAMES_WITHHELD)).unwrap();
+        let mut rejected_row = inputs();
+        apply(&mut rejected_row, &Err(reason)).unwrap();
+        for table in TableId::ALL {
+            if refused(&unknown_digest, table, FIXED_NAMES_WITHHELD) {
+                assert!(refused(&rejected_row, table, "idle research"), "{table:?}");
+                for family in FAMILIES
+                    .iter()
+                    .filter(|family| family.tables.contains(&table))
+                {
+                    assert!(refused(&rejected_row, table, family.name), "{table:?}");
+                }
+            } else {
+                assert_eq!(
+                    rejected_row[table.index()],
+                    unknown_digest[table.index()],
+                    "{table:?}"
+                );
+            }
+        }
+        assert_eq!(
+            task_force_eta_guard(Some(&Err(reason))),
+            task_force_eta_guard(Some(&Err(FIXED_NAMES_WITHHELD)))
         );
     }
 

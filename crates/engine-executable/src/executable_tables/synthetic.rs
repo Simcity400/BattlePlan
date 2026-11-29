@@ -73,19 +73,15 @@ pub fn keyword_table(
 ) -> KeywordTables {
     names.sort_unstable_by_key(|&(id, _)| id);
     if pinned {
-        KeywordTables::pinned(names, modifier_names, None)
+        KeywordTables::pinned(names, modifier_names)
     } else {
         KeywordTables::recorded(names, modifier_names, None)
     }
 }
 
-pub fn keyword_table_checking_token(
-    mut names: Vec<(u32, &'static str)>,
-    modifier_names: Vec<&'static str>,
-    checked_token: u32,
-) -> KeywordTables {
-    names.sort_unstable_by_key(|&(id, _)| id);
-    KeywordTables::pinned(names, modifier_names, Some(checked_token))
+pub fn check_fixed_keyword_row(mut table: KeywordTables, id: u32) -> KeywordTables {
+    table.verify_test_row(id);
+    table
 }
 
 pub fn command_table(kinds: Vec<commands::Kind>, objects: Vec<(u32, u32)>) -> commands::CommandTables {

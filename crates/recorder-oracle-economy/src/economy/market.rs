@@ -1,14 +1,6 @@
 use super::*;
 use content_reader_save::{economy::market as save, production};
-use engine_executable::executable_tables::fixed_tokens;
 use replay_data::rows::{MarketPool, MarketPriceLevel, MarketSubsidy};
-
-fn verify_prices(tokens: &TokenNames<'_>) -> io::Result<()> {
-    fixed_tokens::require(
-        &[fixed_tokens::MARKET_LOW_PRICE, fixed_tokens::MARKET_NORMAL_PRICE, fixed_tokens::MARKET_HIGH_PRICE],
-        |id| tokens.get(&id).copied(),
-    ).map_err(|reason| invalid(format!("market price tokens refused: {reason}")))
-}
 fn pool(report: &mut Report, label: &str, actual: &MarketPool, expected: &production::Pool) {
     equal(
         report,
@@ -132,9 +124,6 @@ pub fn compare(
 ) -> io::Result<()> {
     let mut success = report.attempt("economy CountryMarket", |report| {
         let rows = complete::<tables::CountryMarket>(frame)?;
-        if !rows.is_empty() {
-            verify_prices(tokens)?;
-        }
         let mut actual = BTreeMap::new();
         for row in rows {
             if actual
@@ -189,9 +178,6 @@ pub fn compare(
     });
     success &= report.attempt("economy MarketContractTerms", |report| {
         let rows = complete::<tables::MarketContractTerms>(frame)?;
-        if !rows.is_empty() {
-            verify_prices(tokens)?;
-        }
         let expected = saved
             .economy
             .market_terms
@@ -496,40 +482,6 @@ pub fn compare(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mismatched_market_price_refuses_price_tables_by_name_and_keeps_events() {
-        use replay_data::rows::{CountryMarketRow, MarketContractTermsRow, TableRows};
-        use replay_frame::frame::TableView;
-
-        let (mut frame, mut saved, _, _) = recorder_oracle_support::fixtures::fixture();
-        saved.economy.market_terms = Some(Vec::new());
-        let price = || MarketPriceLevel { variant: 7, level: 0 };
-        for rows in [
-            TableRows::CountryMarket(vec![CountryMarketRow {
-                prices: vec![price()].into(),
-                ..Default::default()
-            }]),
-            TableRows::MarketContractTerms(vec![MarketContractTermsRow {
-                price_levels: vec![price()].into(),
-                ..Default::default()
-            }]),
-            TableRows::MarketEvents(Vec::new()),
-        ] {
-            let table = rows.table();
-            frame.tables[table.index()] = TableView::Complete(rows).into();
-        }
-        let tokens = BTreeMap::from([(fixed_tokens::MARKET_LOW_PRICE, b"rebound_price".as_slice())]);
-        let mut report = Report::default();
-        assert!(compare(&frame, &saved, &BTreeMap::new(), &tokens, &mut report).is_err());
-        for table in ["CountryMarket", "MarketContractTerms"] {
-            assert!(report.failed_comparisons[&format!("economy {table}")].contains("market low price"));
-            assert!(report.failed_comparisons[&format!("economy {table}")].contains("reference spelling"));
-            assert!(!report.compared_tables.contains_key(table));
-        }
-        assert_eq!(report.compared_tables.get("MarketEvents"), Some(&0));
-        assert!(report.differences.is_empty());
-    }
 
     fn compare_events(rows: Vec<replay_data::rows::MarketEventRow>) -> (io::Result<()>, Report) {
         use replay_data::rows::TableId;

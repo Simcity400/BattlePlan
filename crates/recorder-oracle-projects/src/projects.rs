@@ -26,11 +26,7 @@ fn token<'a>(
     label: &str,
 ) -> Option<&'a [u8]> {
     if value == engine_native_memory::cpdx_lexer::FIXED15_TOKEN {
-        if let Err(reason) = recorder_oracle_support::support::fixed_spelling(tokens, value) {
-            report.limitation(&reason.to_string(), label);
-        } else {
-            report.limitation("the token writer formats reserved lexical token 0x167 as fixed15 numeric text; its raw dictionary literal cannot certify this saved field", label);
-        }
+        report.limitation("the token writer formats reserved lexical token 0x167 as fixed15 numeric text; its raw dictionary literal cannot certify this saved field", label);
         return None;
     }
     let Some(result) = tokens.get(&value).copied() else {

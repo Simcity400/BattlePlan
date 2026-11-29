@@ -325,7 +325,7 @@ impl<'a, 'w> Inputs<'a, 'w> {
     fn air(&self, name: &str) -> Result<i64> {
         replay_derive::fixed_layout::validate_recording(
             self.world.frame(),
-            replay_derive::fixed_layout::RAID_SUCCESS_MODIFIERS,
+            replay_derive::fixed_layout::RAID_SUCCESS,
         )?;
         let bombing = name == "strategic_bomber";
         let key = if bombing {

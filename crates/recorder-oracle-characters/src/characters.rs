@@ -1164,7 +1164,6 @@ fn compare_traits(
     if formatted_tokens.is_empty() {
         Ok(())
     } else {
-        recorder_oracle_support::support::fixed_spelling(tokens, engine_native_memory::cpdx_lexer::FIXED15_TOKEN)?;
         Err(invalid(format!(
             "assigned traits use fixed15 formatter token 0x167, not a directly serialized lexical spelling: {formatted_tokens:?}"
         )))

@@ -10,7 +10,6 @@ license.workspace = true
 doctest = false
 
 [dependencies]
-replay-derive.workspace = true
 engine-native-parts.workspace = true
 engine-native-naval.workspace = true
 content-reader-defines.workspace = true

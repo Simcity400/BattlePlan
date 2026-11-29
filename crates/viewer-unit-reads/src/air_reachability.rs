@@ -628,7 +628,6 @@ pub struct StrategicTargetSources<'a> {
 struct ActiveBuildings {
     counted: bool,
     railway_below_one: bool,
-    unknown_below_one: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -643,21 +642,6 @@ impl<'a> StrategicTargetSources<'a> {
         wars: &'a Wars<'a>,
         regions: &'a RegionStates,
     ) -> io::Result<Self> {
-        let template = cbuilding_template::RAIL_WAY_TOKEN;
-        let tokens = complete::<tables::LexicalTokens>(frame)?;
-        let verified = engine_executable::executable_tables::fixed_tokens::require(&[template], |id| {
-            let row = find(tokens?, id, |row| row.token)?;
-            Some(row.literal.as_slice())
-        }).is_ok();
-        Self::read_with_railway_template(frame, wars, regions, verified)
-    }
-
-    fn read_with_railway_template(
-        frame: &'a DecodedFrame,
-        wars: &'a Wars<'a>,
-        regions: &'a RegionStates,
-        verified: bool,
-    ) -> io::Result<Self> {
         let provinces = complete::<tables::Provinces>(frame)?;
         let regional_states = &regions.strategic;
         let state_buildings = complete::<tables::StateBuildings>(frame)?;
@@ -667,8 +651,8 @@ impl<'a> StrategicTargetSources<'a> {
             provinces,
             states: complete::<tables::States>(frame)?,
             regional_states,
-            state_buildings: active_buildings(state_buildings, verified),
-            province_buildings: active_buildings(province_buildings, verified),
+            state_buildings: active_buildings(state_buildings),
+            province_buildings: active_buildings(province_buildings),
             occupants: Occupants::read(frame)?,
         })
     }
@@ -723,7 +707,7 @@ impl<'a> StrategicTargetSources<'a> {
                 missing = true;
                 continue;
             }
-            if shared.railway_below_one || shared.unknown_below_one || own.unknown_below_one {
+            if shared.railway_below_one {
                 missing = true;
                 continue;
             }
@@ -750,15 +734,13 @@ impl<'a> StrategicTargetSources<'a> {
     }
 }
 
-fn active_buildings(rows: Option<&[BuildingRow]>, verified: bool) -> Option<BTreeMap<u32, ActiveBuildings>> {
+fn active_buildings(rows: Option<&[BuildingRow]>) -> Option<BTreeMap<u32, ActiveBuildings>> {
     rows.map(|rows| {
         let mut locations = BTreeMap::<u32, ActiveBuildings>::new();
         for row in rows.iter().filter(|row| row.active) {
             let location = locations.entry(row.location).or_default();
             if row.level >= 1 {
                 location.counted = true;
-            } else if !verified {
-                location.unknown_below_one = true;
             } else if row.building_type == cbuilding_template::RAIL_WAY_TOKEN {
                 location.railway_below_one = true;
             }

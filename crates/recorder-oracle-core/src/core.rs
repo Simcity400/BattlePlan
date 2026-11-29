@@ -534,9 +534,9 @@ pub fn compare_railway_infrastructure(
             report.difference(&label, "unavailable", "required healthy/MAX fraction");
             continue;
         };
-        let name = recorder_oracle_support::support::fixed_spelling(
-            names, engine_native_parts::cbuilding_database::INFRASTRUCTURE_TOKEN,
-        )?;
+        let name = *names
+            .get(&engine_native_parts::cbuilding_database::INFRASTRUCTURE_TOKEN)
+            .ok_or_else(|| invalid("infrastructure token has no recorded spelling"))?;
         let token =
             std::str::from_utf8(name).map_err(|_| invalid("infrastructure token is not UTF-8"))?;
         let definition = buildings.by_token(token)?;

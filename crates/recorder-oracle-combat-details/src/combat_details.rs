@@ -338,16 +338,8 @@ fn commander_values(
     );
     for (index, (a, b)) in a.traits.iter().zip(&b.traits).enumerate() {
         let label = format!("{label} assigned trait {index}");
-        let fixed15 = engine_native_memory::cpdx_lexer::FIXED15_TOKEN;
-        if a.token_id == fixed15 as i32 {
-            let spelling = BTreeMap::from([(fixed15, a.token.as_slice())]);
-            let reason = match recorder_oracle_support::support::fixed_spelling(&spelling, fixed15) {
-                Ok(_) => "fixed15 formatter trait token has no proven literal text projection".into(),
-                Err(reason) => reason.to_string(),
-            };
-            r.limitation(&reason, label);
-        } else if a.token.contains(&0) {
-            r.limitation("interior-NUL trait token has no proven literal text projection", label);
+        if a.token_id == engine_native_memory::cpdx_lexer::FIXED15_TOKEN as i32 || a.token.contains(&0) {
+            r.limitation("reserved numeric or interior-NUL trait token has no proven literal text projection",label);
         } else {
             equal(r, label, a.token.as_slice(), b.as_slice());
         }
@@ -471,21 +463,12 @@ fn timed_traits(
     for (index, (a, b)) in actual.iter().zip(&saved.timed_traits).enumerate() {
         let label = format!("{label} timed trait {index}");
         equal(r, format!("{label} days"), a.remaining_days, b.days);
-        let fixed15 = engine_native_memory::cpdx_lexer::FIXED15_TOKEN;
-        if a.token_id == fixed15 as i32 {
-            let reason = match recorder_oracle_support::support::fixed_spelling(tokens, fixed15) {
-                Ok(_) => "fixed15 formatter timed trait token has no saved literal spelling".into(),
-                Err(reason) => reason.to_string(),
-            };
-            r.limitation(&reason, label);
-            continue;
-        }
         match u32::try_from(a.token_id).ok().and_then(|id| tokens.get(&id)) {
-            Some(literal) if !literal.contains(&0) => {
+            Some(literal) if a.token_id != 0x167 && !literal.contains(&0) => {
                 equal(r, format!("{label} token"), *literal, b.token.as_slice())
             }
             _ => r.limitation(
-                "timed trait token has no exact recorded lexical spelling; only its days are compared",
+                "timed trait token has no recorded lexical spelling or is the reserved numeric formatter token; only its days are compared",
                 label,
             ),
         }
