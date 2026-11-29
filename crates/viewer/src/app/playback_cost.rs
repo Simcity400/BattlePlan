@@ -322,6 +322,10 @@ fn capture_alive(viewer: &Viewer) -> io::Result<()> {
     }
 }
 
+pub(super) fn stepped_frame_ready(viewer: &Viewer) -> bool {
+    viewer.drew_frame || (viewer.shown_whole && !viewer.buildings_owed() && !viewer.scripts_owed())
+}
+
 #[test]
 fn the_playback_harness_keeps_the_named_capture_refusal() {
     let mut viewer = Viewer::create(super::Config::default(), Options::default(), None,
@@ -1089,7 +1093,7 @@ pub(crate) fn measure(
             );
             absorb_textures(surface.as_mut(), &state, result.map_err(io::Error::other)?)?;
             capture_alive(&viewer)?;
-            if viewer.drew_frame || (viewer.shown_whole && !viewer.buildings_owed()) || frame_start.elapsed() >= super::HELD_GIVEN_UP {
+            if stepped_frame_ready(&viewer) || frame_start.elapsed() >= super::HELD_GIVEN_UP {
                 break;
             }
             std::thread::yield_now();

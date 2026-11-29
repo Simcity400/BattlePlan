@@ -26,7 +26,7 @@ import { colour, readableColour } from '../charts/palette.ts';
 import { countryKey } from '../dashboard/countryKey.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
 import { createLaneView, type LaneRuntimeOptions } from './laneRuntime.ts';
-import { type MotionClock } from './motion.ts';
+import { type MotionClock, type MotionSampleDiagnostic } from './motion.ts';
 import { createBoundedReadView, createBoundedSlice } from './boundedView.ts';
 import { normalizeView } from './manifest.ts';
 import { registerFamilyProjection } from './registry.ts';
@@ -59,7 +59,7 @@ import { HEAT_MATRIX_VIEWS } from '../widgets/manifest/heat-matrix.ts';
 import { HEAT_LANES_VIEWS } from '../widgets/manifest/heat-lanes.ts';
 import { TIME_CHART_VIEWS } from '../widgets/manifest/time-chart.ts';
 import { supplyHealthProjection } from '../widgets/supply-health/supplyHealthProjection.ts';
-import { fuelHistoryChartProjection, fuelSeriesChartProjection } from '../widgets/fuel/fuelDetailProjection.ts';
+import { fuelAccountingTableProjection, fuelHistoryChartProjection, fuelSeriesChartProjection } from '../widgets/fuel/fuelDetailProjection.ts';
 import { stabilityPartsChartProjection } from '../widgets/stability/stabilityDetailProjection.ts';
 import { heatLanesLane, type FamilyHeatLanesBinding } from './heat/lanesLaneView.ts';
 import { heatLanesHourX, laneSpans, type MovingHeatLanes } from './heat/lanesLayout.ts';
@@ -1675,8 +1675,8 @@ function barsPlaybackFixture(model: BarsModel, scrollTop = 0) {
   } as Parameters<typeof barsLane.paint>[1];
   return {
     frame, ctx, layoutOf, operations: () => (recorded.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps,
-    at(next: BarsModel, fraction: number, form: BarsPlaybackForm = true, layout = layoutOf(next)) {
-      return barsLane.playback!.frame(frame, next, fraction, () => layout, form) as
+    at(next: BarsModel, fraction: number, form: BarsPlaybackForm = true, layout = layoutOf(next), diagnostic?: MotionSampleDiagnostic) {
+      return barsLane.playback!.frame(frame, next, fraction, () => layout, form, diagnostic) as
         | (typeof frame & { playbackRows?: readonly PaintedBarsRow[]; playbackValues?: ReadonlyMap<string, BarsEasedRow> })
         | false | null;
     },
@@ -1684,31 +1684,42 @@ function barsPlaybackFixture(model: BarsModel, scrollTop = 0) {
 }
 
 describe('Ordered bar playback', () => {
-  it('holds Air statistics even when both replies know the dated holder but omit the supplying row', () => {
+  it('moves Air statistics between replies that read the links and name the same supplying rows, and holds by name otherwise', () => {
     const panel: AirStatisticsReply = {
       readHour: 100, channels: [{ id: '3', ours: 'Ours', enemy: 'Enemy', divisor: 1 }],
-      regions: [{ region: '1', name: 'First', missing: null }, { region: '2', name: 'Second', missing: null }],
-      missing: null, theatres: null, theatresMissing: null, warnings: [],
+      regions: [{ region: '1', name: 'First', missing: null, supplier: 2, yearSlot: 3, yearWindowWrapped: 0 }, { region: '2', name: 'Second', missing: null, supplier: 2, yearSlot: 3, yearWindowWrapped: 0 }],
+      missing: null, theatres: null, theatresMissing: null, linksMissing: null, warnings: [],
     };
-    const sample = (hour: number, amount: number, warnings: string[] = []) => airStatisticsProjection.project(createBoundedReadView({
-      hour, panels: new Map([['main', { ...panel, warnings, readHour: hour, regions: amount > 100 ? panel.regions.slice().reverse() : panel.regions }]]),
-      identity: flowIdentity(),
-      live: new Map([['main', valuesOf(new Map([
-        [liveKey('1', 'ours'), amount], [liveKey('1', 'enemy'), 100],
-        [liveKey('2', 'ours'), 100], [liveKey('2', 'enemy'), 100],
-      ]), 'Not recorded')]]),
-    }), { country: countryKey(2), channel: '3', ratio: true });
+    const unread = 'Other link ids are not known at this hour';
+    const sample = (hour: number, amount: number, { linksMissing = null as string | null, supplier = 2, yearSlot = 3, identity = flowIdentity() } = {}) => {
+      const regions = panel.regions.map(region => region.region === '1' ? { ...region, supplier, yearSlot } : region);
+      return airStatisticsProjection.project(createBoundedReadView({
+        hour, panels: new Map([['main', { ...panel, readHour: hour, linksMissing, warnings: linksMissing ? [linksMissing] : [], regions: amount > 100 ? regions.reverse() : regions }]]),
+        identity,
+        live: new Map([['main', valuesOf(new Map([
+          [liveKey('1', 'ours'), amount], [liveKey('1', 'enemy'), 100],
+          [liveKey('2', 'ours'), 100], [liveKey('2', 'enemy'), 100],
+        ]), 'Not recorded')]]),
+      }), { country: countryKey(2), channel: '3', ratio: true });
+    };
     const first = sample(100, 0);
-    const next = sample(101, 150);
-    assert.equal(barsPlaybackFixture(first).at(next, .5, 'two-sided'), null);
-    const warnings = ['Country links are not recorded'];
-    const fallback = sample(101, 150, warnings);
-    assert.deepEqual(fallback.warnings, warnings);
-    assert.equal(barsPlaybackFixture(first).at(fallback, .5, 'two-sided'), null);
-    const ratioAppears = barsPlaybackFixture({ ...first, readingKey: 'same supplier' }).at({ ...next, readingKey: 'same supplier' }, .5, 'two-sided');
-    assert.ok(ratioAppears && ratioAppears.playbackRows);
-    const row = ratioAppears.model.rows[0]!;
-    assert.equal(row.kind === 'data' && row.readout, undefined);
+    const moving = barsPlaybackFixture(first).at(sample(101, 150), .5, 'two-sided');
+    assert.ok(moving && moving.playbackRows, 'the same supplying rows under read links slide and grow');
+    const row = moving.model.rows[0]!;
+    assert.equal(row.kind === 'data' && row.readout, undefined, 'the ratio stays at the recorded hour');
+    assert.deepEqual(sample(101, 150, { linksMissing: unread }).warnings, [unread], 'the widget carries the unread-link warning');
+    for (const [label, start, next] of [
+      ['a changed supplying row', first, sample(101, 150, { supplier: 12 })],
+      ['a new annual history slot', first, sample(101, 150, { yearSlot: 4 })],
+      ['a new dated holder', sample(100, 0, { identity: flowIdentity({ replace: true }) }), sample(101, 150, { identity: flowIdentity({ replace: true }) })],
+      ['links unread at the successor', first, sample(101, 150, { linksMissing: unread })],
+      ['links unread at the start', sample(100, 0, { linksMissing: unread }), sample(101, 150)],
+      ['links unread at both readings', sample(100, 0, { linksMissing: unread }), sample(101, 150, { linksMissing: unread })],
+    ] as const) {
+      const diagnostic: MotionSampleDiagnostic = {};
+      assert.equal(barsPlaybackFixture(start).at(next, .5, 'two-sided', undefined, diagnostic), null, label);
+      assert.equal(diagnostic.rowChange, 'reading', label);
+    }
   });
 
   it('keeps named ordered widths moving when an unnamed slot cannot slide', () => {
@@ -5540,6 +5551,31 @@ function readTableMotion(from: TableModel, to: TableModel, sort: string) {
   const moving = tableMotionFrame(from, to, sort);
   return moving && (moving as typeof moving & { playbackFills: TablePlaybackFills }).playbackFills.shapes;
 }
+
+it('Fuel consumption bars move behind their exact amounts for the same holder and hold on a negative demand', () => {
+  const options = { tag: 'GER', mode: 'consumption', digits: 1, branchId: '1' } as const;
+  const at = (hour: number, raws: readonly [string | null, string | null, string | null], holder = 'country:holder:1:1') =>
+    fuelAccountingTableProjection.project(createBoundedReadView({
+      hour,
+      identity: { resolve: (kind, key) => ({
+        kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+        countryHolderKey: holder, validInterval: [0, Infinity], nextChangeAt: Infinity,
+      }) },
+      panels: new Map([['fuel', {
+        consumerNames: ['Army', 'Air Force', 'Navy'], warnings: [], consumptionMissing: null,
+        consumption: { nativeDailyRaw: raws, knownDailyRaw: raws, positiveDailyRaw: raws, reasons: [null, null, null] },
+      }]]),
+    }), options);
+  assert.equal(fuelAccountingTableProjection.playback?.(options), true);
+  const from = at(100, ['100000', '50000', '200000']);
+  const moving = tableMotionFrame(from, at(101, ['300000', '50000', '200000']), 'amount');
+  assert.ok(moving, 'the consumption bars move');
+  const army = (moving as typeof moving & { playbackFills: TablePlaybackFills }).playbackFills.columns.get('amount')?.get('0');
+  assert.ok(army && army[0] < army[1], 'the army bar grows toward the next reading');
+  assert.ok(!tableMotionFrame(from, at(101, ['300000', '50000', '200000'], 'country:holder:1:2'), 'amount'), 'a new holder holds');
+  assert.ok(!tableMotionFrame(from, at(101, ['-300000', '50000', '200000']), 'amount'), 'a negative native demand holds');
+  assert.ok(!tableMotionFrame(from, at(101, [null, '50000', '200000']), 'amount'), 'a missing family holds');
+});
 
 it('Generals slides on Skill and holds a win-rate split when the dated holder changes', () => {
   const at = (hour: number, won: number, identity = flowIdentity(), skill = 3) => {
