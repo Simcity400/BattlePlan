@@ -252,7 +252,7 @@ const AFTER: Rva = Rva(0x54);
 
             def report(image, spec, expected, checked):
                 seen[image] = expected
-                return {}, [], set()
+                return {}, [], set(), set()
 
             builds = {"new": "3.0", "old": "2.0", "other": "1.0"}
             images = {build: build + " image" for build in builds}
@@ -278,7 +278,7 @@ const AFTER: Rva = Rva(0x54);
             builds = {"new": "2.0", "old": "1.0"}
             moved = {}
             with (patch.object(sites, "BUILDS", builds), patch.object(sites, "addresses", side_effect=lambda build: moved),
-                  patch.object(sites, "report", side_effect=lambda image, *_: ({}, [], withheld[image])),
+                  patch.object(sites, "report", side_effect=lambda image, *_: ({}, [], withheld[image], set())),
                   patch.object(sites, "source_keys",
                                return_value={0x28: ("sites::Shared", "", 1), 0x30: ("sites::Shared", "", 2)}),
                   patch.object(sites, "exe", side_effect=lambda build: str(executables[build])),
@@ -297,6 +297,34 @@ const AFTER: Rva = Rva(0x54);
                     self.assertFalse(sites.verify(spec, images, "new", written=False))
                 with patch.object(sites, "EXPECTED_WITHHELD", {"old": {0x10: ("sites::Shared", "its code changed")}}):
                     self.assertTrue(sites.verify(spec, images, "new", written=False, promoted_from="old"))
+
+    def test_an_alternate_layout_build_checks_named_refusals_and_short_windows(self):
+        keys = [{"rva": rva, "name": name, "kind": "code"} for rva, name in
+                [(1, "changed"), (2, "changed"), (3, "shared"), (4, "shared")]]
+        spec = {"keys": keys, "vtables": []}
+        results = ({}, [], {1, 2}, {3})
+        with (patch.object(sites, "BUILDS", {"old": "1.0"}),
+              patch.object(sites, "LAYOUT_BUILDS", {"new": "2.0"}),
+              patch.object(sites, "EXPECTED_WITHHELD", {}),
+              patch.object(sites, "EXPECTED_RELOCATION_GAPS", {"new": ["changed", "changed"]}),
+              patch.object(sites, "EXPECTED_SHORT_WINDOWS", {"new": {3: "shared"}}),
+              patch.object(sites, "addresses", return_value={}),
+              patch.object(sites, "source_keys", return_value={}),
+              patch.object(sites, "exe", side_effect=lambda build: build),
+              patch.object(sites, "digest", side_effect=lambda build: build),
+              patch.object(sites, "layout_checked", return_value={"old"}),
+              patch.object(sites, "report", side_effect=lambda image, *_:
+                           results if image == "new" else ({}, [], set(), set())),
+              patch("sys.stdout", io.StringIO()) as output):
+            images = {"old": "old", "new": "new"}
+            self.assertFalse(sites.verify(spec, images, "old", written=False))
+            self.assertIn("2.0 (new), layouts by witnesses", output.getvalue())
+            self.assertEqual(output.getvalue().count("withholds changed"), 2)
+            self.assertIn("shared (0x3) has fewer than 16", output.getvalue())
+            results = ({}, [], {1, 4}, {3})
+            self.assertTrue(sites.verify(spec, images, "old", written=False))
+            results = ({}, [], {1, 2}, {4})
+            self.assertTrue(sites.verify(spec, images, "old", written=False))
 
     def test_a_missing_or_truncated_generated_locator_is_refused_rather_than_renaming_sites(self):
         with tempfile.TemporaryDirectory() as root:

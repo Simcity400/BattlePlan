@@ -636,14 +636,31 @@ pub fn admit(
     }
 }
 pub fn admit_essential(
+    base: usize,
     patches: fn() -> Vec<Patch>,
     installation_message: fn(String) -> &'static str,
 ) -> Result<(), &'static str> {
+    let inventory = patches();
     for family in Family::ALL
         .into_iter()
         .filter(|family| family.essential().is_some())
     {
         admit(patches, family, installation_message)?;
+        for patch in inventory
+            .iter()
+            .filter(|patch| family.owns_patch_family(patch.family))
+        {
+            if let Err(cause) =
+                engine_sites::hook(base, patch.rva).and_then(|code| code.sentinel::<16>())
+            {
+                let _ = refuse_at(patches, family, Some(&patch.name), "sentinel", cause);
+                return Err(installation_message(format!(
+                    "{}/{}: {cause}",
+                    family.name(),
+                    patch.name
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -923,4 +940,26 @@ pub fn reset_failures_for_test() {
     FAILURES.lock().unwrap().clear();
     *PENDING.lock().unwrap() = std::array::from_fn(|_| None);
     *TERMINAL.lock().unwrap() = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unlocated_world_lifetime_hook_refuses_essential_admission() {
+        fn patches() -> Vec<Patch> {
+            vec![Patch {
+                family: Family::WorldLifetime.name(),
+                name: "reset".into(),
+                rva: engine_sites::Rva(0),
+                len: None,
+            }]
+        }
+
+        build_gate::record(true, None);
+        let error = admit_essential(0, patches, |message| message.leak()).unwrap_err();
+        assert!(error.starts_with("world_lifetime/reset: "));
+        assert!(failed(Family::WorldLifetime));
+    }
 }

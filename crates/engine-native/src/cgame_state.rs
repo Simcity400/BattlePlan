@@ -10,6 +10,7 @@ use engine_native_memory::{
 pub const SINGLETON_RVA: Rva = Rva(0x033d_d6b0);
 
 pub const PLAY_SESSION_STARTED_AT_RVA: Rva = Rva(0x033d_d888);
+const CLOCK_CONSTRUCTION_RVA: Rva = Rva(0x001d_7890);
 pub const CURRENT_HOUR: usize = 0x468;
 pub const PLAY_TIME: usize = 0x490;
 pub const EQUIPMENT_VARIANTS: usize = 0x708;
@@ -315,6 +316,7 @@ impl Clock {
 }
 
 pub fn campaign_id_len(memory: &impl Memory, base: usize) -> Result<usize, &'static str> {
+    clock_sites(base)?;
     let state = singleton(memory, base).ok_or("clock game state unreadable")?;
     let address = state
         .checked_add(CAMPAIGN_ID)
@@ -327,6 +329,7 @@ pub fn read_clock_prepared<'a>(
     base: usize,
     campaign: &'a mut Owned,
 ) -> Result<Clock<&'a [u8]>, &'static str> {
+    clock_sites(base)?;
     let state = singleton(memory, base).ok_or("clock game state unreadable")?;
     let at = |offset| state.checked_add(offset).ok_or("clock address overflow");
     let hour = read(memory, at(CURRENT_HOUR)?).ok_or("clock hour unreadable")?;
@@ -349,10 +352,19 @@ pub fn read_clock_prepared<'a>(
 }
 
 pub fn clock_sites(base: usize) -> Result<(), &'static str> {
-    engine_sites::require(base, &[SINGLETON_RVA, PLAY_SESSION_STARTED_AT_RVA])
+    engine_sites::require(
+        base,
+        &[
+            SINGLETON_RVA,
+            PLAY_SESSION_STARTED_AT_RVA,
+            CLOCK_CONSTRUCTION_RVA,
+            HOURLY_UPDATE_RVA,
+        ],
+    )
 }
 
 pub fn read_clock(memory: &impl Memory, base: usize) -> Option<Clock> {
+    clock_sites(base).ok()?;
     let game_state = read::<u64>(memory, engine_sites::at(base, SINGLETON_RVA)?)?;
     let ptr = usize::try_from(game_state).ok().filter(|ptr| *ptr != 0)?;
     let at = |offset| ptr.checked_add(offset);
@@ -604,5 +616,18 @@ mod tests {
         memory.fault = Some(0x3000 + 5_000);
         assert!(read_clock(&memory, 0).is_none());
         assert!(read_clock_prepared(&memory, 0, &mut prepared).is_err());
+    }
+
+    #[test]
+    fn campaign_clock_requires_the_game_state_constructor_witness() {
+        let memory = clock_memory(9);
+        let mut prepared = Owned::default();
+        prepared.prepare(9).unwrap();
+        engine_sites::with_synthetic_withheld(CLOCK_CONSTRUCTION_RVA, || {
+            assert!(clock_sites(0).is_err());
+            assert!(campaign_id_len(&memory, 0).is_err());
+            assert!(read_clock(&memory, 0).is_none());
+            assert!(read_clock_prepared(&memory, 0, &mut prepared).is_err());
+        });
     }
 }

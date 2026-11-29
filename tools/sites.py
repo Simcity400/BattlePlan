@@ -1189,6 +1189,66 @@ EXPECTED_WITHHELD = {
         0xf23420: ("changes::sites::repair dockyard setting", "reached only through a command vtable whose shape changed"),
     },
 }
+EXPECTED_RELOCATION_GAPS = {
+    "724a": [
+        "cdecision::MISSION_COMPLETION_RETURN_RVA",
+        "cdecision::TARGETED_EXECUTE_EFFECT_RVA",
+        "cdecision_status::HOURLY_UPDATE_RVA",
+        "politics_sites::Decision",
+        "politics_sites::Decision",
+        "politics_sites::TargetedDecision",
+        "politics_sites::TargetedDecision",
+        "script_event_sites::ActivateMission",
+        "script_event_sites::ActivateTargetedDecision",
+        "script_event_sites::DecisionCooldownFinished",
+        "script_event_sites::MissionAppended",
+        "script_event_sites::MissionCancelled",
+        "script_event_sites::MissionCompleted",
+        "script_event_sites::MissionReactivated",
+        "script_event_sites::MissionRemoved",
+        "script_event_sites::MissionTimedOut",
+        "script_event_sites::ScriptedMissionAppended",
+        "script_event_sites::ScriptedMissionReactivated",
+        "script_event_sites::TargetedDurationChanged",
+        "script_event_sites::TargetedMissionCancelled",
+        "script_event_sites::TargetedMissionCompleted",
+        "script_event_sites::TargetedMissionReenabled",
+        "script_event_sites::TargetedMissionRemoved",
+        "script_event_sites::TargetedMissionTimedOut",
+        "script_event_sites::decisions::AutoMissionActivation",
+        "script_event_sites::decisions::DecisionAppendTaken",
+        "script_event_sites::decisions::DecisionCandidateFinalization",
+        "script_event_sites::decisions::DecisionCleanTargeted",
+        "script_event_sites::decisions::DecisionCleanTargetedTimed",
+        "script_event_sites::decisions::DecisionClearCandidates",
+        "script_event_sites::decisions::DecisionHourlyReenableBegin",
+        "script_event_sites::decisions::DecisionReactivateTargetedDays",
+        "script_event_sites::decisions::DecisionReactivateTargetedState",
+        "script_event_sites::decisions::DecisionRefreshReenableBegin",
+        "script_event_sites::decisions::DecisionTargetedSelectionResult",
+        "script_event_sites::decisions::DecisionTargetedTimedActiveCancelCut",
+        "script_event_sites::decisions::DecisionTargetedTimedCancelCut",
+        "script_event_sites::decisions::DecisionTargetedTimedPass",
+        "script_event_sites::decisions::DecisionTargetedTimedRemoveCut",
+        "script_event_sites::decisions::DecisionTimedActiveCancelCut",
+        "script_event_sites::decisions::DecisionTimedCancelCut",
+        "script_event_sites::decisions::DecisionTimedRemoveAlternateCut",
+        "script_event_sites::decisions::DecisionTimedRemoveCut",
+        "script_event_sites::decisions::DecisionTimedRetired",
+        "script_event_sites::decisions::DecisionTimedSelectionResult",
+        "script_event_sites::decisions::TimedDecisionSelection",
+        "template_mutations::add_hq_manpower",
+        "template_mutations::requisition_hq_from_army",
+        "world_input_mutations::fog_enter_game",
+    ],
+}
+EXPECTED_SHORT_WINDOWS = {
+    "724a": {
+        0x188d90: "production_modifiers::capture_buffer",
+        0x1b74a0: "modifier_definition::ELIGIBILITY_FLAGS_GETTER_RVA",
+        0xbf8570: "template_mutations::set_new_equipment_permission",
+    },
+}
 PINNED = os.path.join(os.path.dirname(DATA), "..", "pinned")
 
 
@@ -1280,6 +1340,7 @@ def report(image, spec, recorded, layout_checked):
     reasons = collections.Counter()
     wrong = []
     withheld = set()
+    short_windows = set()
     for k in spec["keys"]:
         g = got[k["rva"]]
         if not isinstance(g, int):
@@ -1296,12 +1357,10 @@ def report(image, spec, recorded, layout_checked):
         if f.get("tail") and isinstance(fn[i], int):
             end = fn[i] + f["len"]
             if fingerprint(image.img[end:end + f["tail"]], f["tail_mask"]) != f["tail_hash"]:
-                short = sum(1 for k in spec["keys"] if k["kind"] == "code" and k["index"] == i
-                            and k["rva"] - f["start"] + 16 > f["len"])
-                if short:
-                    reasons["keys whose hook bytes run past a changed function end"] += short
-                    wrong.append("%d hooks at the end of function %#x run past a changed tail" % (short, f["start"]))
-    return reasons, wrong, withheld
+                short_windows.update(k["rva"] for k in spec["keys"]
+                                     if k["kind"] == "code" and k["index"] == i
+                                     and k["rva"] - f["start"] + 16 > f["len"])
+    return reasons, wrong, withheld, short_windows
 
 
 def unplaced(keys):
@@ -1348,11 +1407,12 @@ def verify(spec, images, reference, written, promoted_from=None):
                 failed = True
             else:
                 expected_withheld[b].add(rva)
-    checked_builds = {b for b in BUILDS if digest(exe(b)) in layout_checked()}
+    builds = BUILDS | LAYOUT_BUILDS
+    checked_builds = {b for b in images if digest(exe(b)) in layout_checked()}
     if reference not in checked_builds:
         print("FAIL the reference build %s is not in engine_sites::LAYOUT_CHECKED" % BUILDS[reference])
         failed = True
-    for b in BUILDS:
+    for b in images:
         if b == reference:
             expected_at = None
         elif promoted_from:
@@ -1362,17 +1422,41 @@ def verify(spec, images, reference, written, promoted_from=None):
             expected_at = addresses(b)
         for checked in ((True, False) if b in checked_builds else (False,)):
             expected = set() if checked else expected_withheld.get(b, set()) | unwitnessed
-            reasons, wrong, withheld = report(images[b], spec, expected_at, checked)
-            print("%s (%s), layouts %s:" % (BUILDS[b], b, "checked" if checked else "by witnesses"))
+            reasons, wrong, withheld, short_windows = report(images[b], spec, expected_at, checked)
+            print("%s (%s), layouts %s:" % (builds[b], b, "checked" if checked else "by witnesses"))
             for k, n in sorted(reasons.items()):
                 print("  %5d %s" % (n, k))
             for line in wrong:
                 print("  WRONG", line)
-            for rva in sorted(withheld - expected):
-                print("  FAIL withholds %s (%#x)" % (names[rva], rva))
+            gaps = collections.Counter(() if checked else EXPECTED_RELOCATION_GAPS.get(b, ()))
+            for rva in sorted(withheld):
+                name = names[rva]
+                if rva in expected:
+                    if b in LAYOUT_BUILDS:
+                        print("  withholds %s (%#x)" % (name, rva))
+                elif gaps[name] > 0:
+                    gaps[name] -= 1
+                    print("  withholds %s (%#x)" % (name, rva))
+                else:
+                    print("  FAIL withholds %s (%#x)" % (name, rva))
+                    failed = True
             for rva in sorted(expected - withheld):
                 print("  FAIL no longer withholds %s (%#x)" % (names.get(rva, "?"), rva))
-            failed = failed or bool(wrong) or withheld != expected
+            missing = sorted(gaps.elements())
+            for name in missing:
+                print("  FAIL no longer withholds %s" % name)
+            expected_short = EXPECTED_SHORT_WINDOWS.get(b, {})
+            for rva in sorted(short_windows):
+                name = names[rva]
+                print("  %s%s (%#x) has fewer than 16 verified bytes at its site" %
+                      ("" if expected_short.get(rva) == name else "FAIL ", name, rva))
+                if expected_short.get(rva) != name:
+                    failed = True
+            for rva in sorted(expected_short.keys() - short_windows):
+                print("  FAIL no longer has a short byte window at %s (%#x)" % (expected_short[rva], rva))
+                failed = True
+            if wrong or expected - withheld or missing:
+                failed = True
     return failed
 
 
@@ -1399,8 +1483,8 @@ def main(argv):
         print(collections.Counter("verified" if isinstance(v, int) else v for v in got.values()))
         return
     reference = next(iter(BUILDS))
-    images = {b: Image(exe(b), b) for b in BUILDS}
-    layout_images = {b: images[b] if b in images else Image(exe(b), b) for b in LAYOUT_BUILDS}
+    images = {b: Image(exe(b), b) for b in BUILDS | LAYOUT_BUILDS}
+    layout_images = {b: images[b] for b in LAYOUT_BUILDS}
     ref = images[reference]
     if a.cmd == "generate":
         keys = {rva: name for rva, (name, _, _) in source_keys().items()}
