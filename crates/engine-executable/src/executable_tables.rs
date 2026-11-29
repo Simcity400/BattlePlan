@@ -29,6 +29,16 @@ use std::sync::{Mutex, OnceLock};
 
 pub type Tables = &'static ExecutableTables;
 
+const TABLES_BUILD_1_20_1: build::Build = build::Build {
+    version: "1.20.1.0",
+    exe_size: 56_556_664,
+    exe_sha256: [
+        0xb6, 0xea, 0xc1, 0x9f, 0x0e, 0xbf, 0x96, 0x6a, 0x2b, 0xf2, 0x02, 0x5c, 0x0f, 0xd1, 0xba,
+        0xa1, 0x87, 0x46, 0x8e, 0x40, 0x78, 0xad, 0x15, 0xbc, 0xfb, 0xb7, 0x12, 0xa2, 0x6f, 0x65,
+        0xe4, 0x32,
+    ],
+};
+
 static REGISTRY: Mutex<Vec<Tables>> = Mutex::new(Vec::new());
 static PROCESS: OnceLock<Tables> = OnceLock::new();
 
@@ -238,29 +248,31 @@ pub fn decode(identity: ExecutableIdentity, bytes: Vec<u8>, game_dir: &Path) -> 
     let image = PeImage::parse(bytes).map_err(|error| Withheld::new("executable image", error));
     let Ok(image) = &image else {
         let withheld = image.as_ref().unwrap_err();
+        let variables = table(VARIABLES, || variables::VariableTables::decode(game_dir, &identity));
         return ExecutableTables {
             identity,
             version: Err(withheld.requires("game version text")),
             keywords: Err(withheld.requires(KEYWORDS)),
             registries: Err(withheld.requires(REGISTRIES)),
             auxiliary: Err(withheld.requires(AUXILIARY)),
-            variables: table(VARIABLES, || variables::VariableTables::decode(game_dir)),
+            variables,
             numeric: Err(withheld.requires(NUMERIC)),
             commands: Err(withheld.requires(COMMANDS)),
             folding: Err(withheld.requires(FOLDING)),
             cursors: Err(withheld.requires(CURSORS)),
         };
     };
-    let cursor_identity = identity.clone();
+    let table_identity = identity.clone();
     std::thread::scope(|scope| {
-        let variables =
-            scope.spawn(|| table(VARIABLES, || variables::VariableTables::decode(game_dir)));
+        let variables = scope.spawn(|| {
+            table(VARIABLES, || variables::VariableTables::decode(game_dir, &table_identity))
+        });
         let commands = scope.spawn(|| table(COMMANDS, || commands::CommandTables::decode(image)));
         let numeric = scope.spawn(|| table(NUMERIC, || numeric::NumericTables::decode(image)));
         let folding = scope.spawn(|| table(FOLDING, || folding::FoldingTable::decode(image)));
-        let cursors = scope.spawn(move || {
+        let cursors = scope.spawn(|| {
             table(CURSORS, || {
-                cursors::CursorTable::decode(image, &cursor_identity)
+                cursors::CursorTable::decode(image, &table_identity)
             })
         });
         let version = build::version_banner(&image.read_only_data().collect::<Vec<_>>());
@@ -277,8 +289,8 @@ pub fn decode(identity: ExecutableIdentity, bytes: Vec<u8>, game_dir: &Path) -> 
                     })
                 });
                 let registries = table(REGISTRIES, || {
-                    keywords.fixed_ids()?;
-                    let registries = registries::RegistryTables::decode(image, keywords)?;
+                    let registries =
+                        registries::RegistryTables::decode(image, keywords, &table_identity)?;
                     if !registries.identities_matched() {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
