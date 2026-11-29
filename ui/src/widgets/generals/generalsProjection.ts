@@ -207,6 +207,9 @@ export const generalsProjection: TableProjection<GeneralsOptions> = declareTable
             leader.key, [leader.role, leader.row.name, holders.get(leader.role.owner!), owners.get(leader.role.owner!)?.value],
           ]))], until),
           shapeColumns: [WIN_RATE!.key],
+          tieBreakRows: new Set(shown.filter(leader => leader.row.name !== null && leader.row.skill !== null
+            && !leader.foughtPartial && !leader.battlesMissing && Number.isFinite(leader.won) && Number.isFinite(leader.fought)
+            && leader.row.components.every(Number.isFinite)).map(leader => leader.key)),
         },
       } : {}),
       ...(state ? {

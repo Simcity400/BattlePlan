@@ -50,6 +50,7 @@ function row(readView: BoundedReadView, part: BreakdownPart, top: boolean, keyPr
   return {
     key,
     name: part.name,
+    nameRecorded: !part.nameMissing && !!part.name,
     cells: {
       ...(top ? { picture: picture(readView, part) } : {}),
       item: part.nameMissing ? { value: notRecorded(part.nameMissing), missingFigure: part.name } : { value: knownValue(part.name) },

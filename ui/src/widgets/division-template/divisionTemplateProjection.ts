@@ -201,6 +201,7 @@ export const divisionTemplateProjection: TableProjection<DivisionTemplateProject
       : row.kind === 'status-unknown'
         ? `Status not recorded (${row.count})`
         : templateName(row.entry)),
+    rowNameRecorded: row => row.kind === 'template' && !!row.entry.name,
     rowMeta: (row, reply) => (row.kind === 'template'
       ? { designer: row.entry.designer, designerMissing: row.entry.settingsMissing, tag: reply.tag }
       : null),

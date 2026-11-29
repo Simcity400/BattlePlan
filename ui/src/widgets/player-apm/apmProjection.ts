@@ -295,6 +295,8 @@ export const apmTableProjection: TableProjection<ApmTableProjectionOptions> = re
     },
     rowKey: row => row.id,
     rowName: (row, hour, opt, who) => apmRowName(row, hour, opt, who),
+    rowNameRecorded: (row, hour, opt, who) => (opt.players
+      ? row.displayName !== null : !!row.tag && who(row.tag, observationHour(row, hour)).value.kind === 'known'),
     tooltipTitle: (row, hour, opt, who) => apmRowName(row, hour, opt, who),
     tooltipExtra: row => {
       const minsText = formatUnpausedMinutesText(row.summary);

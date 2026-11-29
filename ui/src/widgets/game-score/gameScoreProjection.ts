@@ -203,6 +203,7 @@ export const gameScoreProjection: TableProjection<GameScoreProjectionOptions> = 
     },
     rowKey: row => row.tag,
     rowName: (row, hour, _options, who) => who(row.tag, hour).name,
+    rowNameRecorded: (row, hour, _options, who) => who(row.tag, hour).value.kind === 'known',
     group: (row, hour, options) => {
       if (!options.factions) return undefined;
       const f = factionAt(options.factionRuns, row.tag, hour, options.factionUnobserved, options.factionIncomplete);

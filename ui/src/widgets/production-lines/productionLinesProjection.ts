@@ -196,6 +196,7 @@ export const productionLinesProjection: TableProjection<ProductionLinesProjectio
       return {
         key: line.handle,
         name,
+        nameRecorded: !!(variant?.name ?? variant?.typeName),
         cells,
         tooltipExtra: extra,
         tooltipAction: 'Click for its production factors',

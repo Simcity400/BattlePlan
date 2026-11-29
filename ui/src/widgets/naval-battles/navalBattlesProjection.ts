@@ -14,6 +14,7 @@ import type { NavalBattleLogRow, NavalBattlesTailReply } from '../../generated/d
 import { NAVAL_BATTLES_COLUMNS } from './definition.ts';
 
 const LEAST_SHARE = 0.03;
+const IC_SCALE = 100_000;
 const SIDE_LABELS = ['Attackers', 'Defenders'] as const;
 export const NO_COUNTRIES = 'No countries on this side';
 
@@ -85,6 +86,7 @@ function vesselPairCell(
       : vesselValue(totalShips, totalConvoys, shipLabel, convoyLabel, lowerBound);
   const cell: TableCell = {
     value: totalValue,
+    sortValue: totalShips === null || totalConvoys === null ? totalValue : countValue(totalShips + totalConvoys, shipLabel, lowerBound),
     pair: [
       vesselValue(ships[0], convoys[0], shipLabel, convoyLabel, lowerBound),
       vesselValue(ships[1], convoys[1], shipLabel, convoyLabel, lowerBound),
@@ -108,6 +110,17 @@ function vesselPairCell(
       hatched: !colors[i],
     })),
   };
+}
+
+function icSortValue([a, b]: [number | null, number | null], displayed: Value): Value {
+  if (a === null || b === null || (displayed.kind !== 'known' && displayed.kind !== 'zero')) return displayed;
+  const parts = [a, b].map(value => Math.round(value * IC_SCALE));
+  if (parts.some((part, index) => {
+    const read = index === 0 ? a : b;
+    return !Number.isSafeInteger(part) || part / IC_SCALE !== read
+      || (part - 1) / IC_SCALE === read || (part + 1) / IC_SCALE === read;
+  })) return notRecorded('Exact IC loss order not recorded');
+  return knownValue(BigInt(parts[0]!) + BigInt(parts[1]!));
 }
 
 function sideNames(side: readonly ReturnType<typeof resolveIdentity>[], missing: string | null): Value<string> {
@@ -184,7 +197,8 @@ function battleRow(view: BoundedReadView, row: NavalBattleLogRow, boundary: Iden
       kind: artKindCell(view, { kind: 'sprite', key: 'GFX_naval_combat_icon', frame: 0 }, 'square', 'Naval battle', 'Battle artwork unavailable'),
       country: { ...logCountryCell(view, flags, row.hour, boundary), value: countrySummary(sideValues) }, item: { value: name },
       shipsSunk: { ...shipsSunk, tooltipRows: [], barScaleUnproven: unproven },
-      icLost: { ...icLost, tooltipRows: [], barScaleUnproven: unproven }, ships: { ...ships, tooltipRows: [] }, status,
+      icLost: { ...icLost, sortValue: icSortValue(row.icLost, icLost.value), tooltipRows: [], barScaleUnproven: unproven },
+      ships: { ...ships, tooltipRows: [] }, status,
       action: logWatchCell(),
     },
   };

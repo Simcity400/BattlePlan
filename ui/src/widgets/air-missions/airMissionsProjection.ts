@@ -72,6 +72,7 @@ export const airMissionsProjection: TableProjection<AirMissionOptions> = registe
     },
     rowKey: row => row.region.region,
     rowName: row => row.region.name ?? `Region ${row.region.region}`,
+    rowNameRecorded: row => !!row.region.name,
     tooltipExtra: (_row, reply) => reply.readHour === null ? undefined : [{ label: 'Read', value: knownValue(formatDateOnly(reply.readHour)), divider: true }],
   }),
 );

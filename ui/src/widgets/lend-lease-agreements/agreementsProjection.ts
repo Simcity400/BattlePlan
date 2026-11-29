@@ -157,6 +157,7 @@ function agreementRows(
     rows.push({
       key: `${terms.key}:${variant}`,
       name: named?.name ?? variant,
+      nameRecorded: !!named?.name,
       cells: {
         country,
         equipment: artNameCell(

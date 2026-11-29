@@ -109,6 +109,7 @@ export const exilesProjection: TableProjection<ExilesProjectionOptions> = regist
       return {
         key: exile.id,
         name: exile.tag ?? exile.id,
+        nameRecorded: !!exile.tag,
         cells: {
           country: exile.tag === null ? { value: notRecorded('The country has no identity at this hour'), iconSlot: true } : identityCell(readView, 'country', exile.tag, { boundary }),
           host: exile.host === null ? { value: notRecorded('The host has no identity at this hour'), iconSlot: true } : identityCell(readView, 'country', exile.host, { boundary }),

@@ -100,13 +100,18 @@ test('timeline playback matches both recorded endpoints and the paused picture a
   });
 });
 
-test('Production lines playback settles to cold pixels on shared and dedicated canvases', async () => {
+test('Production lines rows slide and playback settles to cold pixels on shared and dedicated canvases', async () => {
   await withNativePage('table-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
-    const results = await page.evaluate<{ dpr: number; dedicated: boolean; moving: number; paused: number; exactFirst: number; exactLast: number; sought: number; interpolated: boolean }[]>('window.checkTablePixels()');
+    const results = await page.evaluate<{
+      dpr: number; dedicated: boolean; moving: number; paused: number; exactFirst: number; exactLast: number;
+      sought: number; interpolated: boolean; topBefore: number; topBetween: number;
+    }[]>('window.checkTablePixels()');
     assert.equal(results.length, 8);
-    for (const { dpr, dedicated, moving, paused, exactFirst, exactLast, sought, interpolated } of results) {
+    for (const { dpr, dedicated, moving, paused, exactFirst, exactLast, sought, interpolated, topBefore, topBetween } of results) {
       const detail = `DPR ${dpr}, dedicated ${dedicated}`;
       assert.ok(interpolated && moving > 0, `no movement at ${detail}`);
+      assert.ok(topBefore > 0, `the first recorded row has ink near the top at ${detail}`);
+      assert.equal(topBetween, 0, `both rows have slid below that strip at ${detail}`);
       assert.deepEqual([paused, exactFirst, exactLast, sought], [0, 0, 0, 0], detail);
     }
   });
@@ -321,27 +326,27 @@ test('a stationary pointer loses its tooltip on a painted row swap and recovers 
   });
 });
 
-test('Production lines fractional frames leave React and install layout idle and invalidate hover at the recorded reorder', async () => {
+test('Production lines slides without a React commit until the painted hover target changes', async () => {
   await withNativePage('table-host-motion', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
     const cdp = await motionBrowser(page.page);
     try {
       const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedTableHover()');
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
       assert.deepEqual(await page.evaluate('window.checkHostedTableMotion()'), {
-        commits: 0, installReads: 0, held: true, behind: 100, closed: true, replaced: true,
+        commits: 0, installReads: 0, held: true, followed: true, behind: 100, closed: true, replaced: true,
       });
     } finally { cdp.close(); }
   });
 });
 
-test('Scoreboard fractional bars leave React and install layout idle and keep hover at the recorded figure', async () => {
+test('Scoreboard hover follows the painted row and keeps the recorded figure during a slide', async () => {
   await withNativePage('table-bar-host-motion', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
     const cdp = await motionBrowser(page.page);
     try {
       const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedTableHover(true)');
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
       assert.deepEqual(await page.evaluate('window.checkHostedTableMotion(true)'), {
-        commits: 0, installReads: 0, held: true, behind: 100, closed: true, replaced: true,
+        commits: 0, installReads: 0, held: true, followed: true, behind: 100, closed: true, replaced: true,
       });
     } finally { cdp.close(); }
   });

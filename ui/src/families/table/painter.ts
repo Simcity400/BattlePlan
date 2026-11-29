@@ -19,6 +19,7 @@ import { resolveCachedArt, toArtSlotState } from '../art/adapters.ts';
 import type { LaneArtCache } from '../art/laneCache.ts';
 import type { ArtUrlInput } from '../art/provider.ts';
 import { readyArt, type ArtResult } from '../art/types.ts';
+import type { PaintedPlaybackRow } from '../playbackRows.ts';
 import { drawHatchRect, MISSING_BOX_SIZE } from '../valueCanvas.ts';
 import { notApplicable } from '../value.ts';
 import { formatScalar, formatValueState } from '../valueFormat.ts';
@@ -131,6 +132,7 @@ export interface DrawFamilyTableInput {
   readonly precomputedMaxima?: Map<string, number>;
   readonly precomputedTreeLevels?: number;
   readonly playbackFills?: CellRenderContext['playbackFills'];
+  readonly playbackRows?: readonly PaintedPlaybackRow[];
   readonly staticRowLooks?: boolean;
   readonly rowHeightMode?: 'standard' | 'media';
   readonly rowGeom?: RowLayoutGeometry | null;
@@ -294,6 +296,7 @@ export function drawFamilyTable(
     precomputedMaxima,
     precomputedTreeLevels,
     playbackFills,
+    playbackRows,
     staticRowLooks,
     dateGrouped = false,
     dayDividersOnly = false,
@@ -407,7 +410,7 @@ export function drawFamilyTable(
   }
 
   let frameKey: string | null = null;
-  if (picture && !moving && !playbackFills && !variableHeights) {
+  if (picture && !moving && !playbackFills && !playbackRows && !variableHeights) {
     let colKey = '';
     for (let c = 0; c < layout.columns.length; c++) {
       const col = layout.columns[c]!;
@@ -862,9 +865,10 @@ export function drawFamilyTable(
   const rowY = (item: FlatTableRow, index: number) =>
     topAt(index) - scrollTop + (moving && item.kind === 'data' ? glideOffset(glide.offsets.get(item.key), now, glideDuration) : 0);
 
-  const visibleIndices = moving
+  const visibleIndices = playbackRows ? undefined : moving
     ? visibleGlidingIndices(rows, glide, first, last, scrollTop, height, now, glideDuration, variableHeights ? rowGeom : null, uniformRowHeight)
     : Array.from({ length: Math.max(0, last - first) }, (_, i) => first + i);
+  const visibleCount = playbackRows?.length ?? visibleIndices!.length;
 
   const paintDetailRow = (
     item: Extract<FlatTableRow, { kind: 'data' }>,
@@ -897,10 +901,11 @@ export function drawFamilyTable(
     const retained = !pinnedOnly && frameKey !== null ? picture : undefined;
     const startCol = 0;
     const endCol = pinnedOnly ? Math.min(layout.pinnedCount, layout.columns.length) : layout.columns.length;
-    for (let vi = 0; vi < visibleIndices.length; vi++) {
-      const index = visibleIndices[vi]!;
+    for (let vi = 0; vi < visibleCount; vi++) {
+      const painted = playbackRows?.[vi];
+      const index = painted?.index ?? visibleIndices![vi]!;
       const item = rows[index]!;
-      const y = rowY(item, index);
+      const y = painted ? painted.top - scrollTop : rowY(item, index);
       const rowH = heightAt(index);
       if (item.kind !== 'data') {
         if (!pinnedOnly) {
@@ -1656,11 +1661,21 @@ export function hitFamilyTable(
   now?: number,
   glideDuration?: number,
   rowGeom?: RowLayoutGeometry | null,
+  playbackRows?: readonly PaintedPlaybackRow[],
+  precomputedTreeLevels?: number,
 ): { readonly kind: 'row' | 'empty'; readonly rowKey?: string; readonly column?: string; readonly toggle?: boolean; readonly action?: boolean } {
   let item: FlatTableRow | undefined;
   const absY = point.y + scrollTop;
   let at = -1;
-  if (rowGeom) {
+  if (playbackRows) {
+    for (let slot = playbackRows.length - 1; slot >= 0; slot--) {
+      const { index, top } = playbackRows[slot]!;
+      if (absY >= top && absY < top + (rowGeom?.heights[index] ?? rowHeight)) {
+        at = index;
+        break;
+      }
+    }
+  } else if (rowGeom) {
     let lo = 0;
     let hi = rows.length;
     while (lo < hi) {
@@ -1703,7 +1718,7 @@ export function hitFamilyTable(
       const hasAction = col.cellKind === 'action' && actionCell && !actionCell.blank && actionCell.actionLabel !== '';
       const toggle = item.isTreeGroup && (
         (col.cellKind === 'action' && !hasAction)
-        || (colIndex === treeColumnOf(layout.columns) && bodyX - x <= CELL_INSET + (col.leadInset ?? 0) + treeTextStart(item.level, treeLevelsOf(rows)) + 8)
+        || (colIndex === treeColumnOf(layout.columns) && bodyX - x <= CELL_INSET + (col.leadInset ?? 0) + treeTextStart(item.level, precomputedTreeLevels ?? treeLevelsOf(rows)) + 8)
         || (item.row.meta === undefined && layout.columns.some(c => c.cellKind === 'action'))
       );
       const action = col.cellKind === 'action' && !toggle;
@@ -1722,12 +1737,15 @@ export function hitPanes(
   rowHeight: number,
   scroll: PaneScroll,
   scrollTop: number,
+  playbackRows?: readonly (readonly PaintedPlaybackRow[])[],
+  precomputedTreeLevels?: readonly number[],
 ): string | null {
   for (let p = 0; p < panes.length; p++) {
     const x0 = geometry.xs[p]!;
     if (point.x < x0 || point.x >= x0 + geometry.width) continue;
     const pane = panes[p]!;
-    const at = hitFamilyTable(layout, pane.rows, { x: point.x - x0, y: point.y }, rowHeight, scroll.left, scrollTop, false, 0, undefined, undefined, undefined, pane.geom);
+    const at = hitFamilyTable(layout, pane.rows, { x: point.x - x0, y: point.y }, rowHeight, scroll.left, scrollTop,
+      false, 0, undefined, undefined, undefined, pane.geom, playbackRows?.[p], precomputedTreeLevels?.[p]);
     if (at.kind !== 'row' || !at.rowKey) return null;
     return at.toggle ? `toggle:${at.rowKey}` : `row:${at.rowKey}`;
   }

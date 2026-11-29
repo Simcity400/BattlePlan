@@ -111,6 +111,7 @@ export const agencyProjection: TableProjection<AgencyProjectionOptions> = regist
       rows.push({
         key: String(agency.country.id),
         name: agency.name ?? tag ?? String(agency.country.id),
+        nameRecorded: !!agency.name,
         cells: {
           country: identityCell(readView, 'country', tag, { boundary }),
           agency: { value: name },

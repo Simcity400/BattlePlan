@@ -78,6 +78,7 @@ export const transfersProjection: TableProjection<TransfersProjectionOptions> = 
       rows.push({
         key: country.key,
         name: country.tag,
+        nameRecorded: !!country.tag,
         cells: {
           country: identityCell(readView, 'country', country.tag, { atHour: Math.min(country.hour, hour), boundary }),
           gained: { value: observed(country.gained, reply.partial), format: 'integer' },
