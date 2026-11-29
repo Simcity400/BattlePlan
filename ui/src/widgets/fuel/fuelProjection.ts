@@ -7,12 +7,14 @@ import { measureArtHandle } from '../../families/time-chart/measureArt.ts';
 import { lineChartSettings } from '../../families/time-chart/settings.ts';
 import type { ChartGap, ChartHoverDetail, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
   cardItems,
   missingSpansOf,
   withinMapOf,
   auditReading,
   headReading,
+  countryLineHolder,
   headValueOf,
   type HeadReading,
   type KnownHeadReading,
@@ -51,11 +53,13 @@ export const fuelProjection: TimeChartProjection<FuelOptions> = registerFamilyPr
   kind: 'fuel',
   family: 'time-chart',
   variant: 'rate-with-ceiling',
+  playback: () => true,
   joinMode: 'join',
   measureTitle: 'Fuel',
   project(readView: BoundedReadView, options: FuelOptions) {
     const hour = readView.hour;
     const tag = options.tag;
+    const headHolder = tag ? countryLineHolder(readView, tag) : null;
     const fuel = tag ? readView.series('fuel')?.get(tag) ?? null : null;
     const readings: [string, HeadReading | null][] = [];
     const fuelReading = tag ? headReading(readView, 'fuel', { tag }, 0, FUEL_RATIONAL_SCALE) : null;
@@ -74,6 +78,8 @@ export const fuelProjection: TimeChartProjection<FuelOptions> = registerFamilyPr
       valueScale: FUEL_SCALE,
       headValue: fuelHead,
       headHour: hour,
+      headHolder,
+      headProof: lineHeadProof(hour, fuelReading),
       icon,
       missingSpans: missingSpansOf(fuel),
       endLabel: !fuelReading || !('value' in fuelReading) ? null : { icon, name: 'Fuel', fullName: 'Fuel', value: formatFuelReading(fuelReading, options.digits) },
@@ -97,6 +103,8 @@ export const fuelProjection: TimeChartProjection<FuelOptions> = registerFamilyPr
         valueScale: FUEL_SCALE,
         headValue: capacityHead,
         headHour: hour,
+        headHolder,
+        headProof: lineHeadProof(hour, capacityReading),
         missingSpans: missingSpansOf(capacity),
         endLabel: !capacityReading || !('value' in capacityReading)
           ? null

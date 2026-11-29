@@ -12,10 +12,11 @@ import type { ArtResolutions } from '../art/provider.ts';
 import type { IdentityIndex } from '../identity/index.ts';
 import { sceneReadRecorder, type CapturedSceneReads } from '../scene.ts';
 import { timeChartCacheState } from './cacheControl.ts';
+import { spanOverlapping } from './history.ts';
 import { holderRunAt, type HolderRun, type HourRanges } from '../holders.ts';
 import type { TooltipListItem } from '../host/tooltips.ts';
 import { identityName, LOADING_NAME } from '../table/identityCell.ts';
-import type { ChartArtSlot, ChartEndLabel, ChartGap, ChartIdentityRun, ChartMarker, ChartMarkerItem, ChartMissingSpan, ChartSeriesLook, ChartStackBand, ChartStackModel } from './model.ts';
+import type { ChartArtSlot, ChartEndLabel, ChartGap, ChartIdentityRun, ChartMarker, ChartMarkerItem, ChartMissingSpan, ChartSeriesLook, ChartStackBand, ChartStackLineWitness, ChartStackModel, LineHeadProof } from './model.ts';
 import type { PowerSpendMarker, PowerSpendMarkersParams, PowerSpendMarkersReply, SeriesRankReply } from '../../generated/dashboard';
 import { formatCompactRational, formatCompactScalar, formatDateOnly, formatRational, formatScalar } from '../valueFormat.ts';
 
@@ -28,6 +29,7 @@ export interface KnownHeadReading {
   readonly value: number;
   readonly raw?: bigint;
   readonly denominator?: bigint;
+  readonly answered?: true;
 }
 
 export type HeadReading = KnownHeadReading | { readonly missing: string };
@@ -109,6 +111,9 @@ export function headReading(
   const places = bounded?.decimals ?? decimals;
   const answer = readView.answer(name);
   const column = key.reading ?? 0;
+  const answered = (reading: KnownHeadReading | null, missing: string | null, present: boolean) => reading
+    ? { ...reading, answered: present && missing === null && !readView.refused(name) ? true as const : undefined }
+    : { missing: missing ?? NOT_READ_AT_HOUR };
   if (answer) {
     if (answer.kind === 'notRecorded') return { missing: answer.reason };
     const row = key.rankRow ?? (key.part === undefined
@@ -120,7 +125,7 @@ export function headReading(
       if (row >= answer.rows || cellState(answer, at) !== CELL.value) {
         return { missing: rowReason(answer, row) ?? NOT_READ_AT_HOUR };
       }
-      return scaledReading(cellValue(answer, at), places, scale) ?? { missing: rowReason(answer, row) ?? NOT_READ_AT_HOUR };
+      return answered(scaledReading(cellValue(answer, at), places, scale), rowReason(answer, row), true);
     }
   }
   const panel = readView.panel<{ readonly decimals?: number; readonly states?: readonly PanelState[] } & Partial<RankPanel>>(name);
@@ -129,12 +134,12 @@ export function headReading(
     const at = key.reading ?? 0;
     const reading = ranked.readings[at];
     if (!reading?.run) return { missing: reading?.missing ?? NOT_READ_AT_HOUR };
-    return scaledReading(BigInt(reading.run.valueRaw), panel?.measures?.[at]?.decimals ?? places, scale) ?? { missing: NOT_READ_AT_HOUR };
+    return answered(scaledReading(BigInt(reading.run.valueRaw), panel?.measures?.[at]?.decimals ?? places, scale), reading.missing ?? null, answer === undefined);
   }
   const state = panel?.states?.find(item => countryKey(item.country) === key.tag && (key.part === undefined || item.part === key.part));
   if (state) {
     if (!state.run) return { missing: state.missing ?? NOT_READ_AT_HOUR };
-    return scaledReading(BigInt(state.run.valueRaw), panel?.decimals ?? places, scale) ?? { missing: NOT_READ_AT_HOUR };
+    return answered(scaledReading(BigInt(state.run.valueRaw), panel?.decimals ?? places, scale), state.missing ?? null, answer === undefined);
   }
   const head = column === 0 ? bounded?.headValue : undefined;
   if (!head) return null;
@@ -150,8 +155,24 @@ export function headReading(
   return Number.isFinite(value) ? { value } : { missing: NOT_READ_AT_HOUR };
 }
 
+export function lineHeadProof(hour: number, reading: HeadReading | number | null | undefined): LineHeadProof | undefined {
+  const value = typeof reading === 'number' ? reading
+    : reading && 'value' in reading && reading.answered === true ? reading.value : null;
+  return value !== null && Number.isFinite(value) ? { hour, value } : undefined;
+}
+
 export const headValueOf = (reading: HeadReading | null | undefined): number | null =>
   reading != null && 'value' in reading ? reading.value : null;
+
+export function countryLineHolder(
+  readView: BoundedReadView, key: string, holders?: Readonly<Record<string, readonly HolderRun[]>> | null,
+): string | null {
+  const runs = holders?.[key];
+  const run = holderRunAt(runs, readView.hour);
+  if (run?.unresolved || (runs && !run)) return null;
+  if (run?.countryId !== undefined) return `${run.tag}:${run.countryId}`;
+  return readView.who('country', run?.tag ?? key).countryHolderKey ?? null;
+}
 
 export function formatPowerAmount(reading: KnownHeadReading, decimals: number): string {
   if (reading.raw !== undefined && reading.denominator !== undefined) {
@@ -652,7 +673,15 @@ export function missingSpansOf(bounded: BoundedSeries | null | undefined): reado
   return out;
 }
 
-export function partialSpansOf(bounded: BoundedSeries | null | undefined): readonly ChartMissingSpan[] | undefined {
+export function partialSpansOf(
+  bounded: BoundedSeries | null | undefined, headHour?: number, headReason?: string | null,
+): readonly ChartMissingSpan[] | undefined {
+  const historical = historicalPartialSpans(bounded);
+  if (headHour === undefined || !headReason || historical?.some(span => span.firstHour <= headHour && headHour <= span.lastHour)) return historical;
+  return [...(historical ?? []), { firstHour: headHour, lastHour: headHour, reason: headReason }];
+}
+
+function historicalPartialSpans(bounded: BoundedSeries | null | undefined): readonly ChartMissingSpan[] | undefined {
   if (!bounded?.partial || bounded.partial.length === 0) return undefined;
   const cached = partialSpansCache.get(bounded.partial);
   if (cached) return cached;
@@ -763,8 +792,33 @@ export interface BoundedStackBandInput {
   readonly parts: readonly StackPart[];
   readonly valueScale?: number;
   readonly head?: HeadReading | null;
+  readonly playbackValue?: number;
   readonly endLabel?: ChartEndLabel | null;
   readonly flag?: ChartArtSlot;
+}
+
+export function boundedStackHead(inputs: readonly BoundedStackBandInput[], hour: number, holder: string | null): ChartStackModel['playbackHead'] {
+  if (!holder || !inputs.length) return undefined;
+  const ownership: number[] = [];
+  const lines: ChartStackLineWitness[] = [];
+  for (const band of inputs) {
+    const index = band.parts.findIndex(part => covers(part, hour));
+    ownership.push(index);
+    if (index < 0) continue;
+    const series = band.parts[index]!.series;
+    const headProof = lineHeadProof(hour, band.head);
+    if (!headProof || !series || band.parts.some((part, i) => i !== index && covers(part, hour))
+      || spanOverlapping(series.missing, hour) || spanOverlapping(series.partial, hour)) return undefined;
+    const plotted = band.playbackValue ?? headProof.value;
+    lines.push({
+      series: {
+        id: band.id, key: band.key, name: band.name, color: band.color, role: 'primary', bounded: series,
+        valueScale: band.valueScale, headProof: { hour, value: plotted }, headValue: plotted, headHour: hour, headHolder: holder,
+      },
+      recorded: headProof.value,
+    });
+  }
+  return { hour, holder: JSON.stringify([holder, ownership]), lines };
 }
 
 const covers = (part: StackPart, hour: number) =>

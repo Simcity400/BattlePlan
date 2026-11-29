@@ -75,8 +75,13 @@ pub fn keyword_table(
     if pinned {
         KeywordTables::pinned(names, modifier_names)
     } else {
-        KeywordTables::recorded(names, modifier_names)
+        KeywordTables::recorded(names, modifier_names, None)
     }
+}
+
+pub fn check_fixed_keyword_row(mut table: KeywordTables, id: u32) -> KeywordTables {
+    table.verify_test_row(id);
+    table
 }
 
 pub fn command_table(kinds: Vec<commands::Kind>, objects: Vec<(u32, u32)>) -> commands::CommandTables {

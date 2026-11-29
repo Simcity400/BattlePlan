@@ -23,6 +23,11 @@ export interface ChartGap {
   readonly reason: string;
 }
 
+export interface LineHeadProof {
+  readonly hour: number;
+  readonly value: number;
+}
+
 export interface ChartEndLabel {
   readonly colorBar?: string;
   readonly flag?: ChartArtSlot;
@@ -98,6 +103,8 @@ export interface TimeChartSeriesModel {
   readonly points?: readonly ChartInlinePoint[];
   readonly headValue?: number | null;
   readonly headHour?: number | null;
+  readonly headHolder?: string | null;
+  readonly headProof?: LineHeadProof;
   readonly endLabel?: ChartEndLabel | null;
   readonly flag?: ChartArtSlot;
   readonly identities?: readonly ChartIdentityRun[];
@@ -124,8 +131,19 @@ export interface ChartStackBand {
   readonly identities?: readonly ChartIdentityRun[];
 }
 
+export interface ChartStackLineWitness {
+  readonly series: TimeChartSeriesModel;
+  readonly recorded: number;
+}
+
 export interface ChartStackModel {
   readonly hours: readonly number[];
+  readonly playbackHead?: {
+    readonly hour: number;
+    readonly holder: string;
+    readonly breakBefore?: boolean;
+    readonly lines?: readonly ChartStackLineWitness[];
+  };
   readonly reduced?: boolean;
   readonly bucketed?: boolean;
   readonly hoverPendingMessage?: string;
@@ -163,6 +181,8 @@ export interface ChartMonthSlot {
   readonly totalValue: number;
   readonly totalText: string;
   readonly totalMissingReason?: string;
+  readonly playbackHour?: number;
+  readonly scaleComplete?: boolean;
   readonly note?: string;
 }
 
@@ -180,6 +200,7 @@ export interface ChartRowMonth {
   readonly valueText: string;
   readonly reason?: string;
   readonly partial?: boolean;
+  readonly playbackHour?: number;
 }
 
 export interface ChartRowModel {
@@ -255,6 +276,7 @@ export interface TimeChartModel {
   readonly mode: 'lines' | 'stack' | 'columns' | 'rows';
   readonly hour: number;
   readonly selectedHour?: number | null;
+  readonly playbackHolder?: string | null;
   readonly extent: readonly [number, number];
   readonly view?: { readonly x?: readonly [number, number] | null; readonly y?: readonly [number, number] | null };
   readonly yAxis: ChartYAxisSpec;

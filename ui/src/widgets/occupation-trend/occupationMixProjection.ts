@@ -8,9 +8,11 @@ import { formatCountryValue } from '../../families/time-chart/countryLines.ts';
 import type { TimeChartProjection, TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
 import { seriesLookAt, type ChartGap, type ChartHoverDetail, type ChartLegendEntry, type TimeChartModel, type TimeChartSeriesModel } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   auditReading,
   branchGapsOf,
   countryNameAt,
+  countryLineHolder,
   countrySeriesLooks,
   exactHoverByCountry,
   headReading,
@@ -140,6 +142,7 @@ function project(readView: BoundedReadView, options: OccupationMixOptions): Time
     withFlag: true,
   });
   const look = looks.get(tag)!;
+  const headHolder = countryLineHolder(readView, tag);
   const drawnMain = readView.series('main')?.get(tag) ?? null;
   const mainReading = headReading(readView, 'main', { tag }, DECIMALS);
   const exact = exactHoverByCountry(readView, 'hover', DECIMALS)?.get(tag) ?? null;
@@ -158,6 +161,8 @@ function project(readView: BoundedReadView, options: OccupationMixOptions): Time
     bounded: drawnMain,
     headValue: headValueOf(mainReading),
     headHour: hour,
+    headHolder,
+    headProof: lineHeadProof(hour, mainReading),
     exact,
     flag: look.flag,
     identities: secondaryLabel
@@ -188,6 +193,8 @@ function project(readView: BoundedReadView, options: OccupationMixOptions): Time
       bounded: drawnSecond,
       headValue: headValueOf(secondReading),
       headHour: hour,
+      headHolder,
+      headProof: lineHeadProof(hour, secondReading),
       identities: look.identities.map(run => ({ ...run, name: `${run.name} · ${secondaryLabel}` })),
       missingSpans: missingSpansOf(drawnSecond),
       endLabel: secondReading && 'value' in secondReading && options.endLabels
@@ -234,6 +241,7 @@ export const occupationMixProjection: TimeChartProjection<OccupationMixOptions> 
   kind: 'occupation-trend',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Occupation trend',
   project,

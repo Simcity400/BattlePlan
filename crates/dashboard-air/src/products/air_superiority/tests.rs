@@ -206,10 +206,26 @@ fn a_tag_s_rows_keep_its_greatest_raw_id_and_a_negative_score_is_not_read() {
     let links = [CountryLinkRow { id: 1, canonical_slot: 1 }, CountryLinkRow { id: 9, canonical_slot: 1 }, CountryLinkRow { id: 3, canonical_slot: 3 }];
     let present: Arc<BTreeSet<String>> = Arc::new(["ENG", "GER"].map(String::from).into());
     let rows = [score(9, 10, 70, 1), score(1, 10, 500, 1), score(3, 10, -1, 0), score(42, 12, 5, 5)];
-    let read = hour_scores(&rows, true, Some(&links), &holders(100), &present, 50);
+    let holders = holders(100);
+    let read = hour_scores(&rows, true, Some(&links), &holders, &present, 50);
     assert_eq!(read.pairs[&10], [Pair { tag: "ENG".into(), raw: 9, friendly: 70, enemy: 1 }]);
     assert!(read.operands.invalid.contains("GER") && read.operands.unresolved);
     assert_eq!(read.active, [10, 12].into());
+    let owners = score_owners(&links, &holders, &present, 50).unwrap();
+    let neutral = [score(1, 10, 500, 1), score(9, 10, 0, 0), score(3, 10, 0, 0)];
+    let witnesses = neutral.each_ref().map(score_reading).map(ScoreWitness::of);
+    let summary = score_operands(&witnesses, true, Some(&owners), &present);
+    assert!(summary.witnessed.contains("GER"));
+    let pairs = |all_known| score_pairs(neutral.iter().map(score_reading), &owners, all_known, |_, _| {});
+    assert!(pairs(true).is_empty(), "The neutral alias wins over the older active raw ID");
+    assert_eq!(pairs(false)[&10].len(), 2);
+
+    let owners = score_owners(&links[2..], &holders, &present, 50).unwrap();
+    let duplicates = [score(3, 10, 70, 1), score(3, 10, 500, 2)];
+    for all_known in [false, true] {
+        let pairs = score_pairs(duplicates.iter().map(score_reading), &owners, all_known, |_, _| {});
+        assert_eq!(pairs[&10], [Pair { tag: "GER".into(), raw: 3, friendly: 70, enemy: 1 }]);
+    }
 }
 
 #[test]
@@ -219,7 +235,10 @@ fn sides_are_assigned_once_per_stretch_of_unchanged_groups() {
     let index = index::build(groups, 0, 100);
     let spans: Vec<_> = index.epochs.iter().map(|epoch| (epoch.first, epoch.last)).collect();
     assert_eq!(spans, [(0, 59), (60, 100)]);
-    let late = index.epoch(80).unwrap().sides.as_ref().unwrap();
+    let late = index.epoch(80).unwrap().roster.as_ref().unwrap();
+    let at_end = index.epoch(100).unwrap().roster.as_ref().unwrap();
+    assert!(std::ptr::eq(late, at_end));
+    let late = late.sides();
     let pact = late.iter().find(|side| side.key == "f:7").unwrap();
     assert_eq!(pact.members, ["ENG", "FRA"], "FRA left the faction but fights GER beside it");
     assert_eq!(pact.co_belligerents, 1);
@@ -243,12 +262,12 @@ fn coalition_anchor_uses_majority_or_present_faction_and_solo_keeps_its_own() {
         identities: TAGS.iter().map(|(tag, id)| ((*tag).to_owned(), vec![Identity { first_hour: 0, last_hour: 100, slot: *id, country_id: *id }])).collect(),
     };
     let index = index::build(groups, 0, 100);
-    let early = index.epoch(10).unwrap().sides.as_ref().unwrap();
+    let early = index.epoch(10).unwrap().roster.as_ref().unwrap().sides();
     let ger = early.iter().find(|side| side.factions == [10]).unwrap();
     assert_eq!(ger.key, "f:10");
     assert_eq!(ger.colour_faction, None);
     assert_eq!(index.anchor(ger), Some(("GER".into(), 0)));
-    let late = index.epoch(90).unwrap().sides.as_ref().unwrap();
+    let late = index.epoch(90).unwrap().roster.as_ref().unwrap().sides();
     let coalition = late.iter().find(|side| side.factions == [10, 20]).unwrap();
     assert_eq!(coalition.key, "f:10");
     assert_eq!(coalition.faction, Some(10));
@@ -272,7 +291,7 @@ fn coalition_anchor_uses_majority_or_present_faction_and_solo_keeps_its_own() {
         identities: TAGS.iter().map(|(tag, id)| ((*tag).to_owned(), vec![Identity { first_hour: 0, last_hour: 100, slot: *id, country_id: *id }])).collect(),
     };
     let absent_index = index::build(absent_anchor, 0, 100);
-    let after_dissolve = absent_index.epoch(50).unwrap().sides.as_ref().unwrap();
+    let after_dissolve = absent_index.epoch(50).unwrap().roster.as_ref().unwrap().sides();
     let pact = after_dissolve.iter().find(|side| side.factions == [10, 20]).unwrap();
     assert_eq!(pact.key, "f:30");
     assert_eq!(pact.colour_faction, None);
@@ -301,13 +320,14 @@ fn non_merging_factions_keep_unchanged_region_sides_and_filtered_ranking() {
     assert_eq!(keys, ["f:7", "f:10"]);
     struct Rows(Vec<RaidAirScoreRow>);
     impl timeline::RegionRows for Rows {
-        fn rows(&self, _day: usize, region: u32, out: &mut Vec<RaidAirScoreRow>) {
-            out.extend(self.0.iter().filter(|row| row.region == region).cloned());
+        fn rows(&self, _day: usize, region: u32, _: bool, out: &mut Vec<ScoreReading>) {
+            out.extend(self.0.iter().filter(|row| row.region == region).map(score_reading));
         }
     }
     let links = Arc::new(TAGS.iter().map(|(_, id)| CountryLinkRow { id: *id, canonical_slot: *id }).collect::<Vec<_>>());
-    let days = [Some(timeline::DayRead { hour: 50, witnesses: vec![(1, 10, 500, 100), (3, 10, 200, 600)], complete: true, links: Some(links) })];
     let rows = Rows(vec![score(1, 10, 500, 100), score(3, 10, 200, 600), score(3, 11, 400, 0)]);
+    let sample = timeline::ScoreSample::Summary(rows.0.iter().map(score_reading).map(ScoreWitness::of).collect());
+    let days = [Some(timeline::DayRead { hour: 50, sample, complete: true, links: Some(links) })];
     let filter = timeline::AirTimelineParams { branch_id: "1".into(), first_hour: 24, last_hour: 50, sides: Some(vec!["f:10".into()]), ..Default::default() };
     let ranked = timeline::Days { index: &index, holders: &holders, days: &days, rows: &rows, params: &filter, theatres: None }
         .rank_at(&[10, 11], &AtomicBool::new(false))

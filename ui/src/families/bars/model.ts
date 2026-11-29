@@ -146,7 +146,7 @@ export interface BarsStackedPair {
 export interface BarsDataRow {
   readonly kind: 'data';
   readonly key: string;
-  readonly readingKey?: string;
+  readonly readingKey?: string | null;
   readonly subject?: string;
   readonly label?: Value<string>;
   readonly media?: BarsRowMedia;
@@ -265,7 +265,7 @@ export function isSingleValueOrdered(model: BarsModel, form: BarsPlaybackForm = 
       && !row.left && !row.right && !row.rightSide && !row.pair
       && (form === 'ordered-segments' || row.segments === undefined)
       && (form === true ? !row.target && !row.readout
-        : form === 'ordered-segments' ? !row.target
+        : form === 'ordered-segments' || form === 'ordered-readout' ? !row.target
           : !!row.target || (row.value.value.kind === 'zero' && row.numeric === 0))));
 }
 

@@ -332,6 +332,9 @@ impl<L: Look> Reading<'_, L> {
                     None => (Vec::new(), None),
                 };
                 occupants.push(Occupant { key, slot, from: hour, until: u16::MAX, raw, inserted: true, settled, events: Vec::new() });
+            } else if held.is_empty() && stretch.start_live.as_ref().is_some_and(|live| live.get(slot)) && !self.wanted.wants(key) {
+                held.push(occupants.len());
+                occupants.push(Occupant { key, slot, from, until: hour, raw: Vec::new(), inserted: false, settled: None, events: Vec::new() });
             } else {
                 let index = held
                     .iter()
@@ -343,8 +346,11 @@ impl<L: Look> Reading<'_, L> {
             }
         }
         for event in &stretch.events {
-            let index = by_slot
-                .get(&event.slot)
+            let indices = by_slot.get(&event.slot);
+            if indices.is_none() && stretch.start_live.as_ref().is_some_and(|live| live.get(event.slot)) {
+                continue;
+            }
+            let index = indices
                 .and_then(|held| held.iter().copied().find(|&index| occupants[index].from <= event.hour && event.hour < occupants[index].until))
                 .ok_or_else(|| invalid(format!("Block {}'s track of slot {} at hour {} names no live row", stretch.block, event.slot, event.hour)))?;
             if self.wanted.wants(occupants[index].key) {
@@ -655,7 +661,11 @@ fn read<L: Look>(
                 continue;
             }
             let end = last.min((block + 1) * BLOCK - 1);
-            let stretch = reader.read_stretch(recording, end)?;
+            let stretch = match &wanted {
+                Wanted::These(keys) => reader.read_stretch_for_keys(recording, end, keys)?,
+                Wanted::Range(..) | Wanted::Ranges(_) => reader.read_stretch_matching(recording, end, &|key| wanted.wants(key))?,
+                _ => reader.read_stretch(recording, end)?,
+            };
             if let Some(out) = statuses.as_deref_mut() {
                 for (offset, &status) in stretch.statuses.iter().enumerate() {
                     let hour = stretch.block_first + i32::from(stretch.from) + offset as i32;

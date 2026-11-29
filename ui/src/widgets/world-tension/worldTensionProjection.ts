@@ -14,7 +14,7 @@ import {
 } from '../../families/time-chart/declaration.ts';
 import { measureArtHandle } from '../../families/time-chart/measureArt.ts';
 import type { ChartExactRational, ChartGap, ChartIdentityRun, ChartMarker, ChartStackBand, TimeChartModel } from '../../families/time-chart/model.ts';
-import { branchGapsOf, countrySeriesLooks } from '../../families/time-chart/seriesHelpers.ts';
+import { branchGapsOf, countryLineHolder, countrySeriesLooks } from '../../families/time-chart/seriesHelpers.ts';
 import { formatRational, formatRecordedPercent, formatScaledPercent } from '../../families/valueFormat.ts';
 import type { WorldTensionReply, WorldTensionStackReply } from '../../generated/dashboard';
 import { identityName } from '../../families/table/identityCell.ts';
@@ -294,6 +294,7 @@ function buildHoverDetail(
 export const worldTensionProjection: TimeChartProjection<WorldTensionChartOptions> = registerFamilyProjection({
   kind: 'world-tension',
   family: 'time-chart',
+  playback: () => true,
   variant: 'stacked-area',
   joinMode: 'step',
   measureTitle: 'World tension',
@@ -448,6 +449,11 @@ export const worldTensionProjection: TimeChartProjection<WorldTensionChartOption
       ...reply.bands.map((band, i) => auditRow(`slot:${band.slot}`, endText(band.endValue, bandEndExacts[i] ?? null, band.endMissing))),
       ...(reply.other ? [auditRow('other', endText(reply.other.endValue, otherEndExact, reply.other.endMissing))] : []),
     ];
+    const holders = reply.bands.map(band => band.remembered ? null : countryLineHolder(readView, countryKey(band.slot)));
+    const playbackHead = endHour !== null && endHour <= hour && (reply.nextChangeHour === null || hour < reply.nextChangeHour)
+      && !reply.downsampled && !reply.endMissing && lastTotal !== null
+      && !reply.other && reply.bands.every(band => !band.endMissing && band.endValue !== null)
+      && holders.every(holder => holder !== null) ? { hour, holder: JSON.stringify(holders) } : undefined;
     return {
       kind: 'world-tension',
       measureTitle: 'World tension',
@@ -465,6 +471,7 @@ export const worldTensionProjection: TimeChartProjection<WorldTensionChartOption
         ...(reply.downsampled ? { reduced: true } : {}),
         hours: reply.hours,
         bands: orderedBands,
+        playbackHead,
         bandFormat: 'signedPercent',
         step: true,
         total: {

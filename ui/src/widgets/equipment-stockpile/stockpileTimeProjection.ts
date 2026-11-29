@@ -8,7 +8,7 @@ import type { TooltipListItem } from '../../families/host/tooltips.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
 import type { TimeChartProjection, TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
 import type { ChartGap, ChartHoverDetail, ChartLegendEntry, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
-import { branchGapsOf, missingSpansOf, withinMapOf } from '../../families/time-chart/seriesHelpers.ts';
+import { lineHeadProof, branchGapsOf, countryLineHolder, missingSpansOf, withinMapOf } from '../../families/time-chart/seriesHelpers.ts';
 import { formatCompactScalar, formatDateOnly, formatScalar } from '../../families/valueFormat.ts';
 import type { StockpileLineAt, StockpileLinesReply, StockpileTileFamily } from '../../generated/dashboard';
 
@@ -19,6 +19,7 @@ type Measure = 'stock' | 'share';
 type StockpileLinesHead = Omit<StockpileLinesReply, 'hour' | 'nextChange'>;
 
 interface StockpileTimeOptions {
+  readonly tag?: string;
   readonly chosen: readonly string[] | null;
   readonly measure: Measure;
   readonly endLabels: boolean;
@@ -85,6 +86,7 @@ export const stockpileTimeProjection: TimeChartProjection<StockpileTimeOptions> 
   kind: 'equipment-stockpile',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Equipment stockpile',
   project(readView: BoundedReadView, options: StockpileTimeOptions) {
@@ -112,6 +114,8 @@ export const stockpileTimeProjection: TimeChartProjection<StockpileTimeOptions> 
         bounded,
         headValue,
         headHour: hour,
+        headProof: lineHeadProof(hour, line && line.missing == null && !readView.refused('lines') ? headValue : null),
+        headHolder: options.tag ? countryLineHolder(readView, options.tag) : undefined,
         absentReason: line ? line.missing : head ? 'This campaign has no such equipment type.' : null,
         missingSpans: missingSpansOf(bounded),
         rank,
@@ -216,6 +220,7 @@ export const stockpileTimeDeclaration: TimeChartWidgetDeclaration<StockpileTimeO
   projection: stockpileTimeProjection,
   projectionOptions(ctx, { extent, surface }) {
     return {
+      tag: ctx.countries.tags[0],
       chosen: chosenTypes(ctx.options),
       measure: ctx.options.measure === 'share' ? 'share' : 'stock',
       endLabels: ctx.options.endLabels !== false,

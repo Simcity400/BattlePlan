@@ -54,11 +54,11 @@ fn world() -> Vec<Vec<RaidAirScoreRow>> {
         .collect()
 }
 
-struct Held(Vec<Vec<RaidAirScoreRow>>);
+struct ExactRows;
 
-impl RegionRows for Held {
-    fn rows(&self, day: usize, region: u32, out: &mut Vec<RaidAirScoreRow>) {
-        out.extend(self.0[day].iter().filter(|row| row.region == region).cloned());
+impl RegionRows for ExactRows {
+    fn rows(&self, _: usize, _: u32, _: bool, _: &mut Vec<ScoreReading>) {
+        panic!("exact days already carry their score rows");
     }
 }
 
@@ -69,7 +69,8 @@ fn reads(world: &[Vec<RaidAirScoreRow>], last: i32) -> Vec<Option<DayRead>> {
         .enumerate()
         .map(|(day, rows)| {
             let hour = (day as i32 * DAY + DAY - 1).min(last);
-            Some(DayRead { hour, witnesses: rows.iter().map(|row| (row.country, row.region, row.friendly, row.enemy)).collect(), complete: true, links: Some(Arc::clone(&links)) })
+            let sample = ScoreSample::Exact(rows.iter().map(score_reading).collect());
+            Some(DayRead { hour, sample, complete: true, links: Some(Arc::clone(&links)) })
         })
         .collect()
 }
@@ -94,7 +95,7 @@ fn the_automatic_set_is_the_regions_most_active_at_the_asked_hour_not_over_the_w
     let world = world();
     let index = index();
     let holders = holders();
-    let held = Held(world.clone());
+    let held = ExactRows;
     let cancelled = AtomicBool::new(false);
     let at = |through: usize, read: i32, last: i32, complete: bool, theatres: Option<&[Option<Result<HashSet<u32>, ()>>]>| {
         let mut days = reads(&world[..=through], read);
@@ -123,7 +124,7 @@ fn a_regions_days_are_the_moments_composition_at_each_days_end() {
     let world = world();
     let index = index();
     let holders = holders();
-    let held = Held(world.clone());
+    let held = ExactRows;
     let mut days = reads(&world, LAST);
     days[5] = None;
     let cancelled = AtomicBool::new(false);
@@ -150,7 +151,7 @@ fn a_viewpoints_days_carry_its_scores_and_a_filter_keeps_its_sides() {
     let world = world();
     let index = index();
     let holders = holders();
-    let held = Held(world.clone());
+    let held = ExactRows;
     let days = reads(&world, LAST);
     let cancelled = AtomicBool::new(false);
     let country = params(AirMode::Viewpoint, Some("GER"), true, None);
@@ -192,7 +193,7 @@ fn a_viewpoints_days_carry_its_scores_and_a_filter_keeps_its_sides() {
 fn tile_viewpoint_clears_when_a_later_recorded_roster_shows_the_side_absent() {
     let world = world();
     let holders = holders();
-    let held = Held(world.clone());
+    let held = ExactRows;
     let days = reads(&world, LAST);
     let cancelled = AtomicBool::new(false);
     let dissolved = Groups {
@@ -287,7 +288,7 @@ fn acceptance_cases_2_3_4_8_12_cell_colours_names_and_legend_never_leak_future_o
     world[1] = vec![score(3, 5, 100, 0), score(1, 99, 500, 0)];
     world[3] = vec![score(3, 5, 100, 0), score(4, 5, 80, 0)];
     world[5] = vec![score(3, 5, 100, 0), score(4, 5, 80, 0)];
-    let held = Held(world.clone());
+    let held = ExactRows;
     let mut resolver = MockResolver {
         countries: HashMap::from([
             (("GER".into(), 0), (Some("German Reich".into()), Some([90, 90, 90]))),
@@ -352,7 +353,7 @@ fn acceptance_case_8_two_founding_hours_of_same_tag_keep_distinct_colours() {
     );
     let mut world = vec![Vec::new(); 4];
     world[3] = vec![score(2, 5, 100, 0), score(3, 5, 80, 0)];
-    let held = Held(world.clone());
+    let held = ExactRows;
     let days = reads(&world, 95);
     let mut resolver = MockResolver {
         countries: HashMap::from([
@@ -384,51 +385,101 @@ fn a_known_side_beside_an_unknown_one_is_not_a_leader() {
 }
 
 #[test]
-fn a_history_extended_by_later_days_is_the_history_composed_whole() {
-    let world = world();
+fn complete_daily_coverage_asks_only_for_scoring_rows_unless_raw_ids_alias() {
+    use std::cell::RefCell;
+
+    struct SummaryRows<'a> {
+        rows: &'a [Vec<RaidAirScoreRow>],
+        scan: RefCell<Vec<bool>>,
+    }
+
+    impl RegionRows for SummaryRows<'_> {
+        fn rows(&self, day: usize, region: u32, omit_neutral: bool, out: &mut Vec<ScoreReading>) {
+            self.scan.borrow_mut().push(omit_neutral);
+            out.extend(self.rows[day].iter().filter(|row| row.region == region && (!omit_neutral || row.friendly != 0 || row.enemy != 0)).map(score_reading));
+        }
+    }
+
     let index = index();
     let holders = holders();
+    let params = AirTimelineParams { last_hour: 47, ..params(AirMode::Sides, None, false, None) };
     let cancelled = AtomicBool::new(false);
-    let params = params(AirMode::Sides, None, false, None);
-    let theatres: Vec<Option<Result<HashSet<u32>, ()>>> = (0..DAYS).map(|day| if day == 2 { None } else { Some(Ok([1, 2, 3, 9].into())) }).collect();
-    let days_from = |from: usize, to: usize| -> Vec<Option<DayRead>> {
-        reads(&world, LAST).into_iter().enumerate().filter(|(day, _)| (from..to).contains(day)).map(|(_, read)| read).collect()
-    };
-    let compose = |from: usize, to: usize, regions: &[u32], dictionary: &mut Dictionary| {
-        let days = days_from(from, to);
-        let rows = Held(world[from..to].to_vec());
-        let timeline = Days { index: &index, holders: &holders, days: &days, rows: &rows, params: &params, theatres: Some(&theatres[from..to]) };
-        let mut regions = regions.to_vec();
-        regions.push(ABSENT);
-        let Composition { mut cells, excluded, viewpoints } = timeline.compose(&regions, &index, dictionary, &mut crate::products::air_superiority::NullSideResolver, &cancelled).unwrap();
-        let absent = cells.pop().unwrap();
-        regions.pop();
-        AirHistory {
-            through: (to as i32) * DAY - 1,
-            hours: days.iter().map(|read| read.as_ref().map(|read| read.hour)).collect(),
-            excluded,
-            viewpoints,
-            theatres: Some(theatres[from..to].to_vec()),
-            dictionary: dictionary.clone(),
-            regions: regions.into_iter().zip(cells).collect(),
-            absent,
-            unread: Vec::new(),
-            truncated: Vec::new(),
-            used: 0,
+    for (alias, complete, unresolved) in [(false, true, false), (true, true, false), (false, false, false), (false, true, true)] {
+        let mut links: Vec<_> = TAGS.iter().map(|(_, id)| CountryLinkRow { id: *id, canonical_slot: *id }).collect();
+        if alias {
+            links.push(CountryLinkRow { id: 20, canonical_slot: 3 });
         }
+        let links = Arc::new(links);
+        let mut rows = vec![score(3, 2, 30, 4), score(if alias { 20 } else { 2 }, 2, 0, 0), score(1, 9, 0, 0)];
+        if unresolved {
+            rows.push(score(21, 9, 0, 0));
+        }
+        let mut next = rows.clone();
+        next.push(score(3, 9, -1, 0));
+        let rows = [rows, next];
+        let region_rows = SummaryRows { rows: &rows, scan: RefCell::new(Vec::new()) };
+        let make = |day, sample| Some(DayRead { hour: day * DAY + 23, sample, complete, links: Some(Arc::clone(&links)) });
+        let exact = [0, 1].map(|day| make(day, ScoreSample::Exact(rows[day as usize].iter().map(score_reading).collect())));
+        let summary = [0, 1].map(|day| make(day, ScoreSample::Summary(rows[day as usize].iter().map(score_reading).map(ScoreWitness::of).collect())));
+        let show = |days| Days { index: &index, holders: &holders, days, rows: &region_rows, params: &params, theatres: None }
+            .shown(&[2], &index, &cancelled).unwrap().cells;
+        assert_eq!(show(&summary), show(&exact));
+        assert_eq!(*region_rows.scan.borrow(), [!alias && complete && !unresolved, false]);
+    }
+}
+
+fn empty_history(day: usize) -> AirHistory {
+    AirHistory {
+        through: (day as i32 + 1) * DAY - 1,
+        hours: vec![None],
+        excluded: vec![0],
+        viewpoints: vec![DayViewpoint::Keep],
+        sides: Vec::new(),
+        regions: Vec::new(),
+        absent: vec![(1, None)],
+        unread: Vec::new(),
+        truncated: Vec::new(),
+    }
+}
+
+#[test]
+fn an_open_branch_keeps_every_disjoint_history_tile_for_repeat_requests() {
+    let tiles: Vec<_> = (0..30).map(|day| Arc::new(empty_history(day))).collect();
+    let mut held = HeldHistories::default();
+    for (tile, history) in tiles.iter().enumerate() {
+        held.keep(RetainedHistory::new(1, tile.to_string(), Arc::clone(history), &None));
+    }
+    for (tile, history) in tiles.iter().enumerate() {
+        assert!(Arc::ptr_eq(history, &held.get(1, &tile.to_string(), history.through, &None).unwrap()));
+    }
+}
+
+#[test]
+fn retained_history_evicts_by_bytes_and_recency_across_branches() {
+    let sized = |bytes| {
+        let mut history = empty_history(0);
+        history.unread.push((0, DAY - 1, String::with_capacity(bytes)));
+        Arc::new(history)
     };
-    let mut dictionary = Dictionary::default();
-    let whole = compose(0, DAYS, &[1, 2, 3, 4, 9], &mut dictionary);
-    let mut dictionary = Dictionary::default();
-    let mut held = compose(0, 6, &[1, 2, 3, 9], &mut dictionary);
-    let next = compose(6, DAYS, &[1, 2, 3, 4, 9], &mut dictionary);
-    held.join(next);
-    assert_eq!(held.regions[&4][..2], [(2, Some(AirDayCell::Reason { reason: "outside-theatres".into() })), (1, Some(AirDayCell::Reason { reason: "theatres-not-recorded".into() }))], "a region first scored later takes the earlier days of a region without a score, outside the theatres it is not in");
-    let shown = |history: &AirHistory| {
-        let cells = history.regions.values().cloned().chain([history.absent.clone()]).collect();
-        finish(Composition { cells, excluded: history.excluded.clone(), viewpoints: history.viewpoints.clone() }, &history.hours, &history.dictionary.sides, AirMode::Sides)
-    };
-    let (joined, whole) = (shown(&held), shown(&whole));
-    assert_eq!(joined.cells, whole.cells);
-    assert_eq!((joined.sides, joined.legend, joined.viewpoint, joined.excluded, joined.readouts), (whole.sides, whole.legend, whole.viewpoint, whole.excluded, whole.readouts), "sides are numbered as the whole view meets them");
+    let mut held = HeldHistories::default();
+    let tile_bytes = HISTORY_BYTES / 3 + 1;
+    let through = DAY - 1;
+    held.keep(RetainedHistory::new(1, "day".into(), sized(tile_bytes), &None));
+    held.keep(RetainedHistory::new(2, "day".into(), sized(tile_bytes), &None));
+    held.keep(RetainedHistory::new(2, "oversized".into(), sized(HISTORY_BYTES), &None));
+    assert_eq!(held.entries.len(), 2);
+    assert!(held.get(1, "day", through, &None).is_some());
+    held.keep(RetainedHistory::new(3, "day".into(), sized(tile_bytes), &None));
+    assert_eq!(held.entries.len(), 2);
+    assert!(held.get(2, "day", through, &None).is_none());
+    assert!(held.get(3, "day", through, &None).is_some());
+    assert!(held.get(1, "day", through, &None).is_some());
+    assert!(held.bytes <= HISTORY_BYTES);
+
+    let mut held = HeldHistories::default();
+    for branch in 0..=HISTORY_ENTRIES as u64 {
+        held.keep(RetainedHistory::new(branch, "day".into(), Arc::new(empty_history(0)), &None));
+    }
+    assert_eq!(held.entries.len(), HISTORY_ENTRIES);
+    assert!(held.get(0, "day", through, &None).is_none());
 }

@@ -7,6 +7,8 @@ import { createBoundedReadView, displayedHour } from '../../families/boundedView
 import { compileFollowPlan, hoverAsks, readPlanExact } from '../../families/broker.ts';
 import type { FamilyPlanContext, IdentityProvider } from '../../families/contract.ts';
 import { unitEntries } from '../../families/readUnits.ts';
+import { motionLine } from '../../families/time-chart/playback.fixture.ts';
+import { appendedLineValue } from '../../families/time-chart/playback.ts';
 import { DEFAULT_LINE_SETTINGS } from '../../families/time-chart/settings.ts';
 import type { NavalLossesAtReply } from '../../generated/dashboard';
 import {
@@ -141,6 +143,23 @@ function navalReply(overrides: Partial<NavalLossesAtReply> = {}): NavalLossesAtR
     ...overrides,
   };
 }
+
+test('an answered naval loss total can extend a continuing country line', () => {
+  const tag = countryKey(1);
+  const options = makeOptions({
+    tags: [tag], top: null, holders: { [tag]: [{ tag: 'GER', countryId: 1, firstHour: 100, lastHour: 600 }] },
+  });
+  const runs = [{ firstHour: 199, lastHour: 200, value: 42 }, { firstHour: 201, lastHour: 201, value: 43 }];
+  const project = (hour: number) => {
+    const line = motionLine(runs, hour - 199, true, tag);
+    const row = { ...navalReply().rows[0]!, total: line.headValue!, values: [12, line.headValue! - 12] };
+    return navalLossesLinesProjection.project(createBoundedReadView({
+      hour, panels: new Map([['head', navalReply({ rows: [row] })]]),
+      series: new Map([['main', new Map([[tag, line.bounded!]])]]),
+    }), options).series[0]!;
+  };
+  assert.equal(appendedLineValue(project(200), project(201), 200), 42);
+});
 
 test('naval losses lines projects slot-keyed series, whole-number axis, and end labels', () => {
   const k1 = countryKey(1);

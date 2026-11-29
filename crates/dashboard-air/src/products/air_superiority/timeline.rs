@@ -1,11 +1,10 @@
 
 use super::{
-    AirMode, AirSide, AirSuperiorityAt, AirSuperiorityParams, BAD_BELOW, GOOD_ABOVE, HourScores, RecordedSideResolver, SCALE, SideResolver,
+    AirMode, AirSide, AirSuperiorityAt, AirSuperiorityParams, BAD_BELOW, GOOD_ABOVE, RecordedSideResolver, SCALE, ScoreOwners, ScoreReading, ScoreWitness, SideResolver,
     assignment::AssignedSide,
-    compose::{Cell, Compose, Pair, Roster, View},
-    hour_scores,
+    compose::{Cell, Compose, Operands, Pair, Roster, View},
     index::{self, AirIndex},
-    names, region_name, side_of,
+    names, region_name, score_operands, score_owners, score_pairs, score_reading, scores_with_owners, side_of,
 };
 use dashboard_base::{Source, products::{LoadContext, MAX_PRODUCT_REPLY_BYTES, Product, at_hour::{self, AtHour, Read}, regions::{ActiveRegions, NoRegions, automatic, no_regions}}, span::HourSpan};
 use dashboard_query::{Query, identity::Holders, timeline::Stretch};
@@ -15,9 +14,10 @@ use replay_data::rows::{CountryLinkRow, RaidAirScoreRow, TableId, tables};
 use replay_frame::frame::DecodedFrame;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     io,
-    sync::{Arc, atomic::AtomicBool},
+    mem::size_of,
+    sync::{Arc, Weak, atomic::AtomicBool},
 };
 #[cfg(any(test, feature = "export-types"))]
 use ts_rs::TS;
@@ -235,17 +235,18 @@ dashboard_base::reply_warnings!(AirTimelineReply);
 
 pub(crate) struct DayRead {
     pub hour: i32,
-    pub witnesses: Vec<(u32, u32, i64, i64)>,
+    pub sample: ScoreSample,
     pub complete: bool,
     pub links: Option<Arc<Vec<CountryLinkRow>>>,
 }
 
-pub(crate) trait RegionRows {
-    fn rows(&self, day: usize, region: u32, out: &mut Vec<RaidAirScoreRow>);
+pub(crate) enum ScoreSample {
+    Exact(Vec<ScoreReading>),
+    Summary(Vec<ScoreWitness>),
 }
 
-fn score((country, region, friendly, enemy): (u32, u32, i64, i64)) -> RaidAirScoreRow {
-    RaidAirScoreRow { country, region, friendly, enemy, ..Default::default() }
+pub(crate) trait RegionRows {
+    fn rows(&self, day: usize, region: u32, omit_neutral: bool, out: &mut Vec<ScoreReading>);
 }
 
 pub(crate) struct Composed<'c> {
@@ -253,13 +254,13 @@ pub(crate) struct Composed<'c> {
     pub hour: i32,
     pub has_roster: bool,
     pub sides: &'c [AssignedSide],
-    pub compose: &'c Compose<'c>,
-    pub scores: &'c HourScores,
+    pub compose: &'c Compose<'c, &'c str>,
+    pub scores: &'c BTreeMap<u32, Vec<Pair>>,
 }
 
 impl Composed<'_> {
     fn pairs(&self, region: u32) -> &[Pair] {
-        self.scores.pairs.get(&region).map_or(&[], Vec::as_slice)
+        self.scores.get(&region).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -286,6 +287,24 @@ pub(crate) struct Days<'a> {
     pub rows: &'a dyn RegionRows,
     pub params: &'a AirTimelineParams,
     pub theatres: Option<&'a [Option<Result<HashSet<u32>, ()>>]>,
+}
+
+struct DayOwners<'a> {
+    links: &'a Arc<Vec<CountryLinkRow>>,
+    epoch: Option<usize>,
+    first: i32,
+    next: Option<i32>,
+    by_id: Option<ScoreOwners<'a>>,
+    coverage: Option<(bool, &'a [ScoreWitness], Operands<&'a str>)>,
+}
+
+impl<'a> DayOwners<'a> {
+    fn coverage(&mut self, complete: bool, witnesses: &'a [ScoreWitness], present: &Arc<BTreeSet<String>>) -> (&Operands<&'a str>, Option<&ScoreOwners<'a>>) {
+        if self.coverage.as_ref().is_none_or(|(held, prior, _)| *held != complete || *prior != witnesses) {
+            self.coverage = Some((complete, witnesses, score_operands(witnesses, complete, self.by_id.as_ref(), present)));
+        }
+        (&self.coverage.as_ref().expect("daily score coverage").2, self.by_id.as_ref())
+    }
 }
 
 impl<'a> Days<'a> {
@@ -318,6 +337,7 @@ impl<'a> Days<'a> {
     fn each(&self, regions: &[u32], days: std::ops::Range<usize>, cancelled: &AtomicBool, mut each: impl FnMut(usize, Option<&Composed<'_>>)) -> io::Result<()> {
         let empty = Arc::default();
         let mut rows = Vec::new();
+        let mut owners: Option<DayOwners<'_>> = None;
         for (at, day) in self.days.iter().enumerate().take(days.end).skip(days.start) {
             if at % 64 == 0 {
                 dashboard_text::metadata::check_cancel(cancelled)?;
@@ -328,17 +348,55 @@ impl<'a> Days<'a> {
             };
             let epoch = self.index.epochs.partition_point(|epoch| epoch.last < day.hour);
             let held = self.index.epochs.get(epoch).filter(|held| held.first <= day.hour);
-            rows.clear();
-            rows.extend(day.witnesses.iter().copied().map(score));
-            for &region in regions {
-                self.rows.rows(at, region, &mut rows);
-            }
             let present = held.map_or(&empty, |held| &held.present);
-            let scores = hour_scores(&rows, day.complete, day.links.as_deref().map(Vec::as_slice), self.holders, present, day.hour);
-            let sides: &[AssignedSide] = held.and_then(|held| held.sides.as_deref()).map_or(&[], Vec::as_slice);
-            let roster = held.and_then(|held| held.sides.as_deref()).map(|sides| Roster::new(sides));
-            let compose = Compose::new(roster.as_ref(), &scores.operands, self.view(sides, day.hour));
-            each(at, Some(&Composed { epoch, hour: day.hour, has_roster: roster.is_some(), sides, compose: &compose, scores: &scores }));
+            let identity = held.map(|_| epoch);
+            let owner = if let Some(links) = &day.links {
+                if owners.as_ref().is_none_or(|owner| {
+                    !Arc::ptr_eq(owner.links, links) || owner.epoch != identity || day.hour < owner.first || owner.next.is_some_and(|next| day.hour >= next)
+                }) {
+                    owners = Some(DayOwners {
+                        links,
+                        epoch: identity,
+                        first: day.hour,
+                        next: self.holders.next_change(day.hour),
+                        by_id: score_owners(links, self.holders, present, day.hour),
+                        coverage: None,
+                    });
+                }
+                owners.as_mut()
+            } else {
+                None
+            };
+            let (summary, exact, missing);
+            let (operands, pairs) = match &day.sample {
+                ScoreSample::Exact(rows) => {
+                    exact = scores_with_owners(rows.iter().copied(), day.complete, owner.and_then(|owner| owner.by_id.as_ref()), present);
+                    (&exact.operands, &exact.pairs)
+                }
+                ScoreSample::Summary(witnesses) => {
+                    let (operands, by_id) = match owner {
+                        Some(owner) => owner.coverage(day.complete, witnesses, present),
+                        None => {
+                            missing = score_operands(witnesses, day.complete, None, present);
+                            (&missing, None)
+                        }
+                    };
+                    summary = by_id.map_or_else(BTreeMap::new, |owners| {
+                        let all_known = operands.complete && !operands.unresolved && operands.invalid.is_empty();
+                        let omit_neutral = all_known && owners.aliases.is_empty();
+                        rows.clear();
+                        for &region in regions {
+                            self.rows.rows(at, region, omit_neutral, &mut rows);
+                        }
+                        score_pairs(rows.iter().copied(), owners, all_known, |_, _| {})
+                    });
+                    (operands, &summary)
+                }
+            };
+            let roster = held.and_then(|held| held.roster.as_ref());
+            let sides = roster.map_or(&[][..], Roster::sides);
+            let compose = Compose::new(roster, operands, self.view(sides, day.hour));
+            each(at, Some(&Composed { epoch, hour: day.hour, has_roster: roster.is_some(), sides, compose: &compose, scores: pairs }));
         }
         Ok(())
     }
@@ -420,13 +478,18 @@ impl<'a> Days<'a> {
         let mut viewpoints = vec![DayViewpoint::Keep; self.days.len()];
         self.each(regions, 0..self.days.len(), cancelled, |day, composed| {
             let unknown = composed.and_then(|composed| self.viewpoint_not_known(composed.hour));
+            let mut unscored = None;
             for (row, &region) in cells.iter_mut().zip(regions) {
                 let cell = composed.map(|composed| match (&unknown, self.theatre_reason(day, region)) {
                     (Some(reason), _) => AirDayCell::Reason { reason: reason.clone() },
                     (None, Some(reason)) => AirDayCell::Reason { reason: reason.into() },
-                    (None, None) => day_cell(composed.compose.cell(Some(composed.pairs(region))), composed, region, keep.as_ref(), &mut |position| {
-                        dictionary.index(index, composed.epoch, composed.hour, composed.sides, position, resolver)
-                    }),
+                    (None, None) => {
+                        let pairs = composed.pairs(region);
+                        let mut make = || day_cell(composed.compose.cell(Some(pairs)), composed, region, keep.as_ref(), &mut |position| {
+                            dictionary.index(index, composed.epoch, composed.hour, composed.sides, position, resolver)
+                        });
+                        if pairs.is_empty() { unscored.get_or_insert_with(make).clone() } else { make() }
+                    }
                 });
                 push_days(row, (1, cell));
             }
@@ -584,15 +647,22 @@ pub(crate) struct Shown {
     pub readouts: Vec<AirReadout>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Dictionary {
     sides: Vec<AirSide>,
-    at: HashMap<(usize, u32, i32), u32>,
+    day: Option<(usize, i32)>,
+    at: Vec<Option<u32>>,
 }
 
 impl Dictionary {
     fn index(&mut self, index: &AirIndex, epoch: usize, hour: i32, sides: &[AssignedSide], position: u32, resolver: &mut dyn SideResolver) -> u32 {
-        if let Some(&at) = self.at.get(&(epoch, position, hour)) {
+        if self.day != Some((epoch, hour)) {
+            self.day = Some((epoch, hour));
+            self.at.clear();
+            self.at.resize(sides.len(), None);
+        }
+        let held = &mut self.at[position as usize];
+        if let Some(at) = *held {
             return at;
         }
         let side = side_of(index, &sides[position as usize], hour, resolver);
@@ -603,7 +673,7 @@ impl Dictionary {
                 (self.sides.len() - 1) as u32
             }
         };
-        self.at.insert((epoch, position, hour), at);
+        *held = Some(at);
         at
     }
 }
@@ -637,10 +707,42 @@ fn day_cell(cell: Cell, composed: &Composed<'_>, region: u32, keep: Option<&Hash
 }
 
 struct Part {
-    friendly: Chart,
-    enemy_of: Vec<Option<usize>>,
-    enemy: Chart,
+    scores: ScoreCharts,
     regions: HashMap<u32, Vec<usize>>,
+}
+
+enum ScoreCharts {
+    Samples { first_day: i32, values: lanes::ValueSamples<2> },
+    Charts(Box<FallbackCharts>),
+}
+
+struct FallbackCharts {
+    friendly: Chart,
+    enemy: Chart,
+    enemy_of: Vec<Option<usize>>,
+}
+
+impl ScoreCharts {
+    fn keys(&self) -> &[u128] {
+        match self {
+            Self::Samples { values, .. } => &values.keys,
+            Self::Charts(charts) => &charts.friendly.keys,
+        }
+    }
+
+    fn scores(&self, at: usize, day: i32, hour: i32) -> Option<(i64, i64)> {
+        let (friendly, enemy) = match self {
+            Self::Samples { first_day, values } => {
+                let [friendly, enemy] = values.at(at, (day - first_day) as usize);
+                (friendly, enemy)
+            }
+            Self::Charts(charts) => (
+                at_end(&charts.friendly, at, day, hour),
+                charts.enemy_of[at].and_then(|at| at_end(&charts.enemy, at, day, hour)),
+            ),
+        };
+        Some((friendly?, enemy.unwrap_or(0)))
+    }
 }
 
 fn at_end(chart: &Chart, at: usize, day: i32, hour: i32) -> Option<i64> {
@@ -661,33 +763,25 @@ struct Charted<'p> {
     parts: &'p [Part],
     days: &'p [Option<DayAt>],
     first_day: i32,
-    at_hour: &'p HashMap<usize, DayRows>,
 }
 
 impl Charted<'_> {
     fn row(part: &Part, at: usize, day: i32, hour: i32) -> Option<(u32, u32, i64, i64)> {
-        let key = part.friendly.keys[at];
-        let friendly = at_end(&part.friendly, at, day, hour)?;
-        let enemy = part.enemy_of[at].and_then(|enemy| at_end(&part.enemy, enemy, day, hour)).unwrap_or(0);
+        let key = part.scores.keys()[at];
+        let (friendly, enemy) = part.scores.scores(at, day, hour)?;
         Some(((key >> 32) as u32, key as u32, friendly, enemy))
     }
 
-    fn witnesses(&self, day: usize) -> Vec<(u32, u32, i64, i64)> {
-        if let Some((rows, ..)) = self.at_hour.get(&day) {
-            return rows.iter().map(|row| (row.country, row.region, row.friendly, row.enemy)).collect();
-        }
+    fn witnesses(&self, day: usize) -> Vec<ScoreWitness> {
         let Some(read) = self.days[day] else { return Vec::new() };
         let part = &self.parts[read.part];
-        let mut out: Vec<(u32, u32, i64, i64)> = Vec::new();
-        for at in 0..part.friendly.keys.len() {
+        let mut out: Vec<ScoreWitness> = Vec::new();
+        for at in 0..part.scores.keys().len() {
             let Some(row) = Self::row(part, at, self.first_day + day as i32, read.hour) else { continue };
+            let witness = ScoreWitness::of(row);
             match out.last_mut() {
-                Some(held) if held.0 == row.0 => {
-                    if row.2 < 0 || row.3 < 0 {
-                        *held = row;
-                    }
-                }
-                _ => out.push(row),
+                Some(held) if held.country == witness.country => held.invalid |= witness.invalid,
+                _ => out.push(witness),
             }
         }
         out
@@ -695,37 +789,49 @@ impl Charted<'_> {
 }
 
 impl RegionRows for Charted<'_> {
-    fn rows(&self, day: usize, region: u32, out: &mut Vec<RaidAirScoreRow>) {
-        if self.at_hour.contains_key(&day) {
-            return;
-        }
+    fn rows(&self, day: usize, region: u32, omit_neutral: bool, out: &mut Vec<ScoreReading>) {
         let Some(read) = self.days[day] else { return };
         let part = &self.parts[read.part];
         for &at in part.regions.get(&region).into_iter().flatten() {
-            if let Some(row) = Self::row(part, at, self.first_day + day as i32, read.hour) {
-                out.push(score(row));
+            if let Some(row) = Self::row(part, at, self.first_day + day as i32, read.hour)
+                && (!omit_neutral || row.2 != 0 || row.3 != 0)
+            {
+                out.push(row);
             }
         }
     }
 }
 
-fn chart(query: &Query<'_>, stretch: &Stretch, measure: &str) -> io::Result<Chart> {
+fn score_source(measure: &str) -> io::Result<u32> {
     let series = dashboard_declare::series(SERIES).ok_or_else(|| dashboard_core::invalid("The air scores series is not declared"))?;
     let measure = series.measure(measure).ok_or_else(|| dashboard_core::invalid("The air scores series has no such measure"))?;
-    let source = dashboard_declare::summary_id(TableId::RaidAirScores, measure)?;
-    dashboard_query::cost::storage(|| lanes::chart_at(query.replay.recording(), stretch.run, TableId::RaidAirScores, source, None, stretch.first, stretch.last, 0, i64::from(DAY)))
+    dashboard_declare::summary_id(TableId::RaidAirScores, measure)
 }
 
 fn part(query: &Query<'_>, stretch: &Stretch) -> io::Result<Part> {
-    let friendly = chart(query, stretch, "friendly")?;
-    let enemy = chart(query, stretch, "enemy")?;
-    let enemy_at: HashMap<u128, usize> = enemy.keys.iter().enumerate().map(|(at, &key)| (key, at)).collect();
-    let enemy_of = friendly.keys.iter().map(|key| enemy_at.get(key).copied()).collect();
+    let ids = [score_source("friendly")?, score_source("enemy")?];
+    let recording = query.replay.recording();
+    let table = TableId::RaidAirScores;
+    let first_day = stretch.first.div_euclid(DAY);
+    let hours: Vec<i32> = (first_day..=stretch.last.div_euclid(DAY))
+        .map(|day| stretch.last.min(day * DAY + DAY - 1)).collect();
+    let samples = dashboard_query::cost::storage(|| lanes::value_samples(recording, stretch.run, table, ids, stretch.first, stretch.last, &hours));
+    let scores = match samples {
+        Ok(Some(values)) => ScoreCharts::Samples { first_day, values },
+        _ => {
+            let chart = |source| dashboard_query::cost::storage(|| lanes::chart_at(recording, stretch.run, table, source, None, stretch.first, stretch.last, 0, i64::from(DAY)));
+            let friendly = chart(ids[0])?;
+            let enemy = chart(ids[1])?;
+            let enemy_at: HashMap<u128, usize> = enemy.keys.iter().enumerate().map(|(at, &key)| (key, at)).collect();
+            let enemy_of = friendly.keys.iter().map(|key| enemy_at.get(key).copied()).collect();
+            ScoreCharts::Charts(Box::new(FallbackCharts { friendly, enemy, enemy_of }))
+        }
+    };
     let mut regions: HashMap<u32, Vec<usize>> = HashMap::new();
-    for (at, &key) in friendly.keys.iter().enumerate() {
+    for (at, &key) in scores.keys().iter().enumerate() {
         regions.entry(key as u32).or_default().push(at);
     }
-    Ok(Part { friendly, enemy_of, enemy, regions })
+    Ok(Part { scores, regions })
 }
 
 struct Links {
@@ -810,7 +916,7 @@ struct Window {
 
 impl Window {
     fn charted(&self) -> Charted<'_> {
-        Charted { parts: &self.parts, days: &self.days, first_day: self.first_day, at_hour: &self.at_hours }
+        Charted { parts: &self.parts, days: &self.days, first_day: self.first_day }
     }
 
     fn candidates(&self) -> BTreeSet<u32> {
@@ -904,7 +1010,7 @@ fn window(query: &Query<'_>, params: &AirTimelineParams, view_first: i32, view_l
         let links = stretches.par_iter().map(|stretch| links(query, stretch)).collect();
         (parts, links)
     };
-    let charted = Charted { parts: &parts, days: &days, first_day, at_hour: &at_hours };
+    let charted = Charted { parts: &parts, days: &days, first_day };
     let mut held_links: HashMap<(usize, usize), Arc<Vec<CountryLinkRow>>> = HashMap::new();
     let mut reads: Vec<Option<DayRead>> = Vec::with_capacity(count);
     for (at, day) in days.iter().enumerate() {
@@ -912,8 +1018,8 @@ fn window(query: &Query<'_>, params: &AirTimelineParams, view_first: i32, view_l
             reads.push(None);
             continue;
         };
-        if let Some((_, complete, links)) = at_hours.get(&at) {
-            reads.push(Some(DayRead { hour: day.hour, witnesses: charted.witnesses(at), complete: *complete, links: links.clone() }));
+        if let Some((rows, complete, links)) = at_hours.get(&at) {
+            reads.push(Some(DayRead { hour: day.hour, sample: ScoreSample::Exact(rows.iter().map(score_reading).collect()), complete: *complete, links: links.clone() }));
             continue;
         }
         if unread.contains(&at) {
@@ -928,126 +1034,169 @@ fn window(query: &Query<'_>, params: &AirTimelineParams, view_first: i32, view_l
             let cut = links.cuts.partition_point(|cut| *cut <= day.hour);
             Arc::clone(held_links.entry((day.part, cut)).or_insert_with(|| Arc::new(links.at(day.hour))))
         });
-        reads.push(Some(DayRead { hour: day.hour, witnesses: charted.witnesses(at), complete, links }));
+        reads.push(Some(DayRead { hour: day.hour, sample: ScoreSample::Summary(charted.witnesses(at)), complete, links }));
     }
     dashboard_text::metadata::check_cancel(cancelled)?;
     let theatres = params.theatres.as_deref().filter(|ids| !ids.is_empty()).map(|ids| theatre_days(query, &stretches, &reads, &days, ids));
     Ok(Window { first_day, days, parts, at_hours, reads, theatres, unread: unread_notes, truncated: truncated_notes })
 }
 
-#[derive(Clone)]
 struct AirHistory {
     through: i32,
     hours: Vec<Option<i32>>,
     excluded: Vec<u32>,
     viewpoints: Vec<DayViewpoint>,
-    theatres: Option<Vec<Option<Result<HashSet<u32>, ()>>>>,
-    dictionary: Dictionary,
-    regions: BTreeMap<u32, DayRuns>,
+    sides: Vec<AirSide>,
+    regions: Vec<(u32, DayRuns)>,
     absent: DayRuns,
     unread: Vec<(usize, i32, String)>,
     truncated: Vec<(usize, i32, String)>,
-    used: u64,
 }
 
 impl AirHistory {
-    #[expect(clippy::too_many_arguments, reason = "one read of the history's days: the query, the side index, the view, and the regions and sides it already holds")]
-    fn read(query: &Query<'_>, index: &AirIndex, params: &AirTimelineParams, (first, last): (i32, i32), held: &[u32], mut dictionary: Dictionary, resolver: &mut dyn SideResolver, cancelled: &AtomicBool) -> io::Result<Self> {
-        let window = window(query, params, first, last, None, cancelled)?;
-        let mut regions: Vec<u32> = window.candidates().into_iter().chain(held.iter().copied()).collect::<BTreeSet<u32>>().into_iter().collect();
+    fn read(query: &Query<'_>, index: &AirIndex, params: &AirTimelineParams, resolver: &mut dyn SideResolver, cancelled: &AtomicBool) -> io::Result<Self> {
+        let window = window(query, params, params.first_hour, params.last_hour, None, cancelled)?;
+        let mut regions: Vec<u32> = window.candidates().into_iter().collect();
         regions.push(ABSENT);
         let charted = window.charted();
         let days = Days { index, holders: &query.holders, days: &window.reads, rows: &charted, params, theatres: window.theatres.as_deref() };
+        let mut dictionary = Dictionary::default();
         let Composition { mut cells, excluded, viewpoints } = days.compose(&regions, index, &mut dictionary, resolver, cancelled)?;
         let absent = cells.pop().unwrap_or_default();
         regions.pop();
         Ok(Self {
-            through: last,
+            through: params.last_hour,
             hours: window.reads.iter().map(|read| read.as_ref().map(|read| read.hour)).collect(),
             excluded,
             viewpoints,
-            theatres: window.theatres,
-            dictionary,
+            sides: dictionary.sides,
             regions: regions.into_iter().zip(cells).collect(),
             absent,
             unread: window.unread,
             truncated: window.truncated,
-            used: 0,
         })
     }
 
-    fn unscored(&self, region: u32) -> DayRuns {
-        let mut out = DayRuns::new();
-        let mut day = 0usize;
-        for (count, cell) in &self.absent {
-            for _ in 0..*count {
-                let outside = cell.is_some() && matches!(self.theatres.as_ref().and_then(|theatres| theatres.get(day)), Some(Some(Ok(regions))) if !regions.contains(&region));
-                push_days(&mut out, (1, if outside { Some(AirDayCell::Reason { reason: "outside-theatres".into() }) } else { cell.clone() }));
-                day += 1;
-            }
-        }
-        out
-    }
-
-    fn join(&mut self, next: Self) {
-        let offset = self.hours.len();
-        for (region, runs) in next.regions {
-            if !self.regions.contains_key(&region) {
-                let earlier = self.unscored(region);
-                self.regions.insert(region, earlier);
-            }
-            if let Some(held) = self.regions.get_mut(&region) {
-                runs.into_iter().for_each(|run| push_days(held, run));
-            }
-        }
-        next.absent.into_iter().for_each(|run| push_days(&mut self.absent, run));
-        self.hours.extend(next.hours);
-        self.excluded.extend(next.excluded);
-        self.viewpoints.extend(next.viewpoints);
-        if let (Some(held), Some(theatres)) = (self.theatres.as_mut(), next.theatres) {
-            held.extend(theatres);
-        }
-        self.unread.extend(next.unread.into_iter().map(|(at, hour, error)| (at + offset, hour, error)));
-        self.truncated.extend(next.truncated.into_iter().map(|(at, hour, error)| (at + offset, hour, error)));
-        self.dictionary = next.dictionary;
-        self.through = next.through;
+    fn retained_bytes(&self) -> usize {
+        let notices = |values: &Vec<(usize, i32, String)>| {
+            vec_bytes(values) + values.iter().map(|(_, _, text)| text.capacity()).sum::<usize>()
+        };
+        size_of::<Self>() + 2 * size_of::<usize>()
+            + vec_bytes(&self.hours) + vec_bytes(&self.excluded) + vec_bytes(&self.viewpoints)
+            + vec_bytes(&self.regions) + self.regions.iter().map(|(_, runs)| runs_bytes(runs)).sum::<usize>()
+            + runs_bytes(&self.absent) + notices(&self.unread) + notices(&self.truncated)
+            + vec_bytes(&self.sides) + self.sides.iter().map(side_bytes).sum::<usize>()
     }
 }
 
-#[derive(Default)]
+fn vec_bytes<T>(values: &Vec<T>) -> usize {
+    values.capacity() * size_of::<T>()
+}
+
+fn runs_bytes(runs: &DayRuns) -> usize {
+    vec_bytes(runs) + runs.iter().filter_map(|(_, cell)| cell.as_ref()).map(|cell| match cell {
+        AirDayCell::Reason { reason } => reason.capacity(),
+        AirDayCell::View { leader, friendly, enemy, .. } => leader.as_ref().map_or(0, String::capacity) + friendly.capacity() + enemy.capacity(),
+        AirDayCell::Sides(sides) => {
+            vec_bytes(&sides.parts) + sides.parts.iter().map(|part| part.tag.capacity() + part.friendly.capacity()).sum::<usize>()
+                + vec_bytes(&sides.viewpoints) + sides.viewpoints.iter().map(|(_, tag)| tag.capacity()).sum::<usize>()
+                + vec_bytes(&sides.unknown) + vec_bytes(&sides.no_air_object)
+        }
+    }).sum::<usize>()
+}
+
+fn side_bytes(side: &AirSide) -> usize {
+    side.key.capacity()
+        + [&side.faction, &side.colour_faction, &side.tag, &side.leader, &side.color_missing, &side.name, &side.name_missing]
+            .into_iter().filter_map(Option::as_ref).map(String::capacity).sum::<usize>()
+        + vec_bytes(&side.factions) + side.factions.iter().map(String::capacity).sum::<usize>()
+        + side.anchor.as_ref().map_or(0, |anchor| anchor.tag.capacity())
+}
+
+const HISTORY_BYTES: usize = 16 * 1024 * 1024;
+const HISTORY_ENTRIES: usize = 64;
+
 struct HeldHistories {
-    histories: HashMap<String, AirHistory>,
-    uses: u64,
+    entries: VecDeque<RetainedHistory>,
+    bytes: usize,
 }
 
-const HELD_HISTORIES: usize = 16;
-
-fn history(source: &Source, query: &Query<'_>, index: &AirIndex, params: &AirTimelineParams, load: &LoadContext, resolver: &mut dyn SideResolver, cancelled: &AtomicBool) -> io::Result<AirHistory> {
-    let (first, last) = (params.first_hour, params.last_hour);
-    let content = load.content.as_ref().map(|options| (dashboard_base::content::content_key(Some(options)), options.presentation.identity().clone()));
-    let key = format!("{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{content:?}", params.branch_id, first.div_euclid(DAY), params.mode, params.viewpoint, params.viewpoint_country, params.sides, params.theatres);
-    let state = source.state::<HeldHistories>();
-    let held = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).histories.get(&key).filter(|held| held.through == last || (held.through < last && (held.through + 1).rem_euclid(DAY) == 0)).cloned();
-    let history = match held {
-        Some(held) if held.through == last => held,
-        Some(mut held) => {
-            let regions: Vec<u32> = held.regions.keys().copied().collect();
-            let next = AirHistory::read(query, index, params, (held.through + 1, last), &regions, held.dictionary.clone(), resolver, cancelled)?;
-            held.join(next);
-            held
-        }
-        None => AirHistory::read(query, index, params, (first, last), &[], Dictionary::default(), resolver, cancelled)?,
-    };
-    let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    state.uses += 1;
-    let used = state.uses;
-    if state.histories.len() >= HELD_HISTORIES
-        && !state.histories.contains_key(&key)
-        && let Some(oldest) = state.histories.iter().min_by_key(|(_, held)| held.used).map(|(key, _)| key.clone())
-    {
-        state.histories.remove(&oldest);
+impl Default for HeldHistories {
+    fn default() -> Self {
+        let entries = VecDeque::with_capacity(HISTORY_ENTRIES);
+        let bytes = size_of::<Self>() + entries.capacity() * size_of::<RetainedHistory>();
+        Self { entries, bytes }
     }
-    state.histories.insert(key, AirHistory { used, ..history.clone() });
+}
+
+type ContentGeneration = Option<Arc<content_reader_layers::ResolvedContent>>;
+
+struct RetainedHistory {
+    branch: u64,
+    key: String,
+    history: Arc<AirHistory>,
+    generation: Option<Weak<content_reader_layers::ResolvedContent>>,
+    bytes: usize,
+}
+
+impl RetainedHistory {
+    fn new(branch: u64, key: String, history: Arc<AirHistory>, generation: &ContentGeneration) -> Self {
+        let generation_bytes = generation.as_ref().map_or(0, |_| size_of::<content_reader_layers::ResolvedContent>() + 2 * size_of::<usize>());
+        let bytes = key.capacity() + history.retained_bytes() + generation_bytes;
+        Self { branch, key, history, generation: generation.as_ref().map(Arc::downgrade), bytes }
+    }
+}
+
+impl HeldHistories {
+    fn get(&mut self, branch: u64, key: &str, last: i32, generation: &ContentGeneration) -> Option<Arc<AirHistory>> {
+        let at = self.entries.iter().position(|entry| entry.branch == branch && entry.key == key && entry.history.through == last)?;
+        let RetainedHistory { history, generation: built, .. } = &self.entries[at];
+        match (built.as_ref(), generation.as_ref()) {
+            (None, None) => {}
+            (Some(built), Some(generation)) if Weak::ptr_eq(built, &Arc::downgrade(generation)) => {}
+            _ => return None,
+        }
+        let found = Arc::clone(history);
+        let entry = self.entries.remove(at).expect("retained history");
+        self.entries.push_front(entry);
+        Some(found)
+    }
+
+    fn keep(&mut self, entry: RetainedHistory) {
+        let bytes = entry.bytes;
+        let index_bytes = size_of::<Self>() + self.entries.capacity() * size_of::<RetainedHistory>();
+        if bytes > HISTORY_BYTES - index_bytes {
+            return;
+        }
+        if let Some(at) = self.entries.iter().position(|held| held.branch == entry.branch && held.key == entry.key) {
+            self.bytes -= self.entries.remove(at).expect("replaced history").bytes;
+        }
+        while self.bytes > HISTORY_BYTES - bytes || self.entries.len() == HISTORY_ENTRIES {
+            self.bytes -= self.entries.pop_back().expect("oldest history").bytes;
+        }
+        self.entries.push_front(entry);
+        self.bytes += bytes;
+    }
+}
+
+fn history(source: &Source, query: &Query<'_>, index: &AirIndex, params: &AirTimelineParams, load: &LoadContext, warnings: &mut Vec<String>, cancelled: &AtomicBool) -> io::Result<Arc<AirHistory>> {
+    let (first, last) = (params.first_hour, params.last_hour);
+    let bound_generation = || load.content.as_ref().and_then(|options| source.bound_content(&options.options));
+    let generation = bound_generation();
+    let mut resolver = RecordedSideResolver::new(source, query, load, cancelled, warnings)?;
+    let cacheable = || load.content.is_none() || generation.as_ref().zip(bound_generation()).is_some_and(|(before, after)| Arc::ptr_eq(before, &after));
+    let content = load.content.as_ref().map(|options| (dashboard_base::content::content_key(Some(options)), options.presentation.identity().clone()));
+    let key = format!("{}|{:?}|{:?}|{:?}|{:?}|{:?}|{content:?}", first.div_euclid(DAY), params.mode, params.viewpoint, params.viewpoint_country, params.sides, params.theatres);
+    let state = source.state::<HeldHistories>();
+    let branch = query.timeline.id;
+    if cacheable() && let Some(held) = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(branch, &key, last, &generation) {
+        return Ok(held);
+    }
+    let history = Arc::new(AirHistory::read(query, index, params, &mut resolver, cancelled)?);
+    if cacheable() {
+        let entry = RetainedHistory::new(branch, key, Arc::clone(&history), &generation);
+        state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keep(entry);
+    }
     Ok(history)
 }
 
@@ -1114,16 +1263,15 @@ fn timeline(source: &Source, params: &AirTimelineParams, load: &LoadContext, cur
     let mut active_unlisted = ActiveRegions::default();
     let mut resolved = Vec::new();
     let (shown, mut cells, days) = if every {
-        let mut resolver = RecordedSideResolver::new(source, &query, load, cancelled, &mut resolved)?;
-        let history = history(source, &query, &index, params, load, &mut resolver, cancelled)?;
+        let history = history(source, &query, &index, params, load, &mut resolved, cancelled)?;
         warnings.extend(unread_warnings(&history.unread, history.hours.len()));
         warnings.extend(truncated_warnings(&history.truncated, history.hours.len()));
-        let mut shown: Vec<u32> = history.regions.keys().copied().collect();
+        let mut shown: Vec<u32> = history.regions.iter().map(|(region, _)| *region).collect();
         shown.push(ABSENT);
-        let cells = history.regions.values().cloned().chain([history.absent.clone()]).collect();
+        let cells = history.regions.iter().map(|(_, cells)| cells.clone()).chain([history.absent.clone()]).collect();
         let composition = Composition { cells, excluded: history.excluded.clone(), viewpoints: history.viewpoints.clone() };
-        let cells = finish(composition, &history.hours, &history.dictionary.sides, params.mode.unwrap_or_default());
-        (shown, cells, history.hours)
+        let cells = finish(composition, &history.hours, &history.sides, params.mode.unwrap_or_default());
+        (shown, cells, history.hours.clone())
     } else {
         let shown_window = window(&query, params, view_first, view_last, current, cancelled)?;
         warnings.extend(unread_warnings(&shown_window.unread, shown_window.reads.len()));

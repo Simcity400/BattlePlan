@@ -851,8 +851,10 @@ fn parse_diplomatic_pressure(value: &Value) -> io::Result<Vec<SavedPressure>> {
         let fields = block(payload)?;
         entries.push(SavedPressure {
             country,
-            opinion: integer(&required_bytes(fields, b"opinion")?)?,
-            tension: integer(&required_bytes(fields, b"tension")?)?,
+            opinion: super::economy::FuelQuantity::parse(&required_bytes(fields, b"opinion")?)?
+                .raw()?,
+            tension: super::economy::FuelQuantity::parse(&required_bytes(fields, b"tension")?)?
+                .raw()?,
         });
     }
     if entries.is_empty() {
@@ -2508,7 +2510,7 @@ mod tests {
                     subversive_activity_level={ value=1.23456 }
                     danger_level={ value=-0.5 }
                     trade_influence_modifier_of_buyers={ { "SOV" 2.5 } { "ENG" 0 } { "SOV" 1 } }
-                    diplomatic_pressure_from_countries={ { "SOV" { opinion=32768 tension=-16384 } } }
+                    diplomatic_pressure_from_countries={ { "SOV" { opinion=1.00003 tension=-0.00100 } } }
                 }
                 4={ subversive_activity_level={ value=0 } danger_level={ value=0 } }
             } }"#,
@@ -2540,8 +2542,8 @@ mod tests {
             Some(
                 [SavedPressure {
                     country: b"SOV".to_vec(),
-                    opinion: 32_768,
-                    tension: -16_384,
+                    opinion: 32_769,
+                    tension: -33,
                 }]
                 .as_slice()
             )
@@ -2571,7 +2573,7 @@ mod tests {
             "trade_influence_modifier_of_buyers={ SOV=1 }",
             "trade_influence_modifier_of_buyers={ { \"SOV\" many } }",
             "diplomatic_pressure_from_countries={ { \"SOV\" { opinion=1 } } }",
-            "diplomatic_pressure_from_countries={ { \"SOV\" { opinion=1 tension=0.5 } } }",
+            "diplomatic_pressure_from_countries={ { \"SOV\" { opinion=1 tension=0.00001 } } }",
             "diplomatic_pressure_from_countries={ { \"SOV\" 1 } }",
             "subversive_activity_level={ level=1 }",
             "danger_level=1",

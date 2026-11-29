@@ -59,6 +59,7 @@ import {
   type BarsValueField,
 } from './model.ts';
 import { drawCaptionSides, drawPickList } from './pickList.ts';
+import type { PaintedBarsRow } from './playbackRows.ts';
 
 export interface BarsGlideOffset {
   readonly fromY: number;
@@ -153,6 +154,8 @@ export interface DrawFamilyBarsInput {
   readonly glideDuration: number;
   readonly glide?: ReadonlyMap<string, BarsGlideOffset>;
   readonly easedValues?: ReadonlyMap<string, BarsEasedRow>;
+  readonly playbackRows?: readonly PaintedBarsRow[];
+  readonly recordedScaleMax?: number;
   readonly artCache?: LaneArtCache;
   readonly inspectedKey?: string | null;
   readonly selectedKey?: string | null;
@@ -367,10 +370,10 @@ function formatBarsAxisLabels(ticks: readonly number[], format: BarsModel['scale
   });
 }
 
-function drawAxis(ctx: Canvas2D, model: BarsModel, layout: BarsLayout, theme: FamilyTheme): void {
+function drawAxis(ctx: Canvas2D, model: BarsModel, layout: BarsLayout, theme: FamilyTheme, recordedScaleMax: number): void {
   if (!layout.showAxis || layout.axisHeight <= 0) return;
   const tokens = resolveKitTokens(theme);
-  const ticks = linearTicks(0, layout.scaleMax, 4, isWholeScaleFormat(model.scaleFormat));
+  const ticks = linearTicks(0, recordedScaleMax, 4, isWholeScaleFormat(model.scaleFormat));
   const labels = formatBarsAxisLabels(ticks, model.scaleFormat);
   const y = layout.axisTop + layout.axisHeight / 2;
   ctx.save();
@@ -383,7 +386,7 @@ function drawAxis(ctx: Canvas2D, model: BarsModel, layout: BarsLayout, theme: Fa
   }
   for (let i = 0; i < ticks.length; i++) {
     const tick = ticks[i]!;
-    if (tick < 0 || tick > layout.scaleMax) continue;
+    if (tick < 0 || tick > recordedScaleMax || tick > layout.scaleMax) continue;
     const tx = layout.plotLeft + (tick / layout.scaleMax) * layout.plotWidth;
     ctx.strokeStyle = tokens.gridLine;
     ctx.lineWidth = 1;
@@ -400,7 +403,7 @@ function drawAxis(ctx: Canvas2D, model: BarsModel, layout: BarsLayout, theme: Fa
 }
 
 export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsPaintStats {
-  const { model, layout, theme, scrollTop, now, glideDuration, glide, easedValues, artCache, inspectedKey, selectedKey, focusedKey } = input;
+  const { model, layout, theme, scrollTop, now, glideDuration, glide, easedValues, playbackRows, artCache, inspectedKey, selectedKey, focusedKey } = input;
   const tokens = resolveKitTokens(theme);
   ctx.clearRect(0, 0, layout.width, layout.height);
 
@@ -408,59 +411,53 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
   if (model.captionSides?.length && layout.headerHeight > 0) {
     drawCaptionSides(ctx, model.captionSides, layout.width - BARS_PAD_X, layout.headerTop + layout.headerHeight / 2, theme, artCache);
   }
-  if (layout.showAxis) drawAxis(ctx, model, layout, theme);
+  if (layout.showAxis) drawAxis(ctx, model, layout, theme, input.recordedScaleMax ?? layout.scaleMax);
 
   const { first, last } = visibleBarsRange(layout, scrollTop);
+  const paintCount = playbackRows?.length ?? last - first;
+  const indexAt = (slot: number) => playbackRows?.[slot]?.index ?? first + slot;
   const truncatedKeys: string[] = [];
   let paintedRows = 0;
 
-  const disambiguatedNames = new Map<string, string>();
-  const disambiguatedRightNames = new Map<string, string>();
   const nameFontSize = theme.fontSize.body;
   const nameLineH = labelLineHeight(nameFontSize);
   const nameWidth = model.form === 'ordered' && layout.showReadout
     ? fitOrderedNameWidth(layout.nameWidth, layout.nameX, layout.plotLeft) : layout.nameWidth;
-  if (nameWidth > 0) {
-    const singleKeys: string[] = [];
-    const singleLabels: string[] = [];
-    const singleWidths: number[] = [];
-    for (let i = first; i < last; i++) {
-      const item = model.rows[i]!;
-      if (item.kind !== 'data' || item.label === undefined || barsLabelMuted(item.label)) continue;
-      if (labelFitsTwoLines(layout.rowHeights[i]!, nameLineH)) continue;
-      const isHovered = inspectedKey === item.key || (item.rightSide && inspectedKey === item.rightSide.key);
-      const isFocused = focusedKey === item.key || (item.rightSide && focusedKey === item.rightSide.key);
-      const reserveRemove = item.region !== undefined && (isHovered || isFocused) ? ROW_REMOVE_SIZE + 4 : 0;
-      singleKeys.push(item.key);
-      singleLabels.push(barsLabelText(item.label));
-      singleWidths.push(Math.max(12, nameWidth - reserveRemove));
-    }
-    if (singleLabels.length > 1) {
+  const crossing = playbackRows?.filter(row => row.index < first || row.index >= last);
+  const fittedNames = (width: number, weight: number, right = false) => {
+    const names = new Map<string, string>();
+    if (width <= 0) return names;
+    const fit = (count: number, indexOf: (slot: number) => number) => {
+      const keys: string[] = [];
+      const labels: string[] = [];
+      const widths: number[] = [];
+      for (let slot = 0; slot < count; slot++) {
+        const i = indexOf(slot);
+        const row = model.rows[i]!;
+        if (row.kind !== 'data' || labelFitsTwoLines(layout.rowHeights[i]!, nameLineH)) continue;
+        const item = right ? row.rightSide : row;
+        if (!item?.label || barsLabelMuted(item.label)) continue;
+        const reserveRemove = !right && row.region !== undefined
+          && (inspectedKey === row.key || focusedKey === row.key
+            || (row.rightSide && (inspectedKey === row.rightSide.key || focusedKey === row.rightSide.key)));
+        keys.push(item.key);
+        labels.push(barsLabelText(item.label));
+        widths.push(right ? width : Math.max(12, width - (reserveRemove ? ROW_REMOVE_SIZE + 4 : 0)));
+      }
+      if (labels.length < 2) return;
       ctx.save();
-      ctx.font = `${model.form === 'net' ? 500 : 400} ${nameFontSize}px ${theme.font}`;
-      const fitted = disambiguateLabels(singleLabels, singleWidths, s => textWidth(ctx, s));
+      ctx.font = `${weight} ${nameFontSize}px ${theme.font}`;
+      const fitted = disambiguateLabels(labels, widths, s => textWidth(ctx, s));
       ctx.restore();
-      for (let i = 0; i < singleKeys.length; i++) disambiguatedNames.set(singleKeys[i]!, fitted[i]!);
-    }
-  }
-  if (model.form === 'two-sided' && layout.twoSidedLayout === 'split-sides' && layout.rightNameWidth > 0) {
-    const rightKeys: string[] = [];
-    const rightLabels: string[] = [];
-    for (let i = first; i < last; i++) {
-      const item = model.rows[i]!;
-      if (item.kind !== 'data' || !item.rightSide || barsLabelMuted(item.rightSide.label)) continue;
-      if (labelFitsTwoLines(layout.rowHeights[i]!, nameLineH)) continue;
-      rightKeys.push(item.rightSide.key);
-      rightLabels.push(barsLabelText(item.rightSide.label));
-    }
-    if (rightLabels.length > 1) {
-      ctx.save();
-      ctx.font = `${LABEL_WEIGHT} ${nameFontSize}px ${theme.font}`;
-      const fitted = disambiguateLabels(rightLabels, layout.rightNameWidth, s => textWidth(ctx, s));
-      ctx.restore();
-      for (let i = 0; i < rightKeys.length; i++) disambiguatedRightNames.set(rightKeys[i]!, fitted[i]!);
-    }
-  }
+      for (let i = 0; i < keys.length; i++) names.set(keys[i]!, fitted[i]!);
+    };
+    fit(last - first, slot => first + slot);
+    if (crossing?.length) fit(crossing.length, slot => crossing[slot]!.index);
+    return names;
+  };
+  const disambiguatedNames = fittedNames(nameWidth, model.form === 'net' ? 500 : 400);
+  const disambiguatedRightNames = model.form === 'two-sided' && layout.twoSidedLayout === 'split-sides'
+    ? fittedNames(layout.rightNameWidth, LABEL_WEIGHT, true) : null;
 
   ctx.save();
   ctx.beginPath();
@@ -479,9 +476,11 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
     ctx.restore();
   }
 
-  for (let i = first; i < last; i++) {
+  for (let slot = 0; slot < paintCount; slot++) {
+    const moving = playbackRows?.[slot];
+    const i = indexAt(slot);
     const item = model.rows[i]!;
-    const baseY = layout.bodyTop + layout.rowTops[i]! - scrollTop;
+    const baseY = layout.bodyTop + (moving?.top ?? layout.rowTops[i]!) - scrollTop;
     const rowH = layout.rowHeights[i]!;
     const y = paintedRowY(item.key, baseY, glide, now, glideDuration);
     const middleY = y + rowH / 2;
@@ -698,7 +697,7 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
           drawBar(ctx, layout.rightPlotLeft, barY, w, layout.barHeight, rightColor, 'right');
         }
         const rawRightLabel = barsLabelText(right.label);
-        const shownRightLabel = rightMuted ? rawRightLabel : (disambiguatedRightNames.get(right.key) ?? rawRightLabel);
+        const shownRightLabel = rightMuted ? rawRightLabel : (disambiguatedRightNames?.get(right.key) ?? rawRightLabel);
         const rightName = drawNameSlot(
           ctx,
           shownRightLabel,
@@ -964,12 +963,15 @@ export function hitFamilyBars(
   now = 0,
   glideDuration = 0,
   removeShown: ReadonlySet<string> | null = null,
+  playbackRows?: readonly PaintedBarsRow[],
 ): BarsHitResult {
   if (point.y < layout.bodyTop || point.y > layout.bodyBottom) return { kind: 'none' };
   const { first, last } = visibleBarsRange(layout, scrollTop);
-  for (let i = last - 1; i >= first; i--) {
+  for (let slot = (playbackRows?.length ?? last - first) - 1; slot >= 0; slot--) {
+    const moving = playbackRows?.[slot];
+    const i = moving?.index ?? first + slot;
     const item = model.rows[i]!;
-    const baseY = layout.bodyTop + layout.rowTops[i]! - scrollTop;
+    const baseY = layout.bodyTop + (moving?.top ?? layout.rowTops[i]!) - scrollTop;
     const rowH = layout.rowHeights[i]!;
     const y = paintedRowY(item.key, baseY, glide, now, glideDuration);
     if (point.y < y || point.y >= y + rowH) continue;
@@ -1007,10 +1009,11 @@ export function hitFamilyBars(
   return { kind: 'none' };
 }
 
-export function collectVisibleBarsIcons(model: BarsModel, layout: BarsLayout, scrollTop: number): string[] {
+export function collectVisibleBarsIcons(model: BarsModel, layout: BarsLayout, scrollTop: number, playbackRows?: readonly PaintedBarsRow[]): string[] {
   const { first, last } = visibleBarsRange(layout, scrollTop);
   const items: ArtUrlInput[] = [];
-  for (let i = first; i < last; i++) {
+  for (let slot = 0; slot < (playbackRows?.length ?? last - first); slot++) {
+    const i = playbackRows?.[slot]?.index ?? first + slot;
     const item = model.rows[i]!;
     if (item.kind !== 'data') continue;
     items.push(item.media, item.rightSide?.media, item.readout?.icon);

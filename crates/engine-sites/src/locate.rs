@@ -37,11 +37,44 @@ pub(crate) struct Vtable {
     pub veto: bool,
 }
 
+impl Vtable {
+    fn verify_layout(
+        &self,
+        index: u16,
+        table: &mut Result<u32, Reason>,
+        layout: &mut Result<(), Reason>,
+        functions: &[Result<u32, Reason>],
+        matches_alternative: impl FnOnce(u32) -> bool,
+    ) {
+        let witnesses = slice(&WITNESSES, self.witnesses);
+        if !witnesses.is_empty() && witnesses.iter().all(|&w| functions[w as usize].is_ok()) {
+            return;
+        }
+        if table.is_ok_and(matches_alternative) {
+            return;
+        }
+        if witnesses.is_empty() {
+            *table = table.and(Err(Reason::Unwitnessed));
+        } else if self.veto {
+            *layout = layout.and(Err(Reason::Layout(index)));
+        } else {
+            *table = table.and(Err(Reason::Layout(index)));
+        }
+    }
+}
+
 pub(crate) struct LayoutWitness {
     pub len: u32,
     pub hash: u64,
     pub position_hash: u64,
     pub slot: Option<u16>,
+    pub callee: Option<LayoutCallee>,
+}
+
+pub(crate) struct LayoutCallee {
+    pub call_end: u32,
+    pub len: u32,
+    pub hash: u64,
 }
 
 pub(crate) struct CodeAlternative {
@@ -76,8 +109,24 @@ impl LayoutWitness {
                 && image.section_of(start) == Some(b".text")
                 && image
                     .bytes(start, self.len as usize)
-                    .is_some_and(|bytes| fingerprint(&bytes, &[]) == self.hash)
+                    .is_some_and(|bytes| {
+                        fingerprint(&bytes, &[]) == self.hash
+                            && self.callee.as_ref().is_none_or(|callee| callee.matches(image, start, &bytes))
+                    })
         })
+    }
+}
+
+impl LayoutCallee {
+    fn matches(&self, image: &Image<'_>, start: u32, caller: &[u8]) -> bool {
+        let end = self.call_end as usize;
+        let displacement = i32::from_le_bytes(caller[end - 4..end].try_into().expect("generated call range"));
+        start
+            .checked_add(self.call_end)
+            .and_then(|address| address.checked_add_signed(displacement))
+            .filter(|&address| image.section_of(address) == Some(b".text"))
+            .and_then(|address| image.bytes(address, self.len as usize))
+            .is_some_and(|bytes| fingerprint(&bytes, &[]) == self.hash)
     }
 }
 
@@ -472,24 +521,12 @@ impl Located {
         let mut layout = Ok(());
         if !layout_checked {
             for (index, v) in VTABLES.iter().enumerate() {
-                let witnesses = slice(&WITNESSES, v.witnesses);
-                if witnesses.is_empty() && vtables[index].is_ok() {
-                    vtables[index] = Err(Reason::Unwitnessed);
-                }
-                if witnesses.iter().any(|&w| functions[w as usize].is_err())
-                    && !vtables[index].is_ok_and(|table| {
-                        LAYOUT_ALTERNATIVES.iter().any(|&(vtable, alternative)| {
-                            usize::from(vtable) == index
-                                && alternative.iter().all(|w| w.matches(image, &pdata, table))
-                        })
+                v.verify_layout(index as u16, &mut vtables[index], &mut layout, &functions, |table| {
+                    LAYOUT_ALTERNATIVES.iter().any(|&(vtable, alternative)| {
+                        usize::from(vtable) == index
+                            && alternative.iter().all(|w| w.matches(image, &pdata, table))
                     })
-                {
-                    if !v.veto && vtables[index].is_ok() {
-                        vtables[index] = Err(Reason::Layout(index as u16));
-                    } else if v.veto && layout.is_ok() {
-                        layout = Err(Reason::Layout(index as u16));
-                    }
-                }
+                });
             }
         }
 
@@ -612,7 +649,7 @@ impl Located {
         self.summary
     }
 
-    pub(crate) fn identity(&self) -> Option<&[u8; 32]> {
+    pub fn identity(&self) -> Option<&[u8; 32]> {
         self.identity.as_ref()
     }
 
@@ -890,4 +927,25 @@ fn slot_count(image: &Image<'_>, table: u32) -> u32 {
         }
     }
     n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Reason, Vtable};
+
+    #[test]
+    fn a_veto_table_without_witnesses_withholds_only_its_own_key() {
+        let definition = Vtable {
+            name: 1,
+            offset: 0,
+            slots: 2,
+            witnesses: (0, 0),
+            veto: true,
+        };
+        let mut layout = Ok(());
+        let mut table = Ok(400);
+        definition.verify_layout(1, &mut table, &mut layout, &[], |_| false);
+        assert_eq!(layout, Ok(()));
+        assert_eq!(table, Err(Reason::Unwitnessed));
+    }
 }

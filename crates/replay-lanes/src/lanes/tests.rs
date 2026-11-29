@@ -512,7 +512,19 @@ fn a_rows_history_is_hidden_while_it_is_gone_unavailable_or_unread() {
     }
     let held = recording.run(0).unwrap();
     let first = held.first_hour;
-    let read = checked(&recording, 0, TableId::Countries, &columns, Keys::All, first, held.last_hour());
+    let read_count = |keys| {
+        let (history, counts) = replay_recording::cells::count_reads(|| history(&recording, 0, TableId::Countries, &columns, keys, first, held.last_hour()));
+        (history.unwrap(), counts[&TableId::Countries].stretch_start_rows)
+    };
+    let (read, all_starts) = read_count(Keys::All);
+    let (selected, selected_starts) = read_count(Keys::Range(2, 2));
+    assert!(selected_starts < all_starts, "{selected_starts} selected starts out of {all_starts}");
+    assert_eq!(seen(&recording, 0, TableId::Countries, &selected), stepped_cells(&recording, 0, TableId::Countries, &columns, Keys::Range(2, 2), first, held.last_hour()));
+    let (first_seen, counts) = replay_recording::cells::count_reads(|| first_present(&recording, 0, TableId::Countries, &[1, 1, 2], first, held.last_hour()));
+    assert_eq!(first_seen.unwrap(), [(1, first), (2, first)]);
+    let work = counts[&TableId::Countries];
+    assert!(work.columns > 0 && work.stretches > 0, "presence validates the selected column through the stretch: {work:?}");
+    assert_eq!(first_present(&recording, 0, TableId::Countries, &[3, 99], first, held.last_hour()).unwrap(), [(3, first + 1500)]);
     let hidden = |key: u128| -> Vec<(i32, i32)> {
         let steps = &read.keys.iter().find(|(held, _)| *held == key).unwrap().1;
         steps.iter().enumerate().filter(|(_, step)| step.cells.is_none()).map(|(index, step)| (step.hour - first, steps.get(index + 1).map_or(read.to, |next| next.hour - 1) - first)).collect()
@@ -524,6 +536,31 @@ fn a_rows_history_is_hidden_while_it_is_gone_unavailable_or_unread() {
     assert!(hidden(1).contains(&(1435, 1444)), "the unavailable stretch across the block's end hides country 1");
     let missing = read.keys.iter().find(|(key, _)| *key == 1).unwrap().1.iter().any(|step| step.cells.as_ref().is_some_and(|cells| cells.contains(&Cell::Missing)));
     assert!(missing, "country 1's political power holds none at times");
+}
+
+#[test]
+fn first_variant_presence_refuses_damage_after_the_first_read() {
+    use replay_data::rows::VariantDefinitionRow;
+    use replay_journal::synthetic::{Input, Sample};
+
+    let table = TableId::VariantDefinitions;
+    let (mut bytes, _) = fixtures::written(recorder_derive::writers_within(&[], &[]), b"variant presence", &[(1, 100, 2)], &[], |synthetic, _, ordinal| {
+        let row = VariantDefinitionRow { id: 7, equipment_token: ordinal + 1, ..Default::default() };
+        synthetic.table(table, Input::Snapshot { rows: &[row], partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
+    });
+    let clean = Recording::open(bytes.clone()).unwrap();
+    let last = clean.run(0).unwrap().last_hour();
+    let entry = clean.table_entry(0, 1, table.index()).unwrap();
+    let stream = replay_columnar::unit::column_stream(0);
+    let track = entry.unit.parts.iter().flat_map(|part| part.frames.iter()).find(|frame| frame.streams.contains(&stream)).expect("column zero changes in the second block");
+    bytes[(track.offset + u64::from(track.stored) / 2) as usize] ^= 0x40;
+    let damaged = Recording::open(bytes).unwrap();
+    assert_eq!(first_present(&damaged, 0, table, &[7], 100, 100).unwrap(), [(7, 100)]);
+    for keys in [&[7][..], &[7, 99]] {
+        let expected = history(&damaged, 0, table, &[0], Keys::These(keys), 100, last).err().expect("the later track is damaged");
+        let refused = first_present(&damaged, 0, table, keys, 100, last).unwrap_err();
+        assert_eq!(refused.to_string(), expected.to_string());
+    }
 }
 
 #[test]
@@ -586,7 +623,19 @@ fn a_history_of_some_keys_is_those_keys_history() {
     }
     let held = recording.run(0).unwrap();
     let (first, last) = (held.first_hour, held.last_hour());
-    let three = checked(&recording, 0, TableId::Countries, &[tag], Keys::These(&[3]), first, last);
+    let (three, selected) = replay_recording::cells::count_reads(|| checked(&recording, 0, TableId::Countries, &[tag], Keys::These(&[3]), first, last));
+    let (_, all) = replay_recording::cells::count_reads(|| checked(&recording, 0, TableId::Countries, &[tag], Keys::All, first, last));
+    let selected = &selected[&TableId::Countries];
+    let all = &all[&TableId::Countries];
+    assert!(selected.stretch_start_rows <= selected.stretches);
+    assert!(selected.stretch_start_rows < all.stretch_start_rows);
+    let mut reader = TableReader::new(&recording, 0, TableId::Countries, Some(&[tag])).unwrap();
+    reader.index_keys();
+    reader.keep_tracks();
+    reader.seek(&recording, 0).unwrap();
+    let repeated = reader.read_stretch_for_keys(&recording, 1, &[4, 4]).unwrap();
+    assert!(repeated.start_live.is_some());
+    assert_eq!(repeated.start.iter().map(|row| row.1).collect::<Vec<_>>(), [4]);
     let text = three.texts.iter().position(|text| &**text == b"three").unwrap() as u32;
     let runs = three.runs(tag).unwrap();
     assert_eq!(runs.len(), 1);
@@ -596,6 +645,100 @@ fn a_history_of_some_keys_is_those_keys_history() {
     );
     let none = checked(&recording, 0, TableId::Countries, &[tag], Keys::Range(5, 9), first, last);
     assert!(none.keys.is_empty());
+}
+
+#[test]
+fn a_keyed_history_keeps_duplicate_slots_after_a_log_restore() {
+    use replay_columnar::{
+        envelope,
+        lane::{Clock, ClockHour},
+        state::Cell as Stored,
+        store::Store,
+        unit::{BLOCK, Encoder, Settings},
+    };
+    use replay_journal::columnar_file::BlockEnd;
+
+    const TABLE: TableId = TableId::VariantDefinitions;
+    const KEY: u128 = 7;
+    let table = TABLE.index();
+    let column = field(TABLE, "equipment_token");
+    let first = 2 * BLOCK;
+    let kinds = replay_recording::schema::schema().unwrap();
+    for (delete, staggered) in [(false, false), (true, false), (false, true)] {
+        let last = first + if staggered { 3 } else { 1 };
+        let mut fixture = fixtures::writer(recorder_derive::writers(), fixtures::identity(b"mixed restore", 0), |_| {});
+        let file = fixture.file();
+        file.start_run(1, envelope::epoch::START, 0).unwrap();
+        let mut store = Store::new(kinds.clone(), vec![false; kinds.len()]);
+        store.attach(Encoder::new(&kinds, Settings::at(1)).unwrap());
+        store.begin_run(0);
+        let mut clock = Clock::default();
+        for ordinal in 0..=last {
+            if ordinal == BLOCK || ordinal == first {
+                let mut logs = vec![false; kinds.len()];
+                logs[table] = ordinal == BLOCK;
+                store.declare_logs(&logs).unwrap();
+            }
+            let hour = ordinal as i32;
+            store.begin_hour(hour, &[]).unwrap();
+            if ordinal >= BLOCK {
+                store.status(table, Status::Complete, true, Some(hour), true).unwrap();
+            }
+            if ordinal == first {
+                let mut rows = store.table(table).unwrap();
+                for slot in [0, 1] {
+                    rows.insert_at(slot, KEY).unwrap();
+                    rows.write(slot, column, Stored::U32(10)).unwrap();
+                }
+            }
+            if staggered && (first + 1..=first + 2).contains(&ordinal) {
+                store.status(table, Status::Truncated { missing: if ordinal == first + 1 { 2 } else { 1 } }, true, Some(hour), true).unwrap();
+                let mut rows = store.table(table).unwrap();
+                if ordinal == first + 1 {
+                    rows.read_rows(&[]).unwrap();
+                } else {
+                    rows.write(1, column, Stored::U32(11)).unwrap();
+                    rows.read_rows(&[1]).unwrap();
+                }
+            } else if !staggered && ordinal == last {
+                let mut rows = store.table(table).unwrap();
+                if delete {
+                    rows.delete(1).unwrap();
+                } else {
+                    rows.write(1, column, Stored::U32(11)).unwrap();
+                }
+            }
+            clock.hour(&ClockHour::default());
+            store.end_hour(file).unwrap();
+            if ordinal == last {
+                store.end_run(file).unwrap();
+            }
+            if ordinal % BLOCK == BLOCK - 1 || ordinal == last {
+                file.end_block(BlockEnd { clock: &std::mem::take(&mut clock).finish(), strings: (&[0], 0), summaries: Vec::new(), span: Vec::new() }).unwrap();
+                store.end_block();
+            }
+        }
+        file.finish_run().unwrap();
+        let bytes = fixture.finish().unwrap().finish_runs(&[], true, |_| Ok(())).unwrap().0.into_inner();
+        let recording = Recording::open(bytes).unwrap();
+        assert!(!recording.table_entry(0, 0, table).unwrap().unit.log);
+        assert!(recording.table_entry(0, 1, table).unwrap().unit.restore.as_ref().unwrap().log);
+        assert!(!recording.table_entry(0, 2, table).unwrap().unit.log);
+
+        let (from, to) = (first as i32, last as i32);
+        if staggered {
+            let unread = from + 1;
+            let keyed = history(&recording, 0, TABLE, &[column], Keys::These(&[KEY]), unread, to).unwrap();
+            assert_eq!(keyed.keys[0].1.iter().find(|step| step.cells.is_some()).map(|step| step.hour), Some(unread + 1));
+            assert_eq!(first_present(&recording, 0, TABLE, &[KEY], unread, to).unwrap(), [(KEY, unread + 1)]);
+            continue;
+        }
+        let full = history(&recording, 0, TABLE, &[column], Keys::All, from, to).unwrap();
+        let keyed = history(&recording, 0, TABLE, &[column], Keys::These(&[KEY]), from, to).unwrap();
+        let expected = if delete { Reading::Absent } else { Reading::Cells(&[Cell::Number(11)]) };
+        assert_eq!(full.reading(KEY, to), expected);
+        assert_eq!(keyed.readings(KEY), full.readings(KEY));
+    }
 }
 
 #[test]
@@ -1125,6 +1268,36 @@ fn a_chart_and_a_top_view_over_pieces_without_the_measure_read_the_hours_themsel
             assert_eq!(read, values(top(&summarized, 0, TableId::Countries, column as u32, start, to, width, n, by).unwrap()), "from {start} width {width} n {n} {by:?}");
         }
     }
+}
+
+#[test]
+fn sampled_values_read_only_the_asked_buckets_but_keep_rows_seen_between_them() {
+    let (recorded, column) = power_recording(Power::Summarized);
+    let run = recorded.run(0).unwrap();
+    let source = summary::Source::Cell(column).id();
+    let hours: Vec<i32> = (run.first_hour..=run.last_hour()).filter(|hour| hour.rem_euclid(24) == 23).collect();
+    let query = |recording: &Recording| value_samples(recording, 0, TableId::Countries, [source], run.first_hour, run.last_hour(), &hours).unwrap();
+    let sampled = query(&recorded).expect("the recording has summaries for the whole request");
+    let chart = chart_at(&recorded, 0, TableId::Countries, source, None, run.first_hour, run.last_hour(), 0, 24).unwrap();
+    assert_eq!(sampled.keys, chart.keys);
+    for key in 0..chart.keys.len() {
+        for (at, &hour) in hours.iter().enumerate() {
+            let day = (i64::from(hour) - chart.first_bin_hour).div_euclid(chart.bin_hours) as usize;
+            let bin = chart.values(key)[day];
+            let value = (bin.hours > 0 && i64::from(bin.last_bucket) == summary::bucket_of(i64::from(hour), 0)).then_some(bin.last);
+            assert_eq!(sampled.at(key, at), [value], "key {key} at {hour}");
+        }
+    }
+    let (key, hour) = sampled.keys.iter().enumerate().find_map(|(key, &id)| {
+        hours.iter().enumerate().find(|(at, _)| sampled.at(key, *at) == [None]).map(|(_, &hour)| (id, hour))
+    }).expect("one live key is absent from a sampled bucket");
+    let single = value_samples(&recorded, 0, TableId::Countries, [source], run.first_hour, run.last_hour(), &[hour]).unwrap().unwrap();
+    assert_eq!(single.at(single.keys.binary_search(&key).unwrap(), 0), [None]);
+    let bucket_hours = summary::BASE_HOURS as i32;
+    let from = (run.first_hour.div_euclid(bucket_hours) + 1) * bucket_hours + 1;
+    assert!(value_samples(&recorded, 0, TableId::Countries, [source], from, run.last_hour(), &[from]).unwrap().is_none(), "a clipped starting bucket needs the chart reader");
+    let (bare, _) = power_recording(Power::Bare);
+    assert!(query(&bare).is_none());
 }
 
 #[test]

@@ -74,6 +74,45 @@ def labels(text):
 
 
 class Layouts(unittest.TestCase):
+    def test_layout_alternative_checks_a_leaf_constructor_through_its_caller(self):
+        caller, constructor, table = 80, 120, 200
+        code = bytearray(250)
+        code[caller:caller + 5] = b"\xe8" + (constructor - caller - 5).to_bytes(4, "little")
+        code[constructor:constructor + 8] = b"constructor"[:8]
+        image = SimpleNamespace(
+            img=code,
+            ends={caller: caller + 10},
+            by_len={10: [caller]},
+            image_base=0,
+            rtti=lambda: {(1, 0): [table]},
+            section=lambda at: ".text" if 0 <= at < table else ".rdata",
+            slot_count=lambda _: 1,
+            u64=lambda _: 100,
+            bounds=lambda at: (at, at + 8) if at == constructor else None,
+            range_of=lambda _: None,
+            analyse=lambda at, _: (
+                [],
+                [(1, 5, "rel", constructor)] if at == caller else [(0, 4, "rip", table)],
+                [],
+            ),
+            i32=lambda at: int.from_bytes(code[at:at + 4], "little", signed=True),
+            fingerprint_at=lambda at, length, mask: sites.fingerprint(code[at:at + length], mask),
+        )
+        spec = {
+            "keys": [{"name": "manager", "rva": table, "kind": "vtable", "index": 0}],
+            "vtables": [{"name": 1, "offset": 0, "slots": 1}],
+        }
+        pin = {"vtable": table, "functions": [{"caller": caller, "callee": constructor}]}
+        with patch.object(sites, "site_record", return_value={"layouts": {"manager": pin}}):
+            [alternative] = sites.layout_alternatives(spec, image, "new")
+            witnesses = alternative["witnesses"]
+            self.assertTrue(sites.layout_matches(image, table, witnesses))
+            code[constructor + 7] ^= 1
+            self.assertFalse(sites.layout_matches(image, table, witnesses))
+            code[caller] = 0xe9
+            with self.assertRaisesRegex(SystemExit, "no direct call"):
+                list(sites.layout_alternatives(spec, image, "new"))
+
     def test_alternative_witnesses_release_only_their_own_veto(self):
         slots = {208: 100}
         image = SimpleNamespace(
@@ -109,6 +148,50 @@ class Layouts(unittest.TestCase):
         image.slot_count = lambda _: 3
         self.assertEqual(sites.locate(image, spec, False)[3], "constructor of vtable 0 changed")
 
+        image.slot_count = lambda _: 2
+        unwitnessed = "no constructor witnesses its layout"
+        for veto in (False, True):
+            with self.subTest(veto=veto):
+                for vtable in spec["vtables"]:
+                    vtable.update(witnesses=[], veto=veto)
+                slots[208] = 100
+                _, tables, _, layout = sites.locate(image, spec, False)
+                self.assertEqual(tables, {0: 200, 1: unwitnessed})
+                self.assertIsNone(layout)
+                slots[208] = 80
+                _, tables, _, layout = sites.locate(image, spec, False)
+                self.assertEqual(tables, dict.fromkeys((0, 1), unwitnessed))
+                self.assertIsNone(layout)
+
+    def test_layout_evidence_selects_one_of_the_keys_sharing_a_name(self):
+        keys = [{"name": "effects", "rva": rva, "kind": "vtable", "index": i}
+                for i, rva in enumerate((16, 32))]
+        spec = {
+            "keys": keys,
+            "vtables": [{"name": name, "offset": 0, "slots": 1} for name in (1, 2)],
+        }
+        image = SimpleNamespace(
+            ends={100: 104},
+            image_base=0,
+            rtti=lambda: {(1, 0): [200], (2, 0): [400]},
+            section=lambda _: ".text",
+            slot_count=lambda _: 1,
+            u64=lambda _: 100,
+            analyse=lambda *_: ([], [(0, 4, "rip", 200)], []),
+            fingerprint_at=lambda *_: 5,
+        )
+        pin = {"vtable": 200, "functions": [100]}
+        with patch.object(sites, "site_record", return_value={"layouts": {"0x10": pin}}):
+            [alternative] = sites.layout_alternatives(spec, image, "new")
+            self.assertEqual(alternative["vtable"], 0)
+        with patch.object(sites, "site_record", return_value={"layouts": {"effects": pin}}):
+            with self.assertRaisesRegex(SystemExit, "ambiguous layout key effects"):
+                list(sites.layout_alternatives(spec, image, "new"))
+        keys[0]["name"] = "selected"
+        with patch.object(sites, "site_record", return_value={"layouts": {"0x10": pin, "selected": pin}}):
+            with self.assertRaisesRegex(SystemExit, "duplicate layout evidence for selected"):
+                list(sites.layout_alternatives(spec, image, "new"))
+
 
 class CodeAlternatives(unittest.TestCase):
     def test_alternate_code_requires_its_build_and_a_unique_exact_function(self):
@@ -142,6 +225,10 @@ class CodeAlternatives(unittest.TestCase):
         with patch.object(sites, "locate", return_value=([100], [], [], None)):
             self.assertEqual(sites.report(image, spec, {16: 100}, False)[3], {16})
             self.assertEqual(sites.report(image, spec, {16: 120}, False, identity)[3], set())
+            for hits in ([], [120, 140]):
+                with self.subTest(hits=hits):
+                    image.matches = lambda *_: hits
+                    self.assertEqual(sites.report(image, spec, {16: 100}, False, identity)[3], {16})
 
 
 class Declarations(unittest.TestCase):

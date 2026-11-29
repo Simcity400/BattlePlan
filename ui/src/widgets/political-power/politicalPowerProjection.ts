@@ -8,7 +8,9 @@ import { measureArtHandle } from '../../families/time-chart/measureArt.ts';
 import { chartAxis, chartWindow, DEFAULT_POWER_SETTINGS, powerChartSettings, type PowerChartSettings } from '../../families/time-chart/settings.ts';
 import type { ChartArtSlot, ChartGap, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
+  countryLineHolder,
   countrySeriesLooks,
   exactHoverByCountry,
   memberAt,
@@ -40,6 +42,7 @@ export const politicalPowerProjection: TimeChartProjection<PoliticalPowerOptions
   kind: 'political-power',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'join',
   measureTitle: 'Political power',
   project(readView: BoundedReadView, options: PoliticalPowerOptions) {
@@ -94,6 +97,8 @@ export const politicalPowerProjection: TimeChartProjection<PoliticalPowerOptions
         bounded,
         headValue,
         headHour: hour,
+        headHolder: countryLineHolder(readView, tag, options.holders),
+        headProof: lineHeadProof(hour, presentSet.has(tag) ? reading : null),
         exact: exact && memberAt(options.membership, tag, exact.hour) ? exact : null,
         flag,
         ...(single ? {} : { identities }),

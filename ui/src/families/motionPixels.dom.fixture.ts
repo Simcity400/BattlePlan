@@ -29,10 +29,16 @@ import { scoreboardProjection } from '../widgets/scoreboard/scoreboardProjection
 import { tableLane, type FamilyTableBinding } from './table/laneView.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
 import { scoreEnd, scoreStart, scoreboardMotionOptions, scoreboardMotionPanel, scoreboardMotionSettings } from './table/scoreMotion.fixture.ts';
+import { shapeMotionProjection, shapeMotionSettings, TABLE_SHAPES, type TableShapeCase } from './table/shapeMotion.fixture.ts';
 import { knownValue } from './value.ts';
 import { flowLane, type FamilyFlowBinding } from './flow/laneView.ts';
 import { flowIdentitySnapshot, flowReply } from './flow/motion.fixture.ts';
 import { tradeFlowProjection } from '../widgets/trade-flows/tradeFlowsProjection.ts';
+import type { TimeChartBinding } from './time-chart/declaration.ts';
+import { timeChartLane } from './time-chart/laneView.ts';
+import { layoutTimeChart } from './time-chart/layout.ts';
+import { drawTimeChart } from './time-chart/painter.ts';
+import { chartMotionForms, motionChart, motionLine, playbackLineFrame, shapeMotionChart } from './time-chart/playback.fixture.ts';
 
 const colours = deriveColors(DEFAULT_SEEDS.dark);
 const theme: FamilyTheme = {
@@ -42,8 +48,8 @@ const theme: FamilyTheme = {
   hatchEdge: colours.border, font: 'Segoe UI, sans-serif', fontSize: { small: 11, body: 12 }, lineWidth: 1, hatchSpacing: 6,
 };
 
-function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 150], family: 'bars' | 'heat-lanes' | 'heat-matrix' | 'meters' | 'timeline' | 'flow' | 'breakdown' | 'table' = 'bars',
-  config: BreakdownViewMode | { dedicated?: boolean; cold?: boolean; width?: number; scrollTop?: number; behind?: boolean } = 'parts') {
+function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 150], family: 'bars' | 'heat-lanes' | 'heat-matrix' | 'meters' | 'timeline' | 'flow' | 'breakdown' | 'table' | 'time-chart' = 'bars',
+  config: BreakdownViewMode | { dedicated?: boolean; cold?: boolean; width?: number; scrollTop?: number; behind?: boolean; shape?: TableShapeCase } = 'parts') {
   const table = typeof config === 'string' ? undefined : config;
   const breakdown = typeof config === 'string' ? config : 'parts';
   let now = 1000;
@@ -58,12 +64,13 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     : family === 'breakdown' ? createLaneView(breakdownLane, () => {})
     : family === 'heat-lanes' ? createLaneView(heatLanesLane, () => {})
     : family === 'heat-matrix' ? createLaneView(heatMatrixLane, () => {})
+    : family === 'time-chart' ? createLaneView(timeChartLane, () => {})
     : family === 'flow' ? createLaneView(flowLane, () => {}) : createLaneView(barsLane, () => {});
   let playbackDraws = 0;
   const lane = new Lane<ImageBitmap>({
     lane: 0, lanes: 1, views: () => view, crop: async () => [], present: picture => { presented = picture; }, release() {},
     served(reply) {
-      if (family === 'timeline' || family === 'flow' || family === 'breakdown' || family === 'heat-lanes' || family === 'table') served.push(reply);
+      if (family === 'timeline' || family === 'flow' || family === 'breakdown' || family === 'heat-lanes' || family === 'table' || family === 'time-chart') served.push(reply);
       if (reply.motionDiagnostics) playbackDraws += reply.changed + reply.motionDiagnostics.recorded;
     },
     fail: reason => { throw new Error(reason); }, later: draw => queued.push(draw), clock: () => now,
@@ -81,9 +88,10 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     : family === 'heat-matrix'
       ? { ...binding, family, scrollLeft: 0 } satisfies FamilyHeatMatrixBinding
       : family === 'table'
-        ? { ...binding, family, view: 'default', scrollLeft: table?.behind ? 0 : 80, scrollTop: table?.scrollTop ?? 0,
-          settings: table?.behind ? scoreboardMotionSettings() : productionMotionSettings(),
-          options: table?.behind ? scoreboardMotionOptions(!table.cold) : { country: 'GER', playEfficiency: !table?.cold },
+        ? { ...binding, family, view: 'default', scrollLeft: table?.behind || table?.shape ? 0 : 80, scrollTop: table?.scrollTop ?? 0,
+          settings: table?.shape ? shapeMotionSettings() : table?.behind ? scoreboardMotionSettings() : productionMotionSettings(),
+          options: table?.shape ? { shape: table.shape, cold: table.cold }
+            : table?.behind ? scoreboardMotionOptions(!table.cold) : { country: 'GER', playEfficiency: !table?.cold },
           ...(table?.behind ? { revisions: { identitySnapshot: 2 } } : {}),
         } satisfies FamilyTableBinding
       : family === 'meters'
@@ -94,6 +102,8 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
         ? { ...binding, family, options: { view: breakdown, namesInRing: true }, expanded: {} } satisfies FamilyBreakdownBinding
       : family === 'heat-lanes'
         ? { ...binding, family } satisfies FamilyHeatLanesBinding
+        : family === 'time-chart'
+          ? { ...binding, family, extent: [0, 110] } satisfies TimeChartBinding
         : { ...binding, family } satisfies FamilyBarsBinding);
   lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width, height: 235, dpr }] });
   const layout = (laneWidth = width + 9, scrollLeft = 0, slotX = 3) => {
@@ -107,6 +117,11 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
   if (table?.dedicated) lane.setCanvas(1, canvas, true);
   else layout();
   const tableReadings = () => {
+    if (table?.shape) {
+      lane.receive('panels', datedPanel(1, 100, {}, seek, 9));
+      lane.receive('panels', datedPanel(1, 101, { end: true, singleRateSide: table.shape === 'rate' }, seek, 9));
+      return;
+    }
     if (table?.behind) {
       lane.receive('panels', scoreboardMotionPanel(1, 100, seek, 9, scoreStart));
       lane.receive('panels', scoreboardMotionPanel(1, 101, seek, 9, scoreEnd));
@@ -117,19 +132,21 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     lane.receive('panels', datedPanel(1, 101, undefined, seek, 9));
     lane.receive('follow', productionMotionReading(101, seek, 9, [80, 10]));
   };
-  if (family === 'table') tableReadings();
-  else {
+  const panelReadings = () => {
     for (const [i, value] of values.entries()) {
-      lane.receive('panels', datedPanel(1, 100 + i, family === 'flow' && value !== undefined ? flowReply(value) : value));
+      lane.receive('panels', datedPanel(1, 100 + i, family === 'flow' && value !== undefined ? flowReply(value) : value, seek));
     }
-  }
+  };
+  if (family === 'table') tableReadings();
+  else panelReadings();
   const request = async (now: number, speed = 0, acknowledge = false, refused: Refusal[] = []) => {
     const installed = acknowledge ? (presented?.entries ?? []).map(({ id, widget, binding }) => ({ id, widget, binding })) : [];
     lane.frame({ type: 'frame', serial: ++serial, now, target: now, exact: true, seek, speed, installed, refused, inspect: [] });
     for (let i = 0; i < 12; i++) await Promise.resolve();
   };
-  const clock = (playing: boolean, position = 100, speed = playing ? 1 : 0) => lane.setClock({
+  const clock = (playing: boolean, position = 100, speed = playing ? 1 : 0, startPosition?: number) => lane.setClock({
     playing, speed, anchorPosition: position, anchorTimeMs: performance.timeOrigin + now, seek, exactHour: Math.floor(position),
+    ...(startPosition !== undefined ? { startPosition } : {}),
     ...(family !== 'bars' ? { diagnostics: true } : {}),
   });
   const step = (elapsed = 200) => {
@@ -144,6 +161,12 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     lastEntry: () => presented?.entries.at(-1),
     playbackDraws: () => playbackDraws,
     seekTable() { lane.bindRoute(1, 1, 9, ++seek, 0); tableReadings(); },
+    seekChart() { lane.bindRoute(1, 1, 9, ++seek, 0); panelReadings(); },
+    seekBars(hour: number) {
+      lane.bindRoute(1, 1, 9, ++seek, 0);
+      lane.receive('panels', datedPanel(1, hour, values[0], seek, 9));
+      for (let i = hour - 100 + 1; i < values.length; i++) lane.receive('panels', datedPanel(1, 100 + i, values[i], seek, 9));
+    },
   };
 }
 
@@ -152,6 +175,72 @@ function changedBytes(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) changed++;
   return changed;
 }
+
+async function checkRankedBarsPixels() {
+  const kind = 'ranked-bars-pixel-motion';
+  registerFamilyProjection({
+    family: 'bars', kind, singleValueBars: () => true,
+    project(view): BarsModel {
+      const later = Number(view.panel('main')) > 100;
+      const row = (key: string, label: string, value: number, color = theme.blue) => ({
+        kind: 'data' as const, key, label: knownValue(label), color, numeric: value, value: { value: knownValue(value) },
+      });
+      const alpha = row('alpha', 'Alpha', later ? 40 : 100);
+      const beta = row('beta', 'Beta', later ? 150 : 30, theme.red);
+      const prefix = 'Expeditionary Battalion of the Republic of the Long Mountains';
+      const rows = [
+        row('visible', `${prefix} North`, 8),
+        ...(later ? [beta, alpha] : [alpha, beta]),
+        ...Array.from({ length: 7 }, (_, i) => row(`spare-${i}`, `Spare ${i}`, 4)),
+        row('overscan', `${prefix} South`, 3),
+      ];
+      return { form: 'ordered', hour: view.hour, scaleMax: 200, rowHeight: 24, rows };
+    },
+  }, 'main');
+  const values = Array.from({ length: 25 }, (_, i) => i === 0 ? 30 : i === 24 ? 150 : undefined);
+  const results = [];
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    const namePixels = (scene: ReturnType<typeof rig>) =>
+      scene.pixels(Math.floor(12 * dpr), Math.floor(10 * dpr), Math.ceil(201 * dpr), Math.ceil(22 * dpr));
+    const cold = rig(kind, dpr, values);
+    await cold.request(112);
+    const first = cold.pixels();
+    const firstName = namePixels(cold);
+    await cold.request(124);
+    const last = cold.pixels();
+    const played = rig(kind, dpr, values);
+    played.clock(true, 100, 1, 100);
+    await played.request(100, 1);
+    played.step(0);
+    played.step(1000);
+    const firstFraction = played.pixels();
+    played.step(11000);
+    const midpoint = played.pixels();
+    for (const reset of ['pause', 'seek'] as const) {
+      const resumed = reset === 'pause' ? played : rig(kind, dpr, values);
+      if (reset === 'seek') resumed.seekBars(112);
+      resumed.clock(false, 112);
+      await resumed.request(112);
+      resumed.step(0);
+      const exact = changedBytes(first, resumed.pixels());
+      resumed.step(1000);
+      const still = changedBytes(first, resumed.pixels());
+      resumed.clock(true, 112, 1, 112);
+      await resumed.request(112, 1);
+      resumed.step(0);
+      const restart = changedBytes(first, resumed.pixels());
+      resumed.step(500);
+      const fractional = changedBytes(firstFraction, resumed.pixels());
+      const name = changedBytes(firstName, namePixels(resumed));
+      resumed.step(11500);
+      results.push({ dpr, reset, moved: changedBytes(first, midpoint), exact, still, restart, fractional, name,
+        arrival: changedBytes(last, resumed.pixels()) });
+    }
+  }
+  return results;
+}
+
+(window as unknown as { checkRankedBarsPixels: typeof checkRankedBarsPixels }).checkRankedBarsPixels = checkRankedBarsPixels;
 
 const matrixMarks = {
   fill: [{ kind: 'value', color: '#000000', text: '100' }, { kind: 'value', color: '#ffffff', text: '101' }],
@@ -325,7 +414,7 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
     family: 'bars', kind,
     singleValueBars: () => form,
     project(view): BarsModel {
-      const modelForm = form === true || form === 'target-markers' || form === 'ordered-segments' ? 'ordered' : form;
+      const modelForm = form === true || form === 'target-markers' || form === 'ordered-segments' || form === 'ordered-readout' ? 'ordered' : form;
       const refused = view.refused('main');
       if (refused) return { form: modelForm, hour: view.hour, rows: [], empty: refused, emptyKind: 'unavailable' };
       const value = Number(view.panel('main'));
@@ -339,6 +428,7 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
             target: { numeric: target, value: knownValue(target) },
             readout: { primary: String(value), secondary: `/ ${target} a day` },
           } : {}),
+          ...(form === 'ordered-readout' ? { readout: { primary: String(value) } } : {}),
           ...(form === 'ordered-segments' ? {
             segments: [
               { key: 'solid', label: 'Solid', share: value < 100 ? .75 : .25, color: theme.blue, value: knownValue(value * .25) },
@@ -553,12 +643,14 @@ async function checkTimelinePixels() {
 (window as unknown as { checkMeterSettledPixels: typeof checkMeterSettledPixels }).checkMeterSettledPixels = checkMeterSettledPixels;
 (window as unknown as { checkTimelinePixels: typeof checkTimelinePixels }).checkTimelinePixels = checkTimelinePixels;
 
-async function checkTablePixels(behind = false) {
+async function checkTablePixels(behind = false, shapes = false) {
   const results = [];
-  for (const dpr of [1, 1.25, 1.5, 2]) {
-    for (const dedicated of [false, true]) {
-      const table = { dedicated, width: dedicated ? 540 : 481, scrollTop: dedicated ? 12 : 0, behind };
-      const kind = behind ? scoreboardProjection.kind : productionLinesProjection.kind;
+  const surfaces = shapes ? [[1, false], [1.25, true]] as const
+    : [1, 1.25, 1.5, 2].flatMap(dpr => [[dpr, false], [dpr, true]] as const);
+  for (const shape of shapes ? TABLE_SHAPES : [undefined]) {
+    for (const [dpr, dedicated] of surfaces) {
+      const table = { dedicated, width: dedicated ? 540 : 481, scrollTop: dedicated ? 12 : 0, behind, shape };
+      const kind = shape ? shapeMotionProjection.kind : behind ? scoreboardProjection.kind : productionLinesProjection.kind;
       const played = rig(kind, dpr, undefined, 'table', table);
       const coldFirst = rig(kind, dpr, undefined, 'table', { ...table, cold: true });
       const coldLast = rig(kind, dpr, undefined, 'table', { ...table, cold: true });
@@ -585,7 +677,7 @@ async function checkTablePixels(behind = false) {
       await played.request(100, 0, true);
       played.step(0);
       const sought = changedBytes(played.pixels(), coldFirst.pixels());
-      results.push({ dpr, dedicated, moving, paused, exactFirst, exactLast, sought, interpolated });
+      results.push({ dpr, dedicated, shape, moving, paused, exactFirst, exactLast, sought, interpolated });
     }
   }
   return results;
@@ -731,3 +823,248 @@ async function checkHeatLanePixels() {
 }
 
 (window as unknown as { checkHeatLanePixels: typeof checkHeatLanePixels }).checkHeatLanePixels = checkHeatLanePixels;
+
+async function checkLinePlaybackPixels() {
+  const results = [];
+  for (const mode of ['join', 'step', 'hold', 'break'] as const) {
+    const kind = `bounded-line-pixels-${mode}`;
+    const early = [{ firstHour: 98, lastHour: 98, value: 75 }, { firstHour: 99, lastHour: 100, value: 30, breakBefore: true }];
+    const runs = [...early, { firstHour: 101, lastHour: 101, value: 80, breakBefore: mode === 'break' }];
+    const model = (hour: number) => {
+      const line = mode === 'hold' ? motionLine([early[0]!, { ...early[1]!, lastHour: hour }]) : motionLine(runs, hour === 100 ? 2 : 3, mode === 'step');
+      return motionChart(hour, [line], 3);
+    };
+    registerFamilyProjection({ kind, family: 'time-chart', playback: () => true, project: view => model(view.hour) }, 'main');
+    const measure = new OffscreenCanvas(1, 1).getContext('2d')!;
+    const base = layoutTimeChart(model(100), 481, 235, theme.font, (text, font) => {
+      measure.font = font;
+      return measure.measureText(text).width;
+    });
+    for (const dpr of [1, 1.25, 1.5, 2]) {
+      const cold = rig(kind, dpr, [30, 80], 'time-chart');
+      const played = rig(kind, dpr, [30, 80], 'time-chart');
+      await cold.request(100);
+      const initial = cold.pixels();
+      played.clock(true);
+      await played.request(100, 1, true);
+      played.step(0);
+      const first = changedBytes(initial, played.pixels());
+      played.step(500);
+      const moving = changedBytes(initial, played.pixels());
+      const greenAt = (hour: number, value: number) => {
+        const x = Math.round((3 + base.left + (hour - 97.5) * base.plotWidth / 3) * dpr);
+        const y = Math.round((2 + base.toY(value)) * dpr);
+        const pixels = played.pixels(x - 3, y - 3, 7, 7);
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i + 1]! > 145 && pixels[i]! < 54 && pixels[i + 2]! > 80) return true;
+        }
+        return false;
+      };
+      const dot = greenAt(98, 75);
+      const joined = greenAt(100.25, 42.5);
+      const flat = greenAt(100.25, 30);
+      played.clock(false, 100.5);
+      await played.request(100);
+      played.step(0);
+      const paused = changedBytes(initial, played.pixels());
+      played.clock(true);
+      await played.request(100, 1, true);
+      played.step(1000);
+      await cold.request(101);
+      const last = changedBytes(cold.pixels(), played.pixels());
+      played.clock(false, 100);
+      await played.request(100);
+      played.step(0);
+      results.push({ mode, dpr, first, moving, paused, last, backward: changedBytes(initial, played.pixels()), dot, joined, flat });
+    }
+  }
+  return results;
+}
+
+(window as unknown as { checkLinePlaybackPixels: typeof checkLinePlaybackPixels }).checkLinePlaybackPixels = checkLinePlaybackPixels;
+
+async function checkRemainingChartPixels() {
+  const results = [];
+  for (const form of chartMotionForms) {
+    const kind = `chart-shape-pixels-${form}`;
+    registerFamilyProjection({ kind, family: 'time-chart', playback: () => true,
+      project: view => shapeMotionChart(form, view.hour, view.panel('main') !== 0) }, 'main');
+    for (const dpr of [1, 1.25, 1.5, 2]) {
+      const cold = rig(kind, dpr, [1, 1], 'time-chart');
+      const played = rig(kind, dpr, [1, 1], 'time-chart');
+      await cold.request(100);
+      const initial = cold.pixels();
+      played.clock(true);
+      await played.request(100, 1, true);
+      played.step(0);
+      const first = changedBytes(initial, played.pixels());
+      played.step(500);
+      const moving = changedBytes(initial, played.pixels());
+      played.clock(false, 100.5);
+      await played.request(100);
+      played.step(0);
+      const paused = changedBytes(initial, played.pixels());
+      played.clock(true);
+      await played.request(100, 1, true);
+      played.step(1000);
+      await cold.request(101);
+      const last = changedBytes(cold.pixels(), played.pixels());
+      played.clock(false, 100);
+      await played.request(100);
+      played.step(0);
+      const backward = changedBytes(initial, played.pixels());
+      played.seekChart();
+      played.clock(false, 101);
+      await played.request(101);
+      played.step(0);
+      const seek = changedBytes(cold.pixels(), played.pixels());
+      const held = rig(kind, dpr, [1, 0], 'time-chart');
+      held.clock(true);
+      await held.request(100, 1, true);
+      held.step(500);
+      const hold = changedBytes(initial, held.pixels());
+      results.push({ form, dpr, first, moving, paused, last, backward, seek, hold });
+    }
+  }
+  return results;
+}
+
+(window as unknown as { checkRemainingChartPixels: typeof checkRemainingChartPixels }).checkRemainingChartPixels = checkRemainingChartPixels;
+
+async function checkLineThresholdPixels() {
+  const kind = 'line-device-pixel-threshold';
+  const runs = [{ firstHour: 0, lastHour: 100, value: 30 }, { firstHour: 101, lastHour: 101, value: 80 }];
+  const model = (hour: number) => motionChart(hour, [motionLine(runs, hour - 99)]);
+  registerFamilyProjection({ kind, family: 'time-chart', playback: () => true, project: view => model(view.hour) }, 'main');
+  const ctx = new OffscreenCanvas(1, 1).getContext('2d')!;
+  const layout = (width: number) => layoutTimeChart(model(100), width, 235, theme.font, (text, font) => {
+    ctx.font = font;
+    return ctx.measureText(text).width;
+  });
+  const margins = 200 - layout(200).plotWidth;
+  const results = [];
+  for (const dpr of [1, 2]) {
+    for (const plotWidth of [51, 101]) {
+      const chartWidth = plotWidth + margins;
+      const cold = rig(kind, dpr, [30, 80], 'time-chart', { width: chartWidth });
+      const played = rig(kind, dpr, [30, 80], 'time-chart', { width: chartWidth });
+      await cold.request(100);
+      const first = cold.pixels();
+      played.clock(true);
+      await played.request(100, 1, true);
+      played.step(500);
+      const between = changedBytes(first, played.pixels());
+      const interpolated = played.served.at(-1)?.changed;
+      played.step(500);
+      await cold.request(101);
+      const last = changedBytes(cold.pixels(), played.pixels());
+      results.push({ dpr, plotWidth: layout(chartWidth).plotWidth, between, last, interpolated });
+    }
+  }
+  return results;
+}
+
+(window as unknown as { checkLineThresholdPixels: typeof checkLineThresholdPixels }).checkLineThresholdPixels = checkLineThresholdPixels;
+
+function checkLinePainterPixels() {
+  const width = 720;
+  const height = 270;
+  const dpr = 2;
+  const context = () => {
+    const ctx = new OffscreenCanvas(width * dpr, height * dpr).getContext('2d')!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return ctx;
+  };
+  const measure = context();
+  const base = (model: ReturnType<typeof motionChart>) => layoutTimeChart(model, width, height, theme.font, (text, font) => {
+    measure.font = font;
+    return measure.measureText(text).width;
+  });
+  const paint = (ctx: OffscreenCanvasRenderingContext2D, first: ReturnType<typeof motionChart>, next: ReturnType<typeof motionChart>,
+    fraction: number, reference?: ReturnType<typeof motionChart>) => {
+    const moving = playbackLineFrame(first, next, base(first), fraction, null, dpr)!;
+    ctx.clearRect(0, 0, width, height);
+    drawTimeChart(ctx, reference ?? first, moving.layout, theme, null, dpr, null, undefined, reference ? undefined : { playback: moving });
+    return moving.layout;
+  };
+  const h = 2000;
+  const red = { color: '#ff0000', endLabel: null, width: 5 };
+  const green = { color: '#00ff00', endLabel: null, width: 3 };
+  const held = { ...motionLine([{ firstHour: 0, lastHour: h, value: 54 }], 1, false, 'held'), ...red };
+  const rising = [{ firstHour: 0, lastHour: h, value: 52 }, { firstHour: h + 1, lastHour: h + 1, value: 76 }];
+  const top = motionChart(h, [held, { ...motionLine(rising, 1), ...green }], 80);
+  const after = motionChart(h + 1, [held, { ...motionLine(rising), ...green }], 80);
+  const layer = context();
+  const cold = context();
+  const crossing = paint(layer, top, after, .5);
+  paint(cold, top, after, .5, motionChart(h + .5, [
+    held, { ...motionLine([rising[0]!, { firstHour: h + .5, lastHour: h + .5, value: 64 }]), ...green },
+  ], 80));
+  const strip = (ctx: OffscreenCanvasRenderingContext2D, x: number, y: number, w: number, h: number) =>
+    ctx.getImageData(Math.floor(x * dpr), Math.floor(y * dpr), w, h).data;
+  const crossingX = crossing.toX(h);
+  const crossingY = crossing.toY(54);
+  const orderActual = strip(layer, crossingX, crossingY, 2, 1);
+  const orderCold = strip(cold, crossingX, crossingY, 2, 1);
+
+  const flat = (end: number, opacity: number, dash?: readonly number[]) => motionChart(end, [
+    { ...motionLine([{ firstHour: 0, lastHour: end, value: 41 }]), ...green, opacity, dash },
+  ], 80);
+  const alphaLayer = context();
+  const flatLayout = paint(alphaLayer, flat(h, .45), flat(h + 1, .45), .5);
+  paint(cold, flat(h, .45), flat(h + 1, .45), .5, flat(h + .5, .45));
+  const seamX = flatLayout.toX(h) - 4;
+  const seamY = flatLayout.toY(41) - 1;
+  const translucent = changedBytes(strip(alphaLayer, seamX, seamY, 9, 4), strip(cold, seamX, seamY, 9, 4));
+
+  const dash = [5, 4];
+  const dashHour = 101;
+  const dashHistory = Array.from({ length: dashHour + 2 }, (_, hour) => ({ firstHour: hour, lastHour: hour, value: 41 }));
+  const dashSpan = base(flat(dashHour, 1)).plotWidth / 12;
+  const dashModel = (end: number) => {
+    const series = { ...motionLine(dashHistory, Math.floor(end) + 1), ...green, width: 1, dash };
+    const x: readonly [number, number] = [end - dashSpan, end];
+    return { ...motionChart(end, [series]), view: { x } };
+  };
+  const dashFirst = dashModel(dashHour);
+  const dashNext = dashModel(dashHour + 1);
+  const dashLayer = context();
+  const dashFraction = .875;
+  const dashLayout = paint(dashLayer, dashFirst, dashNext, dashFraction);
+  const dashEnd = dashHour + dashFraction;
+  const dashRef = dashModel(dashEnd);
+  paint(cold, dashFirst, dashNext, dashFraction, { ...dashRef, series: [{
+    ...dashRef.series[0]!,
+    ...motionLine([...dashHistory.slice(0, dashHour + 1), { firstHour: dashEnd, lastHour: dashEnd, value: 41 }]),
+    ...green, width: 1, dash,
+  }] });
+  const dashX = dashLayout.toX(dashHour) - 2;
+  const dashY = dashLayout.toY(41);
+  const coverage = (data: Uint8ClampedArray) => Array.from({ length: data.length / 4 }, (_, i) => data[i * 4 + 3]! > 80);
+  const dashes = coverage(strip(dashLayer, dashX, dashY, 18, 1));
+  const coldDashes = coverage(strip(cold, dashX, dashY, 18, 1));
+
+  const vertical = (end: number, step = 149) => motionChart(end, [
+    { ...motionLine([{ firstHour: 0, lastHour: step - 1, value: 17 }, { firstHour: step, lastHour: end, value: 71 }], 2, true),
+      ...green, width: .7, headHour: end },
+  ]);
+  const verticalLayer = context();
+  const first = vertical(200);
+  const next = vertical(201);
+  paint(verticalLayer, first, next, .01);
+  const verticalLayout = paint(verticalLayer, first, next, .99);
+  paint(cold, first, next, .99, vertical(200.99));
+  const strokeX = verticalLayout.toX(149) - 4;
+  const strokeY = verticalLayout.toY(43);
+  const verticalPixels = changedBytes(strip(verticalLayer, strokeX, strokeY, 17, 12), strip(cold, strokeX, strokeY, 17, 12));
+  const joinX = verticalLayout.toX(200) - 3;
+  const joinY = verticalLayout.toY(71);
+  const join = coverage(strip(verticalLayer, joinX, joinY, 11, 1));
+  const coldJoin = coverage(strip(cold, joinX, joinY, 11, 1));
+
+  return {
+    orderActual: [...orderActual], orderCold: [...orderCold], translucent, dashes, coldDashes, verticalPixels, join, coldJoin,
+  };
+}
+
+(window as unknown as { checkLinePainterPixels: typeof checkLinePainterPixels }).checkLinePainterPixels = checkLinePainterPixels;

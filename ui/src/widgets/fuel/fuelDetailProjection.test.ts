@@ -10,6 +10,7 @@ import { SceneTiles } from '../../families/sceneTiles.ts';
 import { deriveTimeChartTooltip, hitTestTimeChart } from '../../families/time-chart/hitTest.ts';
 import { chartNavStops } from '../../families/time-chart/laneView.ts';
 import { formatChartAxisValue, layoutTimeChart } from '../../families/time-chart/layout.ts';
+import { motionLine, playbackLineFrame } from '../../families/time-chart/playback.fixture.ts';
 import { countryKey } from '../../dashboard/countryKey.ts';
 import type { BoundTrack } from '../../dashboard/model';
 import { PlaybackController } from '../../dashboard/playback.ts';
@@ -89,6 +90,58 @@ function fuelReply(overrides: Partial<CountryFuelReply> = {}): CountryFuelReply 
 }
 
 describe('fuel detail projections', () => {
+  it('moves a complete branch consumption stack using its nonzero Fixed5 readings in plotted units', () => {
+    const model = (hour: number, source: 'runs' | 'buckets' = 'runs', broken: 'run' | 'bucket' | 'panel' | null = null) => {
+      const names = ['positiveArmy', 'positiveAir', 'positiveNavy'];
+      const series = new Map(names.map((name, i) => {
+        const line = motionLine([{ firstHour: 90, lastHour: 100, value: i + 1 },
+          { firstHour: 101, lastHour: 101, value: i + 2, ...(i === 0 && broken === 'run' ? { breakBefore: true } : {}) }], hour - 99);
+        const buckets = Array.from({ length: hour - 97 }, (_, count) => {
+          const at = 98 + count;
+          const value = at === 101 ? i + 2 : i + 1;
+          return { firstHour: at, lastHour: at, firstValue: value, lastValue: value, lastValueHour: at,
+            minHour: at, minValue: value, maxHour: at, maxValue: value, firstBreak: i === 0 && at === 101 && broken === 'bucket', hasBreak: false };
+        });
+        const bounded = { ...line.bounded!, decimals: 5,
+          ...(source === 'buckets' ? { runs: undefined, buckets: createBoundedSlice(buckets, buckets.length) } : {}),
+          ...(i === 0 && broken === 'panel' ? { segmentStart: { hour: 101, lastHour: 101, value: i + 2 } } : {}),
+        };
+        return [name, new Map([['GER', bounded]])];
+      }));
+      const panels = new Map(names.map((name, i) => [name, {
+        states: [{ country: 'GER', missing: null, run: { valueRaw: String((i + hour - 99) * 100000) } }],
+      }]));
+      return buildFuelSeriesChartModel(createBoundedReadView({
+        hour, series, panels, identity: { resolve: (kind, key) => ({
+          kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+          countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
+        }) },
+      }), { tag: 'GER', historyKey: 'GER', historySpans: null, mode: 'branches', digits: 1, extent: [90, 110], surface: '#111111' });
+    };
+    const first = model(100);
+    const layout = layoutTimeChart(first, 600, 220, 'sans-serif', measure);
+    const frame = playbackLineFrame(first, model(101), layout, .5);
+    assert.deepEqual(frame?.stack?.bands, [1, 2, 3]);
+    assert.equal(playbackLineFrame(first, model(101, 'runs', 'run'), layout, .5), null);
+    assert.equal(playbackLineFrame(first, model(101, 'runs', 'panel'), layout, .5), null);
+    const bucketStart = model(100, 'buckets');
+    const bucketLayout = layoutTimeChart(bucketStart, 600, 220, 'sans-serif', measure);
+    assert.ok(playbackLineFrame(bucketStart, model(101, 'buckets'), bucketLayout, .5));
+    assert.equal(playbackLineFrame(bucketStart, model(101, 'buckets', 'bucket'), bucketLayout, .5), null);
+  });
+
+  it('holds a fuel recipient history at a recorded segment boundary and resumes inside the new segment', () => {
+    const model = (hour: number) => buildFuelHistoryChartModel(hour, {
+      label: 'Recipient', extent: [90, 110], viewX: [90, 110], surface: '#111111',
+      series: [{ id: 'recipient', name: 'Recipient', colorIndex: 0, runs: [
+        { firstHour: 90, lastHour: 100, amountRaw: '100000', reason: null, startsSegment: true },
+        { firstHour: 101, lastHour: 110, amountRaw: '300000', reason: null, startsSegment: true },
+      ] }],
+    });
+    const at = (hour: number) => layoutTimeChart(model(hour), 600, 220, 'sans-serif', measure);
+    assert.equal(playbackLineFrame(model(100), model(101), at(100), .5), null);
+    assert.deepEqual(playbackLineFrame(model(101), model(102), at(101), .5)?.stack?.bands, [3]);
+  });
   it('builds accounting tables for gain, incoming, burn, consumption, and missing readings', () => {
     const reply = fuelReply();
     const gain = buildFuelAccountingTableModel(120, reply, { tag: 'GER', mode: 'gain', digits: 1, branchId: '1' });

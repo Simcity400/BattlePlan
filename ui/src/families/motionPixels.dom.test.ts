@@ -16,6 +16,70 @@ async function motionBrowser(url: string) {
   }
 }
 
+test('bounded line playback reveals only proven geometry and matches cold pixels at each device scale', async () => {
+  await withNativePage('bounded-line-pixels', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{
+      mode: string; dpr: number; first: number; moving: number; paused: number; last: number; backward: number;
+      dot: boolean; joined: boolean; flat: boolean;
+    }[]>('window.checkLinePlaybackPixels()');
+    for (const result of results) {
+      const { mode, dpr, first, moving, paused, last, backward, dot, joined, flat } = result;
+      assert.ok(moving > 0, JSON.stringify(result));
+      assert.deepEqual([first, paused, last, backward], [0, 0, 0, 0], `${mode} at DPR ${dpr}`);
+      assert.deepEqual([dot, joined, flat], [true, mode === 'join', mode === 'step' || mode === 'hold'], JSON.stringify(result));
+    }
+  });
+});
+
+test('a line chart below one device pixel per hour keeps both recorded pictures', async () => {
+  await withNativePage('bounded-line-pixel-threshold', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{ dpr: number; plotWidth: number; between: number; last: number; interpolated: number }[]>(
+      'window.checkLineThresholdPixels()',
+    );
+    assert.equal(results.length, 4);
+    for (const result of results) {
+      const expected = result.dpr * result.plotWidth >= 101;
+      assert.equal(result.interpolated, Number(expected), JSON.stringify(result));
+      assert.equal(result.between > 0, expected, JSON.stringify(result));
+      assert.equal(result.last, 0, JSON.stringify(result));
+    }
+  });
+});
+
+test('remaining time-chart forms move and settle to cold pixels after pause, seek and backward step', async () => {
+  await withNativePage('time-chart-shape-pixels', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{
+      form: string; dpr: number; first: number; moving: number; paused: number; last: number; backward: number; seek: number; hold: number;
+    }[]>('window.checkRemainingChartPixels()');
+    assert.equal(results.length, 24);
+    for (const result of results) {
+      const { form, dpr, first, moving, paused, last, backward, seek, hold } = result;
+      assert.ok(moving > 0, JSON.stringify(result));
+      assert.deepEqual([first, paused, last, backward, seek], [0, 0, 0, 0, 0], `${form} at DPR ${dpr}`);
+      assert.equal(hold, 0, `${form} holds at DPR ${dpr}`);
+    }
+  });
+});
+
+test('bounded line painter keeps held lines above lower tips and paints translucent joins once', async () => {
+  await withNativePage('bounded-line-paint-order', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const result = await page.evaluate('window.checkLinePainterPixels()');
+    assert.ok(result.orderCold[0] > result.orderCold[1], JSON.stringify(result));
+    assert.deepEqual(result.orderActual, result.orderCold);
+    assert.equal(result.translucent, 0);
+    assert.equal(result.verticalPixels, 0);
+    assert.deepEqual(result.join, result.coldJoin);
+  });
+});
+
+test('bounded line painter continues dashes in the cold direction', async () => {
+  await withNativePage('bounded-line-dashes', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const result = await page.evaluate('window.checkLinePainterPixels()');
+    assert.ok(result.coldDashes.some(Boolean) && result.coldDashes.some((visible: boolean) => !visible));
+    assert.deepEqual(result.dashes, result.coldDashes, JSON.stringify(result));
+  });
+});
+
 test('flow playback matches recorded endpoints, unchanged hours, pause and backward steps at each device scale', async () => {
   await withNativePage('flow-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     const results = await page.evaluate<{ dpr: number; moving: number; paused: number; exactFirst: number; unchanged: number; exactUnchanged: number; exactLast: number; backward: number; interpolated: boolean }[]>('window.checkFlowPixels()');
@@ -55,6 +119,21 @@ test('Scoreboard behind-number bars settle to cold pixels on shared and dedicate
     for (const { dpr, dedicated, moving, paused, exactFirst, exactLast, sought, interpolated } of results) {
       const detail = `DPR ${dpr}, dedicated ${dedicated}`;
       assert.ok(interpolated && moving > 0, `no movement at ${detail}`);
+      assert.deepEqual([paused, exactFirst, exactLast, sought], [0, 0, 0, 0], detail);
+    }
+  });
+});
+
+test('signed, net, split, win-rate and share bars and Trade tints settle to cold table pixels', async () => {
+  await withNativePage('table-shape-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{
+      shape: string; dpr: number; dedicated: boolean; moving: number; paused: number; exactFirst: number;
+      exactLast: number; sought: number; interpolated: boolean;
+    }[]>('window.checkTablePixels(false, true)');
+    assert.equal(results.length, 12);
+    for (const { shape, dpr, dedicated, moving, paused, exactFirst, exactLast, sought, interpolated } of results) {
+      const detail = `${shape}, DPR ${dpr}, dedicated ${dedicated}`;
+      assert.ok(interpolated && moving > 0, detail);
       assert.deepEqual([paused, exactFirst, exactLast, sought], [0, 0, 0, 0], detail);
     }
   });
@@ -111,7 +190,7 @@ test('a historical heat-lane tooltip stays open as the same run extends', async 
 
 test('bars settle to the same pixels as a cold draw after worker playback', async () => {
   await withNativePage('ordered-bars-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
-    for (const form of [true, 'target-markers', 'ordered-segments', 'share', 'two-sided', 'stacked', 'net']) {
+    for (const form of [true, 'target-markers', 'ordered-segments', 'ordered-readout', 'share', 'two-sided', 'stacked', 'net']) {
       const { results, tinyEndpoints, histories, afterScroll, afterResize, afterTick, afterRefusal } = await page.evaluate<{
         results: { dpr: number; moving: number; paused: number }[];
         tinyEndpoints: { dpr: number; first: number; last: number }[];
@@ -130,6 +209,21 @@ test('bars settle to the same pixels as a cold draw after worker playback', asyn
       assert.equal(afterResize, 0, 'the worker redraws owned pixels as the resized geometry takes effect');
       assert.equal(afterTick, 0, 'the next tick at the same clock hour draws identical pixels');
       assert.equal(afterRefusal, 0, 'a proven unavailable hour matches its recorded cold picture');
+    }
+  });
+});
+
+test('the bars race restarts at the recorded picture on a mid-stretch seek or pause and resume', async () => {
+  await withNativePage('ranked-bars-pixel-motion', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{
+      dpr: number; reset: string; moved: number; exact: number; still: number; restart: number; fractional: number; name: number; arrival: number;
+    }[]>('window.checkRankedBarsPixels()');
+    assert.equal(results.length, 8);
+    for (const result of results) {
+      assert.ok(result.moved > 0, `DPR ${result.dpr}`);
+      assert.deepEqual([result.exact, result.still, result.restart, result.fractional, result.arrival],
+        [0, 0, 0, 0, 0], `${result.reset} at DPR ${result.dpr}`);
+      assert.equal(result.name, 0, `a colliding overscan name keeps the same visible abbreviation after ${result.reset} at DPR ${result.dpr}`);
     }
   });
 });
@@ -248,6 +342,19 @@ test('Scoreboard fractional bars leave React and install layout idle and keep ho
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
       assert.deepEqual(await page.evaluate('window.checkHostedTableMotion(true)'), {
         commits: 0, installReads: 0, held: true, behind: 100, closed: true, replaced: true,
+      });
+    } finally { cdp.close(); }
+  });
+});
+
+test('a stationary line-chart pointer follows the moving time axis and reads the recorded value', async () => {
+  await withNativePage('bounded-line-host-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedLineHover()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkHostedLineHover()'), {
+        moved: true, reading: '50', key: 'plot:100', through: 100, nextShown: false,
       });
     } finally { cdp.close(); }
   });
