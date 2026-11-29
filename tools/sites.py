@@ -20,7 +20,8 @@ layout on builds whose layouts were not checked.
 Known builds (BUILDS) are read from the RE tool's pinned executables. A non-reference build is
 checked against the addresses recorded for it in HOI4RE_DATA/sites/<build>.json
 ({"<reference rva>": rva}); `relocate` writes that file for a new build from what the locator finds.
-An optional `layouts` object in that file maps a published vtable key to its `vtable` position and
+An optional `layouts` object in that file maps a published vtable key (by its unique name or
+reference RVA in hex) to its `vtable` position and
 the `functions` whose exact code witnesses its layout on that build. All positions are RVAs in
 the pinned build. The witnesses match the full function and its position relative to its vtable.
 Each virtual witness also matches the vtable slot that reaches it.
@@ -529,14 +530,17 @@ def locate(image, spec, layout_checked=True):
         for alternative in spec.get("layout_alternatives", ()):
             alternatives[alternative["vtable"]].append(alternative["witnesses"])
         for i, v in enumerate(vtables):
-            if not v["witnesses"] and isinstance(vt[i], int):
-                vt[i] = "no constructor witnesses its layout"
-            if (any(not isinstance(fn[w], int) for w in v["witnesses"])
-                    and not any(layout_matches(image, vt[i], ws) for ws in alternatives[i])):
-                if not v["veto"] and isinstance(vt[i], int):
-                    vt[i] = "the function witnessing its layout changed"
-                elif v["veto"] and layout is None:
+            witnesses = v["witnesses"]
+            if witnesses and all(isinstance(fn[w], int) for w in witnesses):
+                continue
+            if any(layout_matches(image, vt[i], ws) for ws in alternatives[i]):
+                continue
+            if witnesses and v["veto"]:
+                if layout is None:
                     layout = "constructor of vtable %d changed" % i
+            elif isinstance(vt[i], int):
+                vt[i] = ("the function witnessing its layout changed" if witnesses
+                         else "no constructor witnesses its layout")
     return fn, vt, dt, layout
 
 
@@ -1282,12 +1286,22 @@ def layout_alternatives(spec, image, build):
     pins = site_record(build).get("layouts", {})
     if not pins:
         raise SystemExit("%s has no recorded layout evidence" % build)
-    keys = {k["name"]: k["index"] for k in spec["keys"] if k["kind"] == "vtable"}
+    keys = collections.defaultdict(list)
+    for key in spec["keys"]:
+        if key["kind"] == "vtable":
+            keys[key["name"]].append(key["index"])
+            keys["%#x" % key["rva"]].append(key["index"])
     rtti = image.rtti()
+    seen = set()
     for name, pin in sorted(pins.items()):
         if name not in keys:
             raise SystemExit("%s: unknown layout key %s" % (build, name))
-        index = keys[name]
+        if len(keys[name]) != 1:
+            raise SystemExit("%s: ambiguous layout key %s; use its reference RVA" % (build, name))
+        index, = keys[name]
+        if index in seen:
+            raise SystemExit("%s: duplicate layout evidence for %s" % (build, name))
+        seen.add(index)
         layout = spec["vtables"][index]
         table = pin["vtable"]
         if (rtti.get((layout["name"], layout["offset"])) != [table]
@@ -1308,7 +1322,7 @@ def layout_alternatives(spec, image, build):
                               "slot": slots.index(start) if start in slots else None})
         if not reaches_table:
             raise SystemExit("%s: no function in the layout evidence for %s reaches its vtable" % (build, name))
-        yield {"vtable": index, "witnesses": witnesses}
+        yield {"build": build, "vtable": index, "witnesses": witnesses}
 
 
 def verify_layout_alternatives(spec, evidence, images):
@@ -1387,9 +1401,9 @@ def verify(spec, images, reference, written, promoted_from=None):
             if f.read() != emit(spec, BUILDS[reference]):
                 print("FAIL generated.rs does not match the spec; run tools/sites.py generate")
                 failed = True
-    unwitnessed = {k["rva"] for k in spec["keys"]
+    unwitnessed = {k["rva"]: k["index"] for k in spec["keys"]
                    if k["kind"] == "vtable" and not spec["vtables"][k["index"]]["witnesses"]}
-    print("%d vtable keys have no witness and are withheld on builds whose layouts were not checked"
+    print("%d vtable keys lack a reference witness and need alternate evidence on unchecked builds"
           % len(unwitnessed))
     names = {k["rva"]: k["name"] for k in spec["keys"]}
     source = set(source_keys())
@@ -1422,8 +1436,10 @@ def verify(spec, images, reference, written, promoted_from=None):
             expected_at = {moved[rva]: at for rva, at in old.items() if rva in moved}
         else:
             expected_at = addresses(b)
+        alternate_vtables = {entry["vtable"] for entry in spec.get("layout_alternatives", ()) if entry.get("build") == b}
+        no_evidence = {rva for rva, index in unwitnessed.items() if index not in alternate_vtables}
         for checked in ((True, False) if b in checked_builds else (False,)):
-            expected = set() if checked else expected_withheld.get(b, set()) | unwitnessed
+            expected = set() if checked else expected_withheld.get(b, set()) | no_evidence
             reasons, wrong, withheld, short_windows = report(images[b], spec, expected_at, checked, identities[b])
             print("%s (%s), layouts %s:" % (builds[b], b, "checked" if checked else "by witnesses"))
             for k, n in sorted(reasons.items()):
