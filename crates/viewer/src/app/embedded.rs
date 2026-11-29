@@ -722,7 +722,7 @@ impl Viewer {
     }
 
     pub(super) fn embedded_seek_drawn(&self, drew: bool) -> bool {
-        drew && self.embedded_seek_picture.as_ref().is_some_and(|seek| !seek.expired && self.drawn_stamp()
+        drew && self.held_view.is_none() && self.embedded_seek_picture.as_ref().is_some_and(|seek| !seek.expired && self.drawn_stamp()
             .is_some_and(|(branch, hour, _)| (branch, hour) == (seek.target.branch, seek.target.hour)))
     }
 

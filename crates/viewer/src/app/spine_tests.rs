@@ -271,7 +271,29 @@ fn a_visual_reload_carries_a_playing_seek_until_its_replacement_draws() {
         target, id: Some(9), resume: Some((resume, playback)), since: viewer.last_step, expired: false,
     });
     viewer.reload_campaign_map(Arc::new(source), &ctx);
-    viewer.close_playhead();
+    assert!(viewer.awaiting_folders, "the failed reload still has its old side");
+    assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Still(target.hour), "the reload keeps the original seek");
+    let draw_seek = |viewer: &mut Viewer| {
+        shown(map(viewer), target.hour);
+        whole_at(viewer, target.hour);
+        drawn(viewer);
+        viewer.drawn_at = Some(1.0);
+        viewer.shown_whole = true;
+    };
+    draw_seek(&mut viewer);
+    assert!(viewer.drawn_stamp().is_some(), "the old side has an exact picture");
+    assert!(!viewer.embedded_seek_drawn(true), "the old side cannot acknowledge the carried seek");
+    assert_eq!(viewer.embedded_seek_picture.as_ref().and_then(|seek| seek.id), Some(9));
+
+    viewer.begin_open(std::sync::mpsc::channel().1);
+    assert!(viewer.playhead_map.is_none(), "the replacement open retires the old side");
+    viewer.loading = None;
+    viewer.awaiting_folders = false;
+    viewer.shown_whole = false;
+    let held = viewer.held_clock.take().expect("the replacement keeps the paused clock");
+    viewer.playhead = held.playhead;
+    viewer.clock_anchor = held.anchor;
+    viewer.playing = held.playing;
     let (replacement, _) = campaign_side("campaign after reloading visuals");
     replacement.entry().anchor(target.hour, false, 1.0, true);
     viewer.side_opened(viewer_playback::side::SideThread::new(replacement, Arc::new(|| {})).unwrap());
@@ -279,11 +301,7 @@ fn a_visual_reload_carries_a_playing_seek_until_its_replacement_draws() {
     assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Still(target.hour), "the replacement owes the original seek");
     assert!(!viewer.playing && !viewer.embedded_seek_drawn(false));
     assert!(!viewer.embedded_seek_drawn(true), "the replacement has yet to draw the sought picture");
-    shown(map(&mut viewer), target.hour);
-    whole_at(&mut viewer, target.hour);
-    drawn(&mut viewer);
-    viewer.drawn_at = Some(1.0);
-    viewer.shown_whole = true;
+    draw_seek(&mut viewer);
     assert!(viewer.embedded_seek_drawn(true));
     assert_eq!(viewer.embedded_seek_picture.as_ref().and_then(|seek| seek.id), Some(9));
     viewer.finish_embedded_seek(Some(LAST), &ctx);

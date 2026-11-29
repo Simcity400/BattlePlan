@@ -3111,12 +3111,6 @@ impl Viewer {
             self.failed_load("WGPU renderer is unavailable".to_owned(), ctx);
             return;
         }
-        let held_clock = self
-            .held_view
-            .take()
-            .filter(|(held, _)| *held == path)
-            .map(|(_, clock)| clock);
-        let held = held_clock.is_some();
         self.options.replay = Some(path.clone());
         let options = self.options.clone();
         let service = self.service();
@@ -3284,12 +3278,17 @@ impl Viewer {
                 viewer_runtime::worker_priority::at_least(Some(0), || wake.request_repaint());
             });
         match spawned {
-            Ok(_) => self.loading = Some(receiver),
-            Err(error) => {
-                self.failed_load(error.to_string(), ctx);
-                return;
-            }
+            Ok(_) => self.begin_open(receiver),
+            Err(error) => self.failed_load(error.to_string(), ctx),
         }
+    }
+
+    fn begin_open(&mut self, loading: mpsc::Receiver<Result<LoadedReplay, String>>) {
+        let held_clock = self.held_view.take()
+            .filter(|(path, _)| self.options.replay.as_ref() == Some(path))
+            .map(|(_, clock)| clock);
+        let held = held_clock.is_some();
+        self.loading = Some(loading);
         self.opened = Some(Instant::now());
         self.combat.close();
         drop(self.replace_document(None));
