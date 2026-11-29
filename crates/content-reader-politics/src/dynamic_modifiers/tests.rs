@@ -66,6 +66,22 @@ fn unknown_scoped_keys_skip_their_blocks_and_do_not_define_variables() {
 }
 
 #[test]
+fn registered_mod_data_keeps_its_scoped_operand() {
+    content_reader_script::test_game::enter();
+    let stack = content_reader_layers::test_support::Stack::new("dynamic_modifier_data");
+    stack.write(&stack.addon(), "common/modifier_definitions/synthetic.txt", "data={}");
+    stack.write(
+        &stack.addon(),
+        "common/dynamic_modifiers/synthetic.txt",
+        "sample={data=1 data=var:rate}",
+    );
+    let database = read(&stack.layers(&[])).unwrap();
+    let modifier = database.find("sample").unwrap().unwrap();
+    assert!(modifier.modifiers.values.is_empty());
+    assert_eq!(modifier.scoped_modifiers, [("data".into(), b"var:rate".to_vec())]);
+}
+
+#[test]
 fn unverified_scalar_modifiers_refuse_only_their_own_description() {
     content_reader_script::test_game::enter();
     let mut names_with_gap = KeyNames::default();
@@ -81,12 +97,14 @@ fn unverified_scalar_modifiers_refuse_only_their_own_description() {
             definitions: definitions.into_iter().map(|entry| (entry.name.clone(), entry)).collect(),
             ..Default::default()
         };
+        let affected = database.find("affected").unwrap().unwrap();
         assert_eq!(
-            database.find("affected").unwrap_err(),
+            affected.check_description(|_| Ok(false)).unwrap_err(),
             "dynamic modifier affected: modifier registry does not verify generated_rate, other_generated_rate, rate_\\xe9",
         );
-        assert_eq!(database.definitions["affected"].icon, b"example");
+        assert_eq!(affected.icon, b"example");
         let unaffected = database.find("unaffected").unwrap().unwrap();
+        assert_eq!(unaffected.check_description(|_| Ok(false)), Ok(()));
         assert_eq!(unaffected.modifiers.values[0].value, 30_000);
     }
 }

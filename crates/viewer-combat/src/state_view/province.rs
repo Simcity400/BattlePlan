@@ -4,7 +4,8 @@ use crate::binding::{self, Bindings, Flags};
 use crate::content::Content;
 use content_reader_gui::gui::native;
 use content_reader_localisation::localisation::Argument;
-use replay_data::rows::{ProvinceRow, Recorded, StateRow, tables};
+use content_reader_politics::dynamic_modifiers::Database as DynamicModifiers;
+use replay_data::rows::{ProvinceRow, Recorded, StateDynamicModifierRow, StateRow, tables};
 use replay_frame::frame::DecodedFrame;
 use std::collections::BTreeMap;
 
@@ -108,33 +109,7 @@ fn dynamic_modifiers(content: &Content, frame: &DecodedFrame, root: &native::Ele
             .ok_or("the dynamic modifier definitions were not read")?;
         let mut mine: Vec<_> = rows.iter().filter(|row| row.state == facts.state.id).collect();
         mine.sort_by_key(|row| row.ordinal);
-        let mut entries = Vec::new();
-        for row in mine {
-            let token = String::from_utf8_lossy(content_reader_parser::parser::c_string(&row.token)).into_owned();
-            let definition = database
-                .find(&token)?
-                .ok_or_else(|| format!("dynamic modifier {token} is not in the content"))?;
-            if definition.icon.is_empty() {
-                continue;
-            }
-            let mut values = crate::Values::new();
-            let icon = String::from_utf8_lossy(&definition.icon).into_owned();
-            content.assets.acquire_sprite(&icon);
-            binding::sprite(&mut values, "icon", icon);
-            if row.scope_country == 0 {
-                binding::hide(&mut values, "flag");
-            } else {
-                match binding::country_flag(facts.flags, row.scope_country) {
-                    Ok(flag) => values.entry("flag".into()).or_default().flag = Some(flag),
-                    Err(why) => {
-                        binding::hide(&mut values, "flag");
-                        return Err(format!("dynamic modifier {token}'s flag: {why}"));
-                    }
-                }
-            }
-            entries.push(values);
-        }
-        Ok(entries)
+        dynamic_modifier_entries(database, mine, facts.flags, |icon| content.assets.acquire_sprite(icon))
     })();
     match entries {
         Ok(entries) => {
@@ -151,6 +126,37 @@ fn dynamic_modifiers(content: &Content, frame: &DecodedFrame, root: &native::Ele
             false
         }
     }
+}
+
+fn dynamic_modifier_entries<'a>(
+    database: &DynamicModifiers,
+    rows: impl IntoIterator<Item = &'a StateDynamicModifierRow>,
+    flags: &Flags,
+    mut acquire_sprite: impl FnMut(&str),
+) -> Result<Vec<crate::Values>, String> {
+    let mut entries = Vec::new();
+    for row in rows {
+        let token = String::from_utf8_lossy(content_reader_parser::parser::c_string(&row.token));
+        let definition = database
+            .find(&token)?
+            .ok_or_else(|| format!("dynamic modifier {token} is not in the content"))?;
+        if definition.icon.is_empty() {
+            continue;
+        }
+        let mut values = crate::Values::new();
+        let icon = String::from_utf8_lossy(&definition.icon).into_owned();
+        acquire_sprite(&icon);
+        binding::sprite(&mut values, "icon", icon);
+        if row.scope_country == 0 {
+            binding::hide(&mut values, "flag");
+        } else {
+            let flag = binding::country_flag(flags, row.scope_country)
+                .map_err(|why| format!("dynamic modifier {token}'s flag: {why}"))?;
+            values.entry("flag".into()).or_default().flag = Some(flag);
+        }
+        entries.push(values);
+    }
+    Ok(entries)
 }
 
 pub(super) fn custom_icons(root: &native::Element) -> Vec<(String, &native::Element)> {
@@ -380,6 +386,25 @@ fn strategic_locations(content: &Content, frame: &DecodedFrame, root: &native::E
 mod tests {
     use super::*;
     use replay_data::rows::{ProvinceStaticModifier, ProvinceStaticModifiers, WeatherProvinceRow};
+
+    #[test]
+    fn dynamic_modifier_icons_survive_an_incomplete_description() {
+        content_reader_script::test_game::enter();
+        let modifiers = content_reader_politics::dynamic_modifiers::parse(
+            b"first={icon=first_icon} second={icon=second_icon generated_rate=var:rate}",
+            &Default::default(),
+        )
+        .unwrap();
+        let mut database = DynamicModifiers::default();
+        database.definitions.extend(modifiers.into_iter().map(|entry| (entry.name.clone(), entry)));
+        let rows = [b"first".as_slice(), b"second"].map(|token| StateDynamicModifierRow {
+            token: token.to_vec(),
+            ..Default::default()
+        });
+        let entries = dynamic_modifier_entries(&database, &rows, &Flags::default(), |_| {}).unwrap();
+        let icons: Vec<_> = entries.iter().map(|entry| entry["icon"].sprite.as_deref()).collect();
+        assert_eq!(icons, [Some("first_icon"), Some("second_icon")]);
+    }
 
     #[test]
     fn custom_icons_are_the_containers_children_named_by_present_static_modifiers() {

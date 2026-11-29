@@ -12,6 +12,40 @@ pub struct Dynamic {
     pub scoped_modifiers: Vec<(String, Vec<u8>)>,
     pub icon: Vec<u8>,
     pub unsupported_keys: BTreeSet<String>,
+    pub literal_candidates: BTreeSet<String>,
+}
+
+impl Dynamic {
+    pub fn check_description(
+        &self,
+        mut recorded: impl FnMut(&[u8]) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let mut unverified = self.unsupported_keys.clone();
+        let mut recording_gap = None;
+        for key in &self.literal_candidates {
+            let key = key.as_bytes();
+            let verified = recorded(key).unwrap_or_else(|why| {
+                recording_gap.get_or_insert(why);
+                false
+            });
+            if !verified {
+                unverified.insert(key.escape_ascii().to_string());
+            }
+        }
+        if unverified.is_empty() {
+            return Ok(());
+        }
+        let keys: Vec<_> = unverified.iter().map(String::as_str).collect();
+        let mut reason = format!(
+            "dynamic modifier {}: modifier registry does not verify {}",
+            self.name,
+            keys.join(", "),
+        );
+        if let Some(gap) = recording_gap {
+            reason.push_str(&format!(" ({gap})"));
+        }
+        Err(reason)
+    }
 }
 
 #[derive(Default)]
@@ -29,13 +63,6 @@ impl Database {
             return Err(reason.clone());
         }
         if let Some(found) = self.definitions.get(name) {
-            if !found.unsupported_keys.is_empty() {
-                let keys: Vec<_> = found.unsupported_keys.iter().map(String::as_str).collect();
-                return Err(format!(
-                    "dynamic modifier {name}: modifier registry does not verify {}",
-                    keys.join(", "),
-                ));
-            }
             return Ok(Some(found));
         }
         match &self.gap {
@@ -134,7 +161,7 @@ fn definition(item: &Item, names: &KeyNames) -> io::Result<Dynamic> {
             Some(b"icon") => {
                 result.icon = parser::c_string(field.value.scalar().unwrap_or_default()).to_vec();
             }
-            Some(b"attacker_modifier" | b"enable" | b"remove_trigger" | b"name" | b"data") => {}
+            Some(b"attacker_modifier" | b"enable" | b"remove_trigger") => {}
             Some(b"custom_modifier_tooltip" | b"hidden_modifier" | b"added_modifier") => {
                 result.modifiers.read(field)
             }
@@ -147,12 +174,22 @@ fn definition(item: &Item, names: &KeyNames) -> io::Result<Dynamic> {
                     continue;
                 }
                 let key = field.key.as_deref().unwrap_or_default();
+                if literal && parser::text(key).is_ok() {
+                    result.modifiers.read(field);
+                    continue;
+                }
                 match modifiers::registered(key, Some(names)) {
-                    Some(true) if literal => result.modifiers.read(field),
                     Some(true) => {
-                        let key = field.key_str().map_err(|e| invalid(e.to_string()))?;
-                        result.scoped_modifiers.push((key.to_ascii_lowercase(), parser::c_string(value).to_vec()));
+                        if let Ok(key) = field.key_str() {
+                            result.scoped_modifiers.push((
+                                key.to_ascii_lowercase(),
+                                parser::c_string(value).to_vec(),
+                            ));
+                        } else {
+                            result.unsupported_keys.insert(key.escape_ascii().to_string());
+                        }
                     }
+                    Some(false) if field.keyword_is("name") || field.keyword_is("data") => {}
                     _ => {
                         result.unsupported_keys.insert(key.escape_ascii().to_string());
                     }
@@ -160,7 +197,12 @@ fn definition(item: &Item, names: &KeyNames) -> io::Result<Dynamic> {
             }
         }
     }
-    filter_unknown(&mut result.modifiers, names);
+    verify_values(
+        &mut result.modifiers,
+        names,
+        &mut result.unsupported_keys,
+        &mut result.literal_candidates,
+    );
     if let Some(error) = result.modifiers.unheld.cause() {
         return Err(invalid(format!(
             "dynamic modifier {}: {error}",
@@ -170,12 +212,25 @@ fn definition(item: &Item, names: &KeyNames) -> io::Result<Dynamic> {
     Ok(result)
 }
 
-fn filter_unknown(block: &mut modifiers::Modifiers, names: &KeyNames) {
-    block
-        .values
-        .retain(|value| modifiers::registered(value.name.as_bytes(), Some(names)) != Some(false));
+fn verify_values(
+    block: &mut modifiers::Modifiers,
+    names: &KeyNames,
+    unsupported: &mut BTreeSet<String>,
+    candidates: &mut BTreeSet<String>,
+) {
+    block.values.retain(|value| match modifiers::registered(value.name.as_bytes(), Some(names)) {
+        Some(true) => true,
+        None if constant(value.text.as_bytes()) => {
+            candidates.insert(value.key.clone());
+            true
+        }
+        _ => {
+            unsupported.insert(value.key.as_bytes().escape_ascii().to_string());
+            false
+        }
+    });
     for child in &mut block.children {
-        filter_unknown(child, names);
+        verify_values(child, names, unsupported, candidates);
     }
 }
 

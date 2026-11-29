@@ -794,10 +794,17 @@ fn group_identity_follows_the_typed_tables() {
             C = { type = codename unique = { "Code" } }
             L = { type = ship type = army unique = { "Last" } }"#,
     );
+    std::fs::write(
+        stack.base().join("common/units/names_divisions/bytes.txt"),
+        b"\"Name_\xff\"={type=railway_gun}",
+    ).unwrap();
     let (mut names, notes) = read::<crate::Diagnostic>(&stack.layers(&[])).unwrap();
     assert_eq!(
         notes,
-        [(crate::DiagnosticKind::Refused, "Name group r: railway_gun name groups are unsupported".into())],
+        [
+            (crate::DiagnosticKind::Refused, "Name group Name_\\xff: railway_gun name groups are unsupported".into()),
+            (crate::DiagnosticKind::Refused, "Name group R: railway_gun name groups are unsupported".into()),
+        ],
     );
     for (group, order, expected) in [
         ("g", 0, Ok("Army".to_owned())),
@@ -809,8 +816,8 @@ fn group_identity_follows_the_typed_tables() {
     ] {
         assert_eq!(names.resolve(group, order, false), expected, "{group}");
     }
-    for refused in [names.resolve("R", 0, false), names.resolve_any("r", 1, true)] {
-        assert!(refused.unwrap_err().to_string().contains("railway_gun"));
+    for refused in [names.resolve(b"name_\xff", 0, false), names.resolve_any(b"name_\xff", 1, true)] {
+        assert_eq!(refused.unwrap_err().to_string(), "Name group name_\\xff: railway_gun name groups are unsupported");
     }
     assert_eq!(names.resolve_any("missing", 1, true), Err(Unresolved::GroupAbsent));
     names.applied(br#"R = { unique = { "Army R" } }"#).unwrap();
