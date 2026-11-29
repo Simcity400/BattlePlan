@@ -12,6 +12,7 @@ import type { EngineFrame, FrameEngine } from '../../engine/frame';
 import type { FamilyPlanContext } from '../../families/contract';
 import type { CountryGroupReply } from '../../generated/dashboard';
 import { measureWith, PerfRecorder } from '../../shell/perf.ts';
+import { createActivityPicture } from './activityPicture.ts';
 import EventFeedActivityStrip from './EventFeedActivityStrip';
 import { eventFeedDeclaration } from './eventFeedProjection';
 import EventFeed from './index';
@@ -174,8 +175,8 @@ async function run(selection: CountrySelection, integrated: boolean, hours = 0, 
         const query = (request.params as { query?: Record<string, unknown> } | undefined)?.query;
         return request.product === 'follow' && query?.panel === 'event-feed-activity' ? [query] : [];
       }),
-      bins: container.querySelectorAll('.efs-bars > span').length,
-      segments: container.querySelectorAll('.efs-seg.is-politics').length,
+      bins: container.querySelectorAll('.efs-bars > span:not([hidden])').length,
+      segments: container.querySelectorAll('.efs-bars > :not([hidden]) > .efs-seg.is-politics:not([hidden])').length,
       tails: asked.filter(request => request.product === 'event-feed-tail').map(request => request.params),
       groups: asked.filter(request => request.product === 'country-groups').length,
       strip: container.querySelector('.efs-strip')?.textContent,
@@ -190,4 +191,31 @@ async function run(selection: CountrySelection, integrated: boolean, hours = 0, 
   }
 }
 
-Object.assign(window, { activityStripFixture: { run } });
+function repaintActivity() {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const paint = createActivityPicture(host);
+  const base = { key: '', scopeKey: '', firstHour: 96, boundFirstHour: 96, lastHour: 143, binHours: 24, binCount: 2,
+    beforeByCategory: {}, missing: [] };
+  try {
+    paint({ ...base, series: [{ category: 'politics', counts: [3, 0] }, { category: 'diplomacy', counts: [2, 1] }] });
+    const segment = host.querySelector('.efs-seg.is-diplomacy')!;
+    const bars = host.querySelector('.efs-bars')!;
+    const visible = () => [...bars.querySelectorAll('span, i')].filter(node => node.getClientRects().length > 0)
+      .map(node => node.className);
+    const original = visible();
+    const observer = new MutationObserver(() => {});
+    observer.observe(host, { childList: true, subtree: true });
+    paint({ ...base, lastHour: 119, binCount: 1, series: [{ category: 'politics', counts: [3] }] });
+    const sparse = visible();
+    paint({ ...base, series: [{ category: 'politics', counts: [3, 0] }, { category: 'diplomacy', counts: [2, 1] }] });
+    const sameSegment = segment === host.querySelector('.efs-seg.is-diplomacy');
+    const mutations = observer.takeRecords().length;
+    observer.disconnect();
+    return { mutations, sameSegment, sparse, original, refilled: visible() };
+  } finally {
+    host.remove();
+  }
+}
+
+Object.assign(window, { activityStripFixture: { run, repaintActivity } });
