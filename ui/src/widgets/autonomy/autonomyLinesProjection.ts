@@ -29,6 +29,7 @@ import {
   countrySeriesLooks,
   missingSpansOf,
 } from '../../families/time-chart/seriesHelpers.ts';
+import { chartWindow, lineChartSettings } from '../../families/time-chart/settings.ts';
 import { formatScalar, notRecordedLabel } from '../../families/valueFormat.ts';
 import type { AutonomyLevelsReply, AutonomyLinesTileFamily, AutonomySubject } from '../../generated/dashboard';
 import {
@@ -47,6 +48,7 @@ export interface AutonomyLinesOptions {
   readonly filterAll: boolean;
   readonly bySubject: boolean;
   readonly grow: boolean;
+  readonly windowHours?: number | null;
   readonly holders: Readonly<Record<string, readonly HolderRun[]>> | null;
   readonly extent: readonly [number, number];
   readonly gaps: readonly ChartGap[];
@@ -194,9 +196,9 @@ export const autonomyLinesProjection: TimeChartProjection<AutonomyLinesOptions> 
       decimals: 0,
       fixed: [0, 100] as readonly [number, number],
     };
-    const view = options.grow
+    const view = chartWindow(options, hour, options.extent[0]) ?? (options.grow
       ? { x: [options.extent[0], Math.max(options.extent[0] + 1, hour)] as readonly [number, number] }
-      : undefined;
+      : undefined);
     const gaps = options.gaps.length > 0 ? options.gaps : undefined;
 
     const refused = readView.refused('head') ?? readView.refused('main');
@@ -484,6 +486,7 @@ export const autonomyLinesDeclaration: TimeChartWidgetDeclaration<AutonomyLinesO
     filterAll: ctx.countries.all,
     bySubject: ctx.options.countriesAre === 'subjects',
     grow: ctx.options.grow === true,
+    windowHours: lineChartSettings(ctx.options, ctx.following).windowHours,
     holders: ctx.countries.holders,
     extent,
     gaps: branchGapsOf(ctx.branch),

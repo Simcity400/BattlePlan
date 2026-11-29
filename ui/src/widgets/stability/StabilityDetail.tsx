@@ -53,7 +53,7 @@ function pickFromAction(subject: string, actionHour: number, tags: readonly stri
 export default function StabilityDetail(props: FamilyViewProps & {
   readonly chart?: (onActivate: (subject: string, hour: number) => void) => ReactNode;
 }) {
-  const { widget, runtime, active, options, chart } = props;
+  const { widget, runtime, active, options, chart, drillWindowHours = lineChartSettings(props.options, true).windowHours } = props;
   const [heldEdges, holdEdges] = useHeldEdges();
   const drillNeeds = useMemo(() => ({ ...HOLDERS, changes: heldEdges }), [heldEdges]);
   const drillControl = useDrill(runtime, useRegion(widget), null, undefined, undefined, drillNeeds);
@@ -97,7 +97,7 @@ export default function StabilityDetail(props: FamilyViewProps & {
   const drillFollows = drillOpen && drill.follow;
   const drillExtent: [number, number] = drillFollows || (drillAt !== null && (drillAt < extent[0] || drillAt > extent[1])) ? branchExtent : extent;
   const playhead = track ? pausedChartCutoff(track, parentPlayhead, drillAt, drillExtent) : null;
-  const windowHours = lineChartSettings(options, drillFollows).windowHours;
+  const windowHours = drillFollows ? drillWindowHours : null;
   const shownTag = actorSpans && drillAt !== null ? countryDrillTagAt(actorSpans, Math.floor(drillAt)) : null;
   const drillOwner = useMemo(() => selectedCountry && actorSpans ? { key: countryKey(selectedCountry.slot), spans: drillCountryCoverage(actorSpans) } : null,
     [selectedCountry, actorSpans]);

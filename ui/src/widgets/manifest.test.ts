@@ -462,6 +462,31 @@ test('a preset is materialised once through the mapping of the view it opens, an
   assert.equal(viewSlotProps('army-size', { widget: { kind: 'army-size', options: race } as unknown as WidgetSpec }).options.countFor, 'host');
 });
 
+test('fuel and stability drill-downs use saved playback windows and their previous defaults', () => {
+  for (const [kind, view, days] of [['fuel-branches', 'time', 14], ['stability', DEFAULT_VIEW, 21]] as const) {
+    const selected: WidgetOptions = view === DEFAULT_VIEW ? {} : { view };
+    const fields = familyViewOptionFields(kind, view);
+    const playbackKey = fields.find(field => field.key === 'playback')?.storeAs ?? 'playback';
+    const windowKey = fields.find(field => field.key === 'windowDays')?.storeAs ?? 'windowDays';
+    const props = (options: WidgetOptions) => viewSlotProps(kind, { widget: { kind, options } as WidgetSpec });
+    const defaults = props(selected);
+    assert.equal(defaults.options.windowDays, days);
+    assert.equal(defaults.drillWindowHours, null);
+    const windowMode = { ...selected, [playbackKey]: 'window' };
+    assert.equal(props(windowMode).drillWindowHours, 365 * 24);
+    assert.equal(props({ ...windowMode, [windowKey]: 42 }).drillWindowHours, 42 * 24);
+    const edited = setOption(resolveWidgetScopedOptions(kind, selected), selected, 'windowDays', 42)!;
+    assert.equal(edited[playbackKey], 'window');
+    assert.equal(props(edited).drillWindowHours, 42 * 24);
+    const returnedToDefault = setOption(fields, edited, 'windowDays', days)!;
+    assert.equal(props(returnedToDefault).drillWindowHours, days * 24);
+    const growing = setOption(fields, edited, 'playback', 'draw-in')!;
+    assert.equal(props(growing).drillWindowHours, null);
+    const backToWindow = setOption(fields, growing, 'playback', 'window')!;
+    assert.equal(props(backToWindow).drillWindowHours, 42 * 24);
+  }
+});
+
 test('every catalogue preset opens another manifest view or sets only what the view it opens declares (R24)', () => {
   const same: string[] = [];
   for (const meta of widgetMetas as readonly WidgetMeta[]) {

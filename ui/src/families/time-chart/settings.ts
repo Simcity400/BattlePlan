@@ -14,7 +14,7 @@ const finite = (value: OptionValue | undefined): number | null => (typeof value 
 export function lineChartSettings(options: Readonly<Record<string, OptionValue>>, following: boolean): LineChartSettings {
   const days = finite(options.windowDays);
   return {
-    windowHours: following && options.playback === 'window' ? Math.max(1, Math.round((days ?? 365) * 24)) : null,
+    windowHours: following && options.grow !== true && options.playback === 'window' ? Math.max(1, Math.round((days ?? 365) * 24)) : null,
     yMin: finite(options.yMin),
     yMax: finite(options.yMax),
     log: options.log === true,
@@ -23,8 +23,8 @@ export function lineChartSettings(options: Readonly<Record<string, OptionValue>>
 
 export const DEFAULT_LINE_SETTINGS: LineChartSettings = { windowHours: null, yMin: null, yMax: null, log: false };
 
-export function chartWindow(settings: LineChartSettings, hour: number, extentStart: number): TimeChartModel['view'] {
-  return settings.windowHours === null ? undefined : { x: [Math.max(extentStart, hour - settings.windowHours), hour] };
+export function chartWindow({ windowHours }: { readonly windowHours?: number | null }, hour: number, extentStart: number): TimeChartModel['view'] {
+  return windowHours == null ? undefined : { x: [Math.max(extentStart, hour - windowHours), hour] };
 }
 
 export function chartAxis(settings: LineChartSettings): Pick<ChartYAxisSpec, 'min' | 'max' | 'log'> {

@@ -18,6 +18,7 @@ import {
   type HeadReading,
   type KnownHeadReading,
 } from '../../families/time-chart/seriesHelpers.ts';
+import { chartWindow, lineChartSettings } from '../../families/time-chart/settings.ts';
 import { formatRational, formatScalar } from '../../families/valueFormat.ts';
 
 export const EXPERIENCE_SCALE = 1 / 32_768;
@@ -31,6 +32,7 @@ export const EXPERIENCE_BRANCHES: readonly { readonly id: 'army' | 'navy' | 'air
 
 export interface ExperienceOptions {
   readonly tag: string | null;
+  readonly windowHours?: number | null;
   readonly extent: readonly [number, number];
   readonly gaps: readonly ChartGap[];
   readonly surface: string;
@@ -56,6 +58,7 @@ export const experienceProjection: TimeChartProjection<ExperienceOptions> = regi
   measureTitle: 'Experience',
   project(readView: BoundedReadView, options: ExperienceOptions) {
     const hour = readView.hour;
+    const view = chartWindow(options, hour, options.extent[0]);
     const tag = options.tag;
     const headHolder = tag ? countryLineHolder(readView, tag) : null;
     const readings: [string, HeadReading | null][] = [];
@@ -94,6 +97,7 @@ export const experienceProjection: TimeChartProjection<ExperienceOptions> = regi
       mode: 'lines',
       hour,
       extent: options.extent,
+      ...(view ? { view } : {}),
       yAxis: { format: 'number', decimals: 2 },
       series,
       gaps: options.gaps.length > 0 ? options.gaps : undefined,
@@ -149,6 +153,10 @@ export const experienceDeclaration: TimeChartWidgetDeclaration<ExperienceOptions
   },
   projection: experienceProjection,
   projectionOptions(ctx, { extent, surface }) {
-    return { tag: ctx.countries.tags[0] ?? null, extent, gaps: branchGapsOf(ctx.branch), surface };
+    return {
+      tag: ctx.countries.tags[0] ?? null,
+      windowHours: lineChartSettings(ctx.options, ctx.following).windowHours,
+      extent, gaps: branchGapsOf(ctx.branch), surface,
+    };
   },
 };

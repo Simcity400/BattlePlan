@@ -122,6 +122,7 @@ export interface WidgetSubjectMenuProps {
 export type FamilyViewProps = Omit<WidgetProps, 'widget' | 'options'> & {
   readonly widget: RenderedWidget;
   readonly options: ResolvedViewOptions;
+  readonly drillWindowHours?: number | null;
 };
 
 export type FamilyViewCountryChipProps = Omit<WidgetCountryChipProps, 'widget'> & {

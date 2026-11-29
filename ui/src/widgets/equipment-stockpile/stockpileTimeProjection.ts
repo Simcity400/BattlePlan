@@ -9,6 +9,7 @@ import { registerFamilyProjection } from '../../families/registry.ts';
 import type { TimeChartProjection, TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
 import type { ChartGap, ChartHoverDetail, ChartLegendEntry, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
 import { lineHeadProof, branchGapsOf, countryLineHolder, missingSpansOf, withinMapOf } from '../../families/time-chart/seriesHelpers.ts';
+import { chartWindow, lineChartSettings } from '../../families/time-chart/settings.ts';
 import { formatCompactScalar, formatDateOnly, formatScalar } from '../../families/valueFormat.ts';
 import type { StockpileLineAt, StockpileLinesReply, StockpileTileFamily } from '../../generated/dashboard';
 
@@ -23,6 +24,7 @@ interface StockpileTimeOptions {
   readonly chosen: readonly string[] | null;
   readonly measure: Measure;
   readonly endLabels: boolean;
+  readonly windowHours: number | null;
   readonly yMin: number | null;
   readonly yMax: number | null;
   readonly log: boolean;
@@ -91,6 +93,7 @@ export const stockpileTimeProjection: TimeChartProjection<StockpileTimeOptions> 
   measureTitle: 'Equipment stockpile',
   project(readView: BoundedReadView, options: StockpileTimeOptions) {
     const hour = readView.hour;
+    const view = chartWindow(options, hour, options.extent[0]);
     const head = readView.panel<StockpileLinesHead>('lines');
     const top = options.chosen ? null : head?.top;
     const refused = options.chosen ? null : readView.refused('lines') ?? top?.refused ?? null;
@@ -131,6 +134,7 @@ export const stockpileTimeProjection: TimeChartProjection<StockpileTimeOptions> 
       mode: 'lines',
       hour,
       extent: options.extent,
+      ...(view ? { view } : {}),
       yAxis: { format: options.measure === 'share' ? 'percent' : 'compact', min: options.yMin, max: options.yMax, log: options.log },
       series,
       ...(top || refused ? { followedTileRanks: { lines: { tags: refused ? [] : top?.keys ?? [], refused } } } : {}),
@@ -224,6 +228,7 @@ export const stockpileTimeDeclaration: TimeChartWidgetDeclaration<StockpileTimeO
       chosen: chosenTypes(ctx.options),
       measure: ctx.options.measure === 'share' ? 'share' : 'stock',
       endLabels: ctx.options.endLabels !== false,
+      windowHours: lineChartSettings(ctx.options, ctx.following).windowHours,
       yMin: numberOption(ctx.options.yMin),
       yMax: numberOption(ctx.options.yMax),
       log: ctx.options.log === true,

@@ -9,6 +9,7 @@ export type OptionSection = 'countries' | 'time' | 'options' | 'axes' | 'interac
 interface FieldBase {
   key: string;
   storeAs?: string;
+  saveWith?: string;
   section: OptionSection;
   label: string;
   hint?: string;
@@ -124,8 +125,13 @@ export function setOption(fields: readonly OptionField[] = [], stored: WidgetOpt
   if (!field || !validOption(field, value)) return null;
   const at = field.storeAs ?? key;
   const next: Record<string, OptionValue> = { ...stored };
-  if (value === field.default) delete next[at];
+  const companion = field.saveWith === undefined ? undefined : fields.find(item => item.key === field.saveWith);
+  if (value === field.default && !companion) delete next[at];
   else next[at] = value;
+  if (companion) {
+    const companionKey = companion.storeAs ?? companion.key;
+    if (!validOption(companion, next[companionKey])) next[companionKey] = companion.default;
+  }
   return next;
 }
 
