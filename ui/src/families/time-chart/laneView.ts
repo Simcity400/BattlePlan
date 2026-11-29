@@ -234,9 +234,9 @@ export const timeChartLane: LaneFamily<TimeChartBinding, TimeChartModel, ChartLa
       { cacheBackdrop: !playing, playback: frame.moving, recordedGeometry });
     return false;
   },
-  hit(frame, point) {
+  hit(frame: ChartFrame, point) {
     const shown = shownOf(frame);
-    return shown ? hitTestTimeChart(frame.layout.model, shown, point) : null;
+    return shown ? hitTestTimeChart(frame.layout.model, shown, point, frame.moving) : null;
   },
   tooltip(frame, key, focus) {
     const shown = focus ? frame.layout.base : shownOf(frame);

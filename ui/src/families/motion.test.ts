@@ -41,6 +41,7 @@ import { drawTimeChart } from './time-chart/painter.ts';
 import { DEFAULT_POWER_SETTINGS } from './time-chart/settings.ts';
 import type { ChartMonthSlot, TimeChartModel, TimeChartSeriesModel } from './time-chart/model.ts';
 import type { Run } from '../charts/series.ts';
+import { lineHeadProof } from './time-chart/seriesHelpers.ts';
 import { chartMotionForms, motionChart, motionLine, playbackLineFrame, shapeMotionChart } from './time-chart/playback.fixture.ts';
 import { appendedLineValue, playbackLineFrame as sampleLinePlayback, prepareLinePlayback } from './time-chart/playback.ts';
 import { knownValue, notRecorded } from './value.ts';
@@ -4938,6 +4939,82 @@ describe('bounded line playback', () => {
     }
   });
 
+  it('keeps a head-only faction dot in the moving crosshair until its reading is missing or replaced', () => {
+    const faction = (hour: number, value: number | null): TimeChartSeriesModel => ({
+      id: 'F', key: 'F', name: 'Faction', color: '#cc5533', role: 'primary', step: true,
+      headValue: value, headHour: hour, headProof: lineHeadProof(hour, value), endLabel: null,
+    });
+    const dots = (model: TimeChartModel, when: ReturnType<typeof layout>, key: string, playback?: NonNullable<ReturnType<typeof playbackLineFrame>>) => {
+      const canvas = makeRecordingCanvas();
+      drawTimeChart(canvas.canvas.getContext('2d')!, model, when, TEST_THEME, key, 1, null, undefined, { playback });
+      const ops = (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps;
+      return ops.flatMap((op, i) => op.op === 'arc'
+        ? [[Number(op.args[0]), Number(op.args[1]), ops.slice(i).find(later => later.op === 'fill')?.fillStyle] as const] : []);
+    };
+    const first = motionChart(100, [faction(100, 50), motionLine(runs, 1), faction(100, 30)], 10);
+    const next = motionChart(101, [faction(101, 55), motionLine(runs), faction(101, 30)], 10);
+    const base = layout(first);
+    const colours = dots(first, base, 'plot:100').map(([, , colour]) => colour);
+    for (const fraction of [.25, .5, .75]) {
+      const moving = playbackLineFrame(first, next, base, fraction)!;
+      const shown = dots(first, moving.layout, 'plot:100', moving);
+      assert.ok(shown.some(([x, y]) => Math.abs(x - moving.layout.toX(100)) < 1e-9 && Math.abs(y - base.toY(50)) < 1e-9), `fraction ${fraction}`);
+      assert.deepEqual(shown.map(([, , colour]) => colour), colours, 'crosshair dots keep the series order');
+    }
+    const missing = motionChart(100, [faction(100, null), motionLine(runs, 1), faction(100, 30)], 10);
+    const unread = playbackLineFrame(missing, next, layout(missing), .5)!;
+    assert.ok(dots(missing, unread.layout, 'plot:100', unread).every(([, y]) => Math.abs(y - base.toY(50)) > 1e-9));
+    const replaced = layout(next);
+    assert.ok(dots(next, replaced, 'plot:100').every(([, y]) => Math.abs(y - replaced.toY(50)) > 1e-9 && Math.abs(y - replaced.toY(55)) > 1e-9));
+  });
+
+  it('takes the painted hit across a moving boundary for the same recorded reading and holds it for another', async () => {
+    const kind = 'worker-moving-marker-hover';
+    const history = [{ firstHour: 0, lastHour: 100, value: 30 }, { firstHour: 101, lastHour: 101, value: 80 }, { firstHour: 102, lastHour: 102, value: 50 }];
+    registerFamilyProjection({
+      kind, family: 'time-chart', playback: () => true,
+      project: view => ({ ...motionChart(view.hour, [motionLine(history, view.hour - 99)], 10), markers: [{ id: 'm', hour: 95, title: 'Marker' }] }),
+    }, 'main');
+    type Shown = { readonly layout: { readonly base: ReturnType<typeof layout> }; readonly moving?: NonNullable<ReturnType<typeof playbackLineFrame>> };
+    let shown: Shown | null = null;
+    const chart: typeof timeChartLane = {
+      ...timeChartLane,
+      paint(ctx, frame) {
+        shown = frame as unknown as Shown;
+        return timeChartLane.paint(ctx, frame);
+      },
+    };
+    await withLane(async f => {
+      f.mountLine(kind, 1);
+      for (const hour of [100, 101, 102]) f.record(hour, { value: hour });
+      f.clock(100, 1);
+      await f.request(100, 1);
+      const first = f.presented.at(-1)!.entries[0]!;
+      await f.request(100, 1, 1, true);
+      f.tick(0);
+      await f.drain();
+      const at = async (position: number) => {
+        f.clock(position, 1);
+        f.tick(0);
+        await f.drain();
+        f.tick(0);
+        const frame = shown as Shown | null;
+        assert.ok(frame?.moving, `a fractional frame at ${position}`);
+        return { recorded: frame.layout.base.markers[0]!.x, painted: frame.moving.layout.markers[0]!.x, y: frame.layout.base.baseY + 1 };
+      };
+      const crossing = await at(100.5);
+      assert.ok(Math.abs(crossing.recorded - crossing.painted) > 11);
+      f.lane.pointer(1, 0, [crossing.painted, crossing.y], first.id);
+      assert.equal(f.hits.at(-1), 'marker:0@95');
+      f.lane.pointer(1, 0, [crossing.recorded, crossing.y], first.id);
+      assert.match(String(f.hits.at(-1)), /^plot:/);
+
+      const later = await at(101.5);
+      f.lane.pointer(1, 0, [later.painted, later.y], first.id);
+      assert.equal(f.hits.at(-1), null);
+    }, Infinity, false, (wake, options) => createLaneView(chart, wake, options));
+  });
+
   it('holds an otherwise joined append without positive head proof', () => {
     const first = motionLine(runs, 1);
     const next = { ...motionLine(runs), headProof: undefined };
@@ -5036,6 +5113,7 @@ describe('bounded line playback', () => {
     const tooltip = deriveTimeChartTooltip(first, moving.layout, key);
     assert.equal(tooltip?.hour, 201);
     assert.deepEqual(tooltip?.payload?.items?.filter(item => item.strong).map(item => item.label), ['Second']);
+    assert.equal(hitTestTimeChart(first, moving.layout, [x, base.baseY + 1], moving), null, 'a replaced group representative holds without a hit');
     const canvas = makeRecordingCanvas();
     drawTimeChart(canvas.canvas.getContext('2d')!, first, moving.layout, TEST_THEME, key, 2, null, undefined, { playback: moving });
     const ops = (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps;

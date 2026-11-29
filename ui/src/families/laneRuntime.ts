@@ -1265,7 +1265,6 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           }
           const repaintUntil = layoutTracksPlayback && typeof painted === 'object' && typeof painted.next === 'number' ? painted.next : undefined;
           return { kind: moving ? 'interpolated' : 'exact', hit: point => family.hit(shown, point), from: exact.from, until: exact.until,
-            ...(shown.hitFollowsPaint ? { hitFollowsPaint: true as const } : {}),
             ...(!repaint ? { repainted: false } as const : {}),
             ...(repaintUntil !== undefined ? { repaintUntil } : {}) };
         };
