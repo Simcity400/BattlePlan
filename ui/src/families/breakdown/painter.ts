@@ -184,7 +184,7 @@ function drawPartsView(ctx: Canvas2D, input: BreakdownPaintInput, layout: PartsV
   const resolvedNames = resolveSiblingNames(ctx, visibleEntries);
 
   for (let at = firstRowFrom(layout.rows, scrollTop - 2); at < layout.rows.length; at++) {
-    const row = layout.rows[at]!;
+    const row = layout.paintedRows?.get(at) ?? layout.rows[at]!;
     const sy = viewTop + row.y - scrollTop;
     if (sy > layout.height + 2) break;
     const cy = sy + row.height / 2;
@@ -260,7 +260,7 @@ function drawPartsView(ctx: Canvas2D, input: BreakdownPaintInput, layout: PartsV
               ctx.fillStyle = seg.ink;
               ctx.textAlign = 'left';
               ctx.textBaseline = 'middle';
-              ctx.fillText(seg.inlineLabel, seg.x + 5, cy);
+              ctx.fillText(seg.inlineLabel, (seg.labelX ?? seg.x) + 5, cy);
               ctx.restore();
             }
           }
@@ -677,52 +677,19 @@ function drawMosaicTile(
   }
   ctx.restore();
 
-  if (tile.isGroup) {
-    const headerCy = tile.y + tile.headerHeight / 2;
+  if (tile.labels.length) {
     ctx.save();
-    ctx.textBaseline = 'middle';
-    let rightLimit = tile.x + tile.width - 6;
-    if (tile.headerRight) {
-      ctx.font = `400 10.5px ${theme.font}`;
-      ctx.fillStyle = tile.ink;
-      ctx.globalAlpha = 0.85;
-      ctx.textAlign = 'right';
-      const rw = textWidth(ctx, tile.headerRight);
-      ctx.fillText(tile.headerRight, rightLimit, headerCy);
-      rightLimit -= rw + 8;
-    }
-    ctx.globalAlpha = 1;
-    ctx.font = `600 11.5px ${theme.font}`;
     ctx.fillStyle = tile.ink;
-    ctx.textAlign = 'left';
-    ctx.fillText(fitText(ctx, tile.part.name, Math.max(12, rightLimit - (tile.x + 6))), tile.x + 6, headerCy);
-    ctx.restore();
-
-    for (const child of tile.children) {
-      drawMosaicTile(ctx, child, theme, inspectedKey, focusedKey, 2);
+    ctx.textBaseline = 'middle';
+    for (const label of tile.labels) {
+      ctx.font = label.font;
+      ctx.globalAlpha = label.alpha;
+      ctx.textAlign = label.align;
+      ctx.fillText(label.text, label.x, label.y);
     }
-    return;
+    ctx.restore();
   }
-
-  if (tile.labelMode === 'none') return;
-  const pad = 6;
-  const maxW = Math.max(8, tile.width - pad * 2);
-  ctx.save();
-  ctx.fillStyle = tile.ink;
-  ctx.textBaseline = 'middle';
-  if (tile.labelMode === 'full') {
-    ctx.textAlign = 'left';
-    ctx.font = `600 11.5px ${theme.font}`;
-    ctx.fillText(fitText(ctx, tile.part.name, maxW), tile.x + pad, tile.y + 13);
-    ctx.globalAlpha = 0.85;
-    ctx.font = `400 10.5px ${theme.font}`;
-    ctx.fillText(fitText(ctx, tile.valueLine, maxW), tile.x + pad, tile.y + 28);
-  } else {
-    ctx.textAlign = 'center';
-    ctx.font = `600 11px ${theme.font}`;
-    ctx.fillText(fitText(ctx, tile.part.name, maxW), tile.x + tile.width / 2, tile.y + tile.height / 2);
-  }
-  ctx.restore();
+  for (const child of tile.children) drawMosaicTile(ctx, child, theme, inspectedKey, focusedKey, 2);
 }
 
 function drawMosaicView(ctx: Canvas2D, input: BreakdownPaintInput, layout: MosaicViewLayout): void {

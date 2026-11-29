@@ -24,4 +24,6 @@ Timelines use the same playback clock and proof to interpolate the painted playh
 
 Meters interpolate the painted fill edges and matching threshold positions between successive proven readings. The recorded row positions, text, tick styles and track stay in place. A missing value or assignment identity, sign change, changed membership, order, label or style, or a shape that would cross into the recorded readout holds that row. A refusal, seek or proof gap cuts to the recorded picture. With no proven successor the meter holds, and pausing paints the recorded hour. Video exports draw meter shapes at recorded hours.
 
+Breakdowns interpolate the painted bar and segment bounds, ring angles and mosaic rectangles between successive proven hours. The labels, amounts, percentages and tooltips use the current recorded reading. Changes in part membership, parentage, order, country holder, reporting period or mosaic packing cut at their recorded hour. Shapes hold if motion would cross a recorded label or if an amount they depend on is missing or partial, including all bars when a root amount can change their common scale. A negative Parts reading holds across a sign change. A gap or expired Equipment losses coverage holds the recorded picture. The paused view uses the original geometry.
+
 [Axis values](../../ui/src/charts/valueAxis.ts)

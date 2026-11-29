@@ -1,4 +1,4 @@
-import { canvasMeasureText } from '../../charts/textWidth.ts';
+import { canvasMeasureText, textWidthRevision } from '../../charts/textWidth.ts';
 import { collectArtUrls, type ArtUrlInput } from '../art/provider.ts';
 import type { FamilyNavTuple } from '../host/keyboard.ts';
 import type { LaneBinding, LaneFamily } from '../laneRuntime.ts';
@@ -10,6 +10,7 @@ import {
   type ResolvedBreakdownLevel,
 } from './model.ts';
 import { firstRowFrom, hitTestBreakdown, layoutBreakdown, type BreakdownLayout } from './layout.ts';
+import { moveBreakdown } from './motion.ts';
 import { drawBreakdown } from './painter.ts';
 import { deriveBreakdownAudit, deriveBreakdownMirror, deriveBreakdownNav } from './structure.ts';
 
@@ -18,6 +19,7 @@ export interface FamilyBreakdownBinding<TOptions extends BreakdownViewOptions = 
   readonly width: number;
   readonly height: number;
   readonly expanded: Readonly<Record<string, boolean>>;
+  readonly reducedMotion?: boolean;
 }
 
 interface BreakdownFrameLayout {
@@ -28,6 +30,7 @@ interface BreakdownFrameLayout {
 }
 
 const drawnArt = new WeakMap<BreakdownFrameLayout, { readonly scrollTop: number; readonly urls: readonly string[] }>();
+const readingLayouts = new WeakMap<BreakdownModel, { readonly key: readonly unknown[]; readonly frame: BreakdownFrameLayout }>();
 
 function drawnArtOf(frame: BreakdownFrameLayout, scrollTop: number): readonly string[] {
   const held = drawnArt.get(frame);
@@ -55,9 +58,24 @@ export const breakdownLane: LaneFamily<FamilyBreakdownBinding, BreakdownModel, B
   family: 'breakdown',
   boundary: () => Infinity,
   redraw: () => Infinity,
+  playback: {
+    layoutAtReadingHour: true,
+    enabled: binding => !binding.reducedMotion && !binding.motion,
+    supports: (_model, form) => form === true,
+    unavailable: model => model.emptyKind === 'unavailable',
+    frame(frame, next, fraction, nextLayout) {
+      if (frame.model === next) return false;
+      const layout = moveBreakdown(frame.model, next, frame.layout.layout, nextLayout().layout, fraction, frame.binding.scrollTop);
+      return layout && { ...frame, layout: { ...frame.layout, layout } };
+    },
+  },
   status: () => 'scene',
   view: ['expanded'],
   layout(model, binding, surface, theme, measure) {
+    const key = [surface.width, surface.height, binding.options.view, binding.options.namesInRing,
+      binding.expanded, theme, binding.revisions?.theme, textWidthRevision()];
+    const cached = readingLayouts.get(model);
+    if (cached?.key.every((value, index) => value === key[index])) return cached.frame;
     const level = breakdownLevel(model);
     const layout = layoutBreakdown({
       view: binding.options.view,
@@ -72,7 +90,9 @@ export const breakdownLane: LaneFamily<FamilyBreakdownBinding, BreakdownModel, B
       measure: canvasMeasureText(measure),
     });
     const nav = deriveBreakdownNav(layout);
-    return { level, layout, contentHeight: layout.contentHeight, nav };
+    const frame = { level, layout, contentHeight: layout.contentHeight, nav };
+    readingLayouts.set(model, { key, frame });
+    return frame;
   },
   paint(ctx, frame) {
     drawBreakdown(ctx, {

@@ -78,6 +78,7 @@ export function breakdownAtHourModel(
     hour,
     rootLabel,
     periodLabel: `${words.since} ${formatDateOnly(reply.from)}`,
+    periodStart: reply.from,
     ...(comparison ? { comparison } : {}),
     total,
     parts,

@@ -27,6 +27,7 @@ function part(wire: WirePart, words: BreakdownWords, parent: string | null): Bre
   const key = parent === null ? wire.key : `${parent}${PATH}${wire.key}`;
   return {
     key,
+    ...(wire.key.startsWith('slot:') ? { holder: null } : {}),
     name: wire.name,
     ...(wire.nameMissing ? { nameMissing: sentence(wire.nameMissing) } : {}),
     ordinal: wire.ordinal,

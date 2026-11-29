@@ -17,6 +17,7 @@ const plural = (count: number, one: string) => `${formatScalar(count, 'integer')
 export const constructionProjection: BreakdownProjection<ConstructionSpendingOptions> = {
   family: 'breakdown',
   kind: 'construction-spending',
+  playback: () => true,
   project(readView: BoundedReadView, options: ConstructionSpendingOptions): BreakdownModel {
     const reply = readView.panel<ConstructionBreakdownReply>('main');
     const model = breakdownAtHourModel(Math.floor(readView.hour), reply, {

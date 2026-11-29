@@ -21,6 +21,7 @@ function enemy(readView: BoundedReadView, part: BreakdownPart, wire: WirePart | 
   const identity = readView.who('country', key, atHour);
   return {
     ...part,
+    holder: identity.countryHolderKey ?? null,
     name: identityNameOr(readView, 'country', key, part.name, atHour),
     flag: identity.tag?.status === 'ready' ? identity.tag.value : part.name,
     flagArt: flagChoiceArt(readView, identity.flagChoice),
@@ -31,6 +32,7 @@ function enemy(readView: BoundedReadView, part: BreakdownPart, wire: WirePart | 
 export const casualtiesBreakdownProjection: BreakdownProjection<CasualtiesBreakdownOptions> = {
   family: 'breakdown',
   kind: 'casualties-breakdown',
+  playback: () => true,
   project(readView: BoundedReadView): BreakdownModel {
     const reply = readView.panel<CasualtyBreakdownReply>('main');
     const model = breakdownAtHourModel(Math.floor(readView.hour), reply, {

@@ -33,6 +33,7 @@ function country(readView: BoundedReadView, part: BreakdownPart): BreakdownPart 
   const identity = readView.who('country', key);
   return {
     ...part,
+    holder: identity.countryHolderKey ?? null,
     name: identityNameOr(readView, 'country', key, part.name),
     flag: identity.tag?.status === 'ready' ? identity.tag.value : part.name,
     flagArt: flagChoiceArt(readView, identity.flagChoice),
@@ -43,6 +44,7 @@ function country(readView: BoundedReadView, part: BreakdownPart): BreakdownPart 
 export const territoryShareProjection: BreakdownProjection<TerritoryShareOptions> = {
   family: 'breakdown',
   kind: 'territory',
+  playback: () => true,
   project(readView: BoundedReadView, options: TerritoryShareOptions): BreakdownModel {
     const reply = readView.panel<TerritoryShareReply>('main');
     const verb = options.rule === 'owned' ? 'Owned' : options.rule === 'occupied' ? 'Occupied' : 'Controlled';
@@ -57,6 +59,7 @@ export const territoryShareProjection: BreakdownProjection<TerritoryShareOptions
       periodLabel: options.rule === 'occupied' ? `Share of all occupied ${UNITS[options.measure]}` : `Share of world ${UNITS[options.measure]}`,
       total,
       parts,
+      ...(reply.warnings.some(warning => /^The top \d+ is not proven:/.test(warning)) ? { unprovenMembership: true } : {}),
       ...(reply.warnings.length ? { warnings: reply.warnings } : {}),
     };
     if (parts.length) return model;

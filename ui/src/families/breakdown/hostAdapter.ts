@@ -31,5 +31,5 @@ export const breakdownHostAdapter: FamilyHostAdapter<BreakdownModel, BreakdownVi
   },
   deriveAuditRows: (model, _hour, context) => deriveBreakdownAudit(model, auditLayout(model, context.viewport.width, context.viewport.height, context.expanded, context.theme)),
   auditOrdered: true,
-  buildBinding: ctx => ({ expanded: ctx.expanded }),
+  buildBinding: ctx => ({ expanded: ctx.expanded, reducedMotion: ctx.reducedMotion }),
 };

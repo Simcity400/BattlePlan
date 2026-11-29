@@ -18,6 +18,7 @@ function projectSpending(kind: string): BreakdownProjection<ProductionSpendingOp
   return {
     family: 'breakdown',
     kind,
+    playback: () => true,
     project(readView: BoundedReadView, options: ProductionSpendingOptions): BreakdownModel {
       const reply = readView.panel<ProductionSpendingReply>('main');
       return breakdownAtHourModel(Math.floor(readView.hour), reply, {

@@ -14,6 +14,7 @@ const validate = validateBreakdownAtHour<BombingDamageBreakdownReply>('bombing d
 export const bombingDamageBreakdownProjection: BreakdownProjection<BombingBreakdownOptions> = {
   family: 'breakdown',
   kind: 'bombing-damage-breakdown',
+  playback: () => true,
   project(readView: BoundedReadView, options: BombingBreakdownOptions): BreakdownModel {
     const reply = readView.panel<BombingDamageBreakdownReply>('main');
     const dealt = (reply?.direction ?? options.direction) === 'dealt';
