@@ -1069,9 +1069,13 @@ mod tests {
         let span = production_spending::Span { run: 0, first: hour, last: hour + 3, id: 9001, breaks: false };
         production_spending::tests::assert_missing_dockyard_prefix(&withheld, span, hour);
 
-        let hour = i32::MAX - 4;
-        assert!(month_start_hour(month_of_hour(hour).unwrap() + 1) > i64::from(i32::MAX));
-        let source = spending_source(spending_bytes(hour, &[Some(100_000), Some(100_000), Some(200_000)], None, None));
+        let run_start = i32::MAX - replay_columnar::envelope::UNIT_ORDINALS as i32;
+        let last_month = month_of_hour(i32::MAX).unwrap();
+        let hour = first_hour_of_month(last_month);
+        assert!(month_start_hour(last_month + 1) > i64::from(i32::MAX));
+        let mut samples = vec![Some(100_000); (hour - run_start) as usize + 2];
+        samples.push(Some(200_000));
+        let source = spending_source(spending_bytes(run_start, &samples, None, None));
         let query = dashboard_base::queries::query(&source, 1).unwrap();
         let recording = query.replay.recording();
         let params = ProductionSpendingMonthsParams { first_hour: hour, last_hour: hour + 1, ..two_months };
