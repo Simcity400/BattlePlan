@@ -297,14 +297,26 @@ function orderedMotion(current: BarsModel, next: BarsModel, indices: readonly nu
   const endPlotWidth = holdPlot ? start.plotWidth : endLayout.plotWidth;
   const plotChanged = start.plotLeft !== endPlotLeft || start.plotWidth !== endPlotWidth || start.scaleMax !== endLayout.scaleMax;
   const rows = new Map<string, EasedExtent>();
+  let orderCompatible = true;
   for (const [i, row] of current.rows.entries()) {
     const end = next.rows[indices[i]!]!;
     if (row.kind === 'section') continue;
-    if (row.kind !== 'data' || end.kind !== 'data' || !sameRowReading(row, end)
+    if (row.kind !== 'data' || end.kind !== 'data'
       || row.numeric == null || end.numeric == null || !knownReading(row.value) || !knownReading(end.value)) return null;
+    const unproved = row.readingKey === null || end.readingKey === null;
+    if (!unproved && !sameRowReading(row, end)) return null;
+    orderCompatible &&= !unproved;
     if (form === 'ordered-segments' && (row.segmentsIncomplete || end.segmentsIncomplete || (row.numeric < 0) !== (end.numeric < 0))) return null;
     if ((row.target && !measuredTarget(row.target)) || (end.target && !measuredTarget(end.target))) return null;
     const from = orderedBarGeometry(start.plotWidth, row.numeric / start.scaleMax, row.target && row.target.numeric / start.scaleMax);
+    if (unproved) {
+      if (plotChanged) {
+        const segmentWidths = row.segments?.length
+          ? splitBarWidths(start.plotLeft, from.fill, row.segments.map(segment => segment.share)) : undefined;
+        rows.set(row.key, () => ({ orderedGeometry: from, segmentWidths }));
+      }
+      continue;
+    }
     const to = orderedBarGeometry(endPlotWidth, end.numeric / endLayout.scaleMax, end.target && end.target.numeric / endLayout.scaleMax);
     const firstSegments = row.segments;
     const lastSegments = end.segments;
@@ -338,7 +350,7 @@ function orderedMotion(current: BarsModel, next: BarsModel, indices: readonly nu
     const pixelsPerUnit = blend(start.plotWidth / start.scaleMax, endPlotWidth / endLayout.scaleMax, fraction);
     return { ...start, plotWidth, plotLeft, plotRight: plotLeft + plotWidth, scaleMax: plotWidth / pixelsPerUnit };
   } : undefined;
-  return { rows, plot };
+  return { rows, plot, orderCompatible };
 }
 
 function shareMotion(frame: BarsFrame, next: BarsModel, indices: readonly number[], endLayout: BarsLayout): BarsMotion | null {
@@ -563,6 +575,7 @@ function barsMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLay
     if (!pair.window || pair.window.scrollTop !== scrollTop) {
       pair.window = { scrollTop, sample: barsPlaybackWindow(layout, end, pair.reorder, scrollTop) };
     }
+    if (!pair.window.sample) return null;
     playbackRows = pair.window.sample(fraction);
   }
   const playbackValues = new Map<string, BarsEasedRow>();

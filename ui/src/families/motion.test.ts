@@ -12,6 +12,7 @@ import { airLossCausesProjection } from '../widgets/air-kills-losses/airKillsLos
 import { airStatisticsProjection } from '../widgets/air-statistics/airStatisticsProjection.ts';
 import { casualtiesButterflyProjection, casualtiesRaceProjection } from '../widgets/casualties/casualtiesProjection.ts';
 import { factionPooledManpowerProjection, factionPooledResourcesProjection } from '../widgets/faction-pooled-strength/factionPooledStrengthProjection.ts';
+import { territoryRaceProjection } from '../widgets/territory/territoryRaceProjection.ts';
 import type { MilitaryAirAtOptions } from '../widgets/bombing-damage/militaryAirAt.ts';
 import { resourceBalanceProjection } from '../widgets/resource-balance/resourceBalanceProjection.ts';
 import type { AirStatisticsReply, FactionPoolsReply, MilitaryAirAtReply, ResourceBalanceReply, SeriesRankReply } from '../generated/dashboard.ts';
@@ -25,8 +26,8 @@ import { normalizeView } from './manifest.ts';
 import { registerFamilyProjection } from './registry.ts';
 import { barsLane, type FamilyBarsBinding } from './bars/laneView.ts';
 import type { BarsModel } from './bars/model.ts';
-import { drawFamilyBars } from './bars/painter.ts';
-import type { PaintedBarsRow } from './bars/playbackRows.ts';
+import { drawFamilyBars, orderedBarGeometry, type BarsEasedRow } from './bars/painter.ts';
+import { barsPlaybackWindow, type PaintedBarsRow } from './bars/playbackRows.ts';
 import { RecordedPath2D } from './time-chart/path2d.fixture.ts';
 import type { TimeChartBinding } from './time-chart/declaration.ts';
 import { timeChartLane } from './time-chart/laneView.ts';
@@ -294,7 +295,7 @@ const SHARE_KIND = `${KIND}-share`;
 const TWO_SIDED_KIND = `${KIND}-two-sided`;
 const BLUE = '#4f86f7';
 const ORANGE = '#e97732';
-type Sample = { value: number | null; key?: string; form?: BarsModel['form']; target?: number | true; zeroTarget?: boolean; segments?: boolean; parts?: readonly (readonly [string, number])[]; shareRows?: readonly { key: string; value: number; parts: readonly (readonly [string, number, string?])[] }[]; segmentsIncomplete?: boolean; scale?: number; whole?: boolean; art?: boolean; renames?: readonly number[]; france?: number; sectionAt?: number; showSectionCount?: boolean; left?: number | null; right?: number | null; splitSides?: boolean; stackedPair?: boolean; pickList?: boolean; color?: string; sideMagnitude?: 'absolute' | 'positive' };
+type Sample = { value: number | null; key?: string; form?: BarsModel['form']; target?: number | true; zeroTarget?: boolean; segments?: boolean; parts?: readonly (readonly [string, number])[]; shareRows?: readonly { key: string; value: number; parts: readonly (readonly [string, number, string?])[] }[]; segmentsIncomplete?: boolean; scale?: number; whole?: boolean; art?: boolean; renames?: readonly number[]; france?: number; sectionAt?: number; showSectionCount?: boolean; left?: number | null; right?: number | null; splitSides?: boolean; stackedPair?: boolean; pickList?: boolean; color?: string; sideMagnitude?: 'absolute' | 'positive'; extraRows?: number };
 
 const testProjection = registerFamilyProjection({
   family: 'bars',
@@ -361,6 +362,9 @@ const testProjection = registerFamilyProjection({
       const france = sample.france;
       rows.push({ kind: 'data', key: 'FRA', label: knownValue('France'), value: { value: knownValue(france) }, numeric: france, color: BLUE });
       if (numeric !== null && france > numeric) rows.reverse();
+    }
+    for (let i = 0; i < (sample?.extraRows ?? 0); i++) {
+      rows.push({ kind: 'data', key: `extra:${i}`, label: knownValue(`Extra ${i}`), value: { value: knownValue(1) }, numeric: 1 });
     }
     if (sample?.sectionAt !== undefined) {
       rows.splice(sample.sectionAt, 0, { kind: 'section', key: 'section', label: 'Countries',
@@ -433,8 +437,21 @@ function fixture(budget: number, table: boolean, chart = timeChartLane) {
   let now = 1000;
   let settleArtwork!: (bitmap: ImageBitmap) => void;
   const artwork = new Promise<ImageBitmap>(resolve => { settleArtwork = resolve; });
+  let offscreenGeometryReads = 0;
+  const instrumentedBars: typeof barsLane = {
+    ...barsLane,
+    layout(...args) {
+      const layout = barsLane.layout(...args);
+      return { ...layout, rowTops: new Proxy(layout.rowTops, {
+        get(rows, key, receiver) {
+          if (key === '20') offscreenGeometryReads++;
+          return Reflect.get(rows, key, receiver);
+        },
+      }) };
+    },
+  };
   const view = table ? createLaneView(tableLane, widget => lane.touch(widget))
-    : createLaneView(barsLane, widget => lane.touch(widget), { fetchBitmap: () => artwork });
+    : createLaneView(instrumentedBars, widget => lane.touch(widget), { fetchBitmap: () => artwork });
   const meters = createLaneView(meterLane, widget => lane.touch(widget));
   const charts = createLaneView(chart, widget => lane.touch(widget), { fetchBitmap: () => artwork });
   const workerView = {
@@ -564,6 +581,7 @@ function fixture(budget: number, table: boolean, chart = timeChartLane) {
     selectionCost: (value: number) => { selectionCost = value; selections = 0; },
     selections: () => selections,
     finishArtwork: () => settleArtwork({ width: 20, height: 13, close() {} } as ImageBitmap),
+    offscreenGeometryReads: () => offscreenGeometryReads,
     ready: (value: boolean) => { ready = value; },
     paintCost: (value: number) => { paintCost = value; },
     siblingCost: (value: number) => { siblingCost = value; },
@@ -1358,38 +1376,87 @@ function barsPlaybackFixture(model: BarsModel, scrollTop = 0) {
     frame, ctx, layoutOf, operations: () => (recorded.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps,
     at(next: BarsModel, fraction: number, form: BarsPlaybackForm = true, layout = layoutOf(next)) {
       return barsLane.playback!.frame(frame, next, fraction, () => layout, form) as
-        | (typeof frame & { playbackRows?: readonly PaintedBarsRow[] })
+        | (typeof frame & { playbackRows?: readonly PaintedBarsRow[]; playbackValues?: ReadonlyMap<string, BarsEasedRow> })
         | false | null;
     },
   };
 }
 
 describe('Ordered bar playback', () => {
-  it('moves the Air statistics region bars while the dated country holder and channel agree', () => {
+  it('holds Air statistics even when both replies know the dated holder but omit the supplying row', () => {
     const panel: AirStatisticsReply = {
       readHour: 100, channels: [{ id: '3', ours: 'Ours', enemy: 'Enemy', divisor: 1 }],
       regions: [{ region: '1', name: 'First', missing: null }, { region: '2', name: 'Second', missing: null }],
       missing: null, theatres: null, theatresMissing: null, warnings: [],
     };
-    const sample = (hour: number, amount: number, replace = false) => airStatisticsProjection.project(createBoundedReadView({
-      hour, panels: new Map([['main', { ...panel, readHour: hour, regions: amount > 100 ? panel.regions.slice().reverse() : panel.regions }]]),
-      identity: flowIdentity({ replace }),
+    const sample = (hour: number, amount: number, warnings: string[] = []) => airStatisticsProjection.project(createBoundedReadView({
+      hour, panels: new Map([['main', { ...panel, warnings, readHour: hour, regions: amount > 100 ? panel.regions.slice().reverse() : panel.regions }]]),
+      identity: flowIdentity(),
       live: new Map([['main', valuesOf(new Map([
         [liveKey('1', 'ours'), amount], [liveKey('1', 'enemy'), 100],
         [liveKey('2', 'ours'), 100], [liveKey('2', 'enemy'), 100],
       ]), 'Not recorded')]]),
     }), { country: countryKey(2), channel: '3', ratio: true });
-    const first = sample(100, 40);
-    const scene = barsPlaybackFixture(first);
-    const moving = scene.at(sample(101, 80), .5, 'two-sided');
-    assert.ok(moving);
-    assert.equal(moving.model, first);
-    assert.equal(scene.at(sample(101, 80, true), .5, 'two-sided'), null);
-    const noRatio = sample(100, 0);
-    const ratioAppears = barsPlaybackFixture(noRatio).at(sample(101, 150), .5, 'two-sided');
+    const first = sample(100, 0);
+    const next = sample(101, 150);
+    assert.equal(barsPlaybackFixture(first).at(next, .5, 'two-sided'), null);
+    const warnings = ['Country links are not recorded'];
+    const fallback = sample(101, 150, warnings);
+    assert.deepEqual(fallback.warnings, warnings);
+    assert.equal(barsPlaybackFixture(first).at(fallback, .5, 'two-sided'), null);
+    const ratioAppears = barsPlaybackFixture({ ...first, readingKey: 'same supplier' }).at({ ...next, readingKey: 'same supplier' }, .5, 'two-sided');
     assert.ok(ratioAppears && ratioAppears.playbackRows);
     const row = ratioAppears.model.rows[0]!;
     assert.equal(row.kind === 'data' && row.readout, undefined);
+  });
+
+  it('keeps named ordered widths moving when an unnamed slot cannot slide', () => {
+    const reading = (hour: number, values: [number, number], reverse = false): BarsModel => {
+      const rows = values.map((numeric, index) => ({
+        kind: 'data' as const, key: String(index), readingKey: index ? null : 'holder',
+        label: index ? notRecorded('Country name unavailable') : knownValue('Known country'),
+        value: { value: knownValue(numeric) }, numeric,
+      }));
+      return { form: 'ordered', hour, scaleMax: hour === 100 ? 200 : 400, rows: reverse ? rows.reverse() : rows };
+    };
+    const start = reading(100, [80, 60]);
+    const scene = barsPlaybackFixture(start);
+    const next = reading(101, [220, 300], true);
+    const end = scene.layoutOf(next);
+    const moving = scene.at(next, .5, true, end);
+    assert.ok(moving);
+    assert.equal(moving.playbackRows, undefined);
+    const layout = scene.frame.layout;
+    const before = orderedBarGeometry(layout.plotWidth, 80 / layout.scaleMax).fill;
+    const after = orderedBarGeometry(end.plotWidth, 220 / end.scaleMax).fill;
+    assert.equal(moving.playbackValues?.get('0')?.orderedGeometry?.fill, before + (after - before) / 2);
+    assert.equal(moving.playbackValues?.get('1')?.orderedGeometry?.fill, orderedBarGeometry(layout.plotWidth, 60 / layout.scaleMax).fill);
+  });
+
+  it('cuts Territory rank playback when a reused slot has a different recorded country ID', () => {
+    const reading = (hour: number, germany: number, countryId: number) => {
+      const counts = hour === 100 ? [[1, germany], [2, 50]] : [[2, 50], [1, germany]];
+      const reply: SeriesRankReply = {
+        branchId: '1', hour, from: hour, until: hour, refused: null, measures: [{ name: 'controlledStates', decimals: 0 }],
+        rows: counts.map(([slot, amount]) => ({
+          country: slot!, slot: slot!, readings: [{
+            country: slot!, hour, drop: null, missing: null,
+            run: { valueRaw: String(amount), firstHour: hour, lastHour: hour, slot: slot!, countryId: slot === 1 ? countryId : 3,
+              startsSegment: false, segmentFirstHour: 100, firstExact: true, lastExact: true },
+          }],
+        })),
+      };
+      return territoryRaceProjection.project(createBoundedReadView({
+        hour, panels: new Map([['main', reply]]), identity: flowIdentity(),
+      }), {
+        mode: 'countries', measure: 'states', rule: 'controlled', measureLabel: 'States', scaleUnit: 'States', group: false,
+        factions: { kind: 'territory', measure: 'controlledStates', measureLabel: 'States', scaleUnit: 'States',
+          aggregated: false, groupLabel: 'Faction', surface: TEST_THEME.surface, top: null },
+      });
+    };
+    const scene = barsPlaybackFixture(reading(100, 80, 2));
+    assert.ok((scene.at(reading(101, 30, 2), .5) || undefined)?.playbackRows);
+    assert.equal(scene.at(reading(101, 30, 4), .5), null);
   });
 
   it('moves both Casualties charts across a proven rank change and holds for a changed or partial reading', () => {
@@ -1449,7 +1516,7 @@ describe('Ordered bar playback', () => {
       const moving = scene.at(sample(101, 80), .5, 'ordered-readout');
       assert.ok(moving, pool);
       assert.equal(moving.model, first);
-      assert.equal(scene.at(sample(101, 80, true), .5, 'ordered-readout'), null, pool);
+      assert.ok(!scene.at(sample(101, 80, true), .5, 'ordered-readout'), pool);
       assert.equal(scene.at(sample(101, 80, false, '8'), .5, 'ordered-readout'), null, pool);
     }
   });
@@ -2488,7 +2555,56 @@ describe('Ordered bar playback', () => {
       assert.equal(stats.paintedRows, expected.length);
     }
     assert.ok(rowReads < 200, `${rowReads} row reads across four paints`);
+    const crossing = (last.rowTops[0]! + last.rowTops.at(-1)!) / 2;
+    for (const scroll of [crossing - last.bodyHeight / 2, crossing - last.bodyHeight]) {
+      const dense = barsPlaybackFixture(first, scroll);
+      const endpoint = dense.layoutOf(next);
+      assert.equal(dense.at(next, .25, true, endpoint), null);
+      rowReads = 0;
+      assert.equal(dense.at(next, .5, true, endpoint), null);
+      assert.equal(dense.at(next, .75, true, endpoint), null);
+      assert.equal(rowReads, 0, 'the crowded crossing cuts once for this pair and viewport');
+    }
   });
+
+  it('excludes edge-only crossings before reading any painted row height', () => {
+    const model: BarsModel = { form: 'ordered', hour: 100, rows: [] };
+    const layout = barsPlaybackFixture(model).frame.layout;
+    let reads = 0;
+    const heights = new Proxy([20, 20], {
+      get(rows, key, receiver) {
+        if (key === '0' || key === '1') reads++;
+        return Reflect.get(rows, key, receiver);
+      },
+    });
+    const start = { ...layout, bodyHeight: 120, rowTops: [100, 140], rowHeights: heights };
+    const window = barsPlaybackWindow(start, start, [1, 0], 0);
+    assert.ok(window);
+    assert.deepEqual(window(.25), [{ index: 0, top: 110 }]);
+    reads = 0;
+    assert.deepEqual(window(.5), []);
+    assert.equal(reads, 0);
+    assert.deepEqual(window(.75), [{ index: 1, top: 110 }]);
+  });
+
+  it('repaints a finished flag during a slide without rebuilding the crossing window', async () => withLane(async f => {
+    f.record(100, { value: 100, france: 50, art: true, extraRows: 24 });
+    f.record(101, { value: 80, france: 120, art: true, extraRows: 24 });
+    await f.request(100);
+    const before = f.offscreenGeometryReads();
+    f.clock(100.25, 1, 1, true);
+    f.tick(0);
+    const warm = f.offscreenGeometryReads();
+    assert.equal(f.served.at(-1)?.changed, 1, JSON.stringify(f.served.at(-1)?.motionDiagnostics));
+    assert.equal(warm - before, 2, 'one window build reads the offscreen row at both endpoints');
+    f.canvas.clearOps();
+    f.finishArtwork();
+    await f.drain();
+    f.clock(100.75, 1);
+    f.tick(0);
+    assert.ok(f.operations().some(op => op.op === 'drawImage'), 'the ready flag is painted during the slide');
+    assert.equal(f.offscreenGeometryReads(), warm);
+  }));
 
   it('fits distinct recorded names when both rows slide in from outside the cold viewport', () => {
     const keys = Array.from({ length: 32 }, (_, index) => String(index));

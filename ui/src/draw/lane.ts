@@ -205,6 +205,7 @@ export type PlaybackPaint = (
   now?: number,
   speed?: number,
   dirty?: boolean,
+  startPosition?: number,
 ) => PlaybackDraw | 'empty' | 'release';
 
 export interface PlaybackRenderer {
@@ -2280,10 +2281,11 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     position: number, diagnostic?: MotionSampleDiagnostic) {
     const held = widget.playback!;
     const previous = held.painted;
+    const startPosition = this.playbackClock?.startPosition;
     if (current && next) held.renderer.prepare?.(current, next);
     const drawn = current && current.pictures.every(picture => stopOf(picture) === null)
       ? held.renderer.paint(current, next, position, target.shared, widget.inspect, diagnostic, this.time(), this.playbackClock?.speed,
-        this.isDirectSlotDirty(widget.id))
+        this.isDirectSlotDirty(widget.id), startPosition === undefined ? undefined : startPosition + widget.binding.offset)
       : 'empty';
     held.painted = typeof drawn === 'object' && current ? { draw: drawn, pictures: current.pictures } : undefined;
     if (drawn === 'empty') {

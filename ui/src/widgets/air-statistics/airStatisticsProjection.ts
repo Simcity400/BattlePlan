@@ -48,7 +48,6 @@ function project(readView: BoundedReadView, options: AirStatisticsOptions): Bars
   const channel = reply.channels.find(item => item.id === options.channel);
   if (reply.missing !== null) return { ...base, rows: [], empty: reply.missing, emptyKind: 'unavailable', warnings: reply.warnings };
   if (!channel) return { ...base, rows: [], empty: 'This statistic is not in this recording.', emptyKind: 'unavailable', warnings: reply.warnings };
-  const holder = options.country ? readView.who('country', options.country) : null;
   const live = readView.live('main');
   const colour = options.country ? countryRowPresentation(readView, options.country).color : undefined;
   const rows: BarsDataRow[] = reply.regions.map(region => {
@@ -67,9 +66,7 @@ function project(readView: BoundedReadView, options: AirStatisticsOptions): Bars
   });
   return {
     ...base,
-    readingKey: reply.readHour !== null && holder?.countryHolderKey
-      ? JSON.stringify([holder.countryHolderKey, channel.id, channel.divisor]) : null,
-    nextChangeAt: holder?.nextChangeAt,
+    readingKey: null,
     leftHeader: statisticName(channel.ours),
     rightHeader: statisticName(channel.enemy),
     ...(options.ratio ? { readoutHeader: 'Ratio' } : {}),

@@ -136,8 +136,9 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     lane.frame({ type: 'frame', serial: ++serial, now, target: now, exact: true, seek, speed, installed, refused, inspect: [] });
     for (let i = 0; i < 12; i++) await Promise.resolve();
   };
-  const clock = (playing: boolean, position = 100, speed = playing ? 1 : 0) => lane.setClock({
+  const clock = (playing: boolean, position = 100, speed = playing ? 1 : 0, startPosition?: number) => lane.setClock({
     playing, speed, anchorPosition: position, anchorTimeMs: performance.timeOrigin + now, seek, exactHour: Math.floor(position),
+    ...(startPosition !== undefined ? { startPosition } : {}),
     ...(family !== 'bars' ? { diagnostics: true } : {}),
   });
   const step = (elapsed = 200) => {
@@ -152,9 +153,10 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     lastEntry: () => presented?.entries.at(-1),
     playbackDraws: () => playbackDraws,
     seekTable() { lane.bindRoute(1, 1, 9, ++seek, 0); tableReadings(); },
-    seekBars() {
+    seekBars(hour: number) {
       lane.bindRoute(1, 1, 9, ++seek, 0);
-      for (const [i, value] of values.entries()) lane.receive('panels', datedPanel(1, 100 + i, value, seek, 9));
+      lane.receive('panels', datedPanel(1, hour, values[0], seek, 9));
+      for (let i = hour - 100 + 1; i < values.length; i++) lane.receive('panels', datedPanel(1, 100 + i, values[i], seek, 9));
     },
   };
 }
@@ -179,39 +181,41 @@ async function checkRankedBarsPixels() {
       return { form: 'ordered', hour: view.hour, scaleMax: 200, rows: later ? rows.reverse() : rows };
     },
   }, 'main');
+  const values = Array.from({ length: 25 }, (_, i) => i === 0 ? 30 : i === 24 ? 150 : undefined);
   const results = [];
   for (const dpr of [1, 1.25, 1.5, 2]) {
-    const cold = rig(kind, dpr);
-    await cold.request(100);
+    const cold = rig(kind, dpr, values);
+    await cold.request(112);
     const first = cold.pixels();
-    await cold.request(101);
+    await cold.request(124);
     const last = cold.pixels();
-    const played = rig(kind, dpr);
-    played.clock(true, 100);
+    const played = rig(kind, dpr, values);
+    played.clock(true, 100, 1, 100);
     await played.request(100, 1);
     played.step(0);
-    const firstDifference = changedBytes(first, played.pixels());
-    played.step(650);
-    const midpoint = played.pixels();
-    played.step(350);
-    const lastDifference = changedBytes(last, played.pixels());
-    played.seekBars();
-    played.clock(true, 100.65);
-    await played.request(100, 1);
-    played.step(0);
-    const seek = changedBytes(midpoint, played.pixels());
-    const fractional = rig(kind, dpr);
-    fractional.clock(true, 100.65);
-    await fractional.request(100, 1);
-    fractional.step(0);
-    const coldFractional = changedBytes(midpoint, fractional.pixels());
-    played.clock(false, 100.65);
-    await played.request(100);
-    played.step(0);
-    const paused = changedBytes(first, played.pixels());
     played.step(1000);
-    results.push({ dpr, moved: changedBytes(first, midpoint), firstDifference, lastDifference, seek, coldFractional, paused,
-      afterPause: changedBytes(first, played.pixels()) });
+    const firstFraction = played.pixels();
+    played.step(11000);
+    const midpoint = played.pixels();
+    for (const reset of ['pause', 'seek'] as const) {
+      const resumed = reset === 'pause' ? played : rig(kind, dpr, values);
+      if (reset === 'seek') resumed.seekBars(112);
+      resumed.clock(false, 112);
+      await resumed.request(112);
+      resumed.step(0);
+      const exact = changedBytes(first, resumed.pixels());
+      resumed.step(1000);
+      const still = changedBytes(first, resumed.pixels());
+      resumed.clock(true, 112, 1, 112);
+      await resumed.request(112, 1);
+      resumed.step(0);
+      const restart = changedBytes(first, resumed.pixels());
+      resumed.step(500);
+      const fractional = changedBytes(firstFraction, resumed.pixels());
+      resumed.step(11500);
+      results.push({ dpr, reset, moved: changedBytes(first, midpoint), exact, still, restart, fractional,
+        arrival: changedBytes(last, resumed.pixels()) });
+    }
   }
   return results;
 }

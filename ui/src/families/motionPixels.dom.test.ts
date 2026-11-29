@@ -183,17 +183,16 @@ test('bars settle to the same pixels as a cold draw after worker playback', asyn
   });
 });
 
-test('the bars race has the same fractional pixels after playback, a backward seek and a cold start', async () => {
+test('the bars race restarts at the recorded picture on a mid-stretch seek or pause and resume', async () => {
   await withNativePage('ranked-bars-pixel-motion', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     const results = await page.evaluate<{
-      dpr: number; moved: number; firstDifference: number; lastDifference: number; seek: number;
-      coldFractional: number; paused: number; afterPause: number;
+      dpr: number; reset: string; moved: number; exact: number; still: number; restart: number; fractional: number; arrival: number;
     }[]>('window.checkRankedBarsPixels()');
-    assert.equal(results.length, 4);
+    assert.equal(results.length, 8);
     for (const result of results) {
       assert.ok(result.moved > 0, `DPR ${result.dpr}`);
-      assert.deepEqual([result.firstDifference, result.lastDifference, result.seek, result.coldFractional, result.paused, result.afterPause],
-        [0, 0, 0, 0, 0, 0], `DPR ${result.dpr}`);
+      assert.deepEqual([result.exact, result.still, result.restart, result.fractional, result.arrival],
+        [0, 0, 0, 0, 0], `${result.reset} at DPR ${result.dpr}`);
     }
   });
 });
