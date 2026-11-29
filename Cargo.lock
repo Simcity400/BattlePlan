@@ -1288,6 +1288,7 @@ dependencies = [
  "engine-native-memory",
  "engine-native-parts",
  "engine-occupation",
+ "engine-sites",
  "replay-capture-spool",
  "replay-data",
  "replay-derive",

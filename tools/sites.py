@@ -1215,18 +1215,11 @@ EXPECTED_WITHHELD = {
         0xf23420: ("changes::sites::repair dockyard setting", "reached only through a command vtable whose shape changed"),
     },
 }
-EXPECTED_RELOCATION_GAPS = {
-    "724a": [
-        "template_mutations::add_hq_manpower",
-        "template_mutations::requisition_hq_from_army",
-        "world_input_mutations::fog_enter_game",
-    ],
-}
+EXPECTED_RELOCATION_GAPS = {}
 EXPECTED_SHORT_WINDOWS = {
     "724a": {
         0x188d90: "production_modifiers::capture_buffer",
         0x1b74a0: "modifier_definition::ELIGIBILITY_FLAGS_GETTER_RVA",
-        0xbf8570: "template_mutations::set_new_equipment_permission",
     },
 }
 PINNED = os.path.join(os.path.dirname(DATA), "..", "pinned")
@@ -1359,12 +1352,14 @@ def report(image, spec, recorded, layout_checked, identity=None):
         else:
             reasons["withheld %s: %s" % (k["kind"], g)] += 1
     fn, _, _, _ = locate(image, spec, layout_checked)
+    alternatives = apply_code_alternatives(image, spec, {}, identity)
     for i, f in enumerate(spec["functions"]):
         if f.get("tail") and isinstance(fn[i], int):
             end = fn[i] + f["len"]
             if fingerprint(image.img[end:end + f["tail"]], f["tail_mask"]) != f["tail_hash"]:
                 short_windows.update(k["rva"] for k in spec["keys"]
                                      if k["kind"] == "code" and k["index"] == i
+                                     and k["rva"] not in alternatives
                                      and k["rva"] - f["start"] + 16 > f["len"])
     return reasons, wrong, withheld, short_windows
 

@@ -2944,6 +2944,9 @@ pub(crate) static CODE_ALTERNATIVES: &[([u8; 32], &[CodeAlternative])] = &[
         CodeAlternative { len: 55, head: 0x03d3454034b179c6, hash: 0x3f95f87058ed4738, sites: &[(0x77f542, 32)] },
         CodeAlternative { len: 668, head: 0x0706dccaed75f4d2, hash: 0xb5aa9adb0bb8a419, sites: &[(0x77f850, 0), (0x77fa2b, 534), (0x77fa7d, 450)] },
         CodeAlternative { len: 1086, head: 0x365a4f7d355c76f4, hash: 0x7b810e271d62a0ac, sites: &[(0x780440, 0), (0x7805fe, 446), (0x78060e, 462), (0x7807df, 943)] },
+        CodeAlternative { len: 3817, head: 0x365a4f7d355c76f4, hash: 0xe2177c1a820b48fb, sites: &[(0x19c9a20, 3441), (0xc4a420, 0)] },
+        CodeAlternative { len: 7827, head: 0xcced295e08ad24cf, hash: 0x631a0b024cd0fd89, sites: &[(0xe300e0, 0)] },
+        CodeAlternative { len: 36, head: 0xe5127878cc4584db, hash: 0x5b62642f364e0982, sites: &[(0xbf8570, 0)] },
     ]),
 ];
 
