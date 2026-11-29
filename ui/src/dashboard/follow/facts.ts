@@ -36,12 +36,8 @@ export interface FollowMessage<V> { hour: number; reset?: boolean; limited?: Rea
 
 export interface Generation { seek: number; reset: number }
 
-export type ReadingEvidence = { readonly bytes: Uint8Array } | { readonly from: number; readonly until: number };
-
-export interface HandedReading { readonly lane: number; readonly seek: number; readonly h: number; readonly c: number; readonly refused: string | null; readonly evidence: ReadingEvidence }
-
 interface Owner<V> { id: number; route: number; channel: Channel; facts: Fact<V>[]; open: boolean }
-interface Sub<V> extends Owner<V> { stepped: boolean; openSeq: number; carried: Picture<V> | null; uses: Set<number>; nativeCells: Set<number>; resume?: readonly HandedReading[] }
+interface Sub<V> extends Owner<V> { stepped: boolean; openSeq: number; carried: Picture<V> | null; uses: Set<number>; nativeCells: Set<number> }
 interface Group<V> extends Owner<V> { users: Set<number> }
 interface Route { seek: number; reset: number; completedPanel: number; completedSeq: number; openStepped: Set<number>; pendingConfirm: Set<number>; early: [number, () => void][] }
 
@@ -54,10 +50,6 @@ export const samePicture = <V>(a: Picture<V> | null | undefined, b: Picture<V> |
 
 export const followsChannel = <V>(picture: Picture<V>) => picture.parts.some(part => part.channel === 'followed');
 
-const sameReading = (a: ReadingEvidence, b: ReadingEvidence) => 'bytes' in a
-  ? 'bytes' in b && a.bytes.length === b.bytes.length && a.bytes.every((byte, at) => byte === b.bytes[at])
-  : !('bytes' in b) && a.from <= b.until && b.from <= a.until;
-
 export class Facts<V> {
   readonly stats = { completionVisits: 0 };
   private readonly subs = new Map<number, Sub<V>>();
@@ -66,10 +58,6 @@ export class Facts<V> {
   private released: number[] = [];
   private freed = 0;
   private removed: Fact<V>[] = [];
-
-  private readonly evidence: (value: V, id: number) => ReadingEvidence | undefined;
-
-  constructor(evidence: (value: V, id: number) => ReadingEvidence | undefined = () => undefined) { this.evidence = evidence; }
 
   private route(id: number): Route {
     let route = this.routes.get(id);
@@ -109,7 +97,6 @@ export class Facts<V> {
     sub.open = false;
     sub.stepped = false;
     sub.carried = null;
-    sub.resume = undefined;
     sub.nativeCells.clear();
     const at = this.routes.get(sub.route);
     at?.openStepped.delete(id);
@@ -238,7 +225,7 @@ export class Facts<V> {
       const shown = this.select(sub.id, target);
       sub.carried = shown && shown.h <= target && target <= shown.c ? Object.freeze({ ...shown, carried: true as const }) : null;
       this.removed.push(...sub.facts);
-      sub.facts = []; sub.open = false; sub.stepped = false; sub.resume = undefined;
+      sub.facts = []; sub.open = false; sub.stepped = false;
     }
     for (const group of this.groups.values()) if (group.route === route) {
       this.removed.push(...group.facts);
@@ -255,43 +242,7 @@ export class Facts<V> {
     for (const [, again] of due) again();
   }
 
-  handover(lane: number, seek: (route: number) => number): { id: number; readings: HandedReading[] }[] {
-    const out: { id: number; readings: HandedReading[] }[] = [];
-    for (const sub of this.subs.values()) {
-      if (sub.channel === 'pinned') continue;
-      this.materializePanel(sub);
-      const readings: HandedReading[] = [];
-      for (const fact of sub.facts) {
-        const evidence = fact.cells.length ? undefined : this.evidence(fact.value, sub.id);
-        if (evidence) readings.push({ lane, seek: seek(sub.route), h: fact.h, c: fact.c, refused: fact.refused,
-          evidence: 'bytes' in evidence ? { bytes: evidence.bytes.slice() } : evidence });
-      }
-      if (readings.length) out.push({ id: sub.id, readings });
-    }
-    return out;
-  }
-
-  resume(id: number, readings: readonly HandedReading[]) {
-    const sub = this.subs.get(id);
-    if (sub && sub.channel !== 'pinned' && !sub.facts.length) sub.resume = readings;
-  }
-
-  private resumed(owner: Owner<V>, fact: Fact<V>, readings: readonly HandedReading[]): Fact<V> {
-    if (fact.cells.length) return fact;
-    const evidence = this.evidence(fact.value, owner.id);
-    const seek = this.route(owner.route).seek;
-    let reading: HandedReading | undefined;
-    if (evidence) for (const held of readings) {
-      if (held.seek === seek && held.refused === fact.refused && held.h < fact.h && fact.h <= held.c + 1
-        && sameReading(evidence, held.evidence) && (!reading || held.h > reading.h)) reading = held;
-    }
-    return reading ? this.fact(reading.h, fact.c, fact.value, fact.refused, fact.channel, fact.bytes, fact.cells, fact.seeds) : fact;
-  }
-
-  private add(owner: Owner<V>, made: Fact<V>) {
-    const resume = 'resume' in owner ? (owner as Sub<V>).resume : undefined;
-    if (resume) (owner as Sub<V>).resume = undefined;
-    const fact = resume && !owner.facts.length ? this.resumed(owner, made, resume) : made;
+  private add(owner: Owner<V>, fact: Fact<V>) {
     const last = owner.facts.at(-1);
     if (last && last.h === fact.h) { this.removed.push(last); owner.facts[owner.facts.length - 1] = fact; }
     else {

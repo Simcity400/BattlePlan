@@ -5,12 +5,10 @@ import type { DashboardClient, DashboardSource, FollowOpen } from '../client';
 import type { PlaybackController, PlaybackSnapshot } from '../playback';
 import { canonical } from './canonical.ts';
 import { Page, type PageMessage, type PageSurface, type RebindChange, type WidgetView } from './page.ts';
-import type { Channel, HandedReading } from './facts';
+import type { Channel } from './facts';
 import type { Binding, Dated, Supply } from '../../draw/lane';
 import { PayloadSender } from './payloads.ts';
 import type { FromLane, LaneSlotsPayload, ProjectionKey, ToLane } from '../../draw/laneMessages';
-
-type FromLaneHandover = Extract<FromLane, { type: 'handover' }>;
 import { auditing, noteFrame, recordPicture } from '../pulled.ts';
 import { perfLog } from '../../shell/perf.ts';
 import type { AuditRow } from '../../draw/notifications';
@@ -56,7 +54,7 @@ export interface PipelineHost {
 export type SubStatus = 'pending' | 'followed' | 'refused' | 'failed';
 
 interface SubState {
-  id: number; key: string; shared: string; lane: number; channel: Channel; route: RouteState; holders: number; status: SubStatus; reason?: string; error?: Failure;
+  id: number; key: string; lane: number; channel: Channel; route: RouteState; holders: number; status: SubStatus; reason?: string; error?: Failure;
   widgets: Map<number, number>; released: boolean; waiting?: boolean;
   bind?: (seek: number | null) => void;
 }
@@ -95,7 +93,6 @@ export interface PointerHitMeta {
 }
 
 const NO_CHANNEL = 'This connection has no channel for pushed answers';
-const HANDOVER_WAIT_MS = 1000;
 const DEFAULT_COST = 0.5;
 
 export class Pipeline {
@@ -193,8 +190,6 @@ export class Pipeline {
   private readonly laneErrors: (Failure | undefined)[];
   private motionClock: MotionClock | null = null;
   private readonly preparedWaiters = new Set<() => void>();
-  private handing: Promise<ReadonlyMap<string, readonly HandedReading[]>> | null = null;
-  private awaiting: Promise<void> | null = null;
 
   constructor(clock: PlaybackController, client: DashboardClient, host: PipelineHost, generation = 0, motionClock: MotionClock | null = null) {
     this.clock = clock; this.client = client; this.host = host; this.rate = host.rate(); this.generation = generation;
@@ -348,60 +343,18 @@ export class Pipeline {
     return this.prepared() ? Promise.resolve() : new Promise(resolve => { this.preparedWaiters.add(resolve); });
   }
 
-  retire(): Promise<ReadonlyMap<string, readonly HandedReading[]>> {
-    if (this.closed) return Promise.resolve(new Map());
-    const shared = new Map([...this.subs.values()].map(sub => [sub.id, sub.shared]));
-    const lanes = this.workers.map((worker, lane) => !worker || this.laneErrors[lane] ? Promise.resolve([]) : new Promise<FromLaneHandover['readings']>(resolve => {
-      const done = (readings: FromLaneHandover['readings']) => {
-        clearTimeout(timer);
-        worker.onmessage = null; worker.onerror = null;
-        worker.terminate?.();
-        resolve(readings);
-      };
-      const timer = setTimeout(() => done([]), HANDOVER_WAIT_MS);
-      worker.onmessage = ({ data }) => { if (data.type === 'handover') done(data.readings); };
-      worker.onerror = () => done([]);
-      worker.postMessage({ type: 'handover' });
-    }));
-    this.handing = Promise.all(lanes).then(answers => {
-      const readings = new Map<string, HandedReading[]>();
-      for (const answer of answers) for (const { sub, readings: held } of answer) {
-        const key = shared.get(sub);
-        if (key !== undefined) readings.set(key, [...readings.get(key) ?? [], ...held]);
-      }
-      return readings;
-    });
-    const handing = this.handing;
-    this.close();
-    return handing;
-  }
-
-  adopt(handed: Promise<ReadonlyMap<string, readonly HandedReading[]>>) {
-    this.awaiting = handed.then(readings => this.resume(readings), () => {});
-  }
-
-  private resume(readings: ReadonlyMap<string, readonly HandedReading[]>) {
-    if (this.closed) return;
-    for (const sub of this.subs.values()) {
-      const held = sub.channel === 'pinned' ? [] : readings.get(sub.shared)?.filter(reading => reading.seek === this.page.seek) ?? [];
-      const own = held.filter(reading => reading.lane === sub.lane);
-      if (held.length) this.postLane(sub.lane, { type: 'resume', sub: sub.id, readings: own.length ? own : held });
-    }
-  }
-
   close() {
     if (this.closed) return;
     this.closed = true;
     this.abort.abort();
     this.stopPublish?.(); this.stopPublish = null;
     this.stopClock?.(); this.stopClock = null;
-    if (!this.handing) for (const lane of this.workers) { if (lane) { lane.onmessage = null; lane.onerror = null; } }
+    for (const lane of this.workers) { if (lane) { lane.onmessage = null; lane.onerror = null; } }
     for (const port of this.lanePorts) port?.close();
     this.lanePorts.fill(null);
     this.closeReader?.(); this.closeReader = null;
     this.retireReaderLane = null;
-    if (this.handing) void this.handing.finally(() => this.host.close?.());
-    else this.host.close?.();
+    this.host.close?.();
     for (const port of this.ports) port.close();
     this.page.dispose();
     this.failStrips('Dashboard strip pipeline closed');
@@ -432,14 +385,6 @@ export class Pipeline {
 
   private open(): Promise<void> {
     if (!this.opened) {
-      const awaiting = this.awaiting;
-      this.opened = awaiting ? awaiting.then(() => this.closed ? undefined : this.start()) : this.start();
-    }
-    return this.opened;
-  }
-
-  private start(): Promise<void> {
-    {
       const started = this.host.open(this.ports);
       const ready = 'ready' in started ? started.ready : started;
       if ('close' in started) {
@@ -450,7 +395,7 @@ export class Pipeline {
         this.retireReaderLane = started.retireLane;
         this.laneErrors.forEach((error, lane) => { if (error) this.retireReaderLane!(lane); });
       }
-      return ready.then(opened => {
+      this.opened = ready.then(opened => {
         const session = typeof opened === 'string' ? opened : opened?.session;
         const close = typeof opened === 'object' && opened ? opened.close : undefined;
         const retireLane = typeof opened === 'object' && opened ? opened.retireLane : undefined;
@@ -463,6 +408,7 @@ export class Pipeline {
         if (typeof session === 'string') this.session = session;
       });
     }
+    return this.opened;
   }
 
   private session: string | undefined;
@@ -745,7 +691,6 @@ export class Pipeline {
         playing: !message.exact && this.page.playing, changed: message.changed, workMs: message.ms, ...message.cancelled ? { cancelled: true } : {} });
       return;
     }
-    if (message.type === 'handover') return;
     this.page.offer(message);
     if (!this.page.playing) this.commitSoon();
   }
@@ -930,12 +875,11 @@ export class Pipeline {
     const widget = this.widgets.get(widgetId);
     if (!widget) return;
     const route = this.routeOf(source, branch, offset);
-    const shared = JSON.stringify([route.key, channel, canonical(query)]);
-    const key = JSON.stringify([widget.lane, shared]);
+    const key = JSON.stringify([widget.lane, route.key, channel, canonical(query)]);
     let sub = this.subs.get(key);
     if (!sub) {
       const id = this.nextSub[widget.lane]!++ * this.lanes + widget.lane;
-      sub = { id, key, shared, lane: widget.lane, channel, route, holders: 0, status: 'pending', widgets: new Map(), released: false };
+      sub = { id, key, lane: widget.lane, channel, route, holders: 0, status: 'pending', widgets: new Map(), released: false };
       this.subs.set(key, sub); this.byId.set(id, sub);
       this.register(sub, query, product);
     }
@@ -1357,11 +1301,10 @@ export function restartPipeline(pipeline: Pipeline): Pipeline | null {
   if (!owned) return null;
   const { clock, slot } = owned;
   if (slot.pipeline !== pipeline) return slot.pipeline;
-  const handed = pipeline.retire();
+  pipeline.close();
   const generation = (clockGeneration.get(clock) ?? 0) + 1;
   clockGeneration.set(clock, generation);
   const next = new Pipeline(clock, slot.client, slot.host(), generation, pipeline.playbackClock);
-  next.adopt(handed);
   prepareFrom(clock, next);
   slot.pipeline = next;
   byClock.set(clock, slot);
