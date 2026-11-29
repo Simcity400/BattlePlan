@@ -1147,6 +1147,7 @@ mod tests {
         assert_eq!(progress.try_iter().count(), 2, "both the bounded job and its MayLag recheck must notify the waiter");
         layer.exchange(false).unwrap();
         assert!(layer.made_at(2));
+        drop(reply);
     }
 
     #[test]

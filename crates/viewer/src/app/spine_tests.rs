@@ -198,6 +198,8 @@ fn a_playing_visual_reload_waits_for_the_first_bounded_picture_and_artwork() {
 
 #[test]
 fn showing_a_playing_campaign_again_waits_for_the_new_buildings_installation() {
+    use crate::playhead_host::Head;
+
     let (side, installed) = buildings_installation("campaign before hide");
     let entry = Arc::clone(side.entry());
     let mut viewer = viewer(side, 2);
@@ -217,15 +219,18 @@ fn showing_a_playing_campaign_again_waits_for_the_new_buildings_installation() {
     assert!(viewer.overlay_hour().is_none());
     let (side, installed) = buildings_side(entry);
     viewer.side_opened(viewer_playback::side::SideThread::new(side, Arc::new(|| {})).unwrap());
-    frames_at(map(&mut viewer), 2, |side| !side.composing() && side.applied() == Some(2));
-    assert_eq!(map(&mut viewer).entry().playhead().epoch(), epoch);
+    let reopened = map(&mut viewer);
+    reopened.ask(View::default(), Head::Paced(2), None, None);
+    reopened.wait_window(|side| !side.composing() && side.applied() == Some(2)).unwrap();
+    assert_eq!(reopened.entry().playhead().epoch(), epoch);
+    assert!(reopened.entry().playhead().playing());
     whole_at(&mut viewer, 2);
     assert!(!viewer.load_complete(false, true), "showing the same hour still needs a new scene installation");
     viewer.complete_first_picture(&mut playback);
     assert!(!viewer.shown_whole);
 
     installed.store(true, Ordering::Release);
-    shown(map(&mut viewer), 2);
+    map(&mut viewer).wait_window(|side| !side.composing() && side.last_frame().drawn == Some(2)).unwrap();
     assert!(viewer.load_complete(false, true));
     viewer.complete_first_picture(&mut playback);
     assert!(viewer.shown_whole);
