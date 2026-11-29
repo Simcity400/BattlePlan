@@ -35,6 +35,7 @@ function runAt(project: ProjectRecord, hour: number) {
 export const specialProjectsProjection: CardProjection<Record<string, never>> = registerFamilyProjection({
   family: 'card' as const,
   kind: 'special-projects',
+  playback: () => true,
   project(readView): CardModel {
     const hour = readView.hour;
     const raw = readView.panel<unknown>('main');

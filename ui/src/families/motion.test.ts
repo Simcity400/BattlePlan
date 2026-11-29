@@ -1821,9 +1821,9 @@ describe('Ordered bar playback', () => {
       };
       return operativePairsProjection.project(createBoundedReadView({
         hour, panels: new Map([['main', panel]]), identity: flowIdentity({ replace }),
-      }));
+      }), {});
     };
-    assert.equal(operativePairsProjection.singleValueBars?.(undefined), true);
+    assert.equal(operativePairsProjection.singleValueBars?.({}), true);
     const first = sample(100, 1);
     const scene = barsPlaybackFixture(first);
     const moving = scene.at(sample(101, 5), .5);

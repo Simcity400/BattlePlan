@@ -158,6 +158,7 @@ function goalRow(reply: WargoalsReply, readView: BoundedReadView, goal: WargoalE
 export const warGoalsProjection: CardProjection<WarGoalsOptions> = registerFamilyProjection({
   family: 'card' as const,
   kind: 'war-goals',
+  playback: () => true,
   project(readView, options): CardModel {
     const hour = readView.hour;
     const columns = { flag: true, place: true, titleWidth: 152, titleWeight: 600, meter: 56, figure: 151, state: 107 };
