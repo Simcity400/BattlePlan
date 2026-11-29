@@ -1,9 +1,8 @@
 
 use std::time::Instant;
-use super::{Buildings, CITY_TABLES, Declared, FromLayer, Inspected, Install, NOT_SLOTTED, READ, Seen, Upper, table_refusal};
+use super::{Buildings, Declared, FromLayer, Inspected, Install, NOT_SLOTTED, READ, Seen, Upper};
 use viewer_layer_core::{layers::{Carried, Retirement, RetirementFlag, Change, Changed, Settling, Fed as Products, Gpu, Inputs, Layer, Published, Scope, Scoped, Sight, Upstream, View}, playhead_host::mirror::{Mirror, Mirrors}};
 use playhead::Step;
-use replay_columnar::manifest::Status;
 use replay_data::{Hour, rows::TableId};
 use viewer_layer_core::playhead_host::views::{Store, Views};
 use std::{
@@ -246,8 +245,6 @@ pub struct BuildingsFed {
     viewer: Option<u32>,
     shown_revision: Option<u64>,
     installed_revision: Option<u64>,
-    refused_at_head: Vec<String>,
-    coverage_at_head: [Option<Status>; READ.len()],
     started: bool,
     owed: usize,
     products: Products<Made>,
@@ -286,8 +283,6 @@ impl BuildingsFed {
             viewer: None,
             shown_revision: None,
             installed_revision: None,
-            refused_at_head: Vec::new(),
-            coverage_at_head: [None; READ.len()],
             started: false,
             owed: 0,
             products: Products::default(),
@@ -322,8 +317,7 @@ impl BuildingsFed {
     }
 
     pub fn warnings(&self) -> &[String] {
-        if !self.current_seek() { return &[]; }
-        if self.shown_revision == Some(self.revision) { &self.warnings } else { &self.refused_at_head }
+        if self.current_seek() && self.shown_revision == Some(self.revision) { &self.warnings } else { &[] }
     }
 
     pub fn marked(&self) -> [usize; 3] {
@@ -396,34 +390,16 @@ impl BuildingsFed {
         self.views.as_ref().is_none_or(|views| views.entry().playhead().epoch() == self.seek)
     }
 
-    fn track_identity(&mut self, mirrors: &Mirrors) -> bool {
-        let (viewer, vision_refusal) = if self.spec.reads_layer {
-            match &self.seen_sent {
-                Some(((viewer, _, _), refusal)) => (*viewer, refusal.clone()),
-                None => (None, Some("it is not registered before the buildings layer".into())),
-            }
+    fn track_identity(&mut self) -> bool {
+        let viewer = if self.spec.reads_layer {
+            self.seen_sent.as_ref().and_then(|((viewer, _, _), _)| *viewer)
         } else {
-            (self.given.as_ref().map(|(_, vision)| vision.ours()), None)
+            self.given.as_ref().map(|(_, vision)| vision.ours())
         };
-        let refused = if self.declared_now().columns.is_none() {
-            None
-        } else if viewer.is_none() {
-            Some(match vision_refusal {
-                Some(why) => format!("The buildings layer is refused: the vision layer has no vision: {why}"),
-                None => "The buildings layer is refused: it is given no vision of the viewing country yet".into(),
-            })
-        } else {
-            [TableId::CountryLinks].into_iter().chain(CITY_TABLES).chain([TableId::Provinces])
-                .find_map(|table| table_refusal(mirrors.get(table), table))
-        };
-        let refused: Vec<String> = refused.into_iter().collect();
-        let coverage = READ.map(|table| mirrors.get(table).and_then(Mirror::status));
-        if self.viewer == viewer && self.refused_at_head == refused && self.coverage_at_head == coverage {
+        if self.viewer == viewer {
             return false;
         }
         self.viewer = viewer;
-        self.refused_at_head = refused;
-        self.coverage_at_head = coverage;
         self.revise();
         true
     }
@@ -459,6 +435,10 @@ impl BuildingsFed {
                 continue;
             }
             self.shown_revision = Some(made.revision);
+            if made.refused.is_some() {
+                self.pending = None;
+                self.cold_owed = true;
+            }
             if let Some((product, continues)) = made.install {
                 if made.scene == self.scene {
                     if let Some((_, held)) = self.pending.replace((product, continues)) {
@@ -503,8 +483,13 @@ impl Layer for BuildingsFed {
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
+        let previous = self.declared_now();
         let result = self.spec.inputs(view, inputs);
-        (self.declared, self.declared_new) = (Some(Declared { columns: self.spec.columns, fog: self.spec.fog }), true);
+        let declared = Declared { columns: self.spec.columns, fog: self.spec.fog };
+        if (previous.columns.is_some(), previous.fog) != (declared.columns.is_some(), declared.fog) {
+            self.revise();
+        }
+        (self.declared, self.declared_new) = (Some(declared), true);
         result
     }
 
@@ -537,7 +522,7 @@ impl Layer for BuildingsFed {
         self.seen_sent = None;
         let seeing = self.seeing(upstream);
         let given = self.take_given().or_else(|| self.given.clone());
-        if !self.track_identity(mirrors) {
+        if !self.track_identity() {
             self.revise();
         }
         let declared = self.declared_now();
@@ -573,7 +558,7 @@ impl Layer for BuildingsFed {
         self.settle_with(mirrors, &Upstream::new(&[]), settling)
     }
 
-    fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         let whole = settling.waits();
         self.exchange(false)?;
         let applied = self.products.applied_hour();
@@ -584,7 +569,7 @@ impl Layer for BuildingsFed {
         let declared = std::mem::take(&mut self.declared_new).then(|| self.declared_now());
         let seeing = self.seeing(upstream);
         let given = self.take_given();
-        let revised = self.track_identity(mirrors);
+        let revised = self.track_identity();
         if revised || declared.is_some() || !steps.is_empty() || seeing.is_some() || given.is_some() {
             self.send(Job::Frame { epoch: self.epoch, revision: self.revision, stamp: applied, declared, steps, seeing, given, scene: None });
         }
@@ -592,13 +577,10 @@ impl Layer for BuildingsFed {
     }
 
     fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        if !self.current_seek() {
+        if !self.current_seek() || self.stopped || self.declared_now().columns.is_none() {
             if self.installed_revision.take().is_some() {
                 gpu.scene.withhold_map_buildings(None);
             }
-            return Ok(());
-        }
-        if self.declared_now().columns.is_none() {
             return Ok(());
         }
         let thresholds = gpu.scene.city_damage_thresholds();
@@ -620,8 +602,9 @@ impl Layer for BuildingsFed {
             return Ok(());
         }
         if self.refused.is_some() || self.pending.is_none() {
-            if self.installed_revision.is_some_and(|installed| installed != self.revision) {
-                gpu.scene.withhold_map_buildings(self.refused_at_head.first().cloned());
+            if self.installed_revision.is_some_and(|installed| installed != self.revision || self.refused.is_some()) {
+                let refused = (self.shown_revision == Some(self.revision)).then(|| self.refused.clone()).flatten();
+                gpu.scene.withhold_map_buildings(refused);
                 self.installed_revision = None;
             }
             return Ok(());
@@ -648,9 +631,17 @@ impl Layer for BuildingsFed {
             return Published::Nothing;
         }
         if self.shown_revision != Some(self.revision) {
-            return if self.refused_at_head.is_empty() { Published::Nothing } else { Published::Current };
+            return Published::Nothing;
         }
-        self.products.published()
+        match self.products.published() {
+            Published::At(hour) => Published::Cadence(hour),
+            published => published,
+        }
+    }
+
+    fn made_at(&self, head: Hour) -> bool {
+        self.declared_now().columns.is_none()
+            || (self.products.through() == Some(head) && self.published() == Published::Current)
     }
 
     fn scope(&mut self, sight: &Sight<'_>) -> Option<Scope> {
@@ -669,6 +660,31 @@ impl Layer for BuildingsFed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_buildings_answer_behind_the_applied_hour_publishes_at_its_own_cadence() {
+        let mut layer = BuildingsFed::new(Buildings::new(super::super::tests::catalogue()));
+        let mut worker = Work { model: Box::new(layer.spec.fresh()), mirrors: Box::default(), vision: None, scene: None };
+        let (send, receive) = landed::channel();
+        layer.made = Some(receive);
+        layer.owed = 1;
+        send.send(worker.made(0, 0, Some(8), 1, Ok(None))).ok().unwrap();
+        layer.products.applied_through(10);
+        layer.exchange(false).unwrap();
+        assert_eq!(layer.published(), Published::Cadence(8));
+    }
+
+    #[test]
+    fn a_refusal_confirmed_by_the_buildings_worker_stays_in_the_warnings() {
+        let mut layer = BuildingsFed::new(Buildings::new(super::super::tests::catalogue()));
+        let kinds = replay_recording::schema::schema().unwrap();
+        layer.inputs(&View::default(), &mut Inputs::new(&kinds, "buildings")).unwrap();
+        layer.set_vision(Choice::default(), Arc::new(Vision::sharing(1, [])));
+        layer.compose(&Mirrors::default()).unwrap();
+        let why = layer.inspect().unwrap().refused.unwrap();
+        assert!(why.contains("CountryLinks"), "{why}");
+        assert!(layer.warnings().iter().any(|warning| warning.contains(&why)));
+    }
 
     #[test]
     fn the_map_yields_with_an_owed_answer_during_playback_and_waits_when_paused() {

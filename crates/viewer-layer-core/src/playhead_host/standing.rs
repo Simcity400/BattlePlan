@@ -31,6 +31,7 @@ pub struct Standings {
     check: bool,
     check_rates: bool,
     judged: bool,
+    judged_live: bool,
     judges: u64,
 }
 
@@ -46,7 +47,7 @@ fn checking_rates() -> bool {
 
 impl Standings {
     pub fn new(layers: usize) -> Self {
-        Self { layers: (0..layers).map(|_| Standing::default()).collect(), publications: VecDeque::new(), hour: None, stopped: 0, check: checking(), check_rates: checking_rates(), judged: false, judges: 0 }
+        Self { layers: (0..layers).map(|_| Standing::default()).collect(), publications: VecDeque::new(), hour: None, stopped: 0, check: checking(), check_rates: checking_rates(), judged: false, judged_live: false, judges: 0 }
     }
 
     pub fn reset(&mut self) {
@@ -54,7 +55,7 @@ impl Standings {
             (layer.at, layer.last, layer.behind) = (None, None, 0);
         }
         self.publications.clear();
-        (self.hour, self.stopped, self.judged) = (None, 0, false);
+        (self.hour, self.stopped, self.judged, self.judged_live) = (None, 0, false, false);
     }
 
     pub fn step(&mut self, hour: Option<Hour>, now: Instant) {
@@ -64,7 +65,7 @@ impl Standings {
                 self.publications.pop_front();
             }
             self.publications.push_back((hour, now));
-            self.judged = false;
+            (self.judged, self.judged_live) = (false, false);
         }
         (self.hour, self.stopped) = (hour, if moved { 0 } else { self.stopped.saturating_add(1) });
     }
@@ -163,12 +164,14 @@ impl Standings {
         (count, since)
     }
 
-    pub fn stopped_whole(&mut self, drawn: &[(usize, &'static str)]) -> io::Result<()> {
-        if !(self.check || self.check_rates) || self.judged || !self.hours_stopped() {
+    pub fn stopped_whole(&mut self, drawn: impl IntoIterator<Item = (usize, &'static str)>, live: bool) -> io::Result<()> {
+        if !(self.check || self.check_rates) || self.judged || (live && self.judged_live) || !self.hours_stopped() {
             return Ok(());
         }
-        (self.judged, self.judges) = (true, self.judges + 1);
-        for &(at, name) in drawn {
+        self.judged_live = true;
+        self.judged = !live;
+        self.judges += u64::from(!live);
+        for (at, name) in drawn {
             let Some(layer) = self.layers.get(at) else { continue };
             if layer.behind > 0 {
                 return Err(io::Error::other(format!(
@@ -349,11 +352,27 @@ mod tests {
             standings.settled(0, "buildings", Published::At(8), now, Some(BOUND), true).unwrap();
         }
         assert!(standings.hours_stopped(), "the hours have not moved for more than the bound");
-        let why = standings.stopped_whole(&[(0, "buildings")]).expect_err("the hours stopped and it is behind").to_string();
+        let why = standings.stopped_whole([(0, "buildings")], false).expect_err("the hours stopped and it is behind").to_string();
         assert!(why.contains("buildings") && why.contains("stopped"), "{why}");
         standings.judged = false;
         standings.settled(0, "buildings", Published::At(10), now, Some(BOUND), true).unwrap();
-        standings.stopped_whole(&[(0, "buildings")]).expect("caught up, the stopped picture is whole");
+        standings.stopped_whole([(0, "buildings")], false).expect("caught up, the stopped picture is whole");
+    }
+
+    #[test]
+    fn repeated_live_hours_leave_the_freed_layers_to_be_judged_on_pause() {
+        let mut standings = Standings::new(2);
+        standings.check = true;
+        let now = Instant::now();
+        for _ in 0..=super::STOPPED + 1 {
+            standings.step(Some(10), now);
+            standings.settled(0, "political", Published::Current, now, Some(BOUND), true).unwrap();
+            standings.settled(1, "buildings", Published::Cadence(8), now, None, true).unwrap();
+            standings.stopped_whole([(0, "political")], true).unwrap();
+        }
+        assert_eq!(standings.judges, 0);
+        let why = standings.stopped_whole([(0, "political"), (1, "buildings")], false).unwrap_err();
+        assert!(why.to_string().contains("buildings"));
     }
 
     #[test]
@@ -390,7 +409,7 @@ mod tests {
             standings.settled(0, "sounds", Published::At(10), now, Some(BOUND), true).unwrap();
         }
         assert_eq!(standings.behind(0), 0, "stopped, it stands at the hour shown");
-        standings.stopped_whole(&[(0, "sounds")]).expect("the stopped picture is whole");
+        standings.stopped_whole([(0, "sounds")], false).expect("the stopped picture is whole");
         for at in 11..=20 {
             standings.step(Some(at), now);
             standings.settled(0, "sounds", Published::At(at - 1), now, Some(BOUND), true).unwrap();
@@ -412,7 +431,7 @@ mod tests {
             standings.settled(0, "buildings", stands, now, Some(BOUND), true).unwrap();
             standings.settled(1, "political", Published::Current, now, Some(BOUND), true).unwrap();
         }
-        standings.stopped_whole(&[(0, "buildings"), (1, "political")]).expect("the last hour is whole on every layer");
+        standings.stopped_whole([(0, "buildings"), (1, "political")], false).expect("the last hour is whole on every layer");
     }
 
     #[test]

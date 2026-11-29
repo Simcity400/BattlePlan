@@ -74,51 +74,6 @@ fn an_owed_orders_plan_yields_in_playback_and_waits_when_paused() {
 }
 
 #[test]
-fn changing_truncated_allied_inputs_withholds_the_earlier_plan() {
-    use viewer_layer_core::{layers::Upstream, playhead_host::mirror::{Mirror, Mirrors}};
-
-    fn recorded(at: u32, store: &mut Store) {
-        campaign(at, store);
-        for &table in orders::ALLIED_PLAN_TABLES {
-            let status = if table == TableId::FactionMembers { Status::Truncated { missing: at + 1 } } else { Status::Complete };
-            store.status(table.index(), status, true, Some(at as i32), true).unwrap();
-        }
-    }
-
-    let (entry, mut fed, mut layer, plans) = gated("changing allied coverage", recorded);
-    layer.show_allied = true;
-    layer.take_vision();
-    let upstream = Upstream::new(&[]);
-    let mut mirrors = Mirrors::default();
-    for &table in orders::ALLIED_PLAN_TABLES {
-        let mut lane = playhead::lane::Lane::new(Arc::clone(entry.pages()), 0, table.index(), &[], true).unwrap();
-        lane.seek(0).unwrap();
-        mirrors.insert(Box::new(Mirror::rebuild(&lane, &[])));
-    }
-    let mut factions = playhead::lane::Lane::new(Arc::clone(entry.pages()), 0, TableId::FactionMembers.index(), &[], true).unwrap();
-    layer.ask(&mirrors, &upstream).unwrap();
-    stands_at(&mut fed, &mut layer, 0);
-    assert!(layer.plan().is_some(), "the recorded part of the first plan is available");
-
-    plans.set(false);
-    assert!(fed.drive(1));
-    factions.seek(1).unwrap();
-    mirrors.insert(Box::new(Mirror::rebuild(&factions, &[])));
-    layer.head = Some(1);
-    layer.ask(&mirrors, &upstream).unwrap();
-    let withheld = layer.plan().is_none();
-    let refusal = layer.refused().map(str::to_owned);
-    layer.compose(&mirrors).unwrap();
-    let withheld_while_composing = layer.landed_plan().is_none();
-    plans.set(true);
-    assert!(withheld, "the held plan used different partial faction data");
-    assert!(refusal.unwrap().contains("FactionMembers"));
-    assert!(withheld_while_composing, "recomposition cannot reveal the earlier plan");
-    stands_at(&mut fed, &mut layer, 1);
-    assert!(layer.plan().is_some(), "the new plan uses the recorded part at hour 1");
-}
-
-#[test]
 fn a_seek_releases_the_join_waiting_for_an_old_plan() {
     let (entry, mut fed, mut layer, plans) = gated("orders seek during join", busy);
     stands_at(&mut fed, &mut layer, 0);
@@ -136,6 +91,51 @@ fn a_seek_releases_the_join_waiting_for_an_old_plan() {
         result.expect("the wait yields so the sought rows can be posted");
     });
     assert!(layer.plan().is_none(), "the pre-seek plan is withheld");
+}
+
+#[test]
+fn paused_and_sought_orders_use_their_decoded_plan_or_named_refusal() {
+    use viewer_layer_core::layers::{Settling, Upstream};
+    use viewer_layer_core::playhead_host::mirror::Mirrors;
+
+    fn recorded(at: u32, store: &mut Store) {
+        busy(at, store);
+        for table in orders::memo_tables(true) {
+            let status = if at == 2 && table == TableId::CountryLinks { Status::Truncated { missing: 1 } } else { Status::Complete };
+            store.status(table.index(), status, true, Some(at as i32), true).unwrap();
+        }
+    }
+
+    let (entry, mut fed, mut layer, _) = gated("orders exact", recorded);
+    layer.show_allied = true;
+    let mirrors = Mirrors::default();
+    layer.ask(&mirrors, &Upstream::new(&[])).unwrap();
+    let until = std::time::Instant::now() + LIMIT;
+    while layer.shared.lock().made.as_ref().is_none() {
+        assert!(std::time::Instant::now() < until && fed.drive(0), "the worker never published the first plan");
+        std::thread::yield_now();
+    }
+    layer.take();
+    assert_eq!(layer.made_for(), Some(0), "the worker's decoded plan settles hour 0");
+
+    let reader = layer.rows.lock().unwrap().as_ref().cloned().unwrap();
+    let mut post = |hour| {
+        let until = std::time::Instant::now() + LIMIT;
+        while !reader.has_rows_at(hour) {
+            assert!(std::time::Instant::now() < until && fed.drive(hour), "the reader never reached hour {hour}");
+            std::thread::yield_now();
+        }
+    };
+    post(1);
+    layer.settle_at(1, Settling::still()).unwrap();
+    assert_eq!(layer.plan().map(|(at, _)| at), Some(1));
+
+    entry.playhead().seek(2);
+    assert!(layer.plan().is_none());
+    post(2);
+    layer.settle_at(2, Settling::Whole).unwrap();
+    assert!(layer.made_at(2));
+    assert!(layer.refused().unwrap().contains("CountryLinks"));
 }
 
 #[test]
@@ -401,7 +401,6 @@ fn after_a_seek_back_the_plan_shown_at_the_sought_hour_is_made_from_its_rows() {
     assert!(fed.drive(4), "the store never reached the hour sought");
     layer.compose(fed.mirrors()).unwrap();
     layer.ask(fed.mirrors(), &upstream).unwrap();
-    assert_eq!(layer.inputs_since, Some(4), "the cutoff belongs to the seek that supplied the mirrors");
     layer.settle_at(4, viewer_layer_core::layers::Settling::Whole).unwrap();
     assert_eq!(layer.plan().unwrap().0, 4, "the plan shown at the sought hour is made from the rows at it");
 }

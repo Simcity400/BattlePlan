@@ -390,12 +390,10 @@ pub const TABLES: &[TableId] = &[
     TableId::CountryLinks,
 ];
 
-pub const ALLIED_PLAN_TABLES: &[TableId] = allied::TABLES;
-
 pub fn memo_tables(show_allied: bool) -> Vec<TableId> {
     TABLES
         .iter()
-        .chain(if show_allied { ALLIED_PLAN_TABLES } else { &[] })
+        .chain(if show_allied { allied::TABLES } else { &[] })
         .copied()
         .collect()
 }

@@ -255,20 +255,12 @@ const READ: [TableId; 10] = [
 ];
 
 fn not_whole(mirror: Option<&Mirror>, table: TableId, hour: Option<i32>) -> Option<String> {
-    table_refusal(mirror, table).map(|why| {
-        let hour = hour.map_or_else(|| "?".to_owned(), |hour| hour.to_string());
-        format!("hour {hour} {why}")
-    })
-}
-
-fn table_refusal(mirror: Option<&Mirror>, table: TableId) -> Option<String> {
+    let hour = hour.map_or_else(|| "?".to_owned(), |hour| hour.to_string());
     match mirror {
-        Some(mirror) => mirror.not_recorded(),
-        None => Some(format!("{table:?} is not read by the map")),
+        Some(mirror) => mirror.not_recorded().map(|why| format!("hour {hour} {why}")),
+        None => Some(format!("hour {hour} {table:?} is not read by the map")),
     }
 }
-
-const CITY_TABLES: [TableId; 3] = [TableId::StateBuildings, TableId::ProvinceBuildings, TableId::LexicalTokens];
 
 pub struct Buildings {
     content: Arc<dyn Catalogue>,
@@ -476,6 +468,9 @@ impl Buildings {
     }
 
     pub fn warnings(&self) -> Vec<String> {
+        if let Some(why) = &self.refused {
+            return vec![format!("Buildings: not drawn: {why}")];
+        }
         let mut summary = MapBuildingSummary::default();
         for (&token, &count) in &self.rows_of {
             if let Some(TokenClass::Refused { reason, .. }) = self.classes.get(&token) {
@@ -1113,7 +1108,7 @@ impl Buildings {
 
     fn city_refusal(&self, mirrors: &Mirrors) -> Option<String> {
         let hour = mirrors.get(TableId::Provinces).and_then(Mirror::head);
-        for table in CITY_TABLES {
+        for table in [TableId::StateBuildings, TableId::ProvinceBuildings, TableId::LexicalTokens] {
             if let Some(why) = not_whole(mirrors.get(table), table, hour) {
                 return Some(why);
             }
@@ -1160,6 +1155,7 @@ impl Buildings {
             self.hour = hour;
         }
         if self.refused.is_some() {
+            (self.cold, self.city_whole) = (true, true);
             return Ok(());
         }
         self.prepare(mirrors);

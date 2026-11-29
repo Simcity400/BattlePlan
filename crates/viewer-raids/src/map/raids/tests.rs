@@ -575,7 +575,7 @@ fn a_state_target_resolves_to_the_province_nearest_its_centre() {
 }
 
 #[test]
-fn only_the_hours_own_raid_icons_are_drawn() {
+fn playback_carries_older_raid_icons_with_their_own_hour_and_report() {
     use std::sync::Arc;
     let icons = Arc::new(RaidIcons {
         icons: vec![RaidIcon {
@@ -587,13 +587,15 @@ fn only_the_hours_own_raid_icons_are_drawn() {
             plus: false,
             tooltip: None,
         }],
-        report: RaidReport::default(),
+        report: RaidReport { reasons: [("recording did not contain an input at hour 40".to_owned(), 1)].into(), ..Default::default() },
         built_for: Some((1, 40, 7)),
     });
     let same = RaidIcons::carried(Arc::clone(&icons), 1, 40, 7);
     assert!(Arc::ptr_eq(&same, &icons), "this hour's own icons");
-    assert!(same.report.warnings().is_empty());
-    for (branch, hour, ours) in [(1, 41, 7), (1, 39, 7), (1, 40, 8), (2, 40, 7)] {
+    let older = RaidIcons::carried(Arc::clone(&icons), 1, 41, 7);
+    assert!(Arc::ptr_eq(&older, &icons), "the overlay retains the icons and report made for hour 40");
+    assert!(!older.drawable_at(1, 41, 7), "a stopped picture still needs its exact hour");
+    for (branch, hour, ours) in [(1, 39, 7), (1, 40, 8), (2, 40, 7)] {
         let other = RaidIcons::carried(Arc::clone(&icons), branch, hour, ours);
         assert!(other.icons.is_empty());
         assert!(other.report.pending);

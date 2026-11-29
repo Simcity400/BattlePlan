@@ -5,9 +5,8 @@ mod tests;
 use viewer_layer_core::layers::{Carried, Inputs, Layer, Published, Retirement, Settling, Upstream, View};
 use viewer_layer_core::playhead_host::{mirror::{Mirror, Mirrors}, timeline::{self, Mark}, views::{self, Need}};
 use playhead::Step;
-use replay_columnar::manifest::Status;
 use replay_data::{Hour, rows::TableId};
-use replay_frame::frame::{DecodedFrame, OperandStatus, RecordedSource, discovering};
+use replay_frame::frame::{DecodedFrame, discovering};
 use std::{
     fmt::Debug,
     io,
@@ -23,42 +22,6 @@ use viewer_gpu::ribbon_content::OrderField;
 const WHOLE: Duration = Duration::from_secs(60);
 
 const LOOK: Duration = Duration::from_millis(8);
-
-const PLAN_TABLES: [TableId; 9] = [
-    TableId::CountryLinks, TableId::ArmyOrders, TableId::OrdersGroups, TableId::ArmyOrderPlans,
-    TableId::Fronts, TableId::OrdersGroupPlans, TableId::LandTheatres, TableId::Provinces, TableId::Divisions,
-];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Coverage {
-    Complete,
-    Truncated(u32),
-    Withheld,
-}
-
-impl Coverage {
-    fn mirror(status: Option<Status>) -> Self {
-        match status {
-            Some(Status::Complete) => Self::Complete,
-            Some(Status::Truncated { missing }) => Self::Truncated(missing),
-            _ => Self::Withheld,
-        }
-    }
-
-    fn frame(status: OperandStatus<'_>) -> Self {
-        match status {
-            OperandStatus::Complete => Self::Complete,
-            OperandStatus::Truncated(missing) => Self::Truncated(missing),
-            _ => Self::Withheld,
-        }
-    }
-}
-
-type AlliedCoverage = [Coverage; orders::ALLIED_PLAN_TABLES.len()];
-
-fn allied_coverage(mut status: impl FnMut(TableId) -> Coverage) -> AlliedCoverage {
-    std::array::from_fn(|index| status(orders::ALLIED_PLAN_TABLES[index]))
-}
 
 pub trait Plans: Send + Sync {
     fn build(&self, frame: &DecodedFrame, ours: u32, show_allied: bool) -> io::Result<OrderField>;
@@ -126,7 +89,6 @@ struct Made {
     hour: Hour,
     ours: u32,
     show_allied: bool,
-    allied_coverage: Option<AlliedCoverage>,
     stands: Hour,
     frame: Option<Arc<DecodedFrame>>,
     plan: Result<Arc<OrderField>, String>,
@@ -135,7 +97,6 @@ struct Made {
 
 #[derive(Default)]
 struct Held {
-    learned: Vec<TableId>,
     asked: Option<(u32, bool)>,
     generation: u64,
     made: viewer_runtime::landed::PublishedKeyed<(u64, u64, Hour), Made>,
@@ -167,10 +128,10 @@ impl Shared {
         self.held.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn wait(&self, until: Instant, published: u64, reader: &views::Reader, hour: Hour, strict: bool) -> io::Result<()> {
+    fn wait(&self, until: Instant, published: u64, reader: &views::Reader, hour: Hour) -> io::Result<()> {
         let held = self.lock();
         held.continuing()?;
-        if held.published != published || held.stopped.as_ref().is_some() || !rows_cover(reader, hour, strict) {
+        if held.published != published || held.stopped.as_ref().is_some() || !rows_cover(reader, hour) {
             return Ok(());
         }
         #[cfg(test)]
@@ -192,16 +153,8 @@ impl Shared {
     }
 }
 
-fn rows_cover(reader: &views::Reader, hour: Hour, strict: bool) -> bool {
-    let seek = reader.source_seek();
-    if reader.seek() != seek {
-        return false;
-    }
-    if strict {
-        return reader.has_rows_at(hour);
-    }
-    reader.newest().and_then(|(frame, _)| reader.through_seek(Arc::as_ptr(&frame)))
-        .is_some_and(|(through, at)| through >= hour && at == seek)
+fn rows_cover(reader: &views::Reader, hour: Hour) -> bool {
+    reader.seek() == reader.source_seek() && reader.has_rows_at(hour)
 }
 
 fn plan_notes(own: Result<usize, String>) -> Vec<String> {
@@ -303,7 +256,6 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
         if !missed.is_empty() {
             learned.extend(missed);
             let mut held = shared.lock();
-            held.learned.clone_from(&learned);
             (held.marked[1], held.marked[2]) = (held.marked[1] + 1, held.marked[2] + micros);
             (built, handled) = (None, None);
             continue;
@@ -332,7 +284,6 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
                 hour: frame.hour,
                 ours,
                 show_allied,
-                allied_coverage: show_allied.then(|| allied_coverage(|table| Coverage::frame(frame.status(table)))),
                 stands,
                 frame: Some(frame),
                 plan: plan.map(Arc::new).map_err(|error| format!("The orders layer cannot make the plan: {error}")),
@@ -359,14 +310,6 @@ pub struct Orders {
     made: Option<viewer_runtime::landed::Landed<Made>>,
     generation: u64,
     refused: Option<String>,
-    refused_at_head: Option<String>,
-    coverage_at_head: [Option<Status>; PLAN_TABLES.len()],
-    execution_at_head: Vec<(TableId, Option<Status>)>,
-    execution_refusal_at_head: Option<String>,
-    inputs_since: Option<Hour>,
-    inputs_seek: u64,
-    allied_at_head: Option<AlliedCoverage>,
-    allied_refusal_at_head: Option<String>,
     marked: [u64; 3],
 }
 
@@ -386,14 +329,6 @@ impl Orders {
             made: None,
             generation: 0,
             refused: None,
-            refused_at_head: None,
-            coverage_at_head: [None; PLAN_TABLES.len()],
-            execution_at_head: Vec::new(),
-            execution_refusal_at_head: None,
-            inputs_since: None,
-            inputs_seek: 0,
-            allied_at_head: None,
-            allied_refusal_at_head: None,
             marked: [0; 3],
         }
     }
@@ -443,10 +378,7 @@ impl Orders {
     }
 
     pub fn refused(&self) -> Option<&str> {
-        if let Some(made) = self.shown() {
-            return made.plan.as_ref().err().map(String::as_str).or(self.refused.as_deref());
-        }
-        self.refused.as_deref().or(self.refused_at_head.as_deref()).or(self.allied_refusal_at_head.as_deref()).or(self.execution_refusal_at_head.as_deref())
+        self.shown().and_then(|made| made.plan.as_ref().err().map(String::as_str)).or(self.refused.as_deref())
     }
 
     pub fn made_for(&self) -> Option<Hour> {
@@ -485,7 +417,7 @@ impl Orders {
                 }
                 return Ok(());
             }
-            if self.made_for().is_some_and(|stands| stands == hour || (stands > hour && !strict)) {
+            if self.made_for() == Some(hour) {
                 self.mark_join(began, waited, true);
                 timeline::mark(self.maker, Mark::Joined);
                 return Ok(());
@@ -499,7 +431,7 @@ impl Orders {
                 timeline::mark(self.maker, Mark::Joined);
                 return Ok(());
             }
-            if !rows_cover(&rows, hour, strict) {
+            if !rows_cover(&rows, hour) {
                 viewer_runtime::view_record::add("arrows", "joins_left_rows_pending", 1);
                 return self.shared.lock().continuing();
             }
@@ -508,7 +440,7 @@ impl Orders {
                 viewer_runtime::view_record::add("arrows", if held { "waits_for_the_build" } else { "waits_for_the_rows" }, 1);
             }
             waited = true;
-            self.shared.wait(until.min(now + LOOK), published, &rows, hour, strict)?;
+            self.shared.wait(until.min(now + LOOK), published, &rows, hour)?;
         }
     }
 
@@ -591,20 +523,9 @@ impl Orders {
     }
 
     fn shown_landed(&self) -> Option<&viewer_runtime::landed::Landed<Made>> {
-        self.matching_made().filter(|made| {
-            let partial = self.coverage_at_head.iter().flatten().any(|status| matches!(status, Status::Truncated { .. }))
-                || self.execution_at_head.iter().any(|(_, status)| matches!(status, Some(Status::Truncated { .. })))
-                || self.allied_at_head.is_some_and(|coverage| coverage.iter().any(|status| matches!(status, Coverage::Truncated(_))));
-            (self.refused_at_head.is_none() && !partial || self.head == Some(made.stands))
-                && self.inputs_since.is_none_or(|since| made.stands >= since)
-                && self.allied_at_head.is_none_or(|coverage| made.allied_coverage == Some(coverage))
-        })
-    }
-
-    fn matching_made(&self) -> Option<&viewer_runtime::landed::Landed<Made>> {
         let made = self.made.as_ref()?;
         let rows = self.rows.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        (rows.as_ref().is_some_and(|reader| reader.source_seek() == made.seek)
+        (rows.as_ref().is_some_and(|reader| reader.source_seek() == made.seek && reader.schema_version() == made.rows_generation)
             && made.generation == self.generation
             && self.vision.as_ref().is_some_and(|&(_, ours)| ours == made.ours)
             && self.show_allied == made.show_allied).then_some(made)
@@ -618,7 +539,12 @@ impl Orders {
         if let Some((choice, vision)) = self.given.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
             self.vision = Some((choice, vision.ours()));
         }
-        self.shared.lock().asked = self.vision.as_ref().map(|&(_, ours)| (ours, self.show_allied));
+        let asked = self.vision.as_ref().map(|&(_, ours)| (ours, self.show_allied));
+        let mut held = self.shared.lock();
+        if held.asked != asked {
+            self.generation += 1;
+            (held.asked, held.generation) = (asked, self.generation);
+        }
     }
 }
 
@@ -663,15 +589,8 @@ impl Layer for Orders {
         if self.window {
             inputs.after("vision");
         }
-        for table in PLAN_TABLES {
-            inputs.table(table, true)?;
-        }
+        inputs.table(TableId::ArmyOrders, true)?;
         self.show_allied = view.graphics.show_allied_plans;
-        if self.show_allied {
-            for &table in orders::ALLIED_PLAN_TABLES {
-                inputs.table(table, true)?;
-            }
-        }
         Ok(())
     }
 
@@ -700,34 +619,6 @@ impl Layer for Orders {
         if let Some(head) = mirrors.get(TableId::ArmyOrders).and_then(Mirror::head) {
             self.head = Some(head);
         }
-        let refused = PLAN_TABLES.iter().copied().filter_map(|table| mirrors.get(table).map(|mirror| (table, mirror)))
-            .filter(|(table, mirror)| matches!(table, TableId::CountryLinks | TableId::Provinces)
-                || !matches!(mirror.status(), Some(Status::Complete | Status::Truncated { .. })))
-            .map(|(_, mirror)| mirror)
-            .find_map(Mirror::not_recorded);
-        let coverage = PLAN_TABLES.map(|table| mirrors.get(table).and_then(Mirror::status));
-        let learned = self.shared.lock().learned.clone();
-        let execution: Vec<_> = learned.iter().filter_map(|&table| mirrors.get(table).map(|mirror| (table, mirror.status()))).collect();
-        let execution_refusal = learned.iter().filter_map(|&table| mirrors.get(table)).find_map(Mirror::not_recorded);
-        let allied = self.show_allied.then(|| allied_coverage(|table| Coverage::mirror(mirrors.get(table).and_then(Mirror::status))));
-        let allied_refusal = if self.show_allied {
-            orders::ALLIED_PLAN_TABLES.iter().filter_map(|&table| mirrors.get(table)).find_map(Mirror::not_recorded)
-        } else {
-            None
-        };
-        let seek = mirrors.epoch();
-        if seek != self.inputs_seek || coverage != self.coverage_at_head || execution != self.execution_at_head || allied != self.allied_at_head
-            || refused != self.refused_at_head || allied_refusal != self.allied_refusal_at_head || execution_refusal != self.execution_refusal_at_head
-        {
-            self.inputs_since = self.head;
-        }
-        self.inputs_seek = seek;
-        self.coverage_at_head = coverage;
-        self.execution_at_head = execution;
-        self.execution_refusal_at_head = execution_refusal;
-        self.allied_at_head = allied;
-        self.refused_at_head = refused;
-        self.allied_refusal_at_head = allied_refusal;
         self.take_vision();
         Ok(true)
     }
@@ -770,10 +661,7 @@ impl Layer for Orders {
 
     fn made_at(&self, hour: Hour) -> bool {
         self.perspective().is_none()
-            || self.shown().is_some_and(|made| {
-                made.rows_generation == self.rows.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map_or(0, |reader| reader.schema_version())
-                    && made.stands == hour
-            })
+            || self.made_for() == Some(hour)
     }
 
     fn held(&self) -> usize {

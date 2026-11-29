@@ -1,6 +1,6 @@
 
 use viewer_layer_core::layers::{Carried, Inputs, Layer, Published, Rate, Retirement, RetirementFlag, Settling, Upstream, View};
-use viewer_layer_core::playhead_host::{MapSide, mirror::{Mirror, Mirrors}, views::{Need, Pace, Reader as ViewReader, Views}};
+use viewer_layer_core::playhead_host::{MapSide, mirror::Mirrors, views::{Need, Pace, Reader as ViewReader, Views}};
 use viewer_layer_core::vision::Vision;
 use dashboard_text::triggers::World;
 use playhead::Step;
@@ -28,10 +28,6 @@ pub const MUSIC_RATE: Rate = Rate::a_second(4);
 const CATCH_UP: Duration = Duration::from_secs(120);
 
 const CORE: [TableId; 4] = [TableId::Countries, TableId::CountryLinks, TableId::Provinces, TableId::States];
-const RAID_TABLES: [TableId; 5] = [
-    TableId::RaidCountries, TableId::Raids, TableId::RaidTargets, TableId::RaidTargetStatuses, TableId::RaidPlayerAllowedTypes,
-];
-
 type Missed = Vec<(TableId, u64)>;
 
 pub enum Clock {
@@ -116,7 +112,6 @@ struct Job {
     whole: bool,
     epoch: u64,
     seek: u64,
-    inputs_since: Option<Hour>,
 }
 
 enum Work {
@@ -133,8 +128,8 @@ struct Done {
 }
 
 struct Chain {
-    resets: u64,
-    inputs_since: Option<Hour>,
+    seek: u64,
+    epoch: u64,
     content: std::sync::Weak<RaidAssets>,
     country: perspective::Country,
     hour: Hour,
@@ -154,7 +149,7 @@ struct Open {
 
 impl Open {
     fn new(views: &Views, needs: &[Need]) -> io::Result<Self> {
-        let reader = views.reader_at(NAME, needs, Pace::Ready);
+        let reader = views.reader_with_required_script_variables(NAME, needs, Pace::Ready);
         let (jobs, receive) = mpsc::channel::<Work>();
         let (send, done) = landed::channel();
         let progress = views.progress_notifier();
@@ -306,11 +301,11 @@ impl Evaluating {
             return (None, None, true);
         }
         let restart = self.chain.as_ref().is_none_or(|chain| {
-            chain.resets != job.seek || chain.inputs_since != job.inputs_since
+            chain.seek != job.seek || chain.epoch != job.epoch
                 || !std::ptr::eq(chain.content.as_ptr(), Arc::as_ptr(assets)) || chain.country != job.choice.country || frame.hour < chain.hour
         });
         if restart {
-            self.chain = Some(Chain { resets: job.seek, inputs_since: job.inputs_since, content: Arc::downgrade(assets), country: job.choice.country.clone(), hour: frame.hour, cycle: Cycle::new(frame.branch, ours), icons: IconCache::default() });
+            self.chain = Some(Chain { seek: job.seek, epoch: job.epoch, content: Arc::downgrade(assets), country: job.choice.country.clone(), hour: frame.hour, cycle: Cycle::new(frame.branch, ours), icons: IconCache::default() });
         }
         let world = match learning(missed, || World::new(frame, assets.trigger_content.facts())) {
             Ok(world) => world,
@@ -404,11 +399,6 @@ pub struct Scripts {
     open: Option<Open>,
     product: Option<Landed<Product>>,
     viewer: Option<Option<u32>>,
-    refusal_at_head: Option<Arc<Vec<String>>>,
-    raid_refusal_at_head: Option<Arc<Vec<String>>>,
-    learned_refusals: Arc<Vec<String>>,
-    variable_refusal: Option<(Hour, Option<String>)>,
-    inputs_since: Option<Hour>,
     applied: Option<Hour>,
     asked_at: Option<Duration>,
     pub clock: Clock,
@@ -458,11 +448,6 @@ impl Scripts {
             open: None,
             product: None,
             viewer: None,
-            refusal_at_head: None,
-            raid_refusal_at_head: None,
-            learned_refusals: Arc::default(),
-            variable_refusal: None,
-            inputs_since: None,
             applied: None,
             asked_at: None,
             clock: Clock::default(),
@@ -479,24 +464,15 @@ impl Scripts {
     }
 
     fn landed_product(&self) -> Option<&Landed<Product>> {
-        self.source_product().filter(|product| {
-            let exact = Some(product.hour) == self.applied;
-            self.viewer.is_none_or(|viewer| {
-                product.viewer == viewer || (viewer.is_none() && exact)
-                    || product.raids.as_ref().is_some_and(|raids| raids.report.worker_failed)
-            }) && (self.refusal_at_head.is_none() || exact)
+        let reader = &self.open.as_ref()?.reader;
+        self.product.as_ref().filter(|product| {
+            product.seek == reader.source_seek() && product.rows_generation == reader.schema_version()
+                && self.viewer.is_none_or(|viewer| product.viewer.is_none() || product.viewer == viewer)
         })
     }
 
-    fn source_product(&self) -> Option<&Landed<Product>> {
-        let seek = self.open.as_ref()?.reader.source_seek();
-        self.product.as_ref().filter(|product| product.seek == seek && self.inputs_since.is_none_or(|since| product.hour >= since))
-    }
-
     pub fn raids(&self, branch: replay_data::BranchId, ours: u32) -> Option<Landed<Arc<RaidIcons>>> {
-        let product = self.landed_product().filter(|product| {
-            self.raid_refusal_at_head.is_none() || Some(product.hour) == self.applied
-        })?;
+        let product = self.landed_product()?;
         let icons = product.raids.clone().filter(|icons| match icons.built_for {
             Some((built, _, country)) => (built, country) == (branch, ours),
             None => icons.report.worker_failed,
@@ -505,17 +481,6 @@ impl Scripts {
     }
 
     pub fn notes(&self, ours: u32) -> Option<Arc<Vec<String>>> {
-        if let Some(refusal) = &self.refusal_at_head {
-            return Some(Arc::clone(refusal));
-        }
-        if let Some(refusal) = &self.raid_refusal_at_head
-            && self.product().is_none_or(|product| Some(product.hour) != self.applied)
-        {
-            return Some(Arc::clone(refusal));
-        }
-        if self.product().is_none() && !self.learned_refusals.is_empty() {
-            return Some(Arc::clone(&self.learned_refusals));
-        }
         self.product()?.notes.as_ref().filter(|(country, _)| *country == ours).map(|(_, notes)| Arc::clone(notes))
     }
 
@@ -583,9 +548,7 @@ impl Scripts {
     fn take(&mut self, done: Landed<Done>) -> bool {
         let Some(open) = &mut self.open else { return false };
         open.busy = false;
-        if done.epoch != self.epoch || done.seek != open.reader.seek() || done.seek != open.reader.source_seek()
-            || done.product.as_ref().is_some_and(|product| self.inputs_since.is_some_and(|since| product.hour < since))
-        {
+        if done.epoch != self.epoch || done.seek != open.reader.seek() || done.seek != open.reader.source_seek() {
             self.stats.stale += 1;
             return false;
         }
@@ -627,7 +590,7 @@ impl Scripts {
     fn offer(&mut self, whole: bool) {
         let Some(open) = self.open.as_mut() else { return };
         let Some((frame, _, seek, rows_generation)) = open.reader.newest_seek_with_schema() else { return };
-        if seek != open.reader.seek() || seek != open.reader.source_seek() || self.inputs_since.is_some_and(|since| frame.hour < since) {
+        if seek != open.reader.seek() || seek != open.reader.source_seek() {
             return;
         }
         if !open.seen.as_ref().is_some_and(|(seen, at)| *at == seek && Arc::ptr_eq(seen, &frame)) {
@@ -642,7 +605,7 @@ impl Scripts {
         }
         let music = self.music_due(whole);
         let open = self.open.as_mut().expect("held above");
-        let job = Job { frame, rows_generation, choice: self.choice.clone(), content: self.content.clone(), raids: self.shown.0, music, whole, epoch: self.epoch, seek, inputs_since: self.inputs_since };
+        let job = Job { frame, rows_generation, choice: self.choice.clone(), content: self.content.clone(), raids: self.shown.0, music, whole, epoch: self.epoch, seek };
         if open.jobs.send(Work::Evaluate(Box::new(job))).is_ok() {
             (open.busy, open.handed, open.handed_whole) = (true, true, whole);
         }
@@ -665,9 +628,8 @@ impl Scripts {
             if self.retiring.requested() {
                 return Err(io::Error::from(io::ErrorKind::Interrupted));
             }
-            let whole = self.source_product().is_some_and(|product| {
-                self.open.as_ref().is_some_and(|open| product.rows_generation == open.reader.schema_version())
-                    && product.hour == hour
+            let whole = self.product().is_some_and(|product| {
+                product.hour == hour
                     && product.complete
                     && (!music || product.music.as_ref().is_some_and(|(at, _)| *at == hour))
             });
@@ -728,11 +690,6 @@ impl Layer for Scripts {
             self.shown = shown;
             self.choice = view.perspective.clone();
             self.show(None);
-            self.refusal_at_head = None;
-            self.raid_refusal_at_head = None;
-            self.learned_refusals = Arc::default();
-            self.variable_refusal = None;
-            self.inputs_since = self.applied;
             self.epoch += 1;
             if let Some(open) = &mut self.open {
                 (open.handed, open.handed_whole) = (false, false);
@@ -744,15 +701,7 @@ impl Layer for Scripts {
         }
         self.ensure_open();
         inputs.after("vision");
-        for table in CORE {
-            inputs.table(table, true)?;
-        }
-        if shown.0 {
-            for table in RAID_TABLES {
-                inputs.table(table, true)?;
-            }
-        }
-        Ok(())
+        inputs.table(TableId::Countries, true)
     }
 
     fn views(&mut self, store: &viewer_layer_core::playhead_host::views::Store) -> io::Result<()> {
@@ -763,11 +712,6 @@ impl Layer for Scripts {
     fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
         self.applied = mirrors.get(TableId::Countries).and_then(|mirror| mirror.head()).or(self.applied);
         self.show(None);
-        self.refusal_at_head = None;
-        self.raid_refusal_at_head = None;
-        self.learned_refusals = Arc::default();
-        self.variable_refusal = None;
-        self.inputs_since = self.applied;
         self.epoch += 1;
         self.asked_at = None;
         if let Some(open) = &mut self.open {
@@ -781,46 +725,22 @@ impl Layer for Scripts {
     }
 
     fn made_at(&self, head: Hour) -> bool {
-        self.shown == (false, false) || self.source_product().is_some_and(|product| {
-            self.open.as_ref().is_some_and(|open| product.rows_generation == open.reader.schema_version())
-                && product.hour == head
-                && product.complete
-        })
+        self.shown == (false, false) || self.product().is_some_and(|product| product.hour == head && product.complete)
     }
 
     fn behind_bound(&self) -> Option<u32> {
         None
     }
 
-    fn ask(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<bool> {
+    fn ask(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<bool> {
         if self.shown == (false, false) {
             return Ok(false);
         }
-        self.viewer = upstream.get::<Vision>().map(Vision::ours);
-        let core = CORE.iter().filter_map(|&table| mirrors.get(table)).filter_map(Mirror::not_recorded)
-            .map(|why| format!("The scripts at the head need the core tables: {why}")).collect::<Vec<_>>();
-        let raids: Vec<String> = if self.shown.0 {
-            RAID_TABLES.iter().filter_map(|&table| mirrors.get(table)).filter_map(Mirror::not_recorded)
-                .map(|why| format!("Raid icons at the playback head are withheld: {why}")).collect()
-        } else {
-            Vec::new()
-        };
-        let mut learned: Vec<String> = self.needs.iter().map(|need| need.table)
-            .filter(|table| !CORE.contains(table) && !RAID_TABLES.contains(table))
-            .filter_map(|table| mirrors.get(table)).filter_map(Mirror::not_recorded).collect();
-        if let Some(hour) = self.applied {
-            if self.variable_refusal.as_ref().is_none_or(|(at, _)| *at != hour) {
-                self.variable_refusal = Some((hour, self.views.as_ref().and_then(|views| views.script_variables_refused(hour))));
-            }
-            learned.extend(self.variable_refusal.as_ref().and_then(|(_, refusal)| refusal.clone()));
-        }
-        if *self.learned_refusals != learned || self.refusal_at_head.as_deref().map_or(&[][..], Vec::as_slice) != core.as_slice()
-            || self.raid_refusal_at_head.as_deref().map_or(&[][..], Vec::as_slice) != raids.as_slice()
-        {
-            self.inputs_since = self.applied;
-            self.refusal_at_head = (!core.is_empty()).then(|| Arc::new(core));
-            self.raid_refusal_at_head = (!raids.is_empty()).then(|| Arc::new(raids));
-            self.learned_refusals = Arc::new(learned);
+        let viewer = upstream.get::<Vision>().map(Vision::ours);
+        if self.viewer != viewer {
+            self.viewer = viewer;
+            self.show(None);
+            self.epoch += 1;
             self.asked_at = None;
             if let Some(open) = &mut self.open {
                 (open.handed, open.handed_whole) = (false, false);

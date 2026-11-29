@@ -710,7 +710,7 @@ impl Overlay {
     }
 
     pub fn ask_step(&mut self, lend: Lend<'_>) -> bool {
-        let Lend { views, applied, branch, perspective, vision, engaged, draws_labels, lay_ins, keys, published, draws, left, moved, whole, lay } = lend;
+        let Lend { views, applied, branch, perspective, vision, engaged, draws_labels, mut lay_ins, keys, published, draws, left, moved, whole, lay } = lend;
         self.ask_notes.clear();
         let (built, answer) = {
             let mut held = lock(&self.shared.held);
@@ -733,7 +733,7 @@ impl Overlay {
             let answered = if held.answered_stamp.0 == generation { held.answered_stamp.1 } else { 0 };
             (answered, held.answer.as_ref().is_some_and(|answer| answer.generation == generation && matches!(answer.outcome, Outcome::Laid { made: Some(_), .. })))
         });
-        let (Some(ask), Some(hour), true) = (self.ask.clone(), applied, branch.is_some()) else {
+        let (Some(ask), Some(hour), Some(branch)) = (self.ask.clone(), applied, branch) else {
             (self.offered, self.posted, self.suppressed, self.last_asked) = (None, false, false, None);
             self.rebuild_loading();
             return false;
@@ -747,6 +747,11 @@ impl Overlay {
                 return false;
             }
         };
+        if lay_ins.raids.as_ref().is_some_and(|icons| !icons.drawable_at(branch, hour, vision.ours()))
+            && (whole || views.handle().entry().paused())
+        {
+            Arc::make_mut(&mut lay_ins).raids = None;
+        }
         let art = self.content.icons.lazy.version();
         let offered = Offered {
             keys: keys.clone(),
@@ -1231,7 +1236,7 @@ impl Maker {
         let mut spans = viewer_runtime::profiling::BuilderSpans::new(replay_frame::cpu::enabled());
         let engaged = want.engaged.as_deref();
         let (made, missed) = replay_frame::frame::discovering(|| {
-            at.hour_tables_at_head(&want.perspective, Arc::clone(&want.vision), raids, engaged, tabled.left_out, want.left, tabled.labels, tabled.need, &mut spans)
+            at.hour_tables_at_head(&want.perspective, Arc::clone(&want.vision), raids, want.hour, engaged, tabled.left_out, want.left, tabled.labels, tabled.need, &mut spans)
         });
         if !missed.is_empty() {
             self.learn(&missed);

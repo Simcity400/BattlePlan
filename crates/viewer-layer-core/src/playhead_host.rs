@@ -1564,10 +1564,11 @@ impl<P: PlaybackProducts> MapSide<P> {
                 self.standing.settled(at, self.names[at], published, Instant::now(), bound, live)?;
             }
             if !self.stepped && self.standing.hours_stopped() {
-                let drawn: Vec<(usize, &'static str)> = (0..self.layers.len())
-                    .filter(|&at| self.reads[at].is_ok() && self.ready[at] && !compose[at] && (!live || self.layers[at].behind_bound().is_some()))
-                    .map(|at| (at, self.names[at])).collect();
-                self.standing.stopped_whole(&drawn)?;
+                let partial = live || applied_now != Some(head) || !self.freed_layers_made_at(head);
+                let drawn = (0..self.layers.len())
+                    .filter(|&at| self.reads[at].is_ok() && self.ready[at] && !compose[at] && (!partial || self.layers[at].behind_bound().is_some()))
+                    .map(|at| (at, self.names[at]));
+                self.standing.stopped_whole(drawn, partial)?;
             }
             watch.lap(&mut frame.stages, 4);
             {
@@ -1927,6 +1928,12 @@ impl<P: PlaybackProducts> MapSide<P> {
         (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at]).all(|at| self.layers[at].made_at(head))
     }
 
+    fn freed_layers_made_at(&self, head: Hour) -> bool {
+        (0..self.layers.len())
+            .filter(|&at| self.reads[at].is_ok() && self.layers[at].behind_bound().is_none())
+            .all(|at| self.ready[at] && self.layers[at].made_at(head))
+    }
+
     fn whole_ready_at(&self, head: Hour) -> bool {
         self.applied == Some(head) && !self.composing && !self.superseded && self.makers_home()
             && self.epoch == self.entry.playhead.epoch()
@@ -2032,7 +2039,12 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
         }
         self.doing.set(Doing::IDLE);
-        Ok(self.applied.is_none_or(|hour| self.whole_ready_at(hour)))
+        let whole = self.applied.is_none_or(|hour| self.whole_ready_at(hour));
+        if whole && self.standing.hours_stopped() {
+            let drawn = (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at]).map(|at| (at, self.names[at]));
+            self.standing.stopped_whole(drawn, false)?;
+        }
+        Ok(whole)
     }
 
     pub fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
@@ -2345,12 +2357,14 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
         let drawn = (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at] && !matches!(self.layers[at].published(), Published::Cadence(_)));
         let whole = |at: usize| self.layers[at].carried().entities == 0 && self.layers[at].uploaded();
+        let (sought, pace) = *lock(&self.entry.anchors);
+        let stopped = self.stepped || matches!(pace, Some((false, _)));
         Some(OnScreen {
             head: self.last.head,
             drawn: self.drawn,
-            sought: lock(&self.entry.anchors).0,
+            sought,
             composing: self.composing(),
-            settled: !self.composing() && drawn.clone().all(whole),
+            settled: !self.composing() && drawn.clone().all(whole) && (!stopped || self.freed_layers_made_at(self.last.head)),
             furthest: drawn.min_by_key(|&at| (self.shown.get(at).copied().flatten(), whole(at))).map(|at| self.names[at]),
             resets: self.resets_shown,
         })
@@ -2386,6 +2400,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             || self.mode.as_ref() != Some(&view.map_mode)
             || !self.whole
             || !self.makers_home()
+            || !self.freed_layers_made_at(head)
             || !self.on_screen().is_some_and(|on| on.settled && on.drawn == Some(head))
             || self.overlay.as_deref().is_some_and(|overlay| overlay.offered_stale(self.layer_parts(), self.branch))
             || self.answers_waiting()

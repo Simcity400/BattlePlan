@@ -606,7 +606,7 @@ fn toward(side: &mut MapSide, ask: &Ask, head: Hour, made: Made) -> io::Result<(
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct LayIns {
     pub labels: Option<(Arc<map_display_data::landscape::Labels>, u32)>,
     pub intel: Option<Landed<Arc<viewer_raids::map::intel_icons::IntelIcons>>>,
