@@ -7,10 +7,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import machine
 import perflog
 import record
 import recordings
@@ -250,6 +253,20 @@ class Threads(unittest.TestCase):
         self.assertEqual(summary["outsidePercent"], 37.5)
         no_job = [dict(entry, job=None) for entry in self.samples()]
         self.assertIsNone(threads.summarise(no_job, self.INFOS, 1000.0, 2000.0)["outsidePercent"])
+
+    def test_playback_samples_omit_ended_threads_while_local_measurements_keep_their_final_ticks(self):
+        with patch.object(threads, "kernel32"):
+            counters = threads.ThreadCounters()
+        counters.handles = {"1:10": 10, "1:11": 11, "1:12": 12}
+        times = {10: (1, 0, 25), 11: (1, 2, 30), 12: None}
+        accounting = SimpleNamespace(user=40, kernel=10)
+        with patch.object(machine, "system_times", return_value=(60, 200)), \
+                patch.object(machine, "job_accounting", return_value=accounting), \
+                patch.object(counters, "times", side_effect=times.get):
+            playback = counters.sample(1, live_only=True)
+            local = counters.sample(1, strict=False)
+        self.assertEqual(playback, {"idle": 60, "capacity": 200, "job": 50, "threads": {"1:10": 25}})
+        self.assertEqual(local, {**playback, "threads": {"1:10": 25, "1:11": 30}})
 
     def test_every_counter_is_interpolated_to_the_exact_window(self):
         summary = threads.summarise(self.samples(), self.INFOS, 1200.0, 1800.0)

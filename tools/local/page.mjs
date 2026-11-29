@@ -3,8 +3,8 @@ import { parseArgs } from 'node:util';
 import { cdpSession, sleep } from '../e2e/cdp.mjs';
 import { pageShown } from '../e2e/verdicts.mjs';
 import { allWidgetPages, costPages, HEAVIEST, SHELL_HEADER_HEIGHT, screenMetrics } from '../e2e/allWidgets.mjs';
+import PRESETS from '../../ui/src/dashboard/playback-speeds.json' with { type: 'json' };
 
-const PRESETS = [0.25, 1, 4, 24, 60, 168, 720, 1440];
 const LOAD = '.sidebar-menu button.sidebar-row[aria-label^="Load "]';
 const PAGE_ROW = '.sidebar-page-list button.sidebar-subrow';
 const WIDGET = '.dash-grid article.dash-widget[data-widget]';

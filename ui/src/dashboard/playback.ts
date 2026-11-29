@@ -5,10 +5,11 @@ import { engine } from '../engine/frame.ts';
 import type { EngineTask, FrameEngine } from '../engine/frame.ts';
 import { PAGE_CLOCK_ID } from './mapPlayback.ts';
 import { setPlaybackActive } from '../widgets/rendererLoaders.ts';
+import playbackSpeeds from './playback-speeds.json' with { type: 'json' };
 
 export const MIN_PLAYBACK_SPEED = 0.25;
 export const MAX_PLAYBACK_SPEED = 1440;
-export const PLAYBACK_SPEEDS = [0.25, 1, 4, 24, 60, 168, 720, 1440] as const;
+export const PLAYBACK_SPEEDS: readonly number[] = playbackSpeeds;
 export const validPlaybackSpeed = (speed: number) => Number.isFinite(speed)
   && speed >= MIN_PLAYBACK_SPEED && speed <= MAX_PLAYBACK_SPEED;
 
