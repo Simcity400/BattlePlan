@@ -7,6 +7,9 @@ import { measureColour } from '../../charts/palette.ts';
 import type { Canvas2D, MeasureText } from '../../charts/textWidth.ts';
 import { engineHour } from '../../dashboard/calendar.ts';
 import { countryKey } from '../../dashboard/countryKey.ts';
+import { addGridItem, createWidget, defaultTemplate, GRID_COLUMNS, widgetAtDefault } from '../../dashboard/model.ts';
+import { parseStoredOptions, type WidgetOptions } from '../../dashboard/options.ts';
+import { PAGES } from '../../dashboard/pages.ts';
 import type { Run } from '../../charts/series.ts';
 import type { TiledLine } from '../../dashboard/tiles/view';
 import { readyArt } from '../art/types.ts';
@@ -46,7 +49,7 @@ import { gameScoreLinesProjection } from '../../widgets/game-score/gameScoreLine
 import { armyLinesDeclaration, armyLinesProjection } from '../../widgets/army-size/armyLinesProjection.ts';
 import { factoriesLinesDeclaration } from '../../widgets/factories/factoriesLinesProjection.ts';
 import { airForceLinesDeclaration } from '../../widgets/air-force-size/airForceLinesProjection.ts';
-import { resolveWidgetScopedOptions } from '../../widgets/manifest.ts';
+import { resolveWidgetActiveView, resolveWidgetScopedOptions, widgetViewOptions } from '../../widgets/manifest.ts';
 import { MEASURE_OPTIONS } from '../../widgets/country-measure/options.ts';
 import { occupationLinesDeclaration } from '../../widgets/occupation-trend/occupationLinesProjection.ts';
 import { supplyHealthDeclaration, supplyHealthProjection } from '../../widgets/supply-health/supplyHealthProjection.ts';
@@ -55,6 +58,7 @@ import { rulingPartyProjection } from '../../widgets/ruling-party/rulingPartyPro
 import type { ArmySizeReply, PartyHistoryReply } from '../../generated/dashboard';
 import { createLaneView } from '../laneRuntime.ts';
 import { drawTimeChart } from './painter.ts';
+import { lineChartSettings } from './settings.ts';
 
 const measure: MeasureText = (text: string) => text.length * 6.5;
 const FONT = 'Segoe UI, sans-serif';
@@ -2802,6 +2806,76 @@ describe('settings a Lines view shows', () => {
     assert.equal(navyLinesDeclaration.projectionOptions(ctxOf('navy-size', options, false), { extent: [0, 10], surface: '#111111' }).settings?.windowHours, null,
       'a whole-campaign or pinned chart is never cropped to the final window');
   });
+
+  for (const [kind, view, days] of [
+    ['air-force-size', 'lines', 14], ['air-kills-losses', 'lines', 21],
+    ['army-size', 'lines', 14], ['autonomy', 'lines', 21],
+    ['equipment-produced', 'lines', 14], ['equipment-stockpile', 'time', 14],
+    ['experience', 'default', 7], ['faction-strength', 'lines', 14],
+    ['factories', 'lines', 14], ['fuel-branches', 'time', 14],
+    ['game-score', 'lines', 30], ['naval-losses', 'lines', 14],
+    ['navy-size', 'lines', 14], ['occupation-trend', 'lines', 21],
+    ['stability', 'default', 21], ['territory', 'lines', 14],
+  ] as const) {
+    it(`${kind} ${view} gives each default playback hour a pixel and keeps a stored window`, async () => {
+      await import('../../widgets/definitions.ts');
+      const entry = TIME_CHART_VIEWS.find(item => item.kind === kind && item.view === view)!;
+      const { declaration, projection } = await entry.loadSpec();
+      const widget = createWidget(kind, 'main', 'chart');
+      const initial = view === 'default' ? undefined : { view };
+      const hour = H1936 + 365 * 24;
+      const extent = [H1936, hour + 24] as const;
+      const read = createBoundedReadView({ hour: displayedHour(hour) });
+      const project = (stored: WidgetOptions | undefined = initial) => {
+        const resolved = widgetViewOptions(kind, stored, view);
+        const ctx = { ...ctxOf(kind, resolved, widget.time.mode === 'follow', kind === 'army-size' ? army : undefined), widget };
+        return projection.project(read, declaration.projectionOptions(ctx, { extent, surface: '#111111' })) as TimeChartModel;
+      };
+
+      const model = project();
+      assert.deepEqual(model.view?.x, [hour - days * 24, hour]);
+      const placements = [addGridItem({}, widget).md![0]!];
+      for (const page of PAGES) {
+        const template = defaultTemplate(page.id);
+        for (const panel of template.widgets) {
+          if (panel.kind !== kind || resolveWidgetActiveView(kind, panel.options) !== view) continue;
+          placements.push(template.layouts.md!.find(item => item.i === panel.id)!);
+        }
+      }
+      const series: TimeChartSeriesModel = {
+        id: 'sample', key: 'sample', name: 'Sample', color: '#ffffff', role: 'primary',
+        headHour: hour, headValue: 100,
+        endLabel: { name: 'Sample', value: '9'.repeat(65) },
+      };
+      const gridWidth = 1500 - 232 - 8 - 16;
+      let narrowestPlot = Infinity;
+      for (const { w, h } of placements) {
+        const width = Math.round((gridWidth + 6) * w / GRID_COLUMNS.md - 6);
+        const height = 32 * h - 6 - 38;
+        const layout = layoutTimeChart({ ...model, series: [series] }, width, height, FONT, measure);
+        narrowestPlot = Math.min(narrowestPlot, layout.plotWidth);
+        assert.ok(layout.toX(hour) - layout.toX(hour - 1) >= 1, `${layout.plotWidth} device pixels for ${days * 24} hours`);
+      }
+      const nextSpan = { 7: 14, 14: 21, 21: 28, 30: 35 }[days];
+      assert.ok(narrowestPlot < nextSpan * 24, `${nextSpan} days would also fit in ${narrowestPlot} device pixels`);
+
+      const fields = resolveWidgetScopedOptions(kind, initial);
+      const playbackKey = fields.find(field => field.key === 'playback')?.storeAs ?? 'playback';
+      const windowKey = fields.find(field => field.key === 'windowDays')?.storeAs ?? 'windowDays';
+      const stored = parseStoredOptions({ ...initial, [playbackKey]: 'window', [windowKey]: 42 })!;
+      assert.deepEqual(project(stored).view?.x, [hour - 42 * 24, hour]);
+      if (kind === 'autonomy') {
+        const grow = { ...initial, 'grow@lines': true };
+        assert.deepEqual(project(grow).view?.x, [extent[0], hour]);
+        assert.equal(lineChartSettings(widgetViewOptions(kind, grow, view), true).windowHours, null);
+      }
+      if (view === 'default') {
+        assert.equal(widgetAtDefault(widget, 'main'), true);
+        assert.equal(widgetAtDefault({ ...widget, options: { [windowKey]: 42 } }, 'main'), false);
+        assert.equal(widgetAtDefault({ ...widget, options: { [playbackKey]: 'draw-in' } }, 'main'), false);
+      }
+    });
+  }
 });
 
 describe('playback cost', () => {
