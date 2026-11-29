@@ -409,7 +409,7 @@ registerFamilyProjection({ ...testProjection, kind: TWO_SIDED_KIND, singleValueB
 
 type TestBitmap = Bitmapped & { close(): void };
 
-async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void>, budget = Infinity, table = false, chart: ChartLane = timeCharts) {
+async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void>, budget = Infinity, table = false, chart: ChartLane = timeCharts, versions?: LaneHost<TestBitmap>['versions']) {
   const prior = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
   Object.defineProperty(globalThis, 'OffscreenCanvas', {
     value: class {
@@ -431,7 +431,7 @@ async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void
     },
     configurable: true,
   });
-  try { await run(fixture(budget, table, chart)); }
+  try { await run(fixture(budget, table, chart, versions)); }
   finally {
     if (prior) Object.defineProperty(globalThis, 'OffscreenCanvas', prior);
     else Reflect.deleteProperty(globalThis, 'OffscreenCanvas');
@@ -441,7 +441,7 @@ async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void
 type ChartLane = (wake: (widget: number) => void, options: LaneRuntimeOptions) => LaneView;
 const timeCharts: ChartLane = (wake, options) => createLaneView(timeChartLane, wake, options);
 
-function fixture(budget: number, table: boolean, chart: ChartLane = timeCharts) {
+function fixture(budget: number, table: boolean, chart: ChartLane = timeCharts, versions?: LaneHost<TestBitmap>['versions']) {
   const later: (() => void)[] = [];
   const presented: Presented<TestBitmap>[] = [];
   const served: Parameters<NonNullable<LaneHost<TestBitmap>['served']>>[0][] = [];
@@ -450,6 +450,7 @@ function fixture(budget: number, table: boolean, chart: ChartLane = timeCharts) 
   const released: number[] = [];
   const sampled: number[] = [];
   const painted: number[] = [];
+  const stretched: number[] = [];
   let selectionCost = 0;
   let selections = 0;
   let ready = true;
@@ -513,7 +514,7 @@ function fixture(budget: number, table: boolean, chart: ChartLane = timeCharts) 
      crop: async () => [], release: bytes => released.push(bytes),
     present: reply => presented.push(reply), served: reply => served.push(reply),
     hit: (_id, key) => hits.push(key), playbackHover: id => hoverUpdates.push(id), fail: assert.fail, later: fn => later.push(fn),
-    clock: () => now, budget,
+    clock: () => now, budget, stretch: ms => stretched.push(ms), ...versions ? { versions } : {},
   });
   const window = lane.facts.window.bind(lane.facts);
   lane.facts.window = (...args) => {
@@ -610,13 +611,15 @@ function fixture(budget: number, table: boolean, chart: ChartLane = timeCharts) 
   };
   const barWidth = () => Number(bar().args[2]);
   return {
-    lane, canvas, record, request, clock, tick, operations, bar, barWidth, presented, served, hits, hoverUpdates, released, bind, bindTable, mount, mountMeter, mountLine, bindLine, sampled, painted, drain, spendOnFactSelection,
+    lane, canvas, record, request, clock, tick, operations, bar, barWidth, presented, served, stretched, hits, hoverUpdates, released, bind, bindTable, mount, mountMeter, mountLine, bindLine, sampled, painted, drain, spendOnFactSelection,
     selectionCost: (value: number) => { selectionCost = value; selections = 0; },
     selections: () => selections,
     finishArtwork: () => settleArtwork({ width: 20, height: 13, close() {} } as ImageBitmap),
     offscreenGeometryReads: () => offscreenGeometryReads,
     ready: (value: boolean) => { ready = value; },
     paintCost: (value: number) => { paintCost = value; },
+    advance: (ms: number) => { now += ms; },
+    pending: () => later.length,
     siblingCost: (value: number) => { siblingCost = value; },
   };
 }
@@ -6576,5 +6579,98 @@ describe('heat-lanes playback', () => {
       model(102, [blue, red]),
     ]) assert.equal(heatLaneSample(first, incompatible).moving, null);
     assert.equal(heatLaneSample(first, next, 99).moving, null);
+  });
+});
+
+describe('Visible content versions', () => {
+  type Report = Parameters<NonNullable<LaneHost<TestBitmap>['versions']>>[0];
+  const playThrough = async (f: ReturnType<typeof fixture>, log: (step: string) => void) => {
+    f.record(100, { value: 40 });
+    f.record(101, { value: 80 });
+    f.record(102, { value: 80 });
+    await f.request(100);
+    log('painted');
+    f.lane.setLaneSlots({ width: 480, height: 240, dpr: 1, scrollTop: 0, scrollLeft: 0, surfaceColor: TEST_THEME.surface,
+      cornerRadius: 8, clipPathFallback: false, slots: [{ widget: 1, x: 0, y: 0, w: 480, h: 240, visible: false }] });
+    f.lane.setLaneSlots({ width: 480, height: 240, dpr: 1, scrollTop: 0, scrollLeft: 0, surfaceColor: TEST_THEME.surface,
+      cornerRadius: 8, clipPathFallback: false, slots: [{ widget: 1, x: 0, y: 0, w: 480, h: 240, visible: true }] });
+    f.canvas.clearOps();
+    await f.request(100, 0, 1, true);
+    log('repainted');
+    f.clock(100, 1, 1);
+    await f.request(100, 1, 1, true);
+    f.tick(500);
+    log('moving');
+    f.tick(600);
+    log('reading 101');
+    f.clock(101.5, 0, 1);
+    await f.request(101, 0, 1, true);
+    log('paused');
+    f.lane.setLaneSlots({ width: 480, height: 240, dpr: 1, scrollTop: 0, scrollLeft: 0, surfaceColor: TEST_THEME.surface,
+      cornerRadius: 8, clipPathFallback: false, slots: [{ widget: 1, x: 0, y: 0, w: 480, h: 240, visible: false }] });
+    await f.request(101, 0, 1, true);
+    log('hidden');
+  };
+
+  it('S20: direct paints, identical repaints and the paused restore of the same reading share one version', async () => {
+    const reports: Report[] = [];
+    const steps = new Map<string, Report[]>();
+    let repaint = 0;
+    await withLane(f => playThrough(f, step => {
+      steps.set(step, reports.splice(0));
+      if (step === 'repainted') repaint = f.operations().length;
+    }), Infinity, false, timeCharts, report => reports.push(report));
+    assert.ok(repaint > 0, 'the dirty slot was repainted');
+    const [painted] = steps.get('painted')!;
+    assert.equal(painted!.direct.length, 1);
+    const [[widget, first]] = painted!.direct as [number, string][];
+    assert.deepEqual(painted!.entries.map(([id, , version]) => [id, version]), [[widget, first]], 'the page entry and the direct slot name the same version');
+    assert.deepEqual(steps.get('repainted'), [], 'repainting a dirty slot with the same reading keeps its version');
+    const moving = steps.get('moving')!.flatMap(report => report.direct);
+    assert.equal(moving.length, 1);
+    assert.ok(first.startsWith('picture:') && moving[0]![1]!.startsWith('moving:'), 'an interpolated frame is a new version');
+    const reading = steps.get('reading 101')!.flatMap(report => report.direct)[0]![1]!;
+    assert.ok(reading.startsWith('picture:') && reading !== first, 'the exact next reading drops the interpolation');
+    const paused = steps.get('paused')!;
+    assert.deepEqual(paused.flatMap(report => report.direct), [], 'restoring the page picture after playback keeps the version direct playback showed');
+    assert.deepEqual(paused.flatMap(report => report.entries).map(([, , version]) => version), [reading]);
+    assert.deepEqual(steps.get('hidden')!.flatMap(report => report.direct), [[widget, null]], 'a slot the worker no longer draws hands the placement back to the page');
+  });
+
+  it('S21 and S22: version records change no output, reply or scheduling, and follow the reply they describe', async () => {
+    const run = async (versions?: (report: Report) => void) => {
+      const trace: unknown[] = [];
+      await withLane(async f => {
+        await playThrough(f, step => trace.push(step, f.presented.length, f.pending()));
+        trace.push(f.presented.map(({ entries, ...reply }) => ({ ...reply, entries: entries.map(({ surfaces, fields, ...entry }) => ({ ...entry, surfaces: surfaces.length,
+          fields: Object.fromEntries(Object.entries(fields).filter(([key]) => key !== 'phases')) })) })),
+          f.served, f.stretched, f.operations().length, f.painted, f.sampled);
+      }, Infinity, false, timeCharts, versions);
+      return trace;
+    };
+    const off = await run();
+    let reported = 0;
+    const on = await run(() => { reported++; });
+    assert.ok(reported > 0);
+    assert.deepEqual(on, off);
+
+    let costly!: ReturnType<typeof fixture>;
+    const order: string[] = [];
+    await withLane(async f => {
+      costly = f;
+      f.record(100, { value: 40 });
+      await f.request(100);
+    }, Infinity, false, timeCharts, () => { order.push(`after ${costly.presented.length} presented, ${costly.served.length} served, ${costly.stretched.length} stretched`); });
+    assert.deepEqual(order, ['after 1 presented, 1 served, 1 stretched']);
+    const ms: number[][] = [];
+    for (const versions of [undefined, () => costly.advance(1000)]) {
+      await withLane(async f => {
+        costly = f;
+        f.record(100, { value: 40 });
+        await f.request(100);
+        ms.push([...f.served.map(frame => frame.ms), ...f.stretched]);
+      }, Infinity, false, timeCharts, versions);
+    }
+    assert.deepEqual(ms[1], ms[0], 'time spent delivering versions is not charged to the reply or the scheduler');
   });
 });

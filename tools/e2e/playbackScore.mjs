@@ -254,6 +254,32 @@ function sampledAdoptions(records, { from, to }, before, after, reasons) {
   return content;
 }
 
+function visibleVersions(records, { from, to }, before) {
+  const byPlacement = Map.groupBy(records.filter(record => record.t === 'version' && record.at <= to), record => String(record.placement));
+  const rows = [];
+  for (const widget of before.widgets.filter(widget => widget.visible)) {
+    for (const { id, identity, visible } of logicalPlacements(widget)) {
+      if (!visible || id === null) continue;
+      const history = (byPlacement.get(String(id)) ?? []).sort((a, b) => a.at - b.at);
+      const start = history.findLast(record => record.at < from);
+      const inside = history.filter(record => record.at >= from);
+      if (!start && !inside.length) { rows.push({ widget: widget.id, id, identity, recorded: false, changes: null, routes: null }); continue; }
+      const routes = {};
+      let changes = 0, shown = start?.version;
+      for (const record of inside) {
+        if (record.version === shown) continue;
+        if (shown !== undefined) {
+          changes++;
+          routes[record.route ?? 'removed'] = (routes[record.route ?? 'removed'] ?? 0) + 1;
+        }
+        shown = record.version;
+      }
+      rows.push({ widget: widget.id, id, identity, recorded: true, changes, routes, version: shown ?? null });
+    }
+  }
+  return rows;
+}
+
 export function scoreTiming(events, records, window, { samples, lanes, before, after, traceLost, throttle }) {
   const clock = playingWindow(records, window);
   const { from, to, gameHours } = clock;
@@ -283,12 +309,10 @@ export function scoreTiming(events, records, window, { samples, lanes, before, a
   const content = sampledAdoptions(records.filter(record => record.at >= start), clock, before, after, reasons);
   const pageAdoptions = content.reduce((n, row) => n + row.changes, 0);
   const noticeChanges = content.reduce((n, row) => n + row.noticeChanges, 0);
-  const draws = Map.groupBy(records.filter(record => record.t === 'barPlayback' && record.at >= from && record.at <= to), record => record.lane);
-  const directPaints = [...draws].sort(([a], [b]) => a - b).map(([lane, rows]) => ({
-    lane, paints: rows.reduce((sum, row) => sum + row.repainted + (row.recorded ?? 0), 0),
-  }));
+  const versions = visibleVersions(records.filter(record => record.at >= start), clock, before);
+  const visibleChanges = versions.length && versions.every(row => row.recorded) ? versions.reduce((n, row) => n + row.changes, 0) : null;
   const cpu = cpuWindow(samples, from, to, threads, gameHours, pageAdoptions);
   reasons.push(...cpu.reasons);
-  return { ...clock, content, pageAdoptions, noticeChanges, directPaints, presentation, work: cpu.work,
+  return { ...clock, content, pageAdoptions, noticeChanges, versions, visibleChanges, presentation, work: cpu.work,
     outsideCpu: Number.isFinite(cpu.outsideCpu) ? cpu.outsideCpu : null, throttle, reasons };
 }

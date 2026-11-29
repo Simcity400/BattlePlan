@@ -1,5 +1,6 @@
 import { Lane, type Bitmapped, type LaneHost, type LaneView } from './lane.ts';
 import type { FromLane, FromPull, ProjectionKey, ToLane, ToPull } from './laneMessages';
+import type { VersionReport } from './visibleVersions.ts';
 
 export interface WakeChannel {
   readonly port1: { onmessage: ((ev: MessageEvent) => unknown) | null };
@@ -151,7 +152,7 @@ export function laneDispatch(post: (message: FromLane, transfer?: Transferable[]
     if (!held) views.set(kind, held = side.views(kind, widget => lane?.touch(widget)));
     return held;
   };
-  const start = (index: number, lanes: number, port: MessagePort) => {
+  const start = (index: number, lanes: number, port: MessagePort, versions: boolean) => {
     const made = new Lane<ImageBitmap>({
       lane: index, lanes, views: viewOf, crop: side.crop, later: side.later,
       ...side.schedule ? { schedule: side.schedule } : {},
@@ -167,6 +168,7 @@ export function laneDispatch(post: (message: FromLane, transfer?: Transferable[]
       }),
       playbackHover: (widget, sameTarget) => post({ type: 'playback-hover', widget, sameTarget }),
       served: frame => post({ type: 'served', ...frame }),
+      ...versions ? { versions: (report: VersionReport) => post({ type: 'versions', ...report }) } : {},
       scrubbed: (frame, samples) => post({ type: 'scrubbed', frame, samples }),
       fail: reason => post({ type: 'failure', lane: index, reason }),
       failSub: (sub, reason) => post({ type: 'sub-failed', lane: index, sub, reason }),
@@ -183,7 +185,7 @@ export function laneDispatch(post: (message: FromLane, transfer?: Transferable[]
     return made;
   };
   return m => {
-    if (m.type === 'init') { rate = m.rate; index = m.lane; lane = start(m.lane, m.lanes, m.port); return; }
+    if (m.type === 'init') { rate = m.rate; index = m.lane; lane = start(m.lane, m.lanes, m.port, m.versions === true); return; }
     if (m.type === 'options') { rate = m.rate; return; }
     if (m.type === 'prepare') {
       const attempt = (run: () => Promise<void> | undefined) => { try { return Promise.resolve(run()); } catch (error) { return Promise.reject(error); } };

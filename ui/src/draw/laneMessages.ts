@@ -5,6 +5,7 @@ import type { PayloadsMessage } from '../dashboard/follow/payloads';
 import type { Binding, Presented, ScrubSample, Supply } from './lane';
 import type { StripFrame } from '../dashboard/strip/scrub.ts';
 import type { StripReceipt, StripUpdate } from '../dashboard/strip/store.ts';
+import type { VersionReport } from './visibleVersions.ts';
 
 export type ProjectionKey = readonly [family: string, kind: string, view: string];
 
@@ -36,7 +37,7 @@ export interface LaneSlotsPayload {
 }
 
 export type ToLane =
-  | { type: 'init'; lane: number; lanes: number; port: MessagePort; rate: number }
+  | { type: 'init'; lane: number; lanes: number; port: MessagePort; rate: number; versions?: true }
   | { type: 'options'; rate: number }
   | { type: 'prepare'; ask: number; families: readonly string[]; projections: readonly ProjectionKey[] }
   | { type: 'follow'; sub: number; channel: Channel; product?: string; route?: { id: number; seek: number; offset: number } }
@@ -75,6 +76,7 @@ export type FromLane =
   | { type: 'widget-failed'; lane: number; widget: number; reason: string; stamp?: number }
   | { type: 'hit'; widget: number; key: string | null; installedId?: number; owner?: string }
   | { type: 'playback-hover'; widget: number; sameTarget: boolean }
+  | ({ type: 'versions' } & VersionReport)
   | { type: 'served'; seek: number; target: number; exact: boolean; changed: number; ms: number; cancelled?: boolean; motionDiagnostics?: MotionDiagnostics; costs?: [widget: number, cost: number][] };
 
 export type FromPull = { kind: 'follow'; bytes: Uint8Array; resets: number } | { kind: 'panels'; bytes: Uint8Array } | { kind: 'failure'; reason: string };

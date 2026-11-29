@@ -389,9 +389,11 @@ if (sweep) {
     section('Page adoption samples per dashboard placement',
       ['Page', 'h/s', 'Scroll', 'Widget', 'Placement', 'Pipeline generation', 'Page adoptions', 'Notice changes', 'Notice'], contentRows,
       'The first sampled picture establishes a baseline. Visible notices are compared by text at the boundaries.');
-    const laneRows = scores.flatMap(row => (row.directPaints ?? []).map(({ lane, paints }) => ({ pass: true, cells: [row.page, row.speed, row.scroll, lane, paints] })));
-    section('Direct worker paints (not attributed per placement)', ['Page', 'h/s', 'Scroll', 'Lane', 'Reported paints'], laneRows,
-      'The product records lane totals for direct playback draws. It provides no per-placement visible-content identity for those draws.');
+    const versionRows = scores.flatMap(row => (row.versions ?? []).map(placement => ({ pass: true,
+      cells: [row.page, row.speed, row.scroll, placement.widget, placement.identity, placement.recorded ? placement.changes : 'not recorded',
+        placement.recorded ? Object.entries(placement.routes).map(([route, count]) => `${route} ${count}`).join(', ') || '–' : '–'] })));
+    section('Visible content versions per dashboard placement', ['Page', 'h/s', 'Scroll', 'Widget', 'Placement', 'Version changes', 'By route'], versionRows,
+      'The product records the content version each placement shows at every presented frame, from page adoption, direct worker drawing or a pinned answer. A repaint of identical content keeps its version.');
     const pixelRows = scores.flatMap(row => (row.pixelCheck ?? []).map(sample => ({ pass: true,
       cells: [row.page, row.speed, row.scroll, sample.widget, sample.pixelsChanged ? 'changed' : 'held', sample.loggedChange == null ? 'not recorded' : sample.loggedChange ? 'changed' : 'held'] })));
     if (pixelRows.length) section('Boundary pixel check', ['Page', 'h/s', 'Scroll', 'Widget', 'Pixels', 'Page samples and notices'], pixelRows,

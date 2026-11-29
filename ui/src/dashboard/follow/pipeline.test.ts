@@ -15,6 +15,7 @@ import type { MotionClock } from '../../families/motion.ts';
 import { configuredStripPage } from '../strip/driver.ts';
 import { charge } from './split.ts';
 import { measureWith, type PerfRecorder } from '../../shell/perf.ts';
+import { versionHash } from '../../draw/visibleVersions.ts';
 
 const surface = (): PageSurface<ImageBitmap> & { cleared: number } => ({ cleared: 0, install() {}, clear() { this.cleared++; } });
 const acknowledgingLane = (): LaneWorker => ({
@@ -1714,5 +1715,86 @@ test('worker bar playback reports its own repaints without changing installed pi
   } finally {
     measureWith(null);
     env.close();
+  }
+});
+
+const versionRecorder = () => {
+  const held: { sample?: () => readonly { widget: string; placement: number; route: string; version: string }[] } = {};
+  measureWith(new Proxy({}, { get: (_target, key) => key === 'watchVersions'
+    ? (source: typeof held.sample) => { held.sample = source; return () => { held.sample = undefined; }; } : () => undefined }) as PerfRecorder);
+  return (id: number) => held.sample?.().find(row => row.placement === id);
+};
+
+test('S23: page and pinned placements record changed, held, cleared and restored content by version', async () => {
+  const shown = versionRecorder();
+  const env = inProcess();
+  try {
+    const { pipeline, clock, send, source, settle, fail } = env;
+    const id = pipeline.acquire('widget|0', { offset: 0, pin: null });
+    const sub = pipeline.subscribe(id, {}, source, '1', 0, { product: 'series-state' }, 'followed')!;
+    clock.seek(10);
+    await settle(() => pipeline.status(sub).status === 'followed');
+    assert.deepEqual(shown(id), { widget: 'widget', placement: id, route: 'page', version: 'reading:' });
+    const seek = clock.getSnapshot().seekSequence;
+    send(message(10, [{ id: sub, answer: { keys: [1n], columns: 1, values: [7n] } }], false, NATIVE, seek));
+    assert.ok(await settle(() => pipeline.view(id)?.mode === 'picture' && shown(id)?.version !== 'reading:'));
+    const first = shown(id)!.version;
+    for (let at = 0; at < 3; at++) clock.step(1);
+    assert.ok(await settle(() => pipeline.view(id)?.dim === true));
+    assert.equal(shown(id)!.version, `${first}|dim`, 'held content past its confirmation keeps its version, dimmed');
+    send(message(16, [{ id: sub, answer: { keys: [1n], columns: 1, values: [8n] } }], false, NATIVE, seek));
+    for (let at = 0; at < 3; at++) clock.step(1);
+    assert.ok(await settle(() => pipeline.view(id)?.dim === false));
+    const changed = shown(id)!.version;
+    assert.ok(changed !== first && !changed.endsWith('|dim'), changed);
+    fail('stream gone');
+    assert.ok(await settle(() => pipeline.view(id)?.mode === 'failed'));
+    assert.deepEqual(shown(id)?.version, 'failed:stream gone');
+
+    const pinned = pipeline.acquire('pinned|0', { offset: 0, pin: 40 });
+    pipeline.answer(pinned, -1000, { hour: 40, subject: 'fuel', rows: () => [] });
+    const fuel = `pinned:${versionHash('fuel')}`;
+    assert.deepEqual(shown(pinned), { widget: 'pinned', placement: pinned, route: 'pinned', version: `${fuel}@40` });
+    pipeline.answer(pinned, -1000, { hour: 41, subject: 'fuel', rows: () => [] });
+    assert.equal(shown(pinned)?.version, `${fuel}@41`);
+    pipeline.answer(pinned, -1000, null);
+    assert.deepEqual(shown(pinned)?.route, 'page', 'a cleared pinned answer falls back to what the page shows');
+    pipeline.answer(pinned, -1000, { hour: 40, subject: 'fuel', rows: () => [] });
+    assert.equal(shown(pinned)?.version, `${fuel}@40`, 'restored pinned content returns to its first version');
+  } finally { env.close(); measureWith(null); }
+});
+
+test('S21: with perf logging off no lane is asked for versions, none are sent and none are kept', async () => {
+  const counted = { report: 0, take: 0 };
+  const { VisibleVersions } = await import('../../draw/visibleVersions.ts');
+  const { ShownVersions } = await import('./shownVersions.ts');
+  const report = VisibleVersions.prototype.report, take = ShownVersions.prototype.take;
+  VisibleVersions.prototype.report = function (...args) { counted.report++; return report.apply(this, args); };
+  ShownVersions.prototype.take = function (...args) { counted.take++; return take.apply(this, args); };
+  const types = new Set<string>();
+  const run = async (logging: boolean) => {
+    if (logging) versionRecorder();
+    const env = inProcess();
+    try {
+      const { pipeline, clock, send, source, settle, workers } = env;
+      const worker = workers[0]!, receive = worker.onmessage!;
+      worker.onmessage = event => { types.add(event.data.type); receive.call(worker, event); };
+      const id = pipeline.acquire('widget|0', { offset: 0, pin: null });
+      const sub = pipeline.subscribe(id, {}, source, '1', 0, { product: 'series-state' }, 'followed')!;
+      clock.seek(10);
+      await settle(() => pipeline.status(sub).status === 'followed');
+      send(message(10, [{ id: sub, answer: { keys: [1n], columns: 1, values: [7n] } }], false, NATIVE, clock.getSnapshot().seekSequence));
+      assert.ok(await settle(() => pipeline.view(id)?.mode === 'picture'));
+    } finally { env.close(); measureWith(null); }
+  };
+  try {
+    await run(false);
+    assert.deepEqual([types.has('versions'), counted.report, counted.take], [false, 0, 0]);
+    assert.ok(types.has('presentation') && types.has('served'));
+    await run(true);
+    assert.ok(types.has('versions') && counted.report > 0 && counted.take > 0, 'the same run with logging on reports versions');
+  } finally {
+    VisibleVersions.prototype.report = report;
+    ShownVersions.prototype.take = take;
   }
 });

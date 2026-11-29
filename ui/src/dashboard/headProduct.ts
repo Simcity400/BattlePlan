@@ -148,9 +148,9 @@ export function useHeadProduct<T, const K extends PanelKey>(runtime: WidgetRunti
   useSurfaceLabel(node, (following || pinned) && auditable, pipe);
   useLayoutEffect(() => {
     if (!pipeline || pipe === null || !pinned) return;
-    pipeline.answer(pipe, owner, data === undefined || at === null ? null : { hour: at, rows: () => auditable ? panelAuditRows(product, data, exactLive(data)) : undefined });
+    pipeline.answer(pipe, owner, data === undefined || at === null ? null : { hour: at, subject, rows: () => auditable ? panelAuditRows(product, data, exactLive(data)) : undefined });
     return () => pipeline.answer(pipe, owner, null);
-  }, [pipeline, pipe, owner, pinned, data, at, product, auditable]);
+  }, [pipeline, pipe, owner, pinned, data, at, subject, product, auditable]);
   useLayoutEffect(() => {
     if (!perfLog || !pipeline || pipe === null || !pinned || !auditable) return;
     return perfLog.reader(pipe, owner, async hour => {

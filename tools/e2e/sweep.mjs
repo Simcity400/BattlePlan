@@ -620,7 +620,7 @@ async function measurePlaybackScore(page, speed, scroll, expectedOnPage) {
     audit = false;
     const summary = await app.evaluate('window.__perf.stop()', 120_000);
     recording = false;
-    const records = await scoreLog(perfFile, 0, ['tick', 'lost', 'picture', 'barPlayback', 'start']);
+    const records = await scoreLog(perfFile, 0, ['tick', 'lost', 'picture', 'version', 'start']);
     const prefix = path.basename(perfFile) + '.map.';
     for (const name of await readdir(perfWork))
       if (name.startsWith(prefix) && /^\d+\.jsonl$/.test(name.slice(prefix.length)))

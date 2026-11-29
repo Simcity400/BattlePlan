@@ -1,3 +1,4 @@
+import { VisibleVersions, type VersionReport } from './visibleVersions.ts';
 import { positionAt, type MotionClock, type MotionDiagnostics, type MotionSampleDiagnostic, type MotionSkip } from '../families/motion.ts';
 import { Facts, changeWindow, followsChannel, joinComponents, samePicture, type Channel, type PanelRecord, type Picture, type Window } from '../dashboard/follow/facts.ts';
 import { MAX_EARLY, SAME, type Ack, type Bitmap, type Entry, type FailureOrigin, type FrameRequest, type Refusal } from '../dashboard/follow/page.ts';
@@ -282,6 +283,7 @@ export interface LaneHost<B extends Bitmap> {
   hit?(widget: number, key: string | null, installedId?: number, owner?: string): void;
   playbackHover?(widget: number, sameTarget: boolean): void;
   served?(frame: { seek: number; target: number; exact: boolean; changed: number; ms: number; cancelled?: boolean; motionDiagnostics?: MotionDiagnostics; costs?: [widget: number, cost: number][] }): void;
+  versions?(report: VersionReport): void;
   scrubbed?(frame: StripFrame, samples: readonly ScrubSample[]): void;
   budget?: number;
   earlyBuffer?: number;
@@ -309,7 +311,7 @@ interface Widget {
   start: { version: string; hour: number } | null; state: Map<string, unknown>; cost: number; served: number; deferrals: number; halted: number | null; parked: Sent | null;
   withdrawn: number | null;
   playback?: { renderer: PlaybackRenderer; binding: Binding; supply: number; seek: number; canvas: OffscreenCanvas;
-    painted?: { draw: PlaybackDraw; pictures: readonly Picture<Value>[] } };
+    painted?: { draw: PlaybackDraw; pictures: readonly Picture<Value>[]; next: readonly Picture<Value>[] | null; position: number } };
   hover?: { point: [number, number]; key: string | null; installedId: number | null };
 }
 
@@ -623,8 +625,20 @@ export class Lane<B extends { readonly width: number; close(): void }> {
   private nextOrder = 1;
   private freed = 0;
   private readonly host: LaneHost<B>;
+  private readonly versions: VisibleVersions | undefined;
 
-  constructor(host: LaneHost<B>) { this.host = host; }
+  constructor(host: LaneHost<B>) {
+    this.host = host;
+    this.versions = host.versions ? new VisibleVersions(host.versions) : undefined;
+  }
+
+  private reportVersions() {
+    this.versions?.report({
+      sent: entry => this.presented.get(entry)?.sent,
+      binding: widget => this.widgets.get(widget)?.binding.generation,
+      direct: widget => this.isDirectTarget(widget),
+    });
+  }
 
   retainedBytes(): number {
     let bytes = this.freed + this.facts.retainedBytes();
@@ -984,6 +998,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     for (const [id, owner] of this.presented) if (owner.widget === widget) this.forgetPresentation(id);
     this.stagedViews.delete(widget);
     this.directPainted.delete(widget);
+    this.versions?.forget(widget);
   }
 
   setCanvas(widget: number, canvas: OffscreenCanvas, opaque: boolean) {
@@ -2184,7 +2199,10 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     }
     if (request.installed.length || request.refused.length) {
       if (this.serving) this.acks.push({ installed: request.installed, refused: request.refused });
-      else this.applyAcks(request.installed, request.refused);
+      else {
+        this.applyAcks(request.installed, request.refused);
+        this.reportVersions();
+      }
     }
     if (request.speed === 0) for (const id of this.playbackPauses) this.dirtyWidgets.add(id);
     const bare: FrameRequest = { ...request, installed: [], refused: [] };
@@ -2287,7 +2305,8 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       ? held.renderer.paint(current, next, position, target.shared, widget.inspect, diagnostic, this.time(), this.playbackClock?.speed,
         this.isDirectSlotDirty(widget.id), startPosition === undefined ? undefined : startPosition + widget.binding.offset)
       : 'empty';
-    held.painted = typeof drawn === 'object' && current ? { draw: drawn, pictures: current.pictures } : undefined;
+    held.painted = typeof drawn === 'object' && current ? { draw: drawn, pictures: current.pictures, next: next?.pictures ?? null, position } : undefined;
+    if (drawn !== 'release') this.versions?.show(widget.id, held.painted ?? null);
     if (drawn === 'empty') {
       held.renderer.clear?.();
       this.clearDirectSlot(target.shared?.lane ?? null, target.shared?.slot, target.shared ? undefined : this.activeWorkerCanvas(widget.id));
@@ -2379,6 +2398,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
         motionDiagnostics: diagnostics });
     }
     if (keepGoing && !resized) this.armPlayback();
+    this.reportVersions();
   }
 
   private playbackTarget(id: number): PlaybackTarget | null {
@@ -2493,6 +2513,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       } else {
         this.finishRun();
       }
+      this.reportVersions();
     }
   }
 
@@ -2526,7 +2547,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
             this.rememberPlayback(widget, staged.playback, owner.sent.seek, playing);
             this.markDirectDirty(widget.id);
           } else if (!this.playbackOwners.has(widget.id) && (playing || !staged?.playback)) {
-            if (valid) this.showStaged(widget.id, owner.sent.id, staged);
+            if (valid) this.showStaged(widget.id, owner.sent, staged);
             else this.markDirectDirty(widget.id);
           }
         }
@@ -2632,6 +2653,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     if (!kept) {
       widget.playback?.renderer.clear?.();
       this.clearDirectSlot(shared?.lane ?? null, shared?.slot, shared ? undefined : worker);
+      this.versions?.show(wid, null);
       return;
     }
     try {
@@ -2676,6 +2698,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       }
       if (shared) shared.lane.dirtySlots.delete(wid);
       if (worker && !shared) this.dirtyWorkerCanvases.delete(wid);
+      this.versions?.show(wid, kept);
       this.stagedViews.delete(wid);
       const newest = Math.max(widget.inflight?.id ?? 0, this.directPainted.get(wid) ?? 0);
       widget.forceFull = accepted !== null && newest > accepted.id;
@@ -2783,7 +2806,8 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     this.presented.delete(id);
   }
 
-  private showStaged(widget: number, id: number, { slot: { lane, slot, left, top }, pixels }: StagedPicture) {
+  private showStaged(widget: number, sent: Sent, { slot: { lane, slot, left, top }, pixels }: StagedPicture) {
+    const id = sent.id;
     if ((this.directPainted.get(widget) ?? 0) > id) return;
     if (lane !== this.sharedSurface || lane.slots.get(widget) !== slot || lane.dirtySlots.has(widget)) {
       this.markDirectDirty(widget);
@@ -2798,6 +2822,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       lane.ctx.globalCompositeOperation = 'copy';
       lane.ctx.drawImage(pixels, left, top);
       this.directPainted.set(widget, id);
+      this.versions?.show(widget, sent);
     } catch {
       this.markDirectDirty(widget);
     } finally {
@@ -3293,7 +3318,10 @@ export class Lane<B extends { readonly width: number; close(): void }> {
           let pictures = this.staged.get(widget.id);
           if (!pictures) this.staged.set(widget.id, pictures = new Map());
           pictures.set(entry.id, { slot: staged, pixels, overwroteDirect: drewDirect, ...(painted.playback ? { playback: painted.playback } : {}) });
-        } else if (drewDirect) this.directPainted.set(widget.id, entry.id);
+        } else if (drewDirect) {
+          this.directPainted.set(widget.id, entry.id);
+          this.versions?.show(widget.id, widget.inflight);
+        }
         if (mode === 'picture') {
           painted.surfaces.forEach((surface, k) => {
             if (!surface || parts[k] === SAME) return;
@@ -3402,6 +3430,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       const presentEntries = failedEntries ? entries.filter((_, e) => !failedEntries.has(e)) : entries;
       if (presentEntries.length || moved) {
         this.host.present({ lane: this.host.lane, serial: request.serial, resets, ...closed ? { closed } : {}, ...withdrawn ? { withdrawn } : {}, ...confirmed.length ? { confirmed } : {}, entries: presentEntries }, crops);
+        this.versions?.present(presentEntries);
       }
       for (const entry of presentEntries) unpresentedDirect.delete(entry.widget);
       this.stats.entries += presentEntries.length;

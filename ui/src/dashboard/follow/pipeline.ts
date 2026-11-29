@@ -11,6 +11,8 @@ import { PayloadSender } from './payloads.ts';
 import type { FromLane, LaneSlotsPayload, ProjectionKey, ToLane } from '../../draw/laneMessages';
 import { auditing, noteFrame, recordPicture } from '../pulled.ts';
 import { perfLog } from '../../shell/perf.ts';
+import { ShownVersions } from './shownVersions.ts';
+import { versionHash } from '../../draw/visibleVersions.ts';
 import type { AuditRow } from '../../draw/notifications';
 import { productRequest } from '../request.ts';
 import type { FollowRequest, GatedParams } from '../regionTime';
@@ -190,6 +192,8 @@ export class Pipeline {
   private readonly laneErrors: (Failure | undefined)[];
   private motionClock: MotionClock | null = null;
   private readonly preparedWaiters = new Set<() => void>();
+  private readonly shownVersions = perfLog ? new ShownVersions() : undefined;
+  private stopVersions: (() => void) | undefined;
 
   constructor(clock: PlaybackController, client: DashboardClient, host: PipelineHost, generation = 0, motionClock: MotionClock | null = null) {
     this.clock = clock; this.client = client; this.host = host; this.rate = host.rate(); this.generation = generation;
@@ -210,6 +214,8 @@ export class Pipeline {
       if (index < count) this.attachLane(index, lane);
     });
     if (this.activeLaneCount === 0) perfLog?.lanes(0);
+    const versions = this.shownVersions;
+    if (versions) this.stopVersions = perfLog?.watchVersions(() => versions.sample(this.shared.values(), id => this.view(id), id => this.pinnedVersion(id)));
     this.stopPublish = clock.onPublish((previous, next) => this.published(previous, next), true);
     this.stopClock = clock.subscribe(() => this.anchor());
     const s = clock.getSnapshot();
@@ -236,7 +242,7 @@ export class Pipeline {
     }
     lane.onmessage = ({ data }) => this.receive(index, data);
     lane.onerror = event => this.failLane(index, laneFailureMessage(index, workerErrorDetail(event)));
-    if (port) lane.postMessage({ type: 'init', lane: index, lanes: this.workers.length, port, rate: this.rate }, [port]);
+    if (port) lane.postMessage({ type: 'init', lane: index, lanes: this.workers.length, port, rate: this.rate, ...this.shownVersions ? { versions: true } : {} }, [port]);
     if (this.lastPrepare) {
       lane.postMessage({ type: 'prepare', ask: this.lastPrepare.ask, families: this.lastPrepare.families, projections: this.lastPrepare.projections });
     }
@@ -349,6 +355,7 @@ export class Pipeline {
     this.abort.abort();
     this.stopPublish?.(); this.stopPublish = null;
     this.stopClock?.(); this.stopClock = null;
+    this.stopVersions?.(); this.stopVersions = undefined;
     for (const lane of this.workers) { if (lane) { lane.onmessage = null; lane.onerror = null; } }
     for (const port of this.lanePorts) port?.close();
     this.lanePorts.fill(null);
@@ -435,6 +442,7 @@ export class Pipeline {
     if (perfLog && next.playing) perfLog.pictures(pictures, this.expiredNames());
     this.dated = true;
     this.flush();
+    perfLog?.versionsChanged();
     if (next.playing) noteFrame(performance.now());
     if (auditing()) this.sample(next.seekSequence);
   }
@@ -448,14 +456,21 @@ export class Pipeline {
     else { owners?.delete(owner); if (owners && !owners.size) this.audits.delete(id); }
   }
 
-  private readonly answered = new Map<number, Map<number, { hour: number; entry: number; rows: () => readonly AuditRow[] | undefined }>>();
+  private readonly answered = new Map<number, Map<number, { hour: number; entry: number; subject?: string | null; rows: () => readonly AuditRow[] | undefined }>>();
   private answers = 0;
 
-  answer(id: number, owner: number, shown: { hour: number; rows: () => readonly AuditRow[] | undefined } | null) {
+  private pinnedVersion(id: number): string | undefined {
+    const owners = this.answered.get(id);
+    if (!owners?.size) return undefined;
+    return [...owners.values()].map(answer => `pinned:${versionHash(answer.subject ?? '')}@${answer.hour}`).sort().join('+');
+  }
+
+  answer(id: number, owner: number, shown: { hour: number; subject?: string | null; rows: () => readonly AuditRow[] | undefined } | null) {
     if (this.closed) return;
     let owners = this.answered.get(id);
     if (shown) { if (!owners) this.answered.set(id, owners = new Map()); owners.set(owner, { ...shown, entry: -++this.answers }); }
     else { owners?.delete(owner); if (owners && !owners.size) this.answered.delete(id); }
+    perfLog?.versionsChanged();
     if (auditing()) this.sample(this.clock.getSnapshot().seekSequence);
   }
 
@@ -665,6 +680,11 @@ export class Pipeline {
       this.widgets.get(message.widget)?.playbackHoverListeners?.forEach(listener => listener(message.sameTarget));
       return;
     }
+    if (message.type === 'versions') {
+      this.shownVersions?.take(message);
+      perfLog?.versionsChanged();
+      return;
+    }
     if (message.type === 'scrubbed') {
       perfLog?.strip({ status: 'scrub frame', generation: this.generation, lane, ...message.frame, widgets: message.samples });
       return;
@@ -698,7 +718,7 @@ export class Pipeline {
   private commitSoon() {
     if (this.closed || this.framing) return;
     this.framing = true;
-    engine.next('commit', () => { this.framing = false; if (this.closed) return; this.page.frame(); const pictures = this.page.takePictures(); if (perfLog && this.page.playing) perfLog.pictures(pictures, this.expiredNames()); for (const [id, stamp] of this.page.takeFailures()) this.failedLocally(id, stamp, asFailure(new Error('drawing failed'))); this.flush(); if (auditing()) this.sample(this.page.seek); });
+    engine.next('commit', () => { this.framing = false; if (this.closed) return; this.page.frame(); const pictures = this.page.takePictures(); if (perfLog && this.page.playing) perfLog.pictures(pictures, this.expiredNames()); for (const [id, stamp] of this.page.takeFailures()) this.failedLocally(id, stamp, asFailure(new Error('drawing failed'))); this.flush(); perfLog?.versionsChanged(); if (auditing()) this.sample(this.page.seek); });
   }
 
   private place(key: string | undefined, kind: string | undefined, preferredLane?: number): { lane: number; cost: number } {
@@ -786,6 +806,7 @@ export class Pipeline {
     if (!widget) return;
     this.audits.delete(id);
     this.hits.delete(id);
+    this.shownVersions?.forget(id);
     this.dateWatchers.delete(widget);
     for (const sub of widget.subs.values()) this.release(sub, id);
     const sender = this.payloads[widget.lane]!;

@@ -938,3 +938,48 @@ test('R15: pictureError distinguishes absent reader, empty displayed rows, extra
     'Key not shown at row 12 (shown 12, exact 42): displayed none, expected C12:v',
   );
 });
+
+test('S20: version records name what each presented frame shows, so a change undone before the frame records nothing', async () => {
+  const env = installPerfEnv();
+  let recorder: PerfRecorder | null = null;
+  try {
+    recorder = new PerfRecorder();
+    const lines = (recorder as unknown as { lines: string[] }).lines;
+    const versions = () => lines.map(line => JSON.parse(line) as { t: string; at: number; placement?: number; route?: string; version?: string | null })
+      .filter(record => record.t === 'version').map(({ at, placement, route, version }) => [at, placement, route, version]);
+    let shown: { widget: string; placement: number; route: 'page' | 'worker' | 'pinned'; version: string | undefined }[] = [{ widget: 'w', placement: 4, route: 'page', version: 'A' }];
+    const stop = recorder.watchVersions(() => shown);
+    recorder.versionsChanged();
+    env.runFrame(16);
+    assert.deepEqual(versions(), [[16, 4, 'page', 'A']]);
+    shown = [{ ...shown[0]!, route: 'worker', version: 'B' }];
+    recorder.versionsChanged();
+    shown = [{ ...shown[0]!, route: 'page', version: 'A' }];
+    recorder.versionsChanged();
+    env.runFrame(32);
+    assert.deepEqual(versions().length, 1, 'A to B to A before a presentation is still A');
+    let pending: typeof shown = [{ ...shown[0]!, version: undefined }];
+    [shown, pending] = [pending, shown];
+    recorder.versionsChanged();
+    env.runFrame(36);
+    assert.deepEqual(versions().length, 1, 'a version not yet delivered records neither a change nor a removal');
+    shown = pending;
+    env.setNow(40);
+    void recorder.start();
+    env.runFrame(48);
+    assert.deepEqual(versions().at(-1), [48, 4, 'page', 'A'], 'a new recording names every shown version again');
+    shown = [];
+    recorder.versionsChanged();
+    env.runFrame(64);
+    assert.deepEqual(versions().at(-1), [64, 4, undefined, null], 'a placement that leaves records no version');
+    stop();
+  } finally {
+    if (recorder) {
+      const stop = recorder.finish();
+      env.runFrame(999);
+      env.runAllTimeouts();
+      await stop.catch(() => {});
+    }
+    env.restore();
+  }
+});

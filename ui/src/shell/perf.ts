@@ -1,5 +1,6 @@
 import type { DrawSample, PictureSample } from '../draw/notifications';
 import type { MotionDiagnostics } from '../families/motion.ts';
+import type { PlacementVersion } from '../dashboard/follow/shownVersions.ts';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { attributeCommits, takeCommits } from './commitCount.ts';
@@ -384,6 +385,8 @@ export class PerfRecorder {
   private laneCountValue: number | null = null;
   private framePictures = 0;
   private frameExpired: readonly string[] = [];
+  private readonly versionSources = new Set<() => readonly PlacementVersion[]>();
+  private readonly shownVersions = new Map<string, string>();
 
   constructor() {
     const types = PerformanceObserver.supportedEntryTypes;
@@ -402,6 +405,7 @@ export class PerfRecorder {
       this.frameRequest = 0;
       if (this.stopped) return;
       this.dirty = false;
+      this.recordVersions(now);
       if (this.lastFrame !== null) {
         const work = this.work.size ? Object.fromEntries(this.work) : undefined;
         const zones = this.zones.size ? Object.fromEntries(this.zones) : undefined;
@@ -455,6 +459,29 @@ export class PerfRecorder {
       this.addCauses(causes);
       this.noteActivity();
     });
+  }
+
+  watchVersions(source: () => readonly PlacementVersion[]): () => void {
+    this.versionSources.add(source);
+    return () => { this.versionSources.delete(source); };
+  }
+
+  versionsChanged(): void { this.noteActivity(); }
+
+  private recordVersions(now: number): void {
+    if (!this.versionSources.size && !this.shownVersions.size) return;
+    const seen = new Set<string>();
+    for (const source of this.versionSources) for (const { widget, placement, route, version } of source()) {
+      const key = `${placement}`;
+      seen.add(key);
+      if (version === undefined || this.shownVersions.get(key) === version) continue;
+      this.shownVersions.set(key, version);
+      this.push({ t: 'version', at: epoch(now), widget, placement, route, version });
+    }
+    for (const key of this.shownVersions.keys()) if (!seen.has(key)) {
+      this.shownVersions.delete(key);
+      this.push({ t: 'version', at: epoch(now), placement: Number(key), version: null });
+    }
   }
 
   private hasPendingActivity(): boolean {
@@ -664,6 +691,8 @@ export class PerfRecorder {
 
   start(): Promise<void> {
     this.push({ t: 'start', at: epoch(performance.now()) }, true);
+    this.shownVersions.clear();
+    this.noteActivity();
     return this.flush();
   }
 

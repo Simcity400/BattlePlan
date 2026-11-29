@@ -51,7 +51,7 @@ test('placement binding uses stable identities and resolves adoptions by generat
     picture(80, 1, 'a', 2), picture(250, 1, 'b', 2), picture(300, 1, 'b', 2), picture(250, 2, 'a', 2),
     picture(260, 2, 'b', 2), { t: 'barPlayback', at: 300, lane: 0, repainted: 5 }], window, { ...opts, before, after: before });
   assert.deepEqual(result.content.map(row => [row.identity, row.generation, row.changes]), [['left', 2, 1], ['right', 2, 1]]);
-  assert.deepEqual(result.directPaints, [{ lane: 0, paints: 5 }]);
+  assert.deepEqual([result.visibleChanges, result.versions.map(row => row.recorded)], [null, [false, false]]);
 });
 
 test('rejects the wrong total pace even when every composed-clock step matches the speed', () => {
@@ -159,4 +159,17 @@ test('a reused placement number across pipeline generations fails instead of joi
   const result = scoreTiming(events, [...ticks, picture(1, 1, 'a', 1), picture(200, 1, 'b', 2)], window, opts);
   assert.equal(result.pageAdoptions, 0);
   assert.match(result.reasons.join(), /changed pipeline generation/);
+});
+
+test('counts visible version changes per placement from the version shown when the window opened, by route', () => {
+  const version = (at, placement, value, route = 'page') => ({ t: 'version', at, widget: 'w', placement, route, version: value });
+  const records = [...ticks, ...content, version(50, 1, 'A'), version(200, 1, 'B', 'worker'), version(300, 1, 'B', 'worker'),
+    version(400, 1, 'A'), version(1200, 1, 'C')];
+  const unrecorded = scoreTiming(events, records, window, opts);
+  assert.deepEqual(unrecorded.versions.map(({ identity, recorded, changes, routes }) => [identity, recorded, changes, routes]),
+    [['table', true, 2, { worker: 1, page: 1 }], ['table', false, null, null]]);
+  assert.equal(unrecorded.visibleChanges, null, 'a placement without version records is missing, never zero');
+  const result = scoreTiming(events, [...records, version(10, 2, 'X')], window, opts);
+  assert.deepEqual(result.versions.map(row => row.changes), [2, 0]);
+  assert.equal(result.visibleChanges, 2);
 });
