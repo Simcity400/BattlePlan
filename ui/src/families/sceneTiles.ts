@@ -1,5 +1,5 @@
 import type { ChartBucket } from '../charts/chartSummary';
-import type { Run } from '../charts/series';
+import { runAt, type Run } from '../charts/series.ts';
 import { countryKey } from '../dashboard/countryKey.ts';
 import { rowKey, rowName, rowReason, type FollowedAnswer, type FollowedRows } from '../dashboard/follow/message.ts';
 import { rowAmount } from '../dashboard/follow/painters.ts';
@@ -308,6 +308,7 @@ export class SceneTiles {
         let headPoint: WitnessedPoint | null = null;
         let headValue: Value | undefined;
         let prefixRuns: readonly Run[] | undefined;
+        let segmentStart: BoundedSeries['segmentStart'];
         if (answer && head) {
           const row = headRow(answer, head, tag);
           const value = row >= 0 ? rowAmount(answer, row, head.decimals ?? line.decimals) : null;
@@ -334,10 +335,19 @@ export class SceneTiles {
               headPoint = clipped.headPoint;
               headValue = clipped.headValue;
               prefixRuns = clipped.prefixRuns;
+              const segment = found.run.startsSegment && found.run.firstHour !== undefined && clipped.prefixRuns?.find(run => run.firstHour === runFirst);
+              if (segment) {
+                const tileRun = raw.runs && runAt(raw.runs, segment.lastHour);
+                if (tileRun?.firstHour !== runFirst || !tileRun.breakBefore || tileRun.value !== value) {
+                  segmentStart = { hour: runFirst, lastHour: segment.lastHour, value };
+                }
+              }
             }
           }
         }
-        const bounded = slot.cursor.advance(line, hour, { headPoint, headValue, ...(prefixRuns && !raw.runs ? { prefixRuns } : {}) });
+        const bounded = slot.cursor.advance(line, hour, {
+          headPoint, headValue, segmentStart, panelRuns: prefixRuns, ...(prefixRuns && !raw.runs ? { prefixRuns } : {}),
+        });
         if (allTagsSame && prevTagKeys!.next().value === tag && prevByTag!.get(tag) === bounded) continue;
         if (allTagsSame) {
           allTagsSame = false;
