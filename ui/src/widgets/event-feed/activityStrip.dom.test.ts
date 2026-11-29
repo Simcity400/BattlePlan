@@ -77,6 +77,15 @@ test('a native confirmation advances activity into a quiet new day', () =>
     assert.deepEqual([...new Set(mismatches.map(sample => sample.hour))].sort(), [118, 119], 'the audit catches changed counts and changed coverage');
   })));
 
+test('the activity strip reuses bars and segments when bins empty and fill again', () =>
+  withNativePage('activity-repaint', '/ui/src/widgets/event-feed/activityStrip.dom.fixture.tsx', page => page.stage('repaint', async () => {
+    const { original, refilled, ...result } = await page.evaluate<{
+      original: string[]; refilled: string[]; mutations: number; sameSegment: boolean; sparse: string[];
+    }>('window.activityStripFixture.repaintActivity()');
+    assert.deepEqual(result, { mutations: 0, sameSegment: true, sparse: ['efs-bar', 'efs-seg is-politics'] });
+    assert.deepEqual(refilled, original);
+  })));
+
 test('the family refreshes a followed group strip at unknown-membership boundaries inside a day', () =>
   withNativePage('activity-membership-gap', '/ui/src/widgets/event-feed/activityStrip.dom.fixture.tsx', page => page.stage('membership gap', async () => {
     for (const membership of ['hour', 'ever']) {
