@@ -23,6 +23,11 @@ export interface ChartGap {
   readonly reason: string;
 }
 
+export interface LineHeadProof {
+  readonly hour: number;
+  readonly value: number;
+}
+
 export interface ChartEndLabel {
   readonly colorBar?: string;
   readonly flag?: ChartArtSlot;
@@ -98,6 +103,8 @@ export interface TimeChartSeriesModel {
   readonly points?: readonly ChartInlinePoint[];
   readonly headValue?: number | null;
   readonly headHour?: number | null;
+  readonly headHolder?: string | null;
+  readonly headProof?: LineHeadProof;
   readonly endLabel?: ChartEndLabel | null;
   readonly flag?: ChartArtSlot;
   readonly identities?: readonly ChartIdentityRun[];

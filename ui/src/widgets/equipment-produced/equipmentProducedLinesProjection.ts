@@ -23,7 +23,9 @@ import {
   type TimeChartSeriesModel,
 } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
+  countryLineHolder,
   countrySeriesLooks,
   memberAt,
   missingSpansOf,
@@ -160,6 +162,7 @@ export const equipmentProducedLinesProjection: TimeChartProjection<EquipmentProd
   kind: 'equipment-produced',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Equipment produced',
   project(readView: BoundedReadView, options: EquipmentProducedLinesOptions) {
@@ -307,6 +310,8 @@ export const equipmentProducedLinesProjection: TimeChartProjection<EquipmentProd
         bounded: tile,
         headValue,
         headHour: hour,
+        headHolder: countryLineHolder(readView, key, options.holders),
+        headProof: lineHeadProof(hour, row && !row.unknown ? headValue : null),
         flag: look.flag,
         identities: look.identities,
         missingSpans: missingSpansOf(tile),

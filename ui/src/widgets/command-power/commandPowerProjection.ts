@@ -8,7 +8,9 @@ import { type TimeChartProjection, type TimeChartWidgetDeclaration } from '../..
 import { registerFamilyProjection } from '../../families/registry.ts';
 import type { ChartArtSlot, ChartGap, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
+  countryLineHolder,
   countrySeriesLooks,
   exactHoverByCountry,
   memberAt,
@@ -43,6 +45,7 @@ export const commandPowerProjection: TimeChartProjection<CommandPowerOptions> = 
   kind: 'command-power',
   family: 'time-chart',
   variant: 'rate-with-ceiling',
+  playback: options => options.tags.length !== 1 || !(options.settings ?? DEFAULT_POWER_SETTINGS).area,
   joinMode: 'join',
   measureTitle: 'Command power',
   project(readView: BoundedReadView, options: CommandPowerOptions) {
@@ -98,6 +101,7 @@ export const commandPowerProjection: TimeChartProjection<CommandPowerOptions> = 
       const { name, flag, color, identities } = looks.get(tag)!;
       const mainReading = headByTag.get(tag) ?? null;
       const headValue = headValueOf(mainReading);
+      const headHolder = countryLineHolder(readView, tag, options.holders);
       const ceilingBounded = options.showCeiling && !isTail ? (ceilingMap?.get(tag) ?? null) : null;
       const ceilingReading = options.showCeiling && !isTail ? (ceilingByTag.get(tag) ?? null) : null;
       const ceilingHead = headValueOf(ceilingReading);
@@ -114,6 +118,8 @@ export const commandPowerProjection: TimeChartProjection<CommandPowerOptions> = 
         bounded,
         headValue,
         headHour: hour,
+        headHolder,
+        headProof: lineHeadProof(hour, presentSet.has(tag) ? mainReading : null),
         exact: exact && memberAt(options.membership, tag, exact.hour) ? exact : null,
         flag,
         ...(single ? {} : { identities }),
@@ -144,6 +150,8 @@ export const commandPowerProjection: TimeChartProjection<CommandPowerOptions> = 
           bounded: ceilingBounded,
           headValue: ceilingHead,
           headHour: hour,
+          headHolder,
+          headProof: lineHeadProof(hour, presentSet.has(tag) ? ceilingReading : null),
           endLabel: !settings.endLabels || !ceilingReading || !('value' in ceilingReading)
             ? null
             : {

@@ -192,7 +192,7 @@ export interface PlaybackPicture {
 }
 
 type HitTest = (point: readonly [number, number]) => string | null;
-type PlaybackDraw = { kind: 'exact' | 'interpolated'; hit: HitTest; from: number; until: number; repaintUntil?: number };
+type PlaybackDraw = { kind: 'exact' | 'interpolated'; hit: HitTest; from: number; until: number; repaintUntil?: number; repainted?: false };
 type PlaybackTarget = { canvas: OffscreenCanvas; shared: PaintInput['sharedSurface'] };
 
 export type PlaybackPaint = (
@@ -204,11 +204,14 @@ export type PlaybackPaint = (
   diagnostic?: MotionSampleDiagnostic,
   now?: number,
   speed?: number,
+  dirty?: boolean,
 ) => PlaybackDraw | 'empty' | 'release';
 
 export interface PlaybackRenderer {
   readonly sampleEveryHour?: true;
   sameHit?(installed: string | null, painted: string | null): boolean;
+  prepare?(current: PlaybackPicture, next: PlaybackPicture): void;
+  clear?(): void;
   paint: PlaybackPaint;
   unavailableFrom(picture: PlaybackPicture): number | undefined;
 }
@@ -2275,17 +2278,36 @@ export class Lane<B extends { readonly width: number; close(): void }> {
   private drawPlaybackPicture(widget: Widget, target: PlaybackTarget, current: PlaybackPicture | null, next: PlaybackPicture | null,
     position: number, diagnostic?: MotionSampleDiagnostic) {
     const held = widget.playback!;
+    const previous = held.painted;
+    if (current && next) held.renderer.prepare?.(current, next);
     const drawn = current && current.pictures.every(picture => stopOf(picture) === null)
-      ? held.renderer.paint(current, next, position, target.shared, widget.inspect, diagnostic, this.time(), this.playbackClock?.speed)
+      ? held.renderer.paint(current, next, position, target.shared, widget.inspect, diagnostic, this.time(), this.playbackClock?.speed,
+        this.isDirectSlotDirty(widget.id))
       : 'empty';
     held.painted = typeof drawn === 'object' && current ? { draw: drawn, pictures: current.pictures } : undefined;
-    if (drawn === 'empty') this.clearDirectSlot(target.shared?.lane ?? null, target.shared?.slot, target.shared ? undefined : this.activeWorkerCanvas(widget.id));
+    if (drawn === 'empty') {
+      held.renderer.clear?.();
+      this.clearDirectSlot(target.shared?.lane ?? null, target.shared?.slot, target.shared ? undefined : this.activeWorkerCanvas(widget.id));
+    }
     if (drawn !== 'release') {
       target.shared?.lane.dirtySlots.delete(widget.id);
       this.dirtyWorkerCanvases.delete(widget.id);
     }
-    this.refreshPlaybackHover(widget);
+    const painted = held.painted;
+    if (widget.hover && (!painted || painted.draw.repainted !== false || !previous
+      || previous.draw.from !== painted.draw.from || previous.draw.until !== painted.draw.until
+      || previous.pictures.length !== painted.pictures.length
+      || previous.pictures.some((picture, i) => !samePicture(picture, painted.pictures[i]!)))) this.refreshPlaybackHover(widget);
     return drawn;
+  }
+
+  private playbackBracket(widget: Widget, renderer: PlaybackRenderer, hour: number, lastHour: number) {
+    const current = this.recordedPlayback(widget, hour, renderer);
+    const end = current?.proven && current.pictures.every(isPlaybackReading)
+      ? renderer.sampleEveryHour ? hour + 1 : current.through + 1
+      : Infinity;
+    const next = Number.isFinite(end) && end <= lastHour ? this.playbackPicture(widget, end) : null;
+    return { current, next: next?.proven && next.pictures.every(isPlaybackReading) ? next : null };
   }
 
   private paintPlayback(resized?: ReadonlySet<number>) {
@@ -2321,14 +2343,8 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       const pos = position + widget.binding.offset;
       const hour = Math.floor(pos);
       try {
-        const current = this.recordedPlayback(widget, hour, held.renderer);
-        const end = current?.proven && current.pictures.every(isPlaybackReading)
-          ? held.renderer.sampleEveryHour ? hour + 1 : current.through + 1
-          : Infinity;
-        const next = Number.isFinite(end) && end <= (clock.lastHour ?? Infinity) + widget.binding.offset
-          ? this.playbackPicture(widget, end) : null;
+        const { current, next: nextProven } = this.playbackBracket(widget, held.renderer, hour, (clock.lastHour ?? Infinity) + widget.binding.offset);
         const diagnostic: MotionSampleDiagnostic | undefined = diagnostics ? {} : undefined;
-        const nextProven = next?.proven && next.pictures.every(isPlaybackReading) ? next : null;
         const painted = this.drawPlaybackPicture(widget, target, current, nextProven, pos, diagnostic);
         const moving = typeof painted === 'object' && painted.kind === 'interpolated';
         if (diagnostics) {
@@ -2345,7 +2361,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
           continue;
         }
         if (moving) changed++;
-        else exact++;
+        else if (typeof painted !== 'object' || painted.repainted !== false) exact++;
         if (position < (clock.lastHour ?? Infinity) || (typeof painted === 'object' && (painted.repaintUntil ?? -Infinity) > began)) keepGoing = true;
       } catch (error) {
         const reason = 'drawing failed: ' + (error instanceof Error ? error.message : String(error));
@@ -2390,6 +2406,12 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       widget.playback = { renderer, binding: widget.binding, supply: widget.supply, seek, canvas: target.canvas };
       this.playbackWidgets.add(widget.id);
       if (playing) this.playbackOwners.add(widget.id);
+      const clock = this.playbackClock;
+      if (playing && clock?.playing && clock.seek === seek && renderer.prepare) {
+        const hour = Math.floor(positionAt(clock, performance.timeOrigin + this.time()) + widget.binding.offset);
+        const { current, next } = this.playbackBracket(widget, renderer, hour, (clock.lastHour ?? Infinity) + widget.binding.offset);
+        if (current && next) renderer.prepare(current, next);
+      }
       this.armPlayback();
     } else {
       this.windowSafeDirty ||= widget.playback !== undefined;
@@ -2605,6 +2627,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       lo: selected.window[0], bindingSnapshot: widget.binding, inspect: widget.inspect,
     } : accepted;
     if (!kept) {
+      widget.playback?.renderer.clear?.();
       this.clearDirectSlot(shared?.lane ?? null, shared?.slot, shared ? undefined : worker);
       return;
     }

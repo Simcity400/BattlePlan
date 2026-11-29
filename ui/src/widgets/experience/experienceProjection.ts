@@ -6,12 +6,14 @@ import { registerFamilyProjection } from '../../families/registry.ts';
 import { measureArtHandle, type ChartMeasureArt } from '../../families/time-chart/measureArt.ts';
 import type { ChartGap, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
   exactHoverReadings,
   missingSpansOf,
   withinMapOf,
   auditReading,
   headReading,
+  countryLineHolder,
   headValueOf,
   type HeadReading,
   type KnownHeadReading,
@@ -49,11 +51,13 @@ export const experienceProjection: TimeChartProjection<ExperienceOptions> = regi
   kind: 'experience',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'join',
   measureTitle: 'Experience',
   project(readView: BoundedReadView, options: ExperienceOptions) {
     const hour = readView.hour;
     const tag = options.tag;
+    const headHolder = tag ? countryLineHolder(readView, tag) : null;
     const readings: [string, HeadReading | null][] = [];
     const series: TimeChartSeriesModel[] = EXPERIENCE_BRANCHES.map((branch, rank) => {
       const bounded = tag ? readView.series(branch.id)?.get(tag) ?? null : null;
@@ -73,6 +77,8 @@ export const experienceProjection: TimeChartProjection<ExperienceOptions> = regi
         valueScale: EXPERIENCE_SCALE,
         headValue,
         headHour: hour,
+        headHolder,
+        headProof: lineHeadProof(hour, reading),
         exact,
         icon,
         missingSpans: missingSpansOf(bounded),

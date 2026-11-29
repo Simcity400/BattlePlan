@@ -45,6 +45,7 @@ export const territoryLinesProjection: TimeChartProjection<TerritoryLinesOptions
   kind: 'territory',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Territory',
   project(readView: BoundedReadView, options: TerritoryLinesOptions) {

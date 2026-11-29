@@ -207,6 +207,7 @@ export const timeChartHostAdapter: FamilyHostAdapter<TimeChartModel, unknown, Ti
     const headSourceBySeries = ctx.plan ? headSourcesOf(ctx.plan) : null;
     return {
       extent: ctx.extent,
+      reducedMotion: ctx.reducedMotion,
       ...(headSourceBySeries ? { headSourceBySeries } : {}),
     };
   },

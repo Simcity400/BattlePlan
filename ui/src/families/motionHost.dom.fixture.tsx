@@ -42,11 +42,20 @@ import TableChrome from './table/TableChrome.tsx';
 import { tableLane } from './table/laneView.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
 import { scoreEnd, scoreStart, scoreboardMotionOptions, scoreboardMotionPanel, scoreboardMotionSettings } from './table/scoreMotion.fixture.ts';
+import { timeChartHostAdapter } from './time-chart/hostAdapter.ts';
+import { timeChartLane } from './time-chart/laneView.ts';
+import { motionChart, motionLine } from './time-chart/playback.fixture.ts';
 import { formatDateHover, formatDateOnly } from './valueFormat.ts';
 import '../styles.css';
 import '../dashboard/dashboard.css';
 
 const lossesDeclaration = breakdownDeclaration(equipmentLossesBreakdown);
+
+const lineReadings = [30, 50, 80].map((value, i) => ({ firstHour: 99 + i, lastHour: 99 + i, value }));
+const lineProjection = registerFamilyProjection({
+  kind: 'bounded-line-motion', family: 'time-chart', playback: () => true,
+  project: view => motionChart(view.hour, [motionLine(lineReadings, view.hour - 98)], 3),
+}, 'default');
 
 const until = async (ready: () => boolean) => {
   for (let i = 0; i < 80; i++) {
@@ -56,7 +65,7 @@ const until = async (ready: () => boolean) => {
   return false;
 };
 
-async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdown' | 'heat-lanes' | 'table' | 'scoreboard' = 'bars') {
+async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdown' | 'heat-lanes' | 'table' | 'scoreboard' | 'time-chart' = 'bars') {
   const scoreboard = family === 'scoreboard';
   const table = family === 'table' || scoreboard;
   let port: MessagePort | undefined;
@@ -112,6 +121,7 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
       : family === 'timeline' ? createLaneView(timelineLane, wake)
       : family === 'flow' ? createLaneView(flowLane, wake)
       : family === 'breakdown' ? createLaneView(breakdownLane, wake)
+      : family === 'time-chart' ? createLaneView(timeChartLane, wake)
       : family === 'heat-lanes' ? createLaneView(heatLanesLane, wake) : createLaneView(barsLane, wake),
     crop: async canvases => Promise.all(canvases.map(canvas => createImageBitmap(canvas as OffscreenCanvas))),
     later: draw => requestAnimationFrame(draw),
@@ -205,6 +215,13 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
             name: 'weather', source, branch: '1', offset: 0, query: { panel: 'regional-weather', branchId: '1' },
             channel: 'panel', product: 'regional-weather',
           }]} offset={0} pin={null} />
+        : family === 'time-chart' ? <FamilyHost adapter={timeChartHostAdapter} declaration={lineProjection} view="default"
+          options={{}} extent={[0, 110]} label="Recorded lines" subject="lines"
+          widget={{ id: 'lines', kind: 'bounded-line-motion', configVersion: 1, title: 'Recorded lines', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
+          runtime={runtime} active subscriptions={[{
+            name: 'main', source, branch: '1', offset: 0, query: { panel: 'series-rank', branchId: '1' },
+            channel: 'panel', product: 'series-rank',
+          }]} offset={0} pin={null} />
         : <FamilyHost adapter={barsHostAdapter} declaration={armySizeRaceProjection} view="race"
         options={{ surface: '#16181d', top: 10, group: false, split: false, measure: 'divisions', countFor: 'owner' }}
         label="Army size" subject="armies"
@@ -252,6 +269,10 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
     const sendFlow = (hour: number, value: number) => port!.postMessage({
       kind: 'panels',
       bytes: datedPanel(read!.id, hour, flowReply(value), clock.getSnapshot().seekSequence, read!.route),
+    });
+    const sendLine = (hour: number) => port!.postMessage({
+      kind: 'panels',
+      bytes: datedPanel(read!.id, hour, { hour }, clock.getSnapshot().seekSequence, read!.route),
     });
     const sendBreakdown = (hour: number, lead: number) => {
       const amount = (value: number) => ({ numerator: String(value), denominator: '1' });
@@ -307,7 +328,7 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
       const anchor = clock.composedAt();
       return (offset: number, publish = true) => { now = anchor + offset; if (publish) frames.tick(now); };
     };
-    return { send, sendTimeline, sendFlow, sendBreakdown, sendWeather, sendTable, initial, play, view, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close,
+    return { send, sendTimeline, sendFlow, sendBreakdown, sendWeather, sendTable, sendLine, initial, play, view, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close,
       trackWidths, counters: () => ({ commits, installReads }) };
   } catch (error) {
     close();
@@ -585,6 +606,49 @@ async function checkHostedHeatLaneHistory() {
 }
 
 let hoverFlow: HostedMotion | null = null;
+
+let hoverLine: Awaited<ReturnType<typeof mountHostedMotion>> | null = null;
+
+async function mountHostedLineHover() {
+  const host = await mountHostedMotion('time-chart');
+  try {
+    host.sendLine(100);
+    if (!await until(() => host.sharedActive() && host.view()?.through === 100 && !!host.view()?.fields?.meta)) {
+      throw new Error('Initial line chart did not install');
+    }
+    const output = host.view()!;
+    const { plotRect } = output.fields!.meta as { plotRect: { left: number; top: number; width: number; height: number } };
+    const box = host.canvas().getBoundingClientRect();
+    hoverLine = host;
+    return {
+      x: box.left + (plotRect.left + plotRect.width * .78) * box.width / output.viewport!.width,
+      y: box.top + (plotRect.top + plotRect.height * .15) * box.height / output.viewport!.height,
+    };
+  } catch (error) {
+    host.close();
+    throw error;
+  }
+}
+
+async function checkHostedLineHover() {
+  const host = hoverLine!;
+  const reading = () => tooltipStore.get()?.content.rows.find(row => row.label === 'A')?.value;
+  try {
+    if (!await until(() => reading() === '30')) throw new Error(`The cold line tooltip showed ${reading()} at ${host.inspecting()}`);
+    host.sendLine(101);
+    const tick = host.play();
+    const moved = await until(() => {
+      tick(650);
+      return host.inspecting() === 'plot:100' && reading() === '50';
+    });
+    return { moved, reading: reading(), key: host.inspecting(), through: host.view()?.through, nextShown: host.labels.has('80') };
+  } finally {
+    hoverLine = null;
+    host.close();
+  }
+}
+
+Object.assign(window, { mountHostedLineHover, checkHostedLineHover });
 
 async function mountHostedFlowHover() {
   const flow = await mountHostedMotion('flow');
