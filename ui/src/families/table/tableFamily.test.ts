@@ -642,12 +642,104 @@ test('1,500 countries project, sort, audit identically, and paint only visible r
   const scrolledFrom = layoutOf(start, scrolled, startLayout), scrolledTo = layoutOf(end, scrolled, endLayout);
   const beforeScroll = rowReads;
   assert.ok(tableLane.playback!.frame({ ...frame, binding: scrolled, layout: scrolledFrom }, end, .5, () => scrolledTo, true));
-  assert.equal(rowReads - beforeScroll, 16, 'scrolling reuses the proofs and resolves only the new visible endpoints');
+  assert.equal(rowReads - beforeScroll, 8, 'scrolling reuses the proofs and resolves only the new visible endpoints');
   const unknown = tableAt(201, 80, 80, null);
   const held = tableLane.playback!.frame(frame, unknown, .5, () => layoutOf(unknown), true);
   assert.ok(held, 'the track can still move');
   assert.deepEqual([...(held as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.columns.keys()], ['value'],
     'a missing offscreen reading holds the entire behind-number column');
+  const unrankedMax: TableModel = { ...end, rows: end.rows.map((row, index) => index ? row : ({
+    ...row, cells: { ...row.cells, value: { ...row.cells.value!, sortValue: notRecorded('Sort value was not recorded') } },
+  })) };
+  const heldOrder = tableLane.playback!.frame(frame, unrankedMax, .5, () => layoutOf(unrankedMax), true);
+  assert.ok(heldOrder && !heldOrder.hitFollowsPaint);
+  assert.deepEqual([...(heldOrder as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.columns.keys()], ['value'],
+    'the unread row sets a changing maximum, so the other amounts on that scale cannot move');
+
+  const ranked = (model: TableModel, reverse: boolean): TableModel => ({
+    ...model,
+    rows: model.rows.map((row, index) => ({
+      ...row, cells: { ...row.cells, value: { ...row.cells.value!, sortValue: knownValue(reverse ? index : tags.length - index) } },
+    })),
+  });
+  const rankedStart = ranked(start, false), rankedEnd = ranked(end, true);
+  const at = (viewport: FamilyTableBinding) => {
+    const layout = layoutOf(rankedStart, viewport);
+    const next = layoutOf(rankedEnd, viewport);
+    return (fraction: number) => tableLane.playback!.frame({ ...frame, model: rankedStart, layout, binding: viewport },
+      rankedEnd, fraction, () => next, true);
+  };
+  const dense = at(binding);
+  assert.equal(dense(.25), null, 'one crowded crossing cuts the reorder for this viewport');
+  rowReads = 0;
+  assert.equal(dense(.5), null);
+  assert.equal(dense(.75), null);
+  assert.equal(rowReads, 0, 'the cached cut reads nothing on later frames');
+  const sparse = at({ ...binding, scrollTop: 375 * ROW_HEIGHT.normal });
+  assert.ok(sparse(.2));
+  rowReads = 0;
+  reset();
+  for (const fraction of [.22, .23, .24, .25]) {
+    const moving = sparse(fraction);
+    assert.ok(moving && moving.hitFollowsPaint);
+    tableLane.paint(measure, moving);
+  }
+  assert.ok(rowReads < 200, `four crossing frames read ${rowReads} rows`);
+  assert.ok(counts().fillTextCalls <= 4 * 4 * 3 * fillColumns.length);
+});
+
+test('table reorder keeps pane totals fixed and matches only rows inside the same loaded window', () => {
+  const columns: readonly TableColumnSpec[] = [
+    { key: 'score', label: 'Score', as: 'plain', offered: ['plain'], numeric: true, priority: 0, widest: ['100'] },
+    { key: 'net', label: 'Net', as: 'plain', offered: ['plain'], numeric: true, priority: 1, cellKind: 'twoWay', minWidth: 120 },
+  ];
+  const surface = { width: 520, height: ROW_HEIGHT.normal * 4, dpr: 1 };
+  const binding: FamilyTableBinding = {
+    family: 'table', kind: 'table-row-slide', options: {}, sources: {}, ...surface, theme: TEST_THEME, scrollLeft: 0, scrollTop: 0,
+    settings: tableSettingsOf(undefined, columns, { density: 'normal', sort: { column: 'score', direction: 'descending' } }),
+  };
+  const row = (key: string, value: Value): TableRow => ({ key, name: key, cells: {
+    score: { value }, net: { value: knownValue(10) },
+  } });
+  const model = (hour: number, extra: Partial<TableModel>): TableModel => ({
+    columns, rows: [], hour, fillPlayback: { structure: { fields: [] }, columns: [], shapeColumns: ['net'] }, ...extra,
+  });
+  const { ctx } = gridContext(surface.width, surface.height);
+  const measure = ctx as unknown as OffscreenCanvasRenderingContext2D;
+  const frameOf = (model: TableModel, viewport: FamilyTableBinding) => ({
+    model, layout: tableLane.layout(model, viewport, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 }),
+    binding: viewport, surface, theme: TEST_THEME, hour: model.hour, now: 0, speed: 1, exactPlayback: true, inspect: null, art: new LaneArtCache(),
+  } as Parameters<typeof tableLane.paint>[1]);
+  const between = (from: TableModel, to: TableModel, viewport = binding) => {
+    const next = frameOf(to, viewport);
+    return tableLane.playback!.frame(frameOf(from, viewport), to, .75, () => next.layout, true);
+  };
+  const a = row('a', knownValue(20)), b = row('b', knownValue(10));
+  const c = row('c', knownValue(5)), d = row('d', knownValue(30));
+  const rows = [a, b], reordered = [row('a', knownValue(5)), b];
+  const pane = (key: string, rows: readonly TableRow[]) => ({ key, title: { name: knownValue(key) }, rows, totalRow: row(`total-${key}`, knownValue(42)) });
+  const paneStart = model(100, { panes: [pane('west', rows), pane('east', [c])] });
+  const paneEnd = model(101, { panes: [pane('west', reordered), pane('east', [c])] });
+  const slide = between(paneStart, paneEnd);
+  assert.ok(slide && slide.hitFollowsPaint);
+  assert.equal(tableLane.hit(slide, [32, ROW_HEIGHT.normal / 2]), 'row:total-west');
+  assert.equal(tableLane.hit(slide, [32, ROW_HEIGHT.normal * 1.5]), 'row:b');
+  assert.equal(between(paneStart, model(101, { panes: [pane('west', [a, c]), pane('east', [b])] })), null);
+
+  const window = (hour: number, rows: readonly TableRow[]) => model(hour, {
+    windowOffset: 64, totalRows: 128, slots: rows.map(row => ({ kind: 'data', row })),
+  });
+  const viewport = { ...binding, scrollTop: 64 * ROW_HEIGHT.normal };
+  const windowStart = window(100, rows);
+  const windowEnd = window(101, [b, a]);
+  const scrolled = between(windowStart, windowEnd, viewport);
+  assert.ok(scrolled && scrolled.hitFollowsPaint);
+  assert.equal(tableLane.hit(scrolled, [32, ROW_HEIGHT.normal / 2]), 'row:b');
+  assert.equal(between(windowStart, window(101, [b, a, d]), viewport), null, 'entering the loaded window cuts');
+  assert.equal(between(windowStart, window(101, [b]), viewport), null, 'leaving the loaded window cuts');
+  assert.equal(between(windowStart, { ...windowEnd, windowOffset: 65 }, viewport), null);
+  assert.equal(between(windowStart, window(101, [b, row('a', notRecorded('Unread sort value'))]), viewport), false,
+    'an unrecorded order reading stops the crossing and keeps the recorded picture');
 });
 
 test('behind-bar motion cuts when an equal-count icon replacement changes the painted initials', () => {

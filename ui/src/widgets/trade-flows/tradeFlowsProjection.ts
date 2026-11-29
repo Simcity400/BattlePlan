@@ -132,6 +132,7 @@ export function projectTradeTable(readView: BoundedReadView): TableModel {
       fillPlayback: {
         structure: { fields: [subjectHolder, Object.fromEntries(rows.map((row, index) => [row.key, partners[index]]))] },
         columns: [],
+        orderColumn: 'net',
         shapeColumns: partColumns.map(part => part.key),
       },
     } : {}),

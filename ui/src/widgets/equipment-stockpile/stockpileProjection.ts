@@ -140,7 +140,8 @@ function typeRow(readView: BoundedReadView, row: StockTypeRow, art: ReadonlyMap<
     cells: {
       picture: artKindCell(readView, urlArtHandle(picture?.icon ?? null), 'equipment', name, picture?.reason ?? 'Equipment picture unavailable'),
       equipment: { value: row.name ? knownValue(row.name) : notRecorded(name), subtext: storedText(row.stored), subtextIsReadout: true },
-      net: { value: row.share === null ? notApplicable(row.balance.missing ?? 'No need to measure against') : knownValue(row.share), stockpile: stockpileCell(row, ai) },
+      net: { value: row.share === null ? notApplicable(row.balance.missing ?? 'No need to measure against') : knownValue(row.share), stockpile: stockpileCell(row, ai),
+        ...(row.need.missing !== null ? { barScaleUnproven: true } : {}) },
       sum: { value: row.balance.raw === null ? notRecorded(row.balance.missing ?? 'Balance not recorded') : knownValue(BigInt(row.balance.raw)), stockpile: stockpileCell(row, ai) },
     },
     tooltipExtra: tooltipRows(row),
@@ -185,7 +186,7 @@ function project(readView: BoundedReadView, options: StockpileProjectionOptions)
     rows,
     nextChangeAt: reply.validUntil + 1,
     ...(holder !== undefined && ai === null && reply.rowsMissing === null ? {
-      fillPlayback: { structure: { fields: [holder] }, columns: [], shapeColumns: ['net'] },
+      fillPlayback: { structure: { fields: [holder] }, columns: [], shapeColumns: ['net'], orderColumn: 'sum' },
     } : {}),
     ...(warnings.length ? { warnings } : {}),
     ...(rows.length ? {} : reply.rowsMissing

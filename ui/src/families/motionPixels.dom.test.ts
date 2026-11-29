@@ -85,13 +85,18 @@ test('timeline playback matches both recorded endpoints and the paused picture a
   });
 });
 
-test('Production lines playback settles to cold pixels on shared and dedicated canvases', async () => {
+test('Production lines rows slide and playback settles to cold pixels on shared and dedicated canvases', async () => {
   await withNativePage('table-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
-    const results = await page.evaluate<{ dpr: number; dedicated: boolean; moving: number; paused: number; exactFirst: number; exactLast: number; sought: number; interpolated: boolean }[]>('window.checkTablePixels()');
+    const results = await page.evaluate<{
+      dpr: number; dedicated: boolean; moving: number; paused: number; exactFirst: number; exactLast: number;
+      sought: number; interpolated: boolean; topBefore: number; topBetween: number;
+    }[]>('window.checkTablePixels()');
     assert.equal(results.length, 8);
-    for (const { dpr, dedicated, moving, paused, exactFirst, exactLast, sought, interpolated } of results) {
+    for (const { dpr, dedicated, moving, paused, exactFirst, exactLast, sought, interpolated, topBefore, topBetween } of results) {
       const detail = `DPR ${dpr}, dedicated ${dedicated}`;
       assert.ok(interpolated && moving > 0, `no movement at ${detail}`);
+      assert.ok(topBefore > 0, `the first recorded row has ink near the top at ${detail}`);
+      assert.equal(topBetween, 0, `both rows have slid below that strip at ${detail}`);
       assert.deepEqual([paused, exactFirst, exactLast, sought], [0, 0, 0, 0], detail);
     }
   });

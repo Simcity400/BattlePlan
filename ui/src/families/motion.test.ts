@@ -453,7 +453,18 @@ function fixture(budget: number, table: boolean, chart = timeChartLane) {
       }) };
     },
   };
-  const view = table ? createLaneView(tableLane, widget => lane.touch(widget))
+  const instrumentedTable: typeof tableLane = {
+    ...tableLane,
+    layout(...args) {
+      const layout = tableLane.layout(...args);
+      if (args[1].kind !== 'table-art-rank') return layout;
+      return { ...layout, tops(index) {
+        if (index === 20) offscreenGeometryReads++;
+        return layout.tops(index);
+      } };
+    },
+  };
+  const view = table ? createLaneView(instrumentedTable, widget => lane.touch(widget), { fetchBitmap: () => artwork })
     : createLaneView(instrumentedBars, widget => lane.touch(widget), { fetchBitmap: () => artwork });
   const meters = createLaneView(meterLane, widget => lane.touch(widget));
   const charts = createLaneView(chart, widget => lane.touch(widget), { fetchBitmap: () => artwork });
@@ -559,10 +570,11 @@ function fixture(budget: number, table: boolean, chart = timeChartLane) {
     lane.frame({ type: 'frame', serial: ++serial, seek, now: hour, target, exact, speed, installed, refused, inspect: [[1, inspect]] });
     await drain();
   };
-  const clock = (anchorPosition: number, speed: number, seek = 1, diagnostics = false, lastHour?: number) => lane.setClock(baseClock({
+  const clock = (anchorPosition: number, speed: number, seek = 1, diagnostics = false, lastHour?: number, startPosition?: number) => lane.setClock(baseClock({
     anchorPosition, exactHour: Math.floor(anchorPosition), anchorTimeMs: performance.timeOrigin + now,
     speed, playing: speed > 0, seek, lastHour,
     ...(diagnostics ? { diagnostics: true } : {}),
+    ...(startPosition !== undefined ? { startPosition } : {}),
   }));
   const tick = (elapsed: number) => { now += elapsed; later.splice(0).forEach(run => run()); };
   const spendOnFactSelection = (cost: number) => {
@@ -600,7 +612,7 @@ describe('Production lines playback', () => {
   const reading = (f: ReturnType<typeof fixture>, hour: number, efficiencies: readonly (number | null)[]) =>
     f.lane.receive('follow', productionMotionReading(hour, 1, 9, efficiencies, hour === 100), 1);
 
-  it('moves only the Efficiency fill on a live-only update, then cuts the sort at the recorded hour', async () => withTable(async f => {
+  it('moves Production lines and their Efficiency fills together without revealing the next reading', async () => withTable(async f => {
     panel(f);
     reading(f, 100, [20, 60]);
     f.lane.receive('panels', datedPanel(1, 101));
@@ -615,12 +627,14 @@ describe('Production lines playback', () => {
     assert.equal(f.served.at(-1)?.changed, 1);
     const middle = fills(f);
     assert.equal(middle.length, 2);
-    assert.deepEqual(middle.map(op => op.args.slice(0, 2)), start.map(op => op.args.slice(0, 2)));
+    assert.deepEqual(middle.map(op => op.args[1]), Array(2).fill((Number(start[0]!.args[1]) + Number(start[1]!.args[1])) / 2));
     assert.ok(Number(middle[0]!.args[2]) < Number(start[0]!.args[2]));
     assert.ok(Number(middle[1]!.args[2]) > Number(start[1]!.args[2]));
     assert.deepEqual(labels(f).filter(label => typeof label === 'string' && label.endsWith('%')), ['60%', '20%']);
     f.lane.pointer(1, 0, [32, 20], first.id, true);
-    assert.equal(f.hits.at(-1), 'row:2');
+    assert.equal(f.hits.at(-1), null);
+    f.lane.pointer(1, 0, [32, 45], first.id, true);
+    assert.equal(f.hits.at(-1), 'row:1', 'the later recorded row paints and hits on top of the overlap');
     f.canvas.clearOps();
     f.clock(101, 1, 1, true);
     f.tick(0);
@@ -662,7 +676,7 @@ describe('Production lines playback', () => {
     panel(f);
     reading(f, 100, [20, 60]);
     f.lane.receive('panels', datedPanel(1, 101));
-    reading(f, 101, [80, 10]);
+    reading(f, 101, [10, 80]);
     await f.request(100);
     const recorded = fills(f).map(op => op.args);
     assert.equal(recorded.length, 2);
@@ -889,19 +903,52 @@ describe('table bars behind recorded figures', () => {
     const settings = { ...scoreboardMotionSettings(), showRank: true };
     f.bindTable(scoreboardProjection.kind, settings, { ...scoreboardMotionOptions(playBars), rankMarkers: true }, 1, 1, false, null, 0);
   };
-  it('keeps the Scoreboard bars moving across a three-hour proven reading', async () => withLane(async f => {
-    const settings = scoreboardMotionSettings();
+  it('slides Scoreboard ranks across a proven stretch and restarts from cold after a seek or resume', async () => withLane(async f => {
+    const settings = { ...scoreboardMotionSettings(), showRank: true };
     for (const [key, column] of Object.entries(settings.columns)) column.show = key === 'factories' || key === 'country';
-    f.bindTable(scoreboardProjection.kind, settings, scoreboardMotionOptions(), 1, 1, false, null, 0);
-    f.lane.receive('panels', scoreboardMotionPanel(1, 100, 1, 9, scoreStart));
-    f.lane.receive('panels', datedPanel(1, 102));
-    f.lane.receive('panels', scoreboardMotionPanel(1, 103, 1, 9, scoreEnd));
+    const populate = (seek: number) => {
+      f.bindTable(scoreboardProjection.kind, settings, scoreboardMotionOptions(), seek, 1, false, null, 0);
+      f.lane.receive('panels', scoreboardMotionPanel(1, 100, seek, 9, scoreStart));
+      f.lane.receive('panels', datedPanel(1, 102, undefined, seek, 9));
+      f.lane.receive('panels', scoreboardMotionPanel(1, 103, seek, 9, scoreEnd));
+    };
+    const yOf = (text: string) => Number(f.operations().find(op => op.op === 'fillText' && op.args[0] === text)?.args[2]);
+    const paint = (position: number, seek: number, start?: number) => {
+      f.canvas.clearOps();
+      f.clock(position, 1, seek, true, undefined, start);
+      f.tick(0);
+    };
+    populate(1);
     await f.request(100);
-    f.canvas.clearOps();
-    f.clock(101.5, 1, 1, true);
-    f.tick(0);
+    const top = yOf('100'), bottom = yOf('40');
+    assert.ok(top < bottom);
+    assert.equal(yOf('1'), top);
+    assert.equal(yOf('2'), bottom);
+    paint(101.5, 1);
     assert.equal(f.served.at(-1)?.changed, 1);
     assert.deepEqual(f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 22).map(op => op.args[2]), [49.5, 45]);
+    assert.deepEqual([yOf('1'), yOf('100'), yOf('2'), yOf('40')], Array(4).fill((top + bottom) / 2));
+
+    f.lane.bindRoute(1, 1, 9, 2, 0);
+    populate(2);
+    f.clock(101, 0, 2);
+    f.canvas.clearOps();
+    await f.request(101, 0, 2);
+    assert.deepEqual([yOf('100'), yOf('40')], [top, bottom]);
+    paint(101.01, 2, 101);
+    assert.ok(Math.abs(yOf('100') - top) < 1);
+    paint(102, 2, 101);
+    assert.deepEqual([yOf('100'), yOf('40')], Array(2).fill((top + bottom) / 2));
+    f.clock(102, 0, 2);
+    f.canvas.clearOps();
+    await f.request(102, 0, 2, true);
+    assert.deepEqual([yOf('100'), yOf('40')], [top, bottom]);
+    paint(102.01, 2, 102);
+    assert.ok(Math.abs(yOf('100') - top) < 1);
+    paint(102.5, 2, 102);
+    assert.deepEqual([yOf('100'), yOf('40')], Array(2).fill((top + bottom) / 2));
+    paint(103, 2, 102);
+    assert.deepEqual([yOf('200'), yOf('110')], [top, bottom]);
   }, Infinity, true));
   for (const sample of [
     { kind: scoreboardProjection.kind, settings: scoreboardMotionSettings(), options: scoreboardMotionOptions(), column: 'factories',
@@ -909,7 +956,7 @@ describe('table bars behind recorded figures', () => {
     { kind: gameScoreProjection.kind, view: 'table', settings: gameScoreSettings, options: gameScoreMotionOptions, column: 'total',
       send: (hour: number, values: readonly (number | null)[], changed = false) => gameScoreMotionPanel(1, hour, values, changed) },
   ]) {
-    it(`moves ${sample.kind} between cold maxima and preserves recorded figures and row order`, async () => withLane(async f => {
+    it(`moves ${sample.kind} between cold maxima while keeping the recorded figures`, async () => withLane(async f => {
       for (const [key, col] of Object.entries(sample.settings.columns)) col.show = key === sample.column || key === 'country';
       f.bindTable(sample.kind, sample.settings, sample.options, 1, 1, false, null, 0, sample.view);
       f.lane.receive('panels', sample.send(100, scoreStart));
@@ -951,7 +998,7 @@ describe('table bars behind recorded figures', () => {
   it('holds a bar whose edge would cross the recorded figure and holds bars switched off', async () => {
     for (const [settings, start, end] of [
       [scoreboardMotionSettings(), [3, 100], [60, 150]],
-      [{ ...scoreboardMotionSettings(), barsBehind: 'off' as const }, scoreStart, scoreEnd],
+      [{ ...scoreboardMotionSettings(), barsBehind: 'off' as const }, scoreStart, [110, 200]],
     ] as const) {
       await withLane(async f => {
         f.bindTable(scoreboardProjection.kind, settings, scoreboardMotionOptions(), 1, 1, false, null, 0);
@@ -964,6 +1011,46 @@ describe('table bars behind recorded figures', () => {
       }, Infinity, true);
     }
   });
+
+  it('repaints finished table artwork without rebuilding the row crossing window', async () => withLane(async f => {
+    const kind = 'table-art-rank';
+    const columns: TableModel['columns'] = [
+      { key: 'country', label: 'Country', as: 'flagName', offered: ['flagName'], text: true, priority: 0, pinned: true },
+      { key: 'score', label: 'Score', as: 'faint', offered: ['faint'], numeric: true, priority: 1, widest: ['150'] },
+    ];
+    const flag = readyArt('art://table-art-rank', { frame: defaultArtFrame(20, 13) });
+    registerFamilyProjection({
+      family: 'table', kind, playback: () => true,
+      project(view): TableModel {
+        const reading = view.panel<Sample>('main')!;
+        return { hour: view.hour, columns, fillPlayback: { structure: { fields: [] }, columns: [], behindColumns: ['score'] },
+          rows: Array.from({ length: 24 }, (_, i) => ({
+            key: String(i), name: `Country ${i}`, cells: {
+              country: { value: knownValue(`Country ${i}`), ...(i === 0 ? { art: flag, iconSlot: true } : {}) },
+              score: { value: knownValue(i === 0 ? reading.value! : 101 - i) },
+            },
+          })),
+        };
+      },
+    });
+    f.bindTable(kind, tableDefaults(columns, { density: 'normal', sort: { column: 'score', direction: 'descending' } }), {}, 1, 1, false, null, 0);
+    f.record(100, { value: 150 });
+    f.record(101, { value: 99 });
+    await f.request(100);
+    const before = f.offscreenGeometryReads();
+    f.clock(100.25, 1, 1, true);
+    f.tick(0);
+    const reads = f.offscreenGeometryReads();
+    assert.equal(f.served.at(-1)?.changed, 1);
+    assert.equal(reads - before, 2);
+    f.canvas.clearOps();
+    f.finishArtwork();
+    await f.drain();
+    f.clock(100.75, 1);
+    f.tick(0);
+    assert.ok(f.operations().some(op => op.op === 'drawImage'));
+    assert.equal(f.offscreenGeometryReads(), reads);
+  }, Infinity, true));
 
   it('paints the normal rank-change arrows at the recorded reorder during behind-bar playback', async () => {
     const paint = async (playBars: boolean) => {

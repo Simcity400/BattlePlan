@@ -285,6 +285,7 @@ export interface TableFillPlayback {
   readonly behindColumns?: readonly string[];
   readonly shapeColumns?: readonly string[];
   readonly behindStructure?: TableFillStructure | null;
+  readonly orderColumn?: string;
   readonly until?: number;
 }
 
