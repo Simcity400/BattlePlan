@@ -1,7 +1,7 @@
 use super::{
     col,
     log::{Assembled, EndKind, LevelsBuilt, ProjectRun, ProjectSource, Rises, UnknownEnd, assemble, rise_hours},
-    spending::{dated_gaps, deltas, identity_keys, leaf_keys, leaf_of, totals},
+    spending::{dated_gaps, deltas, identity_keys, leaf_keys, leaf_of, queue_checks, totals},
     *,
 };
 use replay_lanes::lanes::Step;
@@ -13,6 +13,16 @@ fn row(set: &[(usize, i64)]) -> Box<[Cell]> {
         cells[column] = Cell::Number(value);
     }
     cells.into()
+}
+
+#[test]
+fn queue_checks_stay_between_project_steps() {
+    let reads = [(3, 4), (7, 9), (11, 12), (14, 14), (21, 22)];
+    let complete = [(2, 4), (7, 12), (14, 14), (21, 22)];
+
+    assert_eq!(queue_checks(&reads, &complete, 7, 15, true), BTreeSet::from([8, 11, 13, 14]));
+    assert_eq!(queue_checks(&reads, &complete, 4, 11, false), BTreeSet::from([5, 7]));
+    assert!(queue_checks(&reads, &complete, 14, 15, true).is_empty());
 }
 
 fn step(hour: i32, set: &[(usize, i64)]) -> Step {
@@ -244,8 +254,8 @@ fn a_holding_counts_only_output_after_its_start_and_an_unrecorded_total_stays_un
     let second = deltas(&[(90, Some(Cell::Number(20))), (95, Some(Cell::Unrecorded)), (99, Some(Cell::Number(25)))], 89, 90, true, &[]);
     assert_eq!(second, [(90, Some(20)), (95, None)]);
     let steps = totals([first, second].concat());
-    let shown: Vec<(i32, Option<&str>)> = steps.iter().map(|step| (step.known_at, step.total_raw.as_deref())).collect();
-    assert_eq!(shown, [(60, Some("50")), (80, Some("100")), (90, Some("120")), (95, None)]);
+    let shown: Vec<_> = steps.iter().map(|step| (step.known_at, step.total_raw)).collect();
+    assert_eq!(shown, [(60, Some(50)), (80, Some(100)), (90, Some(120)), (95, None)]);
 }
 
 #[test]

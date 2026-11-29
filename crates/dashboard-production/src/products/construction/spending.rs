@@ -4,7 +4,7 @@ use super::{Content, Line, SpendingGap, col, gap_of, missing};
 use dashboard_base::{Source, products::LoadContext, queries::country_ids::{Names, RunLinks}};
 use dashboard_query::{Query, identity::Holder, timeline::Stretch};
 use replay_lanes::lanes::{Cell, Keys, Reading};
-use replay_data::rows::{TableId, TagHolderRow, key_field};
+use replay_data::rows::{ConstructionProjectRow as Project, TableId, TagHolderRow, key_field};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -22,13 +22,10 @@ pub struct ConstructionSpendingParams {
     pub country: Country,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "export-types"), derive(TS))]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpentStep {
     pub known_at: i32,
-    #[doc = " Fixed5; null where the total is not recorded (past what the recording holds)."]
-    pub total_raw: Option<String>,
+    pub total_raw: Option<i128>,
 }
 
 
@@ -55,6 +52,22 @@ pub(crate) type Delta = (i32, Option<i128>);
 fn read_within(complete: &[(i32, i32)], first: i32, last: i32) -> bool {
     let at = complete.partition_point(|&(_, end)| end < first);
     complete.get(at).is_some_and(|&(start, _)| start <= last)
+}
+
+pub(super) fn queue_checks(reads: &[(i32, i32)], complete: &[(i32, i32)], hour: i32, next: i32, witnessed: bool) -> BTreeSet<i32> {
+    let after = hour.saturating_add(1);
+    let mut checks = BTreeSet::new();
+    if after >= next {
+        return checks;
+    }
+    if witnessed {
+        checks.insert(after);
+    }
+    let first_read = reads.partition_point(|&(_, end)| end < after);
+    checks.extend(reads[first_read..].iter().take_while(|&&(start, _)| start < next).map(|&(start, _)| start.max(after)));
+    let first_end = complete.partition_point(|&(_, end)| end < hour);
+    checks.extend(complete[first_end..].iter().map(|&(_, end)| end.saturating_add(1)).take_while(|&end| end < next));
+    checks
 }
 
 pub(crate) fn deltas(steps: &[(i32, Option<Cell>)], read_from: i32, from: i32, opens_run: bool, complete: &[(i32, i32)]) -> Vec<Delta> {
@@ -107,10 +120,9 @@ pub(crate) fn totals(mut deltas: Vec<Delta>) -> Vec<SpentStep> {
             (Some(total), Some(by)) => Some(total + by),
             _ => None,
         };
-        let raw = total.map(|total| total.to_string());
         match out.last_mut() {
-            Some(step) if step.known_at == hour => step.total_raw = raw,
-            _ => out.push(SpentStep { known_at: hour, total_raw: raw }),
+            Some(step) if step.known_at == hour => step.total_raw = total,
+            _ => out.push(SpentStep { known_at: hour, total_raw: total }),
         }
     }
     out
@@ -397,6 +409,7 @@ fn read_stretch_steps(
     ids: &[u128],
     queues: &QueueCoverage,
     owners: &mut Owners<'_>,
+    multiple_stretches: bool,
     into: &mut BTreeMap<u64, SeenLine>,
 ) -> io::Result<()> {
     let (run, first, last) = (stretch.run, stretch.first, stretch.last);
@@ -418,6 +431,11 @@ fn read_stretch_steps(
     let open = i64::from(replay_data::rows::ConstructionProjectRow::OPEN);
     for (key, steps) in &history.keys {
         let Some(entry) = into.get_mut(&(*key as u64)) else { continue };
+        let needs_witness = multiple_stretches
+            || entry.line.output_reason != Project::OUTPUT_KNOWN
+            || steps.iter().filter_map(|step| step.cells.as_deref()).any(|cells| {
+                number(cells, reason) != Some(i64::from(Project::OUTPUT_KNOWN))
+            });
         let (q_reads, q_complete) = if entry.line.railway { (&queues.railway_reads, &queues.railway_complete) } else { (&queues.building_reads, &queues.building_complete) };
         let held = &mut entry.history;
         if held.last_run != Some(run) {
@@ -448,7 +466,9 @@ fn read_stretch_steps(
                 };
             held.last_known_owner = Some(known_owner);
             let effective_reason = if had_output && !known_owner { Some(unknown_owner) } else { reason_val };
-            held.read.push((step.hour, effective_reason, had_output));
+            if needs_witness {
+                held.read.push((step.hour, effective_reason, had_output));
+            }
             let hi = steps.get(idx + 1).map_or(last.saturating_add(1), |next| next.hour).min(last.saturating_add(1));
             let before_observation = number(cells, obs) == Some(0);
             if let Some(raw_owner) = raw_owner.filter(|_| known_owner) {
@@ -457,6 +477,9 @@ fn read_stretch_steps(
                 }
             } else {
                 held.attribute(None, step.hour, step.hour, had_output, before_observation);
+            }
+            if !needs_witness {
+                continue;
             }
             let tick = number(cells, repair).and_then(|value| i32::try_from(value).ok());
             let (witnessed, repaired_rose) = witnessed_work(
@@ -488,18 +511,7 @@ fn read_stretch_steps(
                 held.push_kind(hour, kind);
             };
             apply_queue(held, step.hour, has_witness, witnessed, repaired_rose);
-            let mut checks = BTreeSet::new();
-            let after_step = step.hour.saturating_add(1);
-            if has_witness && after_step < hi { checks.insert(after_step); }
-            for &(s, e) in q_reads {
-                let at = s.max(after_step);
-                if at <= e && at < hi { checks.insert(at); }
-            }
-            for &(_, e) in q_complete {
-                let after = e.saturating_add(1);
-                if after > step.hour && after < hi { checks.insert(after); }
-            }
-            for h in checks {
+            for h in queue_checks(q_reads, q_complete, step.hour, hi, has_witness) {
                 apply_queue(held, h, false, GapKind::NEITHER, false);
             }
         }
@@ -635,7 +647,7 @@ pub(crate) fn facts(source: &Source, query: &Query<'_>, country: &Country, conte
             }
         };
         if !ids.is_empty() {
-            read_stretch_steps(query, stretch, &ids, &queues, &mut owners, &mut seen)?;
+            read_stretch_steps(query, stretch, &ids, &queues, &mut owners, query.timeline.stretches.len() > 1, &mut seen)?;
         }
         for line in kept {
             let Some(entry) = seen.get_mut(&line.id) else { continue };

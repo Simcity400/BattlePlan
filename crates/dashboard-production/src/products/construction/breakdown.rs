@@ -126,7 +126,7 @@ pub(super) fn index(facts: &Facts) -> ConstructionHistory {
     for (&place, steps) in &facts.spent {
         let mut held = 0_i128;
         for step in steps {
-            match step.total_raw.as_deref().and_then(|raw| raw.parse::<i128>().ok()) {
+            match step.total_raw {
                 Some(total) if let Some(spent) = Exact::new(total - held, i128::from(COST_SCALE)) => {
                     events.push((step.known_at, place, Amount::Known(spent)));
                     held = total;
@@ -164,14 +164,17 @@ pub(super) fn index(facts: &Facts) -> ConstructionHistory {
     let names: HashMap<u32, Dated<String>> = facts.names.iter().map(|(&id, steps)| (id, Dated::new(steps.clone()))).collect();
     let warnings = Dated::new(facts.warnings.clone());
     let mut built = HistoryBuilder::new(facts.from, facts.to);
+    let mut leaves = HashMap::new();
     for (hour, place, amount) in events {
         let building = buildings.get(&place).copied().flatten();
-        let purpose = if place.0 { Node::new("repair", "Repairs", 1) } else { Node::new("new", "New buildings", 0) };
-        let name = building
-            .and_then(|id| names.get(&id).and_then(|steps| steps.at(hour)).cloned())
-            .unwrap_or_else(|| "Building name unavailable".into());
-        let kind = Node::new(format!("type:{}", building.map_or_else(|| "none".to_owned(), |id| id.to_string())), name, ordinals[&building]);
-        let leaf = built.leaf(vec![purpose, kind]);
+        let leaf = *leaves.entry((place.0, building)).or_insert_with(|| {
+            let purpose = if place.0 { Node::new("repair", "Repairs", 1) } else { Node::new("new", "New buildings", 0) };
+            let name = building
+                .and_then(|id| names.get(&id).and_then(|steps| steps.at(hour)).cloned())
+                .unwrap_or_else(|| "Building name unavailable".into());
+            let kind = Node::new(format!("type:{}", building.map_or_else(|| "none".to_owned(), |id| id.to_string())), name, ordinals[&building]);
+            built.leaf(vec![purpose, kind])
+        });
         built.add(hour, leaf, amount, None);
     }
     for (hour, gap) in early_gaps {
