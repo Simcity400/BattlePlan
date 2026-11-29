@@ -912,6 +912,10 @@ export function drawShareBar(
   ctx.restore();
 }
 
+export function trackBarFillWidth(width: number, fraction: number): number {
+  return width * Math.max(0, Math.min(1, fraction));
+}
+
 export function drawTrackBar(
   ctx: Canvas2D,
   x: number,
@@ -921,20 +925,24 @@ export function drawTrackBar(
   fraction: number,
   fill: string,
   theme: FamilyTheme,
+  fillWidth = trackBarFillWidth(width, fraction),
 ): void {
   if (width <= 0 || height <= 0) return;
   const tokens = resolveKitTokens(theme);
   const y = Math.round(middleY - height / 2);
-  const clamped = Math.max(0, Math.min(1, fraction));
   drawBar(ctx, x, y, width, height, tokens.barTrack, 'right');
-  if (clamped > 0) {
-    drawBar(ctx, x, y, width * clamped, height, fill, 'right');
+  if (fillWidth > 0) {
+    drawBar(ctx, x, y, fillWidth, height, fill, 'right');
   }
 }
 
 export interface ThresholdTick {
   readonly at: number;
   readonly reached: boolean;
+}
+
+export function thresholdTickX(x: number, width: number, at: number): number | null {
+  return at > 0 && at < 1 ? Math.round(x + width * at) + 0.5 : null;
 }
 
 export function drawThresholdMeter(
@@ -947,6 +955,7 @@ export function drawThresholdMeter(
   ticks: readonly ThresholdTick[],
   fill: string,
   theme: FamilyTheme,
+  geometry?: { readonly fillWidth: number; readonly tickXs?: readonly (number | null)[] },
 ): void {
   if (width <= 0 || height <= 0) return;
   const y = Math.round(middleY - height / 2);
@@ -954,14 +963,14 @@ export function drawThresholdMeter(
     drawHatchRect(ctx, x, y, width, height, barCornerRadius(height), theme);
     return;
   }
-  drawTrackBar(ctx, x, middleY, width, height, fraction, fill, theme);
+  drawTrackBar(ctx, x, middleY, width, height, fraction, fill, theme, geometry?.fillWidth);
   if (!ticks.length) return;
   ctx.save();
   ctx.lineWidth = 1.2;
   for (let i = 0; i < ticks.length; i++) {
     const tick = ticks[i]!;
-    if (tick.at <= 0 || tick.at >= 1) continue;
-    const tx = Math.round(x + width * tick.at) + 0.5;
+    const tx = geometry?.tickXs ? geometry.tickXs[i]! : thresholdTickX(x, width, tick.at);
+    if (tx === null) continue;
     ctx.strokeStyle = theme.muted;
     ctx.globalAlpha = tick.reached ? 0.9 : 0.55;
     ctx.beginPath();
