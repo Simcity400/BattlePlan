@@ -113,6 +113,7 @@ export const internationalMarketProjection: TableProjection<InternationalMarketP
         return {
           key: row.key,
           name: eqName,
+          nameRecorded: !!row.name,
           cells: {
             seller: { value: seller.value, iconSlot: true, ...withArt(seller), country: row.seller ?? undefined, countryColor: seller.color },
             equipment: { value: knownValue(eqName), iconSlot: true, artShape: 'wide', artName: eqName, ...art },
@@ -161,6 +162,7 @@ export const internationalMarketProjection: TableProjection<InternationalMarketP
       const seller = countryAt(readView, row.seller, hour);
       const buyer = countryAt(readView, row.buyer, hour);
       const allEquipment = row.equipment.map(item => item.name ?? 'Equipment name unavailable').join(', ');
+      const equipmentNamed = !!allEquipment && row.equipment.every(item => !!item.name);
       const firstItem = row.equipment[0];
       const firstIcon = firstItem?.icon ?? null;
       const art = cellArt(
@@ -192,6 +194,7 @@ export const internationalMarketProjection: TableProjection<InternationalMarketP
         return {
           key: row.key,
           name: allEquipment || 'Equipment',
+          nameRecorded: equipmentNamed,
           cells: {
             buyer: { value: buyer.value, iconSlot: true, ...withArt(buyer), country: row.buyer ?? undefined, countryColor: buyer.color },
             seller: { value: seller.value, iconSlot: true, ...withArt(seller), country: row.seller ?? undefined, countryColor: seller.color },
@@ -232,6 +235,7 @@ export const internationalMarketProjection: TableProjection<InternationalMarketP
       return {
         key: row.key,
         name: allEquipment || `${seller.name} \u2192 ${buyer.name}`,
+        nameRecorded: allEquipment ? equipmentNamed : seller.value.kind === 'known' && buyer.value.kind === 'known',
         cells,
         tooltipTitle: `${seller.name} \u2192 ${buyer.name}`,
         tooltipExtra: extra,

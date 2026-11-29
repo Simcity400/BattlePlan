@@ -160,6 +160,7 @@ export const equipmentTypeProjection: TableProjection<EquipmentOptions> = regist
     },
     rowKey: row => row.key,
     rowName: row => row.name ?? 'Equipment name unavailable',
+    rowNameRecorded: row => !!row.name,
     tooltipExtra: row => typeTooltip(row),
     tooltipNote: (_row, reply) => asOf(reply),
   }), 'equipment');
@@ -215,6 +216,7 @@ export const equipmentTemplateProjection: TableProjection<EquipmentOptions> = re
     },
     rowKey: row => row.template.template,
     rowName: row => row.template.name ?? 'Template name unavailable',
+    rowNameRecorded: row => !!row.template.name,
     tooltipExtra: row => row.template.unknownDivisions === null || row.template.unknownDivisions > 0
       ? [{ label: 'Divisions not recorded', value: count(row.template.unknownDivisions, 'Divisions not recorded'), divider: true }]
       : undefined,

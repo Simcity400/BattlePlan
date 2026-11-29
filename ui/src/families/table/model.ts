@@ -233,6 +233,7 @@ export interface TooltipExtraRow {
 export interface TableRow {
   readonly key: string;
   readonly name: string;
+  readonly nameRecorded?: boolean;
   readonly cells: Readonly<Record<string, TableCell>>;
   readonly revealAt?: number;
   readonly rowHour?: number;
@@ -1499,6 +1500,7 @@ export interface DeclarativeTableSpec<TReply, TRow, TOptions = unknown> {
   };
   readonly rowKey: (row: TRow) => string;
   readonly rowName: (row: TRow, hour: number, options: TOptions, who: TableWho) => string;
+  readonly rowNameRecorded?: (row: TRow, hour: number, options: TOptions, who: TableWho) => boolean;
   readonly naWhen?: (row: TRow, options: TOptions) => string | null;
   readonly unsorted?: boolean;
   readonly productTieBreak?: boolean;
@@ -1949,6 +1951,7 @@ function buildDeclarativeRow<TReply, TRow, TOptions>(
     name: spec.rowName(row, hour, options, lookupRowWho),
     cells,
   };
+  if (spec.rowNameRecorded?.(row, hour, options, lookupRowWho)) builtRow.nameRecorded = true;
   if (spec.group) builtRow.group = spec.group(row, hour, options);
   if (childItems) {
     const children = new Array<TableRow>(childItems.length);

@@ -100,6 +100,8 @@ import { drawFlow, hitFlow, layoutFlow, type FlowLayout, type FlowNodeBox } from
 import { findFlowTooltip, type FlowModel } from './flow/model.ts';
 import { tradeFlowProjection, tradeTableProjection } from '../widgets/trade-flows/tradeFlowsProjection.ts';
 import { stockpileProjection } from '../widgets/equipment-stockpile/stockpileProjection.ts';
+import { equipmentTypeProjection } from '../widgets/division-equipment/divisionEquipmentProjection.ts';
+import type { DivisionEquipmentReply } from '../generated/dashboard.ts';
 import { BREAKDOWN_FAMILY_VIEWS } from '../widgets/manifest/breakdown.ts';
 import { breakdownLane, type FamilyBreakdownBinding } from './breakdown/laneView.ts';
 import { PATH, type BreakdownModel, type BreakdownPart } from './breakdown/model.ts';
@@ -5320,28 +5322,59 @@ it('Generals slides on Skill and holds a win-rate split when the dated holder ch
   assert.equal(readTableMotion(from, at(101, 3, flowIdentity({ unresolved: true })), 'winRate'), null);
 });
 
-it('Generals slides an equal-Skill reversal only with a proven product tie-break', () => {
-  const at = (hour: number, won: number, partial = false) => {
-    const leader = (reference: string, wins: number): UnitLeadersReply['leaders'][number] => ({
-      reference, name: `Leader ${reference}`, portrait: { image: null, missing: 'No portrait' },
-      role: { owner: 'FRA', kind: 1, category: 0, rank: 'General', attributeNames: [null, null, null, null], maximumSkill: 9 },
-      skill: 3, components: [3, 3, 3, 3], traits: [], traitDates: [], firstSeenHour: 100, fought: 4, won: wins, lost: 4 - wins,
-    });
-    const changing = leader('1', won), peer = leader('2', 2);
-    const reply: UnitLeadersReply = {
-      leaders: won > 2 ? [changing, peer] : [peer, changing], traits: [], withheld: [], missing: null,
-      battlesPartialFrom: partial ? hour : null, resultsMissing: 'Results not recorded', skillIcons: { land: [], navy: [] }, warnings: [],
-    };
-    const model = generalsProjection.project(createBoundedReadView({ hour, identity: flowIdentity(), panels: new Map([['main', reply]]) }),
-      { filter: { passing: null, unrecorded: [], bounds: [] }, kind: 'land' });
-    return { ...model, columns: model.columns.filter(column => column.key === 'commander' || column.key === 'skill') };
+function generalsTieReading(hour: number, won: number, partial = false, skill = 3) {
+  const leader = (reference: string, wins: number): UnitLeadersReply['leaders'][number] => ({
+    reference, name: `Leader ${reference}`, portrait: { image: null, missing: 'No portrait' },
+    role: { owner: 'FRA', kind: 1, category: 0, rank: 'General', attributeNames: [null, null, null, null], maximumSkill: 9 },
+    skill: 3, components: [3, 3, 3, 3], traits: [], traitDates: [], firstSeenHour: 100, fought: 4, won: wins, lost: 4 - wins,
+  });
+  const changing = { ...leader('1', won), skill }, peer = leader('2', 2);
+  const reply: UnitLeadersReply = {
+    leaders: skill > 3 || won > 2 ? [changing, peer] : [peer, changing], traits: [], withheld: [], missing: null,
+    battlesPartialFrom: partial ? hour : null, resultsMissing: 'Results not recorded', skillIcons: { land: [], navy: [] }, warnings: [],
   };
+  const model = generalsProjection.project(createBoundedReadView({ hour, identity: flowIdentity(), panels: new Map([['main', reply]]) }),
+    { filter: { passing: null, unrecorded: [], bounds: [] }, kind: 'land' });
+  return { ...model, columns: model.columns.filter(column => column.key === 'commander' || column.key === 'skill') };
+}
+
+it('Generals slides an equal-Skill reversal only with a proven product tie-break', () => {
+  const at = generalsTieReading;
   const from = at(100, 1);
   const slide = tableMotionFrame(from, at(101, 3), 'skill');
   assert.ok(slide && slide.hitFollowsPaint, 'recorded wins decide the tied Skill order');
   for (const [start, end] of [[at(100, 1, true), at(101, 3)], [from, at(101, 3, true)]] as const) {
-    assert.ok(tableMotionFrame(start, end, 'skill') === null, 'hidden partial wins cut a tied reversal');
+    assert.equal(tableMotionFrame(start, end, 'skill'), false, 'hidden partial wins cut a tied reversal');
   }
+});
+
+it('Generals uses the tie-break proof from the hour with tied Skill', () => {
+  const from = generalsTieReading(100, 1);
+  const end = generalsTieReading(101, 1, true, 4);
+  const moving = tableMotionFrame(from, end, 'skill');
+  assert.ok(moving && moving.hitFollowsPaint, 'partial wins at the distinct-Skill reading cannot veto the earlier proven tie');
+  const reverse = tableMotionFrame({ ...end, hour: 100 }, { ...from, hour: 101 }, 'skill');
+  assert.ok(reverse && reverse.hitFollowsPaint, 'the same proof applies when the successor is the tied reading');
+});
+
+it('Division equipment cuts a tied reversal decided by a placeholder name', () => {
+  const identity = datedIdentity({ GER: [{ from: 0, name: 'Germany', holderKey: 'recorded-holder' }] });
+  const at = (hour: number, tankCount: number, name: string | null) => {
+    const type = (key: string, count: number, recordedName: string | null): DivisionEquipmentReply['types'][number] => ({
+      key, unclassified: false, archetype: key, name: recordedName, nameMissing: recordedName === null ? 'Equipment name unavailable' : null,
+      heldRaw: String(count * 100_000), neededRaw: '2000000', filledRaw: String(count * 100_000), missingRaw: String((20 - count) * 100_000),
+      divisionsShort: 1, unknownDivisions: 0, stockpileRaw: null, stockpileHour: null, variants: [], variantsMissing: null,
+    });
+    const data: DivisionEquipmentReply = {
+      tag: 'GER', countFor: 'owner', missing: null, poolHour: hour, divisions: 1, divisionsShort: 1, unknownDivisions: 0,
+      types: [type('artillery', 10, name), type('tanks', tankCount, 'Tanks')], templates: [], warnings: [],
+    };
+    return equipmentTypeProjection.project(createBoundedReadView({ hour, identity, panels: new Map([['main', data]]) }), { playBars: true });
+  };
+  const withNames = tableMotionFrame(at(100, 10, 'Artillery'), at(101, 11, 'Artillery'), 'held');
+  assert.ok(withNames && withNames.hitFollowsPaint, 'recorded names prove the tied order');
+  const withPlaceholder = tableMotionFrame(at(100, 10, null), at(101, 11, null), 'held');
+  assert.ok(!withPlaceholder || !withPlaceholder.hitFollowsPaint);
 });
 
 it('cuts table share motion when otherwise matching rows exchange panes', () => {
@@ -5377,7 +5410,8 @@ it('Trade flows uses proven resource maxima and dated partners for table tints',
   const from = at(100, 20, 20);
   const ranked = tableMotionFrame(from, at(101, 160, 70), 'net');
   assert.ok(ranked && ranked.hitFollowsPaint, 'the product’s ranking can slide without a local sort');
-  assert.equal(tableMotionFrame(at(100, 160, 70), at(101, -130, -70), 'net'), null,
+  const reversed = tableMotionFrame(at(100, 160, 70), at(101, -130, -70), 'net');
+  assert.ok(!reversed || !reversed.hitFollowsPaint,
     'equal absolute net amounts need the product tie-break even with opposite signs');
   assert.deepEqual([...(readTableMotion(from, at(101, 60, 70), 'net') || new Map()).keys()], ['part:oil', 'part:steel']);
   assert.deepEqual([...(readTableMotion(from, at(101, null, 70), 'net') || new Map()).keys()], ['part:steel']);
@@ -5448,11 +5482,35 @@ it('Equipment stockpile slides complete variant ranks and keeps collapsed type m
   const collapsed = tableMotionFrame(from, at(101, [type('Tanks', -8), type('Trucks', -2, reordered)]), 'equipment');
   assert.ok(collapsed && collapsed.hitFollowsPaint);
   const replaced = at(101, [type('Tanks', -8), type('Trucks', -2, [variant('A', 8), variant('C', 5)])]);
-  assert.equal(tableMotionFrame(from, replaced, 'equipment'), null, 'replacing a hidden variant cuts even when the count is unchanged');
+  const replacement = tableMotionFrame(from, replaced, 'equipment');
+  assert.ok(!replacement || !replacement.hitFollowsPaint, 'replacing a hidden variant cuts the slide even when the count is unchanged');
   const tied = at(101, [type('Tanks', -4), type('Trucks', -8, reordered, 20)]);
-  assert.equal(tableMotionFrame(from, tied, 'equipment'), null, 'the product ties on share of need, not on the balance');
+  const tiedOrder = tableMotionFrame(from, tied, 'equipment');
+  assert.ok(!tiedOrder || !tiedOrder.hitFollowsPaint, 'the product ties on share of need, not on the balance');
   assert.equal(tableMotionFrame(from, at(101, [type('Trucks', -8, [variant('B', 9), variant('A', null)]), type('Tanks', -2)]),
     'equipment', { Trucks: true }), false);
+});
+
+it('Equipment stockpile keeps a stationary bar moving when a tied reorder cuts', () => {
+  const identity = datedIdentity({ GER: [{ from: 0, name: 'Germany', holderKey: 'recorded-holder' }] });
+  const known = (amount: number) => ({ raw: String(amount * 100_000), missing: null });
+  const type = (key: string, balance: number) => ({
+    key, name: key, balance: known(balance), need: known(10), produced: known(balance + 10), stored: known(10),
+    share: balance / 10, variants: [],
+  });
+  const at = (hour: number, rows: readonly ReturnType<typeof type>[]) => {
+    const data = { hour, validUntil: hour, decimals: 5, warnings: [], rows, needMissing: null, rowsMissing: null };
+    return stockpileProjection.project(createBoundedReadView({ hour, identity, panels: new Map([['main', data]]) }),
+      { country: 'GER', layout: 'sum' });
+  };
+  const from = at(100, [type('Trucks', -4), type('Tanks', -4), type('Supplies', 2)]);
+  const to = at(101, [type('Tanks', -5), type('Trucks', -4), type('Supplies', 4)]);
+  const frame = tableMotionFrame(from, to, 'equipment');
+  assert.ok(frame && !frame.hitFollowsPaint);
+  const fills = (frame as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills;
+  const bar = fills.shapes?.get('net')?.get('Supplies');
+  assert.ok(bar && bar.from[0]! < bar.to[0]!);
+  assert.equal(fills.fraction, .5);
 });
 
 const projectFlow = (value: number, hour = 100, reply = flowReply(value), identity = flowIdentity()) =>

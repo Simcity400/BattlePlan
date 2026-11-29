@@ -175,6 +175,7 @@ export const occupiedStatesProjection: TableProjection<OccupiedProjectionOptions
     },
     rowKey: row => row.key,
     rowName: row => row.value.name ?? `State ${row.state}`,
+    rowNameRecorded: row => !!row.value.name,
     tooltipExtra: (row, reply, live): TooltipExtraRow[] => {
       const v = row.value;
       const liveText = (column: string, fmt: (s: string) => string): Value<string> => {

@@ -671,10 +671,14 @@ test('1,500 countries project, sort, audit identically, and paint only visible r
       rankedEnd, fraction, () => next, true);
   };
   const dense = at(binding);
-  assert.equal(dense(.25), null, 'one crowded crossing cuts the reorder for this viewport');
+  const still = dense(.25);
+  assert.ok(still && !still.hitFollowsPaint, 'one crowded crossing keeps the recorded positions while fills move');
+  assert.deepEqual([...(still as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.columns.keys()], ['value', 'amount']);
   rowReads = 0;
-  assert.equal(dense(.5), null);
-  assert.equal(dense(.75), null);
+  for (const fraction of [.5, .75]) {
+    const held = dense(fraction);
+    assert.ok(held && !held.hitFollowsPaint);
+  }
   assert.equal(rowReads, 0, 'the cached cut reads nothing on later frames');
   const sparse = at({ ...binding, scrollTop: 375 * ROW_HEIGHT.normal });
   assert.ok(sparse(.2));
@@ -739,7 +743,7 @@ test('table reorder keeps pane totals fixed and matches only rows inside the sam
   assert.equal(between(windowStart, window(101, [b, a, d]), viewport), null, 'entering the loaded window cuts');
   assert.equal(between(windowStart, window(101, [b]), viewport), null, 'leaving the loaded window cuts');
   assert.equal(between(windowStart, window(101, [d, b]), viewport), null, 'a same-count replacement in the loaded window cuts');
-  assert.equal(between(window(100, [row('a', knownValue(10)), b]), windowEnd, viewport), null, 'a product tie at either endpoint needs a proven tie-break');
+  assert.equal(between(window(100, [row('a', knownValue(10)), b]), windowEnd, viewport), false, 'a product tie at either endpoint needs a proven tie-break');
   assert.equal(between(windowStart, { ...windowEnd, windowOffset: 65 }, viewport), null);
   assert.equal(between(windowStart, window(101, [b, row('a', notRecorded('Unread sort value'))]), viewport), false,
     'an unrecorded order reading stops the crossing and keeps the recorded picture');

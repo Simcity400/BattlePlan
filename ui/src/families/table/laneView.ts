@@ -1132,12 +1132,14 @@ function unprovenOrderRows(shape: TableShape, target: TableShape, columns: reado
   return unproven;
 }
 
-function hasUnprovenTieReversal(shape: TableShape, target: TableShape, sort: string, proof: TableFillPlayback, after: TableFillPlayback): boolean {
+function hasUnprovenTieReversal(shape: TableShape, target: TableShape, sort: string, proof: TableFillPlayback): boolean {
+  const productTieBreak = keepsProductOrder(shape.model) || shape.model.productTieBreak || shape.model.slots !== undefined;
   const rows = shape.flatRows.flatMap(item => item.kind === 'data' && !item.isTotal ? [{
     value: sortValueOf(item.row, sort),
     targetIndex: target.rowIndex.get(item.key)!,
-    proven: proof.tieBreakRows?.has(item.key) && after.tieBreakRows?.has(item.key),
+    proven: productTieBreak ? proof.tieBreakRows?.has(item.key) : item.row.nameRecorded === true,
   }] : []);
+  if (rows.every(row => row.proven)) return false;
   rows.sort((a, b) => compareValues(a.value, b.value, 'ascending'));
   let value: Value | undefined;
   let furthest = -1;
@@ -1174,6 +1176,22 @@ function tablePlaybackWindows(layout: TableLayout, end: TableLayout, indices: re
     windows.push(window);
   }
   return windows;
+}
+
+function slideTableRows(layout: TableLayout, end: TableLayout, sort: string, proof: TableFillPlayback, after: TableFillPlayback) {
+  const { shape } = layout;
+  const target = end.shape;
+  if (!sameFillStructure(barRowStructure(shape), barRowStructure(target))
+    || shape.model.populationPartial !== undefined || target.model.populationPartial !== undefined
+    || keepsProductOrder(shape.model) !== keepsProductOrder(target.model)
+    || !!shape.model.productTieBreak !== !!target.model.productTieBreak || !!shape.model.slots !== !!target.model.slots
+    || shape.rowHeightMode !== target.rowHeightMode || shape.model.rhythm !== target.model.rhythm
+    || shape.model.dateGrouped !== target.model.dateGrouped || shape.model.dayDividersOnly !== target.model.dayDividersOnly
+    || shape.model.endNote !== target.model.endNote || proof.orderColumn !== after.orderColumn) return undefined;
+  const indices = orderBetween(layout, end);
+  if (!indices || hasUnprovenTieReversal(shape, target, sort, proof)
+    || hasUnprovenTieReversal(target, shape, sort, after)) return undefined;
+  return tablePlaybackWindows(layout, end, indices) ?? undefined;
 }
 
 function fillsBetween(
@@ -1222,32 +1240,12 @@ function fillsBetween(
       && (column.cellKind === undefined || column.cellKind === 'numeric' || column.cellKind === 'track');
     return behind || shaped || track ? [{ column, shared, behind, shaped, track }] : [];
   });
-  let reordered: readonly number[] | undefined;
-  let rowWindows: TablePlaybackPair['rowWindows'];
-  if (changedOrder) {
-    if (!(matchingRows || sameFillStructure(barRowStructure(shape), barRowStructure(target)))
-      || shape.model.populationPartial !== undefined || target.model.populationPartial !== undefined
-      || productOrder !== keepsProductOrder(target.model) || sort === undefined
-      || !!shape.model.productTieBreak !== !!target.model.productTieBreak || !!shape.model.slots !== !!target.model.slots
-      || shape.rowHeightMode !== target.rowHeightMode || shape.model.rhythm !== target.model.rhythm
-      || shape.model.dateGrouped !== target.model.dateGrouped || shape.model.dayDividersOnly !== target.model.dayDividersOnly
-      || shape.model.endNote !== target.model.endNote
-      || proof.orderColumn !== after.orderColumn) return null;
-    const indices = orderBetween(layout, end);
-    if (!indices) return null;
-    reordered = indices;
-  }
   const changingScale = whole && columnPlans.some(({ column, shared, behind, shaped }) =>
     (behind || shaped && shared) && shape.maxima.get(column.key) !== target.maxima.get(column.key));
-  const unproven = reordered || changingScale
+  const unproven = changedOrder || changingScale
     ? unprovenOrderRows(shape, target, columnPlans.map(plan => plan.column), sort) : undefined;
-  if (reordered && !unproven?.size) {
-    if (sort !== undefined && (productOrder || shape.model.productTieBreak || shape.model.slots)
-      && (hasUnprovenTieReversal(shape, target, sort, proof, after) || hasUnprovenTieReversal(target, shape, sort, after, proof))) return null;
-    const windows = tablePlaybackWindows(layout, end, reordered);
-    if (!windows) return null;
-    rowWindows = windows;
-  }
+  const rowWindows = changedOrder && sort !== undefined && !unproven?.size
+    ? slideTableRows(layout, end, sort, proof, after) : undefined;
   const fills = new Map<string, ReadonlyMap<string, readonly [number, number]>>();
   const shapeFills = new Map<string, ReadonlyMap<string, NonNullable<ReturnType<typeof cellShapePair>>>>();
   const movers = columnPlans.flatMap(({ column, shared, behind, shaped, track }) => {
@@ -1310,7 +1308,7 @@ function fillsBetween(
     const newRow = nextIndex === undefined ? undefined : target.flatRows[nextIndex];
     if (oldRow.kind !== 'data' || nextIndex === undefined || newRow?.kind !== 'data' || oldRow.name !== newRow.name
       || oldRow.level !== newRow.level || oldRow.row.detailColumn || newRow.row.detailColumn
-      || oldRow.row.muted !== newRow.row.muted || reordered && unproven?.has(oldRow.key)) return;
+      || oldRow.row.muted !== newRow.row.muted) return;
     for (const move of movers) move(oldRow, newRow, index, nextIndex);
   };
   if (!rowWindows) for (const { first, count } of layout.visibleRows) {

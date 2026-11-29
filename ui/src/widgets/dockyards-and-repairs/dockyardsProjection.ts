@@ -100,6 +100,7 @@ export const dockyardsProjection: TableProjection<DockyardsOptions> = registerFa
     },
     rowKey: row => row.key,
     rowName: row => row.kind === 'port' ? (row.port.name ?? 'Port name unavailable') : shipLabel(row.ship).name,
+    rowNameRecorded: row => row.kind === 'port' ? !!row.port.name : !!row.ship.name,
     children: row => row.kind === 'port' && row.children.length ? row.children : undefined,
     initiallyOpen: () => false,
     tooltipExtra: (row, _reply, live): TooltipExtraRow[] => row.kind === 'ship'
