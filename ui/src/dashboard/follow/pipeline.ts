@@ -193,7 +193,6 @@ export class Pipeline {
   private readonly laneErrors: (Failure | undefined)[];
   private motionClock: MotionClock | null = null;
   private readonly preparedWaiters = new Set<() => void>();
-  private resumes: ReadonlyMap<string, readonly HandedReading[]> = new Map();
   private handing: Promise<ReadonlyMap<string, readonly HandedReading[]>> | null = null;
   private awaiting: Promise<void> | null = null;
 
@@ -383,13 +382,11 @@ export class Pipeline {
 
   private resume(readings: ReadonlyMap<string, readonly HandedReading[]>) {
     if (this.closed) return;
-    this.resumes = readings;
-    for (const sub of this.subs.values()) this.resumeSub(sub);
-  }
-
-  private resumeSub(sub: SubState) {
-    const readings = sub.channel === 'pinned' ? undefined : this.resumes.get(sub.shared)?.filter(reading => reading.seek === this.page.seek);
-    if (readings?.length) this.postLane(sub.lane, { type: 'resume', sub: sub.id, readings });
+    for (const sub of this.subs.values()) {
+      const held = sub.channel === 'pinned' ? [] : readings.get(sub.shared)?.filter(reading => reading.seek === this.page.seek) ?? [];
+      const own = held.filter(reading => reading.lane === sub.lane);
+      if (held.length) this.postLane(sub.lane, { type: 'resume', sub: sub.id, readings: own.length ? own : held });
+    }
   }
 
   close() {
@@ -405,7 +402,6 @@ export class Pipeline {
     this.retireReaderLane = null;
     if (this.handing) void this.handing.finally(() => this.host.close?.());
     else this.host.close?.();
-    this.resumes = new Map();
     for (const port of this.ports) port.close();
     this.page.dispose();
     this.failStrips('Dashboard strip pipeline closed');
@@ -484,7 +480,6 @@ export class Pipeline {
       for (let lane = 0; lane < this.workers.length; lane++) this.postLane(lane, { type: 'options', rate });
     }
     this.sendMotionClock(next);
-    if (next.seekSequence !== previous.seekSequence) this.resumes = new Map();
     const fps = Math.max(1, this.host.frameRate());
     const nominal = Math.max(1, Math.ceil(next.hoursPerSecond / fps * 1.5));
     const rawStep = next.playing && previous.playing && next.seekSequence === previous.seekSequence ? Math.max(0, next.hour - previous.hour) : this.page.step;
@@ -943,7 +938,6 @@ export class Pipeline {
       sub = { id, key, shared, lane: widget.lane, channel, route, holders: 0, status: 'pending', widgets: new Map(), released: false };
       this.subs.set(key, sub); this.byId.set(id, sub);
       this.register(sub, query, product);
-      this.resumeSub(sub);
     }
     sub.holders++;
     sub.widgets.set(widgetId, (sub.widgets.get(widgetId) ?? 0) + 1);

@@ -1324,7 +1324,7 @@ function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, n
   const proof = model.fillPlayback;
   const after = next.fillPlayback;
   if (!proof || !after || (proof.until ?? Infinity) <= next.hour) return null;
-  const stable = (model.nextChangeAt ?? Infinity) >= next.hour;
+  const stable = (model.nextChangeAt ?? Infinity) > next.hour || proof.withinReading === true && model.nextChangeAt === next.hour;
   const haveShapes = proof.shapeColumns?.length && after.shapeColumns?.length;
   const haveWidths = stable && (proof.columns.length && after.columns.length || proof.behindColumns?.length && after.behindColumns?.length);
   if (!haveShapes && !haveWidths) return null;

@@ -36,7 +36,9 @@ export interface FollowMessage<V> { hour: number; reset?: boolean; limited?: Rea
 
 export interface Generation { seek: number; reset: number }
 
-export interface HandedReading { readonly seek: number; readonly h: number; readonly c: number; readonly refused: string | null; readonly evidence: Uint8Array }
+export type ReadingEvidence = { readonly bytes: Uint8Array } | { readonly from: number; readonly until: number };
+
+export interface HandedReading { readonly lane: number; readonly seek: number; readonly h: number; readonly c: number; readonly refused: string | null; readonly evidence: ReadingEvidence }
 
 interface Owner<V> { id: number; route: number; channel: Channel; facts: Fact<V>[]; open: boolean }
 interface Sub<V> extends Owner<V> { stepped: boolean; openSeq: number; carried: Picture<V> | null; uses: Set<number>; nativeCells: Set<number>; resume?: readonly HandedReading[] }
@@ -52,7 +54,9 @@ export const samePicture = <V>(a: Picture<V> | null | undefined, b: Picture<V> |
 
 export const followsChannel = <V>(picture: Picture<V>) => picture.parts.some(part => part.channel === 'followed');
 
-const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, at) => byte === b[at]);
+const sameReading = (a: ReadingEvidence, b: ReadingEvidence) => 'bytes' in a
+  ? 'bytes' in b && a.bytes.length === b.bytes.length && a.bytes.every((byte, at) => byte === b.bytes[at])
+  : !('bytes' in b) && a.from <= b.until && b.from <= a.until;
 
 export class Facts<V> {
   readonly stats = { completionVisits: 0 };
@@ -63,9 +67,9 @@ export class Facts<V> {
   private freed = 0;
   private removed: Fact<V>[] = [];
 
-  private readonly evidence: (value: V, id: number) => Uint8Array | undefined;
+  private readonly evidence: (value: V, id: number) => ReadingEvidence | undefined;
 
-  constructor(evidence: (value: V, id: number) => Uint8Array | undefined = () => undefined) { this.evidence = evidence; }
+  constructor(evidence: (value: V, id: number) => ReadingEvidence | undefined = () => undefined) { this.evidence = evidence; }
 
   private route(id: number): Route {
     let route = this.routes.get(id);
@@ -251,15 +255,16 @@ export class Facts<V> {
     for (const [, again] of due) again();
   }
 
-  handover(seek: (route: number) => number): { id: number; readings: HandedReading[] }[] {
+  handover(lane: number, seek: (route: number) => number): { id: number; readings: HandedReading[] }[] {
     const out: { id: number; readings: HandedReading[] }[] = [];
     for (const sub of this.subs.values()) {
-      if (sub.channel === 'pinned' || !sub.open) continue;
+      if (sub.channel === 'pinned') continue;
       this.materializePanel(sub);
       const readings: HandedReading[] = [];
       for (const fact of sub.facts) {
         const evidence = fact.cells.length ? undefined : this.evidence(fact.value, sub.id);
-        if (evidence) readings.push({ seek: seek(sub.route), h: fact.h, c: fact.c, refused: fact.refused, evidence: evidence.slice() });
+        if (evidence) readings.push({ lane, seek: seek(sub.route), h: fact.h, c: fact.c, refused: fact.refused,
+          evidence: 'bytes' in evidence ? { bytes: evidence.bytes.slice() } : evidence });
       }
       if (readings.length) out.push({ id: sub.id, readings });
     }
@@ -275,8 +280,11 @@ export class Facts<V> {
     if (fact.cells.length) return fact;
     const evidence = this.evidence(fact.value, owner.id);
     const seek = this.route(owner.route).seek;
-    const reading = evidence && readings.find(reading => reading.seek === seek && reading.refused === fact.refused
-      && reading.h < fact.h && fact.h <= reading.c + 1 && sameBytes(evidence, reading.evidence));
+    let reading: HandedReading | undefined;
+    if (evidence) for (const held of readings) {
+      if (held.seek === seek && held.refused === fact.refused && held.h < fact.h && fact.h <= held.c + 1
+        && sameReading(evidence, held.evidence) && (!reading || held.h > reading.h)) reading = held;
+    }
     return reading ? this.fact(reading.h, fact.c, fact.value, fact.refused, fact.channel, fact.bytes, fact.cells, fact.seeds) : fact;
   }
 

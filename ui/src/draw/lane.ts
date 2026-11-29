@@ -1,5 +1,5 @@
 import { positionAt, type MotionClock, type MotionDiagnostics, type MotionSampleDiagnostic, type MotionSkip } from '../families/motion.ts';
-import { Facts, changeWindow, followsChannel, joinComponents, samePicture, type Channel, type HandedReading, type PanelRecord, type Picture, type Window } from '../dashboard/follow/facts.ts';
+import { Facts, changeWindow, followsChannel, joinComponents, samePicture, type Channel, type HandedReading, type PanelRecord, type ReadingEvidence, type Picture, type Window } from '../dashboard/follow/facts.ts';
 import { MAX_EARLY, SAME, type Ack, type Bitmap, type Entry, type FailureOrigin, type FrameRequest, type Refusal } from '../dashboard/follow/page.ts';
 import { parseAnswer, parseDatedPanelRecord, parseFollowedFrame, type FollowedAnswer } from '../dashboard/follow/message.ts';
 import { patchAnswer } from '../dashboard/follow/tables.ts';
@@ -387,14 +387,12 @@ const stopOf = (picture: Picture<Value>): string | null => {
   return value.kind === 'panel' ? value.stopped ?? null : null;
 };
 
-const evidenceText = new TextEncoder();
-
-export function readingEvidence(value: Value, product: string | undefined): Uint8Array | undefined {
-  if (value.kind === 'answer') return value.body;
+export function readingEvidence(value: Value, product: string | undefined): ReadingEvidence | undefined {
+  if (value.kind === 'answer') return value.body && { bytes: value.body };
   if (value.kind !== 'panel' || value.refused !== null || value.stopped !== undefined) return undefined;
-  if (product !== 'series-rank') return value.bytes ?? undefined;
-  const from = (value.data as { readonly from?: unknown } | null | undefined)?.from;
-  return typeof from === 'number' && Number.isFinite(from) ? evidenceText.encode(`from:${from}`) : undefined;
+  if (product !== 'series-rank') return value.bytes ? { bytes: value.bytes } : undefined;
+  const span = value.data as { readonly from?: unknown; readonly until?: unknown } | null | undefined;
+  return typeof span?.from === 'number' && typeof span.until === 'number' && span.from <= span.until ? { from: span.from, until: span.until } : undefined;
 }
 
 const isRecordedReading = (picture: Picture<Value>) => stopOf(picture) === null && refusalOf(picture) === null;
@@ -1517,7 +1515,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
   }
 
   handover(): { sub: number; readings: HandedReading[] }[] {
-    return this.facts.handover(route => this.facts.generation(route).seek)
+    return this.facts.handover(this.host.lane, route => this.facts.generation(route).seek)
       .filter(({ id }) => !this.failedSubs.has(id))
       .map(({ id, readings }) => ({ sub: id, readings }));
   }

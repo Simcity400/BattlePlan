@@ -1230,8 +1230,8 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           const readingHour = sampleEveryHour ? current.hour : exact.from;
           const begin = Math.max(readingHour, startPosition ?? readingHour);
           const within = !unavailable && current.proven && exact.until > begin && exact.until <= current.through
-            && position > begin && position < exact.until && current.pictures.every(picture => !picture.carried && picture.refused === null)
-            && animation.stepsWithinReading?.(exact.model) === true;
+            && position > begin && position < exact.until && animation.stepsWithinReading?.(exact.model) === true
+            && current.pictures.every(picture => !picture.carried && picture.refused === null);
           const end = within ? exact.until : next?.hour;
           const bracket = !within && next && sameBracket(prepared, current, next) ? prepared : null;
           if (bracket?.error !== undefined) throw bracket.error;

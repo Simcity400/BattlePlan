@@ -2912,10 +2912,11 @@ describe('Ordered bar playback', () => {
       f.record(123);
       f.record(124, after);
       uninterrupted = await at113(f, 100);
+      f.lane.receive('panels', datedRecord(1, 125, 5));
       handed = f.lane.handover();
     });
     assert.deepEqual(handed.map(({ sub, readings }) => [sub, readings.map(reading => [reading.seek, reading.h, reading.c])]),
-      [[1, [[1, 100, 123], [1, 124, 124]]]], 'the successor already buffered at the retry is handed beside the reading it follows');
+      [[1, [[1, 100, 123], [1, 124, 124]]]], 'the successor already buffered at the retry is handed beside the reading it follows, even after the stream waits');
     const readings = handed[0]!.readings;
     const retried = (held: readonly (typeof readings)[number][] | null, first = before, resumeAfterData = false) => {
       let rows: number[] = [];
@@ -2936,14 +2937,34 @@ describe('Ordered bar playback', () => {
     assert.deepEqual(await retried(readings.map(reading => ({ ...reading, seek: 2 }))), restarted, 'a reading handed from another seek is never used');
     assert.deepEqual(await retried([{ ...readings[0]!, c: 110 }]), restarted, 'an unproven hour between the readings cuts');
 
-    const rank = (hour: number, from: number) => ({ kind: 'panel' as const, bytes: new Uint8Array([hour]), refused: null, data: {
-      branchId: '1', hour, measures: [{ name: 'army', decimals: 0 }], refused: null, from, until: 123,
+    const rank = (hour: number, from: number, until: number) => ({
+      branchId: '1', hour, measures: [{ name: 'army', decimals: 0 }], refused: null, from, until,
       rows: [{ country: { tag: 'GER', slot: 1 }, slot: 1, readings: [{ country: { tag: 'GER', slot: 1 }, hour, run: null, drop: null, missing: null }] }],
-    } });
-    assert.deepEqual(readingEvidence(rank(112, 100), 'series-rank'), readingEvidence(rank(100, 100), 'series-rank'),
-      'a ranking reply asked at another hour is the same reading when its producer proves the same start');
-    assert.notDeepEqual(readingEvidence(rank(112, 105), 'series-rank'), readingEvidence(rank(100, 100), 'series-rank'));
-    assert.equal(readingEvidence({ ...rank(112, 100), refused: 'Not recorded' }, 'series-rank'), undefined);
+    });
+    const rankStart = async (old: ReturnType<typeof rank>, reopened: ReturnType<typeof rank>) => {
+      let held: ReturnType<Lane<never>['handover']> = [];
+      let start: number | undefined;
+      await withLane(async f => {
+        f.lane.follow(2, 'panel', 'series-rank');
+        f.lane.bindRoute(2, 1, 9, 1, 0);
+        f.lane.receive('panels', datedPanel(2, 100, old));
+        f.lane.receive('panels', datedPanel(2, 111));
+        held = f.lane.handover().filter(({ sub }) => sub === 2);
+      });
+      await withLane(async f => {
+        f.lane.follow(2, 'panel', 'series-rank');
+        f.lane.bindRoute(2, 1, 9, 1, 0);
+        f.lane.resume(2, held[0]!.readings);
+        f.lane.receive('panels', datedPanel(2, 112, reopened));
+        f.lane.receive('panels', datedPanel(2, 123));
+        start = f.lane.facts.select(2, 113)?.h;
+      });
+      return start;
+    };
+    assert.equal(await rankStart(rank(100, 52, 123), rank(112, 64, 123)), 100,
+      'ranking replies asked at different hours, whose producer proofs overlap, are the same reading');
+    assert.equal(await rankStart(rank(100, 52, 111), rank(112, 112, 160)), 112, 'a ranking proven to change at the reopened hour starts there');
+    assert.equal(readingEvidence({ kind: 'panel', bytes: new Uint8Array([1]), refused: 'Not recorded', data: rank(112, 100, 123) }, 'series-rank'), undefined);
   });
 
   it('rotates three rows by recorded key and cuts on simultaneous entry and exit', () => {
