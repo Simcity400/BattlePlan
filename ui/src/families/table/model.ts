@@ -272,11 +272,18 @@ export interface TablePane {
   readonly totalRow?: TableRow;
 }
 
+export interface TableFillPlayback {
+  readonly structure: object;
+  readonly columns: readonly string[];
+  readonly until?: number;
+}
+
 export interface TableModel {
   readonly columns: readonly TableColumnSpec[];
   readonly rows: readonly TableRow[];
   readonly slots?: readonly TableModelSlot[];
   readonly hour: number;
+  readonly fillPlayback?: TableFillPlayback;
   readonly tooltipHour?: number;
   readonly nextChangeAt?: number;
   readonly rowTimeBoundaries?: boolean;
@@ -1449,6 +1456,7 @@ export interface DeclarativeTableSpec<TReply, TRow, TOptions = unknown> {
   readonly validate?: (raw: unknown) => TReply;
   readonly fromAnswer?: (answer: FollowedAnswer, options: TOptions) => TReply;
   readonly defaultSort?: { readonly column: string; readonly direction: TableSortDirection };
+  readonly playback?: TableProjection<TOptions>['playback'];
   readonly columns: readonly DeclarativeColumnSpec<TRow, TOptions>[] | ((reply: TReply, options: TOptions) => readonly DeclarativeColumnSpec<TRow, TOptions>[]);
   readonly rows: (reply: TReply, live: LiveValues<number | bigint | string> | null, hour: number, options: TOptions, readView: BoundedReadView) => {
     readonly rows: readonly TRow[];
@@ -1460,6 +1468,7 @@ export interface DeclarativeTableSpec<TReply, TRow, TOptions = unknown> {
     readonly titleSummaryPartial?: string | null;
     readonly clockSummary?: ClockSummaryData;
     readonly nextChangeAt?: number;
+    readonly fillPlayback?: TableFillPlayback;
   };
   readonly rowKey: (row: TRow) => string;
   readonly rowName: (row: TRow, hour: number, options: TOptions, who: TableWho) => string;
@@ -1614,6 +1623,7 @@ export function declareTableProjection<TReply, TRow, TOptions = unknown>(
   return {
     kind: spec.kind,
     family: 'table',
+    playback: spec.playback,
     nextChange: spec.nextChange,
     project(readView, options): TableModel {
       const hour = readView.hour;
@@ -1724,6 +1734,7 @@ export function declareTableProjection<TReply, TRow, TOptions = unknown>(
         columns,
         rows: builtRows,
         hour,
+        ...(extracted.fillPlayback ? { fillPlayback: extracted.fillPlayback } : {}),
         rowTimeBoundaries: false,
         ...(rowsNext < Infinity ? { nextChangeAt: rowsNext } : {}),
         ...(extracted.empty !== undefined ? { empty: extracted.empty } : {}),

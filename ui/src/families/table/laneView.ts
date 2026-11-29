@@ -7,9 +7,10 @@ import type { Surface } from '../../draw/lane.ts';
 import type { FamilyTheme } from '../contract.ts';
 import type { LaneBinding, LaneFamily, LaneFrame, LaneStep } from '../laneRuntime.ts';
 import { sameFieldValue } from '../laneRuntime.ts';
-import { formatScalar, valueStateProps } from '../valueFormat.ts';
-import { treeLevelsOf } from './cellPainters.ts';
-import { buildColumnLayouts, computeRowLayout, END_NOTE_HEIGHT, extentTop, layoutFamilyTable, measureFixedColumnWidths, rowExtents, tableRowWindow, type FamilyColumnLayout, type FamilyTableLayout, type RowExtents, type RowLayoutGeometry } from './layout.ts';
+import { valueNumber } from '../value.ts';
+import { formatScalar, formatValueState, valueStateProps } from '../valueFormat.ts';
+import { drawsPlainTrack, trackEndpoint, treeLevelsOf } from './cellPainters.ts';
+import { buildColumnLayouts, computeRowLayout, END_NOTE_HEIGHT, extentTop, layoutFamilyTable, measureFixedColumnWidths, rowExtents, tableRowWindow, treeColumnOf, type FamilyColumnLayout, type FamilyTableLayout, type RowExtents, type RowLayoutGeometry } from './layout.ts';
 import {
   cellBarFraction,
   computeColumnMaxima,
@@ -18,6 +19,7 @@ import {
   deriveTableTooltip,
   keepsProductOrder,
   nextTableChange,
+  resolveCellPaintModel,
   resolveTableRows,
   resolveTableRowsIncremental,
   tableRank,
@@ -112,7 +114,9 @@ interface TableLayout {
   readonly visibleColumnStarts: readonly number[] | null;
 }
 
-type TableFrame = LaneFrame<FamilyTableBinding, TableModel, TableLayout>;
+type TableFrame = LaneFrame<FamilyTableBinding, TableModel, TableLayout> & {
+  readonly playbackFills?: ReadonlyMap<string, ReadonlyMap<string, number>>;
+};
 
 interface PaintedTable {
   readonly width: number;
@@ -448,11 +452,13 @@ interface ModelMotion {
 }
 
 const EMPTY_OFFSETS: ReadonlyMap<string, GlideOffset> = new Map();
+const STILL_MOTION: TableMotion = { markers: new Map(), expiries: [], glide: NO_GLIDE, glideEnd: -Infinity };
 const modelMotions = new WeakMap<TableModel, ModelMotion>();
 const shapeMotions = new WeakMap<TableShape, { readonly model: ModelMotion; readonly offsets: ReadonlyMap<string, GlideOffset>; readonly motion: TableMotion }>();
 const paintedGlides = new WeakMap<TableFrame, { readonly duration: number; readonly glide: TableGlide }>();
 
 function motionOf(frame: TableFrame): TableMotion {
+  if (frame.exactPlayback) return STILL_MOTION;
   const shape = frame.layout.shape;
   let mm = modelMotions.get(shape.model);
   if (!mm || mm.continuity !== frame.continuity) {
@@ -521,6 +527,7 @@ function transition(shape: TableShape, frame: TableFrame): ModelMotion {
 }
 
 function liveGlide(frame: TableFrame): { readonly duration: number; readonly glide: TableGlide } {
+  if (frame.exactPlayback) return { duration: 0, glide: NO_GLIDE };
   const duration = glideDurationForSpeed(frame.speed, frame.binding.reducedMotion === true, frame.binding.motion?.glideDurationMs);
   const motion = motionOf(frame);
   return { duration, glide: duration > 0 && frame.now < motion.glideEnd ? motion.glide : NO_GLIDE };
@@ -879,8 +886,77 @@ function sameVisibleArtStates(
   return true;
 }
 
+function endpointTrack(shape: TableShape, column: FamilyColumnLayout, row: TableRow, dpr: number) {
+  const cell = row.cells[column.key];
+  if (!cell || cell.blank || cell.glyph || cell.statusKind) return null;
+  const model = resolveCellPaintModel(cell, column, shape.maxima);
+  const shown = formatValueState(model.value, model.format);
+  if ((shown.kind !== 'known' && shown.kind !== 'zero') || model.bar.fraction === null) return null;
+  const raw = model.bar.rawFraction ?? model.value;
+  const scale = model.bar.rawFraction ? undefined : cell.maximum;
+  if ((raw.kind !== 'known' && raw.kind !== 'zero') || !Number.isFinite(valueNumber(raw))
+    || (!model.bar.rawFraction && (scale === undefined || !Number.isFinite(scale) || scale <= 0))) return null;
+  const span = barPixelSpan(column, dpr);
+  const fraction = barPixels(model.bar.fraction, span) / span;
+  return {
+    ...trackEndpoint(column, cell, shown.text, fraction, shape.theme, shape.measureText, shape.model.hideHeader === true),
+    alert: model.bar.alert,
+    scale,
+  };
+}
+
+function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, nextLayout: () => TableLayout): TableFrame | false | null {
+  const { model, layout } = frame;
+  if (model === next) return false;
+  const proof = model.fillPlayback;
+  const after = next.fillPlayback;
+  if (!proof || !after || proof.structure !== after.structure || !sameFieldValue(proof.columns, after.columns)
+    || Math.min(model.nextChangeAt ?? Infinity, proof.until ?? Infinity) <= next.hour) return null;
+  const shape = layout.shape;
+  const end = nextLayout();
+  const target = end.shape;
+  if (shape.panes || target.panes || shape.windowOffset !== 0 || target.windowOffset !== 0
+    || shape.flatRows.length !== target.flatRows.length || shape.flatRows.length !== shape.totalCount || target.flatRows.length !== target.totalCount
+    || shape.orderKeys.length !== shape.flatRows.length || target.orderKeys.length !== target.flatRows.length
+    || shape.rowIndex.size !== shape.flatRows.length || target.rowIndex.size !== target.flatRows.length
+    || shape.rankWidth !== target.rankWidth || shape.rankShown !== target.rankShown
+    || shape.rowHeight !== target.rowHeight || !sameFieldValue(shape.treeLevels, target.treeLevels)
+    || model.hideHeader !== next.hideHeader || !sameFieldValue(shape.columns, target.columns)) return null;
+
+  const fills = new Map<string, ReadonlyMap<string, number>>();
+  const columns = layout.visibleColumns ?? shape.columns.columns;
+  const treeColumn = shape.hasTree ? shape.columns.columns[treeColumnOf(shape.columns.columns)] : undefined;
+  const { first, count } = layout.visibleRows[0]!;
+  const dpr = frame.surface.dpr > 0 ? frame.surface.dpr : 1;
+  for (const column of columns) {
+    if (!proof.columns.includes(column.key) || column.notRecordedReason || column.width === 0 || column === treeColumn
+      || !drawsPlainTrack(column) || (column.cellKind !== undefined && column.cellKind !== 'numeric' && column.cellKind !== 'track')) continue;
+    const widths = new Map<string, number>();
+    for (let index = first; index < first + count; index++) {
+      const oldRow = shape.flatRows[index]!;
+      const nextIndex = target.rowIndex.get(oldRow.key);
+      const newRow = nextIndex === undefined ? undefined : target.flatRows[nextIndex];
+      if (oldRow.kind !== 'data' || newRow?.kind !== 'data' || oldRow.name !== newRow.name || oldRow.level !== newRow.level
+        || oldRow.row.detailColumn || newRow.row.detailColumn || oldRow.row.muted !== newRow.row.muted) continue;
+      const from = endpointTrack(shape, column, oldRow.row, dpr);
+      const to = endpointTrack(target, column, newRow.row, dpr);
+      if (!from || !to || from.trackW !== to.trackW || from.offset !== to.offset
+        || from.alert !== to.alert || from.scale !== to.scale || from.fill === to.fill) continue;
+      widths.set(oldRow.key, from.fill + (to.fill - from.fill) * fraction);
+    }
+    if (widths.size) fills.set(column.key, widths);
+  }
+  return fills.size ? { ...frame, playbackFills: fills } : false;
+}
+
 export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> = {
   family: 'table',
+  playback: {
+    enabled: binding => !binding.reducedMotion && !binding.motion,
+    supports: (_model, form) => form === true,
+    unavailable: model => model.refused !== undefined || model.emptyKind === 'unavailable',
+    frame: tableFillFrame,
+  },
   boundary: nextTableChange,
   redraw: () => Infinity,
   status(model) {
@@ -914,7 +990,7 @@ export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> 
     if (ok) paintedGlides.set(frame, { duration: 0, glide: NO_GLIDE });
     return ok;
   },
-  paint(ctx, frame) {
+  paint(ctx, frame: TableFrame) {
     const { layout, binding, model, theme } = frame;
     const shape = layout.shape;
     const live = liveGlide(frame);
@@ -939,6 +1015,7 @@ export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> 
       artCache: frame.art,
       dpr: frame.surface.dpr > 0 ? frame.surface.dpr : 1,
       precomputedMaxima: shape.maxima,
+      playbackFills: frame.playbackFills,
       staticRowLooks: model.rowTimeBoundaries === false,
       rowHeightMode: shape.rowHeightMode,
       rhythm: model.rhythm,
@@ -968,6 +1045,7 @@ export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> 
           glide: NO_GLIDE,
           hasGroupHeaders: true,
           rowGeom: pane.geom,
+          precomputedTreeLevels: typeof shape.treeLevels === 'number' ? shape.treeLevels : shape.treeLevels[p],
         }, picture);
         ctx.restore();
         drew = drew || result.drew;
@@ -975,7 +1053,7 @@ export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> 
       if (drew) drawPaneFrame(ctx, shape.paneGeom, shape.columns, scroll, layout.height, theme);
     } else {
       const picture = list[0] ?? (list[0] = createTablePicture());
-      if (frame.fullRepaint) picture.frame = null;
+      if (frame.fullRepaint || frame.exactPlayback) picture.frame = null;
       drew = drawFamilyTable(ctx, {
         ...common,
         rows: shape.flatRows,
@@ -993,9 +1071,11 @@ export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> 
         dayDividersOnly: model.dayDividersOnly,
         ...(model.endNote && shape.windowOffset + shape.flatRows.length >= shape.totalCount ? { endNote: model.endNote } : {}),
         rowGeom: shape.rowGeom,
+        precomputedTreeLevels: typeof shape.treeLevels === 'number' ? shape.treeLevels : undefined,
         clockSummary: model.clockSummary,
       }, picture).drew;
     }
+    if (frame.playbackFills) return { drew, next: false };
     if (gliding) return { drew, next: true };
     const until = nextExpiry(motion, frame.now);
     if (!Number.isFinite(until)) {

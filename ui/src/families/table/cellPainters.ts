@@ -3,6 +3,7 @@ import { rgbaColor } from '../../shell/appearance/color.ts';
 import {
   drawActionButton,
   drawArtSlot,
+  drawBar,
   drawBarBehindFigure,
   drawChevron,
   drawDateColumn,
@@ -118,6 +119,7 @@ export interface CellRenderContext {
   readonly artCache?: LaneArtCache;
   readonly measure: (text: string, font: string) => number;
   readonly fit: (text: string, font: string, maxWidth: number) => string;
+  readonly playbackFills?: ReadonlyMap<string, ReadonlyMap<string, number>>;
 }
 
 export const UNIT_ART_SIZE = 14;
@@ -143,7 +145,7 @@ function drawFigurePhrase(rc: CellRenderContext, figure: string, suffix: string,
   ctx.restore();
 }
 
-const figureStarts = (column: FamilyColumnLayout, rc: CellRenderContext): boolean =>
+const figureStarts = (column: FamilyColumnLayout, rc: Pick<CellRenderContext, 'hideHeader'>): boolean =>
   rc.hideHeader === true && (column.cellKind === undefined || column.cellKind === 'track');
 const endAligned = (column: FamilyColumnLayout, rc: CellRenderContext): boolean => !!column.numeric && !figureStarts(column, rc);
 
@@ -202,6 +204,44 @@ function trackFillOf(column: FamilyColumnLayout, theme: TableTheme): string {
   if (column.trackTone === 'red' || column.tone === 'red') return tokens.shortFill;
   if (column.trackTone === 'grey' || column.tone === 'grey') return tokens.trackGrey;
   return theme.accent;
+}
+
+function trackReadout(
+  theme: TableTheme,
+  measure: CellRenderContext['measure'],
+  text: string,
+  unit: string | undefined,
+  available: number,
+) {
+  const valFont = fontOf(theme, 13.5, 500);
+  const suffixFont = fontOf(theme, 12, 400);
+  const suffix = unit ? ` ${unit}` : '';
+  const suffixW = suffix ? measure(suffix, suffixFont) : 0;
+  const numSlot = Math.max(42, Math.ceil(measure(text, valFont) + suffixW));
+  const trackW = Math.min(56, Math.max(18, available - numSlot - 10));
+  return { valFont, suffixFont, suffix, suffixW, numSlot, trackW };
+}
+
+export function drawsPlainTrack(column: FamilyColumnLayout): boolean {
+  return column.cellKind === 'track' || column.display === 'track' || column.display === 'meterAfter' || column.display === 'meterBefore';
+}
+
+function trackFillWidth(width: number, fraction: number): number {
+  return width * Math.max(0, Math.min(1, fraction));
+}
+
+export function trackEndpoint(
+  column: FamilyColumnLayout,
+  cell: TableCell,
+  text: string,
+  fraction: number,
+  theme: TableTheme,
+  measure: CellRenderContext['measure'],
+  hideHeader: boolean,
+) {
+  const available = column.width - CELL_INSET * 2 - (column.leadInset ?? 0) - (column.trailInset ?? 0);
+  const { trackW, numSlot } = trackReadout(theme, measure, text, cell.unitSuffix, available);
+  return { trackW, offset: figureStarts(column, { hideHeader }) ? 0 : available - numSlot - 10 - trackW, fill: trackFillWidth(trackW, fraction) };
 }
 
 function drawInlineRuns(
@@ -693,30 +733,25 @@ export function drawApprovedCell(rc: CellRenderContext, args: CellDrawArgs): voi
     return;
   }
 
-  if (kind === 'track' || column.display === 'track' || column.display === 'meterAfter' || column.display === 'meterBefore') {
+  if (drawsPlainTrack(column)) {
     if (formatted.kind === 'notRecorded' || formatted.kind === 'notApplicable' || formatted.kind === 'pending') {
       drawFormattedValue(ctx, formatted, { left, right, middle, endAligned: !figureStarts(column, rc), muted: item.row.muted }, theme, measure, fit);
       return;
     }
-    const valFont = fontOf(theme, 13.5, 500);
-    const suffixFont = fontOf(theme, 12, 400);
-    const suffix = cell?.unitSuffix ? ` ${cell.unitSuffix}` : '';
-    const suffixW = suffix ? measure(suffix, suffixFont) : 0;
-    const textW = measure(formatted.text, valFont);
-    const numSlot = Math.max(42, Math.ceil(textW + suffixW));
-    const trackW = Math.min(56, Math.max(18, right - left - numSlot - 10));
+    const { valFont, suffixFont, suffix, suffixW, numSlot, trackW } = trackReadout(theme, measure, formatted.text, cell?.unitSuffix, right - left);
     const tracked = trackW >= 18 && fraction !== null;
     const figureColor = item.row.muted || formatted.kind === 'zero' ? theme.muted : theme.text;
-    if (figureStarts(column, rc)) {
-      if (tracked) {
-        drawTrackBar(ctx, left, middle, trackW, 6, fraction, paintModel.bar.alert ? resolveKitTokens(theme).shortFill : trackFillOf(column, theme), theme);
-      }
+    const starts = figureStarts(column, rc);
+    if (tracked) {
+      const trackX = starts ? left : right - numSlot - 10 - trackW;
+      const trackY = Math.round(middle - 3);
+      const width = rc.playbackFills?.get(column.key)?.get(item.key) ?? trackFillWidth(trackW, fraction);
+      drawBar(ctx, trackX, trackY, trackW, 6, tokens.barTrack);
+      drawBar(ctx, trackX, trackY, width, 6, paintModel.bar.alert ? tokens.shortFill : trackFillOf(column, theme));
+    }
+    if (starts) {
       drawFigurePhrase(rc, formatted.text, suffix, tracked ? left + trackW + 10 : left, right, middle, valFont, suffixFont, figureColor);
       return;
-    }
-    if (tracked) {
-      const barColor = paintModel.bar.alert ? resolveKitTokens(theme).shortFill : trackFillOf(column, theme);
-      drawTrackBar(ctx, right - numSlot - 10 - trackW, middle, trackW, 6, fraction, barColor, theme);
     }
     let numRight = right;
     if (suffix && suffixW + 12 <= Math.max(0, right - left)) {

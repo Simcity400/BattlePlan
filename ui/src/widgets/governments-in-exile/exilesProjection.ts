@@ -14,6 +14,7 @@ import { COLUMNS, TABLE_BASE } from './definition.ts';
 
 export interface ExilesProjectionOptions {
   readonly filter: DeclaredCountryFilter;
+  readonly playLegitimacy?: boolean;
 }
 
 const optionalText = (value: unknown) => value === null || typeof value === 'string';
@@ -78,6 +79,7 @@ function exileExtra(live: LiveValues<number | bigint | string> | null, id: strin
 export const exilesProjection: TableProjection<ExilesProjectionOptions> = registerFamilyProjection({
   kind: 'governments-in-exile',
   family: 'table',
+  playback: options => options.playLegitimacy === true,
   nextChange: (readView: BoundedReadView, options: ExilesProjectionOptions) => filterNext(options.filter, readView.hour),
   project(readView, options): TableModel {
     const hour = readView.hour;
@@ -124,6 +126,8 @@ export const exilesProjection: TableProjection<ExilesProjectionOptions> = regist
       columns: EXILE_COLUMNS,
       rows,
       hour,
+      ...(reply.exilesMissing === null && membership === null && !unattributed && shown.every(exile => exile.tag !== null && exile.host !== null)
+        ? { fillPlayback: { structure: reply, columns: ['legitimacy'], until: filterNext(options.filter, hour) } } : {}),
       nextChangeAt: boundary.next,
       rowTimeBoundaries: false,
       ...(rows.length === 0
@@ -169,5 +173,5 @@ export const exilesDeclaration: TableWidgetDeclaration<ExilesProjectionOptions> 
   projection: exilesProjection,
   columns: EXILE_COLUMNS,
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
-  projectionOptions: ctx => ({ filter: ctx.countries.filter }),
+  projectionOptions: ctx => ({ filter: ctx.countries.filter, playLegitimacy: ctx.settings.columns.legitimacy?.show === true }),
 };

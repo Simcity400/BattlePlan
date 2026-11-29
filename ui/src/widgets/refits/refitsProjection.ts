@@ -10,7 +10,9 @@ import { COLUMNS, TABLE_BASE } from './definition.ts';
 import { childCount, fraction, refitAmounts, refitProgress, shipLabel, shipPicture, shipPictureCell, shipStrength, shipTooltip, validateRefits } from './yardsData.ts';
 import type { CellArt } from '../../families/table/identityCell.ts';
 
-const NO_OPTIONS: Record<string, never> = {};
+interface RefitsOptions {
+  readonly playFills?: boolean;
+}
 
 type RefitRow =
   | { readonly kind: 'line'; readonly key: string; readonly line: RefitLine; readonly children: readonly RefitRow[] }
@@ -24,7 +26,7 @@ const lineName = (line: RefitLine): Value<string> => textValue(line.target, 'Ref
 
 const [NAME, PROGRESS, STRENGTH, DOCKYARDS] = COLUMNS;
 
-const REFIT_COLUMNS: readonly DeclarativeColumnSpec<RefitRow, Record<string, never>>[] = [
+const REFIT_COLUMNS: readonly DeclarativeColumnSpec<RefitRow, RefitsOptions>[] = [
   { ...NAME!, priority: 0, text: true, cellKind: 'item', hideable: false, widest: ['Early Cruiser C Klasse refit line'],
     value: row => row.kind === 'line' ? lineName(row.line) : knownValue(shipLabel(row.ship).name),
     extra: row => (row.kind === 'ship' ? shipPictureCell(row.ship, row.picture) : {}) },
@@ -37,10 +39,11 @@ const REFIT_COLUMNS: readonly DeclarativeColumnSpec<RefitRow, Record<string, nev
     extra: row => (row.kind === 'ship' ? { blank: true } : {}) },
 ];
 
-export const refitsProjection: TableProjection<Record<string, never>> = registerFamilyProjection(
-  declareTableProjection<NavalRefitsReply, RefitRow, Record<string, never>>({
+export const refitsProjection: TableProjection<RefitsOptions> = registerFamilyProjection(
+  declareTableProjection<NavalRefitsReply, RefitRow, RefitsOptions>({
     kind: 'refits',
     validate: validateRefits,
+    playback: options => options.playFills === true,
     columns: (reply, _options) => [
       REFIT_COLUMNS[0]!,
       { ...REFIT_COLUMNS[1]!, value: (row, live) => row.kind === 'line' ? refitProgress(reply, row.line, live) : notApplicable(ON_LINE),
@@ -61,6 +64,9 @@ export const refitsProjection: TableProjection<Record<string, never>> = register
       }));
       return {
         rows,
+        ...(reply.censusComplete && reply.lines.every(line => line.shipsMissing === null) ? {
+          fillPlayback: { structure: reply, columns: ['progress', 'strength'] },
+        } : {}),
         ...(!rows.length
           ? reply.censusComplete
             ? { empty: 'No refits at this date', emptyKind: 'empty' as const }
@@ -88,7 +94,7 @@ export const refitsProjection: TableProjection<Record<string, never>> = register
   }),
 );
 
-export const refitsDeclaration: TableWidgetDeclaration<Record<string, never>> = {
+export const refitsDeclaration: TableWidgetDeclaration<RefitsOptions> = {
   family: 'table',
   kind: 'refits',
   label: 'Refits',
@@ -122,6 +128,11 @@ export const refitsDeclaration: TableWidgetDeclaration<Record<string, never>> = 
   projection: refitsProjection,
   columns: REFIT_COLUMNS,
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
-  projectionOptions: () => NO_OPTIONS,
+  projectionOptions: ctx => ({
+    playFills: ['progress', 'strength'].some(key => {
+      const setting = ctx.settings.columns[key];
+      return setting?.show && (setting.as === 'track' || setting.as === 'meterBefore' || setting.as === 'meterAfter');
+    }),
+  }),
   jumpToDate: true,
 };

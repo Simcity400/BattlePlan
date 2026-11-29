@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { tooltipStore } from '../charts/tooltip.ts';
@@ -13,6 +14,7 @@ import { FrameEngine } from '../engine/frame.ts';
 import type { DiplomacyPactsReply } from '../generated/dashboard.ts';
 import { armySizeRaceProjection } from '../widgets/army-size/armySizeRaceProjection.ts';
 import { diplomaticPactsProjection } from '../widgets/diplomatic-pacts/diplomaticPactsProjection.ts';
+import { productionLinesProjection } from '../widgets/production-lines/productionLinesProjection.ts';
 import { barsHostAdapter } from './bars/hostAdapter.ts';
 import { barsLane } from './bars/laneView.ts';
 import FamilyHost from './host/FamilyHost.tsx';
@@ -21,6 +23,10 @@ import { createLaneView } from './laneRuntime.ts';
 import { timelineHostAdapter } from './timeline/hostAdapter.ts';
 import { timelineLane } from './timeline/laneView.ts';
 import { PLOT_GAP, RIGHT_PAD } from './timeline/layout.ts';
+import { tableHostAdapter } from './table/hostAdapter.ts';
+import TableChrome from './table/TableChrome.tsx';
+import { tableLane } from './table/laneView.ts';
+import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
 import { formatDateHover, formatDateOnly } from './valueFormat.ts';
 import '../styles.css';
 import '../dashboard/dashboard.css';
@@ -33,7 +39,8 @@ const until = async (ready: () => boolean) => {
   return false;
 };
 
-async function mountHostedMotion(timeline = false) {
+async function mountHostedMotion(kind: boolean | 'table' = false) {
+  const timeline = kind === true, table = kind === 'table';
   let port: MessagePort | undefined;
   let read: { id: number; route: number } | undefined;
   const client = {
@@ -52,6 +59,9 @@ async function mountHostedMotion(timeline = false) {
   const runtime = { client, clock, tracks: [{ id: 't', source, branch, axisOffset: 0 }] } as unknown as WidgetRuntime;
   let now = performance.now();
   const labels = new Set<string>();
+  const trackWidths = new Set<number>();
+  let commits = 0;
+  let installReads = 0;
   let heldPresentations: FromLane[] | null = null;
   const deliver = (message: FromLane) => worker.onmessage?.({ data: message } as MessageEvent<FromLane>);
   const worker: LaneWorker = {
@@ -65,6 +75,13 @@ async function mountHostedMotion(timeline = false) {
           if (width === undefined) fillText(label, x, y);
           else fillText(label, x, y, width);
         };
+        if (table) {
+          const roundRect = ctx.roundRect.bind(ctx);
+          ctx.roundRect = (x, y, w, h, radii) => {
+            if (h === 6) trackWidths.add(w);
+            roundRect(x, y, w, h, radii);
+          };
+        }
       }
       queueMicrotask(() => dispatch(message));
     },
@@ -73,7 +90,8 @@ async function mountHostedMotion(timeline = false) {
     if (heldPresentations && message.type === 'presentation') heldPresentations.push(message);
     else deliver(message);
   }), {
-    views: (_kind, wake) => timeline ? createLaneView(timelineLane, wake) : createLaneView(barsLane, wake),
+    views: (_kind, wake) => table ? createLaneView(tableLane, wake)
+      : timeline ? createLaneView(timelineLane, wake) : createLaneView(barsLane, wake),
     crop: async canvases => Promise.all(canvases.map(canvas => createImageBitmap(canvas as OffscreenCanvas))),
     later: draw => requestAnimationFrame(draw),
     clock: () => now,
@@ -81,6 +99,21 @@ async function mountHostedMotion(timeline = false) {
   const pipeline = pipelineFor(clock, client, () => ({
     lanes: [worker], open: ports => client.openFollow!(ports), channel: () => new MessageChannel(), frameRate: () => 60, rate: () => 1,
   }));
+  if (table) {
+    const internal = pipeline as unknown as { flush(): void };
+    const flush = internal.flush.bind(pipeline);
+    internal.flush = () => {
+      const rect = Element.prototype.getBoundingClientRect;
+      const style = window.getComputedStyle;
+      Element.prototype.getBoundingClientRect = function () { installReads++; return rect.call(this); };
+      window.getComputedStyle = (...args) => { installReads++; return style.apply(window, args); };
+      try { flush(); }
+      finally {
+        Element.prototype.getBoundingClientRect = rect;
+        window.getComputedStyle = style;
+      }
+    };
+  }
   const viewport = document.createElement('div');
   viewport.style.cssText = 'position:relative;overflow:auto;width:480px;height:240px';
   document.body.append(viewport);
@@ -98,7 +131,17 @@ async function mountHostedMotion(timeline = false) {
   };
   try {
     flushSync(() => root.render(<SharedSurfaceContext.Provider value={shared}>
-      {timeline ? <FamilyHost adapter={timelineHostAdapter} declaration={diplomaticPactsProjection} view="default"
+      {table ? <Profiler id="production-lines" onRender={() => { commits++; }}>
+        <FamilyHost adapter={tableHostAdapter} chrome={TableChrome} declaration={productionLinesProjection} view="default"
+          options={{ country: 'GER', playEfficiency: true }} settings={productionMotionSettings()}
+          label="Production lines" subject="production lines"
+          widget={{ id: 'production', kind: 'production-lines', configVersion: 1, title: 'Production lines', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
+          runtime={runtime} active subscriptions={[{
+            name: 'main', source, branch: '1', offset: 0, query: { panel: 'production-lines-at', branchId: '1', country: { tag: 'GER' } },
+            channel: 'panel', product: 'production-lines-at',
+          }]} offset={0} pin={null} />
+      </Profiler>
+        : timeline ? <FamilyHost adapter={timelineHostAdapter} declaration={diplomaticPactsProjection} view="default"
         options={{ surface: '#16181d', countryTag: 'GER', kinds: null, showEnded: true, firstHour: 92 }}
         label="Diplomatic agreements" subject="diplomacy"
         widget={{ id: 'timeline', kind: 'diplomatic-pacts', configVersion: 1, title: 'Diplomatic agreements', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
@@ -140,6 +183,12 @@ async function mountHostedMotion(timeline = false) {
         })),
       } satisfies DiplomacyPactsReply, clock.getSnapshot().seekSequence, read!.route),
     });
+    const sendTable = (hour: number, efficiencies: readonly number[]) => {
+      const seek = clock.getSnapshot().seekSequence, { id, route } = read!;
+      const first = hour === 100;
+      port!.postMessage({ kind: 'panels', bytes: first ? productionMotionPanel(id, hour, seek, route) : datedPanel(id, hour, undefined, seek, route) });
+      port!.postMessage({ kind: 'follow', bytes: productionMotionReading(hour, seek, route, efficiencies, first) });
+    };
     const overlay = () => mount.querySelector('.fh-overlay')?.textContent ?? null;
     const sharedActive = () => mount.querySelector('.fh-frame')?.getAttribute('data-shared-surface') === '1';
     const canvas = () => mount.querySelector<HTMLCanvasElement>('canvas.fh-canvas')!;
@@ -164,7 +213,8 @@ async function mountHostedMotion(timeline = false) {
       const anchor = clock.composedAt();
       return (offset: number, publish = true) => { now = anchor + offset; if (publish) frames.tick(now); };
     };
-    return { send, sendTimeline, initial, play, view, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close };
+    return { send, sendTimeline, sendTable, initial, play, view, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close,
+      trackWidths, counters: () => ({ commits, installReads }) };
   } catch (error) {
     close();
     throw error;
@@ -355,7 +405,59 @@ async function checkTimelineHoverReplacement() {
   }
 }
 
+let productionHost: HostedMotion | null = null;
+
+async function mountHostedTableHover() {
+  const table = productionHost = await mountHostedMotion('table');
+  try {
+    table.sendTable(100, [20, 60]);
+    if (!await until(() => table.sharedActive() && table.view()?.through === 100 && !!table.view()?.fields?.nav)) {
+      throw new Error('Initial Production lines did not install');
+    }
+    const output = table.view()!;
+    const nav = output.fields!.nav as readonly (readonly unknown[])[];
+    const [, , , , , , top, height] = nav[0]!;
+    const box = table.canvas().getBoundingClientRect();
+    return { x: box.left + 32 * box.width / output.viewport!.width, y: box.top + (Number(top) + Number(height) / 2) * box.height / output.viewport!.height };
+  } catch (error) {
+    productionHost = null;
+    table.close();
+    throw error;
+  }
+}
+
+async function checkHostedTableMotion() {
+  const table = productionHost!;
+  const currentTip = () => tooltipStore.get()?.content;
+  const tipShows = (value: string) => currentTip()?.rows?.some(row => row.label === 'Efficiency' && row.value === value) === true;
+  try {
+    if (!await until(() => tipShows('60%'))) throw new Error('The initial tooltip did not show the recorded 60% efficiency');
+    const tick = table.play();
+    table.sendTable(101, [80, 10]);
+    const initialWidths = new Set(table.trackWidths);
+    const before = table.counters();
+    tick(500, false);
+    if (!await until(() => [...table.trackWidths].some(width => !initialWidths.has(width)))) throw new Error('The worker did not paint an intermediate Efficiency width');
+    const after = table.counters();
+    const held = tipShows('60%') && table.view()?.through === 100;
+    table.labels.clear();
+    tick(1000, false);
+    if (!await until(() => table.labels.has('80%'))) throw new Error('The worker did not paint the recorded reorder');
+    const behind = table.view()?.through;
+    const closed = await until(() => currentTip() === undefined);
+    const replaced = await until(() => {
+      tick(1000);
+      return table.view()?.through === 101 && tipShows('80%');
+    });
+    return { commits: after.commits - before.commits, installReads: after.installReads - before.installReads, held, behind, closed, replaced };
+  } finally {
+    productionHost = null;
+    table.close();
+  }
+}
+
 Object.assign(window, {
   checkHostedRefusal, mountHostedHover, checkHostedHover, mountHostedTimelineHover, checkHostedTimelineHover,
   checkTimelineHoverAcrossReadings, pauseTimelineHoverReplacement, checkTimelineHoverReplacement,
+  mountHostedTableHover, checkHostedTableMotion,
 });
