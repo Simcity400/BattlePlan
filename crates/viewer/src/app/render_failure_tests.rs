@@ -32,8 +32,20 @@ fn a_campaign_branch_change_clears_the_buildings_from_the_retained_scene() -> st
     let fixture = Fixture::from_input("building-branch", input)?;
     let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None,
         Some((fixture.state.device.clone(), fixture.state.queue.clone())));
-    viewer.scene = Some(fixture.scene()?);
-    let side = viewer_playback::map_open::for_document_at(&fixture.document, None, viewer.orders_policy())?;
+    let dashboard = Viewer::map_view(Config::default(), Options::default(), None, crate::worker_pool::WorkerPool::new()?);
+    let (scene, side) = engine_executable::executable_tables::scope(fixture.document.tables, || {
+        let scene = fixture.scene()?;
+        let side = viewer_playback::map_open::for_document_at(&fixture.document, None, viewer.orders_policy())?;
+        let widget = viewer_playback::map_open::for_document_at(&fixture.document, None, dashboard.orders_policy())?;
+        let building = |side: &crate::playhead_host::MapSide| {
+            use viewer_layer_core::layers::Layer;
+            side.layer_parts().registered::<viewer_layers_infrastructure::buildings::BuildingsFed>().unwrap().lags_while_playing()
+        };
+        assert!(building(&side));
+        assert!(!building(&widget));
+        Ok::<_, std::io::Error>((scene, side))
+    })?;
+    viewer.scene = Some(scene);
     viewer.side_opened(viewer_playback::side::SideThread::new(side, Arc::new(|| {}))?);
     assert!(viewer.scene.as_ref().unwrap().has_map_building_pass());
     viewer.playhead = Some(Playhead { branch: fixture.input.branch + 1, hour: fixture.input.hour, fraction: 0.0 });

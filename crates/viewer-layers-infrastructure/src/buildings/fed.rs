@@ -19,6 +19,7 @@ type SceneInputs = ([u8; 32], Option<(i64, i64)>);
 struct Installed {
     revision: u64,
     hour: Option<Hour>,
+    verified: Option<Hour>,
     refusal: Option<String>,
 }
 
@@ -63,7 +64,7 @@ enum Seeing {
 }
 
 enum Job {
-    Reset { epoch: u64, revision: u64, model: Option<Box<Buildings>>, mirrors: Box<Mirrors>, declared: Declared, seeing: Option<Seeing>, given: Option<(Choice, Arc<Vision>)>, scene: Option<SceneInputs> },
+    Reset { epoch: u64, revision: u64, hour: Option<Hour>, model: Option<Box<Buildings>>, mirrors: Box<Mirrors>, declared: Declared, seeing: Option<Seeing>, given: Option<(Choice, Arc<Vision>)>, scene: Option<SceneInputs> },
     Frame { epoch: u64, revision: u64, stamp: Option<Hour>, declared: Option<Declared>, steps: Vec<Arc<Step>>, seeing: Option<Seeing>, given: Option<(Choice, Arc<Vision>)>, scene: Option<SceneInputs> },
     Inspect(mpsc::Sender<Inspected>),
 }
@@ -73,6 +74,7 @@ struct Made {
     revision: u64,
     stamp: Option<Hour>,
     answers: usize,
+    covered: bool,
     install: Option<Install>,
     scene: Option<SceneInputs>,
     refused: Option<String>,
@@ -131,7 +133,13 @@ impl Work {
         }
     }
 
-    fn settle(&mut self, compose: bool) -> io::Result<Option<Install>> {
+    fn covers(&self, hour: Option<Hour>) -> bool {
+        self.model.columns.is_none() || hour.is_none_or(|hour| READ.into_iter().all(|table| {
+            self.mirrors.get(table).is_none_or(|mirror| mirror.in_gap() || mirror.head() == Some(hour))
+        }))
+    }
+
+    fn settle(&mut self, compose: bool, covered: bool) -> io::Result<Option<Install>> {
         let upper = self.vision.as_ref().map(|copy| copy as &dyn Upper);
         if compose {
             self.model.compose_upper(&self.mirrors, upper)?;
@@ -141,12 +149,12 @@ impl Work {
         if let Some(copy) = &mut self.vision {
             copy.changed.clear();
         }
-        let Some((bank, thresholds)) = self.scene else { return Ok(None) };
+        let Some((bank, thresholds)) = self.scene.filter(|_| covered) else { return Ok(None) };
         self.model.note_thresholds(thresholds);
         self.model.make(bank, thresholds)
     }
 
-    fn made(&mut self, epoch: u64, revision: u64, stamp: Option<Hour>, answers: usize, result: io::Result<Option<Install>>) -> Made {
+    fn made(&mut self, epoch: u64, revision: u64, stamp: Option<Hour>, answers: usize, covered: bool, result: io::Result<Option<Install>>) -> Made {
         let model = &mut self.model;
         let held = model.held() + self.mirrors.iter().map(Mirror::bytes).sum::<usize>();
         let (install, error) = match result {
@@ -158,6 +166,7 @@ impl Work {
             revision,
             stamp,
             answers,
+            covered,
             install,
             scene: self.scene,
             refused: model.refused.clone(),
@@ -193,7 +202,7 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
                 }
                 continue;
             }
-            Job::Reset { epoch: of, revision: request, model, mirrors, declared, seeing, given, scene } => {
+            Job::Reset { epoch: of, revision: request, hour, model, mirrors, declared, seeing, given, scene } => {
                 epoch = of;
                 revision = request;
                 let held = match (work.take(), model) {
@@ -203,8 +212,9 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
                 };
                 let held = work.insert(held);
                 held.take(Some(declared), Vec::new(), seeing, given, scene);
-                let result = held.settle(true);
-                held.made(epoch, revision, None, 1, result)
+                let covered = revision == 0 || held.covers(hour);
+                let result = held.settle(true, covered);
+                held.made(epoch, revision, None, 1, covered, result)
             }
             Job::Frame { epoch: of, .. } if of != epoch => continue,
             Job::Frame { revision: request, stamp, declared, steps, seeing, given, scene, .. } => {
@@ -228,11 +238,12 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
                     (held.model.cold, held.model.city_whole) = (true, true);
                     revision = request;
                 }
-                let result = held.settle(false);
+                let covered = revision == 0 || held.covers(stamp.or_else(|| held.mirrors.get(TableId::Provinces).and_then(Mirror::head)));
+                let result = held.settle(false, covered);
                 if revision != 0 && held.model.refused.is_some() {
                     (held.model.cold, held.model.city_whole) = (true, true);
                 }
-                held.made(epoch, revision, stamp, answers, result)
+                held.made(epoch, revision, stamp, answers, covered, result)
             }
         };
         if made.send(product).is_err() {
@@ -445,6 +456,34 @@ impl BuildingsFed {
         }
     }
 
+    fn install_refusal(&mut self, withhold: impl FnOnce(String)) {
+        let why = self.refused.as_ref().expect("a buildings refusal");
+        let verified = self.products.shown();
+        if let Some(held) = &mut self.installed
+            && held.revision == self.revision && held.refusal.as_ref() == Some(why)
+        {
+            held.verified = verified;
+        } else {
+            withhold(why.clone());
+            self.installed = Some(Installed { revision: self.revision, hour: None, verified, refusal: Some(why.clone()) });
+        }
+    }
+
+    fn install_pending(&mut self, install: impl FnOnce(Install) -> io::Result<()>) -> io::Result<()> {
+        let (product, continues) = self.pending.take().expect("a product is pending");
+        let hour = product.hour;
+        let may_lag = self.policy.may_lag();
+        let continues = if may_lag { continues && !self.cold_owed } else { continues && !std::mem::take(&mut self.cold_owed) };
+        let started = Instant::now();
+        install((product, continues))?;
+        if may_lag {
+            self.cold_owed = false;
+            self.installed = Some(Installed { revision: self.revision, hour: Some(hour), verified: self.products.shown(), refusal: None });
+        }
+        self.install_ns += Instant::now().duration_since(started).as_nanos() as u64;
+        Ok(())
+    }
+
     fn exchange(&mut self, wait: bool) -> io::Result<()> {
         #[cfg(test)]
         if wait && self.owed > 0 && let Some(before_wait) = self.before_wait.take() {
@@ -463,7 +502,11 @@ impl BuildingsFed {
                 };
                 if made.epoch == self.epoch {
                     self.owed -= made.answers;
-                    self.products.receive(made.stamp, made);
+                    if made.covered {
+                        self.products.receive(made.stamp, made);
+                    } else if made.revision == self.revision && let Some(error) = &made.error {
+                        self.error.get_or_insert_with(|| error.clone());
+                    }
                 }
             }
         }
@@ -491,7 +534,7 @@ impl BuildingsFed {
             }
             (self.refused, self.warnings, self.marked) = (made.refused, made.warnings, made.marked);
             if self.policy.may_lag() && let Some(why) = &self.refused {
-                self.warnings.insert(0, format!("Buildings: not drawn: {why}"));
+                self.warnings = vec![format!("Buildings: not drawn: {why}")];
             }
             (self.causes, self.uploads, self.upload_ns, self.worker_held) = (made.causes, made.uploads, made.upload_ns, made.held);
             self.scoped.extend(made.scoped);
@@ -585,7 +628,7 @@ impl Layer for BuildingsFed {
         }
         self.error = None;
         let scene = self.scene;
-        self.send(Job::Reset { epoch: self.epoch, revision: self.revision, model, mirrors: copies, declared, seeing, given, scene });
+        self.send(Job::Reset { epoch: self.epoch, revision: self.revision, hour: self.products.through(), model, mirrors: copies, declared, seeing, given, scene });
         self.exchange(!self.policy.may_lag())
     }
 
@@ -664,30 +707,25 @@ impl Layer for BuildingsFed {
                 self.withdraw(gpu);
                 return Ok(());
             }
-            if let Some(why) = &self.refused {
-                if self.installed.as_ref().is_none_or(|held| held.revision != self.revision || held.refusal.as_ref() != Some(why)) {
-                    gpu.scene.withhold_map_buildings(Some(why.clone()));
-                    self.installed = Some(Installed { revision: self.revision, hour: None, refusal: Some(why.clone()) });
-                }
+            if self.refused.is_some() {
+                self.install_refusal(|why| gpu.scene.withhold_map_buildings(Some(why)));
                 return Ok(());
             }
-            if self.installed.as_ref().is_some_and(|held| held.revision != self.revision) && self.pending.is_none() {
-                self.withdraw(gpu);
+            if self.pending.is_none() {
+                if let Some(held) = &mut self.installed {
+                    if held.revision == self.revision && held.refusal.is_none() {
+                        held.verified = self.products.shown();
+                    } else {
+                        self.withdraw(gpu);
+                    }
+                }
+                return Ok(());
             }
         }
         if self.refused.is_some() || self.pending.is_none() {
             return Ok(());
         }
-        let (product, continues) = self.pending.take().expect("a product is pending");
-        let hour = product.hour;
-        let continues = continues && !std::mem::take(&mut self.cold_owed);
-        let started = Instant::now();
-        super::install(gpu, (product, continues))?;
-        if may_lag {
-            self.installed = Some(Installed { revision: self.revision, hour: Some(hour), refusal: None });
-        }
-        self.install_ns += Instant::now().duration_since(started).as_nanos() as u64;
-        Ok(())
+        self.install_pending(|install| super::install(gpu, install))
     }
 
     fn uploaded(&self) -> bool {
@@ -696,7 +734,8 @@ impl Layer for BuildingsFed {
                 self.installed.is_none()
             } else {
                 self.ready_for_request() && self.pending.is_none()
-                    && self.installed.as_ref().is_some_and(|held| held.revision == self.revision && held.refusal == self.refused)
+                    && self.installed.as_ref().is_some_and(|held| held.revision == self.revision && held.refusal == self.refused
+                        && held.verified == self.products.shown())
             };
         }
         self.declared_now().columns.is_none() || self.pending.is_none()
@@ -732,6 +771,10 @@ impl Layer for BuildingsFed {
             && (self.declared_now().columns.is_none() || self.products.through() == Some(head)))
     }
 
+    fn shown_through(&self) -> Option<Hour> {
+        (self.policy.may_lag() && self.declared_now().columns.is_some()).then(|| self.products.shown()).flatten()
+    }
+
     fn lags_while_playing(&self) -> bool {
         self.policy.may_lag()
     }
@@ -763,12 +806,35 @@ mod tests {
 
     fn answer(layer: &mut BuildingsFed, stamp: Option<Hour>, revision: u64) {
         let mut work = Work { model: Box::new(layer.spec.fresh()), mirrors: Box::default(), vision: None, scene: None };
+        let made = work.made(layer.epoch, revision, stamp, 1, true, Ok(None));
+        land(layer, made);
+    }
+
+    fn land(layer: &mut BuildingsFed, made: Made) {
         let (send, receive) = landed::channel();
         layer.made = Some(receive);
         layer.owed = 1;
-        send.send(work.made(layer.epoch, revision, stamp, 1, Ok(None))).ok().unwrap();
+        send.send(made).ok().unwrap();
         layer.exchange(false).unwrap();
         layer.made = None;
+    }
+
+    fn mirrors_at(hour: Hour, table_hour: impl Fn(TableId) -> Option<Hour>) -> Box<Mirrors> {
+        let pages = viewer_layer_core::test_support::rail_recording::recorded(u32::try_from(hour + 1).unwrap(), |_| Vec::new(), |at, store| {
+            for table in READ {
+                store.status(table.index(), replay_columnar::manifest::Status::Complete, true, Some(at as Hour), true).unwrap();
+            }
+        });
+        let mut mirrors = Box::<Mirrors>::default();
+        for table in READ {
+            if let Some(hour) = table_hour(table) {
+                let columns: Vec<_> = (0..pages.kinds(table.index()).unwrap().len()).collect();
+                let mut lane = playhead::lane::Lane::new(Arc::clone(&pages), table.index(), 0, &columns, true).unwrap();
+                lane.seek(hour).unwrap();
+                mirrors.insert(Box::new(Mirror::rebuild(&lane, &columns)));
+            }
+        }
+        mirrors
     }
 
     #[test]
@@ -777,11 +843,14 @@ mod tests {
         let kinds = replay_recording::schema::schema().unwrap();
         declare(&mut layer, &View::default(), &kinds);
         layer.set_vision(Choice::default(), Arc::new(Vision::sharing(1, [])));
-        layer.compose(&Mirrors::default()).unwrap();
+        layer.compose(&mirrors_at(2, |table| (table != TableId::CountryLinks).then_some(2))).unwrap();
         let why = layer.inspect().unwrap().refused.unwrap();
         layer.exchange(true).unwrap();
         assert!(why.contains("CountryLinks"), "{why}");
         assert!(layer.warnings().iter().any(|warning| warning.contains(&why)));
+        assert!(layer.made_at(2) && !layer.uploaded());
+        layer.install_refusal(|refusal| assert_eq!(refusal, why));
+        assert!(layer.uploaded());
     }
 
     #[test]
@@ -860,7 +929,7 @@ mod tests {
         let (send, receive) = landed::channel();
         layer.made = Some(receive);
         layer.owed = 1;
-        let made = worker.made(layer.epoch, 0, Some(10), 1, Ok(None));
+        let made = worker.made(layer.epoch, 0, Some(10), 1, true, Ok(None));
         let reply = send.clone();
         layer.before_wait = Some(Box::new(move || { reply.send(made).ok().unwrap(); }));
         assert_eq!(layer.published(), Published::At(8));
@@ -882,6 +951,47 @@ mod tests {
     }
 
     #[test]
+    fn a_stalled_buildings_table_owes_exact_rows_and_then_an_installation() {
+        let mut layer = layer(OrdersPolicy::MayLag);
+        let kinds = replay_recording::schema::schema().unwrap();
+        declare(&mut layer, &View::default(), &kinds);
+        let mut work = Work {
+            model: Box::new(layer.spec.fresh()),
+            mirrors: mirrors_at(2, |table| Some(if table == TableId::StateBuildings { 1 } else { 2 })),
+            vision: None,
+            scene: Some(([0; 32], None)),
+        };
+        layer.scene = work.scene;
+        layer.products.applied_through(2);
+        work.take(Some(layer.declared_now()), Vec::new(), None, Some((Choice::default(), Arc::new(Vision::sharing(1, [])))), None);
+        let covered = work.covers(Some(2));
+        let mixed = work.settle(true, covered);
+        let made = work.made(layer.epoch, layer.revision, Some(2), 1, covered, mixed);
+        land(&mut layer, made);
+        assert!(!layer.made_at(2));
+        assert!(layer.pending.is_none());
+
+        work.mirrors = mirrors_at(2, |_| Some(2));
+        let covered = work.covers(Some(2));
+        let complete = work.settle(true, covered);
+        let made = work.made(layer.epoch, layer.revision, Some(2), 1, covered, complete);
+        land(&mut layer, made);
+        assert!(layer.made_at(2) && !layer.uploaded());
+        layer.install_pending(|(empty, continues)| {
+            assert_eq!(empty.hour, 2);
+            assert!(!continues);
+            Ok(())
+        }).unwrap();
+        assert!(layer.uploaded());
+
+        layer.pending = Some((work.model.wired.clone().expect("the complete worker product"), true));
+        layer.install_pending(|(_, continues)| {
+            assert!(continues, "the first full installation consumed the animation reset");
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
     fn recorded_empty_buildings_finish_an_exact_step() {
         use viewer_layer_core::{playhead_host::{MapSide, open, views::tests::hourly_steps}, test_support::recorded::record};
         let units = record("empty buildings", 6, |hour, store| {
@@ -897,6 +1007,10 @@ mod tests {
         side.catch_up(2).unwrap();
         assert!(side.exact_for_request(2));
         assert_eq!(side.on_screen().unwrap().lagging_layers_at, None, "the scene has yet to install the answer");
+        entry.playhead().play(1.0);
+        let playing = side.frame_at_playing_end(2).unwrap();
+        assert_eq!(playing.drawn, Some(2), "playing can draw while Buildings still owe the scene");
+        assert!(!side.on_screen().unwrap().layers_show_at(2, false), "a stopped picture still owes the install");
         let inspected = side.layer_parts().drawn::<BuildingsFed>("buildings").unwrap().inspect().unwrap();
         assert!(inspected.refused.is_none(), "{:?}", inspected.refused);
         assert!(inspected.slots.iter().all(|slot| !slot.has_entity()));

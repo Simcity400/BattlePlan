@@ -24,6 +24,18 @@ fn side_waking(name: &str, layer: Box<dyn Layer>, wake: Arc<dyn Fn() + Send + Sy
 }
 
 #[test]
+fn a_playing_seek_withholds_buildings_while_composition_holds_the_layers() {
+    let composes = Arc::new(Mutex::new(0));
+    let mut side = side("buildings while composing after a backwards seek", Box::new(Sum::new(&composes)));
+    side.products.buildings_hour = Some(5);
+    assert!(side.buildings_drawable(&View::default(), 5));
+    side.anchor(2, true, 1.0, true);
+    side.products.composing = true;
+    side.products.buildings_hour = None;
+    assert!(!side.buildings_drawable(&View::default(), 2));
+}
+
+#[test]
 fn the_frames_window_never_waits_while_the_sides_thread_prepares_a_step() {
     let composes = Arc::new(Mutex::new(0));
     let armed = Arc::new(AtomicBool::new(false));

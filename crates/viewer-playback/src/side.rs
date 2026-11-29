@@ -361,7 +361,7 @@ impl SideThread {
     }
 
     pub fn buildings_drawable(&self, asked: &View, through: Hour) -> bool {
-        self.buildings_view_matches(asked) && self.products.buildings_hour.is_none_or(|hour| hour <= through)
+        !self.products.composing && self.buildings_view_matches(asked) && self.products.buildings_hour.is_none_or(|hour| hour <= through)
     }
 
     fn orders_schema_current(&self) -> bool {
