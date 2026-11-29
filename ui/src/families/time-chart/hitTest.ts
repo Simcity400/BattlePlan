@@ -4,6 +4,7 @@ import { formatDateHover, formatDateOnly, formatRational, formatRecordedPercent,
 import { firstIndex, spanOverlapping } from './history.ts';
 import { chartGapLeft, chartGapRight, formatChartAxisValue, gapVisible, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartMissingSpan, type ChartValueFormat, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
+import type { LinePlayback } from './playback.ts';
 import { hitChartRows, rowsTooltip } from './rows.ts';
 
 const NEGATIVE_SWATCH = 'var(--short-ink)';
@@ -154,6 +155,19 @@ function readingSpan(series: TimeChartSeriesModel, spans: readonly ChartMissingS
 }
 
 export function hitTestTimeChart(
+  model: TimeChartModel,
+  layout: TimeChartLayout,
+  point: readonly [number, number],
+  playback?: LinePlayback,
+): string | null {
+  const key = hitRecordedTimeChart(model, layout, point);
+  const marker = playback ? parseChartInspect(key) : null;
+  if (marker?.kind !== 'marker') return key;
+  const shown = layout.markers.find(mark => mark.index === marker.index);
+  return shown && playback!.recordedMarkers.find(mark => mark.index === marker.index)?.marker === shown.marker ? key : null;
+}
+
+function hitRecordedTimeChart(
   model: TimeChartModel,
   layout: TimeChartLayout,
   point: readonly [number, number],
