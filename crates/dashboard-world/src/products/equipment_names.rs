@@ -120,11 +120,13 @@ pub fn spelling_reads(held: &DecodedFrame, mut tokens: BTreeSet<u32>, pictured: 
 }
 
 fn read_into(recording: &Recording, run: u32, hour: i32, frame: &mut DecodedFrame, reads: &[Read]) -> io::Result<()> {
+    let columns: Vec<_> = reads.iter().map(|read| naming_columns(read.table)).collect();
     let keyed: Vec<replay_lanes::at::Read<'_>> = reads
         .iter()
-        .map(|read| replay_lanes::at::Read {
+        .zip(&columns)
+        .map(|(read, columns)| replay_lanes::at::Read {
             table: read.table,
-            columns: None,
+            columns: columns.as_deref(),
             keys: match &read.keys {
                 Keys::All => replay_lanes::at::Keys::All,
                 Keys::These(keys) => replay_lanes::at::Keys::These(keys),

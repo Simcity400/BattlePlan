@@ -512,7 +512,19 @@ fn a_rows_history_is_hidden_while_it_is_gone_unavailable_or_unread() {
     }
     let held = recording.run(0).unwrap();
     let first = held.first_hour;
-    let read = checked(&recording, 0, TableId::Countries, &columns, Keys::All, first, held.last_hour());
+    let read_count = |keys| {
+        let (history, counts) = replay_recording::cells::count_reads(|| history(&recording, 0, TableId::Countries, &columns, keys, first, held.last_hour()));
+        (history.unwrap(), counts[&TableId::Countries].stretch_start_rows)
+    };
+    let (read, all_starts) = read_count(Keys::All);
+    let (selected, selected_starts) = read_count(Keys::Range(2, 2));
+    assert!(selected_starts < all_starts, "{selected_starts} selected starts out of {all_starts}");
+    assert_eq!(seen(&recording, 0, TableId::Countries, &selected), stepped_cells(&recording, 0, TableId::Countries, &columns, Keys::Range(2, 2), first, held.last_hour()));
+    let (first_seen, counts) = replay_recording::cells::count_reads(|| first_present(&recording, 0, TableId::Countries, &[1, 1, 2], first, held.last_hour()));
+    assert_eq!(first_seen.unwrap(), [(1, first), (2, first)]);
+    let work = counts[&TableId::Countries];
+    assert_eq!((work.columns, work.stretches), (0, 0), "presence ends at the first hour when all keys are already known");
+    assert_eq!(first_present(&recording, 0, TableId::Countries, &[3, 99], first, held.last_hour()).unwrap(), [(3, first + 1500)]);
     let hidden = |key: u128| -> Vec<(i32, i32)> {
         let steps = &read.keys.iter().find(|(held, _)| *held == key).unwrap().1;
         steps.iter().enumerate().filter(|(_, step)| step.cells.is_none()).map(|(index, step)| (step.hour - first, steps.get(index + 1).map_or(read.to, |next| next.hour - 1) - first)).collect()
