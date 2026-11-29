@@ -93,6 +93,7 @@ export interface LaneFrame<TBinding extends LaneBinding, TModel, TLayout> {
   readonly continuity: number;
   readonly fullRepaint?: boolean;
   readonly exactPlayback?: boolean;
+  readonly hitFollowsPaint?: true;
   readNow(): BoundedReadView;
 }
 
@@ -112,12 +113,13 @@ export interface LaneFamily<TBinding extends LaneBinding, TModel, TLayout> {
   layoutHeld?(layout: TLayout): boolean;
   readonly playback?: {
     readonly layoutAtReadingHour?: true;
+    readonly retainsGeometryOnBitmapLoad?: true;
     sampleEveryHour?(form: BarsPlaybackForm): boolean;
     sameHit?(installed: string | null, painted: string | null): boolean;
     enabled(binding: TBinding): boolean;
     supports(model: TModel, form: BarsPlaybackForm): boolean;
     unavailable(model: TModel): boolean;
-    prepare?(frame: LaneFrame<TBinding, TModel, TLayout>, next: TModel): void;
+    prepare?(frame: LaneFrame<TBinding, TModel, TLayout>, next: TModel, nextLayout: () => TLayout): void;
     frame(frame: LaneFrame<TBinding, TModel, TLayout>, next: TModel, fraction: number, nextLayout: () => TLayout, form: BarsPlaybackForm, diagnostic?: MotionSampleDiagnostic): LaneFrame<TBinding, TModel, TLayout> | false | null;
   };
   layout(model: TModel, binding: TBinding, surface: Surface, theme: FamilyTheme, measure: OffscreenCanvasRenderingContext2D, hour: number, step: LaneStep<TModel, TLayout>): TLayout;
@@ -498,6 +500,9 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
   wake: (widget: number) => void,
   options?: LaneRuntimeOptions,
 ): LaneView {
+  type VisualLayout = { basis: TLayout | null; layout: TLayout };
+  type PlaybackVisual = { parts: ReturnType<typeof snapshotPictures>; dates: readonly number[]; start: number; from: number; until: number; model: TModel; projected: BoundedReadView; layouts?: Map<number, VisualLayout>; recorded?: RecordedLayout<TBinding, TModel, TLayout> };
+  const retainedPlaybackVisuals = new WeakMap<Held<TBinding, TModel, TLayout>, { key: readonly unknown[]; cache: PlaybackVisual[] }>();
   const stateKey = `lane:${family.family}`;
   const isBinding = (value: unknown): value is TBinding => !!value && typeof value === 'object'
     && (value as { family?: unknown }).family === family.family
@@ -1045,10 +1050,16 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           keep.ctx.restore();
         }
       };
+      const requestArt = (shownFrame: typeof frame, offscreenChanged = false) => {
+        const shown = [...family.visibleArt(shownFrame)];
+        const shownKey = shown.join('\u0000');
+        if (offscreenChanged || shownKey !== keep.artShown) {
+          keep.artShown = shownKey;
+          keep.art.requestVisible(shown, keep.artUrls ?? []);
+        }
+      };
       let repainted = false;
       if (shouldPaint) {
-        const shown = [...family.visibleArt(frame)];
-        const shownKey = shown.join('\u0000');
         let offscreenChanged = false;
         if (projected.artUrls !== keep.artSeen) {
           const urlsKey = projected.artUrls.join('\u0000');
@@ -1059,10 +1070,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             keep.artUrlsKey = urlsKey;
           }
         }
-        if (offscreenChanged || shownKey !== keep.artShown) {
-          keep.artShown = shownKey;
-          keep.art.requestVisible(shown, keep.artUrls ?? projected.artUrls);
-        }
+        requestArt(frame, offscreenChanged);
         const canKeep = metadataOnly || (input.deferPlaybackDraw === 'expired-refusal' && playbackUnavailable)
           || (!settlePlayback && !input.playbackOwnsPixels && !slotDirty && keep.content && family.keepsCanvas?.(shared ? shared.lane.ctx : keep.ctx, frame));
         const painted = canKeep ? { drew: false, next: false } : drawCanvas();
@@ -1084,11 +1092,19 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         const sampleEveryHour = animation.layoutAtReadingHour || animation.sampleEveryHour?.(form);
         const base = sceneSources(binding, projection.validateTail);
         const tiles = retainRecorded ? keep.tiles : new SceneTiles();
-        type VisualLayout = { basis: TLayout | null; layout: TLayout };
-        type Visual = { parts: ReturnType<typeof snapshotPictures>; dates: readonly number[]; start: number; from: number; until: number; model: TModel; projected: typeof frame.projected; layouts?: Map<number, VisualLayout>; recorded?: RecordedLayout<TBinding, TModel, TLayout> };
-        const cache: Visual[] = [];
-        let artRevision = keep.artRevision;
-        const layoutOf = (visual: Visual, hour: number, basis: TLayout | null) => {
+        const retainsGeometryOnBitmapLoad = animation.retainsGeometryOnBitmapLoad;
+        const projectionArtRevision = () => retainsGeometryOnBitmapLoad ? keep.art.failureVersion : keep.artRevision;
+        let artRevision = projectionArtRevision();
+        let artContentRevision = keep.art.revision;
+        let cache: PlaybackVisual[] = [];
+        if (retainsGeometryOnBitmapLoad) {
+          const key = [binding, projection, input.binding.generation, input.seek, input.owner, ...viewFit,
+            keep.index, keep.artResolutions, artRevision, artContentRevision];
+          const held = retainedPlaybackVisuals.get(keep);
+          if (held && sameKey(held.key, key)) cache = held.cache;
+          else retainedPlaybackVisuals.set(keep, { key, cache });
+        }
+        const layoutOf = (visual: PlaybackVisual, hour: number, basis: TLayout | null) => {
           if (visual.recorded) {
             const saved = visual.recorded.layout;
             if (saved && sameKey(saved.fit, viewFit)) return saved.value;
@@ -1108,7 +1124,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           layouts.set(hour, { basis, layout });
           return layout;
         };
-        const modelAt = (sample: PlaybackPicture): Visual | null => {
+        const modelAt = (sample: PlaybackPicture): PlaybackVisual | null => {
           if (invalidPlayback.has(binding)) return null;
           if (retainRecorded) {
             try {
@@ -1128,11 +1144,12 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
               return null;
             }
           }
-          if (artRevision !== keep.artRevision) {
+          if (artRevision !== projectionArtRevision() || artContentRevision !== keep.art.revision) {
             cache.length = 0;
-            artRevision = keep.artRevision;
+            artRevision = projectionArtRevision();
+            artContentRevision = keep.art.revision;
           }
-          let found: Visual | undefined;
+          let found: PlaybackVisual | undefined;
           const dates = binding.tiledBySource ? sample.pictures.map(picture => picture.c) : [];
           for (const item of cache) {
             if (item.start === sample.from && item.from <= sample.hour && (!found || item.from > found.from)
@@ -1163,7 +1180,8 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         type Endpoint = { sample: PlaybackPicture; parts: ReturnType<typeof snapshotPictures>; dates: readonly number[] };
         type Bracket = { current: Endpoint; next: Endpoint; revision: number };
         let queued: Bracket | null = null;
-        let prepared: (Bracket & { successor: Visual | null; error?: unknown }) | null = null;
+        let movingArt = false;
+        let prepared: (Bracket & { successor: PlaybackVisual | null; error?: unknown }) | null = null;
         const endpoint = (sample: PlaybackPicture): Endpoint => ({
           sample, parts: snapshotPictures(sample.pictures), dates: sample.pictures.map(picture => picture.c),
         });
@@ -1191,7 +1209,8 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
               const ready = successor && !animation.unavailable(successor.model) ? successor : null;
               if (exact && begin !== undefined && ready) {
                 const layout = layoutOf(exact, animation.layoutAtReadingHour ? begin : exact.from, null);
-                animation.prepare!({ ...frame, hour: begin, model: exact.model, layout, projected: exact.projected }, ready.model);
+                animation.prepare!({ ...frame, hour: begin, model: exact.model, layout, projected: exact.projected }, ready.model,
+                  () => layoutOf(ready, animation.layoutAtReadingHour ? nextHour : ready.from, null));
               }
               prepared = { ...bracket, successor: ready };
             } catch (error) {
@@ -1199,7 +1218,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             }
           });
         });
-        const paint: PlaybackPaint = (current, next, position, target, inspect, diagnostic, now = effectiveNow, speed = effectiveSpeed, dirty = false) => {
+        const paint: PlaybackPaint = (current, next, position, target, inspect, diagnostic, now = effectiveNow, speed = effectiveSpeed, dirty = false, startPosition) => {
           const exact = modelAt(current);
           if (invalidPlayback.has(binding)) return 'release';
           if (!exact) {
@@ -1207,7 +1226,8 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             return 'empty';
           }
           const unavailable = animation.unavailable(exact.model);
-          const begin = sampleEveryHour ? current.hour : exact.from;
+          const readingHour = sampleEveryHour ? current.hour : exact.from;
+          const begin = Math.max(readingHour, startPosition ?? readingHour);
           const bracket = next && sameBracket(prepared, current, next) ? prepared : null;
           if (bracket?.error !== undefined) throw bracket.error;
           const to = !unavailable && next && position > begin && position < next.hour && exact.until >= next.hour
@@ -1215,13 +1235,13 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           if (invalidPlayback.has(binding)) return 'release';
           const fraction = to && next ? (position - begin) / (next.hour - begin) : 0;
           const prior = keep.playbackReading;
-          const recordedLayout = layoutOf(exact, animation.layoutAtReadingHour ? begin : exact.from, layoutTracksPlayback ? prior?.drawn.layout ?? keep.layout : null);
-          const sameReading = prior?.drawn.hour === begin;
+          const recordedLayout = layoutOf(exact, animation.layoutAtReadingHour ? readingHour : exact.from, layoutTracksPlayback ? prior?.drawn.layout ?? keep.layout : null);
+          const sameReading = prior?.drawn.hour === readingHour;
           const proven = current.proven && !unavailable;
-          const continuing = prior && proven && begin > prior.drawn.hour && begin <= prior.through + 1;
+          const continuing = prior && proven && readingHour > prior.drawn.hour && readingHour <= prior.through + 1;
           const before = sameReading && !unavailable ? prior.before : continuing ? prior.drawn : null;
           const changedAt = sameReading ? prior.changedAt : now;
-          const recorded = { ...frame, hour: begin, model: exact.model, layout: recordedLayout, projected: exact.projected, inspect,
+          const recorded = { ...frame, hour: readingHour, model: exact.model, layout: recordedLayout, projected: exact.projected, inspect,
             ...(retainRecorded ? { speed } : {}),
             ...(layoutTracksPlayback ? { before, changedAt, now, speed } : {}),
           };
@@ -1232,15 +1252,20 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             diagnostic.reason = position <= begin ? 'recordedHour' : !to ? 'modelValidity' : moving === null ? 'incompatible' : 'unchanged';
           }
           const shown = moving || recorded;
+          if (movingArt || shown.hitFollowsPaint) {
+            movingArt = shown.hitFollowsPaint === true;
+            requestArt(shown);
+          }
           const repaint = !retainRecorded || moving !== null || dirty
             || !sameKey(keep.recordedPaint, recordedPaintKey(target?.lane.ctx ?? keep.ctx, shown));
           const painted = repaint ? drawCanvas(shown, target, moving === null) : undefined;
           if (layoutTracksPlayback && (current.proven || !prior || sameReading)) {
             const through = proven ? Math.min(current.through, exact.until - 1) : sameReading && !unavailable ? prior.through : -Infinity;
-            keep.playbackReading = { drawn: { binding, model: exact.model, layout: recordedLayout, hour: begin }, before, changedAt, through };
+            keep.playbackReading = { drawn: { binding, model: exact.model, layout: recordedLayout, hour: readingHour }, before, changedAt, through };
           }
           const repaintUntil = layoutTracksPlayback && typeof painted === 'object' && typeof painted.next === 'number' ? painted.next : undefined;
           return { kind: moving ? 'interpolated' : 'exact', hit: point => family.hit(shown, point), from: exact.from, until: exact.until,
+            ...(shown.hitFollowsPaint ? { hitFollowsPaint: true as const } : {}),
             ...(!repaint ? { repainted: false } as const : {}),
             ...(repaintUntil !== undefined ? { repaintUntil } : {}) };
         };

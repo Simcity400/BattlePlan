@@ -523,7 +523,16 @@ class Sharding(unittest.TestCase):
         timings = f"<script>const UNIT_DATA = {ci.json.dumps(units)};\nconst CONCURRENCY_DATA = [];</script>"
         report = ('<testsuites><testsuite name="app"><testcase name="a" time="1.5"/></testsuite>'
                   '<testsuite name="app::bin/x"><testcase name="b" time="0.5"/></testsuite></testsuites>')
-        self.assertEqual(ci.measured_costs(timings, report, crates(app=[])), {"app": [11.0, 29.0]})
+        with tempfile.TemporaryDirectory() as folder:
+            html, xml, weights = (Path(folder) / name for name in ("timings.html", "junit.xml", "weights.json"))
+            html.write_text(timings, encoding="utf-8")
+            xml.write_text(report, encoding="utf-8")
+            browser = {"ui/src/panel.dom.test.ts": 7.5}
+            weights.write_text(ci.json.dumps({"browser": browser}), encoding="utf-8")
+            with patch.object(ci, "crates_from_manifests", return_value=crates(app=[])):
+                ci.write_weights(html, xml, weights)
+            self.assertEqual(ci.json.loads(weights.read_text(encoding="utf-8")),
+                             {"crates": {"app": {"build": 11.0, "test": 29.0}}, "browser": browser})
 
     def test_changes_and_each_runner_split_a_job_alike(self):
         ctx, decisions, table = self.sharded(["crates/hub/src/lib.rs"])
@@ -568,9 +577,36 @@ class Sharding(unittest.TestCase):
         self.assertEqual(next(d for d in decisions if d.job.name == "scan").state, "run")
 
 
-    def test_only_a_crates_job_shards_and_neither_an_unsharded_crates_job_nor_a_files_job_warms(self):
+    def test_a_sharded_command_gets_its_own_legs_and_runner_argument(self):
+        ctx = context(["src/a.rs"])
+        ctx.pipeline = ci.load_pipeline(PIPELINE.replace('command = ["scan"]\n',
+                                                        'command = ["scan", "--shard", "{shard}"]\nshards = 4\n'))
+        decisions = [ci.decide(job, ctx, "check") for job in ctx.pipeline.jobs]
+        legs = ci.matrix_legs(ctx.pipeline, decisions, ctx.crates, "")
+        shards = [leg for leg in legs if leg["jobs"] == "scan"]
+        self.assertEqual([leg["name"] for leg in shards], [f"scan {at}/4" for at in range(1, 5)])
+        self.assertEqual([leg["shard"] for leg in shards], [f"{at}/4" for at in range(1, 5)])
+        self.assertTrue(all("scan" not in leg["jobs"].split() for leg in legs if not leg["shard"]))
+        scan = next(job for job in ctx.pipeline.jobs if job.name == "scan")
+        self.assertTrue(all({key for key in leg if key.startswith("needs_")} == {f"needs_{scan.toolchain}"} for leg in shards))
+        mine = [decision for decision in decisions if decision.job.name == "scan"]
+        with tempfile.TemporaryDirectory() as folder:
+            runner = ci.Runner(Path(folder), {}, ctx.crates)
+            for leg in shards:
+                cut, refused = ci.take_shard(mine, leg["shard"], ctx.crates, "")
+                self.assertEqual(refused, [])
+                with patch.object(runner, "execute", side_effect=lambda _, log: log.touch() or 0) as execute:
+                    self.assertEqual(runner.run(cut[0]).state, "pass")
+                    self.assertEqual(execute.call_args.args[0], ["scan", "--shard", leg["shard"]])
+        for invalid in ("0/4", "5/4", "1/3", "1/4/extra"):
+            _, refused = ci.take_shard(mine, invalid, ctx.crates, "")
+            self.assertEqual([outcome.state for outcome in refused], ["fail"])
+
+    def test_files_jobs_cannot_shard_or_warm_and_unsharded_crates_cannot_warm(self):
         with self.assertRaises(SystemExit):
             ci.load_pipeline(PIPELINE.replace('command = ["scan"]\n', 'command = ["scan"]\nshards = 2\n'))
+        with self.assertRaises(SystemExit):
+            ci.load_pipeline(PIPELINE.replace('command = ["scan", "{files}"]\n', 'command = ["scan", "{files}"]\nshards = 2\n'))
         with self.assertRaises(SystemExit):
             ci.load_pipeline(PIPELINE.replace('kind = "crates"\ntoolchain = "rust"\ncommand = ["cargo", "test"', 'kind = "crates"\ntoolchain = "rust"\nwarm = ["cargo"]\ncommand = ["cargo", "test"'))
         with self.assertRaises(SystemExit):

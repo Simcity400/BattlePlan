@@ -10,12 +10,17 @@ import type { WarContributionsReply, WarMeasureSide, WarsReply } from '../genera
 import { MEASURE_VIEW, warContributionMeasureProjection, type MeasureOptions } from '../widgets/war-contribution/measureProjection.ts';
 import { warContributionSidesProjection } from '../widgets/war-contribution/sidesProjection.ts';
 import { airLossCausesProjection } from '../widgets/air-kills-losses/airKillsLossesProjection.ts';
+import { airStatisticsProjection } from '../widgets/air-statistics/airStatisticsProjection.ts';
+import { casualtiesButterflyProjection, casualtiesRaceProjection } from '../widgets/casualties/casualtiesProjection.ts';
+import { factionPooledManpowerProjection, factionPooledResourcesProjection } from '../widgets/faction-pooled-strength/factionPooledStrengthProjection.ts';
+import { territoryRaceProjection } from '../widgets/territory/territoryRaceProjection.ts';
 import type { MilitaryAirAtOptions } from '../widgets/bombing-damage/militaryAirAt.ts';
 import { resourceBalanceProjection } from '../widgets/resource-balance/resourceBalanceProjection.ts';
-import type { MilitaryAirAtReply, ResourceBalanceReply } from '../generated/dashboard.ts';
+import { resourceTimeProjection } from '../widgets/resource-balance/resourceTimeProjection.ts';
+import type { AirStatisticsReply, FactionPoolsReply, MilitaryAirAtReply, ResourceBalanceReply, SeriesRankReply } from '../generated/dashboard.ts';
 import { colour, readableColour } from '../charts/palette.ts';
 import { countryKey } from '../dashboard/countryKey.ts';
-import type { FamilyTheme } from './contract.ts';
+import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { type MotionClock } from './motion.ts';
 import { createBoundedReadView, createBoundedSlice } from './boundedView.ts';
@@ -23,16 +28,18 @@ import { normalizeView } from './manifest.ts';
 import { registerFamilyProjection } from './registry.ts';
 import { barsLane, type FamilyBarsBinding } from './bars/laneView.ts';
 import type { BarsModel } from './bars/model.ts';
+import { drawFamilyBars, orderedBarGeometry, type BarsEasedRow } from './bars/painter.ts';
+import { barsPlaybackWindow, type PaintedBarsRow } from './bars/playbackRows.ts';
 import { RecordedPath2D } from './time-chart/path2d.fixture.ts';
 import type { TimeChartBinding } from './time-chart/declaration.ts';
 import { timeChartLane } from './time-chart/laneView.ts';
 import { layoutTimeChart } from './time-chart/layout.ts';
-import { deriveTimeChartTooltip, hitTestTimeChart } from './time-chart/hitTest.ts';
+import { deriveTimeChartTooltip, hitTestTimeChart, sampleSeriesValueAt } from './time-chart/hitTest.ts';
 import { commandPowerProjection } from '../widgets/command-power/commandPowerProjection.ts';
 import { drawTimeChart } from './time-chart/painter.ts';
 import { DEFAULT_POWER_SETTINGS } from './time-chart/settings.ts';
 import type { TimeChartModel } from './time-chart/model.ts';
-import { motionChart, motionLine, playbackLineFrame } from './time-chart/playback.fixture.ts';
+import { chartMotionForms, motionChart, motionLine, playbackLineFrame, shapeMotionChart } from './time-chart/playback.fixture.ts';
 import { appendedLineValue, playbackLineFrame as sampleLinePlayback, prepareLinePlayback } from './time-chart/playback.ts';
 import { knownValue, notRecorded } from './value.ts';
 import { defaultArtFrame, readyArt } from './art/types.ts';
@@ -45,6 +52,9 @@ import { createSnapshotIdentityProvider } from './identity/provider.ts';
 import { HEAT_MATRIX_VIEWS } from '../widgets/manifest/heat-matrix.ts';
 import { HEAT_LANES_VIEWS } from '../widgets/manifest/heat-lanes.ts';
 import { TIME_CHART_VIEWS } from '../widgets/manifest/time-chart.ts';
+import { supplyHealthProjection } from '../widgets/supply-health/supplyHealthProjection.ts';
+import { fuelHistoryChartProjection, fuelSeriesChartProjection } from '../widgets/fuel/fuelDetailProjection.ts';
+import { stabilityPartsChartProjection } from '../widgets/stability/stabilityDetailProjection.ts';
 import { heatLanesLane, type FamilyHeatLanesBinding } from './heat/lanesLaneView.ts';
 import { heatLanesHourX, laneSpans, type MovingHeatLanes } from './heat/lanesLayout.ts';
 import type { HeatLaneCell, HeatLanesModel, HeatLanesProjection } from './heat/lanesModel.ts';
@@ -278,6 +288,7 @@ function makeRecordingCanvas(width = 960, height = 300) {
     snapshotOps(): CanvasOp[][] {
       return [...opsByWidget.values()].map(list => list.slice());
     },
+    directOps: () => ownOps.slice(),
     stagedCopies() {
       return [...ownOps, ...[...opsByWidget.values()].flat()].filter(op => op.op === 'drawImage' && Array.isArray(op.args[0]));
     },
@@ -292,7 +303,7 @@ const SHARE_KIND = `${KIND}-share`;
 const TWO_SIDED_KIND = `${KIND}-two-sided`;
 const BLUE = '#4f86f7';
 const ORANGE = '#e97732';
-type Sample = { value: number | null; key?: string; form?: BarsModel['form']; target?: number | true; zeroTarget?: boolean; segments?: boolean; parts?: readonly (readonly [string, number])[]; shareRows?: readonly { key: string; value: number; parts: readonly (readonly [string, number, string?])[] }[]; segmentsIncomplete?: boolean; scale?: number; whole?: boolean; art?: boolean; renames?: readonly number[]; france?: number; sectionAt?: number; showSectionCount?: boolean; left?: number | null; right?: number | null; splitSides?: boolean; stackedPair?: boolean; pickList?: boolean; color?: string; sideMagnitude?: 'absolute' | 'positive' };
+type Sample = { value: number | null; key?: string; form?: BarsModel['form']; target?: number | true; zeroTarget?: boolean; segments?: boolean; parts?: readonly (readonly [string, number])[]; shareRows?: readonly { key: string; value: number; parts: readonly (readonly [string, number, string?])[] }[]; segmentsIncomplete?: boolean; scale?: number; whole?: boolean; art?: boolean; renames?: readonly number[]; france?: number; sectionAt?: number; showSectionCount?: boolean; left?: number | null; right?: number | null; splitSides?: boolean; stackedPair?: boolean; pickList?: boolean; color?: string; sideMagnitude?: 'absolute' | 'positive'; extraRows?: number };
 
 const testProjection = registerFamilyProjection({
   family: 'bars',
@@ -359,6 +370,9 @@ const testProjection = registerFamilyProjection({
       const france = sample.france;
       rows.push({ kind: 'data', key: 'FRA', label: knownValue('France'), value: { value: knownValue(france) }, numeric: france, color: BLUE });
       if (numeric !== null && france > numeric) rows.reverse();
+    }
+    for (let i = 0; i < (sample?.extraRows ?? 0); i++) {
+      rows.push({ kind: 'data', key: `extra:${i}`, label: knownValue(`Extra ${i}`), value: { value: knownValue(1) }, numeric: 1 });
     }
     if (sample?.sectionAt !== undefined) {
       rows.splice(sample.sectionAt, 0, { kind: 'section', key: 'section', label: 'Countries',
@@ -431,8 +445,21 @@ function fixture(budget: number, table: boolean, chart = timeChartLane) {
   let now = 1000;
   let settleArtwork!: (bitmap: ImageBitmap) => void;
   const artwork = new Promise<ImageBitmap>(resolve => { settleArtwork = resolve; });
+  let offscreenGeometryReads = 0;
+  const instrumentedBars: typeof barsLane = {
+    ...barsLane,
+    layout(...args) {
+      const layout = barsLane.layout(...args);
+      return { ...layout, rowTops: new Proxy(layout.rowTops, {
+        get(rows, key, receiver) {
+          if (key === '20') offscreenGeometryReads++;
+          return Reflect.get(rows, key, receiver);
+        },
+      }) };
+    },
+  };
   const view = table ? createLaneView(tableLane, widget => lane.touch(widget))
-    : createLaneView(barsLane, widget => lane.touch(widget), { fetchBitmap: () => artwork });
+    : createLaneView(instrumentedBars, widget => lane.touch(widget), { fetchBitmap: () => artwork });
   const meters = createLaneView(meterLane, widget => lane.touch(widget));
   const charts = createLaneView(chart, widget => lane.touch(widget), { fetchBitmap: () => artwork });
   const workerView = {
@@ -562,6 +589,7 @@ function fixture(budget: number, table: boolean, chart = timeChartLane) {
     selectionCost: (value: number) => { selectionCost = value; selections = 0; },
     selections: () => selections,
     finishArtwork: () => settleArtwork({ width: 20, height: 13, close() {} } as ImageBitmap),
+    offscreenGeometryReads: () => offscreenGeometryReads,
     ready: (value: boolean) => { ready = value; },
     paintCost: (value: number) => { paintCost = value; },
     siblingCost: (value: number) => { siblingCost = value; },
@@ -1480,7 +1508,213 @@ describe('Meter playback', () => {
   });
 });
 
+function barsPlaybackFixture(model: BarsModel, scrollTop = 0) {
+  const surface = { width: 480, height: 240, dpr: 1 };
+  const recorded = makeRecordingCanvas();
+  const ctx = recorded.canvas.getContext('2d')!;
+  const binding: FamilyBarsBinding = { ...surface, family: 'bars', kind: 'fixture', options: {}, sources: {}, scrollTop, theme: TEST_THEME };
+  const layoutOf = (model: BarsModel) => barsLane.layout(model, binding, surface, TEST_THEME, ctx, model.hour, { previous: null, now: 0, speed: 0 });
+  const frame = {
+    model, binding, surface, theme: TEST_THEME, layout: layoutOf(model), hour: model.hour, exactPlayback: true,
+  } as Parameters<typeof barsLane.paint>[1];
+  return {
+    frame, ctx, layoutOf, operations: () => (recorded.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps,
+    at(next: BarsModel, fraction: number, form: BarsPlaybackForm = true, layout = layoutOf(next)) {
+      return barsLane.playback!.frame(frame, next, fraction, () => layout, form) as
+        | (typeof frame & { playbackRows?: readonly PaintedBarsRow[]; playbackValues?: ReadonlyMap<string, BarsEasedRow> })
+        | false | null;
+    },
+  };
+}
+
 describe('Ordered bar playback', () => {
+  it('holds Air statistics even when both replies know the dated holder but omit the supplying row', () => {
+    const panel: AirStatisticsReply = {
+      readHour: 100, channels: [{ id: '3', ours: 'Ours', enemy: 'Enemy', divisor: 1 }],
+      regions: [{ region: '1', name: 'First', missing: null }, { region: '2', name: 'Second', missing: null }],
+      missing: null, theatres: null, theatresMissing: null, warnings: [],
+    };
+    const sample = (hour: number, amount: number, warnings: string[] = []) => airStatisticsProjection.project(createBoundedReadView({
+      hour, panels: new Map([['main', { ...panel, warnings, readHour: hour, regions: amount > 100 ? panel.regions.slice().reverse() : panel.regions }]]),
+      identity: flowIdentity(),
+      live: new Map([['main', valuesOf(new Map([
+        [liveKey('1', 'ours'), amount], [liveKey('1', 'enemy'), 100],
+        [liveKey('2', 'ours'), 100], [liveKey('2', 'enemy'), 100],
+      ]), 'Not recorded')]]),
+    }), { country: countryKey(2), channel: '3', ratio: true });
+    const first = sample(100, 0);
+    const next = sample(101, 150);
+    assert.equal(barsPlaybackFixture(first).at(next, .5, 'two-sided'), null);
+    const warnings = ['Country links are not recorded'];
+    const fallback = sample(101, 150, warnings);
+    assert.deepEqual(fallback.warnings, warnings);
+    assert.equal(barsPlaybackFixture(first).at(fallback, .5, 'two-sided'), null);
+    const ratioAppears = barsPlaybackFixture({ ...first, readingKey: 'same supplier' }).at({ ...next, readingKey: 'same supplier' }, .5, 'two-sided');
+    assert.ok(ratioAppears && ratioAppears.playbackRows);
+    const row = ratioAppears.model.rows[0]!;
+    assert.equal(row.kind === 'data' && row.readout, undefined);
+  });
+
+  it('keeps named ordered widths moving when an unnamed slot cannot slide', () => {
+    const reading = (hour: number, values: [number, number], reverse = false): BarsModel => {
+      const rows = values.map((numeric, index) => ({
+        kind: 'data' as const, key: String(index), readingKey: index ? null : 'holder',
+        label: index ? notRecorded('Country name unavailable') : knownValue('Known country'),
+        value: { value: knownValue(numeric) }, numeric,
+      }));
+      return { form: 'ordered', hour, scaleMax: hour === 100 ? 200 : 400, rows: reverse ? rows.reverse() : rows };
+    };
+    const start = reading(100, [80, 60]);
+    const scene = barsPlaybackFixture(start);
+    const next = reading(101, [220, 300], true);
+    const end = scene.layoutOf(next);
+    const moving = scene.at(next, .5, true, end);
+    assert.ok(moving);
+    assert.equal(moving.playbackRows, undefined);
+    const layout = scene.frame.layout;
+    const before = orderedBarGeometry(layout.plotWidth, 80 / layout.scaleMax).fill;
+    const after = orderedBarGeometry(end.plotWidth, 220 / end.scaleMax).fill;
+    assert.equal(moving.playbackValues?.get('0')?.orderedGeometry?.fill, before + (after - before) / 2);
+    assert.equal(moving.playbackValues?.get('1')?.orderedGeometry?.fill, orderedBarGeometry(layout.plotWidth, 60 / layout.scaleMax).fill);
+  });
+
+  it('holds a proven Casualties bar when missing completeness changes its shared scale', () => {
+    const reading = (hour: number, taken: number, other = 50) => {
+      const reply: SeriesRankReply = {
+        branchId: '1', hour, from: hour, until: hour, refused: null,
+        measures: ['taken', 'partial'].map(name => ({ name, decimals: 0 })),
+        rows: [taken, other].map((amount, index) => {
+          const slot = index + 1;
+          return {
+            country: slot, slot,
+            readings: [amount, index ? 0 : null].map(value => ({
+              country: slot, hour, drop: null, missing: value === null ? 'Completeness not recorded' : null,
+              run: value === null ? null : { valueRaw: String(value), firstHour: hour, lastHour: hour, slot, countryId: slot + 1,
+                startsSegment: false, segmentFirstHour: 100, firstExact: true, lastExact: true },
+            })),
+          };
+        }),
+      };
+      return casualtiesRaceProjection.project(createBoundedReadView({
+        hour, panels: new Map([['rank', reply]]), identity: flowIdentity(),
+      }), { view: 'race', includeUnknown: false, group: false });
+    };
+    const scene = barsPlaybackFixture(reading(100, 100));
+    const successor = reading(101, 200);
+    assert.notEqual(scene.layoutOf(successor).scaleMax, scene.frame.layout.scaleMax);
+    assert.ok(!scene.at(successor, .5));
+    const stable = barsPlaybackFixture(reading(100, 200));
+    const moving = stable.at(reading(101, 200, 80), .5);
+    assert.ok(moving && moving.playbackValues?.get(countryKey(2))?.orderedGeometry);
+  });
+
+  it('moves the recorded ordered-axis ticks and clips those outside the fractional plot', () => {
+    const model = (hour: number, scaleMax: number): BarsModel => ({
+      form: 'ordered', hour, scaleMax, showAxis: true,
+      rows: [{ kind: 'data', key: 'a', label: knownValue('A'), numeric: 40, value: { value: knownValue(40) } }],
+    });
+    const scene = barsPlaybackFixture(model(100, 200));
+    const ticks = () => scene.operations().filter(op => op.op === 'fillText' && op.font === `500 11px ${TEST_THEME.font}`);
+    barsLane.paint(scene.ctx, scene.frame);
+    const cold = ticks();
+    const moving = scene.at(model(101, 50), .5);
+    assert.ok(moving);
+    barsLane.paint(scene.ctx, moving);
+    const shown = ticks().slice(cold.length);
+    const inside = cold.filter(op => Number(op.args[0]) <= moving.layout.scaleMax);
+    assert.ok(inside.length > 1 && inside.length < cold.length);
+    assert.deepEqual(shown.map(op => op.args[0]), inside.map(op => op.args[0]));
+    assert.ok(Number(shown[1]!.args[1]) > Number(cold[1]!.args[1]), 'a recorded tick moves with the transform');
+  });
+
+  it('cuts Territory rank playback when a reused slot has a different recorded country ID', () => {
+    const reading = (hour: number, germany: number, countryId: number) => {
+      const counts = hour === 100 ? [[1, germany], [2, 50]] : [[2, 50], [1, germany]];
+      const reply: SeriesRankReply = {
+        branchId: '1', hour, from: hour, until: hour, refused: null, measures: [{ name: 'controlledStates', decimals: 0 }],
+        rows: counts.map(([slot, amount]) => ({
+          country: slot!, slot: slot!, readings: [{
+            country: slot!, hour, drop: null, missing: null,
+            run: { valueRaw: String(amount), firstHour: hour, lastHour: hour, slot: slot!, countryId: slot === 1 ? countryId : 3,
+              startsSegment: false, segmentFirstHour: 100, firstExact: true, lastExact: true },
+          }],
+        })),
+      };
+      return territoryRaceProjection.project(createBoundedReadView({
+        hour, panels: new Map([['main', reply]]), identity: flowIdentity(),
+      }), {
+        mode: 'countries', measure: 'states', rule: 'controlled', measureLabel: 'States', scaleUnit: 'States', group: false,
+        factions: { kind: 'territory', measure: 'controlledStates', measureLabel: 'States', scaleUnit: 'States',
+          aggregated: false, groupLabel: 'Faction', surface: TEST_THEME.surface, top: null },
+      });
+    };
+    const scene = barsPlaybackFixture(reading(100, 80, 2));
+    assert.ok((scene.at(reading(101, 30, 2), .5) || undefined)?.playbackRows);
+    assert.equal(scene.at(reading(101, 30, 4), .5), null);
+  });
+
+  it('moves both Casualties charts across a proven rank change and holds for a changed or partial reading', () => {
+    for (const [view, projection, form] of [
+      ['race', casualtiesRaceProjection, true], ['butterfly', casualtiesButterflyProjection, 'two-sided'],
+    ] as const) {
+      const sample = (hour: number, france: number, countryId = 3, partial = 0, segmentFirstHour = 100) => {
+        const measures = ['taken', 'dealt', 'unknown', 'partial'];
+        const panel: SeriesRankReply = {
+          branchId: '1', hour, from: hour, until: hour, refused: null,
+          measures: measures.map(name => ({ name, decimals: 0 })),
+          rows: (france > 60 ? [2, 1] : [1, 2]).map(slot => ({
+            country: slot, slot,
+            readings: [slot === 2 ? france : 60, 30, 0, partial].map(value => ({
+              country: slot, hour, drop: null, missing: null,
+              run: { valueRaw: String(value), firstHour: hour, lastHour: hour, slot, countryId: slot === 2 ? countryId : 2,
+                startsSegment: false, segmentFirstHour, firstExact: true, lastExact: true },
+            })),
+          })),
+        };
+        return projection.project(createBoundedReadView({
+          hour, panels: new Map([['rank', panel]]),
+          identity: flowIdentity(),
+        }), { view, includeUnknown: true, group: false });
+      };
+      const first = sample(100, 30);
+      const scene = barsPlaybackFixture(first);
+      const moving = scene.at(sample(101, 80), .5, form);
+      assert.ok(moving && moving.playbackRows, view);
+      assert.equal(moving.model, first);
+      assert.equal(scene.at(sample(101, 80, 4), .5, form), null, view);
+      assert.equal(scene.at(sample(101, 80, 3, 1), .5, form), null, view);
+      assert.equal(scene.at(sample(101, 80, 3, 0, 101), .5, form), null, view);
+    }
+  });
+
+  it('moves pooled Resources and Manpower only within the same faction and recorded row identities', () => {
+    for (const [pool, projection] of [
+      ['resources', factionPooledResourcesProjection], ['manpower', factionPooledManpowerProjection],
+    ] as const) {
+      const sample = (hour: number, amount: number, changedRow = false, faction = '7') => {
+        const panel: FactionPoolsReply = {
+          pool, status: 'ok', reason: null, faction, decimals: 0, warnings: [], research: null, doctrines: [],
+          resources: ['Oil', 'Steel'].map((name, ordinal) => ({ ordinal, token: changedRow ? null : name.toLowerCase(), name,
+            icon: null, iconReason: 'Icon not available', nameReason: null, missing: null, amount: String(ordinal ? 100 : amount) })),
+          manpower: ['GER', 'FRA'].map((tag, ordinal) => ({ ordinal, slot: ordinal + 1, tag, countryReason: null,
+            amount: String(ordinal ? amount : 100), missing: null })),
+          manpowerTotal: String(amount + 100),
+        };
+        return projection.project(createBoundedReadView({
+          hour, panels: new Map([['main', panel]]),
+          identity: flowIdentity({ replace: changedRow }),
+        }), { pool, surface: TEST_THEME.surface });
+      };
+      const first = sample(100, 40);
+      const scene = barsPlaybackFixture(first);
+      const moving = scene.at(sample(101, 80), .5, 'ordered-readout');
+      assert.ok(moving, pool);
+      assert.equal(moving.model, first);
+      assert.ok(!scene.at(sample(101, 80, true), .5, 'ordered-readout'), pool);
+      assert.equal(scene.at(sample(101, 80, false, '8'), .5, 'ordered-readout'), null, pool);
+    }
+  });
+
   it('moves recorded air loss cause bounds while holding unproved or changed stacks', async t => {
     const options: MilitaryAirAtOptions = {
       surface: TEST_THEME.surface, family: 'airLosses', scale: 1, digits: 0, shownDecimals: 0,
@@ -1551,20 +1785,33 @@ describe('Ordered bar playback', () => {
       await f.request(100);
       assert.deepEqual(bounds(f), start);
     }));
-    await t.test('starts moving only in the hour before the next distinct reading', () => withLane(async f => {
+    await t.test('moves aircraft loss extents throughout a proven multi-hour stretch', () => withLane(async f => {
       const next = panel(103, 80, 40);
       await begin(f, next, 103, { ...first, validUntil: 102 });
-      const cold = bounds(f);
+      let previous = bounds(f)[0]![1];
       for (const position of [101, 101.5, 102]) {
         f.clock(position, 1, 1, true);
         f.tick(0);
-        assert.deepEqual(bounds(f), cold, `at hour ${position}`);
+        const width = bounds(f)[0]![1];
+        assert.ok(width > previous, `at hour ${position}`);
+        assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '100 lost'));
+        assert.equal(f.served.at(-1)?.changed, 1);
+        previous = width;
       }
-      f.clock(102.5, 1, 1, true);
-      f.tick(0);
-      assert.notDeepEqual(bounds(f), cold);
-      assert.equal(f.served.at(-1)?.changed, 1);
     }));
+    await t.test('holds aircraft losses ranks when a country changes the order of its causes', () => {
+      const read = (hour: number, ranks: MilitaryAirAtReply['rows']) => airLossCausesProjection.project(createBoundedReadView({
+        hour, panels: new Map([['main', { ...panel(hour, 0, 0), rows: ranks }]]), identity: flowIdentity(),
+      }), options);
+      const germany = first.rows[0]!;
+      const france = { ...germany, tag: 'FRA', identity: '2:3' };
+      const opening = read(100, [germany, france]);
+      const scene = barsPlaybackFixture(opening);
+      const sorted = scene.at(read(101, [{ ...france, taken: '120' }, germany]), .5, 'stacked');
+      assert.ok(sorted && sorted.playbackRows);
+      const reordered = scene.at(read(101, [{ ...france, taken: '120', causes: france.causes.slice().reverse() }, germany]), .5, 'stacked');
+      assert.equal(reordered, false);
+    });
     for (const [direction, start, end] of [['shrinking', 62, 57], ['growing', 57, 62]] as const) {
       await t.test(`holds a ${direction} segment when its recorded text does not fit the paint font at the narrower end`, () => withLane(async f => {
         const longLabel = (reply: MilitaryAirAtReply): MilitaryAirAtReply => ({ ...reply, rows: [{
@@ -1613,7 +1860,7 @@ describe('Ordered bar playback', () => {
     });
     const first = panel(-20, 40);
     const last = panel(40, 80);
-    const begin = async (f: ReturnType<typeof fixture>, next: ResourceBalanceReply | undefined, holder?: { replace?: boolean; unresolved?: boolean }) => {
+    const begin = async (f: ReturnType<typeof fixture>, next: ResourceBalanceReply | undefined, holder?: { replace?: boolean; unresolved?: boolean }, nextHour = 101) => {
       const payloads = new PayloadSender(message => f.lane.payloads(message));
       const { wire } = payloads.acquire({
         family: 'bars', kind: resourceBalanceProjection.kind, view: 'bars', options, sources: { main: 1 },
@@ -1622,7 +1869,8 @@ describe('Ordered bar playback', () => {
       } satisfies FamilyBarsBinding<typeof options>);
       f.lane.bind(1, { generation: 1, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin: null }, wire);
       f.lane.receive('panels', datedPanel(1, 100, first));
-      if (next) f.lane.receive('panels', datedPanel(1, 101, next));
+      if (nextHour > 101) f.lane.receive('panels', datedPanel(1, nextHour - 1));
+      if (next) f.lane.receive('panels', datedPanel(1, nextHour, next));
       await f.request(100);
     };
     const tokens = resolveKitTokens(TEST_THEME);
@@ -1630,6 +1878,18 @@ describe('Ordered bar playback', () => {
     const extent = (f: ReturnType<typeof fixture>) => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 12
       && (op.fillStyle === tokens.shortFill || op.fillStyle === oilColor)).at(-1);
     const zero = (f: ReturnType<typeof fixture>) => f.operations().find(op => op.op === 'moveTo' && op.strokeStyle === tokens.zeroLine)?.args[0];
+    await t.test('moves Resource balance widths and rank throughout a proven multi-hour stretch', () => withLane(async f => {
+      await begin(f, last, undefined, 104);
+      const cold = extent(f)!;
+      f.clock(101, 1, 1, true);
+      f.canvas.clearOps();
+      f.tick(0);
+      const moving = extent(f)!;
+      assert.equal(f.served.at(-1)?.changed, 1);
+      assert.equal(Number(moving.args[2]), Number(cold.args[2]) / 2);
+      assert.ok(Number(moving.args[1]) > Number(cold.args[1]));
+      assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '\u221220'));
+    }));
     await t.test('blends cold extents on either side of a stationary zero line and keeps the rest of the reading', () => withLane(async f => {
       await begin(f, last);
       const before = extent(f);
@@ -1640,7 +1900,7 @@ describe('Ordered bar playback', () => {
       const after = extent(f);
       assert.ok(after);
       assert.equal(zero(f), x);
-      assert.notEqual(before.args[1], after.args[1], 'sort changes at the hour');
+      assert.notEqual(before.args[1], after.args[1], 'the endpoints have different orders');
       f.canvas.clearOps();
       f.clock(100.25, 1, 1, true);
       await f.request(100, 1, 1, false, false, 100, [], 'row:1');
@@ -1653,7 +1913,7 @@ describe('Ordered bar playback', () => {
         if (sign === 0) assert.equal(op, undefined);
         else {
           assert.ok(op);
-          assert.equal(op.args[1], before.args[1]);
+          assert.equal(op.args[1], Number(before.args[1]) + (Number(after.args[1]) - Number(before.args[1])) * fraction);
           assert.equal(op.fillStyle, sign < 0 ? tokens.shortFill : oilColor);
           assert.ok(Math.abs(Number(op.args[2]) - Number(before.args[2]) / 2) < .01);
           assert.equal(sign < 0 ? Number(op.args[0]) + Number(op.args[2]) : op.args[0], after.args[0]);
@@ -2367,18 +2627,23 @@ describe('Ordered bar playback', () => {
     assert.ok(!f.served.some(frame => frame.motionDiagnostics && frame.changed));
   }));
 
-  it('interpolates each matched key under an unchanged section until the ranks swap at the boundary', async () => withLane(async f => {
+  it('slides swapping rows under an unchanged section and keeps their recorded labels and figures', async () => withLane(async f => {
     f.record(100, { value: 100, france: 50, sectionAt: 0 });
     f.record(101, { value: 80, france: 120, sectionAt: 0 });
     f.clock(100, 1, 1, true);
     await f.request(100, 1);
     const unit = f.barWidth() / 50;
+    const rowY = () => f.operations().filter(op => op.op === 'fillText' && ['Germany', 'France'].includes(String(op.args[0])))
+      .map(op => Number(op.args[2]));
+    const [top, bottom] = rowY();
+    assert.ok(top! < bottom!);
     await f.request(100, 1, 1, true);
     const bars = () => f.operations().filter(op => (op.op === 'fillRect' || op.op === 'roundRect') && op.fillStyle === BLUE)
       .map(op => Number(op.args[2]) / unit);
-    for (const [position, widths, values] of [
-      [100.75, [85, 102.5], ['100', '50']],
-      [101, [120, 80], ['120', '80']],
+    for (const [position, widths, values, rowPositions] of [
+      [100.5, [90, 85], ['100', '50'], [.5, .5]],
+      [100.75, [85, 102.5], ['100', '50'], [.75, .25]],
+      [101, [120, 80], ['120', '80'], [0, 1]],
     ] as const) {
       f.canvas.clearOps();
       f.clock(position, 1, 1, true);
@@ -2389,9 +2654,170 @@ describe('Ordered bar playback', () => {
       const rowValues = labels.filter(op => op.font === `500 ${TEST_THEME.fontSize.body}px ${TEST_THEME.font}`).map(op => op.args[0]);
       assert.deepEqual(rowValues, values);
       assert.deepEqual(labels.map(op => op.args[0]).filter(label => label === 'Germany' || label === 'France'), position < 101 ? ['Germany', 'France'] : ['France', 'Germany']);
+      assert.deepEqual(rowY(), rowPositions.map(fraction => Math.round(top! + (bottom! - top!) * fraction)));
       if (position < 101) assert.deepEqual(f.served.at(-1)?.motionDiagnostics?.rowChanges, { reorder: 1 });
     }
   }));
+
+  it('hits the sliding row over a different recorded slot before the next reading installs', async () => withLane(async f => {
+    f.record(100, { value: 100, france: 50 });
+    f.record(101, { value: 80, france: 120 });
+    f.clock(100, 1);
+    await f.request(100, 1);
+    const entry = f.presented.at(-1)!.entries[0]!;
+    await f.request(100, 1, 1, true);
+    f.tick(0);
+    const point = topRowPoint(entry.fields.nav);
+    f.lane.pointer(1, 0, point, entry.id);
+    f.clock(100.9, 1);
+    f.tick(0);
+    f.lane.pointer(1, 0, point, entry.id);
+    assert.deepEqual(f.hits, ['row:GER', 'row:FRA']);
+    await f.request(100, 1, 1, true, false, 100, [], 'row:FRA');
+    assert.match(JSON.stringify(f.presented.at(-1)?.entries[0]?.fields.tooltip), /"50"/);
+  }));
+
+  it('slides ranked bars across the full proven day between recorded orders', async () => withLane(async f => {
+    f.record(100, { value: 100, france: 50 });
+    f.record(123);
+    f.record(124, { value: 80, france: 120 });
+    f.clock(100, 1);
+    await f.request(100, 1);
+    const rowY = () => f.operations().flatMap(op => op.op === 'fillText' && ['Germany', 'France'].includes(String(op.args[0])) ? [Number(op.args[2])] : []);
+    const [top, bottom] = rowY();
+    for (const [position, fraction] of [[106, .25], [112, .5], [118, .75]] as const) {
+      f.canvas.clearOps();
+      f.clock(position, 1, 1, true);
+      f.tick(0);
+      assert.deepEqual(rowY(), [
+        Math.round(top! + (bottom! - top!) * fraction),
+        Math.round(bottom! + (top! - bottom!) * fraction),
+      ]);
+      assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '100'));
+    }
+  }));
+
+  it('rotates three rows by recorded key and cuts on simultaneous entry and exit', () => {
+    const model = (keys: string[], hour: number): BarsModel => ({
+      form: 'ordered', hour, scaleMax: 100, showAxis: false,
+      rows: keys.map(key => ({ kind: 'data', key, label: knownValue(key), value: { value: knownValue(50) }, numeric: 50 })),
+    });
+    const first = model(['A', 'B', 'C'], 100);
+    const scene = barsPlaybackFixture(first);
+    const to = model(['C', 'A', 'B'], 101);
+    const slide = scene.at(to, .5);
+    assert.ok(slide);
+    const distance = scene.frame.layout.dataRowHeight;
+    assert.deepEqual(slide.playbackRows?.map(row => [first.rows[row.index]!.key, row.top]), [
+      ['A', distance * .5], ['B', distance * 1.5], ['C', distance],
+    ]);
+    assert.equal(scene.at(model(['C', 'A', 'D'], 101), .5), null, 'entry and exit cut the entire reordered picture');
+    assert.equal(scene.at({ ...to, rowHeight: distance + 10 }, .5), null, 'changed row metrics cut the slide');
+  });
+
+  it('samples only the visible rows when a 1,500-row reversal crosses the viewport', () => {
+    const rows: BarsModel['rows'] = Array.from({ length: 1500 }, (_, index) => ({
+      kind: 'data', key: String(index), value: { value: knownValue(index) }, numeric: index,
+    }));
+    let rowReads = 0;
+    const countReads = (rows: BarsModel['rows']): BarsModel['rows'] => new Proxy(rows, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) rowReads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const first: BarsModel = { form: 'ordered', hour: 100, rowHeight: 30, scaleMax: 1500, rows: countReads(rows) };
+    const next = { ...first, hour: 101, rows: countReads(rows.slice().reverse()) };
+    const scene = barsPlaybackFixture(first, 6750);
+    const last = scene.layoutOf(next);
+    scene.at(next, .1, true, last);
+    rowReads = 0;
+    for (const fraction of [.2, .25, .7, .8]) {
+      const slide = scene.at(next, fraction, true, last);
+      assert.ok(slide && slide.playbackRows);
+      const expected = rows.flatMap((_row, index) => {
+        const from = scene.frame.layout.rowTops[index]!;
+        const top = from + fraction * (last.rowTops[rows.length - 1 - index]! - from);
+        const scroll = scene.frame.binding.scrollTop;
+        return top < scroll + scene.frame.layout.bodyHeight && top + scene.frame.layout.rowHeights[index]! > scroll ? [{ index, top }] : [];
+      });
+      assert.deepEqual(slide.playbackRows, expected);
+      const stats = drawFamilyBars(scene.ctx, {
+        model: slide.model, layout: slide.layout, theme: slide.theme, scrollTop: slide.binding.scrollTop,
+        now: 0, glideDuration: 0, playbackRows: slide.playbackRows,
+      });
+      assert.equal(stats.paintedRows, expected.length);
+    }
+    assert.ok(rowReads < 200, `${rowReads} row reads across four paints`);
+    const crossing = (last.rowTops[0]! + last.rowTops.at(-1)!) / 2;
+    for (const scroll of [crossing - last.bodyHeight / 2, crossing - last.bodyHeight]) {
+      const dense = barsPlaybackFixture(first, scroll);
+      const endpoint = dense.layoutOf(next);
+      assert.equal(dense.at(next, .25, true, endpoint), null);
+      rowReads = 0;
+      assert.equal(dense.at(next, .5, true, endpoint), null);
+      assert.equal(dense.at(next, .75, true, endpoint), null);
+      assert.equal(rowReads, 0, 'the crowded crossing cuts once for this pair and viewport');
+    }
+  });
+
+  it('excludes edge-only crossings before reading any painted row height', () => {
+    const model: BarsModel = { form: 'ordered', hour: 100, rows: [] };
+    const layout = barsPlaybackFixture(model).frame.layout;
+    let reads = 0;
+    const heights = new Proxy([20, 20], {
+      get(rows, key, receiver) {
+        if (key === '0' || key === '1') reads++;
+        return Reflect.get(rows, key, receiver);
+      },
+    });
+    const start = { ...layout, bodyHeight: 120, rowTops: [100, 140], rowHeights: heights };
+    const window = barsPlaybackWindow(start, start, [1, 0], 0);
+    assert.ok(window);
+    assert.deepEqual(window(.25), [{ index: 0, top: 110 }]);
+    reads = 0;
+    assert.deepEqual(window(.5), []);
+    assert.equal(reads, 0);
+    assert.deepEqual(window(.75), [{ index: 1, top: 110 }]);
+  });
+
+  it('repaints a finished flag during a slide without rebuilding the crossing window', async () => withLane(async f => {
+    f.record(100, { value: 100, france: 50, art: true, extraRows: 24 });
+    f.record(101, { value: 80, france: 120, art: true, extraRows: 24 });
+    await f.request(100);
+    const before = f.offscreenGeometryReads();
+    f.clock(100.25, 1, 1, true);
+    f.tick(0);
+    const warm = f.offscreenGeometryReads();
+    assert.equal(f.served.at(-1)?.changed, 1, JSON.stringify(f.served.at(-1)?.motionDiagnostics));
+    assert.equal(warm - before, 2, 'one window build reads the offscreen row at both endpoints');
+    f.canvas.clearOps();
+    f.finishArtwork();
+    await f.drain();
+    f.clock(100.75, 1);
+    f.tick(0);
+    assert.ok(f.operations().some(op => op.op === 'drawImage'), 'the ready flag is painted during the slide');
+    assert.equal(f.offscreenGeometryReads(), warm);
+  }));
+
+  it('fits distinct recorded names when both rows slide in from outside the cold viewport', () => {
+    const keys = Array.from({ length: 32 }, (_, index) => String(index));
+    keys[28] = 'Battalion of the western mountains';
+    keys[29] = 'Battalion of the eastern mountains';
+    const first: BarsModel = {
+      form: 'ordered', hour: 100, rowHeight: 23,
+      rows: keys.map(key => ({ kind: 'data', key, label: knownValue(key), numeric: 1, value: { value: knownValue(1) } })),
+    };
+    const scene = barsPlaybackFixture(first);
+    const stats = drawFamilyBars(scene.ctx, {
+      model: first, layout: { ...scene.frame.layout, nameWidth: 88 }, theme: TEST_THEME, scrollTop: 0,
+      now: 0, glideDuration: 0, playbackRows: [{ index: 28, top: 0 }, { index: 29, top: 23 }],
+    });
+    assert.deepEqual(stats.truncatedKeys, [keys[28], keys[29]]);
+    const text = scene.operations().filter(op => op.op === 'fillText' && op.font === `400 ${TEST_THEME.fontSize.body}px ${TEST_THEME.font}`);
+    assert.equal(text.length, 2);
+    assert.notEqual(text[0]!.args[0], text[1]!.args[0]);
+  });
 
   it('cuts when rows cross a section boundary or a key is replaced by a duplicate', async () => {
     for (const [first, second, rowChanges] of [
@@ -3892,20 +4318,280 @@ describe('bounded line playback', () => {
   const layout = (model: TimeChartModel) => layoutTimeChart(model, 720, 270, TEST_THEME.font, label => label.length * 6);
   const runs = [{ firstHour: 90, lastHour: 100, value: 30 }, { firstHour: 101, lastHour: 101, value: 80 }];
 
-  it('opts in the bounded line views and keeps inline histories, stacks, columns and rows at recorded hours', async () => {
+  it('declares playback for all registered time-chart forms with cold geometry', async () => {
     const entries = await Promise.all(TIME_CHART_VIEWS.map(entry => entry.loadSpec()));
-    assert.deepEqual(entries.filter(entry => entry.projection.playback).map(entry => `${entry.kind}/${normalizeView(entry.view)}`).sort(), [
-      'air-force-size/lines', 'air-kills-losses/lines', 'apm-graph/default', 'army-size/lines', 'autonomy/lines',
-      'command-power/default', 'equipment-produced/lines', 'equipment-stockpile/time', 'experience/default',
-      'faction-strength/lines', 'factories/lines', 'fuel-branches/time', 'fuel/default', 'game-score/lines',
-      'naval-losses/lines', 'navy-size/lines', 'nuclear-arsenal/lines', 'occupation-trend/lines', 'occupation-trend/mix',
-      'political-power/default', 'stability/default', 'territory/lines',
-    ]);
+    assert.deepEqual(entries.filter(entry => !entry.projection.playback).map(entry => `${entry.kind}/${normalizeView(entry.view)}`), []);
+    assert.equal(entries.length, 34);
+    for (const detail of [fuelHistoryChartProjection, fuelSeriesChartProjection]) assert.ok(detail.playback);
+    assert.equal(stabilityPartsChartProjection.playback, undefined);
     for (const kind of ['command-power', 'political-power', 'fuel']) {
       const projection = entries.find(entry => entry.kind === kind)!.projection;
-      assert.equal(projection.playback!({ tags: ['GER'], settings: { area: true }, area: true }), false);
+      assert.equal(projection.playback!({ tags: ['GER'], settings: { area: true }, area: true }), true);
       assert.equal(projection.playback!({ tags: ['GER'], settings: { area: false }, area: false }), true);
     }
+    const breakdown = entries.find(entry => entry.kind === 'army-size' && entry.view === 'breakdown')!.projection;
+    for (const measure of ['battalions', 'divisions', 'strength']) assert.equal(breakdown.playback?.({ measure }), measure === 'battalions');
+  });
+
+  for (const form of chartMotionForms) {
+    it(`${form} paints the halfway geometry and keeps recorded inspection until its hour`, () => {
+      const first = shapeMotionChart(form, 100);
+      const next = shapeMotionChart(form, 101);
+      const base = layout(first);
+      const frame = playbackLineFrame(first, next, base, .5);
+      assert.ok(frame);
+      const held = playbackLineFrame(first, shapeMotionChart(form, 101, false), base, .5);
+      assert.equal(held, null);
+      assert.equal(playbackLineFrame(first, next, base, 0), null);
+      assert.equal(playbackLineFrame(first, next, base, 1), null);
+      const canvas = makeRecordingCanvas();
+      const ctx = canvas.canvas.getContext('2d')!;
+      drawTimeChart(ctx, first, frame.layout, TEST_THEME, null, 1, null, undefined, { playback: frame });
+      const ops = canvas.directOps();
+      let key = 'plot:100';
+      if (form === 'area' || form === 'inline') {
+        const x = frame.layout.toX(100.5);
+        const y = base.toY(form === 'area' ? 55 : 30);
+        assert.ok(ops.some(op => op.op === 'lineTo' && op.args[0] === x && Math.abs(Number(op.args[1]) - y) < 1e-9));
+      } else if (form === 'stack' || form === 'step-stack') {
+        const x = frame.layout.toX(100.5);
+        const edge = form === 'stack' ? 55 : 30;
+        for (const [color, values] of [['#14b878', [edge]], ['#cc5533', [edge, form === 'stack' ? 75 : 60]]] as const) {
+          const fill = ops.findIndex(op => op.op === 'fill' && op.fillStyle === color);
+          assert.ok(fill >= 0);
+          let start = fill - 1;
+          while (start >= 0 && ops[start]!.op !== 'beginPath') start--;
+          assert.ok(start >= 0);
+          const band = ops.slice(start, fill);
+          for (const value of values) {
+            assert.ok(band.some(op => op.op === 'lineTo' && op.args[0] === x && Math.abs(Number(op.args[1]) - base.toY(value)) < 1e-9));
+          }
+        }
+      } else {
+        const fills = ops.filter(op => op.op === 'fillRect' && op.fillStyle === '#14b878');
+        assert.equal(fills.length, 2);
+        if (form === 'columns') {
+          assert.ok(Math.abs(Number(fills[0]!.args[3]) - base.plotHeight * .4) < 1e-9);
+          assert.ok(Math.abs(Number(fills[1]!.args[3]) - base.plotHeight * .55) < 1e-9);
+          key = 'month:1@24';
+        } else {
+          const reach = base.rows!.rows.rows[0]!.height * .38;
+          assert.ok(Math.abs(Number(fills[1]!.args[3]) - reach * .75) < 1e-9);
+          assert.ok(ops.some(op => op.op === 'fillText' && op.args[0] === '30'));
+          key = 'cell:0:1@24';
+        }
+      }
+      const recorded = deriveTimeChartTooltip(first, base, key);
+      assert.ok(recorded);
+      assert.deepEqual(deriveTimeChartTooltip(first, frame.layout, key), recorded);
+      assert.match(JSON.stringify(recorded), /30/);
+      assert.equal(frame.layout.endLabels, base.endLabels);
+    });
+  }
+
+  it('holds a joined stack with an absent or unmatched active-band witness', () => {
+    const first = shapeMotionChart('stack', 100);
+    const second = shapeMotionChart('stack', 101);
+    for (const indices of [undefined, [0], [0, 0]]) {
+      const withWitnesses = (model: TimeChartModel): TimeChartModel => {
+        const stack = model.stack!;
+        const head = stack.playbackHead!;
+        return { ...model, stack: { ...stack, playbackHead: { ...head, lines: indices?.map(i => head.lines![i]!) } } };
+      };
+      const next = withWitnesses(second);
+      assert.equal(playbackLineFrame(first, next, layout(first), .5), null);
+      const current = withWitnesses(first);
+      assert.equal(playbackLineFrame(current, next, layout(current), .5), null);
+    }
+  });
+
+  it('holds inline tails when unordered completeness spans cover the recorded head', () => {
+    const spans = [{ firstHour: 99, lastHour: 100, reason: 'Current' }, { firstHour: 50, lastHour: 51, reason: 'Earlier' }];
+    for (const field of ['missingSpans', 'partialSpans'] as const) {
+      const chart = (hour: number) => {
+        const model = shapeMotionChart('inline', hour);
+        return { ...model, series: [{ ...model.series[0]!, [field]: spans }] };
+      };
+      const current = chart(100);
+      assert.equal(playbackLineFrame(current, chart(101), layout(current), .5), null, field);
+    }
+  });
+
+  it('keeps the recorded step-stack band end for unordered historical gaps', () => {
+    const chart = (hour: number) => {
+      const model = shapeMotionChart('step-stack', hour);
+      const stack = model.stack!;
+      return {
+        ...model,
+        gaps: [{ firstHour: 50, lastHour: 54, reason: 'First in the projection' },
+          { firstHour: 20, lastHour: 29, reason: 'Earlier in time' }],
+        stack: {
+          ...stack,
+          hours: [10, 70, ...stack.hours],
+          bands: stack.bands.map(band => ({ ...band, values: [10, 15, ...band.values] })),
+          total: { ...stack.total, values: [20, 30, ...stack.total!.values] },
+        },
+      };
+    };
+    const current = chart(100);
+    const base = layout(current);
+    const moving = playbackLineFrame(current, chart(101), base, .5);
+    assert.ok(moving);
+    const edge = (shown: typeof base, playback?: typeof moving) => {
+      const canvas = makeRecordingCanvas();
+      drawTimeChart(canvas.canvas.getContext('2d')!, current, shown, TEST_THEME, null, 1, null, undefined, { playback });
+      const ops = canvas.directOps();
+      const fill = ops.findIndex(op => op.op === 'fill' && op.fillStyle === '#14b878');
+      assert.ok(fill >= 0);
+      let start = fill - 1;
+      while (start >= 0 && ops[start]!.op !== 'beginPath') start--;
+      assert.ok(start >= 0);
+      return Math.max(...ops.slice(start, fill).filter(op => op.op === 'moveTo' || op.op === 'lineTo').map(op => Number(op.args[0])));
+    };
+    assert.equal(edge(base), base.toX(50));
+    assert.equal(edge(moving.layout, moving), moving.layout.toX(50));
+  });
+
+  it('holds columns whose scale depends on an incomplete month or changes between readings', () => {
+    const column = (hour: number, incomplete = false, auto = false): TimeChartModel => {
+      const shape = shapeMotionChart('columns', hour);
+      const [closed, open] = shape.columns!.months;
+      return { ...shape, yAxis: auto ? { format: 'number' } : shape.yAxis,
+        columns: { ...shape.columns!, months: auto ? [open!] : [{ ...closed!, partial: incomplete }, open!] } };
+    };
+    const partial = column(100, true);
+    assert.equal(playbackLineFrame(partial, column(101, true), layout(partial), .5), null);
+    const first = column(100, false, true);
+    const next = column(101, false, true);
+    assert.notDeepEqual(layout(first).yDomain, layout(next).yDomain);
+    assert.equal(playbackLineFrame(first, next, layout(first), .5), null);
+  });
+
+  it('moves recorded resource rows with complete scale coverage and holds an incomplete older month', () => {
+    const project = (hour: number, incomplete = false) => resourceTimeProjection.project(createBoundedReadView({
+      hour,
+      panels: new Map([['months', { tag: 'GER', hour, nextChange: null, warnings: [], resources: [{
+        resource: { id: 1, token: 'steel', ordinal: 1, name: 'Steel', icon: null },
+        net: hour === 100 ? 30 : 80, missing: null,
+        months: [
+          { firstHour: 36, lastHour: 83, net: 60, days: 2, recordedDays: incomplete ? 1 : 2, missing: null },
+          { firstHour: 84, lastHour: hour, net: hour === 100 ? 30 : 80, days: 1, recordedDays: 1, missing: null },
+        ],
+      }] }]]),
+      identity: { resolve: (kind, key) => ({
+        kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+        countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
+      }) },
+    }), { extent: [60, 120], surface: TEST_THEME.surface });
+    const first = project(100);
+    const frame = playbackLineFrame(first, project(101), layout(first), .5);
+    assert.deepEqual(frame?.rows, [{ value: 80, scale: 80, lastHour: 101 }]);
+    assert.equal(deriveTimeChartTooltip(first, frame.layout, 'row:0')?.payload?.note, '+30 a day');
+    const partial = project(100, true);
+    assert.equal(playbackLineFrame(partial, project(101, true), layout(partial), .5), null);
+  });
+
+  it('keeps unsorted recording gaps visible and in projection order as the window slides', () => {
+    const gaps = [{ firstHour: 50, lastHour: 54, reason: 'Late' }, { firstHour: 10, lastHour: 10, reason: 'Passed' },
+      { firstHour: 20, lastHour: 35, reason: 'Early' }];
+    const chart = (hour: number) => ({ ...motionChart(hour, [motionLine(runs, hour - 99)]), gaps,
+      view: { x: [hour === 100 ? 10 : 12, hour] as const } });
+    const first = chart(100);
+    const base = layout(first);
+    const moving = playbackLineFrame(first, chart(101), base, .5);
+    assert.ok(moving);
+    assert.deepEqual(moving.layout.gaps, [base.gaps[0], base.gaps[2]]);
+    const key = hitTestTimeChart(first, moving.layout, [moving.layout.toX(52), moving.layout.top + 8]);
+    assert.equal(key, 'gap:0@52');
+  });
+
+  it('keeps cold inline span lookup and nonzero column draw operations', () => {
+    const inline = shapeMotionChart('inline', 100).series[0]!;
+    const missingSpans = [{ firstHour: 99, lastHour: 100, reason: 'Current' }, { firstHour: 50, lastHour: 51, reason: 'Earlier' }];
+    assert.equal(sampleSeriesValueAt({ ...inline, missingSpans }, 100, 100), null);
+
+    const column = shapeMotionChart('columns', 100);
+    const base = layout(column);
+    const canvas = makeRecordingCanvas();
+    drawTimeChart(canvas.canvas.getContext('2d')!, column, { ...base, toY: () => base.baseY }, TEST_THEME, null, 1);
+    assert.deepEqual(canvas.directOps().filter(op => op.op === 'fillRect' && op.fillStyle === '#14b878').map(op => op.args[3]), [0, 0]);
+  });
+
+  it('paints only prepared visible line indices from a 1,500-country roster', () => {
+    const shown = (hour: number) => motionLine(runs, hour - 99);
+    const hidden = Array.from({ length: 1499 }, (_, i) => motionLine([{ firstHour: 0, lastHour: 1, value: 20 }], 1, false, String(i)));
+    let visits = 0;
+    const series = new Proxy([shown(100), ...hidden], { get(target, key, receiver) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) visits++;
+      return Reflect.get(target, key, receiver);
+    } });
+    const first = motionChart(100, series, 5);
+    const moving = playbackLineFrame(first, motionChart(101, [shown(101), ...hidden], 5), layout(first), .5);
+    assert.deepEqual(moving?.visibleSeries, [0]);
+    visits = 0;
+    drawTimeChart(makeRecordingCanvas().canvas.getContext('2d')!, first, moving.layout, TEST_THEME, 'plot:100', 1, null, undefined, { playback: moving });
+    assert.equal(visits, 2);
+  });
+
+  it('moves Supply health only when every band has an answered share from the same holder', () => {
+    const project = (hour: number, missing = false, holder = 'country:holder:1:1', broken = false, constant = false) => {
+      const states = ['noSupply', 'strained', 'inSupply'];
+      const readings = constant ? [[29, 31, 40], [29, 31, 40]] : [[25, 25, 50], [29, 31, 40], [31, 33, 36]];
+      const series = new Map(states.map((state, i) => {
+        const initial = { firstHour: 98, lastHour: constant ? hour : 100, value: readings[0]![i]! / 100 };
+        const runs = constant ? [initial] : [initial,
+          { firstHour: 101, lastHour: 101, value: readings[1]![i]! / 100, ...(broken && i === 1 ? { breakBefore: true } : {}) },
+          { firstHour: 102, lastHour: 102, value: readings[2]![i]! / 100 },
+        ];
+        const bounded = motionLine(runs, constant ? 1 : hour - 99).bounded!;
+        return [state, new Map([['GER', { ...bounded, decimals: 2 }]])] as const;
+      }));
+      const panels = new Map(states.flatMap((state, index) => missing && index === 1 ? [] : [[state, {
+        decimals: 2, states: [{ country: 'GER', missing: null, run: { valueRaw: String(readings[hour - 100]![index]) } }],
+      }] as const]));
+      return supplyHealthProjection.project(createBoundedReadView({
+        hour, series,
+        panels, identity: { resolve: (kind, key) => ({
+          kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+          countryHolderKey: holder, validInterval: [0, Infinity], nextChangeAt: Infinity,
+        }) },
+      }), { subject: 'GER', extent: [98, 120], gaps: [], surface: TEST_THEME.surface });
+    };
+    const first = project(100);
+    const second = project(101);
+    assert.deepEqual(playbackLineFrame(first, second, layout(first), .5)?.stack?.bands, [29, 31, 40]);
+    assert.deepEqual(playbackLineFrame(second, project(102), layout(second), .5)?.stack?.bands, [31, 33, 36]);
+    assert.equal(second.stack?.bands[0]?.endLabel?.value, '29%');
+    assert.equal(playbackLineFrame(first, project(101, true), layout(first), .5), null);
+    assert.equal(playbackLineFrame(first, project(101, false, 'country:holder:1:2'), layout(first), .5), null);
+    assert.equal(playbackLineFrame(first, project(101, false, 'country:holder:1:1', true), layout(first), .5), null);
+    const steady = (hour: number) => project(hour, false, 'country:holder:1:1', false, true);
+    const current = steady(100);
+    assert.deepEqual(playbackLineFrame(current, steady(101), layout(current), .5)?.stack?.bands, [29, 31, 40]);
+  });
+
+  it('finds inline hover readings and stack hits without scanning earlier samples', () => {
+    const hour = 20_000;
+    let visits = 0;
+    function counted<T>(data: readonly T[]): readonly T[] {
+      return new Proxy(data, { get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) visits++;
+        return Reflect.get(target, key, receiver);
+      } });
+    }
+    const line = { ...shapeMotionChart('inline', 100).series[0]!,
+      points: counted(Array.from({ length: hour }, (_, i) => ({ hour: i, value: i === hour - 4 ? null : i }))),
+    };
+    assert.equal(sampleSeriesValueAt(line, hour - 4, hour - 1), null);
+    assert.equal(sampleSeriesValueAt(line, hour - 3, hour - 1)?.value, hour - 3);
+    const chart = shapeMotionChart('stack', 100);
+    const stack = { ...chart.stack!, hours: counted(Array.from({ length: hour }, (_, i) => i)),
+      bands: chart.stack!.bands.map(band => ({ ...band, values: new Array<number>(hour).fill(30) })),
+    };
+    const model = { ...chart, hour, extent: [0, hour] as const, view: { x: [hour - 10, hour] as const }, stack };
+    const base = layout({ ...model, stack: { ...stack, hours: Array.from({ length: hour }, (_, i) => i) } });
+    assert.equal(hitTestTimeChart(model, base, [base.toX(hour - 2), base.toY(15)]), `line:A@${hour - 2}`);
+    assert.ok(visits < 64, `read ${visits} points`);
   });
 
   for (const [kind, view, sources = ['main']] of [
@@ -3978,6 +4664,11 @@ describe('bounded line playback', () => {
     for (const plotWidth of [49, 50, 51]) {
       assert.equal(playbackLineFrame(first, next, { ...layout(first), plotWidth }, .5, zoom, 1) !== null, plotWidth >= 50);
     }
+    const column = shapeMotionChart('columns', 100);
+    const later = shapeMotionChart('columns', 101);
+    const base = { ...layout(column), plotWidth: 51 };
+    assert.equal(playbackLineFrame(column, later, base, .5, null, 1), null);
+    assert.ok(playbackLineFrame(column, later, base, .5, null, 2));
   });
 
   it('cuts at an hour when Grow to now crosses the device pixel threshold', () => {

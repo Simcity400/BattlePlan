@@ -16,6 +16,8 @@ import type { ChartGap, ChartHoverDetail, ChartMarker, ChartMarkerItem } from '.
 import {
   branchGapsOf,
   buildBoundedStack,
+  boundedStackHead,
+  countryLineHolder,
   headReading,
   type HeadReading,
   type KnownHeadReading,
@@ -161,6 +163,7 @@ function buildRulingMarkers(history: PartyHistoryReply, list: readonly Band[], o
 export const rulingPartyProjection: TimeChartProjection<RulingPartyOptions> = registerFamilyProjection({
   kind: 'ruling-party',
   family: 'time-chart',
+  playback: () => true,
   variant: 'stacked-area',
   joinMode: 'join',
   measureTitle: 'Ruling party',
@@ -192,7 +195,7 @@ export const rulingPartyProjection: TimeChartProjection<RulingPartyOptions> = re
     }
 
     const heads = list.map(band => bandHead(band, subject, readView, hour, history.decimals));
-    const stack = buildBoundedStack(list.map((band, idx) => {
+    const inputs = list.map((band, idx) => {
       const head = heads[idx];
       return {
         id: band.token,
@@ -206,7 +209,9 @@ export const rulingPartyProjection: TimeChartProjection<RulingPartyOptions> = re
           ? null
           : { colorBar: band.color, name: band.name, fullName: band.token === ruling ? `${band.name} (ruling)` : band.name, value: formatPopularityReading(head) },
       };
-    }), hour);
+    });
+    const stack = buildBoundedStack(inputs, hour);
+    const playbackHead = boundedStackHead(inputs, hour, countryLineHolder(readView, subject));
 
     const markers = buildRulingMarkers(history, list, options, hour);
     const gaps: ChartGap[] = [
@@ -224,7 +229,7 @@ export const rulingPartyProjection: TimeChartProjection<RulingPartyOptions> = re
 
     return {
       ...base,
-      stack,
+      stack: { ...stack, playbackHead },
       markers: markers.length > 0 ? markers : undefined,
       gaps: gaps.length > 0 ? gaps : undefined,
       summaryText,

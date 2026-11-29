@@ -17,6 +17,7 @@ import {
   branchGapsOf,
   exactHoverReadings,
   headReading,
+  countryLineHolder,
   missingSpansOf,
 } from '../../families/time-chart/seriesHelpers.ts';
 import { formatScalar, notRecordedLabel } from '../../families/valueFormat.ts';
@@ -415,6 +416,10 @@ function projectBattalionsStack(readView: BoundedReadView, options: ArmySizeBrea
     auditRows.push(auditRow('__parts__', headMissing));
   }
 
+  const holder = countryLineHolder(readView, options.subject!);
+  const playbackHead = holder && headMissing === null && headTotalVal !== null && headMix
+    && headMix.values.length === reply.types.length && headMix.values.every(Number.isFinite)
+    ? { hour, holder } : undefined;
   return {
     kind: 'army-size',
     measureTitle: 'Battalions by unit group',
@@ -426,6 +431,7 @@ function projectBattalionsStack(readView: BoundedReadView, options: ArmySizeBrea
     stack: {
       hours,
       bands,
+      playbackHead,
       step: true,
       total: { values: totalValues, ...(unproven ? { missingReason: hours.map(at => at > through ? unproven : null) } : {}) },
     },
@@ -514,6 +520,7 @@ function projectScalarMeasure(readView: BoundedReadView, options: ArmySizeBreakd
 export const armySizeBreakdownProjection: TimeChartProjection<ArmySizeBreakdownOptions> = registerFamilyProjection({
   kind: 'army-size',
   family: 'time-chart',
+  playback: options => options.measure === 'battalions',
   variant: 'stacked-area',
   joinMode: 'step',
   measureTitle: 'Army breakdown',

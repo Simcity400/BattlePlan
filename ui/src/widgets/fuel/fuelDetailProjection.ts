@@ -8,8 +8,9 @@ import { registerFamilyProjection } from '../../families/registry.ts';
 import type { TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import type { TableColumnSpec, TableModel, TableProjection, TableRow } from '../../families/table/model.ts';
 import type { TimeChartProjection, TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
+import { spanOverlapping } from '../../families/time-chart/history.ts';
 import type { ChartExactRational, ChartGap, ChartHoverDetail, ChartLegendEntry, ChartStackBand, ChartStackModel, TimeChartModel } from '../../families/time-chart/model.ts';
-import { branchGapsOf } from '../../families/time-chart/seriesHelpers.ts';
+import { branchGapsOf, countryLineHolder, headReading, lineHeadProof } from '../../families/time-chart/seriesHelpers.ts';
 import { knownValue, notApplicable, notRecorded, partialValue, zeroValue } from '../../families/value.ts';
 import { formatExactRational, formatRational } from '../../families/valueFormat.ts';
 import type { CountryFuelReply, FuelAwardPart, FuelDemandPart, FuelDemandReply, HourSpan } from '../../generated/dashboard';
@@ -601,6 +602,7 @@ interface RawPointRun {
   readonly firstHour: number;
   readonly lastHour: number;
   readonly value: number;
+  readonly breakBefore?: boolean;
 }
 
 function boundedToValueRuns(series: BoundedSeries, scale: number, until: number): { readonly runs: RawPointRun[]; readonly reduced: boolean } {
@@ -610,17 +612,19 @@ function boundedToValueRuns(series: BoundedSeries, scale: number, until: number)
     for (let i = 0; i < series.runs.length; i++) {
       const run = series.runs.at(i)!;
       if (run.firstHour > until) break;
-      runs.push({ firstHour: run.firstHour, lastHour: Math.min(run.lastHour, until), value: run.value / scale });
+      runs.push({ firstHour: run.firstHour, lastHour: Math.min(run.lastHour, until), value: run.value / scale, breakBefore: run.breakBefore });
     }
   } else {
     for (let i = 0; i < series.buckets.length; i++) {
       const bucket = series.buckets.at(i);
       if (!bucket || bucket.firstHour > until) continue;
       if (series.binHours > 1 || bucket.lastHour > bucket.firstHour) reduced = true;
+      const firstBreakAt = (hour: number) => bucket.firstBreak && bucket.firstHour === hour;
       if (i === series.buckets.closedLength && series.straddling === 'cut' && series.straddlingRuns?.length) {
         for (const run of series.straddlingRuns) {
           if (run.firstHour > until) break;
-          runs.push({ firstHour: run.firstHour, lastHour: Math.min(run.lastHour, until), value: run.value / scale });
+          runs.push({ firstHour: run.firstHour, lastHour: Math.min(run.lastHour, until), value: run.value / scale,
+            breakBefore: run.breakBefore || firstBreakAt(run.firstHour) });
         }
         continue;
       }
@@ -628,7 +632,7 @@ function boundedToValueRuns(series: BoundedSeries, scale: number, until: number)
       const samples = bucketSamples(bucket, until);
       if (bucket.hasBreak) {
         for (const p of samples) {
-          runs.push({ firstHour: p.hour, lastHour: p.hour, value: p.value / scale });
+          runs.push({ firstHour: p.hour, lastHour: p.hour, value: p.value / scale, breakBefore: firstBreakAt(p.hour) });
         }
         continue;
       }
@@ -637,7 +641,7 @@ function boundedToValueRuns(series: BoundedSeries, scale: number, until: number)
         const next = samples[s + 1];
         const segLast = next ? next.hour - 1 : end;
         if (segLast < cur.hour) continue;
-        runs.push({ firstHour: cur.hour, lastHour: segLast, value: cur.value / scale });
+        runs.push({ firstHour: cur.hour, lastHour: segLast, value: cur.value / scale, breakBefore: firstBreakAt(cur.hour) });
       }
     }
   }
@@ -835,10 +839,13 @@ export function buildFuelSeriesChartModel(readView: BoundedReadView, options: Fu
   }));
   let reduced = false;
   let anyLoading = false;
+  let complete = !!options.historyKey;
+  let breakBefore = false;
   const seriesRuns = partDefs.flatMap(def => {
     const sourceMap = options.historyKey ? readView.series(def.measure) : undefined;
     const line = options.historyKey ? sourceMap?.get(options.historyKey) : undefined;
     if (!line) {
+      complete = false;
       if (options.historyKey && !sourceMap) anyLoading = true;
       return [];
     }
@@ -853,15 +860,22 @@ export function buildFuelSeriesChartModel(readView: BoundedReadView, options: Fu
     }
     const runs = clipBySpans(rawRuns, options.historySpans);
     const missing = clipBySpans(rawMissing, options.historySpans);
+    const head = headReading(readView, def.measure, { tag: options.historyKey! }, 0, { denominator: BigInt(scale) });
+    const proof = lineHeadProof(hour, head);
+    const run = runAt(runs, hour);
+    if (!proof || !run || proof.value !== run.value || spanOverlapping(line.missing, hour) || spanOverlapping(line.partial, hour)) complete = false;
+    if (line.segmentStart?.hour === hour || (run?.firstHour === hour && run.breakBefore)) breakBefore = true;
     return runs.length || missing.length ? [{ id: def.id, name: def.name, color: def.color, runs, missing }] : [];
   });
   const built = stackFromRuns(seriesRuns, options.extent[0], Math.min(options.extent[1], hour));
+  const holder = complete && options.historyKey ? countryLineHolder(readView, options.historyKey) : null;
   const clampedReason = options.mode === 'burn' || options.mode === 'gain' || options.mode === 'incoming'
     ? 'Signed amount comes from the read of this hour'
     : undefined;
   const stack = built.stack
     ? {
         ...built.stack,
+        playbackHead: holder && !anyLoading ? { hour, holder, breakBefore } : undefined,
         ...(clampedReason
           ? { bands: built.stack.bands.map(band => ({ ...band, clampedZeroReason: clampedReason })) }
           : {}),
@@ -897,6 +911,7 @@ export function buildFuelSeriesChartModel(readView: BoundedReadView, options: Fu
 export const fuelSeriesChartProjection: TimeChartProjection<FuelSeriesChartOptions> = registerFamilyProjection({
   kind: FUEL_SERIES_CHART_KIND,
   family: 'time-chart',
+  playback: () => true,
   variant: 'stacked-area',
   joinMode: 'step',
   measureTitle: 'Fuel history',
@@ -962,6 +977,7 @@ export interface FuelHistoryRun {
   readonly firstHour: number;
   readonly lastHour: number;
   readonly amountRaw: string | null;
+  readonly startsSegment?: boolean;
   readonly reason: string | null;
 }
 
@@ -984,6 +1000,7 @@ export interface FuelHistoryChartOptions {
   readonly failed?: boolean;
   readonly surface: string;
   readonly unitSuffix?: string;
+  readonly gaps?: readonly ChartGap[];
 }
 
 export function buildFuelHistoryChartModel(hour: number, options: FuelHistoryChartOptions): TimeChartModel {
@@ -1066,7 +1083,13 @@ export function buildFuelHistoryChartModel(hour: number, options: FuelHistoryCha
     exact: bandExact[idx]!,
     ...(bandMissing[idx]!.some(reason => reason !== null) ? { missingReason: bandMissing[idx]! } : {}),
   }));
-  const stack: ChartStackModel | undefined = hasRecordedAny && hours.length && bands.length ? { hours, bands, step: true } : undefined;
+  const endpoints = options.series.map(item => runAt(item.runs, hour));
+  const witnessed = !options.pending && !options.failed && (!options.within || !!runAt(options.within, hour))
+    && !options.gaps?.some(gap => gap.firstHour <= hour && hour <= gap.lastHour)
+    && endpoints.every(run => run?.amountRaw != null);
+  const breakBefore = endpoints.some(run => run?.firstHour === hour && run.startsSegment === true);
+  const stack: ChartStackModel | undefined = hasRecordedAny && hours.length && bands.length
+    ? { hours, bands, step: true, playbackHead: witnessed ? { hour, holder: options.label, breakBefore } : undefined } : undefined;
   const empty = gaps.length > 0
     ? { message: [...new Set(gaps.map(g => g.reason))].join(' · '), kind: 'unavailable' as const }
     : options.pending || options.failed
@@ -1090,6 +1113,7 @@ export function buildFuelHistoryChartModel(hour: number, options: FuelHistoryCha
 export const fuelHistoryChartProjection: TimeChartProjection<FuelHistoryChartOptions> = registerFamilyProjection({
   kind: FUEL_HISTORY_CHART_KIND,
   family: 'time-chart',
+  playback: () => true,
   variant: 'stacked-area',
   joinMode: 'step',
   measureTitle: 'Fuel history',
@@ -1111,6 +1135,6 @@ export const fuelHistoryChartDeclaration: TimeChartWidgetDeclaration<FuelHistory
   projection: fuelHistoryChartProjection,
   projectionOptions(ctx, { extent, surface }) {
     const opts = ctx.options as unknown as FuelHistoryChartOptions;
-    return { ...opts, extent: opts.extent ?? extent, surface };
+    return { ...opts, extent: opts.extent ?? extent, surface, gaps: branchGapsOf(ctx.branch) };
   },
 };

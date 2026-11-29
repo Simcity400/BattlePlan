@@ -12,10 +12,11 @@ import type { ArtResolutions } from '../art/provider.ts';
 import type { IdentityIndex } from '../identity/index.ts';
 import { sceneReadRecorder, type CapturedSceneReads } from '../scene.ts';
 import { timeChartCacheState } from './cacheControl.ts';
+import { spanOverlapping } from './history.ts';
 import { holderRunAt, type HolderRun, type HourRanges } from '../holders.ts';
 import type { TooltipListItem } from '../host/tooltips.ts';
 import { identityName, LOADING_NAME } from '../table/identityCell.ts';
-import type { ChartArtSlot, ChartEndLabel, ChartGap, ChartIdentityRun, ChartMarker, ChartMarkerItem, ChartMissingSpan, ChartSeriesLook, ChartStackBand, ChartStackModel, LineHeadProof } from './model.ts';
+import type { ChartArtSlot, ChartEndLabel, ChartGap, ChartIdentityRun, ChartMarker, ChartMarkerItem, ChartMissingSpan, ChartSeriesLook, ChartStackBand, ChartStackLineWitness, ChartStackModel, LineHeadProof } from './model.ts';
 import type { PowerSpendMarker, PowerSpendMarkersParams, PowerSpendMarkersReply, SeriesRankReply } from '../../generated/dashboard';
 import { formatCompactRational, formatCompactScalar, formatDateOnly, formatRational, formatScalar } from '../valueFormat.ts';
 
@@ -791,8 +792,33 @@ export interface BoundedStackBandInput {
   readonly parts: readonly StackPart[];
   readonly valueScale?: number;
   readonly head?: HeadReading | null;
+  readonly playbackValue?: number;
   readonly endLabel?: ChartEndLabel | null;
   readonly flag?: ChartArtSlot;
+}
+
+export function boundedStackHead(inputs: readonly BoundedStackBandInput[], hour: number, holder: string | null): ChartStackModel['playbackHead'] {
+  if (!holder || !inputs.length) return undefined;
+  const ownership: number[] = [];
+  const lines: ChartStackLineWitness[] = [];
+  for (const band of inputs) {
+    const index = band.parts.findIndex(part => covers(part, hour));
+    ownership.push(index);
+    if (index < 0) continue;
+    const series = band.parts[index]!.series;
+    const headProof = lineHeadProof(hour, band.head);
+    if (!headProof || !series || band.parts.some((part, i) => i !== index && covers(part, hour))
+      || spanOverlapping(series.missing, hour) || spanOverlapping(series.partial, hour)) return undefined;
+    const plotted = band.playbackValue ?? headProof.value;
+    lines.push({
+      series: {
+        id: band.id, key: band.key, name: band.name, color: band.color, role: 'primary', bounded: series,
+        valueScale: band.valueScale, headProof: { hour, value: plotted }, headValue: plotted, headHour: hour, headHolder: holder,
+      },
+      recorded: headProof.value,
+    });
+  }
+  return { hour, holder: JSON.stringify([holder, ownership]), lines };
 }
 
 const covers = (part: StackPart, hour: number) =>

@@ -17,7 +17,7 @@ here before a push for jobs a change touches that compile and test nothing. Exit
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import os
@@ -147,8 +147,10 @@ def load_pipeline(text):
         problems += [] if job.command else ["command"]
         problems += [f"group {job.group!r}"] if job.group not in groups else []
         problems += ["name, used twice"] if job.name in {known.name for known in jobs} else []
-        problems += [f"shards {job.shards!r}, a positive count for a crates job"] if job.shards and (
-            job.kind != "crates" or not isinstance(job.shards, int) or job.shards < 1) else []
+        problems += [f"shards {job.shards!r}, a positive count for a crates or command job"] if "shards" in table and (
+            job.kind == "files" or type(job.shards) is not int or job.shards < 1) else []
+        if job.kind == "command" and bool(job.shards) != ("{shard}" in job.command):
+            problems.append("command, use {shard} with a shard count")
         problems += ["warm, a command for a crates job with shards or a command job"] if job.warm and (
             job.kind == "files" or job.kind == "crates" and not job.shards) else []
         problems += ["manifest or package, one of them and for a command job"] if (job.manifest or job.package) and (
@@ -405,6 +407,7 @@ class Decision:
     crates: list = field(default_factory=list)
     beyond: list = field(default_factory=list)
     dirty: frozenset = frozenset()
+    shard: str = "1/1"
 
 
 def widened(ctx, job):
@@ -624,7 +627,7 @@ class Runner:
     def run(self, decision):
         job, log = decision.job, self.folder / f"{decision.job.name}.log"
         started = time.monotonic()
-        values = dict(self.values, files=decision.arguments, packages=decision.arguments)
+        values = dict(self.values, files=decision.arguments, packages=decision.arguments, shard=decision.shard)
         command = job.command
         report = ROOT / job.report if job.report and not self.local else None
         if job.kind == "files" and decision.whole and job.whole:
@@ -782,12 +785,17 @@ def split_digest(split):
 
 
 def shards(decision, crates, table):
-    """The crate lists a sharded job's runners take, None for an empty one, or [None] for a job
-    that is not sharded; `table` is the text of the measured crate costs."""
-    if not decision.job.shards or not decision.crates:
-        return [None]
+    count = decision.job.shards
+    if not count:
+        return {}
+    if decision.job.kind == "command":
+        return dict.fromkeys(f"{at}/{count}" for at in range(1, count + 1))
+    if not decision.crates:
+        return {}
     weights = load_weights(crates, table)
-    return [shard or None for shard in split_crates(crates, decision.crates, weights, decision.dirty, decision.job.shards)]
+    split = split_crates(crates, decision.crates, weights, decision.dirty, count)
+    digest = split_digest(split)
+    return {f"{at}/{len(split)}/{digest}": names for at, names in enumerate(split, 1) if names}
 
 
 def leg_cache(job):
@@ -810,13 +818,14 @@ def matrix_legs(pipeline, decisions, crates, table):
         if decision.state != "run":
             continue
         split = shards(decision, crates, table)
-        if split == [None]:
+        if not split:
             groups.setdefault(decision.job.group, []).append(decision.job.name)
             continue
-        for at, shard in enumerate(split, 1):
-            if shard:
-                legs.append(dict(group=decision.job.group, name=f"{decision.job.name} {at}/{len(split)}", jobs=decision.job.name,
-                                 shard=f"{at}/{len(split)}/{split_digest(split)}", cache=leg_cache(decision.job), **needs(decision.job.group)))
+        for shard in split:
+            label = shard.rsplit("/", 1)[0] if decision.job.kind == "crates" else shard
+            setup = needs(decision.job.group) if decision.job.kind == "crates" else {f"needs_{decision.job.toolchain}": True}
+            legs.append(dict(group=decision.job.group, name=f"{decision.job.name} {label}", jobs=decision.job.name,
+                             shard=shard, cache=leg_cache(decision.job), **setup))
     return [dict(group=group, name=group, jobs=" ".join(names), shard="", cache=GROUP_CACHE + group, **needs(group))
             for group, names in groups.items()] + legs
 
@@ -826,9 +835,9 @@ def changes(args):
     ctx, _, decisions, base = plan(args.tier, args.base, exact=args.exact_base, everything=args.everything)
     for decision in decisions:
         print(f"  {decision.state:8} {decision.job.name:22} {decision.job.group:8} {decision.detail}")
-    sharded = any(d.state == "run" and d.job.shards for d in decisions)
-    load_weights({}, committed_weights())
-    matrix = matrix_legs(ctx.pipeline, decisions, ctx.crates, committed_weights() if sharded else "")
+    table = committed_weights()
+    load_weights({}, table)
+    matrix = matrix_legs(ctx.pipeline, decisions, ctx.crates, table)
     for leg in matrix:
         print(f"leg {leg['name']}: {leg['jobs']}")
     print(f"legs: {len(matrix) or 'none'}")
@@ -845,25 +854,20 @@ def changes(args):
 
 
 def take_shard(decisions, shard, crates, table):
-    """The decisions with the one planned sharded job cut to runner `at` of `count`'s crates, and
-    the outcomes failing the leg when this runner would split the job otherwise than `changes`,
-    whose split the shard names by digest."""
-    try:
-        at, count, planned = shard.split("/")
-        at, count = int(at), int(count)
-    except ValueError:
-        return decisions, [Outcome(shard, "fail", "a shard is AT/COUNT/DIGEST")]
     sharded = [d for d in decisions if d.state == "run" and d.job.shards]
     if len(sharded) != 1:
         return decisions, [Outcome(shard, "fail", f"shard {shard} names {len(sharded)} sharded jobs to run, not one")]
     decision = sharded[0]
     split = shards(decision, crates, table)
-    if len(split) != count or not 1 <= at <= count or not split[at - 1] or split_digest(split) != planned:
+    if shard not in split:
         return decisions, [Outcome(decision.job.name, "fail", f"planned as shard {shard}, but this runner splits the job "
-                                   f"otherwise ({len(split)}/{split_digest(split)})")]
-    mine = split[at - 1]
-    cut = Decision(decision.job, "run", f"shard {shard}: {len(mine)} of {decision.detail}",
-                   [arg for name in mine for arg in ("-p", name)], crates=mine, beyond=decision.beyond, dirty=decision.dirty)
+                                   f"otherwise ({', '.join(split) or 'no shards'})")]
+    mine = split[shard]
+    if mine is None:
+        cut = replace(decision, shard=shard, detail=f"shard {shard}")
+    else:
+        cut = replace(decision, detail=f"shard {shard}: {len(mine)} of {decision.detail}",
+                      arguments=[arg for name in mine for arg in ("-p", name)], crates=mine)
     return [cut if d is decision else d for d in decisions], []
 
 
@@ -881,7 +885,8 @@ def job_group(args):
     outcomes = unplanned_outcomes(planned, decisions)
     if args.shard:
         decisions, refused = take_shard(decisions, args.shard, ctx.crates, committed_weights())
-        outcomes += refused
+        if refused:
+            return report(outcomes + refused, f"group {args.group} shard {args.shard}")
     runner = Runner(Path(tempfile.mkdtemp(prefix="ci-")), values, ctx.crates)
     outcomes += run_all(runner, [d for d in decisions if d.state == "run"])
     return report(outcomes, f"group {args.group}" + (f" shard {args.shard}" if args.shard else ""))
@@ -1071,13 +1076,19 @@ def write_weights(timings, report, out):
     crates = crates_from_manifests(ROOT)
     measured = measured_costs(Path(timings).read_text(encoding="utf-8"), Path(report).read_text(encoding="utf-8"), crates)
     try:
-        table = json.loads(Path(out).read_text(encoding="utf-8")).get("crates", {})
+        sections = json.loads(Path(out).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        table = {}
-    table = {name: cost for name, cost in table.items() if name in crates}
+        sections = {}
+    table = {name: cost for name, cost in sections.get("crates", {}).items() if name in crates}
     table.update({name: {"build": round(build, 1), "test": round(test, 1)} for name, (build, test) in measured.items()})
-    rows = ",\n".join(f"    {json.dumps(name)}: {json.dumps(table[name], sort_keys=True)}" for name in sorted(table))
-    Path(out).write_text('{\n  "crates": {\n' + rows + "\n  }\n}\n", encoding="utf-8")
+    costs_by_section = {"crates": table}
+    if "browser" in sections:
+        costs_by_section["browser"] = sections["browser"]
+    blocks = []
+    for section, costs in costs_by_section.items():
+        rows = ",\n".join(f"    {json.dumps(name)}: {json.dumps(costs[name], sort_keys=True)}" for name in sorted(costs))
+        blocks.append(f"  {json.dumps(section)}: {{\n{rows}\n  }}")
+    Path(out).write_text("{\n" + ",\n".join(blocks) + "\n}\n", encoding="utf-8")
     print(f"{len(measured)} crates measured, {len(table)} in {out}; {len(crates) - len(table)} take the median")
     return 0
 
