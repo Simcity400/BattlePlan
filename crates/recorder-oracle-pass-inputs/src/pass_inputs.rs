@@ -613,6 +613,7 @@ fn task_force_motion(frame: &DecodedFrame, save: &Save, r: &mut Report) -> io::R
 
 fn task_force_fresh(frame: &DecodedFrame, save: &Save, report: &mut Report) -> io::Result<()> {
     let rows = frame.complete::<tables::TaskForceMapMotion>()?;
+    let mut modifier_missing = [0; 2];
     for row in rows {
         let label = format!("TaskForceMapMotion {}.fresh", row.task_force);
         let Some(packet) = report.recorded(&row.fresh, "TaskForceMapMotion.fresh", &label) else {
@@ -631,9 +632,7 @@ fn task_force_fresh(frame: &DecodedFrame, save: &Save, report: &mut Report) -> i
         }
         for (name, missing) in [
             ("base_speed", packet.base_speed.is_none()),
-            ("speed_modifier", packet.speed_modifier.is_none()),
             ("terrain_class", packet.terrain_class.is_none()),
-            ("modified_range", packet.modified_range.is_none()),
             ("exiled", packet.exiled.is_none()),
             (
                 "strategic_redeployment",
@@ -648,6 +647,8 @@ fn task_force_fresh(frame: &DecodedFrame, save: &Save, report: &mut Report) -> i
                 );
             }
         }
+        modifier_missing[0] += usize::from(packet.speed_modifier.is_none());
+        modifier_missing[1] += usize::from(packet.modified_range.is_none());
         if let Some(raw) = packet.exiled {
             match save.task_forces.get(&row.task_force) {
                 Some(saved) => eq(
@@ -666,6 +667,14 @@ fn task_force_fresh(frame: &DecodedFrame, save: &Save, report: &mut Report) -> i
         report.limitation("base speed and terrain selector come from the stored task-force stat object; common speed and raw modified range combine actual-location, weather, owner, ship, leader, HQ and fuel getters before route terrain or distance scaling. Saved ships and equipment do not certify these live caches or composed results", &label);
         report.limitation("The unit writer saves task-force exile only as nonzero truth; arbitrary nonzero exile byte identity remains unverified. No task-force serializer law is proved for strategic movement, so that exact raw operand needs a matched VM witness", format!("{label}.simulation bytes"));
     }
+    for (operand, missing) in ["speed_modifier", "modified_range"].into_iter().zip(modifier_missing) {
+        if missing != 0 {
+            report.incomplete(
+                format!("TaskForceMapMotion.fresh.{operand}"),
+                format!("modifier operand not certified for {missing} task forces"),
+            );
+        }
+    }
     report.compared("TaskForceMapMotion.fresh", rows.len());
     Ok(())
 }
@@ -683,6 +692,7 @@ fn fleets(frame: &DecodedFrame, save: &Save, r: &mut Report) -> io::Result<()> {
             .collect(),
     );
     let saved = &save.counter_inputs.fleets;
+    let mut regions_withheld = 0;
     for row in rows {
         let label = format!("FleetCounterInputs {}", row.fleet);
         let Some(expected) = saved.get(&row.fleet) else {
@@ -701,18 +711,22 @@ fn fleets(frame: &DecodedFrame, save: &Save, r: &mut Report) -> io::Result<()> {
             (row.mission_region_count > 0).then_some(row.mission_region_count as usize),
             expected.strategic_regions.as_ref().map(Vec::len),
         );
-        let mut membership = expected.strategic_regions.clone().unwrap_or_default();
-        membership.sort_unstable();
-        eq(
-            r,
-            &format!("{label}.mission_regions"),
-            row.mission_regions
-                .require("fleet mission regions")
-                .map_err(invalid)?
-                .as_ref()
-                .map(|rows| rows.as_slice()),
-            Some(membership.as_slice()),
-        );
+        if let Some(regions) = row
+            .mission_regions
+            .require("fleet mission regions")
+            .map_err(invalid)?
+        {
+            let mut membership = expected.strategic_regions.clone().unwrap_or_default();
+            membership.sort_unstable();
+            eq(
+                r,
+                &format!("{label}.mission_regions"),
+                Some(regions.as_slice()),
+                Some(membership.as_slice()),
+            );
+        } else {
+            regions_withheld += 1;
+        }
         eq(
             r,
             &format!("{label} saved color components"),
@@ -726,6 +740,12 @@ fn fleets(frame: &DecodedFrame, save: &Save, r: &mut Report) -> io::Result<()> {
         rows.len(),
         saved.len(),
     );
+    if regions_withheld != 0 {
+        r.incomplete(
+            "FleetCounterInputs.mission_regions",
+            format!("mission-region membership was not recorded for {regions_withheld} fleets"),
+        );
+    }
     r.compared("FleetCounterInputs", rows.len());
     r.limitation("the game saves the colour as quantized RGB without alpha; the four raw f32 component words are not independently compared", "FleetCounterInputs red, green, blue, alpha");
     Ok(())

@@ -17,6 +17,14 @@ pub(super) fn owner(status: usize) -> Result<usize, &'static str> {
         .map(|pointer| pointer as usize)
 }
 unsafe extern "system-unwind" fn tap(registers: &Registers, index: usize) {
+    observe_tap(registers, index, false);
+}
+
+unsafe extern "system-unwind" fn tap_postern(registers: &Registers, index: usize) {
+    observe_tap(registers, index, true);
+}
+
+fn observe_tap(registers: &Registers, index: usize, postern: bool) {
     let _timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let result = (|| -> Result<(), &'static str> {
@@ -68,7 +76,7 @@ unsafe extern "system-unwind" fn tap(registers: &Registers, index: usize) {
                     decision_result(
                         EventFeedSource::DecisionReenabled,
                         definition as usize,
-                        owner(if index == 1 {
+                        owner(if index == 1 && !postern {
                             registers.rbp
                         } else {
                             registers.rsi
@@ -99,7 +107,7 @@ unsafe extern "system-unwind" fn tap(registers: &Registers, index: usize) {
                 feed::decisions::cut(instance);
             }
             let targeted = index >= 10;
-            let status = if matches!(index, 8..=10) {
+            let status = if postern || matches!(index, 8..=10) {
                 registers.rsi
             } else {
                 registers.rbp
@@ -127,11 +135,16 @@ unsafe extern "system-unwind" fn tap(registers: &Registers, index: usize) {
                 }
                 return Ok(());
             }
+            let state_operand = if postern && matches!(index, 13 | 14) {
+                field(&memory, instance, engine_decisions::ctargeted_decision::STATE)?
+            } else {
+                registers.rcx as i32
+            };
             let (source, lifecycle, days) = terminal_operands(
                 &memory,
                 instance,
                 index,
-                registers.rcx as i32,
+                state_operand,
                 registers.rax as i32,
             )?;
             let combined = feed::decisions::write_result(instance, lifecycle, days, source);
@@ -397,9 +410,12 @@ pub(super) unsafe fn hooks(base: usize) -> Result<(Vec<Hook>, Vec<Tap>), String>
     let mut hooks = Vec::new();
     let mut taps = Vec::new();
     for (index, site) in native::LIFECYCLE_TAPS.into_iter().enumerate() {
-        let (at, original) = verify(site)?;
+        let code = engine_sites::code(base, site.rva)
+            .map_err(|cause| hook_failure(site, "sentinel", cause))?;
+        let original = super::hook_original::<16>(code, site)?;
+        let observer = if code.is_alternate() { tap_postern } else { tap };
         taps.push(
-            unsafe { Tap::new(at, tap, index, original) }
+            unsafe { Tap::new(code.address, observer, index, original) }
                 .map_err(|cause| hook_failure(site, "construction", cause))?
                 .named(site.label()),
         );
