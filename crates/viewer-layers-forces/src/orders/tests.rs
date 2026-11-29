@@ -623,20 +623,21 @@ fn the_live_map_advances_with_orders_owed_and_keeps_the_installed_plan_hour() {
     side.anchor(0, false, 1.0, true);
     side.catch_up(0).unwrap();
     side.anchor(0, true, 1.0, false);
-    entry.playhead().wait_newest(4).unwrap();
-    let frame = side.frame_waiting(4).unwrap();
-    assert_eq!((frame.applied, frame.drawn, frame.layers[0].shown), (Some(4), Some(4), None));
+    let play_to = |side: &mut MapSide, hour| {
+        recorded::frames_at(side, hour, "the playing map", |side, frame| frame.applied == Some(hour) && !side.composing());
+        let frame = side.last_frame();
+        (frame.drawn, frame.oldest, frame.layers[0].shown)
+    };
+    assert_eq!(play_to(&mut side, 4), (Some(4), Some(4), None));
 
     let orders = side.layers_mut()[0].any().downcast_ref::<Orders>().unwrap();
     orders.set_vision(Choice::default(), Arc::new(Vision::sharing(3, [])));
     side.catch_up(4).unwrap();
     assert_eq!(side.layers_mut()[0].published(), Published::Current);
     plans.set(false);
-    entry.playhead().wait_newest(8).unwrap();
-    let frame = side.frame_waiting(8);
+    let shown = play_to(&mut side, 8);
     plans.set(true);
-    let frame = frame.unwrap();
-    assert_eq!((frame.drawn, frame.oldest, frame.layers[0].shown), (Some(8), Some(4), Some(4)));
+    assert_eq!(shown, (Some(8), Some(4), Some(4)));
 }
 
 #[test]
