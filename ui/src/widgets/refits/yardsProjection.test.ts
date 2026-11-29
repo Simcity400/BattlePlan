@@ -102,6 +102,18 @@ const repairs = (extra: Partial<NavalRepairsReply> = {}): NavalRepairsReply => (
   usedDockyards: 0, repairLimit: 29, queuedShips: 1, censusComplete: true, warnings: [], ...extra,
 });
 
+test('repair playback matches ports by province and preserves each port’s queue order', () => {
+  const [first, second] = repairs().ports;
+  const port = { ...first!, queue: [ship('90'), ship('91')] };
+  const proof = (ports: NavalRepairsReply['ports']) => dockyardsProjection.project(createBoundedReadView({
+    hour: 48, panels: new Map([['main', repairs({ ports })]]),
+  }), { playBars: true, playFills: true }).fillPlayback;
+  const start = proof([port, second!]);
+  assert.ok(start);
+  assert.deepEqual(proof([{ ...second!, priority: 3 }, { ...port, priority: 1 }]), start);
+  assert.notDeepEqual(proof([{ ...port, queue: [...port.queue].reverse() }, second!]), start);
+});
+
 test('a port shows its priority and dockyards, its queued ships their strength, and the title the product’s totals', () => {
   const model = project(dockyardsProjection, repairs());
   const [brest, unnamed] = model.rows;

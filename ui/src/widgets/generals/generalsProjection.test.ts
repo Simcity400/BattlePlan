@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createBoundedReadView } from '../../families/boundedView.ts';
 import { artHandleKey, readyArt } from '../../families/art/types.ts';
+import type { DeclaredTableContext } from '../../families/table/declaration.ts';
 import type { ArtHandle, IdentityResult } from '../../families/plan.ts';
 import { cellBarFraction, resolveTableRows } from '../../families/table/model.ts';
 import { TABLE_SETTINGS_KEY, tableDefaults } from '../../families/table/settings.ts';
@@ -9,7 +10,6 @@ import type { LeaderRow, UnitLeadersReply } from '../../generated/dashboard';
 import { liveKey } from '../../charts/live.ts';
 import { catalogueEntries, widgetGroups } from '../../dashboard/widgetCategories.ts';
 import { followedTitle, resolveOptions } from '../../dashboard/options.ts';
-import type { FamilyPlanContext } from '../../families/plan.ts';
 import '../definitions.ts';
 import { familyViewOptionFields, presetWidget, type PresetWidget, resolveWidgetActiveView, resolveWidgetViewSwitch, widgetOptionFields } from '../manifest.ts';
 import { COLUMNS, definition, TABLE_BASE } from './definition.ts';
@@ -88,9 +88,10 @@ test('the header toggle is the manifest view switch, Generals | Admirals, and th
       branch: { id: '1' },
       countries: { filter: { passing: null, unrecorded: [], bounds: [] } },
       track: { source: { id: 's', revision: '1' }, axisOffset: 0 },
-    } as unknown as FamilyPlanContext<unknown>;
+      settings: tableDefaults(COLUMNS, TABLE_BASE),
+    } as unknown as DeclaredTableContext;
     const read = generalsDeclaration.sources(ctx, undefined as never).entries[0]!.read as unknown as { readonly params: { readonly leaders: string } };
-    return [shown, read.params.leaders, generalsDeclaration.projectionOptions(ctx as never).kind];
+    return [shown, read.params.leaders, generalsDeclaration.projectionOptions(ctx).kind];
   };
   assert.deepEqual(asked({}), ['land', 'land', 'land']);
   assert.deepEqual(asked({ leaders: 'navy' }), ['navy', 'navy', 'navy']);
