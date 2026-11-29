@@ -54,11 +54,11 @@ fn world() -> Vec<Vec<RaidAirScoreRow>> {
         .collect()
 }
 
-struct Held(Vec<Vec<RaidAirScoreRow>>);
+struct ExactRows;
 
-impl RegionRows for Held {
-    fn rows(&self, day: usize, region: u32, out: &mut Vec<RaidAirScoreRow>) {
-        out.extend(self.0[day].iter().filter(|row| row.region == region).cloned());
+impl RegionRows for ExactRows {
+    fn rows(&self, _: usize, _: u32, _: bool, _: &mut Vec<ScoreReading>) {
+        panic!("exact days already carry their score rows");
     }
 }
 
@@ -69,7 +69,8 @@ fn reads(world: &[Vec<RaidAirScoreRow>], last: i32) -> Vec<Option<DayRead>> {
         .enumerate()
         .map(|(day, rows)| {
             let hour = (day as i32 * DAY + DAY - 1).min(last);
-            Some(DayRead { hour, witnesses: rows.iter().map(|row| (row.country, row.region, row.friendly, row.enemy)).collect(), complete: true, links: Some(Arc::clone(&links)) })
+            let sample = ScoreSample::Exact(rows.iter().map(score_reading).collect());
+            Some(DayRead { hour, sample, complete: true, links: Some(Arc::clone(&links)) })
         })
         .collect()
 }
@@ -94,7 +95,7 @@ fn the_automatic_set_is_the_regions_most_active_at_the_asked_hour_not_over_the_w
     let world = world();
     let index = index();
     let holders = holders();
-    let held = Held(world.clone());
+    let held = ExactRows;
     let cancelled = AtomicBool::new(false);
     let at = |through: usize, read: i32, last: i32, complete: bool, theatres: Option<&[Option<Result<HashSet<u32>, ()>>]>| {
         let mut days = reads(&world[..=through], read);
@@ -123,7 +124,7 @@ fn a_regions_days_are_the_moments_composition_at_each_days_end() {
     let world = world();
     let index = index();
     let holders = holders();
-    let held = Held(world.clone());
+    let held = ExactRows;
     let mut days = reads(&world, LAST);
     days[5] = None;
     let cancelled = AtomicBool::new(false);
@@ -150,7 +151,7 @@ fn a_viewpoints_days_carry_its_scores_and_a_filter_keeps_its_sides() {
     let world = world();
     let index = index();
     let holders = holders();
-    let held = Held(world.clone());
+    let held = ExactRows;
     let days = reads(&world, LAST);
     let cancelled = AtomicBool::new(false);
     let country = params(AirMode::Viewpoint, Some("GER"), true, None);
@@ -192,7 +193,7 @@ fn a_viewpoints_days_carry_its_scores_and_a_filter_keeps_its_sides() {
 fn tile_viewpoint_clears_when_a_later_recorded_roster_shows_the_side_absent() {
     let world = world();
     let holders = holders();
-    let held = Held(world.clone());
+    let held = ExactRows;
     let days = reads(&world, LAST);
     let cancelled = AtomicBool::new(false);
     let dissolved = Groups {
@@ -287,7 +288,7 @@ fn acceptance_cases_2_3_4_8_12_cell_colours_names_and_legend_never_leak_future_o
     world[1] = vec![score(3, 5, 100, 0), score(1, 99, 500, 0)];
     world[3] = vec![score(3, 5, 100, 0), score(4, 5, 80, 0)];
     world[5] = vec![score(3, 5, 100, 0), score(4, 5, 80, 0)];
-    let held = Held(world.clone());
+    let held = ExactRows;
     let mut resolver = MockResolver {
         countries: HashMap::from([
             (("GER".into(), 0), (Some("German Reich".into()), Some([90, 90, 90]))),
@@ -352,7 +353,7 @@ fn acceptance_case_8_two_founding_hours_of_same_tag_keep_distinct_colours() {
     );
     let mut world = vec![Vec::new(); 4];
     world[3] = vec![score(2, 5, 100, 0), score(3, 5, 80, 0)];
-    let held = Held(world.clone());
+    let held = ExactRows;
     let days = reads(&world, 95);
     let mut resolver = MockResolver {
         countries: HashMap::from([
@@ -381,6 +382,50 @@ fn a_known_side_beside_an_unknown_one_is_not_a_leader() {
     let big = 1u64 << 53;
     let close = AirDaySides::new(vec![AirDayPart { side: 0, tag: "GER".into(), friendly: (big + 1).to_string() }, AirDayPart { side: 1, tag: "ENG".into(), friendly: big.to_string() }], vec![], vec![], vec![], false);
     assert_eq!(close.lead, AirLead::Leading { side: 0, share_bp: 5000 }, "one point ahead at 2^53 leads, compared in exact integers");
+}
+
+#[test]
+fn complete_daily_coverage_asks_only_for_scoring_rows_unless_raw_ids_alias() {
+    use std::cell::RefCell;
+
+    struct SummaryRows<'a> {
+        rows: &'a [Vec<RaidAirScoreRow>],
+        scan: RefCell<Vec<bool>>,
+    }
+
+    impl RegionRows for SummaryRows<'_> {
+        fn rows(&self, day: usize, region: u32, omit_neutral: bool, out: &mut Vec<ScoreReading>) {
+            self.scan.borrow_mut().push(omit_neutral);
+            out.extend(self.rows[day].iter().filter(|row| row.region == region && (!omit_neutral || row.friendly != 0 || row.enemy != 0)).map(score_reading));
+        }
+    }
+
+    let index = index();
+    let holders = holders();
+    let params = AirTimelineParams { last_hour: 47, ..params(AirMode::Sides, None, false, None) };
+    let cancelled = AtomicBool::new(false);
+    for (alias, complete, unresolved) in [(false, true, false), (true, true, false), (false, false, false), (false, true, true)] {
+        let mut links: Vec<_> = TAGS.iter().map(|(_, id)| CountryLinkRow { id: *id, canonical_slot: *id }).collect();
+        if alias {
+            links.push(CountryLinkRow { id: 20, canonical_slot: 3 });
+        }
+        let links = Arc::new(links);
+        let mut rows = vec![score(3, 2, 30, 4), score(if alias { 20 } else { 2 }, 2, 0, 0), score(1, 9, 0, 0)];
+        if unresolved {
+            rows.push(score(21, 9, 0, 0));
+        }
+        let mut next = rows.clone();
+        next.push(score(3, 9, -1, 0));
+        let rows = [rows, next];
+        let region_rows = SummaryRows { rows: &rows, scan: RefCell::new(Vec::new()) };
+        let make = |day, sample| Some(DayRead { hour: day * DAY + 23, sample, complete, links: Some(Arc::clone(&links)) });
+        let exact = [0, 1].map(|day| make(day, ScoreSample::Exact(rows[day as usize].iter().map(score_reading).collect())));
+        let summary = [0, 1].map(|day| make(day, ScoreSample::Summary(rows[day as usize].iter().map(score_reading).map(ScoreWitness::of).collect())));
+        let show = |days| Days { index: &index, holders: &holders, days, rows: &region_rows, params: &params, theatres: None }
+            .shown(&[2], &index, &cancelled).unwrap().cells;
+        assert_eq!(show(&summary), show(&exact));
+        assert_eq!(*region_rows.scan.borrow(), [!alias && complete && !unresolved, false]);
+    }
 }
 
 fn empty_history(day: usize) -> AirHistory {
