@@ -31,6 +31,7 @@ import type {
   SourcePlan,
 } from '../contract.ts';
 import type { IdentitySnapshot } from '../identity/types.ts';
+import type { IdentitySnapshots } from './identitySnapshots.ts';
 import type { PagedRows } from '../table/rowSource.ts';
 import { MEDIA_ROW_HEIGHT, ROW_HEIGHT, type TableDensity } from '../table/settings.ts';
 import {
@@ -252,6 +253,7 @@ export interface FamilyHostComponentProps<TModel = unknown, TOptions = unknown, 
   readonly pin: number | null;
   readonly bounds?: readonly [number, number] | null;
   readonly identitySnapshot?: IdentitySnapshot | null;
+  readonly identity?: IdentitySnapshots;
   readonly onIdentityDemands?: (demands: readonly (readonly [EntityKind, string, number])[]) => void;
   readonly onArtDemands?: (demands: readonly FamilyArtDemand[]) => void;
   readonly onViewportChange?: (viewport: FamilyViewportChange) => void;
@@ -323,6 +325,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
   pin,
   bounds = null,
   identitySnapshot = null,
+  identity,
   onIdentityDemands,
   onArtDemands,
   onViewportChange,
@@ -438,7 +441,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
   const lastExtentRef = useRef({ width: -1, height: -1 });
   const lastRawMetaRef = useRef<{ mode: string; reason: string | null; failureOrigin: FailureOrigin; raw: unknown } | null>(null);
   const lastPhasesRef = useRef<unknown>(null);
-  const lastIdentityDemandsRef = useRef<unknown>(null);
+  const lastIdentityDemandsRef = useRef<{ readonly demands: unknown; readonly report: typeof onIdentityDemands } | null>(null);
   const lastArtDemandsRef = useRef<unknown>(null);
   const lastTableRef = useRef<unknown>(null);
   const lastRowCountRef = useRef(-1);
@@ -565,6 +568,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
 
   const tiledBySource = useMemo(() => (tiledSeries ? serializeTiledBySource(tiledSeries) : undefined), [tiledSeries]);
   const latest = {
+    owner: resolvedOwner,
     adapter,
     settings,
     onWindowChange,
@@ -1286,8 +1290,10 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
       updateMeta(shown?.waiting ? 'waiting' : shown?.mode ?? 'reading', shown?.reason ?? null, shown?.failureOrigin ?? 'local', rawMeta);
 
       const idDemands = fields?.identityDemands as readonly (readonly [EntityKind, string, number])[] | undefined;
-      if (idDemands && idDemands !== lastIdentityDemandsRef.current && cur.onIdentityDemands) {
-        lastIdentityDemandsRef.current = idDemands;
+      const lastDemands = lastIdentityDemandsRef.current;
+      if (idDemands && cur.onIdentityDemands && shown?.installedOwner === cur.owner && shown.installedBinding === shown.binding
+        && (idDemands !== lastDemands?.demands || cur.onIdentityDemands !== lastDemands.report)) {
+        lastIdentityDemandsRef.current = { demands: idDemands, report: cur.onIdentityDemands };
         cur.onIdentityDemands(idDemands);
       }
       const artDemands = fields?.artDemands as readonly FamilyArtDemand[] | undefined;
@@ -1773,8 +1779,17 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
 
   useLayoutEffect(() => {
     if (!pipeline || pipe === null) return;
-    pipeline.supply(pipe, { identity: identitySnapshot });
-  }, [pipeline, pipe, identitySnapshot]);
+    let supplied: IdentitySnapshot | null | undefined;
+    const supplyIdentity = () => {
+      const next = identity ? identity.read() : identitySnapshot;
+      if (next === supplied) return;
+      supplied = next;
+      pipeline.supply(pipe, { identity: next });
+    };
+    const unsubscribe = identity?.subscribe(supplyIdentity);
+    supplyIdentity();
+    return unsubscribe;
+  }, [pipeline, pipe, identity, identitySnapshot]);
 
   useLayoutEffect(() => laneArt?.subscribe(supplyArt), [laneArt, supplyArt]);
 

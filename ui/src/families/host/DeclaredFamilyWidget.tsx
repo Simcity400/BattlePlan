@@ -413,7 +413,7 @@ export default function DeclaredFamilyWidget<
       offset={plan.offset}
       pin={plan.pin}
       bounds={plan.bounds}
-      identitySnapshot={plan.identitySnapshot}
+      identity={plan.identity}
       onIdentityDemands={plan.onIdentityDemands}
       onArtDemands={laneArt.onArtDemands}
       onViewportChange={handleViewportChange}

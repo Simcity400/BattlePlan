@@ -14,6 +14,12 @@ test('shared family host handles F1 campaign switch pin clear, F2 leave-then-dea
       const mounted = await act<{ pipeId: number }>('mountPrimary()');
       assert.ok(mounted.pipeId > 0);
 
+      await t.test('identity demands reach a new reporter only for the current owner and binding', async () => {
+        assert.deepEqual(await act('testIdentityDemandBinding()'), {
+          originalCalls: 1, mismatchedOwner: 0, staleBinding: 0, currentBinding: 1, duplicate: 0,
+        });
+      });
+
       const f1 = await act<{ pinnedBefore: string | null; cleared: boolean }>('testF1PinClearsOnCampaignSwitch()');
       assert.equal(f1.pinnedBefore, 'Germany', 'F1: tooltip was pinned before campaign switch');
       assert.equal(f1.cleared, true, 'F1: switching campaign clears pinned tooltip even when host stays mounted');
@@ -224,9 +230,27 @@ test('shared family host handles F1 campaign switch pin clear, F2 leave-then-dea
     assert.deepEqual([corrected.binds, corrected.generationKept], [0, true], `a row window corrected by ${corrected.rounds} installed pictures is supplied, not bound (${corrected.binds} binds)`);
     assert.deepEqual(corrected.windows, [10, 20, 30, 40, 50].map(first => ({ first, count: 4 })), 'each corrected window reaches the lane');
 
-    const span = await act<{ hoursAdvanced: number; answers: number; binds: number; mode: string }>('testSpanEndOnly()');
+    const span = await act<{
+      hoursAdvanced: number; answers: number; binds: number; mode: string;
+      identitySupplied: boolean; demandAnswered: boolean; identityCommits: number;
+      carriedIdentityDemand: boolean; newDemandAnswered: boolean;
+      subjectReady: boolean; subjectUpdates: number;
+    }>('testSpanEndOnly()');
+    assert.equal(span.identitySupplied, true, 'an identity reply reaches the mounted widget lane');
+    assert.equal(span.demandAnswered, true, 'a new identity demand from the lane is answered');
+    assert.equal(span.identityCommits, 0, 'lane-only identity demands and replies do not commit the widget');
+    assert.equal(span.subjectReady, true, 'the header shows its own recorded identity');
+    assert.equal(span.subjectUpdates, 0, 'unrelated flags and names do not commit a settled header');
+    assert.equal(span.carriedIdentityDemand, false, 'switching recordings does not carry the previous lane’s identity demand');
+    assert.equal(span.newDemandAnswered, true, 'the new recording answers a demand from its own lane');
     assert.ok(span.hoursAdvanced > 0 && span.answers >= 5, `playing a followed span read brings new answers (${span.answers} over ${span.hoursAdvanced} hours; ${span.mode})`);
     assert.equal(span.binds, 0, `${span.answers} new answers that only extend the span's end bind nothing (${span.binds} binds)`);
+
+    await t.test('a paused content revision reissues the held identity demand with the same picture', async () => {
+      assert.deepEqual(await act('testPausedIdentityContentRevision()'), {
+        oldRequestAborted: true, demandReissued: true, pictureHeld: true, clockHeld: true, nameResolved: true,
+      });
+    });
 
     const tuple = await act<{
       blockedMeasured: boolean;
