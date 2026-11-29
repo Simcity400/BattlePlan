@@ -22,6 +22,7 @@ export interface ShapeReading {
   readonly missing?: true;
   readonly oppositeTint?: true;
   readonly narrowNet?: true;
+  readonly singleRateSide?: boolean;
 }
 
 export const shapeMotionProjection = registerFamilyProjection<TableProjection<{ shape?: TableShapeCase; cold?: boolean }>>({
@@ -46,7 +47,8 @@ export const shapeMotionProjection = registerFamilyProjection<TableProjection<{ 
           : value('net', 100, reading?.narrowNet ? 100 : 200), format: { decimals: 0, signed: true } },
         split: { value: value('split', 44, 44), pair: [value('split', 11, 33), value('split', 33, 11)],
           splitBar: [{ fraction: index === 0 ? split : .5, fill: '#5b56de' }, { fraction: index === 0 ? 1 - split : .5, fill: '#ea4c36' }] },
-        rate: { value: index === 0 ? value('rate', 1, 3) : knownValue(2), secondaryValue: index === 0 ? value('rate', 3, 1) : knownValue(2) },
+        rate: { value: index === 0 ? reading?.singleRateSide ? knownValue(4) : value('rate', 1, 3) : knownValue(2),
+          secondaryValue: index === 0 ? reading?.singleRateSide ? knownValue(0) : value('rate', 3, 1) : knownValue(2) },
         share: { value: share, bar: { fraction: share }, format: 'share' },
         tint: { value: index === 0 ? value('tint', 20, reading?.oppositeTint ? -60 : 60) : knownValue(100) },
       };

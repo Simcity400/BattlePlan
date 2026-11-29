@@ -192,13 +192,20 @@ export const generalsProjection: TableProjection<GeneralsOptions> = declareTable
         : { rows, empty: 'No leaders for these countries at this time.', emptyKind: 'empty', warnings: reply.warnings };
     }
     const count = new Set(withheld.map(row => row.reference)).size;
+    const holders = new Map<string, string>();
+    let until = nextChangeAfter(options.filter.bounds, hour);
+    if (!state) for (const owner of owners.keys()) {
+      const identity = readView.who('country', owner, hour);
+      if (identity.countryHolderKey !== undefined) holders.set(owner, identity.countryHolderKey);
+      until = Math.min(until, identity.nextChangeAt);
+    }
     return {
       rows,
-      ...(!state && shown.every(leader => leader.role.owner !== null) ? {
+      ...(!state && shown.every(leader => leader.role.owner !== null && holders.has(leader.role.owner)) ? {
         fillPlayback: {
           ...behindBarPlayback(options.playBars ? BAR_COLUMNS : [], [Object.fromEntries(shown.map(leader => [
-            leader.key, [leader.role, leader.row.name, owners.get(leader.role.owner!)?.value],
-          ]))], nextChangeAfter(options.filter.bounds, hour)),
+            leader.key, [leader.role, leader.row.name, holders.get(leader.role.owner!), owners.get(leader.role.owner!)?.value],
+          ]))], until),
           shapeColumns: [WIN_RATE!.key],
         },
       } : {}),

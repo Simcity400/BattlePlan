@@ -606,8 +606,9 @@ test('1,500 countries project, sort, audit identically, and paint only visible r
   const start = tableAt(200, 20, 60, 100), end = tableAt(201, 80, 80, 110);
   const measure = ctx as unknown as OffscreenCanvasRenderingContext2D;
   let rowReads = 0;
-  const layoutOf = (model: TableModel, viewport = binding) => {
-    const layout = tableLane.layout(model, viewport, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 });
+  const layoutOf = (model: TableModel, viewport = binding, previousLayout?: ReturnType<typeof tableLane.layout>) => {
+    const layout = tableLane.layout(model, viewport, surface, TEST_THEME, measure, model.hour, { previous: null, previousLayout, now: 0, speed: 0 });
+    if (layout.shape === previousLayout?.shape) return layout;
     const flatRows = new Proxy(layout.shape.flatRows, {
       get(rows, key, receiver) {
         if (typeof key === 'string' && /^\d+$/.test(key)) rowReads++;
@@ -632,15 +633,16 @@ test('1,500 countries project, sort, audit identically, and paint only visible r
     assert.equal(playbackFills.columns.get('amount')?.size, 4, 'only visible behind-number extents were resolved');
     assert.deepEqual(tableLane.paint(measure, moving), { drew: true, next: false });
   }
-  assert.ok(rowReads <= 70, `fractional reads are bounded by the visible rows, read ${rowReads}`);
-  assert.ok(endpointReads[0]! > 0, 'the first frame resolves the visible endpoints');
+  const firstReads = endpointReads[0]!;
+  assert.ok(firstReads >= tags.length * 2 && firstReads <= tags.length * 4 + 16, 'the first frame proves the two readings and resolves the visible endpoints');
+  assert.ok(rowReads - firstReads <= 70, `fractional painting is bounded by the visible rows, read ${rowReads - firstReads}`);
   assert.deepEqual(endpointReads.slice(1), [0, 0], 'repeated frames reuse the endpoint widths');
   assert.equal(counts().fillTextCalls, 24, 'four recorded figures per fractional viewport and column');
   const scrolled = { ...binding, scrollTop: 1000 * ROW_HEIGHT.normal };
-  const scrolledFrom = layoutOf(start, scrolled), scrolledTo = layoutOf(end, scrolled);
+  const scrolledFrom = layoutOf(start, scrolled, startLayout), scrolledTo = layoutOf(end, scrolled, endLayout);
   const beforeScroll = rowReads;
   assert.ok(tableLane.playback!.frame({ ...frame, binding: scrolled, layout: scrolledFrom }, end, .5, () => scrolledTo, true));
-  assert.equal(rowReads - beforeScroll, endpointReads[0], 'scrolling resolves only the new visible endpoints');
+  assert.equal(rowReads - beforeScroll, 16, 'scrolling reuses the proofs and resolves only the new visible endpoints');
   const unknown = tableAt(201, 80, 80, null);
   const held = tableLane.playback!.frame(frame, unknown, .5, () => layoutOf(unknown), true);
   assert.ok(held, 'the track can still move');
@@ -714,6 +716,24 @@ test('behind-bar motion cuts when an equal-count icon replacement changes the pa
   const { playbackFills } = mixed as typeof frame & { playbackFills: TablePlaybackFills };
   assert.deepEqual([...playbackFills.columns.keys()], ['score']);
   assert.deepEqual([...playbackFills.shapes!.keys()], ['net']);
+
+  let rowProofs = 0;
+  const countProof = (model: TableModel): TableModel => ({
+    ...model,
+    rows: model.rows.map(row => ({ ...row, cells: { ...row.cells, rate: new Proxy(row.cells.rate!, {
+      ownKeys(cell) {
+        rowProofs++;
+        return Reflect.ownKeys(cell);
+      },
+    }) } })),
+  });
+  const cold = frameOf(countProof(shaped(start)));
+  const successor = frameOf(countProof(withUnread));
+  assert.equal(rowProofs, 0, 'laying out recorded pictures does not enumerate the cells for row proof');
+  for (const fraction of [.25, .5]) {
+    assert.ok(tableLane.playback!.frame(cold, successor.model, fraction, () => successor.layout, true));
+    assert.equal(rowProofs, 4, 'each endpoint proves its two rows only once');
+  }
 });
 
 test('occupied-states projection names countries at the hour, filter ranges, unrecorded membership, and live tooltip details', () => {

@@ -119,7 +119,7 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
   const tableReadings = () => {
     if (table?.shape) {
       lane.receive('panels', datedPanel(1, 100, {}, seek, 9));
-      lane.receive('panels', datedPanel(1, 101, { end: true }, seek, 9));
+      lane.receive('panels', datedPanel(1, 101, { end: true, singleRateSide: table.shape === 'rate' }, seek, 9));
       return;
     }
     if (table?.behind) {
