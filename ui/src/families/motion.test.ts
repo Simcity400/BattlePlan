@@ -82,6 +82,10 @@ import { TABLE_BASE as EXILE_BASE } from '../widgets/governments-in-exile/defini
 import { OCCUPIED_COLUMNS, occupiedStatesProjection } from '../widgets/occupied-states/occupiedProjection.ts';
 import { TABLE_BASE as OCCUPIED_BASE } from '../widgets/occupied-states/definition.ts';
 import { refitsProjection } from '../widgets/refits/refitsProjection.ts';
+import { electionsProjection } from '../widgets/next-elections/electionsProjection.ts';
+import { rosterProjection } from '../widgets/operatives-roster/rosterProjection.ts';
+import { factionGoalsProjection } from '../widgets/faction-goals/factionGoalsProjection.ts';
+import { trainingQueueProjection } from '../widgets/training-queue/trainingQueueProjection.ts';
 import { tableLane, type FamilyTableBinding } from './table/laneView.ts';
 import type { TablePlaybackFills } from './table/cellPainters.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
@@ -5489,6 +5493,64 @@ it('War contribution moves the recorded shares in their panes and holds the side
   assert.ok(motion);
   assert.deepEqual([...motion.get('participation')!.keys()].sort(), ['viewpoint:FRA', 'viewpoint:GER']);
   assert.equal(readTableMotion(from, at(101, [25, 75], true), 'participation'), false);
+});
+
+it('Next elections, Operatives roster, Faction goals and Training queue move their recorded progress tracks', () => {
+  const moved = (frame: ReturnType<typeof tableMotionFrame>, column: string, key: string) => {
+    assert.ok(frame, `${column} ${key}`);
+    const fill = (frame as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.columns.get(column)?.get(key);
+    assert.ok(fill && fill[0] < fill[1], `${column} ${key} grows toward its next recorded width`);
+  };
+  for (const projection of [electionsProjection, rosterProjection, factionGoalsProjection, trainingQueueProjection]) {
+    assert.equal(projection.playback?.({}), true, projection.kind);
+  }
+
+  const DAY = 24;
+  const elections = (hour: number, next = 1010 * DAY) => electionsProjection.project(createBoundedReadView({ hour, identity: datedIdentity({ GER: [{ from: 0, name: 'Germany' }] }), panels: new Map([['main', {
+    branchId: '1', recorded: true, unknown: 0, refused: null, warnings: [],
+    rows: [{ key: 'GER', tag: 'GER', interval: 48, next, last: 990 * DAY }],
+  }]]) }), {});
+  const term = elections(1000 * DAY);
+  moved(tableMotionFrame(term, elections(1001 * DAY), 'country'), 'term', 'GER');
+  assert.equal(tableMotionFrame(term, elections(1001 * DAY, 1020 * DAY), 'country'), null, 'a rescheduled election cuts');
+
+  const operative = (ratio: number | null, skill = 2) => ({
+    id: '7', roster: 'GER', owner: { id: 1, tag: 'GER' }, name: 'Invented operative', unnamed: false, nameMissing: null, portrait: null, portraitMissing: 'No portrait',
+    skill, experienceRaw: '0', experienceText: null, experienceRatio: ratio, experienceMissing: ratio === null ? 'Experience was not read' : null, experienceAtCap: false,
+    assignment: 3, assignmentName: null, assignmentDuration: null, assignmentProgress: null, assignmentMissing: 'Mission not recorded', assignmentIcon: null, assignmentIconMissing: null,
+    target: null, captured: false, capturer: null, capturedHour: null, traitsMissing: null, traits: [],
+  });
+  const roster = (hour: number, ...operatives: ReturnType<typeof operative>[]) => rosterProjection.project(createBoundedReadView({ hour, panels: new Map([['main', {
+    artwork: [], operatives, unheld: [], agencyFeature: true, readHour: hour, missing: null, warnings: [],
+  }]]) }), {});
+  const before = roster(100, operative(.2));
+  moved(tableMotionFrame(before, roster(101, operative(.3)), 'operative'), 'progress', JSON.stringify(['GER', '7']));
+  assert.equal(tableMotionFrame(before, roster(101, operative(.05, 3)), 'operative'), null, 'a skill level gained cuts instead of sliding back');
+  const unread = tableMotionFrame(before, roster(101, operative(null)), 'operative');
+  assert.ok(!unread || !(unread as typeof unread & { playbackFills: TablePlaybackFills }).playbackFills.columns.get('progress')?.size, 'an unread progress holds');
+
+  const goals = (hour: number, progress: number) => factionGoalsProjection.project(createBoundedReadView({ hour,
+    panels: new Map([['main', {
+      faction: '9', goalReason: null, membershipMissing: null, warnings: [],
+      definitions: [{ token: 'conquest', name: 'Conquest and Domination', description: null, icon: null, category: null, categoryName: null, bands: [], reason: null }],
+      goals: [{ key: 'goal:0', definition: 0, state: 'inProgress', ordinal: 0, unrecognisedStatus: null }],
+    }]]),
+    live: new Map([['main', valuesOf(new Map([[liveKey('goal:0', 'progress'), progress]]), 'Not in the answer')]]) }), {});
+  moved(tableMotionFrame(goals(100, 40_000), goals(101, 45_000), 'goal'), 'progress', 'goal:0');
+
+  const queue = (hour: number, training: string, maxTraining = '100000') => trainingQueueProjection.project(createBoundedReadView({ hour, panels: new Map([['main', {
+    tag: 'GER', readHour: hour, missing: null, inTraining: 1, warnings: [],
+    orders: [{
+      order: '1', ordinal: 0, template: '5', templateName: 'Infantry 1940 A', templateMissing: null, icon: null, iconMissing: 'Template icon not recorded',
+      amount: 1, priority: 1, priorityName: null, priorityMissing: null, location: 9, locationName: null, locationMissing: null,
+      closed: false, exile: null, manpower: 10, manpowerNeeded: 10,
+      divisions: [{ line: '197', ordinal: 0, name: '197. Infanterie-Division', nameMissing: null, trainingRaw: training, maxTrainingRaw: maxTraining,
+        manpower: 10, manpowerNeeded: 10, manpowerMissing: null, maxManpower: 10, contributors: [], equipment: [], need: [], needMissing: null,
+        comparisonMissing: null, equipmentFillRaw: '50000', halted: false }],
+    }],
+  }]]) }), {});
+  moved(tableMotionFrame(queue(100, '20000'), queue(101, '30000'), 'division', { 'order:1': true }), 'training', 'line:197');
+  assert.equal(tableMotionFrame(queue(100, '20000'), queue(101, '30000', '200000'), 'division', { 'order:1': true }), null, 'a changed training maximum cuts');
 });
 
 it('Equipment stockpile slides complete variant ranks and keeps collapsed type membership', () => {
