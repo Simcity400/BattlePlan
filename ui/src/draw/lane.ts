@@ -387,6 +387,16 @@ const stopOf = (picture: Picture<Value>): string | null => {
   return value.kind === 'panel' ? value.stopped ?? null : null;
 };
 
+const evidenceText = new TextEncoder();
+
+export function readingEvidence(value: Value, product: string | undefined): Uint8Array | undefined {
+  if (value.kind === 'answer') return value.body;
+  if (value.kind !== 'panel' || value.refused !== null || value.stopped !== undefined) return undefined;
+  if (product !== 'series-rank') return value.bytes ?? undefined;
+  const from = (value.data as { readonly from?: unknown } | null | undefined)?.from;
+  return typeof from === 'number' && Number.isFinite(from) ? evidenceText.encode(`from:${from}`) : undefined;
+}
+
 const isRecordedReading = (picture: Picture<Value>) => stopOf(picture) === null && refusalOf(picture) === null;
 const isPlaybackReading = (picture: Picture<Value>) => !picture.carried && isRecordedReading(picture);
 
@@ -532,7 +542,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     }
     if (frame.measure) this.host.scrubbed?.(frame, samples);
   }
-  readonly facts = new Facts<Value>(value => value.kind === 'panel' ? value.bytes ?? undefined : value.kind === 'answer' ? value.body : undefined);
+  readonly facts = new Facts<Value>((value, id) => readingEvidence(value, this.subs.get(id)?.product));
   readonly stats = { frames: 0, entries: 0, motion: 0, crops: 0, refused: {} as Record<string, number>, visited: 0, pruned: 0, restoreFailures: 0 };
   private readonly subs = new Map<number, Sub>();
   private readonly widgets = new Map<number, Widget>();
@@ -1506,16 +1516,14 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     this.host.playbackHover?.(widget.id, sameTarget);
   }
 
-  handover(): { sub: number; reading: HandedReading }[] {
+  handover(): { sub: number; readings: HandedReading[] }[] {
     return this.facts.handover(route => this.facts.generation(route).seek)
       .filter(({ id }) => !this.failedSubs.has(id))
-      .map(({ id, reading }) => ({ sub: id, reading }));
+      .map(({ id, readings }) => ({ sub: id, readings }));
   }
 
-  resume(sub: number, reading: HandedReading) {
-    if (this.failedSubs.has(sub) || !this.facts.resume(sub, reading)) return;
-    this.markSub(sub);
-    this.wake();
+  resume(sub: number, readings: readonly HandedReading[]) {
+    if (!this.failedSubs.has(sub)) this.facts.resume(sub, readings);
   }
 
   exact(sub: number, hour: number, data: unknown, refused: string | null) {

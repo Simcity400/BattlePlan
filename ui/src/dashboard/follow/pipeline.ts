@@ -95,6 +95,7 @@ export interface PointerHitMeta {
 }
 
 const NO_CHANNEL = 'This connection has no channel for pushed answers';
+const HANDOVER_WAIT_MS = 1000;
 const DEFAULT_COST = 0.5;
 
 export class Pipeline {
@@ -192,8 +193,9 @@ export class Pipeline {
   private readonly laneErrors: (Failure | undefined)[];
   private motionClock: MotionClock | null = null;
   private readonly preparedWaiters = new Set<() => void>();
-  private resumes: ReadonlyMap<string, HandedReading> = new Map();
-  private handing: Promise<ReadonlyMap<string, HandedReading>> | null = null;
+  private resumes: ReadonlyMap<string, readonly HandedReading[]> = new Map();
+  private handing: Promise<ReadonlyMap<string, readonly HandedReading[]>> | null = null;
+  private awaiting: Promise<void> | null = null;
 
   constructor(clock: PlaybackController, client: DashboardClient, host: PipelineHost, generation = 0, motionClock: MotionClock | null = null) {
     this.clock = clock; this.client = client; this.host = host; this.rate = host.rate(); this.generation = generation;
@@ -347,19 +349,26 @@ export class Pipeline {
     return this.prepared() ? Promise.resolve() : new Promise(resolve => { this.preparedWaiters.add(resolve); });
   }
 
-  retire(): Promise<ReadonlyMap<string, HandedReading>> {
+  retire(): Promise<ReadonlyMap<string, readonly HandedReading[]>> {
     if (this.closed) return Promise.resolve(new Map());
     const shared = new Map([...this.subs.values()].map(sub => [sub.id, sub.shared]));
     const lanes = this.workers.map((worker, lane) => !worker || this.laneErrors[lane] ? Promise.resolve([]) : new Promise<FromLaneHandover['readings']>(resolve => {
-      worker.onmessage = ({ data }) => { if (data.type === 'handover') resolve(data.readings); };
-      worker.onerror = () => resolve([]);
+      const done = (readings: FromLaneHandover['readings']) => {
+        clearTimeout(timer);
+        worker.onmessage = null; worker.onerror = null;
+        worker.terminate?.();
+        resolve(readings);
+      };
+      const timer = setTimeout(() => done([]), HANDOVER_WAIT_MS);
+      worker.onmessage = ({ data }) => { if (data.type === 'handover') done(data.readings); };
+      worker.onerror = () => done([]);
       worker.postMessage({ type: 'handover' });
     }));
     this.handing = Promise.all(lanes).then(answers => {
-      const readings = new Map<string, HandedReading>();
-      for (const answer of answers) for (const { sub, reading } of answer) {
+      const readings = new Map<string, HandedReading[]>();
+      for (const answer of answers) for (const { sub, readings: held } of answer) {
         const key = shared.get(sub);
-        if (key !== undefined) readings.set(key, reading);
+        if (key !== undefined) readings.set(key, [...readings.get(key) ?? [], ...held]);
       }
       return readings;
     });
@@ -368,15 +377,19 @@ export class Pipeline {
     return handing;
   }
 
-  resume(readings: ReadonlyMap<string, HandedReading>) {
+  adopt(handed: Promise<ReadonlyMap<string, readonly HandedReading[]>>) {
+    this.awaiting = handed.then(readings => this.resume(readings), () => {});
+  }
+
+  private resume(readings: ReadonlyMap<string, readonly HandedReading[]>) {
     if (this.closed) return;
     this.resumes = readings;
     for (const sub of this.subs.values()) this.resumeSub(sub);
   }
 
   private resumeSub(sub: SubState) {
-    const reading = sub.channel === 'pinned' ? undefined : this.resumes.get(sub.shared);
-    if (reading?.seek === this.page.seek) this.postLane(sub.lane, { type: 'resume', sub: sub.id, reading });
+    const readings = sub.channel === 'pinned' ? undefined : this.resumes.get(sub.shared)?.filter(reading => reading.seek === this.page.seek);
+    if (readings?.length) this.postLane(sub.lane, { type: 'resume', sub: sub.id, readings });
   }
 
   close() {
@@ -390,13 +403,8 @@ export class Pipeline {
     this.lanePorts.fill(null);
     this.closeReader?.(); this.closeReader = null;
     this.retireReaderLane = null;
-    if (this.handing) {
-      const workers = this.workers;
-      void this.handing.finally(() => {
-        for (const lane of workers) { if (lane) { lane.onmessage = null; lane.onerror = null; } }
-        this.host.close?.();
-      });
-    } else this.host.close?.();
+    if (this.handing) void this.handing.finally(() => this.host.close?.());
+    else this.host.close?.();
     this.resumes = new Map();
     for (const port of this.ports) port.close();
     this.page.dispose();
@@ -428,6 +436,14 @@ export class Pipeline {
 
   private open(): Promise<void> {
     if (!this.opened) {
+      const awaiting = this.awaiting;
+      this.opened = awaiting ? awaiting.then(() => this.closed ? undefined : this.start()) : this.start();
+    }
+    return this.opened;
+  }
+
+  private start(): Promise<void> {
+    {
       const started = this.host.open(this.ports);
       const ready = 'ready' in started ? started.ready : started;
       if ('close' in started) {
@@ -438,7 +454,7 @@ export class Pipeline {
         this.retireReaderLane = started.retireLane;
         this.laneErrors.forEach((error, lane) => { if (error) this.retireReaderLane!(lane); });
       }
-      this.opened = ready.then(opened => {
+      return ready.then(opened => {
         const session = typeof opened === 'string' ? opened : opened?.session;
         const close = typeof opened === 'object' && opened ? opened.close : undefined;
         const retireLane = typeof opened === 'object' && opened ? opened.retireLane : undefined;
@@ -451,7 +467,6 @@ export class Pipeline {
         if (typeof session === 'string') this.session = session;
       });
     }
-    return this.opened;
   }
 
   private session: string | undefined;
@@ -1352,7 +1367,7 @@ export function restartPipeline(pipeline: Pipeline): Pipeline | null {
   const generation = (clockGeneration.get(clock) ?? 0) + 1;
   clockGeneration.set(clock, generation);
   const next = new Pipeline(clock, slot.client, slot.host(), generation, pipeline.playbackClock);
-  void handed.then(readings => next.resume(readings));
+  next.adopt(handed);
   prepareFrom(clock, next);
   slot.pipeline = next;
   byClock.set(clock, slot);

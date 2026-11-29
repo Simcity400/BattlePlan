@@ -39,7 +39,7 @@ export interface Generation { seek: number; reset: number }
 export interface HandedReading { readonly seek: number; readonly h: number; readonly c: number; readonly refused: string | null; readonly evidence: Uint8Array }
 
 interface Owner<V> { id: number; route: number; channel: Channel; facts: Fact<V>[]; open: boolean }
-interface Sub<V> extends Owner<V> { stepped: boolean; openSeq: number; carried: Picture<V> | null; uses: Set<number>; nativeCells: Set<number>; resume?: HandedReading }
+interface Sub<V> extends Owner<V> { stepped: boolean; openSeq: number; carried: Picture<V> | null; uses: Set<number>; nativeCells: Set<number>; resume?: readonly HandedReading[] }
 interface Group<V> extends Owner<V> { users: Set<number> }
 interface Route { seek: number; reset: number; completedPanel: number; completedSeq: number; openStepped: Set<number>; pendingConfirm: Set<number>; early: [number, () => void][] }
 
@@ -63,9 +63,9 @@ export class Facts<V> {
   private freed = 0;
   private removed: Fact<V>[] = [];
 
-  private readonly evidence: (value: V) => Uint8Array | undefined;
+  private readonly evidence: (value: V, id: number) => Uint8Array | undefined;
 
-  constructor(evidence: (value: V) => Uint8Array | undefined = () => undefined) { this.evidence = evidence; }
+  constructor(evidence: (value: V, id: number) => Uint8Array | undefined = () => undefined) { this.evidence = evidence; }
 
   private route(id: number): Route {
     let route = this.routes.get(id);
@@ -251,34 +251,33 @@ export class Facts<V> {
     for (const [, again] of due) again();
   }
 
-  handover(seek: (route: number) => number): { id: number; reading: HandedReading }[] {
-    const out: { id: number; reading: HandedReading }[] = [];
+  handover(seek: (route: number) => number): { id: number; readings: HandedReading[] }[] {
+    const out: { id: number; readings: HandedReading[] }[] = [];
     for (const sub of this.subs.values()) {
       if (sub.channel === 'pinned' || !sub.open) continue;
       this.materializePanel(sub);
-      const last = sub.facts.at(-1);
-      const evidence = last && !last.cells.length ? this.evidence(last.value) : undefined;
-      if (last && evidence) out.push({ id: sub.id, reading: { seek: seek(sub.route), h: last.h, c: last.c, refused: last.refused, evidence: evidence.slice() } });
+      const readings: HandedReading[] = [];
+      for (const fact of sub.facts) {
+        const evidence = fact.cells.length ? undefined : this.evidence(fact.value, sub.id);
+        if (evidence) readings.push({ seek: seek(sub.route), h: fact.h, c: fact.c, refused: fact.refused, evidence: evidence.slice() });
+      }
+      if (readings.length) out.push({ id: sub.id, readings });
     }
     return out;
   }
 
-  resume(id: number, reading: HandedReading): boolean {
+  resume(id: number, readings: readonly HandedReading[]) {
     const sub = this.subs.get(id);
-    if (!sub || sub.channel === 'pinned') return false;
-    const first = sub.facts[0];
-    if (!first) { sub.resume = reading; return false; }
-    const rebuilt = this.resumed(sub, first, reading);
-    sub.facts[0] = rebuilt;
-    return rebuilt !== first;
+    if (sub && sub.channel !== 'pinned' && !sub.facts.length) sub.resume = readings;
   }
 
-  private resumed(owner: Owner<V>, fact: Fact<V>, reading: HandedReading): Fact<V> {
-    if (this.route(owner.route).seek !== reading.seek || fact.cells.length || fact.refused !== reading.refused
-      || reading.h >= fact.h || fact.h > reading.c + 1) return fact;
-    const evidence = this.evidence(fact.value);
-    if (!evidence || !sameBytes(evidence, reading.evidence)) return fact;
-    return this.fact(reading.h, fact.c, fact.value, fact.refused, fact.channel, fact.bytes, fact.cells, fact.seeds);
+  private resumed(owner: Owner<V>, fact: Fact<V>, readings: readonly HandedReading[]): Fact<V> {
+    if (fact.cells.length) return fact;
+    const evidence = this.evidence(fact.value, owner.id);
+    const seek = this.route(owner.route).seek;
+    const reading = evidence && readings.find(reading => reading.seek === seek && reading.refused === fact.refused
+      && reading.h < fact.h && fact.h <= reading.c + 1 && sameBytes(evidence, reading.evidence));
+    return reading ? this.fact(reading.h, fact.c, fact.value, fact.refused, fact.channel, fact.bytes, fact.cells, fact.seeds) : fact;
   }
 
   private add(owner: Owner<V>, made: Fact<V>) {

@@ -43,7 +43,7 @@ export type ToLane =
   | { type: 'route'; sub: number; route: number; native: number; seek: number; offset: number }
   | { type: 'unfollow'; sub: number }
   | { type: 'handover' }
-  | { type: 'resume'; sub: number; reading: HandedReading }
+  | { type: 'resume'; sub: number; readings: readonly HandedReading[] }
   | { type: 'mount'; widget: number; subs: number[]; view: string; model?: unknown }
   | { type: 'unmount'; widget: number }
   | { type: 'strip'; widget: number; build: number; receipt: number; update: StripUpdate }
@@ -70,7 +70,7 @@ export type FromLane =
   | { type: 'lane-surface-failed'; lane: number }
   | { type: 'prepared'; lane: number; ask: number }
   | { type: 'route-bound'; sub: number; route: number; seek: number }
-  | { type: 'handover'; lane: number; readings: readonly { sub: number; reading: HandedReading }[] }
+  | { type: 'handover'; lane: number; readings: readonly { sub: number; readings: readonly HandedReading[] }[] }
   | { type: 'strip'; receipt: number; held: StripReceipt } | { type: 'strip'; receipt: number; error: string }
   | { type: 'scrubbed'; frame: StripFrame; samples: readonly ScrubSample[] }
   | { type: 'sub-failed'; lane: number; sub: number; reason: string }

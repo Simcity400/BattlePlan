@@ -230,9 +230,10 @@ test('a restarted pipeline tells its new lanes the preserved playback start, and
   const host = () => ({
     lanes: [0, 1].map(() => {
       const lane = made++;
-      return { onmessage: null, postMessage(m: { type: string; clock?: MotionClock; port?: MessagePort }) {
+      return { onmessage: null as ((event: MessageEvent) => void) | null, postMessage(m: { type: string; clock?: MotionClock; port?: MessagePort }) {
         if (m.type === 'init') m.port!.close();
         if (m.type === 'clock') clocks.push({ lane, clock: m.clock! });
+        if (m.type === 'handover') this.onmessage?.({ data: { type: 'handover', lane: 0, readings: [] } } as MessageEvent);
       } };
     }),
     open: () => new Promise<never>(() => {}), channel: () => new MessageChannel(), frameRate: () => 60, rate: () => 1,
@@ -258,27 +259,31 @@ test('a restarted pipeline tells its new lanes the preserved playback start, and
   next.close();
 });
 
-test('a retried pipeline hands each proven reading to the same subscription in its new lanes, and a seek during the retry drops it', async t => {
+test('a retried pipeline opens its stream only after the old lanes hand over their proven readings, bounds a silent lane, and drops readings after a seek', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const clock = new PlaybackController(new FrameEngine({ request() {} }));
   clock.setBounds({ firstHour: 0, lastHour: 1000 });
-  const reading = { seek: 0, h: 100, c: 111, refused: null, evidence: new Uint8Array([1, 2, 3]) };
-  const lanes: { posted: { type: string; sub?: number; reading?: unknown }[] }[] = [];
+  const evidence = new Uint8Array([1, 2, 3]);
+  const lanes: { posted: { type: string; sub?: number; readings?: unknown }[]; terminated: boolean }[] = [];
+  let opened = 0;
   const host = () => ({
-    lanes: [0, 1].map(() => {
-      const posted: { type: string; sub?: number; reading?: unknown }[] = [];
-      lanes.push({ posted });
-      const lane: { onmessage: ((event: MessageEvent) => void) | null; postMessage(m: { type: string; sub?: number; port?: MessagePort }): void } = {
+    lanes: [0, 1].map(index => {
+      const held = { posted: [] as { type: string; sub?: number; readings?: unknown }[], terminated: false };
+      lanes.push(held);
+      const lane: { onmessage: ((event: MessageEvent) => void) | null; postMessage(m: { type: string; sub?: number; port?: MessagePort }): void; terminate(): void } = {
         onmessage: null,
+        terminate() { held.terminated = true; },
         postMessage(m) {
           if (m.type === 'init') m.port!.close();
-          posted.push(m);
-          const followed = posted.find(message => message.type === 'follow');
-          if (m.type === 'handover') lane.onmessage?.({ data: { type: 'handover', lane: 0, readings: followed ? [{ sub: followed.sub, reading: { ...reading, seek: clock.getSnapshot().seekSequence } }] : [] } } as MessageEvent);
+          held.posted.push(m);
+          const followed = held.posted.find(message => message.type === 'follow');
+          if (m.type === 'handover' && index === 0) lane.onmessage?.({ data: { type: 'handover', lane: 0, readings: followed
+            ? [{ sub: followed.sub, readings: [{ seek: clock.getSnapshot().seekSequence, h: 100, c: 123, refused: null, evidence }] }] : [] } } as MessageEvent);
         },
       };
       return lane;
     }),
-    open: () => new Promise<never>(() => {}), channel: () => new MessageChannel(), frameRate: () => 60, rate: () => 1,
+    open: () => { opened++; return new Promise<never>(() => {}); }, channel: () => new MessageChannel(), frameRate: () => 60, rate: () => 1,
   });
   const client = { available: true, product: () => new Promise(() => {}), openFollow: () => new Promise(() => {}) } as never;
   const source = { id: 's', revision: 'r', path: 'p', metadata: {} } as never;
@@ -286,22 +291,30 @@ test('a retried pipeline hands each proven reading to the same subscription in i
     const id = pipeline.acquire('bars|0', { offset: 0, pin: null });
     return pipeline.subscribe(id, {}, source, '1', 0, { product: 'series-state' }, 'panel')!;
   };
+  const settle = async () => { for (let turn = 0; turn < 8; turn++) await Promise.resolve(); };
   const resumed = (from: number) => lanes.slice(from).flatMap(({ posted }) => posted.filter(message => message.type === 'resume'));
   t.after(() => clock.stop());
   const first = pipelineFor(clock, client, host as never);
   follow(first);
+  await settle();
+  assert.equal(opened, 1);
   const next = restartPipeline(first)!;
   const sub = follow(next);
-  for (let turn = 0; turn < 8; turn++) await Promise.resolve();
-  assert.deepEqual(resumed(2).map(message => message.sub), [sub], 'the reading reaches the matching subscription in the new lanes');
+  await settle();
+  assert.deepEqual([opened, resumed(2).length, lanes[0]!.terminated, lanes[1]!.terminated], [1, 0, true, false],
+    'the answering lane retires at once, while the new stream waits for the silent one');
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.deepEqual(resumed(2).map(message => message.sub), [sub], 'the answered reading reaches the matching subscription in the new lanes');
+  assert.deepEqual([opened, lanes[1]!.terminated], [2, true], 'the new stream opens after the readings are delivered, and the silent lane is retired');
 
   const third = restartPipeline(next)!;
   clock.seek(300);
   follow(third);
-  for (let turn = 0; turn < 8; turn++) await Promise.resolve();
+  t.mock.timers.tick(1000);
+  await settle();
   assert.deepEqual(resumed(4), [], 'a seek during the retry drops the handed reading');
   third.close();
-  clock.stop();
 });
 
 test('an in-flight clock command keeps only the newest pending anchor, including its seek', async () => {

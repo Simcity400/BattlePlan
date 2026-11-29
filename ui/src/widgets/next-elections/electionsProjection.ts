@@ -102,6 +102,7 @@ export const electionsProjection: TableProjection<ElectionsProjectionOptions> = 
         tooltipExtra: () => electionExtra(entry),
       });
     }
+    const holders = reply.rows.map(entry => readView.who('country', entry.tag, hour).countryHolderKey);
     const unknown = reply.unknown ? `${reply.unknown} countries' election schedule or eligibility was not recorded at this date` : null;
     return {
       columns: ELECTION_COLUMNS,
@@ -110,11 +111,11 @@ export const electionsProjection: TableProjection<ElectionsProjectionOptions> = 
       ...(unknown !== null ? { populationPartial: unknown } : {}),
       nextChangeAt: boundary.next,
       rowTimeBoundaries: false,
-      fillPlayback: {
-        structure: { fields: [reply.rows.map(entry => [entry.key, entry.tag, entry.interval, entry.last, entry.next])] },
+      ...(holders.every(holder => holder !== undefined) ? { fillPlayback: {
+        structure: { fields: [reply.rows.map((entry, at) => [entry.key, entry.tag, holders[at], entry.interval, entry.last, entry.next])] },
         columns: ['term'],
-        withinReading: true,
-      },
+        withinReading: true as const,
+      } } : {}),
       ...(rows.length === 0
         ? reply.unknown
           ? { empty: 'Not recorded', emptyDetail: 'Election eligibility is not in this recording at this date', emptyKind: 'unavailable' as const }

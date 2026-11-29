@@ -202,7 +202,7 @@ export function laneDispatch(post: (message: FromLane, transfer?: Transferable[]
       case 'route': lane.bindRoute(m.sub, m.route, m.native, m.seek, m.offset); break;
       case 'unfollow': lane.unfollow(m.sub); break;
       case 'handover': post({ type: 'handover', lane: index, readings: lane.handover() }); break;
-      case 'resume': lane.resume(m.sub, m.reading); break;
+      case 'resume': lane.resume(m.sub, m.readings); break;
       case 'mount': lane.mount(m.widget, m.subs, m.view, m.model); break;
       case 'unmount': lane.unmount(m.widget); break;
       case 'strip':

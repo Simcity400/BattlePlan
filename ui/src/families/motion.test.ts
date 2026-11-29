@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { Lane, type Bitmapped, type LaneHost, type LaneView, type Presented } from '../draw/lane.ts';
+import { Lane, readingEvidence, type Bitmapped, type LaneHost, type LaneView, type Presented } from '../draw/lane.ts';
 import { contextWidgetKey, resolveKitTokens } from '../draw/kit.ts';
 import { engineHour } from '../dashboard/calendar.ts';
 import { datedPanel, datedRecord, message } from '../dashboard/follow/messages.fixture.ts';
@@ -531,10 +531,11 @@ function fixture(budget: number, table: boolean, chart: ChartLane = timeCharts) 
   lane.bindRoute(1, 1, 9, 1, 0);
   const tablePayloads = new PayloadSender(message => lane.payloads(message));
   const bindTable = (kind = productionLinesProjection.kind, settings = productionMotionSettings(),
-    options: unknown = { country: 'GER', playEfficiency: true }, generation = 1, id = 1, reducedMotion = false, pin: number | null = null, scrollLeft = 190, view?: string) => {
+    options: unknown = { country: 'GER', playEfficiency: true }, generation = 1, id = 1, reducedMotion = false, pin: number | null = null, scrollLeft = 190, view?: string,
+    identitySnapshot = kind === scoreboardProjection.kind ? flowIdentitySnapshot('track') : undefined) => {
     const { wire } = tablePayloads.acquire({
       family: 'table', kind, view, options, sources: { main: 1 },
-      ...(kind === scoreboardProjection.kind ? { identitySnapshot: flowIdentitySnapshot('track') } : {}),
+      ...(identitySnapshot ? { identitySnapshot } : {}),
       settings, width: 480, height: 240, scrollLeft, scrollTop: 0, theme: TEST_THEME, audit: true, reducedMotion,
     } satisfies FamilyTableBinding);
     lane.bind(id, { generation, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin }, wire);
@@ -691,11 +692,33 @@ describe('Production lines playback', () => {
     });
   });
 
+  const electionIdentity = (replaceAt?: number) => flowIdentitySnapshot('track', { bounds: [0, 200], replace: replaceAt !== undefined, replaceAt, replaced: 1 });
+
+  it('holds the Next elections term across a replaced country holder, and after a seek until the stream proves the reading', async () => {
+    for (const reason of ['holder', 'seek'] as const) await withTable(async f => {
+      const elections = { branchId: '1', recorded: true, unknown: 0, refused: null, warnings: [], rows: [{ key: 'GER', tag: 'GER', interval: 48, last: 0, next: 240 }] };
+      const term = () => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 6 && !String(op.fillStyle).startsWith('rgba')).map(op => Number(op.args[2]));
+      f.bindTable(electionsProjection.kind, tableDefaults(ELECTION_COLUMNS, ELECTIONS_BASE), {}, 1, 1, false, null, 190, undefined, electionIdentity(reason === 'holder' ? 120 : undefined));
+      f.lane.receive('panels', datedPanel(1, 96, elections));
+      f.lane.receive('panels', datedPanel(1, 140));
+      if (reason === 'seek') {
+        f.lane.stream(1, 2, 105);
+        await f.request(105, 0, 2);
+      } else await f.request(96);
+      const recorded = term().at(-1);
+      f.clock(110.5, 1, reason === 'seek' ? 2 : 1, true);
+      f.canvas.clearOps();
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0, reason);
+      assert.equal(term().at(-1), recorded, reason);
+    });
+  });
+
   it('moves the Next elections term toward the next day inside one proven reading, and a rescheduled election cuts', async () => withTable(async f => {
     const elections = (next: number) => ({ branchId: '1', recorded: true, unknown: 0, refused: null, warnings: [],
       rows: [{ key: 'GER', tag: 'GER', interval: 48, last: 0, next }] });
     const term = () => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 6 && !String(op.fillStyle).startsWith('rgba')).map(op => Number(op.args[2]));
-    f.bindTable(electionsProjection.kind, tableDefaults(ELECTION_COLUMNS, ELECTIONS_BASE), {});
+    f.bindTable(electionsProjection.kind, tableDefaults(ELECTION_COLUMNS, ELECTIONS_BASE), {}, 1, 1, false, null, 190, undefined, electionIdentity());
     f.lane.receive('panels', datedPanel(1, 96, elections(240)));
     f.lane.receive('panels', datedPanel(1, 124));
     f.lane.receive('panels', datedPanel(1, 125, elections(480)));
@@ -2883,25 +2906,23 @@ describe('Ordered bar playback', () => {
       return rowY(f);
     };
     let uninterrupted: number[] = [];
+    let handed: ReturnType<Lane<never>['handover']> = [];
     await withLane(async f => {
       f.record(100, before);
       f.record(123);
       f.record(124, after);
       uninterrupted = await at113(f, 100);
-    });
-    let handed: ReturnType<Lane<never>['handover']> = [];
-    await withLane(async f => {
-      f.record(100, before);
-      f.record(111);
       handed = f.lane.handover();
     });
-    assert.deepEqual(handed.map(({ sub, reading }) => [sub, reading.seek, reading.h, reading.c]), [[1, 1, 100, 111]]);
-    const retried = (reading: (typeof handed)[number]['reading'] | null, first = before, resumeAfterData = false) => {
+    assert.deepEqual(handed.map(({ sub, readings }) => [sub, readings.map(reading => [reading.seek, reading.h, reading.c])]),
+      [[1, [[1, 100, 123], [1, 124, 124]]]], 'the successor already buffered at the retry is handed beside the reading it follows');
+    const readings = handed[0]!.readings;
+    const retried = (held: readonly (typeof readings)[number][] | null, first = before, resumeAfterData = false) => {
       let rows: number[] = [];
       return withLane(async f => {
-        if (reading && !resumeAfterData) f.lane.resume(1, reading);
+        if (held && !resumeAfterData) f.lane.resume(1, held);
         f.record(112, first);
-        if (reading && resumeAfterData) f.lane.resume(1, reading);
+        if (held && resumeAfterData) f.lane.resume(1, held);
         f.record(123);
         f.record(124, after);
         rows = await at113(f, 112);
@@ -2909,11 +2930,20 @@ describe('Ordered bar playback', () => {
     };
     const restarted = await retried(null);
     assert.notDeepEqual(restarted, uninterrupted, 'without the handover the slide restarts at the reopened hour');
-    assert.deepEqual(await retried(handed[0]!.reading), uninterrupted, 'the reopened stream continues the slide from the reading’s proven start');
-    assert.deepEqual(await retried(handed[0]!.reading, before, true), uninterrupted, 'a handover that arrives after the first reading rebuilds it too');
-    assert.deepEqual(await retried(handed[0]!.reading, { value: 101, france: 50 }), restarted, 'a changed reading cuts and slides from its own hour');
-    assert.deepEqual(await retried({ ...handed[0]!.reading, seek: 2 }), restarted, 'a reading handed from another seek is never used');
-    assert.deepEqual(await retried({ ...handed[0]!.reading, c: 110 }), restarted, 'an unproven hour between the readings cuts');
+    assert.deepEqual(await retried(readings), uninterrupted, 'the reopened stream continues the slide from the reading’s proven start');
+    assert.deepEqual(await retried(readings, before, true), restarted, 'a handover after the first reading never rewrites a shown reading');
+    assert.deepEqual(await retried(readings, { value: 101, france: 50 }), restarted, 'a changed reading cuts and slides from its own hour');
+    assert.deepEqual(await retried(readings.map(reading => ({ ...reading, seek: 2 }))), restarted, 'a reading handed from another seek is never used');
+    assert.deepEqual(await retried([{ ...readings[0]!, c: 110 }]), restarted, 'an unproven hour between the readings cuts');
+
+    const rank = (hour: number, from: number) => ({ kind: 'panel' as const, bytes: new Uint8Array([hour]), refused: null, data: {
+      branchId: '1', hour, measures: [{ name: 'army', decimals: 0 }], refused: null, from, until: 123,
+      rows: [{ country: { tag: 'GER', slot: 1 }, slot: 1, readings: [{ country: { tag: 'GER', slot: 1 }, hour, run: null, drop: null, missing: null }] }],
+    } });
+    assert.deepEqual(readingEvidence(rank(112, 100), 'series-rank'), readingEvidence(rank(100, 100), 'series-rank'),
+      'a ranking reply asked at another hour is the same reading when its producer proves the same start');
+    assert.notDeepEqual(readingEvidence(rank(112, 105), 'series-rank'), readingEvidence(rank(100, 100), 'series-rank'));
+    assert.equal(readingEvidence({ ...rank(112, 100), refused: 'Not recorded' }, 'series-rank'), undefined);
   });
 
   it('rotates three rows by recorded key and cuts on simultaneous entry and exit', () => {
