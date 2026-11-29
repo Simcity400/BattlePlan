@@ -1,9 +1,11 @@
 import type { FamilyTooltipEntry, TooltipListItem } from '../host/tooltips.ts';
+import { interpolatePosition } from '../motion.ts';
 import type { BoundedSeries } from '../plan.ts';
 import { formatDateHover, formatDateOnly, formatRational, formatRecordedPercent, formatScalar, formatShare, formatShareRatio, notRecordedLabel } from '../valueFormat.ts';
-import { firstIndex, spanOverlapping } from './history.ts';
+import { firstIndex, headOf, spanOverlapping, witnessedOpenValue } from './history.ts';
 import { chartGapLeft, chartGapRight, formatChartAxisValue, gapVisible, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartMissingSpan, type ChartValueFormat, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
+import type { LinePlayback } from './playback.ts';
 import { hitChartRows, rowsTooltip } from './rows.ts';
 
 const NEGATIVE_SWATCH = 'var(--short-ink)';
@@ -68,8 +70,11 @@ export function parseChartInspect(key: string | null | undefined): ParsedChartIn
 function sampleBoundedAt(
   bounded: BoundedSeries,
   hour: number,
-  scale = 1,
+  scale: number,
+  head: readonly [number, number] | null,
 ): { readonly value: number; readonly min: number; readonly max: number; readonly exact: boolean } | null {
+  const witnessed = witnessedOpenValue(bounded, scale, head, hour);
+  if (witnessed !== undefined) return { value: witnessed, min: witnessed, max: witnessed, exact: true };
   if (bounded.runs && bounded.runs.length > 0) {
     let lo = 0;
     let hi = bounded.runs.length - 1;
@@ -110,7 +115,7 @@ export function sampleSeriesValueAt(
 ): { readonly value: number; readonly min: number; readonly max: number; readonly exact: boolean; readonly raw?: bigint; readonly denominator?: bigint } | null {
   if (hour > until || readingSpan(series, series.missingSpans, hour)) return null;
   if (series.bounded) {
-    const sampled = sampleBoundedAt(series.bounded, hour, series.valueScale ?? 1);
+    const sampled = sampleBoundedAt(series.bounded, hour, series.valueScale ?? 1, headOf(series, until));
     if (sampled) return sampled;
   }
   if (series.points && series.points.length > 0) {
@@ -153,20 +158,95 @@ function readingSpan(series: TimeChartSeriesModel, spans: readonly ChartMissingS
   return series.bounded ? spanOverlapping(spans, hour) : spans?.find(span => span.firstHour <= hour && hour <= span.lastHour);
 }
 
+interface SeriesHit {
+  readonly toY: TimeChartLayout['toY'];
+  readonly hour: number;
+  readonly py: number;
+  readonly key: string | null;
+}
+
+const seriesHits = new WeakMap<TimeChartModel, SeriesHit>();
+const labelHits = new WeakMap<TimeChartLayout['endLabels'], { readonly px: number; readonly py: number; readonly key: string | null }>();
+
+function endLabelHit(labels: TimeChartLayout['endLabels'], px: number, py: number): string | null {
+  const held = labelHits.get(labels);
+  if (held && held.px === px && held.py === py) return held.key;
+  let key: string | null = null;
+  for (const label of labels) {
+    if (px >= label.x - 4 && px <= label.x + label.width + 4 && py >= label.y - label.height / 2 - 2 && py <= label.y + label.height / 2 + 2) {
+      key = `label:${label.seriesId}`;
+      break;
+    }
+  }
+  labelHits.set(labels, { px, py, key });
+  return key;
+}
+
+function lineHit(model: TimeChartModel, layout: TimeChartLayout, hour: number, py: number, at: number, playback: LinePlayback | undefined): string | null {
+  let bestId: string | null = null;
+  let bestDist = 9;
+  for (let i = 0; i < model.series.length; i++) {
+    const s = model.series[i]!;
+    const moving = playback?.lines[i];
+    let sy: number;
+    if (playback && moving?.end && moving.tipY !== null) {
+      const [from, value] = moving.end;
+      const recorded = layout.toY(value);
+      const span = playback.hour - from;
+      const reach = span > 0 ? Math.min(1, Math.max(0, (at - from) / span)) : 1;
+      sy = interpolatePosition(recorded, interpolatePosition(recorded, moving.tipY, playback.fraction), reach);
+    } else {
+      const sampled = sampleSeriesValueAt(s, hour, model.hour);
+      if (!sampled) continue;
+      sy = layout.toY(sampled.value);
+    }
+    const d = Math.abs(py - sy);
+    if (d <= bestDist) {
+      bestDist = d;
+      bestId = s.id;
+    }
+  }
+  return bestId ? `line:${bestId}@${hour}` : null;
+}
+
+function stackHit(model: TimeChartModel, layout: TimeChartLayout, hour: number, py: number, at: number, playback: LinePlayback | undefined): string | null {
+  const stack = model.stack!;
+  const hours = stack.hours;
+  const index = firstIndex(hours.length, i => hours[i]! <= hour) - 1;
+  if (index < 0) return null;
+  const from = hours[index]!;
+  const tail = playback?.stack && !stack.step && playback.hour > from ? playback.stack : undefined;
+  const reach = tail ? playback!.fraction * Math.min(1, Math.max(0, (at - from) / (playback!.hour - from))) : 0;
+  let posAcc = 0;
+  let negAcc = 0;
+  for (let i = 0; i < stack.bands.length; i++) {
+    const band = stack.bands[i]!;
+    const recorded = band.values[index];
+    if (recorded == null || !Number.isFinite(recorded) || band.outside?.[index]) continue;
+    const successor = tail?.bands[i];
+    const v = successor === undefined ? recorded : interpolatePosition(recorded, successor, reach);
+    const base = v >= 0 ? posAcc : negAcc;
+    const yBot = layout.toY(base);
+    const yTop = layout.toY(base + v);
+    if (v >= 0) posAcc += v;
+    else negAcc += v;
+    if (py >= Math.min(yTop, yBot) && py <= Math.max(yTop, yBot)) return `line:${band.id}@${hour}`;
+  }
+  return null;
+}
+
 export function hitTestTimeChart(
   model: TimeChartModel,
   layout: TimeChartLayout,
   point: readonly [number, number],
+  playback?: LinePlayback,
 ): string | null {
   const [px, py] = point;
   if (px < 0 || py < 0 || px > layout.width || py > layout.height) return null;
-  if (layout.rows) return hitChartRows(layout.rows, point);
+  if (layout.rows) return hitChartRows(layout.rows, point, playback);
 
-  for (const label of layout.endLabels) {
-    if (px >= label.x - 4 && px <= label.x + label.width + 4 && py >= label.y - label.height / 2 - 2 && py <= label.y + label.height / 2 + 2) {
-      return `label:${label.seriesId}`;
-    }
-  }
+  const label = endLabelHit(layout.endLabels, px, py);
+  if (label) return label;
 
   if (layout.markerLaneHeight > 0 && py >= layout.baseY && py <= layout.axisY + 2 && px >= layout.left - 8 && px <= layout.left + layout.plotWidth + 8) {
     let best: (typeof layout.markers)[number] | null = null;
@@ -199,7 +279,8 @@ export function hitTestTimeChart(
     return null;
   }
 
-  const rawHour = Math.round(layout.fromX(px));
+  const at = layout.fromX(px);
+  const rawHour = Math.round(at);
   const clampedHour = Math.max(Math.floor(layout.xDomain[0]), Math.min(Math.floor(model.hour), rawHour));
 
   for (const gap of layout.gaps) {
@@ -212,42 +293,18 @@ export function hitTestTimeChart(
     }
   }
 
-  if (model.mode === 'lines') {
-    let bestId: string | null = null;
-    let bestDist = 9;
-    for (const s of model.series) {
-      const sampled = sampleSeriesValueAt(s, clampedHour, model.hour);
-      if (!sampled) continue;
-      const sy = layout.toY(sampled.value);
-      const d = Math.abs(py - sy);
-      if (d <= bestDist) {
-        bestDist = d;
-        bestId = s.id;
-      }
-    }
-    if (bestId) return `line:${bestId}@${clampedHour}`;
-  } else if (model.mode === 'stack' && model.stack && model.stack.hours.length > 0) {
-    const hours = model.stack.hours;
-    const at = firstIndex(hours.length, i => hours[i]! <= clampedHour) - 1;
-    if (at >= 0) {
-      let posAcc = 0;
-      let negAcc = 0;
-      for (const band of model.stack.bands) {
-        const v = band.values[at];
-        if (v == null || !Number.isFinite(v) || band.outside?.[at]) continue;
-        const base = v >= 0 ? posAcc : negAcc;
-        const yBot = layout.toY(base);
-        const yTop = layout.toY(base + v);
-        if (v >= 0) posAcc += v;
-        else negAcc += v;
-        if (py >= Math.min(yTop, yBot) && py <= Math.max(yTop, yBot)) {
-          return `line:${band.id}@${clampedHour}`;
-        }
-      }
-    }
+  const moving = playback && at > model.hour ? playback : undefined;
+  const held = moving ? undefined : seriesHits.get(model);
+  let key: string | null;
+  if (held && held.toY === layout.toY && held.hour === clampedHour && held.py === py) {
+    key = held.key;
+  } else {
+    key = model.mode === 'lines' ? lineHit(model, layout, clampedHour, py, at, moving)
+      : model.mode === 'stack' && model.stack && model.stack.hours.length > 0 ? stackHit(model, layout, clampedHour, py, at, moving)
+        : null;
+    if (!moving) seriesHits.set(model, { toY: layout.toY, hour: clampedHour, py, key });
   }
-
-  return `plot:${clampedHour}`;
+  return key ?? `plot:${clampedHour}`;
 }
 
 function formatExactFigure(value: number, model: TimeChartModel, format: ChartValueFormat, raw?: bigint, denominator?: bigint): string {

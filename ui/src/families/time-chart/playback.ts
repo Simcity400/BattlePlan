@@ -349,7 +349,7 @@ export function prepareLinePlayback(
         : spans?.some(span => span.lastHour > geometry.from && span.firstHour < geometry.to);
       if (!series.bounded && !series.points?.length) {
         if (series.area) heldArea = true;
-        if (missing) visibleSeries.push(i);
+        if (missing || headOf(series, first.hour)) visibleSeries.push(i);
         return null;
       }
       const successor = next.series[i]!;

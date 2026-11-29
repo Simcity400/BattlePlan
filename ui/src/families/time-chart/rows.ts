@@ -144,12 +144,15 @@ export function drawChartRows(ctx: Canvas2D, model: TimeChartModel, frame: RowsF
   });
 }
 
-export function hitChartRows(frame: RowsFrame, point: readonly [number, number]): string | null {
+export function hitChartRows(frame: RowsFrame, point: readonly [number, number], playback?: LinePlayback): string | null {
   const [px, py] = point;
   const placed = frame.rows.rows.find(row => py >= row.top && py < row.top + row.height);
   if (!placed) return null;
   if (px < frame.left || px > frame.left + frame.plotWidth) return `row:${placed.index}`;
-  const index = placed.row.months.findIndex(month => px >= frame.toX(month.firstHour) && px < frame.toX(month.lastHour + 1));
+  const { months } = placed.row;
+  const moving = playback?.rows?.[placed.index];
+  const index = months.findIndex((month, i) => px >= frame.toX(month.firstHour) && px < frame.toX((moving && i === months.length - 1
+    ? interpolatePosition(month.lastHour, moving.lastHour, playback!.fraction) : month.lastHour) + 1));
   return index < 0 ? `row:${placed.index}` : rowMonthInspectKey(placed.index, index, placed.row.months[index]!.firstHour);
 }
 

@@ -192,7 +192,7 @@ export interface PlaybackPicture {
 }
 
 type HitTest = (point: readonly [number, number]) => string | null;
-type PlaybackDraw = { kind: 'exact' | 'interpolated'; hit: HitTest; from: number; until: number; hitFollowsPaint?: true; repaintUntil?: number; repainted?: false };
+type PlaybackDraw = { kind: 'exact' | 'interpolated'; hit: HitTest; from: number; until: number; repaintUntil?: number; repainted?: false };
 type PlaybackTarget = { canvas: OffscreenCanvas; shared: PaintInput['sharedSurface'] };
 
 export type PlaybackPaint = (
@@ -1486,13 +1486,11 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     const sameReading = installed.lo >= painted.draw.from && installed.lo < painted.draw.until
       && installed.pictures.length === painted.pictures.length
       && installed.pictures.every((picture, i) => samePicture(picture, painted.pictures[i]));
-    if (sameReading && painted.draw.hitFollowsPaint) return painted.draw.hit(point);
-    if (!sameReading && (retained === null || !sameHit || installed.seek !== playback.seek)) return null;
+    if (sameReading) return painted.draw.hit(point);
+    if (retained === null || !sameHit || installed.seek !== playback.seek) return null;
     const key = installed.hit(point);
-    const visible = painted.draw.hit(point);
-    if (!(sameHit?.(key, visible) ?? visible === key)) return null;
-    if (sameReading) return visible;
-    return sameHit?.(retained, key) ? retained : null;
+    if (!sameHit(key, painted.draw.hit(point))) return null;
+    return sameHit(retained, key) ? retained : null;
   }
 
   private refreshPlaybackHover(widget: Widget, acceptedId?: number, sameHit = widget.playback?.renderer.sameHit) {

@@ -195,6 +195,34 @@ describe('paused line strokes', () => {
     };
   }
 
+  it('hovers the dated head and panel hold drawn over a coarse bucket and keeps the bucket range elsewhere', () => {
+    const coarse = (hour: number, headValue: number, panelRuns?: readonly Run[]) => {
+      const bounded = {
+        tag: 'GER', decimals: 0, binHours: 6, from: 0,
+        buckets: createBoundedSlice([makeBucket(0, 5, 4)], 1, { ...makeBucket(6, 9, 10, 5, 20, 15), minHour: 7, maxHour: 8 }),
+        missing: createBoundedSlice([], 0), straddling: 'cut' as const, validInterval: [0, Infinity] as const,
+        ...(panelRuns ? { panelRuns } : {}),
+      };
+      const model: TimeChartModel = {
+        kind: 'coarse-hover', measureTitle: 'Value', mode: 'lines', hour, extent: [0, hour],
+        yAxis: { format: 'number', fixed: [0, 50] }, series: [{ ...seriesOf(bounded, headValue), headHour: hour }],
+      };
+      return { model, layout: layoutTimeChart(model, 600, 240, FONT, measure) };
+    };
+    const shown = ({ model, layout }: ReturnType<typeof coarse>, hour: number, value: number) => {
+      const key = hitTestTimeChart(model, layout, [layout.toX(hour), layout.toY(value)]);
+      return { key, values: deriveTimeChartTooltip(model, layout, key)?.payload?.items?.map(item => item.value) ?? null };
+    };
+
+    const dated = coarse(9, 15);
+    assert.deepEqual(shown(dated, 9, 15), { key: 'line:GER@9', values: ['15'] });
+    assert.deepEqual(shown(dated, 7, 15), { key: 'line:GER@7', values: ['5–20'] });
+
+    const held = coarse(11, 12, [{ firstHour: 10, lastHour: 11, value: 12 }]);
+    assert.deepEqual(shown(held, 10, 12), { key: 'line:GER@10', values: ['12'] });
+    assert.deepEqual(shown(held, 7, 15), { key: 'line:GER@7', values: ['5–20'] });
+  });
+
   it('leaves a break inside a coarse bucket open', () => {
     const line = makeTiledLine('GER', [{ ...makeBucket(100, 101, 10, 10, 15, 15), hasBreak: true }]);
     assert.deepEqual(paint(seriesOf(boundTiledSeries(line, displayedHour(101)), 15), 101, [95, 105]).strokes, []);

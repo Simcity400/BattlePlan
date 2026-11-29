@@ -246,6 +246,7 @@ function openEvidence(
   head: Sample | null,
   previous: WitnessedItem | undefined,
   coverageEnd: number,
+  witnessed?: WitnessedItem[],
 ): readonly WitnessedItem[] {
   const slice = closedSlice(bounded);
   const prefixRuns = slice === bounded.buckets && bounded.straddlingRuns?.length ? bounded.straddlingRuns : undefined;
@@ -253,6 +254,11 @@ function openEvidence(
   const prefixBreak = prefixRuns && bounded.buckets.tail?.firstBreak;
   const { missing } = bounded;
   const items: WitnessedItem[] = [];
+  const held = (run: Run, firstHour?: number, lastHour?: number) => {
+    const from = items.length;
+    appendRun(items, run, missing, scale, previous, firstHour, lastHour);
+    if (witnessed) for (let i = from; i < items.length; i++) witnessed.push(items[i]!);
+  };
   const segment = bounded.segmentStart;
   const panelRuns = bounded.panelRuns ?? (segment
     ? [{ firstHour: segment.hour, lastHour: segment.lastHour, value: segment.value, breakBefore: true }]
@@ -268,14 +274,13 @@ function openEvidence(
       if (firstHour > run.lastHour) continue;
       if (firstHour >= before) break;
       const lastHour = Math.min(before - 1, run.lastHour);
-      appendRun(items, run, missing, scale, previous, firstHour, lastHour);
+      held(run, firstHour, lastHour);
       nextPanelHour = lastHour + 1;
       if (lastHour < run.lastHour) break;
     }
     if (!entry) break;
     if ('value' in entry) {
-      const run = i === 0 && prefixBreak ? { ...entry, breakBefore: true } : entry;
-      appendRun(items, run, missing, scale, previous);
+      held(i === 0 && prefixBreak ? { ...entry, breakBefore: true } : entry);
     } else {
       items.push(...bucketEvidence(entry, missing, scale, items.at(-1) ?? previous));
     }
@@ -287,6 +292,32 @@ function openEvidence(
     items.push({ firstHour: head[0], lastHour: head[0], value: head[1], joined: canJoin(last, head[0], { open: true }) });
   }
   return items;
+}
+
+interface OpenReadings {
+  readonly scale: number;
+  readonly head: Sample | null;
+  readonly coverageEnd: number;
+  readonly held: readonly WitnessedItem[];
+}
+
+const openReadings = new WeakMap<BoundedSeries, OpenReadings>();
+
+export function witnessedOpenValue(bounded: BoundedSeries, scale: number, head: Sample | null, hour: number): number | undefined {
+  const shownHead = coveredHead(bounded.missing, head);
+  let open = openReadings.get(bounded);
+  if (!open || open.scale !== scale || open.head?.[0] !== shownHead?.[0] || open.head?.[1] !== shownHead?.[1]) {
+    const closed = closedEvidence(bounded, scale);
+    const held: WitnessedItem[] = [];
+    openEvidence(bounded, scale, shownHead, closed.items.at(-1), closed.coverageEnd, held);
+    open = { scale, head: shownHead, coverageEnd: closed.coverageEnd, held };
+    openReadings.set(bounded, open);
+  }
+  if (hour <= open.coverageEnd) return undefined;
+  if (shownHead?.[0] === hour) return shownHead[1];
+  const { held } = open;
+  const item = held[firstIndex(held.length, i => held[i]!.lastHour < hour)];
+  return item && item.firstHour <= hour ? item.value : undefined;
 }
 
 export function lineEvidence(bounded: BoundedSeries, scale: number, head: Sample | null): readonly WitnessedItem[] {
