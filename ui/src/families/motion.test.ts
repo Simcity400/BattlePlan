@@ -1140,17 +1140,14 @@ describe('table bars behind recorded figures', () => {
     f.tick(0);
     const recorded = arrows(f).map(op => op.args);
     assert.equal(recorded.length, 2);
-    const atReorder = f.served.flatMap(sample => sample.contentChanges ?? []).length;
     f.clock(102, 1, 1, true);
     f.canvas.clearOps();
     f.tick(2499);
     assert.deepEqual(arrows(f).map(op => op.args), recorded);
-    assert.equal(f.served.flatMap(sample => sample.contentChanges ?? []).length, atReorder);
     f.canvas.clearOps();
     f.tick(1);
     assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '200'), 'the worker still held hour 101');
     assert.deepEqual(arrows(f), [], 'a held repaint does not restart the expiry timer');
-    assert.equal(f.served.flatMap(sample => sample.contentChanges ?? []).length, atReorder + 1);
   }, Infinity, true));
 
   it('keeps the deadline of the recorded reorder when playback slows and the held reading is rebuilt', async () => withLane(async f => {
@@ -2640,28 +2637,6 @@ describe('Ordered bar playback', () => {
     assert.equal(f.operations().length, 0);
   }));
 
-  it('records a shared canvas change once and emits no motion diagnostic without perf logging', async () => withLane(async f => {
-    f.record(100, { value: 100 });
-    f.record(101, { value: 200 });
-    await f.request(100);
-    f.served.length = 0;
-    f.clock(100.25, 1);
-    f.tick(0);
-    assert.equal(f.served.length, 0);
-    const previous = f.barWidth();
-
-    f.clock(100.5, 1, 1, true);
-    f.tick(0);
-    assert.ok(f.barWidth() > previous);
-    const first = f.served.flatMap(frame => frame.contentChanges ?? []);
-    assert.equal(first.length, 1);
-    assert.equal(first[0]?.placement, 1);
-    assert.equal(first[0]?.hour, 100);
-    assert.equal(first[0]?.interpolated, true);
-    f.tick(0);
-    assert.equal(f.served.flatMap(frame => frame.contentChanges ?? []).length, 1);
-  }));
-
   it('repaints every maximum-speed tick between changing confirmed samples across native step intervals', async () => withLane(async f => {
     for (let at = 0; at <= 6; at++) {
       const hour = 100 + 24 * at;
@@ -3836,15 +3811,13 @@ describe('Ordered bar playback', () => {
     f.record(100, { value: 30 });
     f.record(101, { value: 60 });
     f.record(102, { value: 100 });
-    f.clock(100, 1, 1, true);
+    f.clock(100, 1);
     await f.request(100, 1);
     const width = f.barWidth();
-    f.clock(101.5, 1, 1, true);
+    f.clock(101.5, 1);
     f.tick(0);
     const preview = f.barWidth();
     assert.ok(Math.abs(preview / width - 80 / 30) < .01);
-    const draws = f.served.flatMap(sample => sample.contentChanges ?? []).length;
-    assert.ok(draws >= 2);
     await f.request(101, 1);
     assert.equal(f.barWidth(), preview);
     const entry = f.presented.at(-1)?.entries[0];
@@ -3853,7 +3826,6 @@ describe('Ordered bar playback', () => {
     assert.ok(!entry?.repainted);
     assert.equal(entry?.recordedPicture, true);
     assert.notEqual(entry?.content[0], f.presented[0]?.entries[0]?.content[0]);
-    assert.equal(f.served.flatMap(sample => sample.contentChanges ?? []).length, draws);
   }));
 
   it('several expensive artwork wakes do no work between exact playing page requests', async () => withLane(async f => {

@@ -135,12 +135,7 @@ export function useHeadProduct<T, const K extends PanelKey>(runtime: WidgetRunti
   const at = outside ? null : following ? (pushed ? view!.painted ?? view!.h ?? null : null) : shown?.hour ?? null;
   const latest = useRef(paint);
   latest.current = paint;
-  useLayoutEffect(() => {
-    if (data === undefined) return;
-    latest.current?.(data);
-    if (perfLog && pipe !== null && at !== null && node && exactRead && (following || pinned))
-      pipeline?.recordAdoptedContent(pipe, at, true);
-  }, [data]);
+  useLayoutEffect(() => { if (data !== undefined) latest.current?.(data); }, [data]);
   const exactRead = track && params ? (asking: number) => {
     const recorded = gate.recorded(asking);
     if (recorded === null) return Promise.reject(new Error('This hour was not recorded.'));

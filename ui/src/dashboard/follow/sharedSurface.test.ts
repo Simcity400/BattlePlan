@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { snapCanvasText } from '../../draw/kit.ts';
-import { Lane, type Bitmapped, type DrawContentChange, type LaneView } from '../../draw/lane.ts';
+import { Lane, type Bitmapped, type LaneView } from '../../draw/lane.ts';
 import type { LaneSlotsPayload } from '../../draw/laneMessages.ts';
 import type { FamilyTheme } from '../../families/contract.ts';
 import { createLaneView, type LaneBinding, type LaneFamily } from '../../families/laneRuntime.ts';
@@ -1036,14 +1036,12 @@ function makeDirectHarness(kind: string) {
   page.mount(1, { route: 0, lane: 0, offset: 0, pin: null, surfaces: [] });
 
   const heldPresentations: Parameters<typeof page.offer>[0][] = [];
-  const content: DrawContentChange[] = [];
   const lane = new Lane<Bitmapped & { close(): void }>({
     lane: 0,
     lanes: 1,
     views: () => view,
     crop: async () => [],
     present(p) { heldPresentations.push(p); },
-    served(frame) { if (frame.contentChanges) content.push(...frame.contentChanges); },
     release() {},
     fail(reason) { throw new Error(reason); },
     later() {},
@@ -1085,7 +1083,7 @@ function makeDirectHarness(kind: string) {
     for (const p of heldPresentations.splice(0)) page.offer(p);
   };
 
-  return { page, lane, surface, bindingModel, drainLane, deliverToPage, requests, heldPresentations, content, paints: () => paintCalls };
+  return { page, lane, surface, bindingModel, drainLane, deliverToPage, requests, heldPresentations, paints: () => paintCalls };
 }
 
 test('shared playback paints look-ahead and copies pixels only when the page accepts the hour', async () => {
@@ -1344,7 +1342,6 @@ test('direct-surface rules: dirty slot without kept picture stays blank while lo
   try {
     let failRestore = false;
     const h = makeDirectHarness('test-rule-no-kept-and-restore-failure');
-    h.lane.setClock({ playing: false, anchorPosition: 1, exactHour: 1, anchorTimeMs: performance.timeOrigin, seek: 1, speed: 0, diagnostics: true });
     h.lane.bind(1, { generation: 1, surfaces: [{ width: 300, height: 200, dpr: 1 }], offset: 0, pin: null, dated: { h: 10, c: 20 } });
     h.surface.ctx.fillStyle = 'pixel:stale-unaccepted';
     h.surface.ctx.fillRect(40, 20, 300, 200);
@@ -1354,7 +1351,6 @@ test('direct-surface rules: dirty slot without kept picture stays blank while lo
     assert.equal(h.page.view(1).mode, 'reading');
     assert.equal(h.surface.pixelAt(80, 60), TEST_THEME.surface);
     assert.equal(h.paints(), 0);
-    assert.deepEqual(h.content.map(({ placement, version, hour }) => [placement, version, hour]), [[1, null, null]]);
 
     h.page.publish(10, { playing: false, seek: 1, speed: 0, step: 9 });
     await h.drainLane();
@@ -1363,9 +1359,6 @@ test('direct-surface rules: dirty slot without kept picture stays blank while lo
     await h.drainLane();
     assert.equal(h.page.view(1).mode, 'picture');
     assert.equal(h.surface.pixelAt(80, 60), 'pixel:h10:installed');
-    assert.equal(h.content.length, 2);
-    assert.equal(h.content[1]?.hour, 10);
-    assert.equal(typeof h.content[1]?.version, 'string');
 
     const failKind = 'test-rule-restore-failure-counter';
     registerFamilyProjection({ family: 'bars', kind: failKind, project(v) { return { hour: v.hour }; } }, 'main');

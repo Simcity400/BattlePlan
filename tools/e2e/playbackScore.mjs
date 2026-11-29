@@ -8,17 +8,13 @@ const FRAME_BUDGET = 1000 / 60;
 const MAX_TICK_GAP = 1000;
 
 export function playbackPasses(results, run = {}) {
-  if (run.runId) results = results.filter(row => row.runId === run.runId);
+  if (run.runId) results = results.filter(row => !row.runId || row.runId === run.runId);
   const scores = results.filter(result => result.area === 'playback' && result.playbackPass === 'score');
   const verdicts = results.filter(result => result.area === 'playback-verdict');
   const disturbed = [...results.filter(result => result.area === 'playback' && result.playbackPass !== 'score'), ...verdicts];
-  const key = ({ playbackGroup, session, page, speed, scroll }) => JSON.stringify([playbackGroup ?? session, page, speed, scroll]);
-  const scoreKeys = new Set(scores.map(key)), verdictKeys = new Set(verdicts.map(key));
-  const missing = [...scores.filter(row => !verdictKeys.has(key(row))).map(row => ({ ...row, required: 'verdict' })),
-    ...verdicts.filter(row => !scoreKeys.has(key(row))).map(row => ({ ...row, required: 'score' }))];
-  if (!run.playbackPlan) return { scores, disturbed, missing };
+  const key = ({ playbackGroup, page, speed, scroll }) => JSON.stringify([playbackGroup, page, speed, scroll]);
   const pairs = Map.groupBy([...scores, ...verdicts], key);
-  for (const { group, page, speeds, fixedScroll, plannedScrolls = [] } of run.playbackPlan) {
+  for (const { group, page, speeds, fixedScroll, plannedScrolls = [] } of run.playbackPlan ?? []) {
     const matching = [...scores, ...verdicts].filter(row => row.playbackGroup === group && row.page === page);
     const scrolls = fixedScroll == null ? new Set([0, ...plannedScrolls, ...matching.map(row => row.scroll)]) : [fixedScroll];
     for (const scroll of scrolls) for (const speed of speeds) {
@@ -29,14 +25,19 @@ export function playbackPasses(results, run = {}) {
   const errors = [];
   for (const rows of pairs.values()) {
     const a = rows.filter(row => row.playbackPass === 'score'), b = rows.filter(row => row.playbackPass === 'verdict');
-    const add = reason => errors.push({ ...rows[0], reason });
+    const add = (reason, unverified = false) => errors.push({ ...rows[0], reason, unverified });
     if (!a.length || !b.length) add(`missing playback ${!a.length && !b.length ? 'score and verdict passes' : !a.length ? 'score pass' : 'verdict pass'}`);
     if (a.length > 1 || b.length > 1) add(`duplicate playback ${a.length > 1 ? 'score' : 'verdict'} rows`);
+    const hasSession = row => run.sessions?.some(session => session.name?.replaceAll(' ', '-') === row.session &&
+      session.playbackPass === row.playbackPass && session.playbackGroup === row.playbackGroup && session.appExit === 0 && session.sweepExit === 0);
+    if (!run.runId || !run.fixture?.sha256 || [...a, ...b].some(row => row.runId !== run.runId || !row.playbackGroup || !hasSession(row)))
+      add('unverified split provenance: run, fixture and clean session metadata are required', true);
     if (a.length !== 1 || b.length !== 1) continue;
     if (!a[0].session || !b[0].session || a[0].session === b[0].session) add('score and verdict require distinct sessions');
-    if (run.sessions && [a[0], b[0]].some(row => !run.sessions.some(session => session.name.replaceAll(' ', '-') === row.session &&
-      session.playbackPass === row.playbackPass && session.playbackGroup === row.playbackGroup && session.appExit === 0 && session.sweepExit === 0)))
-      add('score and verdict did not come from the planned sessions with clean exits');
+    if (!a[0].binding || !b[0].binding) {
+      add('unverified split provenance: both surface bindings are required', true);
+      continue;
+    }
     for (const field of ['fixture', 'branch', 'page', 'startHour', 'placementIds', 'viewport', 'scroll', 'speed', 'motion', 'seconds']) {
       if (field === 'seconds' && !a[0].binding?.seconds && !b[0].binding?.seconds) continue;
       if (a[0].binding?.[field] == null || JSON.stringify(a[0].binding[field]) !== JSON.stringify(b[0].binding?.[field])) add(`missing or different ${field} in score and verdict`);
@@ -47,26 +48,28 @@ export function playbackPasses(results, run = {}) {
   return { scores, disturbed, missing: errors };
 }
 
-export async function capturePlaybackWindow(pass, { app, play, wait, pause, snapshot, unwatch, samplePixels }) {
+export async function capturePlaybackWindow(pass, { app, play, wait, pause, snapshot, inventory, unwatch, samplePixels }) {
+  const split = pass !== 'combined';
   const score = pass === 'score';
-  const before = snapshot && await app.evaluate(snapshot);
+  const before = split && snapshot ? await app.evaluate(snapshot) : undefined;
   const beforePixels = await samplePixels?.();
   const anchor = score ? await app.evaluate(`performance.timeOrigin + performance.mark(${JSON.stringify(SCORE_CLOCK)}).startTime`) : before?.at;
   try {
     await play();
     const initial = await wait();
-    const after = await app.evaluate(snapshot);
+    const after = split ? await app.evaluate(snapshot) : { widgets: await app.evaluate(inventory).catch(() => []) };
     if (score) return { before, anchor, after, ...(samplePixels ? { beforePixels, afterPixels: await samplePixels() } : {}) };
-    const outcomes = await app.evaluate('__e2e.endWidgetOutcomes()');
-    const inventory = new Map(initial.map(widget => [widget.id, widget]));
+    const outcomes = split ? await app.evaluate('__e2e.endWidgetOutcomes()') :
+      await app.evaluate('__e2e.endWidgetOutcomes?.() ?? {}').catch(() => ({}));
+    const observed = new Map(initial.map(widget => [widget.id, widget]));
     const afterWidgets = after.widgets ?? after;
     for (const widget of afterWidgets)
-      if (widget.visible && !inventory.get(widget.id)?.visible) inventory.set(widget.id, widget);
-    if (!outcomes || typeof outcomes !== 'object' || Array.isArray(outcomes) ||
-        [...inventory.values()].some(widget => widget.visible && !Object.hasOwn(outcomes, widget.id)))
+      if (split && widget.visible && !observed.get(widget.id)?.visible) observed.set(widget.id, widget);
+    if (split && (!outcomes || typeof outcomes !== 'object' || Array.isArray(outcomes) ||
+        [...observed.values()].some(widget => widget.visible && !Object.hasOwn(outcomes, widget.id))))
       throw new Error('missing playback widget outcomes');
     const settled = Object.fromEntries(afterWidgets.map(widget => [widget.id, widget.outcome === 'loading' ? { ...widget, outcome: 'error' } : widget]));
-    const widgets = mergeWidgetOutcomes(mergeWidgetOutcomes([...inventory.values()], outcomes), settled);
+    const widgets = mergeWidgetOutcomes(mergeWidgetOutcomes([...observed.values()], outcomes), settled);
     const outcomeReasons = widgets.filter(widget => widget.visible).flatMap(widget => {
       const name = widget.title ?? widget.id;
       if (['error', 'refusal', 'loading-recovered'].includes(widget.outcome))
@@ -79,46 +82,42 @@ export async function capturePlaybackWindow(pass, { app, play, wait, pause, snap
   }
 }
 
-function visibleBySurface(placements) {
+function logicalPlacements(widget) {
   const byId = new Map();
-  for (const placement of placements) {
+  for (const placement of widget?.placements ?? []) {
     const held = byId.get(placement.id);
     if (!held || (held.surface === 'page' && placement.surface !== 'page') || (held.surface === placement.surface && placement.visible))
       byId.set(placement.id, placement);
   }
-  const counts = new Map();
-  for (const { surface, visible } of byId.values()) counts.set(surface, (counts.get(surface) ?? 0) + Number(visible));
-  return counts;
+  if (!byId.size && widget?.notice) return [{ id: null, surface: 'notice', identity: 'notice', visible: true, notice: widget.notice }];
+  return [...byId.values()].map(placement => {
+    const notice = placement.notice ?? (byId.size === 1 ? widget.notice : null);
+    return { ...placement, identity: placement.identity ?? placement.surface, visible: Boolean(notice) || placement.visible, notice };
+  });
 }
 
 export function scoreBoundaries(before, after, expected, { requirePlacements = false } = {}) {
   const reasons = [];
-  const beforeById = new Map(before.widgets.map(widget => [widget.id, widget]));
-  for (const [label, snapshot] of [['before', before], ['after', after]]) {
-    const widgets = snapshot === before ? beforeById : new Map(snapshot.widgets.map(widget => [widget.id, widget]));
-    for (const id of expected) {
-      const widget = widgets.get(id);
-      const previous = beforeById.get(id);
-      const name = widget?.title ?? previous?.title ?? id;
-      if (!widget?.visible) { reasons.push(`${label} playback: ${name} is missing or hidden`); continue; }
-      if (['loading', 'error', 'refusal'].includes(widget.outcome))
-        reasons.push(`${label} playback: ${name}: ${widget.detail ?? (widget.outcome === 'loading' ? 'still loading' : widget.outcome)}`);
-      if (widget.outcome !== 'content') continue;
-      const visible = visibleBySurface(widget.placements);
-      if (requirePlacements && !visible.size) reasons.push(`${label} playback: ${name} has no visible placement`);
-      const required = new Map([...visible.keys()].map(surface => [surface, 1]));
-      if (label === 'after') {
-        for (const [surface, count] of visibleBySurface(previous?.placements ?? []))
-          if (count) required.set(surface, count);
-      }
-      for (const [surface, count] of required) {
-        const shown = visible.get(surface) ?? 0;
-        if (shown === 0 && count === 1)
-          reasons.push(`${label} playback: ${name} has no visible ${surface} placement`);
-        else if (shown < count)
-          reasons.push(`${label} playback: ${name} has ${shown} of ${count} visible ${surface} placements`);
-      }
+  const start = new Map(before.widgets.map(widget => [widget.id, widget]));
+  const end = new Map(after.widgets.map(widget => [widget.id, widget]));
+  for (const id of expected) {
+    const first = start.get(id), last = end.get(id), name = first?.title ?? last?.title ?? id;
+    const initial = logicalPlacements(first), final = logicalPlacements(last);
+    const required = new Set([...initial, ...final].filter(place => place.id !== null).map(place => place.identity));
+    for (const [label, widget, placements] of [['before', first, initial], ['after', last, final]]) {
+      const at = `${label} playback: ${name}`;
+      if (!widget?.visible) { reasons.push(`${at} is missing or hidden`); continue; }
+      if (['loading', 'error'].includes(widget.outcome) || (widget.outcome !== 'content' && !widget.notice))
+        reasons.push(`${at}: ${widget.detail ?? (widget.outcome === 'loading' ? 'still loading' : widget.outcome)}`);
+      const identities = new Set(placements.map(place => place.identity));
+      if (identities.size !== placements.length) reasons.push(`${at} has ambiguous placement identities`);
+      if (requirePlacements && !placements.length) reasons.push(`${at} has no visible placement`);
+      const visible = new Set(placements.filter(place => place.visible).map(place => place.identity));
+      if (placements.length === 1 && placements[0].id === null && required.size === 1) continue;
+      for (const identity of required) if (!visible.has(identity)) reasons.push(`${at} has no visible ${identity} placement`);
     }
+  }
+  for (const [label, snapshot] of [['before', before], ['after', after]]) {
     for (const name of snapshot.placeholders) reasons.push(`${label} playback: visible loading placeholder (${name})`);
   }
   if (!expected.length) reasons.push('no visible dashboard placements');
@@ -126,23 +125,9 @@ export function scoreBoundaries(before, after, expected, { requirePlacements = f
 }
 
 export function windowBinding(snapshot, fixture, seconds) {
-  const placementIds = [], placements = [];
-  for (const widget of snapshot.widgets) {
-    if (!widget.visible) continue;
-    const bySurface = new Map();
-    const visible = new Map();
-    for (const placement of widget.placements) {
-      if (!placement.visible) continue;
-      if (!visible.has(placement.id) || placement.surface !== 'page') visible.set(placement.id, placement.surface);
-    }
-    for (const [id, surface] of visible) {
-      const ordinal = bySurface.get(surface) ?? 0;
-      bySurface.set(surface, ordinal + 1);
-      placements.push([widget.id, id, surface]);
-      placementIds.push([widget.id, surface, ordinal]);
-    }
-  }
-  return { ...snapshot.surface, fixture, seconds, placements: placements.sort(), placementIds: placementIds.sort() };
+  const placementIds = snapshot.widgets.filter(widget => widget.visible).flatMap(widget =>
+    logicalPlacements(widget).filter(place => place.visible).map(place => [widget.id, place.identity]));
+  return { ...snapshot.surface, fixture, seconds, placementIds: placementIds.sort() };
 }
 
 export function checkBoundaryPixels(before, after, left, right, content) {
@@ -165,7 +150,8 @@ export function checkBoundaryPixels(before, after, left, right, content) {
       const from = (y * a.width + x1) * 4, to = (y * a.width + x2) * 4;
       changed = !a.data.subarray(from, to).equals(b.data.subarray(from, to));
     }
-    checked.push({ widget, pixelsChanged: changed, loggedChange: rows.every(row => row.recorded) ? rows.some(row => row.changes > 0) : null });
+    checked.push({ widget, pixelsChanged: changed,
+      loggedChange: rows.every(row => row.sampled || row.notice) ? rows.some(row => row.changes > 0 || row.noticeChanges > 0) : null });
   }
   return checked;
 }
@@ -198,6 +184,8 @@ export function playingWindow(records, { anchor, end, seconds, speed, startHour,
     if (progress > 0) lastAdvanceAt = next.at;
     if (next.at >= to && gap > 0) gameHours = previous.hour - first.hour + progress * (to - previous.at) / gap;
   }
+  if (gameHours !== null && Math.abs(gameHours - seconds * speed) > .02 * seconds * speed + .02)
+    reasons.push(`total playback pace ${(gameHours / seconds).toFixed(1)} h/s differed from ${speed} h/s`);
   if (from !== null) {
     const lost = windowLosses(records, anchor, end);
     if (lost.count) reasons.push(`the perf log lost ${lost.count} playback records (${lost.sources.join(', ')})`);
@@ -229,7 +217,44 @@ function cpuWindow(samples, start, end, threads, gameHours, pictures) {
   return { work, outsideCpu, reasons };
 }
 
-export function scoreTiming(events, records, window, { samples, lanes, placements, traceLost, throttle }) {
+function sampledAdoptions(records, { from, to }, before, after, reasons) {
+  const pictures = records.filter(record => record.t === 'picture' && record.renderer === 'page' &&
+    !record.detached && (record.shownAt ?? record.at) <= to);
+  const byPlacement = Map.groupBy(pictures, record => JSON.stringify([record.widget, String(record.placement)]));
+  const final = new Map(after.widgets.map(widget => [widget.id, widget]));
+  const content = [];
+  for (const widget of before.widgets.filter(widget => widget.visible)) {
+    const last = final.get(widget.id), trailing = logicalPlacements(last);
+    const leading = logicalPlacements(widget);
+    for (const placement of leading.filter(placement => placement.visible)) {
+      const end = trailing.find(p => p.identity === placement.identity) ?? (trailing.length === 1 ? trailing[0] : undefined);
+      const { id, surface, identity, notice } = placement;
+      const noticeChanges = Number(Boolean(notice && end?.notice && notice !== end.notice));
+      const samples = byPlacement.get(JSON.stringify([widget.id, String(id)])) ?? [];
+      const generations = Map.groupBy(samples, record => record.generation);
+      const generation = generations.size === 1 ? generations.keys().next().value ?? null : null;
+      if (generations.size > 1 || (end?.id != null && id != null && id !== end.id))
+        reasons.push(`${widget.title ?? widget.id} placement ${identity} changed pipeline generation or placement ID`);
+      const visible = new Map();
+      for (const record of generation === null ? [] : generations.get(generation)) {
+        const face = record.face ?? record.entry;
+        if (record.mode === 'picture' && !record.dim && face !== undefined) visible.set(record.shownAt ?? record.at, face);
+      }
+      let changes = 0, lastFace;
+      if (!notice || !end?.notice) {
+        for (const [at, face] of [...visible].sort(([a], [b]) => a - b)) {
+          if (at >= from && lastFace !== undefined && face !== lastFace) changes++;
+          lastFace = face;
+        }
+      }
+      content.push({ widget: widget.id, id, surface, identity, generation, changes, noticeChanges,
+        notice: end?.notice ?? notice ?? null, sampled: visible.size > 0 });
+    }
+  }
+  return content;
+}
+
+export function scoreTiming(events, records, window, { samples, lanes, before, after, traceLost, throttle }) {
   const clock = playingWindow(records, window);
   const { from, to, gameHours } = clock;
   const { reasons } = clock;
@@ -246,8 +271,6 @@ export function scoreTiming(events, records, window, { samples, lanes, placement
   const native = [...new Set(events.filter(event => event.name === 'Display::FrameDisplayed').map(event => origin + event.ts / 1000))]
     .sort((a, b) => a - b);
   const presented = native.filter(at => at >= from && at <= to);
-  const baselinePresentation = native.findLast(at => at < from);
-  if (baselinePresentation === undefined) reasons.push('no native dashboard presentation before the score interval');
   const gaps = presented.slice(1).map((at, i) => at - presented[i]).sort((a, b) => a - b);
   const quantile = q => gaps[Math.ceil(gaps.length * q) - 1] ?? null;
   const longestGap = gaps.length ? Math.max(presented[0] - from, gaps.at(-1), to - presented.at(-1)) : null;
@@ -256,37 +279,16 @@ export function scoreTiming(events, records, window, { samples, lanes, placement
     assumption: 'The hosted dashboard is the only presenting output.' };
   if (!presented.length) reasons.push('no native dashboard presentations recorded');
 
-  const byPlacement = new Map(placements.map(([widget, id, surface]) => [String(id), { widget, id, surface, changes: 0, missingFrames: 0, recorded: false }]));
-  const visible = new Map(), pending = new Map();
-  let matched = 0, measured = 0, i = 0;
-  const changes = records.filter(r => r.t === 'content-change' && r.at <= to && byPlacement.has(String(r.placement)))
-    .sort((a, b) => a.at - b.at);
-  while (i < changes.length && changes[i].at < (baselinePresentation ?? from)) {
-    const row = changes[i++];
-    visible.set(String(row.placement), row.version);
-    byPlacement.get(String(row.placement)).recorded = true;
-  }
-  for (const at of presented) {
-    while (i < changes.length && changes[i].at < at) {
-      const row = changes[i++], id = String(row.placement);
-      byPlacement.get(id).recorded = true;
-      measured++;
-      if (at - row.at <= 2 * FRAME_BUDGET) matched++;
-      pending.set(id, row.version);
-    }
-    for (const [id, version] of pending) {
-      if (version !== null && visible.get(id) !== version) byPlacement.get(id).changes++;
-      visible.set(id, version);
-    }
-    for (const [id, row] of byPlacement) if (visible.get(id) == null) row.missingFrames++;
-    pending.clear();
-  }
-  const content = [...byPlacement.values()];
-  const unrecorded = content.filter(row => !row.recorded);
-  if (!content.length || unrecorded.length) reasons.push(`content diagnostics missing for ${unrecorded.map(row => row.id).join(', ') || 'all placements'}`);
-  const pictures = content.reduce((n, row) => n + row.changes, 0);
-  const cpu = cpuWindow(samples, from, to, threads, gameHours, pictures);
+  const start = records.findLast(record => record.t === 'start' && record.at <= window.anchor)?.at ?? -Infinity;
+  const content = sampledAdoptions(records.filter(record => record.at >= start), clock, before, after, reasons);
+  const pageAdoptions = content.reduce((n, row) => n + row.changes, 0);
+  const noticeChanges = content.reduce((n, row) => n + row.noticeChanges, 0);
+  const draws = Map.groupBy(records.filter(record => record.t === 'barPlayback' && record.at >= from && record.at <= to), record => record.lane);
+  const directPaints = [...draws].sort(([a], [b]) => a - b).map(([lane, rows]) => ({
+    lane, paints: rows.reduce((sum, row) => sum + row.repainted + (row.recorded ?? 0), 0),
+  }));
+  const cpu = cpuWindow(samples, from, to, threads, gameHours, pageAdoptions);
   reasons.push(...cpu.reasons);
-  return { ...clock, content, pictures, presentation, work: cpu.work, outsideCpu: Number.isFinite(cpu.outsideCpu) ? cpu.outsideCpu : null,
-    throttle, association: { matched, records: measured + changes.length - i }, reasons };
+  return { ...clock, content, pageAdoptions, noticeChanges, directPaints, presentation, work: cpu.work,
+    outsideCpu: Number.isFinite(cpu.outsideCpu) ? cpu.outsideCpu : null, throttle, reasons };
 }

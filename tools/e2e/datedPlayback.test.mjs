@@ -866,9 +866,13 @@ test('dated playback fails on playbackReasons, fails every placement on playing-
   assert.equal(twoSessions.pass, true, 'overlapping commit serials in separate sessions reconcile cleanly');
 
   const checkVerdict = (change, why) => {
-    const window = { ...baseWindow('s1'), area: 'playback-verdict', playbackPass: 'verdict', page: 'Heaviest', speed: 1440, scroll: 0 };
-    const score = { ...window, area: 'playback', playbackPass: 'score', pass: true };
-    const { disturbed, missing } = playbackPasses([score, { ...window, ...change(window) }]);
+    const runId = 'run', fixture = 'sha256:fixture', playbackGroup = 'quick';
+    const binding = { fixture, branch: [0, 0, 10000], page: 'Heaviest', startHour: 0, placementIds: [['w', 'surface']],
+      viewport: [3840, 2160, 1], scroll: 0, speed: 1440, motion: 'full', seconds: 1 };
+    const window = { ...baseWindow('s1'), runId, playbackGroup, binding, area: 'playback-verdict', playbackPass: 'verdict', speed: 1440, scroll: 0 };
+    const score = { ...window, session: 's2', area: 'playback', playbackPass: 'score', pass: true };
+    const sessions = [window, score].map(row => ({ name: row.session, playbackPass: row.playbackPass, playbackGroup, sweepExit: 0, appExit: 0 }));
+    const { disturbed, missing } = playbackPasses([score, { ...window, ...change(window) }], { runId, fixture: { sha256: fixture }, sessions });
     assert.deepEqual(missing, []);
     const result = datedPlaybackVerdict(disturbed, makeRecords('s1'));
     assert.equal(result.pass, false);

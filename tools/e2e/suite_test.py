@@ -721,6 +721,9 @@ class CountAcceptanceTests(unittest.TestCase):
                     failure = "exact-read target" if has_verdict else "missing playback verdict pass"
                     rows = next(section["rows"] for section in report["sections"] if section["title"].startswith(title))
                     self.assertTrue(any(not row["pass"] and failure in str(row["cells"]) for row in rows), rows)
+                    score_rows = next(section["rows"] for section in report["sections"] if section["title"].startswith("Weak-profile playback score"))
+                    self.assertEqual(score_rows[0]["cells"][-2], "**unverified**")
+                    self.assertIn("unverified split provenance", score_rows[0]["cells"][-1])
                     if has_verdict:
                         dated = json.loads((out / "dated-playback.json").read_text(encoding="utf-8"))
                         self.assertEqual(dated["reasons"], ["A widget missed its dated presentation or exact-read target"])

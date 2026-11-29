@@ -1320,7 +1320,6 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
       }
 
       const installedHour = displayedHour(shownHour ?? shown.painted ?? shown.h ?? 0);
-      if (perfLog && !mounted.workerPresented && !node.hidden) pipeline.recordAdoptedContent(pipe, installedHour);
       if (lastInstalledHourRef.current !== installedHour) {
         lastInstalledHourRef.current = installedHour;
         cur.onInstalledHour?.(installedHour);

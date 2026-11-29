@@ -31,7 +31,8 @@ const sessionFiles = (names, pattern) => names.filter(name => {
 async function sweeps(folder) {
   const names = folder ? sessionFiles(await readdir(folder).catch(() => []), /^sweep-(.+)\.json$/) : [];
   if (!names.length) return null;
-  const parts = (await Promise.all(names.map(name => readJSON(path.join(folder, name))))).filter(part => part && (!run.runId || part.meta.runId === run.runId));
+  const parts = (await Promise.all(names.map(name => readJSON(path.join(folder, name))))).filter(part => part &&
+    (!run.runId || part.meta.runId === run.runId || (!part.meta.runId && ['score', 'verdict'].includes(part.meta.playbackPass))));
   if (!parts.length) return null;
   const meta = { ...parts[0].meta, catalogue: parts.find(part => part.meta.catalogue)?.meta.catalogue,
     seconds: parts.reduce((sum, part) => sum + (part.meta.seconds ?? 0), 0), sessions: parts.map(part => part.meta) };
@@ -347,7 +348,7 @@ if (sweep) {
 
   const refresh = run.refreshHz ?? null;
   const plan = run.playbackPlan;
-  const playbackPlan = plan?.groups.flatMap(group => (plan.pages ?? sweep?.meta.sessions?.find(s => s.playbackGroup === group)?.pages ?? []).map(requested => {
+  const playbackPlan = plan?.groups?.flatMap(group => (plan.pages ?? sweep?.meta.sessions?.find(s => s.playbackGroup === group)?.pages ?? []).map(requested => {
     const view = Object.hasOwn(VIEWS, requested) ? VIEWS[requested] : null;
     const page = view?.page ?? requested;
     const plannedScrolls = sweep?.meta.sessions?.filter(s => s.playbackGroup === group).flatMap(s => s.playbackScrolls?.[page] ?? []);
@@ -360,32 +361,41 @@ if (sweep) {
     const blank = ['–', '–', '–', '–', '–', '–'];
     const scoreRows = scores.map(row => {
       const issues = missing.filter(error => error.playbackGroup === row.playbackGroup && error.page === row.page && error.speed === row.speed && error.scroll === row.scroll);
-      const pass = row.pass && !issues.length;
-      const reasons = [...row.reasons, ...issues.map(issue => issue.reason ?? `missing playback ${issue.required} pass`)];
-      return { pass, cells: [row.page, row.speed, row.scroll, row.pictures ?? '–', ms(row.gameHours),
+      const unverified = issues.some(issue => issue.unverified) || (row.pass && row.pageAdoptions == null);
+      const pass = row.pass && !issues.length && !unverified;
+      const reasons = [...(row.reasons ?? []), ...issues.map(issue => issue.reason)];
+      if (row.pass && row.pageAdoptions == null) reasons.push('unverified score: sampled page-adoption evidence is missing');
+      return { pass, cells: [row.page, row.speed, row.scroll, row.pageAdoptions ?? '–', row.noticeChanges ?? '–', ms(row.gameHours),
         row.work?.map(thread => `${thread.role} ${ms(thread.msPerGameHour)} / ${ms(thread.msPerPicture)}`).join(', ') ?? '–',
         row.presentation ? `${ms(row.presentation.p95)} ms, ${row.presentation.count} frames (${row.presentation.covers ? 'covered' : 'coverage missed'})` : '–',
-        row.association ? `${row.association.matched}/${row.association.records}` : '–',
-        row.outsideCpu == null ? '–' : `${ms(row.outsideCpu)}%${row.outsideCpu >= 50 ? ' (loaded)' : ''}`, verdict(pass), why(reasons)] };
+        row.outsideCpu == null ? '–' : `${ms(row.outsideCpu)}%${row.outsideCpu >= 50 ? ' (loaded)' : ''}`,
+        unverified ? '**unverified**' : verdict(pass), why(reasons)] };
     });
-    const missingRows = missing.filter(row => !scores.some(score => score.playbackGroup === row.playbackGroup && score.page === row.page && score.speed === row.speed && score.scroll === row.scroll))
-      .map(row => ({ pass: false, cells: [row.page, row.speed, row.scroll, ...blank,
-      verdict(false), why([row.reason ?? `missing playback ${row.required} pass`])] }));
+    const unpaired = missing.filter(row => !scores.some(score => score.playbackGroup === row.playbackGroup && score.page === row.page && score.speed === row.speed && score.scroll === row.scroll));
+    const missingRows = [...Map.groupBy(unpaired, row => JSON.stringify([row.playbackGroup, row.page, row.speed, row.scroll])).values()]
+      .map(issues => {
+        const [row] = issues;
+        return { pass: false, cells: [row.page, row.speed, row.scroll, ...blank, verdict(false), why(issues.map(issue => issue.reason))] };
+      });
     section('Weak-profile playback score (goal: to be set)',
-      ['Page', 'h/s', 'Scroll', 'Changed pictures', 'Game hours', 'Thread CPU ms per game hour / new picture', 'Delivery p95 and coverage', 'Changes matched within two frames', 'Outside Job CPU', 'Valid', 'Why'],
+      ['Page', 'h/s', 'Scroll', 'Sampled page adoptions', 'Boundary notice changes', 'Game hours', 'Thread CPU ms per game hour / sampled page adoption', 'Delivery p95 and coverage', 'Outside Job CPU', 'Valid', 'Why'],
       [...scoreRows, ...missingRows, ...(!scoreRows.length && !missingRows.length ? [{ pass: false,
         cells: ['–', '–', '–', ...blank, verdict(false), 'no score pass was measured'] }] : [])],
-      'CPU is measured with Windows thread clocks at the selected throttle, including synthetic worker slowdown. The hosted dashboard is assumed to be the only presenting output. Each content record is associated with the next native presentation.');
-    const contentRows = scores.flatMap(row => (row.content ?? []).map(placement => {
-      const changes = !placement.recorded ? 'not recorded' : placement.missingFrames === row.presentation?.count ? 'missing content' : placement.changes || 'no change';
-      return { pass: placement.recorded, cells: [row.page, row.speed, row.scroll, placement.widget, placement.id, placement.surface,
-        changes, placement.missingFrames ?? 'not recorded'] };
-    }));
-    section('Changed content per dashboard placement', ['Page', 'h/s', 'Scroll', 'Widget', 'Placement', 'Surface', 'Changes', 'Frames with missing content'], contentRows);
+      'Windows thread clocks include the selected throttle and synthetic worker slowdown. The product picture audit samples page adoptions during playback and drains after it. The hosted dashboard is assumed to be the only presenting output.');
+    const contentRows = scores.flatMap(row => (row.content ?? []).filter(placement => placement.identity != null).map(placement => ({
+      pass: true, cells: [row.page, row.speed, row.scroll, placement.widget, placement.identity, placement.generation ?? '–',
+        placement.sampled || placement.notice ? placement.changes : 'no page sample', placement.noticeChanges, placement.notice ?? '–'],
+    })));
+    section('Page adoption samples per dashboard placement',
+      ['Page', 'h/s', 'Scroll', 'Widget', 'Placement', 'Pipeline generation', 'Page adoptions', 'Notice changes', 'Notice'], contentRows,
+      'The first sampled picture establishes a baseline. Visible notices are compared by text at the boundaries.');
+    const laneRows = scores.flatMap(row => (row.directPaints ?? []).map(({ lane, paints }) => ({ pass: true, cells: [row.page, row.speed, row.scroll, lane, paints] })));
+    section('Direct worker paints (not attributed per placement)', ['Page', 'h/s', 'Scroll', 'Lane', 'Reported paints'], laneRows,
+      'The product records lane totals for direct playback draws. It provides no per-placement visible-content identity for those draws.');
     const pixelRows = scores.flatMap(row => (row.pixelCheck ?? []).map(sample => ({ pass: true,
       cells: [row.page, row.speed, row.scroll, sample.widget, sample.pixelsChanged ? 'changed' : 'held', sample.loggedChange == null ? 'not recorded' : sample.loggedChange ? 'changed' : 'held'] })));
-    if (pixelRows.length) section('Boundary pixel check', ['Page', 'h/s', 'Scroll', 'Widget', 'Pixels', 'Logged content'], pixelRows,
-      'The pixel check compares two samples of each stable widget crop outside the measured interval. Motion and fades can change those pixels independently of the recorded pictures.');
+    if (pixelRows.length) section('Boundary pixel check', ['Page', 'h/s', 'Scroll', 'Widget', 'Pixels', 'Page samples and notices'], pixelRows,
+      'The pixel check compares two samples of each stable widget crop outside the measured interval. Direct draws, motion and fades can change pixels independently of page adoption samples.');
   }
   section(`Playback verdict pass (disturbed timings, frame time against ${FRAME_BUDGET_MS.toFixed(1)} ms; dropped: an interval over 1.5 refreshes of the ${refresh ?? '?'} Hz display, failing on ${SUSTAINED_DROPS} or more in a row)`,
     ['Page', 'h/s', 'Frames', 'Frame p50', 'Frame p95', 'Frame max', 'Interval p95', 'Dropped', 'Longest drop run', 'Result', 'Why'],

@@ -497,17 +497,30 @@ const scoreSnapshot = `(() => {
   const speed = Number(document.querySelector('.header-speed')?.dataset.tooltip?.split(' ')[0]);
   const widgets = ${dashboardInventory(true)};
   const articles = new Map([...document.querySelectorAll('article.dash-widget')].map(article => [article.dataset.widget, article]));
+  const noticeText = root => {
+    const notices = [...(root?.querySelectorAll('[data-state=empty], [data-state=unavailable], [data-state=outside], [data-state=not-recorded], [data-state=nothing-chosen], [data-state=no-members]') ?? [])];
+    return notices.filter(__e2e.shownOnScreen).map(node => node.innerText.trim()).filter(Boolean).join(' | ') || null;
+  };
+  const slotOf = node => {
+    const labelled = node.closest('[data-slot], [data-product], section[aria-label]');
+    return labelled?.dataset.slot ?? labelled?.dataset.product ?? labelled?.getAttribute('aria-label') ?? null;
+  };
   for (const widget of widgets) {
     const article = articles.get(widget.id);
     widget.visible = widget.visible && __e2e.shownOnScreen(article);
-    const crop = article.querySelector('.dash-widget-content')?.getBoundingClientRect();
+    const body = article.querySelector('.dash-widget-content');
+    const crop = body?.getBoundingClientRect();
     if (crop) widget.crop = [crop.left, crop.top, crop.right, crop.bottom];
-    widget.placements = [...article.querySelectorAll('[data-placement][data-surface]')].map(node => ({
-      id: node.dataset.placement, surface: node.dataset.surface, visible: __e2e.shownOnScreen(node),
-    }));
+    widget.notice = noticeText(body);
+    widget.placements = [...article.querySelectorAll('[data-placement][data-surface]')].map(node => {
+      const slot = slotOf(node), surface = node.dataset.surface;
+      return { id: node.dataset.placement, surface, identity: slot ? surface + '/' + slot : surface,
+        visible: __e2e.shownOnScreen(node), notice: noticeText(node.closest('.fh-frame')) };
+    });
   }
   return { at, playing, widgets, lastHour: Number(line?.max), placeholders: __e2e.playbackPlaceholders(),
-    surface: { page: __e2e.perfContext().page, branch: window.__perf.branch(), startHour: window.__perf.hour(),
+    surface: { page: __e2e.perfContext().page,
+      branch: line ? [${s.recipe.branchIndex}, Number(line.min), Number(line.max)] : null, startHour: window.__perf.hour(),
       viewport: [innerWidth, innerHeight, devicePixelRatio], scroll: scroll?.scrollTop ?? null, speed,
       motion: document.documentElement.dataset.motion ?? null } };
 })()`;
@@ -564,7 +577,15 @@ async function markDrawWorkers(count) {
 async function measurePlaybackScore(page, speed, scroll, expectedOnPage) {
   const began = performance.now(), item = `${page}/${speed}`;
   const identity = { area: 'playback', playbackPass, playbackGroup, item, label: null, page, speed, scroll, screenshot: false };
-  let stopTrace, recording = false, quiet = false;
+  let stopTrace, recording = false, quiet = false, audit = false;
+  const drain = async () => {
+    let auditDone = false;
+    while (!auditDone) {
+      const batch = await app.evaluate('window.__perf.auditPicturesBatch(64)', 120_000);
+      if (!Array.isArray(batch?.results)) throw new Error('the score picture capture returned no batch');
+      auditDone = batch.done;
+    }
+  };
   try {
     await setSpeed(speed);
     await seekTo(0.3, true);
@@ -573,8 +594,10 @@ async function measurePlaybackScore(page, speed, scroll, expectedOnPage) {
     await replies?.mark('score-gap-start', { page, speed });
     const play = await s.need('button.header-play[aria-label="Play"]');
     await app.mouse('mouseMoved', play.x, play.y);
-    await app.evaluate(`window.__perf.start(${JSON.stringify(runId)})`);
+    await app.evaluate('window.__perf.start()');
     recording = true;
+    await app.evaluate('window.__perf.beginAudit()');
+    audit = true;
     const lanes = await app.evaluate('window.__perf.lanes()');
     quiet = true;
     await replies?.pause();
@@ -589,9 +612,12 @@ async function measurePlaybackScore(page, speed, scroll, expectedOnPage) {
     });
     const events = await stopTrace();
     stopTrace = null;
+    await throttle(1);
+    await drain();
+    audit = false;
     const summary = await app.evaluate('window.__perf.stop()', 120_000);
     recording = false;
-    const records = await scoreLog(perfFile, 0, ['tick', 'lost', 'content-change', 'start']);
+    const records = await scoreLog(perfFile, 0, ['tick', 'lost', 'picture', 'barPlayback', 'start']);
     const prefix = path.basename(perfFile) + '.map.';
     for (const name of await readdir(perfWork))
       if (name.startsWith(prefix) && /^\d+\.jsonl$/.test(name.slice(prefix.length)))
@@ -601,9 +627,9 @@ async function measurePlaybackScore(page, speed, scroll, expectedOnPage) {
     const endBinding = windowBinding(after, fixtureHash, PLAY_SECONDS);
     const { reasons: timingReasons, ...timing } = scoreTiming(events, records, {
       anchor, end: after.at, seconds: PLAY_SECONDS, speed, startHour: binding.startHour, lastHour: before.lastHour, playingAtEnd: after.playing,
-    }, { samples: await scoreLog(cpuFile, 0, null), lanes, placements: binding.placements, traceLost: events.dataLossOccurred, throttle: rate });
+    }, { samples: await scoreLog(cpuFile, 0, null), lanes, before, after, traceLost: events.dataLossOccurred, throttle: rate });
     const reasons = [...scoreBoundaries(before, after, expected, { requirePlacements: page === HEAVIEST }), ...timingReasons];
-    for (const field of ['page', 'branch', 'placements', 'viewport', 'scroll', 'speed', 'motion'])
+    for (const field of ['page', 'branch', 'viewport', 'scroll', 'speed', 'motion'])
       if (JSON.stringify(binding[field]) !== JSON.stringify(endBinding[field])) reasons.push(`${field} changed during the score window`);
     if (!summary.complete && !Object.values(summary.losses ?? {}).some(loss => loss.count > 0)) reasons.push('the score perf log was incomplete');
     const pixelCheck = checkBoundaryPixels(before, after, beforePixels, afterPixels, timing.content);
@@ -613,6 +639,10 @@ async function measurePlaybackScore(page, speed, scroll, expectedOnPage) {
     await s.record({ ...identity, pass: false, reasons: [`playback score failed: ${error.message}`], complete: false, passMs: performance.now() - began });
   } finally {
     if (stopTrace) await stopTrace().catch(() => {});
+    if (audit) {
+      await throttle(1).catch(() => {});
+      await drain().catch(() => {});
+    }
     if (recording) {
       await pausePlayback().catch(() => {});
       await app.evaluate('window.__perf.stop()', 120_000).catch(() => {});
@@ -982,7 +1012,7 @@ await phase('playback', async () => {
           }
           trace = dated && await startTrace(app, [presentCategory, 'blink.user_timing']);
           const clockMark = trace && await app.evaluate("performance.timeOrigin + performance.mark('dated-playback-clock').startTime");
-          await app.evaluate(`window.__perf.start(${JSON.stringify(runId)})`);
+          await app.evaluate('window.__perf.start()');
           await s.watch(true, splitVerdict);
           const perfContext = await app.evaluate('__e2e.perfContext()');
           const perfScenario = { ...scopeScenario(s.recipe, { ...perfContext, page }, 'play'), speed, scroll };
@@ -994,6 +1024,7 @@ await phase('playback', async () => {
           const windowReasons = [];
           const { initial, before, anchor, after, widgets, outcomeReasons, placeholders } = await capturePlaybackWindow(playbackPass, {
             app, snapshot: scoreSnapshot, play: () => s.click('button.header-play[aria-label="Play"]'), pause: pausePlayback,
+            inventory: dashboardInventory(true),
             unwatch: splitVerdict ? () => s.unwatch() : undefined,
             wait: async () => {
               await s.frames(2);
@@ -1003,12 +1034,12 @@ await phase('playback', async () => {
                 const endHour = line.value + Math.ceil((PLAY_SECONDS + 0.4) * speed);
                 if (endHour > line.max || !await s.until(`${Session.CLOCK_HOUR} >= ${endHour}`, 2 * PLAY_SECONDS * 1000 + 5000))
                   windowReasons.push('Playback did not cover the requested game hours');
-              } else await sleep((PLAY_SECONDS + 0.75) * 1000);
+              } else await sleep((PLAY_SECONDS + (splitVerdict ? 0.75 : 0)) * 1000);
               return inventory;
             },
           });
           const endInventory = after.widgets;
-          const binding = windowBinding(before, fixtureHash, PLAY_SECONDS);
+          const binding = splitVerdict ? windowBinding(before, fixtureHash, PLAY_SECONDS) : undefined;
           const expectedWidgets = (splitVerdict ? allExpected?.map(id => ({ id })) : undefined) ?? fixture?.pages[page]?.widgets
             ?.filter(expected => requestedPage === HEAVIEST || !initial.some(widget => widget.id === expected.id) || initial.some(widget => widget.id === expected.id && widget.visible))
             .map(({ id }) => ({ id }));
@@ -1056,13 +1087,15 @@ await phase('playback', async () => {
             const clock = playingWindow(records, { anchor, end: after.at, seconds: PLAY_SECONDS, speed, startHour: binding.startHour, lastHour: before.lastHour, playingAtEnd: after.playing });
             windowReasons.push(...clock.reasons);
             const endBinding = windowBinding(after, fixtureHash, PLAY_SECONDS);
-            for (const field of ['page', 'branch', 'placements', 'viewport', 'scroll', 'speed', 'motion'])
+            windowReasons.push(...scoreBoundaries(before, after, allExpected ?? before.widgets.filter(widget => widget.visible).map(widget => widget.id),
+              { requirePlacements: page === HEAVIEST }));
+            for (const field of ['page', 'branch', 'viewport', 'scroll', 'speed', 'motion'])
               if (JSON.stringify(binding[field]) !== JSON.stringify(endBinding[field])) windowReasons.push(`${field} changed during the verdict window`);
           }
           const observedVisibility = visibility ?? inputs?.visibility;
           await throttle(1);
           const allReasons = [...windowReasons, ...playbackReasons, ...(dated ? (inputs?.failures ?? []) : [])];
-          const row = await s.record({ area, playbackPass, playbackGroup, binding, item: `${page}/${speed}`, label: null, pass: true, reasons: allReasons, playbackReasons: splitVerdict ? [...windowReasons, ...playbackReasons] : playbackReasons, from, to, seekStart, speed, page, scroll, visibility: observedVisibility, seconds: PLAY_SECONDS, widgets, expectedWidgets, lastHour: before.lastHour, passMs: performance.now() - began,
+          const row = await s.record({ area, playbackPass, playbackGroup, binding, item: `${page}/${speed}`, label: null, pass: true, reasons: allReasons, playbackReasons: splitVerdict ? [...windowReasons, ...playbackReasons] : playbackReasons, from, to, seekStart, speed, page, scroll, visibility: observedVisibility, seconds: PLAY_SECONDS, widgets, expectedWidgets, lastHour: before?.lastHour, passMs: performance.now() - began,
             perf: { family: 'play', context: perfContext, recipe: s.recipe, scenario: scenarioId(perfScenario), page, start: from, settled: to, complete: summary.complete },
             presented, pressureMerges, audit, inputs, idleCost, frames: summary.ui_frames, complete: summary.complete, losses: summary.losses, maps: summary.playback?.maps ?? null, screenshot: false });
           if (splitVerdict && dated) pendingInputs.push(row);
@@ -1102,7 +1135,7 @@ await phase('playback', async () => {
       await seekTo(0.3);
       await throttle(rate);
       await app.evaluate('window.__perf.beginAudit()');
-      await app.evaluate(`window.__perf.start(${JSON.stringify(runId)})`);
+      await app.evaluate('window.__perf.start()');
       stop = await startTrace(app, [presentCategory, 'blink.user_timing']);
       const anchor = await app.evaluate("performance.timeOrigin + performance.mark('playback-input-clock').startTime");
       row.inputs = await playbackInputs();

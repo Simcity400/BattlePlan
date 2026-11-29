@@ -1,5 +1,4 @@
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { perfLog } from '../shell/perf.ts';
 import type { ComponentProps, PointerEvent } from 'react';
 import DateTimePicker from '../components/DateTimePicker';
 import PlaybackSpeed from '../components/PlaybackSpeed';
@@ -181,10 +180,7 @@ export function PlaybackStrip({ clock, tracks, alignment, defaultRoleId }: {
     const gap = raw == null ? undefined : reference?.branch.gaps?.find(item => item.firstHour <= raw && item.lastHour >= raw);
     input.setAttribute('aria-valuetext', raw == null ? 'No campaign' : `${formatDateTime(raw)}${gap ? '; not recorded' : ''}`);
   };
-  useLayoutEffect(() => {
-    painted.current = ''; settle.current(true); place.current();
-    if (perfLog) perfLog.dashboardBranch = reference?.branch.id ?? null;
-  });
+  useLayoutEffect(() => { painted.current = ''; settle.current(true); place.current(); });
   useLayoutEffect(() => {
     const update = () => { settle.current(true); place.current(); };
     const stops = [clock.subscribeFrame(() => settle.current()), clock.subscribe(update), clock.subscribeScrub(update)];
