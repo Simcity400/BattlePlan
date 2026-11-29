@@ -2,7 +2,7 @@ import type { FamilyTooltipEntry, TooltipListItem } from '../host/tooltips.ts';
 import { interpolatePosition } from '../motion.ts';
 import type { BoundedSeries } from '../plan.ts';
 import { formatDateHover, formatDateOnly, formatRational, formatRecordedPercent, formatScalar, formatShare, formatShareRatio, notRecordedLabel } from '../valueFormat.ts';
-import { firstIndex, headOf, spanOverlapping, witnessedOpenValue } from './history.ts';
+import { firstIndex, spanOverlapping } from './history.ts';
 import { chartGapLeft, chartGapRight, formatChartAxisValue, gapVisible, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartMissingSpan, type ChartValueFormat, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
 import type { LinePlayback } from './playback.ts';
@@ -70,11 +70,8 @@ export function parseChartInspect(key: string | null | undefined): ParsedChartIn
 function sampleBoundedAt(
   bounded: BoundedSeries,
   hour: number,
-  scale: number,
-  head: readonly [number, number] | null,
+  scale = 1,
 ): { readonly value: number; readonly min: number; readonly max: number; readonly exact: boolean } | null {
-  const witnessed = witnessedOpenValue(bounded, scale, head, hour);
-  if (witnessed !== undefined) return { value: witnessed, min: witnessed, max: witnessed, exact: true };
   if (bounded.runs && bounded.runs.length > 0) {
     let lo = 0;
     let hi = bounded.runs.length - 1;
@@ -115,7 +112,7 @@ export function sampleSeriesValueAt(
 ): { readonly value: number; readonly min: number; readonly max: number; readonly exact: boolean; readonly raw?: bigint; readonly denominator?: bigint } | null {
   if (hour > until || readingSpan(series, series.missingSpans, hour)) return null;
   if (series.bounded) {
-    const sampled = sampleBoundedAt(series.bounded, hour, series.valueScale ?? 1, headOf(series, until));
+    const sampled = sampleBoundedAt(series.bounded, hour, series.valueScale ?? 1);
     if (sampled) return sampled;
   }
   if (series.points && series.points.length > 0) {
@@ -182,16 +179,10 @@ function endLabelHit(labels: TimeChartLayout['endLabels'], px: number, py: numbe
   return key;
 }
 
-function recordedLineHit(model: TimeChartModel, layout: TimeChartLayout, hour: number, py: number, skip: readonly number[] = []): { readonly id: string | null; readonly dy: number } {
+function recordedLineHit(model: TimeChartModel, layout: TimeChartLayout, hour: number, py: number): string | null {
   let id: string | null = null;
   let dy = 9;
-  let skipped = 0;
-  for (let i = 0; i < model.series.length; i++) {
-    if (skip[skipped] === i) {
-      skipped++;
-      continue;
-    }
-    const s = model.series[i]!;
+  for (const s of model.series) {
     const sampled = sampleSeriesValueAt(s, hour, model.hour);
     if (!sampled) continue;
     const d = Math.abs(py - layout.toY(sampled.value));
@@ -200,33 +191,46 @@ function recordedLineHit(model: TimeChartModel, layout: TimeChartLayout, hour: n
       id = s.id;
     }
   }
-  return { id, dy };
+  return id;
+}
+
+interface HeldEnd {
+  readonly id: string;
+  readonly hour: number;
+  readonly y: number;
 }
 
 interface HeldEnds {
   readonly toY: TimeChartLayout['toY'];
   readonly py: number;
-  readonly tails: readonly number[];
-  readonly hit: ReturnType<typeof recordedLineHit>;
+  readonly playback: LinePlayback['lines'];
+  readonly ends: readonly HeldEnd[];
 }
 
 const heldEnds = new WeakMap<TimeChartModel, HeldEnds>();
 
+function heldEndsNear(model: TimeChartModel, layout: TimeChartLayout, py: number, playback: LinePlayback): readonly HeldEnd[] {
+  const cached = heldEnds.get(model);
+  if (cached && cached.toY === layout.toY && cached.py === py && cached.playback === playback.lines) return cached.ends;
+  const ends: HeldEnd[] = [];
+  for (let i = 0; i < model.series.length; i++) {
+    const end = playback.lines[i]?.end;
+    if (!end || playback.lines[i]!.tipY !== null) continue;
+    const y = layout.toY(end[1]);
+    if (Math.abs(py - y) <= 9) ends.push({ id: model.series[i]!.id, hour: end[0], y });
+  }
+  heldEnds.set(model, { toY: layout.toY, py, playback: playback.lines, ends });
+  return ends;
+}
+
 function tailLineHit(model: TimeChartModel, layout: TimeChartLayout, px: number, py: number, at: number, playback: LinePlayback): string | null {
   let bestId: string | null = null;
   let bestDist = 9;
-  const hour = Math.floor(model.hour);
-  const endX = layout.toX(model.hour);
-  if (px - endX <= 9) {
-    let held = heldEnds.get(model);
-    if (!held || held.toY !== layout.toY || held.py !== py || held.tails !== playback.tails) {
-      held = { toY: layout.toY, py, tails: playback.tails, hit: recordedLineHit(model, layout, hour, py, playback.tails) };
-      heldEnds.set(model, held);
-    }
-    const d = Math.hypot(px - endX, held.hit.dy);
-    if (held.hit.id && d <= bestDist) {
+  for (const end of heldEndsNear(model, layout, py, playback)) {
+    const d = Math.hypot(px - layout.toX(end.hour), py - end.y);
+    if (d <= bestDist) {
       bestDist = d;
-      bestId = held.hit.id;
+      bestId = end.id;
     }
   }
   const tipX = layout.toX(playback.hour);
@@ -244,7 +248,7 @@ function tailLineHit(model: TimeChartModel, layout: TimeChartLayout, px: number,
       bestId = model.series[i]!.id;
     }
   }
-  return bestId ? `line:${bestId}@${hour}` : null;
+  return bestId ? `line:${bestId}@${Math.floor(model.hour)}` : null;
 }
 
 function stackHit(model: TimeChartModel, layout: TimeChartLayout, hour: number, py: number, at: number, playback: LinePlayback | undefined): string | null {
@@ -333,13 +337,14 @@ export function hitTestTimeChart(
 
   const strip = playback && at > model.hour ? playback : undefined;
   if (strip && model.mode === 'lines') return tailLineHit(model, layout, px, py, at, strip) ?? `plot:${clampedHour}`;
+  if (strip && model.mode === 'stack' && at > strip.hour) return `plot:${clampedHour}`;
   const moving = strip?.stack && !model.stack?.step ? strip : undefined;
   const held = moving ? undefined : seriesHits.get(model);
   let key: string | null;
   if (held && held.toY === layout.toY && held.hour === clampedHour && held.py === py) {
     key = held.key;
   } else {
-    key = model.mode === 'lines' ? recordedLineHit(model, layout, clampedHour, py).id
+    key = model.mode === 'lines' ? recordedLineHit(model, layout, clampedHour, py)
       : model.mode === 'stack' && model.stack && model.stack.hours.length > 0 ? stackHit(model, layout, clampedHour, py, at, moving)
         : null;
     if (key !== null && model.mode === 'lines') key = `line:${key}@${clampedHour}`;
@@ -680,9 +685,10 @@ export function deriveTimeChartTooltip(
   if (parsed.kind === 'marker') {
     const found = layout.markers.find(marker => marker.index === parsed.index);
     if (!found) return null;
-    const members = found.members && parsed.hour !== undefined && parsed.hour !== found.marker.hour ? found.members.filter(member => member.hour >= parsed.hour!) : found.members;
-    if (members?.length === 0) return null;
-    const placed = members ? { ...found, members, marker: members[0]! } : found;
+    const visible = found.members && parsed.hour !== undefined && parsed.hour !== found.marker.hour
+      ? found.members.filter(member => member.hour >= parsed.hour!) : null;
+    if (visible?.length === 0) return null;
+    const placed = visible ? { ...found, members: visible, marker: visible[0]! } : found;
     const m = placed.marker;
     const eventItems: TooltipListItem[] = [];
     for (const marker of placed.members ?? [m]) {

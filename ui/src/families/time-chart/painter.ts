@@ -1710,7 +1710,7 @@ export function drawTimeChart(
           ctx.restore();
         }
       }
-      const dots = options?.playback?.dots;
+      const dots = hoverHour === model.hour ? options?.playback?.dots : options?.playback?.visibleSeries;
       for (let at = 0; at < (dots?.length ?? model.series.length); at++) {
         const s = model.series[dots?.[at] ?? at]!;
         const sampled = sampleSeriesValueAt(s, hoverHour, model.hour);

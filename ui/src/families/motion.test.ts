@@ -4897,6 +4897,28 @@ describe('bounded line playback', () => {
     const beyond = { model: start(100), layout: cold, moving: narrow } as never;
     assert.equal(timeChartLane.hit(beyond, [narrow.layout.toX(100.9), early.toY(42.5)]), 'plot:100');
     assert.equal(timeChartLane.hit(beyond, [narrow.layout.toX(100.2), early.toY(40)]), 'line:A@100');
+    const sparse = (hour: number): TimeChartModel => {
+      const model = shapeMotionChart('inline', hour);
+      const contributor = { ...model.series[0]!, id: 'B', key: 'B', name: 'B', headProof: undefined, headValue: 60, headHour: 93,
+        points: [{ hour: 90, value: 60 }, { hour: 93, value: 60 }] };
+      return { ...model, view: { x: [hour - 10, hour] }, series: [model.series[0]!, contributor] };
+    };
+    const quiet = frames(sparse(100), sparse(101));
+    assert.equal(quiet.moving.lines[1]?.tipY, null);
+    assert.deepEqual(quiet.moving.lines[1]?.end, [93, 60]);
+    assert.equal(hit(quiet.playing, [quiet.moving.layout.toX(100) + 5, quiet.base.toY(60)]).key, 'plot:100');
+    assert.equal(hit(quiet.playing, [quiet.moving.layout.toX(93) + 3, quiet.base.toY(60)]).key, 'line:B@93');
+
+    for (const form of ['stack', 'step-stack'] as const) {
+      const opened = (hour: number) => ({ ...shapeMotionChart(form, hour), extent: [100, 110] as const });
+      const firstHour = layout(opened(100));
+      const stackStart = playbackLineFrame(opened(100), opened(101), firstHour, .25);
+      assert.ok(stackStart && stackStart.layout.xDomain[1] > 100.9, form);
+      const coldStack = timeChartLane.layout(opened(100), binding, { width: 720, height: 270, dpr: 1 }, TEST_THEME, measure, 100, { previous: null, now: 0, speed: 1 });
+      const playingStack = { model: opened(100), layout: coldStack, moving: stackStart } as never;
+      assert.equal(timeChartLane.hit(playingStack, [stackStart.layout.toX(100.9), firstHour.toY(10)]), 'plot:100', form);
+      assert.equal(timeChartLane.hit(playingStack, [stackStart.layout.toX(100.1), firstHour.toY(10)]), 'line:A@100', form);
+    }
 
     const stack = frames(shapeMotionChart('stack', 100), shapeMotionChart('stack', 101));
     const band = hit(stack.playing, [stack.moving.layout.toX(100.4), stack.base.toY(65)]);
@@ -4988,8 +5010,14 @@ describe('bounded line playback', () => {
     assert.equal(hover(.35).scanned, 0);
 
     const unproven = motionChart(101, roster(3).map(line => ({ ...line, headProof: undefined })), 10);
+    const paths = new Proxy(playbackLineFrame(first, unproven, base, .3)!.lines, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
     const right = (fraction: number) => {
-      const moving = playbackLineFrame(first, unproven, base, fraction)!;
+      const moving = { ...playbackLineFrame(first, unproven, base, fraction)!, lines: paths };
       assert.deepEqual(moving.tails, []);
       const edge = playbackLineFrame(first, unproven, base, .3)!.layout.toX(100) + 5;
       reads = 0;
