@@ -14,6 +14,8 @@ import type { FrozenGate } from '../../families/sources.ts';
 import { deriveTimeChartTooltip, sampleSeriesValueAt } from '../../families/time-chart/hitTest.ts';
 import { layoutTimeChart } from '../../families/time-chart/layout.ts';
 import { buildLineSubpaths, collectVisibleChartArt } from '../../families/time-chart/painter.ts';
+import { motionLine } from '../../families/time-chart/playback.fixture.ts';
+import { appendedLineValue } from '../../families/time-chart/playback.ts';
 import { DEFAULT_LINE_SETTINGS } from '../../families/time-chart/settings.ts';
 import type { MilitaryAirAtReply } from '../../generated/dashboard';
 import {
@@ -204,6 +206,23 @@ test('a partial total is labelled partial and audited as a recorded subtotal wit
   assert.equal(model.series[1]!.endLabel?.value, '450 / 200 (partial)', 'a partial total is named as one, never as a bound: losses can be corrected downwards');
   const audited = model.auditRows?.find(row => row.key === `${k1}\u0000taken`);
   assert.equal(audited?.value, `200 (recorded subtotal: ${reason})`, `the audit gives the recorded figure and why it is a subtotal: ${JSON.stringify(audited)}`);
+});
+
+test('a partial panel head holds its line even when tile history is complete', () => {
+  const tag = countryKey(1);
+  const history = motionLine([{ firstHour: 99, lastHour: 100, value: 200 }], 1, true, tag).bounded!;
+  const modelAt = (hour: number, partial: string | null) => {
+    const row = { ...airReply().rows[0]!, taken: hour === 100 ? '20000000' : '20100000', complete: !partial, partial };
+    const view = createBoundedReadView({
+      hour, series: new Map([['taken', new Map([[tag, history]])]]),
+      panels: new Map([['head', airReply({ hour, validUntil: hour, rows: [row] })]]),
+      identity: fakeIdentity({ [tag]: { name: 'German Reich', color: '#6d7874' } }),
+    });
+    return airKillsLossesLinesProjection.project(view, makeOptions({ top: null, tags: [tag] })).series[1]!;
+  };
+  const first = modelAt(100, null);
+  assert.equal(appendedLineValue(first, modelAt(101, null), 100), 200);
+  assert.equal(appendedLineValue(first, modelAt(101, 'Some losses are unrecorded'), 100), null);
 });
 
 test('unrecorded air losses stay not recorded with their reason, never zero or blank', () => {

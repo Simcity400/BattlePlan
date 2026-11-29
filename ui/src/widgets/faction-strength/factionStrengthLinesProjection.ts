@@ -13,6 +13,7 @@ export const factionStrengthLinesProjection: TimeChartProjection<FactionTotalsLi
   kind: 'faction-strength',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Faction strength',
   project(readView: BoundedReadView, options: FactionTotalsLinesOptions) {

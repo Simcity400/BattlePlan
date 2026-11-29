@@ -15,6 +15,9 @@ import type { FamilyPlanContext, IdentityProvider } from '../../families/plan.ts
 import { ReadTarget, unitEntries } from '../../families/readUnits.ts';
 import { deriveTimeChartTooltip } from '../../families/time-chart/hitTest.ts';
 import { layoutTimeChart } from '../../families/time-chart/layout.ts';
+import { motionLine } from '../../families/time-chart/playback.fixture.ts';
+import { appendedLineValue } from '../../families/time-chart/playback.ts';
+import { DEFAULT_LINE_SETTINGS } from '../../families/time-chart/settings.ts';
 import type { EquipmentProducedRaceReply, ProducedTypesReply } from '../../generated/dashboard';
 import { TIME_CHART_VIEWS } from '../manifest/time-chart.ts';
 import { equipmentProducedRaceDeclaration } from './equipmentProducedRaceProjection.ts';
@@ -165,6 +168,29 @@ test('equipment-produced lines registers in TIME_CHART_VIEWS and threads Range f
   const countries = Array.from({ length: 10 }, (_, i) => i + 1);
   const selection = equipmentProducedLinesDeclaration.sources(makeCtx({ top: null, tags: countries.map(countryKey) }), { following: false, staticSpan: null });
   assert.deepEqual(hoverAsks(selection, 295, undefined, undefined, { named: countries.slice(0, 8).map(countryKey) })[0]?.request.params?.models, countries.slice(0, 8));
+});
+
+test('an answered equipment production total can extend a continuing country line', () => {
+  const tag = countryKey(7);
+  const options: EquipmentProducedLinesOptions = {
+    tags: [tag], top: null, count: 'units', measure: 'day', equipmentLabel: 'Infantry Equipment',
+    noData: null, fromHour: null, membership: null,
+    holders: { [tag]: [{ tag: 'GER', countryId: 7, firstHour: 100, lastHour: 600 }] },
+    endLabels: true, settings: DEFAULT_LINE_SETTINGS, extent: [100, 600], gaps: [], surface: '#111111',
+  };
+  const runs = [{ firstHour: 199, lastHour: 200, value: 30 }, { firstHour: 201, lastHour: 201, value: 80 }];
+  const project = (hour: number) => {
+    const line = motionLine(runs, hour - 199, true, tag);
+    const head: EquipmentProducedRaceReply = {
+      branchId: '1', hour, firstHour: 100, lastHour: 600, count: 'units', measure: 'day', decimals: 0,
+      types: ['infantry_equipment'], rows: [{ country: 7, counted: 7, tag: 'GER', value: line.headValue!, unknown: null }],
+      readHour: hour, observationHour: hour, missing: null, warnings: [],
+    };
+    return equipmentProducedLinesProjection.project(createBoundedReadView({
+      hour, panels: new Map([['head', head]]), series: new Map([['main', new Map([[tag, line.bounded!]])]]),
+    }), options).series[0]!;
+  };
+  assert.equal(appendedLineValue(project(200), project(201), 200), 30);
 });
 
 test('equipment-produced lines keys by slot, keeps missing readings with their reason, and scopes hover detail', () => {

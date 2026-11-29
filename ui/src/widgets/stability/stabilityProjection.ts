@@ -24,8 +24,10 @@ import type {
 import { formatRational, formatRecordedPercent, notRecordedLabel } from '../../families/valueFormat.ts';
 import type { StabilityBreakdownReply, StabilityMarker, StabilityMarkersReply } from '../../generated/dashboard';
 import {
+  lineHeadProof,
   branchGapsOf,
   cardItems,
+  countryLineHolder,
   countrySeriesLooks,
   memberAt,
   missingSpansOf,
@@ -140,6 +142,7 @@ export const stabilityProjection: TimeChartProjection<StabilityOptions> = regist
   kind: 'stability',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Stability & War support',
   project(readView: BoundedReadView, options: StabilityOptions) {
@@ -191,6 +194,7 @@ export const stabilityProjection: TimeChartProjection<StabilityOptions> = regist
     const series: TimeChartSeriesModel[] = [];
     for (let rank = 0; rank < ordered.length; rank++) {
       const tag = ordered[rank]!;
+      const headHolder = countryLineHolder(readView, tag, options.holders);
       const isTail = !single && rank >= 8;
       const { name, flag, color: countryColor, identities } = looks.get(tag)!;
       const named = (suffix: string) => (single ? {} : { identities: identities.map(run => ({ ...run, name: `${run.name} · ${suffix}` })) });
@@ -211,6 +215,8 @@ export const stabilityProjection: TimeChartProjection<StabilityOptions> = regist
           valueScale: 100,
           headValue,
           headHour: hour,
+          headHolder,
+          headProof: lineHeadProof(hour, presentSet.has(tag) ? stabReading : null),
           flag,
           ...named('Stability'),
           icon: single ? stabIcon : undefined,
@@ -243,6 +249,8 @@ export const stabilityProjection: TimeChartProjection<StabilityOptions> = regist
           valueScale: 100,
           headValue,
           headHour: hour,
+          headHolder,
+          headProof: lineHeadProof(hour, presentSet.has(tag) ? warReading : null),
           flag,
           ...named('War support'),
           icon: single ? warIcon : undefined,

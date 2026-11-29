@@ -1596,7 +1596,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
       playbackHover: mountAdapter.family === 'bars' || mountAdapter.family === 'heat-matrix' || mountAdapter.family === 'heat-lanes'
         || mountAdapter.family === 'meters' || mountAdapter.family === 'timeline' || mountAdapter.family === 'flow'
         || mountAdapter.family === 'breakdown'
-        || (mountAdapter.family === 'table' && latestRef.current.declaration.playback !== undefined),
+        || ((mountAdapter.family === 'time-chart' || mountAdapter.family === 'table') && latestRef.current.declaration.playback !== undefined),
       isBlocked: () => inputBlocked(gateNow()),
       getInstalled: resolveInstalled,
       getViewportHeight: () => latestRef.current.viewportHeight,

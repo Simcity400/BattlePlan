@@ -14,8 +14,10 @@ import { chartAxis, chartWindow, DEFAULT_LINE_SETTINGS, lineChartSettings, type 
 import type { ChartGap, ChartHoverDetail, ChartLegendEntry, ChartValueFormat, TimeChartModel, TimeChartSeriesModel } from './model.ts';
 import { seriesLookAt } from './model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
   chartTopOf,
+  countryLineHolder,
   countrySeriesLooks,
   auditReading,
   exactHoverByCountry,
@@ -169,6 +171,7 @@ export function buildCountryLinesView<TAux = unknown>(spec: CountryLinesSpec<TAu
     family: 'time-chart',
     variant: 'line',
     joinMode: spec.step ? 'step' : 'join',
+    playback: () => true,
     measureTitle: spec.title,
     project(readView: BoundedReadView, options: CountryLinesOptions): TimeChartModel {
       const hour = readView.hour;
@@ -271,6 +274,7 @@ export function buildCountryLinesView<TAux = unknown>(spec: CountryLinesSpec<TAu
         const reading = presentSet.has(tag) ? headReading(readView, 'main', headKey, options.decimals) ?? tileHeads?.get(tag) ?? null : undefined;
         if (reading !== undefined) auditRows.push(auditReading(tag, reading, recorded));
         const headValue = headValueOf(reading);
+        const headHolder = countryLineHolder(readView, tag, options.holders);
         const exact = exactByCountry?.get(tag) ?? null;
         const look = looks.get(tag)!;
         const { name, flag, color, identities } = look;
@@ -293,6 +297,8 @@ export function buildCountryLinesView<TAux = unknown>(spec: CountryLinesSpec<TAu
           bounded,
           headValue,
           headHour: hour,
+          headHolder,
+          headProof: lineHeadProof(hour, presentSet.has(tag) ? reading : null),
           exact: exact && memberAt(options.membership, tag, exact.hour) ? exact : null,
           flag,
           identities,
@@ -319,6 +325,8 @@ export function buildCountryLinesView<TAux = unknown>(spec: CountryLinesSpec<TAu
           bounded: secondBounded,
           headValue: headValueOf(secondReading),
           headHour: hour,
+          headHolder,
+          headProof: lineHeadProof(hour, presentSet.has(tag) ? secondReading : null),
           missingSpans: missingSpansOf(secondBounded),
           endLabel: null,
         });

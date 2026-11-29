@@ -6,6 +6,8 @@ import { assertQuietFrames, LANE_THEME } from '../../families/laneRuntime.fixtur
 import { createLaneView } from '../../families/laneRuntime.ts';
 import { timeChartLane } from '../../families/time-chart/laneView.ts';
 import type { TimeChartBinding } from '../../families/time-chart/declaration.ts';
+import { motionLine } from '../../families/time-chart/playback.fixture.ts';
+import { appendedLineValue } from '../../families/time-chart/playback.ts';
 import type { FuelBranchesReply } from '../../generated/dashboard';
 import { definition } from './definition.ts';
 import {
@@ -51,6 +53,22 @@ const optionsAt = (parts = partsReply()): FuelBranchesTimeOptions => ({
   extent: [100, 300],
   gaps: [],
   surface: '#161616',
+});
+
+test('fuel by branch holds a historical share omitted from the answered head', () => {
+  const runs = [{ firstHour: 100, lastHour: 120, value: 30 }, { firstHour: 121, lastHour: 121, value: 40 }];
+  const project = (hour: number, states: object[]) => fuelBranchesTimeProjection.project(createBoundedReadView({
+    hour, panels: new Map([['shares', { decimals: 0, states }]]),
+    series: new Map([['shares', new Map([[keyId({ tag: 'JAP', part: '0' }), motionLine(runs, hour - 119).bounded!]])]]),
+    identity: { resolve: (kind, key) => ({
+      kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+      countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
+    }) },
+  }), optionsAt()).series[0]!;
+  const row = (hour: number, valueRaw: string) => ({ country: 'JAP', part: '0', hour, run: { valueRaw } });
+  const first = project(120, [row(120, '30')]);
+  assert.equal(appendedLineValue(first, project(121, [row(121, '40')]), 120), 30);
+  assert.equal(appendedLineValue(first, project(121, []), 120), null);
 });
 
 test('fuel by branch over time cuts future branches and gaps at the displayed hour, formats exact shares, and projects hover', () => {

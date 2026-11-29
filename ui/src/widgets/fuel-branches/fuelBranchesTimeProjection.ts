@@ -7,9 +7,11 @@ import { registerFamilyProjection } from '../../families/registry.ts';
 import type { TimeChartProjection, TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
 import type { ChartGap, ChartHoverDetail, ChartLegendEntry, TimeChartModel, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   auditReading,
   branchGapsOf,
   headReading,
+  countryLineHolder,
   headValueOf,
   missingSpansOf,
   type HeadReading,
@@ -181,6 +183,7 @@ function project(readView: BoundedReadView, options: FuelBranchesTimeOptions): T
   });
 
   const readings: [string, HeadReading | null][] = [];
+  const headHolder = countryLineHolder(readView, options.subject);
   const series: TimeChartSeriesModel[] = branches.map(branch => {
     const drawn = shares?.get(branch.id) ?? null;
     const reading = headReading(
@@ -200,6 +203,8 @@ function project(readView: BoundedReadView, options: FuelBranchesTimeOptions): T
       bounded: drawn,
       headValue: headValueOf(reading),
       headHour: hour,
+      headHolder,
+      headProof: lineHeadProof(hour, reading),
       missingSpans: missingSpansOf(drawn),
       endLabel: options.endLabels && reading && 'value' in reading
         ? { colorBar: branch.color, name: branch.name, fullName: branch.name, value: formatFuelShare(reading) }
@@ -234,6 +239,7 @@ export const fuelBranchesTimeProjection: TimeChartProjection<FuelBranchesTimeOpt
   kind: 'fuel-branches',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Fuel received',
   nextChange(readView, options) {

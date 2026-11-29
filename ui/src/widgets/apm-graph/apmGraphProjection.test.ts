@@ -10,6 +10,8 @@ import { createSnapshotIdentityProvider } from '../../families/identity/provider
 import { readyArt } from '../../families/art/types.ts';
 import { deriveTimeChartTooltip } from '../../families/time-chart/hitTest.ts';
 import { layoutTimeChart } from '../../families/time-chart/layout.ts';
+import { motionLine } from '../../families/time-chart/playback.fixture.ts';
+import { appendedLineValue } from '../../families/time-chart/playback.ts';
 import type { ApmReply } from '../../generated/dashboard';
 import { apmTableProjection } from '../player-apm/apmProjection.ts';
 import { apmGraphDeclaration, apmGraphProjection } from './apmGraphProjection.ts';
@@ -39,6 +41,37 @@ function makeTiled(id: string, val: number, lastHour = H1943): TiledLine {
 }
 
 describe('apm-graph projection', () => {
+  it('holds an eAPM line when the answered head rate is unknown or omits the player', () => {
+    const id = 'user:1';
+    const hour = H1936 + 12;
+    const options = {
+      group: 'player' as const, extent: [H1936, hour + 1] as const, surface: '#111111',
+      gaps: [], yMin: null, yMax: null, available: true,
+    };
+    const runs = [{ firstHour: H1936, lastHour: hour, value: 16 }, { firstHour: hour + 1, lastHour: hour + 1, value: 18 }];
+    const reading = (at: number, rate: number | null) => ({
+      id, name: 'Player', nameMissing: null, tag: 'AAA', hour: at, points: [],
+      summary: { apm: rate, confirmedApm: rate, orders: '16', confirmedOrders: '16', pausedOrders: '0',
+        unpausedMinutes: rate === null ? 0 : 1, unpausedMinutesNum: rate === null ? '0' : '1',
+        unpausedMinutesDen: '1', complete: true, gaps: false },
+    });
+    const project = (at: number, rows?: ApmReply['series']) => {
+      const line = motionLine(runs, at - hour + 1, false, id);
+      const panel: ApmReply = { available: true, players: [], warnings: [], series: rows ?? [] };
+      return apmGraphProjection.project(createBoundedReadView({
+        hour: at, series: new Map([['apm', new Map([[id, line.bounded!]])]]),
+        panels: rows ? new Map([['head', panel]]) : undefined,
+      }), options).series[0]!;
+    };
+    const first = project(hour, [reading(hour, 16)]);
+    assert.equal(appendedLineValue(first, project(hour + 1, [reading(hour + 1, 18)]), hour), 18);
+    for (const rows of [[reading(hour + 1, null)], [], undefined]) {
+      const hold = project(hour + 1, rows);
+      assert.equal(hold.headProof, undefined);
+      assert.equal(appendedLineValue(first, hold, hour), null);
+    }
+  });
+
   it('keeps historical duplicate-name suffixes when the exact hover arrives', () => {
     const first = H1936, middle = first + 5, last = H1943;
     const run = (firstHour: number, lastHour: number, name: string) => ({ firstHour, lastHour, tag: 'AAA', name, nameMissing: null });

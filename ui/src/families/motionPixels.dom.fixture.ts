@@ -33,6 +33,11 @@ import { knownValue } from './value.ts';
 import { flowLane, type FamilyFlowBinding } from './flow/laneView.ts';
 import { flowIdentitySnapshot, flowReply } from './flow/motion.fixture.ts';
 import { tradeFlowProjection } from '../widgets/trade-flows/tradeFlowsProjection.ts';
+import type { TimeChartBinding } from './time-chart/declaration.ts';
+import { timeChartLane } from './time-chart/laneView.ts';
+import { layoutTimeChart } from './time-chart/layout.ts';
+import { drawTimeChart } from './time-chart/painter.ts';
+import { motionChart, motionLine, playbackLineFrame } from './time-chart/playback.fixture.ts';
 
 const colours = deriveColors(DEFAULT_SEEDS.dark);
 const theme: FamilyTheme = {
@@ -42,7 +47,7 @@ const theme: FamilyTheme = {
   hatchEdge: colours.border, font: 'Segoe UI, sans-serif', fontSize: { small: 11, body: 12 }, lineWidth: 1, hatchSpacing: 6,
 };
 
-function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 150], family: 'bars' | 'heat-lanes' | 'heat-matrix' | 'meters' | 'timeline' | 'flow' | 'breakdown' | 'table' = 'bars',
+function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 150], family: 'bars' | 'heat-lanes' | 'heat-matrix' | 'meters' | 'timeline' | 'flow' | 'breakdown' | 'table' | 'time-chart' = 'bars',
   config: BreakdownViewMode | { dedicated?: boolean; cold?: boolean; width?: number; scrollTop?: number; behind?: boolean } = 'parts') {
   const table = typeof config === 'string' ? undefined : config;
   const breakdown = typeof config === 'string' ? config : 'parts';
@@ -58,12 +63,13 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     : family === 'breakdown' ? createLaneView(breakdownLane, () => {})
     : family === 'heat-lanes' ? createLaneView(heatLanesLane, () => {})
     : family === 'heat-matrix' ? createLaneView(heatMatrixLane, () => {})
+    : family === 'time-chart' ? createLaneView(timeChartLane, () => {})
     : family === 'flow' ? createLaneView(flowLane, () => {}) : createLaneView(barsLane, () => {});
   let playbackDraws = 0;
   const lane = new Lane<ImageBitmap>({
     lane: 0, lanes: 1, views: () => view, crop: async () => [], present: picture => { presented = picture; }, release() {},
     served(reply) {
-      if (family === 'timeline' || family === 'flow' || family === 'breakdown' || family === 'heat-lanes' || family === 'table') served.push(reply);
+      if (family === 'timeline' || family === 'flow' || family === 'breakdown' || family === 'heat-lanes' || family === 'table' || family === 'time-chart') served.push(reply);
       if (reply.motionDiagnostics) playbackDraws += reply.changed + reply.motionDiagnostics.recorded;
     },
     fail: reason => { throw new Error(reason); }, later: draw => queued.push(draw), clock: () => now,
@@ -94,6 +100,8 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
         ? { ...binding, family, options: { view: breakdown, namesInRing: true }, expanded: {} } satisfies FamilyBreakdownBinding
       : family === 'heat-lanes'
         ? { ...binding, family } satisfies FamilyHeatLanesBinding
+        : family === 'time-chart'
+          ? { ...binding, family, extent: [0, 110] } satisfies TimeChartBinding
         : { ...binding, family } satisfies FamilyBarsBinding);
   lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width, height: 235, dpr }] });
   const layout = (laneWidth = width + 9, scrollLeft = 0, slotX = 3) => {
@@ -731,3 +739,200 @@ async function checkHeatLanePixels() {
 }
 
 (window as unknown as { checkHeatLanePixels: typeof checkHeatLanePixels }).checkHeatLanePixels = checkHeatLanePixels;
+
+async function checkLinePlaybackPixels() {
+  const results = [];
+  for (const mode of ['join', 'step', 'hold', 'break'] as const) {
+    const kind = `bounded-line-pixels-${mode}`;
+    const early = [{ firstHour: 98, lastHour: 98, value: 75 }, { firstHour: 99, lastHour: 100, value: 30, breakBefore: true }];
+    const runs = [...early, { firstHour: 101, lastHour: 101, value: 80, breakBefore: mode === 'break' }];
+    const model = (hour: number) => {
+      const line = mode === 'hold' ? motionLine([early[0]!, { ...early[1]!, lastHour: hour }]) : motionLine(runs, hour === 100 ? 2 : 3, mode === 'step');
+      return motionChart(hour, [line], 3);
+    };
+    registerFamilyProjection({ kind, family: 'time-chart', playback: () => true, project: view => model(view.hour) }, 'main');
+    const measure = new OffscreenCanvas(1, 1).getContext('2d')!;
+    const base = layoutTimeChart(model(100), 481, 235, theme.font, (text, font) => {
+      measure.font = font;
+      return measure.measureText(text).width;
+    });
+    for (const dpr of [1, 1.25, 1.5, 2]) {
+      const cold = rig(kind, dpr, [30, 80], 'time-chart');
+      const played = rig(kind, dpr, [30, 80], 'time-chart');
+      await cold.request(100);
+      const initial = cold.pixels();
+      played.clock(true);
+      await played.request(100, 1, true);
+      played.step(0);
+      const first = changedBytes(initial, played.pixels());
+      played.step(500);
+      const moving = changedBytes(initial, played.pixels());
+      const greenAt = (hour: number, value: number) => {
+        const x = Math.round((3 + base.left + (hour - 97.5) * base.plotWidth / 3) * dpr);
+        const y = Math.round((2 + base.toY(value)) * dpr);
+        const pixels = played.pixels(x - 3, y - 3, 7, 7);
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i + 1]! > 145 && pixels[i]! < 54 && pixels[i + 2]! > 80) return true;
+        }
+        return false;
+      };
+      const dot = greenAt(98, 75);
+      const joined = greenAt(100.25, 42.5);
+      const flat = greenAt(100.25, 30);
+      played.clock(false, 100.5);
+      await played.request(100);
+      played.step(0);
+      const paused = changedBytes(initial, played.pixels());
+      played.clock(true);
+      await played.request(100, 1, true);
+      played.step(1000);
+      await cold.request(101);
+      const last = changedBytes(cold.pixels(), played.pixels());
+      played.clock(false, 100);
+      await played.request(100);
+      played.step(0);
+      results.push({ mode, dpr, first, moving, paused, last, backward: changedBytes(initial, played.pixels()), dot, joined, flat });
+    }
+  }
+  return results;
+}
+
+(window as unknown as { checkLinePlaybackPixels: typeof checkLinePlaybackPixels }).checkLinePlaybackPixels = checkLinePlaybackPixels;
+
+async function checkLineThresholdPixels() {
+  const kind = 'line-device-pixel-threshold';
+  const runs = [{ firstHour: 0, lastHour: 100, value: 30 }, { firstHour: 101, lastHour: 101, value: 80 }];
+  const model = (hour: number) => motionChart(hour, [motionLine(runs, hour - 99)]);
+  registerFamilyProjection({ kind, family: 'time-chart', playback: () => true, project: view => model(view.hour) }, 'main');
+  const ctx = new OffscreenCanvas(1, 1).getContext('2d')!;
+  const layout = (width: number) => layoutTimeChart(model(100), width, 235, theme.font, (text, font) => {
+    ctx.font = font;
+    return ctx.measureText(text).width;
+  });
+  const margins = 200 - layout(200).plotWidth;
+  const results = [];
+  for (const dpr of [1, 2]) {
+    for (const plotWidth of [51, 101]) {
+      const chartWidth = plotWidth + margins;
+      const cold = rig(kind, dpr, [30, 80], 'time-chart', { width: chartWidth });
+      const played = rig(kind, dpr, [30, 80], 'time-chart', { width: chartWidth });
+      await cold.request(100);
+      const first = cold.pixels();
+      played.clock(true);
+      await played.request(100, 1, true);
+      played.step(500);
+      const between = changedBytes(first, played.pixels());
+      const interpolated = played.served.at(-1)?.changed;
+      played.step(500);
+      await cold.request(101);
+      const last = changedBytes(cold.pixels(), played.pixels());
+      results.push({ dpr, plotWidth: layout(chartWidth).plotWidth, between, last, interpolated });
+    }
+  }
+  return results;
+}
+
+(window as unknown as { checkLineThresholdPixels: typeof checkLineThresholdPixels }).checkLineThresholdPixels = checkLineThresholdPixels;
+
+function checkLinePainterPixels() {
+  const width = 720;
+  const height = 270;
+  const dpr = 2;
+  const context = () => {
+    const ctx = new OffscreenCanvas(width * dpr, height * dpr).getContext('2d')!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return ctx;
+  };
+  const measure = context();
+  const base = (model: ReturnType<typeof motionChart>) => layoutTimeChart(model, width, height, theme.font, (text, font) => {
+    measure.font = font;
+    return measure.measureText(text).width;
+  });
+  const paint = (ctx: OffscreenCanvasRenderingContext2D, first: ReturnType<typeof motionChart>, next: ReturnType<typeof motionChart>,
+    fraction: number, reference?: ReturnType<typeof motionChart>) => {
+    const moving = playbackLineFrame(first, next, base(first), fraction, null, dpr)!;
+    ctx.clearRect(0, 0, width, height);
+    drawTimeChart(ctx, reference ?? first, moving.layout, theme, null, dpr, null, undefined, reference ? undefined : { playback: moving });
+    return moving.layout;
+  };
+  const h = 2000;
+  const red = { color: '#ff0000', endLabel: null, width: 5 };
+  const green = { color: '#00ff00', endLabel: null, width: 3 };
+  const held = { ...motionLine([{ firstHour: 0, lastHour: h, value: 54 }], 1, false, 'held'), ...red };
+  const rising = [{ firstHour: 0, lastHour: h, value: 52 }, { firstHour: h + 1, lastHour: h + 1, value: 76 }];
+  const top = motionChart(h, [held, { ...motionLine(rising, 1), ...green }], 80);
+  const after = motionChart(h + 1, [held, { ...motionLine(rising), ...green }], 80);
+  const layer = context();
+  const cold = context();
+  const crossing = paint(layer, top, after, .5);
+  paint(cold, top, after, .5, motionChart(h + .5, [
+    held, { ...motionLine([rising[0]!, { firstHour: h + .5, lastHour: h + .5, value: 64 }]), ...green },
+  ], 80));
+  const strip = (ctx: OffscreenCanvasRenderingContext2D, x: number, y: number, w: number, h: number) =>
+    ctx.getImageData(Math.floor(x * dpr), Math.floor(y * dpr), w, h).data;
+  const crossingX = crossing.toX(h);
+  const crossingY = crossing.toY(54);
+  const orderActual = strip(layer, crossingX, crossingY, 2, 1);
+  const orderCold = strip(cold, crossingX, crossingY, 2, 1);
+
+  const flat = (end: number, opacity: number, dash?: readonly number[]) => motionChart(end, [
+    { ...motionLine([{ firstHour: 0, lastHour: end, value: 41 }]), ...green, opacity, dash },
+  ], 80);
+  const alphaLayer = context();
+  const flatLayout = paint(alphaLayer, flat(h, .45), flat(h + 1, .45), .5);
+  paint(cold, flat(h, .45), flat(h + 1, .45), .5, flat(h + .5, .45));
+  const seamX = flatLayout.toX(h) - 4;
+  const seamY = flatLayout.toY(41) - 1;
+  const translucent = changedBytes(strip(alphaLayer, seamX, seamY, 9, 4), strip(cold, seamX, seamY, 9, 4));
+
+  const dash = [5, 4];
+  const dashHour = 101;
+  const dashHistory = Array.from({ length: dashHour + 2 }, (_, hour) => ({ firstHour: hour, lastHour: hour, value: 41 }));
+  const dashSpan = base(flat(dashHour, 1)).plotWidth / 12;
+  const dashModel = (end: number) => {
+    const series = { ...motionLine(dashHistory, Math.floor(end) + 1), ...green, width: 1, dash };
+    const x: readonly [number, number] = [end - dashSpan, end];
+    return { ...motionChart(end, [series]), view: { x } };
+  };
+  const dashFirst = dashModel(dashHour);
+  const dashNext = dashModel(dashHour + 1);
+  const dashLayer = context();
+  const dashFraction = .875;
+  const dashLayout = paint(dashLayer, dashFirst, dashNext, dashFraction);
+  const dashEnd = dashHour + dashFraction;
+  const dashRef = dashModel(dashEnd);
+  paint(cold, dashFirst, dashNext, dashFraction, { ...dashRef, series: [{
+    ...dashRef.series[0]!,
+    ...motionLine([...dashHistory.slice(0, dashHour + 1), { firstHour: dashEnd, lastHour: dashEnd, value: 41 }]),
+    ...green, width: 1, dash,
+  }] });
+  const dashX = dashLayout.toX(dashHour) - 2;
+  const dashY = dashLayout.toY(41);
+  const coverage = (data: Uint8ClampedArray) => Array.from({ length: data.length / 4 }, (_, i) => data[i * 4 + 3]! > 80);
+  const dashes = coverage(strip(dashLayer, dashX, dashY, 18, 1));
+  const coldDashes = coverage(strip(cold, dashX, dashY, 18, 1));
+
+  const vertical = (end: number, step = 149) => motionChart(end, [
+    { ...motionLine([{ firstHour: 0, lastHour: step - 1, value: 17 }, { firstHour: step, lastHour: end, value: 71 }], 2, true),
+      ...green, width: .7, headHour: end },
+  ]);
+  const verticalLayer = context();
+  const first = vertical(200);
+  const next = vertical(201);
+  paint(verticalLayer, first, next, .01);
+  const verticalLayout = paint(verticalLayer, first, next, .99);
+  paint(cold, first, next, .99, vertical(200.99));
+  const strokeX = verticalLayout.toX(149) - 4;
+  const strokeY = verticalLayout.toY(43);
+  const verticalPixels = changedBytes(strip(verticalLayer, strokeX, strokeY, 17, 12), strip(cold, strokeX, strokeY, 17, 12));
+  const joinX = verticalLayout.toX(200) - 3;
+  const joinY = verticalLayout.toY(71);
+  const join = coverage(strip(verticalLayer, joinX, joinY, 11, 1));
+  const coldJoin = coverage(strip(cold, joinX, joinY, 11, 1));
+
+  return {
+    orderActual: [...orderActual], orderCold: [...orderCold], translucent, dashes, coldDashes, verticalPixels, join, coldJoin,
+  };
+}
+
+(window as unknown as { checkLinePainterPixels: typeof checkLinePainterPixels }).checkLinePainterPixels = checkLinePainterPixels;

@@ -22,7 +22,9 @@ import {
   type TimeChartSeriesModel,
 } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
+  countryLineHolder,
   countrySeriesLooks,
   memberAt,
   missingSpansOf,
@@ -165,6 +167,7 @@ export const navalLossesLinesProjection: TimeChartProjection<NavalLossesLinesOpt
   kind: 'naval-losses',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Naval losses',
   project(readView: BoundedReadView, options: NavalLossesLinesOptions) {
@@ -281,6 +284,8 @@ export const navalLossesLinesProjection: TimeChartProjection<NavalLossesLinesOpt
         bounded,
         headValue,
         headHour: hour,
+        headHolder: countryLineHolder(readView, key, options.holders),
+        headProof: lineHeadProof(hour, !headPartial && !row?.missing ? headValue : null),
         absentReason,
         flag: look.flag,
         identities: look.identities,
