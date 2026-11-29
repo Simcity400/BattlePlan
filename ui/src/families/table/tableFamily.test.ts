@@ -591,7 +591,7 @@ test('1,500 countries project, sort, audit identically, and paint only visible r
     settings: tableSettingsOf(undefined, fillColumns, { density: 'normal', sort: { column: 'value', direction: 'descending' } }),
   };
   const surface = { width: binding.width, height: binding.height, dpr: 1 };
-  const fillPlayback = { structure: {}, columns: ['value'] };
+  const fillPlayback = { structure: { panel: {} }, columns: ['value'] };
   const tableAt = (hour: number, reading: number): TableModel => ({
     columns: fillColumns, hour, fillPlayback,
     rows: tags.map(key => ({
@@ -601,8 +601,8 @@ test('1,500 countries project, sort, audit identically, and paint only visible r
   const start = tableAt(200, 20), end = tableAt(201, 80);
   const measure = ctx as unknown as OffscreenCanvasRenderingContext2D;
   let rowReads = 0;
-  const layoutOf = (model: TableModel) => {
-    const layout = tableLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 });
+  const layoutOf = (model: TableModel, viewport = binding) => {
+    const layout = tableLane.layout(model, viewport, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 });
     const flatRows = new Proxy(layout.shape.flatRows, {
       get(rows, key, receiver) {
         if (typeof key === 'string' && /^\d+$/.test(key)) rowReads++;
@@ -617,13 +617,23 @@ test('1,500 countries project, sort, audit identically, and paint only visible r
     inspect: null, art: new LaneArtCache(),
   } as Parameters<typeof tableLane.paint>[1];
   reset();
+  const endpointReads: number[] = [];
   for (const fraction of [.25, .5, .75]) {
+    const before = rowReads;
     const moving = tableLane.playback!.frame(frame, end, fraction, () => endLayout, true);
+    endpointReads.push(rowReads - before);
     assert.ok(moving, 'the cached layouts supply a visible fractional frame');
     assert.deepEqual(tableLane.paint(measure, moving), { drew: true, next: false });
   }
   assert.ok(rowReads <= 60, `fractional reads are bounded by the visible rows, read ${rowReads}`);
+  assert.ok(endpointReads[0]! > 0, 'the first frame resolves the visible endpoints');
+  assert.deepEqual(endpointReads.slice(1), [0, 0], 'repeated frames reuse the endpoint widths');
   assert.equal(counts().fillTextCalls, 12, 'four recorded figures per fractional viewport');
+  const scrolled = { ...binding, scrollTop: 1000 * ROW_HEIGHT.normal };
+  const scrolledFrom = layoutOf(start, scrolled), scrolledTo = layoutOf(end, scrolled);
+  const beforeScroll = rowReads;
+  assert.ok(tableLane.playback!.frame({ ...frame, binding: scrolled, layout: scrolledFrom }, end, .5, () => scrolledTo, true));
+  assert.equal(rowReads - beforeScroll, endpointReads[0], 'scrolling resolves only the new visible endpoints');
 });
 
 test('occupied-states projection names countries at the hour, filter ranges, unrecorded membership, and live tooltip details', () => {

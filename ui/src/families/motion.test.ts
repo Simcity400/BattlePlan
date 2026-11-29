@@ -5,6 +5,7 @@ import { contextWidgetKey, resolveKitTokens } from '../draw/kit.ts';
 import { engineHour } from '../dashboard/calendar.ts';
 import { datedPanel, datedRecord, message } from '../dashboard/follow/messages.fixture.ts';
 import { Page, SAME, type Ack, type Refusal } from '../dashboard/follow/page.ts';
+import { PayloadSender } from '../dashboard/follow/payloads.ts';
 import type { WarContributionsReply, WarMeasureSide, WarsReply } from '../generated/dashboard.ts';
 import { MEASURE_VIEW, warContributionMeasureProjection, type MeasureOptions } from '../widgets/war-contribution/measureProjection.ts';
 import type { FamilyTheme } from './contract.ts';
@@ -38,12 +39,15 @@ import { timelineLane, type FamilyTimelineBinding } from './timeline/laneView.ts
 import { productionLinesProjection } from '../widgets/production-lines/productionLinesProjection.ts';
 import { dockyardsProjection } from '../widgets/dockyards-and-repairs/dockyardsProjection.ts';
 import { exilesProjection } from '../widgets/governments-in-exile/exilesProjection.ts';
-import { occupiedStatesProjection } from '../widgets/occupied-states/occupiedProjection.ts';
+import { OCCUPIED_COLUMNS, occupiedStatesProjection } from '../widgets/occupied-states/occupiedProjection.ts';
+import { TABLE_BASE as OCCUPIED_BASE } from '../widgets/occupied-states/definition.ts';
 import { refitsProjection } from '../widgets/refits/refitsProjection.ts';
 import { tableLane, type FamilyTableBinding } from './table/laneView.ts';
+import type { TablePlaybackFills } from './table/cellPainters.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
 import { tableDefaults } from './table/settings.ts';
 import type { TableModel } from './table/model.ts';
+import type { NavalRepairsReply, NavalRefitsReply, YardShip } from '../generated/dashboard.ts';
 import type { TimelineModel } from './timeline/model.ts';
 import type { CountryGroupReply, IdeaHistoryReply, LeaderCareerReply, LeaderRole, ResearchHistoryReply, ResearchSlotsReply, SpecialProjectsReply, WarTimelineReply } from '../generated/dashboard.ts';
 import { datedIdentity } from './identity/dated.fixture.ts';
@@ -426,12 +430,18 @@ function fixture(budget: number, table: boolean) {
   lane.setLaneSurface(canvas.canvas, true);
   lane.follow(1, 'panel', 'p');
   lane.bindRoute(1, 1, 9, 1, 0);
+  const tablePayloads = new PayloadSender(message => lane.payloads(message));
+  const bindTable = (kind = productionLinesProjection.kind, settings = productionMotionSettings(),
+    options: unknown = { country: 'GER', playEfficiency: true }, generation = 1, id = 1, reducedMotion = false, pin: number | null = null) => {
+    const { wire } = tablePayloads.acquire({
+      family: 'table', kind, options, sources: { main: 1 },
+      settings, width: 480, height: 240, scrollLeft: 190, scrollTop: 0, theme: TEST_THEME, audit: true, reducedMotion,
+    } satisfies FamilyTableBinding);
+    lane.bind(id, { generation, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin }, wire);
+  };
   const bind = (measure = 1, id = 1, reducedMotion = false, mixed: boolean | 'target' | 'segments' | 'share' | 'two-sided' = false, pin: number | null = null) => {
     if (table) {
-      lane.bind(id, { generation: measure, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin }, {
-        family: 'table', kind: productionLinesProjection.kind, options: { country: 'GER', playEfficiency: true }, sources: { main: 1 },
-        settings: productionMotionSettings(), width: 480, height: 240, scrollLeft: 190, scrollTop: 0, theme: TEST_THEME, audit: true, reducedMotion,
-      } satisfies FamilyTableBinding);
+      bindTable(undefined, undefined, undefined, measure, id, reducedMotion, pin);
       return;
     }
     lane.payloads({ type: 'payloads', put: [[1, { s: 1 }], [10 + measure, measure]] });
@@ -493,7 +503,7 @@ function fixture(budget: number, table: boolean) {
   };
   const barWidth = () => Number(bar().args[2]);
   return {
-    lane, canvas, record, request, clock, tick, operations, bar, barWidth, presented, served, hits, hoverUpdates, released, bind, mount, mountMeter, sampled, painted, drain, spendOnFactSelection,
+    lane, canvas, record, request, clock, tick, operations, bar, barWidth, presented, served, hits, hoverUpdates, released, bind, bindTable, mount, mountMeter, sampled, painted, drain, spendOnFactSelection,
     selectionCost: (value: number) => { selectionCost = value; selections = 0; },
     selections: () => selections,
     finishArtwork: () => settleArtwork({ width: 20, height: 13, close() {} } as ImageBitmap),
@@ -566,11 +576,98 @@ describe('Production lines playback', () => {
       assert.deepEqual(fills(f).map(op => op.args), recorded, reason);
     });
   });
+
+  it('holds a Production lines Efficiency track that extends into the preceding cell', async () => withTable(async f => {
+    const settings = productionMotionSettings();
+    settings.columns.efficiency!.width = 40;
+    f.bindTable(productionLinesProjection.kind, settings);
+    panel(f);
+    reading(f, 100, [20, 60]);
+    f.lane.receive('panels', datedPanel(1, 101));
+    reading(f, 101, [80, 10]);
+    await f.request(100);
+    const recorded = fills(f).map(op => op.args);
+    assert.equal(recorded.length, 2);
+    f.canvas.clearOps();
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 0);
+    assert.deepEqual(fills(f).map(op => op.args), recorded);
+  }));
 });
 
-it('moves recorded occupation, exile and naval fills under the same structural panel and holds when the panel is replaced', () => {
-  const ship = { handle: '90', name: 'Ship', nameRebuilt: null, design: null, class: null, classIcon: null, classIconMissing: null,
-    hull: '20', maximum: '100', taskForce: null, policy: null };
+it('Occupied states uses the held column fit for both playback endpoints and refits on pause', async () => withLane(async f => {
+  const kind = occupiedStatesProjection.kind;
+  const settings = tableDefaults(OCCUPIED_COLUMNS, { ...OCCUPIED_BASE, sort: { column: 'resistance', direction: 'descending' } });
+  settings.order = ['state', 'law', 'resistance', ...settings.order.filter(key => key !== 'state' && key !== 'law' && key !== 'resistance')];
+  for (const key of settings.order.slice(3)) settings.columns[key]!.show = false;
+  settings.columns.state!.width = 140;
+  f.bindTable(kind, settings, {
+    filter: { passing: null, unrecorded: [], bounds: [] }, role: 'occupier', lawAs: 'text', filterAll: true, playFills: true,
+  });
+  const keys = Array.from({ length: 42 }, (_, i) => BigInt(i + 1));
+  f.lane.receive('panels', datedPanel(1, 100, {
+    complete: true, missing: null, strengthMissing: 'Unavailable', garrisonRedRaw: null, warnings: [],
+    laws: [
+      { token: 'long', name: 'A long occupation law title', icon: null, missing: null },
+      { token: 'wider', name: 'An even longer recorded occupation law name that needs the whole width', icon: null, missing: null },
+      { token: 'short', name: 'Law', icon: null, missing: null },
+    ],
+    states: keys.map((key, i) => ({
+      state: Number(key), name: `State ${key}`, nameMissing: null, owner: null, occupied: null, occupier: null, garrisonRequiredSign: null,
+      garrisonAlert: false, assignedKnown: false, garrisonMissing: null,
+      law: i === 0 ? 'long' : i === keys.length - 1 ? 'wider' : 'short', lawMissing: null,
+    })),
+    live: {
+      groups: [{ table: 1, columns: [0], keys: keys.map(String), follow: 0x8000_0010 }],
+      kinds: [{ id: 'resistance', op: 'value', scale: 1 }],
+      rows: keys.map(String),
+      cells: keys.flatMap((_, i) => [i, 0, 1, 0, i, 0]),
+    },
+  }));
+  const reading = (hour: number, long: bigint, short: bigint, wider: bigint) => {
+    const first = hour === 100;
+    if (!first) f.lane.receive('panels', datedPanel(1, hour));
+    f.lane.receive('follow', message(hour, [{ id: 0x8000_0010, answer: {
+      keys, columns: 1, values: keys.map((_, i) => i === 0 ? long : i === keys.length - 1 ? wider : short), changed: !first,
+    } }], first, 9, 1));
+  };
+  reading(100, 9_000_000n, 2_000_000n, 500_000n);
+  reading(101, 1_000_000n, 6_000_000n, 500_000n);
+  reading(102, 1_000_000n, 5_000_000n, 9_000_000n);
+  const widths = () => (f.presented.flatMap(reply => reply.entries).findLast(entry => typeof entry.fields.widths === 'object')?.fields.widths as { widths: Record<string, number> }).widths;
+  const trackX = () => f.operations().find(op => op.op === 'roundRect' && op.args[3] === 6)?.args[0];
+  await f.request(100);
+  const initial = widths();
+  const initialX = trackX();
+  assert.notEqual(initialX, undefined);
+  f.canvas.clearOps();
+  f.clock(100.5, 1, 1, true);
+  f.tick(0);
+  assert.equal(f.served.at(-1)?.changed, 1, 'the narrower next sample uses the installed fit');
+  assert.equal(trackX(), initialX);
+  f.canvas.clearOps();
+  f.clock(101, 1, 1, true);
+  f.tick(0);
+  assert.equal(trackX(), initialX, 'the recorded canvas keeps the same fit as the header');
+  await f.request(101, 1, 1, true);
+  assert.equal(f.presented.at(-1)?.entries[0]?.lo, 101);
+  assert.deepEqual(widths(), initial, 'the header keeps the installed fit at the recorded cut');
+  f.canvas.clearOps();
+  f.clock(101.5, 1, 1, true);
+  f.tick(0);
+  assert.equal(f.served.at(-1)?.changed, 0, 'the wider fit at 102 is a recorded cut');
+  assert.equal(trackX(), initialX, 'the wider successor does not shift the current track early');
+  f.clock(102, 1, 1, true);
+  f.tick(0);
+  await f.request(102, 1, 1, true);
+  assert.ok(widths().law! > initial.law!, 'the fit grows when the wider law reaches the sample');
+  f.clock(101, 0);
+  await f.request(101, 0, 1, true);
+  assert.ok(widths().law! < initial.law!, 'the paused table refits to the short laws in its sample');
+}, Infinity, true));
+
+it('moves recorded occupation and exile fills under the same structural panel and holds when the panel is replaced', () => {
   const filter = { passing: null, unrecorded: [], bounds: [] };
   const identity = datedIdentity({ GER: [{ from: 0, name: 'Germany' }], FRA: [{ from: 0, name: 'France' }] });
   const cases = [
@@ -588,18 +685,6 @@ it('moves recorded occupation, exile and naval fills under the same structural p
       panel: { branchId: '1', view: 'exiles', exiles: [{ id: '2', tag: 'FRA', host: 'GER' }], exilesMissing: null, unavailable: [], warnings: [] },
       row: '2', column: 'legitimacy', live: 'legitimacy', readings: [20, 80],
     },
-    {
-      project: (view: ReturnType<typeof createBoundedReadView>) => dockyardsProjection.project(view, { playFills: true }),
-      panel: { censusComplete: true, warnings: [], usedDockyards: 1, repairLimit: 3, queuedShips: 1,
-        ports: [{ province: 11, name: 'Port', priority: 2, policy: null, dockyards: 1, queue: [ship], queueMissing: null }] },
-      row: '90', column: 'strength', live: 'hull', readings: [20, 80], expanded: { '11': true },
-    },
-    {
-      project: (view: ReturnType<typeof createBoundedReadView>) => refitsProjection.project(view, { playFills: true }),
-      panel: { lines: [{ handle: '7', target: 'Refit', progress: '20', cost: '100', dockyards: 1, remaining: '80', ships: [ship], shipsMissing: null }],
-        ships: 1, dockyards: 1, costRead: 100, censusComplete: true, missing: null, warnings: [] },
-      row: '7', column: 'progress', live: 'progress', readings: [20, 80],
-    },
   ];
   const surface = { width: 900, height: 240, dpr: 1 };
   const measure = makeRecordingCanvas().canvas.getContext('2d')!;
@@ -612,13 +697,53 @@ it('moves recorded occupation, exile and naval fills under the same structural p
     const binding: FamilyTableBinding = {
       family: 'table', kind: 'table-fill-proof', options: {}, sources: {}, ...surface, theme: TEST_THEME,
       scrollLeft: 0, scrollTop: 0, settings: tableDefaults(from.columns, { density: 'normal', sort: { column: sample.column, direction: 'descending' } }),
-      expanded: sample.expanded,
     };
     const layoutOf = (model: TableModel) => tableLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 });
     const frame = { model: from, layout: layoutOf(from), binding, surface, theme: TEST_THEME } as Parameters<typeof tableLane.paint>[1];
     assert.ok(tableLane.playback!.frame(frame, to, .5, () => layoutOf(to), true), sample.column);
     const changed = modelAt(101, { ...sample.panel });
     assert.equal(tableLane.playback!.frame(frame, changed, .5, () => layoutOf(changed), true), null, sample.column);
+  }
+});
+
+it('moves naval fills across new wire replies and cuts when their structure or denominator changes', () => {
+  const ship = (hull: string, maximum = '100'): YardShip => ({
+    handle: '90', name: 'Ship', nameRebuilt: null, design: null, class: null, classIcon: null, classIconMissing: null, hull, maximum, taskForce: null, policy: null,
+  });
+  const repairs = (hull: string, maximum = '100', province = 11): NavalRepairsReply => ({
+    censusComplete: true, warnings: [], usedDockyards: 1, repairLimit: 3, queuedShips: 1,
+    ports: [{ province, name: 'Port', priority: 2, policy: null, dockyards: 1, queue: [ship(hull, maximum)], queueMissing: null }],
+  });
+  const refits = (progress: string, hull: string, cost = '100', target = 'Refit'): NavalRefitsReply => ({
+    censusComplete: true, warnings: [], missing: null, ships: 1, dockyards: 1, costRead: 100,
+    lines: [{ handle: '7', target, progress, cost, dockyards: 1, remaining: String(Number(cost) - Number(progress)), ships: [ship(hull)], shipsMissing: null }],
+  });
+  const surface = { width: 900, height: 240, dpr: 1 };
+  const measure = makeRecordingCanvas().canvas.getContext('2d')!;
+  for (const sample of [
+    { projection: dockyardsProjection, parent: '11', columns: ['strength'], first: repairs('20'), next: repairs('80'),
+      cuts: [repairs('80', '200'), repairs('80', '100', 12), { ...repairs('80'), censusComplete: false }] },
+    { projection: refitsProjection, parent: '7', columns: ['progress', 'strength'], first: refits('20', '30'), next: refits('80', '70'),
+      cuts: [refits('80', '70', '200'), refits('80', '70', '100', 'New design')] },
+  ]) {
+    const modelAt = (hour: number, panel: NavalRepairsReply | NavalRefitsReply) => sample.projection.project(createBoundedReadView({
+      hour, panels: new Map([['main', panel]]),
+    }), { playFills: true });
+    const from = modelAt(100, sample.first), to = modelAt(101, sample.next);
+    const binding: FamilyTableBinding = {
+      family: 'table', kind: sample.projection.kind, options: {}, sources: {}, ...surface, theme: TEST_THEME,
+      scrollLeft: 0, scrollTop: 0, settings: tableDefaults(from.columns, { density: 'normal', sort: { column: 'name', direction: 'ascending' } }),
+      expanded: { [sample.parent]: true },
+    };
+    const layoutOf = (model: TableModel) => tableLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 });
+    const frame = { model: from, layout: layoutOf(from), binding, surface, theme: TEST_THEME } as Parameters<typeof tableLane.paint>[1];
+    const moving = tableLane.playback!.frame(frame, to, .5, () => layoutOf(to), true);
+    assert.ok(moving, sample.projection.kind);
+    assert.deepEqual([...(moving as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.columns.keys()], sample.columns);
+    for (const cut of sample.cuts) {
+      const changed = modelAt(101, cut);
+      assert.equal(tableLane.playback!.frame(frame, changed, .5, () => layoutOf(changed), true), null, sample.projection.kind);
+    }
   }
 });
 

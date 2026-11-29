@@ -1011,16 +1011,19 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       if (form && animation && !playbackOwnsPixels) {
         const base = sceneSources(binding, projection.validateTail);
         const tiles = new SceneTiles();
-        type Visual = { parts: ReturnType<typeof snapshotPictures>; dates: readonly number[]; start: number; from: number; until: number; model: TModel; projected: typeof frame.projected; layouts?: Map<number, TLayout> };
+        type VisualLayout = { basis: TLayout | null; layout: TLayout };
+        type Visual = { parts: ReturnType<typeof snapshotPictures>; dates: readonly number[]; start: number; from: number; until: number; model: TModel; projected: typeof frame.projected; layouts?: Map<number, VisualLayout> };
         const cache: Visual[] = [];
         let artRevision = keep.artRevision;
-        const layoutOf = (visual: Visual, hour: number) => {
+        const layoutOf = (visual: Visual, hour: number, basis: TLayout | null) => {
           const layouts = visual.layouts ??= new Map();
           const cached = layouts.get(hour);
-          if (cached !== undefined) return cached;
-          const layout = family.layout(visual.model, binding, surface, theme, keep.ctx, hour, { previous: null, now: effectiveNow, speed: 0 });
-          if (layouts.size === 2) layouts.delete(layouts.keys().next().value!);
-          layouts.set(hour, layout);
+          if (cached?.basis === basis) return cached.layout;
+          const layout = family.layout(visual.model, binding, surface, theme, keep.ctx, hour, {
+            previous: null, previousLayout: basis, now: effectiveNow, speed: basis === null ? 0 : 1,
+          });
+          if (!cached && layouts.size === 2) layouts.delete(layouts.keys().next().value!);
+          layouts.set(hour, { basis, layout });
           return layout;
         };
         const modelAt = (sample: PlaybackPicture): Visual | null => {
@@ -1069,9 +1072,10 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           const to = !unavailable && next && position > begin && position < next.hour && exact.until >= next.hour ? modelAt(next) : null;
           if (invalidPlayback.has(binding)) return 'release';
           const fraction = to && next ? (position - begin) / (next.hour - begin) : 0;
-          const recorded = { ...frame, hour: begin, model: exact.model, layout: layoutOf(exact, begin), projected: exact.projected, inspect };
+          const recordedLayout = layoutOf(exact, begin, layoutTracksPlayback ? keep.layout : null);
+          const recorded = { ...frame, hour: begin, model: exact.model, layout: recordedLayout, projected: exact.projected, inspect };
           const moving = to && next && !animation.unavailable(to.model)
-            ? animation.frame(recorded, to.model, fraction, () => layoutOf(to, animation.layoutAtReadingHour ? next.hour : to.from), form, diagnostic) : null;
+            ? animation.frame(recorded, to.model, fraction, () => layoutOf(to, animation.layoutAtReadingHour ? next.hour : to.from, layoutTracksPlayback ? recordedLayout : null), form, diagnostic) : null;
           if (diagnostic && next) {
             diagnostic.reason = position <= begin ? 'recordedHour' : !to ? 'modelValidity' : moving === null ? 'incompatible' : 'unchanged';
           }

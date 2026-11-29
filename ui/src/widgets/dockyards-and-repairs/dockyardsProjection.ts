@@ -6,7 +6,7 @@ import { isTrackDisplay, TABLE_SETTINGS_KEY } from '../../families/table/setting
 import { knownValue, textValue, notApplicable, valueFromNullable, type Value } from '../../families/value.ts';
 import { formatScalar } from '../../families/valueFormat.ts';
 import type { NavalRepairsReply, RepairPort, YardShip } from '../../generated/dashboard';
-import { childCount, fraction, shipLabel, shipPicture, shipPictureCell, shipStrength, shipTooltip, validateRepairs } from '../refits/yardsData.ts';
+import { childCount, fraction, shipFillStructure, shipLabel, shipPicture, shipPictureCell, shipStrength, shipTooltip, validateRepairs } from '../refits/yardsData.ts';
 import type { CellArt } from '../../families/table/identityCell.ts';
 import { COLUMNS, TABLE_BASE } from './definition.ts';
 
@@ -74,7 +74,11 @@ export const dockyardsProjection: TableProjection<DockyardsOptions> = registerFa
       return {
         rows,
         ...(options.playFills ? {
-          fillPlayback: { structure: reply.censusComplete && reply.ports.every(port => port.queueMissing === null) ? reply : null, columns: ['strength'] },
+          fillPlayback: {
+            columns: ['strength'],
+            structure: reply.censusComplete && reply.ports.every(port => port.queueMissing === null)
+              ? { rows: reply.ports.map(port => [port.province, port.name, port.queue.map(shipFillStructure)]) } : null,
+          },
         } : {}),
         ...(!rows.length
           ? reply.censusComplete

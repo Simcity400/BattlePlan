@@ -7,7 +7,7 @@ import { formatDateOnly, formatScalar } from '../../families/valueFormat.ts';
 import { knownValue, textValue, notApplicable, valueFromNullable, type Value } from '../../families/value.ts';
 import type { NavalRefitsReply, RefitLine, YardShip } from '../../generated/dashboard';
 import { COLUMNS, TABLE_BASE } from './definition.ts';
-import { childCount, fraction, refitAmounts, refitProgress, shipLabel, shipPicture, shipPictureCell, shipStrength, shipTooltip, validateRefits } from './yardsData.ts';
+import { childCount, fraction, refitAmounts, refitProgress, shipFillStructure, shipLabel, shipPicture, shipPictureCell, shipStrength, shipTooltip, validateRefits } from './yardsData.ts';
 import type { CellArt } from '../../families/table/identityCell.ts';
 
 interface RefitsOptions {
@@ -65,7 +65,11 @@ export const refitsProjection: TableProjection<RefitsOptions> = registerFamilyPr
       return {
         rows,
         ...(options.playFills ? {
-          fillPlayback: { structure: reply.censusComplete && reply.lines.every(line => line.shipsMissing === null) ? reply : null, columns: ['progress', 'strength'] },
+          fillPlayback: {
+            columns: ['progress', 'strength'],
+            structure: reply.censusComplete && reply.lines.every(line => line.shipsMissing === null)
+              ? { rows: reply.lines.map(line => [line.handle, line.target, line.cost, line.ships.map(shipFillStructure)]) } : null,
+          },
         } : {}),
         ...(!rows.length
           ? reply.censusComplete

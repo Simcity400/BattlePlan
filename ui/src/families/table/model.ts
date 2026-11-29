@@ -273,7 +273,7 @@ export interface TablePane {
 }
 
 export interface TableFillPlayback {
-  readonly structure: object | null;
+  readonly structure: { readonly panel: object } | { readonly rows: readonly unknown[] } | null;
   readonly columns: readonly string[];
   readonly until?: number;
 }

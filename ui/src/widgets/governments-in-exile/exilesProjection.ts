@@ -128,7 +128,7 @@ export const exilesProjection: TableProjection<ExilesProjectionOptions> = regist
       hour,
       ...(options.playLegitimacy ? {
         fillPlayback: {
-          structure: reply.exilesMissing === null && membership === null && !unattributed && shown.every(exile => exile.tag !== null && exile.host !== null) ? reply : null,
+          structure: reply.exilesMissing === null && membership === null && !unattributed && shown.every(exile => exile.tag !== null && exile.host !== null) ? { panel: reply } : null,
           columns: ['legitimacy'], until: filterNext(options.filter, hour),
         },
       } : {}),

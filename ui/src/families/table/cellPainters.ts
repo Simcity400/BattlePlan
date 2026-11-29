@@ -106,6 +106,11 @@ export function treeTextStart(level: number, levels: number): number {
   return start;
 }
 
+export interface TablePlaybackFills {
+  readonly fraction: number;
+  readonly columns: ReadonlyMap<string, ReadonlyMap<string, readonly [number, number]>>;
+}
+
 export interface CellRenderContext {
   readonly ctx: TableCanvasContext;
   readonly theme: TableTheme;
@@ -120,7 +125,7 @@ export interface CellRenderContext {
   readonly artCache?: LaneArtCache;
   readonly measure: (text: string, font: string) => number;
   readonly fit: (text: string, font: string, maxWidth: number) => string;
-  readonly playbackFills?: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  readonly playbackFills?: TablePlaybackFills;
 }
 
 export const UNIT_ART_SIZE = 14;
@@ -236,9 +241,11 @@ export function trackEndpoint(
   measure: CellRenderContext['measure'],
   hideHeader: boolean,
 ) {
-  const available = column.width - CELL_INSET * 2 - (column.leadInset ?? 0) - (column.trailInset ?? 0);
+  const left = CELL_INSET + (column.leadInset ?? 0);
+  const available = column.width - left - CELL_INSET - (column.trailInset ?? 0);
   const { trackW, numSlot } = trackReadout(theme, measure, text, cell.unitSuffix, available);
-  return { trackW, offset: figureStarts(column, { hideHeader }) ? 0 : available - numSlot - 10 - trackW, fill: trackBarFillWidth(trackW, fraction) };
+  const offset = figureStarts(column, { hideHeader }) ? left : left + available - numSlot - 10 - trackW;
+  return offset < 0 || offset + trackW > column.width ? null : { trackW, offset, fill: trackBarFillWidth(trackW, fraction) };
 }
 
 function drawInlineRuns(
@@ -741,7 +748,9 @@ export function drawApprovedCell(rc: CellRenderContext, args: CellDrawArgs): voi
     const starts = figureStarts(column, rc);
     if (tracked) {
       const trackX = starts ? left : right - numSlot - 10 - trackW;
-      const width = rc.playbackFills?.get(column.key)?.get(item.key);
+      const playback = rc.playbackFills;
+      const ends = playback?.columns.get(column.key)?.get(item.key);
+      const width = playback && ends ? ends[0] + (ends[1] - ends[0]) * playback.fraction : undefined;
       drawTrackBar(ctx, trackX, middle, trackW, 6, fraction, paintModel.bar.alert ? tokens.shortFill : trackFillOf(column, theme), theme, width);
     }
     if (starts) {

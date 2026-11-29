@@ -9,7 +9,7 @@ import type { LaneBinding, LaneFamily, LaneFrame, LaneStep } from '../laneRuntim
 import { sameFieldValue } from '../laneRuntime.ts';
 import { valueNumber } from '../value.ts';
 import { formatScalar, formatValueState, valueStateProps } from '../valueFormat.ts';
-import { drawsPlainTrack, trackEndpoint, treeLevelsOf } from './cellPainters.ts';
+import { drawsPlainTrack, trackEndpoint, treeLevelsOf, type TablePlaybackFills } from './cellPainters.ts';
 import { buildColumnLayouts, computeRowLayout, END_NOTE_HEIGHT, extentTop, layoutFamilyTable, measureFixedColumnWidths, rowExtents, tableRowWindow, treeColumnOf, type FamilyColumnLayout, type FamilyTableLayout, type RowExtents, type RowLayoutGeometry } from './layout.ts';
 import {
   cellBarFraction,
@@ -27,6 +27,7 @@ import {
   type FlatTableRow,
   type TableCell,
   type TableColumnSpec,
+  type TableFillPlayback,
   type TableModel,
   type TableRow,
 } from './model.ts';
@@ -115,7 +116,7 @@ interface TableLayout {
 }
 
 type TableFrame = LaneFrame<FamilyTableBinding, TableModel, TableLayout> & {
-  readonly playbackFills?: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  readonly playbackFills?: TablePlaybackFills;
 };
 
 interface PaintedTable {
@@ -322,8 +323,7 @@ function shapeOf(model: TableModel, binding: FamilyTableBinding, theme: FamilyTh
   const measuredWidths = prev && sameColumns && prev.widthKey === widthKey && sameFieldValue(prev.samples, samples)
     ? prev.measuredWidths
     : measureFixedColumnWidths(baseCols, settings, theme, measureText, samples, { hideHeader: model.hideHeader === true, flags });
-  const holdWidths = playing && (!model.fillPlayback || binding.reducedMotion || binding.motion);
-  const fixedWidths = prev && holdWidths && sameView && sameSurface && sameColumns && prev.model.hideHeader === model.hideHeader
+  const fixedWidths = prev && playing && sameView && sameSurface && sameColumns && prev.model.hideHeader === model.hideHeader
       && (prev.paneGeom?.width ?? prev.width) === layoutWidth
     ? holdColumnWidths(measuredWidths, prev.fixedWidths) : measuredWidths;
   const heldWidths = fixedWidths !== measuredWidths && Object.keys(fixedWidths).some(key => fixedWidths[key] !== measuredWidths[key]);
@@ -899,22 +899,27 @@ function endpointTrack(shape: TableShape, column: FamilyColumnLayout, row: Table
     || (!model.bar.rawFraction && (scale === undefined || !Number.isFinite(scale) || scale <= 0))) return null;
   const span = barPixelSpan(column, dpr);
   const fraction = barPixels(model.bar.fraction, span) / span;
-  return {
-    ...trackEndpoint(column, cell, shown.text, fraction, shape.theme, shape.measureText, shape.model.hideHeader === true),
-    alert: model.bar.alert,
-    scale,
-  };
+  const track = trackEndpoint(column, cell, shown.text, fraction, shape.theme, shape.measureText, shape.model.hideHeader === true);
+  return track && { ...track, alert: model.bar.alert, scale };
 }
 
-function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, nextLayout: () => TableLayout): TableFrame | false | null {
-  const { model, layout } = frame;
-  if (model === next) return false;
-  const proof = model.fillPlayback;
-  const after = next.fillPlayback;
-  if (!proof?.structure || !after || proof.structure !== after.structure || !sameFieldValue(proof.columns, after.columns)
-    || Math.min(model.nextChangeAt ?? Infinity, proof.until ?? Infinity) <= next.hour) return null;
+type FillStructure = NonNullable<TableFillPlayback['structure']>;
+const comparedStructures = new WeakMap<FillStructure, { next: FillStructure; same: boolean }>();
+
+function sameFillStructure(from: FillStructure, to: FillStructure): boolean {
+  if ('panel' in from) return 'panel' in to && from.panel === to.panel;
+  if ('panel' in to) return false;
+  const held = comparedStructures.get(from);
+  if (held?.next === to) return held.same;
+  const same = sameFieldValue(from.rows, to.rows);
+  comparedStructures.set(from, { next: to, same });
+  return same;
+}
+
+const trackFills = new WeakMap<TableLayout, { next: TableLayout; columns: TablePlaybackFills['columns'] | null }>();
+
+function fillsBetween(layout: TableLayout, end: TableLayout, fillColumns: readonly string[]): TablePlaybackFills['columns'] | null {
   const shape = layout.shape;
-  const end = nextLayout();
   const target = end.shape;
   if (shape.panes || target.panes || shape.windowOffset !== 0 || target.windowOffset !== 0
     || shape.flatRows.length !== target.flatRows.length || shape.flatRows.length !== shape.totalCount || target.flatRows.length !== target.totalCount
@@ -922,17 +927,17 @@ function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, n
     || shape.rowIndex.size !== shape.flatRows.length || target.rowIndex.size !== target.flatRows.length
     || shape.rankWidth !== target.rankWidth || shape.rankShown !== target.rankShown
     || shape.rowHeight !== target.rowHeight || !sameFieldValue(shape.treeLevels, target.treeLevels)
-    || model.hideHeader !== next.hideHeader || !sameFieldValue(shape.columns, target.columns)) return null;
+    || shape.model.hideHeader !== target.model.hideHeader || !sameFieldValue(shape.columns, target.columns)) return null;
 
-  const fills = new Map<string, ReadonlyMap<string, number>>();
+  const fills = new Map<string, ReadonlyMap<string, readonly [number, number]>>();
   const columns = layout.visibleColumns ?? shape.columns.columns;
   const treeColumn = shape.hasTree ? shape.columns.columns[treeColumnOf(shape.columns.columns)] : undefined;
   const { first, count } = layout.visibleRows[0]!;
-  const dpr = frame.surface.dpr > 0 ? frame.surface.dpr : 1;
+  const dpr = shape.dpr > 0 ? shape.dpr : 1;
   for (const column of columns) {
-    if (!proof.columns.includes(column.key) || column.notRecordedReason || column.width === 0 || column === treeColumn
+    if (!fillColumns.includes(column.key) || column.notRecordedReason || column.width === 0 || column === treeColumn
       || !drawsPlainTrack(column) || (column.cellKind !== undefined && column.cellKind !== 'numeric' && column.cellKind !== 'track')) continue;
-    const widths = new Map<string, number>();
+    const widths = new Map<string, readonly [number, number]>();
     for (let index = first; index < first + count; index++) {
       const oldRow = shape.flatRows[index]!;
       const nextIndex = target.rowIndex.get(oldRow.key);
@@ -943,11 +948,28 @@ function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, n
       const to = endpointTrack(target, column, newRow.row, dpr);
       if (!from || !to || from.trackW !== to.trackW || from.offset !== to.offset
         || from.alert !== to.alert || from.scale !== to.scale || from.fill === to.fill) continue;
-      widths.set(oldRow.key, from.fill + (to.fill - from.fill) * fraction);
+      widths.set(oldRow.key, [from.fill, to.fill]);
     }
     if (widths.size) fills.set(column.key, widths);
   }
-  return fills.size ? { ...frame, playbackFills: fills } : false;
+  return fills;
+}
+
+function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, nextLayout: () => TableLayout): TableFrame | false | null {
+  const { model, layout } = frame;
+  if (model === next) return false;
+  const proof = model.fillPlayback;
+  const after = next.fillPlayback;
+  if (!proof?.structure || !after?.structure || !sameFillStructure(proof.structure, after.structure)
+    || !sameFieldValue(proof.columns, after.columns) || Math.min(model.nextChangeAt ?? Infinity, proof.until ?? Infinity) <= next.hour) return null;
+  const end = nextLayout();
+  let held = trackFills.get(layout);
+  if (held?.next !== end) {
+    held = { next: end, columns: fillsBetween(layout, end, proof.columns) };
+    trackFills.set(layout, held);
+  }
+  if (!held.columns) return null;
+  return held.columns.size ? { ...frame, playbackFills: { fraction, columns: held.columns } } : false;
 }
 
 export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> = {
