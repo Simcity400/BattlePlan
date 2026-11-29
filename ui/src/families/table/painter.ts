@@ -129,6 +129,8 @@ export interface DrawFamilyTableInput {
   readonly hideHeader?: boolean;
   readonly endNote?: string;
   readonly precomputedMaxima?: Map<string, number>;
+  readonly precomputedTreeLevels?: number;
+  readonly playbackFills?: CellRenderContext['playbackFills'];
   readonly staticRowLooks?: boolean;
   readonly rowHeightMode?: 'standard' | 'media';
   readonly rowGeom?: RowLayoutGeometry | null;
@@ -290,6 +292,8 @@ export function drawFamilyTable(
     artCache,
     dpr = 1,
     precomputedMaxima,
+    precomputedTreeLevels,
+    playbackFills,
     staticRowLooks,
     dateGrouped = false,
     dayDividersOnly = false,
@@ -403,7 +407,7 @@ export function drawFamilyTable(
   }
 
   let frameKey: string | null = null;
-  if (picture && !moving && !variableHeights) {
+  if (picture && !moving && !playbackFills && !variableHeights) {
     let colKey = '';
     for (let c = 0; c < layout.columns.length; c++) {
       const col = layout.columns[c]!;
@@ -428,7 +432,7 @@ export function drawFamilyTable(
     return { kind: 'normal' as const, left: HAIRLINE_INSET };
   };
 
-  const treeLevels = treeLevelsOf(rows);
+  const treeLevels = precomputedTreeLevels ?? treeLevelsOf(rows);
   const renderCtx: CellRenderContext = {
     ctx,
     theme,
@@ -443,6 +447,7 @@ export function drawFamilyTable(
     artCache,
     measure,
     fit,
+    playbackFills,
   };
 
   const drawRankContent = (item: Extract<FlatTableRow, { kind: 'data' }>, x: number, y: number, rowH: number) => {

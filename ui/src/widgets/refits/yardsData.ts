@@ -58,6 +58,8 @@ export function shipLabel(item: YardShip): { name: string; source: ShipNameSourc
   return { name: item.design ?? item.class ?? 'Ship name unavailable', source: 'design' };
 }
 
+export const shipFillStructure = (ship: YardShip) => [ship.handle, shipLabel(ship).name, ship.maximum] as const;
+
 const NAME_SOURCE: Readonly<Record<ShipNameSource, string>> = {
   recorded: 'As the game held it',
   rebuilt: 'Rebuilt from the recorded naming',

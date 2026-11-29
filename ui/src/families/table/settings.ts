@@ -133,6 +133,8 @@ export const measuresColumn = (column: Pick<TableColumnLayout, 'display' | 'tone
 export const showsIcon = (display: TableDisplay): boolean =>
   display === 'flagName' || display === 'flag' || display === 'icon';
 
+export const isTrackDisplay = (display: TableDisplay): boolean => display === 'track' || display === 'meterBefore' || display === 'meterAfter';
+
 export const endAligned = (column: Pick<TableColumnLayout, 'numeric' | 'display'> & { readonly cellKind?: string }): boolean =>
   !!column.numeric && column.cellKind !== 'icons';
 
