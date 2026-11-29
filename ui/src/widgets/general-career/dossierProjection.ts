@@ -222,6 +222,7 @@ function trainingRows(reply: LeaderHourReply, live: Live): CardRow[] {
 export const dossierProjection: CardProjection<DossierOptions> = registerFamilyProjection({
   family: 'card' as const,
   kind: 'general-career',
+  playback: () => true,
   project(readView, options): CardModel {
     const hour = readView.hour;
     const base = { hour, columns: COLUMNS, rowHeight: ROW_HEIGHT };

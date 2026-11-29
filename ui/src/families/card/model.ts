@@ -36,6 +36,7 @@ export interface CardFigure {
 export interface CardItemRow {
   readonly kind: 'item';
   readonly key: string;
+  readonly readingKey?: string | null;
   readonly subject?: string;
   readonly date?: { readonly hour: number | null; readonly reason?: string };
   readonly flag?: CardMedia;
