@@ -3181,6 +3181,23 @@ describe('Breakdown playback', () => {
     assert.equal(ring.at(.5), null);
   });
 
+  it('holds an expanding mosaic header when its recorded amount overflows the old tile', () => {
+    const grouped = (model: BreakdownModel): BreakdownModel => {
+      const [alpha, beta] = model.parts;
+      return { ...model, parts: [alpha!, { ...beta!, text: '30.000000000000000001', children: [
+        { ...breakdownPart(`Beta${PATH}Type`, beta!.value!, 0), parentShare: 1 },
+      ] }] };
+    };
+    const frame = breakdownFrame(breakdownBinding('mosaic'), grouped(breakdownReading(100, 70)), grouped(breakdownReading(101, 63)));
+    const first = frame.recorded.layout.layout;
+    assert.equal(first.view, 'mosaic');
+    assert.equal(frame.next.view, 'mosaic');
+    const beta = first.tiles[1]!;
+    const label = beta.labels.find(label => label.align === 'right')!;
+    assert.ok(beta.isGroup && label.bounds.x < beta.x && label.bounds.x >= frame.next.tiles[1]!.x);
+    assert.equal(frame.at(.5), null);
+  });
+
   it('holds a Parts fill when a signed reading crosses zero', () => {
     const reading = (hour: number, second: number) => {
       const model = breakdownReading(hour, 100);
@@ -3189,6 +3206,77 @@ describe('Breakdown playback', () => {
     const binding = breakdownBinding('parts');
     assert.equal(breakdownFrame(binding, reading(100, -13), reading(101, 2)).at(.5), false);
     assert.equal(breakdownFrame(binding, reading(100, 2), reading(101, -13)).at(.5), false);
+  });
+
+  it('holds an expanded Casualties fill that reaches its recorded readout column', () => {
+    const childKey = `Beta${PATH}Enemy`;
+    const reading = (hour: number, enemy: number): BreakdownModel => {
+      const model = breakdownReading(hour, 100);
+      const war = enemy - 60;
+      return {
+        ...model, parts: [model.parts[0]!, { ...breakdownPart('Beta', war, 1), children: [
+          { ...breakdownPart(childKey, enemy, 0), share: null },
+          { ...breakdownPart(`Beta${PATH}Correction`, -60, 1), share: null },
+        ] }],
+      };
+    };
+    const binding = { ...breakdownBinding('parts'), width: 600, expanded: { Beta: true } };
+    for (const [from, to] of [[90, 140], [140, 90]] as const) {
+      const frame = breakdownFrame(binding, reading(100, from), reading(101, to));
+      const moving = frame.at(.5);
+      assert.ok(moving);
+      const layout = moving.layout.layout;
+      assert.equal(layout.view, 'parts');
+      const child = layout.rows.findIndex(row => row.key === childKey);
+      assert.ok(child >= 0);
+      assert.equal(layout.rows[child]?.part.text, String(from));
+      assert.equal(layout.rows[child]?.barFillWidth, from / 100 * layout.rows[child]!.barWidth);
+      assert.ok(!layout.paintedRows?.has(child));
+      assert.ok(layout.paintedRows?.has(1), 'the war total can still move');
+    }
+  });
+
+  it('holds Territory Share when the reply cannot prove the requested top countries', async () => {
+    const { projection } = await BREAKDOWN_FAMILY_VIEWS.find(view => view.kind === 'territory')!.loadSpec();
+    const binding = breakdownBinding('parts');
+    const reading = (hour: number, value: number, proven: boolean): BreakdownModel => {
+      const panel = breakdownPanel(hour, value, true);
+      panel.breakdown.parts[1] = { ...panel.breakdown.parts[1]!, key: '~rest', name: 'Rest of the world', other: true };
+      return projection.project(createBoundedReadView({
+        hour, identity: breakdownIdentity, panels: new Map([['main', {
+          ...panel, measure: 'states',
+          warnings: proven ? [] : ["The top 1 is not proven: 1 countries' states are not recorded at this hour; they count in the rest of the world."],
+        }]]),
+      }), { ...binding.options, rule: 'owned', measure: 'states' });
+    };
+    for (const [firstProven, nextProven] of [[false, false], [false, true], [true, false]] as const) {
+      const first = reading(100, 80, firstProven);
+      const next = reading(101, 70, nextProven);
+      assert.ok(first.total.known && next.total.known);
+      assert.equal(breakdownFrame(binding, first, next).at(.5), null);
+    }
+    assert.ok(breakdownFrame(binding, reading(100, 80, true), reading(101, 70, true)).at(.5));
+  });
+
+  it('reuses breakdown layout across held hours and refreshes it for theme and size changes', () => {
+    const model = breakdownReading(100, 80);
+    const binding = { ...breakdownBinding('mosaic'), revisions: { theme: 1 } };
+    const measure = makeRecordingCanvas().canvas.getContext('2d')!;
+    const layout = (hour: number, opts = binding, width = binding.width) => breakdownLane.layout(
+      model, opts, { width, height: opts.height, dpr: 1 }, opts.theme!, measure, hour, { previous: null, now: 0, speed: 0 },
+    );
+    const first = layout(100);
+    assert.strictEqual(layout(101), first);
+    assert.strictEqual(layout(120), first);
+    const revised = { ...binding, revisions: { theme: 2 } };
+    const next = layout(120, revised);
+    assert.notStrictEqual(next, first);
+    assert.strictEqual(layout(121, revised), next);
+    const retyped = { ...revised, theme: { ...TEST_THEME, font: 'serif' } };
+    const themed = layout(121, retyped);
+    assert.equal(themed.layout.view, 'mosaic');
+    assert.match(themed.layout.tiles[0]?.labels[0]?.font ?? '', / serif$/);
+    assert.notStrictEqual(layout(121, retyped, 720), themed);
   });
 
   it('holds an expanding narrow ring slice whose label straddles its recorded boundary', () => {

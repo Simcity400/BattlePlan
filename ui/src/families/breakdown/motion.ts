@@ -29,6 +29,7 @@ function partsMotion(first: PartsViewLayout, next: PartsViewLayout): DrawMotion 
     const end = next.rows[i]!;
     if (!complete(row.part) || !complete(end.part)) return false;
     if ((row.part.value! < 0) !== (end.part.value! < 0)) return false;
+    if (row.barX + row.barFillWidth >= row.valueX || end.barX + end.barFillWidth >= end.valueX) return false;
     if (row.depth === 0 && !row.expanded && (
       (row.barFillWidth > 0 && !completeSubdivision(row.part)) || (end.barFillWidth > 0 && !completeSubdivision(end.part))
     )) return false;
@@ -112,6 +113,7 @@ function moveTiles(first: readonly MosaicTile[], next: readonly MosaicTile[], bl
 
 function planMotion(first: BreakdownLayout, next: BreakdownLayout, from: BreakdownModel, to: BreakdownModel): DrawMotion | null {
   if (from.holder === null || from.holder !== to.holder
+    || from.unprovenMembership || to.unprovenMembership
     || from.periodStart !== to.periodStart || from.periodLabel !== to.periodLabel || from.rootLabel !== to.rootLabel
     || !sameParts(from.parts, to.parts) || !from.parts.every(complete) || !to.parts.every(complete)) return null;
   if (first.items.length !== next.items.length || first.items.some((item, i) => {

@@ -59,6 +59,7 @@ export const territoryShareProjection: BreakdownProjection<TerritoryShareOptions
       periodLabel: options.rule === 'occupied' ? `Share of all occupied ${UNITS[options.measure]}` : `Share of world ${UNITS[options.measure]}`,
       total,
       parts,
+      ...(reply.warnings.some(warning => /^The top \d+ is not proven:/.test(warning)) ? { unprovenMembership: true } : {}),
       ...(reply.warnings.length ? { warnings: reply.warnings } : {}),
     };
     if (parts.length) return model;

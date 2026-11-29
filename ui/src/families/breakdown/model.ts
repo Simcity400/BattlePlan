@@ -60,6 +60,7 @@ export interface BreakdownComparison {
 export interface BreakdownModel {
   readonly hour: number;
   readonly holder?: string | null;
+  readonly unprovenMembership?: true;
   readonly view?: BreakdownViewMode;
   readonly rootLabel: string;
   readonly periodLabel?: string;

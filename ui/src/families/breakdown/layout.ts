@@ -910,8 +910,8 @@ function mosaicLabels(rect: Rect, part: BreakdownPart, shareText: string, theme:
 }
 
 export function mosaicKeepsLabels(first: MosaicTile, next: MosaicTile): boolean {
-  return first.labels.every(({ bounds }) => bounds.x >= next.x && bounds.x + bounds.width <= next.x + next.width
-    && bounds.y >= next.y && bounds.y + bounds.height <= next.y + (next.isGroup ? MOSAIC_GROUP_HEADER : next.height));
+  return [first, next].every(tile => first.labels.every(({ bounds }) => bounds.x >= tile.x && bounds.x + bounds.width <= tile.x + tile.width
+    && bounds.y >= tile.y && bounds.y + bounds.height <= tile.y + (tile.isGroup ? MOSAIC_GROUP_HEADER : tile.height)));
 }
 
 export function mosaicGroupRoom(rect: Rect): boolean {
