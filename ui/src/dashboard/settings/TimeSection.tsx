@@ -5,6 +5,7 @@ import DateTimePicker from '../../components/DateTimePicker';
 import { formatDateTime } from '../calendar';
 import { pinNow } from '../regionGate';
 import { axisHour } from '../regionTime';
+import { perfLog } from '../../shell/perf';
 import type { BoundTrack, WidgetSpec, WidgetTime } from '../model';
 import type { WidgetRuntime } from '../definitions';
 
@@ -38,6 +39,11 @@ export function TimeSection({ widget, effective, reference, runtime, modes, onCh
   };
   const time = widget.time;
   const pinned = time.mode === 'pin' && reference ? time.windows[reference.id] : undefined;
+  const pinCoverage = perfLog && time.mode === 'pin' && reference ? JSON.stringify({
+    first: reference.branch.firstHour - reference.axisOffset,
+    last: reference.branch.lastHour - reference.axisOffset,
+    gaps: (reference.branch.gaps ?? []).map(gap => [gap.firstHour - reference.axisOffset, gap.lastHour - reference.axisOffset]),
+  }) : undefined;
   return <>
     {offered.length > 1 && <Segmented label="Time" value={time.mode} onChange={choose}
       options={offered.map(mode => {
@@ -54,6 +60,7 @@ export function TimeSection({ widget, effective, reference, runtime, modes, onCh
     {time.mode === 'pin' && <div className="setting-row"><SettingLabel label={pinned && reference
       ? <>Holding {formatDateTime(reference.branch.firstHour + pinned.lastOffset)}</> : 'The pinned moment is not in this campaign'} />
       <button type="button" className="button small" disabled={!reference} onClick={() => choose('pin')}
+        data-pin-coverage={pinCoverage}
         data-tooltip={reference ? undefined : 'Load this campaign to pin a new moment'}>Pin to now</button></div>}
     {time.mode === 'range' && reference && <RangeFields time={time} reference={reference} onChange={onChange} />}
   </>;

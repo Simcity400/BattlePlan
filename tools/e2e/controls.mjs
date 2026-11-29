@@ -415,6 +415,38 @@ function stateOf(c) {
 }
 
 const QUICK_KINDS = ['switch', 'press', 'segment', 'select', 'check', 'chips'];
+const sharedIconEdit = control => control.kind === 'icon' && !control.disabled
+  && ['Change icon', 'Change icon colour'].includes(control.label);
+
+const hostControlKey = (family, kind, control) => JSON.stringify([family, kind, controlBase(control)]);
+
+export function acceptedSettingLabels(baseline, recording, session) {
+  const prefix = `${session}|controls|widget/settings|`;
+  return (baseline?.entries ?? []).filter(entry => entry.recording === recording && entry.interaction.startsWith(prefix))
+    .map(entry => entry.interaction.slice(prefix.length));
+}
+
+const hasAcceptedSetting = (labels, control) => labels?.some(label => label === control || label === `${control} back` || label.startsWith(`${control}: `));
+
+export function hostOnlySkip({ control, family, kind, placement, hostCovered, failedBefore, acceptedSettings }) {
+  if (!sharedIconEdit(control) || !family || !kind || failedBefore || hasAcceptedSetting(acceptedSettings, `${placement}: ${control.label}`)) return null;
+  const first = hostCovered.get(hostControlKey(family, kind, control)) ?? null;
+  return first && first !== placement ? first : null;
+}
+
+export function markHostCovered(hostCovered, family, kind, control, placement, results) {
+  if (!sharedIconEdit(control) || !family || !kind) return;
+  if (!results.some(r => r.check === false && r.input != null) || results.some(r => !r.pass || r.disabled || r.timing?.length)) return;
+  const key = hostControlKey(family, kind, control);
+  if (!hostCovered.has(key)) hostCovered.set(key, placement);
+}
+
+export const widgetFamilyExpr = key => `(() => {
+  const a = document.querySelector(${JSON.stringify(widgetAt(key))});
+  if (!a) return null;
+  if (a.classList.contains('kind-map')) return 'map';
+  return a.querySelector('[data-family]')?.getAttribute('data-family') ?? null;
+})()`;
 
 async function settingsSweep(s, page) {
   const widgets = await s.app.evaluate(`[...document.querySelectorAll('article.dash-widget')].map(a => { const r = a.getBoundingClientRect();
@@ -422,6 +454,7 @@ async function settingsSweep(s, page) {
       kind: [...a.classList].find(c => c.startsWith('kind-'))?.slice(5) ?? null, width: r.width, height: r.height }; })`);
   s.placements ??= new Map();
   s.quickKinds ??= new Set();
+  s.hostCovered ??= new Map();
   const quick = s.tier === 'quick';
   for (const widget of widgets) {
     if (quick && s.quickKinds.has(widget.kind)) continue;
@@ -449,12 +482,25 @@ async function settingsSweep(s, page) {
       s.quickKinds.add(widget.kind);
       controls = [...controls.filter(c => QUICK_KINDS.includes(c.kind) && !c.disabled), ...controls.filter(c => !QUICK_KINDS.includes(c.kind) || c.disabled)];
     }
+    const family = !quick && controls.some(sharedIconEdit) ? await s.app.evaluate(widgetFamilyExpr(widget.key)) : null;
     const ctx = { known: new Set(controls.map(identity)), cover: new Coverage({ limit: quick ? 1 : Infinity }) };
     const before = controls.filter(c => c.state !== undefined && !c.disabled && !(c.kind === 'segment' && c.state < 0)).map(c => ({ ...c }));
     for (const c of controls) {
       if (ctx.cover.full) break;
+      if (family && sharedIconEdit(c)) {
+        const coveredBy = hostOnlySkip({ control: c, family, kind: widget.kind, placement, hostCovered: s.hostCovered, acceptedSettings: s.acceptedSettings,
+          failedBefore: s.everFailed('controls', 'widget/settings', `${placement}: ${c.label}`) });
+        if (coveredBy) {
+          await reconcile(s, page, widget, before, c);
+          await s.record({ area: 'controls', item: 'widget/settings', label: `${placement}: ${c.label}: shared icon setting exercised on ${coveredBy} (${family})`,
+            control: `${placement}: ${c.label}`, ms: null, pass: true, reasons: [], screenshot: false });
+          continue;
+        }
+      }
+      const beforeResults = (s.results ?? []).length;
       await exercise(s, page, widget, c, ctx, null);
       if (!quick) await reconcile(s, page, widget, before, c);
+      if (family && sharedIconEdit(c)) markHostCovered(s.hostCovered, family, widget.kind, c, placement, s.results.slice(beforeResults));
     }
     if (ctx.cover.skipped && !quick) await s.record({ area: 'controls', item: 'widget/settings', label: `${placement}: ${ctx.cover.skipped} values already exercised under another setting of its menu, not repeated`,
       control: `${placement}: open`, ms: null, pass: true, reasons: [], screenshot: false });
@@ -462,11 +508,24 @@ async function settingsSweep(s, page) {
   }
 }
 
-async function reconcile(s, page, widget, before, exercised) {
+export const fastReconcileExpr = widget => `(() => {
+  const menu = ${ownedMenuExpr(widget)};
+  if (!menu) return null;
+  if (menu.querySelector('details:not([open]) > summary')) return null;
+  if ((${graphicsStateInMenu.toString()})(menu) === 'loading') return null;
+  return (${discoverInMenu.toString()})(menu);
+})()`;
+
+export async function reconcile(s, page, widget, before, exercised) {
+  if (!before.length) return;
   const fixed = [];
   for (let pass = 0; pass <= before.length; pass++) {
-    await reopen(s, widget);
-    const now = new Map((await discover(s, widget)).map(c => [identity(c), c]));
+    let list = pass === 0 ? await s.app.evaluate(fastReconcileExpr(widget)) : null;
+    if (list === null) {
+      await reopen(s, widget);
+      list = await discover(s, widget);
+    }
+    const now = new Map(list.map(c => [identity(c), c]));
     const wrong = before.filter(c => JSON.stringify(now.get(identity(c))?.state) !== JSON.stringify(c.state));
     if (!wrong.length) break;
     const target = wrong.find(c => now.has(identity(c)));
@@ -571,8 +630,12 @@ const reopen = async (s, widget) => {
   }
   await openSections(s);
   const gfx = `(${graphicsStateInMenu.toString()})(${menuExpr})`;
-  if (await s.app.evaluate(gfx) === 'loading') await s.until(`${gfx} !== 'loading'`, 8000);
-  return s.app.evaluate(gfx);
+  let state = await s.app.evaluate(gfx);
+  if (state === 'loading') {
+    await s.until(`${gfx} !== 'loading'`, 8000);
+    state = await s.app.evaluate(gfx);
+  }
+  return state;
 };
 
 export async function exercise(s, page, widget, c, ctx, under) {
@@ -974,16 +1037,34 @@ async function exerciseOnce(s, page, widget, c, ctx, under) {
     await exerciseCountry(s, c, name, id, step, set, reopenHere);
   } else if (c.kind === 'pin') {
     const pin = IN_MENU('.setting-row button.button.small');
-    const held = `${shown(pin, c.index)}?.closest('.setting-row')?.textContent ?? null`;
-    const before = await s.app.evaluate(held);
-    const ahead = await moveClock(s, 24);
+    const button = shown(pin, c.index);
+    const held = `${button}?.closest('.setting-row')?.textContent ?? null`;
+    const { text: before, coverage } = await s.app.evaluate(`({ text: ${held}, coverage: JSON.parse(${button}?.dataset.pinCoverage ?? 'null') })`);
+    const line = await s.timeline();
+    const offsets = hasAcceptedSetting(s.acceptedSettings, name) ? [24, 1, -1, -24] : [1, -1, 24, -24];
+    const delta = line && offsets.find(offset => {
+      const hour = line.value + offset;
+      return hour >= line.min && hour <= line.max && (!coverage
+        || (hour >= coverage.first && hour <= coverage.last && !coverage.gaps.some(([from, to]) => hour >= from && hour <= to)));
+    });
+    if (!delta) {
+      await s.fail('controls', 'widget/settings', name, 'not exercised: no nearby recorded hour is available to pin');
+      return;
+    }
+    const ahead = await moveClock(s, delta);
     if (ahead) { await s.fail('controls', 'widget/settings', name, `not exercised: ${ahead}`); return; }
-    await reopenHere();
-    await set(name, () => s.click(pin, { index: c.index }), { done: `${held} !== ${JSON.stringify(before)}` });
-    const backAgain = await moveClock(s, -24);
-    if (backAgain) { await s.fail('controls', 'widget/settings', `${name} back`, `not exercised: ${backAgain}`); return; }
-    await reopenHere();
-    await set(`${name} back`, () => s.click(pin, { index: c.index }), { done: `${held} === ${JSON.stringify(before)}`, check: false });
+    let movedBack = false;
+    try {
+      await reopenHere();
+      await set(name, () => s.click(pin, { index: c.index }), { done: `((text) => text !== null && text !== ${JSON.stringify(before)})(${held})` });
+      const backAgain = await moveClock(s, -delta);
+      movedBack = true;
+      if (backAgain) { await s.fail('controls', 'widget/settings', `${name} back`, `not exercised: ${backAgain}`); return; }
+      await reopenHere();
+      await set(`${name} back`, () => s.click(pin, { index: c.index }), { done: `(${held}) === ${JSON.stringify(before)}`, check: false });
+    } finally {
+      if (!movedBack) await moveClock(s, -delta);
+    }
   } else if (c.kind === 'date') {
     const trigger = IN_MENU('button.date-time-trigger');
     const popover = '.date-time-popover:popover-open';
@@ -1106,7 +1187,7 @@ const NO_OTHER = (s, id, label) => s.record({ area: 'controls', item: 'widget/se
 const couldNotAct = result => !result.pass && result.reasons.some(reason => reason.startsWith('could not act') || reason.startsWith('never finished'));
 
 async function moveClock(s, hours) {
-  await s.escape();
+  await closeMenu(s);
   const was = (await s.timeline())?.value;
   if (was === undefined) return 'there is no timeline';
   const at = `Number(document.querySelector('input.header-timeline')?.value)`;

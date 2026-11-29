@@ -937,6 +937,7 @@ def run(args):
                                               *(["--cpu-samples", cpu_file] if sampler else []),
                                               "--input", input_address,
                                               "--phases", ",".join(chosen), "--tier", args.tier, "--history", history, "--pin", args.pin,
+                                              "--perf-baseline", state / "perf-baseline.json",
                                               *(["--cpu-throttle", args.cpu_throttle] if args.cpu_throttle != 1.0 else []),
                                               *(["--cores-count", args.cores["count"]] if args.cores else []),
                                               *(["--cases", args.cases] if args.cases else []),
