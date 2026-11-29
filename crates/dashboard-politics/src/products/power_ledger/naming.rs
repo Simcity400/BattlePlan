@@ -16,7 +16,7 @@ use replay_data::rows::*;
 use replay_frame::frame::{DecodedFrame, HourFrame, Rowset, Tables, discovering_projections, not_declared};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
     sync::{Arc, Mutex, PoisonError, atomic::AtomicBool},
 };
@@ -73,7 +73,7 @@ impl Context {
 #[derive(Default)]
 struct Names {
     catalogue: Option<Arc<Catalogue>>,
-    items: HashMap<(u32, u32, u32), (NamedItem, catalogue::OwnRefusals)>,
+    items: HashMap<(u32, u32, u32, bool), (NamedItem, catalogue::OwnRefusals)>,
 }
 
 pub(super) fn context(source: &Source, load: &LoadContext) -> io::Result<Context> {
@@ -103,29 +103,35 @@ pub(super) struct Asked<'a> {
 
 pub(super) fn name(query: &Query<'_>, asked: &[Asked<'_>], context: &Context, cancelled: &AtomicBool) -> io::Result<Vec<NamedItem>> {
     let mut out: Vec<Option<NamedItem>> = vec![None; asked.len()];
-    let mut wanted: BTreeMap<(u32, i32), Vec<usize>> = BTreeMap::new();
+    let mut wanted: BTreeMap<(u32, i32, bool), Vec<usize>> = BTreeMap::new();
+    let full_hours: HashSet<_> = if context.command_breakdown {
+        asked.iter().filter(|item| {
+            !matches!(item.row.cause, PowerCause::LeaderTrait | PowerCause::LeaderPromotion)
+                || item.row.target_country.is_some()
+                || item.row.object_kind == PowerObjectKind::Organisation
+        }).map(|item| (item.run, item.row.first_read)).collect()
+    } else {
+        HashSet::new()
+    };
     {
         let held = context.names.lock().unwrap_or_else(PoisonError::into_inner);
         for (at, item) in asked.iter().enumerate() {
-            match held.items.get(&(item.run, item.row.holder, item.row.ordinal)) {
+            let hour = item.row.first_read;
+            let tag_only = context.command_breakdown && !full_hours.contains(&(item.run, hour));
+            match held.items.get(&(item.run, item.row.holder, item.row.ordinal, tag_only)) {
                 Some((named, noted)) => {
                     catalogue::credit(noted);
                     out[at] = Some(named.clone());
                 }
-                None => wanted.entry((item.run, item.row.first_read)).or_default().push(at),
+                None => wanted.entry((item.run, hour, tag_only)).or_default().push(at),
             }
         }
     }
     let mut frames = at_hour::Frames::new(query)?;
-    for ((_, hour), items) in wanted {
+    for ((_, hour, tag_only), items) in wanted {
         dashboard_text::metadata::check_cancel(cancelled)?;
         let rows: Vec<&PowerItemRow> = items.iter().map(|&at| asked[at].row).collect();
         let whole_countries = rows.iter().any(|row| row.object_kind == PowerObjectKind::Organisation);
-        let tag_only = context.command_breakdown && rows.iter().all(|row| {
-            matches!(row.cause, PowerCause::LeaderTrait | PowerCause::LeaderPromotion)
-                && row.target_country.is_none()
-                && row.object_kind != PowerObjectKind::Organisation
-        });
         let light = readable(read_frame(&mut frames, hour, &rows, None, tag_only))?;
         let mut named_here = Vec::with_capacity(items.len());
         let mut scripted_rows = Vec::new();
@@ -156,7 +162,7 @@ pub(super) fn name(query: &Query<'_>, asked: &[Asked<'_>], context: &Context, ca
         let mut held = context.names.lock().unwrap_or_else(PoisonError::into_inner);
         for (at, named, noted) in named_here {
             let item = &asked[at];
-            held.items.insert((item.run, item.row.holder, item.row.ordinal), (named.clone(), noted));
+            held.items.insert((item.run, item.row.holder, item.row.ordinal, tag_only), (named.clone(), noted));
             out[at] = Some(named);
         }
     }

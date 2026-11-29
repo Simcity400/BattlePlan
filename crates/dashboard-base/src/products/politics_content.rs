@@ -1207,7 +1207,7 @@ mod power_content_tests {
         let checked = content.power.get().unwrap();
         assert!(checked.decisions.get().is_none());
         let full = content.power_content().unwrap();
-        assert!(std::ptr::eq(traits, &full.unit_traits));
+        assert!(std::ptr::eq(traits, &raw const full.unit_traits));
         assert!(full.decisions.get().is_some());
     }
 }
