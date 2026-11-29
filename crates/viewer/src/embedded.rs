@@ -286,6 +286,7 @@ impl Pending {
 struct ReportedState {
     viewer: ViewerState,
     answered_seek: Option<u64>,
+    failed_seek: Option<u64>,
     open_id: Option<u64>,
     error: Option<String>,
 }
@@ -294,6 +295,7 @@ impl ReportedState {
     fn same_status(&self, other: &Self) -> bool {
         self.open_id == other.open_id && self.error == other.error
             && self.answered_seek == other.answered_seek
+            && self.failed_seek == other.failed_seek
             && self.viewer.path == other.viewer.path && self.viewer.revision == other.viewer.revision
             && self.viewer.branch == other.viewer.branch && self.viewer.hour == other.viewer.hour
     }
@@ -306,6 +308,7 @@ impl ReportedState {
             revision: self.viewer.revision,
             drawn: self.viewer.drawn,
             answered_seek: self.answered_seek,
+            failed_seek: self.failed_seek,
             open_id: self.open_id,
             error: self.error,
         }
@@ -989,10 +992,11 @@ impl Controller {
         self.shared.error(message);
     }
 
-    pub fn report(&mut self, state: ViewerState, answered_seek: Option<u64>, open_id: Option<u64>, error: Option<&str>, ctx: &egui::Context) -> bool {
+    pub fn report(&mut self, state: ViewerState, answered_seek: Option<u64>, failed_seek: Option<u64>, open_id: Option<u64>, error: Option<&str>, ctx: &egui::Context) -> bool {
         let state = ReportedState {
             viewer: state,
             answered_seek,
+            failed_seek,
             open_id,
             error: error.map(str::to_owned),
         };
@@ -1013,7 +1017,9 @@ impl Controller {
         if self.shared.terminal_error.load(Ordering::Acquire) {
             return false;
         }
-        if state.answered_seek.is_none() && outgoing.state.as_ref().is_some_and(|held| held.answered_seek.is_some()) {
+        if state.answered_seek.is_none() && state.failed_seek.is_none()
+            && outgoing.state.as_ref().is_some_and(|held| held.answered_seek.is_some() || held.failed_seek.is_some())
+        {
             ctx.request_repaint_after(STATE_INTERVAL);
             return false;
         }
@@ -1787,6 +1793,7 @@ mod tests {
                 drawn: None,
             },
             answered_seek: None,
+            failed_seek: None,
             open_id: None,
             error: None,
         };

@@ -236,6 +236,7 @@ impl Viewer {
                                 (Playhead { hour: seek.resume_hour.unwrap_or(seek.hour), fraction: clock.fraction, ..target }, clock)
                             }),
                             since: now,
+                            expired: false,
                         });
                     }
                     Err(error) => {
@@ -721,7 +722,7 @@ impl Viewer {
     }
 
     pub(super) fn embedded_seek_drawn(&self, drew: bool) -> bool {
-        drew && self.embedded_seek_picture.as_ref().is_some_and(|seek| self.drawn_stamp()
+        drew && self.embedded_seek_picture.as_ref().is_some_and(|seek| !seek.expired && self.drawn_stamp()
             .is_some_and(|(branch, hour, _)| (branch, hour) == (seek.target.branch, seek.target.hour)))
     }
 
@@ -746,14 +747,15 @@ impl Viewer {
         let shown = self.presented_stamp();
         let exact = self.embedded_seek_drawn(drew);
         let answered_seek = self.embedded_seek_picture.as_ref().filter(|_| exact).and_then(|seek| seek.id);
-        if !exact && let Some(seek) = self.embedded_seek_picture.as_ref().filter(|seek| seek.resume.is_some() || !self.playing) {
+        if !exact && let Some(seek) = self.embedded_seek_picture.as_mut().filter(|seek| !seek.expired && (seek.resume.is_some() || !self.playing)) {
             if let Some(left) = super::HELD_GIVEN_UP.checked_sub(seek.since.elapsed()).filter(|left| !left.is_zero()) {
                 ctx.request_repaint_after(left);
             } else {
                 self.error = Some(format!("The campaign map could not draw the exact picture of hour {}", seek.target.hour));
-                self.embedded_seek_picture = None;
+                seek.expired = true;
             }
         }
+        let expired = self.embedded_seek_picture.as_ref().filter(|seek| seek.expired);
         let Some(embedded) = self.embedded.as_mut() else {
             return;
         };
@@ -771,6 +773,7 @@ impl Viewer {
                 }),
             },
             answered_seek,
+            expired.and_then(|seek| seek.id),
             self.installed_open_id,
             self.error
                 .as_deref()
@@ -778,6 +781,9 @@ impl Viewer {
                 .or(self.map_error.as_deref()),
             ctx,
         );
+        if sent && expired.is_some() {
+            self.embedded_seek_picture = None;
+        }
         if exact && sent
             && let Some(seek) = self.embedded_seek_picture.take()
             && let Some((target, clock)) = seek.resume.filter(|(_, clock)| clock.playing)

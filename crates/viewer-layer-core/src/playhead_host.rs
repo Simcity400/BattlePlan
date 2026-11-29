@@ -310,7 +310,6 @@ pub const OPENING: &str = "map reader opening";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Head {
     Clock,
-    PlayingClock,
     Paced(Hour),
     Still(Hour),
     Stepped(Hour),

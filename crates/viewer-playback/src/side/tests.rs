@@ -155,41 +155,6 @@ fn a_fixed_seek_finishes_while_another_map_runs_the_shared_clock() {
 }
 
 #[test]
-fn a_viewing_country_change_at_playing_end_does_not_force_bounded_layers_to_wait() {
-    use std::io;
-    use viewer_foundation::perspective::Country;
-    use viewer_layer_core::{layers::{Carried, Inputs, Settling}, playhead_host::mirror::Mirrors};
-
-    struct Bounded(Arc<Mutex<Option<Settling>>>);
-    impl Layer for Bounded {
-        fn name(&self) -> &'static str { "bounded" }
-        fn inputs(&mut self, _: &View, _: &mut Inputs<'_>) -> io::Result<()> { Ok(()) }
-        fn compose(&mut self, _: &Mirrors) -> io::Result<()> { Ok(()) }
-        fn apply(&mut self, _: &playhead::Step, _: &Mirrors) {}
-        fn settle(&mut self, _: &Mirrors, settling: Settling) -> io::Result<()> {
-            self.0.lock().unwrap().get_or_insert(settling);
-            Ok(())
-        }
-        fn carried(&self) -> Carried { Carried { entities: 0 } }
-        fn held(&self) -> usize { 0 }
-        fn any(&self) -> &dyn std::any::Any { self }
-    }
-
-    let settled = Arc::new(Mutex::new(None));
-    let mut side = side("end of playback viewpoint", Box::new(Bounded(Arc::clone(&settled))));
-    side.anchor(7, false, 4.0, true);
-    side.ask(View::default(), Head::Still(7), None, None);
-    side.wait_window(|side| side.on_screen().is_some_and(|on| on.layers_show_at(7, false))).unwrap();
-
-    let mut view = View::default();
-    view.perspective.country = Country::Tag("GER".into());
-    *settled.lock().unwrap() = None;
-    side.ask(view.clone(), Head::PlayingClock, None, None);
-    side.wait_window(|side| side.view() == &view).unwrap();
-    assert_eq!(*settled.lock().unwrap(), Some(Settling::step()));
-}
-
-#[test]
 fn cached_readiness_expires_when_the_orders_reader_changes_schema() {
     use replay_data::{rows::TableId, scope::CaptureMode};
     use viewer_foundation::perspective::{Choice, Vision};

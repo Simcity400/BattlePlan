@@ -156,6 +156,16 @@ impl Inner {
         self.status.viewer = state;
     }
 
+    pub(super) fn note_failed_seek(&mut self, id: u64, error: Option<String>) {
+        if self.requested_seek.as_ref().is_some_and(|target| target.id == Some(id)) {
+            self.requested_seek = None;
+            if self.pending.seek.as_ref().is_some_and(|target| target.id == Some(id)) {
+                self.pending.seek = None;
+            }
+            self.status.error = error;
+        }
+    }
+
     pub(super) fn forget_recording(&mut self, path: &str) {
         if self
             .pending

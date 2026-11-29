@@ -309,6 +309,7 @@ pub struct Orders {
     rows: Mutex<Option<Arc<views::Reader>>>,
     maker: timeline::Maker,
     window: bool,
+    bounded: bool,
     show_allied: bool,
     hidden: bool,
     head: Option<Hour>,
@@ -329,6 +330,7 @@ impl Orders {
             rows: Mutex::new(None),
             maker: timeline::maker("battle_plan"),
             window: false,
+            bounded: false,
             show_allied: false,
             hidden: false,
             head: None,
@@ -357,6 +359,11 @@ impl Orders {
 
     pub fn in_window(mut self) -> Self {
         self.window = true;
+        self
+    }
+
+    pub fn bounded(mut self) -> Self {
+        self.bounded = true;
         self
     }
 
@@ -585,7 +592,7 @@ impl Drop for Orders {
 
 impl Layer for Orders {
     fn lags_while_playing(&self) -> bool {
-        true
+        !self.bounded
     }
 
     fn retirement(&self) -> Option<Retirement> {
@@ -612,7 +619,7 @@ impl Layer for Orders {
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
-        self.hidden = !view.graphics.battle_plans;
+        self.hidden = !self.bounded && !view.graphics.battle_plans;
         self.show_allied = view.graphics.show_allied_plans;
         self.ask_worker();
         if self.hidden {
@@ -644,7 +651,7 @@ impl Layer for Orders {
                 Some(ours) if self.vision.as_ref().is_none_or(|(choice, held)| *held != ours || choice != vision.choice()) => {
                     self.vision = Some((vision.choice().clone(), ours));
                 }
-                None => self.vision = None,
+                None if !self.bounded || self.vision.as_ref().is_some_and(|(choice, _)| choice != vision.choice()) => self.vision = None,
                 _ => {}
             }
         }
@@ -687,18 +694,19 @@ impl Layer for Orders {
     }
 
     fn published(&self) -> Published {
-        if self.hidden || (self.vision.is_none() && self.refused.is_some()) {
+        if self.hidden || (!self.bounded && self.vision.is_none() && self.refused.is_some()) {
             return Published::Current;
         }
         let Some(stands) = self.made_for() else { return Published::Nothing };
         match self.head {
+            Some(head) if stands < head && self.bounded => Published::Cadence(stands),
             Some(head) if stands < head => Published::At(stands),
             _ => Published::Current,
         }
     }
 
     fn made_at(&self, hour: Hour) -> bool {
-        self.hidden || (self.vision.is_none() && self.refused.is_some()) || self.made_for() == Some(hour)
+        self.hidden || (self.vision.is_none() && (self.bounded || self.refused.is_some())) || self.made_for() == Some(hour)
     }
 
     fn held(&self) -> usize {

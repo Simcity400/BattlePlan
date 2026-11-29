@@ -66,6 +66,8 @@ pub enum NativeEvent {
         drawn: Option<DrawnMapFrame>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answered_seek: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failed_seek: Option<u64>,
         open_id: Option<u64>,
         error: Option<String>,
     },

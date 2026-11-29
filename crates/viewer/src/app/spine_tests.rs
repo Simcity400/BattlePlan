@@ -240,63 +240,20 @@ fn the_embedded_seek_is_acknowledged_only_after_the_exact_picture_is_drawn() {
 
 #[test]
 fn a_playing_dashboard_request_at_the_last_hour_accepts_the_previous_hours_picture() {
-    struct HiddenPlans;
-    impl viewer_layers_forces::orders::Plans for HiddenPlans {
-        fn build(&self, _: &replay_frame::frame::DecodedFrame, _: u32, _: bool) -> io::Result<viewer_gpu::ribbon_content::OrderField> {
-            panic!("hidden plans request no build")
-        }
-    }
-    let orders = viewer_layers_forces::orders::Orders::new(Arc::new(HiddenPlans));
-    let mut view = View::default();
-    view.graphics.battle_plans = false;
-    let (side, gate) = side_with("playing at end with hidden orders", Some(Box::new(orders)), view);
+    let (side, _) = side("playing at end");
     let mut viewer = viewer(side, LAST - 1);
-    viewer.dashboard_map = true;
-    viewer.graphics.battle_plans = false;
     map(&mut viewer).anchor(LAST - 1, false, 0.0, true);
     shown(map(&mut viewer), LAST - 1);
     drawn(&mut viewer);
     whole_at(&mut viewer, LAST - 1);
-    gate.store(false, Ordering::Release);
-    frames_at(map(&mut viewer), LAST, |side| !side.composing() && side.applied() == Some(LAST));
-    assert_eq!(map(&mut viewer).on_screen().unwrap().lagging_layers_at, Some(LAST));
     viewer.playing = true;
     viewer.speed = 1.0;
-    viewer.clock_anchor = Some((at(LAST), true, 1.0));
     viewer.tick_playhead(1.0, LAST);
     assert_eq!(viewer.playhead, Some(at(LAST)));
     assert!(!viewer.playing);
-    assert_eq!(viewer.hold_seek_head(crate::playhead_host::Head::Clock), crate::playhead_host::Head::PlayingClock);
-    assert!(!viewer.orders_owed(), "the playing dashboard still draws the previous hour");
     assert!(viewer.presentation_ready(at(LAST), true));
     assert!(!viewer.presentation_ready(at(LAST), false));
-    let state = viewer.map_state(&target(LAST, true));
-    assert_eq!((state.loading, state.hour), (false, Some(LAST - 1)));
-}
-
-#[test]
-fn a_pinned_dashboard_map_draws_its_hour_while_the_shared_clock_runs() {
-    use crate::playhead_host::Head;
-
-    let (side, gate) = side("pinned dashboard map");
-    let mut viewer = viewer(side, 2);
-    viewer.dashboard_map = true;
-    map(&mut viewer).anchor(2, false, 4.0, true);
-    shown(map(&mut viewer), 2);
-    gate.store(false, Ordering::Release);
-    viewer.anchor_playback(at(3), false, 4.0, true, None, viewer.last_step, LAST);
-    frames_at(map(&mut viewer), 3, |side| !side.composing() && side.applied() == Some(3));
-    let now = viewer.last_step;
-    map(&mut viewer).entry().resume_after_seek(6, 0.0, true, 4.0, now);
-    assert_eq!(map(&mut viewer).head(now), 6);
-    let asked = viewer.hold_seek_head(Head::Clock);
-    assert_eq!(asked, Head::Still(3));
-    gate.store(true, Ordering::Release);
-    let side = map(&mut viewer);
-    side.ask(View::default(), asked, None, None);
-    side.wait_window(|side| side.on_screen().is_some_and(|on| on.layers_show_at(3, false))).unwrap();
-    assert_eq!(side.applied(), Some(3));
-    assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Still(3));
+    assert!(!viewer.map_state(&target(LAST, true)).loading);
 }
 
 #[test]
@@ -315,7 +272,7 @@ fn a_same_hour_seek_waits_for_the_draw_with_the_new_allied_plans_setting() {
     let mut requested = View::default();
     requested.graphics.show_allied_plans = !requested.graphics.show_allied_plans;
     viewer.graphics.show_allied_plans = requested.graphics.show_allied_plans;
-    viewer.embedded_seek_picture = Some(super::SeekPicture { target: at(2), id: Some(1), resume: None, since: viewer.last_step });
+    viewer.embedded_seek_picture = Some(super::SeekPicture { target: at(2), id: Some(1), resume: None, since: viewer.last_step, expired: false });
     assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Still(2));
     assert!(!viewer.embedded_seek_drawn(false), "a report before this draw cannot acknowledge the seek");
 

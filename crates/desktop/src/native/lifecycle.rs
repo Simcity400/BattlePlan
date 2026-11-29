@@ -388,11 +388,16 @@ impl NativeHost {
                 revision,
                 drawn,
                 answered_seek,
+                failed_seek,
                 open_id,
                 error,
             } => {
                 inner.note_viewer_state(ViewerState { path, branch, hour, revision, drawn }, open_id, answered_seek);
-                inner.status.error = error;
+                if let Some(id) = failed_seek {
+                    inner.note_failed_seek(id, error);
+                } else {
+                    inner.status.error = error;
+                }
             }
             NativeEvent::Error { message } => {
                 inner.last_diagnostic = Some(message.clone());

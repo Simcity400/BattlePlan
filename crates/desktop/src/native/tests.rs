@@ -190,6 +190,42 @@ fn seek_acknowledgement_requires_an_exact_draw_of_the_same_recording_and_revisio
 }
 
 #[test]
+fn an_expired_campaign_seek_keeps_its_error_and_is_not_restored() {
+    let target = SeekTarget {
+        path: "campaign.battleplan".into(),
+        revision: "v1".into(),
+        branch: "1".into(),
+        hour: 42,
+        id: Some(2),
+        resume_hour: None,
+        playback: None,
+    };
+    let mut inner = Inner {
+        requested_seek: Some(target.clone()),
+        status: HostStatus {
+            viewer: ViewerState {
+                path: Some(target.path.clone()),
+                revision: Some(target.revision.clone()),
+                branch: Some(target.branch.clone()),
+                hour: Some(12),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    inner.note_failed_seek(1, Some("An earlier seek expired".into()));
+    assert_eq!(inner.requested_seek, Some(target));
+    let error = "The campaign map could not draw the exact picture of hour 42";
+    inner.note_failed_seek(2, Some(error.into()));
+    assert!(inner.requested_seek.is_none());
+    inner.restore_commands();
+    let restored = inner.pending.seek.unwrap();
+    assert_eq!((restored.hour, restored.id), (12, None));
+    assert_eq!(inner.status.error.as_deref(), Some(error));
+}
+
+#[test]
 fn a_playing_speed_change_does_not_replace_the_last_presented_position_on_restart() {
     let host = NativeHost::default();
     let mut clock = dashboard_core::protocol::MapPlayback {

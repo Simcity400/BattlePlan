@@ -644,6 +644,35 @@ fn the_map_can_play_past_orders_but_a_stopped_picture_owes_the_exact_plan() {
     assert_eq!((end.drawn, end.layers[0].shown), (Some(11), Some(4)), "Orders cannot pull a playing dashboard back at the recording end");
 }
 
+#[test]
+fn dashboard_orders_use_the_layer_wait_bound_during_playback() {
+    use viewer_layer_core::{layers::View, playhead_host::MapSide};
+
+    let entry = open(recorded::record("bounded dashboard orders", 12, busy), hourly_steps()).unwrap();
+    entry.set_capture(CaptureMode::Full);
+    let plans = Arc::new(Gated::default());
+    plans.set(true);
+    let orders = Orders::new(Arc::clone(&plans) as Arc<dyn Plans>).bounded();
+    orders.set_vision(Choice::default(), Arc::new(Vision::sharing(3, [])));
+    let mut side = MapSide::new(entry, vec![Box::new(orders)], View::default()).unwrap();
+    let _release = OpenGate(Arc::clone(&plans));
+    side.anchor(0, false, 1.0, true);
+    side.catch_up(0).unwrap();
+    side.anchor(0, true, 1.0, false);
+    plans.set(false);
+
+    for hour in 1..=6 {
+        recorded::frames_at(&mut side, hour, "the dashboard with Orders held", |side, frame| {
+            !side.composing() && frame.applied == Some(hour)
+        });
+    }
+    assert_eq!(side.last_frame().layers[0].shown, Some(0));
+    assert!(side.standing()["layers"][0]["held"].as_u64().unwrap() > 0);
+    plans.set(true);
+    side.catch_up(6).unwrap();
+    assert!(side.on_screen().unwrap().layers_show_at(6, false));
+}
+
 struct OpenGate(Arc<Gated>);
 
 impl Drop for OpenGate {

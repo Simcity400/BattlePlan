@@ -46,11 +46,11 @@ impl Asking for Combat {
 }
 
 pub fn for_document_at(document: &crate::document::Document, at: Option<At>) -> io::Result<MapSide> {
-    ForMap::of(document, at).made(false)
+    ForMap::of(document, at).made(false, false)
 }
 
 pub fn for_document_private(document: &crate::document::Document, at: Option<At>) -> io::Result<MapSide> {
-    ForMap::of(document, at).made(true)
+    ForMap::of(document, at).made(true, false)
 }
 
 pub struct ForMap {
@@ -74,7 +74,7 @@ impl ForMap {
         }
     }
 
-    fn made(self, private: bool) -> io::Result<MapSide> {
+    fn made(self, private: bool, dashboard: bool) -> io::Result<MapSide> {
         let Self { content: document, replay, branch: recording, hour, at, weather } = self;
         let units = units::of(&replay, recording)?;
         let (engaged, branch) = (crate::engaged_index::lanes::shared(&replay, &units, recording, &viewer_foundation::perspective::Country::Recorded)?, recording);
@@ -122,7 +122,7 @@ impl ForMap {
             ),
             Box::new({
                 let orders = orders::Orders::new(Arc::clone(&document) as Arc<dyn orders::Plans>).in_window();
-                orders
+                if dashboard { orders.bounded() } else { orders }
             }),
             Box::new(buildings::BuildingsFed::new(buildings::Buildings::reading_vision(Arc::clone(&document) as Arc<dyn buildings::Catalogue>))),
             Box::new(naval::Naval::new(Arc::new(document.naval_dominance.clone()))),
@@ -157,10 +157,10 @@ impl ForMap {
     }
 }
 
-pub fn open_document(document: &crate::document::Document, at: Option<At>, private: bool, wake: impl FnOnce() + Send + 'static) -> io::Result<Opening> {
+pub fn open_document(document: &crate::document::Document, at: Option<At>, private: bool, dashboard: bool, wake: impl FnOnce() + Send + 'static) -> io::Result<Opening> {
     let made = ForMap::of(document, at);
     Opening::spawn(move || {
-        let result = made.made(private);
+        let result = made.made(private, dashboard);
         wake();
         result
     })

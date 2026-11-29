@@ -337,6 +337,7 @@ struct SeekPicture {
     id: Option<u64>,
     resume: Option<(Playhead, dashboard_core::protocol::MapPlayback)>,
     since: Instant,
+    expired: bool,
 }
 
 fn overlay_matches_continuity(
@@ -791,7 +792,6 @@ pub struct Viewer {
     frame_head: viewer_native_gui::frame_head::FrameHead,
     animation_seek: bool,
     map_animation_target: Option<Target>,
-    dashboard_seek: Option<(Playhead, Instant)>,
     playhead_map: Option<viewer_playback::side::SideThread>,
     playhead_refused: Option<String>,
     playhead_opened: bool,
@@ -1401,7 +1401,6 @@ impl Viewer {
             frame_head: Default::default(),
             animation_seek: false,
             map_animation_target: None,
-            dashboard_seek: None,
             playhead_map: None,
             playhead_opened: false,
             seek_owed: false,
@@ -1658,8 +1657,12 @@ impl Viewer {
 
     fn layered_orders(&self, through: replay_data::Hour) -> Option<LayeredOrders> {
         let side = live_of(&self.playhead_map)?;
-        let plan = (self.graphics.battle_plans && self.orders_view_matches(side.view()))
-            .then(|| side.orders_plan(through)).flatten().cloned();
+        let plan = if self.dashboard_map {
+            side.products().plan.as_deref().map(|(_, plan)| Arc::clone(plan))
+        } else {
+            (self.graphics.battle_plans && self.orders_view_matches(side.view()))
+                .then(|| side.orders_plan(through)).flatten().cloned()
+        };
         let routes = side.products().routes.as_deref().map(|(seq, _)| *seq);
         let raids = self.overlay_tables.as_ref().map(|tables| Arc::clone(tables.raid_arrows()));
         Some(LayeredOrders { plan, raids, routes })
@@ -1962,7 +1965,6 @@ impl Viewer {
         self.map_preferences_seen = None;
         self.playhead = None;
         self.seek_owed = false;
-        self.dashboard_seek = None;
         self.embedded_seek_picture = None;
         self.opened = None;
         self.playing = false;
@@ -2001,35 +2003,34 @@ impl Viewer {
             .document
             .as_ref()
             .and_then(|document| document.playback.range(branch));
-        let composed = crate::page_clock::ClockSample { origin: &target.clock_id, composed_at: target.composed_at };
         if !retired {
             let animation_target = Target {
                 branch,
                 hour: target.hour,
                 seek_sequence: target.seek_sequence,
             };
-            let sought = self.host_seeks(animation_target, Some(&target.clock_id));
+            let sought = self
+                .map_animation_target
+                .is_some_and(|old| animation_target.seeks_from(old));
             self.animation_seek |= sought;
             self.map_animation_target = Some(animation_target);
-            if sought || !target.playing {
-                self.dashboard_seek = (sought && target.playing).then(|| (head, Instant::now()));
-            }
             if let Some((_, last)) = valid {
                 self.anchor_playback(
-                    self.dashboard_seek.map_or(head, |(seek, _)| seek),
-                    target.playing && self.dashboard_seek.is_none(),
+                    head,
+                    target.playing,
                     target.hours_per_second,
                     sought,
-                    Some(composed),
+                    Some(crate::page_clock::ClockSample {
+                        origin: &target.clock_id,
+                        composed_at: target.composed_at,
+                    }),
                     Instant::now(),
                     last,
                 );
             }
         }
         self.error = match valid {
-            Some((first, last)) if (first..=last).contains(&target.hour) => self.dashboard_seek
-                .filter(|(_, since)| since.elapsed() >= HELD_GIVEN_UP)
-                .map(|(seek, _)| format!("The dashboard map could not draw the exact picture of hour {}", seek.hour)),
+            Some((first, last)) if (first..=last).contains(&target.hour) => None,
             Some((first, last)) => Some(format!(
                 "Requested hour is outside this branch ({first}..{last})"
             )),
@@ -2054,21 +2055,12 @@ impl Viewer {
             }
             self.document = Some(document);
         }
-        let playing = target.playing && self.dashboard_seek.is_none();
         if !retired
-            && self.presentation_ready(self.playhead.unwrap_or(head), playing)
+            && self.presentation_ready(self.playhead.unwrap_or(head), target.playing)
             && self.error.is_none()
             && self.map_error.is_none()
         {
             self.rendered_sequence = target.sequence;
-            if self.dashboard_seek.take().is_some() && let Some((_, last)) = valid {
-                self.resume_after_seek(head, target.hours_per_second, composed, Instant::now(), last);
-                ui.ctx().request_repaint();
-            }
-        } else if let Some((_, since)) = self.dashboard_seek
-            && let Some(left) = HELD_GIVEN_UP.checked_sub(since.elapsed())
-        {
-            ui.ctx().request_repaint_after(left);
         }
     }
 
@@ -2659,8 +2651,7 @@ impl Viewer {
     }
 
     fn orders_owed(&self) -> bool {
-        let dashboard_playing = self.dashboard_map && self.clock_anchor.is_some_and(|(_, playing, _)| playing);
-        !self.playing && !dashboard_playing && self.playhead.is_some_and(|head| {
+        !self.dashboard_map && !self.playing && self.playhead.is_some_and(|head| {
             self.live_map().is_some_and(|side| side.names().contains(&"orders")
                 && !(self.orders_view_matches(side.view()) && side.on_screen().is_some_and(|on| {
                     !on.composing && on.lagging_layers_at == Some(head.hour)
@@ -2691,13 +2682,13 @@ impl Viewer {
 
     fn picture_whole(&self, target: Playhead, playing: bool) -> bool {
         self.playhead_map.as_ref().is_some_and(|side| {
-            (!playing || side.answers_picture()) && side.mode_on_screen() == Some(&self.map_mode)
+            (self.dashboard_map || !playing || side.answers_picture()) && side.mode_on_screen() == Some(&self.map_mode)
                 && side.on_screen().is_some_and(|on| {
                     if !side.products().overlay_coming() {
                         return on.layers_show_at(target.hour, playing);
                     }
                     self.overlay_view.as_ref().is_some_and(|view| view.matches_mode(&self.map_mode))
-                        && (playing || self.overlay_generation == side.products().overlay_generation)
+                        && (self.dashboard_map || playing || self.overlay_generation == side.products().overlay_generation)
                         && whole_picture(&on, self.overlay_hour(), target.hour, playing)
                 })
         })
@@ -2835,7 +2826,7 @@ impl Viewer {
                 requested
             }
         });
-        let ready = clock.is_some_and(|clock| self.presentation_ready(clock, target.playing && self.dashboard_seek.is_none()))
+        let ready = clock.is_some_and(|clock| self.presentation_ready(clock, target.playing))
             && self.rendered_sequence == target.sequence;
         let layers = self.playhead_map.as_ref().and_then(|side| side.on_screen());
         let lag = |hour: i32| {
@@ -3060,7 +3051,6 @@ impl Viewer {
         open_id: Option<u64>,
     ) {
         let _stage = viewer_runtime::load_record::stage("open.ui");
-        self.dashboard_seek = None;
         self.embedded_seek_picture = None;
         self.export_closed("its map was replaced before its picture was saved");
         if self.embedded.is_some() {
@@ -4466,16 +4456,10 @@ impl Viewer {
 
     fn hold_seek_head(&self, at: crate::playhead_host::Head) -> crate::playhead_host::Head {
         use crate::playhead_host::Head;
-        let fixed = self.dashboard_seek.map(|(seek, _)| seek.hour)
-            .or_else(|| self.embedded_seek_picture.as_ref().map(|seek| seek.target.hour));
-        match (at, fixed) {
-            (Head::Clock, Some(hour)) => Head::Still(hour),
-            (Head::Clock, None) if self.dashboard_map => match self.clock_anchor {
-                Some((target, false, _)) => Head::Still(target.hour),
-                Some((_, true, _)) => Head::PlayingClock,
-                None => at,
-            },
-            _ => at,
+        if at == Head::Clock && let Some(seek) = &self.embedded_seek_picture {
+            Head::Still(seek.target.hour)
+        } else {
+            at
         }
     }
 
@@ -4536,7 +4520,7 @@ impl Viewer {
             self.playhead_opened = true;
             let at = crate::playhead_host::At { branch: clock.branch, hour: clock.hour, playing: self.playing, speed: self.speed };
             let ctx = ui.ctx().clone();
-            let opened = crate::playhead_host::open_document(document, Some(at), self.private_playhead, move || ctx.request_repaint());
+            let opened = crate::playhead_host::open_document(document, Some(at), self.private_playhead, self.dashboard_map, move || ctx.request_repaint());
             match opened {
                 Ok(opening) => self.playhead_opening = Some(opening),
                 Err(error) => self.playhead_refused = Some(refusal(&error)),

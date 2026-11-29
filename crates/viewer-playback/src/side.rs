@@ -326,7 +326,9 @@ impl SideThread {
 
     pub fn on_screen(&self) -> Option<OnScreen> {
         let mut on = self.products.on_screen?;
-        if (on.settled || on.lagging_layers_at.is_some()) && !(self.answers_picture() && self.orders_schema_current()) {
+        if !self.products.bounded_orders && (on.settled || on.lagging_layers_at.is_some())
+            && !(self.answers_picture() && self.orders_schema_current())
+        {
             on.settled = false;
             on.lagging_layers_at = None;
         }
@@ -552,7 +554,7 @@ fn advance(shared: &Shared) {
                 let (now, interval) = (Instant::now(), rate::interval());
                 let viewpoint = ask.view.perspective != turn.side.view().perspective;
                 let asked = match at {
-                    Head::Clock | Head::PlayingClock => turn.side.head(now),
+                    Head::Clock => turn.side.head(now),
                     Head::Paced(hour) | Head::Still(hour) | Head::Stepped(hour) => hour,
                 };
                 let ahead = reach.ahead(interval) + interval;
@@ -587,7 +589,7 @@ fn advance(shared: &Shared) {
                     Made::Still
                 } else if moving.is_some() || viewpoint || turn.side.hurrying() {
                     Made::Playing
-                } else if at == Head::PlayingClock || turn.side.entry().playhead().playing() {
+                } else if turn.side.entry().playhead().playing() {
                     Made::AtPlayingEnd
                 } else {
                     Made::Still
@@ -741,7 +743,8 @@ pub struct Products {
     pub branch: Option<replay_data::BranchId>,
     pub battles: Option<Landed<Option<Arc<viewer_audio::battle::Battles>>>>,
     pub radar: Option<Arc<viewer_aircraft::radar_symbols::Field>>,
-    plan: Option<Landed<(Hour, Arc<viewer_gpu::ribbon_content::OrderField>)>>,
+    pub plan: Option<Landed<(Hour, Arc<viewer_gpu::ribbon_content::OrderField>)>>,
+    bounded_orders: bool,
     orders_schema: Option<(Arc<views::Reader>, u64)>,
     pub routes: Option<Landed<(u64, Arc<viewer_unit_models::trade_routes::TradeRoutes>)>>,
     pub labels: Option<viewer_layers_political::labels::Stamped>,
@@ -794,6 +797,7 @@ impl Default for Products {
             battles: None,
             radar: None,
             plan: None,
+            bounded_orders: false,
             orders_schema: None,
             routes: None,
             labels: None,
@@ -902,6 +906,7 @@ impl Products {
         self.drawn.clear();
         self.drawn.extend(side.names().iter().map(|name| side.draws(name)));
         let orders = drawn::<viewer_layers_forces::orders::Orders>(side, "orders");
+        self.bounded_orders = orders.is_some_and(|orders| !viewer_layer_core::layers::Layer::lags_while_playing(orders));
         self.orders_schema = orders.and_then(viewer_layers_forces::orders::Orders::schema);
         self.on_screen = side.on_screen();
         self.untimed = side.untimed_hours();
