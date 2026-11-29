@@ -404,17 +404,25 @@ impl Shared {
         if answer.as_ref().err().map(String::as_str) == Some(SUPERSEDED) {
             return true;
         }
+        self.keep(key, answer);
         if demand.latest == Some(key) {
             demand.latest = None;
         }
         drop(demand);
-        self.keep(key, answer);
         self.advance();
         true
     }
 
     fn asking(&self) -> Asking<'_> {
         Asking(&self.samples, &*self.superseded)
+    }
+
+    fn answer(&self, key: Key) -> Option<Answer> {
+        self.answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .cloned()
     }
 
     fn keep(&self, key: Key, answer: Answer) {
@@ -608,14 +616,8 @@ impl Rosters for PassRosters {
         slot: u32,
     ) -> Option<Result<Option<Hour>, String>> {
         let key = (branch, hour, slot);
-        if let Some(answer) = self
-            .shared
-            .answers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
-        {
-            return Some(answer.clone());
+        if let Some(answer) = self.shared.answer(key) {
+            return Some(answer);
         }
         if let Some(reason) = self
             .shared
@@ -633,6 +635,9 @@ impl Rosters for PassRosters {
         let mut demand = demand
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(answer) = self.shared.answer(key) {
+            return Some(answer);
+        }
         if demand.latest != Some(key) {
             demand.latest = Some(key);
             signal.notify_all();
