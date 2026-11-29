@@ -311,27 +311,27 @@ test('a stationary pointer loses its tooltip on a painted row swap and recovers 
   });
 });
 
-test('Production lines fractional frames leave React and install layout idle and invalidate hover at the recorded reorder', async () => {
+test('Production lines slides without a React commit until the painted hover target changes', async () => {
   await withNativePage('table-host-motion', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
     const cdp = await motionBrowser(page.page);
     try {
       const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedTableHover()');
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
       assert.deepEqual(await page.evaluate('window.checkHostedTableMotion()'), {
-        commits: 0, installReads: 0, held: true, behind: 100, closed: true, replaced: true,
+        commits: 0, installReads: 0, held: true, followed: true, behind: 100, closed: true, replaced: true,
       });
     } finally { cdp.close(); }
   });
 });
 
-test('Scoreboard fractional bars leave React and install layout idle and keep hover at the recorded figure', async () => {
+test('Scoreboard hover follows the painted row and keeps the recorded figure during a slide', async () => {
   await withNativePage('table-bar-host-motion', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
     const cdp = await motionBrowser(page.page);
     try {
       const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedTableHover(true)');
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
       assert.deepEqual(await page.evaluate('window.checkHostedTableMotion(true)'), {
-        commits: 0, installReads: 0, held: true, behind: 100, closed: true, replaced: true,
+        commits: 0, installReads: 0, held: true, followed: true, behind: 100, closed: true, replaced: true,
       });
     } finally { cdp.close(); }
   });

@@ -5005,7 +5005,7 @@ const flowIdentity = (options?: Parameters<typeof flowIdentitySnapshot>[1]) =>
 const flowRead = (hour: number, reply: ReturnType<typeof flowReply>, identity = flowIdentity()) =>
   createBoundedReadView({ hour, identity, panels: new Map([['main', reply]]) });
 
-function readTableMotion(from: TableModel, to: TableModel, sort: string) {
+function tableMotionFrame(from: TableModel, to: TableModel, sort: string) {
   const surface = { width: 900, height: 240, dpr: 1 };
   const measure = makeRecordingCanvas().canvas.getContext('2d')!;
   const binding: FamilyTableBinding = {
@@ -5014,8 +5014,12 @@ function readTableMotion(from: TableModel, to: TableModel, sort: string) {
   };
   const layoutOf = (model: TableModel) => tableLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 });
   const frame = { model: from, layout: layoutOf(from), binding, surface, theme: TEST_THEME } as Parameters<typeof tableLane.paint>[1];
-  const moving = tableLane.playback!.frame(frame, to, .5, () => layoutOf(to), true);
-  return moving && (moving as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.shapes;
+  return tableLane.playback!.frame(frame, to, .5, () => layoutOf(to), true);
+}
+
+function readTableMotion(from: TableModel, to: TableModel, sort: string) {
+  const moving = tableMotionFrame(from, to, sort);
+  return moving && (moving as typeof moving & { playbackFills: TablePlaybackFills }).playbackFills.shapes;
 }
 
 it('Generals holds a win-rate split when the dated holder changes under the same country name', () => {
@@ -5068,9 +5072,12 @@ it('Trade flows uses proven resource maxima and dated partners for table tints',
     };
     reply.table = [{ partner: 1, cells: ['100', '100'], net: '200' },
       { partner: 2, cells: [oil === null ? null : String(oil), String(steel)], net: oil === null || gap ? null : String(oil + steel) }];
+    if (oil !== null && !gap && oil + steel > 200) reply.table.reverse();
     return tradeTableProjection.project(flowRead(hour, reply, identity), {});
   };
   const from = at(100, 20, 20);
+  const ranked = tableMotionFrame(from, at(101, 160, 70), 'net');
+  assert.ok(ranked && ranked.hitFollowsPaint, 'the product’s ranking can slide without a local sort');
   assert.deepEqual([...(readTableMotion(from, at(101, 60, 70), 'net') || new Map()).keys()], ['part:oil', 'part:steel']);
   assert.deepEqual([...(readTableMotion(from, at(101, null, 70), 'net') || new Map()).keys()], ['part:steel']);
   assert.equal(readTableMotion(from, at(101, null, 70, flowIdentity(), 'Some trade deals were not read'), 'net'), null);
@@ -5100,6 +5107,8 @@ it('War contribution moves the recorded shares in their panes and holds the side
     }), { wars, saved: '1' });
   };
   const from = at(100, [75, 25]), to = at(101, [25, 75]);
+  const ranked = tableMotionFrame(from, to, 'participation');
+  assert.ok(ranked && ranked.hitFollowsPaint, 'compatible rows slide inside their own pane');
   const motion = readTableMotion(from, to, 'participation');
   assert.ok(motion);
   assert.deepEqual([...motion.get('participation')!.keys()].sort(), ['viewpoint:FRA', 'viewpoint:GER']);
