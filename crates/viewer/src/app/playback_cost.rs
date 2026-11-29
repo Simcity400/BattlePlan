@@ -334,7 +334,7 @@ fn frame_ui(
     document: &mut Document,
 ) -> Result<egui::FullOutput, String> {
     let mut result = Ok(());
-    let output = ctx.run_ui(
+    let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -357,15 +357,19 @@ fn frame_ui(
             };
         },
     );
+    if result.is_err() {
+        output.textures_delta.clear();
+    }
     result.map(|()| output)
 }
 
 fn absorb_textures(
     surface: Option<&mut crate::renderer_host::WindowSurface>,
     state: &eframe::egui_wgpu::RenderState,
-    output: egui::FullOutput,
+    mut output: egui::FullOutput,
 ) -> io::Result<()> {
     let Some(surface) = surface else {
+        output.textures_delta.clear();
         return Ok(());
     };
     let mut textures = output.textures_delta;
