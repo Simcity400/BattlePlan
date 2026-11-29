@@ -410,7 +410,7 @@ async function mountHostedHeatLaneHover() {
 async function checkHostedHeatLaneHover() {
   const { host, tick } = hoverHeatLanes!;
   const tip = () => (host.view()?.fields?.tooltip as FamilyTooltipField | undefined)?.text;
-  const shows = (hour: number, label: string) => tip()?.hour === hour && tip()?.payload?.items?.some(item => item.label === label) === true;
+  const shows = (hour: number, label: string) => tip()?.hour === hour && tooltipStore.get()?.content.rows.some(row => row.label === label) === true;
   try {
     const before = await until(() => shows(100, 'Light rain'));
     const after = await until(() => {

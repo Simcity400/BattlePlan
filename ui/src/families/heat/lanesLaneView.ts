@@ -8,9 +8,10 @@ import {
   deriveLanesMirror,
   deriveLanesTooltip,
   findRunAtHour,
+  inspectedLane,
   laneIdentities,
   laneInspectKey,
-  parseLaneInspectKey,
+  sameLaneHit,
   type HeatLanesModel,
   type HeatLaneRow,
 } from './lanesModel.ts';
@@ -22,15 +23,6 @@ export interface FamilyHeatLanesBinding<TOptions = unknown> extends LaneBinding<
   readonly height: number;
   readonly pauseFlush?: number;
   readonly reducedMotion?: boolean;
-}
-
-const inspectedLane = (inspect: string | null) => parseLaneInspectKey(inspect?.startsWith('lane:') ? inspect.slice(5) : null);
-
-function sameLaneHit(installed: string | null, painted: string | null): boolean {
-  if (installed === painted) return true;
-  const first = inspectedLane(installed);
-  const next = inspectedLane(painted);
-  return !!first && !!next && first.id !== undefined && first.id === next.id && (first.hour === null) === (next.hour === null);
 }
 
 function hoveredOf(model: HeatLanesModel, inspect: string | null): { readonly rowIndex: number | null; readonly hour: number | null; readonly add: boolean } {
@@ -191,7 +183,7 @@ export const heatLanesLane: LaneFamily<FamilyHeatLanesBinding, HeatLanesModel, H
     const hovered = inspectedLane(key);
     if (!hovered || (hovered.id !== undefined && model.rows[hovered.rowIndex]?.id !== hovered.id)) return null;
     const payload = deriveLanesTooltip(model, hovered.rowIndex, hovered.hour);
-    return payload ? { ...(hovered.hour !== null ? { hour: hovered.hour } : {}), rowKey: laneInspectKey(hovered.rowIndex, hovered.hour), payload } : null;
+    return payload ? { ...(hovered.hour !== null ? { hour: hovered.hour } : {}), rowKey: laneInspectKey(hovered.rowIndex, hovered.hour, hovered.id), payload } : null;
   },
   structure({ model, layout, exactPlayback }) {
     const regions = regionRows(model, layout);

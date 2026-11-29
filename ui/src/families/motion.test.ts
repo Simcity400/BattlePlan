@@ -2846,7 +2846,9 @@ describe('heat-lanes playback', () => {
     const y = frame.layout.plotTop + frame.layout.rowHeight / 2;
     const key = heatLanesLane.hit(moving, [x, y]);
     assert.equal(key, 'lane:#0@100|lane-0');
-    assert.equal(heatLanesLane.tooltip(moving, key, false)?.payload?.exactValue, 'Recorded blue');
+    const tooltip = heatLanesLane.tooltip(moving, key, false);
+    assert.equal(tooltip?.payload?.exactValue, 'Recorded blue');
+    assert.equal(tooltip?.rowKey, key.slice(5));
     assert.equal(heatLanesLane.hit(frame, [x, y]), null);
     assert.equal(heatLanesLane.tooltip(frame, 'lane:#2@100|lane-2', false)?.payload?.missingReason, 'Reading missing');
     assert.equal(heatLanesLane.playback!.sameHit?.(key, 'lane:#0@101|other-lane'), false);

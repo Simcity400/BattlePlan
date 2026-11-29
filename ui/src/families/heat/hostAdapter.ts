@@ -8,6 +8,7 @@ import type { FamilyHeatLanesBinding } from './lanesLaneView.ts';
 import {
   deriveLanesAudit,
   parseLaneInspectKey,
+  sameLaneHit,
   type HeatLaneIdentity,
   type HeatLanesModel,
 } from './lanesModel.ts';
@@ -145,6 +146,7 @@ export const heatLanesHostAdapter: FamilyHostAdapter<HeatLanesModel, unknown, Fa
   defaultSize: [360, 220],
   buildBinding: ctx => ({ reducedMotion: ctx.reducedMotion }),
   parseHit: parseHeatLanesHit,
+  sameHoverTarget: sameLaneHit,
   inspectToken: key => `lane:${key}`,
   getScrollExtent: fields => {
     const ext = fields.extent as LanesExtentField | undefined;

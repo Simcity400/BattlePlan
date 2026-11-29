@@ -161,6 +161,15 @@ export function parseLaneInspectKey(key: string | null): { readonly rowIndex: nu
   return Number.isFinite(hour) ? { rowIndex, hour: Math.floor(hour), ...identity } : null;
 }
 
+export const inspectedLane = (inspect: string | null) => parseLaneInspectKey(inspect?.startsWith('lane:') ? inspect.slice(5) : null);
+
+export function sameLaneHit(installed: string | null, painted: string | null): boolean {
+  if (installed === painted) return true;
+  const first = inspectedLane(installed);
+  const next = inspectedLane(painted);
+  return !!first && !!next && first.id !== undefined && first.id === next.id && (first.hour === null) === (next.hour === null);
+}
+
 export interface HeatLaneIdentity {
   readonly id: string;
   readonly label: string;
