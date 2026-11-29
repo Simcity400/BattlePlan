@@ -71,6 +71,7 @@ function electionExtra(entry: ElectionEntry): readonly TooltipExtraRow[] {
 export const electionsProjection: TableProjection<ElectionsProjectionOptions> = registerFamilyProjection({
   kind: 'next-elections',
   family: 'table',
+  playback: () => true,
   nextChange: (readView: BoundedReadView) => nextDay(readView.hour),
   project(readView): TableModel {
     const hour = readView.hour;
@@ -109,6 +110,11 @@ export const electionsProjection: TableProjection<ElectionsProjectionOptions> = 
       ...(unknown !== null ? { populationPartial: unknown } : {}),
       nextChangeAt: boundary.next,
       rowTimeBoundaries: false,
+      fillPlayback: {
+        structure: { fields: [reply.rows.map(entry => [entry.key, entry.tag, entry.interval, entry.last, entry.next])] },
+        columns: ['term'],
+        withinReading: true,
+      },
       ...(rows.length === 0
         ? reply.unknown
           ? { empty: 'Not recorded', emptyDetail: 'Election eligibility is not in this recording at this date', emptyKind: 'unavailable' as const }

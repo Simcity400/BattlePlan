@@ -1,5 +1,5 @@
 import { positionAt, type MotionClock, type MotionDiagnostics, type MotionSampleDiagnostic, type MotionSkip } from '../families/motion.ts';
-import { Facts, changeWindow, followsChannel, joinComponents, samePicture, type Channel, type PanelRecord, type Picture, type Window } from '../dashboard/follow/facts.ts';
+import { Facts, changeWindow, followsChannel, joinComponents, samePicture, type Channel, type HandedReading, type PanelRecord, type Picture, type Window } from '../dashboard/follow/facts.ts';
 import { MAX_EARLY, SAME, type Ack, type Bitmap, type Entry, type FailureOrigin, type FrameRequest, type Refusal } from '../dashboard/follow/page.ts';
 import { parseAnswer, parseDatedPanelRecord, parseFollowedFrame, type FollowedAnswer } from '../dashboard/follow/message.ts';
 import { patchAnswer } from '../dashboard/follow/tables.ts';
@@ -532,7 +532,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     }
     if (frame.measure) this.host.scrubbed?.(frame, samples);
   }
-  readonly facts = new Facts<Value>();
+  readonly facts = new Facts<Value>(value => value.kind === 'panel' ? value.bytes ?? undefined : value.kind === 'answer' ? value.body : undefined);
   readonly stats = { frames: 0, entries: 0, motion: 0, crops: 0, refused: {} as Record<string, number>, visited: 0, pruned: 0, restoreFailures: 0 };
   private readonly subs = new Map<number, Sub>();
   private readonly widgets = new Map<number, Widget>();
@@ -1504,6 +1504,18 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     const sameTarget = key !== null && hover.key !== null && sameHit?.(hover.key, key) === true;
     hover.key = key;
     this.host.playbackHover?.(widget.id, sameTarget);
+  }
+
+  handover(): { sub: number; reading: HandedReading }[] {
+    return this.facts.handover(route => this.facts.generation(route).seek)
+      .filter(({ id }) => !this.failedSubs.has(id))
+      .map(({ id, reading }) => ({ sub: id, reading }));
+  }
+
+  resume(sub: number, reading: HandedReading) {
+    if (this.failedSubs.has(sub) || !this.facts.resume(sub, reading)) return;
+    this.markSub(sub);
+    this.wake();
   }
 
   exact(sub: number, hour: number, data: unknown, refused: string | null) {

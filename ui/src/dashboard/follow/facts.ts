@@ -36,8 +36,10 @@ export interface FollowMessage<V> { hour: number; reset?: boolean; limited?: Rea
 
 export interface Generation { seek: number; reset: number }
 
+export interface HandedReading { readonly seek: number; readonly h: number; readonly c: number; readonly refused: string | null; readonly evidence: Uint8Array }
+
 interface Owner<V> { id: number; route: number; channel: Channel; facts: Fact<V>[]; open: boolean }
-interface Sub<V> extends Owner<V> { stepped: boolean; openSeq: number; carried: Picture<V> | null; uses: Set<number>; nativeCells: Set<number> }
+interface Sub<V> extends Owner<V> { stepped: boolean; openSeq: number; carried: Picture<V> | null; uses: Set<number>; nativeCells: Set<number>; resume?: HandedReading }
 interface Group<V> extends Owner<V> { users: Set<number> }
 interface Route { seek: number; reset: number; completedPanel: number; completedSeq: number; openStepped: Set<number>; pendingConfirm: Set<number>; early: [number, () => void][] }
 
@@ -50,6 +52,8 @@ export const samePicture = <V>(a: Picture<V> | null | undefined, b: Picture<V> |
 
 export const followsChannel = <V>(picture: Picture<V>) => picture.parts.some(part => part.channel === 'followed');
 
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, at) => byte === b[at]);
+
 export class Facts<V> {
   readonly stats = { completionVisits: 0 };
   private readonly subs = new Map<number, Sub<V>>();
@@ -58,6 +62,10 @@ export class Facts<V> {
   private released: number[] = [];
   private freed = 0;
   private removed: Fact<V>[] = [];
+
+  private readonly evidence: (value: V) => Uint8Array | undefined;
+
+  constructor(evidence: (value: V) => Uint8Array | undefined = () => undefined) { this.evidence = evidence; }
 
   private route(id: number): Route {
     let route = this.routes.get(id);
@@ -97,6 +105,7 @@ export class Facts<V> {
     sub.open = false;
     sub.stepped = false;
     sub.carried = null;
+    sub.resume = undefined;
     sub.nativeCells.clear();
     const at = this.routes.get(sub.route);
     at?.openStepped.delete(id);
@@ -225,7 +234,7 @@ export class Facts<V> {
       const shown = this.select(sub.id, target);
       sub.carried = shown && shown.h <= target && target <= shown.c ? Object.freeze({ ...shown, carried: true as const }) : null;
       this.removed.push(...sub.facts);
-      sub.facts = []; sub.open = false; sub.stepped = false;
+      sub.facts = []; sub.open = false; sub.stepped = false; sub.resume = undefined;
     }
     for (const group of this.groups.values()) if (group.route === route) {
       this.removed.push(...group.facts);
@@ -242,7 +251,40 @@ export class Facts<V> {
     for (const [, again] of due) again();
   }
 
-  private add(owner: Owner<V>, fact: Fact<V>) {
+  handover(seek: (route: number) => number): { id: number; reading: HandedReading }[] {
+    const out: { id: number; reading: HandedReading }[] = [];
+    for (const sub of this.subs.values()) {
+      if (sub.channel === 'pinned' || !sub.open) continue;
+      this.materializePanel(sub);
+      const last = sub.facts.at(-1);
+      const evidence = last && !last.cells.length ? this.evidence(last.value) : undefined;
+      if (last && evidence) out.push({ id: sub.id, reading: { seek: seek(sub.route), h: last.h, c: last.c, refused: last.refused, evidence: evidence.slice() } });
+    }
+    return out;
+  }
+
+  resume(id: number, reading: HandedReading): boolean {
+    const sub = this.subs.get(id);
+    if (!sub || sub.channel === 'pinned') return false;
+    const first = sub.facts[0];
+    if (!first) { sub.resume = reading; return false; }
+    const rebuilt = this.resumed(sub, first, reading);
+    sub.facts[0] = rebuilt;
+    return rebuilt !== first;
+  }
+
+  private resumed(owner: Owner<V>, fact: Fact<V>, reading: HandedReading): Fact<V> {
+    if (this.route(owner.route).seek !== reading.seek || fact.cells.length || fact.refused !== reading.refused
+      || reading.h >= fact.h || fact.h > reading.c + 1) return fact;
+    const evidence = this.evidence(fact.value);
+    if (!evidence || !sameBytes(evidence, reading.evidence)) return fact;
+    return this.fact(reading.h, fact.c, fact.value, fact.refused, fact.channel, fact.bytes, fact.cells, fact.seeds);
+  }
+
+  private add(owner: Owner<V>, made: Fact<V>) {
+    const resume = 'resume' in owner ? (owner as Sub<V>).resume : undefined;
+    if (resume) (owner as Sub<V>).resume = undefined;
+    const fact = resume && !owner.facts.length ? this.resumed(owner, made, resume) : made;
     const last = owner.facts.at(-1);
     if (last && last.h === fact.h) { this.removed.push(last); owner.facts[owner.facts.length - 1] = fact; }
     else {

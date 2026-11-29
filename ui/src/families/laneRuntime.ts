@@ -119,6 +119,7 @@ export interface LaneFamily<TBinding extends LaneBinding, TModel, TLayout> {
     enabled(binding: TBinding): boolean;
     supports(model: TModel, form: BarsPlaybackForm): boolean;
     unavailable(model: TModel): boolean;
+    stepsWithinReading?(model: TModel): boolean;
     prepare?(frame: LaneFrame<TBinding, TModel, TLayout>, next: TModel, nextLayout: () => TLayout): void;
     frame(frame: LaneFrame<TBinding, TModel, TLayout>, next: TModel, fraction: number, nextLayout: () => TLayout, form: BarsPlaybackForm, diagnostic?: MotionSampleDiagnostic): LaneFrame<TBinding, TModel, TLayout> | false | null;
   };
@@ -1228,12 +1229,16 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           const unavailable = animation.unavailable(exact.model);
           const readingHour = sampleEveryHour ? current.hour : exact.from;
           const begin = Math.max(readingHour, startPosition ?? readingHour);
-          const bracket = next && sameBracket(prepared, current, next) ? prepared : null;
+          const within = !unavailable && current.proven && exact.until > begin && exact.until <= current.through
+            && position > begin && position < exact.until && animation.stepsWithinReading?.(exact.model) === true;
+          const end = within ? exact.until : next?.hour;
+          const bracket = !within && next && sameBracket(prepared, current, next) ? prepared : null;
           if (bracket?.error !== undefined) throw bracket.error;
-          const to = !unavailable && next && position > begin && position < next.hour && exact.until >= next.hour
-            ? prepare ? bracket?.successor ?? null : modelAt(next) : null;
+          const to = within ? modelAt({ ...current, hour: exact.until })
+            : !unavailable && next && position > begin && position < next.hour && exact.until >= next.hour
+              ? prepare ? bracket?.successor ?? null : modelAt(next) : null;
           if (invalidPlayback.has(binding)) return 'release';
-          const fraction = to && next ? (position - begin) / (next.hour - begin) : 0;
+          const fraction = to && end !== undefined ? (position - begin) / (end - begin) : 0;
           const prior = keep.playbackReading;
           const recordedLayout = layoutOf(exact, animation.layoutAtReadingHour ? readingHour : exact.from, layoutTracksPlayback ? prior?.drawn.layout ?? keep.layout : null);
           const sameReading = prior?.drawn.hour === readingHour;
@@ -1246,9 +1251,9 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             ...(layoutTracksPlayback ? { before, changedAt, now, speed } : {}),
           };
           const successor = to && !animation.unavailable(to.model) ? to : null;
-          const moving = successor && next && fraction > 0
-            ? animation.frame(recorded, successor.model, fraction, () => layoutOf(successor, animation.layoutAtReadingHour ? next.hour : successor.from, layoutTracksPlayback ? recordedLayout : null), form, diagnostic) : null;
-          if (diagnostic && next) {
+          const moving = successor && end !== undefined && fraction > 0
+            ? animation.frame(recorded, successor.model, fraction, () => layoutOf(successor, animation.layoutAtReadingHour ? end : successor.from, layoutTracksPlayback ? recordedLayout : null), form, diagnostic) : null;
+          if (diagnostic && (next || within)) {
             diagnostic.reason = position <= begin ? 'recordedHour' : !to ? 'modelValidity' : moving === null ? 'incompatible' : 'unchanged';
           }
           const shown = moving || recorded;
