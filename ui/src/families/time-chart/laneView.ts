@@ -225,11 +225,12 @@ export const timeChartLane: LaneFamily<TimeChartBinding, TimeChartModel, ChartLa
     }
     const { model, base } = frame.layout;
     const dpr = frame.surface.dpr > 0 ? frame.surface.dpr : 1;
-    const recordedGeometry = !frame.moving && frame.exactPlayback && frame.speed > 0 && base
+    const playing = frame.exactPlayback && frame.speed > 0;
+    const recordedGeometry = !frame.moving && playing && base
       ? recordedLineGeometry(model, base, dpr)
       : undefined;
     drawTimeChart(ctx, model, shown, frame.theme, frame.inspect, dpr, frame.layout.legend, frame.art,
-      { cacheBackdrop: true, playback: frame.moving, recordedGeometry });
+      { cacheBackdrop: !playing, playback: frame.moving, recordedGeometry });
     return false;
   },
   hit(frame, point) {
