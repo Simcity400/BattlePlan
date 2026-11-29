@@ -278,11 +278,19 @@ pub trait Layer: Send {
         true
     }
 
+    fn rows_reach(&self, _head: Hour, _mirrors: &Mirrors) -> bool {
+        true
+    }
+
     fn behind_bound(&self) -> u32 {
         BOUND
     }
 
     fn lags_while_playing(&self) -> bool {
+        false
+    }
+
+    fn first_picture_shown(&mut self, _view: &View) -> bool {
         false
     }
 
@@ -957,6 +965,10 @@ pub struct Inputs<'a> {
 impl<'a> Inputs<'a> {
     pub fn new(kinds: &'a [Vec<Kind>], layer: &'static str) -> Self {
         Self { kinds, layer, tables: BTreeMap::new(), after: Vec::new() }
+    }
+
+    pub fn schema_for(&self, table: TableId) -> &'a [Kind] {
+        self.kinds.get(table.index()).map_or(&[], Vec::as_slice)
     }
 
     pub fn table(&mut self, table: TableId, keyed: bool) -> io::Result<()> {

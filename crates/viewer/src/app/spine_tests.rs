@@ -115,6 +115,333 @@ fn shown(side: &mut viewer_playback::side::SideThread, hour: Hour) {
     frames_at(side, hour, |side| !side.composing() && side.last_frame().drawn == Some(hour));
 }
 
+struct BuildingsInstall {
+    installed: Arc<AtomicBool>,
+    may_lag: bool,
+}
+
+impl Layer for BuildingsInstall {
+    fn name(&self) -> &'static str { "buildings" }
+    fn inputs(&mut self, _view: &View, _inputs: &mut Inputs<'_>) -> io::Result<()> { Ok(()) }
+    fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> { Ok(()) }
+    fn apply(&mut self, _step: &Step, _mirrors: &Mirrors) {}
+    fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> io::Result<()> { Ok(()) }
+    fn carried(&self) -> Carried { Carried::default() }
+    fn held(&self) -> usize { 0 }
+    fn any(&self) -> &dyn std::any::Any { self }
+    fn uploaded(&self) -> bool { self.installed.load(Ordering::Acquire) }
+    fn lags_while_playing(&self) -> bool { self.may_lag }
+    fn first_picture_shown(&mut self, _view: &View) -> bool {
+        self.may_lag = true;
+        false
+    }
+}
+
+fn buildings_installation(name: &str) -> (MapSide, Arc<AtomicBool>) {
+    let units = record(name, LAST as u32 + 1, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    buildings_side(open(units, hourly_steps()).unwrap())
+}
+
+fn buildings_side(entry: Arc<crate::playhead_host::Entry>) -> (MapSide, Arc<AtomicBool>) {
+    use crate::playhead_host::OrdersPolicy;
+    let installed = Arc::new(AtomicBool::new(false));
+    let mut side = MapSide::with_orders_policy(entry, vec![
+        Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
+        Box::new(BuildingsInstall { installed: Arc::clone(&installed), may_lag: false }),
+    ], View::default(), OrdersPolicy::MayLag).unwrap();
+    side.set_branch(BRANCH);
+    (side, installed)
+}
+
+#[test]
+fn a_playing_visual_reload_waits_for_the_first_bounded_picture_and_artwork() {
+    use crate::playhead_host::Head;
+
+    let (side, installed) = buildings_installation("playing reload with Buildings held");
+    let mut viewer = viewer(side, 2);
+    viewer.speed = 1.0;
+    let head = at(2);
+    let now = viewer.last_step;
+    viewer.restore_reloaded_clock(super::HeldClock { playhead: Some(head), playing: true, anchor: Some((head, true, 1.0)), at: now }, head, LAST, now);
+    assert!(viewer.playing);
+    map(&mut viewer).anchor(2, true, 1.0, true);
+    frames_at(map(&mut viewer), 2, |side| !side.composing() && side.applied() == Some(2));
+    whole_at(&mut viewer, 2);
+    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    assert!(!viewer.finish_first_picture(&mut playback, false, true), "the first bounded picture needs its Buildings installation");
+    assert!(!viewer.shown_whole);
+    assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Clock);
+    assert!(map(&mut viewer).entry().playhead().playing());
+
+    installed.store(true, Ordering::Release);
+    shown(map(&mut viewer), 2);
+    assert!(!viewer.finish_first_picture(&mut playback, true, true));
+    assert!(!viewer.shown_whole);
+    installed.store(false, Ordering::Release);
+    viewer.tick_playhead(2.0, LAST);
+    assert_eq!(viewer.playhead, Some(at(4)));
+    frames_at(map(&mut viewer), 4, |side| !side.composing() && side.applied() == Some(4));
+    assert_eq!(viewer.layers_on_screen(), Some((BRANCH, 2)), "the bounded picture can still show hour 2");
+    assert!(!viewer.finish_first_picture(&mut playback, false, false));
+    assert!(viewer.finish_first_picture(&mut playback, false, true));
+    assert!(viewer.shown_whole && viewer.playing);
+    assert_eq!(viewer.last_step, now, "showing the scene leaves the host clock anchor alone");
+
+    viewer.tick_playhead(1.0, LAST);
+    map(&mut viewer).ask(View::default(), Head::Paced(5), None, None);
+    map(&mut viewer).wait_window(|side| !side.composing() && side.last_frame().drawn == Some(5)).unwrap();
+    whole_at(&mut viewer, 5);
+    assert!(viewer.load_complete(false, true), "Buildings can run behind once the scene is visible");
+}
+
+#[test]
+fn showing_a_playing_campaign_again_waits_for_the_new_buildings_installation() {
+    use crate::playhead_host::Head;
+
+    let (side, installed) = buildings_installation("campaign before hide");
+    let entry = Arc::clone(side.entry());
+    let mut viewer = viewer(side, 2);
+    viewer.playing = true;
+    viewer.speed = 1.0;
+    map(&mut viewer).anchor(2, true, 1.0, true);
+    installed.store(true, Ordering::Release);
+    shown(map(&mut viewer), 2);
+    whole_at(&mut viewer, 2);
+    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    viewer.complete_first_picture(&mut playback);
+    assert!(viewer.shown_whole);
+
+    let epoch = entry.playhead().epoch();
+    viewer.not_drawn();
+    assert!(!viewer.shown_whole);
+    assert!(viewer.overlay_hour().is_none());
+    let (side, installed) = buildings_side(entry);
+    viewer.side_opened(viewer_playback::side::SideThread::new(side, Arc::new(|| {})).unwrap());
+    let reopened = map(&mut viewer);
+    reopened.ask(View::default(), Head::Paced(2), None, None);
+    reopened.wait_window(|side| !side.composing() && side.applied() == Some(2)).unwrap();
+    assert_eq!(reopened.entry().playhead().epoch(), epoch);
+    assert!(reopened.entry().playhead().playing());
+    whole_at(&mut viewer, 2);
+    assert!(!viewer.load_complete(false, true), "showing the same hour still needs a new scene installation");
+    viewer.complete_first_picture(&mut playback);
+    assert!(!viewer.shown_whole);
+
+    installed.store(true, Ordering::Release);
+    map(&mut viewer).wait_window(|side| !side.composing() && side.last_frame().drawn == Some(2)).unwrap();
+    assert!(viewer.load_complete(false, true));
+    viewer.complete_first_picture(&mut playback);
+    assert!(viewer.shown_whole);
+}
+
+#[test]
+fn a_recorded_country_change_withholds_the_previous_campaign_texture() {
+    use replay_columnar::state::Cell;
+    use viewer_foundation::{perspective::{Country, VISION_TABLES}, visibility::{FogContent, Topology, test_defines}};
+    use viewer_layer_core::{test_support::recorded::column, vision};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let units = record("the recording changes viewing country", LAST as u32 + 1, |at, store| {
+        if at == 0 {
+            for (slot, raw) in [(0, 101u32), (1, 102)] {
+                for table in [TableId::CountryLinks, TableId::Countries] {
+                    let mut rows = store.table(table.index()).unwrap();
+                    rows.insert_at(slot, u128::from(raw)).unwrap();
+                    rows.write(slot, column(table, "canonical_slot"), Cell::U32(slot + 1)).unwrap();
+                }
+            }
+            store.table(TableId::LocalPlayer.index()).unwrap().insert_at(0, 0).unwrap();
+        }
+        if at == 0 || at == 4 {
+            store.table(TableId::LocalPlayer.index()).unwrap().write(0, column(TableId::LocalPlayer, "country"), Cell::U32(if at == 0 { 101 } else { 102 })).unwrap();
+        }
+        for &table in VISION_TABLES {
+            store.status(table.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+        }
+    });
+    let entry = open(units, hourly_steps()).unwrap();
+    let fog = FogContent { topology: Topology { land: BTreeSet::from([1]), sea: BTreeSet::from([2]), neighbors: BTreeMap::from([(1, vec![2]), (2, vec![1])]) }, defines: test_defines() };
+    let vision = vision::Vision::new(Arc::new(vision::Content::new(Ok(fog))));
+    let view = View::default();
+    assert_eq!(view.perspective.country, Country::Recorded);
+    let mut side = MapSide::with_orders_policy(entry, vec![Box::new(vision)], view, crate::playhead_host::OrdersPolicy::MayLag).unwrap();
+    side.set_branch(BRANCH);
+    let mut viewer = viewer(side, 2);
+    viewer.perspective.country = Country::Recorded;
+    map(&mut viewer).anchor(2, true, 1.0, true);
+    frames_at(map(&mut viewer), 2, |side| side.viewer() == Some(1) && side.last_frame().drawn == Some(2));
+    let epoch = map(&mut viewer).entry().playhead().epoch();
+    let texture = Some(eframe::egui::TextureId::User(7));
+    viewer.scene_target.texture = texture;
+    viewer.scene_target.generation = 9;
+    viewer.remember_map_request();
+    assert_eq!(viewer.kept_map_texture(Some(9)), texture);
+
+    viewer.playhead = Some(at(4));
+    frames_at(map(&mut viewer), 4, |side| side.viewer() == Some(2) && side.last_frame().drawn == Some(4));
+    assert_eq!(map(&mut viewer).entry().playhead().epoch(), epoch);
+    assert_eq!(viewer.perspective.country, Country::Recorded);
+    assert!(viewer.overlay_frame.is_none());
+    assert_eq!(viewer.kept_map_texture(Some(9)), None, "the pending overlay belongs to a different recorded viewing country");
+}
+
+#[test]
+fn a_waiting_overlay_never_repaints_a_campaign_texture_for_another_request() {
+    use crate::playhead_host::OrdersPolicy;
+    use viewer_layers_infrastructure::buildings::BuildingsFed;
+
+    for dashboard in [false, true] {
+        let policy = if dashboard { OrdersPolicy::Bounded } else { OrdersPolicy::MayLag };
+        let units = record(&format!("cached Buildings texture, dashboard={dashboard}"), LAST as u32 + 1, |at, store| {
+            store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+        });
+        let entry = open(units, hourly_steps()).unwrap();
+        let layer = BuildingsFed::with_policy(empty_buildings(), policy);
+        let mut side = MapSide::with_orders_policy(entry, vec![
+            Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
+            Box::new(layer),
+        ], View::default(), policy).unwrap();
+        side.set_branch(BRANCH);
+        let mut viewer = viewer(side, 2);
+        viewer.dashboard_map = dashboard;
+        let generation = Some(9);
+        let texture = Some(eframe::egui::TextureId::User(7));
+        viewer.scene_target.texture = texture;
+        viewer.scene_target.generation = 9;
+        if !dashboard {
+            map(&mut viewer).anchor(2, true, 1.0, true);
+            shown(map(&mut viewer), 2);
+            viewer.remember_map_request();
+        }
+        assert!(viewer.overlay_frame.is_none());
+        assert_eq!(viewer.kept_map_texture(generation), texture);
+        let changed = if dashboard { texture } else { None };
+        let country = viewer.perspective.country.clone();
+        viewer.perspective.country = viewer_foundation::perspective::Country::Tag("FRA".into());
+        assert_eq!(viewer.kept_map_texture(generation), changed, "the replacement overlay belongs to another viewing country");
+        viewer.perspective.country = country;
+        assert_eq!(viewer.kept_map_texture(generation), texture);
+        map(&mut viewer).anchor(4, true, 1.0, true);
+        assert_eq!(viewer.kept_map_texture(generation), changed, "the new seek waits for its own pixels");
+        if !dashboard {
+            viewer.remember_map_request();
+            assert_eq!(viewer.kept_map_texture(generation), None, "the old draw still belongs to the old seek");
+            shown(map(&mut viewer), 4);
+            viewer.remember_map_request();
+        }
+        assert_eq!(viewer.kept_map_texture(generation), texture);
+        viewer.playhead = Some(Playhead { branch: BRANCH + 1, ..at(4) });
+        assert_eq!(viewer.kept_map_texture(generation), changed, "the clock has left the texture's branch");
+        viewer.follow_branch();
+        assert_eq!(viewer.kept_map_texture(generation), changed, "the retained target can still contain the prior branch");
+    }
+}
+
+fn empty_buildings() -> viewer_layers_infrastructure::buildings::Buildings {
+    use viewer_buildings::map_buildings::{CityTerrain, Defines, MapBuildingAssets};
+    use viewer_layers_infrastructure::buildings::{Buildings, Catalogue};
+
+    struct EmptyMap(MapBuildingAssets);
+
+    impl Catalogue for EmptyMap {
+        fn assets(&self) -> &MapBuildingAssets { &self.0 }
+        fn city(&self) -> CityTerrain<'_> { CityTerrain { width: 0, height: 0, spawn_city: &[] } }
+        fn sprawl_cutoff(&self) -> f32 { 200.0 }
+    }
+
+    let defines = Defines { shrink_distance: 180.0, destroyed: 6_000_000, recovered: 8_000_000, damaged: 80_000, max_levels: 10, popup_speed: 5.0 };
+    let assets = MapBuildingAssets::stub(&Default::default(), defines, vec![], vec![], vec![], None);
+    Buildings::new(Arc::new(EmptyMap(assets)))
+}
+
+#[test]
+fn a_pending_embedded_seek_is_acknowledged_on_the_first_picture() {
+    use crate::playhead_host::{Head, OrdersPolicy};
+    use viewer_layers_infrastructure::buildings::BuildingsFed;
+
+    let units = record("first campaign picture after a seek", LAST as u32 + 1, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let entry = open(units, hourly_steps()).unwrap();
+    let mut view = View::default();
+    (view.graphics.buildings, view.graphics.city_sprawl) = (false, false);
+    let mut side = MapSide::with_orders_policy(entry, vec![
+        Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
+        Box::new(BuildingsFed::for_first_picture(empty_buildings(), OrdersPolicy::MayLag)),
+    ], view.clone(), OrdersPolicy::MayLag).unwrap();
+    side.set_branch(BRANCH);
+    let mut viewer = viewer(side, 4);
+    viewer.graphics = view.graphics;
+    viewer.embedded_seek_picture = Some(super::SeekPicture {
+        target: at(4), id: Some(9), resume: None, since: viewer.last_step, expired: false,
+    });
+    map(&mut viewer).anchor(4, false, 0.0, true);
+    shown(map(&mut viewer), 4);
+    whole_at(&mut viewer, 4);
+    assert!(!viewer.embedded_seek_drawn(false));
+
+    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    assert!(viewer.finish_first_picture(&mut playback, false, true));
+    drawn(&mut viewer);
+    viewer.drawn_at = Some(1.0);
+    assert!(viewer.embedded_seek_drawn(true), "reporting this draw must acknowledge the pending seek");
+
+    map(&mut viewer).ask(view, Head::Still(4), None, None);
+    map(&mut viewer).wait_window(|side| side.has_lagging_buildings()).unwrap();
+}
+
+#[test]
+fn a_paused_zoom_after_first_presentation_waits_for_buildings_when_the_window_is_missed() {
+    use crate::playhead_host::{Head, OrdersPolicy};
+    use viewer_gpu::camera::{MapDefines, MapSize, Placement};
+    use viewer_layer_core::test_support::host_recording::Sum;
+    use viewer_layers_infrastructure::buildings::BuildingsFed;
+
+    let units = record("paused zoom with the first side window held", LAST as u32 + 1, |at, store| {
+        store.status(TableId::ALL[0].index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let (gated, release, held) = Sum::held_settle(&Arc::new(Mutex::new(0)));
+    let armed = Arc::new(AtomicBool::new(false));
+    let mut gated = gated;
+    gated.settle_armed = Some(Arc::clone(&armed));
+    let camera_at = |height| Placement::map([0.0, 0.0], height).on(MapSize::TEST, MapDefines::test());
+    let mut viewer_camera = super::View { camera: camera_at(600.0), viewport: [256, 144], ui_scale: 1.0 };
+    let view = View { camera: Some(viewer_camera.camera.placement()), camera_height: 600.0, ..View::default() };
+    let entry = open(units, hourly_steps()).unwrap();
+    let mut side = MapSide::with_orders_policy(entry, vec![
+        Box::new(gated),
+        Box::new(BuildingsFed::for_first_picture(empty_buildings(), OrdersPolicy::MayLag)),
+    ], view, OrdersPolicy::MayLag).unwrap();
+    side.set_branch(BRANCH);
+    let mut viewer = viewer(side, 4);
+    viewer.last_view = Some(viewer_camera);
+    map(&mut viewer).anchor(4, false, 0.0, true);
+    shown(map(&mut viewer), 4);
+    whole_at(&mut viewer, 4);
+    drawn(&mut viewer);
+    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    assert!(viewer.finish_first_picture(&mut playback, false, true));
+    assert!(viewer.presentation_ready(at(4), false));
+
+    viewer_camera.camera = camera_at(100.0);
+    viewer.last_view = Some(viewer_camera);
+    viewer.begin_map_frame();
+    let zoomed = viewer.layer_view();
+    let side = map(&mut viewer);
+    assert!(!side.same_buildings_request(side.view(), &zoomed));
+    armed.store(true, Ordering::Release);
+    map(&mut viewer).ask(zoomed, Head::Still(4), None, None);
+    held.recv().unwrap();
+    let missed = map(&mut viewer).window().is_none();
+    let reports_whole = viewer.presentation_ready(at(4), false);
+    let owes_buildings = viewer.buildings_owed();
+    release.send(()).unwrap();
+    assert!(missed);
+    assert!(!reports_whole && owes_buildings, "the old picture cannot answer a zoom that reveals Buildings");
+}
+
 fn viewer(side: MapSide, hour: Hour) -> Viewer {
     let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None, None);
     viewer.playhead = Some(at(hour));

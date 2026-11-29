@@ -65,7 +65,9 @@ pub(super) fn run(run: Run<'_>) -> io::Result<Value> {
         viewer.playhead = Some(Playhead { branch, hour, fraction });
         viewer.capture.as_mut().unwrap().time = Some((start_us / 1e6) as f32);
         let output = frame_ui(ctx, pixels, start_us / 1e6, false, Vec::new(), viewer, state, document).map_err(io::Error::other)?;
-        if !present(surface, window, state, viewer, ctx, output, pixels)?.presented {
+        let shown = present(surface, window, state, viewer, ctx, output, pixels);
+        capture_alive(viewer)?;
+        if !shown?.presented {
             return Err(io::Error::other(format!(
                 "Frame {index} was not presented (the window hidden, occluded or its swap chain lost): a lean run times presented frames only"
             )));

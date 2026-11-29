@@ -702,6 +702,10 @@ pub struct LayerParts<'a> {
 }
 
 impl<'a> LayerParts<'a> {
+    pub fn registered<T: 'static>(&self) -> Option<&'a T> {
+        self.layers.iter().find_map(|layer| layer.any().downcast_ref::<T>())
+    }
+
     pub fn draws(&self, name: &str) -> bool {
         self.names.iter().enumerate().any(|(at, held)| *held == name && self.reads[at].is_ok() && self.ready[at])
     }
@@ -802,6 +806,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     switched: Option<Instant>,
     stepped: bool,
     allow_lag: bool,
+    rebuilt_rows: Option<(Hour, u64)>,
     #[cfg(any(test, feature = "test-support"))]
     settles_held: Arc<AtomicBool>,
     declared_each: Vec<LayerDeclared>,
@@ -1005,6 +1010,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             switched: None,
             stepped: false,
             allow_lag: false,
+            rebuilt_rows: None,
             #[cfg(any(test, feature = "test-support"))]
             settles_held: Arc::default(),
             sight: None,
@@ -1075,6 +1081,18 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     pub fn view_shown(&self) -> &View {
         &self.view_shown
+    }
+
+    pub fn first_picture_shown(&mut self) -> bool {
+        if self.composing() {
+            return false;
+        }
+        for (at, layer) in self.layers.iter_mut().enumerate() {
+            if layer.first_picture_shown(&self.view) && self.reads[at].is_ok() {
+                (self.ready[at], self.recompose[at]) = (false, true);
+            }
+        }
+        true
     }
 
     pub fn ask_overlay(&mut self, ask: P::OverlayAsk) {
@@ -1661,13 +1679,26 @@ impl<P: PlaybackProducts> MapSide<P> {
             && !self.pending.iter().any(|step| step.last() <= head)
             && ((self.stepped && self.applied.is_some()) || self.entry.paused())
             && playhead.holding().is_none()
-            && (self.applied.is_some_and(|applied| applied > head)
-                || (self.applied.is_none_or(|applied| applied < head)
-                    && playhead.newest().is_some_and(|newest| newest > head)
-                    && self.consumer.reaches(head) == Some(false)))
         {
-            self.entry.exact(head);
-            frame.exact = true;
+            let passed = || playhead.newest().is_some_and(|newest| newest > head) && self.consumer.reaches(head) == Some(false);
+            if self.applied.is_some_and(|applied| applied > head)
+                || (self.applied.is_none_or(|applied| applied < head) && passed())
+            {
+                self.entry.exact(head);
+                frame.exact = true;
+            } else if self.applied == Some(head) && !self.allow_lag && self.orders_policy.may_lag()
+                && passed() && let Some(layer) = self.mirrors.as_deref().and_then(|mirrors| {
+                    self.layers.iter().enumerate().find(|&(at, layer)| self.reads[at].is_ok() && self.ready[at] && !layer.rows_reach(head, mirrors))
+                        .map(|(_, layer)| layer.name())
+                })
+            {
+                if self.rebuilt_rows == Some((head, self.epoch)) {
+                    return Err(io::Error::other(format!("The map's {layer} tables could not be rebuilt at hour {head}")));
+                }
+                self.entry.exact(head);
+                self.rebuilt_rows = Some((head, playhead.epoch()));
+                frame.exact = true;
+            }
         }
         frame.composing = self.composing || self.superseded;
         if !frame.composing {
@@ -1933,9 +1964,14 @@ impl<P: PlaybackProducts> MapSide<P> {
             })
             .collect();
         let overlay = self.overlay.as_deref().map_or_else(String::new, |overlay| format!("the overlay stands at {:?}, missing {:?}, {}; ", overlay.hour(), overlay.missed(), overlay.loading().join("; ")));
+        let products: Vec<_> = self.layers.iter().enumerate().filter_map(|(at, layer)| {
+            (self.ready[at] && self.reads[at].is_ok() && !layer.made_at(head)).then(|| {
+                (layer.name(), layer.published(), self.mirrors.as_deref().is_some_and(|mirrors| layer.rows_reach(head, mirrors)))
+            })
+        }).collect();
         let (report, _, counters) = self.entry.playhead.held();
         format!(
-            "Hour {head} was not reached by the map's layers in a minute: {overlay}applied {:?}, newest decoded {:?}, composing {}, not composed {waiting:?}, steps held here {}, ring steps {}, fetches queued {}, jobs running {}, preparing {}, {counters:?}",
+            "Hour {head} was not reached by the map's layers in a minute: {overlay}applied {:?}, newest decoded {:?}, composing {}, not composed {waiting:?}, outstanding products (layer, publication, rows reach) {products:?}, steps held here {}, ring steps {}, fetches queued {}, jobs running {}, preparing {}, {counters:?}",
             self.applied,
             self.entry.playhead.newest(),
             self.composing,
@@ -2413,7 +2449,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         let drawn = (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at] && !matches!(self.layers[at].published(), Published::Cadence(_)));
         let whole = |at: usize| self.layers[at].carried().entities == 0 && self.layers[at].uploaded();
         let lagging = || self.layers.iter().enumerate().filter(|(at, layer)| layer.lags_while_playing() && self.reads[*at].is_ok());
-        let lagging_layers_at = self.applied.filter(|&hour| lagging().all(|(at, layer)| self.ready[at] && layer.made_at(hour)));
+        let lagging_layers_at = self.applied.filter(|&hour| lagging().all(|(at, layer)| self.ready[at] && layer.made_at(hour) && layer.uploaded()));
         Some(OnScreen {
             head: self.last.head,
             drawn: self.drawn,

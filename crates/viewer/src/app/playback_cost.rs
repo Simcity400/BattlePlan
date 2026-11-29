@@ -314,6 +314,22 @@ fn warm_up_state(side: &crate::playhead_host::MapSide) -> String {
     format!("the head at {:?}, composing {:?}, the layer furthest behind {:?}; name, drawn, shown, upload left: {shown:?}", on.as_ref().map(|on| on.head), on.as_ref().map(|on| on.composing), on.as_ref().and_then(|on| on.furthest))
 }
 
+fn capture_alive(viewer: &Viewer) -> io::Result<()> {
+    if viewer.capture.is_some() {
+        Ok(())
+    } else {
+        Err(io::Error::other(viewer.capture_note.clone().unwrap_or_else(|| "The map stopped capturing its requested picture".to_owned())))
+    }
+}
+
+#[test]
+fn the_playback_harness_keeps_the_named_capture_refusal() {
+    let mut viewer = Viewer::create(super::Config::default(), Options::default(), None,
+        Arc::new(std::sync::Mutex::new(None)), None, None);
+    viewer.capture_note = Some("The Buildings inputs did not cover the requested hour".to_owned());
+    assert_eq!(capture_alive(&viewer).unwrap_err().to_string(), viewer.capture_note.as_deref().unwrap());
+}
+
 #[expect(clippy::too_many_arguments, reason = "one window frame's whole input")]
 fn frame_ui(
     ctx: &egui::Context,
@@ -326,7 +342,7 @@ fn frame_ui(
     document: &mut Document,
 ) -> Result<egui::FullOutput, String> {
     let mut result = Ok(());
-    let output = ctx.run_ui(
+    let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -349,15 +365,19 @@ fn frame_ui(
             };
         },
     );
+    if result.is_err() {
+        output.textures_delta.clear();
+    }
     result.map(|()| output)
 }
 
 fn absorb_textures(
     surface: Option<&mut crate::renderer_host::WindowSurface>,
     state: &eframe::egui_wgpu::RenderState,
-    output: egui::FullOutput,
+    mut output: egui::FullOutput,
 ) -> io::Result<()> {
     let Some(surface) = surface else {
+        output.textures_delta.clear();
         return Ok(());
     };
     let mut textures = output.textures_delta;
@@ -630,7 +650,7 @@ pub(crate) fn measure(
     let at = crate::playhead_host::At { branch, hour: start, playing: false, speed: schedule.paced.unwrap_or(0.0) };
     let policy = viewer.orders_policy();
     let side = viewer_playback::map_open::for_document_at(&document, Some(at), policy).map_err(io::Error::other)?;
-    viewer.playhead_map = Some(viewer_playback::side::SideThread::new(side, Arc::new(|| {})).map_err(io::Error::other)?);
+    viewer.side_opened(viewer_playback::side::SideThread::new(side, Arc::new(|| {})).map_err(io::Error::other)?);
     if let Some(side) = &viewer.playhead_map {
         document.playback.read_rosters_of(side.entry());
     }
@@ -672,10 +692,11 @@ pub(crate) fn measure(
     viewer.playhead = Some(Playhead { branch, hour: start, fraction: 0.0 });
     let warming = Instant::now();
     viewer.warming = true;
-    while !viewer.picture_ready() {
+    while !viewer.picture_ready() || (schedule.paced.is_none() && viewer.buildings_owed()) {
         let output = frame_ui(&ctx, pixels, 0.0, false, Vec::new(), &mut viewer, &state, &mut document).map_err(io::Error::other)?;
         absorb_textures(surface.as_mut(), &state, output)?;
         drain(&state)?;
+        capture_alive(&viewer)?;
         if let Some(failure) = viewer.playhead_map.as_ref().and_then(|side| side.failure()) {
             return Err(io::Error::other(format!("The map's layers drew no first picture: {failure}")));
         }
@@ -863,6 +884,7 @@ pub(crate) fn measure(
                 }
             };
             let drained = Instant::now();
+            capture_alive(&viewer)?;
             if let Some(counting) = schedule.count_pictures
                 && counting.counts(index)
                 && let Some(targets) = viewer
@@ -1054,17 +1076,24 @@ pub(crate) fn measure(
                 });
             }
         }
-        let result = frame_ui(
-            &ctx,
-            pixels,
-            f64::from(index) / schedule.refresh_hz,
-            schedule.zoom.is_some(),
-            events,
-            &mut viewer,
-            &state,
-            &mut document,
-        );
-        absorb_textures(surface.as_mut(), &state, result.map_err(io::Error::other)?)?;
+        loop {
+            let result = frame_ui(
+                &ctx,
+                pixels,
+                f64::from(index) / schedule.refresh_hz,
+                schedule.zoom.is_some(),
+                std::mem::take(&mut events),
+                &mut viewer,
+                &state,
+                &mut document,
+            );
+            absorb_textures(surface.as_mut(), &state, result.map_err(io::Error::other)?)?;
+            capture_alive(&viewer)?;
+            if viewer.drew_frame || (viewer.shown_whole && !viewer.buildings_owed()) || frame_start.elapsed() >= super::HELD_GIVEN_UP {
+                break;
+            }
+            std::thread::yield_now();
+        }
         let extra = extras.frame(&document, viewer.playhead_map.as_ref(), u64::from(index), crate::playhead_host::Head::Stepped(hour));
         let (shown_branch, shown_hour) = viewer.hour_on_screen(&document);
         if shown_branch != branch || !crate::playhead_host::whole_picture_drawn(viewer.drew_frame, Some(shown_hour), hour..=hour) {

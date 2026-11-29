@@ -25,6 +25,51 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[test]
+fn a_stopped_map_rebuilds_its_rows_when_the_shared_playhead_has_passed_the_hour() {
+    use std::sync::atomic::AtomicBool;
+    use crate::{playhead_host::{OrdersPolicy, views::tests::hourly_steps}, test_support::recorded::record};
+
+    struct Rows(Arc<AtomicBool>);
+
+    impl Layer for Rows {
+        fn name(&self) -> &'static str { "buildings" }
+        fn inputs(&mut self, _view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> { inputs.table(TableId::Countries, true) }
+        fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> { Ok(()) }
+        fn apply(&mut self, _step: &Step, _mirrors: &Mirrors) {}
+        fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> io::Result<()> { Ok(()) }
+        fn carried(&self) -> Carried { Carried::default() }
+        fn held(&self) -> usize { 0 }
+        fn any(&self) -> &dyn std::any::Any { self }
+        fn made_at(&self, _head: i32) -> bool { self.0.load(Ordering::Acquire) }
+        fn rows_reach(&self, _head: i32, _mirrors: &Mirrors) -> bool { self.0.load(Ordering::Acquire) }
+        fn lags_while_playing(&self) -> bool { true }
+    }
+
+    let units = record("shared playhead passes a stopped map", 8, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let entry = open(units, hourly_steps()).unwrap();
+    let covered = Arc::new(AtomicBool::new(true));
+    let mut side: MapSide = MapSide::with_orders_policy(Arc::clone(&entry), vec![Box::new(Rows(Arc::clone(&covered)))], View::default(), OrdersPolicy::MayLag).unwrap();
+    entry.anchor(2, false, 0.0, true);
+    side.catch_up(2).unwrap();
+    covered.store(false, Ordering::Release);
+    let epoch = entry.playhead().epoch();
+    entry.playhead().advance(4);
+    entry.playhead().wait_newest(4).unwrap();
+    assert_eq!(entry.playhead().epoch(), epoch);
+    assert!(!side.exact_for_request(2));
+    let was_blocking = side.consumer.set_blocking(true);
+    let frame = side.frame_still(2).unwrap();
+    side.consumer.set_blocking(was_blocking);
+    assert!(frame.exact, "the later shared publication cannot supply the rows at hour 2");
+    assert_ne!(entry.playhead().epoch(), epoch);
+    covered.store(true, Ordering::Release);
+    side.catch_up(2).unwrap();
+    assert!(side.exact_for_request(2));
+}
+
 fn eventful(at: u32, table: usize, store: &mut Store) {
     let status = if (300..310).contains(&at) {
         Status::NotRecorded

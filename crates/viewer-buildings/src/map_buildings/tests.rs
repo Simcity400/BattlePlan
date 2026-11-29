@@ -84,6 +84,23 @@ fn cold_instances(prepared: PreparedBuildings) -> Vec<Placed> {
 }
 
 #[test]
+fn a_withdrawn_buildings_history_keeps_the_next_saved_frame_settled() {
+    let mut history = BuildingHistory::default();
+    history.settle(true);
+    let saved_scale = |history: &mut BuildingHistory, time| {
+        history.frame(camera([0.0, 0.0], 50.0), [1024, 768], time, true, false)
+            .finish(&mut viewer_scene_base::mesh_budget::Budget::new(0, false));
+        history.collect(None, 0.0).first().map(|(_, instance)| instance.scale)
+    };
+    history.set(prepared(10, 10_000_000, false), false);
+    assert_eq!(saved_scale(&mut history, 0.0), Some(1.0));
+    history.withdraw();
+    assert_eq!(saved_scale(&mut history, 1.0), None);
+    history.set(prepared(11, 10_000_000, false), false);
+    assert_eq!(saved_scale(&mut history, 2.0), Some(1.0));
+}
+
+#[test]
 fn installed_building_snapshots_share_immutable_slots() {
     let input = prepared(10, 10_000_000, false);
     let mut history = BuildingHistory::default();
