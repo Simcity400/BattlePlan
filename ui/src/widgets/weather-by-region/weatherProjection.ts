@@ -75,6 +75,26 @@ function measureOf(region: RegionalWeatherColumnRegion, id: string) {
   return undefined;
 }
 
+function terminalWeatherReading(reply: RegionalWeatherReply, region: RegionalWeatherColumnRegion, show: WeatherShow, modifier: string | null) {
+  const index = reply.columns.columns.length - 1;
+  const column = reply.columns.columns[index];
+  if (!column || column.readHour === null || column.recorded === 0) return null;
+  const days = Math.ceil((column.lastHour - column.firstHour + 1) / reply.dayHours);
+  if (show === 'conditions') {
+    const observed = region.observed?.[index] ?? 0;
+    if (observed < days) return null;
+    const conditions = region.measures.flatMap(measure => {
+      const count = measure.days[index] ?? 0;
+      return count > 0 ? [[measure.id, count]] : [];
+    });
+    return [observed, region.clear?.[index] ?? 0, conditions];
+  }
+  const measure = measureOf(region, show === 'temperature' ? 'temp' : `mod:${modifier ?? ''}`);
+  const count = measure?.days[index] ?? 0;
+  const sum = measure?.values?.[index]?.[1];
+  return sum !== undefined && count >= days ? [sum, count] : null;
+}
+
 interface ColumnCell {
   readonly key: string;
   readonly cell: HeatLaneCell;
@@ -344,6 +364,7 @@ export function projectWeather(readView: BoundedReadView, options: WeatherProjec
       pinned: region.pinned,
       region: Number(region.id),
       runs: history.runs,
+      terminalReading: terminalWeatherReading(reply, region, options.show, modifier),
       ...(readout ? { readout } : {}),
     };
   });

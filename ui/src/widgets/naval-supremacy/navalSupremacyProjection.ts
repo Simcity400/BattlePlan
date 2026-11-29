@@ -290,6 +290,9 @@ export function projectSupremacyTimeline(readView: BoundedReadView, options: Sup
     const joined = joinLanePieces(parts, old);
     current.set(region.id, joined);
     const runs = joined.runs;
+    const terminal = region.runs[spanIndexAt(region.runs, lastDay, run => run.firstDay)];
+    const terminalReading = terminal && terminal.control !== null && lastDay <= terminal.lastDay
+      ? [terminal.control, terminal.share, now.scale] : null;
     const readout = region.readout;
     let shown: HeatLaneReadout | undefined;
     if (readout?.kind === 'notRecorded') shown = { kind: 'missing', reason: readout.reason };
@@ -309,7 +312,7 @@ export function projectSupremacyTimeline(readView: BoundedReadView, options: Sup
           ...(ratio ? { exact: formatExactRational((readout.control > 0 ? ratio.raw : ratio.denom - ratio.raw) * 100n, ratio.denom, { percent: true }) } : {}),
           secondary: readout.control > 0 ? look.friendlyLabel : look.enemyLabel, swatch: color };
     }
-    return { id: region.id, label: named.label, labelValue: named.value, ...(named.nameMissing ? { nameMissing: named.nameMissing } : {}), pinned: region.pinned, region: Number(region.id), runs, ...(shown ? { readout: shown } : {}) };
+    return { id: region.id, label: named.label, labelValue: named.value, ...(named.nameMissing ? { nameMissing: named.nameMissing } : {}), pinned: region.pinned, region: Number(region.id), runs, terminalReading, ...(shown ? { readout: shown } : {}) };
   });
   const gaps = new Map<string, { firstHour: number; lastHour: number; reason: string }>();
   for (const reply of pieces) for (const gap of reply.gaps) gaps.set(`${gap.firstHour}:${gap.lastHour}`, { firstHour: gap.firstHour, lastHour: gap.lastHour, reason: 'The recording holds no hour here' });
@@ -386,10 +389,6 @@ export const supremacyTimelineProjection: HeatLanesProjection<SupremacyOptions> 
   family: 'heat-lanes',
   playback: () => true,
   project: projectSupremacyTimeline,
-  nextChange(readView) {
-    const now = readView.panel<NavalSupremacyReply>('now');
-    return now && readView.hour < now.validThrough ? readView.hour + 1 : Infinity;
-  },
 };
 
 export const supremacySharesDeclaration: BarsWidgetDeclaration<SupremacyOptions> = {

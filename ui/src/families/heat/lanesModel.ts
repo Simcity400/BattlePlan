@@ -78,6 +78,7 @@ export interface HeatLaneRow {
   readonly pinned?: boolean;
   readonly region?: number;
   readonly runs: readonly HeatLaneRun[];
+  readonly terminalReading?: unknown;
   readonly readout?: HeatLaneReadout;
   readonly meta?: unknown;
   readonly audit?: string;
@@ -143,22 +144,24 @@ export interface HeatLanesProjection<TOptions = Record<string, never>> extends F
   nextChange?(readView: BoundedReadView, options: TOptions): number;
 }
 
-export function laneInspectKey(rowIndex: number, hour: number | null, id?: string): string {
+export function laneInspectKey(rowIndex: number, hour: number | null, id?: string, readingHour?: number): string {
   const address = hour === null ? `#${rowIndex}` : `#${rowIndex}@${Math.floor(hour)}`;
-  return id === undefined ? address : `${address}|${id}`;
+  const dated = readingHour === undefined ? address : `${address}:${readingHour}`;
+  return id === undefined ? dated : `${dated}|${id}`;
 }
 
-export function parseLaneInspectKey(key: string | null): { readonly rowIndex: number; readonly hour: number | null; readonly id?: string } | null {
+export function parseLaneInspectKey(key: string | null): { readonly rowIndex: number; readonly hour: number | null; readonly id?: string; readonly readingHour?: number } | null {
   if (!key || !key.startsWith('#')) return null;
   const separator = key.indexOf('|');
-  const address = separator < 0 ? key : key.slice(0, separator);
+  const [address = '', date] = (separator < 0 ? key : key.slice(0, separator)).split(':', 2);
   const identity = separator < 0 ? {} : { id: key.slice(separator + 1) };
+  const readingHour = date === undefined ? {} : { readingHour: Number(date) };
   const at = address.indexOf('@');
   const rowIndex = Number(at < 0 ? address.slice(1) : address.slice(1, at));
   if (!Number.isInteger(rowIndex) || rowIndex < 0) return null;
-  if (at < 0) return { rowIndex, hour: null, ...identity };
+  if (at < 0) return { rowIndex, hour: null, ...identity, ...readingHour };
   const hour = Number(address.slice(at + 1));
-  return Number.isFinite(hour) ? { rowIndex, hour: Math.floor(hour), ...identity } : null;
+  return Number.isFinite(hour) ? { rowIndex, hour: Math.floor(hour), ...identity, ...readingHour } : null;
 }
 
 export const inspectedLane = (inspect: string | null) => parseLaneInspectKey(inspect?.startsWith('lane:') ? inspect.slice(5) : null);
@@ -167,7 +170,7 @@ export function sameLaneHit(installed: string | null, painted: string | null): b
   if (installed === painted) return true;
   const first = inspectedLane(installed);
   const next = inspectedLane(painted);
-  return !!first && !!next && first.id !== undefined && first.id === next.id && (first.hour === null) === (next.hour === null);
+  return !!first && !!next && first.id !== undefined && first.id === next.id && first.hour === next.hour && first.readingHour === next.readingHour;
 }
 
 export interface HeatLaneIdentity {

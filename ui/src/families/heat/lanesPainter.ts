@@ -43,7 +43,7 @@ import {
   type HeatLanesLayout,
   type MovingHeatLanes,
 } from './lanesLayout.ts';
-import type { HeatLaneRow, HeatLanesModel } from './lanesModel.ts';
+import type { HeatLaneGap, HeatLaneRow, HeatLanesModel } from './lanesModel.ts';
 import { marginColour, splitStripes } from './scale.ts';
 
 export interface DrawHeatLanesInput {
@@ -213,6 +213,38 @@ function ticksOf(layout: HeatLanesLayout, dayHours: number): readonly TimeAxisTi
   const ticks = computeTimeAxisTicks(layout.firstHour, layout.lastHour, layout.plotWidth, dayHours);
   axisTicks.set(layout, { dayHours, ticks });
   return ticks;
+}
+
+const gapWindows = new WeakMap<HeatLanesLayout, { readonly source: readonly HeatLaneGap[]; readonly visible: readonly HeatLaneGap[] }>();
+
+function visibleGaps(layout: HeatLanesLayout, source: readonly HeatLaneGap[]): readonly HeatLaneGap[] {
+  const cached = gapWindows.get(layout);
+  if (cached?.source === source) return cached.visible;
+  const visible = source.flatMap(gap => {
+    const firstHour = Math.max(layout.firstHour, gap.firstHour);
+    const lastHour = Math.min(layout.lastHour, layout.displayedHour, gap.lastHour);
+    return firstHour <= lastHour ? [{ firstHour, lastHour }] : [];
+  });
+  gapWindows.set(layout, { source, visible });
+  return visible;
+}
+
+function drawLaneGaps(ctx: Canvas2D, gaps: readonly HeatLaneGap[], layout: HeatLanesLayout, scrollTop: number, theme: FamilyTheme, moving?: MovingHeatLanes): void {
+  if (!gaps.length || layout.firstRow >= layout.endRow) return;
+  let first = layout.firstRow;
+  while (first < layout.endRow) {
+    const transform = moving?.rows.get(first) ? moving : undefined;
+    let stop = first + 1;
+    while (stop < layout.endRow && Boolean(moving?.rows.get(stop)) === Boolean(transform)) stop++;
+    const top = layout.plotTop + layout.rowTops[first]! - scrollTop;
+    const bottom = layout.plotTop + (stop < layout.endRow ? layout.rowTops[stop]! : layout.rowTops[stop - 1]! + layout.rowHeight) - scrollTop;
+    for (const gap of gaps) {
+      const x = heatLanesHourX(layout, gap.firstHour, transform);
+      const right = heatLanesHourX(layout, gap.lastHour + 1, transform);
+      if (right > x) drawGapBand(ctx, x, top, Math.max(1, right - x), bottom - top, theme);
+    }
+    first = stop;
+  }
 }
 
 export function drawHeatLanes(ctx: Canvas2D, input: DrawHeatLanesInput): void {
@@ -388,21 +420,7 @@ export function drawHeatLanes(ctx: Canvas2D, input: DrawHeatLanesInput): void {
     }
   }
 
-  if (model.gaps?.length && layout.firstRow < layout.endRow) {
-    const rowsTop = layout.plotTop + layout.rowTops[layout.firstRow]! - scrollTop;
-    const rowsBottom = layout.plotTop + layout.rowTops[layout.endRow - 1]! + layout.rowHeight - scrollTop;
-    for (const gap of model.gaps) {
-      if (gap.firstHour > layout.displayedHour) continue;
-      const gFirst = Math.max(layout.firstHour, gap.firstHour);
-      const gLast = Math.min(layout.lastHour, layout.displayedHour, gap.lastHour);
-      if (gFirst > gLast) continue;
-      const gx0 = heatLanesHourX(layout, gFirst, moving);
-      const gx1 = heatLanesHourX(layout, gLast + 1, moving);
-      if (gx1 > gx0) {
-        drawGapBand(ctx, gx0, rowsTop, Math.max(1, gx1 - gx0), rowsBottom - rowsTop, theme);
-      }
-    }
-  }
+  if (model.gaps?.length) drawLaneGaps(ctx, visibleGaps(layout, model.gaps), layout, scrollTop, theme, moving);
 
   const playheadInRange = model.playhead !== null && model.playhead >= layout.firstHour && model.playhead <= layout.lastHour;
   if (playheadInRange) {

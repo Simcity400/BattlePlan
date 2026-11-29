@@ -351,6 +351,27 @@ export function heatLanesHourX(layout: HeatLanesLayout, hour: number, moving?: M
   return interpolatePosition(x, hourToLaneX(hour, to.firstHour, to.lastHour, to.plotLeft, to.plotWidth), moving.fraction);
 }
 
+function movingLaneHour(x: number, layout: HeatLanesLayout, moving: MovingHeatLanes, from: readonly PixelLaneSpan[], to: readonly PixelLaneSpan[]): number | null {
+  const { fraction } = moving;
+  const left = (index: number) => interpolatePosition(from[index]!.x, to[index]!.x, fraction);
+  const width = (index: number) => interpolatePosition(from[index]!.width, to[index]!.width, fraction);
+  const last = from.length - 1;
+  if (x > left(last) + width(last)) return null;
+  const perHour = heatLanesHourX(layout, layout.firstHour + 1, moving) - layout.plotLeft;
+  const hour = Math.min(layout.displayedHour, Math.floor(layout.firstHour + (x - layout.plotLeft) / perHour));
+  let lo = 0;
+  let hi = from.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (left(mid) <= x) lo = mid + 1;
+    else hi = mid;
+  }
+  const i = lo - 1;
+  const span = from[i];
+  if (!span || width(i) <= 0 || x > left(i) + width(i)) return hour;
+  return Math.max(span.firstHour, Math.min(span.lastHour, hour));
+}
+
 function rowAtOrBelow(tops: readonly number[], y: number): number {
   let lo = 0;
   let hi = tops.length;
@@ -395,12 +416,8 @@ export function hitHeatLanes(
   if (x >= layout.plotLeft && x <= layout.plotLeft + layout.plotWidth) {
     const following = moving?.rows.get(rowIndex);
     if (moving && following) {
-      const start = laneSpans(moving.from, rows[rowIndex]!.runs).at(-1)!;
-      const end = following.at(-1)!;
-      if (x > interpolatePosition(start.x + start.width, end.x + end.width, moving.fraction)) return null;
-      const perHour = heatLanesHourX(layout, layout.firstHour + 1, moving) - layout.plotLeft;
-      const hour = Math.min(layout.displayedHour, Math.floor(layout.firstHour + (x - layout.plotLeft) / perHour));
-      return { kind: 'lane', rowIndex, hour };
+      const hour = movingLaneHour(x, layout, moving, laneSpans(moving.from, rows[rowIndex]!.runs), following);
+      return hour === null ? null : { kind: 'lane', rowIndex, hour };
     }
     const hour = laneXToHour(x, layout.firstHour, layout.lastHour, layout.plotLeft, layout.plotWidth);
     return hour > layout.displayedHour ? null : { kind: 'lane', rowIndex, hour };

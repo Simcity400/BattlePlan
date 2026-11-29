@@ -116,6 +116,11 @@ function cellRuns(cells: readonly ConvoyCellRun[], through: number, scale: numbe
   return runs;
 }
 
+function cellStateAt(cells: readonly ConvoyCellRun[], hour: number): ConvoyCellState | undefined {
+  const run = cells[spanIndexAt(cells, hour, item => item.firstHour)];
+  return run && hour <= run.lastHour ? run.state : undefined;
+}
+
 interface RegionLane {
   readonly runs: readonly HeatLaneRun[];
   readonly cells: readonly ConvoyCellRun[];
@@ -151,6 +156,7 @@ function regionRows(readView: BoundedReadView, tiles: readonly ConvoyHealthReply
       { reply: now, end: through, item: { runs: extended(cellRuns(region.cells, now.lastHour, now.scale, surface), now.lastHour, through), cells: region.cells } },
     ];
     const readout = stateReadout(region.readout, now.scale, surface);
+    const terminal = cellStateAt(region.cells, now.lastHour);
     return {
       row: {
         id: `r:${region.region}`,
@@ -159,15 +165,15 @@ function regionRows(readView: BoundedReadView, tiles: readonly ConvoyHealthReply
         pinned: region.pinned,
         region: region.region,
         runs: pieces.flatMap(piece => piece.item!.runs),
+        terminalReading: terminal ? [now.scale, terminal] : null,
         ...(readout ? { readout } : {}),
       },
       inspect: hour => {
         const piece = pieceAt(pieces, hour);
         if (!piece) return null;
         const at = Math.min(hour, piece.reply.lastHour);
-        const cells = piece.item!.cells;
-        const run = cells[spanIndexAt(cells, at, item => item.firstHour)];
-        return run && at <= run.lastHour ? stateTooltip(label, hour, run.state, piece.reply.scale, surface) : null;
+        const state = cellStateAt(piece.item!.cells, at);
+        return state ? stateTooltip(label, hour, state, piece.reply.scale, surface) : null;
       },
     };
   });
@@ -272,7 +278,7 @@ function tradeRows(tiles: readonly ConvoyHealthReply[], now: ConvoyHealthReply, 
       ? efficiencyReadout(value, now.scale, surface)
       : inSpans(now.known[1] ?? [], asked) ? { kind: 'clear', label: 'No deal' } : { kind: 'missing', reason: DEALS_UNKNOWN };
     rows.push({
-      row: { id: `deal:${deal.id}`, label, runs, readout },
+      row: { id: `deal:${deal.id}`, label, runs, readout, terminalReading: value === null ? null : [now.scale, value] },
       inspect: hour => {
         const piece = pieceAt(pieces, hour);
         if (!piece) return null;
@@ -295,7 +301,7 @@ function tradeRows(tiles: readonly ConvoyHealthReply[], now: ConvoyHealthReply, 
       ? inSpans(now.known[2] ?? [], asked) ? { kind: 'clear', label: 'No route' } : { kind: 'missing', reason: CLIENTS_UNKNOWN }
       : { kind: 'value', form: 'word', primary: bad ? 'Route bad' : 'Route clear', swatch: bad ? routeBad : 'hollow' };
     rows.push({
-      row: { id: `lease:${lease.handle}`, label: `Lend-lease from ${giver}`, runs, readout },
+      row: { id: `lease:${lease.handle}`, label: `Lend-lease from ${giver}`, runs, readout, terminalReading: bad },
       inspect: hour => {
         const piece = pieceAt(pieces, hour);
         if (!piece) return null;

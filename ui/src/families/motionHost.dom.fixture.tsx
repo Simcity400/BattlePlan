@@ -413,11 +413,16 @@ async function checkHostedHeatLaneHover() {
   const shows = (hour: number, label: string) => tip()?.hour === hour && tooltipStore.get()?.content.rows.some(row => row.label === label) === true;
   try {
     const before = await until(() => shows(100, 'Light rain'));
+    host.labels.clear();
+    tick(1500, false);
+    if (!await until(() => host.labels.has('Heavy rain'))) throw new Error('The worker did not paint heavy rain');
+    const behind = host.view()?.through;
+    const closed = await until(() => host.view()?.through === 100 && !tooltipStore.get());
     const after = await until(() => {
       tick(1500);
       return shows(101, 'Heavy rain');
     });
-    return { before, after };
+    return { before, behind, closed, after };
   } finally {
     hoverHeatLanes = null;
     host.close();

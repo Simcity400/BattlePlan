@@ -25,14 +25,19 @@ export interface FamilyHeatLanesBinding<TOptions = unknown> extends LaneBinding<
   readonly reducedMotion?: boolean;
 }
 
-function hoveredOf(model: HeatLanesModel, inspect: string | null): { readonly rowIndex: number | null; readonly hour: number | null; readonly add: boolean } {
+function visibleRowIndex(model: HeatLanesModel, layout: HeatLanesLayout, id: string | null | undefined): number | null {
+  if (id == null) return null;
+  for (let i = layout.firstRow; i < layout.endRow; i++) if (model.rows[i]!.id === id) return i;
+  return null;
+}
+
+function hoveredOf(model: HeatLanesModel, layout: HeatLanesLayout, inspect: string | null): { readonly rowIndex: number | null; readonly hour: number | null; readonly add: boolean } {
   const lane = inspectedLane(inspect);
   if (lane && (lane.id === undefined || model.rows[lane.rowIndex]?.id === lane.id)) return { rowIndex: lane.rowIndex, hour: lane.hour, add: false };
   const region = parseRegionHitKey(inspect);
   if (!region) return { rowIndex: null, hour: null, add: false };
   if (region.part === 'add') return { rowIndex: null, hour: null, add: true };
-  const rowIndex = model.rows.findIndex(row => row.id === region.key);
-  return { rowIndex: rowIndex >= 0 ? rowIndex : null, hour: null, add: false };
+  return { rowIndex: visibleRowIndex(model, layout, region.key), hour: null, add: false };
 }
 
 function regionRows(model: HeatLanesModel, layout: HeatLanesLayout): RegionRowsField | null {
@@ -66,18 +71,21 @@ function shown(frame: { readonly layout: HeatLanesLayout; readonly binding: { re
 
 type HeatLanesFrame = LaneFrame<FamilyHeatLanesBinding, HeatLanesModel, HeatLanesLayout> & { readonly moving?: MovingHeatLanes };
 
-function availableEnd(row: HeatLaneRow, hour: number): boolean {
+function completeTerminalCell(row: HeatLaneRow, hour: number) {
   const run = findRunAtHour(row.runs, hour, hour);
-  if (!run || run.readHour === null || run.cell.kind === 'missing' || run.cell.kind === 'gap') return false;
-  return run.cell.kind !== 'parts' || run.cell.look !== 'split'
-    || run.cell.parts.reduce((total, part) => total + part.share, Number.EPSILON) >= 1;
+  if (!run || run.readHour === null || row.terminalReading === null || run.cell.kind === 'missing' || run.cell.kind === 'gap') return null;
+  if (run.cell.kind === 'parts' && run.cell.look === 'split'
+    && run.cell.parts.reduce((total, part) => total + part.share, Number.EPSILON) < 1) return null;
+  return run.cell;
 }
 
 function continuedSpans(first: HeatLaneRow, next: HeatLaneRow, from: HeatLanesLayout, to: HeatLanesLayout): readonly PixelLaneSpan[] | null {
-  if (!availableEnd(first, from.displayedHour) || !availableEnd(next, to.displayedHour)) return null;
+  const firstCell = completeTerminalCell(first, from.displayedHour);
+  const nextCell = completeTerminalCell(next, to.displayedHour);
+  if (!firstCell || !nextCell || !sameLaneCell(firstCell, nextCell) || !sameFieldValue(first.terminalReading, next.terminalReading)) return null;
   const before = laneSpans(from, first.runs);
   const after = laneSpans(to, next.runs);
-  return before.length === after.length && before.every((span, i) => {
+  return before.length > 0 && before.length === after.length && before.every((span, i) => {
     const end = after[i]!;
     return span.firstHour === end.firstHour && sameLaneCell(span.cell, end.cell)
       && (i === before.length - 1 ? span.lastHour === from.displayedHour && end.lastHour === to.displayedHour : span.lastHour === end.lastHour);
@@ -147,10 +155,11 @@ export const heatLanesLane: LaneFamily<FamilyHeatLanesBinding, HeatLanesModel, H
   view: [],
   layout: (model, _binding, surface) => layoutLanesModel(model, surface.width, surface.height),
   paint(ctx, frame: HeatLanesFrame) {
-    const hovered = hoveredOf(frame.model, frame.inspect);
+    const layout = shown(frame);
+    const hovered = hoveredOf(frame.model, layout, frame.inspect);
     drawHeatLanes(ctx, {
       model: frame.model,
-      layout: shown(frame),
+      layout,
       theme: frame.theme,
       scrollTop: frame.binding.scrollTop,
       hoveredRow: hovered.rowIndex,
@@ -165,13 +174,17 @@ export const heatLanesLane: LaneFamily<FamilyHeatLanesBinding, HeatLanesModel, H
   },
   hit(frame: HeatLanesFrame, point) {
     const { model } = frame;
-    const focused = frame.binding.focusedKey ? model.rows.findIndex(row => row.id === frame.binding.focusedKey) : -1;
-    const toolsRow = hoveredOf(model, frame.inspect).rowIndex ?? (focused >= 0 ? focused : null);
-    const hit = hitHeatLanes(point[0], point[1], frame.binding.scrollTop, shown(frame), model.rows, toolsRow, frame.moving);
+    const layout = shown(frame);
+    const toolsRow = hoveredOf(model, layout, frame.inspect).rowIndex ?? visibleRowIndex(model, layout, frame.binding.focusedKey);
+    const hit = hitHeatLanes(point[0], point[1], frame.binding.scrollTop, layout, model.rows, toolsRow, frame.moving);
     if (!hit) return null;
     if (hit.kind === 'add') return regionHitKey('add', REGION_ADD_KEY);
     if (hit.kind === 'remove' || hit.kind === 'grip') return regionHitKey(hit.kind, model.rows[hit.rowIndex]!.id);
-    return `lane:${laneInspectKey(hit.rowIndex, hit.kind === 'lane' ? hit.hour : null, model.rows[hit.rowIndex]!.id)}`;
+    const row = model.rows[hit.rowIndex]!;
+    const hour = hit.kind === 'lane' ? hit.hour : null;
+    const run = hour === null ? null : findRunAtHour(row.runs, hour, model.hour);
+    const readingHour = run && run.lastHour < model.hour ? run.readHour ?? model.hour : model.hour;
+    return `lane:${laneInspectKey(hit.rowIndex, hour, row.id, readingHour)}`;
   },
   tooltip(frame, key, focus) {
     const { model } = frame;
@@ -183,7 +196,7 @@ export const heatLanesLane: LaneFamily<FamilyHeatLanesBinding, HeatLanesModel, H
     const hovered = inspectedLane(key);
     if (!hovered || (hovered.id !== undefined && model.rows[hovered.rowIndex]?.id !== hovered.id)) return null;
     const payload = deriveLanesTooltip(model, hovered.rowIndex, hovered.hour);
-    return payload ? { ...(hovered.hour !== null ? { hour: hovered.hour } : {}), rowKey: laneInspectKey(hovered.rowIndex, hovered.hour, hovered.id), payload } : null;
+    return payload ? { ...(hovered.hour !== null ? { hour: hovered.hour } : {}), rowKey: key.slice(5), payload } : null;
   },
   structure({ model, layout, exactPlayback }) {
     const regions = regionRows(model, layout);

@@ -36,13 +36,13 @@ test('heat lanes move between hours and settle to cold pixels at each device sca
   });
 });
 
-test('a heat-lane pointer shows the recorded cell during playback', async () => {
+test('a heat-lane pointer closes a replaced cell before the new reading installs', async () => {
   await withNativePage('heat-lanes-host-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
     const cdp = await motionBrowser(page.page);
     try {
       const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedHeatLaneHover()');
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
-      assert.deepEqual(await page.evaluate('window.checkHostedHeatLaneHover()'), { before: true, after: true });
+      assert.deepEqual(await page.evaluate('window.checkHostedHeatLaneHover()'), { before: true, behind: 100, closed: true, after: true });
     } finally {
       cdp.close();
     }

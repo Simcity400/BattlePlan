@@ -29,6 +29,7 @@ import { HEAT_LANES_VIEWS } from '../widgets/manifest/heat-lanes.ts';
 import { heatLanesLane, type FamilyHeatLanesBinding } from './heat/lanesLaneView.ts';
 import { heatLanesHourX, laneSpans, type MovingHeatLanes } from './heat/lanesLayout.ts';
 import type { HeatLaneCell, HeatLanesModel, HeatLanesProjection } from './heat/lanesModel.ts';
+import { projectConvoyHealth } from '../widgets/convoy-health/convoyHealthProjection.ts';
 import type { AirTimelineReply, ConvoyHealthReply, NavalSupremacyReply, RegionalWeatherReply } from '../generated/dashboard.ts';
 import { liveKey } from '../charts/live.ts';
 import { valuesOf } from '../test-support/liveValues.ts';
@@ -3079,8 +3080,8 @@ function heatLanePanels(kind: string, hour: number, retainedFrom = hour): Readon
   }
 }
 
-function heatLaneSample(first: HeatLanesModel, next: HeatLanesModel, hour = first.hour, fraction = .5) {
-  const surface = { width: 700, height: 300, dpr: 1 };
+function heatLaneSample(first: HeatLanesModel, next: HeatLanesModel, hour = first.hour, fraction = .5, width = 700) {
+  const surface = { width, height: 300, dpr: 1 };
   const binding: FamilyHeatLanesBinding = { family: 'heat-lanes', kind: 'motion-fixture', ...surface, scrollTop: 0, theme: TEST_THEME, options: {}, sources: {} };
   const measure = makeRecordingCanvas().canvas.getContext('2d')!;
   const layout = (model: HeatLanesModel) => heatLanesLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 1 });
@@ -3107,7 +3108,7 @@ describe('heat-lanes playback', () => {
       const { moving } = heatLaneSample(first, next);
       assert.ok(moving && moving.moving.rows.get(0));
       assert.equal(moving.model, first);
-      if (entry.kind !== 'air-superiority-timeline') {
+      if (entry.kind === 'convoy-health' || entry.kind === 'weather-by-region') {
         assert.equal(projection.nextChange?.(at(100, 99), options), Infinity);
         const held = heatLanePanels(entry.kind, 101, 100);
         const projected = (hour: number) => projection.project(createBoundedReadView({ hour, panels: held }), options);
@@ -3144,13 +3145,94 @@ describe('heat-lanes playback', () => {
     const x = start.x + start.width + (end.x + end.width - start.x - start.width) / 4;
     const y = frame.layout.plotTop + frame.layout.rowHeight / 2;
     const key = heatLanesLane.hit(moving, [x, y]);
-    assert.equal(key, 'lane:#0@100|lane-0');
+    assert.equal(key, 'lane:#0@100:100|lane-0');
     const tooltip = heatLanesLane.tooltip(moving, key, false);
     assert.equal(tooltip?.payload?.exactValue, 'Recorded blue');
     assert.equal(tooltip?.rowKey, key.slice(5));
     assert.equal(heatLanesLane.hit(frame, [x, y]), null);
     assert.equal(heatLanesLane.tooltip(frame, 'lane:#2@100|lane-2', false)?.payload?.missingReason, 'Reading missing');
     assert.equal(heatLanesLane.playback!.sameHit?.(key, 'lane:#0@101|other-lane'), false);
+  });
+
+  it('holds a changed terminal reading even when the cold painter coalesces it', () => {
+    const at = (hour: number, value: bigint) => {
+      const now = heatLanePanels('convoy-health', hour).get('now') as ConvoyHealthReply;
+      now.regions[0]!.cells = [
+        { firstHour: 96, lastHour: 97, state: { kind: 'efficiency', value: 30000n } },
+        { firstHour: 98, lastHour: hour, state: { kind: 'efficiency', value } },
+      ];
+      now.regions[0]!.readout = { kind: 'efficiency', value };
+      return projectConvoyHealth(createBoundedReadView({ hour, panels: new Map([['now', now]]) }), {
+        view: 'regions', surface: TEST_THEME.surface, country: null, tiles: 0, historyStart: 96,
+      });
+    };
+    const before = at(100, 62000n);
+    const after = at(101, 62001n);
+    assert.deepEqual(before.rows[0]!.runs.at(-1)?.cell, after.rows[0]!.runs.at(-1)?.cell);
+    assert.notDeepEqual(before.rows[0]!.readout, after.rows[0]!.readout);
+    assert.equal(heatLaneSample(before, after).moving?.moving.rows.get(0), null);
+
+    const split = (share: number): HeatLaneCell => ({ kind: 'parts', look: 'split', parts: [
+      { id: 'a', label: 'A', color: '#0000ff', share }, { id: 'b', label: 'B', color: '#ff0000', share: 1 - share },
+    ] });
+    const folded = (hour: number, share: number): HeatLanesModel => {
+      const first = model(hour, [split(share)]);
+      const row = first.rows[0]!;
+      return { ...first, rows: [{ ...row, runs: [
+        { firstHour: 96, lastHour: 98, readHour: 98, cell: split(.5) }, ...row.runs,
+      ] }] };
+    };
+    const { frame, moving } = heatLaneSample(folded(100, .5), folded(101, .50001));
+    assert.equal(laneSpans(frame.layout, frame.model.rows[0]!.runs).length, 1);
+    assert.equal(moving?.moving.rows.get(0), null);
+  });
+
+  it('keeps historical gap paint aligned to both moving and held rows', () => {
+    const at = (hour: number, cells: readonly HeatLaneCell[]): HeatLanesModel => {
+      const first = model(hour, cells);
+      return { ...first, firstHour: 0, lastHour: hour, gaps: [{ firstHour: 20, lastHour: 22 }],
+        rows: first.rows.map(row => ({ ...row, runs: [{ ...row.runs[0]!, firstHour: 0 }] })) };
+    };
+    const { moving } = heatLaneSample(at(35, [blue, blue]), at(36, [blue, red]), 35, .5, 484);
+    assert.ok(moving && moving.moving.rows.get(0));
+    const { canvas } = makeRecordingCanvas();
+    heatLanesLane.paint(canvas.getContext('2d')!, moving);
+    const bands = (canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps.filter(op =>
+      op.op === 'fillRect' && op.fillStyle === resolveKitTokens(TEST_THEME).headerBand);
+    const { layout } = moving;
+    const edgeAt = (row: number) => {
+      const mid = layout.plotTop + layout.rowTops[row]! + layout.rowHeight / 2;
+      const band = bands.find(op => {
+        const [, y, , height] = op.args.map(Number);
+        return y! <= mid && mid < y! + height!;
+      });
+      assert.ok(band);
+      return Number(band.args[0]) + Number(band.args[2]);
+    };
+    assert.equal(edgeAt(0), heatLanesHourX(layout, 23, moving.moving));
+    assert.equal(edgeAt(1), heatLanesHourX(layout, 23));
+  });
+
+  it('hits the recorded terminal hour in a one-pixel continuing cell', () => {
+    const at = (hour: number): HeatLanesModel => {
+      const first = model(hour, [red]);
+      const row = first.rows[0]!;
+      return { ...first, firstHour: 0, lastHour: hour, rows: [{ ...row, runs: [
+        { firstHour: 0, lastHour: 4799, readHour: 4799, cell: blue },
+        { firstHour: 4800, lastHour: hour, readHour: hour, cell: red },
+      ] }] };
+    };
+    const { moving } = heatLaneSample(at(4800), at(4801), 4800, .5, 484);
+    assert.ok(moving);
+    const { layout } = moving;
+    const key = heatLanesLane.hit(moving, [layout.plotLeft + layout.plotWidth - .5, layout.plotTop + layout.rowHeight / 2]);
+    assert.ok(key?.startsWith('lane:#0@4800'));
+  });
+
+  it('drops a hover when playback paints another recorded cell in the same row', () => {
+    assert.equal(heatLanesLane.playback!.sameHit?.('lane:#0@100|lane-0', 'lane:#0@101|lane-0'), false);
+    assert.equal(heatLanesLane.playback!.sameHit?.('lane:#0@100:100|lane-0', 'lane:#0@100:101|lane-0'), false);
+    assert.equal(heatLanesLane.playback!.sameHit?.('lane:#0@98:98|lane-0', 'lane:#0@98:98|lane-0'), true);
   });
 
   it('cuts on gaps, unavailable readings, and changes to lane identity or plot layout', () => {

@@ -220,16 +220,27 @@ function tileLanes(reply: AirTimelineReply, look: Look, surface: string) {
   return { reply, cells, runs: tile.runs };
 }
 
+function dayCellAt(cells: AirTimelineRow['cells'], day: number): AirDayCell | null {
+  let end = 0;
+  for (const [repeat, cell] of cells) {
+    end += repeat;
+    if (day < end) return cell;
+  }
+  return null;
+}
+
+function terminalAirReading(reply: AirTimelineReply, cell: AirDayCell | null) {
+  if (!cell) return null;
+  if (cell.kind === 'reason') return cell.reason;
+  if (cell.kind === 'view') return [cell.kind, cell.side === null ? null : reply.sides[cell.side]?.key, cell.share_bp];
+  if (cell.unknown.length || cell.lead.kind === 'unknown') return null;
+  return cell.lead.kind === 'leading' ? [cell.lead.kind, reply.sides[cell.lead.side]?.key, cell.lead.share_bp] : cell.lead.kind;
+}
+
 function inspectDay(reply: AirTimelineReply, cells: AirTimelineRow['cells'], runs: LaneRuns, label: string, hour: number, look: Look, surface: string): FamilyTooltipPayload | null {
   const day = Math.floor((hour - reply.firstHour) / reply.dayHours);
   if (day < 0 || !cells.length) return null;
-  let end = 0;
-  let raw: AirDayCell | null = null;
-  for (const entry of cells) {
-    raw = entry[1];
-    end += entry[0];
-    if (day < end) break;
-  }
+  const raw = dayCellAt(cells, day);
   const painted = runs[spanIndexAt(runs, hour, run => run.firstHour)]?.cell;
   if (!painted) return null;
   const tip = airTip(raw, painted, reply, look, surface);
@@ -281,6 +292,7 @@ export function projectAirTimeline(readView: BoundedReadView, options: AirTimeli
   const pieces = [...tiles, now].map(reply => tileLanes(reply, look, surface));
   const current = new Map<number, LanePieces>();
   windows.set(options, current);
+  const lastDay = Math.floor((through - now.firstHour) / now.dayHours);
   const rows: HeatLaneRow[] = now.rows.map(row => {
     const { label, nameMissing } = regionLabel(readView, row.region, row.name);
     const readout = readoutOf(row.readout, now, look, surface);
@@ -303,6 +315,7 @@ export function projectAirTimeline(readView: BoundedReadView, options: AirTimeli
       pinned: row.pinned,
       region: row.region,
       runs: joined.runs,
+      terminalReading: terminalAirReading(now, dayCellAt(row.cells, lastDay)),
       ...(readout ? { readout } : {}),
     };
   });
