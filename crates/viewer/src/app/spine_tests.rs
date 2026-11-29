@@ -117,7 +117,7 @@ fn shown(side: &mut viewer_playback::side::SideThread, hour: Hour) {
 
 struct BuildingsInstall {
     installed: Arc<AtomicBool>,
-    held_hour: Option<Hour>,
+    may_lag: bool,
 }
 
 impl Layer for BuildingsInstall {
@@ -130,10 +130,11 @@ impl Layer for BuildingsInstall {
     fn held(&self) -> usize { 0 }
     fn any(&self) -> &dyn std::any::Any { self }
     fn uploaded(&self) -> bool { self.installed.load(Ordering::Acquire) }
-    fn published(&self) -> Published { self.held_hour.map_or(Published::Current, Published::Cadence) }
-    fn made_at(&self, hour: Hour) -> bool { self.held_hour.is_none_or(|held| held == hour) }
-    fn lags_while_playing(&self) -> bool { true }
-    fn lags_in_playing_picture(&self) -> bool { self.held_hour.is_none() }
+    fn lags_while_playing(&self) -> bool { self.may_lag }
+    fn first_picture_shown(&mut self, _view: &View) -> bool {
+        self.may_lag = true;
+        false
+    }
 }
 
 fn buildings_installation(name: &str) -> (MapSide, Arc<AtomicBool>) {
@@ -148,38 +149,14 @@ fn buildings_side(entry: Arc<crate::playhead_host::Entry>) -> (MapSide, Arc<Atom
     let installed = Arc::new(AtomicBool::new(false));
     let mut side = MapSide::with_orders_policy(entry, vec![
         Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
-        Box::new(BuildingsInstall { installed: Arc::clone(&installed), held_hour: None }),
+        Box::new(BuildingsInstall { installed: Arc::clone(&installed), may_lag: false }),
     ], View::default(), OrdersPolicy::MayLag).unwrap();
     side.set_branch(BRANCH);
     (side, installed)
 }
 
 #[test]
-fn the_first_picture_can_present_the_installed_hour_while_the_next_is_in_flight() {
-    let units = record("Buildings still show hour 10", LAST as u32 + 1, |at, store| {
-        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
-    });
-    let entry = open(units, hourly_steps()).unwrap();
-    let installed = Arc::new(AtomicBool::new(false));
-    let mut side = MapSide::with_orders_policy(entry, vec![
-        Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
-        Box::new(BuildingsInstall { installed: Arc::clone(&installed), held_hour: Some(10) }),
-    ], View::default(), crate::playhead_host::OrdersPolicy::MayLag).unwrap();
-    side.set_branch(BRANCH);
-    let mut viewer = viewer(side, 11);
-    viewer.playing = true;
-    map(&mut viewer).anchor(10, true, 1.0, true);
-    installed.store(true, Ordering::Release);
-    frames_at(map(&mut viewer), 11, |side| !side.composing() && side.applied() == Some(11));
-    assert_eq!(viewer.layers_on_screen(), Some((BRANCH, 10)));
-    whole_at(&mut viewer, 10);
-    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
-    assert!(viewer.finish_first_picture(&mut playback, false, true), "hour 10 can be presented while Buildings for hour 11 are still in flight");
-    assert!(viewer.shown_whole);
-}
-
-#[test]
-fn a_playing_visual_reload_waits_for_artwork_and_the_current_buildings_installation() {
+fn a_playing_visual_reload_waits_for_the_first_bounded_picture_and_artwork() {
     use crate::playhead_host::Head;
 
     let (side, installed) = buildings_installation("playing reload with Buildings held");
@@ -190,35 +167,31 @@ fn a_playing_visual_reload_waits_for_artwork_and_the_current_buildings_installat
     viewer.restore_reloaded_clock(super::HeldClock { playhead: Some(head), playing: true, anchor: Some((head, true, 1.0)), at: now }, head, LAST, now);
     assert!(viewer.playing);
     map(&mut viewer).anchor(2, true, 1.0, true);
-    shown(map(&mut viewer), 2);
+    frames_at(map(&mut viewer), 2, |side| !side.composing() && side.applied() == Some(2));
     whole_at(&mut viewer, 2);
     let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
-    assert!(!viewer.finish_first_picture(&mut playback, false, true), "the replacement map has drawn, but Buildings have yet to reach the scene");
+    assert!(!viewer.finish_first_picture(&mut playback, false, true), "the first bounded picture needs its Buildings installation");
     assert!(!viewer.shown_whole);
     assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Clock);
     assert!(map(&mut viewer).entry().playhead().playing());
 
     installed.store(true, Ordering::Release);
-    frames_at(map(&mut viewer), 2, |side| side.on_screen().is_some_and(|on| on.layers_show_at(2, false)));
+    shown(map(&mut viewer), 2);
     assert!(!viewer.finish_first_picture(&mut playback, true, true));
     assert!(!viewer.shown_whole);
     installed.store(false, Ordering::Release);
     viewer.tick_playhead(2.0, LAST);
     assert_eq!(viewer.playhead, Some(at(4)));
-    shown(map(&mut viewer), 4);
-    whole_at(&mut viewer, 4);
-    assert!(!viewer.finish_first_picture(&mut playback, false, true), "the artwork is ready, but hour 4 Buildings are still outstanding");
-
-    installed.store(true, Ordering::Release);
-    frames_at(map(&mut viewer), 4, |side| side.on_screen().is_some_and(|on| on.layers_show_at(4, false)));
+    frames_at(map(&mut viewer), 4, |side| !side.composing() && side.applied() == Some(4));
+    assert_eq!(viewer.layers_on_screen(), Some((BRANCH, 2)), "the bounded picture can still show hour 2");
     assert!(!viewer.finish_first_picture(&mut playback, false, false));
     assert!(viewer.finish_first_picture(&mut playback, false, true));
     assert!(viewer.shown_whole && viewer.playing);
     assert_eq!(viewer.last_step, now, "showing the scene leaves the host clock anchor alone");
 
-    installed.store(false, Ordering::Release);
     viewer.tick_playhead(1.0, LAST);
-    shown(map(&mut viewer), 5);
+    map(&mut viewer).ask(View::default(), Head::Paced(5), None, None);
+    map(&mut viewer).wait_window(|side| !side.composing() && side.last_frame().drawn == Some(5)).unwrap();
     whole_at(&mut viewer, 5);
     assert!(viewer.load_complete(false, true), "Buildings can run behind once the scene is visible");
 }
@@ -244,7 +217,7 @@ fn showing_a_playing_campaign_again_waits_for_the_new_buildings_installation() {
     assert!(viewer.overlay_hour().is_none());
     let (side, installed) = buildings_side(entry);
     viewer.side_opened(viewer_playback::side::SideThread::new(side, Arc::new(|| {})).unwrap());
-    shown(map(&mut viewer), 2);
+    frames_at(map(&mut viewer), 2, |side| !side.composing() && side.applied() == Some(2));
     assert_eq!(map(&mut viewer).entry().playhead().epoch(), epoch);
     whole_at(&mut viewer, 2);
     assert!(!viewer.load_complete(false, true), "showing the same hour still needs a new scene installation");
@@ -252,7 +225,7 @@ fn showing_a_playing_campaign_again_waits_for_the_new_buildings_installation() {
     assert!(!viewer.shown_whole);
 
     installed.store(true, Ordering::Release);
-    frames_at(map(&mut viewer), 2, |side| side.on_screen().is_some_and(|on| on.layers_show_at(2, false)));
+    shown(map(&mut viewer), 2);
     assert!(viewer.load_complete(false, true));
     viewer.complete_first_picture(&mut playback);
     assert!(viewer.shown_whole);

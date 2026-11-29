@@ -1937,7 +1937,7 @@ impl Viewer {
                 self.shown_whole = false;
                 self.rendered = None;
                 self.forget_overlay();
-                if side.has_lagging_buildings() && let Some(scene) = &mut self.scene {
+                if side.has_campaign_buildings() && let Some(scene) = &mut self.scene {
                     scene.withhold_map_buildings(None);
                 }
             }
@@ -2195,9 +2195,6 @@ impl Viewer {
     }
 
     fn side_opened(&mut self, side: viewer_playback::side::SideThread) {
-        if !self.dashboard_map && !self.shown_whole {
-            side.require_first_picture();
-        }
         self.playhead_map = Some(side);
         if let Some(clock) = self.playhead {
             self.give_anchor(clock.hour, self.playing, self.speed);
@@ -2750,7 +2747,7 @@ impl Viewer {
     }
 
     fn complete_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback) {
-        if self.shown_whole || !self.first_picture_ready() {
+        if self.shown_whole || !self.playhead.is_some_and(|head| self.picture_whole(head, self.playing)) {
             return;
         }
         self.shown_whole = true;
@@ -2760,11 +2757,6 @@ impl Viewer {
         if self.uses_map_seed() && let Some(frame) = playback.release_bootstrap_frame() {
             self.retire(frame);
         }
-    }
-
-    fn first_picture_ready(&self) -> bool {
-        self.playhead.is_some_and(|head| self.picture_whole(head, self.playing))
-            && (self.shown_whole || self.dashboard_map || self.live_map().is_some_and(|side| side.first_picture_buildings_ready()))
     }
 
     fn finish_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback, art_busy: bool, overlay_fresh: bool) -> bool {
@@ -2796,7 +2788,7 @@ impl Viewer {
     }
 
     fn load_complete(&self, art_busy: bool, overlay_fresh: bool) -> bool {
-        !art_busy && overlay_fresh && self.first_picture_ready()
+        !art_busy && overlay_fresh && self.playhead.is_some_and(|head| self.picture_whole(head, self.playing))
     }
 
     pub(crate) fn overlay_hour(&self) -> Option<replay_data::Hour> {
@@ -6854,14 +6846,7 @@ impl Viewer {
             return Ok(());
         }
         let mut graphics = self.graphics;
-        let suspend_buildings = self.live_map().is_some_and(|side| {
-            let through = if self.shown_whole || !self.playing || self.saves_a_frame() {
-                shown_hour
-            } else {
-                side.products().applied.unwrap_or(shown_hour)
-            };
-            side.has_lagging_buildings() && !side.buildings_drawable(&self.layer_view(), through)
-        });
+        let suspend_buildings = self.live_map().is_some_and(|side| side.has_lagging_buildings() && !side.buildings_drawable(&self.layer_view(), shown_hour));
         if suspend_buildings {
             (graphics.buildings, graphics.city_sprawl) = (false, false);
         }

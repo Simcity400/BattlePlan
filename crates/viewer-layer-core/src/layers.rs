@@ -7,7 +7,6 @@ use std::{
     collections::{BTreeMap, VecDeque},
     io,
     marker::PhantomData,
-    ops::RangeInclusive,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicI64, Ordering},
@@ -279,10 +278,6 @@ pub trait Layer: Send {
         true
     }
 
-    fn first_picture_coverage(&self, drawn: Hour) -> Option<RangeInclusive<Hour>> {
-        (self.made_at(drawn) && self.uploaded()).then_some(drawn..=drawn)
-    }
-
     fn rows_reach(&self, _head: Hour, _mirrors: &Mirrors) -> bool {
         true
     }
@@ -295,8 +290,8 @@ pub trait Layer: Send {
         false
     }
 
-    fn lags_in_playing_picture(&self) -> bool {
-        self.lags_while_playing()
+    fn first_picture_shown(&mut self, _view: &View) -> bool {
+        false
     }
 
     fn wants_ahead(&self) -> bool {

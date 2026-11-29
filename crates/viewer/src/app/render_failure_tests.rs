@@ -41,7 +41,7 @@ fn a_campaign_branch_change_clears_the_buildings_from_the_retained_scene() -> st
             use viewer_layer_core::layers::Layer;
             side.layer_parts().registered::<viewer_layers_infrastructure::buildings::BuildingsFed>().unwrap().lags_while_playing()
         };
-        assert!(building(&side));
+        assert!(!building(&side));
         assert!(!building(&widget));
         Ok::<_, std::io::Error>((scene, side))
     })?;

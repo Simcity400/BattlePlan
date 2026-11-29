@@ -121,7 +121,7 @@ impl ForMap {
                     .in_window(Arc::clone(&document) as Arc<dyn ground_units::models::Select>),
             ),
             Box::new(orders::Orders::with_policy(Arc::clone(&document) as Arc<dyn orders::Plans>, policy).in_window()),
-            Box::new(buildings::BuildingsFed::with_policy(buildings::Buildings::reading_vision(Arc::clone(&document) as Arc<dyn buildings::Catalogue>), policy)),
+            Box::new(buildings::BuildingsFed::for_first_picture(buildings::Buildings::reading_vision(Arc::clone(&document) as Arc<dyn buildings::Catalogue>), policy)),
             Box::new(naval::Naval::new(Arc::new(document.naval_dominance.clone()))),
             Box::new(engagements::Engagements::new(Some(engagements::Index { history: engaged, branch }), None).reading_vision()),
             Box::new(intel_icons::Icons::new(Arc::clone(&document) as Arc<dyn intel_icons::Evaluate>, views::Pace::Ready)),

@@ -8,8 +8,7 @@ use replay_data::{Hour, rows::TableId};
 use std::{
     collections::VecDeque,
     io,
-    ops::RangeInclusive,
-    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc},
+    sync::{Arc, atomic::Ordering, mpsc},
     thread,
 };
 use viewer_foundation::perspective::{Choice, Vision};
@@ -24,16 +23,8 @@ fn rows_cover(mirrors: &Mirrors, hour: Hour) -> bool {
 struct Installed {
     revision: u64,
     hour: Option<Hour>,
-    first_verified: Option<Hour>,
     verified: Option<Hour>,
     refusal: Option<String>,
-}
-
-impl Installed {
-    fn verify(&mut self, hour: Option<Hour>) {
-        self.first_verified = self.first_verified.or(hour);
-        self.verified = hour;
-    }
 }
 
 struct VisionCopy {
@@ -257,10 +248,11 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
                 held.made(epoch, revision, stamp, answers, covered, result)
             }
         };
+        let notify = product.revision != 0;
         if made.send(product).is_err() {
             return;
         }
-        if let Some(wake) = &wake {
+        if notify && let Some(wake) = &wake {
             wake();
         }
     }
@@ -269,7 +261,7 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
 pub struct BuildingsFed {
     spec: Buildings,
     policy: OrdersPolicy,
-    waiting_for_first_picture: Arc<AtomicBool>,
+    lag_after_first_picture: bool,
     entry: Option<Arc<Entry>>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     seek: Option<u64>,
@@ -283,8 +275,6 @@ pub struct BuildingsFed {
     epoch: u64,
     started: bool,
     owed: usize,
-    first_picture_jobs: VecDeque<Hour>,
-    first_picture_uncovered: Option<Hour>,
     products: Products<Made>,
     waiting: VecDeque<Arc<Step>>,
     declared: Option<Declared>,
@@ -318,7 +308,7 @@ impl BuildingsFed {
         Self {
             spec: buildings,
             policy,
-            waiting_for_first_picture: Arc::default(),
+            lag_after_first_picture: false,
             entry: None,
             wake: None,
             seek: None,
@@ -332,8 +322,6 @@ impl BuildingsFed {
             epoch: 0,
             started: false,
             owed: 0,
-            first_picture_jobs: VecDeque::new(),
-            first_picture_uncovered: None,
             products: Products::default(),
             waiting: VecDeque::new(),
             declared: None,
@@ -359,16 +347,18 @@ impl BuildingsFed {
         }
     }
 
+    pub fn for_first_picture(buildings: Buildings, policy: OrdersPolicy) -> Self {
+        let mut layer = Self::new(buildings);
+        layer.lag_after_first_picture = policy.may_lag();
+        layer
+    }
+
     pub fn placement(&self) -> Placement {
         self.spec.placement()
     }
 
-    pub fn first_picture_gate(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.waiting_for_first_picture)
-    }
-
     pub fn installed_hour(&self) -> Option<Hour> {
-        self.installed.as_ref()?.hour
+        self.installed.as_ref().filter(|_| self.policy.may_lag())?.hour
     }
 
     pub fn set_vision(&self, choice: Choice, vision: Arc<Vision>) {
@@ -415,9 +405,6 @@ impl BuildingsFed {
             && jobs.send(job).is_ok()
         {
             self.owed += 1;
-            if self.waiting_for_first_picture.load(Ordering::Acquire) {
-                self.first_picture_jobs.push_back(self.products.through().unwrap_or(Hour::MIN));
-            }
         }
     }
 
@@ -486,10 +473,10 @@ impl BuildingsFed {
         if let Some(held) = &mut self.installed
             && held.revision == self.revision && held.refusal.as_ref() == Some(why)
         {
-            held.verify(verified);
+            held.verified = verified;
         } else {
             withhold(why.clone());
-            self.installed = Some(Installed { revision: self.revision, hour: None, first_verified: verified, verified, refusal: Some(why.clone()) });
+            self.installed = Some(Installed { revision: self.revision, hour: None, verified, refusal: Some(why.clone()) });
         }
     }
 
@@ -501,8 +488,9 @@ impl BuildingsFed {
         install((product, continues))?;
         if may_lag {
             self.cold_owed = false;
-            let verified = self.products.shown();
-            self.installed = Some(Installed { revision: self.revision, hour: Some(hour), first_verified: verified, verified, refusal: None });
+        }
+        if may_lag || self.lag_after_first_picture {
+            self.installed = Some(Installed { revision: self.revision, hour: Some(hour), verified: self.products.shown(), refusal: None });
         }
         Ok(())
     }
@@ -525,17 +513,6 @@ impl BuildingsFed {
                 };
                 if made.epoch == self.epoch {
                     self.owed -= made.answers;
-                    if !self.first_picture_jobs.is_empty() {
-                        let answered = self.first_picture_jobs.len().saturating_sub(self.owed);
-                        let oldest = self.first_picture_jobs.drain(..answered).min();
-                        if made.revision == self.revision && let Some(hour) = oldest {
-                            self.first_picture_uncovered = if made.covered {
-                                None
-                            } else {
-                                Some(self.first_picture_uncovered.map_or(hour, |held| held.min(hour)))
-                            };
-                        }
-                    }
                     if made.covered {
                         self.products.receive(made.stamp, made);
                     } else if made.revision == self.revision && let Some(error) = &made.error {
@@ -618,7 +595,7 @@ impl Layer for BuildingsFed {
     }
 
     fn views(&mut self, store: &Store) -> io::Result<()> {
-        if self.policy.may_lag() {
+        if self.policy.may_lag() || self.lag_after_first_picture {
             self.entry = Some(Arc::clone(store.handle().entry()));
             self.wake = Some(store.handle().progress_notifier());
         }
@@ -658,8 +635,6 @@ impl Layer for BuildingsFed {
             self.revise();
         }
         self.owed = 0;
-        self.first_picture_jobs.clear();
-        self.first_picture_uncovered = None;
         self.products.compose(mirrors.get(TableId::Provinces).and_then(Mirror::head));
         self.waiting.clear();
         if let Some((_, continues)) = self.pending.take() {
@@ -668,7 +643,7 @@ impl Layer for BuildingsFed {
         self.error = None;
         let scene = self.scene;
         self.send(Job::Reset { epoch: self.epoch, revision: self.revision, hour: self.products.through(), model, mirrors: copies, declared, seeing, given, scene });
-        self.exchange(!self.lags_in_playing_picture())
+        self.exchange(!self.policy.may_lag())
     }
 
     fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
@@ -692,7 +667,7 @@ impl Layer for BuildingsFed {
     }
 
     fn settle_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
-        let whole = settling.waits() && !self.lags_in_playing_picture();
+        let whole = settling.waits() && !self.policy.may_lag();
         self.exchange(false)?;
         let applied = self.products.applied_hour();
         let mut steps = Vec::new();
@@ -740,7 +715,7 @@ impl Layer for BuildingsFed {
             Err(error) if self.refused.is_none() => return Err(error),
             Err(_) => {}
         }
-        self.exchange(gpu.whole && !self.lags_in_playing_picture())?;
+        self.exchange(gpu.whole && !may_lag)?;
         if may_lag {
             if !self.ready_for_request() {
                 self.withdraw(gpu);
@@ -753,7 +728,7 @@ impl Layer for BuildingsFed {
             if self.pending.is_none() {
                 if let Some(held) = &mut self.installed {
                     if held.revision == self.revision && held.refusal.is_none() {
-                        held.verify(self.products.shown());
+                        held.verified = self.products.shown();
                     } else {
                         self.withdraw(gpu);
                     }
@@ -813,26 +788,8 @@ impl Layer for BuildingsFed {
             && (self.declared_now().columns.is_none() || (self.owed == 0 && self.products.through() == Some(head))))
     }
 
-    fn first_picture_coverage(&self, _drawn: Hour) -> Option<RangeInclusive<Hour>> {
-        if self.stopped || !self.current_seek() || !self.uploaded() {
-            return None;
-        }
-        if self.declared_now().columns.is_none() {
-            return Some(Hour::MIN..=Hour::MAX);
-        }
-        let installed = self.installed.as_ref()?;
-        let first = installed.first_verified?;
-        let mut last = installed.verified?;
-        if let Some(unresolved) = self.first_picture_jobs.iter().copied().chain(self.first_picture_uncovered).min()
-            && unresolved <= last
-        {
-            last = unresolved.checked_sub(1)?;
-        }
-        (first <= last).then_some(first..=last)
-    }
-
     fn rows_reach(&self, head: Hour, mirrors: &Mirrors) -> bool {
-        self.declared_now().columns.is_none() || rows_cover(mirrors, head)
+        !self.policy.may_lag() || self.declared_now().columns.is_none() || rows_cover(mirrors, head)
     }
 
     fn shown_through(&self) -> Option<Hour> {
@@ -843,8 +800,17 @@ impl Layer for BuildingsFed {
         self.policy.may_lag()
     }
 
-    fn lags_in_playing_picture(&self) -> bool {
-        self.lags_while_playing() && !self.waiting_for_first_picture.load(Ordering::Acquire)
+    fn first_picture_shown(&mut self, view: &View) -> bool {
+        if !std::mem::take(&mut self.lag_after_first_picture) {
+            return false;
+        }
+        self.policy = OrdersPolicy::MayLag;
+        self.view = Some(view.clone());
+        self.schema = self.entry.as_ref().map(|entry| {
+            let inputs = Inputs::new(entry.kinds(), self.name());
+            READ.map(|table| inputs.schema_for(table).to_vec())
+        });
+        true
     }
 
     fn scope(&mut self, sight: &Sight<'_>) -> Option<Scope> {
@@ -942,83 +908,51 @@ mod tests {
     }
 
     #[test]
-    fn a_first_buildings_picture_waits_for_its_own_hour_of_work() {
+    fn the_first_buildings_picture_uses_bounded_readiness_until_it_is_shown() {
         let kinds = replay_recording::schema::schema().unwrap();
-        let ready = |layer: &BuildingsFed| layer.first_picture_coverage(10).is_some_and(|coverage| coverage.contains(&10));
-        for pending in [10, 11] {
-            let mut layer = layer(OrdersPolicy::MayLag);
-            layer.waiting_for_first_picture.store(true, Ordering::Release);
-            declare(&mut layer, &View::default(), &kinds);
-            layer.products.applied_through(10);
-            let revision = layer.revision;
-            answer(&mut layer, Some(10), revision);
-            layer.installed = Some(Installed { revision, hour: Some(10), first_verified: Some(10), verified: Some(10), refusal: None });
-            let (jobs, queued) = mpsc::channel();
-            layer.jobs = Some(jobs);
-            layer.products.applied_through(pending);
-            layer.send_frame(None, Vec::new(), None, None, None);
-            assert!(matches!(queued.try_recv(), Ok(Job::Frame { stamp: Some(hour), .. }) if hour == pending));
-            assert_eq!(ready(&layer), pending == 11, "pending work at hour {pending}");
-
-            if pending == 10 {
-                layer.products.applied_through(11);
-                layer.send_frame(None, Vec::new(), None, None, None);
-                assert!(matches!(queued.try_recv(), Ok(Job::Frame { stamp: Some(11), .. })));
-            }
-            let mut work = Work { model: Box::new(layer.spec.fresh()), mirrors: Box::default(), vision: None, scene: None };
-            let (reply, receive) = landed::channel();
-            layer.made = Some(receive);
-            let uncovered = work.made(layer.epoch, revision, Some(11), layer.owed, false, Ok(None));
-            reply.send(uncovered).ok().unwrap();
-            layer.exchange(false).unwrap();
-            assert_eq!(ready(&layer), pending == 11, "an uncovered answer cannot settle hour {pending}");
-        }
-    }
-
-    #[test]
-    fn a_first_buildings_picture_can_use_an_earlier_verified_hour_of_the_same_installation() {
-        let mut layer = layer(OrdersPolicy::MayLag);
-        layer.waiting_for_first_picture.store(true, Ordering::Release);
-        let kinds = replay_recording::schema::schema().unwrap();
-        declare(&mut layer, &View::default(), &kinds);
-        let mut work = Work {
-            model: Box::new(layer.spec.fresh()),
-            mirrors: mirrors_at(10, |_| Some(10)),
-            vision: None,
-            scene: Some(([0; 32], None)),
+        let readiness = |layer: &BuildingsFed| (layer.published(), layer.made_at(10), layer.made_at(11), layer.uploaded(), layer.lags_while_playing());
+        let install = |layer: &mut BuildingsFed| {
+            layer.install_pending(|(product, _)| {
+                assert_eq!(product.hour, 10);
+                Ok(())
+            }).unwrap();
         };
-        layer.scene = work.scene;
-        layer.products.applied_through(10);
-        work.take(Some(layer.declared_now()), Vec::new(), None, Some((Choice::default(), Arc::new(Vision::sharing(1, [])))), None);
-        let complete = work.settle(true, true);
-        let revision = layer.revision;
-        let made = work.made(layer.epoch, revision, Some(10), 1, true, complete);
-        land(&mut layer, made);
-        layer.install_pending(|(product, _)| {
-            assert_eq!(product.hour, 10);
-            Ok(())
-        }).unwrap();
-        assert_eq!(layer.first_picture_coverage(10), Some(10..=10));
+        for installed in [true, false] {
+            let mut campaign = BuildingsFed::for_first_picture(Buildings::new(super::super::tests::catalogue()), OrdersPolicy::MayLag);
+            let mut bounded = layer(OrdersPolicy::Bounded);
+            for layer in [&mut campaign, &mut bounded] {
+                declare(layer, &View::default(), &kinds);
+                let mut work = Work { model: Box::new(layer.spec.fresh()), mirrors: mirrors_at(10, |_| Some(10)), vision: None, scene: Some(([0; 32], None)) };
+                layer.scene = work.scene;
+                work.take(Some(layer.declared_now()), Vec::new(), None, Some((Choice::default(), Arc::new(Vision::sharing(1, [])))), None);
+                layer.products.applied_through(10);
+                let complete = work.settle(true, true);
+                land(layer, work.made(layer.epoch, layer.revision, Some(10), 1, true, complete));
+                if installed {
+                    install(layer);
+                }
+                layer.products.applied_through(11);
+                let (send, queued) = mpsc::channel();
+                layer.jobs = Some(send);
+                layer.send_frame(None, Vec::new(), None, None, None);
+                assert!(matches!(queued.try_recv(), Ok(Job::Frame { stamp: Some(11), revision: 0, .. })));
+            }
+            assert_eq!(readiness(&bounded), (Published::At(10), true, true, installed, false));
+            assert_eq!(readiness(&campaign), readiness(&bounded), "hour 11 is still in flight");
 
-        layer.products.applied_through(11);
-        work.mirrors = mirrors_at(11, |_| Some(11));
-        let covered = work.covers(Some(11));
-        assert!(covered);
-        let unchanged = work.settle(false, covered);
-        let made = work.made(layer.epoch, revision, Some(11), 1, covered, unchanged);
-        land(&mut layer, made);
-        assert!(layer.pending.is_none(), "the answer kept the same installation");
-        layer.installed.as_mut().unwrap().verify(layer.products.shown());
-        assert_eq!(layer.first_picture_coverage(10), Some(10..=11));
-
-        let (jobs, queued) = mpsc::channel();
-        layer.jobs = Some(jobs);
-        layer.send_frame(None, Vec::new(), None, None, None);
-        assert!(matches!(queued.try_recv(), Ok(Job::Frame { stamp: Some(11), .. })));
-        assert_eq!(layer.first_picture_coverage(10), Some(10..=10));
-        let uncovered = work.made(layer.epoch, revision, Some(11), 1, false, Ok(None));
-        land(&mut layer, uncovered);
-        assert_eq!(layer.first_picture_coverage(10), Some(10..=10));
+            for layer in [&mut campaign, &mut bounded] {
+                answer(layer, Some(11), layer.revision);
+                if !installed {
+                    install(layer);
+                }
+            }
+            assert_eq!(readiness(&bounded), (Published::Current, true, true, true, false));
+            assert_eq!(readiness(&campaign), readiness(&bounded), "hour 11 kept the earlier installation");
+            assert!(campaign.first_picture_shown(&View::default()));
+            assert!(campaign.lags_while_playing());
+            assert!(!campaign.made_at(10));
+            assert!(!campaign.uploaded());
+        }
     }
 
     #[test]
