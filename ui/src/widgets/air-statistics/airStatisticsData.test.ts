@@ -18,7 +18,7 @@ test('statistics missing at the hour hold no rows, and malformed replies are ref
   assert.throws(() => reply([{ region: '1', name: 'A', missing: 'both', supplier: 9 }]), /malformed/);
   assert.throws(() => reply([{ region: '1', name: 'A', missing: null } as never]), /malformed/, 'a row names the id that supplied it');
   for (const supplier of [-1, 4294967296, 1.5]) assert.throws(() => reply([{ region: '1', name: 'A', missing: null, supplier }]), /malformed/, `supplier ${supplier} is no link id`);
-  assert.throws(() => reply([{ region: '1', name: 'A', missing: null, supplier: 9, yearWindowWrapped: 256 }]), /malformed/);
+  assert.throws(() => reply([{ region: '1', name: 'A', missing: null, supplier: 9, yearWindowWrapped: 2 }]), /malformed/, 'the annual window wrap is a flag');
   assert.equal(channelIndex('11'), 11);
   assert.equal(channelIndex('12'), null);
 });

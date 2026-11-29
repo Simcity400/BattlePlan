@@ -1073,8 +1073,17 @@ function heldPairChange(layout: TableLayout, end: TableLayout, proof: TableFillP
     || shape.orderKeys.some(key => !target.rowIndex.has(key))) return 'membership';
   const behind = (fill: TableFillPlayback) => fill.behindStructure === undefined ? fill.structure : fill.behindStructure;
   if (!sameFillStructure(proof.structure, after.structure) && !sameFillStructure(behind(proof), behind(after))) return 'reading';
-  const labels = barRowStructure(shape), nextLabels = barRowStructure(target);
-  if (labels && nextLabels && !sameFillStructure(labels, nextLabels)) return 'label';
+  const rowOf = (endpoint: TableShape, key: string) => {
+    const item = endpoint.flatRows[endpoint.rowIndex.get(key)!];
+    return item?.kind === 'data' ? item : undefined;
+  };
+  if (shape.orderKeys.some(key => rowOf(shape, key)?.parent !== rowOf(target, key)?.parent || rowOf(shape, key)?.level !== rowOf(target, key)?.level)) return 'membership';
+  const labels = barRowStructure(shape)?.fields[1] as Record<string, readonly unknown[]> | undefined;
+  const nextLabels = barRowStructure(target)?.fields[1] as Record<string, readonly unknown[]> | undefined;
+  if (labels && nextLabels && shape.orderKeys.some(key => {
+    const a = labels[key], b = nextLabels[key];
+    return !a || !b || a[0] !== b[0] || !sameFieldValue(a.at(-1), b.at(-1));
+  })) return 'label';
   return undefined;
 }
 
