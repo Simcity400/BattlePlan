@@ -267,7 +267,7 @@ fn air_tile_fixture(first: i32, last: i32, mut change: impl FnMut(&mut DecodedFr
     Replay::from_records(recorder_derive::writers(), CAMPAIGN.into(), &[records(1, frames)]).unwrap()
 }
 
-fn air_tile_before_and_after_extension(replay: &Replay, mut request: Value, prefix: i32, last: i32) -> (Value, Value, Value) {
+fn air_tile_before_and_after_end_change(replay: &Replay, mut request: Value, prefix: i32, last: i32) -> (Value, Value, Value) {
     let registration = AIR_SUPERIORITY_TIMELINE_AIRSUPERIORITYTIMELINE;
     let replay = Arc::new(Replay::open(replay.bytes().to_vec()).unwrap().into_timelines(&Default::default()).unwrap());
     let opened = || Source::from_replay(SourceKey { source_id: "air-theatre-tile".into(), revision: "1".into() }, "air.battleplan".into(), Arc::clone(&replay), &false.into()).unwrap();
@@ -276,14 +276,17 @@ fn air_tile_before_and_after_extension(replay: &Replay, mut request: Value, pref
     request["lastHour"] = prefix.into();
     let first = registration.answer(&source, request.clone(), &load, &false.into()).unwrap();
     request["lastHour"] = last.into();
-    let extended = registration.answer(&source, request.clone(), &load, &false.into()).unwrap();
-    let fresh = registration.answer(&opened(), request, &load, &false.into()).unwrap();
-    (first, extended, fresh)
+    let fresh = registration.answer(&opened(), request.clone(), &load, &false.into()).unwrap();
+    let changed = registration.answer(&source, request, &load, &false.into()).unwrap();
+    (first, changed, fresh)
 }
 
 fn damage_second_block_column(replay: &Replay, table: TableId, field: &str) -> Replay {
     let column = dashboard_declare::field(table, field).unwrap();
-    let stream = replay_columnar::unit::column_stream(column);
+    damage_second_block_stream(replay, table, replay_columnar::unit::column_stream(column))
+}
+
+fn damage_second_block_stream(replay: &Replay, table: TableId, stream: u32) -> Replay {
     let entry = replay.recording().table_entry(0, 1, table.index()).unwrap();
     let page = entry.unit.parts.iter().flat_map(|part| &part.frames).find(|page| page.streams.contains(&stream)).unwrap();
     let mut bytes = replay.bytes().to_vec();
@@ -303,12 +306,12 @@ fn a_new_theatre_tile_region_keeps_the_earlier_missing_holder_reason() {
         }
     });
     let request = json!({"branchId":"1","mode":"viewpoint","viewpointCountry":true,"viewpoint":7,"theatres":["1"],"every":true,"firstHour":96});
-    let (prefix, extended, fresh) = air_tile_before_and_after_extension(&replay, request, 119, 143);
+    let (prefix, changed, fresh) = air_tile_before_and_after_end_change(&replay, request, 119, 143);
     assert!(prefix["rows"].as_array().unwrap().iter().all(|row| row["region"] != 22));
     let new_region = fresh["rows"].as_array().unwrap().iter().find(|row| row["region"] == 22).unwrap();
     assert!(new_region["cells"][0][1]["reason"].as_str().unwrap().contains("Who holds"));
     assert_eq!(new_region["cells"][1][1]["reason"], "outside-theatres");
-    assert_eq!(extended, fresh);
+    assert_eq!(changed, fresh);
 }
 
 #[test]
@@ -325,30 +328,55 @@ fn a_theatre_tile_rereads_earlier_coverage_when_a_later_page_is_damaged() {
     });
     let damaged = damage_second_block_column(&replay, TableId::AirTheatreRegions, "wings");
     let request = json!({"branchId":"1","mode":"sides","theatres":["1"],"every":true,"firstHour":first});
-    let (prefix, extended, fresh) = air_tile_before_and_after_extension(&damaged, request, second - 1, last);
+    let (prefix, changed, fresh) = air_tile_before_and_after_end_change(&damaged, request, second - 1, last);
     assert_ne!(prefix["rows"][0]["cells"][0][1]["reason"], "theatres-not-recorded");
     assert_eq!(fresh["rows"][0]["cells"][0][1]["reason"], "theatres-not-recorded");
-    assert_eq!(extended, fresh);
+    assert_eq!(changed, fresh);
 }
 
 #[test]
-fn an_unfiltered_air_tile_rereads_earlier_identity_when_a_later_link_page_is_damaged() {
+fn a_changed_air_tile_end_does_not_copy_the_largest_region_score_to_a_new_region() {
+    let replay = air_tile_fixture(96, 143, |frame| {
+        let region = if frame.hour < 120 { u32::MAX } else { 22 };
+        let scores = vec![RaidAirScoreRow { country: 9001, region, friendly: 10, enemy: 5, ..Default::default() }];
+        *frame.tables[TableId::RaidAirScores.index()] = TableView::Complete(TableRows::RaidAirScores(scores));
+    });
+    let request = json!({"branchId":"1","mode":"viewpoint","viewpointCountry":true,"viewpoint":"GER","every":true,"firstHour":96});
+    let (prefix, changed, fresh) = air_tile_before_and_after_end_change(&replay, request, 119, 143);
+    let max_region = prefix["rows"].as_array().unwrap().iter().find(|row| row["region"] == u32::MAX).unwrap();
+    let new_region = fresh["rows"].as_array().unwrap().iter().find(|row| row["region"] == 22).unwrap();
+    assert_eq!(max_region["cells"][0][1]["friendly"], "10");
+    assert_eq!(new_region["cells"][0][1]["friendly"], "0");
+    assert_eq!(new_region["cells"][1][1]["friendly"], "10");
+    assert_eq!(changed, fresh);
+}
+
+#[test]
+fn a_changed_air_tile_end_resolves_a_repeated_missing_reason_before_the_damaged_block() {
     let first = 96;
     let second = first + replay_columnar::envelope::UNIT_ORDINALS as i32;
-    let last = second + 23;
+    let last = second + 47;
+    let reason = "air score unavailable in both blocks";
     let replay = air_tile_fixture(first, last, |frame| {
-        if frame.hour > second {
-            let mut links = frame.complete::<tables::CountryLinks>().unwrap().to_vec();
-            links.push(CountryLinkRow { id: 9002, canonical_slot: 7 });
-            *frame.tables[TableId::CountryLinks.index()] = TableView::Complete(TableRows::CountryLinks(links));
-        }
+        let scores = if frame.hour == first + 23 || frame.hour == second + 23 {
+            TableView::Unavailable { reason: reason.into() }
+        } else {
+            let region = if frame.hour > second { 22 } else { 17 };
+            let scores = vec![RaidAirScoreRow { country: 9001, region, friendly: 10, enemy: 5, ..Default::default() }];
+            TableView::Complete(TableRows::RaidAirScores(scores))
+        };
+        *frame.tables[TableId::RaidAirScores.index()] = scores;
     });
-    let damaged = damage_second_block_column(&replay, TableId::CountryLinks, "canonical_slot");
+    let damaged = damage_second_block_stream(&replay, TableId::RaidAirScores, replay_columnar::unit::LIFETIMES);
+    let recording = damaged.recording();
+    let suffix = replay_lanes::lanes::statuses(recording, 0, TableId::RaidAirScores, second, last).unwrap();
+    assert!(replay_lanes::lanes::status_reasons(recording, 0, TableId::RaidAirScores, &suffix).is_err());
     let request = json!({"branchId":"1","mode":"sides","every":true,"firstHour":first});
-    let (prefix, extended, fresh) = air_tile_before_and_after_extension(&damaged, request, second - 1, last);
-    assert_ne!(prefix["rows"][0]["cells"][0][1]["reason"], "identity-not-recorded");
-    assert_eq!(fresh["rows"][0]["cells"][0][1]["reason"], "identity-not-recorded");
-    assert_eq!(extended, fresh);
+    let (prefix, changed, fresh) = air_tile_before_and_after_end_change(&damaged, request, second - 1, last);
+    let warnings = |reply: &Value| reply["warnings"].as_array().unwrap().iter().filter(|line| line.as_str().unwrap().contains(reason)).count();
+    assert_eq!(warnings(&prefix), 1);
+    assert_eq!(warnings(&fresh), 2);
+    assert_eq!(changed, fresh);
 }
 
 #[test]

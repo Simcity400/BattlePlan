@@ -620,7 +620,7 @@ pub(crate) struct Shown {
     pub readouts: Vec<AirReadout>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Dictionary {
     sides: Vec<AirSide>,
     at: HashMap<(usize, u32, i32), u32>,
@@ -844,7 +844,6 @@ struct Window {
     at_hours: HashMap<usize, DayRows>,
     reads: Vec<Option<DayRead>>,
     theatres: Option<Vec<Option<Result<HashSet<u32>, ()>>>>,
-    links_missing: bool,
     unread: Vec<(usize, i32, String)>,
     truncated: Vec<(usize, i32, String)>,
 }
@@ -973,18 +972,15 @@ fn window(query: &Query<'_>, params: &AirTimelineParams, view_first: i32, view_l
     }
     dashboard_text::metadata::check_cancel(cancelled)?;
     let theatres = params.theatres.as_deref().filter(|ids| !ids.is_empty()).map(|ids| theatre_days(query, &stretches, &reads, &days, ids));
-    let links_missing = links.iter().any(Option::is_none);
-    Ok(Window { first_day, days, parts, at_hours, reads, theatres, links_missing, unread: unread_notes, truncated: truncated_notes })
+    Ok(Window { first_day, days, parts, at_hours, reads, theatres, unread: unread_notes, truncated: truncated_notes })
 }
 
-#[derive(Clone)]
 struct AirHistory {
     through: i32,
     hours: Vec<Option<i32>>,
     excluded: Vec<u32>,
     viewpoints: Vec<DayViewpoint>,
-    links_missing: bool,
-    dictionary: Dictionary,
+    sides: Vec<AirSide>,
     regions: Vec<(u32, DayRuns)>,
     absent: DayRuns,
     unread: Vec<(usize, i32, String)>,
@@ -992,23 +988,22 @@ struct AirHistory {
 }
 
 impl AirHistory {
-    #[expect(clippy::too_many_arguments, reason = "one read of the history's days: the query, the side index, the view, and the regions and sides it already holds")]
-    fn read(query: &Query<'_>, index: &AirIndex, params: &AirTimelineParams, (first, last): (i32, i32), held: &[u32], mut dictionary: Dictionary, resolver: &mut dyn SideResolver, cancelled: &AtomicBool) -> io::Result<Self> {
-        let window = window(query, params, first, last, None, cancelled)?;
-        let mut regions: Vec<u32> = window.candidates().into_iter().chain(held.iter().copied()).collect::<BTreeSet<u32>>().into_iter().collect();
+    fn read(query: &Query<'_>, index: &AirIndex, params: &AirTimelineParams, resolver: &mut dyn SideResolver, cancelled: &AtomicBool) -> io::Result<Self> {
+        let window = window(query, params, params.first_hour, params.last_hour, None, cancelled)?;
+        let mut regions: Vec<u32> = window.candidates().into_iter().collect();
         regions.push(ABSENT);
         let charted = window.charted();
         let days = Days { index, holders: &query.holders, days: &window.reads, rows: &charted, params, theatres: window.theatres.as_deref() };
+        let mut dictionary = Dictionary::default();
         let Composition { mut cells, excluded, viewpoints } = days.compose(&regions, index, &mut dictionary, resolver, cancelled)?;
         let absent = cells.pop().unwrap_or_default();
         regions.pop();
         Ok(Self {
-            through: last,
+            through: params.last_hour,
             hours: window.reads.iter().map(|read| read.as_ref().map(|read| read.hour)).collect(),
             excluded,
             viewpoints,
-            links_missing: window.links_missing,
-            dictionary,
+            sides: dictionary.sides,
             regions: regions.into_iter().zip(cells).collect(),
             absent,
             unread: window.unread,
@@ -1016,37 +1011,15 @@ impl AirHistory {
         })
     }
 
-    fn join(&mut self, next: Self) {
-        debug_assert!(!self.links_missing && !next.links_missing);
-        let offset = self.hours.len();
-        let mut prior = std::mem::take(&mut self.regions).into_iter().peekable();
-        self.regions = next.regions.into_iter().map(|(region, runs)| {
-            let mut row = prior.next_if(|(id, _)| *id == region).map_or_else(|| self.absent.clone(), |(_, row)| row);
-            runs.into_iter().for_each(|run| push_days(&mut row, run));
-            (region, row)
-        }).collect();
-        debug_assert!(prior.next().is_none());
-        next.absent.into_iter().for_each(|run| push_days(&mut self.absent, run));
-        self.hours.extend(next.hours);
-        self.excluded.extend(next.excluded);
-        self.viewpoints.extend(next.viewpoints);
-        self.unread.extend(next.unread.into_iter().map(|(at, hour, error)| (at + offset, hour, error)));
-        self.truncated.extend(next.truncated.into_iter().map(|(at, hour, error)| (at + offset, hour, error)));
-        self.dictionary = next.dictionary;
-        self.through = next.through;
-    }
-
     fn retained_bytes(&self) -> usize {
         let notices = |values: &Vec<(usize, i32, String)>| {
             vec_bytes(values) + values.iter().map(|(_, _, text)| text.capacity()).sum::<usize>()
         };
-        let sides = &self.dictionary.sides;
         size_of::<Self>() + 2 * size_of::<usize>()
             + vec_bytes(&self.hours) + vec_bytes(&self.excluded) + vec_bytes(&self.viewpoints)
             + vec_bytes(&self.regions) + self.regions.iter().map(|(_, runs)| runs_bytes(runs)).sum::<usize>()
             + runs_bytes(&self.absent) + notices(&self.unread) + notices(&self.truncated)
-            + 2 * self.dictionary.at.capacity() * (size_of::<((usize, u32, i32), u32)>() + 1)
-            + vec_bytes(sides) + sides.iter().map(side_bytes).sum::<usize>()
+            + vec_bytes(&self.sides) + self.sides.iter().map(side_bytes).sum::<usize>()
     }
 }
 
@@ -1109,16 +1082,13 @@ impl RetainedHistory {
 }
 
 impl HeldHistories {
-    fn get(&mut self, branch: u64, key: &str, last: i32, extend: bool, generation: &ContentGeneration) -> Option<Arc<AirHistory>> {
-        let at = self.entries.iter().position(|entry| entry.branch == branch && entry.key == key)?;
+    fn get(&mut self, branch: u64, key: &str, last: i32, generation: &ContentGeneration) -> Option<Arc<AirHistory>> {
+        let at = self.entries.iter().position(|entry| entry.branch == branch && entry.key == key && entry.history.through == last)?;
         let RetainedHistory { history, generation: built, .. } = &self.entries[at];
         match (built.as_ref(), generation.as_ref()) {
             (None, None) => {}
             (Some(built), Some(generation)) if Weak::ptr_eq(built, &Arc::downgrade(generation)) => {}
             _ => return None,
-        }
-        if history.through != last && (!extend || history.links_missing || history.through > last || (history.through + 1).rem_euclid(DAY) != 0) {
-            return None;
         }
         let found = Arc::clone(history);
         let entry = self.entries.remove(at).expect("retained history");
@@ -1153,25 +1123,10 @@ fn history(source: &Source, query: &Query<'_>, index: &AirIndex, params: &AirTim
     let key = format!("{}|{:?}|{:?}|{:?}|{:?}|{:?}|{content:?}", first.div_euclid(DAY), params.mode, params.viewpoint, params.viewpoint_country, params.sides, params.theatres);
     let state = source.state::<HeldHistories>();
     let branch = query.timeline.id;
-    let extend = params.theatres.as_ref().is_none_or(Vec::is_empty);
-    let held = if cacheable() { state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(branch, &key, last, extend, &generation) } else { None };
-    let fresh = |resolver: &mut dyn SideResolver| AirHistory::read(query, index, params, (first, last), &[], Dictionary::default(), resolver, cancelled);
-    let history = match held {
-        Some(held) if held.through == last => return Ok(held),
-        Some(held) => {
-            let regions: Vec<u32> = held.regions.iter().map(|(region, _)| *region).collect();
-            let next = AirHistory::read(query, index, params, (held.through + 1, last), &regions, held.dictionary.clone(), &mut resolver, cancelled)?;
-            if next.links_missing {
-                fresh(&mut resolver)?
-            } else {
-                let mut held = (*held).clone();
-                held.join(next);
-                held
-            }
-        }
-        None => fresh(&mut resolver)?,
-    };
-    let history = Arc::new(history);
+    if cacheable() && let Some(held) = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(branch, &key, last, &generation) {
+        return Ok(held);
+    }
+    let history = Arc::new(AirHistory::read(query, index, params, &mut resolver, cancelled)?);
     if cacheable() {
         let entry = RetainedHistory::new(branch, key, Arc::clone(&history), &generation);
         state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keep(entry);
@@ -1249,7 +1204,7 @@ fn timeline(source: &Source, params: &AirTimelineParams, load: &LoadContext, cur
         shown.push(ABSENT);
         let cells = history.regions.iter().map(|(_, cells)| cells.clone()).chain([history.absent.clone()]).collect();
         let composition = Composition { cells, excluded: history.excluded.clone(), viewpoints: history.viewpoints.clone() };
-        let cells = finish(composition, &history.hours, &history.dictionary.sides, params.mode.unwrap_or_default());
+        let cells = finish(composition, &history.hours, &history.sides, params.mode.unwrap_or_default());
         (shown, cells, history.hours.clone())
     } else {
         let shown_window = window(&query, params, view_first, view_last, current, cancelled)?;
