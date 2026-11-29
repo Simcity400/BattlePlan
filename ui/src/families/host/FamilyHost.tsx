@@ -84,6 +84,7 @@ import { computeScrollGeometry, physicalToLogicalTop, scrollRangeIntoView, type 
 import { reportFamilyShownHour } from './shownHour.ts';
 import {
   attachAuditWatch,
+  DedicatedSurfaceContext,
   mountFamilyCanvas,
   useFamilyAnnouncer,
   useFamilyAudit,
@@ -355,6 +356,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
 }: FamilyHostComponentProps<TModel, TOptions, TBinding, TSettings>) {
   const prepared = useContext(PreparingPage);
   const sharedHost = useContext(SharedSurfaceContext);
+  const dedicatedSurface = useContext(DedicatedSurfaceContext);
   const spatialLanes = useContext(SpatialLaneContext);
   const preferredLane = spatialLanes?.get(widget.id);
   const exportSurface = useExportSurface();
@@ -531,6 +533,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
   const sharedRead = useCallback(() => Boolean(sharedHost?.laneAvailable(activeLane)), [sharedHost, activeLane]);
   const sharedEnabled = useSyncExternalStore(sharedSubscribe, sharedRead, sharedRead);
   const useShared = !prepared && !exportSurface.active && sharedEnabled;
+  const useDedicated = !prepared && !exportSurface.active && dedicatedSurface;
 
   useEffect(() => {
     if (!exportSurface.active || !exportSurface.reportWidget || !active || prepared || enabled) return undefined;
@@ -1195,7 +1198,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
     lastViewportReportRef.current = '';
 
     const mountAdapter = latestRef.current.adapter;
-    const mounted = mountFamilyCanvas(node, pipeline, pipe, mountAdapter.family, 'fh-canvas', 'fh-extent', useShared);
+    const mounted = mountFamilyCanvas(node, pipeline, pipe, mountAdapter.family, 'fh-canvas', 'fh-extent', useShared, useDedicated);
     if ((mountAdapter.scroll ?? 'none') === 'none') {
       mounted.extent.style.width = '100%';
       mounted.extent.style.height = '100%';
@@ -1693,7 +1696,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
       reportFamilyShownHour(reportShownRef.current, false, null);
       exportReportRef.current?.(`${widget.id}:${instanceId}`, null);
     };
-  }, [pipeline, pipe, instanceId, widget.id, tooltips, scrollMode, pointerMode, gestureContext, dispatch, gateNow, publishHoverHour, reportWindow, runtime.clock, mirrorElement, sharedHost, useShared]);
+  }, [pipeline, pipe, instanceId, widget.id, tooltips, scrollMode, pointerMode, gestureContext, dispatch, gateNow, publishHoverHour, reportWindow, runtime.clock, mirrorElement, sharedHost, useShared, useDedicated]);
 
   useLayoutEffect(() => {
     const node = bodyRef.current;

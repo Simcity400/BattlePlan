@@ -433,3 +433,13 @@ test('the shared flow tooltip keeps its recorded value until the next reading in
     } finally { cdp.close(); }
   });
 });
+
+test('a time chart in a detail window moves between recorded hours on the solid backdrop', async () => {
+  await withNativePage('detail-window-line-motion', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const result = await page.evaluate<{ installed: boolean; inDetail: boolean; presented: string | null; shared: boolean; moving: number }>('window.checkDetailWindowLineMotion()');
+      assert.deepEqual({ ...result, moving: result.moving > 1 }, { installed: true, inDetail: true, presented: '1', shared: false, moving: true });
+    } finally { cdp.close(); }
+  });
+});

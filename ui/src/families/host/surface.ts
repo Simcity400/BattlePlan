@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { WidgetRuntime } from '../../dashboard/definitions';
 import { canonical } from '../../dashboard/follow/canonical.ts';
 import { restartPipeline, type Pipeline } from '../../dashboard/follow/pipeline.ts';
@@ -241,6 +241,8 @@ export interface MountedFamilyCanvas {
   readonly unmount: () => void;
 }
 
+export const DedicatedSurfaceContext = createContext(false);
+
 const NOOP_SURFACE: ReturnType<typeof bitmapSurface> = {
   install() {},
   clear() {},
@@ -254,10 +256,11 @@ export function mountFamilyCanvas(
   canvasClassName: string,
   extentClassName: string,
   useSharedSurface = false,
+  dedicated = false,
 ): MountedFamilyCanvas {
   const extent = document.createElement('div');
-  const transparentFallback = !useSharedSurface && isImageBackdropActive();
-  const holdKey = useSharedSurface ? `${surfaceKind}:shared` : transparentFallback ? `${surfaceKind}:glass` : surfaceKind;
+  const workerFirst = !useSharedSurface && (dedicated || isImageBackdropActive());
+  const holdKey = useSharedSurface ? `${surfaceKind}:shared` : workerFirst ? `${surfaceKind}:worker` : surfaceKind;
   const drawn = pipeline.held(pipe, holdKey, () => {
     const canvas = document.createElement('canvas');
     canvas.className = canvasClassName;
@@ -273,7 +276,7 @@ export function mountFamilyCanvas(
       canvas.dataset.workerPresented = 'shared';
       return { canvas, surface: NOOP_SURFACE, workerPresented: true };
     }
-    if (transparentFallback && typeof canvas.transferControlToOffscreen === 'function') {
+    if (workerFirst && typeof canvas.transferControlToOffscreen === 'function') {
       try {
         const offscreen = canvas.transferControlToOffscreen();
         canvas.dataset.workerPresented = '1';
