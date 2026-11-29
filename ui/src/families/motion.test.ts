@@ -4495,6 +4495,10 @@ describe('bounded line playback', () => {
       assert.equal(frame.lines[0]?.tipY ?? null, null);
       assert.equal(frame.lines[1]?.tipY, layout(first).toY(90));
     }
+    const capped = (hour: number, fill: readonly Run[] | null) => chart(hour, fill, 1200);
+    const cap = [{ firstHour: 50, lastHour: 99, value: 50 }];
+    assert.ok(playbackLineFrame(capped(1300, null), capped(1301, null), layout(capped(1300, null)), .5, null, 3));
+    assert.equal(playbackLineFrame(capped(1300, cap), capped(1301, cap), layout(capped(1300, cap)), .5, null, 3), null);
     const shown = chart(100, [{ firstHour: 85, lastHour: 100, value: 50 }]);
     assert.equal(playbackLineFrame(shown, chart(101, [{ firstHour: 85, lastHour: 101, value: 50 }]), layout(shown), .5), null);
   });
