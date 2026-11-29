@@ -45,7 +45,7 @@ import {
   type HoverAsk,
   stabilizeCanvasDimension,
 } from '../broker.ts';
-import { identitySnapshots } from './identitySnapshots.ts';
+import { identitySnapshots, type IdentitySnapshots } from './identitySnapshots.ts';
 import { allReady, familyBodyStatus, inputOf, type PlanInput } from './planInputs.ts';
 import { displayedHoverKeys, type DrawnKeys } from './installed.ts';
 import { holdDayTiles } from '../heat/dayTiles.ts';
@@ -55,11 +55,9 @@ import { overlapsHourRanges } from '../holders.ts';
 import { identityBrokerFor } from '../identity/broker.ts';
 import { createBrokerIdentityProvider, parseEntityKey } from '../identity/provider.ts';
 import {
-  useIdentities,
   useIdentityScope,
   useSlotIndex,
   type IdentityAsk,
-  type IdentitySnapshot,
 } from '../identity/react.ts';
 import type {
   AuxProductSpec,
@@ -215,7 +213,7 @@ export interface UseFamilyPlanResult<TAux, TExtra> {
   readonly pin: number | null;
   readonly offset: number;
   readonly loadingLabel: string;
-  readonly identitySnapshot: IdentitySnapshot | null;
+  readonly identity: IdentitySnapshots;
   readonly identityProvider: IdentityProvider | undefined;
   readonly onIdentityDemands: (demands: readonly (readonly [EntityKind, string, number])[]) => void;
   readonly measureViewport: (width: number, height?: number) => void;
@@ -427,24 +425,41 @@ export function useFamilyPlan<TAux = unknown, TExtra = undefined>(
     [isMulti, policy, groups.data],
   );
 
-  const [laneDemands, setLaneDemands] = useState<readonly IdentityAsk[]>([]);
-  const laneDemandsSigRef = useRef('');
+  const broker = identityBrokerFor(runtime.client);
+  const laneDemands = useMemo<{ sig: string; asks: readonly IdentityAsk[]; publish: (() => void) | null }>(
+    () => ({ sig: '', asks: [], publish: null }), [broker, identityScope],
+  );
   const onIdentityDemands = useCallback((demands: readonly (readonly [EntityKind, string, number])[]) => {
     const sig = demands.map(([k, key, h]) => `${k}\u0000${key}\u0000${h}`).join('\u0001');
-    if (sig === laneDemandsSigRef.current) return;
-    laneDemandsSigRef.current = sig;
-    setLaneDemands(demands.map(([k, key, h]) => ({ key: parseEntityKey(k, key), hour: h })));
-  }, []);
+    if (sig === laneDemands.sig) return;
+    laneDemands.sig = sig;
+    laneDemands.asks = demands.map(([k, key, h]) => ({ key: parseEntityKey(k, key), hour: h }));
+    laneDemands.publish?.();
+  }, [laneDemands]);
 
-  const wantsIdentity = laneDemands.length > 0;
-  useIdentities(runtime.client, track?.source, wantsIdentity ? identityScope : null, laneDemands, {
-    active: active && wantsIdentity,
-    needFlags: true,
-    flagSize: 'panel',
-    branchBounds,
-  });
+  useLayoutEffect(() => {
+    if (!active || !identityScope) return;
+    const owner = {};
+    let pending = false;
+    const publish = () => {
+      if (pending) return;
+      pending = true;
+      queueMicrotask(() => {
+        pending = false;
+        if (laneDemands.publish !== publish) return;
+        const { asks } = laneDemands;
+        broker.setDemand(owner, identityScope, asks.length ? { asks, needFlags: true, flagSize: 'panel' } : null, track?.source, branchBounds);
+      });
+    };
+    laneDemands.publish = publish;
+    publish();
+    return () => {
+      laneDemands.publish = null;
+      broker.setDemand(owner, identityScope, null);
+    };
+  }, [active, broker, identityScope, track?.source, branchBounds, laneDemands]);
+
   const [providerOwner] = useState(() => ({}));
-  const broker = identityBrokerFor(runtime.client);
   const identityProvider = useMemo<IdentityProvider | undefined>(() => {
     if (!identityScope) return undefined;
     return createBrokerIdentityProvider(broker, identityScope, providerOwner, {
@@ -457,11 +472,10 @@ export function useFamilyPlan<TAux = unknown, TExtra = undefined>(
     if (identityScope) broker.setDemand(providerOwner, identityScope, null);
   }, [broker, identityScope, providerOwner]);
 
-  const snapshots = useMemo(
+  const identity = useMemo(
     () => identitySnapshots(broker, identityScope, track?.source, branchBounds),
     [broker, identityScope, track?.source, branchBounds],
   );
-  const identitySnapshot = useSyncExternalStore(snapshots.subscribe, snapshots.read, snapshots.read);
 
   const selectedSlots = useMemo(() => {
     if (!isFilter && !isMulti) return undefined;
@@ -1325,7 +1339,7 @@ export function useFamilyPlan<TAux = unknown, TExtra = undefined>(
     pin,
     offset: track?.axisOffset ?? 0,
     loadingLabel,
-    identitySnapshot,
+    identity,
     identityProvider,
     onIdentityDemands,
     measureViewport,

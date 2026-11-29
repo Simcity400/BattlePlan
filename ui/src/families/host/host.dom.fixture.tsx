@@ -5,6 +5,7 @@ import { APPEARANCE_EVENT } from '../../shell/appearance/events.ts';
 import { tooltipStore } from '../../charts/tooltip.ts';
 import TooltipLayer from '../../charts/TooltipLayer.tsx';
 import type { DashboardClient, DashboardSource } from '../../dashboard/client';
+import { contentRevision } from '../../dashboard/contentRevision.ts';
 import type { WidgetRuntime } from '../../dashboard/definitions';
 import { pipelineFor, type LaneWorker, type PipelineHost } from '../../dashboard/follow/pipeline.ts';
 import { FollowedWidgetKey } from '../../dashboard/follow/store.ts';
@@ -33,7 +34,10 @@ import { formatDateHover } from '../valueFormat.ts';
 import FamilyHost, { type PointsNavigateRequest } from './FamilyHost.tsx';
 import DeclaredFamilyWidget, { type DeclaredFamilyWidgetProps } from './DeclaredFamilyWidget.tsx';
 import type { FamilyPlanContext, SourcePlan } from '../contract.ts';
-import type { IdentitySnapshot } from '../identity/types.ts';
+import { identityBrokerFor } from '../identity/broker.ts';
+import { useIdentityAtHead, useIdentityScope } from '../identity/react.ts';
+import { battleKey, type IdentitySnapshot } from '../identity/types.ts';
+import type { CountryFlagSize } from '../../generated/dashboard';
 import type { FamilyStaticSources } from './adapter.ts';
 import type { TiledLine } from '../../dashboard/tiles/view.ts';
 import type { PagedRows } from '../table/rowSource.ts';
@@ -42,6 +46,7 @@ import '../../styles.css';
 
 type FollowAnswer = { id: number; hour: number; body: Uint8Array };
 const routesBySub = new Map<number, number>();
+const battleNameSources = new Set<string>();
 
 function followMessage(route: number, hour: number, seek: number, answers: FollowAnswer[], reset = false) {
   const out = new Uint8Array(24 + answers.reduce((sum, a) => sum + 16 + a.body.length, 0));
@@ -95,6 +100,17 @@ const client = {
       return { data: { available: true, route } };
     }
     if (request.product === 'span-history') return { sourceId: request.sourceId, revision: request.revision, product: request.product, data: { through: request.params.hour } };
+    if (request.product === 'country-flags') {
+      const { size } = request.params as unknown as { size: CountryFlagSize };
+      return { sourceId: request.sourceId, revision: request.revision, product: request.product,
+        data: { size, flags: [{ flag: 0, asset: 'flag.tga', key: 'flag', width: 41, height: 26, png: 'flag://test-identity' }], unavailable: [], warnings: [] } };
+    }
+    if (request.product === 'battle-names') {
+      const { battles } = request.params as unknown as { battles: string[] };
+      if (battles.includes('test-battle')) battleNameSources.add(request.sourceId);
+      return { sourceId: request.sourceId, revision: request.revision, product: request.product,
+        data: { titles: Object.fromEntries(battles.map(id => [id, { name: 'Recorded battle', missing: null }])), warnings: [] } };
+    }
     return { data: { available: true } };
   },
 } as unknown as DashboardClient;
@@ -107,6 +123,7 @@ let mirrorMetaOverride: { readonly summaryText: string; readonly summaryPartial:
 let reportGenericDiagnostics: ((lines: string[]) => void) | undefined;
 let genericHeader: HTMLDivElement | null = null;
 let dropNextPopulatedMirror = false;
+let identityDemandsPipe: number | null = null;
 const hoverReports: Array<readonly [number | null, readonly string[] | undefined]> = [];
 let holdHitsForPipe: number | null = null;
 const heldHits: Array<{ readonly key: string | null; readonly deliver: () => void }> = [];
@@ -156,6 +173,7 @@ function createLane(): LaneWorker {
           const painted = paint(input, state, content);
           if (painted.mode !== undefined && painted.mode !== 'picture') return painted;
           const fields: Record<string, PaintedField> = { ...(painted.fields as Record<string, PaintedField>), accessibleDescription: { value: 'Four countries ranked by factories', content: 'description' },
+            ...(input.widget === identityDemandsPipe ? { identityDemands: { value: [['battle', 'test-battle', 300]], content: 'test-battle' } } : {}),
             ...(hoverRanking ? { drawnKeys: { value: { main: hoverRanking }, content: hoverRanking.join(',') } } : {}),
             ...(mirrorMetaOverride ? {
               meta: {
@@ -370,6 +388,8 @@ function readVisibleTooltip() {
 
 let root: Root | null = null;
 let genericCommits = 0;
+let spanCommits = 0;
+let subjectCommits = 0;
 let genericActivated: InstalledAction[] = [];
 let genericViewports: number[] = [];
 const installCalls = new Map<number, number>();
@@ -384,6 +404,7 @@ let bindCount = 0;
 let boundIds: number[] = [];
 let staticCommits = 0;
 const lastViewWindow = new Map<number, unknown>();
+const suppliedIdentity = new Map<number, IdentitySnapshot>();
 let staticSupplies: { readonly id: number; readonly statics: boolean; readonly tiledHead?: string; readonly hoverHour?: number; readonly paged?: unknown; readonly art?: unknown }[] = [];
 let lastBoundModel: unknown = null;
 let activated: string[] = [];
@@ -424,6 +445,7 @@ pipeline.bind = ((...args: Parameters<typeof pipeline.bind>) => {
 
 const origSupply = pipeline.supply.bind(pipeline);
 pipeline.supply = ((...args: Parameters<typeof pipeline.supply>) => {
+  if (args[1].identity) suppliedIdentity.set(args[0], args[1].identity as IdentitySnapshot);
   const statics = args[1].statics as { tiledBySource?: { main?: { GER?: { head?: string } } }; hovers?: { hover?: { hour?: number } }; pagedRows?: { log?: { mark?: unknown } }; artResolutions?: { mark?: unknown } } | null | undefined;
   const tiledHead = statics?.tiledBySource?.main?.GER?.head, hoverHour = statics?.hovers?.hover?.hour, paged = statics?.pagedRows?.log?.mark, art = statics?.artResolutions?.mark;
   const viewWindow = (args[1].statics as { window?: unknown } | null | undefined)?.window;
@@ -510,6 +532,15 @@ const RUNTIME_BY_SOURCE = new Map<DashboardSource, WidgetRuntime>([
   [sourceA, makeRuntime(sourceA)],
   [sourceB, makeRuntime(sourceB)],
 ]);
+const HEADER_BATTLE = [battleKey('header-battle')];
+
+function IdentitySubject({ runtime }: { readonly runtime: WidgetRuntime }) {
+  const track = runtime.tracks[0]!;
+  const scope = useIdentityScope(runtime.client, track.source, track.branch.id);
+  const { results } = useIdentityAtHead(runtime.client, track.source, scope, runtime.clock, HEADER_BATTLE, hour => hour, { branchBounds: BOUNDS });
+  const answer = results[0];
+  return <span data-identity-subject>{answer?.kind === 'known' && answer.name.kind === 'known' ? answer.name.value : 'Loading'}</span>;
+}
 function makeIdentity(sourceId: string): IdentitySnapshot {
   return {
     scope: { sourceId, revision: 'r1', branchId: '1', content: 1 },
@@ -571,7 +602,28 @@ const SPAN_DECLARATION = {
         buildSpanParams: (params, span) => ({ ...params, hour: span.lastHour }),
         dynamicKeys: ['hour'],
       },
-    }],
+    }, ...makeSubs(ctx.track.source).map((sub): SourcePlan['entries'][number] => ({
+      name: sub.name,
+      source: sub.source,
+      branch: sub.branch,
+      offset: sub.offset,
+      read: {
+        shape: 'point',
+        channel: 'followed',
+        coverage: { mode: 'keyed', keys: OPTIONS.candidates },
+        product: 'series-state',
+        followQuery: {
+          product: 'series-state',
+          coverage: 'row',
+          params: {
+            branchId: sub.branch,
+            family: SCOREBOARD_FIXTURE_COLUMNS.find(column => column.key === sub.name)?.family,
+            reads: OPTIONS.candidates.map(country => ({ country })),
+          },
+        },
+        params: null,
+      },
+    }))],
   }),
   projection: scoreboardProjection,
   projectionOptions: (_ctx: FamilyPlanContext, extra: { readonly extent: readonly [number, number] }) => ({ ...OPTIONS, firstHour: extra.extent[0] }),
@@ -674,7 +726,12 @@ function renderApp() {
           )}
           {currentState.spanMounted && (
             <div data-slot="span" style={{ width: '460px', height: '240px', display: 'flex', flexDirection: 'column' }}>
-              <DeclaredFamilyWidget {...({ adapter: SPAN_ADAPTER, chrome: TableChrome, declaration: SPAN_DECLARATION, widget, options: {}, runtime: rt, active: true } as unknown as DeclaredFamilyWidgetProps)} />
+              <Profiler id="span" onRender={() => { spanCommits++; }}>
+                <DeclaredFamilyWidget {...({ adapter: SPAN_ADAPTER, chrome: TableChrome, declaration: SPAN_DECLARATION, widget, options: {}, runtime: rt, active: true } as unknown as DeclaredFamilyWidgetProps)} />
+              </Profiler>
+              <Profiler id="subject" onRender={() => { subjectCommits++; }}>
+                <IdentitySubject runtime={rt} />
+              </Profiler>
             </div>
           )}
           {currentState.statics && (
@@ -1359,6 +1416,7 @@ window.hostDom = {
     };
     clock.setPlaying(false);
     clock.seek(300);
+    seek = clock.getSnapshot().seekSequence;
     currentState = { ...currentState, spanMounted: true };
     renderApp();
     let pipeS = -1;
@@ -1368,7 +1426,53 @@ window.hostDom = {
       pipeS = Number(canvas.dataset.placement);
       return pipeS > 0;
     });
+    const followed = () => subsForPipe(pipeS);
+    if (!await until(() => followed().length === 2 && followed().every(id => pipeline.status(id).status === 'followed'))) {
+      throw new Error(`Missing followed subscriptions for span: ${JSON.stringify(followed().map(id => pipeline.status(id)))}`);
+    }
+    sendHour(followed(), 300, [90n, 70n, 50n, 30n], true);
     await until(() => staticSupplies.some(item => item.id === pipeS && item.statics));
+    if (!await until(() => pipeline.view(pipeS)?.mode === 'picture')) throw new Error(`Span never installed a picture: ${pipeline.view(pipeS)?.mode}`);
+    const subjectReady = await until(() => container!.querySelector('[data-identity-subject]')?.textContent === 'Recorded battle');
+    await frames(4);
+    const beforeIdentity = spanCommits;
+    const beforeSubject = subjectCommits;
+    const source = currentState.source;
+    const scope = { sourceId: source.id, revision: source.revision, branchId: '1', content: contentRevision(client).snapshot() };
+    const broker = identityBrokerFor(client);
+    identityDemandsPipe = pipeS;
+    broker.requestFlagChoices(scope, 'panel', [{ keys: ['TST', null, null], reasons: [null, null, null] }], source);
+    const identitySupplied = await until(() => Object.values(suppliedIdentity.get(pipeS)?.drawnFlags ?? {}).some(flag => flag.url === 'flag://test-identity'));
+    const demandAnswered = await until(() => broker.resolve(scope, battleKey('test-battle'), 300).kind === 'known');
+    await frames(2);
+    const identityCommits = spanCommits - beforeIdentity;
+    const subjectUpdates = subjectCommits - beforeSubject;
+    const shown = pipeline.view(pipeS);
+    if (shown?.mode !== 'picture' || !Array.isArray(shown.fields?.identityDemands)
+      || !shown.fields.identityDemands.some(ask => ask[1] === 'test-battle')) {
+      throw new Error('The followed picture did not carry an identity demand before the switch');
+    }
+    identityDemandsPipe = null;
+    const other = source === sourceA ? sourceB : sourceA;
+    currentState = { ...currentState, source: other };
+    renderApp();
+    let otherPipe = -1;
+    await until(() => {
+      const canvas = container!.querySelector<HTMLCanvasElement>('[data-slot="span"] canvas.fh-canvas');
+      otherPipe = Number(canvas?.dataset.placement);
+      return suppliedIdentity.get(otherPipe)?.scope.sourceId === other.id;
+    });
+    await frames(4);
+    const carriedIdentityDemand = battleNameSources.has(other.id);
+    identityDemandsPipe = otherPipe;
+    if (!await until(() => subsForPipe(otherPipe).length === 2 && subsForPipe(otherPipe).every(id => pipeline.status(id).status === 'followed'))) {
+      throw new Error('Missing followed subscriptions for new recording');
+    }
+    sendHour(subsForPipe(otherPipe), clock.getSnapshot().hour, [90n, 70n, 50n, 30n], true);
+    const otherScope = { ...scope, sourceId: other.id, revision: other.revision };
+    broker.requestFlagChoices(otherScope, 'panel', [{ keys: ['TST', null, null], reasons: [null, null, null] }], other);
+    const newDemandAnswered = await until(() => broker.resolve(otherScope, battleKey('test-battle'), 300).kind === 'known');
+    identityDemandsPipe = null;
     await frames(4);
     boundIds = [];
     staticSupplies = [];
@@ -1378,15 +1482,20 @@ window.hostDom = {
     await frames(60);
     const result = {
       hoursAdvanced: clock.getSnapshot().hour - from,
-      answers: staticSupplies.filter(item => item.id === pipeS && item.statics).length,
-      binds: boundIds.filter(id => id === pipeS).length,
-      mode: `${pipeline.view(pipeS)?.mode} ${pipeline.view(pipeS)?.reason ?? ''}`,
+      identitySupplied,
+      demandAnswered,
+      identityCommits,
+      subjectReady,
+      subjectUpdates,
+      answers: staticSupplies.filter(item => item.id === otherPipe && item.statics).length,
+      binds: boundIds.filter(id => id === otherPipe).length,
+      mode: `${pipeline.view(otherPipe)?.mode} ${pipeline.view(otherPipe)?.reason ?? ''}`,
     };
     clock.setPlaying(false);
     await frames(4);
-    currentState = { ...currentState, spanMounted: false };
+    currentState = { ...currentState, source, spanMounted: false };
     renderApp();
-    return result;
+    return { ...result, carriedIdentityDemand, newDemandAnswered };
   },
 
   async testF12DualPlacementAndTypeahead() {
