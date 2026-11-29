@@ -24,8 +24,16 @@ fn rows_cover(mirrors: &Mirrors, hour: Hour) -> bool {
 struct Installed {
     revision: u64,
     hour: Option<Hour>,
+    first_verified: Option<Hour>,
     verified: Option<Hour>,
     refusal: Option<String>,
+}
+
+impl Installed {
+    fn verify(&mut self, hour: Option<Hour>) {
+        self.first_verified = self.first_verified.or(hour);
+        self.verified = hour;
+    }
 }
 
 struct VisionCopy {
@@ -478,10 +486,10 @@ impl BuildingsFed {
         if let Some(held) = &mut self.installed
             && held.revision == self.revision && held.refusal.as_ref() == Some(why)
         {
-            held.verified = verified;
+            held.verify(verified);
         } else {
             withhold(why.clone());
-            self.installed = Some(Installed { revision: self.revision, hour: None, verified, refusal: Some(why.clone()) });
+            self.installed = Some(Installed { revision: self.revision, hour: None, first_verified: verified, verified, refusal: Some(why.clone()) });
         }
     }
 
@@ -493,7 +501,8 @@ impl BuildingsFed {
         install((product, continues))?;
         if may_lag {
             self.cold_owed = false;
-            self.installed = Some(Installed { revision: self.revision, hour: Some(hour), verified: self.products.shown(), refusal: None });
+            let verified = self.products.shown();
+            self.installed = Some(Installed { revision: self.revision, hour: Some(hour), first_verified: verified, verified, refusal: None });
         }
         Ok(())
     }
@@ -744,7 +753,7 @@ impl Layer for BuildingsFed {
             if self.pending.is_none() {
                 if let Some(held) = &mut self.installed {
                     if held.revision == self.revision && held.refusal.is_none() {
-                        held.verified = self.products.shown();
+                        held.verify(self.products.shown());
                     } else {
                         self.withdraw(gpu);
                     }
@@ -811,13 +820,15 @@ impl Layer for BuildingsFed {
         if self.declared_now().columns.is_none() {
             return Some(Hour::MIN..=Hour::MAX);
         }
-        let hour = self.installed.as_ref()?.verified?;
-        if self.first_picture_uncovered.is_some_and(|uncovered| uncovered <= hour)
-            || self.first_picture_jobs.iter().any(|&pending| pending <= hour)
+        let installed = self.installed.as_ref()?;
+        let first = installed.first_verified?;
+        let mut last = installed.verified?;
+        if let Some(unresolved) = self.first_picture_jobs.iter().copied().chain(self.first_picture_uncovered).min()
+            && unresolved <= last
         {
-            return None;
+            last = unresolved.checked_sub(1)?;
         }
-        Some(hour..=hour)
+        (first <= last).then_some(first..=last)
     }
 
     fn rows_reach(&self, head: Hour, mirrors: &Mirrors) -> bool {
@@ -941,7 +952,7 @@ mod tests {
             layer.products.applied_through(10);
             let revision = layer.revision;
             answer(&mut layer, Some(10), revision);
-            layer.installed = Some(Installed { revision, hour: Some(10), verified: Some(10), refusal: None });
+            layer.installed = Some(Installed { revision, hour: Some(10), first_verified: Some(10), verified: Some(10), refusal: None });
             let (jobs, queued) = mpsc::channel();
             layer.jobs = Some(jobs);
             layer.products.applied_through(pending);
@@ -962,6 +973,52 @@ mod tests {
             layer.exchange(false).unwrap();
             assert_eq!(ready(&layer), pending == 11, "an uncovered answer cannot settle hour {pending}");
         }
+    }
+
+    #[test]
+    fn a_first_buildings_picture_can_use_an_earlier_verified_hour_of_the_same_installation() {
+        let mut layer = layer(OrdersPolicy::MayLag);
+        layer.waiting_for_first_picture.store(true, Ordering::Release);
+        let kinds = replay_recording::schema::schema().unwrap();
+        declare(&mut layer, &View::default(), &kinds);
+        let mut work = Work {
+            model: Box::new(layer.spec.fresh()),
+            mirrors: mirrors_at(10, |_| Some(10)),
+            vision: None,
+            scene: Some(([0; 32], None)),
+        };
+        layer.scene = work.scene;
+        layer.products.applied_through(10);
+        work.take(Some(layer.declared_now()), Vec::new(), None, Some((Choice::default(), Arc::new(Vision::sharing(1, [])))), None);
+        let complete = work.settle(true, true);
+        let revision = layer.revision;
+        let made = work.made(layer.epoch, revision, Some(10), 1, true, complete);
+        land(&mut layer, made);
+        layer.install_pending(|(product, _)| {
+            assert_eq!(product.hour, 10);
+            Ok(())
+        }).unwrap();
+        assert_eq!(layer.first_picture_coverage(10), Some(10..=10));
+
+        layer.products.applied_through(11);
+        work.mirrors = mirrors_at(11, |_| Some(11));
+        let covered = work.covers(Some(11));
+        assert!(covered);
+        let unchanged = work.settle(false, covered);
+        let made = work.made(layer.epoch, revision, Some(11), 1, covered, unchanged);
+        land(&mut layer, made);
+        assert!(layer.pending.is_none(), "the answer kept the same installation");
+        layer.installed.as_mut().unwrap().verify(layer.products.shown());
+        assert_eq!(layer.first_picture_coverage(10), Some(10..=11));
+
+        let (jobs, queued) = mpsc::channel();
+        layer.jobs = Some(jobs);
+        layer.send_frame(None, Vec::new(), None, None, None);
+        assert!(matches!(queued.try_recv(), Ok(Job::Frame { stamp: Some(11), .. })));
+        assert_eq!(layer.first_picture_coverage(10), Some(10..=10));
+        let uncovered = work.made(layer.epoch, revision, Some(11), 1, false, Ok(None));
+        land(&mut layer, uncovered);
+        assert_eq!(layer.first_picture_coverage(10), Some(10..=10));
     }
 
     #[test]
