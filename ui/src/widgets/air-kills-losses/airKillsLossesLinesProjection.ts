@@ -207,6 +207,7 @@ export const airKillsLossesLinesProjection: TimeChartProjection<AirKillsLossesLi
   kind: 'air-kills-losses',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Air kills & losses',
   project(readView: BoundedReadView, options: AirKillsLossesLinesOptions) {

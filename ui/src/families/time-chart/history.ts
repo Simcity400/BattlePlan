@@ -2,6 +2,7 @@ import type { ChartBucket } from '../../charts/chartSummary.ts';
 import type { Run } from '../../charts/series.ts';
 import type { BoundedSeries, BoundedSlice } from '../plan.ts';
 import { timeChartCacheState } from './cacheControl.ts';
+import type { TimeChartSeriesModel } from './model.ts';
 
 export interface LineWindow {
   readonly from: number;
@@ -9,6 +10,16 @@ export interface LineWindow {
 }
 
 type Sample = readonly [hour: number, value: number];
+
+export function headOf(series: TimeChartSeriesModel, until: number): Sample | null {
+  const hour = series.headHour ?? until;
+  return Number.isFinite(hour) && hour <= until && series.headValue != null && Number.isFinite(series.headValue)
+    ? [hour, series.headValue] : null;
+}
+
+export function boundedLine(series: TimeChartSeriesModel, bounded: BoundedSeries, until: number) {
+  return boundedLineGeometry(bounded, series.valueScale ?? 1, headOf(series, until), series.step === true);
+}
 
 export interface WitnessedItem {
   readonly firstHour: number;
@@ -222,6 +233,17 @@ export function lineEvidence(bounded: BoundedSeries, scale: number, head: Sample
   return [...closed.items, ...openEvidence(bounded, scale, coveredHead(bounded.missing, head), closed)];
 }
 
+export function boundedLineEvidence(bounded: BoundedSeries, scale: number, head: Sample | null) {
+  const closed = closedEvidence(bounded, scale);
+  const shownHead = coveredHead(bounded.missing, head);
+  return {
+    closed: closed.items,
+    length: closed.items.length,
+    open: openEvidence(bounded, scale, shownHead, closed),
+    head: shownHead,
+  };
+}
+
 interface Drawing {
   readonly paths: Sample[][];
   activePath: number;
@@ -230,6 +252,14 @@ interface Drawing {
 function addVertex(path: Sample[], hour: number, value: number): void {
   const previous = path.at(-1);
   if (!previous || previous[0] !== hour || previous[1] !== value) path.push([hour, value]);
+}
+
+export function visitItemVertices<T>(
+  item: WitnessedItem, step: boolean, lastValue: number | undefined, target: T, visit: (target: T, hour: number, value: number) => void,
+): void {
+  if (item.joined && step) visit(target, item.firstHour, lastValue!);
+  visit(target, item.firstHour, item.value);
+  visit(target, step ? item.stepThrough ?? item.lastHour : item.lastHour, item.value);
 }
 
 function drawItem(drawing: Drawing, item: WitnessedItem, step: boolean): void {
@@ -242,9 +272,7 @@ function drawItem(drawing: Drawing, item: WitnessedItem, step: boolean): void {
     drawing.paths.push([]);
   }
   const path = drawing.paths[drawing.activePath]!;
-  if (item.joined && step) addVertex(path, item.firstHour, path.at(-1)![1]);
-  addVertex(path, item.firstHour, item.value);
-  addVertex(path, step ? item.stepThrough ?? item.lastHour : item.lastHour, item.value);
+  visitItemVertices(item, step, path.at(-1)?.[1], path, addVertex);
 }
 
 interface LineEvidenceCache extends SourceEvidence {
@@ -280,7 +308,7 @@ interface ClosedDrawing extends Drawing {
 
 const drawings = new WeakMap<object, Map<boolean, ClosedDrawing>>();
 
-function lineEnd(head: Sample | null, last: WitnessedItem | undefined, step: boolean): Sample | null {
+export function lineEnd(head: Sample | null, last: WitnessedItem | undefined, step: boolean): Sample | null {
   return head ?? (last ? [step ? last.stepThrough ?? last.lastHour : last.lastHour, last.value] : null);
 }
 

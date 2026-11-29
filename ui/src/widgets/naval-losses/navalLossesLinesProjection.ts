@@ -165,6 +165,7 @@ export const navalLossesLinesProjection: TimeChartProjection<NavalLossesLinesOpt
   kind: 'naval-losses',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Naval losses',
   project(readView: BoundedReadView, options: NavalLossesLinesOptions) {

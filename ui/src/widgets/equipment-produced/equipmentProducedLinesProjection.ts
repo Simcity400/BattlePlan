@@ -160,6 +160,7 @@ export const equipmentProducedLinesProjection: TimeChartProjection<EquipmentProd
   kind: 'equipment-produced',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Equipment produced',
   project(readView: BoundedReadView, options: EquipmentProducedLinesOptions) {

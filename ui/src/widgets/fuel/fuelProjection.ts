@@ -51,6 +51,7 @@ export const fuelProjection: TimeChartProjection<FuelOptions> = registerFamilyPr
   kind: 'fuel',
   family: 'time-chart',
   variant: 'rate-with-ceiling',
+  playback: options => !options.area,
   joinMode: 'join',
   measureTitle: 'Fuel',
   project(readView: BoundedReadView, options: FuelOptions) {

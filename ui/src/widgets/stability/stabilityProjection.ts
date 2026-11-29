@@ -140,6 +140,7 @@ export const stabilityProjection: TimeChartProjection<StabilityOptions> = regist
   kind: 'stability',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Stability & War support',
   project(readView: BoundedReadView, options: StabilityOptions) {

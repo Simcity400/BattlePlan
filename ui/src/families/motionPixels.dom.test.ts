@@ -16,6 +16,21 @@ async function motionBrowser(url: string) {
   }
 }
 
+test('bounded line playback reveals only proven geometry and matches cold pixels at each device scale', async () => {
+  await withNativePage('bounded-line-pixels', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{
+      mode: string; dpr: number; first: number; moving: number; paused: number; last: number; backward: number;
+      dot: boolean; joined: boolean; flat: boolean;
+    }[]>('window.checkLinePlaybackPixels()');
+    for (const result of results) {
+      const { mode, dpr, first, moving, paused, last, backward, dot, joined, flat } = result;
+      assert.ok(moving > 0, JSON.stringify(result));
+      assert.deepEqual([first, paused, last, backward], [0, 0, 0, 0], `${mode} at DPR ${dpr}`);
+      assert.deepEqual([dot, joined, flat], [true, mode === 'join', mode === 'step' || mode === 'hold'], JSON.stringify(result));
+    }
+  });
+});
+
 test('flow playback matches recorded endpoints, unchanged hours, pause and backward steps at each device scale', async () => {
   await withNativePage('flow-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     const results = await page.evaluate<{ dpr: number; moving: number; paused: number; exactFirst: number; unchanged: number; exactUnchanged: number; exactLast: number; backward: number; interpolated: boolean }[]>('window.checkFlowPixels()');
@@ -223,6 +238,19 @@ test('Production lines fractional frames leave React and install layout idle and
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
       assert.deepEqual(await page.evaluate('window.checkHostedTableMotion()'), {
         commits: 0, installReads: 0, held: true, behind: 100, closed: true, replaced: true,
+      });
+    } finally { cdp.close(); }
+  });
+});
+
+test('a stationary line-chart pointer follows the moving time axis and reads the recorded value', async () => {
+  await withNativePage('bounded-line-host-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedLineHover()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkHostedLineHover()'), {
+        moved: true, reading: '50', key: 'plot:100', through: 100, nextShown: false,
       });
     } finally { cdp.close(); }
   });

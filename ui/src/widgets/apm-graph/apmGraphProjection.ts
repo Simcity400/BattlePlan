@@ -325,6 +325,7 @@ export const apmGraphProjection: TimeChartProjection<ApmGraphOptions> = register
   kind: 'apm-graph',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'join',
   measureTitle: 'eAPM',
   project(readView: BoundedReadView, options: ApmGraphOptions): TimeChartModel {

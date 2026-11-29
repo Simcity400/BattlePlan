@@ -234,6 +234,7 @@ export const fuelBranchesTimeProjection: TimeChartProjection<FuelBranchesTimeOpt
   kind: 'fuel-branches',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Fuel received',
   nextChange(readView, options) {

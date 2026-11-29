@@ -234,6 +234,7 @@ export const occupationMixProjection: TimeChartProjection<OccupationMixOptions> 
   kind: 'occupation-trend',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Occupation trend',
   project,

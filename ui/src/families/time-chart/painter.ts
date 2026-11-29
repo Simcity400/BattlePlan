@@ -24,12 +24,13 @@ import { parseColor, rgbaRgb } from '../../shell/appearance/color.ts';
 import { resolveCachedArt, toArtSlotState } from '../art/adapters.ts';
 import type { LaneArtCache } from '../art/laneCache.ts';
 import { collectArtUrls, type ArtUrlInput } from '../art/provider.ts';
-import type { BoundedSeries, FamilyTheme } from '../contract.ts';
+import type { FamilyTheme } from '../contract.ts';
 import { formatDateOnly } from '../valueFormat.ts';
 import { parseChartInspect, sampleSeriesValueAt } from './hitTest.ts';
-import { boundedLineGeometry } from './history.ts';
+import { boundedLine } from './history.ts';
 import { formatChartAxisValue, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartSeriesLook, type ChartStackBand, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
+import { playbackStroke, type LinePlayback } from './playback.ts';
 import { drawChartRows, parseRowsInspect } from './rows.ts';
 
 export function timeChartLegendSpec(model: TimeChartModel, artCache?: LaneArtCache, ink?: string): LegendStripSpec | null {
@@ -140,16 +141,6 @@ export function collectVisibleChartArt(model: TimeChartModel, layout: TimeChartL
 interface LinePoints {
   readonly subpaths: readonly (readonly [number, number][])[];
   readonly end: readonly [number, number] | null;
-}
-
-function headOf(series: TimeChartSeriesModel, until: number): readonly [number, number] | null {
-  const headHour = series.headHour ?? until;
-  return Number.isFinite(headHour) && headHour <= until && series.headValue != null && Number.isFinite(series.headValue)
-    ? [headHour, series.headValue] : null;
-}
-
-function boundedLine(series: TimeChartSeriesModel, bounded: BoundedSeries, until: number) {
-  return boundedLineGeometry(bounded, series.valueScale ?? 1, headOf(series, until), series.step === true);
 }
 
 export function buildLineSubpaths(series: TimeChartSeriesModel, layout: TimeChartLayout, until: number): LinePoints {
@@ -668,6 +659,7 @@ function drawTimeChartBackdrop(
   hoveredSeriesId: string | null,
   legendFit: LegendFit | null | undefined,
   artCache: LaneArtCache | undefined,
+  playback?: LinePlayback,
 ): void {
   const smallFont = `${theme.fontSize.small}px ${theme.font}`;
   const labelNameFont = `500 ${theme.fontSize.body}px ${theme.font}`;
@@ -1047,7 +1039,7 @@ function drawTimeChartBackdrop(
     const clipZeroY = layout.yDomain[0] < 0 ? zeroY : layout.baseY + 4;
     const endDots: { readonly x: number; readonly y: number; readonly color: string; readonly opacity: number }[] = [];
 
-    if (!timeChartCacheState.enabled) {
+    if (!timeChartCacheState.enabled && !playback) {
       for (let idx = model.series.length - 1; idx >= 0; idx--) {
         const s = model.series[idx]!;
         const { subpaths, end } = buildLineSubpaths(s, layout, model.hour);
@@ -1202,17 +1194,22 @@ function drawTimeChartBackdrop(
         const signed = s.negRed === true && signedGlobal;
         const stretches = colourStretches(s, layout, model.hour);
 
+        const movingLine = playback?.lines[idx];
+        const nativeStroke = playback && movingLine ? playbackStroke(ctx, movingLine, playback) : null;
         if (!s.area && !stretches && !signed) {
           applyStroke(opacity, s.color, lineWidth, dash);
-          strokeLineDirect(ctx, s, layout, model.hour, directEnd);
-          if (directEnd.hasEnd && s.endLabel) {
-            endDots.push({ x: directEnd.x, y: directEnd.y, color: endDotColorOf(s), opacity });
+          if (nativeStroke) nativeStroke();
+          else if (!playback) {
+            strokeLineDirect(ctx, s, layout, model.hour, directEnd);
+            if (directEnd.hasEnd && s.endLabel) {
+              endDots.push({ x: directEnd.x, y: directEnd.y, color: endDotColorOf(s), opacity });
+            }
           }
-        } else {
-          const buf = fillLineBuffer(s, layout, model.hour, scratchBuffer);
-          const subCount = buf.subpathCount;
+        } else if (!playback || nativeStroke) {
+          const buf = playback ? null : fillLineBuffer(s, layout, model.hour, scratchBuffer);
+          const subCount = buf?.subpathCount ?? 1;
 
-          if (s.area && subCount > 0) {
+          if (s.area && buf && subCount > 0) {
             const baselineY = layout.toY(Math.max(layout.yDomain[0], 0));
             const areaRgb = parseColor(s.color);
             const topStop = areaRgb ? rgbaRgb(areaRgb, 0.26 * opacity) : '';
@@ -1268,7 +1265,7 @@ function drawTimeChartBackdrop(
           if (!stretches && !signed) {
             applyStroke(opacity, s.color, lineWidth, dash);
             for (let si = 0; si < subCount; si++) {
-              strokeBufferSubpath(ctx, buf, si, !!s.bounded);
+              strokeBufferSubpath(ctx, buf!, si, !!s.bounded);
             }
           } else {
             const above = signed ? clipZeroY : plotClipBottom;
@@ -1287,7 +1284,8 @@ function drawTimeChartBackdrop(
                 ctx.strokeStyle = stretch.color;
                 ctx.lineWidth = lineWidth;
                 if (needsDashOverride) ctx.setLineDash([...targetDash]);
-                strokeBufferSubpath(ctx, buf, si, !!s.bounded);
+                if (nativeStroke) nativeStroke();
+                else strokeBufferSubpath(ctx, buf!, si, !!s.bounded);
                 ctx.restore();
               }
               if (signed && layout.baseY + 4 > clipZeroY) {
@@ -1299,15 +1297,21 @@ function drawTimeChartBackdrop(
                 ctx.strokeStyle = tokens.shortage;
                 ctx.lineWidth = lineWidth;
                 if (needsDashOverride) ctx.setLineDash([...targetDash]);
-                strokeBufferSubpath(ctx, buf, si, !!s.bounded);
+                if (nativeStroke) nativeStroke();
+                else strokeBufferSubpath(ctx, buf!, si, !!s.bounded);
                 ctx.restore();
               }
             }
           }
 
-          if (buf.hasEnd && s.endLabel) {
+          if (buf?.hasEnd && s.endLabel) {
             endDots.push({ x: buf.endX, y: buf.endY, color: endDotColorOf(s), opacity });
           }
+        }
+
+        const recordedEnd = movingLine?.recorded.end;
+        if (s.endLabel && recordedEnd && recordedEnd[0] >= layout.xDomain[0] && recordedEnd[0] <= layout.xDomain[1]) {
+          endDots.push({ x: layout.toX(recordedEnd[0]), y: layout.toY(recordedEnd[1]), color: endDotColorOf(s), opacity });
         }
 
         if (s.missingSpans && s.missingSpans.length > 0) {
@@ -1469,6 +1473,7 @@ function drawTimeChartBackdrop(
 
 export interface DrawTimeChartOptions {
   readonly cacheBackdrop?: boolean;
+  readonly playback?: LinePlayback;
 }
 
 export function drawTimeChart(
@@ -1505,7 +1510,7 @@ export function drawTimeChart(
   let usedBackdrop = false;
   let trackedBackdrop = false;
   if (
-    options?.cacheBackdrop === true
+    options?.cacheBackdrop === true && !options.playback
     && timeChartCacheState.enabled
     && model.mode !== 'columns'
     && typeof OffscreenCanvas !== 'undefined'
@@ -1603,7 +1608,7 @@ export function drawTimeChart(
   }
   if (!usedBackdrop) {
     if (!trackedBackdrop) backdropCache.delete(contextWidgetKey(ctx));
-    drawTimeChartBackdrop(ctx, model, layout, theme, tokens, parsedInspect, hoveredSeriesId, legendFit, artCache);
+    drawTimeChartBackdrop(ctx, model, layout, theme, tokens, parsedInspect, hoveredSeriesId, legendFit, artCache, options?.playback);
   }
 
   const smallFont = `${theme.fontSize.small}px ${theme.font}`;
@@ -1688,7 +1693,7 @@ export function drawTimeChart(
       endHour: layout.xDomain[1],
       toX: layout.toX,
       axisTop: layout.axisY,
-      playhead: model.hour,
+      playhead: options?.playback?.hour ?? model.hour,
       playheadLabel: layout.dateTabText,
       hover: hoverInPlot ? hoverHour : null,
       hoverLabel: hoverInPlot ? formatDateOnly(hoverHour) : undefined,

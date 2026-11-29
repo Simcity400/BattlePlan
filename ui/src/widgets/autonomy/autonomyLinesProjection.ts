@@ -179,6 +179,7 @@ export const autonomyLinesProjection: TimeChartProjection<AutonomyLinesOptions> 
   kind: 'autonomy',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Autonomy',
   nextChange(readView, options): number {

@@ -11,12 +11,18 @@ import { MEASURE_VIEW, warContributionMeasureProjection, type MeasureOptions } f
 import type { FamilyTheme } from './contract.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { type MotionClock } from './motion.ts';
-import { createBoundedReadView } from './boundedView.ts';
+import { createBoundedReadView, createBoundedSlice } from './boundedView.ts';
 import { normalizeView } from './manifest.ts';
 import { registerFamilyProjection } from './registry.ts';
 import { barsLane, type FamilyBarsBinding } from './bars/laneView.ts';
 import type { BarsModel } from './bars/model.ts';
-import { RecordedPath2D } from './time-chart/path2d.fixture.ts';
+import { addPathCalls, pathCalls, RecordedPath2D } from './time-chart/path2d.fixture.ts';
+import type { TimeChartBinding } from './time-chart/declaration.ts';
+import { timeChartLane } from './time-chart/laneView.ts';
+import { layoutTimeChart } from './time-chart/layout.ts';
+import type { TimeChartModel } from './time-chart/model.ts';
+import { motionChart, motionLine } from './time-chart/playback.fixture.ts';
+import { appendedLineValue, playbackLineFrame } from './time-chart/playback.ts';
 import { knownValue, notRecorded } from './value.ts';
 import { defaultArtFrame, readyArt } from './art/types.ts';
 import { layoutHeatMatrix } from './heat/matrixLayout.ts';
@@ -27,6 +33,7 @@ import { IdentityIndex } from './identity/index.ts';
 import { createSnapshotIdentityProvider } from './identity/provider.ts';
 import { HEAT_MATRIX_VIEWS } from '../widgets/manifest/heat-matrix.ts';
 import { HEAT_LANES_VIEWS } from '../widgets/manifest/heat-lanes.ts';
+import { TIME_CHART_VIEWS } from '../widgets/manifest/time-chart.ts';
 import { heatLanesLane, type FamilyHeatLanesBinding } from './heat/lanesLaneView.ts';
 import { heatLanesHourX, laneSpans, type MovingHeatLanes } from './heat/lanesLayout.ts';
 import type { HeatLaneCell, HeatLanesModel, HeatLanesProjection } from './heat/lanesModel.ts';
@@ -57,6 +64,7 @@ import { tableDefaults } from './table/settings.ts';
 import type { TableModel } from './table/model.ts';
 import type { KeyedLiveSection, NavalRepairsReply, NavalRefitsReply, YardShip } from '../generated/dashboard.ts';
 import type { TimelineModel } from './timeline/model.ts';
+
 import type { CountryFlowReply, CountryGroupReply, IdeaHistoryReply, LeaderCareerReply, LeaderRole, ResearchHistoryReply, ResearchSlotsReply, SpecialProjectsReply, WarTimelineReply } from '../generated/dashboard.ts';
 import { datedIdentity } from './identity/dated.fixture.ts';
 import { FLOW_VIEWS } from '../widgets/manifest/flow.ts';
@@ -3286,6 +3294,147 @@ function timelineFixture(kind: string, hour: number, incomplete = false): Readon
     default: throw new Error(`No motion fixture for ${kind}`);
   }
 }
+
+describe('bounded line playback', () => {
+  const measure = makeRecordingCanvas().canvas.getContext('2d')!;
+  const layout = (model: TimeChartModel) => layoutTimeChart(model, 720, 270, TEST_THEME.font, label => label.length * 6);
+  const runs = [{ firstHour: 90, lastHour: 100, value: 30 }, { firstHour: 101, lastHour: 101, value: 80 }];
+
+  it('opts in the bounded line views and keeps inline histories, stacks, columns and rows at recorded hours', async () => {
+    const entries = await Promise.all(TIME_CHART_VIEWS.map(entry => entry.loadSpec()));
+    assert.deepEqual(entries.filter(entry => entry.projection.playback).map(entry => `${entry.kind}/${normalizeView(entry.view)}`).sort(), [
+      'air-force-size/lines', 'air-kills-losses/lines', 'apm-graph/default', 'army-size/lines', 'autonomy/lines',
+      'command-power/default', 'equipment-produced/lines', 'equipment-stockpile/time', 'experience/default',
+      'faction-strength/lines', 'factories/lines', 'fuel-branches/time', 'fuel/default', 'game-score/lines',
+      'naval-losses/lines', 'navy-size/lines', 'nuclear-arsenal/lines', 'occupation-trend/lines', 'occupation-trend/mix',
+      'political-power/default', 'stability/default', 'territory/lines',
+    ]);
+    for (const kind of ['command-power', 'political-power', 'fuel']) {
+      const projection = entries.find(entry => entry.kind === kind)!.projection;
+      assert.equal(projection.playback!({ tags: ['GER'], settings: { area: true }, area: true }), false);
+      assert.equal(projection.playback!({ tags: ['GER'], settings: { area: false }, area: false }), true);
+    }
+  });
+
+  for (const kind of ['factories', 'army-size', 'game-score', 'experience']) {
+    it(`${kind} produces motion from its recorded series`, async () => {
+      const { projection } = await TIME_CHART_VIEWS.find(entry => entry.kind === kind
+        && entry.view === (kind === 'experience' ? 'default' : 'lines'))!.loadSpec();
+      const experience = kind === 'experience';
+      const options = {
+        tag: 'GER', tags: ['GER'], top: null, unavailable: null, second: null, options: {},
+        decimals: 0, digits: null, endLabels: true, gaps: [], extent: [0, 150], surface: TEST_THEME.surface,
+      };
+      const readings = experience ? runs.map(run => ({ ...run, value: run.value * 32768 })) : runs;
+      const names = experience ? ['army', 'navy', 'air'] : ['main'];
+      const model = (hour: number) => {
+        const line = motionLine(readings, hour - 99, false, 'GER');
+        const panel = { states: [{ country: 'GER', hour, run: {
+          firstHour: hour, lastHour: hour, valueRaw: String(line.headValue),
+        } }] };
+        return projection.project(createBoundedReadView({
+          hour, series: new Map(names.map(name => [name, new Map([['GER', line.bounded!]])])),
+          panels: new Map(names.map(name => [name, panel])),
+        }), options) as TimeChartModel;
+      };
+      const first = model(100);
+      const next = model(101);
+      const from = layout(first);
+      const frame = playbackLineFrame(first, next, from, .5);
+      assert.equal(projection.playback?.(options), true);
+      assert.equal(frame?.hour, 100.5);
+      assert.ok(frame.lines.every(line => line?.tipY === from.toY(80)));
+    });
+  }
+
+  it('reveals only an appended join or hold and saves a step change for the recorded hour', () => {
+    assert.equal(appendedLineValue(motionLine(runs, 1), motionLine(runs), 100), 80);
+    assert.equal(appendedLineValue(motionLine(runs, 1, true), motionLine(runs, 2, true), 100), 30);
+    const open = (hour: number) => {
+      const line = motionLine(runs, 1);
+      return { ...line, headHour: hour, bounded: {
+        ...line.bounded!, runs: createBoundedSlice([], 0, { firstHour: 90, lastHour: hour, value: 30 }),
+      } };
+    };
+    assert.equal(appendedLineValue(open(100), open(101), 100), 30);
+    const bucket = (lastHour: number, lastValue: number) => ({
+      firstHour: 100, lastHour, firstValue: 30, lastValue, lastValueHour: lastHour,
+      minHour: 100, minValue: 30, maxHour: lastHour, maxValue: lastValue, firstBreak: false, hasBreak: false,
+    });
+    const coarse = (hour: number, value: number) => {
+      const line = motionLine(runs, hour - 99);
+      return { ...line, bounded: { ...line.bounded!, runs: undefined, binHours: 4, buckets: createBoundedSlice([bucket(hour, value)], 1) } };
+    };
+    assert.equal(appendedLineValue(coarse(100, 30), coarse(101, 80), 100), null);
+    const first = motionLine(runs, 1);
+    const next = motionLine(runs);
+    for (const held of [
+      motionLine([{ ...runs[0]!, value: 40 }, runs[1]!]),
+      motionLine([runs[0]!, { ...runs[1]!, breakBefore: true }]),
+      motionLine([{ ...runs[0]!, lastHour: 99 }, runs[1]!]),
+      { ...next, headValue: 70 },
+      { ...next, partialSpans: [{ firstHour: 101, lastHour: 101, reason: 'Partial' }] },
+      { ...next, missingSpans: [{ firstHour: 101, lastHour: 101, reason: 'Missing' }] },
+      { ...next, bounded: { ...next.bounded!, headValue: notRecorded('Missing') } },
+    ]) assert.equal(appendedLineValue(first, held, 100), null);
+  });
+
+  it('uses the same time transform for history, playhead and inspection with the recorded value scale', () => {
+    for (const window of [undefined, 24]) {
+      const first = motionChart(100, [motionLine(runs, 1)], window);
+      const next = { ...motionChart(101, [motionLine(runs)], window), yAxis: { format: 'number', fixed: [0, 200] } } as TimeChartModel;
+      const base = layout(first);
+      const shown = playbackLineFrame(first, next, base, .75)!;
+      assert.deepEqual(shown.layout.xDomain, [window === undefined ? 0 : 100.75 - window, 100.75]);
+      assert.equal(shown.layout.playheadX, shown.layout.toX(100.75));
+      assert.equal(shown.layout.toY(30), base.toY(30));
+      assert.equal(shown.lines[0]?.tipY, base.toY(80));
+      const binding = { family: 'time-chart', kind: first.kind, options: {}, sources: {}, scrollTop: 0, extent: first.extent, width: 720, height: 270 } satisfies TimeChartBinding;
+      const cold = timeChartLane.layout(first, binding, { width: 720, height: 270, dpr: 1 }, TEST_THEME, measure, 100, { previous: null, now: 0, speed: 1 });
+      const frame = { model: first, layout: cold, moving: shown } as never;
+      const key = timeChartLane.hit(frame, [shown.layout.toX(100.71), base.toY(30)]);
+      assert.equal(key, 'line:A@100');
+      const tip = timeChartLane.tooltip(frame, key!, false);
+      assert.match(JSON.stringify(tip), /"value":"30"/);
+      assert.equal(playbackLineFrame(first, next, base, 0), null);
+      assert.equal(playbackLineFrame(first, next, base, 1), null);
+    }
+  });
+
+  it('holds a broken tip under the moving axis and cuts when ranked membership or order changes', () => {
+    const first = motionChart(100, [motionLine(runs, 1), motionLine(runs, 1, false, 'B')]);
+    const next = motionChart(101, [motionLine([runs[0]!, { ...runs[1]!, breakBefore: true }]), motionLine(runs, 2, false, 'B')]);
+    const base = layout(first);
+    const shown = playbackLineFrame(first, next, base, .5)!;
+    assert.equal(shown.layout.xDomain[1], 100.5);
+    assert.equal(shown.lines[0]?.tipY, null);
+    assert.equal(shown.lines[1]?.tipY, base.toY(80));
+    assert.equal(playbackLineFrame(first, { ...next, series: next.series.slice(1) }, base, .5), null);
+    assert.equal(playbackLineFrame(first, { ...next, series: [...next.series].reverse() }, base, .5), null);
+    assert.equal(playbackLineFrame(first, { ...next, hour: 102 }, base, .5), null);
+  });
+
+  it('submits one native history path and one tip vertex per fractional frame at 20,000 hours', () => {
+    for (const length of [200, 20_000]) {
+      const runs = Array.from({ length: length + 2 }, (_, hour) => ({ firstHour: hour, lastHour: hour, value: 20 + hour % 60 }));
+      const first = motionChart(length, [motionLine(runs, length + 1)]);
+      const next = motionChart(length + 1, [motionLine(runs)]);
+      const base = layout(first);
+      const binding = { family: 'time-chart', kind: first.kind, options: {}, sources: {}, scrollTop: 0, extent: first.extent, width: 720, height: 270 } satisfies TimeChartBinding;
+      const surface = { width: 720, height: 270, dpr: 1 };
+      assert.equal(timeChartLane.playback?.enabled({ ...binding, reducedMotion: true }), false);
+      const frame = timeChartLane.layout(first, binding, surface, TEST_THEME, measure, length, { previous: null, now: 0, speed: 1 });
+      playbackLineFrame(first, next, base, .1);
+      const begin = [pathCalls.count, addPathCalls.count];
+      for (const fraction of [.25, .5, .75]) {
+        const moving = playbackLineFrame(first, next, base, fraction);
+        timeChartLane.paint(measure, { layout: frame, moving, surface, theme: TEST_THEME } as never);
+      }
+      assert.equal(pathCalls.count - begin[0]!, 3);
+      assert.equal(addPathCalls.count - begin[1]!, 3);
+    }
+  });
+});
 
 describe('registered timeline playback', () => {
   for (const entry of TIMELINE_VIEWS) {

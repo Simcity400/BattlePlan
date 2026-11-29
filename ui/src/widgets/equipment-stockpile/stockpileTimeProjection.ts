@@ -85,6 +85,7 @@ export const stockpileTimeProjection: TimeChartProjection<StockpileTimeOptions> 
   kind: 'equipment-stockpile',
   family: 'time-chart',
   variant: 'line',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Equipment stockpile',
   project(readView: BoundedReadView, options: StockpileTimeOptions) {

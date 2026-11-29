@@ -8,6 +8,7 @@ import { deriveTimeChartTooltip, hitTestTimeChart, parseChartInspect } from './h
 import { hoverTimeChartLayout, layoutTimeChart, type TimeChartLayout } from './layout.ts';
 import type { TimeChartModel } from './model.ts';
 import { clearTimeChartBackdrop, collectVisibleChartArt, drawTimeChart, fitTimeChartLegend } from './painter.ts';
+import { playbackLineFrame, sameTimeChartHit, type LinePlayback } from './playback.ts';
 import { rowMonthInspectKey } from './rows.ts';
 import type { LegendFit, TimeAxisTick } from '../../draw/kit.ts';
 import { timeChartCacheState } from './cacheControl.ts';
@@ -22,7 +23,7 @@ interface ChartLayout {
   readonly legend: LegendFit | null;
 }
 
-type ChartFrame = LaneFrame<TimeChartBinding, TimeChartModel, ChartLayout>;
+type ChartFrame = LaneFrame<TimeChartBinding, TimeChartModel, ChartLayout> & { readonly moving?: LinePlayback };
 
 function collectChangeHours(model: TimeChartModel, layout: TimeChartLayout): number[] {
   const minHour = layout.xDomain[0];
@@ -178,12 +179,28 @@ function shownLayout(layout: ChartLayout, inspect: string | null): TimeChartLayo
   return shown;
 }
 
-const shownOf = (frame: ChartFrame) => shownLayout(frame.layout, frame.inspect);
+function shownOf(frame: ChartFrame): TimeChartLayout | null {
+  const recorded = shownLayout(frame.layout, frame.inspect);
+  return frame.moving && recorded ? { ...frame.moving.layout, endLabels: recorded.endLabels } : recorded;
+}
 
 export const timeChartLane: LaneFamily<TimeChartBinding, TimeChartModel, ChartLayout> = {
   family: 'time-chart',
   boundary: (_model, hour) => hour + 1,
   redraw: () => Infinity,
+  playback: {
+    layoutAtReadingHour: true,
+    enabled: binding => !binding.reducedMotion && !binding.motion,
+    supports: (model, form) => form === true && model.mode === 'lines',
+    unavailable: model => model.empty?.kind === 'unavailable',
+    sameHit: sameTimeChartHit,
+    frame: (frame, next, fraction): ChartFrame | null => {
+      const { base, model } = frame.layout;
+      if (!base || model.hour !== frame.hour) return null;
+      const moving = playbackLineFrame(model, next, base, fraction, frame.binding.zoom?.x);
+      return moving ? { ...frame, moving } : null;
+    },
+  },
   status: () => 'scene',
   view: ['zoom'],
   layout(projected, binding, surface, theme, measure) {
@@ -195,14 +212,15 @@ export const timeChartLane: LaneFamily<TimeChartBinding, TimeChartModel, ChartLa
     const legend = base ? fitTimeChartLegend(model, base, theme, measureText) : null;
     return { model, base, width: surface.width, height: surface.height, font, measure: measureText, legend };
   },
-  paint(ctx, frame) {
+  paint(ctx, frame: ChartFrame) {
     const shown = shownOf(frame);
     if (!shown) {
       clearTimeChartBackdrop(ctx);
       ctx.clearRect(0, 0, frame.surface.width, frame.surface.height);
       return false;
     }
-    drawTimeChart(ctx, frame.layout.model, shown, frame.theme, frame.inspect, frame.surface.dpr > 0 ? frame.surface.dpr : 1, frame.layout.legend, frame.art, { cacheBackdrop: true });
+    drawTimeChart(ctx, frame.layout.model, shown, frame.theme, frame.inspect, frame.surface.dpr > 0 ? frame.surface.dpr : 1, frame.layout.legend, frame.art,
+      { cacheBackdrop: true, playback: frame.moving });
     return false;
   },
   hit(frame, point) {
