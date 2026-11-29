@@ -118,3 +118,7 @@
   font-size: 11px;
   color: var(--muted);
 }
+
+.efs-strip [hidden] {
+  display: none;
+}
