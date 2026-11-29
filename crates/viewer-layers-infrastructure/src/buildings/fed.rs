@@ -385,7 +385,19 @@ impl BuildingsFed {
     }
 
     pub fn installed_hour(&self) -> Option<Hour> {
-        self.installed.as_ref().filter(|held| held.covered)?.hour
+        let held = self.installed.as_ref().filter(|held| held.covered)?;
+        let drawable = self.policy.may_lag() || (self.ready_for_request() && held.revision == self.revision
+            && self.declared_now().columns.is_some() && self.refused.is_none());
+        drawable.then_some(held.hour).flatten()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn install_for_test(&mut self) -> io::Result<()> {
+        self.scene = Some(([0; 32], None));
+        self.revise();
+        self.send_frame(None, Vec::new(), None, None, self.scene);
+        self.exchange(true)?;
+        self.install_pending(|_| Ok(()))
     }
 
     pub fn set_vision(&self, choice: Choice, vision: Arc<Vision>) {
@@ -889,6 +901,11 @@ impl Layer for BuildingsFed {
 
     fn any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    #[cfg(feature = "test-support")]
+    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 }
 

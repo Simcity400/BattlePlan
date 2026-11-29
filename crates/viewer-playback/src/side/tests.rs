@@ -36,6 +36,83 @@ fn a_playing_seek_withholds_buildings_while_composition_holds_the_layers() {
 }
 
 #[test]
+fn the_first_playing_repaint_withholds_buildings_for_the_previous_recorded_country() {
+    use replay_columnar::manifest::Status;
+    use replay_columnar::state::Cell;
+    use replay_data::rows::TableId;
+    use viewer_buildings::map_buildings::{CityTerrain, Defines, MapBuildingAssets};
+    use viewer_foundation::{perspective::Country, visibility::{FogContent, Topology, test_defines}};
+    use viewer_layer_core::{playhead_host::{OrdersPolicy, views::tests::hourly_steps}, test_support::recorded::{column, frames_at, record}, vision};
+    use viewer_layers_infrastructure::buildings::{Buildings, BuildingsFed, Catalogue};
+
+    struct EmptyMap(MapBuildingAssets);
+
+    impl Catalogue for EmptyMap {
+        fn assets(&self) -> &MapBuildingAssets { &self.0 }
+        fn city(&self) -> CityTerrain<'_> { CityTerrain { width: 0, height: 0, spawn_city: &[] } }
+        fn sprawl_cutoff(&self) -> f32 { 200.0 }
+    }
+
+    let units = record("Buildings of the previous recorded country", 8, |at, store| {
+        if at == 0 {
+            for (slot, raw) in [(0, 101u32), (1, 102)] {
+                for table in [TableId::CountryLinks, TableId::Countries] {
+                    let mut rows = store.table(table.index()).unwrap();
+                    rows.insert_at(slot, u128::from(raw)).unwrap();
+                    rows.write(slot, column(table, "canonical_slot"), Cell::U32(slot + 1)).unwrap();
+                }
+            }
+            store.table(TableId::LocalPlayer.index()).unwrap().insert_at(0, 0).unwrap();
+        }
+        if at == 0 || at == 4 {
+            let country = if at == 0 { 101 } else { 102 };
+            store.table(TableId::LocalPlayer.index()).unwrap().write(0, column(TableId::LocalPlayer, "country"), Cell::U32(country)).unwrap();
+        }
+        for table in TableId::ALL {
+            store.status(table.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+        }
+    });
+    let fog = FogContent { topology: Topology { land: [1].into(), sea: [2].into(), neighbors: [(1, vec![2]), (2, vec![1])].into() }, defines: test_defines() };
+    let vision = vision::Vision::new(Arc::new(vision::Content::new(Ok(fog))));
+    let defines = Defines { shrink_distance: 180.0, destroyed: 6_000_000, recovered: 8_000_000, damaged: 80_000, max_levels: 10, popup_speed: 5.0 };
+    let catalogue = Arc::new(EmptyMap(MapBuildingAssets::stub(&Default::default(), defines, vec![], vec![], vec![], None)));
+    let policy = OrdersPolicy::MayLag;
+    let buildings = BuildingsFed::for_first_picture(Buildings::reading_vision(catalogue), policy);
+    let view = View::default();
+    assert_eq!(view.perspective.country, Country::Recorded);
+    let entry = open(units, hourly_steps()).unwrap();
+    let host = MapSide::with_orders_policy(entry, vec![Box::new(vision), Box::new(buildings)], view.clone(), policy).unwrap();
+    let mut side = SideThread::new(host, Arc::new(|| {})).unwrap();
+    side.anchor(2, true, 1.0, true);
+
+    side.driven(|host| {
+        frames_at(host, 2, "the first country", |host, frame| host.viewer() == Some(1) && frame.drawn == Some(2));
+        host.upload_each(|layer| {
+            if let Some(buildings) = layer.any_mut().and_then(|layer| layer.downcast_mut::<BuildingsFed>()) {
+                buildings.install_for_test()?;
+            }
+            Ok(())
+        }).unwrap();
+    });
+    assert_eq!(side.products.ours, Some(1));
+    assert_eq!(side.products.buildings_hour, Some(2));
+
+    side.driven(|host| {
+        frames_at(host, 4, "the next country", |host, _| !host.composing() && host.viewer() == Some(2));
+    });
+    assert_eq!(side.products.ours, Some(2));
+    assert!(!side.has_lagging_buildings());
+    assert!(side.on_screen().is_some_and(|on| on.layers_show_at(4, true)));
+    let shared = Arc::clone(&side.shared);
+    let _busy = super::lock(&shared.held);
+    side.first_picture_shown();
+    side.begin_frame(true);
+    assert!(side.window().is_none());
+    assert!(side.buildings_view_matches(&view));
+    assert!(!side.buildings_drawable(&view, 4), "the bounded snapshot cannot carry the previous country's installation");
+}
+
+#[test]
 fn the_frames_window_never_waits_while_the_sides_thread_prepares_a_step() {
     let composes = Arc::new(Mutex::new(0));
     let armed = Arc::new(AtomicBool::new(false));
