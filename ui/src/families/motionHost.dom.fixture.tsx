@@ -418,7 +418,10 @@ async function checkHostedHeatLaneHover() {
   const tip = () => (host.view()?.fields?.tooltip as FamilyTooltipField | undefined)?.text;
   const shows = (hour: number, label: string) => tip()?.hour === hour && tooltipStore.get()?.content.rows.some(row => row.label === label) === true;
   try {
-    const before = await until(() => shows(100, 'Light rain'));
+    const before = await until(() => {
+      tick(500);
+      return shows(100, 'Light rain');
+    });
     host.labels.clear();
     tick(1500, false);
     if (!await until(() => host.labels.has('Heavy rain'))) throw new Error('The worker did not paint heavy rain');
@@ -443,7 +446,11 @@ async function checkHostedHeatLaneHistory() {
   };
   let closed = 0;
   try {
-    if (!await until(shows)) throw new Error('The historical weather tooltip did not open');
+    const before = await until(() => {
+      tick(500);
+      return shows();
+    });
+    if (!before) throw new Error('The historical weather tooltip did not open');
     const stop = tooltipStore.subscribe(() => { if (!tooltipStore.get()) closed++; });
     try {
       host.labels.clear();
