@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { run } from 'node:test';
 import { spec } from 'node:test/reporters';
 import { parseAst } from 'rolldown/parseAst';
+import weights from './ci-weights.json' with { type: 'json' };
 
 export const repositoryRoot = fileURLToPath(new URL('../', import.meta.url));
 const tabFullTest = 'ui/src/components/VirtualList.dom.test.ts';
@@ -204,6 +205,25 @@ export function selectTests(files, requested, { root = repositoryRoot, cwd = pro
   return [...new Set(selected)].sort();
 }
 
+function browserShard(files, { at, count }) {
+  const browserWeights = weights.browser ?? {};
+  const costs = Object.values(browserWeights).sort((a, b) => a - b);
+  const fallback = costs[Math.floor(costs.length / 2)] ?? 1;
+  const cost = file => browserWeights[file] ?? fallback;
+  const ordered = files.slice().sort().sort((a, b) => cost(b) - cost(a));
+  const limit = Math.ceil(files.length / count);
+  const shards = Array.from({ length: Math.min(count, files.length) }, () => ({ files: [], seconds: 0 }));
+  for (const file of ordered) {
+    const next = shards.reduce((best, shard) => {
+      if (shard.files.length === limit) return best;
+      return !best || shard.seconds < best.seconds ? shard : best;
+    }, null);
+    next.files.push(file);
+    next.seconds += cost(file);
+  }
+  return shards[at - 1]?.files.sort() ?? [];
+}
+
 export function plannedGroups(files, options, location = {}) {
   const chosen = options.files.length ? selectTests(files, options.files, location) : files;
   const groups = testGroups(chosen, browserTests, { tabFull: options.tabFull })
@@ -211,6 +231,7 @@ export function plannedGroups(files, options, location = {}) {
   const running = new Set(groups.flatMap(group => group.files));
   const excluded = options.files.length ? chosen.filter(file => !running.has(file)) : [];
   if (excluded.length) throw new Error(`Not in the ${options.group} group: ${excluded.join(', ')}`);
+  if (options.shard) return groups.map(group => ({ ...group, files: browserShard(group.files, options.shard) }));
   return groups;
 }
 
@@ -223,8 +244,19 @@ export function testArguments(argv) {
     else if (arg === '--group') {
       options.group = argv[++i] ?? null;
       if (options.group !== 'node' && options.group !== 'browser') throw new Error(`--group takes node or browser, not ${options.group}`);
+    } else if (arg === '--shard') {
+      const value = argv[++i];
+      const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(value);
+      const at = Number(match?.[1]), count = Number(match?.[2]);
+      if (!Number.isSafeInteger(at) || !Number.isSafeInteger(count) || at > count) {
+        throw new Error('--shard takes AT/COUNT with 1 <= AT <= COUNT');
+      }
+      options.shard = { at, count };
     } else if (arg.startsWith('--')) throw new Error(`Unknown option: ${arg}`);
     else options.files.push(arg);
+  }
+  if (options.shard && (options.group !== 'browser' || options.tabFull || options.checkImports || options.files.length)) {
+    throw new Error('--shard requires --group browser and takes no other options or test files');
   }
   if (options.tabFull && options.files.length) throw new Error('--tab-full runs only the native Tab fixture and takes no test files');
   if (options.checkImports && options.files.length) throw new Error('--check-imports checks every test and takes no test files');

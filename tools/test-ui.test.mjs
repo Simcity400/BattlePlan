@@ -53,6 +53,25 @@ test('test:ui runs only the named files, in their own groups, and refuses names 
   assert.equal(plan([]).flat().length, files.length, 'no names runs every test');
 });
 
+test('browser shards schedule every browser file exactly once with a stable serial plan', async () => {
+  const files = await checkedTestFiles();
+  const plan = files => Array.from({ length: 4 }, (_, index) => {
+    const options = testArguments(['--group', 'browser', '--shard', `${index + 1}/4`]);
+    const [group] = plannedGroups(files, options);
+    assert.equal(group.concurrency, 1);
+    return group.files;
+  });
+  const shards = plan(files);
+  assert.deepEqual(plan(files.slice().reverse()), shards);
+  assert.deepEqual(shards.flat().sort(), browserTests.slice().sort());
+  assert.ok(shards.every(shard => shard.length <= Math.ceil(browserTests.length / 4)));
+  for (const invalid of ['0/4', '5/4', '1/0', '1/4/extra', '1/9007199254740992']) {
+    assert.throws(() => testArguments(['--group', 'browser', '--shard', invalid]), /--shard/);
+  }
+  assert.throws(() => testArguments(['--group', 'node', '--shard', '1/4']), /--shard/);
+  assert.throws(() => testArguments(['--group', 'browser', '--shard', '1/4', browserTests[0]]), /--shard/);
+});
+
 test('test:ui:tab-full selects only the native Tab fixture with serial browser ownership', async () => {
   const packageJson = JSON.parse(await readFile(resolve(repositoryRoot, 'package.json'), 'utf8'));
   assert.equal(packageJson.scripts['test:ui:tab-full'], 'node tools/test-ui.mjs --tab-full');
