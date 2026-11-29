@@ -23,6 +23,7 @@ checked against the addresses recorded for it in HOI4RE_DATA/sites/<build>.json
 An optional `layouts` object in that file maps a published vtable key to its `vtable` position and
 the `functions` whose exact code witnesses its layout on that build. All positions are RVAs in
 the pinned build. The witnesses match the full function and its position relative to its vtable.
+Each virtual witness also matches the vtable slot that reaches it.
 They do not locate code keys or verify other layouts. LAYOUT_BUILDS also checks this evidence for
 builds whose full relocation is still pending.
 Builds in engine_sites::LAYOUT_CHECKED are checked with their layouts checked as well. To change the
@@ -423,7 +424,10 @@ def layout_matches(image, table, witnesses):
         return False
     for witness in witnesses:
         length = witness["len"]
-        if not any(layout_position(start, table) == witness["position_hash"]
+        slot = witness.get("slot")
+        slot_start = image.u64(table + 8 * slot) - image.image_base if slot is not None else None
+        if not any((slot_start is None or start == slot_start)
+                   and layout_position(start, table) == witness["position_hash"]
                    and image.section(start) == ".text"
                    and image.fingerprint_at(start, length, ()) == witness["hash"]
                    for start in image.by_len.get(length, ())):
@@ -1131,9 +1135,11 @@ def emit(spec, version):
     w.append("pub(crate) static LAYOUT_ALTERNATIVES: &[(u16, &[LayoutWitness])] = &[")
     for alternative in spec.get("layout_alternatives", ()):
         w.append("    (%d, &[" % alternative["vtable"])
-        w += ["        LayoutWitness { len: %d, hash: %#018x, position_hash: %#018x },"
-              % (v["len"], v["hash"], v["position_hash"])
-              for v in alternative["witnesses"]]
+        for witness in alternative["witnesses"]:
+            slot = witness.get("slot")
+            slot = "None" if slot is None else "Some(%d)" % slot
+            w.append("        LayoutWitness { len: %d, hash: %#018x, position_hash: %#018x, slot: %s }," % (
+                witness["len"], witness["hash"], witness["position_hash"], slot))
         w.append("    ]),")
     w += ["];", ""]
     rows = []
@@ -1230,6 +1236,7 @@ def layout_alternatives(spec, image, build):
             raise SystemExit("%s: layout evidence for %s has the wrong vtable" % (build, name))
         witnesses = []
         reaches_table = False
+        slots = [image.u64(table + 8 * slot) - image.image_base for slot in range(layout["slots"])]
         for start in pin["functions"]:
             end = image.ends.get(start)
             if end is None or image.section(start) != ".text":
@@ -1238,7 +1245,8 @@ def layout_alternatives(spec, image, build):
             _, edges, _ = image.analyse(start, length)
             reaches_table |= any(kind == "rip" and target == table for _, _, kind, target in edges)
             witnesses.append({"len": length, "hash": image.fingerprint_at(start, length, ()),
-                              "position_hash": layout_position(start, table)})
+                              "position_hash": layout_position(start, table),
+                              "slot": slots.index(start) if start in slots else None})
         if not reaches_table:
             raise SystemExit("%s: no function in the layout evidence for %s reaches its vtable" % (build, name))
         yield {"vtable": index, "witnesses": witnesses}
