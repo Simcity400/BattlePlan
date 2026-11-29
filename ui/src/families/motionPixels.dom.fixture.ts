@@ -15,6 +15,8 @@ import { heatLanesLane, type FamilyHeatLanesBinding } from './heat/lanesLaneView
 import type { HeatLanesModel, HeatLanesProjection } from './heat/lanesModel.ts';
 import { heatMatrixLane, type FamilyHeatMatrixBinding } from './heat/matrixLaneView.ts';
 import type { HeatMatrixModel, MatrixCell } from './heat/matrixModel.ts';
+import { meterLane, type FamilyMeterBinding } from './meter/laneView.ts';
+import type { MeterModel } from './meter/model.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { registerFamilyProjection } from './registry.ts';
 import { timelineLane, type FamilyTimelineBinding } from './timeline/laneView.ts';
@@ -29,13 +31,14 @@ const theme: FamilyTheme = {
   hatchEdge: colours.border, font: 'Segoe UI, sans-serif', fontSize: { small: 11, body: 12 }, lineWidth: 1, hatchSpacing: 6,
 };
 
-function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'heat-matrix' | 'timeline' | 'heat-lanes' = 'bars') {
+function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'heat-lanes' | 'heat-matrix' | 'meters' | 'timeline' = 'bars') {
   let now = 1000;
   let serial = 0;
   let presented: Presented<ImageBitmap> | undefined;
   const queued: (() => void)[] = [];
   const served: Parameters<NonNullable<LaneHost<ImageBitmap>['served']>>[0][] = [];
-  const view = family === 'timeline' ? createLaneView(timelineLane, () => {})
+  const view = family === 'meters' ? createLaneView(meterLane, () => {})
+    : family === 'timeline' ? createLaneView(timelineLane, () => {})
     : family === 'heat-lanes' ? createLaneView(heatLanesLane, () => {})
     : family === 'heat-matrix' ? createLaneView(heatMatrixLane, () => {}) : createLaneView(barsLane, () => {});
   let playbackDraws = 0;
@@ -56,8 +59,11 @@ function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'he
     ? { ...binding, family, expanded: {}, pauseFlush: 0, selectedKey: null, focusedKey: null } satisfies FamilyTimelineBinding
     : family === 'heat-matrix'
       ? { ...binding, family, scrollLeft: 0 } satisfies FamilyHeatMatrixBinding
-      : family === 'heat-lanes' ? { ...binding, family } satisfies FamilyHeatLanesBinding
-        : { ...binding, family } satisfies FamilyBarsBinding);
+      : family === 'meters'
+        ? { ...binding, family } satisfies FamilyMeterBinding
+        : family === 'heat-lanes'
+          ? { ...binding, family } satisfies FamilyHeatLanesBinding
+          : { ...binding, family } satisfies FamilyBarsBinding);
   lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width: 481, height: 235, dpr }] });
   const layout = (width = 490, scrollLeft = 0, slotX = 3) => lane.setLaneSlots({
     width, height: 250, dpr, scrollLeft, scrollTop: 0, clipPathFallback: false, surfaceColor: theme.surface, cornerRadius: 9,
@@ -73,7 +79,7 @@ function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'he
   };
   const clock = (playing: boolean, position = 100, speed = playing ? 1 : 0) => lane.setClock({
     playing, speed, anchorPosition: position, anchorTimeMs: performance.timeOrigin + now, seek: 1, exactHour: Math.floor(position),
-    ...(family !== 'bars' ? { diagnostics: true } : {}),
+    ...(family === 'timeline' || family === 'heat-matrix' || family === 'heat-lanes' ? { diagnostics: true } : {}),
   });
   const step = (elapsed = 200) => {
     now += elapsed;
@@ -405,6 +411,50 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
 (window as unknown as { checkStackedPairOutline: typeof checkStackedPairOutline }).checkStackedPairOutline = checkStackedPairOutline;
 (window as unknown as { checkMatrixSettledPixels: typeof checkMatrixSettledPixels }).checkMatrixSettledPixels = checkMatrixSettledPixels;
 
+async function checkMeterSettledPixels() {
+  const results: { mode: string; dpr: number; moving: number; first: number; last: number; paused: number }[] = [];
+  for (const mode of ['rows', 'columns', 'ciphers'] as const) {
+    const kind = `meter-pixel-settle-${mode}`;
+    registerFamilyProjection({
+      family: 'meters', kind,
+      playback: () => true,
+      project(view): MeterModel {
+        const value = Number(view.panel('main'));
+        return {
+          hour: view.hour,
+          layout: mode,
+          sections: [{ key: 'main', title: 'Progress', rows: [{
+            key: 'meter', name: 'Meter', bar: mode === 'columns' ? { kind: 'threshold', fraction: value / 100, ticks: [{ at: .5, reached: false }] } : { kind: 'track', fraction: value / 100, height: 8 }, figure: `${value}%`,
+            spoken: `${value}%`, audit: String(value),
+          }] }],
+        };
+      },
+    }, 'main');
+    for (const dpr of [1, 1.25, 1.5, 2]) {
+      const played = rig(kind, dpr, [20, 80], 'meters');
+      const cold = rig(kind, dpr, [20, 80], 'meters');
+      await cold.request(100);
+      const initial = cold.pixels();
+      played.clock(true);
+      await played.request(100, 1);
+      played.step(0);
+      const first = changedBytes(initial, played.pixels());
+      played.clock(true, 100.5);
+      played.step(0);
+      const moving = changedBytes(initial, played.pixels());
+      played.clock(true, 101);
+      played.step(0);
+      await cold.request(101);
+      const last = changedBytes(cold.pixels(), played.pixels());
+      played.clock(false, 100.5);
+      await played.request(100);
+      played.step(0);
+      results.push({ mode, dpr, moving, first, last, paused: changedBytes(initial, played.pixels()) });
+    }
+  }
+  return results;
+}
+
 async function checkTimelinePixels() {
   const kind = 'timeline-pixel-settle';
   registerFamilyProjection({
@@ -448,6 +498,7 @@ async function checkTimelinePixels() {
   return results;
 }
 
+(window as unknown as { checkMeterSettledPixels: typeof checkMeterSettledPixels }).checkMeterSettledPixels = checkMeterSettledPixels;
 (window as unknown as { checkTimelinePixels: typeof checkTimelinePixels }).checkTimelinePixels = checkTimelinePixels;
 
 async function checkHeatLanePixels() {

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Lane, type Bitmapped, type LaneHost, type Presented } from '../draw/lane.ts';
-import { contextWidgetKey } from '../draw/kit.ts';
+import { contextWidgetKey, resolveKitTokens } from '../draw/kit.ts';
 import { engineHour } from '../dashboard/calendar.ts';
 import { datedPanel, datedRecord, message } from '../dashboard/follow/messages.fixture.ts';
 import { Page, SAME, type Ack, type Refusal } from '../dashboard/follow/page.ts';
@@ -33,6 +33,11 @@ import type { AirTimelineReply, ConvoyHealthReply, NavalSupremacyReply, Regional
 import { liveKey } from '../charts/live.ts';
 import { valuesOf } from '../test-support/liveValues.ts';
 import { projectCasualtyMatrix } from '../widgets/casualties-between/casualtiesBetweenProjection.ts';
+import { meterLane, type FamilyMeterBinding } from './meter/laneView.ts';
+import type { MeterModel, MeterRow } from './meter/model.ts';
+import { METER_VIEWS } from '../widgets/manifest/meters.ts';
+import type { ResearchData } from '../widgets/research/types.ts';
+import type { AutonomyLevelsReply, DecryptionReply, DoctrineMasteryReply } from '../generated/dashboard';
 import { TIMELINE_VIEWS } from '../widgets/manifest/timeline.ts';
 import { timelineLane, type FamilyTimelineBinding } from './timeline/laneView.ts';
 import type { TimelineModel } from './timeline/model.ts';
@@ -376,6 +381,7 @@ function fixture(budget: number) {
   let settleArtwork!: (bitmap: ImageBitmap) => void;
   const artwork = new Promise<ImageBitmap>(resolve => { settleArtwork = resolve; });
   const view = createLaneView(barsLane, widget => lane.touch(widget), { fetchBitmap: () => artwork });
+  const meters = createLaneView(meterLane, widget => lane.touch(widget));
   const workerView = {
     ...view,
     paint(...args: Parameters<typeof view.paint>) {
@@ -395,7 +401,7 @@ function fixture(budget: number) {
   };
   const lane = new Lane<TestBitmap>({
     lane: 0, lanes: 1,
-    views: kind => kind === 'bars' ? workerView : { paint: input => {
+    views: kind => kind === 'bars' ? workerView : kind === 'meters' ? meters : { paint: input => {
       now += siblingCost;
       painted.push(input.widget);
       return { surfaces: [], fields: {}, motion: false };
@@ -438,6 +444,13 @@ function fixture(budget: number) {
     });
   };
   mount(1);
+  const mountMeter = (kind: string, view: string, options: unknown, focusedKey?: string) => {
+    lane.mount(1, [1], 'meters', {
+      family: 'meters', kind, view, options, sources: { main: 1 }, scrollTop: 0, width: 480, height: 240, theme: TEST_THEME,
+      focusedKey, audit: focusedKey !== undefined,
+    } satisfies FamilyMeterBinding);
+    lane.bind(1, { generation: 2, owner: 'meters', offset: 0, pin: null, surfaces: [{ width: 480, height: 240, dpr: 1 }] });
+  };
   const record = (hour: number, value?: Sample, seek = 1) => lane.receive('panels', datedPanel(1, hour, value, seek, 9));
   let serial = 0;
   const drain = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
@@ -468,7 +481,7 @@ function fixture(budget: number) {
   };
   const barWidth = () => Number(bar().args[2]);
   return {
-    lane, canvas, record, request, clock, tick, operations, bar, barWidth, presented, served, hits, hoverUpdates, released, bind, mount, sampled, painted, drain, spendOnFactSelection,
+    lane, canvas, record, request, clock, tick, operations, bar, barWidth, presented, served, hits, hoverUpdates, released, bind, mount, mountMeter, sampled, painted, drain, spendOnFactSelection,
     selectionCost: (value: number) => { selectionCost = value; selections = 0; },
     selections: () => selections,
     finishArtwork: () => settleArtwork({ width: 20, height: 13, close() {} } as ImageBitmap),
@@ -493,6 +506,292 @@ function outlineWidth(f: ReturnType<typeof fixture>): number {
   const op = f.operations().find(item => item.op === 'roundRect' && item.strokeStyle === BLUE);
   return op ? Number(op.args[2]) + op.lineWidth : 0;
 }
+
+const filter = { passing: null, bounds: [], unrecorded: [] };
+const coverage = [{ firstHour: 100, lastHour: 103 }];
+const research: ResearchData = {
+  history: { coverage, slots: [{
+    index: 0, availability: coverage, states: [], progress: [],
+    entries: [{
+      token: 'radio', databaseIndex: 1, technologyHandle: 1, continuityStartHour: 100, level: 0,
+      startedAfterHour: null, firstObservedHour: 100, lastObservedHour: 103, endedByHour: null,
+      outcomeObservedHour: null, outcome: 'active',
+    }],
+  }] },
+  definitions: [], folders: [], technologyFolders: [], artwork: [], warnings: [],
+};
+
+const liveMeterValue = (row: string, id: string, value: number) => ({
+  groups: [{ table: 1, columns: [0], keys: [row], values: [value] }],
+  rows: [row], kinds: [{ id, op: 'value', scale: 1 }], cells: [0, 0, 1, 0, 0, 0],
+});
+
+const meterCases: Record<string, { options: unknown; read(hour: number, value: number, joined?: boolean): unknown; figure: (value: number) => string; height: number }> = {
+  'active-research/default': {
+    options: { history: research, countryName: 'Germany' }, height: 6, figure: value => `${value}%`,
+    read: (hour, value, joined = true): ResearchSlotsReply => ({
+      tag: 'GER', readHour: hour, missing: null, warnings: [], grants: { nextId: null, unavailable: null, grants: [] },
+      slots: [{
+        index: 0,
+        state: {
+          firstHour: hour, lastHour: hour, token: 'radio', databaseIndex: 1, entryFirstObservedHour: joined ? 100 : null,
+          speedMultiplierRaw: '100000', bankedDaysRaw: '0', appliedDaysRaw: '0', aheadReductionYearsRaw: null, details: null,
+        },
+        progress: { firstHour: hour, lastHour: hour, entryFirstObservedHour: joined ? 100 : null, progressRaw: String(value * 100_000), baseDaysRaw: '10000000' },
+        definition: joined ? null : { token: 'radio', databaseIndex: 1, name: 'Radio', description: null },
+      }],
+    }),
+  },
+  'autonomy/meters': {
+    options: { filter, filterAll: true, bySubject: false, surface: TEST_THEME.surface }, height: 7, figure: value => `${value}%`,
+    read: (_hour, value): AutonomyLevelsReply => ({
+      levels: [{ token: 'subject-level', name: 'Subject level', ordered: true }], missing: null, warnings: [],
+      subjects: [{
+        overlordId: 1, overlord: 'GER', subjectId: 2, subject: 'FRA', level: 'subject-level',
+        levelBelow: null, levelAbove: null, levelsUnknown: null, progressMilli: value * 1000, progressUnknown: null,
+      }],
+    }),
+  },
+  'decryption/ciphers': {
+    options: { filter, filterAll: true, side: 'decryptor' }, height: 8, figure: value => `${value}%`,
+    read: (_hour, value, joined = true): DecryptionReply & { live: unknown } => ({
+      missing: null, attemptsUnknown: joined ? null : 'Attempt starts not recorded', warnings: [], counts: { broken: 0, decrypting: 1, paused: 0, breakUnknown: 0 },
+      pairs: [{
+        owner: { id: 1, tag: 'GER' }, target: { id: 2, tag: 'FRA' },
+        thresholdRaw: '10000000', thresholdUnknown: null, bonusActive: 0, decrypting: 1, broken: false, status: 'decrypting',
+        started: joined ? { hour: 100, upperBound: false } : null, brokenAt: null, weekChangeTenths: 0, weekChangeUnknown: null,
+      }],
+      live: liveMeterValue('1:2', 'amount', value * 100_000),
+    }),
+  },
+  'doctrine-mastery/default': {
+    options: { folders: [], countryName: 'Germany' }, height: 7, figure: value => `${value} / 100`,
+    read: (_hour, value): DoctrineMasteryReply & { live: unknown } => ({
+      folders: [{
+        ordinal: 0, id: 'land', name: 'Land', icon: null, grand: null, completed: [],
+        tracks: [{
+          ordinal: 0, name: 'Infantry', sub: { id: 'infantry', name: 'Infantry', icon: null }, unlocked: 0, rewardsUnknown: null,
+          rewards: [{ id: 'first', name: 'First', threshold: '5000000' }, { id: 'last', name: 'Last', threshold: '5000000' }],
+        }],
+      }],
+      warnings: [], live: liveMeterValue('0|0', 'mastery', value * 100_000),
+    }),
+  },
+};
+
+describe('Meter playback', () => {
+  it('interpolates the painted fill in every registered view while keeping recorded text', async t => {
+    const views = await Promise.all(METER_VIEWS.map(entry => entry.loadSpec()));
+    assert.deepEqual(views.map(entry => `${entry.kind}/${entry.view}`).sort(), Object.keys(meterCases).sort());
+    for (const { kind, view, projection } of views) {
+      const name = `${kind}/${view}`;
+      const { options, read, figure, height } = meterCases[name]!;
+      await t.test(name, async () => withLane(async f => {
+        assert.equal(projection.playback?.(options), true);
+        f.mountMeter(kind, view!, options);
+        f.lane.receive('panels', datedPanel(1, 100, read(100, 20)));
+        f.lane.receive('panels', datedPanel(1, 101, read(101, 40)));
+        const size = () => Number(f.operations().filter(op => op.op === 'roundRect' && op.args[3] === height).at(-1)?.args[2]);
+        const labels = () => f.operations().filter(op => op.op === 'fillText').map(op => op.args[0]);
+        await f.request(100);
+        assert.ok(labels().includes(figure(20)), JSON.stringify(labels()));
+        const from = size();
+        f.canvas.clearOps();
+        await f.request(101);
+        const to = size();
+        assert.ok(to > from);
+        f.canvas.clearOps();
+        f.clock(100.5, 1, 1, true);
+        f.tick(0);
+        assert.equal(f.served.at(-1)?.changed, 1);
+        assert.ok(Math.abs(size() - (from + to) / 2) < .001);
+        assert.ok(labels().includes(figure(20)));
+        assert.ok(!labels().includes(figure(40)));
+        f.canvas.clearOps();
+        f.clock(100.5, 0, 1, true);
+        await f.request(100);
+        assert.equal(size(), from);
+        assert.ok(labels().includes(figure(20)));
+        const count = f.served.length;
+        f.tick(100);
+        assert.equal(f.served.length, count);
+      }));
+    }
+  });
+
+  it('holds Doctrine mastery across a sign change below the fill precision', async () => withLane(async f => {
+    const { kind, view } = await METER_VIEWS.find(view => view.kind === 'doctrine-mastery')!.loadSpec();
+    const { options, read } = meterCases[`${kind}/${view}`]!;
+    f.mountMeter(kind, view!, options);
+    f.lane.receive('panels', datedPanel(1, 100, read(100, -.00001)));
+    f.lane.receive('panels', datedPanel(1, 101, read(101, 40)));
+    await f.request(100);
+    f.canvas.clearOps();
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 0);
+    assert.ok(!f.operations().some(op => op.op === 'roundRect' && op.args[3] === 7 && op.fillStyle === BLUE));
+  }));
+
+  it('holds Autonomy progress with an unknown level while a known sibling moves', async () => withLane(async f => {
+    const { kind, view } = await METER_VIEWS.find(view => view.kind === 'autonomy')!.loadSpec();
+    const { options, read } = meterCases[`${kind}/${view}`]!;
+    f.mountMeter(kind, view!, options);
+    for (const [hour, value] of [[100, 20], [101, 40]] as const) {
+      const reply = read(hour, value) as AutonomyLevelsReply;
+      const subject = reply.subjects[0]!;
+      f.lane.receive('panels', datedPanel(1, hour, {
+        ...reply, subjects: [
+          { ...subject, level: null, levelsUnknown: 'Level not recorded' },
+          { ...subject, subject: 'ITA', subjectId: 3 },
+        ],
+      }));
+    }
+    const track = resolveKitTokens(TEST_THEME).barTrack;
+    const fills = () => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 7 && op.fillStyle !== track)
+      .map(op => Number(op.args[2]));
+    await f.request(100);
+    const cold = fills();
+    assert.equal(cold.length, 2);
+    f.canvas.clearOps();
+    await f.request(101);
+    const endpoint = fills();
+    f.canvas.clearOps();
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 1);
+    assert.deepEqual(fills(), [cold[0], (cold[1]! + endpoint[1]!) / 2]);
+  }));
+
+  for (const [name, rowKey, unit, readings] of [
+    ['autonomy/meters', 'subject:1:2', 'Within level', [[-1, '\u22121%'], [.5, '0.5%'], [102.345, '102.345%']]],
+    ['active-research/default', 'slot:0', 'Progress', [[125, '125%'], [.00001, '0.00001%'], [100.00001, '100.00001%'], [-1, '\u22121%']]],
+    ['doctrine-mastery/default', '0|0', 'Mastery', [[.00001, '0.00001 / 100', '0.00001 of 100']]],
+  ] as const) {
+    it(`preserves recorded readouts in ${name}`, async () => withLane(async f => {
+      const { kind, view } = await METER_VIEWS.find(view => `${view.kind}/${view.view}` === name)!.loadSpec();
+      const { options, read } = meterCases[name]!;
+      f.mountMeter(kind, view!, options, rowKey);
+      for (const [offset, [raw, figure, tooltip = figure]] of readings.entries()) {
+        const hour = 100 + offset;
+        f.lane.receive('panels', datedPanel(1, hour, read(hour, raw)));
+        f.canvas.clearOps();
+        await f.request(hour);
+        const operations = f.operations();
+        const labels = operations.filter(op => op.op === 'fillText');
+        const readout = labels.find(op => op.args[0] === figure);
+        assert.ok(readout, JSON.stringify(labels.map(op => op.args[0])));
+        if (kind === 'active-research') {
+          const track = operations.find(op => op.op === 'roundRect' && op.args[3] === 6 && op.fillStyle === resolveKitTokens(TEST_THEME).barTrack);
+          assert.ok(track);
+          const ctx = f.canvas.canvas.getContext('2d')!;
+          ctx.font = readout.font;
+          const readoutLeft = Number(readout.args[1]) - ctx.measureText(figure).width;
+          assert.ok(Number(track.args[0]) + Number(track.args[2]) < readoutLeft, `Track overlaps ${figure}`);
+        }
+        const entry = f.presented.at(-1)!.entries[0]!;
+        assert.ok(JSON.stringify(entry.fields.focusTooltip).includes(JSON.stringify({ label: unit, value: tooltip }).slice(1, -1)));
+        assert.ok(JSON.stringify(entry.fields.mirror).includes(figure));
+        assert.ok(JSON.stringify(entry.fields.audit).includes(figure));
+      }
+    }));
+  }
+
+  it('moves only matched meter rows and interpolates the cold threshold positions', async () => withLane(async f => {
+    const kind = 'threshold-motion-fixture';
+    const row = (key: string, fraction: number | null, at: number, color?: string): MeterRow =>
+      ({ key, name: key, bar: { kind: 'threshold', fraction, ticks: [{ key: 'tick', at, reached: false }], color }, spoken: key, audit: key });
+    registerFamilyProjection({
+      family: 'meters', kind, playback: () => true,
+      project: read => read.panel<MeterModel>('main')!,
+    }, 'main');
+    const reading = (hour: number, rows: readonly MeterRow[]): MeterModel =>
+      ({ hour, layout: 'columns', sections: [{ key: 'test', title: 'Thresholds', rows }] });
+    f.mountMeter(kind, 'main', {});
+    f.lane.receive('panels', datedPanel(1, 100, reading(100, [
+      row('stable', .2, .3), row('missing', .2, .3), row('restyled', .2, .3),
+      row('removed', .2, .3), row('up', .2, .3), row('down', .2, .3), row('signed', -.2, .3),
+    ])));
+    f.lane.receive('panels', datedPanel(1, 101, reading(101, [
+      row('new', .6, .3), row('stable', .6, .6), row('missing', null, .3), row('restyled', .6, .3, ORANGE),
+      row('down', .6, .3), row('up', .6, .3), row('signed', .6, .6),
+    ])));
+    const marks = () => f.operations().filter(op => op.op === 'moveTo' && op.globalAlpha === .55).map(op => Number(op.args[0]));
+    const fills = () => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 7 && op.fillStyle === BLUE).map(op => Number(op.args[2]));
+    await f.request(100);
+    const cold = { fills: fills(), marks: marks() };
+    f.canvas.clearOps();
+    await f.request(101);
+    const endpoint = { fills: fills(), marks: marks() };
+    f.canvas.clearOps();
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 1);
+    assert.deepEqual(fills().slice(1), cold.fills.slice(1));
+    assert.deepEqual(marks().slice(1), cold.marks.slice(1));
+    assert.ok(Math.abs(fills()[0]! - (cold.fills[0]! + endpoint.fills[1]!) / 2) < .001);
+    assert.equal(marks()[0], (cold.marks[0]! + endpoint.marks[1]!) / 2);
+  }));
+
+  it('draws the exact meter when its first staged picture is accepted on pause', async () => withLane(async f => {
+    const { options, read } = meterCases['autonomy/meters']!;
+    await METER_VIEWS.find(view => view.kind === 'autonomy')!.loadSpec();
+    f.mountMeter('autonomy', 'meters', options);
+    f.lane.receive('panels', datedPanel(1, 124, read(124, 40)));
+    f.lane.receive('panels', datedPanel(1, 125, read(125, 60)));
+    f.clock(100, 1);
+    await f.request(101, 1, 1, false, false, 124);
+    const staged = f.presented.at(-1)!.entries[0]!;
+    assert.equal(staged.lo, 124);
+    f.canvas.clearOps();
+    f.clock(124, 0);
+    await f.request(124, 0, 1, [staged]);
+    assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '40%'));
+    f.clock(124.5, 1, 1, true);
+    await f.request(124, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 1);
+  }));
+
+  it('holds recorded progress when its assignment or attempt is unknown', async t => {
+    for (const kind of ['active-research', 'decryption']) await t.test(kind, async () => withLane(async f => {
+      const spec = await METER_VIEWS.find(view => view.kind === kind)!.loadSpec();
+      const view = spec.view!;
+      const { options, read } = meterCases[`${kind}/${view}`]!;
+      f.mountMeter(kind, view, options);
+      f.lane.receive('panels', datedPanel(1, 100, read(100, 20, false)));
+      f.lane.receive('panels', datedPanel(1, 101, read(101, 40, false)));
+      await f.request(100);
+      f.canvas.clearOps();
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0);
+      assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '20%'));
+    }));
+  });
+
+  it('holds across a missing successor and cuts to a proven refusal', async t => {
+    const { options, read } = meterCases['autonomy/meters']!;
+    for (const refused of [false, true]) await t.test(refused ? 'refusal' : 'proof gap', async () => withLane(async f => {
+      await METER_VIEWS.find(view => view.kind === 'autonomy')!.loadSpec();
+      f.mountMeter('autonomy', 'meters', options);
+      f.lane.receive('panels', datedPanel(1, 100, read(100, 20)));
+      if (refused) f.lane.receive('panels', datedRecord(1, 101, 0, 'Autonomy not available'));
+      f.lane.receive('panels', datedPanel(1, 102, read(102, 40)));
+      await f.request(100);
+      f.canvas.clearOps();
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0);
+      assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '20%'));
+      f.canvas.clearOps();
+      f.clock(101.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0);
+      assert.equal(f.operations().some(op => op.op === 'fillText' && op.args[0] === '20%'), !refused);
+    }));
+  });
+});
 
 describe('Ordered bar playback', () => {
   it('interpolates two-sided bars while keeping their recorded values', async () => withLane(async f => {

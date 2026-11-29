@@ -1587,7 +1587,8 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
       focusAnchorRef,
       accessibleRef: (mountAdapter.mirror ?? 'none') === 'table' ? accessibleTableRef : (mountAdapter.mirror ?? 'none') === 'listbox' ? listboxMirrorRef : bodyRef,
       pointerMode,
-      playbackHover: mountAdapter.family === 'bars' || mountAdapter.family === 'heat-matrix' || mountAdapter.family === 'heat-lanes' || mountAdapter.family === 'timeline',
+      playbackHover: mountAdapter.family === 'bars' || mountAdapter.family === 'heat-matrix' || mountAdapter.family === 'heat-lanes'
+        || mountAdapter.family === 'meters' || mountAdapter.family === 'timeline',
       isBlocked: () => inputBlocked(gateNow()),
       getInstalled: resolveInstalled,
       getViewportHeight: () => latestRef.current.viewportHeight,
