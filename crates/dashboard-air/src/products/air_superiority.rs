@@ -421,6 +421,22 @@ pub(crate) struct HourScores<'a> {
 
 type ScoreReading = (u32, u32, i64, i64);
 
+pub(crate) fn score_reading(row: &RaidAirScoreRow) -> ScoreReading {
+    (row.country, row.region, row.friendly, row.enemy)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScoreWitness {
+    country: u32,
+    invalid: bool,
+}
+
+impl ScoreWitness {
+    fn of((country, _, friendly, enemy): ScoreReading) -> Self {
+        Self { country, invalid: friendly < 0 || enemy < 0 }
+    }
+}
+
 struct ScoreOwners<'a> {
     by_id: HashMap<u32, &'a str>,
     aliases: HashSet<&'a str>,
@@ -446,61 +462,83 @@ fn score_owners<'a>(links: &[CountryLinkRow], holders: &'a Holders, present: &BT
 
 pub(crate) fn hour_scores<'a>(rows: &[RaidAirScoreRow], complete: bool, links: Option<&[CountryLinkRow]>, holders: &'a Holders, present: &Arc<BTreeSet<String>>, hour: i32) -> HourScores<'a> {
     let owners = links.and_then(|links| score_owners(links, holders, present, hour));
-    let mut scores = scores_with_owners(rows, complete, owners.as_ref(), present, None);
+    let mut scores = scores_with_owners(rows.iter().map(score_reading), complete, owners.as_ref(), present);
     scores.active = rows.iter().filter(|row| row.friendly > 0 || row.enemy > 0).map(|row| row.region).collect();
     scores
 }
 
-fn scores_with_owners<'a>(rows: &[RaidAirScoreRow], complete: bool, owners: Option<&ScoreOwners<'a>>, present: &Arc<BTreeSet<String>>, witnesses: Option<&[ScoreReading]>) -> HourScores<'a> {
-    let mut operands = Operands { complete, present: Arc::clone(present), ..Operands::default() };
+fn observe_score<'a>(operands: &mut Operands<&'a str>, tag: Option<&'a str>, invalid: bool) {
+    let Some(tag) = tag else {
+        operands.unresolved = true;
+        return;
+    };
+    operands.witnessed.insert(tag);
+    if invalid {
+        operands.invalid.insert(tag);
+    }
+}
+
+fn score_operands<'a>(witnesses: &[ScoreWitness], complete: bool, owners: Option<&ScoreOwners<'a>>, present: &Arc<BTreeSet<String>>) -> Operands<&'a str> {
+    let mut operands = Operands { complete, present: Arc::clone(present), identity_known: owners.is_some(), ..Operands::default() };
+    if let Some(owners) = owners {
+        operands.witnessed.reserve(witnesses.len().min(present.len()));
+        for witness in witnesses {
+            observe_score(&mut operands, owners.by_id.get(&witness.country).copied(), witness.invalid);
+        }
+    }
+    operands
+}
+
+fn scores_with_owners<'a>(rows: impl Iterator<Item = ScoreReading>, complete: bool, owners: Option<&ScoreOwners<'a>>, present: &Arc<BTreeSet<String>>) -> HourScores<'a> {
+    let mut operands = Operands { complete, present: Arc::clone(present), identity_known: owners.is_some(), ..Operands::default() };
     let Some(owners) = owners else {
         return HourScores { operands, pairs: BTreeMap::new(), active: BTreeSet::new() };
     };
-    operands.identity_known = true;
-    let mut observe = |country, invalid| {
-        let Some(&tag) = owners.by_id.get(&country) else {
-            operands.unresolved = true;
-            return;
-        };
-        operands.witnessed.insert(tag);
-        if invalid {
-            operands.invalid.insert(tag);
-        }
-    };
-    if let Some(witnesses) = witnesses {
-        for &(country, _, friendly, enemy) in witnesses {
-            observe(country, friendly < 0 || enemy < 0);
-        }
-    }
-    let all_known = witnesses.is_some() && complete && !operands.unresolved && operands.invalid.is_empty();
-    let mut supplied: BTreeMap<(u32, &str), &RaidAirScoreRow> = BTreeMap::new();
-    for row in rows {
-        let Some(&tag) = owners.by_id.get(&row.country) else {
-            operands.unresolved = true;
-            continue;
-        };
-        if witnesses.is_none() {
-            operands.witnessed.insert(tag);
-        }
-        if row.friendly < 0 || row.enemy < 0 {
-            if witnesses.is_none() {
-                operands.invalid.insert(tag);
+    let pairs = score_pairs(rows, owners, false, |tag, invalid| observe_score(&mut operands, tag, invalid));
+    HourScores { operands, pairs, active: BTreeSet::new() }
+}
+
+fn score_pairs<'a>(
+    rows: impl Iterator<Item = ScoreReading>,
+    owners: &ScoreOwners<'a>,
+    all_known: bool,
+    mut observe: impl FnMut(Option<&'a str>, bool),
+) -> BTreeMap<u32, Vec<Pair>> {
+    if all_known && owners.aliases.is_empty() {
+        let mut pairs: BTreeMap<u32, Vec<Pair>> = BTreeMap::new();
+        for (raw, region, friendly, enemy) in rows {
+            if (friendly > 0 || enemy > 0)
+                && let Some(&tag) = owners.by_id.get(&raw)
+            {
+                pairs.entry(region).or_default().push(Pair { tag: tag.to_owned(), raw, friendly, enemy });
             }
+        }
+        for pairs in pairs.values_mut() {
+            pairs.sort_by(|a, b| a.tag.cmp(&b.tag));
+            pairs.dedup_by(|a, b| a.raw == b.raw);
+        }
+        return pairs;
+    }
+    let mut supplied = BTreeMap::<(u32, &str), (u32, i64, i64)>::new();
+    for (country, region, friendly, enemy) in rows {
+        let tag = owners.by_id.get(&country).copied();
+        let invalid = friendly < 0 || enemy < 0;
+        observe(tag, invalid);
+        let Some(tag) = tag else { continue };
+        if invalid || all_known && friendly == 0 && enemy == 0 && !owners.aliases.contains(tag) {
             continue;
         }
-        if all_known && row.friendly == 0 && row.enemy == 0 && !owners.aliases.contains(tag) {
-            continue;
-        }
-        supplied.entry((row.region, tag)).and_modify(|old| if row.country > old.country { *old = row }).or_insert(row);
+        let row = (country, friendly, enemy);
+        supplied.entry((region, tag)).and_modify(|old| if country > old.0 { *old = row }).or_insert(row);
     }
     let mut pairs: BTreeMap<u32, Vec<Pair>> = BTreeMap::new();
-    for ((region, tag), row) in supplied {
-        if all_known && row.friendly == 0 && row.enemy == 0 {
+    for ((region, tag), (raw, friendly, enemy)) in supplied {
+        if all_known && friendly == 0 && enemy == 0 {
             continue;
         }
-        pairs.entry(region).or_default().push(Pair { tag: tag.to_owned(), raw: row.country, friendly: row.friendly, enemy: row.enemy });
+        pairs.entry(region).or_default().push(Pair { tag: tag.to_owned(), raw, friendly, enemy });
     }
-    HourScores { operands, pairs, active: BTreeSet::new() }
+    pairs
 }
 
 pub(crate) fn theatre_regions(theatres: &[AirTheatreRow], groups: &[AirTheatreGroupRow], members: &[AirTheatreMemberRow], wings: &[AirWingRow]) -> Result<BTreeMap<String, BTreeSet<u32>>, String> {

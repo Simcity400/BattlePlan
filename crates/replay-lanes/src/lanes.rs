@@ -13,6 +13,9 @@ use rayon::prelude::*;
 use std::{collections::HashMap, io};
 
 pub use crate::points::Cell;
+pub use samples::{ValueSamples, value_samples};
+
+mod samples;
 
 #[cfg(test)]
 mod tests;

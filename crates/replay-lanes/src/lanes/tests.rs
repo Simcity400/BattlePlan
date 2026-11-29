@@ -1271,6 +1271,36 @@ fn a_chart_and_a_top_view_over_pieces_without_the_measure_read_the_hours_themsel
 }
 
 #[test]
+fn sampled_values_read_only_the_asked_buckets_but_keep_rows_seen_between_them() {
+    let (recorded, column) = power_recording(Power::Summarized);
+    let run = recorded.run(0).unwrap();
+    let source = summary::Source::Cell(column).id();
+    let hours: Vec<i32> = (run.first_hour..=run.last_hour()).filter(|hour| hour.rem_euclid(24) == 23).collect();
+    let query = |recording: &Recording| value_samples(recording, 0, TableId::Countries, [source], run.first_hour, run.last_hour(), &hours).unwrap();
+    let sampled = query(&recorded).expect("the recording has summaries for the whole request");
+    let chart = chart_at(&recorded, 0, TableId::Countries, source, None, run.first_hour, run.last_hour(), 0, 24).unwrap();
+    assert_eq!(sampled.keys, chart.keys);
+    for key in 0..chart.keys.len() {
+        for (at, &hour) in hours.iter().enumerate() {
+            let day = (i64::from(hour) - chart.first_bin_hour).div_euclid(chart.bin_hours) as usize;
+            let bin = chart.values(key)[day];
+            let value = (bin.hours > 0 && i64::from(bin.last_bucket) == summary::bucket_of(i64::from(hour), 0)).then_some(bin.last);
+            assert_eq!(sampled.at(key, at), [value], "key {key} at {hour}");
+        }
+    }
+    let (key, hour) = sampled.keys.iter().enumerate().find_map(|(key, &id)| {
+        hours.iter().enumerate().find(|(at, _)| sampled.at(key, *at) == [None]).map(|(_, &hour)| (id, hour))
+    }).expect("one live key is absent from a sampled bucket");
+    let single = value_samples(&recorded, 0, TableId::Countries, [source], run.first_hour, run.last_hour(), &[hour]).unwrap().unwrap();
+    assert_eq!(single.at(single.keys.binary_search(&key).unwrap(), 0), [None]);
+    let bucket_hours = summary::BASE_HOURS as i32;
+    let from = (run.first_hour.div_euclid(bucket_hours) + 1) * bucket_hours + 1;
+    assert!(value_samples(&recorded, 0, TableId::Countries, [source], from, run.last_hour(), &[from]).unwrap().is_none(), "a clipped starting bucket needs the chart reader");
+    let (bare, _) = power_recording(Power::Bare);
+    assert!(query(&bare).is_none());
+}
+
+#[test]
 fn occupation_charts_and_ranks_recompute_the_inputs_instead_of_old_wrapped_summaries() {
     use replay_data::rows::{OccupierTotalRow, Recorded};
     use replay_journal::synthetic::{Input, Sample};
