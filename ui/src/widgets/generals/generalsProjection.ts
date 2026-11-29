@@ -149,7 +149,7 @@ function traitRows(row: LeaderRow): TooltipExtraRow[] {
 export const generalsProjection: TableProjection<GeneralsOptions> = declareTableProjection<UnitLeadersReply, GeneralRow, GeneralsOptions>({
   kind: 'generals',
   validate: validateLeaders,
-  playback: options => options.playBars === true,
+  playback: () => true,
   nextChange: (readView, options) => nextChangeAfter(options.filter.bounds, readView.hour),
   columns: generalsColumns,
   rowHeightMode: 'media',
@@ -194,10 +194,13 @@ export const generalsProjection: TableProjection<GeneralsOptions> = declareTable
     const count = new Set(withheld.map(row => row.reference)).size;
     return {
       rows,
-      ...(options.playBars && !state && shown.every(leader => leader.role.owner !== null) ? {
-        fillPlayback: behindBarPlayback(BAR_COLUMNS, [Object.fromEntries(shown.map(leader => [
-          leader.key, [leader.role, leader.row.name, owners.get(leader.role.owner!)?.value],
-        ]))], nextChangeAfter(options.filter.bounds, hour)),
+      ...(!state && shown.every(leader => leader.role.owner !== null) ? {
+        fillPlayback: {
+          ...behindBarPlayback(options.playBars ? BAR_COLUMNS : [], [Object.fromEntries(shown.map(leader => [
+            leader.key, [leader.role, leader.row.name, owners.get(leader.role.owner!)?.value],
+          ]))], nextChangeAfter(options.filter.bounds, hour)),
+          shapeColumns: [WIN_RATE!.key],
+        },
       } : {}),
       ...(state ? {
         titleSummary: `${count} not shown`,

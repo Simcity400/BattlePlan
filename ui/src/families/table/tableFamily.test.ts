@@ -699,6 +699,21 @@ test('behind-bar motion cuts when an equal-count icon replacement changes the pa
   assert.equal(motionTo(at(101, 80, 'Attack Order', 2, {}, 2)), null, 'a new loss changes the painted win-rate split');
   assert.equal(motionTo(at(101, 80, 'Attack Order', 2, {}, 1, -5)), null, 'a changed sign changes the painted net bar');
   assert.equal(motionTo(at(101, 80, 'Attack Order', 2, { country: 'FRA' })), null, 'the text on a missing flag is a label');
+
+  const shaped = (model: TableModel): TableModel => ({
+    ...model, fillPlayback: { ...model.fillPlayback!, shapeColumns: ['rate', 'net'] },
+  });
+  const opted = frameOf(shaped(start));
+  const withUnread = shaped(at(101, 80, 'Attack Order', 2, {}, 2, -5));
+  const [leader, lead] = withUnread.rows;
+  const changed: TableModel = { ...withUnread, rows: [{ ...leader!, cells: {
+    ...leader!.cells, rate: { value: notRecorded('Wins not recorded'), secondaryValue: knownValue(2) },
+  } }, lead!] };
+  const mixed = tableLane.playback!.frame(opted, changed, .5, () => frameOf(changed).layout, true);
+  assert.ok(mixed, 'an unread win rate leaves the other columns free to move');
+  const { playbackFills } = mixed as typeof frame & { playbackFills: TablePlaybackFills };
+  assert.deepEqual([...playbackFills.columns.keys()], ['score']);
+  assert.deepEqual([...playbackFills.shapes!.keys()], ['net']);
 });
 
 test('occupied-states projection names countries at the hour, filter ranges, unrecorded membership, and live tooltip details', () => {
