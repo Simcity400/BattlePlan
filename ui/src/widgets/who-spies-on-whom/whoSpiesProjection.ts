@@ -322,6 +322,22 @@ export function projectOperativePairs(readView: BoundedReadView, options?: Opera
     presentations.set(tag, made);
     return made;
   };
+  const holders = new Map<string, string | null>();
+  const holderAtReading = (tag: string): string | null => {
+    const held = holders.get(tag);
+    if (held !== undefined) return held;
+    const shown = presentation(tag).holderKey;
+    const atReading = readHour === hour ? shown : readHour < hour ? readView.who('country', tag, readHour).countryHolderKey : undefined;
+    const made = shown !== undefined && shown === atReading ? shown : null;
+    holders.set(tag, made);
+    return made;
+  };
+  const pairReading = (spy: string, target: string | null): string | null => {
+    if (reply.readHour === null || target === null) return null;
+    const spyHolder = holderAtReading(spy);
+    const targetHolder = holderAtReading(target);
+    return spyHolder === null || targetHolder === null ? null : JSON.stringify([spyHolder, targetHolder]);
+  };
   let scaleMax = 0;
   const rows: BarsDataRow[] = pairs.map(pair => {
     const spy = reply.countries[pair.spy]!.tag;
@@ -334,6 +350,7 @@ export function projectOperativePairs(readView: BoundedReadView, options?: Opera
         return {
           kind: 'data',
           key: `${spy}:unknown-target`,
+          readingKey: pairReading(spy, null),
           subject: spy,
           label: pendingValue(shownSpy.label.reason),
           muted: true,
@@ -353,6 +370,7 @@ export function projectOperativePairs(readView: BoundedReadView, options?: Opera
       return {
         kind: 'data',
         key: `${spy}:unknown-target`,
+        readingKey: pairReading(spy, null),
         subject: spy,
         label: knownValue(`${ownerLabel} → Target not recorded`),
         muted: true,
@@ -399,6 +417,7 @@ export function projectOperativePairs(readView: BoundedReadView, options?: Opera
     return {
       kind: 'data',
       key: `${spy}>${target}`,
+      readingKey: pairReading(spy, target),
       subject: spy,
       label,
       media: shownSpy.media,
@@ -422,6 +441,7 @@ export function projectOperativePairs(readView: BoundedReadView, options?: Opera
 export const operativePairsProjection: BarsProjection<OperativeMatrixOptions> = {
   kind: 'who-spies-on-whom',
   family: 'bars',
+  singleValueBars: () => true,
   project: (readView, options) => projectOperativePairs(readView, options),
   nextChange: (readView, options) => nextDatedMembershipChange(options, readView.hour),
 };

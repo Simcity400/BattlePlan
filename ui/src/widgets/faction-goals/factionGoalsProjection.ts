@@ -102,6 +102,7 @@ const GOAL_COLUMNS: readonly DeclarativeColumnSpec<GoalRow, Record<string, never
 export const factionGoalsProjection: TableProjection<Record<string, never>> = registerFamilyProjection(
   declareTableProjection<CountryFactionGoalsReply, GoalRow, Record<string, never>>({
     kind: 'faction-goals',
+    playback: () => true,
     validate: validateCountryFactionGoals,
     columns: GOAL_COLUMNS,
     rows: (reply, _live, _hour, _options, readView) => {
@@ -110,7 +111,12 @@ export const factionGoalsProjection: TableProjection<Record<string, never>> = re
       if (reply.faction === null) return { rows: [], empty: 'In no faction at this date', emptyKind: 'empty', warnings };
       if (reply.goalReason !== null) return { rows: [], empty: reply.goalReason, emptyKind: 'unavailable', warnings };
       const rows = goalRows(reply, readView);
-      return { rows, ...(!rows.length ? { empty: 'No faction goals', emptyKind: 'empty' as const } : {}), warnings };
+      return {
+        rows,
+        fillPlayback: { structure: { fields: [reply.faction, reply.definitions, reply.goals] }, columns: ['progress'] },
+        ...(!rows.length ? { empty: 'No faction goals', emptyKind: 'empty' as const } : {}),
+        warnings,
+      };
     },
     rowKey: row => row.goal.key,
     rowName: row => row.definition.name ?? 'Goal name unavailable',

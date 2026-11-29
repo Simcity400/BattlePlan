@@ -302,6 +302,8 @@ function orderedMotion(current: BarsModel, next: BarsModel, indices: readonly nu
   let orderCompatible = true;
   let provenStartMax = 0;
   let provenEndMax = 0;
+  let unprovenStartMax = 0;
+  let unprovenEndMax = 0;
   for (const [i, row] of current.rows.entries()) {
     const end = next.rows[indices[i]!]!;
     if (row.kind === 'section') continue;
@@ -314,6 +316,8 @@ function orderedMotion(current: BarsModel, next: BarsModel, indices: readonly nu
     if ((row.target && !measuredTarget(row.target)) || (end.target && !measuredTarget(end.target))) return null;
     const from = orderedBarGeometry(start.plotWidth, row.numeric / start.scaleMax, row.target && row.target.numeric / start.scaleMax);
     if (unproved) {
+      unprovenStartMax = Math.max(unprovenStartMax, Math.abs(row.numeric), Math.abs(row.target?.numeric ?? 0));
+      unprovenEndMax = Math.max(unprovenEndMax, Math.abs(end.numeric), Math.abs(end.target?.numeric ?? 0));
       if (plotChanged) {
         const segmentWidths = row.segments?.length
           ? splitBarWidths(start.plotLeft, from.fill, row.segments.map(segment => segment.share)) : undefined;
@@ -352,7 +356,8 @@ function orderedMotion(current: BarsModel, next: BarsModel, indices: readonly nu
   }
   if (scaleChanged && !orderCompatible
     && (barsScaleForMax(current, start.showAxis, provenStartMax) !== start.scaleMax
-      || barsScaleForMax(next, endLayout.showAxis, provenEndMax) !== endLayout.scaleMax)) return null;
+      || barsScaleForMax(next, endLayout.showAxis, provenEndMax) !== endLayout.scaleMax
+      || unprovenStartMax >= start.scaleMax || unprovenEndMax >= endLayout.scaleMax)) return null;
   const plot = plotChanged ? (fraction: number) => {
     const plotWidth = blend(start.plotWidth, endPlotWidth, fraction);
     const plotLeft = blend(start.plotLeft, endPlotLeft, fraction);

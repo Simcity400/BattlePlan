@@ -10,6 +10,8 @@ import type { FromLane } from '../../draw/laneMessages';
 import { classifyFailure, ShownError } from '../queryError.ts';
 import { pipelineFor, prepareLanes, restartPipeline, type LaneWorker } from './pipeline.ts';
 import { PlaybackController } from '../playback.ts';
+import { FrameEngine } from '../../engine/frame.ts';
+import type { MotionClock } from '../../families/motion.ts';
 import { configuredStripPage } from '../strip/driver.ts';
 import { charge } from './split.ts';
 import { measureWith, type PerfRecorder } from '../../shell/perf.ts';
@@ -216,6 +218,44 @@ test('the worker clock keeps the playback start across speed changes and replace
     clock.setPlaying(true);
     assert.equal(lastClock().startPosition, 112);
   } finally { env.clock.setPlaying(false); env.close(); }
+});
+
+test('a restarted pipeline tells its new lanes the preserved playback start, and a seek replaces it', t => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const clock = new PlaybackController(new FrameEngine({ request() {} }));
+  clock.setBounds({ firstHour: 0, lastHour: 1000 });
+  const clocks: { lane: number; clock: MotionClock }[] = [];
+  let made = 0;
+  const host = () => ({
+    lanes: [0, 1].map(() => {
+      const lane = made++;
+      return { onmessage: null, postMessage(m: { type: string; clock?: MotionClock; port?: MessagePort }) {
+        if (m.type === 'init') m.port!.close();
+        if (m.type === 'clock') clocks.push({ lane, clock: m.clock! });
+      } };
+    }),
+    open: () => new Promise<never>(() => {}), channel: () => new MessageChannel(), frameRate: () => 60, rate: () => 1,
+  });
+  const first = pipelineFor(clock, { available: true, product: () => new Promise(() => {}) } as never, host as never);
+  t.after(() => { clock.stop(); });
+  clock.seek(100);
+  clock.setPlaying(true);
+  now += 500;
+  clock.setSpeed(24);
+  assert.equal(clocks.at(-1)!.clock.startPosition, 100);
+  assert.equal(clocks.at(-1)!.clock.anchorPosition, 100.5);
+  const next = restartPipeline(first)!;
+  const restarted = clocks.filter(({ lane }) => lane >= 2);
+  assert.ok(restarted.length > 0, 'the new lanes are told the clock');
+  for (const { clock: told } of restarted) {
+    assert.equal(told.startPosition, 100, 'the new lanes receive the playback start from before the restart');
+    assert.equal(told.anchorPosition, 100.5);
+  }
+  clock.seek(300);
+  clock.setPlaying(true);
+  assert.equal(clocks.at(-1)!.clock.startPosition, 300, 'a seek after the retry starts a new slide');
+  next.close();
 });
 
 test('an in-flight clock command keeps only the newest pending anchor, including its seek', async () => {

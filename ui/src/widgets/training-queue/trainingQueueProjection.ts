@@ -124,6 +124,7 @@ function divisionTooltip(division: TrainingDivision): TooltipExtraRow[] {
 export const trainingQueueProjection: TableProjection<Record<string, never>> = registerFamilyProjection(
   declareTableProjection<TrainingQueueReply, QueueRow, Record<string, never>>({
     kind: 'training-queue',
+    playback: () => true,
     validate: validateTrainingQueue,
     columns: QUEUE_COLUMNS,
     rows: (reply, _live, _hour, _options, readView) => {
@@ -138,6 +139,11 @@ export const trainingQueueProjection: TableProjection<Record<string, never>> = r
       }));
       return {
         rows,
+        fillPlayback: {
+          structure: { fields: [reply.orders.map(order => [order.order, order.template, order.templateName, order.divisions.map(division =>
+            [division.line, division.name, division.maxTrainingRaw, division.needMissing, division.need.map(need => [need.archetype, need.needRaw])])])] },
+          columns: ['training', 'equipment'],
+        },
         ...(!rows.length ? { empty: 'No divisions in training', emptyKind: 'empty' as const } : {}),
         titleSummary: reply.inTraining === null ? null : `${count(reply.inTraining)} in training`,
         warnings: reply.warnings,

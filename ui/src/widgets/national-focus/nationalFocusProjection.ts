@@ -47,6 +47,7 @@ function heroRow(readView: BoundedReadView, current: FocusCardCurrent, hour: num
 export const nationalFocusProjection: CardProjection<Record<string, never>> = registerFamilyProjection({
   family: 'card' as const,
   kind: 'national-focus',
+  playback: () => true,
   project(readView): CardModel {
     const hour = readView.hour;
     const reply = readView.panel<FocusCardReply>('main');

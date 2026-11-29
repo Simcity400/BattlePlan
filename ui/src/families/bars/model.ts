@@ -52,6 +52,7 @@ export interface CountryRowPresentation {
   readonly color?: string;
   readonly media: BarsRowMedia;
   readonly flagKey?: string;
+  readonly holderKey?: string;
 }
 
 export function countryRowPresentation(
@@ -70,6 +71,7 @@ export function countryRowPresentation(
     color,
     media: { kind: 'flag', art, tag, dimmed },
     ...(flagKey ? { flagKey } : {}),
+    ...(identity.countryHolderKey !== undefined ? { holderKey: identity.countryHolderKey } : {}),
   };
 }
 

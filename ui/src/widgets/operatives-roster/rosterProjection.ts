@@ -118,6 +118,7 @@ function rosterExtra(readView: BoundedReadView, operative: RosterOperative): rea
 export const rosterProjection: TableProjection<RosterProjectionOptions> = registerFamilyProjection({
   kind: 'operatives-roster',
   family: 'table',
+  playback: () => true,
   project(readView, _options): TableModel {
     const hour = readView.hour;
     const refused = readView.refused('main');
@@ -157,6 +158,10 @@ export const rosterProjection: TableProjection<RosterProjectionOptions> = regist
       rowHeightMode: 'media',
       nextChangeAt: boundary.next,
       rowTimeBoundaries: false,
+      fillPlayback: {
+        structure: { fields: [reply.operatives.map(operative => [operative.roster, operative.id, operative.name, operative.unnamed, operative.skill, operative.experienceAtCap])] },
+        columns: ['progress'],
+      },
       ...(rows.length === 0
         ? reply.unheld.length
           ? { empty: 'Not recorded', emptyDetail: 'No country holds this tag at this date', emptyKind: 'unavailable' as const }

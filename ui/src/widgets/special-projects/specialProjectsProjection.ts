@@ -60,6 +60,7 @@ export const specialProjectsProjection: CardProjection<Record<string, never>> = 
         rows.push({
           kind: 'item',
           key: `running:${project.id}`,
+          readingKey: null,
           subject: subjectOf(project.id),
           ...base(readView, reply, info, extraOf(run.state)),
           meter: { fraction, text: formatRecordedPercent(run.progress) },
