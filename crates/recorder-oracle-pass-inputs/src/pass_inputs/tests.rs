@@ -679,6 +679,8 @@ fn controlled_state_count_follows_the_saved_controller_or_owner() {
 
 #[test]
 fn naval_country_and_supply_membership_inputs_compare_with_saved_rules() {
+    use replay_frame::frame::{FrameDecoder, FrameEncoder};
+
     let (mut frame, mut save) = base();
     let fleet = (1_u64 << 32) | 61;
     let task = (43_u64 << 32) | 51;
@@ -856,6 +858,46 @@ fn naval_country_and_supply_membership_inputs_compare_with_saved_rules() {
             .iter()
             .any(|difference| difference.contains(".mission_regions"))
     );
+    let mut refused = DecodedFrame {
+        branch: frame.branch,
+        hour: frame.hour,
+        tables: std::array::from_fn(|_| {
+            TableView::Unavailable {
+                reason: "outside fleet fixture".into(),
+            }
+            .into()
+        }),
+        metrics: Default::default(),
+    };
+    for table in [TableId::Clock, TableId::Fleets] {
+        refused.tables[table.index()] = frame.tables[table.index()].clone();
+    }
+    set(
+        &mut refused,
+        TableRows::FleetCounterInputs(vec![FleetCounterInputRow {
+            fleet,
+            mission_regions: None.into(),
+            task_forces: vec![task],
+            ..Default::default()
+        }]),
+    );
+    let prepared = FrameEncoder::new()
+        .prepare_contained(
+            refused.into(),
+            true,
+            &mut std::array::from_fn(|_| None),
+            |_, error| Ok(error.to_string()),
+        )
+        .unwrap();
+    let refused = FrameDecoder::new()
+        .apply(&prepared.frame().decode().unwrap())
+        .unwrap();
+    let mut report = Report::default();
+    fleets(&refused, &save, &mut report).unwrap();
+    assert_eq!(report.compared_tables["FleetCounterInputs"], 1);
+    assert_eq!(report.differences.len(), 1, "{:?}", report.differences);
+    assert!(report.differences[0].contains(".task_forces"));
+    assert!(report.failed_comparisons.contains_key("FleetCounterInputs.mission_regions"));
     save.counter_inputs.prides.insert(b"GER".to_vec(), None);
     let mut report = Report::default();
     compare(&frame, &save, &mut report);
@@ -1608,16 +1650,26 @@ fn fresh_task_force_packets_require_each_independent_operand() {
     ] {
         let mut packet = packet;
         change(&mut packet);
-        assert_eq!(
-            run(TaskForceMapMotionRow {
-                fresh: Recorded::Value(Some(packet)),
-                ..row.clone()
-            })
-            .differences
-            .len(),
-            1
-        );
+        let report = run(TaskForceMapMotionRow {
+            fresh: Recorded::Value(Some(packet)),
+            ..row.clone()
+        });
+        assert!(report.outcome().is_err());
+        assert_eq!(report.differences.len() + report.failed_comparisons.len(), 1);
     }
+    let report = run(TaskForceMapMotionRow {
+        fresh: Recorded::Value(Some(FreshTaskForceCounterEta {
+            speed_modifier: None,
+            modified_range: None,
+            exiled: Some(1),
+            ..packet
+        })),
+        ..row.clone()
+    });
+    assert_eq!(report.differences.len(), 1);
+    assert!(report.differences[0].contains(".exiled truth"));
+    assert!(report.failed_comparisons.contains_key("TaskForceMapMotion.fresh.speed_modifier"));
+    assert!(report.failed_comparisons.contains_key("TaskForceMapMotion.fresh.modified_range"));
     assert_eq!(
         run(TaskForceMapMotionRow {
             fresh: Recorded::Value(None),

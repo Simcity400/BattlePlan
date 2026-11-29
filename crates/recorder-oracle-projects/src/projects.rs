@@ -679,6 +679,7 @@ fn compare_projects(
 ) -> io::Result<()> {
     let mut seen = BTreeSet::new();
     let mut count = 0;
+    let mut pending_withheld = 0;
     for row in complete::<tables::Projects>(frame)? {
         let tag = required_country_tag(row.owner, countries)?;
         let id = (u64::from(row.local_id) << 32) | 86;
@@ -761,11 +762,7 @@ fn compare_projects(
                     saved.pending_reward.as_deref(),
                 );
             } else {
-                report.difference(
-                    format!("{label}.pending reward"),
-                    "capture refused",
-                    &saved.pending_reward,
-                );
+                pending_withheld += 1;
             }
             if let Some(variables) = &runtime.variables {
                 equal(
@@ -818,6 +815,12 @@ fn compare_projects(
                 missing(report, "Projects", (tag, id), "absent from replay");
             }
         }
+    }
+    if pending_withheld != 0 {
+        report.incomplete(
+            "Projects.runtime.pending_reward",
+            format!("pending reward was not certified for {pending_withheld} projects"),
+        );
     }
     report.compared("Projects", count);
     report.limitation("project saves do not directly preserve current pointer offset, inactive state enum words, not_completed byte, or whole-unit phase target; started/completed serialize truth rather than noncanonical byte bits", "Projects");
