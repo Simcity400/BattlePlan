@@ -14,10 +14,11 @@ import { airStatisticsProjection } from '../widgets/air-statistics/airStatistics
 import { casualtiesButterflyProjection, casualtiesRaceProjection } from '../widgets/casualties/casualtiesProjection.ts';
 import { factionPooledManpowerProjection, factionPooledResourcesProjection } from '../widgets/faction-pooled-strength/factionPooledStrengthProjection.ts';
 import { territoryRaceProjection } from '../widgets/territory/territoryRaceProjection.ts';
+import { operativePairsProjection } from '../widgets/who-spies-on-whom/whoSpiesProjection.ts';
 import type { MilitaryAirAtOptions } from '../widgets/bombing-damage/militaryAirAt.ts';
 import { resourceBalanceProjection } from '../widgets/resource-balance/resourceBalanceProjection.ts';
 import { resourceTimeProjection } from '../widgets/resource-balance/resourceTimeProjection.ts';
-import type { AirStatisticsReply, FactionPoolsReply, MilitaryAirAtReply, ResourceBalanceReply, SeriesRankReply } from '../generated/dashboard.ts';
+import type { AirStatisticsReply, FactionPoolsReply, MilitaryAirAtReply, OperativeMatrixReply, ResourceBalanceReply, SeriesRankReply } from '../generated/dashboard.ts';
 import { colour, readableColour } from '../charts/palette.ts';
 import { countryKey } from '../dashboard/countryKey.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
@@ -82,6 +83,10 @@ import { TABLE_BASE as EXILE_BASE } from '../widgets/governments-in-exile/defini
 import { OCCUPIED_COLUMNS, occupiedStatesProjection } from '../widgets/occupied-states/occupiedProjection.ts';
 import { TABLE_BASE as OCCUPIED_BASE } from '../widgets/occupied-states/definition.ts';
 import { refitsProjection } from '../widgets/refits/refitsProjection.ts';
+import { electionsProjection } from '../widgets/next-elections/electionsProjection.ts';
+import { rosterProjection } from '../widgets/operatives-roster/rosterProjection.ts';
+import { factionGoalsProjection } from '../widgets/faction-goals/factionGoalsProjection.ts';
+import { trainingQueueProjection } from '../widgets/training-queue/trainingQueueProjection.ts';
 import { tableLane, type FamilyTableBinding } from './table/laneView.ts';
 import type { TablePlaybackFills } from './table/cellPainters.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
@@ -1807,6 +1812,47 @@ describe('Ordered bar playback', () => {
       assert.ok(!scene.at(sample(101, 80, true), .5, 'ordered-readout'), pool);
       assert.equal(scene.at(sample(101, 80, false, '8'), .5, 'ordered-readout'), null, pool);
     }
+  });
+
+  it('slides Who spies on whom pairs across a recorded rank change and holds a changed or unproved pair', () => {
+    const agents = (count: number, from: number) => Array.from({ length: count }, (_, n) => ({ id: String(from + n), name: null, nameMissing: null }));
+    const sample = (hour: number, french: number, { replace = false, readHour = hour as number | null } = {}) => {
+      const pairs = [
+        { spy: 0, target: 1, targetMissing: null, operatives: agents(3, 0) },
+        { spy: 1, target: 2, targetMissing: null, operatives: agents(french, 10) },
+      ];
+      const panel: OperativeMatrixReply = {
+        countries: ['ENG', 'GER', 'FRA'].map(tag => ({ tag, factionId: null, factionName: null, factionNameMissing: null })),
+        rows: [], columns: [], cells: [], most: 0, largestMaximum: 0,
+        pairs: french > 3 ? pairs.reverse() : pairs,
+        readHour, missing: null, warnings: [],
+      };
+      return operativePairsProjection.project(createBoundedReadView({
+        hour, panels: new Map([['main', panel]]), identity: flowIdentity({ replace }),
+      }), {});
+    };
+    assert.equal(operativePairsProjection.singleValueBars?.({}), true);
+    const first = sample(100, 1);
+    const scene = barsPlaybackFixture(first);
+    const moving = scene.at(sample(101, 5), .5);
+    assert.ok(moving && moving.playbackRows);
+    assert.equal(moving.model, first);
+    const tops = new Map(moving.playbackRows.map(row => [first.rows[row.index]!.key, row.top]));
+    const [startEng, startGer] = [scene.frame.layout.rowTops[0]!, scene.frame.layout.rowTops[1]!];
+    assert.ok(tops.get('ENG>GER')! > startEng && tops.get('GER>FRA')! < startGer, 'the pairs slide toward their next ranks');
+    assert.equal(scene.at(sample(101, 5, { replace: true }), .5), null, 'a target held by a different country cuts');
+    assert.ok(sample(100, 1, { readHour: null }).rows.every(row => row.kind !== 'data' || row.readingKey === null), 'an undated census proves no pair');
+    const late = scene.at(sample(101, 5, { readHour: 102 }), .5);
+    assert.ok(!late || !late.playbackRows, 'a pair whose holder is unproved at its reading cannot slide');
+    const unknownSets = (hour: number, unknown: number) => operativePairsProjection.project(createBoundedReadView({
+      hour, identity: flowIdentity(), panels: new Map([['main', {
+        countries: ['ENG', 'GER', 'FRA'].map(tag => ({ tag, factionId: null, factionName: null, factionNameMissing: null })),
+        rows: [], columns: [], cells: [], most: 0, largestMaximum: 0, readHour: hour, missing: null, warnings: [],
+        pairs: [{ spy: 2, target: null, targetMissing: 'Target not recorded', operatives: agents(unknown, 20) }, { spy: 0, target: 1, targetMissing: null, operatives: agents(2, 0) }],
+      } satisfies OperativeMatrixReply]]),
+    }), {});
+    const steady = unknownSets(100, 4);
+    assert.equal(barsPlaybackFixture(steady).at(unknownSets(101, 8), .5), null, 'an unproven row that sets a changing maximum holds the steady proven pair');
   });
 
   it('moves recorded air loss cause bounds while holding unproved or changed stacks', async t => {
@@ -5547,6 +5593,59 @@ it('War contribution moves the recorded shares in their panes and holds the side
   assert.ok(motion);
   assert.deepEqual([...motion.get('participation')!.keys()].sort(), ['viewpoint:FRA', 'viewpoint:GER']);
   assert.equal(readTableMotion(from, at(101, [25, 75], true), 'participation'), false);
+});
+
+it('Operatives roster, Faction goals and Training queue move their recorded progress tracks while Next elections holds', () => {
+  const moved = (frame: ReturnType<typeof tableMotionFrame>, column: string, key: string) => {
+    assert.ok(frame, `${column} ${key}`);
+    const fill = (frame as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.columns.get(column)?.get(key);
+    assert.ok(fill && fill[0] < fill[1], `${column} ${key} grows toward its next recorded width`);
+  };
+  for (const projection of [rosterProjection, factionGoalsProjection, trainingQueueProjection]) {
+    assert.equal(projection.playback?.({}), true, projection.kind);
+  }
+  assert.equal(electionsProjection.playback, undefined, 'the daily term model changes inside one proven reading, so elections hold');
+
+
+  const operative = (ratio: number | null, skill = 2) => ({
+    id: '7', roster: 'GER', owner: { id: 1, tag: 'GER' }, name: 'Invented operative', unnamed: false, nameMissing: null, portrait: null, portraitMissing: 'No portrait',
+    skill, experienceRaw: '0', experienceText: null, experienceRatio: ratio, experienceMissing: ratio === null ? 'Experience was not read' : null, experienceAtCap: false,
+    assignment: 3, assignmentName: null, assignmentDuration: null, assignmentProgress: null, assignmentMissing: 'Mission not recorded', assignmentIcon: null, assignmentIconMissing: null,
+    target: null, captured: false, capturer: null, capturedHour: null, traitsMissing: null, traits: [],
+  });
+  const roster = (hour: number, ...operatives: ReturnType<typeof operative>[]) => rosterProjection.project(createBoundedReadView({ hour, panels: new Map([['main', {
+    artwork: [], operatives, unheld: [], agencyFeature: true, readHour: hour, missing: null, warnings: [],
+  }]]) }), {});
+  const before = roster(100, operative(.2));
+  moved(tableMotionFrame(before, roster(101, operative(.3)), 'operative'), 'progress', JSON.stringify(['GER', '7']));
+  assert.equal(tableMotionFrame(before, roster(101, operative(.05, 3)), 'operative'), null, 'a skill level gained cuts instead of sliding back');
+  const unread = tableMotionFrame(before, roster(101, operative(null)), 'operative');
+  assert.ok(!unread || !(unread as typeof unread & { playbackFills: TablePlaybackFills }).playbackFills.columns.get('progress')?.size, 'an unread progress holds');
+
+  const goals = (hour: number, progress: number) => factionGoalsProjection.project(createBoundedReadView({ hour,
+    panels: new Map([['main', {
+      faction: '9', goalReason: null, membershipMissing: null, warnings: [],
+      definitions: [{ token: 'conquest', name: 'Conquest and Domination', description: null, icon: null, category: null, categoryName: null, bands: [], reason: null }],
+      goals: [{ key: 'goal:0', definition: 0, state: 'inProgress', ordinal: 0, unrecognisedStatus: null }],
+    }]]),
+    live: new Map([['main', valuesOf(new Map([[liveKey('goal:0', 'progress'), progress]]), 'Not in the answer')]]) }), {});
+  moved(tableMotionFrame(goals(100, 40_000), goals(101, 45_000), 'goal'), 'progress', 'goal:0');
+
+  const queue = (hour: number, training: string, maxTraining = '100000', needRaw = '100000000') => trainingQueueProjection.project(createBoundedReadView({ hour, panels: new Map([['main', {
+    tag: 'GER', readHour: hour, missing: null, inTraining: 1, warnings: [],
+    orders: [{
+      order: '1', ordinal: 0, template: '5', templateName: 'Infantry 1940 A', templateMissing: null, icon: null, iconMissing: 'Template icon not recorded',
+      amount: 1, priority: 1, priorityName: null, priorityMissing: null, location: 9, locationName: null, locationMissing: null,
+      closed: false, exile: null, manpower: 10, manpowerNeeded: 10,
+      divisions: [{ line: '197', ordinal: 0, name: '197. Infanterie-Division', nameMissing: null, trainingRaw: training, maxTrainingRaw: maxTraining,
+        manpower: 10, manpowerNeeded: 10, manpowerMissing: null, maxManpower: 10, contributors: [], equipment: [],
+        need: [{ archetype: 'infantry_equipment', name: 'Infantry equipment', needRaw, heldRaw: '50000000' }], needMissing: null,
+        comparisonMissing: null, equipmentFillRaw: '50000', halted: false }],
+    }],
+  }]]) }), {});
+  moved(tableMotionFrame(queue(100, '20000'), queue(101, '30000'), 'division', { 'order:1': true }), 'training', 'line:197');
+  assert.equal(tableMotionFrame(queue(100, '20000'), queue(101, '30000', '200000'), 'division', { 'order:1': true }), null, 'a changed training maximum cuts');
+  assert.equal(tableMotionFrame(queue(100, '20000'), queue(101, '20000', '100000', '200000000'), 'division', { 'order:1': true }), null, 'a changed equipment requirement cuts');
 });
 
 it('Equipment stockpile slides complete variant ranks and keeps collapsed type membership', () => {

@@ -18,7 +18,8 @@ import { assertFreshPaint, assertQuietFrames, assertTooltipDated, firstRow, LANE
 import { createLaneView } from '../laneRuntime.ts';
 import { registerFamilyProjection } from '../registry.ts';
 import { cardHostAdapter } from './hostAdapter.ts';
-import { cardLane } from './laneView.ts';
+import { cardLane, type FamilyCardBinding } from './laneView.ts';
+import { drawCards, type CardMeterPlayback } from './painter.ts';
 import { layoutCards } from './layout.ts';
 import { datedIdentity } from '../identity/dated.fixture.ts';
 import { LOADING_NAME, NAME_LOADING } from '../table/identityCell.ts';
@@ -485,4 +486,105 @@ test('a dossier with a partial battle history never says "No battles yet", and t
   assert.equal(flagAudit({ status: 'pending' }), 'flag:AAA::pending');
   assert.notEqual(flagAudit({ status: 'ready', assetId: 'one' }), flagAudit({ status: 'ready', assetId: 'two' }), 'two dated flags of one tag audit apart');
   assert.notEqual(flagAudit({ status: 'ready', assetId: 'one' }), flagAudit({ status: 'confirmedMissing', reason: 'No flag' }));
+});
+
+function cardMotion(first: CardModel, next: CardModel, fraction = .5) {
+  const binding = { family: 'card', kind: 'test', options: {}, sources: {}, width: 640, height: 420, scrollTop: 0, theme: LANE_THEME } as FamilyCardBinding;
+  const layoutOf = (model: CardModel) => layoutCards(model, binding.width, binding.height);
+  const frame = { model: first, layout: layoutOf(first), binding, theme: LANE_THEME, surface: { width: 640, height: 420, dpr: 1 } };
+  const moved = cardLane.playback!.frame(frame as never, next, fraction, () => layoutOf(next), true);
+  if (!moved) return moved;
+  const { meters, fraction: at } = (moved as unknown as { playbackMeters: CardMeterPlayback }).playbackMeters;
+  return new Map([...meters].map(([key, [from, to]]) => [key, { from, to, fraction: at }]));
+}
+
+test('card progress fills move between proven readings, hold an unread end and cut when the cards change', async () => {
+  const { specialProjectsProjection } = await import('../../widgets/special-projects/specialProjectsProjection.ts');
+  const { dossierProjection } = await import('../../widgets/general-career/dossierProjection.ts');
+  const { liveKey } = await import('../../charts/live.ts');
+  const { valuesOf } = await import('../../test-support/liveValues.ts');
+  for (const projection of [nationalFocusProjection, warGoalsProjection, dossierProjection]) {
+    assert.equal((projection.playback as ((options: never) => boolean) | undefined)?.({} as never), true, projection.kind);
+  }
+  assert.equal(specialProjectsProjection.playback, undefined, 'the reply proves no attempt identity, so Special projects holds');
+  assert.equal(cardLane.playback!.enabled({ reducedMotion: true } as FamilyCardBinding), false, 'reduced motion paints the recorded hours');
+  assert.equal(cardLane.playback!.enabled({ motion: { speed: 24, nowMs: 0 } } as never), false, 'video export paints the recorded hours');
+
+  const hour = engineHour({ year: 1941, month: 9, day: 15, hour: 1 })!;
+  const current: NonNullable<FocusCardReply['current']> = { art: art('armament', 'Armament Rationalization', 'asset://focus.png'), continuous: false, paused: false, totalDays: 70, elapsedDays: 31, permyriad: 4571, daysLeft: 38, progressMissing: null };
+  const focus = (at: number, change: Partial<typeof current> = {}) => nationalFocusProjection.project(view(at, {
+    hour: at, validThrough: at + 23, missing: null, current: { ...current, ...change }, completed: [], undated: 0, warnings: [],
+  } satisfies FocusCardReply), {});
+  const today = focus(hour);
+  assert.deepEqual(cardMotion(today, focus(hour + DAY, { elapsedDays: 32, daysLeft: 37, permyriad: 4714 })),
+    new Map([[today.rows[0]!.key, { from: .4571, to: .4714, fraction: .5 }]]), 'the focus fill moves while its day count stays recorded');
+  assert.equal(cardMotion(today, focus(hour + DAY, { permyriad: null, progressMissing: 'Daily progress was not recorded' })), false, 'an unread progress holds');
+  assert.equal(cardMotion(today, focus(hour + DAY, { art: art('industry', 'Industry', 'asset://industry.png'), permyriad: 100 })), null, 'a new focus cuts');
+
+  const goals = 2000 * DAY;
+  const reply: WargoalsReply = {
+    branchId: '1', tag: 'AAA', asked: 'AAA', standings: [], goals: [], removed: [], removedUnread: null, warnings: [],
+    justifications: [{ id: '11', ordinal: 0, name: 'Take state', nameMissing: null, actor: 'AAA', recipient: 'BBB', states: [1], total: '1000000', daily: '10000', payUpfront: false, start: goals - 40 * DAY, completion: goals + 21 * DAY, paused: false }],
+    stateNames: [{ id: 1, name: 'Invented state 1', known: true }],
+  };
+  const points = (at: number, amount: number | null, start: number | null = goals - 40 * DAY) => warGoalsProjection.project(view(at, { ...reply, justifications: [{ ...reply.justifications[0]!, start }] },
+    amount === null ? null : { get: key => (key.startsWith('11') ? amount : undefined), missing: () => 'Not read at this hour' }), { targetNames: false });
+  assert.deepEqual(cardMotion(points(goals, 640_000), points(goals + DAY, 650_000)), new Map([['justify:11', { from: .64, to: .65, fraction: .5 }]]));
+  assert.equal(cardMotion(points(goals, 640_000), points(goals + DAY, null)), false, 'unread justification progress holds');
+  assert.equal(cardMotion(points(goals, 640_000), points(goals + DAY, 50_000, goals + 12)), null, 'a justification restarted at the same ordinal never blends into the new one');
+  assert.equal(cardMotion(points(goals, 640_000, null), points(goals + DAY, 650_000, null)), false, 'an unrecorded start holds the fill');
+
+  const first = hour - 400 * DAY;
+  const project = (progress: number, state = 'running') => ({
+    branchId: '1', tag: 'AAA', identities: [{ firstHour: first, lastHour: hour + 50, slot: 7, countryId: 9 }], unresolved: [], available: [{ firstHour: first, lastHour: hour + 50 }], partial: [],
+    projects: [{ id: 'support', owner: 1, local: 0, firstRead: first, firstState: 'running', entries: [], attempts: [],
+      statuses: [{ firstHour: first, lastHour: hour + 50, readHour: first, presentation: 0, progress, state, iterations: null, scientistRead: null, lastScientistRead: null }] }],
+    reads: [], presentations: [{ name: 'Invented project A', specialization: 'naval', specializationName: 'Naval', icon: null, iconMissing: 'No sprite', scientist: 0, lastScientist: null }],
+    people: [{ assigned: true, id: 3, name: 'Invented scientist', portrait: null, missing: null }], iterationTexts: {}, unavailable: null, warnings: [],
+    shown: { through: hour, running: state === 'running' ? [0] : [], unknown: [], completed: state === 'running' ? [] : [{ project: 0, date: hour }], undated: 0 },
+  });
+  const running = specialProjectsProjection.project(view(hour, project(24)), {});
+  assert.equal(cardMotion(running, specialProjectsProjection.project(view(hour + DAY, project(30)), {})), false, 'the real reply sends no attempts, so a running project holds its fill');
+  assert.equal(cardMotion(running, specialProjectsProjection.project(view(hour + DAY, project(100, 'completed')), {})), null, 'a completed project cuts');
+  const restartedSameScientist = specialProjectsProjection.project(view(hour + DAY, project(5)), {});
+  assert.equal(cardMotion(running, restartedSameScientist), false, 'a restart the reply cannot tell apart never slides backwards');
+
+  const leader = {
+    reference: '42', missing: null, name: 'Invented General',
+    role: { owner: 'AAA', kind: 1, category: 1, rank: 'General', attributeNames: ['Attack', 'Defence', 'Planning', 'Logistics'], maximumSkill: 9 },
+    skill: 7, components: [3, 4, 5, 6], traits: [], traitDates: [], traitCatalogue: [],
+    fought: 10, won: 6, lost: 4, battlesPartialFrom: null, firstSeenHour: hour - 5000, serviceStart: { kind: 'since' as const, hour: hour - 5000 },
+    progress: { nextRequiredRaw: '250000000', training: [], factors: [] }, warnings: [],
+  };
+  const dossier = (at: number, experience: number) => dossierProjection.project(createBoundedReadView({
+    hour: at, panels: new Map([['main', leader]]), live: new Map([['main', valuesOf(new Map([[liveKey('42', 'experience'), experience]]), 'Not read at this hour')]]),
+  }), { reference: null });
+  assert.deepEqual(cardMotion(dossier(hour, 190_000_000), dossier(hour + 1, 200_000_000)), new Map([['experience', { from: .76, to: .8, fraction: .5 }]]));
+});
+
+test('a moving card fill paints between the recorded widths and keeps its recorded text', () => {
+  const model: CardModel = {
+    hour: 10, columns: { meter: 200, meterText: 44 }, rowHeight: 36,
+    rows: [{ kind: 'item', key: 'a', title: { kind: 'known', value: 'Project' }, meter: { fraction: { kind: 'known', value: .2 }, text: '20%' } }],
+  };
+  const layout = layoutCards(model, 640, 200);
+  const paint = (playbackMeters?: CardMeterPlayback) => {
+    const widths: number[] = [];
+    const texts: string[] = [];
+    const ctx = new Proxy({}, {
+      get: (_target, key) => key === 'roundRect' ? (_x: number, _y: number, width: number) => { widths.push(width); }
+        : key === 'fillText' ? (text: string) => { texts.push(text); }
+        : key === 'measureText' ? (text: string) => ({ width: text.length * 6 })
+        : () => undefined,
+      set: () => true,
+    }) as unknown as OffscreenCanvasRenderingContext2D;
+    drawCards(ctx, { model, layout, theme: LANE_THEME, scrollTop: 0, ...(playbackMeters ? { playbackMeters } : {}) });
+    return { widths, texts };
+  };
+  const recorded = paint();
+  const moving = paint({ meters: new Map([['a', [.2, .6] as const]]), fraction: .5 });
+  assert.equal(moving.widths[0], layout.meterWidth, 'the track keeps its width');
+  assert.equal(recorded.widths[1], layout.meterWidth * .2);
+  assert.equal(moving.widths[1], layout.meterWidth * .4, 'the fill is halfway between the recorded widths');
+  assert.deepEqual(moving.texts, recorded.texts, 'the recorded percentage stays on the card');
 });

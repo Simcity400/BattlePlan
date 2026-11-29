@@ -9,6 +9,7 @@ export const cardHostAdapter: FamilyHostAdapter<CardModel, unknown, FamilyCardBi
   navigation: 'rows',
   mirror: 'listbox',
   auditOwnerId: -7,
+  buildBinding: ctx => ({ reducedMotion: ctx.reducedMotion }),
   resolveHitAction: (hit, installed, fields) => {
     const target = installed.actionKeys.get(hit.key);
     const hours = fields.rowHours as Readonly<Record<string, number>> | undefined;

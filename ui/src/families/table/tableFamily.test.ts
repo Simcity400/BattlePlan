@@ -2720,6 +2720,9 @@ test('playback keeps fitted columns until growth, pause, seek, resize or a setti
     const bigger = fit(wider, 13);
     assert.ok(bigger.widths.detail! > grown.widths.detail!, 'a wider sample grows through the ordinary fit');
     assert.deepEqual(fit(short, 14), bigger);
+    assert.deepEqual(fit({ ...short, theme: { ...TEST_THEME }, reducedMotion: false }, 14), bigger,
+      'turning reduced motion on or off re-reads an equal theme and keeps the playing fit');
+    assert.deepEqual(fit(short, 14), bigger);
     assert.deepEqual(fit(short, 14, 0), exact, 'pausing the same picture refits it');
     fit(wide, 15);
     assert.deepEqual(fit(short, 16), grown);

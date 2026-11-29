@@ -64,6 +64,7 @@ function justificationRow(reply: WargoalsReply, readView: BoundedReadView, entry
   return {
     kind: 'item',
     key: `justify:${entry.id}`,
+    readingKey: entry.start === null ? null : JSON.stringify([entry.start, entry.total]),
     ...titled(readView, entry.recipient, kindOf(entry.name, entry.nameMissing), options).row,
     place: placeOf(reply, readView, entry.states, [], []),
     meter: { fraction },
@@ -158,6 +159,7 @@ function goalRow(reply: WargoalsReply, readView: BoundedReadView, goal: WargoalE
 export const warGoalsProjection: CardProjection<WarGoalsOptions> = registerFamilyProjection({
   family: 'card' as const,
   kind: 'war-goals',
+  playback: () => true,
   project(readView, options): CardModel {
     const hour = readView.hour;
     const columns = { flag: true, place: true, titleWidth: 152, titleWeight: 600, meter: 56, figure: 151, state: 107 };
