@@ -119,17 +119,7 @@ fn line_reads(at: &ReadsAt<'_, LinesContext>, held: &DecodedFrame, owner: Owner)
     let (Ok(links), Ok(index)) = (held.complete::<tables::CountryLinks>(), at.context.index.run(at.run)) else {
         return (vec![Read::all(TableId::ProductionLines), Read::all(TableId::ProductionLineOutput)], at.hour);
     };
-    let mut through = i32::MAX;
-    let mut handles = BTreeSet::new();
-    for life in &index.lines {
-        if life.last < at.hour || link_slot(links, life.country) != Some(owner.slot) { continue; }
-        if life.first > at.hour {
-            through = through.min(life.first - 1);
-        } else {
-            through = through.min(life.last);
-            handles.insert(life.handle);
-        }
-    }
+    let (handles, through) = index.handles_at(links, owner.slot, at.hour);
     let lines = Read::these(TableId::ProductionLines, handles.iter().copied().map(u128::from));
     let output = Keys::Ranges(handles.into_iter().map(|handle| (u128::from(handle) << 32, u128::from(handle) << 32 | u128::from(u32::MAX))).collect());
     (vec![lines, Read { table: TableId::ProductionLineOutput, keys: output }], through)

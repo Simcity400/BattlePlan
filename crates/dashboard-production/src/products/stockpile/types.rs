@@ -1,6 +1,6 @@
 
 use super::{Content, DECIMALS, NEED_BOUND_RAW, Named, StockType, Types, daily_units_raw, design_reads, history, name_at, named_in, spelling_read};
-use crate::products::production::LineKind;
+use crate::products::production::{LineKind, ProductionIndex};
 use dashboard_base::products::{Country, LoadContext, Product, at_hour::{self, At, AtHour, Edits, Keys, Owner, Read, ReadsAt}, validate_country};
 use dashboard_base::{Source, span::HourSpan};
 use dashboard_query::{coverage::witnessed_selection, identity::Holder};
@@ -498,6 +498,7 @@ struct FollowedContext {
     replay: Arc<history::Replay>,
     content: Content,
     last: i32,
+    lines: ProductionIndex,
 }
 
 impl AtHour for FollowedTypes {
@@ -531,10 +532,30 @@ impl AtHour for FollowedTypes {
         }
     }
 
+    fn retained_reads(params: &Self::Params, owner: Option<Owner>, stage: usize, frame: &DecodedFrame, at: &ReadsAt<'_, Self::Context>) -> (Vec<Read>, i32) {
+        let (Some(owner), Ok(context)) = (owner, at.context) else { return (Vec::new(), i32::MAX) };
+        match stage {
+            0 => {
+                let mut reads = Self::reads_in(params, Some(owner), 0, frame, at);
+                reads.retain(|read| read.table != TableId::ProductionLines);
+                (reads, i32::MAX)
+            }
+            1 => {
+                let (Ok(links), Ok(index)) = (frame.complete::<tables::CountryLinks>(), context.lines.run(at.run)) else {
+                    return (vec![Read::all(TableId::ProductionLines)], at.hour);
+                };
+                let (handles, through) = index.handles_at(links, owner.slot, at.hour);
+                (vec![Read::these(TableId::ProductionLines, handles.into_iter().map(u128::from))], through)
+            }
+            _ => (Self::reads_in(params, Some(owner), stage - 1, frame, at), i32::MAX),
+        }
+    }
+
     fn plan_changes(stage: usize, edits: &Edits, _: &DecodedFrame, _: &ReadsAt<'_, Self::Context>) -> bool {
         match stage {
-            1 => [TableId::CountryLinks, TableId::ProductionLines, TableId::StockByVariant].into_iter().any(|table| edits.fields(table, u64::MAX)),
-            2 => true,
+            1 => edits.fields(TableId::CountryLinks, u64::MAX),
+            2 => [TableId::CountryLinks, TableId::ProductionLines, TableId::StockByVariant].into_iter().any(|table| edits.fields(table, u64::MAX)),
+            3 => true,
             _ => false,
         }
     }
@@ -547,7 +568,7 @@ impl AtHour for FollowedTypes {
         let branch = params.branch_id.parse().map_err(|_| dashboard_core::invalid("Invalid branch"))?;
         let query = dashboard_base::queries::query(source, branch)?;
         Ok(history::kept(source, &query, &params.country).and_then(|replay| {
-            Ok(FollowedContext { replay, content: Content::load(source, load)?, last: query.timeline.last })
+            Ok(FollowedContext { replay, content: Content::load(source, load)?, last: query.timeline.last, lines: ProductionIndex::of(source) })
         }))
     }
 

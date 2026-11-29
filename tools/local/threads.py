@@ -11,7 +11,8 @@ import ctypes as c
 import threading
 import time
 from ctypes import wintypes as w
-from pathlib import Path
+
+import machine
 
 TICKS_PER_MS = 10_000
 EPOCH_OFFSET_MS = 11_644_473_600_000
@@ -121,37 +122,72 @@ def per_unit(ms, units):
     return {name: (round(value / units, 4) if units and value is not None else None) for name, value in ms.items()}
 
 
-class Accounting(c.Structure):
-    _fields_ = [("user", c.c_int64), ("kernel", c.c_int64), ("this_user", c.c_int64), ("this_kernel", c.c_int64),
-                ("faults", w.DWORD), ("processes", w.DWORD), ("active", w.DWORD), ("terminated", w.DWORD)]
-
-
-class ProcessIds(c.Structure):
-    _fields_ = [("assigned", w.DWORD), ("listed", w.DWORD), ("pids", c.c_size_t * 4096)]
-
-
 class ThreadEntry(c.Structure):
     _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("tid", w.DWORD), ("pid", w.DWORD),
                 ("base", w.LONG), ("delta", w.LONG), ("flags", w.DWORD)]
 
 
 def kernel32():
-    k = c.WinDLL("kernel32", use_last_error=True)
-    k.CreateToolhelp32Snapshot.restype = w.HANDLE
-    k.CreateToolhelp32Snapshot.argtypes = [w.DWORD, w.DWORD]
+    k = machine.kernel32()
     k.Thread32First.argtypes = k.Thread32Next.argtypes = [w.HANDLE, c.POINTER(ThreadEntry)]
-    k.OpenThread.restype = k.OpenProcess.restype = w.HANDLE
-    k.OpenThread.argtypes = k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    k.OpenThread.restype = w.HANDLE
+    k.OpenThread.argtypes = [w.DWORD, w.BOOL, w.DWORD]
     k.GetThreadTimes.argtypes = [w.HANDLE] + [c.POINTER(c.c_uint64)] * 4
-    k.GetSystemTimes.argtypes = [c.POINTER(c.c_uint64)] * 3
     k.GetThreadDescription.argtypes = [w.HANDLE, c.POINTER(c.c_wchar_p)]
     k.GetThreadDescription.restype = c.c_long
-    k.QueryInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.c_void_p]
-    k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
     k.GetCurrentThread.restype = w.HANDLE
-    k.CloseHandle.argtypes = [w.HANDLE]
     k.LocalFree.argtypes = [c.c_void_p]
     return k
+
+
+class ThreadCounters:
+    def __init__(self):
+        self.k = kernel32()
+        self.handles = {}
+        self.ticks = tuple(c.c_uint64() for _ in range(4))
+        self.refs = tuple(c.byref(value) for value in self.ticks)
+
+    def close(self):
+        for handle in self.handles.values():
+            self.k.CloseHandle(handle)
+
+    def discover(self, pids, on_open=None):
+        snapshot = self.k.CreateToolhelp32Snapshot(4, 0)
+        if snapshot in (None, w.HANDLE(-1).value):
+            raise c.WinError(c.get_last_error())
+        try:
+            entry = ThreadEntry(size=c.sizeof(ThreadEntry))
+            more = self.k.Thread32First(snapshot, c.byref(entry))
+            while more:
+                if entry.pid in pids:
+                    key = f"{entry.pid}:{entry.tid}"
+                    if key not in self.handles:
+                        handle = self.k.OpenThread(0x0800, False, entry.tid)
+                        if handle:
+                            self.handles[key] = handle
+                            if on_open is not None and not on_open(key, entry.pid, handle):
+                                self.k.CloseHandle(self.handles.pop(key))
+                more = self.k.Thread32Next(snapshot, c.byref(entry))
+        finally:
+            self.k.CloseHandle(snapshot)
+
+    def times(self, handle):
+        if self.k.GetThreadTimes(handle, *self.refs):
+            made, ended, kernel, user = self.ticks
+            return made.value, ended.value, kernel.value + user.value
+        return None
+
+    def sample(self, job, *, live_only=False, strict=True):
+        idle, capacity = machine.system_times(self.k, strict=strict)
+        accounting = machine.job_accounting(self.k, job, strict=strict) if job is not None else None
+        self.ticks[1].value = 0
+        values = {}
+        for key, handle in self.handles.items():
+            measured = self.times(handle)
+            if measured and (not live_only or not measured[1]):
+                values[key] = measured[2]
+        return {"idle": idle, "capacity": capacity, "job": accounting.user + accounting.kernel if accounting else None,
+                "threads": values}
 
 
 class Sampler:
@@ -162,9 +198,10 @@ class Sampler:
     def __init__(self, job=None, pids=None, interval=0.2, refresh=0.0):
         if (job is None) == (pids is None):
             raise ValueError("sample a Job or a set of process ids")
-        self.k = kernel32()
+        self.counters = ThreadCounters()
+        self.k = self.counters.k
         self.job, self.fixed, self.interval, self.refresh = job, set(pids or ()), interval, refresh
-        self.handles, self.infos, self.exes, self.samples, self.errors = {}, {}, {}, [], []
+        self.infos, self.exes, self.samples, self.errors = {}, {}, [], []
         self.done = threading.Event()
         self.worker = threading.Thread(target=self.loop, name="local thread sampler", daemon=True)
         self.seen = 0.0
@@ -180,34 +217,24 @@ class Sampler:
         if not self.done.is_set():
             self.done.set()
             self.worker.join()
-            for handle in self.handles.values():
-                self.k.CloseHandle(handle)
+            self.counters.close()
 
     def pids(self):
         if self.job is None:
             return self.fixed
-        listed = ProcessIds()
-        if not self.k.QueryInformationJobObject(self.job, 3, c.byref(listed), c.sizeof(listed), None):
-            raise c.WinError(c.get_last_error())
-        return {int(pid) for pid in listed.pids[:listed.listed]}
+        return set(machine.job_pids(self.k, self.job))
 
     def exe(self, pid):
         if pid not in self.exes:
             handle = self.k.OpenProcess(0x1000, False, pid)
             name = None
             if handle:
-                buffer, size = c.create_unicode_buffer(1024), w.DWORD(1024)
-                if self.k.QueryFullProcessImageNameW(handle, 0, buffer, c.byref(size)):
-                    name = Path(buffer.value).name.lower()
-                self.k.CloseHandle(handle)
-            self.exes[pid] = name or str(pid)
+                try:
+                    name = machine.process_image(self.k, handle)
+                finally:
+                    self.k.CloseHandle(handle)
+            self.exes[pid] = name.lower() if name else str(pid)
         return self.exes[pid]
-
-    def times(self, handle):
-        made, ended, kernel, user = (c.c_uint64() for _ in range(4))
-        if self.k.GetThreadTimes(handle, c.byref(made), c.byref(ended), c.byref(kernel), c.byref(user)):
-            return made.value, kernel.value + user.value
-        return None
 
     def name(self, handle):
         text = c.c_wchar_p()
@@ -220,48 +247,24 @@ class Sampler:
     def discover(self):
         for key, info in self.infos.items():
             if info["name"] == UNNAMED:
-                info["name"] = self.name(self.handles[key])
-        pids = self.pids()
-        snapshot = self.k.CreateToolhelp32Snapshot(4, 0)
-        if snapshot in (None, w.HANDLE(-1).value):
-            raise c.WinError(c.get_last_error())
-        try:
-            entry = ThreadEntry(size=c.sizeof(ThreadEntry))
-            more = self.k.Thread32First(snapshot, c.byref(entry))
-            while more:
-                key = f"{entry.pid}:{entry.tid}"
-                if entry.pid in pids and key not in self.handles:
-                    handle = self.k.OpenThread(0x0800, False, entry.tid)
-                    measured = handle and self.times(handle)
-                    if measured:
-                        self.handles[key] = handle
-                        self.infos[key] = {"exe": self.exe(entry.pid), "name": self.name(handle),
-                                           "bornMs": measured[0] / TICKS_PER_MS - EPOCH_OFFSET_MS}
-                    elif handle:
-                        self.k.CloseHandle(handle)
-                more = self.k.Thread32Next(snapshot, c.byref(entry))
-        finally:
-            self.k.CloseHandle(snapshot)
+                info["name"] = self.name(self.counters.handles[key])
+        self.counters.discover(self.pids(), self.record_thread)
+
+    def record_thread(self, key, pid, handle):
+        measured = self.counters.times(handle)
+        if not measured:
+            return False
+        self.infos[key] = {"exe": self.exe(pid), "name": self.name(handle),
+                           "bornMs": measured[0] / TICKS_PER_MS - EPOCH_OFFSET_MS}
+        return True
 
     def sample(self):
         if time.monotonic() - self.seen >= self.refresh:
             self.discover()
             self.seen = time.monotonic()
-        idle, kernel, user = (c.c_uint64() for _ in range(3))
-        self.k.GetSystemTimes(c.byref(idle), c.byref(kernel), c.byref(user))
-        job = None
-        if self.job is not None:
-            accounting = Accounting()
-            if self.k.QueryInformationJobObject(self.job, 1, c.byref(accounting), c.sizeof(accounting), None):
-                job = accounting.user + accounting.kernel
-        threads = {}
-        for key, handle in self.handles.items():
-            measured = self.times(handle)
-            if measured:
-                threads[key] = measured[1]
-        own = self.times(self.k.GetCurrentThread())
-        return {"at": time.time_ns() / 1e6, "capacity": kernel.value + user.value, "idle": idle.value, "job": job,
-                "threads": threads, "sampler": own[1] / TICKS_PER_MS if own else 0.0}
+        counters = self.counters.sample(self.job, strict=False)
+        own = self.counters.times(self.k.GetCurrentThread())
+        return {"at": time.time_ns() / 1e6, **counters, "sampler": own[2] / TICKS_PER_MS if own else 0.0}
 
     def loop(self):
         while True:

@@ -247,7 +247,7 @@ interface LinePlaybackPair {
   readonly tickWindows: Map<number, TimeChartLayout['rawAxisTicks']>;
   readonly stack?: StackTail;
   readonly column?: ColumnTail;
-  readonly rows?: readonly RowTail[];
+  readonly rows?: readonly (RowTail | null)[];
 }
 
 export interface LinePlayback {
@@ -261,7 +261,7 @@ export interface LinePlayback {
   readonly tails: LinePlaybackPair['tails'];
   readonly stack?: StackTail;
   readonly column?: ColumnTail;
-  readonly rows?: readonly RowTail[];
+  readonly rows?: readonly (RowTail | null)[];
 }
 
 function sameSeries(first: TimeChartSeriesModel, next: TimeChartSeriesModel): boolean {
