@@ -109,7 +109,6 @@ pub struct TerritoryShareReply {
     pub hour: i32,
     pub measure: String,
     pub breakdown: Breakdown,
-    pub membership_proven: bool,
     pub warnings: Vec<String>,
 }
 
@@ -120,7 +119,6 @@ pub struct ShareAsk<'a> {
     pub top: Option<u32>,
     pub chosen: Option<&'a HashSet<u32>>,
     pub unnamed: Option<&'a str>,
-    pub tags_resolved: bool,
 }
 
 fn share_country(slot: u32, tags: &HashMap<u32, (&str, u32)>, unnamed: Option<&str>) -> Node {
@@ -139,7 +137,6 @@ pub fn share(rows: &[TerritoryTotalRow], tags: &HashMap<u32, (&str, u32)>, ask: 
     let mut world = None;
     let mut held: Vec<(i64, u32)> = Vec::new();
     let mut unread: Vec<Leaf> = Vec::new();
-    let mut unread_slots: Vec<u32> = Vec::new();
     let mut known_sum: i128 = 0;
     for row in rows {
         if row.slot == WORLD {
@@ -155,15 +152,12 @@ pub fn share(rows: &[TerritoryTotalRow], tags: &HashMap<u32, (&str, u32)>, ask: 
                 known_sum += i128::from(value);
                 held.push((value, row.slot));
             }
-            None => {
-                unread_slots.push(row.slot);
-                unread.push(Leaf {
-                    path: vec![share_country(row.slot, tags, ask.unnamed)],
-                    amount: Amount::NotRecorded(format!("{} is not recorded for this country at this hour", MEASURES[at])),
-                    count: None,
-                    last: None,
-                });
-            }
+            None => unread.push(Leaf {
+                path: vec![share_country(row.slot, tags, ask.unnamed)],
+                amount: Amount::NotRecorded(format!("{} is not recorded for this country at this hour", MEASURES[at])),
+                count: None,
+                last: None,
+            }),
         }
     }
     let world = match world {
@@ -176,12 +170,8 @@ pub fn share(rows: &[TerritoryTotalRow], tags: &HashMap<u32, (&str, u32)>, ask: 
     let rest = |value: i128| leaf(Node::new(REST_OF_WORLD, "Rest of the world", u32::MAX).other(), value);
     let mut leaves = Vec::new();
     let mut warnings = Vec::new();
-    let mut membership_proven = true;
     match (ask.top, ask.chosen) {
         (Some(limit), None) => {
-            let resolved = ask.unnamed.is_none() && ask.tags_resolved;
-            membership_proven = !unread_slots.iter().any(|slot| !resolved || tags.contains_key(slot))
-                && (resolved || held.iter().all(|(_, slot)| tags.contains_key(slot)));
             let mut shown_sum: i128 = 0;
             for &(value, slot) in held.iter().filter(|(_, slot)| tags.contains_key(slot)).take(limit as usize) {
                 shown_sum += i128::from(value);
@@ -224,7 +214,7 @@ pub fn share(rows: &[TerritoryTotalRow], tags: &HashMap<u32, (&str, u32)>, ask: 
         Ok(world) => known(world),
         Err(reason) => Amount::NotRecorded(reason),
     };
-    TerritoryShareReply { hour, measure: MEASURES[at].to_owned(), breakdown: breakdown::breakdown_of(&leaves, &total), membership_proven, warnings }
+    TerritoryShareReply { hour, measure: MEASURES[at].to_owned(), breakdown: breakdown::breakdown_of(&leaves, &total), warnings }
 }
 
 impl AtHour for TerritoryShare {
@@ -268,8 +258,7 @@ impl AtHour for TerritoryShare {
     }
 
     fn valid_through(_frame: &DecodedFrame, params: &Self::Params, at: &At<'_, Self::Context>) -> i32 {
-        let unknown = at.holders.unknown.iter().map(|&(first, last, _)| (first, last));
-        at.context.valid_through(params.group.as_ref(), at.hour).min(unknown_through(unknown.chain(at.holders.unlinked().iter().copied()), at.hour))
+        at.context.valid_through(params.group.as_ref(), at.hour).min(unknown_through(&at.holders.unknown, at.hour))
     }
 
     fn reply(frame: &DecodedFrame, params: &Self::Params, at: &At<'_, Self::Context>) -> io::Result<Self::Reply> {
@@ -282,19 +271,17 @@ impl AtHour for TerritoryShare {
             .map(|(_, _, reason)| format!("Country tags are not known at this hour: {reason}"));
         let chosen = match at.context.chosen_slots(params.group.as_ref(), &params.countries, at.holders, at.hour)? {
             Ok(chosen) => chosen,
-            Err(refused) => return Ok(TerritoryShareReply { hour: frame.hour, measure: params.measure.clone(), breakdown: not_recorded(refused), membership_proven: false, warnings: Vec::new() }),
+            Err(refused) => return Ok(TerritoryShareReply { hour: frame.hour, measure: params.measure.clone(), breakdown: not_recorded(refused), warnings: Vec::new() }),
         };
         let reply = match frame.complete::<tables::TerritoryTotals>() {
             Ok(rows) => {
-                let tags_resolved = !at.holders.unlinked().iter().any(|&(first, last)| first <= frame.hour && frame.hour <= last);
-                let ask = ShareAsk { at: measure, top: params.top, chosen: chosen.as_ref(), unnamed: unnamed.as_deref(), tags_resolved };
+                let ask = ShareAsk { at: measure, top: params.top, chosen: chosen.as_ref(), unnamed: unnamed.as_deref() };
                 share(rows, &slot_tags(at.holders, frame.hour), &ask, frame.hour)
             }
             Err(error) => TerritoryShareReply {
                 hour: frame.hour,
                 measure: params.measure.clone(),
                 breakdown: not_recorded(format!("Territory totals are not known at this hour: {error}")),
-                membership_proven: false,
                 warnings: Vec::new(),
             },
         };
@@ -303,8 +290,8 @@ impl AtHour for TerritoryShare {
     }
 }
 
-fn unknown_through(spans: impl IntoIterator<Item = (i32, i32)>, hour: i32) -> i32 {
-    spans.into_iter().flat_map(|(first, last)| [Some(first), last.checked_add(1)]).flatten().filter(|&edge| edge > hour).min().map_or(i32::MAX, |edge| edge - 1)
+fn unknown_through(unknown: &[(i32, i32, String)], hour: i32) -> i32 {
+    unknown.iter().flat_map(|&(first, last, _)| [Some(first), last.checked_add(1)]).flatten().filter(|&edge| edge > hour).min().map_or(i32::MAX, |edge| edge - 1)
 }
 
 pub struct TerritoryBreakdown;
@@ -756,7 +743,7 @@ mod tests {
     use dashboard_base::products::breakdown::BreakdownAmount;
 
     fn ask(at: usize, top: Option<u32>) -> ShareAsk<'static> {
-        ShareAsk { at, top, chosen: None, unnamed: None, tags_resolved: true }
+        ShareAsk { at, top, chosen: None, unnamed: None }
     }
 
     fn total(slot: u32, owned_states: Recorded<i64>, controlled_states: i64) -> TerritoryTotalRow {
@@ -765,8 +752,8 @@ mod tests {
 
     #[test]
     fn a_share_holds_only_until_the_next_unknown_holder_interval_begins_or_ends() {
-        let unknown = [(100, 109), (110, 119)];
-        assert_eq!((unknown_through(unknown, 90), unknown_through(unknown, 105), unknown_through(unknown, 115), unknown_through(unknown, 200)), (99, 109, 119, i32::MAX), "adjacent intervals with different reasons each end the reply");
+        let unknown = [(100, 109, "first".to_owned()), (110, 119, "second".to_owned())];
+        assert_eq!((unknown_through(&unknown, 90), unknown_through(&unknown, 105), unknown_through(&unknown, 115), unknown_through(&unknown, 200)), (99, 109, 119, i32::MAX), "adjacent intervals with different reasons each end the reply");
     }
 
     #[test]
@@ -803,24 +790,9 @@ mod tests {
         assert_eq!(partial.breakdown.total.amount, Some(BreakdownAmount { numerator: "12".into(), denominator: "1".into() }), "the recorded world stays the whole");
         assert_eq!(partial.breakdown.parts.iter().map(|part| part.key.as_str()).collect::<Vec<_>>(), ["slot:1", REST_OF_WORLD], "the rest of the world is the world less the named, exactly, the unread country inside it");
         assert!(partial.warnings.iter().any(|warning| warning.contains("top 10 is not proven")), "a top with an unread contender says it is not proven");
-        assert!(!partial.membership_proven, "a top with an unread contender does not prove its members");
-        assert!(owned.membership_proven && all.membership_proven && controlled.membership_proven, "a fully read top proves its members");
 
         let every = share(&unread_country, &tags, &ask(0, None), 500);
         assert_eq!(every.breakdown.total.state, BreakdownState::Known);
-        assert!(every.membership_proven, "every country is a part, the unread one by name");
-
-        let unread_both = [total(1, Recorded::Value(5), 6), total(2, Recorded::NotRecorded, 1), total(WORLD, Recorded::NotRecorded, 12)];
-        assert!(!share(&unread_both, &tags, &ask(0, Some(10)), 500).membership_proven, "an unread contender leaves the top unproven when the world is unread too");
-        let untagged = [total(1, Recorded::Value(5), 6), total(3, Recorded::Value(9), 0), total(WORLD, Recorded::Value(14), 12)];
-        assert!(share(&untagged, &tags, &ask(0, Some(1)), 500).membership_proven, "a slot known to have no tag is not a contender");
-        let unresolved = ShareAsk { at: 0, top: Some(1), chosen: None, unnamed: Some("Country tags are not known at this hour"), tags_resolved: true };
-        assert!(!share(&untagged, &tags, &unresolved, 500).membership_proven, "a slot whose tag is unresolved could lead the top");
-        let unlinked = ShareAsk { tags_resolved: false, ..ask(0, Some(1)) };
-        assert!(!share(&untagged, &tags, &unlinked, 500).membership_proven, "an unlinked tag could name the larger holder");
-        let unread_untagged = [total(1, Recorded::Value(5), 6), total(3, Recorded::NotRecorded, 0), total(WORLD, Recorded::Value(14), 12)];
-        assert!(share(&unread_untagged, &tags, &ask(0, Some(1)), 500).membership_proven, "an unread slot no tag can name is not a contender");
-        assert!(!share(&unread_untagged, &tags, &unlinked, 500).membership_proven, "while tags are unresolved it is");
         assert_eq!(every.breakdown.parts[0].share, Some(5.0 / 12.0), "a known country's share of the recorded world");
         assert_eq!(every.breakdown.parts.iter().map(|part| (part.key.as_str(), part.state)).collect::<Vec<_>>(), [("slot:1", BreakdownState::Known), ("slot:2", BreakdownState::NotRecorded)], "no land is claimed unheld while a country is unread");
     }
@@ -831,7 +803,7 @@ mod tests {
         let tags: HashMap<u32, (&str, u32)> = [(1, ("GER", 10))].into();
         let rows = [total(1, Recorded::Value(5), 6), total(3, Recorded::Value(2), 0), total(WORLD, Recorded::NotRecorded, 7)];
         let why = "Country tags are not known at this hour: links not read";
-        let out = share(&rows, &tags, &ShareAsk { at: 0, top: None, chosen: None, unnamed: Some(why), tags_resolved: true }, 500);
+        let out = share(&rows, &tags, &ShareAsk { at: 0, top: None, chosen: None, unnamed: Some(why) }, 500);
         assert_eq!(out.breakdown.total.state, BreakdownState::NotRecorded);
         assert_eq!(out.breakdown.parts[0].amount, Some(BreakdownAmount { numerator: "5".into(), denominator: "1".into() }), "GER's recorded 5 is not lost with the world");
         assert_eq!(out.breakdown.parts[1].name_missing.as_deref(), Some(why), "a country whose tag is unknown keeps its amount and the reason it has no name");
@@ -842,7 +814,7 @@ mod tests {
         let tags: HashMap<u32, (&str, u32)> = [(1, ("GER", 10)), (2, ("ITA", 20))].into();
         let rows = [total(1, Recorded::Value(5), 6), total(2, Recorded::Value(3), 1), total(WORLD, Recorded::Value(12), 12)];
         let chosen: HashSet<u32> = [2].into();
-        let out = share(&rows, &tags, &ShareAsk { at: 0, top: None, chosen: Some(&chosen), unnamed: None, tags_resolved: true }, 500);
+        let out = share(&rows, &tags, &ShareAsk { at: 0, top: None, chosen: Some(&chosen), unnamed: None }, 500);
         let got: Vec<(&str, Option<BreakdownAmount>)> = out.breakdown.parts.iter().map(|part| (part.key.as_str(), part.amount.clone())).collect();
         let n = |value: &str| Some(BreakdownAmount { numerator: value.into(), denominator: "1".into() });
         assert_eq!(got, [("slot:2", n("3")), (REST_OF_WORLD, n("9"))], "a chosen small country keeps its part, never replaced by the world top ten");

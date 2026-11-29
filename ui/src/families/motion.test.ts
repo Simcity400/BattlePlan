@@ -1650,6 +1650,7 @@ describe('Ordered bar playback', () => {
     assert.ok(moving && moving.playbackRows, 'the same supplying rows under read links slide and grow');
     const row = moving.model.rows[0]!;
     assert.equal(row.kind === 'data' && row.readout, undefined, 'the ratio stays at the recorded hour');
+    assert.deepEqual(sample(101, 150, { linksMissing: unread }).warnings, [unread], 'the widget carries the unread-link warning');
     for (const [label, start, next] of [
       ['a changed supplying row', first, sample(101, 150, { supplier: 12 })],
       ['a new annual history slot', first, sample(101, 150, { yearSlot: 4 })],
@@ -5929,7 +5930,7 @@ function breakdownPanel(hour: number, lead: number, countries = false) {
     parts, total: { amount: { numerator: '100', denominator: '1' }, state: 'known', reason: null }, unrecordedHours: 0,
   };
   return {
-    from: 90, hour, through: hour, breakdown, membershipProven: true, warnings: [], landSource: 'destruction', direction: 'taken',
+    from: 90, hour, through: hour, breakdown, warnings: [], landSource: 'destruction', direction: 'taken',
     gained: null, gainedReason: null, lostAtCap: null, lostAtCapReason: null,
   };
 }
@@ -6130,7 +6131,7 @@ describe('Breakdown playback', () => {
     }
   });
 
-  it('holds Territory Share when the reply cannot prove the requested top countries, whatever its warning says', async () => {
+  it('holds Territory Share when the reply cannot prove the requested top countries', async () => {
     const { projection } = await BREAKDOWN_FAMILY_VIEWS.find(view => view.kind === 'territory')!.loadSpec();
     const binding = breakdownBinding('parts');
     const reading = (hour: number, value: number, proven: boolean): BreakdownModel => {
@@ -6138,8 +6139,8 @@ describe('Breakdown playback', () => {
       panel.breakdown.parts[1] = { ...panel.breakdown.parts[1]!, key: '~rest', name: 'Rest of the world', other: true };
       return projection.project(createBoundedReadView({
         hour, identity: breakdownIdentity, panels: new Map([['main', {
-          ...panel, measure: 'states', membershipProven: proven,
-          warnings: proven ? [] : ['Les dix premiers ne sont pas prouvés.'],
+          ...panel, measure: 'states',
+          warnings: proven ? [] : ["The top 1 is not proven: 1 countries' states are not recorded at this hour; they count in the rest of the world."],
         }]]),
       }), { ...binding.options, rule: 'owned', measure: 'states' });
     };

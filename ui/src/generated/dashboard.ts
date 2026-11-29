@@ -5888,7 +5888,7 @@ countries: Array<CountryRef>,
  * A group: its members at the hour (or every member so far), resolved in Rust; replaces `countries`.
  */
 group?: GroupSelection, };
-export type TerritoryShareReply = { hour: number, measure: string, breakdown: Breakdown, membershipProven: boolean, warnings: Array<string>, };
+export type TerritoryShareReply = { hour: number, measure: string, breakdown: Breakdown, warnings: Array<string>, };
 export type TerritoryShareParamsAtHour = TerritoryShareParams & { hour: number };
 export type TerritoryTransfersParams = { branchId: string,
 /**

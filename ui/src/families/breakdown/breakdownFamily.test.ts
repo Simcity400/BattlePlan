@@ -611,7 +611,6 @@ test('territory share resolves slot-keyed countries, keeps Rest of the world neu
   const reply: TerritoryShareReply = {
     hour: START + 24,
     measure: 'controlledStates',
-    membershipProven: true,
     warnings: [],
     breakdown: {
       unrecordedHours: 0,
