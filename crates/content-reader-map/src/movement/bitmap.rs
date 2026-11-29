@@ -111,6 +111,12 @@ impl NativeBitmap {
         let [b, g, r] = self.at(x, y, 3)?.try_into().unwrap();
         Ok([r, g, b])
     }
+
+    pub(crate) fn rgb_row(&self, y: usize) -> impl Iterator<Item = [u8; 3]> + '_ {
+        let start = y * self.pitch;
+        let end = start + (self.width - 1) * self.components + 3;
+        self.bytes[start..end].windows(3).step_by(self.components).map(|pixel| [pixel[2], pixel[1], pixel[0]])
+    }
 }
 
 #[cfg(test)]

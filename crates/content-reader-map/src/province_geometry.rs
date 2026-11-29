@@ -1,5 +1,6 @@
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
     io,
     sync::Arc,
@@ -54,9 +55,8 @@ impl ProvinceGeometry {
         let mut bounds: BTreeMap<u32, Bounds> = BTreeMap::new();
         for_each_run(&map.ids, map.width, map.height, |id, y, start, length| {
             if let Some(entry) = sums.get_mut(&id) {
-                for pixel in 0..length {
-                    entry.0 = entry.0.wrapping_add(start.wrapping_add(pixel));
-                }
+                let x_sum = i64::from(length) * (2 * i64::from(start) + i64::from(length) - 1) / 2;
+                entry.0 = entry.0.wrapping_add(x_sum as i32);
                 entry.1 = entry.1.wrapping_add(y.wrapping_mul(length));
                 entry.2 = entry.2.wrapping_add(length as u32);
             }
@@ -287,19 +287,27 @@ pub fn engine_map_checked(
             color_to_id.insert(color_key(red, green, blue), u32::from(row.id));
         }
     }
-    let (colors, width, height) = colour_raster(provinces_bmp, check)?;
+    let (raster, pixels, stride) = raster_bytes(provinces_bmp, check)?;
+    let RasterLayout { width, height, components, .. } = raster;
     check()?;
-    let mut ids = vec![0_u32; colors.len()];
+    let mut ids = vec![0_u32; width * height];
     let mut highest_id = 0;
-    for engine_row in 0..height {
+    for (engine_row, output) in ids.rchunks_exact_mut(width).enumerate() {
         check()?;
-        let y = height - 1 - engine_row;
-        for x in 0..width {
+        let start = engine_row * stride;
+        let row = pixels.get(start..start + (width - 1) * components + 3)
+            .ok_or_else(|| invalid("native province colour reads unwritten BMP storage"))?;
+        let mut previous = None;
+        for (x, (pixel, output)) in row.windows(3).step_by(components).zip(output).enumerate() {
             if x % 4096 == 0 {
                 check()?;
             }
-            let at = y * width + x;
-            ids[at] = match color_to_id.get(&colors[at]) {
+            let colour = RasterLayout::colour(pixel);
+            if let Some((held, id)) = previous && colour == held {
+                *output = id;
+                continue;
+            }
+            let id = match color_to_id.get(&colour) {
                 Some(&id) if id != 0 => id,
                 _ => {
                     let invented = count as u16 as u32;
@@ -307,11 +315,13 @@ pub fn engine_map_checked(
                         .checked_add(1)
                         .ok_or_else(|| invalid("native invented province count exceeds u32"))?;
                     land.insert(invented);
-                    color_to_id.insert(colors[at], invented);
+                    color_to_id.insert(colour, invented);
                     invented
                 }
             };
-            highest_id = highest_id.max(ids[at]);
+            highest_id = highest_id.max(id);
+            *output = id;
+            previous = (id != 0).then_some((colour, id));
         }
     }
     if !ids.is_empty() && highest_id >= count {
@@ -319,7 +329,9 @@ pub fn engine_map_checked(
             "provinces.bmp carries province {highest_id} outside the {count} native records"
         )));
     }
-    refuse_zero_length_runs(&ids, width, height, check)?;
+    if width > usize::from(u16::MAX) {
+        refuse_zero_length_runs(&ids, width, height, check)?;
+    }
     check()?;
     if count > i32::MAX as u32 {
         return Err(invalid(
@@ -441,46 +453,32 @@ pub(crate) fn raster_layout(data: &[u8]) -> io::Result<RasterLayout> {
     })
 }
 
-fn colour_raster(
-    data: &[u8],
+fn raster_bytes<'a>(
+    data: &'a [u8],
     check: &mut impl FnMut() -> io::Result<()>,
-) -> io::Result<(Vec<u32>, usize, usize)> {
+) -> io::Result<(RasterLayout, Cow<'a, [u8]>, usize)> {
     check()?;
     let layout = raster_layout(data)?;
-    let RasterLayout { width, height, components, pitch, padded, pixels } = layout;
-    if layout.file_end()? > data.len() {
-        return Err(invalid("provinces.bmp is short of its native decoded rows"));
+    let RasterLayout { height, components, pitch, padded, pixels, .. } = layout;
+    let file = data.get(pixels..layout.file_end()?)
+        .ok_or_else(|| invalid("provinces.bmp is short of its native decoded rows"))?;
+    if components == 3 {
+        return Ok((layout, Cow::Borrowed(file), padded));
     }
     let written = layout.written();
     check()?;
     let mut decoded = vec![0_u8; written];
     for row in 0..height {
-        let (dst, src) = (row * pitch, pixels + row * padded);
+        let (dst, src) = (row * pitch, row * padded);
         for (destination, source) in decoded[dst..dst + padded]
             .chunks_mut(4096)
-            .zip(data[src..src + padded].chunks(4096))
+            .zip(file[src..src + padded].chunks(4096))
         {
             check()?;
             destination.copy_from_slice(source);
         }
     }
-    check()?;
-    let mut colors = vec![0_u32; width * height];
-    for y in 0..height {
-        check()?;
-        let row = (height - 1 - y) * pitch;
-        for x in 0..width {
-            if x % 4096 == 0 {
-                check()?;
-            }
-            let at = row + x * components;
-            let pixel = decoded
-                .get(at..at + 3)
-                .ok_or_else(|| invalid("native province colour reads unwritten BMP storage"))?;
-            colors[y * width + x] = RasterLayout::colour(pixel);
-        }
-    }
-    Ok((colors, width, height))
+    Ok((layout, Cow::Owned(decoded), pitch))
 }
 
 fn for_each_run(ids: &[u32], width: usize, height: usize, run: impl FnMut(u32, i32, i32, i32)) {
@@ -587,10 +585,11 @@ mod tests {
     }
 
     #[test]
-    fn native_raster_decode_cancels_between_bitmap_rows() {
-        let bitmap = bmp_two_by_two([[[1, 2, 3]; 2]; 2]);
+    fn packed_native_raster_decode_cancels_between_bitmap_rows() {
+        let mut bitmap = bmp_two_by_two([[[1, 2, 3]; 2]; 2]);
+        bitmap[28..30].copy_from_slice(&16_u16.to_le_bytes());
         let mut checks = 0;
-        let error = colour_raster(&bitmap, &mut || {
+        let error = raster_bytes(&bitmap, &mut || {
             checks += 1;
             if checks == 4 {
                 Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
@@ -625,7 +624,7 @@ mod tests {
         let mut checks = 0;
         let error = engine_map_checked(b"0;0;0;0;land\n1;1;2;3;land\n", &bitmap, &mut || {
             checks += 1;
-            if checks == 15 {
+            if checks == 7 {
                 Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
             } else {
                 Ok(())
@@ -633,7 +632,7 @@ mod tests {
         })
         .err()
         .expect("cancelled record resolution");
-        assert_eq!(checks, 15);
+        assert_eq!(checks, 7);
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }
 
@@ -661,13 +660,26 @@ mod tests {
         const GREEN: [u8; 3] = [0, 255, 0];
         const BLUE: [u8; 3] = [0, 0, 255];
         let definitions = b"0;0;0;0;land\n1;255;0;0;land\n2;0;255;0;land\n4;1;2;3;land\n";
-        let map = engine_map(definitions, &bmp_two_by_two([[RED, BLUE], [RED, GREEN]])).unwrap();
+        let mut bitmap = bmp_two_by_two([[RED, BLUE], [RED, GREEN]]);
+        bitmap[60..62].fill(255);
+        bitmap[68..70].fill(255);
+        let (layout, pixels, stride) = raster_bytes(&bitmap, &mut || Ok(())).unwrap();
+        assert!(matches!(pixels, Cow::Borrowed(_)));
+        assert_eq!((layout.pitch, stride), (6, 8));
+        let map = engine_map(definitions, &bitmap).unwrap();
         assert_eq!(map.ids, [1, 2, 1, 4]);
         let geometry = ProvinceGeometry::from_map(&map);
         assert_eq!(geometry.centroids[&3], [0, 0]);
         assert_eq!(geometry.centroids[&1], [0, 0]);
         assert_eq!(geometry.bounds[&1], [0, 0, 1, 2]);
         assert!(!geometry.bounds.contains_key(&3));
+    }
+
+    #[test]
+    fn consecutive_unclaimed_pixels_do_not_hold_an_invented_zero() {
+        let bitmap = bmp_two_by_two([[[1, 2, 3]; 2]; 2]);
+        let map = engine_map(b"", &bitmap).unwrap();
+        assert_eq!(map.ids, [1, 1, 0, 1]);
     }
 
     #[test]

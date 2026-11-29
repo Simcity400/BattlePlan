@@ -201,13 +201,31 @@ pub fn decode_provinces_bmp(
         .try_reserve_exact(count)
         .map_err(|_| invalid("province image exceeds available memory"))?;
     province_ids.resize(count, 0);
+    read_provinces(&bitmap, definitions, |file_row, x, id| {
+        province_ids[(bitmap.height - 1 - file_row) * bitmap.width + x] = id;
+    })?;
+    Ok(ProvinceImage {
+        width: bitmap.width as u32,
+        height: bitmap.height as u32,
+        province_ids,
+    })
+}
+
+fn read_provinces(
+    bitmap: &NativeBitmap,
+    definitions: &mut Definitions,
+    mut pixel: impl FnMut(usize, usize, u32),
+) -> io::Result<()> {
     let mut next_id = definitions.provinces.len();
     let mut added_colors = HashMap::new();
     let mut added_provinces = Vec::new();
     for file_row in 0..bitmap.height {
-        let y = bitmap.height - 1 - file_row;
-        for x in 0..bitmap.width {
-            let rgb = bitmap.rgb(x, file_row)?;
+        let mut previous = None;
+        for (x, rgb) in bitmap.rgb_row(file_row).enumerate() {
+            if let Some((held, id)) = previous && held == rgb {
+                pixel(file_row, x, id);
+                continue;
+            }
             let key = color_key(rgb);
             let id = match definitions
                 .colors
@@ -235,18 +253,15 @@ pub fn decode_provinces_bmp(
                     id
                 }
             };
-            province_ids[y * bitmap.width + x] = id;
+            pixel(file_row, x, id);
+            previous = Some((rgb, id));
         }
     }
     definitions.colors.extend(added_colors);
     for province in added_provinces {
         definitions.provinces.insert(province.id, province);
     }
-    Ok(ProvinceImage {
-        width: bitmap.width as u32,
-        height: bitmap.height as u32,
-        province_ids,
-    })
+    Ok(())
 }
 
 fn apply_autonomy_colors(
@@ -296,7 +311,9 @@ pub fn read_country_colors(layers: &ResolvedLayers) -> io::Result<CountryColors>
 pub fn load_definitions(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, ProvinceDefinition>> {
     let files = content_reader_key_names::terrain::read_default_map(layers)?;
     let mut definitions = read_definitions(&layers.read(&files.file("definitions")?)?)?;
-    decode_provinces_bmp(&layers.read(&files.file("provinces")?)?, &mut definitions)?;
+    let bitmap = NativeBitmap::decode(&layers.read(&files.file("provinces")?)?)?;
+    bitmap.require_rgb()?;
+    read_provinces(&bitmap, &mut definitions, |_, _, _| {})?;
     Ok(definitions.provinces)
 }
 
@@ -638,7 +655,9 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, modded_bmp).unwrap();
 
-        let map = load(&stack.layers(&[])).unwrap();
+        let layers = stack.layers(&[]);
+        let map = load(&layers).unwrap();
+        assert_eq!(load_definitions(&layers).unwrap(), map.definitions);
         assert_eq!((map.width, map.height), (3, 2));
         assert_eq!(map.province_ids, [5, 1, 5, 3, 4, 3]);
         assert_eq!(
