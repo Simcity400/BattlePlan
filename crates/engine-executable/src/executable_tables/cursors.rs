@@ -1,4 +1,7 @@
-use super::pe::{Anchor, Hashed, PeImage};
+use super::{
+    TABLES_BUILD_1_20_1,
+    pe::{Anchor, Hashed, PeImage},
+};
 use crate::build::ExecutableIdentity;
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 use sha2::{Digest, Sha256};
@@ -170,19 +173,24 @@ struct Anchors {
     mouse_type: Anchor,
 }
 
+fn verified_action_slots(identity: &ExecutableIdentity) -> io::Result<&'static [(CursorAction, u32)]> {
+    if identity.recognised() || TABLES_BUILD_1_20_1.matches(identity) {
+        Ok(&PINNED_ACTION_SLOTS)
+    } else {
+        Err(invalid(
+            "unrecognised game build: cursor slot bindings are unverified for this executable",
+        ))
+    }
+}
+
 impl CursorTable {
     pub fn decode(image: &PeImage, identity: &ExecutableIdentity) -> io::Result<Self> {
-        if !identity.recognised() {
-            return Err(invalid(
-                "unrecognised game build: cursor slot bindings are only verified for the recognised build",
-            ));
-        }
         let anchors = Anchors {
             loading_log: LOADING_CURSOR_LOG,
             load_error: LOAD_CURSOR_ERROR,
             mouse_type: MOUSE_TYPE,
         };
-        Self::decode_with_anchors(image, anchors, &PINNED_ACTION_SLOTS)
+        Self::decode_with_anchors(image, anchors, verified_action_slots(identity)?)
     }
 
     fn decode_with_anchors(
@@ -3234,7 +3242,18 @@ mod tests {
     #[test]
     fn unrecognised_build_withholds_the_cursor_registry_by_name() {
         let image = build_synthetic_image(FixtureOptions::default());
-        let unrecognised = ExecutableIdentity::of(b"not-the-pinned-build");
+        for build in [crate::build::PINNED_BUILD, TABLES_BUILD_1_20_1] {
+            let identity = ExecutableIdentity {
+                size: build.exe_size,
+                sha256: build.exe_sha256,
+            };
+            assert_eq!(verified_action_slots(&identity).unwrap(), PINNED_ACTION_SLOTS);
+        }
+        let mut unrecognised = ExecutableIdentity {
+            size: TABLES_BUILD_1_20_1.exe_size,
+            sha256: TABLES_BUILD_1_20_1.exe_sha256,
+        };
+        unrecognised.sha256[0] ^= 1;
         let error = CursorTable::decode(&image, &unrecognised)
             .unwrap_err()
             .to_string();
