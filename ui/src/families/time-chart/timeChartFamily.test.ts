@@ -240,6 +240,14 @@ describe('paused line strokes', () => {
     assert.deepEqual(hover(undrawn, 9, 15), { key: 'line:GER@9', values: ['5–20'] }, 'an unlabelled head the painter does not draw keeps the bucket');
     assert.deepEqual(hover(chart(9, 35, undefined, bounded, true), 9, 35), { key: 'line:GER@9', values: ['35'] }, 'a labelled series draws its end dot at the head');
 
+    const joinedEnd = chart(11, 15, undefined, {
+      tag: 'GER', decimals: 0, binHours: 6, from: 0,
+      buckets: createBoundedSlice([makeBucket(0, 5, 4), makeBucket(6, 11, 10, 5, 20, 15, 8)], 2),
+      missing: createBoundedSlice([], 0), straddling: 'cut', validInterval: [0, Infinity],
+    });
+    assert.ok(!joinedEnd.drawn.some(vertex => vertex[0] === 11), 'a joined line ends at its last bucket sample');
+    assert.deepEqual(hover(joinedEnd, 11, 15), { key: 'line:GER@11', values: ['5–20'] }, 'a step hold is not proof for a joined line');
+
     const held = chart(12, 12, [{ firstHour: 10, lastHour: 11, value: 12 }]);
     for (const hour of [10, 11]) assert.ok(held.drawn.some(vertex => vertex?.[0] === hour && vertex[1] === 12), `the painter holds 12 at ${hour}`);
     assert.deepEqual(hover(held, 10, 12), { key: 'line:GER@10', values: ['12'] });

@@ -72,6 +72,7 @@ function sampleBoundedAt(
   hour: number,
   scale: number,
   head: readonly [hour: number, value: number] | null,
+  step: boolean,
   endDot: boolean,
 ): { readonly value: number; readonly min: number; readonly max: number; readonly exact: boolean } | null {
   if (bounded.runs && bounded.runs.length > 0) {
@@ -89,7 +90,7 @@ function sampleBoundedAt(
     }
     return null;
   }
-  const drawn = drawnOpenValue(bounded, scale, head, endDot, hour);
+  const drawn = drawnOpenValue(bounded, scale, head, step, endDot, hour);
   if (drawn !== undefined) return { value: drawn, min: drawn, max: drawn, exact: true };
   const idx = Math.floor((hour - bounded.from) / bounded.binHours);
   if (idx < 0 || idx >= bounded.buckets.length) return null;
@@ -116,7 +117,7 @@ export function sampleSeriesValueAt(
 ): { readonly value: number; readonly min: number; readonly max: number; readonly exact: boolean; readonly raw?: bigint; readonly denominator?: bigint } | null {
   if (hour > until || readingSpan(series, series.missingSpans, hour)) return null;
   if (series.bounded) {
-    const sampled = sampleBoundedAt(series.bounded, hour, series.valueScale ?? 1, headOf(series, until), !!series.endLabel);
+    const sampled = sampleBoundedAt(series.bounded, hour, series.valueScale ?? 1, headOf(series, until), series.step === true, !!series.endLabel);
     if (sampled) return sampled;
   }
   if (series.points && series.points.length > 0) {
@@ -318,7 +319,7 @@ interface EnvelopePiece {
   readonly t1: number;
   readonly m: number;
   readonly c: number;
-  readonly tail: number;
+  readonly member: number;
 }
 
 interface TailIndex {
@@ -329,13 +330,25 @@ interface TailIndex {
   readonly crossingTails: readonly number[];
 }
 
+interface RecordedMember {
+  readonly series: number;
+  readonly step: boolean;
+}
+
+interface RecordedLines {
+  readonly py: number;
+  readonly floor: number;
+  readonly members: readonly RecordedMember[];
+  readonly envelope: readonly EnvelopePiece[];
+}
+
 interface LineHits {
   readonly toY: TimeChartLayout['toY'];
   readonly ranges: readonly (readonly number[] | undefined)[];
   readonly endHours: readonly number[];
   readonly ends: readonly EndGroup[];
   readonly tails: readonly LineTail[];
-  recorded?: { readonly py: number; readonly round: number; readonly floor: number; readonly ceil: number; readonly best: LineCandidate | null };
+  recorded?: RecordedLines;
   near?: TailIndex;
 }
 
@@ -397,6 +410,7 @@ function lineHitsOf(model: TimeChartModel, layout: TimeChartLayout, playback: Li
       addVertices(path.points, path.points.length - 1, -1, series);
     }
     ranges[series] = range;
+    if (line.end && model.series[series]!.endLabel) addEnd(line.end[0], layout.toY(line.end[1]), layout.toY(line.end[1]), series);
     if (line.tipY !== null && line.end?.[0] === model.hour && line.paths.some(path => path.last)) {
       tails.push({ series, y0: layout.toY(line.end[1]), y1: line.tipY });
     }
@@ -436,14 +450,14 @@ function envelopeValue(piece: EnvelopePiece, t: number): number {
   return piece.c + piece.m * t;
 }
 
-function distancePieces(a: number, b: number, tail: number): EnvelopePiece[] {
+function distancePieces(a: number, b: number, member: number): EnvelopePiece[] {
   const root = b === 0 ? NaN : -a / b;
   if (root > 0 && root < 1) {
     const sign = a >= 0 ? 1 : -1;
-    return [{ t0: 0, t1: root, m: sign * b, c: sign * a, tail }, { t0: root, t1: 1, m: -sign * b, c: -sign * a, tail }];
+    return [{ t0: 0, t1: root, m: sign * b, c: sign * a, member }, { t0: root, t1: 1, m: -sign * b, c: -sign * a, member }];
   }
   const sign = a + b / 2 >= 0 ? 1 : -1;
-  return [{ t0: 0, t1: 1, m: sign * b, c: sign * a, tail }];
+  return [{ t0: 0, t1: 1, m: sign * b, c: sign * a, member }];
 }
 
 function mergeEnvelopes(first: readonly EnvelopePiece[], second: readonly EnvelopePiece[], wins: (a: number, b: number) => boolean): EnvelopePiece[] {
@@ -451,7 +465,7 @@ function mergeEnvelopes(first: readonly EnvelopePiece[], second: readonly Envelo
   const push = (piece: EnvelopePiece, t0: number, t1: number) => {
     if (t1 <= t0) return;
     const last = out.at(-1);
-    if (last && last.tail === piece.tail && last.m === piece.m && last.c === piece.c && last.t1 === t0) out[out.length - 1] = { ...last, t1 };
+    if (last && last.member === piece.member && last.m === piece.m && last.c === piece.c && last.t1 === t0) out[out.length - 1] = { ...last, t1 };
     else out.push({ ...piece, t0, t1 });
   };
   let i = 0;
@@ -463,7 +477,7 @@ function mergeEnvelopes(first: readonly EnvelopePiece[], second: readonly Envelo
     const end = Math.min(p.t1, q.t1);
     const d0 = envelopeValue(p, t) - envelopeValue(q, t);
     const d1 = envelopeValue(p, end) - envelopeValue(q, end);
-    const tie = wins(p.tail, q.tail);
+    const tie = wins(p.member, q.member);
     const leads = d0 < 0 || (d0 === 0 && (d1 < 0 || (d1 === 0 && tie)));
     const ends = d1 < 0 || (d1 === 0 && (d0 < 0 || (d0 === 0 && tie)));
     if (leads === ends) push(leads ? p : q, t, end);
@@ -479,20 +493,28 @@ function mergeEnvelopes(first: readonly EnvelopePiece[], second: readonly Envelo
   return out;
 }
 
-function tailIndex(tails: readonly LineTail[], py: number): TailIndex {
-  const near = tails.filter(tail => Math.max(0, Math.min(tail.y0, tail.y1) - py, py - Math.max(tail.y0, tail.y1)) <= HIT_REACH);
-  let layers = near.map((tail, i) => distancePieces(tail.y0 - py, tail.y1 - tail.y0, i));
-  const wins = (a: number, b: number) => near[a]!.series > near[b]!.series;
+function lowerEnvelope(lines: readonly (readonly [y0: number, y1: number])[], py: number, wins: (a: number, b: number) => boolean): EnvelopePiece[] {
+  let layers = lines.map(([y0, y1], i) => distancePieces(y0 - py, y1 - y0, i));
   while (layers.length > 1) {
     const merged: EnvelopePiece[][] = [];
     for (let i = 0; i < layers.length; i += 2) merged.push(i + 1 < layers.length ? mergeEnvelopes(layers[i]!, layers[i + 1]!, wins) : layers[i]!);
     layers = merged;
   }
+  return layers[0] ?? [];
+}
+
+function envelopeAt(envelope: readonly EnvelopePiece[], t: number): EnvelopePiece | undefined {
+  return envelope[Math.min(envelope.length - 1, firstIndex(envelope.length, i => envelope[i]!.t1 < t))];
+}
+
+function tailIndex(tails: readonly LineTail[], py: number): TailIndex {
+  const near = tails.filter(tail => Math.max(0, Math.min(tail.y0, tail.y1) - py, py - Math.max(tail.y0, tail.y1)) <= HIT_REACH);
+  const envelope = lowerEnvelope(near.map(tail => [tail.y0, tail.y1] as const), py, (a, b) => near[a]!.series > near[b]!.series);
   const crossing = near.flatMap((tail, i) => {
     const at = tail.y1 === tail.y0 ? NaN : (py - tail.y0) / (tail.y1 - tail.y0);
     return at >= 0 && at <= 1 ? [[at, i] as const] : [];
   }).sort((a, b) => a[0] - b[0]);
-  return { py, near, envelope: layers[0] ?? [], crossings: crossing.map(item => item[0]), crossingTails: crossing.map(item => item[1]) };
+  return { py, near, envelope, crossings: crossing.map(item => item[0]), crossingTails: crossing.map(item => item[1]) };
 }
 
 function segmentDistance(px: number, py: number, x0: number, y0: number, x1: number, y1: number): number {
@@ -503,48 +525,31 @@ function segmentDistance(px: number, py: number, x0: number, y0: number, x1: num
   return Math.hypot(px - (x0 + along * dx), py - (y0 + along * dy));
 }
 
-function paintedSpan(points: readonly (readonly [number, number])[], hour: number, step: boolean): readonly [number, number] {
-  if (step) {
-    const y = points[Math.max(0, firstIndex(points.length, i => points[i]![0] <= hour) - 1)]![1];
-    return [y, y];
-  }
-  const at = firstIndex(points.length, i => points[i]![0] < hour);
-  if (at < points.length && points[at]![0] === hour) {
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (let i = at; i < points.length && points[i]![0] === hour; i++) {
-      lo = Math.min(lo, points[i]![1]);
-      hi = Math.max(hi, points[i]![1]);
-    }
-    return [lo, hi];
-  }
-  const prev = points[at - 1];
-  const next = points[at];
-  if (!prev || !next) {
-    const y = (prev ?? next)![1];
-    return [y, y];
-  }
-  const y = interpolatePosition(prev[1], next[1], (hour - prev[0]) / (next[0] - prev[0]));
-  return [y, y];
+function pathYAt(points: readonly (readonly [number, number])[], hour: number, leaving: boolean): number {
+  const at = leaving ? firstIndex(points.length, i => points[i]![0] <= hour) - 1 : firstIndex(points.length, i => points[i]![0] < hour);
+  const vertex = points[at];
+  if (vertex?.[0] === hour) return vertex[1];
+  const prev = points[leaving ? at : at - 1];
+  const next = points[leaving ? at + 1 : at];
+  if (!prev || !next) return (prev ?? next)![1];
+  return interpolatePosition(prev[1], next[1], (hour - prev[0]) / (next[0] - prev[0]));
 }
 
-function recordedLineCandidate(
-  model: TimeChartModel, playback: LinePlayback, hits: LineHits, py: number, round: number, floor: number, ceil: number,
-): LineCandidate | null {
-  let best: LineCandidate | null = null;
+function recordedLines(model: TimeChartModel, playback: LinePlayback, hits: LineHits, py: number, floor: number): RecordedLines {
+  const members: RecordedMember[] = [];
+  const lines: (readonly [number, number])[] = [];
   for (const series of playback.dots) {
     const range = hits.ranges[series];
     if (!range) continue;
     const path = firstIndex(range.length / 2, i => range[i * 2]! <= floor) - 1;
-    if (path < 0 || ceil > range[path * 2 + 1]!) continue;
-    const step = model.series[series]!.step === true;
-    const hour = step ? floor : round;
+    if (path < 0 || range[path * 2 + 1]! < floor + 1) continue;
     const points = playback.lines[series]!.paths[path]!.points;
-    const [lo, hi] = paintedSpan(points, Math.max(hour, points[0]![0]), step);
-    const dist = Math.max(0, lo - py, py - hi);
-    if (dist <= HIT_REACH && (!best || dist <= best.dist)) best = { dist, series, hour };
+    const step = model.series[series]!.step === true;
+    const y0 = pathYAt(points, floor, true);
+    members.push({ series, step });
+    lines.push([y0, step ? y0 : pathYAt(points, floor + 1, false)]);
   }
-  return best;
+  return { py, floor, members, envelope: lowerEnvelope(lines, py, (a, b) => members[a]!.series > members[b]!.series) };
 }
 
 function hitMovingLines(model: TimeChartModel, layout: TimeChartLayout, px: number, py: number, playback: LinePlayback): string | null {
@@ -558,15 +563,16 @@ function hitMovingLines(model: TimeChartModel, layout: TimeChartLayout, px: numb
     if (dist <= HIT_REACH && (!best || dist < best.dist || (dist === best.dist && series > best.series))) best = { dist, series, hour: at };
   };
 
-  const round = Math.round(hour);
   const floor = Math.floor(hour);
-  const ceil = Math.ceil(hour);
-  let recorded = hits.recorded;
-  if (recorded?.py !== py || recorded.round !== round || recorded.floor !== floor || recorded.ceil !== ceil) {
-    recorded = { py, round, floor, ceil, best: recordedLineCandidate(model, playback, hits, py, round, floor, ceil) };
-    hits.recorded = recorded;
+  if (hour <= model.hour) {
+    if (hits.recorded?.py !== py || hits.recorded.floor !== floor) hits.recorded = recordedLines(model, playback, hits, py, floor);
+    const { envelope, members } = hits.recorded;
+    const piece = envelopeAt(envelope, hour - floor);
+    if (piece) {
+      const member = members[piece.member]!;
+      consider(envelopeValue(piece, hour - floor), member.series, member.step ? floor : Math.round(hour));
+    }
   }
-  if (recorded.best) consider(recorded.best.dist, recorded.best.series, recorded.best.hour);
 
   const { endHours, ends } = hits;
   const low = Math.max(hour - reach, layout.xDomain[0]);
@@ -583,16 +589,25 @@ function hitMovingLines(model: TimeChartModel, layout: TimeChartLayout, px: numb
     const index = hits.near;
     const startX = layout.toX(model.hour);
     const tipX = layout.toX(playback.hour);
-    const check = (k: number) => {
-      const tail = index.near[k]!;
-      consider(segmentDistance(px, py, startX, tail.y0, tipX, interpolatePosition(tail.y0, tail.y1, fraction)), tail.series, model.hour);
-    };
     const { envelope, crossings, crossingTails } = index;
-    const clamped = Math.max(0, Math.min(fraction, along));
-    if (envelope.length > 0) check(envelope[Math.min(envelope.length - 1, firstIndex(envelope.length, i => envelope[i]!.t1 < clamped))]!.tail);
-    const before = firstIndex(crossings.length, i => crossings[i]! <= Math.min(along, fraction));
-    if (before > 0) check(crossingTails[before - 1]!);
-    if (before < crossings.length && crossings[before]! <= fraction) check(crossingTails[before]!);
+    const tip = envelopeAt(envelope, fraction);
+    if (along > fraction) {
+      if (tip) {
+        const tail = index.near[tip.member]!;
+        consider(Math.hypot(px - tipX, py - interpolatePosition(tail.y0, tail.y1, fraction)), tail.series, model.hour);
+      }
+    } else {
+      const check = (k: number) => {
+        const tail = index.near[k]!;
+        consider(segmentDistance(px, py, startX, tail.y0, tipX, interpolatePosition(tail.y0, tail.y1, fraction)), tail.series, model.hour);
+      };
+      const nearest = envelopeAt(envelope, Math.max(0, along));
+      if (nearest) check(nearest.member);
+      if (tip) check(tip.member);
+      const before = firstIndex(crossings.length, i => crossings[i]! <= along);
+      if (before > 0) check(crossingTails[before - 1]!);
+      if (before < crossings.length && crossings[before]! <= fraction) check(crossingTails[before]!);
+    }
   }
   const won = best as LineCandidate | null;
   return won ? `line:${model.series[won.series]!.id}@${won.hour}` : null;
@@ -603,11 +618,13 @@ interface StackSegment {
   readonly hourLeft: number;
   readonly hourRight: number;
   readonly accLeft: readonly number[];
-  readonly accRight: readonly number[];
+  readonly accRight: readonly number[] | null;
   readonly yLeft: readonly number[];
-  readonly yRight: readonly number[];
+  readonly yRight: readonly number[] | null;
   readonly monotone: boolean;
-  near?: { readonly py: number; readonly bands: readonly number[] };
+  owners?: { readonly py: number; readonly times: readonly number[]; readonly owner: readonly number[] };
+  candidates?: { readonly py: number; readonly bands: readonly number[] };
+  isolated?: { readonly py: number; readonly band: number };
 }
 
 interface StackHits {
@@ -637,16 +654,58 @@ function stackSegment(
   stack: ChartStackModel, layout: TimeChartLayout, tail: NonNullable<LinePlayback['stack']>, left: number, recordedAt: number,
 ): StackSegment | null {
   const accLeft = stackAccumulated(stack, left);
+  if (!accLeft) return null;
   const tip = left === recordedAt;
   let sum = 0;
   const accRight = tip ? tail.bands.map(value => sum += value) : stackAccumulated(stack, left + 1);
-  if (!accLeft || !accRight) return null;
   const rising = (acc: readonly number[]) => acc.every((value, i) => value >= (i > 0 ? acc[i - 1]! : 0));
   return {
     tip, hourLeft: stack.hours[left]!, hourRight: tip ? stack.hours[left]! + 1 : stack.hours[left + 1]!,
-    accLeft, accRight, yLeft: accLeft.map(value => layout.toY(value)), yRight: accRight.map(value => layout.toY(value)),
-    monotone: layout.toY(1) < layout.toY(0) && rising(accLeft) && rising(accRight),
+    accLeft, accRight, yLeft: accLeft.map(value => layout.toY(value)), yRight: accRight?.map(value => layout.toY(value)) ?? null,
+    monotone: !!accRight && layout.toY(1) < layout.toY(0) && rising(accLeft) && rising(accRight),
   };
+}
+
+function bandIntervals(top0: number, top1: number, bottom0: number, bottom1: number, py: number): (readonly [number, number])[] {
+  const root = (a: number, b: number) => a === b ? NaN : (py - a) / (b - a);
+  const cuts = [0, root(top0, top1), root(bottom0, bottom1), 1].filter(t => t >= 0 && t <= 1).sort((a, b) => a - b);
+  const intervals: (readonly [number, number])[] = [];
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    const t = (cuts[i]! + cuts[i + 1]!) / 2;
+    const top = interpolatePosition(top0, top1, t);
+    const bottom = interpolatePosition(bottom0, bottom1, t);
+    if (py < Math.min(top, bottom) || py > Math.max(top, bottom) || cuts[i + 1]! <= cuts[i]!) continue;
+    const last = intervals.at(-1);
+    if (last && last[1] === cuts[i]) intervals[intervals.length - 1] = [last[0], cuts[i + 1]!];
+    else intervals.push([cuts[i]!, cuts[i + 1]!]);
+  }
+  return intervals;
+}
+
+function bandOwners(segment: StackSegment, zeroY: number, py: number): StackSegment['owners'] {
+  const yRight = segment.yRight!;
+  const intervals = segment.yLeft.map((top, band) => bandIntervals(top, yRight[band]!,
+    band > 0 ? segment.yLeft[band - 1]! : zeroY, band > 0 ? yRight[band - 1]! : zeroY, py));
+  const times = [...new Set(intervals.flat(2))].sort((a, b) => a - b);
+  const owner = new Array<number>(Math.max(0, times.length - 1)).fill(-1);
+  const next = Array.from({ length: owner.length + 1 }, (_, i) => i);
+  const free = (i: number): number => {
+    while (next[i] !== i) {
+      next[i] = next[next[i]!]!;
+      i = next[i]!;
+    }
+    return i;
+  };
+  intervals.forEach((spans, band) => {
+    for (const [from, to] of spans) {
+      const stop = firstIndex(times.length, i => times[i]! < to);
+      for (let i = free(firstIndex(times.length, k => times[k]! < from)); i < stop; i = free(i)) {
+        owner[i] = band;
+        next[i] = i + 1;
+      }
+    }
+  });
+  return { py, times, owner };
 }
 
 function hitMovingStack(
@@ -663,6 +722,8 @@ function hitMovingStack(
   const at = Math.min(hits.recordedAt, firstIndex(stack.hours.length, i => stack.hours[i]! <= hour) - 1);
   if (at < 0) return null;
   if (stack.step) {
+    const gap = playback.stack.stepGaps?.[at];
+    if (gap !== undefined && hour >= gap) return null;
     if (hits.recorded?.at !== at || hits.recorded.py !== py) hits.recorded = { at, py, band: stackBandAt(stack, layout, at, py) };
     const band = hits.recorded.band;
     return band === null ? null : `line:${band}@${Math.min(Math.floor(hour), Math.floor(model.hour))}`;
@@ -673,30 +734,50 @@ function hitMovingStack(
   }
   const segment = hits.segment;
   if (!segment) return null;
-  const { fraction } = playback;
-  const width = segment.tip ? fraction : segment.hourRight - segment.hourLeft;
-  const along = width > 0 ? Math.max(0, Math.min(1, (hour - segment.hourLeft) / width)) : 0;
   const zeroY = hits.zeroY;
+  const key = (band: number) => band < 0 ? null : `line:${stack.bands[band]!.id}@${hour > model.hour ? Math.floor(model.hour) : clampedHour}`;
+  const count = stack.bands.length;
+  if (!segment.accRight || !segment.yRight) {
+    if (px > Math.min(layout.playheadX, layout.toX(segment.hourLeft) + 1)) return null;
+    if (segment.isolated?.py !== py) {
+      const band = segment.yLeft.findIndex((top, i) => {
+        const bottom = i > 0 ? segment.yLeft[i - 1]! : zeroY;
+        return py >= Math.min(top, bottom) && py <= Math.max(top, bottom);
+      });
+      segment.isolated = { py, band };
+    }
+    return key(segment.isolated.band);
+  }
+  const { fraction } = playback;
+  const linear = !segment.tip || !layout.logShown;
+  const width = linear ? segment.hourRight - segment.hourLeft : fraction;
+  const along = width > 0 ? Math.max(0, Math.min(1, (hour - segment.hourLeft) / width)) : 0;
+  const accRight = segment.accRight;
+  const yRight = segment.yRight;
   const edge = (band: number) => {
     if (band < 0) return zeroY;
-    const right = segment.tip ? layout.toY(interpolatePosition(segment.accLeft[band]!, segment.accRight[band]!, fraction)) : segment.yRight[band]!;
+    const right = linear ? yRight[band]! : layout.toY(interpolatePosition(segment.accLeft[band]!, accRight[band]!, fraction));
     return interpolatePosition(segment.yLeft[band]!, right, along);
   };
-  const key = (band: number) => `line:${stack.bands[band]!.id}@${hour > model.hour ? Math.floor(model.hour) : clampedHour}`;
-  const count = stack.bands.length;
   if (segment.monotone) {
     const band = firstIndex(count, i => edge(i) > py);
     return band < count && py <= edge(band - 1) ? key(band) : null;
   }
-  if (segment.near?.py !== py) {
+  if (linear) {
+    if (segment.owners?.py !== py) segment.owners = bandOwners(segment, zeroY, py);
+    const { times, owner } = segment.owners!;
+    const slot = Math.min(owner.length - 1, firstIndex(times.length, i => times[i]! <= along) - 1);
+    return slot >= 0 && times[slot]! <= along && along <= times[slot + 1]! ? key(owner[slot]!) : null;
+  }
+  if (segment.candidates?.py !== py) {
     const bands: number[] = [];
     for (let i = 0; i < count; i++) {
-      const edges = [segment.yLeft[i]!, segment.yRight[i]!, i > 0 ? segment.yLeft[i - 1]! : zeroY, i > 0 ? segment.yRight[i - 1]! : zeroY];
+      const edges = [segment.yLeft[i]!, yRight[i]!, i > 0 ? segment.yLeft[i - 1]! : zeroY, i > 0 ? yRight[i - 1]! : zeroY];
       if (py >= Math.min(...edges) && py <= Math.max(...edges)) bands.push(i);
     }
-    segment.near = { py, bands };
+    segment.candidates = { py, bands };
   }
-  for (const band of segment.near.bands) {
+  for (const band of segment.candidates.bands) {
     const top = edge(band);
     const bottom = edge(band - 1);
     if (py >= Math.min(top, bottom) && py <= Math.max(top, bottom)) return key(band);

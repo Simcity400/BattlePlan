@@ -4625,6 +4625,8 @@ describe('bounded line playback', () => {
     };
     assert.equal(edge(base), base.toX(50));
     assert.equal(edge(moving.layout, moving), moving.layout.toX(50));
+    assert.equal(hitTestTimeChart(current, moving.layout, [moving.layout.toX(60), base.toY(5)], moving), 'plot:60');
+    assert.equal(hitTestTimeChart(current, moving.layout, [moving.layout.toX(45), base.toY(5)], moving), 'line:A@45');
   });
 
   it('holds columns whose scale depends on an incomplete month or changes between readings', () => {
@@ -4989,7 +4991,8 @@ describe('bounded line playback', () => {
 
     const bucket = { firstHour: 90, lastHour: 95, firstValue: 10, lastValue: 15, lastValueHour: 95,
       minHour: 92, minValue: 5, maxHour: 93, maxValue: 20, firstBreak: false, hasBreak: false };
-    const coarse: TimeChartSeriesModel = { id: 'C', key: 'C', name: 'C', color: '#cc5533', role: 'primary', bounded: {
+    const coarse: TimeChartSeriesModel = { id: 'C', key: 'C', name: 'C', color: '#cc5533', role: 'primary', headValue: 35, headHour: 95,
+      endLabel: { name: 'C', value: '35' }, bounded: {
       tag: 'C', decimals: 0, binHours: 6, from: 90, buckets: createBoundedSlice([bucket], 1), missing: createBoundedSlice([], 0),
       straddling: 'none', validInterval: [0, Infinity],
     } };
@@ -4997,6 +5000,10 @@ describe('bounded line playback', () => {
     const minimum = withCoarse.playing(92, 5);
     assert.equal(minimum.key, 'line:C@92', 'a coarse line is hit at the minimum it draws');
     assert.match(minimum.tip!, /"label":"C","value":"5–20"/);
+    assert.equal(withCoarse.playing(92.5, 12.5).key, 'line:C@93', 'a joined historical stroke is hit where it passes between recorded hours');
+    const dot = withCoarse.playing(95, 35);
+    assert.equal(dot.key, 'line:C@95', 'a labelled end dot stays a hover target');
+    assert.match(dot.tip!, /"label":"C","value":"35"/);
   });
 
   it('hits a held line end on both sides of the recorded hour with its own hour, and not the empty space after it', () => {
@@ -5060,6 +5067,34 @@ describe('bounded line playback', () => {
     assert.equal(branch.playing(100.9, 30).key, 'plot:100', 'nothing is hit past the playhead');
     assert.equal(branch.playing(100.9, 30 + 50 * .9).key, 'plot:100');
     assert.equal(branch.playing(100.2, 40).key, 'line:A@100');
+
+    const climb = [{ firstHour: 100, lastHour: 100, value: 30 }, { firstHour: 101, lastHour: 101, value: 33 }];
+    const steepStart = (hour: number): TimeChartModel => ({ ...start(hour), series: [motionLine(climb, hour - 99)], yAxis: { format: 'number', fixed: [30, 31] } });
+    const steep = hitFrames(steepStart(100), steepStart(101), .25);
+    const tipX = steep.moving.layout.toX(100.25);
+    const tipY = steep.base.toY(30.75);
+    const run = tipX - steep.moving.layout.toX(100);
+    const rise = steep.base.toY(30) - tipY;
+    const length = Math.hypot(run, rise);
+    const [ux, uy] = [run / length, -rise / length];
+    const off = (back: number, side: number) => [tipX - back * ux - side * uy, tipY - back * uy + side * ux] as const;
+    const [farX, farY] = off(6, 7);
+    assert.ok(farX > tipX, 'the probe lies past the playhead');
+    assert.equal(hitTestTimeChart(steepStart(100), steep.moving.layout, [farX, farY], steep.moving), 'plot:100', 'a steep tail is not hit past the playhead away from its tip');
+    assert.equal(hitTestTimeChart(steepStart(100), steep.moving.layout, [tipX + 2, tipY + 2], steep.moving), 'line:A@100');
+
+    const pair = (hour: number) => {
+      const base = layout(motionChart(hour, [], 12));
+      const perHour = base.plotWidth / 12;
+      const unit = base.toY(0) - base.toY(1);
+      const value = (offset: number) => 50 - offset * perHour / 50 / unit;
+      const line = (from: number, to: number, id: string) =>
+        motionLine([{ firstHour: 90, lastHour: 100, value: value(from) }, { firstHour: 101, lastHour: 101, value: value(to) }], hour - 99, false, id);
+      return { model: motionChart(hour, [line(60, -56, 'A'), line(18, 8, 'B')], 12), perHour };
+    };
+    const crossing = hitFrames(pair(100).model, pair(101).model, .5);
+    const near = crossing.moving.layout.fromX(crossing.moving.layout.toX(100) + 18 * pair(100).perHour / 50);
+    assert.equal(crossing.playing(near, 50).key, 'line:A@100', 'the one tail within reach is found by its painted tip');
     for (const form of ['stack', 'step-stack'] as const) {
       const opened = (hour: number) => ({ ...shapeMotionChart(form, hour), extent: [100, 110] as const });
       const stackStart = hitFrames(opened(100), opened(101), .25);
@@ -5128,8 +5163,8 @@ describe('bounded line playback', () => {
     assert.match(crossed.tip!, /"label":"A","value":"30"/);
     assert.equal(hover(.52).projections, 0);
     const moved = hover(.52, base.toY(51));
-    assert.ok(moved.rosterReads >= 300, 'a moved pointer scans again');
-    assert.equal(hover(.54, base.toY(51)).rosterReads, 0);
+    assert.equal(moved.key, 'line:A@100', 'a moved pointer finds the tail under it');
+    assert.deepEqual([hover(.54, base.toY(51)).projections, hover(.56, base.toY(51)).rosterReads], [0, 0]);
   });
 
   it('does bounded work for a still pointer over many crossing tails and a growing joined stack', () => {
@@ -5205,6 +5240,45 @@ describe('bounded line playback', () => {
       assert.ok(bottom <= 40 + 1e-9 && 40 <= lower + band * .2 + 1e-9, 'the chosen band is painted under the pointer');
       assert.ok(work <= 24, `${fraction}: ${work} projections`);
     }
+
+    const signedStack = (hour: number, hours: readonly number[], values: (band: number) => readonly (number | null)[], count: number): TimeChartModel => {
+      const shown = hours.slice(0, hours.length - (hour === 100 ? 1 : 0));
+      const bands = Array.from({ length: count }, (_, i) => ({
+        id: `S${i}`, key: `S${i}`, name: `S${i}`, color: '#14b878', values: values(i).slice(0, shown.length),
+      }));
+      const lines = bands.map(band => ({
+        series: { ...motionLine(shown.flatMap((at, i) => band.values[i] == null ? [] : [{ firstHour: at, lastHour: at, value: band.values[i]! }]),
+          undefined, false, band.id), headHolder: 'recorded-holder' },
+        recorded: band.values.at(-1)!,
+      }));
+      return { ...motionChart(hour, []), playbackHolder: 'recorded-holder', mode: 'stack', stack: { hours: shown, bands, step: false, playbackHead: { hour, holder: 'recorded-holder', lines } } };
+    };
+    const signedValues = (band: number) => band === 0 ? [1, 1, 100] : [.1, .1, .1].map(v => band % 2 ? v : -v);
+    const signedFirst = signedStack(100, [98, 100, 101], signedValues, 300);
+    const signedNext = signedStack(101, [98, 100, 101], signedValues, 300);
+    const signedBase = layout(signedFirst);
+    const signedToY = (value: number) => {
+      projections++;
+      return signedBase.toY(value);
+    };
+    const signedHover = (fraction: number) => {
+      const moving = playbackLineFrame(signedFirst, signedNext, signedBase, fraction)!;
+      projections = 0;
+      const key = hitTestTimeChart(signedFirst, { ...moving.layout, toY: signedToY }, [signedBase.left + .999 * signedBase.plotWidth, signedBase.toY(50)], moving);
+      return { key, projections };
+    };
+    signedHover(.2);
+    for (const fraction of [.22, .26]) assert.deepEqual(signedHover(fraction), { key: 'plot:100', projections: 0 }, `${fraction}`);
+    signedHover(.7);
+    assert.deepEqual(signedHover(.72), { key: 'line:S0@100', projections: 0 });
+
+    const isolatedValues = (band: number) => band === 0 ? [null, 20, null, 30, 80] : [null, 20, null, 30, 10];
+    const isolated = signedStack(100, [94, 96, 98, 100, 101], isolatedValues, 2);
+    const isolatedBase = layout(isolated);
+    const isolatedMoving = playbackLineFrame(isolated, signedStack(101, [94, 96, 98, 100, 101], isolatedValues, 2), isolatedBase, .5)!;
+    const x = isolatedMoving.layout.toX(96) + .5;
+    assert.equal(hitTestTimeChart(isolated, isolatedMoving.layout, [x, isolatedBase.toY(10)], isolatedMoving), 'line:S0@96', 'an isolated sample is hit across its painted pixel');
+    assert.equal(hitTestTimeChart(isolated, isolatedMoving.layout, [x + 2, isolatedBase.toY(10)], isolatedMoving), 'plot:96');
   });
 
   it('keeps a head-only faction dot in the moving crosshair until its reading is missing or replaced', () => {
