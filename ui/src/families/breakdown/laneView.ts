@@ -59,7 +59,6 @@ export const breakdownLane: LaneFamily<FamilyBreakdownBinding, BreakdownModel, B
   boundary: () => Infinity,
   redraw: () => Infinity,
   playback: {
-    layoutAtReadingHour: true,
     enabled: binding => !binding.reducedMotion && !binding.motion,
     supports: (_model, form) => form === true,
     unavailable: model => model.emptyKind === 'unavailable',
