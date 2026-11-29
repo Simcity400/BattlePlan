@@ -215,6 +215,7 @@ export function lossCausesModel(readView: BoundedReadView, options: MilitaryAirA
       : [];
     return {
       kind: 'data', key: row.identity, subject: slotKeyOf(row), label: pres.label, media: pres.media,
+      readingKey: JSON.stringify([reply.countedFrom, row.segmentFirstHour]),
       ...(pres.color ? { color: pres.color } : {}),
       segments,
       ...(row.complete ? {} : { value: total }),

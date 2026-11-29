@@ -1,13 +1,17 @@
 import { LABEL_WEIGHT, VALUE_WEIGHT } from '../../charts/draw.ts';
 import { readableColour } from '../../charts/palette.ts';
 import { disambiguateLabels, ellipsise, labelFitsTwoLines, labelLineHeight } from '../../charts/labels.ts';
-import { textWidth, type Canvas2D } from '../../charts/textWidth.ts';
+import { measureCanvasText, textWidth, textWidthRevision, type Canvas2D } from '../../charts/textWidth.ts';
 import { exactDecimal, linearTicks } from '../../charts/valueAxis.ts';
 import {
   barCornerRadius,
   contrastInkForFill,
   drawShareBar,
+  shareBarLabelDecisions,
+  type ShareBarBounds,
   type ShareBarGeometry,
+  type ShareBarLabelDecision,
+  type ShareBarSegment,
   drawBar,
   drawLegendStrip,
   drawMissingMark,
@@ -64,6 +68,7 @@ export interface BarsGlideOffset {
 export interface BarsEasedRow {
   readonly numericFrac?: number;
   readonly numericWidth?: number;
+  readonly netExtent?: number;
   readonly leftFrac?: number;
   readonly leftWidth?: number;
   readonly rightFrac?: number;
@@ -75,6 +80,50 @@ export interface BarsEasedRow {
   readonly segmentWidths?: readonly number[];
   readonly segmentShares?: Readonly<Record<string, number>>;
   readonly shareGeometry?: ShareBarGeometry;
+  readonly stackedTransition?: { readonly bounds: StackedBounds; readonly fraction: number };
+}
+
+export interface StackedBounds {
+  readonly from: ShareBarGeometry;
+  readonly to: ShareBarGeometry;
+}
+
+type StackedLabelFit = { readonly font: string; readonly revision: number; readonly labels: readonly ShareBarLabelDecision[] | null };
+const stackedLabelFits = new WeakMap<StackedBounds, StackedLabelFit>();
+
+function movingStackedGeometry(ctx: Canvas2D, segments: readonly ShareBarSegment[], transition: NonNullable<BarsEasedRow['stackedTransition']>, theme: FamilyTheme): ShareBarGeometry {
+  const { bounds, fraction } = transition;
+  const { from, to } = bounds;
+  let fit = stackedLabelFits.get(bounds);
+  const revision = textWidthRevision();
+  if (!fit || fit.font !== ctx.font || fit.revision !== revision) {
+    const active = segments.filter(segment => segment.share > 0);
+    const labels = shareBarLabelDecisions(active, from.segments, text => textWidth(ctx, text));
+    const holds = labels.some(({ kind }, i) => {
+      const width = Math.min(from.segments[i]!.width, to.segments[i]!.width);
+      if (kind === 'none' || from.segments[i]!.width === to.segments[i]!.width) return false;
+      const segment = active[i]!;
+      const text = (kind === 'full' ? segment.label : segment.shortLabel) ?? '';
+      return width < 34 || measureCanvasText(ctx, text, `600 11px ${theme.font}`) > width - 12;
+    });
+    stackedLabelFits.set(bounds, fit = { font: ctx.font, revision, labels: holds ? null : labels });
+  }
+  if (!fit.labels) return from;
+  const blend = (a: number, b: number) => a + (b - a) * fraction;
+  const blendBounds = (a: ShareBarBounds, b: ShareBarBounds) => ({ x: blend(a.x, b.x), width: blend(a.width, b.width) });
+  return {
+    segments: from.segments.map((segment, i) => blendBounds(segment, to.segments[i]!)),
+    remainder: blendBounds(from.remainder, to.remainder),
+    labels: fit.labels,
+  };
+}
+
+export function netBarExtent(layout: BarsLayout, numeric: number | null | undefined, easedFraction?: number): number {
+  const value = easedFraction ?? numeric ?? 0;
+  if (Math.abs(value) <= (easedFraction === undefined ? 0 : 1e-6)) return 0;
+  const halfSpan = Math.max(1, (layout.plotRight - layout.plotLeft) / 2);
+  const fraction = easedFraction === undefined ? Math.abs(value) / layout.scaleMax : Math.abs(easedFraction);
+  return Math.sign(value) * Math.min(halfSpan, Math.max(2, fraction * halfSpan));
 }
 
 interface OrderedBarGeometry {
@@ -495,30 +544,15 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
 
     if (model.form === 'net') {
       const formatted = row.value ? formatBarsValueField(row.value) : null;
-      const halfSpan = Math.max(1, (layout.plotRight - layout.plotLeft) / 2);
       if (formatted && (formatted.kind === 'notRecorded' || formatted.kind === 'notApplicable')) {
         drawMissingMark(ctx, layout.plotLeft, middleY, layout.plotWidth, theme, {
           figure: row.value?.figure,
           notApplicable: formatted.kind === 'notApplicable',
         });
-      } else if (eased?.numericFrac !== undefined) {
-        if (Math.abs(eased.numericFrac) > 1e-6) {
-          const rawW = Math.abs(eased.numericFrac) * halfSpan;
-          const barW = Math.min(halfSpan, Math.max(2, rawW));
-          if (eased.numericFrac > 0) {
-            drawBar(ctx, layout.centerX, barY, barW, layout.barHeight, barColor, 'right');
-          } else {
-            drawBar(ctx, layout.centerX - barW, barY, barW, layout.barHeight, tokens.shortFill, 'left');
-          }
-        }
-      } else if (row.numeric !== undefined && row.numeric !== null && row.numeric !== 0) {
-        const rawW = (Math.abs(row.numeric) / layout.scaleMax) * halfSpan;
-        const barW = Math.min(halfSpan, Math.max(2, rawW));
-        if (row.numeric > 0) {
-          drawBar(ctx, layout.centerX, barY, barW, layout.barHeight, barColor, 'right');
-        } else {
-          drawBar(ctx, layout.centerX - barW, barY, barW, layout.barHeight, tokens.shortFill, 'left');
-        }
+      } else {
+        const extent = eased?.netExtent ?? netBarExtent(layout, row.numeric, eased?.numericFrac);
+        if (extent > 0) drawBar(ctx, layout.centerX, barY, extent, layout.barHeight, barColor, 'right');
+        if (extent < 0) drawBar(ctx, layout.centerX + extent, barY, -extent, layout.barHeight, tokens.shortFill, 'left');
       }
 
       if (layout.showReadout && formatted) {
@@ -586,25 +620,23 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
         ctx.fillText(ellipsise(msg, Math.max(0, layout.plotWidth - 8), s => textWidth(ctx, s)), layout.plotLeft + layout.plotWidth / 2, middleY);
         ctx.restore();
       } else if (row.segments?.length) {
+        const segments = row.segments.map(seg => ({
+          share: eased?.segmentShares?.[seg.key] ?? seg.share,
+          color: seg.color,
+          hatched: seg.hatched,
+          label: seg.inlineLabel ?? `${seg.label} ${formatShare(seg.share)}`,
+          shortLabel: formatShare(seg.share),
+        }));
         drawShareBar(
           ctx,
           layout.plotLeft,
           barY,
           layout.plotWidth,
           layout.barHeight,
-          row.segments.map(seg => {
-            const share = eased?.segmentShares?.[seg.key] ?? seg.share;
-            return {
-              share,
-              color: seg.color,
-              hatched: seg.hatched,
-              label: seg.inlineLabel ?? `${seg.label} ${formatShare(seg.share)}`,
-              shortLabel: formatShare(seg.share),
-            };
-          }),
+          segments,
           theme,
           2.5,
-          eased?.shareGeometry,
+          eased?.stackedTransition ? movingStackedGeometry(ctx, segments, eased.stackedTransition, theme) : eased?.shareGeometry,
         );
       } else {
         ctx.save();

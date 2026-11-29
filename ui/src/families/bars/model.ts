@@ -146,6 +146,7 @@ export interface BarsStackedPair {
 export interface BarsDataRow {
   readonly kind: 'data';
   readonly key: string;
+  readonly readingKey?: string;
   readonly subject?: string;
   readonly label?: Value<string>;
   readonly media?: BarsRowMedia;
@@ -220,6 +221,7 @@ export interface BarsCaptionSide {
 
 export interface BarsModel {
   readonly form: BarsForm;
+  readonly readingKey?: string | null;
   readonly pickList?: BarsPickList;
   readonly captionSides?: readonly BarsCaptionSide[];
   readonly hour: number;
@@ -268,11 +270,14 @@ export function isSingleValueOrdered(model: BarsModel, form: BarsPlaybackForm = 
 }
 
 export function supportsBarsPlayback(model: BarsModel, form: BarsPlaybackForm): boolean {
-  if (form === 'share') return model.form === 'share' && !model.pickList && !model.twoSidedLayout
+  if (form === 'share' || form === 'stacked') return model.form === form && !model.pickList && !model.twoSidedLayout
     && model.rows.every(row => row.kind !== 'data' || (row.segments !== undefined
       && !row.target && !row.left && !row.right && !row.rightSide && !row.pair));
   if (form === 'two-sided') return model.form === 'two-sided'
     && model.rows.every(row => row.kind !== 'data' || (!row.target && !row.segments && !row.pair));
+  if (form === 'net') return model.form === 'net' && !model.pickList && !model.twoSidedLayout
+    && model.rows.every(row => row.kind !== 'data' || (row.value !== undefined
+      && !row.target && !row.segments && !row.left && !row.right && !row.rightSide));
   return isSingleValueOrdered(model, form);
 }
 

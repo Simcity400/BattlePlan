@@ -25,6 +25,7 @@ export const airKillsLossesPairedProjection: BarsProjection<MilitaryAirAtOptions
 export const airLossCausesProjection: BarsProjection<MilitaryAirAtOptions> = registerFamilyProjection({
   kind: 'air-kills-losses',
   family: 'bars',
+  singleValueBars: () => 'stacked',
   nextChange: () => Infinity,
   project: (readView, options) => lossCausesModel(readView, options),
 }, 'breakdown');
