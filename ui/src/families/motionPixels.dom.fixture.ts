@@ -56,6 +56,7 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
   lane.follow(1, 'panel', 'p');
   lane.bindRoute(1, 1, 9, 1, 0);
   const binding = { kind, view: 'main', options: {}, sources: { main: 1 }, scrollTop: 0, width: 481, height: 235, theme };
+  if (family === 'flow') lane.payloads({ type: 'payloads', put: [[1, flowIdentitySnapshot('flow-pixels')]] });
   lane.mount(1, [1], family, family === 'timeline'
     ? { ...binding, family, expanded: {}, pauseFlush: 0, selectedKey: null, focusedKey: null } satisfies FamilyTimelineBinding
     : family === 'heat-matrix'
