@@ -1,11 +1,12 @@
 import type { FamilyTooltipEntry, TooltipListItem } from '../host/tooltips.ts';
+import { interpolatePosition } from '../motion.ts';
 import type { BoundedSeries } from '../plan.ts';
 import { formatDateHover, formatDateOnly, formatRational, formatRecordedPercent, formatScalar, formatShare, formatShareRatio, notRecordedLabel } from '../valueFormat.ts';
-import { firstIndex, spanOverlapping } from './history.ts';
+import { firstIndex, headOf, openRunValue, spanOverlapping } from './history.ts';
 import { chartGapLeft, chartGapRight, formatChartAxisValue, gapVisible, type TimeChartLayout } from './layout.ts';
-import { seriesLookAt, type ChartMissingSpan, type ChartValueFormat, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
+import { seriesLookAt, type ChartMissingSpan, type ChartStackModel, type ChartValueFormat, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
 import type { LinePlayback } from './playback.ts';
-import { hitChartRows, rowsTooltip } from './rows.ts';
+import { hitChartRows, hitMovingRows, rowsTooltip } from './rows.ts';
 
 const NEGATIVE_SWATCH = 'var(--short-ink)';
 
@@ -69,7 +70,8 @@ export function parseChartInspect(key: string | null | undefined): ParsedChartIn
 function sampleBoundedAt(
   bounded: BoundedSeries,
   hour: number,
-  scale = 1,
+  scale: number,
+  head: readonly [hour: number, value: number] | null,
 ): { readonly value: number; readonly min: number; readonly max: number; readonly exact: boolean } | null {
   if (bounded.runs && bounded.runs.length > 0) {
     let lo = 0;
@@ -86,6 +88,8 @@ function sampleBoundedAt(
     }
     return null;
   }
+  const drawn = head?.[0] === hour && !spanOverlapping(bounded.missing, hour) ? head[1] : openRunValue(bounded, scale, hour);
+  if (drawn !== undefined) return { value: drawn, min: drawn, max: drawn, exact: true };
   const idx = Math.floor((hour - bounded.from) / bounded.binHours);
   if (idx < 0 || idx >= bounded.buckets.length) return null;
   if (idx === bounded.buckets.closedLength && bounded.straddling === 'cut' && bounded.straddlingRuns?.length) {
@@ -111,7 +115,7 @@ export function sampleSeriesValueAt(
 ): { readonly value: number; readonly min: number; readonly max: number; readonly exact: boolean; readonly raw?: bigint; readonly denominator?: bigint } | null {
   if (hour > until || readingSpan(series, series.missingSpans, hour)) return null;
   if (series.bounded) {
-    const sampled = sampleBoundedAt(series.bounded, hour, series.valueScale ?? 1);
+    const sampled = sampleBoundedAt(series.bounded, hour, series.valueScale ?? 1, headOf(series, until));
     if (sampled) return sampled;
   }
   if (series.points && series.points.length > 0) {
@@ -160,27 +164,44 @@ export function hitTestTimeChart(
   point: readonly [number, number],
   playback?: LinePlayback,
 ): string | null {
-  const key = hitRecordedTimeChart(model, layout, point);
+  const key = hitRecordedTimeChart(model, layout, point, playback);
   const marker = playback ? parseChartInspect(key) : null;
   if (marker?.kind !== 'marker') return key;
   const shown = layout.markers.find(mark => mark.index === marker.index);
   return shown && playback!.recordedMarkers.find(mark => mark.index === marker.index)?.marker === shown.marker ? key : null;
 }
 
-function hitRecordedTimeChart(
-  model: TimeChartModel,
-  layout: TimeChartLayout,
-  point: readonly [number, number],
-): string | null {
-  const [px, py] = point;
-  if (px < 0 || py < 0 || px > layout.width || py > layout.height) return null;
-  if (layout.rows) return hitChartRows(layout.rows, point);
-
-  for (const label of layout.endLabels) {
+function labelHit(labels: TimeChartLayout['endLabels'], px: number, py: number): string | null {
+  for (const label of labels) {
     if (px >= label.x - 4 && px <= label.x + label.width + 4 && py >= label.y - label.height / 2 - 2 && py <= label.y + label.height / 2 + 2) {
       return `label:${label.seriesId}`;
     }
   }
+  return null;
+}
+
+const movingLabelHits = new WeakMap<TimeChartLayout['endLabels'], { readonly px: number; readonly py: number; readonly key: string | null }>();
+
+function movingLabelHit(labels: TimeChartLayout['endLabels'], px: number, py: number): string | null {
+  const held = movingLabelHits.get(labels);
+  if (held?.px === px && held.py === py) return held.key;
+  const key = labelHit(labels, px, py);
+  movingLabelHits.set(labels, { px, py, key });
+  return key;
+}
+
+function hitRecordedTimeChart(
+  model: TimeChartModel,
+  layout: TimeChartLayout,
+  point: readonly [number, number],
+  moving?: LinePlayback,
+): string | null {
+  const [px, py] = point;
+  if (px < 0 || py < 0 || px > layout.width || py > layout.height) return null;
+  if (layout.rows) return moving ? hitMovingRows(layout.rows, point, moving) : hitChartRows(layout.rows, point);
+
+  const label = moving ? movingLabelHit(layout.endLabels, px, py) : labelHit(layout.endLabels, px, py);
+  if (label) return label;
 
   if (layout.markerLaneHeight > 0 && py >= layout.baseY && py <= layout.axisY + 2 && px >= layout.left - 8 && px <= layout.left + layout.plotWidth + 8) {
     let best: (typeof layout.markers)[number] | null = null;
@@ -226,7 +247,11 @@ function hitRecordedTimeChart(
     }
   }
 
-  if (model.mode === 'lines') {
+  if (moving && model.mode === 'lines') {
+    return hitMovingLines(model, layout, px, py, moving) ?? `plot:${clampedHour}`;
+  } else if (moving?.stack && model.mode === 'stack' && model.stack && model.stack.hours.length > 0) {
+    return hitMovingStack(model, model.stack, layout, px, py, moving, clampedHour) ?? `plot:${clampedHour}`;
+  } else if (model.mode === 'lines') {
     let bestId: string | null = null;
     let bestDist = 9;
     for (const s of model.series) {
@@ -243,25 +268,304 @@ function hitRecordedTimeChart(
   } else if (model.mode === 'stack' && model.stack && model.stack.hours.length > 0) {
     const hours = model.stack.hours;
     const at = firstIndex(hours.length, i => hours[i]! <= clampedHour) - 1;
-    if (at >= 0) {
-      let posAcc = 0;
-      let negAcc = 0;
-      for (const band of model.stack.bands) {
-        const v = band.values[at];
-        if (v == null || !Number.isFinite(v) || band.outside?.[at]) continue;
-        const base = v >= 0 ? posAcc : negAcc;
-        const yBot = layout.toY(base);
-        const yTop = layout.toY(base + v);
-        if (v >= 0) posAcc += v;
-        else negAcc += v;
-        if (py >= Math.min(yTop, yBot) && py <= Math.max(yTop, yBot)) {
-          return `line:${band.id}@${clampedHour}`;
-        }
-      }
-    }
+    const band = at >= 0 ? stackBandAt(model.stack, layout, at, py) : null;
+    if (band !== null) return `line:${band}@${clampedHour}`;
   }
 
   return `plot:${clampedHour}`;
+}
+
+function stackBandAt(stack: ChartStackModel, layout: TimeChartLayout, at: number, py: number): string | null {
+  let posAcc = 0;
+  let negAcc = 0;
+  for (const band of stack.bands) {
+    const v = band.values[at];
+    if (v == null || !Number.isFinite(v) || band.outside?.[at]) continue;
+    const base = v >= 0 ? posAcc : negAcc;
+    const yBot = layout.toY(base);
+    const yTop = layout.toY(base + v);
+    if (v >= 0) posAcc += v;
+    else negAcc += v;
+    if (py >= Math.min(yTop, yBot) && py <= Math.max(yTop, yBot)) return band.id;
+  }
+  return null;
+}
+
+const HIT_REACH = 9;
+
+interface EndGroup {
+  readonly lo: readonly number[];
+  readonly hi: readonly number[];
+  readonly series: readonly number[];
+  readonly widest: readonly number[];
+}
+
+interface LineTail {
+  readonly series: number;
+  readonly hour: number;
+  readonly y0: number;
+  readonly y1: number;
+}
+
+interface LineCandidate {
+  readonly dist: number;
+  readonly series: number;
+  readonly hour: number;
+}
+
+interface LineHits {
+  readonly toY: TimeChartLayout['toY'];
+  readonly ranges: readonly (readonly number[] | undefined)[];
+  readonly endHours: readonly number[];
+  readonly ends: readonly EndGroup[];
+  readonly tails: readonly LineTail[];
+  recorded?: { readonly py: number; readonly round: number; readonly floor: number; readonly ceil: number; readonly best: LineCandidate | null };
+  near?: { readonly py: number; readonly tails: readonly { readonly tail: LineTail; readonly low: number }[] };
+}
+
+const movingLineHits = new WeakMap<LinePlayback['lines'], LineHits>();
+
+function endGroup(entries: { lo: number; hi: number; series: number }[]): EndGroup {
+  entries.sort((a, b) => a.lo - b.lo || a.hi - b.hi || a.series - b.series);
+  const lo: number[] = [];
+  const hi: number[] = [];
+  const series: number[] = [];
+  const widest: number[] = [];
+  for (const entry of entries) {
+    const last = lo.length - 1;
+    if (last >= 0 && lo[last] === entry.lo && hi[last] === entry.hi) {
+      series[last] = entry.series;
+      continue;
+    }
+    lo.push(entry.lo);
+    hi.push(entry.hi);
+    series.push(entry.series);
+    const prior = widest[last];
+    widest.push(prior !== undefined && hi[prior]! > entry.hi ? prior : last + 1);
+  }
+  return { lo, hi, series, widest };
+}
+
+function lineHitsOf(model: TimeChartModel, layout: TimeChartLayout, playback: LinePlayback): LineHits {
+  const held = movingLineHits.get(playback.lines);
+  if (held?.toY === layout.toY) return held;
+  const ranges: (readonly number[] | undefined)[] = [];
+  const byHour = new Map<number, { lo: number; hi: number; series: number }[]>();
+  const addEnd = (hour: number, lo: number, hi: number, series: number) => {
+    let group = byHour.get(hour);
+    if (!group) byHour.set(hour, group = []);
+    group.push({ lo, hi, series });
+  };
+  const addVertices = (points: readonly (readonly [number, number])[], start: number, step: number, series: number) => {
+    const hour = points[start]![0];
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = start; i >= 0 && i < points.length && points[i]![0] === hour; i += step) {
+      lo = Math.min(lo, points[i]![1]);
+      hi = Math.max(hi, points[i]![1]);
+    }
+    addEnd(hour, lo, hi, series);
+  };
+  const tails: LineTail[] = [];
+  for (const series of playback.dots) {
+    const line = playback.lines[series];
+    if (!line) {
+      const head = headOf(model.series[series]!, model.hour);
+      if (head) addEnd(head[0], layout.toY(head[1]), layout.toY(head[1]), series);
+      continue;
+    }
+    const range: number[] = [];
+    for (const path of line.paths) {
+      range.push(path.points[0]![0], path.points.at(-1)![0]);
+      addVertices(path.points, 0, 1, series);
+      addVertices(path.points, path.points.length - 1, -1, series);
+    }
+    ranges[series] = range;
+    if (line.tipY !== null && line.end && line.paths.some(path => path.last)) {
+      tails.push({ series, hour: line.end[0], y0: layout.toY(line.end[1]), y1: line.tipY });
+    }
+  }
+  const endHours = [...byHour.keys()].sort((a, b) => a - b);
+  tails.sort((a, b) => a.y0 - b.y0 || a.y1 - b.y1 || a.hour - b.hour || a.series - b.series);
+  const distinct = tails.filter((tail, i) => {
+    const after = tails[i + 1];
+    return !after || after.y0 !== tail.y0 || after.y1 !== tail.y1 || after.hour !== tail.hour;
+  });
+  const hits: LineHits = { toY: layout.toY, ranges, endHours, ends: endHours.map(hour => endGroup(byHour.get(hour)!)), tails: distinct };
+  movingLineHits.set(playback.lines, hits);
+  return hits;
+}
+
+function nearestEnd(group: EndGroup, py: number): { readonly dist: number; readonly series: number } {
+  const count = group.lo.length;
+  const above = firstIndex(count, i => group.lo[i]! <= py);
+  let dist = Infinity;
+  let series = -1;
+  if (above > 0) {
+    const widest = group.widest[above - 1]!;
+    dist = Math.max(0, py - group.hi[widest]!);
+    series = group.series[widest]!;
+  }
+  if (above < count) {
+    const below = group.lo[above]! - py;
+    if (below < dist || (below === dist && group.series[above]! > series)) {
+      dist = below;
+      series = group.series[above]!;
+    }
+  }
+  return { dist, series };
+}
+
+function recordedLineCandidate(
+  model: TimeChartModel, layout: TimeChartLayout, playback: LinePlayback, hits: LineHits,
+  py: number, round: number, floor: number, ceil: number,
+): LineCandidate | null {
+  let best: LineCandidate | null = null;
+  for (const series of playback.dots) {
+    const range = hits.ranges[series];
+    if (!range) continue;
+    const path = firstIndex(range.length / 2, i => range[i * 2]! <= floor) - 1;
+    if (path < 0 || ceil > range[path * 2 + 1]!) continue;
+    const s = model.series[series]!;
+    const hour = s.step ? floor : round;
+    const sampled = sampleSeriesValueAt(s, hour, model.hour);
+    if (!sampled) continue;
+    const dist = Math.abs(py - layout.toY(sampled.value));
+    if (dist <= HIT_REACH && (!best || dist <= best.dist)) best = { dist, series, hour };
+  }
+  return best;
+}
+
+function hitMovingLines(model: TimeChartModel, layout: TimeChartLayout, px: number, py: number, playback: LinePlayback): string | null {
+  const hits = lineHitsOf(model, layout, playback);
+  const perHour = layout.plotWidth / (layout.xDomain[1] - layout.xDomain[0]);
+  const reach = HIT_REACH / perHour;
+  const hour = layout.fromX(px);
+  if (hour > playback.hour + reach) return null;
+  let best: LineCandidate | null = null;
+  const consider = (dist: number, series: number, at: number) => {
+    if (dist <= HIT_REACH && (!best || dist < best.dist || (dist === best.dist && series > best.series))) best = { dist, series, hour: at };
+  };
+
+  const round = Math.round(hour);
+  const floor = Math.floor(hour);
+  const ceil = Math.ceil(hour);
+  let recorded = hits.recorded;
+  if (recorded?.py !== py || recorded.round !== round || recorded.floor !== floor || recorded.ceil !== ceil) {
+    recorded = { py, round, floor, ceil, best: recordedLineCandidate(model, layout, playback, hits, py, round, floor, ceil) };
+    hits.recorded = recorded;
+  }
+  if (recorded.best) consider(recorded.best.dist, recorded.best.series, recorded.best.hour);
+
+  const { endHours, ends } = hits;
+  const low = Math.max(hour - reach, layout.xDomain[0]);
+  for (let g = firstIndex(endHours.length, i => endHours[i]! < low); g < endHours.length && endHours[g]! <= hour + reach; g++) {
+    const near = nearestEnd(ends[g]!, py);
+    consider(Math.hypot((hour - endHours[g]!) * perHour, near.dist), near.series, endHours[g]!);
+  }
+
+  if (hits.tails.length > 0 && hour > model.hour) {
+    let near = hits.near;
+    if (near?.py !== py) {
+      near = {
+        py,
+        tails: hits.tails
+          .map(tail => ({ tail, low: Math.max(0, Math.min(tail.y0, tail.y1) - py, py - Math.max(tail.y0, tail.y1)) }))
+          .filter(item => item.low <= HIT_REACH)
+          .sort((a, b) => a.low - b.low),
+      };
+      hits.near = near;
+    }
+    const past = Math.max(0, hour - playback.hour) * perHour;
+    const at = Math.min(hour, playback.hour);
+    for (const { tail, low } of near.tails) {
+      if (Math.hypot(past, low) > ((best as LineCandidate | null)?.dist ?? HIT_REACH)) break;
+      const tipY = interpolatePosition(tail.y0, tail.y1, playback.fraction);
+      const y = interpolatePosition(tail.y0, tipY, (at - tail.hour) / (playback.hour - tail.hour));
+      consider(Math.hypot(past, py - y), tail.series, tail.hour);
+    }
+  }
+  const won = best as LineCandidate | null;
+  return won ? `line:${model.series[won.series]!.id}@${won.hour}` : null;
+}
+
+interface StackHits {
+  readonly toY: TimeChartLayout['toY'];
+  readonly recordedAt: number;
+  readonly top: readonly number[];
+  readonly next: readonly number[];
+  readonly zeroY: number;
+  readonly yTop: readonly number[];
+  readonly yNext: readonly number[];
+  recorded?: { readonly at: number; readonly py: number; readonly band: string | null };
+  near?: { readonly py: number; readonly bands: readonly number[] };
+}
+
+const movingStackHits = new WeakMap<NonNullable<LinePlayback['stack']>, StackHits>();
+
+function stackHitsOf(stack: ChartStackModel, layout: TimeChartLayout, tail: NonNullable<LinePlayback['stack']>, hour: number): StackHits {
+  const held = movingStackHits.get(tail);
+  if (held?.toY === layout.toY) return held;
+  const recordedAt = firstIndex(stack.hours.length, i => stack.hours[i]! <= hour) - 1;
+  const top: number[] = [];
+  const next: number[] = [];
+  let acc = 0;
+  let accNext = 0;
+  stack.bands.forEach((band, i) => {
+    acc += band.values[recordedAt] ?? 0;
+    accNext += tail.bands[i] ?? 0;
+    top.push(acc);
+    next.push(accNext);
+  });
+  const hits: StackHits = {
+    toY: layout.toY, recordedAt, top, next, zeroY: layout.toY(0),
+    yTop: top.map(value => layout.toY(value)), yNext: next.map(value => layout.toY(value)),
+  };
+  movingStackHits.set(tail, hits);
+  return hits;
+}
+
+function hitMovingStack(
+  model: TimeChartModel, stack: ChartStackModel, layout: TimeChartLayout, px: number, py: number,
+  playback: LinePlayback, clampedHour: number,
+): string | null {
+  const hour = layout.fromX(px);
+  if (hour > playback.hour || !playback.stack) return null;
+  const hits = stackHitsOf(stack, layout, playback.stack, model.hour);
+  const recordedBand = (at: number) => {
+    if (hits.recorded?.at !== at || hits.recorded.py !== py) hits.recorded = { at, py, band: stackBandAt(stack, layout, at, py) };
+    return hits.recorded.band;
+  };
+  if (stack.step) {
+    const at = firstIndex(stack.hours.length, i => stack.hours[i]! <= hour) - 1;
+    const band = at >= 0 ? recordedBand(at) : null;
+    return band === null ? null : `line:${band}@${Math.min(Math.floor(hour), Math.floor(model.hour))}`;
+  }
+  if (hour <= model.hour) {
+    const at = firstIndex(stack.hours.length, i => stack.hours[i]! <= clampedHour) - 1;
+    const band = at >= 0 ? recordedBand(at) : null;
+    return band === null ? null : `line:${band}@${clampedHour}`;
+  }
+  if (hits.near?.py !== py) {
+    const bands: number[] = [];
+    for (let i = 0; i < stack.bands.length; i++) {
+      const edges = [hits.yTop[i]!, hits.yNext[i]!, i > 0 ? hits.yTop[i - 1]! : hits.zeroY, i > 0 ? hits.yNext[i - 1]! : hits.zeroY];
+      if (py >= Math.min(...edges) && py <= Math.max(...edges)) bands.push(i);
+    }
+    hits.near = { py, bands };
+  }
+  const along = (hour - model.hour) / playback.fraction;
+  const edgeAt = (i: number) => {
+    if (i < 0) return hits.zeroY;
+    const tip = layout.toY(interpolatePosition(hits.top[i]!, hits.next[i]!, playback.fraction));
+    return interpolatePosition(hits.yTop[i]!, tip, along);
+  };
+  for (const i of hits.near.bands) {
+    const top = edgeAt(i);
+    const bottom = edgeAt(i - 1);
+    if (py >= Math.min(top, bottom) && py <= Math.max(top, bottom)) return `line:${stack.bands[i]!.id}@${Math.floor(model.hour)}`;
+  }
+  return null;
 }
 
 function formatExactFigure(value: number, model: TimeChartModel, format: ChartValueFormat, raw?: bigint, denominator?: bigint): string {

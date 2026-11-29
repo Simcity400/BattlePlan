@@ -240,19 +240,13 @@ function coveredHead(missing: BoundedSeries['missing'], head: Sample | null): Sa
   return head && (missing.length === 0 || coveredSpans(missing, head[0], head[0]).length > 0) ? head : null;
 }
 
-function openEvidence(
-  bounded: BoundedSeries,
-  scale: number,
-  head: Sample | null,
-  previous: WitnessedItem | undefined,
-  coverageEnd: number,
-): readonly WitnessedItem[] {
+type OpenVisit = (entry: Run | ChartBucket, firstHour?: number, lastHour?: number) => void;
+
+function visitOpen(bounded: BoundedSeries, coverageEnd: number, visit: OpenVisit): void {
   const slice = closedSlice(bounded);
   const prefixRuns = slice === bounded.buckets && bounded.straddlingRuns?.length ? bounded.straddlingRuns : undefined;
   const prefix = prefixRuns ?? (slice.tail ? [slice.tail] : []);
   const prefixBreak = prefixRuns && bounded.buckets.tail?.firstBreak;
-  const { missing } = bounded;
-  const items: WitnessedItem[] = [];
   const segment = bounded.segmentStart;
   const panelRuns = bounded.panelRuns ?? (segment
     ? [{ firstHour: segment.hour, lastHour: segment.lastHour, value: segment.value, breakBefore: true }]
@@ -268,25 +262,44 @@ function openEvidence(
       if (firstHour > run.lastHour) continue;
       if (firstHour >= before) break;
       const lastHour = Math.min(before - 1, run.lastHour);
-      appendRun(items, run, missing, scale, previous, firstHour, lastHour);
+      visit(run, firstHour, lastHour);
       nextPanelHour = lastHour + 1;
       if (lastHour < run.lastHour) break;
     }
     if (!entry) break;
-    if ('value' in entry) {
-      const run = i === 0 && prefixBreak ? { ...entry, breakBefore: true } : entry;
-      appendRun(items, run, missing, scale, previous);
-    } else {
-      items.push(...bucketEvidence(entry, missing, scale, items.at(-1) ?? previous));
-    }
+    visit('value' in entry && i === 0 && prefixBreak ? { ...entry, breakBefore: true } : entry);
     nextPanelHour = Math.max(nextPanelHour, entry.lastHour + 1);
   }
+}
+
+function openEvidence(
+  bounded: BoundedSeries,
+  scale: number,
+  head: Sample | null,
+  previous: WitnessedItem | undefined,
+  coverageEnd: number,
+): readonly WitnessedItem[] {
+  const { missing } = bounded;
+  const items: WitnessedItem[] = [];
+  visitOpen(bounded, coverageEnd, (entry, firstHour, lastHour) => {
+    if ('value' in entry) appendRun(items, entry, missing, scale, previous, firstHour, lastHour);
+    else items.push(...bucketEvidence(entry, missing, scale, items.at(-1) ?? previous));
+  });
   const last = items.at(-1) ?? previous;
   if (head && head[0] > coverageEnd
     && (!last || head[0] > last.lastHour || (head[0] === last.lastHour && head[1] !== last.value))) {
     items.push({ firstHour: head[0], lastHour: head[0], value: head[1], joined: canJoin(last, head[0], { open: true }) });
   }
   return items;
+}
+
+export function openRunValue(bounded: BoundedSeries, scale: number, hour: number): number | undefined {
+  if (spanOverlapping(bounded.missing, hour)) return undefined;
+  let value: number | undefined;
+  visitOpen(bounded, closedEvidence(bounded, scale).coverageEnd, (entry, firstHour = entry.firstHour, lastHour = entry.lastHour) => {
+    if (value === undefined && 'value' in entry && firstHour <= hour && hour <= lastHour) value = entry.value * scale;
+  });
+  return value;
 }
 
 export function lineEvidence(bounded: BoundedSeries, scale: number, head: Sample | null): readonly WitnessedItem[] {

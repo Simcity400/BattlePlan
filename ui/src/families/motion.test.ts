@@ -4941,13 +4941,171 @@ describe('bounded line playback', () => {
       const binding = { family: 'time-chart', kind: first.kind, options: {}, sources: {}, scrollTop: 0, extent: first.extent, width: 720, height: 270 } satisfies TimeChartBinding;
       const cold = timeChartLane.layout(first, binding, { width: 720, height: 270, dpr: 1 }, TEST_THEME, measure, 100, { previous: null, now: 0, speed: 1 });
       const frame = { model: first, layout: cold, moving: shown } as never;
-      const key = timeChartLane.hit(frame, [shown.layout.toX(100.71), base.toY(30)]);
+      const key = timeChartLane.hit(frame, [shown.layout.toX(100.71), base.toY(30 + 50 * .71)]);
       assert.equal(key, 'line:A@100');
       const tip = timeChartLane.tooltip(frame, key!, false);
       assert.match(JSON.stringify(tip), /"value":"30"/);
+      assert.equal(timeChartLane.hit(frame, [shown.layout.toX(100.71), base.toY(30)]), window === undefined ? 'line:A@100' : 'plot:100');
       assert.equal(playbackLineFrame(first, next, base, 0), null);
       assert.equal(playbackLineFrame(first, next, base, 1), null);
     }
+  });
+
+  const hitBinding = { family: 'time-chart', kind: 'bounded-line-motion', options: {}, sources: {}, scrollTop: 0, extent: [0, 110], width: 720, height: 270 } satisfies TimeChartBinding;
+  const hitFrames = (first: TimeChartModel, next: TimeChartModel, fraction = .5) => {
+    const base = layout(first);
+    const moving = playbackLineFrame(first, next, base, fraction);
+    assert.ok(moving);
+    const cold = timeChartLane.layout(first, hitBinding, { width: 720, height: 270, dpr: 1 }, TEST_THEME, measure, first.hour, { previous: null, now: 0, speed: 1 });
+    const at = (frame: never, hour: number, value: number, x = moving.layout.toX(hour)) => {
+      const key = timeChartLane.hit(frame, [x, base.toY(value)]);
+      return { key, tip: key === null ? null : JSON.stringify(timeChartLane.tooltip(frame, key, false)) };
+    };
+    const playing = { model: first, layout: cold, moving } as never;
+    const paused = { model: first, layout: cold } as never;
+    return {
+      base, moving,
+      playing: (hour: number, value: number) => at(playing, hour, value),
+      paused: (hour: number, value: number) => at(paused, hour, value, base.toX(hour)),
+    };
+  };
+
+  it('hits a moving line tail where it is painted and the recorded height when paused', () => {
+    const windowed = hitFrames(motionChart(100, [motionLine(runs, 1)], 10), motionChart(101, [motionLine(runs)], 10), .5);
+    const tail = windowed.playing(100.4, 30 + 50 * .4);
+    assert.equal(tail.key, 'line:A@100');
+    assert.match(tail.tip!, /"hour":100/);
+    assert.match(tail.tip!, /"value":"30"/);
+    assert.equal(windowed.playing(100.4, 30).key, 'plot:100', 'the recorded height is not painted in the revealed strip');
+    assert.equal(windowed.paused(100, 30).key, 'line:A@100');
+    assert.equal(windowed.paused(100, 50).key, 'plot:100');
+  });
+
+  it('hits a held line end on both sides of the recorded hour with its own hour, and not the empty space after it', () => {
+    const late = [{ firstHour: 0, lastHour: 400, value: 30 }, { firstHour: 401, lastHour: 401, value: 80 }];
+    const sparseHold = (hour: number, closed: number): TimeChartModel => motionChart(hour, [
+      motionLine(late, closed), { ...motionLine([{ firstHour: 0, lastHour: 399, value: 50 }], 1, false, 'B'), headProof: undefined },
+    ], 325);
+    const dense = hitFrames(sparseHold(400, 1), sparseHold(401, 2));
+    assert.deepEqual(dense.moving.lines[1]?.end, [399, 50]);
+    assert.ok(dense.moving.layout.toX(400.25) - dense.moving.layout.toX(399) < 9);
+    for (const hour of [399.75, 400.25]) {
+      const held = dense.playing(hour, 50);
+      assert.equal(held.key, 'line:B@399', `the held end is hit at ${hour}`);
+      assert.match(held.tip!, /"hour":399/);
+      assert.match(held.tip!, /"label":"B","value":"50"/);
+    }
+
+    const sparse = (hour: number): TimeChartModel => {
+      const model = shapeMotionChart('inline', hour);
+      const contributor = { ...model.series[0]!, id: 'B', key: 'B', name: 'B', headProof: undefined, headValue: 60, headHour: 93,
+        points: [{ hour: 90, value: 60 }, { hour: 93, value: 60 }] };
+      return { ...model, view: { x: [hour - 10, hour] }, series: [model.series[0]!, contributor] };
+    };
+    const quiet = hitFrames(sparse(100), sparse(101));
+    assert.equal(quiet.moving.lines[1]?.tipY, null);
+    assert.equal(quiet.playing(98, 60).key, 'plot:98', 'empty space after a held end is not hit');
+    assert.equal(quiet.playing(100.1, 60).key, 'plot:100');
+    assert.equal(quiet.playing(93.05, 60).key, 'line:B@93');
+  });
+
+  it('switches a moving step stack between bands at its painted step', () => {
+    const step = hitFrames(shapeMotionChart('step-stack', 100), shapeMotionChart('step-stack', 101));
+    const riser = step.playing(99.75, 25);
+    assert.equal(riser.key, 'line:B@99', 'a step stack switches bands at its painted step');
+    assert.match(riser.tip!, /"label":"B","value":"20"/);
+    assert.equal(step.playing(100.25, 25).key, 'line:A@100');
+    assert.equal(step.paused(100, 25).key, 'line:A@100');
+  });
+
+  it('hits the new cross-section of a moving joined stack where it is painted', () => {
+    const joined = hitFrames(shapeMotionChart('stack', 100), shapeMotionChart('stack', 101), .5);
+    const band = joined.playing(100.4, 65);
+    assert.equal(band.key, 'line:B@100');
+    assert.match(band.tip!, /"label":"B","value":"30"/);
+    assert.equal(joined.playing(100.4, 45).key, 'line:A@100');
+    assert.equal(joined.paused(100, 65).key, 'plot:100');
+    assert.equal(joined.paused(100, 45).key, 'line:B@100');
+  });
+
+  it('hits nothing past the playhead on the first hour of a branch', () => {
+    const opening = [{ firstHour: 100, lastHour: 100, value: 30 }, { firstHour: 101, lastHour: 101, value: 80 }];
+    const start = (hour: number) => ({ ...motionChart(hour, [motionLine(opening, hour - 99)]), extent: [100, 110] as const });
+    const branch = hitFrames(start(100), start(101), .25);
+    assert.ok(branch.moving.layout.xDomain[1] > 100.9);
+    assert.equal(branch.playing(100.9, 30).key, 'plot:100', 'nothing is hit past the playhead');
+    assert.equal(branch.playing(100.9, 30 + 50 * .9).key, 'plot:100');
+    assert.equal(branch.playing(100.2, 40).key, 'line:A@100');
+    for (const form of ['stack', 'step-stack'] as const) {
+      const opened = (hour: number) => ({ ...shapeMotionChart(form, hour), extent: [100, 110] as const });
+      const stackStart = hitFrames(opened(100), opened(101), .25);
+      assert.ok(stackStart.moving.layout.xDomain[1] > 100.9, form);
+      assert.equal(stackStart.playing(100.9, 10).key, 'plot:100', form);
+      assert.equal(stackStart.playing(100.1, 10).key, 'line:A@100', form);
+    }
+  });
+
+  it('hits a growing resource month where it is painted', () => {
+    const lagging = (hour: number, lastHour: number): TimeChartModel => {
+      const model = shapeMotionChart('rows', hour);
+      const row = model.rows![0]!;
+      return { ...model, rows: [{ ...row, months: [row.months[0]!, { ...row.months[1]!, lastHour }] }] };
+    };
+    const rows = hitFrames(lagging(100, 96), lagging(101, 101));
+    const placed = rows.base.rows!.rows.rows[0]!;
+    const middle = placed.top + placed.height / 2;
+    const cellAt = (frame: 'moving' | 'base', hour: number) => {
+      const rowsFrame = frame === 'moving' ? rows.moving.layout.rows! : rows.base.rows!;
+      const cold = timeChartLane.layout(lagging(100, 96), hitBinding, { width: 720, height: 270, dpr: 1 }, TEST_THEME, measure, 100, { previous: null, now: 0, speed: 1 });
+      return timeChartLane.hit({ model: lagging(100, 96), layout: cold, ...(frame === 'moving' ? { moving: rows.moving } : {}) } as never, [rowsFrame.toX(hour), middle]);
+    };
+    assert.equal(cellAt('moving', 98.5), 'cell:0:1@24', 'the growing month is hit where it is painted');
+    assert.equal(cellAt('moving', 99.6), 'row:0');
+    assert.equal(cellAt('base', 98.5), 'row:0');
+    assert.equal(cellAt('base', 96.5), 'cell:0:1@24');
+  });
+
+  it('does bounded work for a stationary pointer while a moving line crosses it', () => {
+    const crowd = (hour: number) => motionChart(hour, [
+      ...Array.from({ length: 300 }, (_, i) => ({ ...motionLine([{ firstHour: 0, lastHour: 100, value: 50 }], 1, false, `H${i}`), headProof: undefined })),
+      motionLine(runs, hour - 99),
+    ], 10);
+    const first = crowd(100);
+    const next = crowd(101);
+    const base = layout(first);
+    let projections = 0;
+    let rosterReads = 0;
+    const toY = (value: number) => {
+      projections++;
+      return base.toY(value);
+    };
+    const px = base.left + .99 * base.plotWidth;
+    const hover = (fraction: number, py = base.toY(50)) => {
+      const moving = playbackLineFrame(first, next, base, fraction)!;
+      const dots = new Proxy(moving.dots, {
+        get(target, key, receiver) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) rosterReads++;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      const counted = { ...moving, dots };
+      projections = 0;
+      rosterReads = 0;
+      const key = hitTestTimeChart(first, { ...moving.layout, toY }, [px, py], counted);
+      return { key, projections, rosterReads, tip: key && JSON.stringify(deriveTimeChartTooltip(first, moving.layout, key)) };
+    };
+    const held = hover(.2);
+    assert.equal(held.key, 'line:H299@100');
+    assert.ok(held.rosterReads >= 300);
+    assert.deepEqual(hover(.22), { ...held, projections: 0, rosterReads: 0 });
+    const crossed = hover(.5);
+    assert.equal(crossed.key, 'line:A@100', 'the moving tail now crosses the pointer');
+    assert.deepEqual([crossed.projections, crossed.rosterReads], [0, 0]);
+    assert.match(crossed.tip!, /"label":"A","value":"30"/);
+    assert.equal(hover(.52).projections, 0);
+    const moved = hover(.52, base.toY(51));
+    assert.ok(moved.rosterReads >= 300, 'a moved pointer scans again');
+    assert.equal(hover(.54, base.toY(51)).rosterReads, 0);
   });
 
   it('keeps a head-only faction dot in the moving crosshair until its reading is missing or replaced', () => {

@@ -153,6 +153,21 @@ export function hitChartRows(frame: RowsFrame, point: readonly [number, number])
   return index < 0 ? `row:${placed.index}` : rowMonthInspectKey(placed.index, index, placed.row.months[index]!.firstHour);
 }
 
+export function hitMovingRows(frame: RowsFrame, point: readonly [number, number], playback: LinePlayback): string | null {
+  const [px, py] = point;
+  const rows = frame.rows.rows;
+  const placed = rows[firstIndex(rows.length, i => rows[i]!.top + rows[i]!.height <= py)];
+  if (!placed || py < placed.top) return null;
+  if (px < frame.left || px > frame.left + frame.plotWidth) return `row:${placed.index}`;
+  const { months } = placed.row;
+  const index = firstIndex(months.length, i => frame.toX(months[i]!.firstHour) <= px) - 1;
+  const month = months[index];
+  if (!month) return `row:${placed.index}`;
+  const tail = index === months.length - 1 ? playback.rows?.[placed.index] : undefined;
+  const lastHour = tail ? interpolatePosition(month.lastHour, tail.lastHour, playback.fraction) : month.lastHour;
+  return px < frame.toX(lastHour + 1) ? rowMonthInspectKey(placed.index, index, month.firstHour) : `row:${placed.index}`;
+}
+
 export function rowMonthInspectKey(row: number, month: number, hour: number): string {
   return `cell:${row}:${month}@${hour}`;
 }
