@@ -955,6 +955,7 @@ mod tests {
         assert_eq!(layer.published(), Published::At(8));
         layer.settle(&Mirrors::default(), Settling::step().behind_bound(layer.behind_bound(), layer.behind_bound())).unwrap();
         assert_eq!(layer.published(), Published::Current);
+        drop(send);
     }
 
     #[test]
