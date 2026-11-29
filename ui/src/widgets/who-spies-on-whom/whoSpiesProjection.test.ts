@@ -62,7 +62,8 @@ test('each spy view resolves a country only once per hour it consults', () => {
   assert.ok(hours.size <= 2, 'the matrix consults the displayed hour and, where it differs, the census hour');
   lookups.length = 0;
   projectOperativePairs(tracked);
-  assert.deepEqual(lookups.map(lookup => lookup.split('@')[0]).sort(), ['ENG', 'GER', 'ITA']);
+  assert.equal(new Set(lookups).size, lookups.length, 'no pair country is resolved twice at the same hour');
+  assert.deepEqual([...new Set(lookups.map(lookup => lookup.split('@')[0]))].sort(), ['ENG', 'GER', 'ITA']);
 });
 
 test('spy matrix: counter-intelligence on the diagonal, unknown pairs hatched never zero, agency capacity in the margin', () => {

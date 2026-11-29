@@ -171,6 +171,12 @@ const cases: Record<string, (projection: BarsProjection<unknown>) => void> = {
   })),
   'faction-pooled-strength/research': projection => check(projection, { ...settings, pool: 'research' }, false, () => null),
   'faction-pooled-strength/doctrine': projection => check(projection, { ...settings, pool: 'doctrine' }, false, () => null),
+  'who-spies-on-whom/pairs': projection => check(projection, undefined, true, amount => ({
+    countries: ['GER', 'ENG'].map(tag => ({ tag, factionId: null, factionName: null, factionNameMissing: null })),
+    rows: [], columns: [], cells: [], most: 0, largestMaximum: 0, readHour: hour, missing: null, warnings: [],
+    pairs: [{ spy: 0, target: 1, targetMissing: null, operatives: Array.from({ length: amount }, (_, n) => ({ id: String(n), name: null, nameMissing: null })) },
+      { spy: 1, target: null, targetMissing: 'Target not recorded', operatives: [{ id: 'x', name: null, nameMissing: null }] }],
+  })),
   'lend-lease-balance/default': projection => checkEmpty(projection, { measure: 'industry', chosen: null, membership: null, unobserved: [] }, 'two-sided'),
   'war-contribution/measure': projection => checkEmpty(projection, { ...settings, measure: 'participation', group: null, membership: null }, 'two-sided'),
   'fuel-branches/bars': projection => {

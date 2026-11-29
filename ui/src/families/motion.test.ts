@@ -14,10 +14,11 @@ import { airStatisticsProjection } from '../widgets/air-statistics/airStatistics
 import { casualtiesButterflyProjection, casualtiesRaceProjection } from '../widgets/casualties/casualtiesProjection.ts';
 import { factionPooledManpowerProjection, factionPooledResourcesProjection } from '../widgets/faction-pooled-strength/factionPooledStrengthProjection.ts';
 import { territoryRaceProjection } from '../widgets/territory/territoryRaceProjection.ts';
+import { operativePairsProjection } from '../widgets/who-spies-on-whom/whoSpiesProjection.ts';
 import type { MilitaryAirAtOptions } from '../widgets/bombing-damage/militaryAirAt.ts';
 import { resourceBalanceProjection } from '../widgets/resource-balance/resourceBalanceProjection.ts';
 import { resourceTimeProjection } from '../widgets/resource-balance/resourceTimeProjection.ts';
-import type { AirStatisticsReply, FactionPoolsReply, MilitaryAirAtReply, ResourceBalanceReply, SeriesRankReply } from '../generated/dashboard.ts';
+import type { AirStatisticsReply, FactionPoolsReply, MilitaryAirAtReply, OperativeMatrixReply, ResourceBalanceReply, SeriesRankReply } from '../generated/dashboard.ts';
 import { colour, readableColour } from '../charts/palette.ts';
 import { countryKey } from '../dashboard/countryKey.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
@@ -1803,6 +1804,37 @@ describe('Ordered bar playback', () => {
       assert.ok(!scene.at(sample(101, 80, true), .5, 'ordered-readout'), pool);
       assert.equal(scene.at(sample(101, 80, false, '8'), .5, 'ordered-readout'), null, pool);
     }
+  });
+
+  it('slides Who spies on whom pairs across a recorded rank change and holds a changed or unproved pair', () => {
+    const agents = (count: number, from: number) => Array.from({ length: count }, (_, n) => ({ id: String(from + n), name: null, nameMissing: null }));
+    const sample = (hour: number, french: number, { replace = false, readHour = hour } = {}) => {
+      const pairs = [
+        { spy: 0, target: 1, targetMissing: null, operatives: agents(3, 0) },
+        { spy: 1, target: 2, targetMissing: null, operatives: agents(french, 10) },
+      ];
+      const panel: OperativeMatrixReply = {
+        countries: ['ENG', 'GER', 'FRA'].map(tag => ({ tag, factionId: null, factionName: null, factionNameMissing: null })),
+        rows: [], columns: [], cells: [], most: 0, largestMaximum: 0,
+        pairs: french > 3 ? pairs.reverse() : pairs,
+        readHour, missing: null, warnings: [],
+      };
+      return operativePairsProjection.project(createBoundedReadView({
+        hour, panels: new Map([['main', panel]]), identity: flowIdentity({ replace }),
+      }));
+    };
+    assert.equal(operativePairsProjection.singleValueBars?.(undefined), true);
+    const first = sample(100, 1);
+    const scene = barsPlaybackFixture(first);
+    const moving = scene.at(sample(101, 5), .5);
+    assert.ok(moving && moving.playbackRows);
+    assert.equal(moving.model, first);
+    const tops = new Map(moving.playbackRows.map(row => [first.rows[row.index]!.key, row.top]));
+    const [startEng, startGer] = [scene.frame.layout.rowTops[0]!, scene.frame.layout.rowTops[1]!];
+    assert.ok(tops.get('ENG>GER')! > startEng && tops.get('GER>FRA')! < startGer, 'the pairs slide toward their next ranks');
+    assert.equal(scene.at(sample(101, 5, { replace: true }), .5), null, 'a target held by a different country cuts');
+    const late = scene.at(sample(101, 5, { readHour: 102 }), .5);
+    assert.ok(late && !late.playbackRows, 'a pair whose holder is unproved at its reading cannot slide');
   });
 
   it('moves recorded air loss cause bounds while holding unproved or changed stacks', async t => {
