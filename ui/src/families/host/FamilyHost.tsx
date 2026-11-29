@@ -4,7 +4,7 @@ import { deviceFit, watchDevicePixelRatio, windowRatio } from '../../charts/surf
 import { useContextMenu, type MenuItem } from '../../components/ContextMenu';
 import type { WidgetRuntime } from '../../dashboard/definitions';
 import type { FailureOrigin } from '../../dashboard/follow/page.ts';
-import { SharedSurfaceContext, SpatialLaneContext } from '../../dashboard/follow/sharedSurface.ts';
+import { familySurfaceMode, isImageBackdropActive, SharedSurfaceContext, SpatialLaneContext } from '../../dashboard/follow/sharedSurface.ts';
 import type { WidgetBase } from '../../dashboard/model';
 import { PreparingPage } from '../../dashboard/preparing.ts';
 import { StripPageContext, type StripWidget } from '../../dashboard/strip/driver.ts';
@@ -533,7 +533,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
   const sharedRead = useCallback(() => Boolean(sharedHost?.laneAvailable(activeLane)), [sharedHost, activeLane]);
   const sharedEnabled = useSyncExternalStore(sharedSubscribe, sharedRead, sharedRead);
   const useShared = !prepared && !exportSurface.active && sharedEnabled;
-  const useDedicated = !prepared && !exportSurface.active && dedicatedSurface;
+  const exactSurface = Boolean(prepared) || exportSurface.active;
 
   useEffect(() => {
     if (!exportSurface.active || !exportSurface.reportWidget || !active || prepared || enabled) return undefined;
@@ -1198,7 +1198,8 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
     lastViewportReportRef.current = '';
 
     const mountAdapter = latestRef.current.adapter;
-    const mounted = mountFamilyCanvas(node, pipeline, pipe, mountAdapter.family, 'fh-canvas', 'fh-extent', useShared, useDedicated);
+    const mounted = mountFamilyCanvas(node, pipeline, pipe, mountAdapter.family, 'fh-canvas', 'fh-extent',
+      familySurfaceMode(useShared, exactSurface, dedicatedSurface, isImageBackdropActive()));
     if ((mountAdapter.scroll ?? 'none') === 'none') {
       mounted.extent.style.width = '100%';
       mounted.extent.style.height = '100%';
@@ -1696,7 +1697,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
       reportFamilyShownHour(reportShownRef.current, false, null);
       exportReportRef.current?.(`${widget.id}:${instanceId}`, null);
     };
-  }, [pipeline, pipe, instanceId, widget.id, tooltips, scrollMode, pointerMode, gestureContext, dispatch, gateNow, publishHoverHour, reportWindow, runtime.clock, mirrorElement, sharedHost, useShared, useDedicated]);
+  }, [pipeline, pipe, instanceId, widget.id, tooltips, scrollMode, pointerMode, gestureContext, dispatch, gateNow, publishHoverHour, reportWindow, runtime.clock, mirrorElement, sharedHost, useShared, exactSurface, dedicatedSurface]);
 
   useLayoutEffect(() => {
     const node = bodyRef.current;

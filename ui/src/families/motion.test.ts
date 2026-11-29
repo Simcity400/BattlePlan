@@ -54,7 +54,7 @@ import { HEAT_MATRIX_VIEWS } from '../widgets/manifest/heat-matrix.ts';
 import { HEAT_LANES_VIEWS } from '../widgets/manifest/heat-lanes.ts';
 import { TIME_CHART_VIEWS } from '../widgets/manifest/time-chart.ts';
 import { supplyHealthProjection } from '../widgets/supply-health/supplyHealthProjection.ts';
-import { fuelHistoryChartProjection, fuelSeriesChartProjection } from '../widgets/fuel/fuelDetailProjection.ts';
+import { fuelAccountingTableProjection, fuelHistoryChartProjection, fuelSeriesChartProjection } from '../widgets/fuel/fuelDetailProjection.ts';
 import { stabilityPartsChartProjection } from '../widgets/stability/stabilityDetailProjection.ts';
 import { heatLanesLane, type FamilyHeatLanesBinding } from './heat/lanesLaneView.ts';
 import { heatLanesHourX, laneSpans, type MovingHeatLanes } from './heat/lanesLayout.ts';
@@ -5360,6 +5360,31 @@ function readTableMotion(from: TableModel, to: TableModel, sort: string) {
   const moving = tableMotionFrame(from, to, sort);
   return moving && (moving as typeof moving & { playbackFills: TablePlaybackFills }).playbackFills.shapes;
 }
+
+it('Fuel consumption bars move behind their exact amounts for the same holder and hold on a negative demand', () => {
+  const options = { tag: 'GER', mode: 'consumption', digits: 1, branchId: '1' } as const;
+  const at = (hour: number, raws: readonly [string | null, string | null, string | null], holder = 'country:holder:1:1') =>
+    fuelAccountingTableProjection.project(createBoundedReadView({
+      hour,
+      identity: { resolve: (kind, key) => ({
+        kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+        countryHolderKey: holder, validInterval: [0, Infinity], nextChangeAt: Infinity,
+      }) },
+      panels: new Map([['fuel', {
+        consumerNames: ['Army', 'Air Force', 'Navy'], warnings: [], consumptionMissing: null,
+        consumption: { nativeDailyRaw: raws, knownDailyRaw: raws, positiveDailyRaw: raws, reasons: [null, null, null] },
+      }]]),
+    }), options);
+  assert.equal(fuelAccountingTableProjection.playback?.(options), true);
+  const from = at(100, ['100000', '50000', '200000']);
+  const moving = tableMotionFrame(from, at(101, ['300000', '50000', '200000']), 'amount');
+  assert.ok(moving, 'the consumption bars move');
+  const army = (moving as typeof moving & { playbackFills: TablePlaybackFills }).playbackFills.columns.get('amount')?.get('0');
+  assert.ok(army && army[0] < army[1], 'the army bar grows toward the next reading');
+  assert.ok(!tableMotionFrame(from, at(101, ['300000', '50000', '200000'], 'country:holder:1:2'), 'amount'), 'a new holder holds');
+  assert.ok(!tableMotionFrame(from, at(101, ['-300000', '50000', '200000']), 'amount'), 'a negative native demand holds');
+  assert.ok(!tableMotionFrame(from, at(101, [null, '50000', '200000']), 'amount'), 'a missing family holds');
+});
 
 it('Generals slides on Skill and holds a win-rate split when the dated holder changes', () => {
   const at = (hour: number, won: number, identity = flowIdentity(), skill = 3) => {

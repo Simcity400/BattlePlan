@@ -228,7 +228,8 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
             }]} offset={0} pin={null} />;
           return detail
             ? <DetailWindowHost open subject="lines" hour={100} title="Recorded lines" onClose={() => {}}>
-              <div style={{ width: 480, height: 240 }}>{chart}</div>
+              <div className="detail-spacer" style={{ flex: 'none' }} />
+              <div style={{ width: 480, height: 240, flex: 'none' }}>{chart}</div>
             </DetailWindowHost>
             : chart;
         })()
@@ -677,16 +678,32 @@ async function checkDetailWindowLineMotion() {
     const recorded = picture();
     host.sendLine(101);
     const tick = host.play();
-    const pictures = new Set<string>();
-    for (let offset = 100; offset < 1000; offset += 100) {
-      tick(offset);
-      await frame();
-      await frame();
-      pictures.add(picture());
-    }
+    const paint = async (from: number, to: number) => {
+      const pictures = new Set<string>();
+      for (let offset = from; offset < to; offset += 50) {
+        tick(offset);
+        await frame();
+        await frame();
+        pictures.add(picture());
+      }
+      return pictures;
+    };
+    const pictures = await paint(100, 400);
     pictures.delete(recorded);
+    const spacer = document.querySelector<HTMLElement>('.detail-spacer')!;
+    spacer.style.height = '4000px';
+    await frame();
+    await frame();
+    const stale = picture();
+    const hidden = await paint(450, 650);
+    hidden.delete(stale);
+    spacer.style.height = '0px';
+    await frame();
+    await frame();
+    const shownAgain = await paint(700, 950);
     const inDetail = !!host.canvas()?.closest('.detail-window');
-    return { installed, inDetail, presented: host.canvas()?.dataset.workerPresented ?? null, shared: host.sharedActive(), moving: pictures.size };
+    return { installed, inDetail, presented: host.canvas()?.dataset.workerPresented ?? null, shared: host.sharedActive(),
+      moving: pictures.size, hiddenMoving: hidden.size, shownRecorded: shownAgain.size === 1 && shownAgain.has(recorded) };
   } finally {
     host.close();
   }

@@ -5,8 +5,8 @@ import { restartPipeline, type Pipeline } from '../../dashboard/follow/pipeline.
 import { useElement, useFollowedWidget, usePipeline, useSurfaceLabel } from '../../dashboard/follow/useFollowed.ts';
 import { useWidgetKey } from '../../dashboard/follow/useFollow.ts';
 import { useWidgetFrame } from '../../dashboard/widgetFrame.tsx';
+import type { FamilySurfaceMode } from '../../dashboard/follow/sharedSurface.ts';
 import { bitmapSurface, holdElement } from '../../draw/bitmapSurface.ts';
-import { isImageBackdropActive } from '../../dashboard/follow/sharedSurface.ts';
 import { perfLog } from '../../shell/perf.ts';
 import { AuditSnapshotStore, auditRowsOf, isFamilyAuditing, subscribeFamilyAuditing } from '../audit.ts';
 import type { FamilySourceSubscription } from '../contract.ts';
@@ -255,11 +255,11 @@ export function mountFamilyCanvas(
   surfaceKind: string,
   canvasClassName: string,
   extentClassName: string,
-  useSharedSurface = false,
-  dedicated = false,
+  mode: FamilySurfaceMode,
 ): MountedFamilyCanvas {
   const extent = document.createElement('div');
-  const workerFirst = !useSharedSurface && (dedicated || isImageBackdropActive());
+  const useSharedSurface = mode === 'shared';
+  const workerFirst = mode === 'worker' || mode === 'dedicated';
   const holdKey = useSharedSurface ? `${surfaceKind}:shared` : workerFirst ? `${surfaceKind}:worker` : surfaceKind;
   const drawn = pipeline.held(pipe, holdKey, () => {
     const canvas = document.createElement('canvas');
@@ -296,16 +296,32 @@ export function mountFamilyCanvas(
   extent.append(drawn.canvas);
   bodyNode.append(extent);
   const stopAlign = useSharedSurface ? null : alignCanvas(drawn.canvas);
+  const stopShown = mode === 'dedicated' && drawn.workerPresented ? presentWhileShown(extent, pipeline, pipe) : null;
   return {
     canvas: drawn.canvas,
     extent,
     surface: drawn.surface,
     workerPresented: drawn.workerPresented,
     unmount: () => {
+      stopShown?.();
       stopAlign?.();
       extent.remove();
     },
   };
+}
+
+function presentWhileShown(extent: HTMLElement, pipeline: Pipeline, pipe: number): (() => void) | null {
+  if (typeof IntersectionObserver !== 'function') return null;
+  let shown = true;
+  const observer = new IntersectionObserver(entries => {
+    const next = entries[entries.length - 1]!.isIntersecting;
+    if (next === shown) return;
+    shown = next;
+    if (next) pipeline.useCanvas(pipe);
+    else pipeline.clearCanvas(pipe);
+  });
+  observer.observe(extent);
+  return () => observer.disconnect();
 }
 
 export interface FamilyAuditOptions {

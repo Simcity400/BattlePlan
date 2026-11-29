@@ -94,6 +94,15 @@ export function isImageBackdropActive(): boolean {
   }
 }
 
+export type FamilySurfaceMode = 'shared' | 'dedicated' | 'worker' | 'bitmap';
+
+export function familySurfaceMode(shared: boolean, exact: boolean, dedicated: boolean, imageBackdrop: boolean): FamilySurfaceMode {
+  if (exact) return 'bitmap';
+  if (shared) return 'shared';
+  if (dedicated) return 'dedicated';
+  return imageBackdrop ? 'worker' : 'bitmap';
+}
+
 export interface Rect {
   readonly x: number;
   readonly y: number;
