@@ -27,7 +27,7 @@ import { collectArtUrls, type ArtUrlInput } from '../art/provider.ts';
 import type { BoundedSeries, FamilyTheme } from '../contract.ts';
 import { formatDateOnly } from '../valueFormat.ts';
 import { parseChartInspect, sampleSeriesValueAt } from './hitTest.ts';
-import { cachedLineEvidence, lineGeometry } from './history.ts';
+import { boundedLineGeometry } from './history.ts';
 import { formatChartAxisValue, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartSeriesLook, type ChartStackBand, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
 import { drawChartRows, parseRowsInspect } from './rows.ts';
@@ -150,11 +150,10 @@ function headOf(series: TimeChartSeriesModel, until: number): readonly [number, 
 
 function boundedLine(series: TimeChartSeriesModel, bounded: BoundedSeries, until: number) {
   const head = headOf(series, until);
-  const items = cachedLineEvidence(bounded, series.valueScale ?? 1, head);
-  const last = items.at(-1);
+  const { paths, last } = boundedLineGeometry(bounded, series.valueScale ?? 1, head, series.step === true);
   const endHour = series.step ? last?.stepThrough ?? last?.lastHour : last?.lastHour;
   const end = head ?? (last && endHour !== undefined ? [endHour, last.value] as const : null);
-  return { paths: lineGeometry(items, series.step === true), end };
+  return { paths, end };
 }
 
 export function buildLineSubpaths(series: TimeChartSeriesModel, layout: TimeChartLayout, until: number): LinePoints {

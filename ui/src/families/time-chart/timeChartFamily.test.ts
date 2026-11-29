@@ -31,9 +31,9 @@ import { chartNavStops, timeChartLane } from './laneView.ts';
 import { assertFreshPaint, assertQuietFrames, installRecordingCanvas, LANE_THEME, LaneTransport } from '../laneRuntime.fixture.ts';
 import { SceneTiles } from '../sceneTiles.ts';
 import { formatChartAxisValue, hoverTimeChartLayout, layoutTimeChart } from './layout.ts';
-import type { ChartMonthSlot, TimeChartModel } from './model.ts';
+import type { ChartMonthSlot, TimeChartModel, TimeChartSeriesModel } from './model.ts';
 import { buildLineSubpaths, collectVisibleChartArt, fillLineBuffer, fitTimeChartLegend } from './painter.ts';
-import { lineEvidence, type WitnessedItem } from './history.ts';
+import { boundedLineGeometry, lineEvidence, type WitnessedItem } from './history.ts';
 import { addPathCalls, pathAllocations, pathCalls } from './path2d.fixture.ts';
 import { parseFollowed } from '../../test-support/followMessage.ts';
 import { message } from '../../dashboard/follow/messages.fixture.ts';
@@ -146,7 +146,7 @@ describe('paused line strokes', () => {
   const seriesOf = (bounded: ReturnType<typeof boundTiledSeries>, headValue?: number, step = false) => ({
     id: 'GER', key: 'GER', name: 'Germany', color, role: 'primary' as const, bounded, headValue, step,
   });
-  function paint(series: ReturnType<typeof seriesOf>, hour: number, window: readonly [number, number]) {
+  function paint(series: TimeChartSeriesModel, hour: number, window: readonly [number, number]) {
     const model: TimeChartModel = {
       kind: 'paused-line', measureTitle: 'Value', mode: 'lines', hour, extent: [95, 110],
       view: { x: window }, yAxis: { format: 'number', fixed: [0, 50] }, series: [series],
@@ -173,7 +173,7 @@ describe('paused line strokes', () => {
 
   function panelSeriesOf(line: TiledLine, runAt = (hour: number) => hour < 103
     ? { firstHour: 101, lastHour: 102, valueRaw: '15', startsSegment: true }
-    : { firstHour: 103, lastHour: 103, valueRaw: '20', startsSegment: false }) {
+    : { firstHour: 103, lastHour: 103, valueRaw: '20', startsSegment: false }, followed = false) {
     const { summary } = line;
     const binding = {
       tiledBySource: { main: { GER: { ...line, source: 'main', binHours: summary.tiles!.binHours,
@@ -182,10 +182,14 @@ describe('paused line strokes', () => {
     };
     return (tiles: SceneTiles, hour: number) => {
       const run = runAt(hour);
-      const value = { kind: 'panel' as const, bytes: null, refused: null, data: { states: [{ tag: 'GER', run }] } };
+      const value = followed
+        ? { kind: 'answer' as const, answer: parseFollowed(message(hour, [{ id: 1, answer: { keys: [1n], values: [BigInt(run.valueRaw)], columns: 1 } }])).answers[0]!.answer }
+        : { kind: 'panel' as const, bytes: null, refused: null, data: { states: [{ tag: 'GER', run }] } };
+      const h = followed ? run.firstHour : hour;
+      const c = followed ? run.lastHour : hour;
       const scene = {
         widget: 1, model: null, subs: [{ id: 1, product: 'series-state', channel: 'pinned' as const }],
-        pictures: [{ h: hour, c: hour, value, refused: null, parts: [{ h: hour, c: hour, value }] }],
+        pictures: [{ h, c, value, refused: null, parts: [{ h, c, value }] }],
       };
       return seriesOf(tiles.series(scene as never, { sources: { main: 1 } }, binding, hour)!.get('main')!.get('GER')!, Number(run.valueRaw));
     };
@@ -352,6 +356,32 @@ describe('paused line strokes', () => {
     paint(seriesOf(boundTiledSeries(fine, displayedHour(104)), 10), 104, [95, 110]);
     const series = seriesOf(boundTiledSeries(fine, displayedHour(105)));
     assert.deepEqual(paint(series, 105, [95, 110]), { strokes: [[[100, 10], [104, 10]]], dots: [] });
+  });
+
+  it('keeps an hourly tile break inside a followed hold at the same value', () => {
+    const line = makeTiledLine('GER', [makeBucket(100, 104, 7)]);
+    const fine = { ...line, summary: { ...line.summary, runs: [
+      { firstHour: 100, lastHour: 101, value: 7 }, { firstHour: 102, lastHour: 104, value: 7, breakBefore: true },
+    ] } };
+    const series = panelSeriesOf(fine, () => ({ firstHour: 100, lastHour: 104, valueRaw: '7', startsSegment: false }), true)(new SceneTiles(), 104);
+    assert.deepEqual(series.bounded.panelRuns, [{ firstHour: 100, lastHour: 104, value: 7 }]);
+    for (const step of [false, true]) {
+      for (const area of [false, true]) {
+        assert.deepEqual(paint({ ...series, step, area }, 104, [95, 110]), {
+          strokes: [[[100, 7], [101, 7]], [[102, 7], [104, 7]]], dots: [],
+        });
+      }
+    }
+  });
+
+  it('starts a panel hold separately from an earlier closing sample in a broken bin', () => {
+    const line = makeTiledLine('GER', [{ ...makeBucket(96, 101, 7, 7, 7, 7, 96), hasBreak: true }]);
+    const series = panelSeriesOf(line, () => ({ firstHour: 100, lastHour: 101, valueRaw: '7', startsSegment: false }))(new SceneTiles(), 101);
+    for (const step of [false, true]) {
+      assert.deepEqual(paint({ ...series, step }, 101, [95, 110]), {
+        strokes: [[[100, 7], [101, 7]]], dots: [[96, 7]],
+      });
+    }
   });
 
   it('paints each distinct same-hour sample once and keeps the closing value', () => {
@@ -2684,6 +2714,36 @@ describe('playback cost', () => {
     const v = value(i);
     return makeBucket(T0 + i * BIN, T0 + (i + 1) * BIN - 1, v, v * 0.9, v * 1.1, value(i + 1), T0 + (i + 1) * BIN - 2);
   };
+
+  it('rebuilds only the open geometry for a new head and starts fresh for scale or line mode', () => {
+    const closed = 64;
+    const line = makeTiledLine('GER', [makeBucket(100, 100 + closed, 1)]);
+    const fine = { ...line, summary: { ...line.summary, runs: Array.from({ length: closed }, (_, i) =>
+      ({ firstHour: 100 + i, lastHour: 100 + i, value: i % 2 + 1 })) } };
+    const at = (hour: number) => boundTiledSeries(fine, displayedHour(hour));
+    const first = boundedLineGeometry(at(164), 1, [164, 7], false).paths.flat();
+    const later = at(165);
+    const redraw = boundedLineGeometry(later, 1, [165, 9], false).paths.flat();
+    const rebuilt = redraw.filter((vertex, i) => vertex !== first[i]).length;
+    assert.equal(redraw.length, closed + 1);
+    assert.equal(rebuilt, 1);
+    assert.deepEqual(redraw.at(-1), [165, 9]);
+
+    const withPanel = { ...later, panelRuns: [{ firstHour: 160, lastHour: 165, value: 10 }] };
+    const overlaid = boundedLineGeometry(withPanel, 1, [165, 10], false).paths.flat();
+    assert.equal(overlaid.filter((vertex, i) => vertex === redraw[i]).length, 60);
+    assert.deepEqual(overlaid.slice(60), [[160, 10], [165, 10]]);
+    assert.deepEqual(boundedLineGeometry(later, 1, [165, 9], false).paths.flat(), redraw);
+
+    const rescaled = boundedLineGeometry(later, 10, [165, 90], false).paths.flat();
+    assert.equal(rescaled.length, closed + 1);
+    assert.equal(rescaled.filter((vertex, i) => vertex === redraw[i]).length, 0);
+    assert.deepEqual(rescaled[0], [100, 10]);
+    const stepped = boundedLineGeometry(later, 1, [165, 9], true).paths.flat();
+    const oldVertices = new Set(redraw);
+    assert.equal(stepped.filter(vertex => oldVertices.has(vertex)).length, 0);
+    assert.deepEqual(stepped.slice(0, 3), [[100, 1], [101, 1], [101, 2]]);
+  });
 
   it('draws the same vertices from the hour-space history as from the points, as the history grows and after a seek back', () => {
     const value = (i: number) => (i % 7 === 3 ? 20 : 10 + (i % 5));
