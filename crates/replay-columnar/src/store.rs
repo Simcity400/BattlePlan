@@ -1416,6 +1416,10 @@ impl TableState {
         }
     }
 
+    pub fn has_unique_key_index(&self) -> bool {
+        self.index.is_some()
+    }
+
     pub fn index_keys(&mut self) {
         if self.index.is_none() {
             self.slot(0);

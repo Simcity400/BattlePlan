@@ -592,6 +592,13 @@ fn a_history_of_some_keys_is_those_keys_history() {
     let all = &all[&TableId::Countries];
     assert!(selected.stretch_start_rows <= selected.stretches);
     assert!(selected.stretch_start_rows < all.stretch_start_rows);
+    let mut reader = TableReader::new(&recording, 0, TableId::Countries, Some(&[tag])).unwrap();
+    reader.index_keys();
+    reader.keep_tracks();
+    reader.seek(&recording, 0).unwrap();
+    let repeated = reader.read_stretch_for_keys(&recording, 1, &[4, 4]).unwrap();
+    assert!(repeated.start_live.is_some());
+    assert_eq!(repeated.start.iter().map(|row| row.1).collect::<Vec<_>>(), [4]);
     let text = three.texts.iter().position(|text| &**text == b"three").unwrap() as u32;
     let runs = three.runs(tag).unwrap();
     assert_eq!(runs.len(), 1);
@@ -601,6 +608,83 @@ fn a_history_of_some_keys_is_those_keys_history() {
     );
     let none = checked(&recording, 0, TableId::Countries, &[tag], Keys::Range(5, 9), first, last);
     assert!(none.keys.is_empty());
+}
+
+#[test]
+fn a_keyed_history_keeps_duplicate_slots_after_a_log_restore() {
+    use replay_columnar::{
+        envelope,
+        lane::{Clock, ClockHour},
+        state::Cell as Stored,
+        store::Store,
+        unit::{BLOCK, Encoder, Settings},
+    };
+    use replay_journal::columnar_file::BlockEnd;
+
+    const TABLE: TableId = TableId::Countries;
+    const KEY: u128 = 7;
+    let table = TABLE.index();
+    let column = field(TABLE, "stability_raw");
+    let first = 2 * BLOCK;
+    let last = first + 1;
+    let kinds = replay_recording::schema::schema().unwrap();
+    for (delete, expected) in [(false, Reading::Cells(&[Cell::Number(11)])), (true, Reading::Absent)] {
+        let mut fixture = fixtures::writer(recorder_derive::writers(), fixtures::identity(b"mixed restore", 0), |_| {});
+        let file = fixture.file();
+        file.start_run(1, envelope::epoch::START, 0).unwrap();
+        let mut store = Store::new(kinds.clone(), vec![false; kinds.len()]);
+        store.attach(Encoder::new(&kinds, Settings::at(1)).unwrap());
+        store.begin_run(0);
+        let mut clock = Clock::default();
+        for ordinal in 0..=last {
+            if ordinal == BLOCK || ordinal == first {
+                let mut logs = vec![false; kinds.len()];
+                logs[table] = ordinal == BLOCK;
+                store.declare_logs(&logs).unwrap();
+            }
+            let hour = ordinal as i32;
+            store.begin_hour(hour, &[]).unwrap();
+            if ordinal >= BLOCK {
+                store.status(table, Status::Complete, true, Some(hour), true).unwrap();
+            }
+            if ordinal == first {
+                let mut rows = store.table(table).unwrap();
+                for slot in [0, 1] {
+                    rows.insert_at(slot, KEY).unwrap();
+                    rows.write(slot, column, Stored::I64(10)).unwrap();
+                }
+            }
+            if ordinal == last {
+                let mut rows = store.table(table).unwrap();
+                if delete {
+                    rows.delete(1).unwrap();
+                } else {
+                    rows.write(1, column, Stored::I64(11)).unwrap();
+                }
+            }
+            clock.hour(&ClockHour::default());
+            store.end_hour(file).unwrap();
+            if ordinal == last {
+                store.end_run(file).unwrap();
+            }
+            if ordinal % BLOCK == BLOCK - 1 || ordinal == last {
+                file.end_block(BlockEnd { clock: &std::mem::take(&mut clock).finish(), strings: (&[0], 0), summaries: Vec::new(), span: Vec::new() }).unwrap();
+                store.end_block();
+            }
+        }
+        file.finish_run().unwrap();
+        let bytes = fixture.finish().unwrap().finish_runs(&[], true, |_| Ok(())).unwrap().0.into_inner();
+        let recording = Recording::open(bytes).unwrap();
+        assert!(!recording.table_entry(0, 0, table).unwrap().unit.log);
+        assert!(recording.table_entry(0, 1, table).unwrap().unit.restore.as_ref().unwrap().log);
+        assert!(!recording.table_entry(0, 2, table).unwrap().unit.log);
+
+        let (from, to) = (first as i32, last as i32);
+        let full = history(&recording, 0, TABLE, &[column], Keys::All, from, to).unwrap();
+        let keyed = history(&recording, 0, TABLE, &[column], Keys::These(&[KEY]), from, to).unwrap();
+        assert_eq!(full.reading(KEY, to), expected);
+        assert_eq!(keyed.readings(KEY), full.readings(KEY));
+    }
 }
 
 #[test]

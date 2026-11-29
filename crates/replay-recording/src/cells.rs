@@ -794,10 +794,11 @@ impl TableReader {
         }
         let view = self.view();
         let row = |slot, key| (slot, key, self.columns.iter().map(|&column| Held::of(&view, column, slot)).collect());
-        let (start, start_live): (Vec<_>, _) = match keys.filter(|keys| keys.len() < view.live().count()) {
+        let (start, start_live): (Vec<_>, _) = match keys.filter(|keys| self.cells.has_unique_key_index() && keys.len() < view.live().count()) {
             Some(keys) => {
                 let mut start: Vec<_> = keys.iter().filter_map(|&key| view.slot(key).map(|slot| row(slot, key))).collect();
                 start.sort_unstable_by_key(|&(slot, ..)| slot);
+                start.dedup_by_key(|row| row.0);
                 (start, Some(view.live().clone()))
             }
             None => (view.rows().filter_map(|slot| view.key(slot).map(|key| row(slot, key))).collect(), None),
