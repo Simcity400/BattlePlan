@@ -174,6 +174,9 @@ fn seek_acknowledgement_requires_the_same_recording_and_revision() {
     assert!(!target.matches(&state));
     state.revision = Some(target.revision.clone());
     assert!(target.matches(&state));
+    let mut inner = Inner { requested_seek: Some(target), ..Default::default() };
+    inner.note_viewer_state(state, None);
+    assert!(inner.requested_seek.is_none(), "the matching reported hour acknowledges the seek even without a draw stamp");
 }
 
 #[test]
