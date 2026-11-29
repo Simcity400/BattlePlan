@@ -85,6 +85,7 @@ import { reportFamilyShownHour } from './shownHour.ts';
 import {
   attachAuditWatch,
   DedicatedSurfaceContext,
+  useNearDetailWindowView,
   mountFamilyCanvas,
   useFamilyAnnouncer,
   useFamilyAudit,
@@ -471,7 +472,8 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
   const say = useCallback((message: string) => announceRef.current(message), []);
 
   const hasTiled = !!tiledSeries && Object.keys(tiledSeries).length > 0;
-  const enabled = active && !prepared && (!blockedState || keepFollowingWhenBlocked) && (subscriptions.length > 0 || staticSources !== null || hasTiled || allowEmptyFollow);
+  const nearView = useNearDetailWindowView(frameRef, dedicatedSurface);
+  const enabled = active && nearView && !prepared && (!blockedState || keepFollowingWhenBlocked) && (subscriptions.length > 0 || staticSources !== null || hasTiled || allowEmptyFollow);
   const auditable = !!exactReadView && !!adapter.deriveAuditRows;
   const resolvedOwner = owner ?? `${widget.id}:${declaration.kind}:${subject}`;
 

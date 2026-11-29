@@ -434,15 +434,15 @@ test('the shared flow tooltip keeps its recorded value until the next reading in
   });
 });
 
-test('a time chart in a detail window moves between recorded hours on the solid backdrop stops while scrolled out of view and shows the recorded picture when back', async () => {
+test('a time chart in a detail window moves between recorded hours on the solid backdrop releases its lane widget while scrolled away and reinstalls when back', async () => {
   await withNativePage('detail-window-line-motion', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
     const cdp = await motionBrowser(page.page);
     try {
       const result = await page.evaluate<{
-        installed: boolean; inDetail: boolean; presented: string | null; shared: boolean; moving: number; hiddenMoving: number; shownRecorded: boolean;
+        installed: boolean; inDetail: boolean; presented: string | null; shared: boolean; moving: number; released: boolean; reinstalled: boolean;
       }>('window.checkDetailWindowLineMotion()');
       assert.deepEqual({ ...result, moving: result.moving > 1 },
-        { installed: true, inDetail: true, presented: '1', shared: false, moving: true, hiddenMoving: 0, shownRecorded: true }, JSON.stringify(result));
+        { installed: true, inDetail: true, presented: '1', shared: false, moving: true, released: true, reinstalled: true }, JSON.stringify(result));
     } finally { cdp.close(); }
   });
 });

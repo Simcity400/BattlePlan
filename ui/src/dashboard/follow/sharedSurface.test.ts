@@ -154,7 +154,7 @@ test('detail windows present on a dedicated canvas, and export and page preparat
   for (const imageBackdrop of [false, true]) {
     assert.equal(familySurfaceMode(false, true, true, imageBackdrop), 'bitmap');
     assert.equal(familySurfaceMode(true, true, false, imageBackdrop), 'bitmap');
-    assert.equal(familySurfaceMode(false, false, true, imageBackdrop), 'dedicated');
+    assert.equal(familySurfaceMode(false, false, true, imageBackdrop), 'worker');
     assert.equal(familySurfaceMode(true, false, false, imageBackdrop), 'shared');
   }
   assert.equal(familySurfaceMode(false, false, false, true), 'worker');

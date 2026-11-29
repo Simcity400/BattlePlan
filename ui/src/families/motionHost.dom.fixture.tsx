@@ -315,6 +315,7 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
         legend: [], gaps: [], warnings: [], rankMissing: null, empty: null, activeUnlisted: { ids: [], missing: null },
       } satisfies RegionalWeatherReply, clock.getSnapshot().seekSequence, read!.route),
     });
+    const followed = () => !!read && pipeline.status(read.id).status === 'followed';
     const overlay = () => mount.querySelector('.fh-overlay')?.textContent ?? null;
     const sharedActive = () => mount.querySelector('.fh-frame')?.getAttribute('data-shared-surface') === '1';
     const canvas = () => (detail ? document : mount).querySelector<HTMLCanvasElement>('canvas.fh-canvas')!;
@@ -339,7 +340,7 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
       const anchor = clock.composedAt();
       return (offset: number, publish = true) => { now = anchor + offset; if (publish) frames.tick(now); };
     };
-    return { send, sendTimeline, sendFlow, sendBreakdown, sendWeather, sendTable, sendLine, initial, play, view, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close,
+    return { send, sendTimeline, sendFlow, sendBreakdown, sendWeather, sendTable, sendLine, initial, play, view, followed, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close,
       trackWidths, workerCanvases, counters: () => ({ commits, installReads }) };
   } catch (error) {
     close();
@@ -692,18 +693,21 @@ async function checkDetailWindowLineMotion() {
     pictures.delete(recorded);
     const spacer = document.querySelector<HTMLElement>('.detail-spacer')!;
     spacer.style.height = '4000px';
+    const released = await until(() => !host.canvas());
+    const sent = host.workerCanvases.length;
+    tick(600);
     await frame();
-    await frame();
-    const stale = picture();
-    const hidden = await paint(450, 650);
-    hidden.delete(stale);
     spacer.style.height = '0px';
-    await frame();
-    await frame();
-    const shownAgain = await paint(700, 950);
+    const remounted = await until(() => host.workerCanvases.length === sent + 1 && !!host.canvas() && host.followed());
+    host.sendLine(100);
+    host.sendLine(101);
+    const reinstalled = remounted && await until(() => {
+      tick(650);
+      return (host.view()?.through ?? 0) >= 100;
+    });
     const inDetail = !!host.canvas()?.closest('.detail-window');
     return { installed, inDetail, presented: host.canvas()?.dataset.workerPresented ?? null, shared: host.sharedActive(),
-      moving: pictures.size, hiddenMoving: hidden.size, shownRecorded: shownAgain.size === 1 && shownAgain.has(recorded) };
+      moving: pictures.size, released, reinstalled };
   } finally {
     host.close();
   }
