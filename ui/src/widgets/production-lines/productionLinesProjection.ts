@@ -13,7 +13,7 @@ import {
   type TooltipExtraRow,
 } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { behindBarsEnabled, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, notApplicable, notRecorded, partialValue, zeroValue, type Value } from '../../families/value.ts';
 import { formatDateOnly, formatRecordedPercent } from '../../families/valueFormat.ts';
 import type { ProductionLinesAtReply } from '../../generated/dashboard';
@@ -34,7 +34,10 @@ import {
 export interface ProductionLinesProjectionOptions {
   readonly country: string | null;
   readonly playEfficiency?: boolean;
+  readonly playBars?: boolean;
 }
+
+const BAR_COLUMNS = ['factories', 'output', 'total'];
 
 export interface ProductionLineMeta {
   readonly handle: string;
@@ -70,7 +73,7 @@ function readLiveWhole(live: ReturnType<BoundedReadView['live']>, handle: string
 export const productionLinesProjection: TableProjection<ProductionLinesProjectionOptions> = registerFamilyProjection({
   kind: 'production-lines',
   family: 'table',
-  playback: options => options.playEfficiency === true,
+  playback: options => options.playEfficiency === true || options.playBars === true,
   project(readView: BoundedReadView, options: ProductionLinesProjectionOptions): TableModel {
     const hour = readView.hour;
     const columns = PRODUCTION_LINES_COLUMNS;
@@ -204,10 +207,16 @@ export const productionLinesProjection: TableProjection<ProductionLinesProjectio
       columns,
       rows,
       hour,
-      ...(options.playEfficiency ? {
+      ...(options.playEfficiency || options.playBars ? {
         fillPlayback: {
           structure: { panel: reply, fields: [reply.branchId, reply.tag, reply.decimals, reply.lines, reply.variants, reply.organisations, reply.icons] },
-          columns: ['efficiency'],
+          columns: options.playEfficiency ? ['efficiency'] : [],
+          ...(options.playBars ? {
+            behindColumns: BAR_COLUMNS,
+            behindStructure: { fields: [reply.branchId, reply.tag, reply.decimals, Object.fromEntries(reply.lines.map(line => [
+              line.handle, [line.kind, line.variant, line.mio],
+            ]))] },
+          } : {}),
         },
       } : {}),
       warnings: reply.warnings,
@@ -256,6 +265,7 @@ export const productionLinesDeclaration: TableWidgetDeclaration<ProductionLinesP
   projectionOptions: ctx => ({
     country: ctx.countryTag,
     playEfficiency: ctx.settings.columns.efficiency?.show === true && ctx.settings.columns.mio?.show !== true,
+    playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS) && ctx.settings.columns.mio?.show !== true,
   }),
   jumpToDate: true,
   keyByBranch: true,

@@ -2,7 +2,7 @@ import { countryFromKey } from '../../dashboard/countryKey.ts';
 import type { TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import { declareTableProjection, type DeclarativeColumnSpec, type TableProjection, type TooltipExtraRow } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { isTrackDisplay, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { behindBarsEnabled, isTrackDisplay, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, textValue, notApplicable, valueFromNullable, type Value } from '../../families/value.ts';
 import { formatScalar } from '../../families/valueFormat.ts';
 import type { NavalRepairsReply, RepairPort, YardShip } from '../../generated/dashboard';
@@ -12,7 +12,9 @@ import { COLUMNS, TABLE_BASE } from './definition.ts';
 
 interface DockyardsOptions {
   readonly playFills?: boolean;
+  readonly playBars?: boolean;
 }
+const BAR_COLUMNS = ['dockyards'];
 const ON_PORT = 'Shown on the port';
 const ON_SHIP = 'Shown on each ship';
 const PERCENT = { decimals: 0, maxDecimals: 1, percent: true } as const;
@@ -62,7 +64,7 @@ export const dockyardsProjection: TableProjection<DockyardsOptions> = registerFa
   declareTableProjection<NavalRepairsReply, DockRow, DockyardsOptions>({
     kind: 'dockyards-and-repairs',
     validate: validateRepairs,
-    playback: options => options.playFills === true,
+    playback: options => options.playFills === true || options.playBars === true,
     columns: DOCK_COLUMNS,
     rows: (reply, _live, _hour, options, readView) => {
       const rows: DockRow[] = reply.ports.map(port => ({
@@ -71,13 +73,20 @@ export const dockyardsProjection: TableProjection<DockyardsOptions> = registerFa
         port,
         children: port.queue.map((ship, index) => ({ kind: 'ship', key: `${port.province}|${index}|${ship.handle}`, ship, picture: shipPicture(ship, readView) })),
       }));
+      const complete = reply.censusComplete && reply.ports.every(port => port.queueMissing === null);
       return {
         rows,
-        ...(options.playFills ? {
+        ...(options.playFills || options.playBars ? {
           fillPlayback: {
-            columns: ['strength'],
-            structure: reply.censusComplete && reply.ports.every(port => port.queueMissing === null)
-              ? { fields: reply.ports.map(port => [port.province, port.name, port.queue.map(shipFillStructure)]) } : null,
+            columns: options.playFills ? ['strength'] : [],
+            ...(options.playBars ? {
+              behindColumns: BAR_COLUMNS,
+              behindStructure: complete ? { fields: [Object.fromEntries(reply.ports.map(port => [
+                port.province, [port.name, port.queue.map(ship => [ship.handle, shipLabel(ship).name])],
+              ]))] } : null,
+            } : {}),
+            structure: complete
+              ? { fields: [Object.fromEntries(reply.ports.map(port => [port.province, [port.name, port.queue.map(shipFillStructure)]]))] } : null,
           },
         } : {}),
         ...(!rows.length
@@ -138,7 +147,7 @@ export const dockyardsDeclaration: TableWidgetDeclaration<DockyardsOptions> = {
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
   projectionOptions: ctx => {
     const setting = ctx.settings.columns.strength;
-    return { playFills: setting?.show === true && isTrackDisplay(setting.as) };
+    return { playFills: setting?.show === true && isTrackDisplay(setting.as), playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS) };
   },
   jumpToDate: true,
 };

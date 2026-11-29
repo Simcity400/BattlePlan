@@ -15,6 +15,7 @@ import { datedIdentity } from '../identity/dated.fixture.ts';
 import { resolveHeadSpan } from '../broker.ts';
 import { tableHostAdapter, type TableChromeState } from './hostAdapter.ts';
 import { tableLane, type FamilyTableBinding } from './laneView.ts';
+import type { TablePlaybackFills } from './cellPainters.ts';
 import { registerFamilyProjection } from '../registry.ts';
 import type { ApmReply, CampaignClockReply, DivisionTemplatesReply, MarketLedgerTailReply, ScoreboardColumn, ScoreboardReply, ScriptPageRow } from '../../generated/dashboard';
 import { pictureError } from '../../shell/perf.ts';
@@ -43,7 +44,7 @@ import { capturePictures, capturePicturesBatch } from '../../dashboard/pulled.ts
 import { isFamilyAuditing, subscribeFamilyAuditing } from '../audit.ts';
 import { InvalidFamilyValueError, knownValue, notApplicable, notRecorded, partialValue, zeroValue, type Value } from '../value.ts';
 import { buildColumnLayouts, layoutFamilyTable, measureFixedColumnWidths } from './layout.ts';
-import { computeColumnMaxima, declareTableProjection, tableRank, deriveTableAudit, deriveTableMirror, deriveTableTooltip, resolveCellPaintModel, resolveTableRows, resolveTableRowsIncremental, updateColumnMaximaIncremental, type FlatTableRow, type TableColumnSpec, type TableModel, type TableModelSlot, type TableRow } from './model.ts';
+import { computeColumnMaxima, declareTableProjection, tableRank, deriveTableAudit, deriveTableMirror, deriveTableTooltip, resolveCellPaintModel, resolveTableRows, resolveTableRowsIncremental, updateColumnMaximaIncremental, type FlatTableRow, type TableCell, type TableColumnSpec, type TableModel, type TableModelSlot, type TableRow } from './model.ts';
 import { identityCell, resolveName } from './identityCell.ts';
 import { createTablePicture, drawFamilyTable, glideCrossing, hasGlideCrossing, hitFamilyTable, NO_GLIDE, tableGlide } from './painter.ts';
 import { combinedPaneRows, resolvePanes } from './panes.ts';
@@ -584,6 +585,7 @@ test('1,500 countries project, sort, audit identically, and paint only visible r
 
   const fillColumns: readonly TableColumnSpec[] = [
     { key: 'value', label: 'Reading', as: 'meterBefore', offered: ['meterBefore'], numeric: true, priority: 0, widest: ['100%'] },
+    { key: 'amount', label: 'Amount', as: 'faint', offered: ['faint'], numeric: true, priority: 1, widest: ['100'] },
   ];
   const binding: FamilyTableBinding = {
     family: 'table', kind: 'table-fill-bound', options: {}, sources: {},
@@ -591,14 +593,17 @@ test('1,500 countries project, sort, audit identically, and paint only visible r
     settings: tableSettingsOf(undefined, fillColumns, { density: 'normal', sort: { column: 'value', direction: 'descending' } }),
   };
   const surface = { width: binding.width, height: binding.height, dpr: 1 };
-  const fillPlayback = { structure: { fields: [] }, columns: ['value'] };
-  const tableAt = (hour: number, reading: number): TableModel => ({
+  const fillPlayback = { structure: { fields: [] }, columns: ['value'], behindColumns: ['amount'] };
+  const tableAt = (hour: number, reading: number, amount: number, max: number | null): TableModel => ({
     columns: fillColumns, hour, fillPlayback,
-    rows: tags.map(key => ({
-      key, name: key, cells: { value: { value: knownValue(`${reading}%`), bar: { fraction: knownValue(reading / 100) } } },
+    rows: tags.map((key, index) => ({
+      key, name: key, cells: {
+        value: { value: knownValue(`${reading}%`), bar: { fraction: knownValue(reading / 100) } },
+        amount: { value: index > 0 ? knownValue(amount) : max === null ? notRecorded('Unrecorded offscreen amount') : knownValue(max) },
+      },
     })),
   });
-  const start = tableAt(200, 20), end = tableAt(201, 80);
+  const start = tableAt(200, 20, 60, 100), end = tableAt(201, 80, 80, 110);
   const measure = ctx as unknown as OffscreenCanvasRenderingContext2D;
   let rowReads = 0;
   const layoutOf = (model: TableModel, viewport = binding) => {
@@ -623,17 +628,77 @@ test('1,500 countries project, sort, audit identically, and paint only visible r
     const moving = tableLane.playback!.frame(frame, end, fraction, () => endLayout, true);
     endpointReads.push(rowReads - before);
     assert.ok(moving, 'the cached layouts supply a visible fractional frame');
+    const { playbackFills } = moving as typeof frame & { playbackFills: TablePlaybackFills };
+    assert.equal(playbackFills.columns.get('amount')?.size, 4, 'only visible behind-number extents were resolved');
     assert.deepEqual(tableLane.paint(measure, moving), { drew: true, next: false });
   }
-  assert.ok(rowReads <= 60, `fractional reads are bounded by the visible rows, read ${rowReads}`);
+  assert.ok(rowReads <= 70, `fractional reads are bounded by the visible rows, read ${rowReads}`);
   assert.ok(endpointReads[0]! > 0, 'the first frame resolves the visible endpoints');
   assert.deepEqual(endpointReads.slice(1), [0, 0], 'repeated frames reuse the endpoint widths');
-  assert.equal(counts().fillTextCalls, 12, 'four recorded figures per fractional viewport');
+  assert.equal(counts().fillTextCalls, 24, 'four recorded figures per fractional viewport and column');
   const scrolled = { ...binding, scrollTop: 1000 * ROW_HEIGHT.normal };
   const scrolledFrom = layoutOf(start, scrolled), scrolledTo = layoutOf(end, scrolled);
   const beforeScroll = rowReads;
   assert.ok(tableLane.playback!.frame({ ...frame, binding: scrolled, layout: scrolledFrom }, end, .5, () => scrolledTo, true));
   assert.equal(rowReads - beforeScroll, endpointReads[0], 'scrolling resolves only the new visible endpoints');
+  const unknown = tableAt(201, 80, 80, null);
+  const held = tableLane.playback!.frame(frame, unknown, .5, () => layoutOf(unknown), true);
+  assert.ok(held, 'the track can still move');
+  assert.deepEqual([...(held as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.columns.keys()], ['value'],
+    'a missing offscreen reading holds the entire behind-number column');
+});
+
+test('behind-bar motion cuts when an equal-count icon replacement changes the painted initials', () => {
+  const columns: readonly TableColumnSpec[] = [
+    { key: 'traits', label: 'Traits', as: 'plain', offered: ['plain'], priority: 0, cellKind: 'icons', numeric: true, minWidth: 100 },
+    { key: 'skill', label: 'Skill', as: 'plain', offered: ['plain'], priority: 1, cellKind: 'skill', numeric: true, widest: ['9'] },
+    { key: 'score', label: 'Score', as: 'faint', offered: ['faint'], priority: 2, numeric: true, widest: ['100'] },
+    { key: 'rate', label: 'Win rate', as: 'plain', offered: ['plain'], priority: 3, cellKind: 'winRate', numeric: true, minWidth: 110 },
+    { key: 'net', label: 'Net', as: 'plain', offered: ['plain'], priority: 4, cellKind: 'twoWay', numeric: true, minWidth: 110 },
+  ];
+  const surface = { width: 720, height: 100, dpr: 1 };
+  const binding: FamilyTableBinding = {
+    family: 'table', kind: 'table-bar-labels', options: {}, sources: {}, ...surface, theme: TEST_THEME,
+    scrollLeft: 0, scrollTop: 0,
+    settings: tableSettingsOf(undefined, columns, { density: 'normal', sort: { column: 'score', direction: 'descending' } }),
+  };
+  const icon = productArt({ status: 'confirmedMissing', reason: 'Missing art' });
+  const at = (hour: number, score: number, name: string, skill = 2, label: Partial<TableCell> = {}, lost = 1, net = 5): TableModel => ({
+    columns, hour, fillPlayback: { columns: [], behindColumns: ['score'], structure: { fields: [] } },
+    rows: [
+      { key: 'leader', name: 'Leader', cells: {
+        traits: { value: knownValue(1), icons: [{ name, art: icon, count: 1 }] },
+        skill: { value: knownValue(skill), ...label }, score: { value: knownValue(score) },
+        rate: { value: knownValue(3), secondaryValue: knownValue(lost) }, net: { value: knownValue(net) },
+      } },
+      { key: 'lead', name: 'Lead', cells: {
+        traits: { value: knownValue(0) }, skill: { value: knownValue(9) }, score: { value: knownValue(100) },
+        rate: { value: knownValue(2), secondaryValue: knownValue(2) }, net: { value: knownValue(-9) },
+      } },
+    ],
+  });
+  const start = at(100, 60, 'Attack Order');
+  const { ctx, marks } = gridContext(surface.width, surface.height);
+  const measure = ctx as unknown as OffscreenCanvasRenderingContext2D;
+  const frameOf = (model: TableModel) => ({
+    model, layout: tableLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 }),
+    binding, surface, theme: TEST_THEME, hour: model.hour, now: 0, speed: 1, exactPlayback: true, inspect: null, art: new LaneArtCache(),
+  } as Parameters<typeof tableLane.paint>[1]);
+  const frame = frameOf(start);
+  const motionTo = (model: TableModel) => tableLane.playback!.frame(frame, model, .5, () => frameOf(model).layout, true);
+  assert.ok(motionTo(at(101, 80, 'Attack Order')), 'equal labels allow the changed score bar to move');
+  tableLane.paint(measure, frame);
+  assert.ok([...marks.values()].includes('AO'));
+  const replaced = at(101, 80, 'Defence Order');
+  const end = frameOf(replaced);
+  tableLane.paint(measure, end);
+  assert.ok([...marks.values()].includes('DO'));
+  assert.equal(motionTo(replaced), null);
+  assert.equal(motionTo(at(101, 80, 'Attack Order', 3)), null, 'the skill badge figure is a label');
+  assert.equal(motionTo(at(101, 80, 'Attack Order', 2, { glyph: 'place' })), null, 'a new glyph cuts');
+  assert.equal(motionTo(at(101, 80, 'Attack Order', 2, {}, 2)), null, 'a new loss changes the painted win-rate split');
+  assert.equal(motionTo(at(101, 80, 'Attack Order', 2, {}, 1, -5)), null, 'a changed sign changes the painted net bar');
+  assert.equal(motionTo(at(101, 80, 'Attack Order', 2, { country: 'FRA' })), null, 'the text on a missing flag is a label');
 });
 
 test('occupied-states projection names countries at the hour, filter ranges, unrecorded membership, and live tooltip details', () => {

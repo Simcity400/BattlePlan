@@ -2,6 +2,7 @@ import { productIconArt } from '../../families/art/provider.ts';
 import { countryFromKey } from '../../dashboard/countryKey.ts';
 import type { TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import {
+  behindBarPlayback,
   declareTableProjection,
   type DeclarativeColumnSpec,
   type TableColumnSpec,
@@ -9,7 +10,7 @@ import {
   type TooltipExtraRow,
 } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { OFFERED, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { behindBarsEnabled, OFFERED, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, notApplicable, notRecorded, partialValue, valueFromNullable, type Value } from '../../families/value.ts';
 import { formatDateHover, formatScalar } from '../../families/valueFormat.ts';
 import type { DivisionTemplatesReply, TemplateEntry } from '../../generated/dashboard';
@@ -50,7 +51,10 @@ function compositionValue(entry: TemplateEntry): Value<string> {
 export interface DivisionTemplateProjectionOptions {
   readonly countryName: string;
   readonly canOpenDesigner: boolean;
+  readonly playBars?: boolean;
 }
+
+const BAR_COLUMNS = ['fielded', 'width'];
 
 const TEMPLATE_COLUMNS: readonly DeclarativeColumnSpec<TemplateRow, DivisionTemplateProjectionOptions>[] = [
   {
@@ -163,13 +167,14 @@ export const divisionTemplateProjection: TableProjection<DivisionTemplateProject
   declareTableProjection<DivisionTemplatesReply, TemplateRow, DivisionTemplateProjectionOptions>({
     kind: 'division-template',
     validate: validateDivisionTemplates,
+    playback: options => options.playBars === true,
     naWhen: row => (row.kind === 'obsolete'
       ? 'Summary row for obsolete templates'
       : row.kind === 'status-unknown'
         ? 'Summary row for templates with unrecorded status'
         : null),
     columns: TEMPLATE_COLUMNS,
-    rows: (reply, _live, _hour, options) => {
+    rows: (reply, _live, _hour, options, readView) => {
       const rows = templateRows(reply);
       if (!rows.length) {
         return {
@@ -179,7 +184,16 @@ export const divisionTemplateProjection: TableProjection<DivisionTemplateProject
           warnings: reply.warnings,
         };
       }
-      return { rows, warnings: reply.warnings };
+      const holder = options.playBars ? readView.who('country', reply.tag).countryHolderKey : undefined;
+      return {
+        rows,
+        ...(holder !== undefined ? {
+          fillPlayback: behindBarPlayback(reply.fieldedMissing === null ? BAR_COLUMNS : ['width'], [holder, reply.countFor, Object.fromEntries(reply.templates.map(entry => [
+            entry.template, [entry.name, entry.obsolete, entry.icon],
+          ]))]),
+        } : {}),
+        warnings: reply.warnings,
+      };
     },
     rowKey: row => row.key,
     rowName: row => (row.kind === 'obsolete'
@@ -280,5 +294,6 @@ export const divisionTemplateDeclaration: TableWidgetDeclaration<DivisionTemplat
   projectionOptions: ctx => ({
     countryName: ctx.countryName,
     canOpenDesigner: Boolean(gameWindow('divisionDesigner')),
+    playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS.filter(key => key === 'fielded' || ctx.settings.columns[key]?.as === 'faint')),
   }),
 };

@@ -180,6 +180,7 @@ export interface TableCell {
   readonly shortage?: boolean;
   readonly stockpile?: TableCellStockpile;
   readonly bar?: TableCellBar | null;
+  readonly barScaleUnproven?: boolean;
   readonly maximum?: number;
   readonly sortValue?: Value;
   readonly tooltipLabel?: string;
@@ -272,10 +273,21 @@ export interface TablePane {
   readonly totalRow?: TableRow;
 }
 
+export interface TableFillStructure {
+  readonly panel?: object;
+  readonly fields: readonly unknown[];
+}
+
 export interface TableFillPlayback {
-  readonly structure: { readonly panel?: object; readonly fields: readonly unknown[] } | null;
+  readonly structure: TableFillStructure | null;
   readonly columns: readonly string[];
+  readonly behindColumns?: readonly string[];
+  readonly behindStructure?: TableFillStructure | null;
   readonly until?: number;
+}
+
+export function behindBarPlayback(behindColumns: readonly string[], fields: readonly unknown[], until?: number): TableFillPlayback {
+  return { columns: [], behindColumns, structure: { fields }, until };
 }
 
 export interface TableModel {
@@ -1009,6 +1021,20 @@ export function computeColumnMaxima(
     if (measured && maximum > 0) maxima.set(column.key, maximum);
   }
   return maxima;
+}
+
+export function hasCompleteBarMaximum(rows: readonly FlatTableRow[], key: string): boolean {
+  const complete = (row: TableRow): boolean => {
+    const cell = row.cells[key];
+    if (cell?.value.kind === 'notApplicable') return true;
+    if (!cell || cell.blank || cell.bar !== undefined || cell.maximum !== undefined || cell.barScaleUnproven) return false;
+    return (cell.value.kind === 'known' || cell.value.kind === 'zero') && Number.isFinite(valueNumber(cell.value));
+  };
+  const completeBranch = (row: TableRow): boolean => complete(row) && (row.children?.every(completeBranch) ?? true);
+  return rows.every(item => {
+    if (item.kind !== 'data') return item.kind === 'group-header';
+    return item.isOpen ? complete(item.row) : completeBranch(item.row);
+  });
 }
 
 export function cellBarFraction(

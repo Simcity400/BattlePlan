@@ -1,6 +1,6 @@
 import { canvasMeasureText, measureCanvasText } from '../../charts/textWidth.ts';
 import { sectionOf } from '../../dashboard/follow/liveCells.ts';
-import { BEHIND_BAR_HEIGHT, BEHIND_BAR_MAX_WIDTH, BEHIND_BAR_MIN_WIDTH, BEHIND_BAR_OFFSET, contextWidgetKey } from '../../draw/kit.ts';
+import { behindBarWidth, BEHIND_BAR_HEIGHT, BEHIND_BAR_MAX_WIDTH, BEHIND_BAR_OFFSET, contextWidgetKey } from '../../draw/kit.ts';
 import { collectArtUrls, type ArtUrlInput } from '../art/provider.ts';
 import type { LaneArtCache } from '../art/laneCache.ts';
 import type { FamilyAuditRow } from '../auditRow.ts';
@@ -10,7 +10,7 @@ import type { LaneBinding, LaneFamily, LaneFrame, LaneStep } from '../laneRuntim
 import { sameFieldValue } from '../laneRuntime.ts';
 import { valueNumber } from '../value.ts';
 import { formatScalar, formatValueState, valueStateProps } from '../valueFormat.ts';
-import { drawsPlainTrack, trackEndpoint, treeLevelsOf, type TablePlaybackFills } from './cellPainters.ts';
+import { behindEndpoint, drawsBehindBar, drawsPlainTrack, trackEndpoint, treeLevelsOf, type TablePlaybackFills } from './cellPainters.ts';
 import { buildColumnLayouts, computeRowLayout, END_NOTE_HEIGHT, extentTop, layoutFamilyTable, measureFixedColumnWidths, rowExtents, tableRowWindow, treeColumnOf, type FamilyColumnLayout, type FamilyTableLayout, type RowExtents, type RowLayoutGeometry } from './layout.ts';
 import {
   cellBarFraction,
@@ -18,6 +18,7 @@ import {
   deriveTableAudit,
   deriveTableMirror,
   deriveTableTooltip,
+  hasCompleteBarMaximum,
   keepsProductOrder,
   nextTableChange,
   resolveCellPaintModel,
@@ -27,6 +28,7 @@ import {
   updateColumnMaximaIncremental,
   type FlatTableRow,
   type TableCell,
+  type TableCellFlag,
   type TableColumnSpec,
   type TableFillPlayback,
   type TableModel,
@@ -88,6 +90,8 @@ interface TableShape {
   readonly totalHeight: number;
   readonly extents: RowExtents | null;
   readonly maxima: Map<string, number>;
+  readonly provenBarMaxima: ReadonlySet<string>;
+  readonly barRowStructure: FillStructure | null;
   readonly maximaCols: string;
   readonly rowAuditCache: WeakMap<TableRow, { readonly sig: string; readonly rows: readonly FamilyAuditRow[] }>;
   readonly sortSig: string;
@@ -254,6 +258,57 @@ function holdColumnWidths(measured: Record<string, number>, previous: Record<str
   return held;
 }
 
+function artAppearance(art: TableCell['art']) {
+  return art?.status === 'ready' ? [art.url, art.frame] : art?.status;
+}
+
+function flagAppearance(flag: TableCellFlag) {
+  return [flag.tag, flag.artName, flag.artKey, artAppearance(flag.art), flag.dimmed, flag.separator, flag.label, flag.note, flag.muted];
+}
+
+const READOUT_KINDS: ReadonlySet<string | undefined> = new Set([
+  undefined, 'standard', 'item', 'country', 'numeric', 'outOf', 'track', 'date', 'stockpileNet', 'stockpileSum', 'stockpileBalance',
+]);
+const CELL_FIELDS_OUTSIDE_LABELS: ReadonlySet<string> = new Set<keyof TableCell>([
+  'value', 'secondaryValue', 'bar', 'maximum', 'barScaleUnproven', 'sortValue', 'tooltipRows', 'tooltipLabel',
+  'art', 'unitArt', 'flags', 'heading', 'icons',
+]);
+
+function barCellStructure(cell: TableCell, column: FamilyColumnLayout) {
+  const readout = column.numeric === true && cell.statusKind === undefined && READOUT_KINDS.has(column.cellKind);
+  const labels: Record<string, unknown> = {};
+  for (const key in cell) if (!CELL_FIELDS_OUTSIDE_LABELS.has(key)) labels[key] = cell[key as keyof TableCell];
+  const heading = cell.heading && [cell.heading.text, cell.heading.note, flagAppearance(cell.heading.flag)];
+  const icons = cell.icons?.map(icon => [icon.name, icon.count, artAppearance(icon.art)]);
+  return [
+    readout ? undefined : [cell.value, cell.secondaryValue, cell.bar?.fraction], cell.bar?.alert, labels,
+    artAppearance(cell.art), artAppearance(cell.unitArt), cell.flags?.map(flagAppearance), heading, icons,
+  ];
+}
+
+function barRowStructure(rows: readonly FlatTableRow[], rowGeom: RowLayoutGeometry | null, columns: readonly FamilyColumnLayout[]): FillStructure | null {
+  const groups: FlatTableRow[] = [];
+  const byKey: Record<string, unknown> = Object.create(null);
+  for (let index = 0; index < rows.length; index++) {
+    const item = rows[index]!;
+    if (item.kind === 'group-header') {
+      groups.push(item);
+    } else if (item.kind === 'data') {
+      const { row } = item;
+      const labels = columns.map(column => {
+        const cell = row.cells[column.key];
+        return cell && barCellStructure(cell, column);
+      });
+      byKey[item.key] = [item.name, item.level, item.parent, item.isTreeGroup, item.isOpen, item.childCount, row.group,
+        rowGeom?.heights[index], row.pageGroup, row.pageParent, row.detailColumn, row.detailEnd, row.muted,
+        item.showDate, item.isDayEnd, item.isLiveEnd, item.isTotal, labels];
+    } else {
+      return null;
+    }
+  }
+  return { fields: [groups, byKey] };
+}
+
 function shapeOf(model: TableModel, binding: FamilyTableBinding, theme: FamilyTheme, surface: Surface, measure: OffscreenCanvasRenderingContext2D, step: LaneStep<TableModel, TableLayout>): TableShape {
   const prev = step.previousLayout?.shape ?? null;
   const { width, height, dpr } = surface;
@@ -351,6 +406,8 @@ function shapeOf(model: TableModel, binding: FamilyTableBinding, theme: FamilyTh
       ? prev.maxima
       : updateColumnMaximaIncremental(prev.maxima, prev.flatRows, prev.rowIndex, flatRows, rowIndex, columns.columns, model.changedKeys))
     : computeColumnMaxima(flatRows, columns.columns);
+  const provenBarMaxima = new Set(model.fillPlayback?.behindColumns?.filter(key =>
+    columns.columns.some(col => col.key === key && isPlaybackBehindColumn(col, settings)) && hasCompleteBarMaximum(flatRows, key)));
   const dataKeys = flatRows.filter(item => item.kind === 'data').map(item => item.key);
   const treeLevels = inc && prev ? prev.treeLevels : panes ? panes.map(pane => treeLevelsOf(pane.rows)) : treeLevelsOf(flatRows);
   const shape: TableShape = {
@@ -359,7 +416,8 @@ function shapeOf(model: TableModel, binding: FamilyTableBinding, theme: FamilyTh
     treeLevels, hasTree: inc === null && (typeof treeLevels === 'number' ? treeLevels !== 0 : treeLevels.some(levels => levels !== 0)),
     panes, paneGeom, paneSpans: panes ? combinedPaneGeometry(panes) : null, paneStarts, rankShown, rankMarkersOn, rankWidth,
     widthKey, samples, measuredWidths, fixedWidths, heldWidths, allLayouts, columns, rowHeightMode, rowHeight, rowGeom, variableHeightCount,
-    windowOffset, totalCount, totalHeight, extents, maxima, maximaCols,
+    windowOffset, totalCount, totalHeight, extents, maxima, provenBarMaxima, maximaCols,
+    barRowStructure: model.fillPlayback?.behindColumns?.length ? barRowStructure(flatRows, rowGeom, columns.columns) : null,
     rowAuditCache: inc && prev ? prev.rowAuditCache : new WeakMap(),
     sortSig, orderKeys: dataKeys,
   };
@@ -400,20 +458,17 @@ function layoutTable(model: TableModel, binding: FamilyTableBinding, surface: Su
   return { shape, localScrollTop, rowWindow, shownWindows, tops, heights, focusedIndex, height: surface.height, visibleRows, visibleColumns, visibleColumnStarts, scrollLeft: left };
 }
 
-function drawsBehindBar(col: FamilyColumnLayout, settings: TableSettings): boolean {
-  const barsMode = settings.barsBehind ?? 'all';
-  if (barsMode === 'off' || col.barEligible === false) return false;
-  if (col.barEligible === true || col.display === 'faint') {
-    return barsMode !== 'sorted' || col.key === settings.sort.column;
-  }
-  return false;
+function isPlaybackBehindColumn(col: FamilyColumnLayout, settings: TableSettings): boolean {
+  return !!col.numeric && !drawsPlainTrack(col)
+    && (col.cellKind === undefined || col.cellKind === 'numeric' || col.cellKind === 'outOf')
+    && drawsBehindBar(col, settings.barsBehind ?? 'all', settings.sort.column);
 }
 
 function canSpillLeft(col: FamilyColumnLayout, x: number, width: number, settings: TableSettings): boolean {
   if (col.headerGroup || col.display === 'track' || col.display === 'meterBefore' || col.display === 'meterAfter') return true;
   switch (col.cellKind) {
     case undefined: case 'standard': case 'item': case 'country': case 'numeric': case 'status':
-      return !!col.numeric && drawsBehindBar(col, settings) && x + col.width - (col.trailInset ?? 0) - CELL_INSET + BEHIND_BAR_OFFSET - BEHIND_BAR_MAX_WIDTH < width;
+      return !!col.numeric && drawsBehindBar(col, settings.barsBehind ?? 'all', settings.sort.column) && x + col.width - (col.trailInset ?? 0) - CELL_INSET + BEHIND_BAR_OFFSET - BEHIND_BAR_MAX_WIDTH < width;
     default:
       return true;
   }
@@ -460,11 +515,11 @@ const shapeMotions = new WeakMap<TableShape, { readonly model: ModelMotion; read
 const paintedGlides = new WeakMap<TableFrame, { readonly duration: number; readonly glide: TableGlide }>();
 
 function motionOf(frame: TableFrame): TableMotion {
-  if (frame.exactPlayback) return STILL_MOTION;
   const shape = frame.layout.shape;
+  if (frame.exactPlayback && (!shape.rankMarkersOn || !frame.before)) return STILL_MOTION;
   let mm = modelMotions.get(shape.model);
   if (!mm || mm.continuity !== frame.continuity) {
-    mm = transition(shape, frame);
+    mm = frame.exactPlayback && frame.before ? recordedTransition(shape, frame, frame.before) : transition(shape, frame);
     modelMotions.set(shape.model, mm);
   } else if (mm.sortSig !== shape.sortSig) {
     mm = { continuity: frame.continuity, sortSig: shape.sortSig, markers: new Map(), expiries: [], offsets: EMPTY_OFFSETS, glideEnd: -Infinity };
@@ -484,6 +539,21 @@ function motionOf(frame: TableFrame): TableMotion {
   return motion;
 }
 
+const recordedTransitions = new WeakMap<object, { readonly hour: number; readonly sortSig: string; readonly order: readonly string[]; readonly motion: ModelMotion }>();
+
+function recordedTransition(shape: TableShape, frame: TableFrame, before: object): ModelMotion {
+  const held = recordedTransitions.get(before);
+  if (!held || held.hour !== shape.model.hour || held.motion.continuity !== frame.continuity) {
+    const motion = transition(shape, frame);
+    recordedTransitions.set(before, { hour: shape.model.hour, sortSig: shape.sortSig, order: shape.orderKeys, motion });
+    return motion;
+  }
+  if (held.sortSig === shape.sortSig && sameFieldValue(held.order, shape.orderKeys)) return held.motion;
+  const motion: ModelMotion = { continuity: frame.continuity, sortSig: shape.sortSig, markers: new Map(), expiries: [], offsets: EMPTY_OFFSETS, glideEnd: -Infinity };
+  recordedTransitions.set(before, { hour: held.hour, sortSig: shape.sortSig, order: shape.orderKeys, motion });
+  return motion;
+}
+
 function transition(shape: TableShape, frame: TableFrame): ModelMotion {
   const prevLayout = frame.before?.layout;
   const prev = prevLayout?.shape;
@@ -497,7 +567,7 @@ function transition(shape: TableShape, frame: TableFrame): ModelMotion {
   const markers = shape.rankMarkersOn
     ? rankMarkers(prev.orderKeys, shape.orderKeys, started, priorMarkers, rankHoldForSpeed(frame.speed))
     : new Map<string, RankMarker>();
-  const glideMs = glideDurationForSpeed(frame.speed, frame.binding.reducedMotion === true, frame.binding.motion?.glideDurationMs);
+  const glideMs = frame.exactPlayback ? 0 : glideDurationForSpeed(frame.speed, frame.binding.reducedMotion === true, frame.binding.motion?.glideDurationMs);
   const glide = new Map<string, GlideOffset>();
   if (glideMs > 0 && !shape.panes && !prev.panes) {
     const currLayout = frame.layout;
@@ -627,16 +697,13 @@ function sameBarPixels(
     return barPixels(cellBarFraction(a, a.value, a.maximum ?? oldMax, magnitude), span) ===
       barPixels(cellBarFraction(b, b.value, b.maximum ?? newMax, magnitude), span);
   }
-  if (!drawsBehindBar(col, settings)) return true;
+  if (!drawsBehindBar(col, settings.barsBehind ?? 'all', settings.sort.column)) return true;
   const span = barPixelSpan(col, dpr);
   const behindWidth = (cell: TableCell, max: number | undefined): number => {
     if (cell.value.kind === 'zero') return 0;
     const raw = cellBarFraction(cell, cell.value, cell.maximum ?? max, false);
     if (raw === null) return 0;
-    const quantized = barPixels(raw, span) / span;
-    const clamped = Math.max(0, Math.min(1, quantized));
-    if (clamped <= 0) return 0;
-    return Math.min(BEHIND_BAR_MAX_WIDTH, Math.max(BEHIND_BAR_MIN_WIDTH, Math.round(BEHIND_BAR_MAX_WIDTH * clamped)));
+    return behindBarWidth(barPixels(raw, span) / span);
   };
   return behindWidth(a, oldMax) === behindWidth(b, newMax);
 }
@@ -904,6 +971,30 @@ function endpointTrack(shape: TableShape, column: FamilyColumnLayout, row: Table
   return track && { ...track, alert: model.bar.alert, scale };
 }
 
+function endpointBehind(shape: TableShape, column: FamilyColumnLayout, row: TableRow, dpr: number, height: number) {
+  const cell = row.cells[column.key];
+  if (!cell || cell.glyph || cell.statusKind) return null;
+  const model = resolveCellPaintModel(cell, column, shape.maxima);
+  const shown = formatValueState(model.value, model.format);
+  const value = valueNumber(model.value);
+  if ((shown.kind !== 'known' && shown.kind !== 'zero') || value === undefined || value < 0) return null;
+  const span = barPixelSpan(column, dpr);
+  const fraction = model.bar.fraction === null ? 0 : barPixels(model.bar.fraction, span) / span;
+  return behindEndpoint(column, cell, model, shown.text, fraction, shape.theme, shape.measureText,
+    shape.model.hideHeader === true, height, shape.settings.density);
+}
+
+function behindWidths(layout: TableLayout, end: TableLayout, column: FamilyColumnLayout, fromRow: TableRow, toRow: TableRow,
+  dpr: number, index: number, nextIndex: number): readonly [number, number] | null {
+  const from = endpointBehind(layout.shape, column, fromRow, dpr, layout.heights(index));
+  const to = endpointBehind(end.shape, column, toRow, dpr, end.heights(nextIndex));
+  if (!from || !to || from.right !== to.right || from.fill === to.fill || from.color !== to.color) return null;
+  const leftmost = from.right - Math.max(from.fill, to.fill);
+  const rightmost = from.right - Math.min(from.fill, to.fill);
+  const snap = 1 / dpr;
+  return rightmost <= from.figureLeft - snap || leftmost >= from.figureRight + snap ? [from.fill, to.fill] : null;
+}
+
 type FillStructure = NonNullable<TableFillPlayback['structure']>;
 const comparedStructures = new WeakMap<FillStructure, { next: FillStructure; same: boolean }>();
 
@@ -918,8 +1009,9 @@ function sameLiveStructure(from: object | undefined, to: object | undefined): bo
     });
 }
 
-function sameFillStructure(from: FillStructure, to: FillStructure): boolean {
-  if (from.panel !== undefined && from.panel === to.panel) return true;
+function sameFillStructure(from: FillStructure | null, to: FillStructure | null): boolean {
+  if (!from || !to) return false;
+  if (from === to) return true;
   const held = comparedStructures.get(from);
   if (held?.next === to) return held.same;
   const same = sameFieldValue(from.fields, to.fields) && sameLiveStructure(from.panel, to.panel);
@@ -927,16 +1019,16 @@ function sameFillStructure(from: FillStructure, to: FillStructure): boolean {
   return same;
 }
 
-const trackFills = new WeakMap<TableLayout, { next: TableLayout; columns: TablePlaybackFills['columns'] | null }>();
+const endpointFills = new WeakMap<TableLayout, { next: TableLayout; columns: TablePlaybackFills['columns'] | null }>();
 
-function fillsBetween(layout: TableLayout, end: TableLayout, fillColumns: readonly string[]): TablePlaybackFills['columns'] | null {
+function fillsBetween(layout: TableLayout, end: TableLayout, tracks: readonly string[], behind: boolean): TablePlaybackFills['columns'] | null {
   const shape = layout.shape;
   const target = end.shape;
   if (shape.panes || target.panes || shape.windowOffset !== 0 || target.windowOffset !== 0
     || shape.flatRows.length !== target.flatRows.length || shape.flatRows.length !== shape.totalCount || target.flatRows.length !== target.totalCount
-    || shape.orderKeys.length !== shape.flatRows.length || target.orderKeys.length !== target.flatRows.length
-    || shape.rowIndex.size !== shape.flatRows.length || target.rowIndex.size !== target.flatRows.length
-    || shape.rankWidth !== target.rankWidth || shape.rankShown !== target.rankShown
+    || shape.orderKeys.length !== target.orderKeys.length
+    || shape.rowIndex.size !== shape.orderKeys.length || target.rowIndex.size !== target.orderKeys.length
+    || shape.rankWidth !== target.rankWidth || shape.rankShown !== target.rankShown || shape.sortSig !== target.sortSig
     || shape.rowHeight !== target.rowHeight || !sameFieldValue(shape.treeLevels, target.treeLevels)
     || shape.model.hideHeader !== target.model.hideHeader || !sameFieldValue(shape.columns, target.columns)) return null;
 
@@ -945,9 +1037,15 @@ function fillsBetween(layout: TableLayout, end: TableLayout, fillColumns: readon
   const treeColumn = shape.hasTree ? shape.columns.columns[treeColumnOf(shape.columns.columns)] : undefined;
   const { first, count } = layout.visibleRows[0]!;
   const dpr = shape.dpr > 0 ? shape.dpr : 1;
+  const trackRows = shape.orderKeys.length === shape.flatRows.length;
+  const behindRows = behind && sameFillStructure(shape.barRowStructure, target.barRowStructure)
+    && sameFieldValue(shape.model.columns, target.model.columns);
+  if (!behindRows && (!trackRows || tracks.length === 0)) return null;
   for (const column of columns) {
-    if (!fillColumns.includes(column.key) || column.notRecordedReason || column.width === 0 || column === treeColumn
-      || !drawsPlainTrack(column) || (column.cellKind !== undefined && column.cellKind !== 'numeric' && column.cellKind !== 'track')) continue;
+    if (column.notRecordedReason || column.width === 0 || column === treeColumn) continue;
+    const behind = behindRows && shape.provenBarMaxima.has(column.key) && target.provenBarMaxima.has(column.key);
+    if (!behind && (!trackRows || !tracks.includes(column.key) || !drawsPlainTrack(column)
+      || (column.cellKind !== undefined && column.cellKind !== 'numeric' && column.cellKind !== 'track'))) continue;
     const widths = new Map<string, readonly [number, number]>();
     for (let index = first; index < first + count; index++) {
       const oldRow = shape.flatRows[index]!;
@@ -955,6 +1053,11 @@ function fillsBetween(layout: TableLayout, end: TableLayout, fillColumns: readon
       const newRow = nextIndex === undefined ? undefined : target.flatRows[nextIndex];
       if (oldRow.kind !== 'data' || newRow?.kind !== 'data' || oldRow.name !== newRow.name || oldRow.level !== newRow.level
         || oldRow.row.detailColumn || newRow.row.detailColumn || oldRow.row.muted !== newRow.row.muted) continue;
+      if (behind) {
+        const pair = behindWidths(layout, end, column, oldRow.row, newRow.row, dpr, index, nextIndex!);
+        if (pair) widths.set(oldRow.key, pair);
+        continue;
+      }
       const from = endpointTrack(shape, column, oldRow.row, dpr);
       const to = endpointTrack(target, column, newRow.row, dpr);
       if (!from || !to || from.trackW !== to.trackW || from.offset !== to.offset
@@ -971,13 +1074,20 @@ function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, n
   if (model === next) return false;
   const proof = model.fillPlayback;
   const after = next.fillPlayback;
-  if (!proof?.structure || !after?.structure || !sameFillStructure(proof.structure, after.structure)
-    || !sameFieldValue(proof.columns, after.columns) || Math.min(model.nextChangeAt ?? Infinity, proof.until ?? Infinity) <= next.hour) return null;
+  if (!proof || !after
+    || Math.min(model.nextChangeAt ?? Infinity, proof.until ?? Infinity) <= next.hour) return null;
+  const tracks = proof.columns.length && sameFieldValue(proof.columns, after.columns)
+    && sameFillStructure(proof.structure, after.structure) ? proof.columns : [];
+  const behind = !!proof.behindColumns?.length && !!after.behindColumns?.length && sameFillStructure(
+    proof.behindStructure === undefined ? proof.structure : proof.behindStructure,
+    after.behindStructure === undefined ? after.structure : after.behindStructure,
+  );
+  if (!tracks.length && !behind) return null;
   const end = nextLayout();
-  let held = trackFills.get(layout);
+  let held = endpointFills.get(layout);
   if (held?.next !== end) {
-    held = { next: end, columns: fillsBetween(layout, end, proof.columns) };
-    trackFills.set(layout, held);
+    held = { next: end, columns: fillsBetween(layout, end, tracks, behind) };
+    endpointFills.set(layout, held);
   }
   if (!held.columns) return null;
   return held.columns.size ? { ...frame, playbackFills: { fraction, columns: held.columns } } : false;
@@ -1109,9 +1219,9 @@ export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> 
         clockSummary: model.clockSummary,
       }, picture).drew;
     }
-    if (frame.playbackFills) return { drew, next: false };
     if (gliding) return { drew, next: true };
     const until = nextExpiry(motion, frame.now);
+    if (frame.playbackFills) return { drew, next: Number.isFinite(until) ? until : false };
     if (!Number.isFinite(until)) {
       picture.still = layout;
       picture.artStates = snapshotVisibleArt(layout, binding, frame.art, inspectedRow(frame.inspect));

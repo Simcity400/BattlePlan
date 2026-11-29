@@ -7,6 +7,7 @@ import { urlArtHandle } from '../../families/art/provider.ts';
 import { unavailableArt } from '../../families/art/types.ts';
 import { cellArt, resolveIdentity, type ResolvedIdentity } from '../../families/table/identityCell.ts';
 import {
+  behindBarPlayback,
   type TableCell,
   type TableModel,
   type TableProjection,
@@ -14,6 +15,7 @@ import {
   type TooltipExtraRow,
 } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
+import { behindBarsEnabled } from '../../families/table/settings.ts';
 import { knownValue, notApplicable, notRecorded, valueFromLive, zeroValue } from '../../families/value.ts';
 import { MARKET_TABS, marketColumns, marketTableBase } from './definition.ts';
 
@@ -29,14 +31,36 @@ import { contractRows, levelText, offerRows, PRICE_MISSING, quoteText, type Mark
 
 export interface InternationalMarketProjectionOptions {
   readonly view: MarketTab;
+  readonly playBars?: boolean;
 }
+
+const BAR_COLUMNS = { inventory: ['amount'], requests: ['amount'], contracts: ['collected', 'deliveries'] } as const;
 
 const withArt = (who: ResolvedIdentity) => ({ ...(who.art ? { art: who.art } : {}), ...(who.artKey ? { artKey: who.artKey } : {}) });
 
+function partyStructure(readView: BoundedReadView, rows: readonly TableRow[], sides: readonly string[]) {
+  const holders = new Map<string, string | undefined>();
+  const byRow: Record<string, unknown> = Object.create(null);
+  for (const row of rows) {
+    const parties = [];
+    for (const side of sides) {
+      const cell = row.cells[side];
+      const tag = cell?.country;
+      if (tag === undefined) return null;
+      if (!holders.has(tag)) holders.set(tag, readView.who('country', tag).countryHolderKey);
+      const holder = holders.get(tag);
+      if (holder === undefined) return null;
+      parties.push([holder, cell.value, cell.artKey]);
+    }
+    byRow[row.key] = parties;
+  }
+  return byRow;
+}
 
 export const internationalMarketProjection: TableProjection<InternationalMarketProjectionOptions> = {
   kind: 'international-market',
   family: 'table',
+  playback: options => options.playBars === true,
   project(readView: BoundedReadView, options: InternationalMarketProjectionOptions): TableModel {
     const hour = readView.hour;
     const columns = marketColumns(options.view);
@@ -104,7 +128,16 @@ export const internationalMarketProjection: TableProjection<InternationalMarketP
           meta: { title: `${seller.name}: market`, section: 'offers', row: String(row.offer.country), variant: row.variant } satisfies MarketRowMeta,
         };
       });
-      return { columns, rows, hour, warnings: reply.warnings };
+      const parties = options.playBars && !unattributed ? partyStructure(readView, rows, ['seller']) : null;
+      return {
+        columns, rows, hour,
+        ...(parties ? {
+          fillPlayback: behindBarPlayback(BAR_COLUMNS.inventory, [reply.branchId, parties, Object.fromEntries(offers.map(row => [
+            row.key, [row.offer.country, row.variant, row.icon],
+          ]))]),
+        } : {}),
+        warnings: reply.warnings,
+      };
     }
 
     const listed = contractRows(at, options.view);
@@ -207,7 +240,17 @@ export const internationalMarketProjection: TableProjection<InternationalMarketP
       };
     });
 
-    return { columns, rows, hour, warnings };
+    const parties = options.playBars && !unattributed ? partyStructure(readView, rows, ['seller', 'buyer']) : null;
+    return {
+      columns, rows, hour,
+      ...(parties ? {
+        fillPlayback: behindBarPlayback(BAR_COLUMNS[options.view], [reply.branchId, parties, Object.fromEntries(listed.map(row => [
+          row.key, [row.terms.id, row.terms.request, row.terms.purchase,
+            row.equipment.map(item => [item.variant, item.name, item.icon])],
+        ]))]),
+      } : {}),
+      warnings,
+    };
   },
 };
 
@@ -251,7 +294,7 @@ function marketDeclaration(view: MarketTab): TableWidgetDeclaration<Internationa
     projection: internationalMarketProjection,
     columns: marketColumns(view),
     settings: { kind: 'table', base: marketTableBase(view) },
-    projectionOptions: () => ({ view }),
+    projectionOptions: ctx => ({ view, playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS[view]) }),
     jumpToDate: true,
     keyByBranch: true,
   };

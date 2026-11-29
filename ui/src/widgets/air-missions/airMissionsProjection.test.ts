@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { liveKey } from '../../charts/live.ts';
 import { valuesOf } from '../../test-support/liveValues.ts';
 import { createBoundedReadView } from '../../families/boundedView.ts';
+import { datedIdentity } from '../../families/identity/dated.fixture.ts';
 import { knownValue, notRecorded, zeroValue } from '../../families/value.ts';
 import type { AirMissionsReply } from '../../generated/dashboard';
 import { airMissionsDeclaration, airMissionsProjection } from './airMissionsProjection.ts';
@@ -47,4 +48,19 @@ test('a stored sort by a mission column and its width survive settings, which de
 test('missions not recorded at the hour are the body’s unavailable state', () => {
   const model = project({ ...reply, regions: [], missions: [], missing: 'Air missions are not recorded at this hour' }, new Map());
   assert.deepEqual([model.rows.length, model.emptyKind, model.empty], [0, 'unavailable', 'Air missions are not recorded at this hour']);
+});
+
+test('air mission bars require the dated country holder as well as a region', () => {
+  const identity = datedIdentity({ GER: [
+    { from: 6, name: 'Germany', holderKey: 'old holder' },
+    { from: 9, name: 'Germany', holderKey: 'new holder' },
+    { from: 11, name: 'Germany' },
+  ] });
+  const proof = (hour: number) => airMissionsProjection.project(createBoundedReadView({
+    hour, identity, panels: new Map([['main', { ...reply, readHour: hour }]]),
+  }), { country: 'GER', playBars: true }).fillPlayback?.structure;
+  assert.ok(proof(8));
+  assert.ok(proof(9));
+  assert.notDeepEqual(proof(8), proof(9));
+  assert.equal(proof(11) ?? null, null);
 });
