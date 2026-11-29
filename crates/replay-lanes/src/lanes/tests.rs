@@ -512,7 +512,19 @@ fn a_rows_history_is_hidden_while_it_is_gone_unavailable_or_unread() {
     }
     let held = recording.run(0).unwrap();
     let first = held.first_hour;
-    let read = checked(&recording, 0, TableId::Countries, &columns, Keys::All, first, held.last_hour());
+    let read_count = |keys| {
+        let (history, counts) = replay_recording::cells::count_reads(|| history(&recording, 0, TableId::Countries, &columns, keys, first, held.last_hour()));
+        (history.unwrap(), counts[&TableId::Countries].stretch_start_rows)
+    };
+    let (read, all_starts) = read_count(Keys::All);
+    let (selected, selected_starts) = read_count(Keys::Range(2, 2));
+    assert!(selected_starts < all_starts, "{selected_starts} selected starts out of {all_starts}");
+    assert_eq!(seen(&recording, 0, TableId::Countries, &selected), stepped_cells(&recording, 0, TableId::Countries, &columns, Keys::Range(2, 2), first, held.last_hour()));
+    let (first_seen, counts) = replay_recording::cells::count_reads(|| first_present(&recording, 0, TableId::Countries, &[1, 1, 2], first, held.last_hour()));
+    assert_eq!(first_seen.unwrap(), [(1, first), (2, first)]);
+    let work = counts[&TableId::Countries];
+    assert!(work.columns > 0 && work.stretches > 0, "presence validates the selected column through the stretch: {work:?}");
+    assert_eq!(first_present(&recording, 0, TableId::Countries, &[3, 99], first, held.last_hour()).unwrap(), [(3, first + 1500)]);
     let hidden = |key: u128| -> Vec<(i32, i32)> {
         let steps = &read.keys.iter().find(|(held, _)| *held == key).unwrap().1;
         steps.iter().enumerate().filter(|(_, step)| step.cells.is_none()).map(|(index, step)| (step.hour - first, steps.get(index + 1).map_or(read.to, |next| next.hour - 1) - first)).collect()
@@ -524,6 +536,31 @@ fn a_rows_history_is_hidden_while_it_is_gone_unavailable_or_unread() {
     assert!(hidden(1).contains(&(1435, 1444)), "the unavailable stretch across the block's end hides country 1");
     let missing = read.keys.iter().find(|(key, _)| *key == 1).unwrap().1.iter().any(|step| step.cells.as_ref().is_some_and(|cells| cells.contains(&Cell::Missing)));
     assert!(missing, "country 1's political power holds none at times");
+}
+
+#[test]
+fn first_variant_presence_refuses_damage_after_the_first_read() {
+    use replay_data::rows::VariantDefinitionRow;
+    use replay_journal::synthetic::{Input, Sample};
+
+    let table = TableId::VariantDefinitions;
+    let (mut bytes, _) = fixtures::written(recorder_derive::writers_within(&[], &[]), b"variant presence", &[(1, 100, 2)], &[], |synthetic, _, ordinal| {
+        let row = VariantDefinitionRow { id: 7, equipment_token: ordinal + 1, ..Default::default() };
+        synthetic.table(table, Input::Snapshot { rows: &[row], partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
+    });
+    let clean = Recording::open(bytes.clone()).unwrap();
+    let last = clean.run(0).unwrap().last_hour();
+    let entry = clean.table_entry(0, 1, table.index()).unwrap();
+    let stream = replay_columnar::unit::column_stream(0);
+    let track = entry.unit.parts.iter().flat_map(|part| part.frames.iter()).find(|frame| frame.streams.contains(&stream)).expect("column zero changes in the second block");
+    bytes[(track.offset + u64::from(track.stored) / 2) as usize] ^= 0x40;
+    let damaged = Recording::open(bytes).unwrap();
+    assert_eq!(first_present(&damaged, 0, table, &[7], 100, 100).unwrap(), [(7, 100)]);
+    for keys in [&[7][..], &[7, 99]] {
+        let expected = history(&damaged, 0, table, &[0], Keys::These(keys), 100, last).err().expect("the later track is damaged");
+        let refused = first_present(&damaged, 0, table, keys, 100, last).unwrap_err();
+        assert_eq!(refused.to_string(), expected.to_string());
+    }
 }
 
 #[test]
@@ -621,14 +658,14 @@ fn a_keyed_history_keeps_duplicate_slots_after_a_log_restore() {
     };
     use replay_journal::columnar_file::BlockEnd;
 
-    const TABLE: TableId = TableId::Countries;
+    const TABLE: TableId = TableId::VariantDefinitions;
     const KEY: u128 = 7;
     let table = TABLE.index();
-    let column = field(TABLE, "stability_raw");
+    let column = field(TABLE, "equipment_token");
     let first = 2 * BLOCK;
-    let last = first + 1;
     let kinds = replay_recording::schema::schema().unwrap();
-    for (delete, expected) in [(false, Reading::Cells(&[Cell::Number(11)])), (true, Reading::Absent)] {
+    for (delete, staggered) in [(false, false), (true, false), (false, true)] {
+        let last = first + if staggered { 3 } else { 1 };
         let mut fixture = fixtures::writer(recorder_derive::writers(), fixtures::identity(b"mixed restore", 0), |_| {});
         let file = fixture.file();
         file.start_run(1, envelope::epoch::START, 0).unwrap();
@@ -651,15 +688,24 @@ fn a_keyed_history_keeps_duplicate_slots_after_a_log_restore() {
                 let mut rows = store.table(table).unwrap();
                 for slot in [0, 1] {
                     rows.insert_at(slot, KEY).unwrap();
-                    rows.write(slot, column, Stored::I64(10)).unwrap();
+                    rows.write(slot, column, Stored::U32(10)).unwrap();
                 }
             }
-            if ordinal == last {
+            if staggered && (first + 1..=first + 2).contains(&ordinal) {
+                store.status(table, Status::Truncated { missing: if ordinal == first + 1 { 2 } else { 1 } }, true, Some(hour), true).unwrap();
+                let mut rows = store.table(table).unwrap();
+                if ordinal == first + 1 {
+                    rows.read_rows(&[]).unwrap();
+                } else {
+                    rows.write(1, column, Stored::U32(11)).unwrap();
+                    rows.read_rows(&[1]).unwrap();
+                }
+            } else if !staggered && ordinal == last {
                 let mut rows = store.table(table).unwrap();
                 if delete {
                     rows.delete(1).unwrap();
                 } else {
-                    rows.write(1, column, Stored::I64(11)).unwrap();
+                    rows.write(1, column, Stored::U32(11)).unwrap();
                 }
             }
             clock.hour(&ClockHour::default());
@@ -680,8 +726,16 @@ fn a_keyed_history_keeps_duplicate_slots_after_a_log_restore() {
         assert!(!recording.table_entry(0, 2, table).unwrap().unit.log);
 
         let (from, to) = (first as i32, last as i32);
+        if staggered {
+            let unread = from + 1;
+            let keyed = history(&recording, 0, TABLE, &[column], Keys::These(&[KEY]), unread, to).unwrap();
+            assert_eq!(keyed.keys[0].1.iter().find(|step| step.cells.is_some()).map(|step| step.hour), Some(unread + 1));
+            assert_eq!(first_present(&recording, 0, TABLE, &[KEY], unread, to).unwrap(), [(KEY, unread + 1)]);
+            continue;
+        }
         let full = history(&recording, 0, TABLE, &[column], Keys::All, from, to).unwrap();
         let keyed = history(&recording, 0, TABLE, &[column], Keys::These(&[KEY]), from, to).unwrap();
+        let expected = if delete { Reading::Absent } else { Reading::Cells(&[Cell::Number(11)]) };
         assert_eq!(full.reading(KEY, to), expected);
         assert_eq!(keyed.readings(KEY), full.readings(KEY));
     }

@@ -687,6 +687,31 @@ pub fn plain_names(frame: &DecodedFrame, variants: &[u64], context: &Context) ->
 
 #[cfg(test)]
 #[test]
+fn equipment_name_point_read_refuses_a_definition_with_a_null_resolved_design_team() {
+    use replay_data::rows::Recorded;
+    use replay_journal::{fixtures, synthetic::{Input, Sample, Synthetic}};
+
+    let table = TableId::VariantDefinitions;
+    let hour = 100;
+    let mut row = VariantDefinitionRow { id: 7, equipment_token: 1, design: Recorded::Value(Default::default()), ..Default::default() };
+    let Recorded::Value(design) = &mut row.design else { unreachable!() };
+    design.design_team_serialized = true;
+
+    let mut fixture = fixtures::writer(recorder_derive::writers_within(&[], &[]), fixtures::identity(b"invalid design team", 0), |_| {});
+    fixture.start_run(1, replay_columnar::envelope::epoch::START, hour).unwrap();
+    let mut encoded = Synthetic::new(1, hour).unwrap();
+    encoded.table(table, Input::Snapshot { rows: &[row], partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
+    encoded.end_encoded(|manifest, sections| fixture.hour(manifest, sections)).unwrap().unwrap();
+    let bytes = fixture.finish().unwrap().finish_runs(&[], true, |_| Ok(())).unwrap().0.into_inner();
+    let recording = Recording::open(bytes).unwrap();
+    let mut frame = DecodedFrame { branch: 1, hour, tables: std::array::from_fn(|_| not_selected()), metrics: Metrics::default() };
+
+    let error = read_into(&recording, 0, hour, &mut frame, &[Read::these(table, [7])]).unwrap_err();
+    assert!(error.to_string().contains("resolved design team has a null reference"), "{error}");
+}
+
+#[cfg(test)]
+#[test]
 fn cached_equipment_pictures_keep_their_overlay_notes() {
     use dashboard_base::test_fixtures::visual_mods::{BLUE, Machine, RED, first_pixel, png, select};
 

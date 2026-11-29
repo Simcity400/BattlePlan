@@ -197,14 +197,11 @@ impl Content {
         let keys: Vec<u128> = handles.iter().map(|&raw| u128::from(raw)).collect();
         let mut since: HashMap<u32, i32> = HashMap::new();
         for stretch in &query.timeline.stretches {
-            let history = dashboard_query::cost::storage(|| {
-                replay_lanes::lanes::history(recording, stretch.run, TableId::VariantDefinitions, &[0], replay_lanes::lanes::Keys::These(&keys), stretch.first, stretch.last)
+            let first_seen = dashboard_query::cost::storage(|| {
+                replay_lanes::lanes::first_present(recording, stretch.run, TableId::VariantDefinitions, &keys, stretch.first, stretch.last)
             })?;
-            for (key, steps) in &history.keys {
-                if let Some(step) = steps.iter().find(|step| step.cells.is_some())
-                    && let Some(variant) = replay_data::rows::EquipmentLossTotalRow::variant_id(*key as u64)
-                {
-                    let at = step.hour.max(stretch.first);
+            for (key, at) in first_seen {
+                if let Some(variant) = replay_data::rows::EquipmentLossTotalRow::variant_id(key as u64) {
                     since.entry(variant).and_modify(|prev| *prev = (*prev).min(at)).or_insert(at);
                 }
             }

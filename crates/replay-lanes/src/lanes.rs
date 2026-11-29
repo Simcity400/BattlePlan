@@ -383,6 +383,23 @@ pub fn table_statuses(recording: &Recording, run: u32, table: TableId) -> io::Re
     crate::points::table_statuses(recording, run, table)
 }
 
+pub fn first_present(recording: &Recording, run: u32, table: TableId, keys: &[u128], from: i32, to: i32) -> io::Result<Vec<(u128, i32)>> {
+    let mut pending: std::collections::HashSet<_, foldhash::fast::RandomState> = keys.iter().copied().collect();
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::with_capacity(pending.len());
+    let mut statuses = Vec::new();
+    crate::points::cells(recording, run, table, &[0], Keys::These(keys), from, to, Some(&mut statuses), &mut |hour, key, cells| {
+        if cells.is_some() && pending.remove(&key) {
+            found.push((key, hour));
+        }
+        true
+    })?;
+    status_reasons(recording, run, table, &statuses)?;
+    Ok(found)
+}
+
 pub fn history(recording: &Recording, run: u32, table: TableId, columns: &[usize], keys: Keys<'_>, from: i32, to: i32) -> io::Result<History> {
     let mut held: HashMap<u128, Vec<Step>, foldhash::fast::RandomState> = HashMap::default();
     let mut statuses = Vec::new();
