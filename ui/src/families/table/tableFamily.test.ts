@@ -653,23 +653,27 @@ test('behind-bar motion cuts when an equal-count icon replacement changes the pa
     { key: 'traits', label: 'Traits', as: 'plain', offered: ['plain'], priority: 0, cellKind: 'icons', numeric: true, minWidth: 100 },
     { key: 'skill', label: 'Skill', as: 'plain', offered: ['plain'], priority: 1, cellKind: 'skill', numeric: true, widest: ['9'] },
     { key: 'score', label: 'Score', as: 'faint', offered: ['faint'], priority: 2, numeric: true, widest: ['100'] },
+    { key: 'rate', label: 'Win rate', as: 'plain', offered: ['plain'], priority: 3, cellKind: 'winRate', numeric: true, minWidth: 110 },
+    { key: 'net', label: 'Net', as: 'plain', offered: ['plain'], priority: 4, cellKind: 'twoWay', numeric: true, minWidth: 110 },
   ];
-  const surface = { width: 480, height: 100, dpr: 1 };
+  const surface = { width: 720, height: 100, dpr: 1 };
   const binding: FamilyTableBinding = {
     family: 'table', kind: 'table-bar-labels', options: {}, sources: {}, ...surface, theme: TEST_THEME,
     scrollLeft: 0, scrollTop: 0,
     settings: tableSettingsOf(undefined, columns, { density: 'normal', sort: { column: 'score', direction: 'descending' } }),
   };
   const icon = productArt({ status: 'confirmedMissing', reason: 'Missing art' });
-  const at = (hour: number, score: number, name: string, skill = 2, label: Partial<TableCell> = {}): TableModel => ({
+  const at = (hour: number, score: number, name: string, skill = 2, label: Partial<TableCell> = {}, lost = 1, net = 5): TableModel => ({
     columns, hour, fillPlayback: { columns: [], behindColumns: ['score'], structure: { fields: [] } },
     rows: [
       { key: 'leader', name: 'Leader', cells: {
         traits: { value: knownValue(1), icons: [{ name, art: icon, count: 1 }] },
         skill: { value: knownValue(skill), ...label }, score: { value: knownValue(score) },
+        rate: { value: knownValue(3), secondaryValue: knownValue(lost) }, net: { value: knownValue(net) },
       } },
       { key: 'lead', name: 'Lead', cells: {
         traits: { value: knownValue(0) }, skill: { value: knownValue(9) }, score: { value: knownValue(100) },
+        rate: { value: knownValue(2), secondaryValue: knownValue(2) }, net: { value: knownValue(-9) },
       } },
     ],
   });
@@ -692,6 +696,9 @@ test('behind-bar motion cuts when an equal-count icon replacement changes the pa
   assert.equal(motionTo(replaced), null);
   assert.equal(motionTo(at(101, 80, 'Attack Order', 3)), null, 'the skill badge figure is a label');
   assert.equal(motionTo(at(101, 80, 'Attack Order', 2, { glyph: 'place' })), null, 'a new glyph cuts');
+  assert.equal(motionTo(at(101, 80, 'Attack Order', 2, {}, 2)), null, 'a new loss changes the painted win-rate split');
+  assert.equal(motionTo(at(101, 80, 'Attack Order', 2, {}, 1, -5)), null, 'a changed sign changes the painted net bar');
+  assert.equal(motionTo(at(101, 80, 'Attack Order', 2, { country: 'FRA' })), null, 'the text on a missing flag is a label');
 });
 
 test('occupied-states projection names countries at the hour, filter ranges, unrecorded membership, and live tooltip details', () => {

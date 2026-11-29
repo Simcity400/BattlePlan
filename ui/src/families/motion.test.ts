@@ -862,6 +862,29 @@ describe('table bars behind recorded figures', () => {
     assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '200'), 'the worker still held hour 101');
     assert.deepEqual(arrows(f), [], 'a held repaint does not restart the expiry timer');
   }, Infinity, true));
+
+  it('keeps the deadline of the recorded reorder when playback slows and the held reading is rebuilt', async () => withLane(async f => {
+    bindRankedScoreboard(f);
+    f.lane.receive('panels', scoreboardMotionPanel(1, 100, 1, 9, scoreStart));
+    f.lane.receive('panels', scoreboardMotionPanel(1, 101, 1, 9, scoreEnd));
+    await f.request(100, 720);
+    f.clock(100.5, 720, 1, true, 101);
+    f.tick(0);
+    f.canvas.clearOps();
+    f.clock(101, 720, 1, true, 101);
+    f.tick(0);
+    const recorded = arrows(f).map(op => op.args);
+    assert.equal(recorded.length, 2);
+    f.clock(101, 24, 1, true, 101);
+    f.lane.receive('panels', scoreboardMotionPanel(1, 101, 1, 9, scoreEnd));
+    f.canvas.clearOps();
+    f.tick(1499);
+    assert.deepEqual(arrows(f).map(op => op.args), recorded, 'the rebuilt reading keeps the recorded arrows');
+    f.canvas.clearOps();
+    f.tick(1);
+    assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '200'), 'the worker still held hour 101');
+    assert.deepEqual(arrows(f), [], 'the slower speed does not lengthen the hold');
+  }, Infinity, true));
 });
 
 describe('table fill playback across fresh seeded replies', () => {

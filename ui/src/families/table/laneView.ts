@@ -266,18 +266,23 @@ function flagAppearance(flag: TableCellFlag) {
   return [flag.tag, flag.artName, flag.artKey, artAppearance(flag.art), flag.dimmed, flag.separator, flag.label, flag.note, flag.muted];
 }
 
+const READOUT_KINDS: ReadonlySet<string | undefined> = new Set([
+  undefined, 'standard', 'item', 'country', 'numeric', 'outOf', 'track', 'date', 'stockpileNet', 'stockpileSum', 'stockpileBalance',
+]);
+const CELL_FIELDS_OUTSIDE_LABELS: ReadonlySet<string> = new Set<keyof TableCell>([
+  'value', 'secondaryValue', 'bar', 'maximum', 'barScaleUnproven', 'sortValue', 'tooltipRows', 'tooltipLabel',
+  'art', 'unitArt', 'flags', 'heading', 'icons',
+]);
+
 function barCellStructure(cell: TableCell, column: FamilyColumnLayout) {
-  const kind = column.cellKind;
-  const labelValue = !column.numeric || kind === 'skill' || kind === 'icons' || kind === 'status'
-    || kind === 'action' || kind === 'kind' || cell.statusKind !== undefined;
+  const readout = column.numeric === true && cell.statusKind === undefined && READOUT_KINDS.has(column.cellKind);
+  const labels: Record<string, unknown> = {};
+  for (const key in cell) if (!CELL_FIELDS_OUTSIDE_LABELS.has(key)) labels[key] = cell[key as keyof TableCell];
   const heading = cell.heading && [cell.heading.text, cell.heading.note, flagAppearance(cell.heading.flag)];
   const icons = cell.icons?.map(icon => [icon.name, icon.count, artAppearance(icon.art)]);
   return [
-    labelValue ? cell.value : undefined, cell.format,
-    cell.subtext, cell.inlinePrefix, cell.inlineSubtext, cell.narrowText, cell.missingFigure, cell.strong, cell.unitSuffix,
-    cell.glyph, cell.status, cell.statusKind, cell.actionLabel, cell.actionIcon, cell.blank, cell.tone, cell.shortage, cell.countryColor, cell.bar?.alert,
-    cell.artKey, artAppearance(cell.art), artAppearance(cell.unitArt), cell.iconSlot, cell.artShape, cell.artTile, cell.artName,
-    cell.flags?.map(flagAppearance), heading, icons, cell.iconStripKind, cell.quantities, cell.pair, cell.splitBar, cell.stockpile,
+    readout ? undefined : [cell.value, cell.secondaryValue, cell.bar?.fraction], cell.bar?.alert, labels,
+    artAppearance(cell.art), artAppearance(cell.unitArt), cell.flags?.map(flagAppearance), heading, icons,
   ];
 }
 
@@ -514,7 +519,7 @@ function motionOf(frame: TableFrame): TableMotion {
   if (frame.exactPlayback && (!shape.rankMarkersOn || !frame.before)) return STILL_MOTION;
   let mm = modelMotions.get(shape.model);
   if (!mm || mm.continuity !== frame.continuity) {
-    mm = transition(shape, frame);
+    mm = frame.exactPlayback && frame.before ? recordedTransition(shape, frame, frame.before) : transition(shape, frame);
     modelMotions.set(shape.model, mm);
   } else if (mm.sortSig !== shape.sortSig) {
     mm = { continuity: frame.continuity, sortSig: shape.sortSig, markers: new Map(), expiries: [], offsets: EMPTY_OFFSETS, glideEnd: -Infinity };
@@ -531,6 +536,21 @@ function motionOf(frame: TableFrame): TableMotion {
     : NO_GLIDE;
   const motion: TableMotion = { markers: mm.markers, expiries: mm.expiries, glide, glideEnd: mm.glideEnd };
   shapeMotions.set(shape, { model: mm, offsets: mm.offsets, motion });
+  return motion;
+}
+
+const recordedTransitions = new WeakMap<object, { readonly hour: number; readonly sortSig: string; readonly order: readonly string[]; readonly motion: ModelMotion }>();
+
+function recordedTransition(shape: TableShape, frame: TableFrame, before: object): ModelMotion {
+  const held = recordedTransitions.get(before);
+  if (!held || held.hour !== shape.model.hour || held.motion.continuity !== frame.continuity) {
+    const motion = transition(shape, frame);
+    recordedTransitions.set(before, { hour: shape.model.hour, sortSig: shape.sortSig, order: shape.orderKeys, motion });
+    return motion;
+  }
+  if (held.sortSig === shape.sortSig && sameFieldValue(held.order, shape.orderKeys)) return held.motion;
+  const motion: ModelMotion = { continuity: frame.continuity, sortSig: shape.sortSig, markers: new Map(), expiries: [], offsets: EMPTY_OFFSETS, glideEnd: -Infinity };
+  recordedTransitions.set(before, { hour: held.hour, sortSig: shape.sortSig, order: shape.orderKeys, motion });
   return motion;
 }
 
