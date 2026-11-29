@@ -161,6 +161,17 @@ interface Painting {
   readonly revisions: Revisions | undefined;
 }
 
+interface RecordedLayout<TBinding, TModel, TLayout> {
+  readonly binding: TBinding;
+  readonly seek: number;
+  readonly owner: string | undefined;
+  readonly hour: number;
+  readonly parts: ReturnType<typeof snapshotPictures>;
+  readonly projected: SceneProjection<TModel>;
+  readonly until: number;
+  layout?: { readonly fit: readonly unknown[]; readonly value: TLayout };
+}
+
 interface Held<TBinding extends LaneBinding, TModel, TLayout> {
   readonly widgetKey: object;
   canvas: OffscreenCanvas;
@@ -198,6 +209,7 @@ interface Held<TBinding extends LaneBinding, TModel, TLayout> {
   continuity: number;
   demandFields: Record<string, Field>;
   layout: TLayout | null;
+  readonly recordedLayouts: RecordedLayout<TBinding, TModel, TLayout>[];
   playbackReading: {
     drawn: LaneDrawn<TBinding, TModel, TLayout>;
     before: LaneDrawn<TBinding, TModel, TLayout> | null;
@@ -604,7 +616,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       kind: '', viewName: undefined, owner: undefined, inputs: undefined,
       parts: [], validFrom: Infinity, validUntil: -Infinity, drawFrom: Infinity, drawUntil: -Infinity, drawn: null, before: null, painting: null, changedAt: -Infinity, continuity: 0,
       demandFields: {},
-      layout: null, playbackReading: null, layoutKey: [], expiry: Infinity,
+      layout: null, recordedLayouts: [], playbackReading: null, layoutKey: [], expiry: Infinity,
       windowKey: '', phases: { serves: 0, projMs: 0, layoutMs: 0, paintMs: 0, fieldsMs: 0, auditMs: 0 }, phasesField: null,
       drawKey: [], content: '', hit: () => null, motion: false, artShown: null, artSeen: null, artUrls: null, artUrlsKey: '', speed: 0, motionOverride: false,
       structureKey: [], structureFields: {},
@@ -784,15 +796,39 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         if (hadEphemeral) keep.continuity++;
       }
       const readers = readersOf(keep);
+      const retainRecorded = !!family.playback?.prepare && input.binding.pin === null
+        && !!(input.sharedSurface || keep.workerCanvas) && !!playbackForm(binding, projection);
+      const findRecorded = (at: number, pictures: Scene['pictures'], visibleReaders: SceneReaders) => {
+        const windowKey = windowKeyOf(binding);
+        const index = keep.recordedLayouts.findIndex(entry => entry.seek === input.seek && entry.owner === input.owner
+          && entry.hour === at && entry.binding.kind === binding.kind && entry.binding.view === binding.view
+          && (entry.binding === binding || sameInputRevisions(entry.binding.revisions, binding.revisions))
+          && (!entry.projected.reads.window || windowKeyOf(entry.binding) === windowKey)
+          && samePictures(entry.parts, pictures) && entry.projected.reads.unchanged(visibleReaders));
+        if (index < 0) return undefined;
+        const [entry] = keep.recordedLayouts.splice(index, 1);
+        keep.recordedLayouts.unshift(entry!);
+        return entry;
+      };
+      const retain = (at: number, pictures: Scene['pictures'], projected: SceneProjection<TModel>, until: number) => {
+        const entry: RecordedLayout<TBinding, TModel, TLayout> = {
+          binding, seek: input.seek, owner: input.owner, hour: at, parts: snapshotPictures(pictures), projected, until,
+        };
+        keep.recordedLayouts.unshift(entry);
+        if (keep.recordedLayouts.length > 3) keep.recordedLayouts.pop();
+        return entry;
+      };
+      let recordedLayout = retainRecorded ? findRecorded(hour, input.pictures, readers) : undefined;
       let reuse = sameInputs(keep, binding, input, hour);
       if (reuse && (readersChanged || keep.projectedArtRevision !== keep.artRevision)) {
         reuse = keep.projected!.reads.unchanged(readers);
         keep.projectedArtRevision = keep.artRevision;
       }
       if (reuse && !samePictures(keep.parts, input.pictures, true)) keep.parts = snapshotPictures(input.pictures);
+      if (recordedLayout && recordedLayout.projected !== keep.projected) reuse = false;
       if (!reuse) {
         const base = sceneSources(binding, projection.validateTail);
-        const { projected, until } = projectAt(input, hour, binding, projection, base, readers, keep.tiles);
+        const { projected, until } = recordedLayout ?? projectAt(input, hour, binding, projection, base, readers, keep.tiles);
         if (keep.kind !== binding.kind || keep.viewName !== binding.view || keep.owner !== input.owner) {
           resetMirror(keep);
         }
@@ -816,6 +852,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         keep.continuity++;
       }
       const projected = keep.projected!;
+      if (retainRecorded && !recordedLayout) recordedLayout = retain(hour, input.pictures, projected, keep.validUntil);
       const model = projected.model;
       const tProj = timed ? performance.now() : 0;
       if (hour < keep.drawFrom || hour >= keep.drawUntil) {
@@ -852,17 +889,20 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         return { ...EMPTY, mode: 'refused', reason: status.refused, ...nextChangeAt };
       }
 
-      const layoutKey = [model, drawn, surface.width, surface.height, ...viewKey(binding, ['theme', ...family.view])];
+      const viewFit = [surface.width, surface.height, ...(recordedLayout && !binding.revisions ? [binding] : viewKey(binding, ['theme', ...family.view]))];
+      const layoutKey = [model, drawn, ...viewFit];
       const playbackLayout = keep.playbackReading?.drawn.layout ?? null;
       if (layoutTracksPlayback) layoutKey.push(layoutSpeed > 0, surface.dpr, playbackLayout);
       if (!keep.layout || !sameKey(keep.layoutKey, layoutKey)) {
         const previous = continuity === 'continues' ? keep.drawn : null;
-        keep.layout = family.layout(model, binding, surface, theme, keep.ctx, drawn, {
+        const saved = recordedLayout?.layout;
+        keep.layout = saved && sameKey(saved.fit, viewFit) ? saved.value : family.layout(model, binding, surface, theme, keep.ctx, drawn, {
           previous, ...(layoutTracksPlayback ? { previousLayout: playbackLayout ?? keep.layout } : {}), now: effectiveNow, speed: layoutSpeed,
         });
         keep.layoutKey = layoutKey;
       }
       const layout = keep.layout;
+      if (recordedLayout) recordedLayout.layout = { fit: viewFit, value: layout };
       const tLayout = timed ? performance.now() : 0;
       let readNow: BoundedReadView | null = null;
       const slotDirty = canvasSwitched || (shared ? (shared.dirty || !keep.sharedPainted) : Boolean(input.workerCanvas?.dirty));
@@ -1034,12 +1074,21 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       if (form && animation && !playbackOwnsPixels) {
         const sampleEveryHour = animation.layoutAtReadingHour || animation.sampleEveryHour?.(form);
         const base = sceneSources(binding, projection.validateTail);
-        const tiles = new SceneTiles();
+        const tiles = retainRecorded ? keep.tiles : new SceneTiles();
         type VisualLayout = { basis: TLayout | null; layout: TLayout };
-        type Visual = { parts: ReturnType<typeof snapshotPictures>; dates: readonly number[]; start: number; from: number; until: number; model: TModel; projected: typeof frame.projected; layouts?: Map<number, VisualLayout> };
+        type Visual = { parts: ReturnType<typeof snapshotPictures>; dates: readonly number[]; start: number; from: number; until: number; model: TModel; projected: typeof frame.projected; layouts?: Map<number, VisualLayout>; recorded?: RecordedLayout<TBinding, TModel, TLayout> };
         const cache: Visual[] = [];
         let artRevision = keep.artRevision;
         const layoutOf = (visual: Visual, hour: number, basis: TLayout | null) => {
+          if (visual.recorded) {
+            const saved = visual.recorded.layout;
+            if (saved && sameKey(saved.fit, viewFit)) return saved.value;
+            const value = family.layout(visual.model, binding, surface, theme, keep.ctx, hour, {
+              previous: null, now: effectiveNow, speed: 0,
+            });
+            visual.recorded.layout = { fit: viewFit, value };
+            return value;
+          }
           const layouts = visual.layouts ??= new Map();
           const cached = layouts.get(hour);
           if (cached && (cached.basis === basis || cached.layout === basis)) return cached.layout;
@@ -1052,6 +1101,24 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         };
         const modelAt = (sample: PlaybackPicture): Visual | null => {
           if (invalidPlayback.has(binding)) return null;
+          if (retainRecorded) {
+            try {
+              const currentReaders = readersOf(keep);
+              let recorded = findRecorded(sample.hour, sample.pictures, currentReaders);
+              if (!recorded) {
+                const { projected, until } = projectAt({ ...input, pictures: sample.pictures }, sample.hour, binding, projection, base, currentReaders, tiles);
+                if (!animation.supports(projected.model, form)) {
+                  reportInvalidPlayback(binding, form);
+                  return null;
+                }
+                recorded = retain(sample.hour, sample.pictures, projected, until);
+              }
+              return { parts: recorded.parts, dates: [], start: sample.from, from: sample.hour, until: recorded.until,
+                model: recorded.projected.model, projected: recorded.projected.view, recorded };
+            } catch {
+              return null;
+            }
+          }
           if (artRevision !== keep.artRevision) {
             cache.length = 0;
             artRevision = keep.artRevision;
@@ -1146,6 +1213,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           const before = sameReading && !unavailable ? prior.before : continuing ? prior.drawn : null;
           const changedAt = sameReading ? prior.changedAt : now;
           const recorded = { ...frame, hour: begin, model: exact.model, layout: recordedLayout, projected: exact.projected, inspect,
+            ...(retainRecorded ? { speed } : {}),
             ...(layoutTracksPlayback ? { before, changedAt, now, speed } : {}),
           };
           const successor = to && !animation.unavailable(to.model) ? to : null;

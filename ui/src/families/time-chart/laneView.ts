@@ -8,7 +8,7 @@ import { deriveTimeChartTooltip, hitTestTimeChart, parseChartInspect } from './h
 import { hoverTimeChartLayout, layoutTimeChart, type TimeChartLayout } from './layout.ts';
 import type { TimeChartModel } from './model.ts';
 import { clearTimeChartBackdrop, collectVisibleChartArt, drawTimeChart, fitTimeChartLegend } from './painter.ts';
-import { playbackLineFrame, prepareLinePlayback, sameTimeChartHit, type LinePlayback } from './playback.ts';
+import { playbackLineFrame, prepareLinePlayback, recordedLineGeometry, sameTimeChartHit, type LinePlayback } from './playback.ts';
 import { rowMonthInspectKey } from './rows.ts';
 import type { LegendFit, TimeAxisTick } from '../../draw/kit.ts';
 import { timeChartCacheState } from './cacheControl.ts';
@@ -223,8 +223,13 @@ export const timeChartLane: LaneFamily<TimeChartBinding, TimeChartModel, ChartLa
       ctx.clearRect(0, 0, frame.surface.width, frame.surface.height);
       return false;
     }
-    drawTimeChart(ctx, frame.layout.model, shown, frame.theme, frame.inspect, frame.surface.dpr > 0 ? frame.surface.dpr : 1, frame.layout.legend, frame.art,
-      { cacheBackdrop: true, playback: frame.moving });
+    const { model, base } = frame.layout;
+    const dpr = frame.surface.dpr > 0 ? frame.surface.dpr : 1;
+    const recordedGeometry = !frame.moving && frame.exactPlayback && frame.speed > 0 && base
+      ? recordedLineGeometry(model, base, dpr)
+      : undefined;
+    drawTimeChart(ctx, model, shown, frame.theme, frame.inspect, dpr, frame.layout.legend, frame.art,
+      { cacheBackdrop: true, playback: frame.moving, recordedGeometry });
     return false;
   },
   hit(frame, point) {

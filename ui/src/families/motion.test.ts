@@ -382,7 +382,7 @@ registerFamilyProjection({ ...testProjection, kind: TWO_SIDED_KIND, singleValueB
 
 type TestBitmap = Bitmapped & { close(): void };
 
-async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void>, budget = Infinity, table = false) {
+async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void>, budget = Infinity, table = false, chart = timeChartLane) {
   const prior = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
   Object.defineProperty(globalThis, 'OffscreenCanvas', {
     value: class {
@@ -404,14 +404,14 @@ async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void
     },
     configurable: true,
   });
-  try { await run(fixture(budget, table)); }
+  try { await run(fixture(budget, table, chart)); }
   finally {
     if (prior) Object.defineProperty(globalThis, 'OffscreenCanvas', prior);
     else Reflect.deleteProperty(globalThis, 'OffscreenCanvas');
   }
 }
 
-function fixture(budget: number, table: boolean) {
+function fixture(budget: number, table: boolean, chart = timeChartLane) {
   const later: (() => void)[] = [];
   const presented: Presented<TestBitmap>[] = [];
   const served: Parameters<NonNullable<LaneHost<TestBitmap>['served']>>[0][] = [];
@@ -431,6 +431,7 @@ function fixture(budget: number, table: boolean) {
   const view = table ? createLaneView(tableLane, widget => lane.touch(widget))
     : createLaneView(barsLane, widget => lane.touch(widget), { fetchBitmap: () => artwork });
   const meters = createLaneView(meterLane, widget => lane.touch(widget));
+  const charts = createLaneView(chart, widget => lane.touch(widget), { fetchBitmap: () => artwork });
   const workerView = {
     ...view,
     paint(...args: Parameters<typeof view.paint>) {
@@ -450,7 +451,7 @@ function fixture(budget: number, table: boolean) {
   };
   const lane = new Lane<TestBitmap>({
     lane: 0, lanes: 1,
-    views: kind => kind === 'bars' || kind === 'table' ? workerView : kind === 'meters' ? meters : { paint: input => {
+    views: kind => kind === 'bars' || kind === 'table' ? workerView : kind === 'meters' ? meters : kind === 'time-chart' ? charts : { paint: input => {
       now += siblingCost;
       painted.push(input.widget);
       return { surfaces: [], fields: {}, motion: false };
@@ -514,6 +515,16 @@ function fixture(budget: number, table: boolean) {
     } satisfies FamilyMeterBinding);
     lane.bind(1, { generation: 2, owner: 'meters', offset: 0, pin: null, surfaces: [{ width: 480, height: 240, dpr: 1 }] });
   };
+  const bindLine = (kind: string, generation: number) => {
+    lane.bind(1, { generation, owner: 'track', offset: 0, pin: null, surfaces: [{ width: 480, height: 240, dpr: 2 }] }, {
+      family: 'time-chart', kind, view: 'main', options: {}, sources: { s: 1 }, extent: [0, 30_000],
+      scrollTop: 0, width: 480, height: 240, theme: TEST_THEME, revisions: { options: 1, sources: 1 },
+    } satisfies TimeChartBinding);
+  };
+  const mountLine = (kind: string) => {
+    lane.mount(1, [1], 'time-chart', {});
+    bindLine(kind, 2);
+  };
   const record = (hour: number, value?: Sample, seek = 1) => lane.receive('panels', datedPanel(1, hour, value, seek, 9));
   let serial = 0;
   const drain = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
@@ -544,7 +555,7 @@ function fixture(budget: number, table: boolean) {
   };
   const barWidth = () => Number(bar().args[2]);
   return {
-    lane, canvas, record, request, clock, tick, operations, bar, barWidth, presented, served, hits, hoverUpdates, released, bind, bindTable, mount, mountMeter, sampled, painted, drain, spendOnFactSelection,
+    lane, canvas, record, request, clock, tick, operations, bar, barWidth, presented, served, hits, hoverUpdates, released, bind, bindTable, mount, mountMeter, mountLine, bindLine, sampled, painted, drain, spendOnFactSelection,
     selectionCost: (value: number) => { selectionCost = value; selections = 0; },
     selections: () => selections,
     finishArtwork: () => settleArtwork({ width: 20, height: 13, close() {} } as ImageBitmap),
@@ -4018,6 +4029,114 @@ describe('bounded line playback', () => {
     assert.deepEqual(labels(base), ['Earlier']);
     const moving = playbackLineFrame(first, next, base, .75)!;
     assert.deepEqual(labels({ ...base, ...moving.layout, rawAxisTicks: base.rawAxisTicks }, moving), ['Later']);
+  });
+
+  it('withholds tomorrow’s tick throughout the first hour of a branch', () => {
+    const tomorrow = engineHour({ year: 1936, month: 1, day: 2, hour: 1 })!;
+    const hour = tomorrow - 1;
+    const readings = [{ firstHour: hour, lastHour: hour, value: 30 }, { firstHour: tomorrow, lastHour: tomorrow, value: 80 }];
+    const model = (at: number) => ({ ...motionChart(at, [motionLine(readings, at - hour + 1)]), extent: [hour, tomorrow] as const });
+    const first = model(hour);
+    const next = model(tomorrow);
+    const base = layout(first);
+    assert.deepEqual(base.xDomain, [hour, tomorrow]);
+    assert.ok(base.rawAxisTicks.some(tick => tick.hour === tomorrow));
+    for (const fraction of [.01, .25, .5, .75, .99]) {
+      const moving = playbackLineFrame(first, next, base, fraction);
+      assert.ok(moving);
+      assert.ok(moving.layout.rawAxisTicks.every(tick => tick.hour <= hour), `fraction ${fraction}`);
+    }
+    assert.ok(layout(next).rawAxisTicks.some(tick => tick.hour === tomorrow));
+  });
+
+  it('reuses the worker’s recorded layout and visible lines after a late successor and art settle', async () => {
+    const hour = 20_000;
+    const outside = hour - 1_000;
+    let reads = 0;
+    let vertices = 0;
+    let layouts = 0;
+    let artPaints = 0;
+    const raw = new Proxy(Array.from({ length: hour + 2 }, (_, i) => ({
+      firstHour: i, lastHour: i, value: 30 + i % 20,
+    })), {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key) && Number(key) < outside) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const kind = 'worker-bounded-line-hour-cache';
+    const flag = { art: readyArt('art://recorded-line-cache', { frame: defaultArtFrame(20, 13) }) };
+    registerFamilyProjection({
+      kind, family: 'time-chart', playback: () => true,
+      project(view) {
+        const panel = view.panel<{ readonly value: number }>('s');
+        const line = motionLine(raw, view.hour + 1);
+        return motionChart(view.hour, [{ ...line, headValue: panel?.value, endLabel: { ...line.endLabel!, flag } }], 720);
+      },
+    }, 'main');
+    const chart: typeof timeChartLane = {
+      ...timeChartLane,
+      layout(...args) {
+        const made = timeChartLane.layout(...args);
+        const base = made.base;
+        if (!base || made.model.hour !== hour) return made;
+        layouts++;
+        return { ...made, base: { ...base, toX(at: number) {
+          if (at < outside) vertices++;
+          return base.toX(at);
+        } } };
+      },
+      paint(ctx, frame) {
+        if (frame.art.resolve(flag.art).status === 'ready') artPaints++;
+        return timeChartLane.paint(ctx, frame);
+      },
+    };
+    await withLane(async f => {
+      f.mountLine(kind);
+      f.record(hour - 1, { value: raw[hour - 1]!.value });
+      f.clock(hour - 1, 1, 1, true);
+      await f.request(hour - 1, 1, 1, false, true);
+      f.tick(0);
+      await f.drain();
+      reads = 0;
+      f.record(hour, { value: raw[hour]!.value });
+      f.tick(1000);
+      await f.drain();
+      const scans = () => ({ layouts, reads, vertices });
+      const recorded = { layouts: 1, reads: outside, vertices: outside };
+      assert.deepEqual(scans(), recorded, 'exact recorded hour');
+
+      f.record(hour + 1, { value: raw[hour + 1]!.value });
+      f.tick(100);
+      assert.deepEqual(scans(), recorded, 'pending successor');
+      await f.drain();
+      f.tick(100);
+      assert.equal(f.served.at(-1)?.changed, 1, 'the prepared successor draws a fractional picture');
+      assert.deepEqual(scans(), recorded, 'first fractional paint');
+      await f.drain();
+
+      f.record(hour + 1, { value: raw[hour + 1]!.value, key: 'revised successor' });
+      f.tick(100);
+      await f.drain();
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 1, 'the replacement successor draws a fractional picture');
+      assert.deepEqual(scans(), recorded, 'revised successor');
+
+      f.finishArtwork();
+      await f.drain();
+      f.tick(100);
+      await f.drain();
+      f.tick(100);
+      assert.ok(artPaints > 0);
+      assert.equal(f.served.at(-1)?.changed, 1, 'the art revision still draws the fractional picture');
+      assert.deepEqual(scans(), recorded, 'art revision');
+
+      f.bindLine(kind, 3);
+      await f.request(hour, 1, 1, true, true);
+      f.tick(100);
+      await f.drain();
+      assert.deepEqual(scans(), recorded, 'replacement renderer');
+    }, Infinity, false, chart);
   });
 
   it('starts a displaced end-label leader at the moving recorded dot', () => {

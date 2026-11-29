@@ -97,29 +97,39 @@ interface VisiblePath {
   readonly last: boolean;
 }
 
-function visiblePaths(paths: readonly (readonly Sample[])[], layout: TimeChartLayout, from: number, to: number, dashed: boolean): VisiblePath[] {
+type EmitVertex = (hour: number, y: number, startsPath: boolean) => void;
+
+function visiblePaths(paths: readonly (readonly Sample[])[], layout: TimeChartLayout, from: number, to: number, dashed: boolean,
+  emit?: EmitVertex,
+): VisiblePath[] {
   const low = firstIndex(paths.length, i => paths[i]!.at(-1)![0] < from);
   const high = firstIndex(paths.length, i => paths[i]![0]![0] <= to);
   const visible: VisiblePath[] = [];
   const scale = layout.plotWidth / (layout.xDomain[1] - layout.xDomain[0]);
-  for (let i = low; i < high; i++) {
+  for (let i = emit ? 0 : low; i < (emit ? paths.length : high); i++) {
     const path = paths[i]!;
-    const start = Math.max(0, firstIndex(path.length, j => path[j]![0] < from) - 1);
-    const stop = Math.min(path.length, firstIndex(path.length, j => path[j]![0] <= to) + 1);
+    const inWindow = i >= low && i < high;
+    const start = inWindow ? Math.max(0, firstIndex(path.length, j => path[j]![0] < from) - 1) : 0;
+    const stop = inWindow ? Math.min(path.length, firstIndex(path.length, j => path[j]![0] <= to) + 1) : 0;
     let horizontal = 0;
     let distance = 0;
     const addLength = (hours: number, dy: number) => {
       if (dy === 0) horizontal += hours;
       else distance += Math.hypot(hours * scale, dy);
     };
-    if (dashed) {
-      for (let j = 1; j <= start; j++) {
-        const [h0, v0] = path[j - 1]!;
-        const [h1, v1] = path[j]!;
-        addLength(h1 - h0, layout.toY(v1) - layout.toY(v0));
-      }
+    const points: Sample[] = [];
+    let lastHour = 0;
+    let lastY = 0;
+    for (let j = emit || dashed ? 0 : start; j < (emit ? path.length : stop); j++) {
+      const [hour, value] = path[j]!;
+      const y = layout.toY(value);
+      emit?.(hour, y, j === 0);
+      if (dashed && j > 0 && j <= start) addLength(hour - lastHour, y - lastY);
+      if (j >= start && j < stop) points.push([hour, y]);
+      lastHour = hour;
+      lastY = y;
     }
-    const points = path.slice(start, stop).map(([hour, value]) => [hour, layout.toY(value)] as const);
+    if (!inWindow) continue;
     const head = points[0]!;
     const tail = points.at(-1)!;
     if (head[0] < from) {
@@ -135,6 +145,41 @@ function visiblePaths(paths: readonly (readonly Sample[])[], layout: TimeChartLa
     visible.push({ points, horizontal, distance, last: i === paths.length - 1 && stop === path.length && tail[0] <= to });
   }
   return visible;
+}
+
+export interface RecordedLineGeometry {
+  readonly from: number;
+  readonly to: number;
+  readonly lines: Map<TimeChartSeriesModel, LinePlaybackPath>;
+}
+
+const recordedGeometry = new WeakMap<TimeChartLayout, RecordedLineGeometry>();
+
+export function recordedLineGeometry(model: TimeChartModel, layout: TimeChartLayout, dpr: number): RecordedLineGeometry | undefined {
+  const span = layout.xDomain[1] - layout.xDomain[0];
+  if (span > layout.plotWidth * dpr || model.mode !== 'lines' || !model.series.some(series => series.bounded)
+    || model.series.some(series => series.area || series.points?.length)) return undefined;
+  let geometry = recordedGeometry.get(layout);
+  if (!geometry) {
+    const width = model.series.reduce((widest, series) => Math.max(widest, series.width ?? 1.75), 1.75);
+    const padding = (width / 2 + 2) * (span + 1) / layout.plotWidth;
+    geometry = { from: layout.xDomain[0] - padding, to: layout.xDomain[1] + 1 + padding, lines: new Map() };
+    recordedGeometry.set(layout, geometry);
+  }
+  return geometry;
+}
+
+export function retainLinePath(
+  geometry: RecordedLineGeometry, series: TimeChartSeriesModel, bounded: BoundedSeries,
+  layout: TimeChartLayout, hour: number, emit?: EmitVertex,
+): LinePlaybackPath {
+  const { paths, end } = boundedLine(series, bounded, hour);
+  const line = {
+    paths: visiblePaths(paths, layout, geometry.from, geometry.to, !!series.dash?.length || series.role === 'ceiling', emit),
+    end, tipY: null,
+  };
+  geometry.lines.set(series, line);
+  return line;
 }
 
 interface LinePlaybackPair {
@@ -182,6 +227,8 @@ export function prepareLinePlayback(
   const nextStop = Math.max(nextStart + 1, nextEnd);
   const span = Math.max(layout.xDomain[1] - layout.xDomain[0], nextStop - nextStart);
   if (span > layout.plotWidth * dpr) return null;
+  const geometry = recordedLineGeometry(first, layout, dpr);
+  if (!geometry || nextStart < layout.xDomain[0] || nextStop > layout.xDomain[1] + 1) return null;
   let successors = pairs.get(layout);
   if (!successors) pairs.set(layout, successors = new WeakMap());
   const cached = successors.get(next);
@@ -195,10 +242,6 @@ export function prepareLinePlayback(
     && first.series.every((series, i) =>
       !series.area && !series.points?.length && sameSeries(series, next.series[i]!))) {
     const gap = spanOverlapping(first.gaps, first.hour, next.hour) ?? spanOverlapping(next.gaps, first.hour, next.hour);
-    const width = first.series.reduce((widest, series) => Math.max(widest, series.width ?? 1.75), 1.75);
-    const margin = (width / 2 + 2) * span / layout.plotWidth;
-    const from = Math.min(layout.xDomain[0], nextStart) - margin;
-    const to = Math.max(layout.xDomain[1], nextStop) + margin;
     pair = {
       base: layout,
       span,
@@ -207,12 +250,11 @@ export function prepareLinePlayback(
       lines: first.series.map((series, i) => {
         if (!series.bounded) return null;
         const successor = next.series[i]!;
-        const { paths, end } = boundedLine(series, series.bounded, first.hour);
-        const visible = visiblePaths(paths, layout, from, to, !!series.dash?.length || series.role === 'ceiling');
+        const visible = geometry.lines.get(series) ?? retainLinePath(geometry, series, series.bounded, layout, first.hour);
         const value = !gap && sameIdentities(series, successor, first.hour)
           ? appendedLineValue(series, successor, first.hour) : null;
         return {
-          paths: visible, end,
+          ...visible,
           tipY: value === null || (layout.logShown && !series.step && value <= 0) ? null : layout.toY(value),
         };
       }),
@@ -276,7 +318,7 @@ export function playbackLineFrame(
   const layout: TimeChartLayout = {
     ...base, xDomain: [start, stop], toX, fromX, playheadX, recordedHour: first.hour,
     selectedX: selected != null && selected >= start && selected <= stop ? toX(selected) : null,
-    rawAxisTicks: visibleTicks(pair, start, stop),
+    rawAxisTicks: visibleTicks(pair, start, Math.min(stop, first.hour)),
     markers: visibleMarkers(base, start, stop, toX),
     gaps: visibleItems(base.gaps, gap => gap.gap.lastHour < start, gap => gap.gap.firstHour <= Math.min(stop, first.hour)),
   };
