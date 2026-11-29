@@ -227,8 +227,9 @@ group = "windows"
 tier = "check"
 toolchain = "node"
 ci-only = true
-inputs = ["ui/**", "tools/**/*.ts", "tools/**/*.mjs", "tools/**/*.js", "crates/**/*.json", "crates/**/*.golden"]
-command = ["{node}", "tools/test-ui.mjs", "--group", "browser"]
+inputs = ["ui/**", "tools/**/*.ts", "tools/**/*.mjs", "tools/**/*.js", "tools/ci-weights.json", "crates/**/*.json", "crates/**/*.golden"]
+command = ["{node}", "tools/test-ui.mjs", "--group", "browser", "--shard", "{shard}"]
+shards = 4
 
 [[job]]
 name = "rust-clippy"

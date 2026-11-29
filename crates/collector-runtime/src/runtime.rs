@@ -2977,6 +2977,9 @@ fn decode_status_from(shared: Option<&Shared>) -> impl serde::Serialize + '_ {
     let base = status!({
         "worker_panic": collector_workers::worker_panic::first(),
         "hook_timing": collector_timing::hook_timing::status(),
+        "decision_hook_calls": collector_observers::script_event_observer::decision_hook_calls(),
+        "decision_politics_hook_calls": collector_politics::politics_changes::decision_hook_calls(),
+        "world_input_hook_calls": collector_observers::world_input_changes::hook_calls(),
         "capture": collector_capture::capture_point::status(),
         "equipment_destruction": collector_equipment_destruction::equipment_destruction::status(),
         "sample_boundary": sampling::SAMPLE_BOUNDARY.name(),
