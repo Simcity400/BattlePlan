@@ -6,6 +6,7 @@ import { breakdownView, type BreakdownViewMode } from './options.ts';
 export interface BreakdownViewOptions {
   readonly view: BreakdownViewMode;
   readonly namesInRing: boolean;
+  readonly country?: string;
 }
 
 export interface BreakdownWidgetSpec<TOptions> {
@@ -32,7 +33,15 @@ const drawn = new WeakMap<object, BreakdownProjection<never>>();
 function drawnAs<TOptions>(projection: BreakdownProjection<TOptions & BreakdownViewOptions>): BreakdownProjection<TOptions & BreakdownViewOptions> {
   const held = drawn.get(projection) as BreakdownProjection<TOptions & BreakdownViewOptions> | undefined;
   if (held) return held;
-  const made: BreakdownProjection<TOptions & BreakdownViewOptions> = { ...projection, project: (readView, options) => ({ ...projection.project(readView, options), view: options.view }) };
+  const made: BreakdownProjection<TOptions & BreakdownViewOptions> = {
+    ...projection,
+    project(readView, options) {
+      const model = projection.project(readView, options);
+      const subject = options.country;
+      const holder = subject === undefined ? undefined : readView.who('country', subject).countryHolderKey ?? null;
+      return { ...model, view: options.view, holder };
+    },
+  };
   drawn.set(projection, made as BreakdownProjection<never>);
   return made;
 }
@@ -42,6 +51,9 @@ export function breakdownDeclaration<TOptions>(spec: BreakdownWidgetSpec<TOption
     ...spec,
     projection: drawnAs(spec.projection),
     family: 'breakdown',
-    projectionOptions: ctx => ({ ...spec.projectionOptions(ctx), view: breakdownView(ctx.options), namesInRing: ctx.options.namesInRing !== false }),
+    projectionOptions: ctx => ({
+      ...spec.projectionOptions(ctx), view: breakdownView(ctx.options), namesInRing: ctx.options.namesInRing !== false,
+      ...(ctx.countrySubject ? { country: ctx.countrySubject } : {}),
+    }),
   };
 }

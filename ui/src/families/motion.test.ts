@@ -33,6 +33,11 @@ import { timelineLane, type FamilyTimelineBinding } from './timeline/laneView.ts
 import type { TimelineModel } from './timeline/model.ts';
 import type { CountryGroupReply, IdeaHistoryReply, LeaderCareerReply, LeaderRole, ResearchHistoryReply, ResearchSlotsReply, SpecialProjectsReply, WarTimelineReply } from '../generated/dashboard.ts';
 import { datedIdentity } from './identity/dated.fixture.ts';
+import { BREAKDOWN_FAMILY_VIEWS } from '../widgets/manifest/breakdown.ts';
+import { breakdownLane, type FamilyBreakdownBinding } from './breakdown/laneView.ts';
+import { PATH, type BreakdownModel, type BreakdownPart } from './breakdown/model.ts';
+import type { BreakdownViewMode } from './breakdown/options.ts';
+import type { Breakdown as WireBreakdown, BreakdownPart as WireBreakdownPart } from '../generated/dashboard.ts';
 
 const TEST_THEME: FamilyTheme = {
   surface: '#11161d',
@@ -2740,4 +2745,207 @@ describe('registered timeline playback', () => {
       }
     });
   }
+});
+
+
+function breakdownPart(key: string, value: number, ordinal: number): BreakdownPart {
+  return { key, name: key, ordinal, value, text: String(value), share: value / 100 };
+}
+
+function breakdownReading(hour: number, lead: number): BreakdownModel {
+  return {
+    hour, rootLabel: 'Used', total: { known: true, value: 100, text: '100', unit: 'IC', verb: 'Used' },
+    parts: [breakdownPart('Alpha', lead, 0), breakdownPart('Beta', 100 - lead, 1)],
+  };
+}
+
+function breakdownPanel(hour: number, lead: number, countries = false) {
+  const parts = breakdownReading(hour, lead).parts.map((part): WireBreakdownPart => ({
+    key: countries ? `slot:${part.ordinal + 1}` : part.key, name: part.name, ordinal: part.ordinal, nameMissing: null,
+    other: false, state: 'known', reason: null, amount: { numerator: part.text, denominator: '1' },
+    share: part.share!, parentShare: part.share!, art: null, count: null, last: null, children: [],
+  }));
+  const breakdown: WireBreakdown = {
+    parts, total: { amount: { numerator: '100', denominator: '1' }, state: 'known', reason: null }, unrecordedHours: 0,
+  };
+  return {
+    from: 90, hour, through: hour, breakdown, warnings: [], landSource: 'destruction', direction: 'taken',
+    gained: null, gainedReason: null, lostAtCap: null, lostAtCapReason: null,
+  };
+}
+
+const breakdownIdentity = {
+  resolve(_kind: string, key: string, hour: number) {
+    return {
+      kind: 'country' as const, key, countryHolderKey: `holder:${key}`, holder: { status: 'ready' as const, value: key },
+      name: { status: 'absent' as const, reason: 'Fixture uses the recorded name' },
+      validInterval: [hour, hour] as const, nextChangeAt: Infinity,
+    };
+  },
+};
+
+function breakdownBinding(view: BreakdownViewMode): FamilyBreakdownBinding {
+  return {
+    family: 'breakdown', kind: 'fixture', view: 'main', options: { view, namesInRing: true },
+    sources: {}, width: 481, height: 235, scrollTop: 0, expanded: {}, theme: TEST_THEME,
+  };
+}
+
+function breakdownFrame(binding: FamilyBreakdownBinding, first: BreakdownModel, next: BreakdownModel) {
+  const surface = { width: binding.width, height: binding.height, dpr: 1 };
+  const measure = makeRecordingCanvas().canvas.getContext('2d')!;
+  const layout = (model: BreakdownModel) => breakdownLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 });
+  const recorded = {
+    binding, theme: TEST_THEME, model: first, layout: layout(first), hour: first.hour,
+  } as Parameters<NonNullable<typeof breakdownLane.playback>['frame']>[0];
+  const nextLayout = layout(next);
+  return {
+    recorded, next: nextLayout.layout,
+    at: (fraction: number) => breakdownLane.playback!.frame(recorded, next, fraction, () => nextLayout, true),
+  };
+}
+
+describe('Breakdown playback', () => {
+  for (const entry of BREAKDOWN_FAMILY_VIEWS) {
+    const view = normalizeView(entry.view);
+    it(`${entry.kind}/${view} moves its recorded shapes`, async () => {
+      const { projection } = await entry.loadSpec();
+      registerFamilyProjection(projection, view);
+      const mode = view === 'ring' || view === 'mosaic' ? view : 'parts';
+      const binding = { ...breakdownBinding(mode), kind: entry.kind, view };
+      const lane = createLaneView(breakdownLane, () => {});
+      assert.equal(lane.playbackEligible?.(1, binding), true);
+      assert.equal(lane.playbackEligible?.(1, { ...binding, reducedMotion: true }), false);
+      const model = (hour: number, value: number): BreakdownModel => projection.project(createBoundedReadView({
+        hour, identity: breakdownIdentity,
+        panels: new Map([['main', breakdownPanel(hour, value, entry.kind.startsWith('territory'))]]),
+      }), { ...binding.options, digits: 2, rule: 'owned', measure: 'states', nothing: 'spending', notRecorded: 'Missing' });
+      const first = model(100, 80);
+      const next = model(101, 70);
+      const moving = breakdownFrame(binding, first, next).at(.5);
+      assert.ok(moving);
+      assert.equal(moving.model, first);
+      const tooltip = breakdownLane.tooltip(moving, `row:${first.parts[0]!.key}`, false);
+      assert.match(tooltip?.payload?.items?.[0]?.value ?? '', /^80\b/);
+    });
+  }
+
+  it('interpolates visible segment bounds and keeps recorded labels, readouts and hit values on a seek', () => {
+    const base = breakdownReading(100, 80);
+    const subdivided = (model: BreakdownModel, share: number): BreakdownModel => {
+      const [first, second] = model.parts;
+      return { ...model, parts: [{ ...first!, children: [
+        { ...breakdownPart(`Alpha${PATH}one`, first!.value! * share, 0), name: 'One', parentShare: share },
+        { ...breakdownPart(`Alpha${PATH}two`, first!.value! * (1 - share), 1), name: 'Two', parentShare: 1 - share },
+      ] }, second!] };
+    };
+    const binding = { ...breakdownBinding('parts'), expanded: { Alpha: false } };
+    const frame = breakdownFrame(binding, subdivided(base, .65), subdivided(breakdownReading(101, 70), .55));
+    const first = frame.recorded.layout.layout;
+    assert.equal(first.view, 'parts');
+    assert.equal(frame.next.view, 'parts');
+    const mid = frame.at(.5);
+    assert.ok(mid);
+    const layout = mid.layout.layout;
+    assert.equal(layout.view, 'parts');
+    const painted = layout.paintedRows?.get(0)!;
+    const left = first.rows[0]!.segments[1]!;
+    const right = frame.next.rows[0]!.segments[1]!;
+    assert.equal(painted.segments[1]!.x, (left.x + right.x) / 2);
+    assert.equal(painted.segments[1]!.labelX, left.x);
+    assert.equal(painted.part.text, '80');
+    assert.equal(breakdownLane.hit(mid, [painted.segments[1]!.x + 2, first.bodyTop + 5]), `row:Alpha${PATH}two`);
+    frame.at(.75);
+    assert.deepEqual(frame.at(.5), mid);
+    assert.ok(left.inlineLabel, 'the second segment has a recorded label');
+    const widerFirstSegment = breakdownFrame(binding, subdivided(base, .65), subdivided(breakdownReading(101, 70), .9)).at(.5);
+    assert.ok(widerFirstSegment);
+    const wider = widerFirstSegment.layout.layout;
+    assert.equal(wider.view, 'parts');
+    assert.ok(!wider.paintedRows?.has(0), 'a segment cannot move past the recorded label of another segment');
+  });
+
+  it('holds a mosaic tile and ring slice when the recorded label would cross a moving boundary', () => {
+    const first = breakdownReading(100, 70);
+    const larger = breakdownReading(101, 120);
+    const next = {
+      ...larger, total: { ...larger.total, value: 150, text: '150' },
+      parts: [{ ...larger.parts[0]!, share: .8 }, { ...first.parts[1]!, share: .2 }],
+    };
+    const mosaic = breakdownFrame(breakdownBinding('mosaic'), first, next);
+    const cold = mosaic.recorded.layout.layout;
+    assert.equal(cold.view, 'mosaic');
+    assert.equal(mosaic.next.view, 'mosaic');
+    assert.deepEqual(cold.packing, mosaic.next.packing);
+    assert.equal(mosaic.at(.5), null);
+    const ring = breakdownFrame(breakdownBinding('ring'), breakdownReading(100, 80), breakdownReading(101, 96));
+    assert.equal(ring.at(.5), null);
+  });
+
+  it('holds a Parts fill when a signed reading crosses zero', () => {
+    const reading = (hour: number, second: number) => {
+      const model = breakdownReading(hour, 100);
+      return { ...model, parts: [model.parts[0]!, { ...breakdownPart('Beta', second, 1), share: null }] };
+    };
+    const binding = breakdownBinding('parts');
+    assert.equal(breakdownFrame(binding, reading(100, -13), reading(101, 2)).at(.5), false);
+    assert.equal(breakdownFrame(binding, reading(100, 2), reading(101, -13)).at(.5), false);
+  });
+
+  it('cuts on membership, order, parent, holder, period or mosaic packing changes', () => {
+    const first = breakdownReading(100, 80);
+    const next = breakdownReading(101, 70);
+    for (const changed of [
+      { ...next, parts: next.parts.slice(0, 1) },
+      { ...next, parts: [...next.parts].reverse() },
+      { ...next, parts: [{ ...next.parts[0]!, children: [next.parts[1]!] }] },
+      { ...next, parts: [{ ...next.parts[0]!, holder: null }, next.parts[1]!] },
+      { ...next, holder: 'different holder' },
+      { ...next, periodStart: 100 },
+    ]) {
+      assert.equal(breakdownFrame(breakdownBinding('parts'), first, changed).at(.5), null);
+    }
+    assert.equal(breakdownFrame(breakdownBinding('mosaic'), first, breakdownReading(101, 54)).at(.5), null);
+  });
+
+  it('holds geometry with missing dependencies and moves an expanded bar with an unread child', () => {
+    const lead = (model: BreakdownModel): BreakdownModel => {
+      const [first, second] = model.parts;
+      return { ...model, parts: [{ ...first!, children: [
+        { ...breakdownPart(`Alpha${PATH}unread`, 0, 0), value: null, notRecorded: true, text: '' },
+      ] }, second!] };
+    };
+    const first = lead(breakdownReading(100, 30));
+    const next = lead(breakdownReading(101, 40));
+    const binding = { ...breakdownBinding('parts'), width: 600, expanded: { Alpha: true } };
+    const moving = breakdownFrame(binding, first, next).at(.5);
+    assert.ok(moving);
+    const shown = moving.layout.layout;
+    assert.equal(shown.view, 'parts');
+    assert.ok(shown.paintedRows?.has(0));
+    assert.ok(!shown.paintedRows?.has(1), 'the unread child holds');
+    const collapsed = breakdownFrame({ ...binding, expanded: { Alpha: false } }, first, next).at(.5);
+    assert.equal(collapsed, false);
+    assert.equal(breakdownFrame(breakdownBinding('ring'), first, next).at(.5), null);
+    const partial = { ...next, parts: [{ ...next.parts[0]!, partial: true }, next.parts[1]!] };
+    assert.equal(breakdownFrame(binding, first, partial).at(.5), null, 'a partial root can affect the scale of every bar');
+  });
+
+  it('holds equipment losses before the newly unread lend-lease part arrives', async () => {
+    const entry = BREAKDOWN_FAMILY_VIEWS.find(view => view.kind === 'equipment-losses')!;
+    const { projection } = await entry.loadSpec();
+    const project = (hour: number, panel: ReturnType<typeof breakdownPanel>): BreakdownModel =>
+      projection.project(createBoundedReadView({ hour, panels: new Map([['main', panel]]) }), breakdownBinding('parts').options);
+    const valid = breakdownPanel(108, 80);
+    const expired = breakdownPanel(109, 70);
+    expired.breakdown.parts.push({
+      ...expired.breakdown.parts[0]!, key: 'lendLeaseSunk', name: 'Lend-lease sunk', state: 'notRecorded', amount: null,
+      share: null, parentShare: null, reason: 'A lend-lease exchange ended after its last read',
+    });
+    const first = project(108, valid);
+    const next = project(109, expired);
+    assert.equal(valid.through, 108);
+    assert.equal(breakdownFrame(breakdownBinding('parts'), first, next).at(.5), null);
+    assert.equal(next.parts.at(-1)?.missingReason, expired.breakdown.parts.at(-1)?.reason);
+  });
 });

@@ -10,6 +10,7 @@ import {
   type ResolvedBreakdownLevel,
 } from './model.ts';
 import { firstRowFrom, hitTestBreakdown, layoutBreakdown, type BreakdownLayout } from './layout.ts';
+import { moveBreakdown } from './motion.ts';
 import { drawBreakdown } from './painter.ts';
 import { deriveBreakdownAudit, deriveBreakdownMirror, deriveBreakdownNav } from './structure.ts';
 
@@ -18,6 +19,7 @@ export interface FamilyBreakdownBinding<TOptions extends BreakdownViewOptions = 
   readonly width: number;
   readonly height: number;
   readonly expanded: Readonly<Record<string, boolean>>;
+  readonly reducedMotion?: boolean;
 }
 
 interface BreakdownFrameLayout {
@@ -55,6 +57,17 @@ export const breakdownLane: LaneFamily<FamilyBreakdownBinding, BreakdownModel, B
   family: 'breakdown',
   boundary: () => Infinity,
   redraw: () => Infinity,
+  playback: {
+    layoutAtReadingHour: true,
+    enabled: binding => !binding.reducedMotion && !binding.motion,
+    supports: (_model, form) => form === true,
+    unavailable: model => model.emptyKind === 'unavailable',
+    frame(frame, next, fraction, nextLayout) {
+      if (frame.model === next) return false;
+      const layout = moveBreakdown(frame.model, next, frame.layout.layout, nextLayout().layout, fraction, frame.binding.scrollTop);
+      return layout && { ...frame, layout: { ...frame.layout, layout } };
+    },
+  },
   status: () => 'scene',
   view: ['expanded'],
   layout(model, binding, surface, theme, measure) {

@@ -14,6 +14,7 @@ const validate = validateBreakdownAtHour<EquipmentLossesReply>('equipment losses
 export const equipmentLossesProjection: BreakdownProjection<EquipmentLossesOptions> = {
   family: 'breakdown',
   kind: 'equipment-losses',
+  playback: () => true,
   project(readView: BoundedReadView, _options: EquipmentLossesOptions): BreakdownModel {
     const reply = readView.panel<EquipmentLossesReply>('main');
     return breakdownAtHourModel(Math.floor(readView.hour), reply, {
