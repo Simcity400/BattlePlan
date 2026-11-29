@@ -16,7 +16,7 @@ use replay_data::rows::*;
 use replay_frame::frame::{DecodedFrame, HourFrame, Rowset, Tables, discovering_projections, not_declared};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
     sync::{Arc, Mutex, PoisonError, atomic::AtomicBool},
 };
@@ -60,17 +60,25 @@ pub(super) struct Context {
     content: Result<Arc<PoliticsContent>, String>,
     catalogue: Option<Arc<Catalogue>>,
     names: Arc<Mutex<Names>>,
+    command_breakdown: bool,
+}
+
+impl Context {
+    pub(super) fn for_command_breakdown(mut self) -> Self {
+        self.command_breakdown = true;
+        self
+    }
 }
 
 #[derive(Default)]
 struct Names {
     catalogue: Option<Arc<Catalogue>>,
-    items: HashMap<(u32, u32, u32), (NamedItem, catalogue::OwnRefusals)>,
+    items: HashMap<(u32, u32, u32, bool), (NamedItem, catalogue::OwnRefusals)>,
 }
 
 pub(super) fn context(source: &Source, load: &LoadContext) -> io::Result<Context> {
     let Some(options) = load.content.as_ref() else {
-        return Ok(Context { content: Err(NO_CONTENT.into()), catalogue: None, names: Arc::new(Mutex::new(Names::default())) });
+        return Ok(Context { content: Err(NO_CONTENT.into()), catalogue: None, names: Arc::new(Mutex::new(Names::default())), command_breakdown: false });
     };
     let catalogue = catalogue::catalogue(source, options)?;
     let content = match dashboard_base::products::politics_content::politics_content(source, options) {
@@ -85,7 +93,7 @@ pub(super) fn context(source: &Source, load: &LoadContext) -> io::Result<Context
             *held = Names { catalogue: Some(Arc::clone(&catalogue)), items: HashMap::new() };
         }
     }
-    Ok(Context { content, catalogue: Some(catalogue), names })
+    Ok(Context { content, catalogue: Some(catalogue), names, command_breakdown: false })
 }
 
 pub(super) struct Asked<'a> {
@@ -95,25 +103,36 @@ pub(super) struct Asked<'a> {
 
 pub(super) fn name(query: &Query<'_>, asked: &[Asked<'_>], context: &Context, cancelled: &AtomicBool) -> io::Result<Vec<NamedItem>> {
     let mut out: Vec<Option<NamedItem>> = vec![None; asked.len()];
-    let mut wanted: BTreeMap<(u32, i32), Vec<usize>> = BTreeMap::new();
+    let mut wanted: BTreeMap<(u32, i32, bool), Vec<usize>> = BTreeMap::new();
+    let full_hours: HashSet<_> = if context.command_breakdown {
+        asked.iter().filter(|item| {
+            !matches!(item.row.cause, PowerCause::LeaderTrait | PowerCause::LeaderPromotion)
+                || item.row.target_country.is_some()
+                || item.row.object_kind == PowerObjectKind::Organisation
+        }).map(|item| (item.run, item.row.first_read)).collect()
+    } else {
+        HashSet::new()
+    };
     {
         let held = context.names.lock().unwrap_or_else(PoisonError::into_inner);
         for (at, item) in asked.iter().enumerate() {
-            match held.items.get(&(item.run, item.row.holder, item.row.ordinal)) {
+            let hour = item.row.first_read;
+            let tag_only = context.command_breakdown && !full_hours.contains(&(item.run, hour));
+            match held.items.get(&(item.run, item.row.holder, item.row.ordinal, tag_only)) {
                 Some((named, noted)) => {
                     catalogue::credit(noted);
                     out[at] = Some(named.clone());
                 }
-                None => wanted.entry((item.run, item.row.first_read)).or_default().push(at),
+                None => wanted.entry((item.run, hour, tag_only)).or_default().push(at),
             }
         }
     }
     let mut frames = at_hour::Frames::new(query)?;
-    for ((_, hour), items) in wanted {
+    for ((_, hour, tag_only), items) in wanted {
         dashboard_text::metadata::check_cancel(cancelled)?;
         let rows: Vec<&PowerItemRow> = items.iter().map(|&at| asked[at].row).collect();
         let whole_countries = rows.iter().any(|row| row.object_kind == PowerObjectKind::Organisation);
-        let light = readable(read_frame(&mut frames, hour, &rows, None))?;
+        let light = readable(read_frame(&mut frames, hour, &rows, None, tag_only))?;
         let mut named_here = Vec::with_capacity(items.len());
         let mut scripted_rows = Vec::new();
         for &at in &items {
@@ -126,7 +145,7 @@ pub(super) fn name(query: &Query<'_>, asked: &[Asked<'_>], context: &Context, ca
         }
         if !scripted_rows.is_empty() {
             let rows: Vec<&PowerItemRow> = scripted_rows.iter().map(|&at| asked[at].row).collect();
-            let event = readable(read_frame(&mut frames, hour, &rows, light.as_ref()))?;
+            let event = readable(read_frame(&mut frames, hour, &rows, light.as_ref(), false))?;
             let evaluate = |event: Option<&DecodedFrame>, world: Option<&DecodedFrame>| scripted_rows.iter().map(|&at| {
                 let (named, noted) = catalogue::capture(|| named_item(event, asked[at].row, context, world));
                 (at, named, noted)
@@ -143,7 +162,7 @@ pub(super) fn name(query: &Query<'_>, asked: &[Asked<'_>], context: &Context, ca
         let mut held = context.names.lock().unwrap_or_else(PoisonError::into_inner);
         for (at, named, noted) in named_here {
             let item = &asked[at];
-            held.items.insert((item.run, item.row.holder, item.row.ordinal), (named.clone(), noted));
+            held.items.insert((item.run, item.row.holder, item.row.ordinal, tag_only), (named.clone(), noted));
             out[at] = Some(named);
         }
     }
@@ -177,7 +196,7 @@ fn naming_columns(table: TableId) -> Option<Vec<usize>> {
     naming_fields(table).map(|fields| (0..u64::BITS as usize).filter(|column| fields >> column & 1 == 1).collect())
 }
 
-fn read_frame(frames: &mut at_hour::Frames<'_>, hour: i32, rows: &[&PowerItemRow], countries: Option<&DecodedFrame>) -> io::Result<DecodedFrame> {
+fn read_frame(frames: &mut at_hour::Frames<'_>, hour: i32, rows: &[&PowerItemRow], countries: Option<&DecodedFrame>, tag_only: bool) -> io::Result<DecodedFrame> {
     let mut keyed: BTreeMap<TableId, Vec<u128>> = BTreeMap::new();
     for row in rows {
         if let Some(character) = row.character {
@@ -197,7 +216,12 @@ fn read_frame(frames: &mut at_hour::Frames<'_>, hour: i32, rows: &[&PowerItemRow
             keyed.entry(TableId::States).or_default().push(u128::from(state));
         }
     }
-    let mut reads: Vec<_> = if countries.is_none() { WHOLE.iter().copied().map(at_hour::Read::all).collect() } else { Vec::new() };
+    let mut reads: Vec<_> = if countries.is_none() {
+        let country_tables = if tag_only { &[TableId::Countries][..] } else { WHOLE };
+        country_tables.iter().copied().map(at_hour::Read::all).collect()
+    } else {
+        Vec::new()
+    };
     for (table, keys) in keyed {
         if table == TableId::AdvisorRoles {
             let owners: BTreeSet<u128> = keys.iter().map(|key| key >> 32).collect();
@@ -513,7 +537,7 @@ pub(super) fn kind_of(row: &PowerItemRow, category: &str, token: Option<&str>, c
         return Some(Err(if decision { "The decision was not recorded" } else { "The advisor's role was not recorded" }.into()));
     };
     let key = if decision {
-        match content.power_content().and_then(|power| power.decisions.decision(token.as_bytes())) {
+        match content.power_content().and_then(|power| power.decisions().decision(token.as_bytes())) {
             Err(reason) => return Some(Err(reason)),
             Ok(None) => return Some(Err(format!("Decision {token} is not defined in the installed content"))),
             Ok(Some(found)) => String::from_utf8_lossy(&found.category).into_owned(),
@@ -679,7 +703,7 @@ fn item_text(own: Option<&NamedCountry>, row: &PowerItemRow, token: Option<&str>
     if matches!(row.cause, PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout) {
         let result = (|| -> Result<(), String> {
             let power = content.power_content()?;
-            let decision = power.decisions.decision(token.as_bytes())?.ok_or_else(|| format!("decision {token} is not defined in recorded content"))?;
+            let decision = power.decisions().decision(token.as_bytes())?.ok_or_else(|| format!("decision {token} is not defined in recorded content"))?;
             let name = (|| -> Result<Option<String>, String> {
                 let own = own.ok_or_else(|| format!("decision {token}: country identity is unavailable at action hour"))?;
                 let look = own.naming.look.as_ref().ok_or_else(|| format!("decision {token}: country appearance is unavailable at action hour"))?;
@@ -820,17 +844,22 @@ fn named_item(frame: Option<&DecodedFrame>, row: &PowerItemRow, context: &Contex
             if row.cause == PowerCause::LeaderTrait
                 && let Some(token) = token.as_deref()
             {
-                match content.power_content() {
+                let traits = if context.command_breakdown {
+                    content.power_unit_traits()
+                } else {
+                    content.power_content().map(|power| &power.unit_traits)
+                };
+                match traits {
                     Err(reason) => item.unknown = Some(reason),
-                    Ok(power) => {
+                    Ok(traits) => {
                         match own.as_ref() {
-                            Some(own) => match power.unit_traits.name_key(token, &own.tag, |key| content.defines(key)) {
+                            Some(own) => match traits.name_key(token, &own.tag, |key| content.defines(key)) {
                                 Ok(key) => item.name = key.and_then(|key| content.localised(&key, View::Plain)),
                                 Err(reason) => item.unknown = Some(reason.into()),
                             },
                             None => item.unknown = Some(format!("trait {token}: country identity unavailable at action hour")),
                         }
-                        match power.unit_traits.spelling(token) {
+                        match traits.spelling(token) {
                             Ok(Some(_)) => {},
                             Ok(None) => item.unknown = Some(format!("trait {token} is not registered in recorded content")),
                             Err(reason) => item.unknown = Some(reason.into()),

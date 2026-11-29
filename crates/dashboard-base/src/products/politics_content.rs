@@ -61,7 +61,7 @@ pub struct PoliticsContent {
 }
 
 pub struct PowerContent {
-    pub decisions: Arc<content_reader_politics::decisions::Database>,
+    decisions: OnceLock<Arc<content_reader_politics::decisions::Database>>,
     pub abilities: content_reader_abilities::abilities::AbilitySprites,
     focuses: content_reader_focus::focus::Focuses,
     pub unit_traits: content_reader_key_names::unit_leader::Traits,
@@ -71,6 +71,10 @@ pub struct PowerContent {
 }
 
 impl PowerContent {
+    pub fn decisions(&self) -> &content_reader_politics::decisions::Database {
+        self.decisions.get().expect("decision content prepared")
+    }
+
     pub fn national_focus(
         &self,
         id: &str,
@@ -256,6 +260,20 @@ impl PoliticsContent {
     }
 
     pub fn power_content(&self) -> Result<&PowerContent, String> {
+        let power = self.load_power_content(true)?;
+        if power.decisions.get().is_none() {
+            let decisions = content_reader_politics::decisions::read_shared(&self.catalogue.content.layers)
+                .map_err(|error| error.to_string())?;
+            power.decisions.get_or_init(|| decisions);
+        }
+        Ok(power)
+    }
+
+    pub fn power_unit_traits(&self) -> Result<&content_reader_key_names::unit_leader::Traits, String> {
+        Ok(&self.load_power_content(false)?.unit_traits)
+    }
+
+    fn load_power_content(&self, parse_decisions: bool) -> Result<&PowerContent, String> {
         let power = self
             .power_result
             .get_or_init(|| {
@@ -281,8 +299,13 @@ impl PoliticsContent {
                     let buildings = spawn(threads, || content_reader_key_names::buildings::read(layers));
                     let resources = spawn(threads, || content_reader_key_names::resources::read(layers));
                     let aliases = spawn(threads, || content_reader_key_names::tag_aliases::read(layers));
+                    let decisions = if parse_decisions || content_reader_politics::decisions::check_sources(layers).is_err() {
+                        content_reader_politics::decisions::read_shared(layers).map(Some)
+                    } else {
+                        Ok(None)
+                    };
                     (
-                        content_reader_politics::decisions::read_shared(layers),
+                        decisions,
                         abilities.join(),
                         focuses.join(),
                         unit_traits.join(),
@@ -307,7 +330,7 @@ impl PoliticsContent {
                 let aliases = Arc::new(settled(aliases)?);
                 let dlcs = layers.dlc_names()?;
                 Ok(PowerContent {
-                    decisions,
+                    decisions: decisions.map(OnceLock::from).unwrap_or_default(),
                     abilities,
                     focuses,
                     unit_traits,
@@ -1167,3 +1190,24 @@ mod presentation_tests;
 
 #[cfg(test)]
 mod recorded_name_tests;
+
+#[cfg(test)]
+mod power_content_tests {
+    use super::*;
+
+    #[test]
+    fn trait_names_do_not_parse_the_decision_database() {
+        let (catalogue, _folder) = crate::catalogue::tests::folder_catalogue(&[
+            ("common/defines/work.lua", "NDefines={NCharacter={OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU={}}}"),
+            ("common/buildings/work.txt", "buildings={mod_building={}}"),
+            ("common/terrain/work.txt", "categories={mod_terrain={}}"),
+        ]);
+        let content = PoliticsContent::load(Arc::new(catalogue)).unwrap();
+        let traits = content.power_unit_traits().unwrap();
+        let checked = content.power.get().unwrap();
+        assert!(checked.decisions.get().is_none());
+        let full = content.power_content().unwrap();
+        assert!(std::ptr::eq(traits, &raw const full.unit_traits));
+        assert!(full.decisions.get().is_some());
+    }
+}

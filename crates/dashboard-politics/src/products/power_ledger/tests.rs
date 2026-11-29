@@ -1155,6 +1155,106 @@ fn naming_reads_the_country_tables_with_only_the_columns_it_names_by() {
     assert!(whole[0] > 2, "the fixture's countries hold more columns than naming reads: {whole:?}");
     let organisation = PowerItemRow { ordinal: 1, object_kind: PowerObjectKind::Organisation, object_reference: Some(1), ..decision };
     assert_eq!(columns(organisation), whole, "an organisation's name reads whole country rows");
+
+    let leader_trait = PowerItemRow { ordinal: 2, cause: PowerCause::LeaderTrait, holder: SLOT, first_read: 120, ..Default::default() };
+    let asked = [naming::Asked { run: 1, row: &leader_trait }];
+    let cancelled = AtomicBool::new(false);
+    let full = naming::name(&query, &asked, &context, &cancelled).unwrap();
+    let scoped = naming::context(&source, &LoadContext { content: None }).unwrap().for_command_breakdown();
+    let (names, counts) = replay_recording::cells::count_reads(|| naming::name(&query, &asked, &scoped, &cancelled).unwrap());
+    assert_eq!(full, names);
+    assert_eq!(counts[&TableId::Countries].columns, 2);
+    assert!(!counts.contains_key(&TableId::CountryLinks));
+    assert!(!counts.contains_key(&TableId::CountryAppearance));
+}
+
+#[test]
+fn command_trait_names_are_independent_of_which_naming_scope_reads_first() {
+    use dashboard_base::test_fixtures::{session, visual_mods::{Machine, select}};
+    use replay_data::{codec::Decoder, rows::{CampaignRow, ClockRow, DeltaRow, Field, Opaque, ReservedCountryNamingRow, RowCodec, column}};
+    use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+    use replay_journal::synthetic::{Input, Sample};
+    use std::io;
+
+    #[derive(Clone, Default, PartialEq, Eq)]
+    struct MalformedNaming(ReservedCountryNamingRow);
+
+    impl RowCodec for MalformedNaming {
+        const KEY_BITS: u32 = ReservedCountryNamingRow::KEY_BITS;
+
+        fn key(&self) -> u128 { self.0.key() }
+        fn try_clone(&self) -> io::Result<Self> { self.0.try_clone().map(Self) }
+        fn try_clone_validated(&self) -> io::Result<Self> { self.0.try_clone_validated().map(Self) }
+        fn heap_bytes(&self) -> usize { self.0.heap_bytes() }
+        fn encoded_bound(&self) -> io::Result<usize> { self.0.encoded_bound() }
+        fn snapshot_bytes(&self) -> io::Result<usize> { self.0.snapshot_bytes() }
+        fn check_key_fields(&self) -> io::Result<()> { self.0.check_key_fields() }
+        fn not_recorded_fields(&self) -> u64 { self.0.not_recorded_fields() }
+        fn visit_nested_field_gaps(&self, visit: &mut dyn FnMut(&'static str)) { self.0.visit_nested_field_gaps(visit); }
+        fn recorded_fields_bytes(&self) -> io::Result<usize> { self.0.recorded_fields_bytes() }
+        fn delta(&self, previous: Option<&Self>) -> io::Result<Option<DeltaRow>> { self.0.delta(previous.map(|row| &row.0)) }
+        fn encode_change_reserved(&self, previous: Option<&Self>, key: u128, output: &mut Vec<u8>) -> io::Result<bool> {
+            self.0.encode_change_reserved(previous.map(|row| &row.0), key, output)
+        }
+        fn encode_fields_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> { self.0.encode_fields_reserved(output) }
+        fn decode_fields(key: u128, input: &mut Decoder<'_>) -> io::Result<Self> { ReservedCountryNamingRow::decode_fields(key, input).map(Self) }
+        fn apply_delta(delta: &DeltaRow, previous: Option<Self>) -> io::Result<Self> { ReservedCountryNamingRow::apply_delta(delta, previous.map(|row| row.0)).map(Self) }
+        fn has_display_steps(&self) -> bool { self.0.has_display_steps() }
+        fn round_to_display(&mut self) { self.0.round_to_display(); }
+        fn from_wire<'a>(key: u128, wire: &mut dyn FnMut(usize) -> io::Result<Field<'a>>) -> io::Result<Self> {
+            ReservedCountryNamingRow::from_wire(key, wire).map(Self)
+        }
+        fn visit_wire(&self, visit: &mut dyn FnMut(usize, Field<'_>) -> io::Result<()>) -> io::Result<()> {
+            self.0.visit_wire(&mut |index, field| {
+                if index == column::<ReservedCountryNamingRow>("group") {
+                    visit(index, Field::Opaque(Opaque::Encoded(&[2], replay_data::FORMAT_VERSION)))
+                } else {
+                    visit(index, field)
+                }
+            })
+        }
+    }
+
+    fn snapshot<R>(rows: &[R]) -> Input<'_, R> {
+        Input::Snapshot { rows, partial: None, read: true, sample: Sample::FromReadBit }
+    }
+
+    let machine = Machine::new("power_name_scope");
+    machine.write("common/defines/fixture.lua", b"NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23},NCharacter={OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU={}}}");
+    machine.write("common/buildings/fixture.txt", b"buildings={fixture_building={}}");
+    machine.write("common/terrain/fixture.txt", b"categories={fixture_terrain={}}");
+    machine.write("common/unit_leader/fixture.txt", b"leader_traits={fixture_trait={}}");
+    machine.write("localisation/english/fixture_l_english.yml", b"\xEF\xBB\xBFl_english:\n fixture_trait:0 \"Fixture Trait\"\n");
+    let (facts_source, options) = machine.open();
+    let mut session = session(1);
+    session.identity = facts_source.replay_ref().identity.clone();
+    let branch = BranchStart { id: 1, session: 1, loaded_hour: None, first_hour: FIRST, parent: Parentage::Unknown, reason: BranchReason::SessionStart };
+    let replay = Replay::from_synthetic(recorder_derive::writers_within(&[], &[]), CAMPAIGN.into(), session, branch, FIRST, |frame, hour| {
+        frame.table(TableId::Clock, snapshot(&[ClockRow { hour, ..Default::default() }]))?;
+        frame.table(TableId::Campaign, snapshot(&[CampaignRow { id: CAMPAIGN.into() }]))?;
+        frame.table(TableId::Countries, snapshot(&[CountryRow { id: GER, canonical_slot: SLOT, tag: b"GER".to_vec(), ..Default::default() }]))?;
+        frame.table(TableId::ReservedCountryNaming, snapshot(&[MalformedNaming::default()]))
+    }).unwrap();
+    let path = machine.root.join("damaged.battleplan");
+    std::fs::write(&path, replay.bytes()).unwrap();
+    let facts = facts_source.replay_ref().facts(0).unwrap();
+    replay::campaign::writer::revise(&path, replay.recording(), &replay::campaign::writer::Addition { facts: Some(&facts), ..Default::default() }, true, 3).unwrap();
+    let replay = Arc::new(Replay::open(std::fs::read(&path).unwrap()).unwrap().into_timelines(&Default::default()).unwrap());
+    let row = PowerItemRow { holder: SLOT, first_read: FIRST, currency: PowerCurrency::Command, cause: PowerCause::LeaderTrait, item_key: b"fixture_trait".to_vec(), ..Default::default() };
+    let cancelled = AtomicBool::new(false);
+    for order in [[false, true], [true, false]] {
+        let source = Source::from_replay(dashboard_base::SourceKey { source_id: "power-name-scope".into(), revision: "1".into() }, path.clone(), Arc::clone(&replay), &cancelled).unwrap();
+        let mut options = options.clone();
+        select(&source, &mut options, &[]);
+        let load = LoadContext { content: Some(options) };
+        let query = dashboard_base::queries::query(&source, 1).unwrap();
+        for scoped in order {
+            let context = naming::context(&source, &load).unwrap();
+            let context = if scoped { context.for_command_breakdown() } else { context };
+            let names = naming::name(&query, &[naming::Asked { run: 0, row: &row }], &context, &cancelled).unwrap();
+            assert_eq!(names[0].name.as_deref(), scoped.then_some("Fixture Trait"), "order {order:?}, scoped {scoped}");
+        }
+    }
 }
 
 #[test]

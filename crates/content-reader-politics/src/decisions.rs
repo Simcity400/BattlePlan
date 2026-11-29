@@ -508,12 +508,24 @@ pub fn read_shared(layers: &ResolvedLayers) -> io::Result<Arc<Database>> {
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
+    read_sources(layers, true)
+}
+
+pub fn check_sources(layers: &ResolvedLayers) -> io::Result<()> {
+    read_sources(layers, false).map(drop)
+}
+
+fn read_sources(layers: &ResolvedLayers, parse: bool) -> io::Result<Database> {
     let names = layers.key_names()?;
     let mut categories = BTreeSet::new();
     let mut database = Database::default();
     for path in layers.directory_files("common/decisions/categories", ".txt")? {
+        let bytes = path.read(layers)?;
+        if !parse {
+            continue;
+        }
         let read = native::read(
-            &path.read(layers)?,
+            &bytes,
             native::Mode::KeepMark,
             native::Top::File(false),
             Some(&names),
@@ -549,8 +561,12 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
     }
     let mut balances = BTreeMap::new();
     for path in layers.directory_files("common/bop", ".txt")? {
+        let bytes = path.read_uncovered(layers)?;
+        if !parse {
+            continue;
+        }
         let read = native::read(
-            &path.read_uncovered(layers)?,
+            &bytes,
             native::Mode::KeepMark,
             native::Top::File(false),
             Some(&names),
@@ -591,13 +607,10 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
             .filter(|category| !category.is_empty()),
     );
     for path in layers.directory_files("common/decisions", ".txt")? {
-        append(
-            &mut database,
-            &path.read(layers)?,
-            &path.text(),
-            &categories,
-            &names,
-        );
+        let bytes = path.read(layers)?;
+        if parse {
+            append(&mut database, &bytes, &path.text(), &categories, &names);
+        }
     }
     Ok(database)
 }
