@@ -1,0 +1,151 @@
+"""The scratch folder local runs build, copy and run in: named by --scratch or BATTLEPLAN_DEV_SCRATCH, never inside
+the repository or the user's BattlePlan data. Deleting it clears read-only and hidden attributes first, removes links
+(junctions and symbolic links) without following them, and says what could not be removed."""
+
+import os
+import shutil
+import stat
+from pathlib import Path
+
+SCRATCH_ENV = "BATTLEPLAN_DEV_SCRATCH"
+FREE_FLOOR = 8 * 2 ** 30
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def protected(env=None):
+    source = os.environ if env is None else env
+    folders = [ROOT]
+    if source.get("LOCALAPPDATA"):
+        folders.append(Path(source["LOCALAPPDATA"]) / "BattlePlan")
+    return [Path(os.path.abspath(folder)) for folder in folders]
+
+
+def inside(path, folder):
+    path, folder = Path(os.path.abspath(path)), Path(os.path.abspath(folder))
+    return path == folder or folder in path.parents
+
+
+def check(path, env=None):
+    """The scratch path, or ValueError when it is a drive root, the user's home, or inside a protected folder."""
+    path = Path(os.path.abspath(path))
+    if path.parent == path:
+        raise ValueError(f"{path} is a drive root, not a scratch folder")
+    home = (os.environ if env is None else env).get("USERPROFILE")
+    if home and path == Path(os.path.abspath(home)):
+        raise ValueError(f"{path} is the user's home folder, not a scratch folder")
+    for folder in protected(env):
+        if inside(path, folder) or inside(folder, path):
+            raise ValueError(f"{path} overlaps {folder}, which scratch must stay out of")
+    return path
+
+
+def root(given=None, env=None):
+    folder = given or (os.environ if env is None else env).get(SCRATCH_ENV)
+    if not folder:
+        raise ValueError(f"name the scratch folder with --scratch or {SCRATCH_ENV}")
+    path = check(folder, env)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def long_path(path):
+    text = os.path.abspath(path)
+    return text if os.name != "nt" or text.startswith("\\\\?\\") else "\\\\?\\" + text
+
+
+def plain(text):
+    return text[4:] if text.startswith("\\\\?\\") else text
+
+
+def is_link(path):
+    try:
+        info = os.lstat(long_path(path))
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def size(path):
+    """Bytes and files under `path`, not following links."""
+    total = files = 0
+    if not os.path.lexists(long_path(path)):
+        return 0, 0
+    if not os.path.isdir(long_path(path)) or is_link(path):
+        return os.lstat(long_path(path)).st_size, 1
+    pending = [str(path)]
+    while pending:
+        for entry in os.scandir(long_path(pending.pop())):
+            child = plain(entry.path)
+            if not is_link(child) and entry.is_dir(follow_symlinks=False):
+                pending.append(child)
+                continue
+            try:
+                total += os.lstat(long_path(child)).st_size
+                files += 1
+            except OSError:
+                pass
+    return total, files
+
+
+def writable(path):
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.kernel32.SetFileAttributesW(long_path(path), 0x80)
+    else:
+        os.chmod(path, os.lstat(path).st_mode | stat.S_IWUSR, follow_symlinks=False)
+
+
+def unlink(path):
+    target = long_path(path)
+    if is_link(path):
+        try:
+            os.rmdir(target)
+            return
+        except OSError:
+            pass
+    os.unlink(target)
+
+
+def clean(path, env=None):
+    """Deletes `path` and everything under it; returns what was left as (bytes, files, failures)."""
+    path = check(path, env)
+    failures = []
+    if not os.path.lexists(long_path(path)):
+        return 0, 0, failures
+
+    def remove(target, is_dir):
+        try:
+            writable(target)
+            os.rmdir(long_path(target)) if is_dir else unlink(target)
+        except OSError as error:
+            failures.append(f"{target}: {error.strerror or error}")
+
+    def empty(directory):
+        for entry in os.scandir(long_path(directory)):
+            child = os.path.join(directory, entry.name)
+            if is_link(child):
+                remove(child, False)
+            elif entry.is_dir(follow_symlinks=False):
+                empty(child)
+                remove(child, True)
+            else:
+                remove(child, False)
+
+    if is_link(path) or not os.path.isdir(long_path(path)):
+        remove(path, False)
+    else:
+        empty(path)
+        remove(path, True)
+    left_bytes, left_files = size(path)
+    return left_bytes, left_files, failures
+
+
+def free(path):
+    return shutil.disk_usage(path).free
+
+
+def require_free(path, floor=FREE_FLOOR):
+    left = free(path)
+    if left < floor:
+        raise RuntimeError(f"only {left / 2 ** 30:.1f} GiB free beside {path}; a build or run needs {floor / 2 ** 30:.0f} GiB")
+    return left
