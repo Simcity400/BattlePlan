@@ -34,6 +34,7 @@ export interface OccupiedProjectionOptions {
   readonly role: CountryRole;
   readonly lawAs: string;
   readonly filterAll: boolean;
+  readonly playFills?: boolean;
 }
 
 const PERCENT_SCALE = 10_000_000;
@@ -91,6 +92,7 @@ export const occupiedStatesProjection: TableProjection<OccupiedProjectionOptions
   declareTableProjection<OccupiedStatesReply, OccupiedRow, OccupiedProjectionOptions>({
     kind: 'occupied-states',
     validate: validateOccupiedStates,
+    playback: options => options.playFills === true,
     nextChange: (readView, options) => filterNext(options.filter, readView.hour),
     columns: (reply, options): readonly DeclarativeColumnSpec<OccupiedRow, OccupiedProjectionOptions>[] => {
       const laws = lawsOf(reply);
@@ -159,6 +161,12 @@ export const occupiedStatesProjection: TableProjection<OccupiedProjectionOptions
       }));
       return {
         rows,
+        ...(options.playFills ? {
+          fillPlayback: {
+            structure: reply.complete && !view.selectionUnknown && !unrecorded ? { panel: reply, fields: [reply.states, reply.laws] } : null,
+            columns: ['resistance', 'compliance'], until: filterNext(options.filter, hour),
+          },
+        } : {}),
         ...(empty !== null ? { empty, emptyKind: view.membership || view.selectionUnknown || !reply.complete ? 'unavailable' : 'empty' } : {}),
         ...(partial.length ? { titleSummary: 'Partial', titleSummaryPartial: partial.join(' ') } : {}),
         warnings: partial.length ? [...reply.warnings, ...partial] : reply.warnings,
@@ -248,6 +256,7 @@ export const occupiedStatesDeclaration: TableWidgetDeclaration<OccupiedProjectio
     role: ctx.options.countryRole === 'occupied' ? 'occupied' : 'occupier',
     lawAs: ctx.settings.columns.law?.as ?? 'text',
     filterAll: ctx.countries.all,
+    playFills: ctx.settings.columns.resistance?.show === true || ctx.settings.columns.compliance?.show === true,
   }),
   jumpToDate: true,
 };

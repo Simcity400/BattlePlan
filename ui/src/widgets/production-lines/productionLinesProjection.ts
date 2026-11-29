@@ -33,6 +33,7 @@ import {
 
 export interface ProductionLinesProjectionOptions {
   readonly country: string | null;
+  readonly playEfficiency?: boolean;
 }
 
 export interface ProductionLineMeta {
@@ -69,6 +70,7 @@ function readLiveWhole(live: ReturnType<BoundedReadView['live']>, handle: string
 export const productionLinesProjection: TableProjection<ProductionLinesProjectionOptions> = registerFamilyProjection({
   kind: 'production-lines',
   family: 'table',
+  playback: options => options.playEfficiency === true,
   project(readView: BoundedReadView, options: ProductionLinesProjectionOptions): TableModel {
     const hour = readView.hour;
     const columns = PRODUCTION_LINES_COLUMNS;
@@ -116,7 +118,6 @@ export const productionLinesProjection: TableProjection<ProductionLinesProjectio
       const orgArt = cellArt(readView, urlArtHandle(orgArtUrl), 'The product drew no picture for this organisation');
 
       const active = readLiveNum(live, line.handle, 'active');
-      const requested = readLiveNum(live, line.handle, 'requested');
       const effRaw = readLiveWhole(live, line.handle, 'efficiency');
       const speedRaw = readLiveWhole(live, line.handle, 'speed');
       const costRaw = readLiveWhole(live, line.handle, 'cost');
@@ -167,24 +168,27 @@ export const productionLinesProjection: TableProjection<ProductionLinesProjectio
         },
       };
 
-      const extra: TooltipExtraRow[] = [
-        ...(subtitle ? [{ label: 'Type', value: knownValue(subtitle), divider: true }] : []),
-        {
-          label: 'Factories assigned / maximum',
-          value: active !== null ? knownValue(`${active} / ${line.maxFactories}`) : notRecorded('Factories not recorded'),
-          ...(subtitle ? {} : { divider: true }),
-        },
-        { label: 'Factories requested', value: requested === null ? notRecorded('Requested factories not recorded') : knownValue(requested), format: 'integer' },
-        {
-          label: 'Efficiency',
-          value: effPct !== null ? knownValue(formatRecordedPercent(effPct)) : notRecorded('Efficiency not recorded'),
-        },
-        {
-          label: 'Output per week',
-          value: weekly !== null ? knownValue(weeklyText(weekly, reply.decimals)) : notRecorded('Output not recorded'),
-        },
-        ...(line.mio !== '0' ? [{ label: 'MIO', value: knownValue(organisationText(org, line.mio)) }] : []),
-      ];
+      const extra = (): TooltipExtraRow[] => {
+        const requested = readLiveNum(live, line.handle, 'requested');
+        return [
+          ...(subtitle ? [{ label: 'Type', value: knownValue(subtitle), divider: true }] : []),
+          {
+            label: 'Factories assigned / maximum',
+            value: active !== null ? knownValue(`${active} / ${line.maxFactories}`) : notRecorded('Factories not recorded'),
+            ...(subtitle ? {} : { divider: true }),
+          },
+          { label: 'Factories requested', value: requested === null ? notRecorded('Requested factories not recorded') : knownValue(requested), format: 'integer' },
+          {
+            label: 'Efficiency',
+            value: effPct !== null ? knownValue(formatRecordedPercent(effPct)) : notRecorded('Efficiency not recorded'),
+          },
+          {
+            label: 'Output per week',
+            value: weekly !== null ? knownValue(weeklyText(weekly, reply.decimals)) : notRecorded('Output not recorded'),
+          },
+          ...(line.mio !== '0' ? [{ label: 'MIO', value: knownValue(organisationText(org, line.mio)) }] : []),
+        ];
+      };
 
       return {
         key: line.handle,
@@ -200,6 +204,12 @@ export const productionLinesProjection: TableProjection<ProductionLinesProjectio
       columns,
       rows,
       hour,
+      ...(options.playEfficiency ? {
+        fillPlayback: {
+          structure: { panel: reply, fields: [reply.branchId, reply.tag, reply.decimals, reply.lines, reply.variants, reply.organisations, reply.icons] },
+          columns: ['efficiency'],
+        },
+      } : {}),
       warnings: reply.warnings,
       rowHeightMode: 'media',
     };
@@ -243,7 +253,10 @@ export const productionLinesDeclaration: TableWidgetDeclaration<ProductionLinesP
   projection: productionLinesProjection,
   columns: PRODUCTION_LINES_COLUMNS,
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: PRODUCTION_LINES_BASE },
-  projectionOptions: ctx => ({ country: ctx.countryTag }),
+  projectionOptions: ctx => ({
+    country: ctx.countryTag,
+    playEfficiency: ctx.settings.columns.efficiency?.show === true && ctx.settings.columns.mio?.show !== true,
+  }),
   jumpToDate: true,
   keyByBranch: true,
 };

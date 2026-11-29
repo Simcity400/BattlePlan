@@ -36,6 +36,18 @@ test('timeline playback matches both recorded endpoints and the paused picture a
   });
 });
 
+test('Production lines playback settles to cold pixels on shared and dedicated canvases', async () => {
+  await withNativePage('table-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{ dpr: number; dedicated: boolean; moving: number; paused: number; exactFirst: number; exactLast: number; sought: number; interpolated: boolean }[]>('window.checkTablePixels()');
+    assert.equal(results.length, 8);
+    for (const { dpr, dedicated, moving, paused, exactFirst, exactLast, sought, interpolated } of results) {
+      const detail = `DPR ${dpr}, dedicated ${dedicated}`;
+      assert.ok(interpolated && moving > 0, `no movement at ${detail}`);
+      assert.deepEqual([paused, exactFirst, exactLast, sought], [0, 0, 0, 0], detail);
+    }
+  });
+});
+
 test('breakdown parts, ring and mosaic move and match recorded endpoints, pauses and backward steps at each device scale', async () => {
   await withNativePage('breakdown-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     const results = await page.evaluate<{
@@ -199,6 +211,19 @@ test('a stationary pointer loses its tooltip on a painted row swap and recovers 
       assert.equal(result.installed, 101);
       assert.equal(result.replaced, true, 'the same pointer opens the new row tooltip with its recorded value');
       assert.equal(result.after, 'FRA');
+    } finally { cdp.close(); }
+  });
+});
+
+test('Production lines fractional frames leave React and install layout idle and invalidate hover at the recorded reorder', async () => {
+  await withNativePage('table-host-motion', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedTableHover()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkHostedTableMotion()'), {
+        commits: 0, installReads: 0, held: true, behind: 100, closed: true, replaced: true,
+      });
     } finally { cdp.close(); }
   });
 });

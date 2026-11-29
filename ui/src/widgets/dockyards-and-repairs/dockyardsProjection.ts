@@ -2,15 +2,17 @@ import { countryFromKey } from '../../dashboard/countryKey.ts';
 import type { TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import { declareTableProjection, type DeclarativeColumnSpec, type TableProjection, type TooltipExtraRow } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { isTrackDisplay, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, textValue, notApplicable, valueFromNullable, type Value } from '../../families/value.ts';
 import { formatScalar } from '../../families/valueFormat.ts';
 import type { NavalRepairsReply, RepairPort, YardShip } from '../../generated/dashboard';
-import { childCount, fraction, shipLabel, shipPicture, shipPictureCell, shipStrength, shipTooltip, validateRepairs } from '../refits/yardsData.ts';
+import { childCount, fraction, shipFillStructure, shipLabel, shipPicture, shipPictureCell, shipStrength, shipTooltip, validateRepairs } from '../refits/yardsData.ts';
 import type { CellArt } from '../../families/table/identityCell.ts';
 import { COLUMNS, TABLE_BASE } from './definition.ts';
 
-const NO_OPTIONS: Record<string, never> = {};
+interface DockyardsOptions {
+  readonly playFills?: boolean;
+}
 const ON_PORT = 'Shown on the port';
 const ON_SHIP = 'Shown on each ship';
 const PERCENT = { decimals: 0, maxDecimals: 1, percent: true } as const;
@@ -23,7 +25,7 @@ const portName = (port: RepairPort): Value<string> => textValue(port.name, 'Port
 
 const [NAME, STRENGTH, PRIORITY, DOCKYARDS] = COLUMNS;
 
-const DOCK_COLUMNS: readonly DeclarativeColumnSpec<DockRow, Record<string, never>>[] = [
+const DOCK_COLUMNS: readonly DeclarativeColumnSpec<DockRow, DockyardsOptions>[] = [
   { ...NAME!, priority: 0, text: true, cellKind: 'item', hideable: false, widest: ['Wilhelmshaven harbour'],
     value: row => row.kind === 'port' ? portName(row.port) : knownValue(shipLabel(row.ship).name),
     extra: row => row.kind === 'ship'
@@ -56,12 +58,13 @@ function summary(reply: NavalRepairsReply): string | null {
   return parts.length ? parts.join(' · ') : null;
 }
 
-export const dockyardsProjection: TableProjection<Record<string, never>> = registerFamilyProjection(
-  declareTableProjection<NavalRepairsReply, DockRow, Record<string, never>>({
+export const dockyardsProjection: TableProjection<DockyardsOptions> = registerFamilyProjection(
+  declareTableProjection<NavalRepairsReply, DockRow, DockyardsOptions>({
     kind: 'dockyards-and-repairs',
     validate: validateRepairs,
+    playback: options => options.playFills === true,
     columns: DOCK_COLUMNS,
-    rows: (reply, _live, _hour, _options, readView) => {
+    rows: (reply, _live, _hour, options, readView) => {
       const rows: DockRow[] = reply.ports.map(port => ({
         kind: 'port',
         key: String(port.province),
@@ -70,6 +73,13 @@ export const dockyardsProjection: TableProjection<Record<string, never>> = regis
       }));
       return {
         rows,
+        ...(options.playFills ? {
+          fillPlayback: {
+            columns: ['strength'],
+            structure: reply.censusComplete && reply.ports.every(port => port.queueMissing === null)
+              ? { fields: reply.ports.map(port => [port.province, port.name, port.queue.map(shipFillStructure)]) } : null,
+          },
+        } : {}),
         ...(!rows.length
           ? reply.censusComplete
             ? { empty: 'No repair ports at this date', emptyKind: 'empty' as const }
@@ -92,7 +102,7 @@ export const dockyardsProjection: TableProjection<Record<string, never>> = regis
   }),
 );
 
-export const dockyardsDeclaration: TableWidgetDeclaration<Record<string, never>> = {
+export const dockyardsDeclaration: TableWidgetDeclaration<DockyardsOptions> = {
   family: 'table',
   kind: 'dockyards-and-repairs',
   label: 'Dockyards and repairs',
@@ -126,6 +136,9 @@ export const dockyardsDeclaration: TableWidgetDeclaration<Record<string, never>>
   projection: dockyardsProjection,
   columns: DOCK_COLUMNS,
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
-  projectionOptions: () => NO_OPTIONS,
+  projectionOptions: ctx => {
+    const setting = ctx.settings.columns.strength;
+    return { playFills: setting?.show === true && isTrackDisplay(setting.as) };
+  },
   jumpToDate: true,
 };

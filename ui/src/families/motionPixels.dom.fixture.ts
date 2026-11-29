@@ -24,6 +24,9 @@ import { createLaneView } from './laneRuntime.ts';
 import { registerFamilyProjection } from './registry.ts';
 import { timelineLane, type FamilyTimelineBinding } from './timeline/laneView.ts';
 import { timelineModel } from './timeline/helpers.ts';
+import { productionLinesProjection } from '../widgets/production-lines/productionLinesProjection.ts';
+import { tableLane, type FamilyTableBinding } from './table/laneView.ts';
+import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
 import { knownValue } from './value.ts';
 import { flowLane, type FamilyFlowBinding } from './flow/laneView.ts';
 import { flowIdentitySnapshot, flowReply } from './flow/motion.fixture.ts';
@@ -37,14 +40,19 @@ const theme: FamilyTheme = {
   hatchEdge: colours.border, font: 'Segoe UI, sans-serif', fontSize: { small: 11, body: 12 }, lineWidth: 1, hatchSpacing: 6,
 };
 
-function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 150], family: 'bars' | 'heat-lanes' | 'heat-matrix' | 'meters' | 'timeline' | 'flow' | 'breakdown' = 'bars', breakdown: BreakdownViewMode = 'parts') {
+function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 150], family: 'bars' | 'heat-lanes' | 'heat-matrix' | 'meters' | 'timeline' | 'flow' | 'breakdown' | 'table' = 'bars',
+  config: BreakdownViewMode | { dedicated?: boolean; cold?: boolean; width?: number; scrollTop?: number } = 'parts') {
+  const table = typeof config === 'string' ? undefined : config;
+  const breakdown = typeof config === 'string' ? config : 'parts';
   let now = 1000;
   let serial = 0;
+  let seek = 1;
   let presented: Presented<ImageBitmap> | undefined;
   const queued: (() => void)[] = [];
   const served: Parameters<NonNullable<LaneHost<ImageBitmap>['served']>>[0][] = [];
   const view = family === 'meters' ? createLaneView(meterLane, () => {})
     : family === 'timeline' ? createLaneView(timelineLane, () => {})
+    : family === 'table' ? createLaneView(tableLane, () => {})
     : family === 'breakdown' ? createLaneView(breakdownLane, () => {})
     : family === 'heat-lanes' ? createLaneView(heatLanesLane, () => {})
     : family === 'heat-matrix' ? createLaneView(heatMatrixLane, () => {})
@@ -53,21 +61,25 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
   const lane = new Lane<ImageBitmap>({
     lane: 0, lanes: 1, views: () => view, crop: async () => [], present: picture => { presented = picture; }, release() {},
     served(reply) {
-      if (family === 'timeline' || family === 'flow' || family === 'breakdown' || family === 'heat-lanes') served.push(reply);
+      if (family === 'timeline' || family === 'flow' || family === 'breakdown' || family === 'heat-lanes' || family === 'table') served.push(reply);
       if (reply.motionDiagnostics) playbackDraws += reply.changed + reply.motionDiagnostics.recorded;
     },
     fail: reason => { throw new Error(reason); }, later: draw => queued.push(draw), clock: () => now,
   });
   const canvas = new OffscreenCanvas(1, 1);
-  lane.setLaneSurface(canvas, true);
+  if (!table?.dedicated) lane.setLaneSurface(canvas, true);
   lane.follow(1, 'panel', 'p');
   lane.bindRoute(1, 1, 9, 1, 0);
-  const binding = { kind, view: 'main', options: {}, sources: { main: 1 }, scrollTop: 0, width: 481, height: 235, theme };
+  const width = table?.width ?? 481;
+  const binding = { kind, view: 'main', options: {}, sources: { main: 1 }, scrollTop: 0, width, height: 235, theme };
   if (family === 'flow') lane.payloads({ type: 'payloads', put: [[1, flowIdentitySnapshot('flow-pixels')]] });
   lane.mount(1, [1], family, family === 'timeline'
     ? { ...binding, family, expanded: {}, pauseFlush: 0, selectedKey: null, focusedKey: null } satisfies FamilyTimelineBinding
     : family === 'heat-matrix'
       ? { ...binding, family, scrollLeft: 0 } satisfies FamilyHeatMatrixBinding
+      : family === 'table'
+        ? { ...binding, family, view: 'default', scrollLeft: 80, scrollTop: table?.scrollTop ?? 0, settings: productionMotionSettings(),
+          options: { country: 'GER', playEfficiency: !table?.cold } } satisfies FamilyTableBinding
       : family === 'meters'
         ? { ...binding, family } satisfies FamilyMeterBinding
       : family === 'flow'
@@ -77,22 +89,36 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
       : family === 'heat-lanes'
         ? { ...binding, family } satisfies FamilyHeatLanesBinding
         : { ...binding, family } satisfies FamilyBarsBinding);
-  lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width: 481, height: 235, dpr }] });
-  const layout = (width = 490, scrollLeft = 0, slotX = 3) => lane.setLaneSlots({
-    width, height: 250, dpr, scrollLeft, scrollTop: 0, clipPathFallback: false, surfaceColor: theme.surface, cornerRadius: 9,
-    slots: [{ widget: 1, x: slotX, y: 4, w: 481, h: 235, bx: slotX, by: 2, bw: 481, bh: 238, visible: true }],
-  });
-  layout();
-  for (const [i, value] of values.entries()) {
-    lane.receive('panels', datedPanel(1, 100 + i, family === 'flow' && value !== undefined ? flowReply(value) : value));
+  lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width, height: 235, dpr }] });
+  const layout = (laneWidth = width + 9, scrollLeft = 0, slotX = 3) => {
+    const x = table ? Math.round(slotX * dpr) / dpr : slotX;
+    const by = table ? Math.round(2 * dpr) / dpr : 2;
+    lane.setLaneSlots({
+      width: laneWidth, height: 250, dpr, scrollLeft, scrollTop: 0, clipPathFallback: false, surfaceColor: theme.surface, cornerRadius: 9,
+      slots: [{ widget: 1, x, y: 4, w: width, h: 235, bx: x, by, bw: width, bh: 238, visible: true }],
+    });
+  };
+  if (table?.dedicated) lane.setCanvas(1, canvas, true);
+  else layout();
+  const tableReadings = () => {
+    lane.receive('panels', productionMotionPanel(1, 100, seek, 9));
+    lane.receive('follow', productionMotionReading(100, seek, 9, [20, 60], true));
+    lane.receive('panels', datedPanel(1, 101, undefined, seek, 9));
+    lane.receive('follow', productionMotionReading(101, seek, 9, [80, 10]));
+  };
+  if (family === 'table') tableReadings();
+  else {
+    for (const [i, value] of values.entries()) {
+      lane.receive('panels', datedPanel(1, 100 + i, family === 'flow' && value !== undefined ? flowReply(value) : value));
+    }
   }
   const request = async (now: number, speed = 0, acknowledge = false, refused: Refusal[] = []) => {
     const installed = acknowledge ? (presented?.entries ?? []).map(({ id, widget, binding }) => ({ id, widget, binding })) : [];
-    lane.frame({ type: 'frame', serial: ++serial, now, target: now, exact: true, seek: 1, speed, installed, refused, inspect: [] });
+    lane.frame({ type: 'frame', serial: ++serial, now, target: now, exact: true, seek, speed, installed, refused, inspect: [] });
     for (let i = 0; i < 12; i++) await Promise.resolve();
   };
   const clock = (playing: boolean, position = 100, speed = playing ? 1 : 0) => lane.setClock({
-    playing, speed, anchorPosition: position, anchorTimeMs: performance.timeOrigin + now, seek: 1, exactHour: Math.floor(position),
+    playing, speed, anchorPosition: position, anchorTimeMs: performance.timeOrigin + now, seek, exactHour: Math.floor(position),
     ...(family !== 'bars' ? { diagnostics: true } : {}),
   });
   const step = (elapsed = 200) => {
@@ -106,6 +132,7 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     revoke: () => lane.receive('panels', datedRecord(1, 101, 0, 'Withdrawn')),
     lastEntry: () => presented?.entries.at(-1),
     playbackDraws: () => playbackDraws,
+    seekTable() { lane.bindRoute(1, 1, 9, ++seek, 0); tableReadings(); },
   };
 }
 
@@ -515,6 +542,44 @@ async function checkTimelinePixels() {
 (window as unknown as { checkMeterSettledPixels: typeof checkMeterSettledPixels }).checkMeterSettledPixels = checkMeterSettledPixels;
 (window as unknown as { checkTimelinePixels: typeof checkTimelinePixels }).checkTimelinePixels = checkTimelinePixels;
 
+async function checkTablePixels() {
+  const results = [];
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    for (const dedicated of [false, true]) {
+      const table = { dedicated, width: dedicated ? 540 : 481, scrollTop: dedicated ? 12 : 0 };
+      const kind = productionLinesProjection.kind;
+      const played = rig(kind, dpr, undefined, 'table', table);
+      const coldFirst = rig(kind, dpr, undefined, 'table', { ...table, cold: true });
+      const coldLast = rig(kind, dpr, undefined, 'table', { ...table, cold: true });
+      await coldFirst.request(100);
+      await coldLast.request(101);
+      await played.request(100);
+      played.clock(true);
+      await played.request(100, 1, true);
+      played.step(0);
+      const firstPixels = played.pixels();
+      const exactFirst = changedBytes(firstPixels, coldFirst.pixels());
+      played.step(500);
+      const moving = changedBytes(played.pixels(), firstPixels);
+      const interpolated = played.served.at(-1)?.changed === 1;
+      played.clock(false, 100.5);
+      await played.request(100, 0, true);
+      played.step(0);
+      const paused = changedBytes(played.pixels(), coldFirst.pixels());
+      played.clock(true, 101);
+      played.step(0);
+      const exactLast = changedBytes(played.pixels(), coldLast.pixels());
+      played.seekTable();
+      played.clock(false, 100);
+      await played.request(100, 0, true);
+      played.step(0);
+      const sought = changedBytes(played.pixels(), coldFirst.pixels());
+      results.push({ dpr, dedicated, moving, paused, exactFirst, exactLast, sought, interpolated });
+    }
+  }
+  return results;
+}
+
 async function checkFlowPixels() {
   const kind = 'flow-pixel-settle';
   registerFamilyProjection({ ...tradeFlowProjection, kind }, 'main');
@@ -603,6 +668,7 @@ async function checkBreakdownPixels() {
   return results;
 }
 
+(window as unknown as { checkTablePixels: typeof checkTablePixels }).checkTablePixels = checkTablePixels;
 (window as unknown as { checkBreakdownPixels: typeof checkBreakdownPixels }).checkBreakdownPixels = checkBreakdownPixels;
 
 async function checkHeatLanePixels() {
