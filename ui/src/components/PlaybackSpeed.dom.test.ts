@@ -12,11 +12,13 @@ test('the speed menu reopened takes a click at once: its presets are shown where
     assert.equal(reopened.open, true);
     assert.equal(reopened.visibility, 'visible', 'reopened, the menu is shown in the task that opened it');
     assert.deepEqual(reopened.hits, speeds.map(() => true), 'a click at each preset reaches it');
+    const day = speeds.indexOf(24);
+    const picks = [...speeds.entries(), [day, 24], [day + 1, 60], [day + 2, 168], [day + 1, 60], [day, 24], [speeds.length - 1, 1440]] as const;
     const chosen: number[] = [];
-    for (const speed of [...speeds, 168, 60, 24, 60, 1440]) {
+    for (const [index, speed] of picks) {
       if (chosen.length > 0) assert.equal(await act<{ open: boolean }>('reopened()').then(menu => menu.open), true);
       chosen.push(speed);
-      assert.deepEqual(await act(`pick(${speeds.indexOf(speed)})`), chosen);
+      assert.deepEqual(await act(`pick(${index})`), chosen);
     }
   }));
 });
