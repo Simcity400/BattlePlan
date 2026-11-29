@@ -33,15 +33,27 @@ export interface FlowNodeBox {
   readonly slotHeight: number;
 }
 
-export interface FlowRibbonBox {
-  readonly ribbon: FlowRibbon;
-  readonly x0: number;
-  readonly x1: number;
+export interface FlowRibbonEdges {
   readonly a0: number;
   readonly a1: number;
   readonly b0: number;
   readonly b1: number;
+}
+
+interface FlowBandBox extends FlowRibbonEdges {
+  readonly part: number | null;
+  readonly visible: boolean;
+}
+
+interface FlowRibbonBounds extends FlowRibbonEdges {
+  readonly ribbon: FlowRibbon;
+  readonly x0: number;
+  readonly x1: number;
   readonly known: number;
+}
+
+export interface FlowRibbonBox extends FlowRibbonBounds {
+  readonly bands: readonly FlowBandBox[];
 }
 
 export interface FlowLayout {
@@ -79,6 +91,29 @@ function ribbonWidth(ribbon: FlowRibbon, scale: number): number {
 
 function knownShare(ribbon: FlowRibbon, width: number): number {
   return ribbon.missing && width > 0 ? Math.max(0, width - FLOW_MISSING_HEIGHT) / width : 1;
+}
+
+function ribbonEdges(box: FlowRibbonEdges, from: number, to: number): FlowRibbonEdges {
+  return {
+    a0: box.a0 + (box.a1 - box.a0) * from,
+    a1: box.a0 + (box.a1 - box.a0) * to,
+    b0: box.b0 + (box.b1 - box.b0) * from,
+    b1: box.b0 + (box.b1 - box.b0) * to,
+  };
+}
+
+function paintedRibbon(box: FlowRibbonBounds): FlowRibbonBox {
+  const { ribbon, known } = box;
+  const total = knownOf(ribbon);
+  if (ribbon.others) return { ...box, bands: [{ ...ribbonEdges(box, 0, known), part: null, visible: total > 0 && known > 0 }] };
+  let from = 0;
+  const bands = ribbon.bands.map(band => {
+    const share = total > 0 ? (Math.max(0, band.numeric) / total) * known : 0;
+    const painted = { ...ribbonEdges(box, from, from + share), part: band.part, visible: share > 0 };
+    from += share;
+    return painted;
+  });
+  return { ...box, bands };
 }
 
 function nodeHeight(node: FlowNode, scale: number, touching: ReadonlyMap<string, readonly FlowRibbon[]>): number {
@@ -154,7 +189,7 @@ export function layoutFlow(model: FlowModel, width: number, height: number): Flo
   const left = stack(model.left, leftBarX, bodyTop, scale, touching);
   const right = stack(model.right, rightBarX, bodyTop, scale, touching);
   const nodes: FlowNodeBox[] = [...left, ...right];
-  const ribbons: FlowRibbonBox[] = [];
+  const ribbons: FlowRibbonBounds[] = [];
   const widthOf = (ribbon: FlowRibbon) => ribbonWidth(ribbon, scale);
   const contentHeight = Math.ceil(bodyTop + extent(scale) + FLOW_PAD / 2);
 
@@ -198,30 +233,41 @@ export function layoutFlow(model: FlowModel, width: number, height: number): Flo
       inCursor.set(to.node.key, b + rw);
     }
   }
-  return { width: w, height: Math.max(h, contentHeight), legendHeight, headerTop, bodyTop, labelWidth, leftBarX, rightBarX, centreX, nodes, ribbons, scale };
+  return { width: w, height: Math.max(h, contentHeight), legendHeight, headerTop, bodyTop, labelWidth, leftBarX, rightBarX, centreX, nodes, ribbons: ribbons.map(paintedRibbon), scale };
 }
 
 function edgeAt(u: number, start: number, end: number): number {
   return start + (end - start) * ease(u);
 }
 
-function ribbonPath(ctx: Canvas2D, box: FlowRibbonBox, from: number, to: number): void {
+const windows = new WeakMap<FlowLayout, { scrollTop: number; height: number; layout: FlowLayout }>();
+
+export function visibleFlow(layout: FlowLayout, scrollTop: number, height: number): FlowLayout {
+  if (scrollTop === 0 && height >= layout.height) return layout;
+  const held = windows.get(layout);
+  if (held?.scrollTop === scrollTop && held.height === height) return held.layout;
+  const top = scrollTop - 8;
+  const bottom = scrollTop + height + 8;
+  const nodes = layout.nodes.filter(box => box.slotTop <= bottom && box.slotTop + box.slotHeight >= top);
+  const ribbons = layout.ribbons.filter(box => Math.min(box.a0, box.b0) <= bottom && Math.max(box.a1, box.b1) >= top);
+  const visible = { ...layout, nodes, ribbons };
+  windows.set(layout, { scrollTop, height, layout: visible });
+  return visible;
+}
+
+function ribbonPath(ctx: Canvas2D, box: FlowRibbonBox, edges: FlowRibbonEdges): void {
   const span = Math.max(1, box.x1 - box.x0);
-  const aTop = box.a0 + (box.a1 - box.a0) * from;
-  const aBottom = box.a0 + (box.a1 - box.a0) * to;
-  const bTop = box.b0 + (box.b1 - box.b0) * from;
-  const bBottom = box.b0 + (box.b1 - box.b0) * to;
   ctx.beginPath();
   for (let i = 0; i <= SAMPLES; i++) {
     const u = i / SAMPLES;
     const x = box.x0 + span * u;
-    const y = edgeAt(u, aTop, bTop);
+    const y = edgeAt(u, edges.a0, edges.b0);
     if (i === 0) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
   }
   for (let i = SAMPLES; i >= 0; i--) {
     const u = i / SAMPLES;
-    const y = edgeAt(u, aBottom, bBottom);
+    const y = edgeAt(u, edges.a1, edges.b1);
     ctx.lineTo(box.x0 + span * u, y);
   }
   ctx.closePath();
@@ -231,9 +277,14 @@ export function hitFlow(layout: FlowLayout, x: number, y: number): string | null
   for (const box of layout.nodes) {
     const node = box.node;
     let inside: boolean;
-    if (node.side === 'left') inside = x >= 0 && x <= box.x + FLOW_BAR_WIDTH + 1 && y >= box.slotTop && y <= box.slotTop + box.slotHeight;
-    else if (node.side === 'right') inside = x >= box.x - 1 && x <= layout.width && y >= box.slotTop && y <= box.slotTop + box.slotHeight;
-    else inside = x >= box.x - 4 && x <= box.x + FLOW_CENTRE_WIDTH + 4 && y >= box.slotTop && y <= box.y + box.height;
+    if (node.side === 'left') {
+      inside = x >= 0 && x <= box.x + FLOW_BAR_WIDTH + 1 && y >= box.slotTop && y <= box.slotTop + box.slotHeight;
+    } else if (node.side === 'right') {
+      inside = x >= box.x - 1 && x <= layout.width && y >= box.slotTop && y <= box.slotTop + box.slotHeight;
+    } else {
+      inside = x >= box.x - 4 && x <= box.x + FLOW_CENTRE_WIDTH + 4
+        && y >= box.slotTop && y <= box.y + box.height;
+    }
     if (inside) return `node:${node.key}`;
   }
   for (let i = layout.ribbons.length - 1; i >= 0; i--) {
@@ -365,33 +416,21 @@ export function drawFlow(ctx: Canvas2D, input: DrawFlowInput): void {
     const ribbon = box.ribbon;
     const on = lit(ribbon);
     const alpha = on === null ? 0.62 : on ? 0.9 : 0.16;
-    const total = knownOf(ribbon);
-    const knownTo = ribbon.missing ? box.known : 1;
-    if (total > 0 && knownTo > 0) {
-      ctx.globalAlpha = alpha;
-      if (ribbon.others) {
-        ctx.globalAlpha = alpha * FLOW_OTHERS_ALPHA;
-        ctx.fillStyle = tokens.barNeutral;
-        ribbonPath(ctx, box, 0, knownTo);
+    const knownTo = box.known;
+    if (box.bands.some(band => band.visible)) {
+      ctx.globalAlpha = ribbon.others ? alpha * FLOW_OTHERS_ALPHA : alpha;
+      for (const band of box.bands) {
+        if (!band.visible) continue;
+        ctx.fillStyle = band.part === null ? tokens.barNeutral : colour(theme.surface, model.parts[band.part]?.ordinal ?? band.part);
+        ribbonPath(ctx, box, band);
         ctx.fill();
-      } else {
-        let from = 0;
-        for (const band of ribbon.bands) {
-          const share = (Math.max(0, band.numeric) / total) * knownTo;
-          if (share <= 0) continue;
-          const part = model.parts[band.part];
-          ctx.fillStyle = colour(theme.surface, part?.ordinal ?? band.part);
-          ribbonPath(ctx, box, from, from + share);
-          ctx.fill();
-          from += share;
-        }
       }
       ctx.globalAlpha = 1;
     }
     if (ribbon.missing && knownTo < 1) {
       ctx.save();
       ctx.globalAlpha = on === false ? 0.3 : 1;
-      ribbonPath(ctx, box, knownTo, 1);
+      ribbonPath(ctx, box, ribbonEdges(box, knownTo, 1));
       ctx.clip();
       drawHatchRect(ctx, box.x0, Math.min(box.a0, box.b0) - 1, box.x1 - box.x0, Math.max(box.a1, box.b1) - Math.min(box.a0, box.b0) + 2, 0, theme);
       ctx.restore();
