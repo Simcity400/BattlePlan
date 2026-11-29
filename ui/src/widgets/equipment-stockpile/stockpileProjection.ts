@@ -126,6 +126,9 @@ function typeRow(readView: BoundedReadView, row: StockTypeRow, art: ReadonlyMap<
   const name = row.name ?? unresolvedTypeName(row.key);
   const picture = art.get(`type:${row.key.toLowerCase()}`);
   const note = shareNote(row);
+  const order = row.balance.raw === null || row.need.raw === null || row.need.missing !== null
+    ? notRecorded(row.balance.missing ?? row.need.missing ?? 'Stockpile order not recorded')
+    : row.share === null ? notApplicable('No positive need to rank against') : knownValue(row.share);
   const nameCounts = new Map<string, number>();
   const originCounts = new Map<string, number>();
   for (const variant of row.variants) {
@@ -142,7 +145,8 @@ function typeRow(readView: BoundedReadView, row: StockTypeRow, art: ReadonlyMap<
       equipment: { value: row.name ? knownValue(row.name) : notRecorded(name), subtext: storedText(row.stored), subtextIsReadout: true },
       net: { value: row.share === null ? notApplicable(row.balance.missing ?? 'No need to measure against') : knownValue(row.share), stockpile: stockpileCell(row, ai),
         ...(row.need.missing !== null ? { barScaleUnproven: true } : {}) },
-      sum: { value: row.balance.raw === null ? notRecorded(row.balance.missing ?? 'Balance not recorded') : knownValue(BigInt(row.balance.raw)), stockpile: stockpileCell(row, ai) },
+      sum: { value: row.balance.raw === null ? notRecorded(row.balance.missing ?? 'Balance not recorded') : knownValue(BigInt(row.balance.raw)),
+        sortValue: order, stockpile: stockpileCell(row, ai) },
     },
     tooltipExtra: tooltipRows(row),
     ...(note ? { tooltipNote: note } : {}),

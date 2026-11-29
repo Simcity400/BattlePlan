@@ -738,9 +738,57 @@ test('table reorder keeps pane totals fixed and matches only rows inside the sam
   assert.equal(tableLane.hit(scrolled, [32, ROW_HEIGHT.normal / 2]), 'row:b');
   assert.equal(between(windowStart, window(101, [b, a, d]), viewport), null, 'entering the loaded window cuts');
   assert.equal(between(windowStart, window(101, [b]), viewport), null, 'leaving the loaded window cuts');
+  assert.equal(between(windowStart, window(101, [d, b]), viewport), null, 'a same-count replacement in the loaded window cuts');
+  assert.equal(between(window(100, [row('a', knownValue(10)), b]), windowEnd, viewport), null, 'a product tie at either endpoint needs a proven tie-break');
   assert.equal(between(windowStart, { ...windowEnd, windowOffset: 65 }, viewport), null);
   assert.equal(between(windowStart, window(101, [b, row('a', notRecorded('Unread sort value'))]), viewport), false,
     'an unrecorded order reading stops the crossing and keeps the recorded picture');
+});
+
+test('Scoreboard holds row order and a changing shared maximum when its sort track lacks coverage', () => {
+  const shown: ScoreboardColumn[] = [
+    { key: 'casualties', label: 'Casualties', unit: 'people', decimals: 0, available: true, reason: null,
+      family: { kind: 'c', measure: 't' }, partial: { kind: 'c', measure: 'p' }, noneAtZero: false },
+    { key: 'factories', label: 'Factories', unit: 'factories', decimals: 0, available: true, reason: null,
+      family: { kind: 'f', measure: 'm' }, partial: null, noneAtZero: false },
+  ];
+  const tags = ['GER', 'ENG'];
+  const identity = datedIdentity({
+    GER: [{ from: 0, name: 'Germany', holderKey: 'holder:GER' }],
+    ENG: [{ from: 0, name: 'United Kingdom', holderKey: 'holder:ENG' }],
+  });
+  const named = (values: bigint[], unread = false) => answer({
+    keys: [1n, 2n], columns: 1, names: tags, values, states: [unread ? CELL.missing : CELL.value, CELL.value],
+  });
+  const at = (hour: number, rank: bigint, max: bigint, unread = false) => scoreboardProjection.project(createBoundedReadView({
+    hour, identity, answers: new Map([
+      ['casualties', named([rank, 110n])], ['casualties:partial', named([0n, 0n], unread)], ['factories', named([max, 80n])],
+    ]),
+  }), { shown, candidates: tags, top: null, rankMarkers: false, playBars: true });
+  const from = at(100, 100n, 100n), to = at(101, 120n, 200n);
+  const settings = tableSettingsOf(undefined, from.columns, { density: 'normal', sort: { column: 'casualties', direction: 'descending' } });
+  settings.columns.casualties!.as = 'track';
+  settings.columns.factories!.as = 'faint';
+  const surface = { width: 900, height: 240, dpr: 1 };
+  const binding: FamilyTableBinding = {
+    family: 'table', kind: 'scoreboard', options: {}, sources: {}, ...surface, theme: TEST_THEME, scrollLeft: 0, scrollTop: 0, settings,
+  };
+  const measure = gridContext(surface.width, surface.height).ctx as unknown as OffscreenCanvasRenderingContext2D;
+  const layoutOf = (model: TableModel) => tableLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 });
+  const between = (model: TableModel, end: TableModel) => tableLane.playback!.frame({
+    model, layout: layoutOf(model), binding, surface, theme: TEST_THEME,
+  } as Parameters<typeof tableLane.paint>[1], end, .5, () => layoutOf(end), true);
+  const slide = between(from, to);
+  assert.ok(slide && slide.hitFollowsPaint);
+  assert.ok((slide as typeof slide & { playbackFills: TablePlaybackFills }).playbackFills.columns.get('factories')?.has('ENG'));
+  for (const hour of [100, 101]) {
+    const unread = hour === 100 ? at(hour, 100n, 100n, true) : at(hour, 120n, 200n, true);
+    const cell = unread.rows.find(row => row.key === 'GER')?.cells.casualties;
+    assert.equal(cell?.value.kind, 'known');
+    assert.equal(cell.barScaleUnproven, true);
+    assert.ok(between(hour === 100 ? unread : from, hour === 101 ? unread : to) === false,
+      'unproven ranking coverage holds row order and the factories scale for both rows');
+  }
 });
 
 test('behind-bar motion cuts when an equal-count icon replacement changes the painted initials', () => {

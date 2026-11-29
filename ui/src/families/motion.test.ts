@@ -5320,6 +5320,30 @@ it('Generals slides on Skill and holds a win-rate split when the dated holder ch
   assert.equal(readTableMotion(from, at(101, 3, flowIdentity({ unresolved: true })), 'winRate'), null);
 });
 
+it('Generals slides an equal-Skill reversal only with a proven product tie-break', () => {
+  const at = (hour: number, won: number, partial = false) => {
+    const leader = (reference: string, wins: number): UnitLeadersReply['leaders'][number] => ({
+      reference, name: `Leader ${reference}`, portrait: { image: null, missing: 'No portrait' },
+      role: { owner: 'FRA', kind: 1, category: 0, rank: 'General', attributeNames: [null, null, null, null], maximumSkill: 9 },
+      skill: 3, components: [3, 3, 3, 3], traits: [], traitDates: [], firstSeenHour: 100, fought: 4, won: wins, lost: 4 - wins,
+    });
+    const changing = leader('1', won), peer = leader('2', 2);
+    const reply: UnitLeadersReply = {
+      leaders: won > 2 ? [changing, peer] : [peer, changing], traits: [], withheld: [], missing: null,
+      battlesPartialFrom: partial ? hour : null, resultsMissing: 'Results not recorded', skillIcons: { land: [], navy: [] }, warnings: [],
+    };
+    const model = generalsProjection.project(createBoundedReadView({ hour, identity: flowIdentity(), panels: new Map([['main', reply]]) }),
+      { filter: { passing: null, unrecorded: [], bounds: [] }, kind: 'land' });
+    return { ...model, columns: model.columns.filter(column => column.key === 'commander' || column.key === 'skill') };
+  };
+  const from = at(100, 1);
+  const slide = tableMotionFrame(from, at(101, 3), 'skill');
+  assert.ok(slide && slide.hitFollowsPaint, 'recorded wins decide the tied Skill order');
+  for (const [start, end] of [[at(100, 1, true), at(101, 3)], [from, at(101, 3, true)]] as const) {
+    assert.ok(tableMotionFrame(start, end, 'skill') === null, 'hidden partial wins cut a tied reversal');
+  }
+});
+
 it('cuts table share motion when otherwise matching rows exchange panes', () => {
   const columns = [{ key: 'share', label: 'Share', as: 'plain', offered: ['plain'], priority: 1, numeric: true, cellKind: 'share' }] as const;
   const at = (hour: number, swap = false): TableModel => ({
@@ -5353,6 +5377,8 @@ it('Trade flows uses proven resource maxima and dated partners for table tints',
   const from = at(100, 20, 20);
   const ranked = tableMotionFrame(from, at(101, 160, 70), 'net');
   assert.ok(ranked && ranked.hitFollowsPaint, 'the product’s ranking can slide without a local sort');
+  assert.equal(tableMotionFrame(at(100, 160, 70), at(101, -130, -70), 'net'), null,
+    'equal absolute net amounts need the product tie-break even with opposite signs');
   assert.deepEqual([...(readTableMotion(from, at(101, 60, 70), 'net') || new Map()).keys()], ['part:oil', 'part:steel']);
   assert.deepEqual([...(readTableMotion(from, at(101, null, 70), 'net') || new Map()).keys()], ['part:steel']);
   assert.equal(readTableMotion(at(100, null, 150), at(101, null, 200), 'net'), false,
@@ -5406,9 +5432,9 @@ it('Equipment stockpile slides complete variant ranks and keeps collapsed type m
     id, name: id, origin: null, stored: amount === null ? { raw: null, missing: 'Stored amount not recorded' } : known(amount),
     produced: known(0),
   });
-  const type = (key: string, balance: number, variants: readonly ReturnType<typeof variant>[] = []) => ({
-    key, name: key, balance: known(balance), need: known(10), produced: known(balance + 10), stored: known(10),
-    share: balance / 10, variants,
+  const type = (key: string, balance: number, variants: readonly ReturnType<typeof variant>[] = [], need = 10) => ({
+    key, name: key, balance: known(balance), need: known(need), produced: known(balance + need), stored: known(10),
+    share: balance / need, variants,
   });
   const at = (hour: number, rows: readonly ReturnType<typeof type>[]) => {
     const data = { hour, validUntil: hour, decimals: 5, warnings: [], rows, needMissing: null, rowsMissing: null };
@@ -5423,6 +5449,8 @@ it('Equipment stockpile slides complete variant ranks and keeps collapsed type m
   assert.ok(collapsed && collapsed.hitFollowsPaint);
   const replaced = at(101, [type('Tanks', -8), type('Trucks', -2, [variant('A', 8), variant('C', 5)])]);
   assert.equal(tableMotionFrame(from, replaced, 'equipment'), null, 'replacing a hidden variant cuts even when the count is unchanged');
+  const tied = at(101, [type('Tanks', -4), type('Trucks', -8, reordered, 20)]);
+  assert.equal(tableMotionFrame(from, tied, 'equipment'), null, 'the product ties on share of need, not on the balance');
   assert.equal(tableMotionFrame(from, at(101, [type('Trucks', -8, [variant('B', 9), variant('A', null)]), type('Tanks', -2)]),
     'equipment', { Trucks: true }), false);
 });

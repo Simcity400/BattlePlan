@@ -9,7 +9,7 @@ import type { FamilyTheme } from '../contract.ts';
 import type { LaneBinding, LaneFamily, LaneFrame, LaneStep } from '../laneRuntime.ts';
 import { sameFieldValue } from '../laneRuntime.ts';
 import { playbackRowWindow, type PaintedPlaybackRow } from '../playbackRows.ts';
-import { valueNumber, type Value } from '../value.ts';
+import { compareValues, valueNumber, type Value } from '../value.ts';
 import { formatScalar, formatValueState, valueStateProps } from '../valueFormat.ts';
 import { behindEndpoint, cellShapePair, drawsBehindBar, drawsPlainTrack, trackEndpoint, treeLevelsOf, type TablePlaybackFills } from './cellPainters.ts';
 import { buildColumnLayouts, computeRowLayout, END_NOTE_HEIGHT, extentTop, layoutFamilyTable, measureFixedColumnWidths, rowExtents, tableRowWindow, treeColumnOf, type FamilyColumnLayout, type FamilyTableLayout, type RowExtents, type RowLayoutGeometry } from './layout.ts';
@@ -25,6 +25,7 @@ import {
   resolveCellPaintModel,
   resolveTableRows,
   resolveTableRowsIncremental,
+  sortValueOf,
   tableRank,
   updateColumnMaximaIncremental,
   type FlatTableRow,
@@ -1107,13 +1108,12 @@ function orderBetween(layout: TableLayout, end: TableLayout): readonly number[] 
 
 const orderReadings = new WeakMap<TableShape, { target: TableShape; unproven: ReadonlySet<string> }>();
 
-function unprovenOrderRows(shape: TableShape, target: TableShape, columns: readonly FamilyColumnLayout[], productOrderColumn?: string) {
+function unprovenOrderRows(shape: TableShape, target: TableShape, columns: readonly FamilyColumnLayout[], sort: string | undefined) {
   const cached = orderReadings.get(shape);
   if (cached?.target === target) return cached.unproven;
-  const sort = keepsProductOrder(shape.model) ? productOrderColumn : shape.settings.sort.column;
   const proven = (row: TableRow) => {
-    const cell = sort === undefined ? undefined : row.cells[sort];
-    return (sort === undefined || isProvenOrderValue(cell?.sortValue ?? cell?.value)) && columns.every(column => {
+    if (sort !== undefined && (row.cells[sort]?.barScaleUnproven || !isProvenOrderValue(sortValueOf(row, sort)))) return false;
+    return columns.every(column => {
       const reading = row.cells[column.key];
       return reading !== undefined && !reading.barScaleUnproven && isProvenOrderValue(reading.value)
         && (column.cellKind !== 'winRate' || isProvenOrderValue(reading.secondaryValue))
@@ -1130,6 +1130,28 @@ function unprovenOrderRows(shape: TableShape, target: TableShape, columns: reado
   }
   orderReadings.set(shape, { target, unproven });
   return unproven;
+}
+
+function hasUnprovenTieReversal(shape: TableShape, target: TableShape, sort: string, proof: TableFillPlayback, after: TableFillPlayback): boolean {
+  const rows = shape.flatRows.flatMap(item => item.kind === 'data' && !item.isTotal ? [{
+    value: sortValueOf(item.row, sort),
+    targetIndex: target.rowIndex.get(item.key)!,
+    proven: proof.tieBreakRows?.has(item.key) && after.tieBreakRows?.has(item.key),
+  }] : []);
+  rows.sort((a, b) => compareValues(a.value, b.value, 'ascending'));
+  let value: Value | undefined;
+  let furthest = -1;
+  let furthestUnproven = -1;
+  for (const row of rows) {
+    if (value === undefined || compareValues(row.value, value, 'ascending') !== 0) {
+      value = row.value;
+      furthest = furthestUnproven = -1;
+    }
+    if ((row.proven ? furthestUnproven : furthest) > row.targetIndex) return true;
+    furthest = Math.max(furthest, row.targetIndex);
+    if (!row.proven) furthestUnproven = Math.max(furthestUnproven, row.targetIndex);
+  }
+  return false;
 }
 
 function tablePlaybackWindows(layout: TableLayout, end: TableLayout, indices: readonly number[]) {
@@ -1187,6 +1209,8 @@ function fillsBetween(
   const treeColumn = shape.hasTree ? shape.columns.columns[treeColumnOf(shape.columns.columns)] : undefined;
   const dpr = shape.dpr > 0 ? shape.dpr : 1;
   const changedOrder = shape.orderKeys.some((key, index) => key !== target.orderKeys[index]);
+  const productOrder = keepsProductOrder(shape.model);
+  const sort = productOrder ? proof.orderColumn : shape.settings.sort.column;
   const columnPlans = shape.columns.columns.flatMap(column => {
     if (column.notRecordedReason || column.width === 0 || column === treeColumn) return [];
     const behind = behindRows && proof.behindColumns?.includes(column.key) && after.behindColumns?.includes(column.key)
@@ -1203,8 +1227,8 @@ function fillsBetween(
   if (changedOrder) {
     if (!(matchingRows || sameFillStructure(barRowStructure(shape), barRowStructure(target)))
       || shape.model.populationPartial !== undefined || target.model.populationPartial !== undefined
-      || keepsProductOrder(shape.model) !== keepsProductOrder(target.model)
-      || keepsProductOrder(shape.model) && proof.orderColumn === undefined
+      || productOrder !== keepsProductOrder(target.model) || sort === undefined
+      || !!shape.model.productTieBreak !== !!target.model.productTieBreak || !!shape.model.slots !== !!target.model.slots
       || shape.rowHeightMode !== target.rowHeightMode || shape.model.rhythm !== target.model.rhythm
       || shape.model.dateGrouped !== target.model.dateGrouped || shape.model.dayDividersOnly !== target.model.dayDividersOnly
       || shape.model.endNote !== target.model.endNote
@@ -1216,8 +1240,10 @@ function fillsBetween(
   const changingScale = whole && columnPlans.some(({ column, shared, behind, shaped }) =>
     (behind || shaped && shared) && shape.maxima.get(column.key) !== target.maxima.get(column.key));
   const unproven = reordered || changingScale
-    ? unprovenOrderRows(shape, target, columnPlans.map(plan => plan.column), proof.orderColumn) : undefined;
+    ? unprovenOrderRows(shape, target, columnPlans.map(plan => plan.column), sort) : undefined;
   if (reordered && !unproven?.size) {
+    if (sort !== undefined && (productOrder || shape.model.productTieBreak || shape.model.slots)
+      && (hasUnprovenTieReversal(shape, target, sort, proof, after) || hasUnprovenTieReversal(target, shape, sort, after, proof))) return null;
     const windows = tablePlaybackWindows(layout, end, reordered);
     if (!windows) return null;
     rowWindows = windows;

@@ -59,7 +59,7 @@ export const tradeFlowDeclaration: FlowWidgetDeclaration = {
 const PARTNER: TableColumnSpec = { key: 'partner', label: 'Partner', as: 'plain', offered: ['plain'], priority: 0, text: true, cellKind: 'item', pinned: true, sortable: false };
 const NET: TableColumnSpec = { key: 'net', label: 'Net', as: 'plain', offered: ['plain'], priority: 1000, numeric: true, format: SIGNED, widest: ['+999.9'], sortable: false, hideable: false };
 
-function signed(amount: string | null, reason: string): Value {
+function signed(amount: string | null, reason: string): Value<bigint> {
   if (amount === null) return notRecorded(reason);
   const raw = BigInt(amount);
   return raw === 0n ? zeroValue(0n) : knownValue(raw);
@@ -108,9 +108,10 @@ export function projectTradeTable(readView: BoundedReadView): TableModel {
     const flags = partner.unknown || !partner.flag ? {} : {
       flags: [{ tag: partner.tag ?? barsLabelText(partner.label), art: partner.flag, ...(partner.flagKey ? { artKey: partner.flagKey } : {}) }],
     };
+    const net = signed(row.net, 'An amount with this partner was not recorded');
     const cells: Record<string, TableRow['cells'][string]> = {
       partner: { value: partner.label, ...flags },
-      net: { value: signed(row.net, 'An amount with this partner was not recorded'), format: signedCellFormat },
+      net: { value: net, sortValue: net.kind === 'known' && net.value < 0n ? knownValue(-net.value) : net, format: signedCellFormat },
     };
     reply.parts.forEach((part, at) => {
       if (!used[at]) return;

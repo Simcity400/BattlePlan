@@ -286,6 +286,7 @@ export interface TableFillPlayback {
   readonly shapeColumns?: readonly string[];
   readonly behindStructure?: TableFillStructure | null;
   readonly orderColumn?: string;
+  readonly tieBreakRows?: ReadonlySet<string>;
   readonly until?: number;
 }
 
@@ -426,11 +427,7 @@ function sortRowList(
       out.push({ row, value: notApplicable('Unsorted'), name, key: row.key, index: i });
       continue;
     }
-    const cell = row.cells[sortColumn];
-    const sortVal = cell
-      ? (cell.sortValue ?? cell.value)
-      : notRecorded('Column not present on row');
-    out.push({ row, value: sortVal, name, key: row.key, index: i });
+    out.push({ row, value: sortValueOf(row, sortColumn), name, key: row.key, index: i });
   }
   if (!unsorted) {
     out.sort((a, b) => (productTieBreak ? (compareValues(a.value, b.value, direction) || (a.index - b.index)) : compareValueRows(a, b, direction)));
@@ -756,7 +753,7 @@ function resolveBodyRows(
   return model.dateGrouped ? annotateLogBoundaries(withGaps, model.columns, isChronological) : withGaps;
 }
 
-function sortValueOf(row: TableRow, sortColumn: string): Value {
+export function sortValueOf(row: TableRow, sortColumn: string): Value {
   const cell = row.cells[sortColumn];
   if (!cell) return notRecorded('Column not present on row');
   return cell.sortValue ?? cell.value;
