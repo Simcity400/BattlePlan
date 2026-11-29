@@ -294,7 +294,8 @@ def measure(args, build_dir=None, label=None):
         reasons.append("the scratch recording changed during the run")
     if cleaned[1]:
         reasons.append(f"{cleaned[1]} profile files could not be removed: {cleaned[2][:1]}")
-    run.update(seconds=round(time.monotonic() - started, 1), artifacts={"folder": str(out), "appExit": app_exit})
+    run.update(seconds=round(time.monotonic() - started, 1), artifacts={"folder": str(out), "appExit": app_exit,
+               "screenshot": str(out / "screenshot.png") if (out / "screenshot.png").is_file() else None})
     machine_state = {"before": before, "after": after}
     (out / "threads.json").write_text(json.dumps({"infos": sampler.infos, "samples": sampler.samples}), encoding="utf-8")
     if page and page.get("window"):
