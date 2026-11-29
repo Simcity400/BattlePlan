@@ -286,7 +286,7 @@ fn a_pinned_dashboard_map_draws_its_hour_while_the_shared_clock_runs() {
     gate.store(false, Ordering::Release);
     viewer.anchor_playback(at(3), false, 4.0, true, None, viewer.last_step, LAST);
     frames_at(map(&mut viewer), 3, |side| !side.composing() && side.applied() == Some(3));
-    let now = Instant::now();
+    let now = viewer.last_step;
     map(&mut viewer).entry().resume_after_seek(6, 0.0, true, 4.0, now);
     assert_eq!(map(&mut viewer).head(now), 6);
     let asked = viewer.hold_seek_head(Head::Clock);
@@ -315,7 +315,7 @@ fn a_same_hour_seek_waits_for_the_draw_with_the_new_allied_plans_setting() {
     let mut requested = View::default();
     requested.graphics.show_allied_plans = !requested.graphics.show_allied_plans;
     viewer.graphics.show_allied_plans = requested.graphics.show_allied_plans;
-    viewer.embedded_seek_picture = Some(super::SeekPicture { target: at(2), id: Some(1), resume: None, since: Instant::now() });
+    viewer.embedded_seek_picture = Some(super::SeekPicture { target: at(2), id: Some(1), resume: None, since: viewer.last_step });
     assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Still(2));
     assert!(!viewer.embedded_seek_drawn(false), "a report before this draw cannot acknowledge the seek");
 
@@ -333,7 +333,7 @@ fn resuming_a_late_seek_starts_the_viewer_and_side_at_the_same_hour() {
 
     let (side, _) = side("seek resumes both clocks");
     let mut viewer = viewer(side, 2);
-    let now = Instant::now();
+    let now = viewer.last_step;
     let composed = ClockSample { origin: "first-page", composed_at: 0.0 };
     viewer.anchor_playback(at(2), false, 4.0, true, Some(composed), now, LAST);
     shown(map(&mut viewer), 2);

@@ -139,19 +139,19 @@ fn a_second_stepped_request_prepares_a_new_window_after_the_seek_epoch_changes()
 #[test]
 fn a_fixed_seek_finishes_while_another_map_runs_the_shared_clock() {
     let composes = Arc::new(Mutex::new(0));
-    let fast = side("two maps share an entry", Box::new(Sum::new(&composes)));
+    let mut fast = side("two maps share an entry", Box::new(Sum::new(&composes)));
     let entry = Arc::clone(fast.entry());
     let slow = MapSide::with_products(Arc::clone(&entry), vec![Box::new(Sum::new(&composes))], View::default()).unwrap();
     let mut slow = SideThread::new(slow, Arc::new(|| {})).unwrap();
     fast.anchor(3, false, 4.0, true);
-    let mut fast = fast;
     fast.ask(View::default(), Head::Paced(3), None, None);
     fast.wait_window(|side| side.on_screen().is_some_and(|on| on.layers_show_at(3, false))).unwrap();
-    entry.resume_after_seek(6, 0.0, true, 4.0, std::time::Instant::now());
+    entry.playhead().place(6);
+    fast.anchor(6, true, 4.0, false);
+    assert!(entry.playhead().playing());
     slow.ask(View::default(), Head::Still(3), None, None);
     slow.wait_window(|side| side.on_screen().is_some_and(|on| on.layers_show_at(3, false))).unwrap();
     assert_eq!(slow.applied(), Some(3));
-    assert!(fast.head(std::time::Instant::now()) >= 6);
 }
 
 #[test]
