@@ -1009,18 +1009,29 @@ fn check_names(
     let keyword_rows = canonical_rows(names);
     let modifier_rows = canonical_rows(modifiers);
     let digest = keyword_digest(identity);
-    let (label, expected) = if digest == Some(KEYWORDS_DIGEST_1_20_1) {
-        ("registry keywords", KEYWORDS_DIGEST_1_20_1)
+    let reference = fixed_tokens::ROWS;
+    #[cfg(test)]
+    let (digest, reference) = if identity == Some(&tests::CACHE_FIXTURE_BUILD) {
+        (
+            Some(tests::SYNTHETIC_KEYWORDS_DIGEST),
+            tests::SYNTHETIC_REFERENCE,
+        )
     } else {
-        ("keywords", KEYWORDS_DIGEST)
+        (digest, reference)
     };
-    let registry_keywords =
-        verify_digest(label, keyword_rows.as_bytes(), expected).map_err(|error| error.to_string());
-    let fixed_keywords = admit_fixed_ids(
-        names,
-        digest.is_some() && registry_keywords.is_ok(),
-        fixed_tokens::ROWS,
-    );
+    let label = if digest == Some(KEYWORDS_DIGEST_1_20_1) {
+        "registry keywords"
+    } else {
+        "keywords"
+    };
+    let registry_keywords = verify_digest(
+        label,
+        keyword_rows.as_bytes(),
+        digest.unwrap_or(KEYWORDS_DIGEST),
+    )
+    .map_err(|error| error.to_string());
+    let fixed_keywords =
+        admit_fixed_ids(names, digest.is_some() && registry_keywords.is_ok(), reference);
     let fixed_modifiers = verify_digest("modifiers", modifier_rows.as_bytes(), MODIFIERS_DIGEST)
         .map_err(|error| error.to_string())
         .and_then(|()| {
@@ -1083,6 +1094,24 @@ mod tests {
     const DATA: u32 = 0x2000;
     const TOKEN_INITIALIZER: u32 = 0x1180;
     const REGISTRATION: u32 = 0x1190;
+    pub(super) const CACHE_FIXTURE_BUILD: ExecutableIdentity = ExecutableIdentity {
+        size: 17,
+        sha256: [0x42; 32],
+    };
+    pub(super) const SYNTHETIC_KEYWORDS_DIGEST: &str =
+        "e1c1fdec956e154d4f257b93d5285e85463fd5fc6709f14f397a223627ffa047";
+    pub(super) const SYNTHETIC_REFERENCE: &[fixed_tokens::ReferenceToken] = &[
+        fixed_tokens::ReferenceToken {
+            id: 17,
+            refusal: "first synthetic row differs",
+            digest: "cbd78e9ed8f055294094cbbbad23b90a4ee9f94039c41af407f84a0bb61c0d3b",
+        },
+        fixed_tokens::ReferenceToken {
+            id: 22,
+            refusal: "last synthetic row differs",
+            digest: "32c7ebc3e85b1ff7b791ef56e569d26ef813f6b479c57a95dea4294d4a90d6c5",
+        },
+    ];
 
     #[test]
     fn alternate_keyword_digest_requires_the_verified_executable() {
@@ -1113,25 +1142,13 @@ mod tests {
     fn fixed_ids_require_the_build_digest_and_every_reference_row() {
         let first = (17, "synthetic_first");
         let last = (22, "synthetic_last");
-        let reference = [
-            fixed_tokens::ReferenceToken {
-                id: first.0,
-                refusal: "first synthetic row differs",
-                digest: "cbd78e9ed8f055294094cbbbad23b90a4ee9f94039c41af407f84a0bb61c0d3b",
-            },
-            fixed_tokens::ReferenceToken {
-                id: last.0,
-                refusal: "last synthetic row differs",
-                digest: "32c7ebc3e85b1ff7b791ef56e569d26ef813f6b479c57a95dea4294d4a90d6c5",
-            },
-        ];
         let admit = |rows: &[(u32, &str)], digest| {
             let verified = verify_digest("keywords", canonical_rows(rows).as_bytes(), digest);
-            admit_fixed_ids(rows, verified.is_ok(), &reference)
+            admit_fixed_ids(rows, verified.is_ok(), SYNTHETIC_REFERENCE)
         };
         let reference_rows = [first, last];
         let alternate_rows = [first, last, (44, "synthetic_added")];
-        let reference_digest = "e1c1fdec956e154d4f257b93d5285e85463fd5fc6709f14f397a223627ffa047";
+        let reference_digest = SYNTHETIC_KEYWORDS_DIGEST;
         let alternate_digest = "a8cae10b97155c91710d2488c00de2228a6f008ce6d26bc44814c70e4e09f81d";
         assert_eq!(admit(&reference_rows, reference_digest), Ok(()));
         assert_eq!(admit(&alternate_rows, alternate_digest), Ok(()));
@@ -1144,8 +1161,37 @@ mod tests {
                 &[first, (last.0, "renumbered")],
                 "71d67a8c416fde49a859321cd179503591381f63bff12f1c7991bee9e82ecd16",
             ),
-            Err(reference[1].refusal),
+            Err(SYNTHETIC_REFERENCE[1].refusal),
         );
+    }
+
+    #[test]
+    fn recorded_cache_preserves_fixed_id_admission_in_both_load_orders() {
+        use super::super::{initialize_recorded, recorded, synthetic::Parts};
+
+        for (modifier, order) in [("admitted first", [0, 1]), ("rejected first", [1, 0])] {
+            let encode = |names| {
+                let mut parts = Parts::empty().keywords(KeywordTables::recorded(
+                    names,
+                    vec![modifier],
+                    Some(&CACHE_FIXTURE_BUILD),
+                ));
+                parts.identity = CACHE_FIXTURE_BUILD;
+                recorded::encode(parts.assemble())
+            };
+            let bytes = [
+                encode(vec![(17, "synthetic_first"), (22, "synthetic_last")]),
+                encode(vec![(17, "synthetic_first\n22\tsynthetic_last")]),
+            ];
+            assert_ne!(bytes[0], bytes[1]);
+            let loaded = order.map(|index| initialize_recorded(&bytes[index]).unwrap());
+            assert_eq!(loaded[0].identity(), loaded[1].identity());
+            assert_eq!(loaded[0].content_digests(), loaded[1].content_digests());
+            let expected = [Ok(()), Err("first synthetic row differs")];
+            for (tables, index) in loaded.into_iter().zip(order) {
+                assert_eq!(tables.keywords.as_ref().unwrap().fixed_ids(), expected[index]);
+            }
+        }
     }
 
     fn synthetic_image(code: &[u8]) -> PeImage {

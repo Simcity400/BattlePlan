@@ -63,7 +63,7 @@ reference_rows! {
         "63a6ead5e4363ee34c75c59e8b974adf7ffa718744f7e51aa9fc646e3c12f38b",
     0x2eb2 "maximum speed"
         "4ae59fa1b06d96b3528c8abbbaefdbd0f29d54514db1becbe09630e4dcab1b13",
-    0x2fab "infrastructure"
+    0x2fab "state infrastructure building"
         "2dd3f08600ffb276a2f84fa6d1e00c16b8d5a0e28910fed38104fc7bbf8bc1e3",
     0x2fcd "patrol radar cache"
         "dfbd7923c61820b3a61c906bab7d264e139236f859a19f4d36b4e5a3a9e2edb3",

@@ -217,7 +217,10 @@ fn initialize_from(exe_path: &Path, game_dir: &Path) -> io::Result<Tables> {
 fn register(tables: ExecutableTables) -> Tables {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(kept) = registry.iter().find(|kept| {
-        kept.identity == tables.identity && kept.content_digests() == tables.content_digests()
+        kept.identity == tables.identity
+            && kept.content_digests() == tables.content_digests()
+            && kept.keywords.as_ref().map(keywords::KeywordTables::fixed_ids)
+                == tables.keywords.as_ref().map(keywords::KeywordTables::fixed_ids)
     }) {
         return kept;
     }
