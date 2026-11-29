@@ -298,7 +298,11 @@ impl SideThread {
         if let Some(failure) = turn.side.failure() {
             return Err(failure.to_owned());
         }
-        turn.side.lay_overlay_again()
+        let made = turn.side.lay_overlay_again()?;
+        if self.shared.orders_policy.may_lag() {
+            self.products.drawn_raid_source = Some(made.raid_source());
+        }
+        Ok(made)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -424,11 +428,15 @@ impl SideThread {
         self.products.scripts_refused
     }
 
+    pub fn raids_drawable(&self) -> bool {
+        !self.has_lagging_scripts() || self.products.drawn_raid_source.as_ref().is_some_and(|drawn| drawn.matches_schema(self.scripts_schema()))
+    }
+
     pub fn scripts_overlay_matches(&self, tables: Option<&crate::document::OverlayTables>) -> bool {
         !self.campaign_scripts || !self.products.overlay_coming()
             || self.scripts_refused()
             || !self.products.view.graphics.counter(self.products.view.graphics.raid_icons)
-            || self.products.exact_raids.as_ref().zip(tables).is_some_and(|(raids, tables)| Arc::ptr_eq(raids, &tables.raids()))
+            || (self.raids_drawable() && self.products.exact_raids.as_ref().zip(tables).is_some_and(|(raids, tables)| Arc::ptr_eq(raids, &tables.raids())))
     }
 
     pub fn drawn_epoch(&self) -> Option<u64> {
@@ -995,6 +1003,12 @@ impl Products {
         self.vision_refused.is_none() && self.failure.is_none() && !self.overlay_refused
     }
 
+    fn retain_overlay_for(&mut self, source: &overlay::RaidOverlaySource) {
+        if self.drawn_raid_source.as_ref().is_some_and(|drawn| !source.same_view(drawn)) {
+            (self.overlay, self.overlay_withdrawn, self.drawn_raid_source) = (None, true, None);
+        }
+    }
+
     fn take(&mut self, side: &mut MapSide, wants: Wants) {
         if side.orders_policy().may_lag() {
             let layers = side.layer_parts();
@@ -1006,9 +1020,7 @@ impl Products {
             self.scripts_refused = side.refusals().any(|(name, _)| name == scripts::NAME);
             self.scripts_exact_at = side.applied().filter(|&hour| self.scripts_refused || scripts::drawn(layers).is_some_and(|scripts| scripts.made_at(hour)));
             if let Some(source) = &source {
-                if self.drawn_raid_source.as_ref().is_some_and(|drawn| !source.admits(drawn)) {
-                    (self.overlay, self.overlay_withdrawn, self.drawn_raid_source) = (None, true, None);
-                }
+                self.retain_overlay_for(source);
             }
             let viewer = viewer_layer_core::vision::drawn(layers).and_then(viewer_layer_core::vision::Vision::ours);
             self.exact_raids = side.branch().zip(viewer).zip(self.scripts_exact_at)

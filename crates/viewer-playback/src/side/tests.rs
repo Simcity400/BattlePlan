@@ -36,6 +36,43 @@ fn a_playing_seek_withholds_buildings_while_composition_holds_the_layers() {
 }
 
 #[test]
+fn a_scripts_schema_change_withholds_raids_and_keeps_the_overlay() {
+    use crate::overlay::RaidOverlaySource;
+    use viewer_layer_core::playhead_host::OrdersPolicy;
+    use viewer_layers_political::scripts::{Held, Scripts};
+
+    let (recording, _) = record(1, 8, busy);
+    let entry = open(units(recording, "overlay with a changing Scripts request"), quick()).unwrap();
+    let assets = Arc::new(viewer_raids::map::raids::test_support::unnamed_assets());
+    let triggers = Arc::new(assets.trigger_content.clone());
+    let policy = OrdersPolicy::MayLag;
+    let layer = Scripts::with(Held::new(assets, triggers, None, None), Vec::new()).for_first_picture(policy);
+    let mut view = View::default();
+    (view.graphics.counters, view.graphics.raid_icons, view.sound) = (true, true, true);
+    let mut host = MapSide::with_orders_policy(entry, vec![Box::new(layer)], view.clone(), policy).unwrap();
+    let schema = |host: &MapSide| host.layer_parts().registered::<Scripts>().unwrap().schema();
+    let before = schema(&host);
+    assert!(before.is_some());
+    view.sound = false;
+    host.set_view(view).unwrap();
+    let after = schema(&host);
+    assert!(after.is_some() && before != after);
+
+    let mut side = SideThread::new(host, Arc::new(|| {})).unwrap();
+    let source = |schema| RaidOverlaySource { branch: Some(1), seek: 1, viewer: Some(7), schema };
+    side.products.lagging_scripts = true;
+    side.products.scripts_schema = after.clone();
+    side.products.drawn_raid_source = Some(source(before));
+    side.products.retain_overlay_for(&source(after.clone()));
+    assert!(!side.products.overlay_withdrawn);
+    assert!(side.products.drawn_raid_source.is_some());
+    assert!(!side.raids_drawable());
+
+    side.products.drawn_raid_source = Some(source(after));
+    assert!(side.raids_drawable());
+}
+
+#[test]
 fn a_named_scripts_declaration_refusal_completes_an_exact_campaign_window() {
     use replay_data::rows::TableId;
     use viewer_layer_core::playhead_host::OrdersPolicy;

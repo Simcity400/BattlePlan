@@ -4492,6 +4492,11 @@ impl Viewer {
     }
 
     fn layer_view(&self) -> viewer_layer_core::layers::View {
+        let mut overlay = self.overlay_layers.clone();
+        if self.live_map().is_some_and(viewer_playback::side::SideThread::has_lagging_scripts) {
+            overlay.raids = self.graphics.counter(self.graphics.raid_icons);
+            overlay.raids_hovered = true;
+        }
         viewer_layer_core::layers::View {
             map_mode: self.map_mode.clone(),
             perspective: self.perspective.clone(),
@@ -4503,7 +4508,7 @@ impl Viewer {
             graphics: self.graphics,
             sound: self.audio_focus,
             audio: self.volumes,
-            overlay: self.overlay_layers.clone(),
+            overlay,
             counters: self.counter_filter.clone(),
             player_counters: self.player_counters,
             selected: self.diplomatic_selected,
@@ -5932,13 +5937,17 @@ impl Viewer {
             let ours = Some(tables.ours());
             let head = head_rows::head(live_of(&self.playhead_map));
             let filtered = self.counter_owners.get(frame, head, &self.counter_filter);
-            let layers = viewer_layer_core::scene_content::OverlayLayers::shown(
+            let mut layers = viewer_layer_core::scene_content::OverlayLayers::shown(
                 &self.graphics,
                 match ours {
                     Some(ours) => self.shown_counter_owners(filtered, ours),
                     None => filtered,
                 },
             );
+            let raids_drawable = live_of(&self.playhead_map).is_none_or(viewer_playback::side::SideThread::raids_drawable);
+            if !raids_drawable {
+                (layers.raids, layers.raids_hovered) = (false, false);
+            }
             if layers != self.overlay_layers {
                 self.overlay_layers = layers;
                 self.overlay_fraction = None;
@@ -6010,6 +6019,9 @@ impl Viewer {
             drop(scene_span);
             let mut painted_now = false;
             if let Some(why) = place_failed {
+                if !raids_drawable {
+                    self.drop_overlay_drawn();
+                }
                 if self.saves_a_frame() {
                     let reason = format!(
                         "A saved frame draws the overlay for the requested camera: {why}"

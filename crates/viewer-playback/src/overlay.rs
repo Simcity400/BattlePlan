@@ -227,7 +227,6 @@ pub struct Made {
     pub moved: Arc<MovedHours>,
 }
 
-#[derive(PartialEq)]
 pub(crate) struct RaidOverlaySource {
     pub branch: Option<BranchId>,
     pub seek: u64,
@@ -243,7 +242,15 @@ impl RaidOverlaySource {
     }
 
     pub(crate) fn admits(&self, made: &Self) -> bool {
-        self == made && self.viewer.is_some() && self.schema.as_ref().is_none_or(viewer_layers_political::scripts::Schema::current)
+        self.same_view(made) && made.matches_schema(self.schema.as_ref())
+    }
+
+    pub(crate) fn same_view(&self, made: &Self) -> bool {
+        (self.branch, self.seek, self.viewer) == (made.branch, made.seek, made.viewer) && self.viewer.is_some()
+    }
+
+    pub(crate) fn matches_schema(&self, schema: Option<&viewer_layers_political::scripts::Schema>) -> bool {
+        self.schema.as_ref() == schema && self.schema.as_ref().is_none_or(viewer_layers_political::scripts::Schema::current)
     }
 }
 
