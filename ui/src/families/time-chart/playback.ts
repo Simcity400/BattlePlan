@@ -4,7 +4,7 @@ import type { BoundedSeries } from '../plan.ts';
 import { boundedLine, boundedLineEvidence, firstIndex, headOf, nextLineEvidence, sameSpanPrefix, spanOverlapping, visitInlineLine, type WitnessedItem } from './history.ts';
 import { parseChartInspect } from './hitTest.ts';
 import type { PlacedGap, TimeChartLayout } from './layout.ts';
-import type { ChartStackModel, TimeChartModel, TimeChartSeriesModel } from './model.ts';
+import type { ChartMissingSpan, ChartStackModel, TimeChartModel, TimeChartSeriesModel } from './model.ts';
 import { prepareColumns, prepareRows, prepareStack, sameChartIdentities, type ColumnTail, type RowTail, type StackTail } from './playbackShapes.ts';
 
 type Sample = readonly [hour: number, value: number];
@@ -85,6 +85,19 @@ export function appendedLineValue(
   return first.step ? terminal.value : end.value;
 }
 
+function inlineSpanAt(spans: readonly ChartMissingSpan[] | undefined, hour: number): boolean {
+  return spans?.some(span => span.firstHour <= hour && hour <= span.lastHour) ?? false;
+}
+
+function sameInlineSpanPrefix(first: readonly ChartMissingSpan[] | undefined, next: readonly ChartMissingSpan[] | undefined, through: number): boolean {
+  if (first === next) return true;
+  const prefix = (spans: readonly ChartMissingSpan[] | undefined) => spans?.filter(span => span.firstHour <= through) ?? [];
+  const a = prefix(first);
+  const b = prefix(next);
+  return a.length === b.length && a.every((span, i) => span.firstHour === b[i]!.firstHour
+    && Math.min(span.lastHour, through) === Math.min(b[i]!.lastHour, through));
+}
+
 function inlineTail(first: TimeChartSeriesModel, next: TimeChartSeriesModel, hour: number): number | null | undefined {
   const a = first.points;
   const b = next.points;
@@ -95,10 +108,10 @@ function inlineTail(first: TimeChartSeriesModel, next: TimeChartSeriesModel, hou
     || first.headProof?.hour !== hour || first.headProof.value !== old.value
     || next.headProof?.hour !== hour + 1 || next.headProof.value !== head.value
     || !first.headHolder || first.headHolder !== next.headHolder || first.step !== next.step
-    || spanOverlapping(first.missingSpans, hour) || spanOverlapping(next.missingSpans, hour + 1)
-    || spanOverlapping(first.partialSpans, hour) || spanOverlapping(next.partialSpans, hour + 1)
-    || !sameSpanPrefix(first.missingSpans, next.missingSpans, hour)
-    || !sameSpanPrefix(first.partialSpans, next.partialSpans, hour)) return undefined;
+    || inlineSpanAt(first.missingSpans, hour) || inlineSpanAt(next.missingSpans, hour + 1)
+    || inlineSpanAt(first.partialSpans, hour) || inlineSpanAt(next.partialSpans, hour + 1)
+    || !sameInlineSpanPrefix(first.missingSpans, next.missingSpans, hour)
+    || !sameInlineSpanPrefix(first.partialSpans, next.partialSpans, hour)) return undefined;
   if (old.hour !== hour || head.hour !== hour + 1) {
     return first.step && a.length === b.length && sameFieldValue(a, b) ? null : undefined;
   }

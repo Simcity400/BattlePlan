@@ -1,7 +1,7 @@
 import { sameFieldValue } from '../laneRuntime.ts';
 import { firstIndex } from './history.ts';
 import type { TimeChartLayout } from './layout.ts';
-import type { ChartStackBand, ChartStackLineWitness, ChartStackModel, TimeChartModel } from './model.ts';
+import type { ChartGap, ChartStackBand, ChartStackLineWitness, ChartStackModel, TimeChartModel } from './model.ts';
 
 export function sameChartIdentities(
   first: Pick<ChartStackBand, 'identities'>, next: Pick<ChartStackBand, 'identities'>, hour: number,
@@ -40,7 +40,11 @@ function sameStackValues(first: StackValues, next: StackValues, length: number, 
 export interface StackTail {
   readonly bands: readonly number[];
   readonly total?: number;
-  readonly gapStarts: readonly number[];
+  readonly stepGaps?: readonly (number | undefined)[];
+}
+
+export function stepStackGapAfter(gaps: readonly ChartGap[] | undefined, from: number, before: number): number | undefined {
+  return gaps?.find(gap => gap.firstHour > from && gap.firstHour < before)?.firstHour;
 }
 
 export function prepareStack(first: TimeChartModel, next: TimeChartModel): StackTail | null {
@@ -74,7 +78,9 @@ export function prepareStack(first: TimeChartModel, next: TimeChartModel): Stack
   return {
     bands: (a.step ? a : b).bands.map(band => band.values[a.step ? head : end]!),
     ...(a.total && b.total ? { total: a.step ? a.total.values[head]! : b.total.values[end]! } : {}),
-    gapStarts: (first.gaps ?? []).map(gap => gap.firstHour).sort((a, b) => a - b),
+    stepGaps: a.step && first.gaps?.length
+      ? Array.from({ length }, (_, i) => stepStackGapAfter(first.gaps, a.hours[i]!, i + 1 < length ? a.hours[i + 1]! : Math.floor(first.hour) + 1))
+      : undefined,
   };
 }
 

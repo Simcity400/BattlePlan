@@ -33,7 +33,7 @@ import { boundedLine, firstIndex, visitInlineLine } from './history.ts';
 import { chartGapLeft, chartGapRight, formatChartAxisValue, gapVisible, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartSeriesLook, type ChartStackBand, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
 import { retainLinePath, type LinePlayback, type LinePlaybackPath, type RecordedLineGeometry } from './playback.ts';
-import { columnHeight } from './playbackShapes.ts';
+import { columnHeight, stepStackGapAfter } from './playbackShapes.ts';
 import { drawChartRows, parseRowsInspect } from './rows.ts';
 
 export function timeChartLegendSpec(model: TimeChartModel, artCache?: LaneArtCache, ink?: string): LegendStripSpec | null {
@@ -834,11 +834,8 @@ function drawTimeChartBackdrop(
       append && index === stop && successor !== undefined
         ? interpolatePosition(values[stop - 1]!, successor, playback!.fraction) : values[index];
     if (count > 0 && step) {
-      const gapAfter = (from: number, before: number) => {
-        if (!tail) return model.gaps?.find(gap => gap.firstHour > from && gap.firstHour < before)?.firstHour;
-        const at = tail.gapStarts[firstIndex(tail.gapStarts.length, i => tail.gapStarts[i]! <= from)];
-        return at !== undefined && at < before ? at : undefined;
-      };
+      const gapAfter = (index: number, before: number) => tail
+        ? tail.stepGaps?.[index] : stepStackGapAfter(model.gaps, hours[index]!, before);
       const isNullAt = (i: number) => (total?.values[i] == null) && bands.every(b => b.values[i] == null);
       const runs: { readonly start: number; readonly end: number; readonly endHour: number }[] = [];
       let runStart = -1;
@@ -850,7 +847,7 @@ function drawTimeChartBackdrop(
           }
           continue;
         }
-        const gap = runStart >= 0 ? gapAfter(hours[i - 1]!, hours[i]!) : undefined;
+        const gap = runStart >= 0 ? gapAfter(i - 1, hours[i]!) : undefined;
         if (gap !== undefined) {
           runs.push({ start: runStart, end: i - 1, endHour: gap });
           runStart = i;
@@ -859,7 +856,7 @@ function drawTimeChartBackdrop(
         }
       }
       if (runStart >= 0) {
-        const trailingGap = gapAfter(hours[count - 1]!, Math.floor(through) + 1);
+        const trailingGap = gapAfter(count - 1, Math.floor(through) + 1);
         runs.push({ start: runStart, end: count - 1, endHour: trailingGap ?? Math.min(layout.xDomain[1], through) });
       }
       if (runs.length > 0) {

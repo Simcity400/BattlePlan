@@ -3971,11 +3971,64 @@ describe('bounded line playback', () => {
   it('holds a joined stack with an absent or unmatched active-band witness', () => {
     const first = shapeMotionChart('stack', 100);
     const second = shapeMotionChart('stack', 101);
-    const base = layout(first);
-    const head = second.stack!.playbackHead!;
-    for (const lines of [undefined, head.lines!.slice(0, 1), [head.lines![0]!, head.lines![0]!]]) {
-      assert.equal(playbackLineFrame(first, { ...second, stack: { ...second.stack!, playbackHead: { ...head, lines } } }, base, .5), null);
+    for (const indices of [undefined, [0], [0, 0]]) {
+      const withWitnesses = (model: TimeChartModel): TimeChartModel => {
+        const stack = model.stack!;
+        const head = stack.playbackHead!;
+        return { ...model, stack: { ...stack, playbackHead: { ...head, lines: indices?.map(i => head.lines![i]!) } } };
+      };
+      const next = withWitnesses(second);
+      assert.equal(playbackLineFrame(first, next, layout(first), .5), null);
+      const current = withWitnesses(first);
+      assert.equal(playbackLineFrame(current, next, layout(current), .5), null);
     }
+  });
+
+  it('holds inline tails when unordered completeness spans cover the recorded head', () => {
+    const spans = [{ firstHour: 99, lastHour: 100, reason: 'Current' }, { firstHour: 50, lastHour: 51, reason: 'Earlier' }];
+    for (const field of ['missingSpans', 'partialSpans'] as const) {
+      const chart = (hour: number) => {
+        const model = shapeMotionChart('inline', hour);
+        return { ...model, series: [{ ...model.series[0]!, [field]: spans }] };
+      };
+      const current = chart(100);
+      assert.equal(playbackLineFrame(current, chart(101), layout(current), .5), null, field);
+    }
+  });
+
+  it('keeps the recorded step-stack band end for unordered historical gaps', () => {
+    const chart = (hour: number) => {
+      const model = shapeMotionChart('step-stack', hour);
+      const stack = model.stack!;
+      return {
+        ...model,
+        gaps: [{ firstHour: 50, lastHour: 54, reason: 'First in the projection' },
+          { firstHour: 20, lastHour: 29, reason: 'Earlier in time' }],
+        stack: {
+          ...stack,
+          hours: [10, 70, ...stack.hours],
+          bands: stack.bands.map(band => ({ ...band, values: [10, 15, ...band.values] })),
+          total: { ...stack.total, values: [20, 30, ...stack.total!.values] },
+        },
+      };
+    };
+    const current = chart(100);
+    const base = layout(current);
+    const moving = playbackLineFrame(current, chart(101), base, .5);
+    assert.ok(moving);
+    const edge = (shown: typeof base, playback?: typeof moving) => {
+      const canvas = makeRecordingCanvas();
+      drawTimeChart(canvas.canvas.getContext('2d')!, current, shown, TEST_THEME, null, 1, null, undefined, { playback });
+      const ops = canvas.directOps();
+      const fill = ops.findIndex(op => op.op === 'fill' && op.fillStyle === '#14b878');
+      assert.ok(fill >= 0);
+      let start = fill - 1;
+      while (start >= 0 && ops[start]!.op !== 'beginPath') start--;
+      assert.ok(start >= 0);
+      return Math.max(...ops.slice(start, fill).filter(op => op.op === 'moveTo' || op.op === 'lineTo').map(op => Number(op.args[0])));
+    };
+    assert.equal(edge(base), base.toX(50));
+    assert.equal(edge(moving.layout, moving), moving.layout.toX(50));
   });
 
   it('holds columns whose scale depends on an incomplete month or changes between readings', () => {
