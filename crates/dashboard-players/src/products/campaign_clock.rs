@@ -102,7 +102,6 @@ impl RecordedCoverage {
         {
             let read = reader.visit_block(
                 block.run,
-                block.branch,
                 block.first_hour..=block.last_hour,
                 &replay.campaign_id,
                 |hour| {
