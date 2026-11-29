@@ -387,10 +387,11 @@ impl NativeHost {
                 hour,
                 revision,
                 drawn,
+                answered_seek,
                 open_id,
                 error,
             } => {
-                inner.note_viewer_state(ViewerState { path, branch, hour, revision, drawn }, open_id);
+                inner.note_viewer_state(ViewerState { path, branch, hour, revision, drawn }, open_id, answered_seek);
                 inner.status.error = error;
             }
             NativeEvent::Error { message } => {

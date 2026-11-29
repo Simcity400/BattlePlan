@@ -70,13 +70,19 @@ impl Layer for Gated {
 }
 
 fn side(name: &str) -> (MapSide, Arc<AtomicBool>) {
+    side_with(name, None, View::default())
+}
+
+fn side_with(name: &str, extra: Option<Box<dyn Layer>>, view: View) -> (MapSide, Arc<AtomicBool>) {
     let units = record(name, LAST as u32 + 1, |at, store| {
         store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
     });
     let entry = open(units, hourly_steps()).unwrap();
     let gate = Arc::new(AtomicBool::new(true));
     let layer = Gated { open: Arc::clone(&gate), next: None, published: None, viewed: false };
-    let mut side = MapSide::with_products(entry, vec![Box::new(layer)], View::default()).unwrap();
+    let mut layers: Vec<Box<dyn Layer>> = vec![Box::new(layer)];
+    layers.extend(extra);
+    let mut side = MapSide::with_products(entry, layers, view).unwrap();
     side.set_branch(BRANCH);
     (side, gate)
 }
@@ -175,9 +181,16 @@ fn the_window_is_ready_at_the_hosts_first_picture_and_loads_after_a_seek() {
     let state = viewer.map_state(&target(2, false));
     assert_eq!((state.loading, state.hour, state.branch_id.as_deref()), (false, Some(2), Some("1")), "{state:?}");
     viewer.perspective.country = viewer_foundation::perspective::Country::Tag("FRA".into());
-    assert!(viewer.load_complete(false, true), "on the frame of the country change the previously asked picture can finish loading");
+    let requested = View { perspective: viewer.perspective.clone(), ..View::default() };
+    map(&mut viewer).ask(requested.clone(), crate::playhead_host::Head::Clock, None, None);
+    assert!(!viewer.load_complete(false, true), "a picture of the previous country cannot finish loading");
     viewer.complete_first_picture(&mut playback);
-    assert!(!bootstrap.is_alive(), "the first complete picture releases the bootstrap before the same frame's country ask");
+    assert!(bootstrap.is_alive(), "the first picture still owes the country asked on that frame");
+    map(&mut viewer).with_side_mut(|side| side.set_view(requested).unwrap());
+    shown(map(&mut viewer), 2);
+    assert!(viewer.load_complete(false, true));
+    viewer.complete_first_picture(&mut playback);
+    assert!(!bootstrap.is_alive(), "the picture of the requested country releases the bootstrap");
     gate.store(false, Ordering::Release);
     viewer.anchor_playback(at(8), false, 0.0, true, None, Instant::now(), LAST);
     frames_at(map(&mut viewer), 8, |side| !side.composing() && side.applied() == Some(8));
@@ -194,7 +207,7 @@ fn the_window_is_ready_at_the_hosts_first_picture_and_loads_after_a_seek() {
 }
 
 #[test]
-fn the_embedded_seek_is_reported_with_unsettled_layers_after_the_first_whole_picture() {
+fn the_embedded_seek_is_acknowledged_only_after_the_exact_picture_is_drawn() {
     let (side, gate) = side("embedded seek stamp");
     let mut viewer = viewer(side, 2);
     let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
@@ -214,25 +227,110 @@ fn the_embedded_seek_is_reported_with_unsettled_layers_after_the_first_whole_pic
     viewer.rendered = viewer.playhead;
     viewer.drawn_at = Some(2.0);
     assert!(!viewer.presentation_ready(at(8), false));
-    assert_eq!(viewer.drawn_stamp(), Some((BRANCH, 8, 2.0)), "the embedded report can acknowledge hour 8 before the layers catch up");
+    assert_eq!(viewer.drawn_stamp(), None, "the layers still owe the sought picture");
+    gate.store(true, Ordering::Release);
+    shown(map(&mut viewer), 8);
+    whole_at(&mut viewer, 8);
+    drawn(&mut viewer);
+    viewer.overlay_generation = Some(1);
+    assert_eq!(viewer.drawn_stamp(), None, "an overlay from another request cannot acknowledge the seek");
+    viewer.overlay_generation = None;
+    assert_eq!(viewer.drawn_stamp(), Some((BRANCH, 8, 2.0)));
 }
 
 #[test]
 fn a_playing_dashboard_request_at_the_last_hour_accepts_the_previous_hours_picture() {
-    let (side, _) = side("playing at end");
+    struct HiddenPlans;
+    impl viewer_layers_forces::orders::Plans for HiddenPlans {
+        fn build(&self, _: &replay_frame::frame::DecodedFrame, _: u32, _: bool) -> io::Result<viewer_gpu::ribbon_content::OrderField> {
+            panic!("hidden plans request no build")
+        }
+    }
+    let orders = viewer_layers_forces::orders::Orders::new(Arc::new(HiddenPlans));
+    let mut view = View::default();
+    view.graphics.battle_plans = false;
+    let (side, gate) = side_with("playing at end with hidden orders", Some(Box::new(orders)), view);
     let mut viewer = viewer(side, LAST - 1);
+    viewer.dashboard_map = true;
+    viewer.graphics.battle_plans = false;
     map(&mut viewer).anchor(LAST - 1, false, 0.0, true);
     shown(map(&mut viewer), LAST - 1);
     drawn(&mut viewer);
     whole_at(&mut viewer, LAST - 1);
+    gate.store(false, Ordering::Release);
+    frames_at(map(&mut viewer), LAST, |side| !side.composing() && side.applied() == Some(LAST));
+    assert_eq!(map(&mut viewer).on_screen().unwrap().lagging_layers_at, Some(LAST));
     viewer.playing = true;
     viewer.speed = 1.0;
+    viewer.clock_anchor = Some((at(LAST), true, 1.0));
     viewer.tick_playhead(1.0, LAST);
     assert_eq!(viewer.playhead, Some(at(LAST)));
     assert!(!viewer.playing);
+    assert_eq!(viewer.hold_seek_head(crate::playhead_host::Head::Clock), crate::playhead_host::Head::PlayingClock);
+    assert!(!viewer.orders_owed(), "the playing dashboard still draws the previous hour");
     assert!(viewer.presentation_ready(at(LAST), true));
     assert!(!viewer.presentation_ready(at(LAST), false));
-    assert!(!viewer.map_state(&target(LAST, true)).loading);
+    let state = viewer.map_state(&target(LAST, true));
+    assert_eq!((state.loading, state.hour), (false, Some(LAST - 1)));
+}
+
+#[test]
+fn a_same_hour_seek_waits_for_the_draw_with_the_new_allied_plans_setting() {
+    use crate::playhead_host::Head;
+
+    let (side, _) = side("same hour with new allied plans");
+    let mut viewer = viewer(side, 2);
+    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    map(&mut viewer).anchor(2, false, 0.0, true);
+    shown(map(&mut viewer), 2);
+    whole_at(&mut viewer, 2);
+    drawn(&mut viewer);
+    viewer.drawn_at = Some(1.0);
+    viewer.complete_first_picture(&mut playback);
+    let mut requested = View::default();
+    requested.graphics.show_allied_plans = !requested.graphics.show_allied_plans;
+    viewer.graphics.show_allied_plans = requested.graphics.show_allied_plans;
+    viewer.embedded_seek_picture = Some(super::SeekPicture { target: at(2), id: Some(1), resume: None, since: Instant::now() });
+    assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Still(2));
+    assert!(!viewer.embedded_seek_drawn(false), "a report before this draw cannot acknowledge the seek");
+
+    map(&mut viewer).ask(requested.clone(), Head::Paced(2), None, None);
+    assert!(!viewer.embedded_seek_drawn(true), "the previous orders setting still owes a draw");
+    map(&mut viewer).with_side_mut(|side| side.set_view(requested).unwrap());
+    shown(map(&mut viewer), 2);
+    assert!(viewer.embedded_seek_drawn(true));
+}
+
+#[test]
+fn resuming_a_late_seek_starts_the_viewer_and_side_at_the_same_hour() {
+    use crate::page_clock::ClockSample;
+    use viewer_runtime::presentation::Target;
+
+    let (side, _) = side("seek resumes both clocks");
+    let mut viewer = viewer(side, 2);
+    let now = Instant::now();
+    let composed = ClockSample { origin: "first-page", composed_at: 0.0 };
+    viewer.anchor_playback(at(2), false, 4.0, true, Some(composed), now, LAST);
+    shown(map(&mut viewer), 2);
+    viewer.map_animation_target = Some(Target { branch: BRANCH, hour: 2, seek_sequence: Some(1) });
+    let later = Target { branch: BRANCH, hour: 3, seek_sequence: Some(1) };
+    assert!(!viewer.host_seeks(later, Some("first-page")));
+    assert!(viewer.host_seeks(later, Some("next-page")));
+
+    let resumed = now + std::time::Duration::from_millis(500);
+    viewer.resume_after_seek(at(2), 4.0, composed, resumed, LAST);
+    assert_eq!(viewer.playhead, Some(at(4)));
+    assert_eq!(map(&mut viewer).head(resumed), 4);
+
+    let joined = now + std::time::Duration::from_millis(625);
+    viewer.resume_after_seek(at(2), 4.0, composed, joined, LAST);
+    assert_eq!(viewer.playhead, Some(Playhead { fraction: 0.5, ..at(4) }));
+
+    let ended = now + std::time::Duration::from_secs(3);
+    viewer.resume_after_seek(at(2), 4.0, composed, ended, LAST);
+    assert_eq!(viewer.playhead, Some(at(LAST)));
+    assert_eq!(map(&mut viewer).head(ended), LAST);
+    assert!(!viewer.playing);
 }
 
 #[test]
@@ -327,7 +425,13 @@ fn the_load_ends_only_once_the_picture_asked_for_is_whole() {
     assert!(viewer.load_complete(false, true), "every part shows hour 8");
     map(&mut viewer).ask(View { camera_height: 4.0, ..View::default() }, crate::playhead_host::Head::Clock, None, None);
     assert!(viewer.load_complete(false, true), "a camera-only ask does not invalidate the drawn picture");
+    map(&mut viewer).ask(View { sound: false, ..View::default() }, crate::playhead_host::Head::Clock, None, None);
+    assert!(viewer.load_complete(false, true), "moving audio focus keeps the cached picture ready");
     assert!(!viewer.load_complete(true, true) && !viewer.load_complete(false, false), "art decoding, or an overlay laid out before it, holds the load");
+    let mut allied = View::default();
+    allied.graphics.show_allied_plans = !allied.graphics.show_allied_plans;
+    map(&mut viewer).ask(allied, crate::playhead_host::Head::Clock, None, None);
+    assert!(!viewer.load_complete(false, true), "changed allied plans need a current picture");
 }
 
 fn day_night_reset(viewer: &mut Viewer, hour: Hour) -> bool {

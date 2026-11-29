@@ -81,14 +81,14 @@ fn restart_restores_the_latest_path_only_open_even_after_an_old_state_for_it() {
     inner.open_path("old.battleplan".into());
     let _ = inner.pending.take_commands(true, true);
     let latest = inner.path_open_id;
-    inner.note_viewer_state(old.clone(), Some(first));
+    inner.note_viewer_state(old.clone(), Some(first), None);
     inner.restore_commands();
     assert_eq!(inner.pending.open, Some(("old.battleplan".into(), None, Some(latest))));
     assert!(inner.pending.seek.is_none());
     let _ = inner.pending.take_commands(true, true);
-    inner.note_viewer_state(ViewerState::default(), None);
+    inner.note_viewer_state(ViewerState::default(), None, None);
     assert!(inner.requested_path.is_some());
-    inner.note_viewer_state(ViewerState { hour: Some(0), ..old }, Some(latest));
+    inner.note_viewer_state(ViewerState { hour: Some(0), ..old }, Some(latest), None);
     assert!(inner.requested_path.is_none());
     inner.restore_commands();
     assert_eq!(inner.pending.seek.as_ref().map(|seek| seek.hour), Some(0));
@@ -101,6 +101,8 @@ fn restart_restores_unacknowledged_open_and_seek() {
         revision: "new-version".into(),
         branch: "9".into(),
         hour: 456,
+        id: Some(1),
+        resume_hour: None,
         playback: Some(dashboard_core::protocol::MapPlayback {
             playing: true,
             seek_sequence: 7,
@@ -147,18 +149,22 @@ fn restart_restores_unacknowledged_open_and_seek() {
             revision: "old-version".into(),
             branch: "2".into(),
             hour: 123,
+            id: None,
+            resume_hour: None,
             playback: None,
         })
     );
 }
 
 #[test]
-fn seek_acknowledgement_requires_the_same_recording_and_revision() {
+fn seek_acknowledgement_requires_an_exact_draw_of_the_same_recording_and_revision() {
     let target = SeekTarget {
         path: "first.battleplan".into(),
         revision: "v1".into(),
         branch: "3".into(),
         hour: 42,
+        id: Some(1),
+        resume_hour: None,
         playback: None,
     };
     let mut state = ViewerState {
@@ -166,7 +172,7 @@ fn seek_acknowledgement_requires_the_same_recording_and_revision() {
         revision: Some("v1".into()),
         branch: Some("3".into()),
         hour: Some(42),
-        drawn: None,
+        drawn: Some(dashboard_core::protocol::DrawnMapFrame { branch: "3".into(), hour: 42, drawn_at: 1.0, frame: 1 }),
     };
     assert!(!target.matches(&state));
     state.path = Some(target.path.clone());
@@ -175,8 +181,60 @@ fn seek_acknowledgement_requires_the_same_recording_and_revision() {
     state.revision = Some(target.revision.clone());
     assert!(target.matches(&state));
     let mut inner = Inner { requested_seek: Some(target), ..Default::default() };
-    inner.note_viewer_state(state, None);
-    assert!(inner.requested_seek.is_none(), "the matching reported hour acknowledges the seek even without a draw stamp");
+    inner.note_viewer_state(state.clone(), None, None);
+    assert!(inner.requested_seek.is_some(), "a dated but unsettled picture cannot acknowledge the seek");
+    inner.note_viewer_state(state.clone(), None, Some(0));
+    assert!(inner.requested_seek.is_some(), "an exact draw for a preceding request cannot acknowledge this seek");
+    inner.note_viewer_state(state, None, Some(1));
+    assert!(inner.requested_seek.is_none(), "the exact draw acknowledges the seek");
+}
+
+#[test]
+fn a_playing_speed_change_does_not_replace_the_last_presented_position_on_restart() {
+    let host = NativeHost::default();
+    let mut clock = dashboard_core::protocol::MapPlayback {
+        playing: true, seek_sequence: 1, fraction: 0.0, hours_per_second: 4.0, composed_at: 100.0, clock_id: "page-A".into(),
+    };
+    let send = |hour, clock| host.seek("campaign.battleplan".into(), "rev-1".into(), "1".into(), hour, Some(clock)).unwrap();
+    send(100, clock.clone());
+    clock.hours_per_second = 12.0;
+    send(101, clock.clone());
+    let id = {
+        let mut inner = host.shared.lock().unwrap();
+        let queued = inner.pending.seek.as_ref().unwrap();
+        assert_eq!((queued.hour, queued.resume_hour), (100, Some(101)));
+        let id = queued.id;
+        inner.pending.take_commands(true, true);
+        id
+    };
+    clock.hours_per_second = 24.0;
+    send(102, clock.clone());
+    {
+        let mut inner = host.shared.lock().unwrap();
+        assert!(id.is_some());
+        let requested = inner.requested_seek.as_ref().unwrap();
+        assert_eq!((requested.id, requested.hour, requested.resume_hour), (id, 100, Some(102)));
+        assert_eq!(inner.pending.seek.as_ref().unwrap().id, None);
+        inner.pending.take_commands(true, true);
+        inner.note_viewer_state(ViewerState {
+            path: Some("campaign.battleplan".into()), revision: Some("rev-1".into()), branch: Some("1".into()), hour: Some(100),
+            drawn: Some(dashboard_core::protocol::DrawnMapFrame { branch: "1".into(), hour: 100, drawn_at: 1.0, frame: 1 }),
+        }, None, id);
+        assert!(inner.requested_seek.is_none());
+    }
+    clock.hours_per_second = 48.0;
+    send(103, clock.clone());
+    {
+        let mut inner = host.shared.lock().unwrap();
+        assert_eq!(inner.pending.seek.as_ref().unwrap().id, None);
+        assert!(inner.requested_seek.is_none());
+        inner.status.viewer.hour = Some(105);
+        inner.restore_commands();
+        assert_eq!(inner.pending.seek.as_ref().unwrap().hour, 105);
+    }
+    clock.clock_id = "page-B".into();
+    send(106, clock);
+    assert!(host.shared.lock().unwrap().requested_seek.as_ref().unwrap().id.is_some());
 }
 
 #[test]
@@ -188,6 +246,8 @@ fn a_selected_map_can_open_while_hidden_and_seeks_when_shown() {
             revision: "v2".into(),
             branch: "3".into(),
             hour: 42,
+            id: Some(1),
+            resume_hour: None,
             playback: None,
         }),
         visibility: Some(false),

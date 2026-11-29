@@ -30,6 +30,10 @@ pub enum NativeCommand {
         revision: String,
         branch: String,
         hour: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seek_id: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_hour: Option<i32>,
         #[serde(default)]
         playback: Option<MapPlayback>,
     },
@@ -60,6 +64,8 @@ pub enum NativeEvent {
         hour: Option<i32>,
         revision: Option<String>,
         drawn: Option<DrawnMapFrame>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answered_seek: Option<u64>,
         open_id: Option<u64>,
         error: Option<String>,
     },

@@ -40,6 +40,10 @@ impl View {
         let unplaced = |view: &Self| Self { camera_height: 0.0, camera: None, target: None, viewport: [0; 2], ..view.clone() };
         unplaced(self) == unplaced(other)
     }
+
+    pub fn orders_request(&self) -> (&perspective::Choice, bool, bool) {
+        (&self.perspective, self.graphics.battle_plans, self.graphics.battle_plans && self.graphics.show_allied_plans)
+    }
 }
 
 impl Default for View {
@@ -276,6 +280,10 @@ pub trait Layer: Send {
 
     fn behind_bound(&self) -> u32 {
         BOUND
+    }
+
+    fn lags_while_playing(&self) -> bool {
+        false
     }
 
     fn wants_ahead(&self) -> bool {

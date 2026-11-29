@@ -74,7 +74,7 @@ impl Standings {
         self.stopped > STOPPED
     }
 
-    pub fn settled(&mut self, at: usize, name: &'static str, published: Published, now: Instant, bound: u32) -> io::Result<()> {
+    pub fn settled(&mut self, at: usize, name: &'static str, published: Published, now: Instant, bound: impl Into<Option<u32>>) -> io::Result<()> {
         if at >= self.layers.len() {
             self.layers.resize_with(at + 1, Standing::default);
         }
@@ -88,7 +88,8 @@ impl Standings {
         };
         let (behind, since) = self.standing(stands);
         let record = viewer_runtime::view_record::on();
-        let (check, hour) = (self.check || (bound != BOUND && self.check_rates), self.hour);
+        let bound = bound.into();
+        let (check, hour) = (self.check || (bound.is_some_and(|bound| bound != BOUND) && self.check_rates), self.hour);
         let layer = &mut self.layers[at];
         if let (Some(product_at), Some(stands)) = (layer.at, stands)
             && stands < product_at
@@ -116,7 +117,7 @@ impl Standings {
                 layer.behind_ms.push(since.map_or(0.0, |since| now.saturating_duration_since(since).as_secs_f64() * 1e3));
             }
         }
-        if behind >= bound {
+        if let Some(bound) = bound.filter(|&bound| behind >= bound) {
             layer.held += 1;
             if check && behind > bound {
                 return Err(io::Error::other(format!("The {name} layer's product stood {behind} publications behind the publication's hour {hour:?}, past the bound of {bound}: it stands at {stands:?}")));

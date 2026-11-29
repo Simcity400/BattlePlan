@@ -38,7 +38,9 @@ struct Inner {
     requested_path: Option<String>,
     requested_revision: Option<String>,
     path_open_id: u64,
+    seek_id: u64,
     requested_seek: Option<SeekTarget>,
+    last_clock_target: Option<(String, viewer_runtime::presentation::Target)>,
     dashboard_views: Option<DashboardSnapshot>,
     active_dashboard: bool,
     shutting_down: bool,
@@ -169,6 +171,7 @@ impl Inner {
         self.requested_path = None;
         self.requested_revision = None;
         self.requested_seek = None;
+        self.last_clock_target = None;
         Ok(true)
     }
 
@@ -524,7 +527,7 @@ impl NativeHost {
         if let Some(playback) = &playback {
             playback.validate()?;
         }
-        branch.parse::<u64>().map_err(|_| "Invalid campaign history")?;
+        let branch_id = branch.parse::<u64>().map_err(|_| "Invalid campaign history")?;
         if revision.is_empty() || revision.len() > 128 {
             return Err("A map seek must carry the revision its analysis read".into());
         }
@@ -540,20 +543,44 @@ impl NativeHost {
         let current_matches = inner.status.viewer.path.as_ref() == Some(&path)
             && inner.status.viewer.revision.as_ref() == Some(&revision)
             && inner.requested_path.is_none();
-        if !current_matches {
+        let same_request = inner.requested_seek.as_ref().is_some_and(|seek| seek.path == path && seek.revision == revision && seek.branch == branch);
+        if !current_matches && !same_request {
             inner.requested_path = Some(path.clone());
             inner.requested_revision = Some(revision.clone());
             inner.pending.open = Some((path.clone(), Some(revision.clone()), None));
         }
+        let clock_target = playback.as_ref().map(|clock| (clock.clock_id.clone(), viewer_runtime::presentation::Target {
+            branch: branch_id, hour, seek_sequence: Some(clock.seek_sequence),
+        }));
+        let continuous = (current_matches || same_request) && playback.as_ref().is_some_and(|clock| clock.playing)
+            && clock_target.as_ref().is_some_and(|(origin, target)| {
+                inner.last_clock_target.as_ref().is_some_and(|(previous, old)| origin == previous && !target.seeks_from(*old))
+            });
+        inner.last_clock_target = clock_target;
+        let id = (!continuous).then(|| {
+            inner.seek_id += 1;
+            inner.seek_id
+        });
         let target = SeekTarget {
             path,
             revision,
             branch,
             hour,
+            id,
+            resume_hour: None,
             playback,
         };
-        inner.requested_seek = Some(target.clone());
-        inner.pending.seek = Some(target);
+        let exact_queued = inner.pending.seek.as_ref().is_some_and(|queued| queued.id.is_some());
+        if id.is_some() {
+            inner.requested_seek = Some(target.clone());
+            inner.pending.seek = Some(target);
+        } else if let Some(requested) = inner.requested_seek.as_mut() {
+            requested.resume_hour = Some(hour);
+            requested.playback.clone_from(&target.playback);
+            inner.pending.seek = Some(if exact_queued { requested.clone() } else { target });
+        } else {
+            inner.pending.seek = Some(target);
+        }
         drop(inner);
         self.flush();
         Ok(())
