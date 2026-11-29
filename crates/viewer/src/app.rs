@@ -6019,9 +6019,6 @@ impl Viewer {
             drop(scene_span);
             let mut painted_now = false;
             if let Some(why) = place_failed {
-                if !raids_drawable {
-                    self.drop_overlay_drawn();
-                }
                 if self.saves_a_frame() {
                     let reason = format!(
                         "A saved frame draws the overlay for the requested camera: {why}"
@@ -6115,6 +6112,10 @@ impl Viewer {
                             }
                         }
                         if !prepared.is_stale(&held) && !document.icons.lazy.has_pending() {
+                            break;
+                        }
+                        if self.playing && !saved && self.live_map().is_some_and(|side| side.has_lagging_scripts() && !side.scripts_still()) {
+                            ui.ctx().request_repaint();
                             break;
                         }
                         settles += 1;
