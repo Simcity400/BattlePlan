@@ -634,7 +634,8 @@ test('1,500 countries project, sort, audit identically, and paint only visible r
     assert.deepEqual(tableLane.paint(measure, moving), { drew: true, next: false });
   }
   const firstReads = endpointReads[0]!;
-  assert.ok(firstReads >= tags.length * 2 && firstReads <= tags.length * 4 + 16, 'the first frame proves the two readings and resolves the visible endpoints');
+  assert.ok(firstReads >= tags.length * 2 && firstReads <= tags.length * 6 + 16,
+    'the first frame proves the rows, scale and ordering inputs at both endpoints and resolves the visible widths');
   assert.ok(rowReads - firstReads <= 70, `fractional painting is bounded by the visible rows, read ${rowReads - firstReads}`);
   assert.deepEqual(endpointReads.slice(1), [0, 0], 'repeated frames reuse the endpoint widths');
   assert.equal(counts().fillTextCalls, 24, 'four recorded figures per fractional viewport and column');
@@ -788,7 +789,11 @@ test('behind-bar motion cuts when an equal-count icon replacement changes the pa
   tableLane.paint(measure, end);
   assert.ok([...marks.values()].includes('DO'));
   assert.equal(motionTo(replaced), null);
-  assert.equal(motionTo(at(101, 80, 'Attack Order', 3)), null, 'the skill badge figure is a label');
+  const skillChange = motionTo(at(101, 80, 'Attack Order', 3));
+  assert.ok(skillChange, 'the skill badge number is a recorded figure');
+  tableLane.paint(measure, skillChange);
+  assert.ok([...marks.values()].includes('2'));
+  assert.ok(![...marks.values()].includes('3'));
   assert.equal(motionTo(at(101, 80, 'Attack Order', 2, { glyph: 'place' })), null, 'a new glyph cuts');
   assert.equal(motionTo(at(101, 80, 'Attack Order', 2, {}, 2)), null, 'a new loss changes the painted win-rate split');
   assert.equal(motionTo(at(101, 80, 'Attack Order', 2, {}, 1, -5)), null, 'a changed sign changes the painted net bar');

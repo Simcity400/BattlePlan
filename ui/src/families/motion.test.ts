@@ -99,6 +99,7 @@ import { flowIdentitySnapshot, flowReply } from './flow/motion.fixture.ts';
 import { drawFlow, hitFlow, layoutFlow, type FlowLayout, type FlowNodeBox } from './flow/painter.ts';
 import { findFlowTooltip, type FlowModel } from './flow/model.ts';
 import { tradeFlowProjection, tradeTableProjection } from '../widgets/trade-flows/tradeFlowsProjection.ts';
+import { stockpileProjection } from '../widgets/equipment-stockpile/stockpileProjection.ts';
 import { BREAKDOWN_FAMILY_VIEWS } from '../widgets/manifest/breakdown.ts';
 import { breakdownLane, type FamilyBreakdownBinding } from './breakdown/laneView.ts';
 import { PATH, type BreakdownModel, type BreakdownPart } from './breakdown/model.ts';
@@ -5275,12 +5276,13 @@ const flowIdentity = (options?: Parameters<typeof flowIdentitySnapshot>[1]) =>
 const flowRead = (hour: number, reply: ReturnType<typeof flowReply>, identity = flowIdentity()) =>
   createBoundedReadView({ hour, identity, panels: new Map([['main', reply]]) });
 
-function tableMotionFrame(from: TableModel, to: TableModel, sort: string) {
+function tableMotionFrame(from: TableModel, to: TableModel, sort: string, expanded?: Readonly<Record<string, boolean>>) {
   const surface = { width: 900, height: 240, dpr: 1 };
   const measure = makeRecordingCanvas().canvas.getContext('2d')!;
   const binding: FamilyTableBinding = {
     family: 'table', kind: 'test', options: {}, sources: {}, ...surface, theme: TEST_THEME, scrollLeft: 0, scrollTop: 0,
     settings: tableDefaults(from.columns, { density: 'normal', sort: { column: sort, direction: 'descending' } }),
+    expanded,
   };
   const layoutOf = (model: TableModel) => tableLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 });
   const frame = { model: from, layout: layoutOf(from), binding, surface, theme: TEST_THEME } as Parameters<typeof tableLane.paint>[1];
@@ -5292,14 +5294,15 @@ function readTableMotion(from: TableModel, to: TableModel, sort: string) {
   return moving && (moving as typeof moving & { playbackFills: TablePlaybackFills }).playbackFills.shapes;
 }
 
-it('Generals holds a win-rate split when the dated holder changes under the same country name', () => {
-  const at = (hour: number, won: number, identity = flowIdentity()) => {
+it('Generals slides on Skill and holds a win-rate split when the dated holder changes', () => {
+  const at = (hour: number, won: number, identity = flowIdentity(), skill = 3) => {
+    const leader = {
+      reference: '1', name: 'Leader', portrait: { image: null, missing: 'No portrait' },
+      role: { owner: 'FRA', kind: 1, category: 0, rank: 'General', attributeNames: [null, null, null, null], maximumSkill: 9 },
+      skill, components: [3, 3, 3, 3], traits: [], traitDates: [], firstSeenHour: 100, fought: 4, won, lost: 4 - won,
+    } satisfies UnitLeadersReply['leaders'][number];
     const reply: UnitLeadersReply = {
-      leaders: [{
-        reference: '1', name: 'Leader', portrait: { image: null, missing: 'No portrait' },
-        role: { owner: 'FRA', kind: 1, category: 0, rank: 'General', attributeNames: [null, null, null, null], maximumSkill: 9 },
-        skill: 3, components: [3, 3, 3, 3], traits: [], traitDates: [], firstSeenHour: 100, fought: 4, won, lost: 4 - won,
-      }],
+      leaders: [leader, { ...leader, reference: '2', name: 'Peer', skill: 4, won: 2, lost: 2 }],
       traits: [], withheld: [], missing: null, battlesPartialFrom: null, resultsMissing: 'Results not recorded',
       skillIcons: { land: [], navy: [] }, warnings: [],
     };
@@ -5311,6 +5314,8 @@ it('Generals holds a win-rate split when the dated holder changes under the same
   assert.deepEqual(replaced.rows[0]!.cells.country, to.rows[0]!.cells.country, 'the recorded appearance stays equal');
   const movement = readTableMotion(from, to, 'winRate');
   assert.ok(movement && movement.has('winRate'));
+  const ranked = tableMotionFrame(from, at(101, 3, flowIdentity(), 5), 'skill');
+  assert.ok(ranked && ranked.hitFollowsPaint);
   assert.equal(readTableMotion(from, replaced, 'winRate'), null);
   assert.equal(readTableMotion(from, at(101, 3, flowIdentity({ unresolved: true })), 'winRate'), null);
 });
@@ -5350,6 +5355,8 @@ it('Trade flows uses proven resource maxima and dated partners for table tints',
   assert.ok(ranked && ranked.hitFollowsPaint, 'the product’s ranking can slide without a local sort');
   assert.deepEqual([...(readTableMotion(from, at(101, 60, 70), 'net') || new Map()).keys()], ['part:oil', 'part:steel']);
   assert.deepEqual([...(readTableMotion(from, at(101, null, 70), 'net') || new Map()).keys()], ['part:steel']);
+  assert.equal(readTableMotion(at(100, null, 150), at(101, null, 200), 'net'), false,
+    'a partner with unread net sets the changing steel maximum even when both orders agree');
   assert.equal(readTableMotion(from, at(101, null, 70, flowIdentity(), 'Some trade deals were not read'), 'net'), null);
   assert.equal(readTableMotion(from, at(101, 60, 70, flowIdentity({ replace: true })), 'net'), null);
 });
@@ -5363,14 +5370,21 @@ it('War contribution moves the recorded shares in their panes and holds the side
         representative: null, name: { text: 'War', known: true, reason: null, key: null } }],
     }],
   };
-  const side = (tags: string[], amounts: readonly number[], partial = false): WarMeasureSide => ({
-    total: '100', shareOfWar: null, partial,
-    members: tags.map((tag, i) => ({ tag, value: String(amounts[i]), shareOfSide: amounts[i]! * 100, shareOfWar: null, partial: false })),
-  });
+  const side = (tags: string[], amounts: readonly number[], partial = false): WarMeasureSide => {
+    const total = amounts.reduce((sum, amount) => sum + amount, 0);
+    return { total: String(total), shareOfWar: null, partial,
+      members: tags.map((tag, i) => ({
+        tag, value: String(amounts[i]), shareOfSide: total > 0 ? amounts[i]! * 100 : null, shareOfWar: null, partial: false,
+      })),
+    };
+  };
   const at = (hour: number, amounts: readonly number[], partial = false) => {
     const reply: WarContributionsReply = { branchId: '1', hour, available: true, missing: null, warnings: [], contributions: [{
       viewpointSide, opposingSide, participants: [], reason: null,
-      measures: [{ key: 'participation', viewpoint: side(viewpointSide, amounts, partial), opposing: side(opposingSide, [100]) }],
+      measures: [
+        { key: 'participation', viewpoint: side(viewpointSide, amounts, partial), opposing: side(opposingSide, [100]) },
+        { key: 'occupation', viewpoint: side(viewpointSide, [0, 0]), opposing: side(opposingSide, [0]) },
+      ],
     }] };
     return warContributionSidesProjection.project(createBoundedReadView({
       hour, identity: flowIdentity(), panels: new Map([['live', reply]]),
@@ -5383,6 +5397,32 @@ it('War contribution moves the recorded shares in their panes and holds the side
   assert.ok(motion);
   assert.deepEqual([...motion.get('participation')!.keys()].sort(), ['viewpoint:FRA', 'viewpoint:GER']);
   assert.equal(readTableMotion(from, at(101, [25, 75], true), 'participation'), false);
+});
+
+it('Equipment stockpile slides complete variant ranks and keeps collapsed type membership', () => {
+  const identity = datedIdentity({ GER: [{ from: 0, name: 'Germany', holderKey: 'recorded-holder' }] });
+  const known = (n: number) => ({ raw: String(n * 100_000), missing: null });
+  const variant = (id: string, amount: number | null) => ({
+    id, name: id, origin: null, stored: amount === null ? { raw: null, missing: 'Stored amount not recorded' } : known(amount),
+    produced: known(0),
+  });
+  const type = (key: string, balance: number, variants: readonly ReturnType<typeof variant>[] = []) => ({
+    key, name: key, balance: known(balance), need: known(10), produced: known(balance + 10), stored: known(10),
+    share: balance / 10, variants,
+  });
+  const at = (hour: number, rows: readonly ReturnType<typeof type>[]) => {
+    const data = { hour, validUntil: hour, decimals: 5, warnings: [], rows, needMissing: null, rowsMissing: null };
+    return stockpileProjection.project(createBoundedReadView({ hour, identity, panels: new Map([['main', data]]) }),
+      { country: 'GER', layout: 'sum' });
+  };
+  const from = at(100, [type('Trucks', -8, [variant('A', 8), variant('B', 5)]), type('Tanks', -2)]);
+  const reordered = [variant('B', 9), variant('A', 8)];
+  const inside = tableMotionFrame(from, at(101, [type('Trucks', -8, reordered), type('Tanks', -2)]), 'equipment', { Trucks: true });
+  assert.ok(inside && inside.hitFollowsPaint);
+  const collapsed = tableMotionFrame(from, at(101, [type('Tanks', -8), type('Trucks', -2, reordered)]), 'equipment');
+  assert.ok(collapsed && collapsed.hitFollowsPaint);
+  assert.equal(tableMotionFrame(from, at(101, [type('Trucks', -8, [variant('B', 9), variant('A', null)]), type('Tanks', -2)]),
+    'equipment', { Trucks: true }), false);
 });
 
 const projectFlow = (value: number, hour = 100, reply = flowReply(value), identity = flowIdentity()) =>

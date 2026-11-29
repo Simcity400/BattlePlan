@@ -267,7 +267,7 @@ function flagAppearance(flag: TableCellFlag) {
 }
 
 const READOUT_KINDS: ReadonlySet<string | undefined> = new Set([
-  undefined, 'standard', 'item', 'country', 'numeric', 'outOf', 'track', 'date', 'stockpileNet', 'stockpileSum', 'stockpileBalance',
+  undefined, 'standard', 'item', 'country', 'numeric', 'outOf', 'track', 'date', 'skill', 'stockpileNet', 'stockpileSum', 'stockpileBalance',
 ]);
 const CELL_FIELDS_OUTSIDE_LABELS: ReadonlySet<string> = new Set<keyof TableCell>([
   'value', 'secondaryValue', 'bar', 'maximum', 'barScaleUnproven', 'sortValue', 'tooltipRows', 'tooltipLabel',
@@ -1070,14 +1070,13 @@ function isProvenOrderValue(value: Value | undefined): boolean {
 }
 
 function childStructure(row: TableRow): unknown {
-  return row.children?.map(child => [child.key, childStructure(child)]);
+  return row.children && Object.fromEntries(row.children.map(child => [child.key, childStructure(child)]));
 }
 
-function orderBetween(layout: TableLayout, end: TableLayout, columns: readonly FamilyColumnLayout[], productOrderColumn?: string) {
+function orderBetween(layout: TableLayout, end: TableLayout): readonly number[] | null {
   const { shape } = layout;
   const target = end.shape;
   const indices: number[] = [];
-  const unproven = new Set<string>();
   const sections: number[] = [];
   const barriers = (item: FlatTableRow) => item.kind === 'group-header'
     || item.kind === 'data' && (item.isTotal || item.isOpen && item.childCount > 0);
@@ -1090,18 +1089,6 @@ function orderBetween(layout: TableLayout, end: TableLayout, columns: readonly F
     }
     sections.push(section);
   }
-  const productOrder = keepsProductOrder(shape.model);
-  const sort = productOrder ? productOrderColumn : shape.settings.sort.column;
-  const proven = (row: TableRow) => {
-    const cell = sort === undefined ? undefined : row.cells[sort];
-    return isProvenOrderValue(cell?.sortValue ?? cell?.value) && columns.every(column => {
-      const reading = row.cells[column.key];
-      return reading !== undefined && !reading.barScaleUnproven && isProvenOrderValue(reading.value)
-        && (column.cellKind !== 'winRate' || isProvenOrderValue(reading.secondaryValue))
-        && (reading.pair?.every(isProvenOrderValue) ?? true)
-        && (reading.bar ? isProvenOrderValue(reading.bar.fraction) : true);
-    });
-  };
   for (const [index, before] of shape.flatRows.entries()) {
     if (before.kind === 'group-header') {
       indices.push(index);
@@ -1114,10 +1101,35 @@ function orderBetween(layout: TableLayout, end: TableLayout, columns: readonly F
       || !sameFieldValue(childStructure(before.row), childStructure(after.row))) return null;
     indices.push(to);
     if (sections[index] !== sections[to]) return null;
-    if (before.isTotal || productOrder && before.level > 1) continue;
-    if (!proven(before.row) || !proven(after.row)) unproven.add(before.key);
   }
-  return { indices, unproven };
+  return indices;
+}
+
+const orderReadings = new WeakMap<TableShape, { target: TableShape; unproven: ReadonlySet<string> }>();
+
+function unprovenOrderRows(shape: TableShape, target: TableShape, columns: readonly FamilyColumnLayout[], productOrderColumn?: string) {
+  const cached = orderReadings.get(shape);
+  if (cached?.target === target) return cached.unproven;
+  const sort = keepsProductOrder(shape.model) ? productOrderColumn : shape.settings.sort.column;
+  const proven = (row: TableRow) => {
+    const cell = sort === undefined ? undefined : row.cells[sort];
+    return (sort === undefined || isProvenOrderValue(cell?.sortValue ?? cell?.value)) && columns.every(column => {
+      const reading = row.cells[column.key];
+      return reading !== undefined && !reading.barScaleUnproven && isProvenOrderValue(reading.value)
+        && (column.cellKind !== 'winRate' || isProvenOrderValue(reading.secondaryValue))
+        && (reading.pair?.every(isProvenOrderValue) ?? true)
+        && (reading.bar ? isProvenOrderValue(reading.bar.fraction) : true);
+    });
+  };
+  const unproven = new Set<string>();
+  for (const before of shape.flatRows) {
+    if (before.kind !== 'data' || before.isTotal) continue;
+    const index = target.rowIndex.get(before.key);
+    const after = index === undefined ? undefined : target.flatRows[index];
+    if (after?.kind !== 'data' || !proven(before.row) || !proven(after.row)) unproven.add(before.key);
+  }
+  orderReadings.set(shape, { target, unproven });
+  return unproven;
 }
 
 function tablePlaybackWindows(layout: TableLayout, end: TableLayout, indices: readonly number[]) {
@@ -1179,30 +1191,36 @@ function fillsBetween(
     if (column.notRecordedReason || column.width === 0 || column === treeColumn) return [];
     const behind = behindRows && proof.behindColumns?.includes(column.key) && after.behindColumns?.includes(column.key)
       && isPlaybackBehindColumn(column, shape.settings);
-    const shaped = shapeRows && shapes.includes(column.key);
+    const shaped = shapeRows && shapes.includes(column.key)
+      && (column.cellKind !== 'share' || shape.settings.sort.column === column.key);
     const shared = column.cellKind === 'twoWay' || column.cellKind === 'shaded';
     const track = tracks.includes(column.key) && drawsPlainTrack(column)
       && (column.cellKind === undefined || column.cellKind === 'numeric' || column.cellKind === 'track');
     return behind || shaped || track ? [{ column, shared, behind, shaped, track }] : [];
   });
-  let unproven: ReadonlySet<string> | undefined;
+  let reordered: readonly number[] | undefined;
   let rowWindows: TablePlaybackPair['rowWindows'];
   if (changedOrder) {
     if (!(matchingRows || sameFillStructure(barRowStructure(shape), barRowStructure(target)))
       || shape.model.populationPartial !== undefined || target.model.populationPartial !== undefined
       || keepsProductOrder(shape.model) !== keepsProductOrder(target.model)
+      || keepsProductOrder(shape.model) && proof.orderColumn === undefined
       || shape.rowHeightMode !== target.rowHeightMode || shape.model.rhythm !== target.model.rhythm
       || shape.model.dateGrouped !== target.model.dateGrouped || shape.model.dayDividersOnly !== target.model.dayDividersOnly
       || shape.model.endNote !== target.model.endNote
       || proof.orderColumn !== after.orderColumn) return null;
-    const order = orderBetween(layout, end, columnPlans.map(plan => plan.column), proof.orderColumn);
-    if (!order) return null;
-    unproven = order.unproven;
-    if (!unproven.size) {
-      const windows = tablePlaybackWindows(layout, end, order.indices);
-      if (!windows) return null;
-      rowWindows = windows;
-    }
+    const indices = orderBetween(layout, end);
+    if (!indices) return null;
+    reordered = indices;
+  }
+  const changingScale = whole && columnPlans.some(({ column, shared, behind, shaped }) =>
+    (behind || shaped && shared) && shape.maxima.get(column.key) !== target.maxima.get(column.key));
+  const unproven = reordered || changingScale
+    ? unprovenOrderRows(shape, target, columnPlans.map(plan => plan.column), proof.orderColumn) : undefined;
+  if (reordered && !unproven?.size) {
+    const windows = tablePlaybackWindows(layout, end, reordered);
+    if (!windows) return null;
+    rowWindows = windows;
   }
   const fills = new Map<string, ReadonlyMap<string, readonly [number, number]>>();
   const shapeFills = new Map<string, ReadonlyMap<string, NonNullable<ReturnType<typeof cellShapePair>>>>();
@@ -1266,7 +1284,7 @@ function fillsBetween(
     const newRow = nextIndex === undefined ? undefined : target.flatRows[nextIndex];
     if (oldRow.kind !== 'data' || nextIndex === undefined || newRow?.kind !== 'data' || oldRow.name !== newRow.name
       || oldRow.level !== newRow.level || oldRow.row.detailColumn || newRow.row.detailColumn
-      || oldRow.row.muted !== newRow.row.muted || unproven?.has(oldRow.key)) return;
+      || oldRow.row.muted !== newRow.row.muted || reordered && unproven?.has(oldRow.key)) return;
     for (const move of movers) move(oldRow, newRow, index, nextIndex);
   };
   if (!rowWindows) for (const { first, count } of layout.visibleRows) {
