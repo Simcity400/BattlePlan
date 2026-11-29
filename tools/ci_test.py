@@ -587,6 +587,8 @@ class Sharding(unittest.TestCase):
         self.assertEqual([leg["name"] for leg in shards], [f"scan {at}/4" for at in range(1, 5)])
         self.assertEqual([leg["shard"] for leg in shards], [f"{at}/4" for at in range(1, 5)])
         self.assertTrue(all("scan" not in leg["jobs"].split() for leg in legs if not leg["shard"]))
+        scan = next(job for job in ctx.pipeline.jobs if job.name == "scan")
+        self.assertTrue(all({key for key in leg if key.startswith("needs_")} == {f"needs_{scan.toolchain}"} for leg in shards))
         mine = [decision for decision in decisions if decision.job.name == "scan"]
         with tempfile.TemporaryDirectory() as folder:
             runner = ci.Runner(Path(folder), {}, ctx.crates)

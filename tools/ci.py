@@ -823,8 +823,9 @@ def matrix_legs(pipeline, decisions, crates, table):
             continue
         for shard in split:
             label = shard.rsplit("/", 1)[0] if decision.job.kind == "crates" else shard
+            setup = needs(decision.job.group) if decision.job.kind == "crates" else {f"needs_{decision.job.toolchain}": True}
             legs.append(dict(group=decision.job.group, name=f"{decision.job.name} {label}", jobs=decision.job.name,
-                             shard=shard, cache=leg_cache(decision.job), **needs(decision.job.group)))
+                             shard=shard, cache=leg_cache(decision.job), **setup))
     return [dict(group=group, name=group, jobs=" ".join(names), shard="", cache=GROUP_CACHE + group, **needs(group))
             for group, names in groups.items()] + legs
 

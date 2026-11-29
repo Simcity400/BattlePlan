@@ -211,13 +211,9 @@ function browserShard(files, { at, count }) {
   const fallback = costs[Math.floor(costs.length / 2)] ?? 1;
   const cost = file => browserWeights[file] ?? fallback;
   const ordered = files.slice().sort().sort((a, b) => cost(b) - cost(a));
-  const limit = Math.ceil(files.length / count);
   const shards = Array.from({ length: Math.min(count, files.length) }, () => ({ files: [], seconds: 0 }));
   for (const file of ordered) {
-    const next = shards.reduce((best, shard) => {
-      if (shard.files.length === limit) return best;
-      return !best || shard.seconds < best.seconds ? shard : best;
-    }, null);
+    const next = shards.reduce((best, shard) => shard.seconds < best.seconds ? shard : best);
     next.files.push(file);
     next.seconds += cost(file);
   }
