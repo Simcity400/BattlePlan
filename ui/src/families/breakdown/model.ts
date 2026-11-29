@@ -1,6 +1,6 @@
 import { colour } from '../../charts/palette.ts';
 import { tintColour } from '../../shell/appearance/color.ts';
-import type { BoundedReadView, FamilyTheme } from '../contract.ts';
+import type { FamilyProjection, FamilyTheme } from '../contract.ts';
 import type { ArtResult } from '../plan.ts';
 import type { FamilyTooltipPayload, TooltipListItem } from '../host/tooltips.ts';
 import { formatScalar, formatShare } from '../valueFormat.ts';
@@ -8,6 +8,7 @@ import type { BreakdownViewMode } from './options.ts';
 
 export interface BreakdownPart {
   readonly key: string;
+  readonly holder?: string | null;
   readonly name: string;
   readonly nameMissing?: string;
   readonly ordinal: number;
@@ -58,9 +59,12 @@ export interface BreakdownComparison {
 
 export interface BreakdownModel {
   readonly hour: number;
+  readonly holder?: string | null;
+  readonly unprovenMembership?: true;
   readonly view?: BreakdownViewMode;
   readonly rootLabel: string;
   readonly periodLabel?: string;
+  readonly periodStart?: number;
   readonly total: BreakdownTotal;
   readonly comparison?: BreakdownComparison;
   readonly parts: readonly BreakdownPart[];
@@ -70,10 +74,8 @@ export interface BreakdownModel {
   readonly warnings?: readonly string[];
 }
 
-export interface BreakdownProjection<TOptions = unknown> {
+export interface BreakdownProjection<TOptions = unknown> extends FamilyProjection<BreakdownModel, TOptions> {
   readonly family: 'breakdown';
-  readonly kind: string;
-  project(readView: BoundedReadView, options: TOptions): BreakdownModel;
 }
 
 export interface ResolvedBreakdownLevel {

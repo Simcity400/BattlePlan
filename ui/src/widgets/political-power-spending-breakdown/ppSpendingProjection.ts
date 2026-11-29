@@ -26,6 +26,7 @@ function words(digits: number): BreakdownAtHourWords {
 export const ppSpendingProjection: BreakdownProjection<PoliticalPowerSpendingOptions> = {
   family: 'breakdown',
   kind: 'political-power-spending-breakdown',
+  playback: () => true,
   project(readView: BoundedReadView, options: PoliticalPowerSpendingOptions): BreakdownModel {
     const reply = readView.panel<PowerSpendingBreakdownReply>('main');
     const lost = reply?.lostAtCap ?? null;
