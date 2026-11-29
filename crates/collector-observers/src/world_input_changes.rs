@@ -15,6 +15,12 @@ static POLICY_SCORE_OBSERVED: AtomicBool = AtomicBool::new(false);
 static WATCHES: [WatchRegistry; DOMAINS] = [const { WatchRegistry::new() }; DOMAINS];
 static CALLS: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
 static ORIGINAL: [AtomicUsize; SITES] = [const { AtomicUsize::new(0) }; SITES];
+
+pub fn hook_calls() -> impl serde::Serialize {
+    collector_status::status::map(MUTATIONS.iter().zip(&CALLS).map(|((site, _), calls)| {
+        (engine_sites::name(site.rva), calls.load(Ordering::Relaxed))
+    }))
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Forward {
     DesignBonuses,
