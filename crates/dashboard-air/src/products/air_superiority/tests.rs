@@ -211,14 +211,21 @@ fn a_tag_s_rows_keep_its_greatest_raw_id_and_a_negative_score_is_not_read() {
     assert_eq!(read.pairs[&10], [Pair { tag: "ENG".into(), raw: 9, friendly: 70, enemy: 1 }]);
     assert!(read.operands.invalid.contains("GER") && read.operands.unresolved);
     assert_eq!(read.active, [10, 12].into());
-    let owners = score_owners(&links, &holders, &present, 50);
+    let owners = score_owners(&links, &holders, &present, 50).unwrap();
     let neutral = [score(1, 10, 500, 1), score(9, 10, 0, 0), score(3, 10, 0, 0)];
-    let witnesses = [(1, 10, 500, 1), (9, 10, 0, 0), (3, 10, 0, 0)];
-    let summary = scores_with_owners(&neutral, true, owners.as_ref(), &present, Some(&witnesses));
-    assert!(summary.pairs.is_empty(), "The neutral alias wins over the older active raw ID");
-    assert!(summary.operands.witnessed.contains("GER"));
-    let partial = scores_with_owners(&neutral, false, owners.as_ref(), &present, Some(&witnesses));
-    assert_eq!(partial.pairs[&10].len(), 2);
+    let witnesses = neutral.each_ref().map(score_reading).map(ScoreWitness::of);
+    let summary = score_operands(&witnesses, true, Some(&owners), &present);
+    assert!(summary.witnessed.contains("GER"));
+    let pairs = |all_known| score_pairs(neutral.iter().map(score_reading), &owners, all_known, |_, _| {});
+    assert!(pairs(true).is_empty(), "The neutral alias wins over the older active raw ID");
+    assert_eq!(pairs(false)[&10].len(), 2);
+
+    let owners = score_owners(&links[2..], &holders, &present, 50).unwrap();
+    let duplicates = [score(3, 10, 70, 1), score(3, 10, 500, 2)];
+    for all_known in [false, true] {
+        let pairs = score_pairs(duplicates.iter().map(score_reading), &owners, all_known, |_, _| {});
+        assert_eq!(pairs[&10], [Pair { tag: "GER".into(), raw: 3, friendly: 70, enemy: 1 }]);
+    }
 }
 
 #[test]
@@ -313,13 +320,14 @@ fn non_merging_factions_keep_unchanged_region_sides_and_filtered_ranking() {
     assert_eq!(keys, ["f:7", "f:10"]);
     struct Rows(Vec<RaidAirScoreRow>);
     impl timeline::RegionRows for Rows {
-        fn rows(&self, _day: usize, region: u32, out: &mut Vec<RaidAirScoreRow>) {
-            out.extend(self.0.iter().filter(|row| row.region == region).cloned());
+        fn rows(&self, _day: usize, region: u32, _: bool, out: &mut Vec<ScoreReading>) {
+            out.extend(self.0.iter().filter(|row| row.region == region).map(score_reading));
         }
     }
     let links = Arc::new(TAGS.iter().map(|(_, id)| CountryLinkRow { id: *id, canonical_slot: *id }).collect::<Vec<_>>());
-    let days = [Some(timeline::DayRead { hour: 50, witnesses: vec![(1, 10, 500, 100), (3, 10, 200, 600)], complete: true, links: Some(links) })];
     let rows = Rows(vec![score(1, 10, 500, 100), score(3, 10, 200, 600), score(3, 11, 400, 0)]);
+    let sample = timeline::ScoreSample::Summary(rows.0.iter().map(score_reading).map(ScoreWitness::of).collect());
+    let days = [Some(timeline::DayRead { hour: 50, sample, complete: true, links: Some(links) })];
     let filter = timeline::AirTimelineParams { branch_id: "1".into(), first_hour: 24, last_hour: 50, sides: Some(vec!["f:10".into()]), ..Default::default() };
     let ranked = timeline::Days { index: &index, holders: &holders, days: &days, rows: &rows, params: &filter, theatres: None }
         .rank_at(&[10, 11], &AtomicBool::new(false))
