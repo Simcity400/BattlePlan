@@ -30,6 +30,8 @@ pub struct Seek {
     pub revision: String,
     pub branch: replay_data::BranchId,
     pub hour: i32,
+    pub id: Option<u64>,
+    pub resume_hour: Option<i32>,
     pub playback: Option<dashboard_core::protocol::MapPlayback>,
 }
 
@@ -44,6 +46,18 @@ impl Seek {
             revision: Some(self.revision.clone()),
             open_id: None,
         }
+    }
+
+    pub fn update_resume(&mut self, next: &Self) -> bool {
+        let Some(clock) = next.playback.as_ref().filter(|clock| clock.playing && next.id.is_none()) else { return false };
+        if self.id.is_none() || self.branch != next.branch || !self.matches(&next.path, Some(&next.revision))
+            || !self.playback.as_ref().is_some_and(|held| held.clock_id == clock.clock_id && held.seek_sequence == clock.seek_sequence)
+        {
+            return false;
+        }
+        self.resume_hour = Some(next.hour);
+        self.playback.clone_from(&next.playback);
+        true
     }
 }
 
@@ -219,6 +233,8 @@ impl Pending {
                 revision,
                 branch,
                 hour,
+                seek_id,
+                resume_hour,
                 playback,
             } => {
                 if let Some(playback) = &playback {
@@ -237,13 +253,18 @@ impl Pending {
                 }) {
                     return Ok(());
                 }
-                self.seek = Some(Seek {
+                let next = Seek {
                     path: PathBuf::from(path),
                     revision,
                     branch,
                     hour,
+                    id: seek_id,
+                    resume_hour,
                     playback,
-                });
+                };
+                if !self.seek.as_mut().is_some_and(|held| held.update_resume(&next)) {
+                    self.seek = Some(next);
+                }
                 self.error = None;
             }
             NativeCommand::Gamepad { message } => {
@@ -264,6 +285,8 @@ impl Pending {
 #[derive(Clone, Debug, PartialEq)]
 struct ReportedState {
     viewer: ViewerState,
+    answered_seek: Option<u64>,
+    failed_seek: Option<u64>,
     open_id: Option<u64>,
     error: Option<String>,
 }
@@ -271,6 +294,8 @@ struct ReportedState {
 impl ReportedState {
     fn same_status(&self, other: &Self) -> bool {
         self.open_id == other.open_id && self.error == other.error
+            && self.answered_seek == other.answered_seek
+            && self.failed_seek == other.failed_seek
             && self.viewer.path == other.viewer.path && self.viewer.revision == other.viewer.revision
             && self.viewer.branch == other.viewer.branch && self.viewer.hour == other.viewer.hour
     }
@@ -282,6 +307,8 @@ impl ReportedState {
             hour: self.viewer.hour,
             revision: self.viewer.revision,
             drawn: self.viewer.drawn,
+            answered_seek: self.answered_seek,
+            failed_seek: self.failed_seek,
             open_id: self.open_id,
             error: self.error,
         }
@@ -965,34 +992,43 @@ impl Controller {
         self.shared.error(message);
     }
 
-    pub fn report(&mut self, state: ViewerState, open_id: Option<u64>, error: Option<&str>, ctx: &egui::Context) {
+    pub fn report(&mut self, state: ViewerState, answered_seek: Option<u64>, failed_seek: Option<u64>, open_id: Option<u64>, error: Option<&str>, ctx: &egui::Context) -> bool {
         let state = ReportedState {
             viewer: state,
+            answered_seek,
+            failed_seek,
             open_id,
             error: error.map(str::to_owned),
         };
         if self.last_state.as_ref().is_some_and(|last| last.same_status(&state)) {
-            return;
+            return true;
         }
         if let Some(last) = self.last_report
             && let Some(remaining) = STATE_INTERVAL.checked_sub(last.elapsed())
         {
             ctx.request_repaint_after(remaining);
-            return;
+            return false;
         }
-        self.last_state = Some(state.clone());
-        self.last_report = Some(Instant::now());
         let mut outgoing = self
             .shared
             .outgoing
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if self.shared.terminal_error.load(Ordering::Acquire) {
-            return;
+            return false;
         }
+        if state.answered_seek.is_none() && state.failed_seek.is_none()
+            && outgoing.state.as_ref().is_some_and(|held| held.answered_seek.is_some() || held.failed_seek.is_some())
+        {
+            ctx.request_repaint_after(STATE_INTERVAL);
+            return false;
+        }
+        self.last_state = Some(state.clone());
+        self.last_report = Some(Instant::now());
         outgoing.state = Some(state);
         drop(outgoing);
         self.shared.output_ready.notify_one();
+        true
     }
 }
 
@@ -1562,6 +1598,8 @@ mod tests {
                     revision: "100:10:0".into(),
                     branch: u64::MAX.to_string(),
                     hour,
+                    seek_id: None,
+                    resume_hour: None,
                     playback: Some(dashboard_core::protocol::MapPlayback {
                         playing: true,
                         seek_sequence: (hour / 100) as u64,
@@ -1580,6 +1618,8 @@ mod tests {
                 revision: "100:10:0".into(),
                 branch: u64::MAX,
                 hour: 9999,
+                id: None,
+                resume_hour: None,
                 playback: Some(dashboard_core::protocol::MapPlayback {
                     playing: true,
                     seek_sequence: 99,
@@ -1608,6 +1648,8 @@ mod tests {
                 revision: "100:20:0".into(),
                 branch: "2".into(),
                 hour: 12,
+                seek_id: None,
+                resume_hour: None,
                 playback: None,
             })
             .unwrap();
@@ -1618,6 +1660,8 @@ mod tests {
                 revision: "100:20:0".into(),
                 branch: 2,
                 hour: 12,
+                id: None,
+                resume_hour: None,
                 playback: None,
             })
         );
@@ -1653,6 +1697,8 @@ mod tests {
                     revision: revision.into(),
                     branch: u64::MAX.to_string(),
                     hour: 12,
+                    seek_id: None,
+                    resume_hour: None,
                     playback: None,
                 })
                 .unwrap();
@@ -1685,6 +1731,8 @@ mod tests {
                 revision: "100:20:0".into(),
                 branch: "1".into(),
                 hour: 12,
+                seek_id: None,
+                resume_hour: None,
                 playback: None,
             })
             .unwrap();
@@ -1702,12 +1750,36 @@ mod tests {
                         revision,
                         branch: "1".into(),
                         hour: 12,
+                        seek_id: None,
+                        resume_hour: None,
                         playback: None,
                     })
                     .is_err()
             );
             assert_eq!(pending.seek, retained);
         }
+    }
+
+    #[test]
+    fn coalescing_a_playing_anchor_keeps_an_unread_seek_to_its_original_hour() {
+        let command = |hour, seek_id, speed| NativeCommand::Seek {
+            path: "campaign.battleplan".into(),
+            revision: "1:2:0".into(),
+            branch: "1".into(),
+            hour,
+            seek_id,
+            resume_hour: None,
+            playback: Some(dashboard_core::protocol::MapPlayback {
+                playing: true, seek_sequence: 1, fraction: 0.0, hours_per_second: speed,
+                composed_at: 100.0, clock_id: "page-A".into(),
+            }),
+        };
+        let mut pending = Pending::default();
+        pending.push(command(40, Some(7), 4.0)).unwrap();
+        pending.push(command(42, None, 24.0)).unwrap();
+        let seek = pending.seek.unwrap();
+        assert_eq!((seek.hour, seek.id, seek.resume_hour), (40, Some(7), Some(42)));
+        assert_eq!(seek.playback.unwrap().hours_per_second, 24.0);
     }
 
     #[test]
@@ -1720,6 +1792,8 @@ mod tests {
                 revision: Some("100:20:0".into()),
                 drawn: None,
             },
+            answered_seek: None,
+            failed_seek: None,
             open_id: None,
             error: None,
         };
@@ -1727,6 +1801,9 @@ mod tests {
         let stamp = dashboard_core::protocol::DrawnMapFrame { branch: u64::MAX.to_string(), hour: 12, drawn_at: 42.0, frame: 1 };
         reported.viewer.drawn = Some(stamp.clone());
         assert!(previous.same_status(&reported));
+        reported.answered_seek = Some(2);
+        assert!(!previous.same_status(&reported), "an exact picture of the same hour needs its own report");
+        reported.answered_seek = None;
         reported.error = Some("Requested hour is outside the branch".into());
         assert!(!previous.same_status(&reported));
         let NativeEvent::State {
@@ -1855,6 +1932,8 @@ mod tests {
             revision: "rev-1".into(),
             branch: "1".into(),
             hour,
+            seek_id: None,
+            resume_hour: None,
             playback: Some(dashboard_core::protocol::MapPlayback {
                 playing: true,
                 seek_sequence: 1,
@@ -1976,6 +2055,8 @@ mod tests {
                 revision: "rev-1".into(),
                 branch: "1".into(),
                 hour: 100,
+                seek_id: None,
+                resume_hour: None,
                 playback: Some(dashboard_core::protocol::MapPlayback {
                     playing: false,
                     seek_sequence: 1,

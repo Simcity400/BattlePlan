@@ -138,13 +138,15 @@ test('full map carries seek identity across coalesced playback, same-hour seeks 
   playback.seek(30);
   playback.play(50);
   replies.shift()!(); await tick();
-  assert.deepEqual(calls[1].slice(3), [150, { playing: true, seekSequence: 1, fraction: 0, hoursPerSecond: 24, composedAt: 0, clockId: 'page-clock-1' }]);
+  assert.deepEqual(calls[1].slice(3), [130, { playing: false, seekSequence: 1, fraction: 0, hoursPerSecond: 24, composedAt: 0, clockId: 'page-clock-1' }]);
+  replies.shift()!(); await tick();
+  assert.deepEqual(calls[2].slice(3), [150, { playing: true, seekSequence: 1, fraction: 0, hoursPerSecond: 24, composedAt: 0, clockId: 'page-clock-1' }]);
   replies.shift()!(); await tick();
   playback.play(50, false);
-  assert.deepEqual(calls[2].slice(3), [150, { playing: false, seekSequence: 1, fraction: 0, hoursPerSecond: 24, composedAt: 0, clockId: 'page-clock-1' }]);
+  assert.deepEqual(calls[3].slice(3), [150, { playing: false, seekSequence: 1, fraction: 0, hoursPerSecond: 24, composedAt: 0, clockId: 'page-clock-1' }]);
   replies.shift()!(); await tick();
   playback.seek(50);
-  assert.deepEqual(calls[3].slice(3), [150, { playing: false, seekSequence: 2, fraction: 0, hoursPerSecond: 24, composedAt: 0, clockId: 'page-clock-1' }]);
+  assert.deepEqual(calls[4].slice(3), [150, { playing: false, seekSequence: 2, fraction: 0, hoursPerSecond: 24, composedAt: 0, clockId: 'page-clock-1' }]);
   stop(); replies.shift()!(); await tick();
 });
 

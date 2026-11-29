@@ -1,5 +1,5 @@
 use job_priority::SpawnCarried as _;
-use super::{Capture, HeldClock, Playhead, Viewer, VisualStale, seek_open_target};
+use super::{Capture, HeldClock, HeldView, Playhead, SeekPicture, Viewer, VisualStale, seek_open_target};
 use eframe::{egui, wgpu};
 use replay_data::rows::TableId;
 use replay_frame::frame::TableView;
@@ -31,6 +31,7 @@ impl Viewer {
         if let Some((clock_id, views)) = pending.map_views {
             self.dashboard_active = true;
             self.playing = false;
+            self.embedded_seek_picture = None;
             if self.dashboard.is_none() {
                 let service = embedded.service();
                 let created = self
@@ -60,7 +61,7 @@ impl Viewer {
                         self.refuse_exports(pending.exports, &format!("The map widgets could not start: {error}"));
                         self.refuse_snapshots(pending.snapshots, &format!("The map widgets could not start: {error}"));
                         self.error = Some(error.to_string());
-                        self.report_embedded(ctx);
+                        self.report_embedded(ctx, false);
                         return;
                     }
                 }
@@ -123,12 +124,14 @@ impl Viewer {
         if let Some(request) = pending.open {
             self.embedded_open = Some(request);
             self.embedded_seek = None;
+            self.embedded_seek_picture = None;
         }
         if let Some(seek) = pending.seek {
             if !seek
                 .playback
                 .as_ref()
                 .is_some_and(|clock| self.page_clock.is_retired(&clock.clock_id))
+                && !self.update_seek_resume(&seek)
             {
                 let accepted = self
                     .document
@@ -144,6 +147,7 @@ impl Viewer {
                 };
                 self.embedded_open = seek_open_target(&seek, accepted, pending_load);
                 self.embedded_seek = Some(seek);
+                self.embedded_seek_picture = None;
             }
         }
         {
@@ -207,10 +211,8 @@ impl Viewer {
                             hour: seek.hour,
                             seek_sequence: playback.map(|clock| clock.seek_sequence),
                         };
-                        let sought = playback.is_none()
-                            || self
-                                .map_animation_target
-                                .is_none_or(|old| animation_target.seeks_from(old));
+                        let sought = seek.id.is_some() || playback.is_none() || self.map_animation_target.is_none()
+                            || self.host_seeks(animation_target, playback.map(|clock| clock.clock_id.as_str()));
                         self.animation_seek |= sought;
                         self.map_animation_target = Some(animation_target);
                         let playing = playback.is_some_and(|clock| clock.playing);
@@ -225,7 +227,17 @@ impl Viewer {
                             origin: &clock.clock_id,
                             composed_at: clock.composed_at,
                         });
-                        self.anchor_playback(target, playing, speed, sought, composed, now, last);
+                        let waits = sought && playing;
+                        self.anchor_playback(target, playing && !waits, speed, sought, composed, now, last);
+                        self.embedded_seek_picture = (sought || !playing).then(|| SeekPicture {
+                            target,
+                            id: seek.id,
+                            resume: seek.playback.map(|clock| {
+                                (Playhead { hour: seek.resume_hour.unwrap_or(seek.hour), fraction: clock.fraction, ..target }, clock)
+                            }),
+                            since: now,
+                            expired: false,
+                        });
                     }
                     Err(error) => {
                         self.error = Some(error);
@@ -260,7 +272,7 @@ impl Viewer {
         if let Some(error) = pending.error {
             self.error = Some(error);
         }
-        self.report_embedded(ctx);
+        self.report_embedded(ctx, false);
     }
 
     pub(super) fn retire_hidden_cursor(&mut self) {
@@ -503,7 +515,7 @@ impl Viewer {
         }
     }
 
-    fn reload_campaign_map(
+    pub(super) fn reload_campaign_map(
         &mut self,
         source: std::sync::Arc<dashboard_base::Source>,
         ctx: &egui::Context,
@@ -512,24 +524,25 @@ impl Viewer {
             self.options.branch = Some(branch);
             self.options.hour = Some(hour);
         }
-        let clock = HeldClock {
-            playhead: self.playhead,
-            playing: self.playing,
-            anchor: self.clock_anchor,
-            at: self.last_step,
-        };
-        self.held_view = Some((
-            source
-                .path()
-                .canonicalize()
-                .unwrap_or_else(|_| source.path().to_path_buf()),
-            clock,
-        ));
+        let path = source.path().canonicalize().unwrap_or_else(|_| source.path().to_path_buf());
+        let revision = source.key().revision.clone();
+        if self.options.replay.as_ref() == Some(&path) && self.revision.as_ref() == Some(&revision) {
+            self.held_view = Some(HeldView {
+                path,
+                revision: revision.clone(),
+                clock: HeldClock {
+                    playhead: self.playhead,
+                    playing: self.playing,
+                    anchor: self.clock_anchor,
+                    at: self.last_step,
+                },
+            });
+        }
         self.playing = false;
         self.open(
             source.path().to_path_buf(),
             ctx,
-            Some(source.key().revision.clone()),
+            Some(revision),
             self.installed_open_id,
         );
         self.source = Some(source);
@@ -709,12 +722,46 @@ impl Viewer {
         });
     }
 
-    pub(super) fn report_embedded(&mut self, ctx: &egui::Context) {
-        let shown = self.drawn_stamp();
+    pub(super) fn embedded_seek_drawn(&self, drew: bool) -> bool {
+        drew && self.held_view.is_none() && self.embedded_seek_picture.as_ref().is_some_and(|seek| !seek.expired && self.drawn_stamp()
+            .is_some_and(|(branch, hour, _)| (branch, hour) == (seek.target.branch, seek.target.hour)))
+    }
+
+    fn update_seek_resume(&mut self, seek: &crate::embedded::Seek) -> bool {
+        let Some(clock) = seek.playback.as_ref().filter(|clock| seek.id.is_none() && clock.playing) else { return false };
+        let same_clock = |held: &dashboard_core::protocol::MapPlayback| held.clock_id == clock.clock_id && held.seek_sequence == clock.seek_sequence;
+        if self.embedded_seek.as_mut().is_some_and(|queued| queued.update_resume(seek)) {
+            return true;
+        }
+        let same_recording = self.document.as_ref().is_some_and(|document| seek.matches(&document.source_path, self.revision.as_deref()))
+            || self.held_view.as_ref().is_some_and(|held| seek.matches(&held.path, Some(&held.revision)));
+        if let Some((target, held)) = self.embedded_seek_picture.as_mut().and_then(|picture| picture.resume.as_mut())
+            .filter(|(target, held)| same_recording && target.branch == seek.branch && same_clock(held))
+        {
+            *target = Playhead { hour: seek.hour, fraction: clock.fraction, ..*target };
+            held.clone_from(clock);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn report_embedded(&mut self, ctx: &egui::Context, drew: bool) {
+        let shown = self.presented_stamp();
+        let exact = self.embedded_seek_drawn(drew);
+        let answered_seek = self.embedded_seek_picture.as_ref().filter(|_| exact).and_then(|seek| seek.id);
+        if !exact && let Some(seek) = self.embedded_seek_picture.as_mut().filter(|seek| !seek.expired && (seek.resume.is_some() || !self.playing)) {
+            if let Some(left) = super::HELD_GIVEN_UP.checked_sub(seek.since.elapsed()).filter(|left| !left.is_zero()) {
+                ctx.request_repaint_after(left);
+            } else {
+                self.error = Some(format!("The campaign map could not draw the exact picture of hour {}", seek.target.hour));
+                seek.expired = true;
+            }
+        }
+        let expired = self.embedded_seek_picture.as_ref().filter(|seek| seek.expired);
         let Some(embedded) = self.embedded.as_mut() else {
             return;
         };
-        embedded.report(
+        let sent = embedded.report(
             dashboard_core::protocol::ViewerState {
                 path: self
                     .document
@@ -727,6 +774,8 @@ impl Viewer {
                     branch: branch.to_string(), hour, drawn_at, frame: self.drawn_frame,
                 }),
             },
+            answered_seek,
+            expired.and_then(|seek| seek.id),
             self.installed_open_id,
             self.error
                 .as_deref()
@@ -734,6 +783,25 @@ impl Viewer {
                 .or(self.map_error.as_deref()),
             ctx,
         );
+        if sent && expired.is_some() {
+            self.embedded_seek_picture = None;
+        }
+        if exact && sent {
+            let last = self.embedded_seek_picture.as_ref().and_then(|seek| {
+                self.document.as_ref()?.playback.range(seek.target.branch).map(|(_, last)| last)
+            });
+            self.finish_embedded_seek(last, ctx);
+        }
+    }
+
+    pub(super) fn finish_embedded_seek(&mut self, last: Option<i32>, ctx: &egui::Context) {
+        if let Some((target, clock)) = self.embedded_seek_picture.take().and_then(|seek| seek.resume).filter(|(_, clock)| clock.playing)
+            && let Some(last) = last
+        {
+            let composed = crate::page_clock::ClockSample { origin: &clock.clock_id, composed_at: clock.composed_at };
+            self.resume_after_seek(target, clock.hours_per_second, composed, Instant::now(), last);
+            ctx.request_repaint();
+        }
     }
 }
 

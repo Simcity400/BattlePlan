@@ -1987,6 +1987,10 @@ impl Reader {
         self.through_seek(frame).map(|(hour, _)| hour)
     }
 
+    pub fn source_seek(&self) -> u64 {
+        self.shared.entry.playhead().epoch()
+    }
+
     pub fn through_seek(&self, frame: *const DecodedFrame) -> Option<(Hour, u64)> {
         let readers = lock(&self.shared.readers);
         let reading = readers.get(Self::place(&readers, self.id)?)?;

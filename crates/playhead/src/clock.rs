@@ -50,15 +50,18 @@ impl Clock {
     }
 
     pub fn head(&self, now: Instant) -> Hour {
-        if let Some((_, hour)) = self.held {
-            return hour;
-        }
+        let position = self.position(now);
+        let hour = if self.page_anchored { position.floor() as Hour } else { position as Hour };
+        hour.clamp(self.first, self.last)
+    }
+
+    pub(crate) fn position(&self, now: Instant) -> f64 {
+        if let Some((_, hour)) = self.held { return f64::from(hour); }
         let position = match self.since {
             Some(since) if self.playing => self.position + now.saturating_duration_since(since).as_secs_f64() * self.speed,
             _ => self.position,
         };
-        let hour = if self.page_anchored { position.floor() as Hour } else { position as Hour };
-        hour.clamp(self.first, self.last)
+        position.clamp(f64::from(self.first), f64::from(self.last))
     }
 
     pub fn speed(&self) -> f64 {

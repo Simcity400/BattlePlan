@@ -8,6 +8,8 @@ pub(super) struct SeekTarget {
     pub(super) revision: String,
     pub(super) branch: String,
     pub(super) hour: i32,
+    pub(super) id: Option<u64>,
+    pub(super) resume_hour: Option<i32>,
     pub(super) playback: Option<dashboard_core::protocol::MapPlayback>,
 }
 
@@ -18,6 +20,8 @@ impl SeekTarget {
             revision: self.revision,
             branch: self.branch,
             hour: self.hour,
+            seek_id: self.id,
+            resume_hour: self.resume_hour,
             playback: self.playback,
         }
     }
@@ -27,6 +31,7 @@ impl SeekTarget {
             && state.revision.as_ref() == Some(&self.revision)
             && state.branch.as_ref() == Some(&self.branch)
             && viewer::whole_picture_drawn(true, state.hour, self.hour..=self.hour)
+            && state.drawn.as_ref().is_some_and(|drawn| drawn.hour == self.hour && drawn.branch == self.branch)
     }
 }
 
@@ -123,11 +128,12 @@ impl Inner {
         self.requested_path = Some(path.clone());
         self.requested_revision = None;
         self.requested_seek = None;
+        self.last_clock_target = None;
         self.pending.open = Some((path, None, Some(self.path_open_id)));
         self.pending.seek = None;
     }
 
-    pub(super) fn note_viewer_state(&mut self, state: ViewerState, open_id: Option<u64>) {
+    pub(super) fn note_viewer_state(&mut self, state: ViewerState, open_id: Option<u64>, answered_seek: Option<u64>) {
         if self.pending.open.is_none()
             && self.requested_path.is_some()
             && state.path.is_some()
@@ -142,12 +148,31 @@ impl Inner {
             self.requested_path = None;
             self.requested_revision = None;
         }
-        if self.requested_path.is_none()
-            && self.requested_seek.as_ref().is_some_and(|target| target.matches(&state))
+        if answered_seek.is_some() && self.requested_path.is_none()
+            && self.requested_seek.as_ref().is_some_and(|target| target.id == answered_seek && target.matches(&state))
         {
             self.requested_seek = None;
         }
+        let previous = &self.status.viewer;
+        if state.path.is_none() || state.revision.is_none()
+            || state.path != previous.path || state.revision != previous.revision
+            || state.branch.is_some() || state.hour.is_some()
+        {
+            self.last_presented = None;
+        } else if let Some((branch, hour)) = previous.branch.as_ref().zip(previous.hour) {
+            self.last_presented = Some((branch.clone(), hour));
+        }
         self.status.viewer = state;
+    }
+
+    pub(super) fn note_failed_seek(&mut self, id: u64, error: Option<String>) {
+        if self.requested_seek.as_ref().is_some_and(|target| target.id == Some(id)) {
+            self.requested_seek = None;
+            if self.pending.seek.as_ref().is_some_and(|target| target.id == Some(id)) {
+                self.pending.seek = None;
+            }
+            self.status.error = error;
+        }
     }
 
     pub(super) fn forget_recording(&mut self, path: &str) {
@@ -180,6 +205,7 @@ impl Inner {
         }
         if self.status.viewer.path.as_deref() == Some(path) {
             self.status.viewer = ViewerState::default();
+            self.last_presented = None;
         }
     }
 
@@ -220,11 +246,14 @@ impl Inner {
                     .branch
                     .clone()
                     .zip(self.status.viewer.hour)
+                    .or_else(|| self.last_presented.clone())
                     .map(|(branch, hour)| SeekTarget {
                         path: path.clone(),
                         revision: revision.clone(),
                         branch,
                         hour,
+                        id: None,
+                        resume_hour: None,
                         playback: None,
                     })
             });
