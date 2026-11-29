@@ -591,7 +591,7 @@ test('1,500 countries project, sort, audit identically, and paint only visible r
     settings: tableSettingsOf(undefined, fillColumns, { density: 'normal', sort: { column: 'value', direction: 'descending' } }),
   };
   const surface = { width: binding.width, height: binding.height, dpr: 1 };
-  const fillPlayback = { structure: { panel: {} }, columns: ['value'] };
+  const fillPlayback = { structure: { fields: [] }, columns: ['value'] };
   const tableAt = (hour: number, reading: number): TableModel => ({
     columns: fillColumns, hour, fillPlayback,
     rows: tags.map(key => ({

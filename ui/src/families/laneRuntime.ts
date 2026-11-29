@@ -196,6 +196,7 @@ interface Held<TBinding extends LaneBinding, TModel, TLayout> {
   continuity: number;
   demandFields: Record<string, Field>;
   layout: TLayout | null;
+  playbackLayout: TLayout | null;
   layoutKey: readonly unknown[];
   expiry: number;
   windowKey: string;
@@ -596,7 +597,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       kind: '', viewName: undefined, owner: undefined, inputs: undefined,
       parts: [], validFrom: Infinity, validUntil: -Infinity, drawFrom: Infinity, drawUntil: -Infinity, drawn: null, before: null, painting: null, changedAt: -Infinity, continuity: 0,
       demandFields: {},
-      layout: null, layoutKey: [], expiry: Infinity,
+      layout: null, playbackLayout: null, layoutKey: [], expiry: Infinity,
       windowKey: '', phases: { serves: 0, projMs: 0, layoutMs: 0, paintMs: 0, fieldsMs: 0, auditMs: 0 }, phasesField: null,
       drawKey: [], content: '', hit: () => null, motion: false, artShown: null, artSeen: null, artUrls: null, artUrlsKey: '', speed: 0, motionOverride: false,
       structureKey: [], structureFields: {},
@@ -766,6 +767,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         && samePlacement(keep.painting, current);
       const layoutSpeed = layoutTracksPlayback ? (current.pin === null ? input.speed : 0) : effectiveSpeed;
       if (layoutTracksPlayback && !layoutContinues) keep.layout = null;
+      if (!layoutContinues || layoutSpeed <= 0) keep.playbackLayout = null;
       keep.painting = current;
       if (continuity === 'cut') {
         const hadEphemeral = keep.motion || Number.isFinite(keep.expiry);
@@ -844,11 +846,11 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       }
 
       const layoutKey = [model, drawn, surface.width, surface.height, ...viewKey(binding, ['theme', ...family.view])];
-      if (layoutTracksPlayback) layoutKey.push(layoutSpeed > 0, surface.dpr);
+      if (layoutTracksPlayback) layoutKey.push(layoutSpeed > 0, surface.dpr, keep.playbackLayout);
       if (!keep.layout || !sameKey(keep.layoutKey, layoutKey)) {
         const previous = continuity === 'continues' ? keep.drawn : null;
         keep.layout = family.layout(model, binding, surface, theme, keep.ctx, drawn, {
-          previous, ...(layoutTracksPlayback ? { previousLayout: keep.layout } : {}), now: effectiveNow, speed: layoutSpeed,
+          previous, ...(layoutTracksPlayback ? { previousLayout: keep.playbackLayout ?? keep.layout } : {}), now: effectiveNow, speed: layoutSpeed,
         });
         keep.layoutKey = layoutKey;
       }
@@ -1031,7 +1033,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         const layoutOf = (visual: Visual, hour: number, basis: TLayout | null) => {
           const layouts = visual.layouts ??= new Map();
           const cached = layouts.get(hour);
-          if (cached?.basis === basis) return cached.layout;
+          if (cached && (cached.basis === basis || cached.layout === basis)) return cached.layout;
           const layout = family.layout(visual.model, binding, surface, theme, keep.ctx, hour, {
             previous: null, previousLayout: basis, now: effectiveNow, speed: basis === null ? 0 : 1,
           });
@@ -1085,7 +1087,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           const to = !unavailable && next && position > begin && position < next.hour && exact.until >= next.hour ? modelAt(next) : null;
           if (invalidPlayback.has(binding)) return 'release';
           const fraction = to && next ? (position - begin) / (next.hour - begin) : 0;
-          const recordedLayout = layoutOf(exact, begin, layoutTracksPlayback ? keep.layout : null);
+          const recordedLayout = layoutOf(exact, begin, layoutTracksPlayback ? keep.playbackLayout ?? keep.layout : null);
           const recorded = { ...frame, hour: begin, model: exact.model, layout: recordedLayout, projected: exact.projected, inspect };
           const moving = to && next && !animation.unavailable(to.model)
             ? animation.frame(recorded, to.model, fraction, () => layoutOf(to, animation.layoutAtReadingHour ? next.hour : to.from, layoutTracksPlayback ? recordedLayout : null), form, diagnostic) : null;
@@ -1094,6 +1096,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           }
           const shown = moving || recorded;
           drawCanvas(shown, target);
+          if (layoutTracksPlayback) keep.playbackLayout = recordedLayout;
           return { kind: moving ? 'interpolated' : 'exact', hit: point => family.hit(shown, point), from: exact.from, until: exact.until };
         };
         playback = {

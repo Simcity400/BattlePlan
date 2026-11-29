@@ -204,7 +204,12 @@ export const productionLinesProjection: TableProjection<ProductionLinesProjectio
       columns,
       rows,
       hour,
-      ...(options.playEfficiency ? { fillPlayback: { structure: { panel: reply }, columns: ['efficiency'] } } : {}),
+      ...(options.playEfficiency ? {
+        fillPlayback: {
+          structure: { panel: reply, fields: [reply.branchId, reply.tag, reply.decimals, reply.lines, reply.variants, reply.organisations, reply.icons] },
+          columns: ['efficiency'],
+        },
+      } : {}),
       warnings: reply.warnings,
       rowHeightMode: 'media',
     };

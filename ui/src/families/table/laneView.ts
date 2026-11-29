@@ -1,4 +1,5 @@
 import { canvasMeasureText, measureCanvasText } from '../../charts/textWidth.ts';
+import { sectionOf } from '../../dashboard/follow/liveCells.ts';
 import { BEHIND_BAR_HEIGHT, BEHIND_BAR_MAX_WIDTH, BEHIND_BAR_MIN_WIDTH, BEHIND_BAR_OFFSET, contextWidgetKey } from '../../draw/kit.ts';
 import { collectArtUrls, type ArtUrlInput } from '../art/provider.ts';
 import type { LaneArtCache } from '../art/laneCache.ts';
@@ -906,12 +907,22 @@ function endpointTrack(shape: TableShape, column: FamilyColumnLayout, row: Table
 type FillStructure = NonNullable<TableFillPlayback['structure']>;
 const comparedStructures = new WeakMap<FillStructure, { next: FillStructure; same: boolean }>();
 
+function sameLiveStructure(from: object | undefined, to: object | undefined): boolean {
+  const a = sectionOf(from), b = sectionOf(to);
+  if (a === b) return true;
+  return a !== null && b !== null
+    && sameFieldValue(a.rows, b.rows) && sameFieldValue(a.kinds, b.kinds) && sameFieldValue(a.cells, b.cells)
+    && a.groups.length === b.groups.length && a.groups.every((group, at) => {
+      const other = b.groups[at]!;
+      return group.table === other.table && sameFieldValue(group.columns, other.columns) && sameFieldValue(group.keys, other.keys);
+    });
+}
+
 function sameFillStructure(from: FillStructure, to: FillStructure): boolean {
-  if ('panel' in from) return 'panel' in to && from.panel === to.panel;
-  if ('panel' in to) return false;
+  if (from.panel !== undefined && from.panel === to.panel) return true;
   const held = comparedStructures.get(from);
   if (held?.next === to) return held.same;
-  const same = sameFieldValue(from.rows, to.rows);
+  const same = sameFieldValue(from.fields, to.fields) && sameLiveStructure(from.panel, to.panel);
   comparedStructures.set(from, { next: to, same });
   return same;
 }

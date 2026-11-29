@@ -38,7 +38,8 @@ import { TIMELINE_VIEWS } from '../widgets/manifest/timeline.ts';
 import { timelineLane, type FamilyTimelineBinding } from './timeline/laneView.ts';
 import { productionLinesProjection } from '../widgets/production-lines/productionLinesProjection.ts';
 import { dockyardsProjection } from '../widgets/dockyards-and-repairs/dockyardsProjection.ts';
-import { exilesProjection } from '../widgets/governments-in-exile/exilesProjection.ts';
+import { EXILE_COLUMNS, exilesProjection } from '../widgets/governments-in-exile/exilesProjection.ts';
+import { TABLE_BASE as EXILE_BASE } from '../widgets/governments-in-exile/definition.ts';
 import { OCCUPIED_COLUMNS, occupiedStatesProjection } from '../widgets/occupied-states/occupiedProjection.ts';
 import { TABLE_BASE as OCCUPIED_BASE } from '../widgets/occupied-states/definition.ts';
 import { refitsProjection } from '../widgets/refits/refitsProjection.ts';
@@ -47,7 +48,7 @@ import type { TablePlaybackFills } from './table/cellPainters.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
 import { tableDefaults } from './table/settings.ts';
 import type { TableModel } from './table/model.ts';
-import type { NavalRepairsReply, NavalRefitsReply, YardShip } from '../generated/dashboard.ts';
+import type { KeyedLiveSection, NavalRepairsReply, NavalRefitsReply, YardShip } from '../generated/dashboard.ts';
 import type { TimelineModel } from './timeline/model.ts';
 import type { CountryGroupReply, IdeaHistoryReply, LeaderCareerReply, LeaderRole, ResearchHistoryReply, ResearchSlotsReply, SpecialProjectsReply, WarTimelineReply } from '../generated/dashboard.ts';
 import { datedIdentity } from './identity/dated.fixture.ts';
@@ -437,10 +438,10 @@ function fixture(budget: number, table: boolean) {
   lane.bindRoute(1, 1, 9, 1, 0);
   const tablePayloads = new PayloadSender(message => lane.payloads(message));
   const bindTable = (kind = productionLinesProjection.kind, settings = productionMotionSettings(),
-    options: unknown = { country: 'GER', playEfficiency: true }, generation = 1, id = 1, reducedMotion = false, pin: number | null = null) => {
+    options: unknown = { country: 'GER', playEfficiency: true }, generation = 1, id = 1, reducedMotion = false, pin: number | null = null, scrollLeft = 190) => {
     const { wire } = tablePayloads.acquire({
       family: 'table', kind, options, sources: { main: 1 },
-      settings, width: 480, height: 240, scrollLeft: 190, scrollTop: 0, theme: TEST_THEME, audit: true, reducedMotion,
+      settings, width: 480, height: 240, scrollLeft, scrollTop: 0, theme: TEST_THEME, audit: true, reducedMotion,
     } satisfies FamilyTableBinding);
     lane.bind(id, { generation, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin }, wire);
   };
@@ -601,7 +602,7 @@ describe('Production lines playback', () => {
   }));
 });
 
-it('Occupied states uses the held column fit for both playback endpoints and refits on pause', async () => withLane(async f => {
+it('Occupied states carries the painted wider fit while the page is behind and refits on pause', async () => withLane(async f => {
   const kind = occupiedStatesProjection.kind;
   const settings = tableDefaults(OCCUPIED_COLUMNS, { ...OCCUPIED_BASE, sort: { column: 'resistance', direction: 'descending' } });
   settings.order = ['state', 'law', 'resistance', ...settings.order.filter(key => key !== 'state' && key !== 'law' && key !== 'resistance')];
@@ -609,13 +610,13 @@ it('Occupied states uses the held column fit for both playback endpoints and ref
   settings.columns.state!.width = 140;
   f.bindTable(kind, settings, {
     filter: { passing: null, unrecorded: [], bounds: [] }, role: 'occupier', lawAs: 'text', filterAll: true, playFills: true,
-  });
+  }, 1, 1, false, null, 0);
   const keys = Array.from({ length: 42 }, (_, i) => BigInt(i + 1));
   f.lane.receive('panels', datedPanel(1, 100, {
     complete: true, missing: null, strengthMissing: 'Unavailable', garrisonRedRaw: null, warnings: [],
     laws: [
       { token: 'long', name: 'A long occupation law title', icon: null, missing: null },
-      { token: 'wider', name: 'An even longer recorded occupation law name that needs the whole width', icon: null, missing: null },
+      { token: 'wider', name: 'A wider recorded occupation law name', icon: null, missing: null },
       { token: 'short', name: 'Law', icon: null, missing: null },
     ],
     states: keys.map((key, i) => ({
@@ -640,6 +641,7 @@ it('Occupied states uses the held column fit for both playback endpoints and ref
   reading(100, 9_000_000n, 2_000_000n, 500_000n);
   reading(101, 1_000_000n, 6_000_000n, 500_000n);
   reading(102, 1_000_000n, 5_000_000n, 9_000_000n);
+  reading(103, 1_000_000n, 6_000_000n, 500_000n);
   const widths = () => {
     const field = f.presented.flatMap(reply => reply.entries).reverse().find(entry => typeof entry.fields.widths === 'object')?.fields.widths;
     return (field as { widths: Record<string, number> }).widths;
@@ -666,51 +668,77 @@ it('Occupied states uses the held column fit for both playback endpoints and ref
   f.tick(0);
   assert.equal(f.served.at(-1)?.changed, 0, 'the wider fit at 102 is a recorded cut');
   assert.equal(trackX(), initialX, 'the wider successor does not shift the current track early');
+  const before = f.presented.length;
+  f.canvas.clearOps();
   f.clock(102, 1, 1, true);
   f.tick(0);
-  await f.request(102, 1, 1, true);
-  assert.ok(widths().law! > initial.law!, 'the fit grows when the wider law reaches the sample');
-  f.clock(101, 0);
-  await f.request(101, 0, 1, true);
+  const wideX = trackX();
+  assert.notEqual(wideX, undefined);
+  assert.notEqual(wideX, initialX, 'the fit grows when the wider law reaches the sample');
+  f.canvas.clearOps();
+  f.clock(103, 1, 1, true);
+  f.tick(0);
+  assert.equal(f.presented.length, before, 'the page is still at the narrow reading');
+  assert.equal(trackX(), wideX, 'the next narrow reading keeps the last painted fit');
+  await f.request(103, 1, 1, true);
+  assert.ok(widths().law! > initial.law!, 'the header catches up with the fit already painted by the worker');
+  f.clock(103, 0);
+  await f.request(103, 0, 1, true);
   assert.ok(widths().law! < initial.law!, 'the paused table refits to the short laws in its sample');
 }, Infinity, true));
 
-it('moves recorded occupation and exile fills under the same structural panel and holds when the panel is replaced', () => {
+describe('table fill playback across fresh seeded replies', () => {
   const filter = { passing: null, unrecorded: [], bounds: [] };
-  const identity = datedIdentity({ GER: [{ from: 0, name: 'Germany' }], FRA: [{ from: 0, name: 'France' }] });
+  const lines = ['1', '2'].map((handle, index) => ({
+    handle, kind: 'military', variant: String(index + 1), mio: '0', priority: 0, maxFactories: 5, output: null,
+  }));
+  const state = { state: 1, name: 'State', nameMissing: null, owner: 'FRA', occupied: 'FRA', occupier: 'GER',
+    garrisonRequiredSign: null, garrisonAlert: false, assignedKnown: false, garrisonMissing: null, law: null, lawMissing: null };
   const cases = [
     {
-      project: (view: ReturnType<typeof createBoundedReadView>) => occupiedStatesProjection.project(view, {
-        filter, role: 'occupier', lawAs: 'text', filterAll: true, playFills: true,
-      }),
-      panel: { complete: true, missing: null, strengthMissing: 'Unavailable', garrisonRedRaw: null, laws: [], warnings: [],
-        states: [{ state: 1, name: 'State', nameMissing: null, owner: 'FRA', occupied: 'FRA', occupier: 'GER', garrisonRequiredSign: null,
-          garrisonAlert: false, assignedKnown: false, garrisonMissing: null, law: null, lawMissing: null }] },
-      row: '1', column: 'resistance', live: 'resistance', readings: [2_000_000, 8_000_000],
+      kind: productionLinesProjection.kind, settings: productionMotionSettings(), options: { country: 'GER', playEfficiency: true },
+      panel: (cut: boolean) => ({ branchId: '1', tag: 'GER', decimals: 5, missing: null, outputMissing: null, warnings: [],
+        variants: [], organisations: [], icons: [], lines: cut ? lines.slice(0, 1) : lines }),
+      keys: ['1', '2'], column: 'efficiency', scale: 1, factor: 32768, cut: 'membership',
     },
     {
-      project: (view: ReturnType<typeof createBoundedReadView>) => exilesProjection.project(view, { filter, playLegitimacy: true }),
-      panel: { branchId: '1', view: 'exiles', exiles: [{ id: '2', tag: 'FRA', host: 'GER' }], exilesMissing: null, unavailable: [], warnings: [] },
-      row: '2', column: 'legitimacy', live: 'legitimacy', readings: [20, 80],
+      kind: occupiedStatesProjection.kind, settings: tableDefaults(OCCUPIED_COLUMNS, OCCUPIED_BASE),
+      options: { filter, role: 'occupier', lawAs: 'text', filterAll: true, playFills: true },
+      panel: (cut: boolean) => ({ complete: true, missing: null, strengthMissing: 'Unavailable', garrisonRedRaw: null, laws: [], warnings: [],
+        states: [cut ? { ...state, occupier: 'ITA' } : state] }),
+      keys: ['1'], column: 'resistance', scale: 1, factor: 100000, cut: 'identity',
+    },
+    {
+      kind: exilesProjection.kind, settings: tableDefaults(EXILE_COLUMNS, EXILE_BASE), options: { filter, playLegitimacy: true },
+      panel: () => ({ branchId: '1', view: 'exiles', exiles: [{ id: '2', tag: 'FRA', host: 'GER' }], exilesMissing: null, unavailable: [], warnings: [] }),
+      keys: ['2'], column: 'legitimacy', scale: 0.00001, factor: 100000, cut: 'scale',
     },
   ];
-  const surface = { width: 900, height: 240, dpr: 1 };
-  const measure = makeRecordingCanvas().canvas.getContext('2d')!;
   for (const sample of cases) {
-    const modelAt = (hour: number, panel = sample.panel) => sample.project(createBoundedReadView({
-      hour, identity, panels: new Map([['main', panel]]),
-      live: new Map([['main', valuesOf(new Map([[liveKey(sample.row, sample.live), sample.readings[hour - 100]!]]), 'Not recorded')]]),
-    }));
-    const from = modelAt(100), to = modelAt(101);
-    const binding: FamilyTableBinding = {
-      family: 'table', kind: 'table-fill-proof', options: {}, sources: {}, ...surface, theme: TEST_THEME,
-      scrollLeft: 0, scrollTop: 0, settings: tableDefaults(from.columns, { density: 'normal', sort: { column: sample.column, direction: 'descending' } }),
-    };
-    const layoutOf = (model: TableModel) => tableLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 });
-    const frame = { model: from, layout: layoutOf(from), binding, surface, theme: TEST_THEME } as Parameters<typeof tableLane.paint>[1];
-    assert.ok(tableLane.playback!.frame(frame, to, .5, () => layoutOf(to), true), sample.column);
-    const changed = modelAt(101, { ...sample.panel });
-    assert.equal(tableLane.playback!.frame(frame, changed, .5, () => layoutOf(changed), true), null, sample.column);
+    it(`moves ${sample.kind} across seeded replies and cuts on changed ${sample.cut}`, async () => withLane(async f => {
+      for (const [key, column] of Object.entries(sample.settings.columns)) column.show = key === sample.column;
+      f.bindTable(sample.kind, sample.settings, sample.options);
+      const send = (hour: number, reading: number, cut = false) => {
+        const keys = cut && sample.cut === 'membership' ? sample.keys.slice(0, 1) : sample.keys;
+        const scale = cut && sample.cut === 'scale' ? sample.scale / 2 : sample.scale;
+        const live: KeyedLiveSection = {
+          groups: [{ ref: 'group', table: 1, columns: [0], keys, follow: 0x8000_0010, seedHour: hour, values: keys.map(() => reading * sample.factor) }],
+          kinds: [{ ref: 'kind', id: sample.column, op: 'value', scale }],
+          cellsByRow: Object.fromEntries(keys.map(key => [key, { [sample.column]: ['kind', [['group', key, 0]]] }])),
+        };
+        f.lane.receive('panels', datedPanel(1, hour, { ...sample.panel(cut), live }));
+      };
+      send(100, 20);
+      send(101, 80);
+      send(102, 60, true);
+      await f.request(100);
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 1, 'fresh live values and seed hours are compatible');
+      f.clock(101.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0, `changed ${sample.cut} cuts`);
+    }, Infinity, true));
   }
 });
 

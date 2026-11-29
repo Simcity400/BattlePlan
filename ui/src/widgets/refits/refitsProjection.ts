@@ -68,7 +68,7 @@ export const refitsProjection: TableProjection<RefitsOptions> = registerFamilyPr
           fillPlayback: {
             columns: ['progress', 'strength'],
             structure: reply.censusComplete && reply.lines.every(line => line.shipsMissing === null)
-              ? { rows: reply.lines.map(line => [line.handle, line.target, line.cost, line.ships.map(shipFillStructure)]) } : null,
+              ? { fields: reply.lines.map(line => [line.handle, line.target, line.cost, line.ships.map(shipFillStructure)]) } : null,
           },
         } : {}),
         ...(!rows.length

@@ -162,8 +162,10 @@ export const occupiedStatesProjection: TableProjection<OccupiedProjectionOptions
       return {
         rows,
         ...(options.playFills ? {
-          fillPlayback: { structure: reply.complete && !view.selectionUnknown && !unrecorded ? { panel: reply } : null,
-            columns: ['resistance', 'compliance'], until: filterNext(options.filter, hour) },
+          fillPlayback: {
+            structure: reply.complete && !view.selectionUnknown && !unrecorded ? { panel: reply, fields: [reply.states, reply.laws] } : null,
+            columns: ['resistance', 'compliance'], until: filterNext(options.filter, hour),
+          },
         } : {}),
         ...(empty !== null ? { empty, emptyKind: view.membership || view.selectionUnknown || !reply.complete ? 'unavailable' : 'empty' } : {}),
         ...(partial.length ? { titleSummary: 'Partial', titleSummaryPartial: partial.join(' ') } : {}),

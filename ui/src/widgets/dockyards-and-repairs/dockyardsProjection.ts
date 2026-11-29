@@ -77,7 +77,7 @@ export const dockyardsProjection: TableProjection<DockyardsOptions> = registerFa
           fillPlayback: {
             columns: ['strength'],
             structure: reply.censusComplete && reply.ports.every(port => port.queueMissing === null)
-              ? { rows: reply.ports.map(port => [port.province, port.name, port.queue.map(shipFillStructure)]) } : null,
+              ? { fields: reply.ports.map(port => [port.province, port.name, port.queue.map(shipFillStructure)]) } : null,
           },
         } : {}),
         ...(!rows.length
