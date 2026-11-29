@@ -15,7 +15,7 @@ const pairs = new WeakMap<FlowLayout, WeakMap<FlowLayout, VisiblePair | null>>()
 const reading = (value: number | null) => value !== null && Number.isFinite(value) && value >= 0;
 
 function compatible(current: FlowModel, next: FlowModel, from: FlowLayout, to: FlowLayout): boolean {
-  if (current.incomplete || next.incomplete || current.mode !== next.mode || from.bodyTop !== to.bodyTop
+  if (current.incomplete || next.incomplete || current.mode !== next.mode || from.bodyTop !== to.bodyTop || from.height !== to.height
     || from.legendHeight !== to.legendHeight || current.notRecordedKey !== next.notRecordedKey
     || current.leftHeader !== next.leftHeader || current.rightHeader !== next.rightHeader || current.unitNote !== next.unitNote
     || from.nodes.length !== to.nodes.length || from.ribbons.length !== to.ribbons.length

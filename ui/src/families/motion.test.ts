@@ -3167,6 +3167,14 @@ describe('Flow playback', () => {
     }
   });
 
+  it('holds the recorded flow when the next reading changes the scroll extent', () => {
+    const first = projectFlow(30, 100);
+    const last = projectFlow(60, 101);
+    const [from, to] = [flowLayout(first), flowLayout(last)];
+    assert.ok(flowFrame(first, last, 0.5, [from, to]));
+    assert.equal(flowFrame(first, last, 0.5, [from, { ...to, height: to.height + 24 }]), null);
+  });
+
   it('refreshes the layout when a paused flow changes font', () => {
     const model = projectFlow(30);
     const theme = { ...TEST_THEME, font: 'Changed font' };
