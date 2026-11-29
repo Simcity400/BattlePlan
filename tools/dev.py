@@ -315,12 +315,13 @@ def measure(args, build_dir=None, label=None):
         environment.pop(key, None)
     before = machine.state(work)
     started = time.monotonic()
-    app = suite.App(shell / "replay-desktop.exe", ["--game-dir", str(game), "--user-dir", str(user)], environment,
-                    out / "app.log", port, affinity_mask=cores["mask"] if cores else None)
-    confinement, exit_code, page = None, None, None
+    confinement, exit_code, page, app, app_exit, sampler, after, reasons = None, None, None, None, None, None, None, []
     try:
+        app = suite.App(shell / "replay-desktop.exe", ["--game-dir", str(game), "--user-dir", str(user)], environment,
+                        out / "app.log", port, affinity_mask=cores["mask"] if cores else None)
         app.client(*map(int, args.window.lower().split("x")))
-        with threads.Sampler(job=app.job) as sampler:
+        sampler = threads.Sampler(job=app.job)
+        with sampler:
             driver = [suite.node(), str(ROOT / "tools" / "local" / "page.mjs"), "--port", str(port), "--out", str(out / "page.json"),
                       "--seek", str(args.seek), "--speed", str(args.speed), "--seconds", str(args.seconds),
                       "--throttle", str(scenario["throttle"]), "--motion", args.motion, "--screen", args.window.lower()]
@@ -337,17 +338,19 @@ def measure(args, build_dir=None, label=None):
             if cores and app.running():
                 confinement = app.confinement()
         after = machine.state(work, own=[int(p["pid"]) for p in (confinement or {}).get("processes", [])], seconds=0.2)
+    except (OSError, RuntimeError, ValueError) as error:
+        reasons.append(f"the app could not be run or driven: {error} ({out / 'app.log'})")
     finally:
-        app_exit = app.close()
+        if app is not None:
+            app_exit = app.close()
         cleaned = clean_profile(profile)
-    reasons = []
-    if exit_code != 0:
+    if not reasons and exit_code != 0:
         reasons.append(f"the page driver {'ran out of time' if exit_code is None else f'exited {exit_code}'}: {out / 'driver.log'}")
-    else:
+    elif not reasons:
         page = json.loads((out / "page.json").read_text(encoding="utf-8"))
-    if sampler.errors:
+    if sampler and sampler.errors:
         reasons.append(f"the sampler failed {len(sampler.errors)} times: {sampler.errors[0]}")
-    if cores and not (confinement or {}).get("allConfined"):
+    if cores and not reasons and not (confinement or {}).get("allConfined"):
         reasons.append(f"not every app process ran on {scenario['cores']}")
     if not recordings.unchanged(work, args.recording):
         reasons.append("the scratch recording changed during the run")
@@ -355,14 +358,19 @@ def measure(args, build_dir=None, label=None):
                "profileLeft": {"files": cleaned[1], "first": cleaned[2][:1]} if cleaned[1] else None,
                "screenshot": str(out / "screenshot.png") if (out / "screenshot.png").is_file() else None})
     machine_state = {"before": before, "after": after}
-    (out / "threads.json").write_text(json.dumps({"infos": sampler.infos, "samples": sampler.samples}), encoding="utf-8")
+    if sampler:
+        (out / "threads.json").write_text(json.dumps({"infos": sampler.infos, "samples": sampler.samples}), encoding="utf-8")
     if page and page.get("window"):
         if page.get("stopped"):
             reasons.append(page["stopped"])
         if page["setup"].get("suiteProbe"):
             reasons.append("the suite's page probe was present")
         start, end = page["window"]["from"], page["window"]["to"]
-        records, cut = perflog.read(perf)
+        try:
+            records, cut = perflog.read(perf)
+        except ValueError as error:
+            records, cut = [], False
+            reasons.append(f"the perf log is unreadable: {error}")
         counts, wall, count_reasons = perflog.window(records, start, end, cut)
         reasons += count_reasons
         hours, pictures = counts["gameHours"], counts["pictures"]
@@ -441,6 +449,8 @@ CAPTURE_FLAGS = ("--out", "-out", "-captureroot")
 def capture_guard(command, work):
     """Refuses a recorder or smoke command that does not send its output into scratch (their defaults are the user's
     own capture library), and the tray recorder, which writes to its configured save folder whatever it is given."""
+    if any(" " in part.strip() and ("recorder" in part.lower() or "smoke.ps1" in part.lower()) for part in command):
+        raise RuntimeError("give a recorder or smoke command as separate arguments, not inside one shell string")
     names = {Path(part.strip('"')).name.lower() for part in command}
     if {"battleplan-recorder", "battleplan-recorder.exe"} & names:
         raise RuntimeError("the tray recorder writes to its configured save folder: run it by hand, not through dev.py")
@@ -451,6 +461,10 @@ def capture_guard(command, work):
         raise RuntimeError("a recorder or smoke command needs --out, -Out or -CaptureRoot inside scratch")
     for folder in given:
         scratch.within(folder if Path(folder).is_absolute() else ROOT / folder, work)
+    for part in command[1:] if {"recorder", "recorder.exe"} & names else ():
+        path = Path(part) if Path(part).is_absolute() else ROOT / part
+        if path.exists() and not (scratch.inside(path, work) or scratch.inside(path, ROOT)):
+            raise RuntimeError(f"{part} is outside scratch and the repository: a recorder command only works on copies")
 
 
 def run_task(args):
@@ -482,7 +496,15 @@ def run_task(args):
                 job.terminate()
                 process.wait()
                 run["reasons"].append(f"stopped at the {args.minutes} min limit, with every process it started")
+                if lock and not job.wait_empty(30):
+                    lock.keep = True
+                    run["reasons"].append("processes it started outlived the stop: the game lock is left in place")
             lingering = job.active()
+        except BaseException:
+            if lock:
+                job.terminate()
+                lock.keep = not job.wait_empty(30)
+            raise
         finally:
             job.close()
         after = machine.state(work)

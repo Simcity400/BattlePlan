@@ -109,11 +109,13 @@ def state(folder, own=(), seconds=1.0):
 
 class GameLock:
     """The shared game lock, held by this run: a folder with an owner token, its time refreshed while held so it never
-    looks stale to another agent, and removed on release only while the token is still this run's."""
+    looks stale to another agent, and removed on release only while the token is still this run's and nothing the run
+    started is left alive (`keep`)."""
 
     def __init__(self, path=GAME_LOCK, refresh_seconds=60):
         self.path, self.refresh = path, refresh_seconds
         self.token = f"{os.getpid()}-{uuid.uuid4().hex}"
+        self.keep = False
         self.done = threading.Event()
         self.beat = threading.Thread(target=self.heartbeat, name="game lock heartbeat", daemon=True)
 
@@ -143,7 +145,7 @@ class GameLock:
     def __exit__(self, *_):
         self.done.set()
         self.beat.join()
-        if self.owned():
+        if self.owned() and not self.keep:
             (self.path / "owner").unlink()
             self.path.rmdir()
 
@@ -183,6 +185,15 @@ class OwnedJob:
 
     def terminate(self):
         self.k.TerminateJobObject(self.handle, 1)
+
+    def wait_empty(self, seconds):
+        """Waits for every process in the Job to have ended; False when some still run after `seconds`."""
+        deadline = time.monotonic() + seconds
+        while self.active():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.25)
+        return True
 
     def close(self):
         self.k.CloseHandle(self.handle)

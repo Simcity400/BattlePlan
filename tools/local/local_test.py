@@ -87,6 +87,10 @@ class Scratch(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scratch.root(None, env)
             self.assertEqual(scratch.check(Path(local).parent / "elsewhere", env), Path(local).parent / "elsewhere")
+            profile = {"USERPROFILE": local, "BATTLEPLAN_GAME_DIR": str(Path(local) / "game")}
+            for bad in (Path(local) / "Documents" / "Paradox Interactive" / "Hearts of Iron IV" / "save games", Path(local) / "game" / "x"):
+                with self.assertRaises(ValueError):
+                    scratch.check(bad, profile)
 
     def test_a_junction_on_the_way_into_protected_data_is_seen_through(self):
         with tempfile.TemporaryDirectory() as base:
@@ -197,6 +201,11 @@ class GameLockTest(unittest.TestCase):
             self.assertFalse(path.exists())
             with machine.GameLock(path):
                 (path / "owner").write_text("someone else", encoding="utf-8")
+            self.assertTrue(path.exists())
+            (path / "owner").unlink()
+            path.rmdir()
+            with machine.GameLock(path) as lock:
+                lock.keep = True
             self.assertTrue(path.exists())
 
 

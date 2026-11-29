@@ -17,6 +17,7 @@ TICKS_PER_MS = 10_000
 EPOCH_OFFSET_MS = 11_644_473_600_000
 LOADED_PERCENT = 50.0
 THROTTLER = "CPUThrottlingThread"
+UNNAMED = "(unnamed)"
 HEADLINE = {
     "rendererMain": lambda info: info["name"] == "CrRendererMain",
     "workers": lambda info: info["name"].startswith("DedicatedWorker"),
@@ -155,9 +156,10 @@ def kernel32():
 
 class Sampler:
     """Samples every `interval` seconds until `stop()`. Give it a Job handle (the suite's App.job) or a fixed set of
-    process ids; it opens only threads of those processes, for query, and never signals or stops anything."""
+    process ids; it opens only threads of those processes, for query, and never signals or stops anything. It looks for
+    new threads at every sample, so a thread born between two samples is counted from its birth."""
 
-    def __init__(self, job=None, pids=None, interval=0.2, refresh=0.75):
+    def __init__(self, job=None, pids=None, interval=0.2, refresh=0.0):
         if (job is None) == (pids is None):
             raise ValueError("sample a Job or a set of process ids")
         self.k = kernel32()
@@ -213,9 +215,12 @@ class Sampler:
             found = text.value
             self.k.LocalFree(text)
             return found
-        return "(unnamed)"
+        return UNNAMED
 
     def discover(self):
+        for key, info in self.infos.items():
+            if info["name"] == UNNAMED:
+                info["name"] = self.name(self.handles[key])
         pids = self.pids()
         snapshot = self.k.CreateToolhelp32Snapshot(4, 0)
         if snapshot in (None, w.HANDLE(-1).value):

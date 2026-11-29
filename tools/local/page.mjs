@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { cdpSession, sleep } from '../e2e/cdp.mjs';
+import { pageShown } from '../e2e/verdicts.mjs';
 import { allWidgetPages, costPages, HEAVIEST, SHELL_HEADER_HEIGHT, screenMetrics } from '../e2e/allWidgets.mjs';
 
 const PRESETS = [0.25, 1, 4, 24, 168, 720, 1440];
@@ -58,6 +59,7 @@ const click = async (selector, text = null, index = 0) => clickAt(...await until
   const found = [...document.querySelectorAll(${JSON.stringify(selector)})]
     .filter(e => e.checkVisibility() && (${JSON.stringify(text)} === null || e.textContent.trim() === ${JSON.stringify(text)}))[${index}];
   if (!found) return null;
+  found.scrollIntoView({ block: 'center' });
   const r = found.getBoundingClientRect();
   return [r.x + r.width / 2, r.y + r.height / 2];
 })()`));
@@ -101,6 +103,7 @@ if (!await evaluate(`!!document.querySelector(${JSON.stringify(LOAD)})`))
 await click(LOAD);
 await until(`document.querySelector("input.header-timeline:not([disabled])") && document.querySelectorAll(${JSON.stringify(PAGE_ROW)}).length > 0`, 180_000);
 await click(PAGE_ROW, label);
+await until(pageShown(label));
 if (expected !== null) await until(`document.querySelectorAll(${JSON.stringify(WIDGET)}).length === ${expected}`);
 const needed = await evaluate('document.querySelector(".dash-grid-scroll")?.scrollHeight ?? 0');
 await app.send('Emulation.setDeviceMetricsOverride', { ...screenMetrics(Math.max(needed + SHELL_HEADER_HEIGHT, screen.height), screen), mobile: false });

@@ -67,12 +67,12 @@ class ManifestLock:
 
 
 def publish(scratch, name, entry):
-    with ManifestLock(scratch):
-        entries = manifest(scratch)
-        entries[name] = entry
-        staged = folder(scratch) / f".{MANIFEST}.{uuid.uuid4().hex}"
-        staged.write_text(json.dumps(entries, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(staged, folder(scratch) / MANIFEST)
+    """Adds one entry to the manifest; the caller holds ManifestLock across the file it names and this."""
+    entries = manifest(scratch)
+    entries[name] = entry
+    staged = folder(scratch) / f".{MANIFEST}.{uuid.uuid4().hex}"
+    staged.write_text(json.dumps(entries, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(staged, folder(scratch) / MANIFEST)
 
 
 def sha256(path):
@@ -105,12 +105,13 @@ def add(scratch, source, name=None, expect=None):
         digest = sha256(partial)
         if expect and digest != expect:
             raise ValueError(f"{source} has SHA-256 {digest}, not the expected {expect}")
-        os.replace(partial, target)
+        with ManifestLock(scratch):
+            os.replace(partial, target)
+            entry = {"name": name, "file": target.name, "sha256": digest, "source": str(source), "sourceStamp": stamp(source),
+                     **stamp(target)}
+            publish(scratch, name, entry)
     finally:
         partial.unlink(missing_ok=True)
-    entry = {"name": name, "file": target.name, "sha256": digest, "source": str(source), "sourceStamp": stamp(source),
-             **stamp(target)}
-    publish(scratch, name, entry)
     return entry
 
 

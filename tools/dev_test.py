@@ -47,9 +47,12 @@ class CaptureGuard(unittest.TestCase):
             dev.capture_guard(["python", "tools/map_golden.py", "--help"], Path(work))
             dev.capture_guard(["recorder.exe", "record", "--out", inside], Path(work))
             dev.capture_guard(["powershell", "-File", "tools/smoke.ps1", "-CaptureRoot", inside], Path(work))
+            dev.capture_guard(["powershell", "-File", "tools/smoke.ps1", "-GameExe", sys.executable, "-CaptureRoot", inside], Path(work))
             for command in (["recorder.exe", "record"], ["recorder.exe", "record", "--out", str(Path(work).parent / "elsewhere")],
                             ["powershell", "-File", "tools/smoke.ps1", "-Action", "Launch"], ["target/release/recorder", "record"],
-                            ["recorder", "record", "--out", "captures"], ["battleplan-recorder.exe", "--out", inside]):
+                            ["recorder", "record", "--out", "captures"], ["battleplan-recorder.exe", "--out", inside],
+                            ["powershell", "-Command", "target/release/recorder.exe record"],
+                            ["recorder.exe", "finalize", str(Path(work).parent), "--out", inside]):
                 with self.assertRaises((RuntimeError, ValueError)):
                     dev.capture_guard(command, Path(work))
 

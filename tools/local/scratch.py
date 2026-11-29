@@ -13,10 +13,17 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def protected(env=None):
+    """The repository and the user's data: BattlePlan's local data, the Paradox user folders (Documents and OneDrive's)
+    and any game or user folder the environment names."""
     source = os.environ if env is None else env
     folders = [ROOT]
     if source.get("LOCALAPPDATA"):
         folders.append(Path(source["LOCALAPPDATA"]) / "BattlePlan")
+    for home in ("USERPROFILE", "OneDrive"):
+        if source.get(home):
+            folders.append(Path(source[home]) / "Documents" / "Paradox Interactive")
+    folders += [Path(source[name]) for name in ("BATTLEPLAN_GAME_DIR", "HOI4_GAME_DIR", "BATTLEPLAN_USER_DIR", "HOI4_USER_DIR")
+                if source.get(name)]
     return [Path(os.path.abspath(folder)) for folder in folders]
 
 
