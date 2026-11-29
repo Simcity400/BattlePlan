@@ -223,9 +223,9 @@ function observeSpan(st: StraddleState, hour: number, from: number, to: number, 
   } else if (startsBreak || start > st.prevLast + 1) {
     st.hasBreak = true;
   }
-  if (end > st.lastHour || (end === st.lastHour && start >= st.lastValueHour)) {
+  if (end >= st.lastHour) {
     st.lastHour = end;
-    st.lastValueHour = start;
+    st.lastValueHour = end;
     st.lastValue = val;
   }
   if (val < st.minValue) {
@@ -486,6 +486,7 @@ export function boundedUnrecorded(lines: Iterable<UnrecordedLine>, hour: number)
 export interface BoundSeriesOptions {
   readonly prefixRuns?: readonly Run[] | null;
   readonly prefixPoints?: readonly WitnessedPoint[] | null;
+  readonly panelRuns?: readonly Run[];
   readonly headPoint?: WitnessedPoint | null;
   readonly segmentStart?: BoundedSeries['segmentStart'];
   readonly headValue?: Value;
@@ -605,6 +606,7 @@ export function boundTiledSeries(
     straddling,
     ...(straddlingFrom !== undefined ? { straddlingFrom } : {}),
     ...(straddlingRuns ? { straddlingRuns } : {}),
+    ...(options?.panelRuns?.length ? { panelRuns: options.panelRuns } : {}),
     ...(options?.segmentStart !== undefined ? { segmentStart: options.segmentStart } : {}),
     ...(options?.headValue ? { headValue: options.headValue } : {}),
     missing: missingResult.slice,
@@ -657,6 +659,7 @@ export class BoundedSeriesCursor {
   private readonly boundOptions: {
     prefixRuns?: readonly Run[] | null;
     prefixPoints?: readonly WitnessedPoint[] | null;
+    panelRuns?: readonly Run[];
     headPoint?: WitnessedPoint | null;
     segmentStart?: BoundedSeries['segmentStart'];
     headValue?: Value;
@@ -679,6 +682,7 @@ export class BoundedSeriesCursor {
       && this.lastLine === line
       && samePrefixRuns(this.lastPrefixRuns, options?.prefixRuns)
       && this.lastPrefixPoints === options?.prefixPoints
+      && samePrefixRuns(this.cached.panelRuns, options?.panelRuns)
       && (this.cached.straddling === 'none' || sameHeadPoint(this.lastHeadPoint, options?.headPoint))
       && sameHeadPoint(this.cached.segmentStart, options?.segmentStart)
       && this.cached.segmentStart?.lastHour === options?.segmentStart?.lastHour
@@ -695,6 +699,7 @@ export class BoundedSeriesCursor {
     const opts = this.boundOptions;
     opts.prefixRuns = options?.prefixRuns;
     opts.prefixPoints = options?.prefixPoints;
+    opts.panelRuns = options?.panelRuns;
     opts.headPoint = options?.headPoint;
     opts.segmentStart = options?.segmentStart;
     opts.headValue = options?.headValue;

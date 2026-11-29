@@ -680,7 +680,7 @@ fn tile_from_index(
     for (at, id) in ask.countries.iter().enumerate() {
         let mut missing = gaps.clone();
         if let Some(hours_map) = per_series.get(id) {
-            let mut before = false;
+            let mut previous = None;
             for bin in 0..tile::BINS {
                 let bin_first = (i64::from(first) + bin as i64 * ask.bin_hours) as i32;
                 if bin_first > clipped_end {
@@ -688,7 +688,7 @@ fn tile_from_index(
                 }
                 let bin_last = (i64::from(first) + (bin as i64 + 1) * ask.bin_hours - 1).min(i64::from(clipped_end)) as i32;
                 let mut agg: Option<(i32, f64, i32, f64, i32, f64, i32, f64)> = None;
-                let mut has_break = !coverage.observed(bin_first, bin_last);
+                let mut has_break = false;
                 for (&h, amount) in hours_map.range(bin_first..=bin_last) {
                     let val = amount.value();
                     let shown = if family.value == "apm" {
@@ -699,14 +699,14 @@ fn tile_from_index(
                     if let Some(rate) = shown {
                         agg = Some(match agg {
                             None => (h, rate, h, rate, h, rate, h, rate),
-                            Some((fh, fv, _, _, minh, minv, maxh, maxv)) => {
+                            Some((fh, fv, lh, _, minh, minv, maxh, maxv)) => {
+                                has_break |= i64::from(lh) + 1 != i64::from(h);
                                 let (minh, minv) = if rate < minv { (h, rate) } else { (minh, minv) };
                                 let (maxh, maxv) = if rate > maxv { (h, rate) } else { (maxh, maxv) };
                                 (fh, fv, h, rate, minh, minv, maxh, maxv)
                             }
                         });
                     } else if coverage.observed(h, h) {
-                        has_break = true;
                         let reason = if family.value == "apm" { unknown_rate(&val) } else { "Paused orders were not fully recorded for this period.".into() };
                         missing.push(MissingSpan { first_hour: h, last_hour: h, reason });
                     }
@@ -723,12 +723,10 @@ fn tile_from_index(
                         min_value: minv,
                         max_hour: maxh,
                         max_value: maxv,
-                        first_break: !before,
+                        first_break: previous.is_none_or(|before| before + 1 != i64::from(fh)),
                         has_break,
                     });
-                    before = true;
-                } else {
-                    before = false;
+                    previous = Some(i64::from(lh));
                 }
             }
         }

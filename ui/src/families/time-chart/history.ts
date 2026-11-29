@@ -1,182 +1,161 @@
-import type { ChartBucket } from '../../charts/chartSummary.ts';
+import { bucketSamples, type ChartBucket } from '../../charts/chartSummary.ts';
 import type { Run } from '../../charts/series.ts';
-import type { BoundedSeries } from '../plan.ts';
-
-export interface LineSink {
-  move(hour: number, value: number): void;
-  line(hour: number, value: number): void;
-}
+import type { BoundedSeries, BoundedSlice } from '../plan.ts';
 
 export interface LineWindow {
   readonly from: number;
   readonly to: number;
 }
 
-export class LineTrace {
-  private open = false;
-  lastHour = 0;
-  lastValue = 0;
-  private ended = false;
-  private prevLastHour = -Infinity;
-  private heldRun = false;
-  private segmentStart: BoundedSeries['segmentStart'];
-  private segmentEnd = -Infinity;
+type Sample = readonly [hour: number, value: number];
 
-  private step: boolean;
-  private scale: number;
-  private sink: LineSink;
-
-  constructor(step: boolean, scale: number, sink: LineSink) {
-    this.step = step;
-    this.scale = scale;
-    this.sink = sink;
-  }
-
-  configure(step: boolean, scale: number, sink: LineSink): void {
-    this.step = step;
-    this.scale = scale;
-    this.sink = sink;
-    this.open = false;
-    this.lastHour = 0;
-    this.lastValue = 0;
-    this.ended = false;
-    this.prevLastHour = -Infinity;
-    this.heldRun = false;
-    this.segmentStart = undefined;
-    this.segmentEnd = -Infinity;
-  }
-
-  copyFrom(other: LineTrace, sink: LineSink): void {
-    this.step = other.step;
-    this.scale = other.scale;
-    this.sink = sink;
-    this.open = other.open;
-    this.lastHour = other.lastHour;
-    this.lastValue = other.lastValue;
-    this.ended = other.ended;
-    this.prevLastHour = other.prevLastHour;
-    this.heldRun = other.heldRun;
-    this.segmentStart = undefined;
-    this.segmentEnd = -Infinity;
-  }
-
-  private start(hour: number, value: number): void {
-    this.sink.move(hour, value);
-    this.open = true;
-    this.lastHour = hour;
-    this.lastValue = value;
-  }
-
-  private to(hour: number, value: number): void {
-    if (this.lastHour === hour && this.lastValue === value) return;
-    this.sink.line(hour, value);
-    this.lastHour = hour;
-    this.lastValue = value;
-  }
-
-  private point(hour: number, value: number): void {
-    if (!this.open) this.start(hour, value);
-    else {
-      if (this.step) this.to(hour, this.lastValue);
-      this.to(hour, value);
-    }
-    this.ended = true;
-  }
-
-  markSegmentStart(start: BoundedSeries['segmentStart']): void {
-    if (start && (!this.ended || start.hour > this.lastHour)) this.segmentStart = start;
-  }
-
-  closeSpan(): void {
-    if (this.open && this.heldRun && this.prevLastHour > this.lastHour) this.to(this.prevLastHour, this.lastValue);
-    this.open = false;
-    this.heldRun = false;
-  }
-
-  emitSegmentStart(through: number): void {
-    const start = this.segmentStart;
-    if (start && start.hour <= through) {
-      this.closeSpan();
-      this.point(start.hour, start.value * this.scale);
-      this.segmentEnd = start.lastHour;
-      this.prevLastHour = Math.max(this.prevLastHour, start.lastHour);
-      this.segmentStart = undefined;
-    }
-    if (through > this.segmentEnd && this.open && this.lastHour < this.segmentEnd) this.to(this.segmentEnd, this.lastValue);
-  }
-
-  private beginSpan(hour: number, breakBefore: boolean): void {
-    this.emitSegmentStart(hour);
-    if (hour > this.segmentEnd && (breakBefore || hour > this.prevLastHour + 1)) this.closeSpan();
-    this.heldRun = false;
-  }
-
-  bucket(b: ChartBucket | null | undefined): void {
-    if (!b) return;
-    this.beginSpan(b.firstHour, b.firstBreak);
-    const last: [number, number] = [b.lastValueHour, b.lastValue];
-    const end: [number, number] = b.hasBreak && b.lastValueHour < b.lastHour ? [b.lastHour, b.lastValue] : last;
-    const samples: [number, number][] = [
-      [b.firstHour, b.firstValue], [b.minHour, b.minValue],
-      [b.maxHour, b.maxValue], last,
-    ];
-    if (end !== last) samples.push(end);
-    samples.sort(([a], [b]) => a - b);
-    for (let i = 0; i < samples.length; i++) {
-      const sample = samples[i]!;
-      const [hour, value] = sample;
-      if (this.step && !b.hasBreak && this.segmentStart && this.segmentStart.hour <= hour && this.lastHour >= b.firstHour) {
-        this.to(this.segmentStart.hour - 1, this.lastValue);
-      }
-      this.emitSegmentStart(hour);
-      const held = hour <= this.segmentEnd;
-      if (held && value * this.scale !== this.lastValue) continue;
-      if (b.hasBreak) {
-        if (this.ended && this.lastHour === hour && this.lastValue === value * this.scale) continue;
-        if (i > 0 && sample !== last && sample !== end && samples.some((other, j) =>
-          (j < i || other === last || other === end) && other[0] === hour && other[1] === value)) continue;
-        if (i > 0 && !held) this.open = false;
-      }
-      this.point(hour, value * this.scale);
-    }
-    const holdEnd = this.segmentStart ? Math.min(b.lastHour, this.segmentStart.hour - 1) : b.lastHour;
-    if (this.step && !b.hasBreak && holdEnd > this.lastHour) this.to(holdEnd, this.lastValue);
-    this.emitSegmentStart(b.lastHour);
-    this.prevLastHour = Math.max(this.prevLastHour, b.lastHour);
-  }
-
-  run(r: Run): void {
-    this.beginSpan(r.firstHour, r.breakBefore === true);
-    const value = r.value * this.scale;
-    this.point(r.firstHour, value);
-    if (this.segmentStart && this.segmentStart.hour <= r.lastHour) {
-      this.to(this.segmentStart.hour - 1, value);
-      this.emitSegmentStart(r.lastHour);
-    }
-    if (this.step && r.lastHour > this.lastHour) this.to(r.lastHour, this.lastValue);
-    this.prevLastHour = Math.max(this.prevLastHour, r.lastHour);
-    this.heldRun = !this.step && r.lastHour > this.segmentEnd;
-  }
-
-  head(hour: number, value: number): void {
-    if (this.ended && hour < this.lastHour) {
-      this.lastHour = hour;
-      this.lastValue = value;
-      return;
-    }
-    if (this.ended && hour === this.lastHour && value === this.lastValue) return;
-    if (hour > this.prevLastHour + 1) this.closeSpan();
-    this.point(hour, value);
-  }
-
-  endIn(window: LineWindow): boolean {
-    return this.ended && this.lastHour >= window.from && this.lastHour <= window.to;
-  }
+export interface WitnessedItem {
+  readonly firstHour: number;
+  readonly lastHour: number;
+  readonly value: number;
+  readonly joined: boolean;
 }
 
-export interface HistorySubpath {
-  coords: Float64Array;
-  count: number;
+function adjacent(previous: WitnessedItem | undefined, hour: number): boolean {
+  return previous !== undefined && previous.lastHour + 1 >= hour;
+}
+
+function sourceEvidence(
+  slice: BoundedSlice<ChartBucket | Run | null>,
+  from: number,
+  to: number,
+  scale: number,
+  previous: WitnessedItem | undefined,
+): WitnessedItem[] {
+  const items: WitnessedItem[] = [];
+  for (let i = from; i < to; i++) {
+    const entry = slice.at(i);
+    if (!entry) continue;
+    const prior = items.at(-1) ?? previous;
+    if ('value' in entry) {
+      items.push({ firstHour: entry.firstHour, lastHour: entry.lastHour, value: entry.value * scale,
+        joined: !entry.breakBefore && adjacent(prior, entry.firstHour) });
+      continue;
+    }
+    const b = entry;
+    const samples = bucketSamples(b, Infinity);
+    samples.forEach(({ hour, value }, index) => {
+      items.push({
+        firstHour: hour,
+        lastHour: !b.hasBreak && index + 1 === samples.length ? Math.max(hour, b.lastHour) : hour,
+        value: value * scale,
+        joined: index === 0 ? !b.firstBreak && adjacent(prior, hour) : !b.hasBreak,
+      });
+    });
+  }
+  return items;
+}
+
+function includeRun(items: WitnessedItem[], run: Run, scale: number): void {
+  const { firstHour, lastHour } = run;
+  const value = run.value * scale;
+  let from = items.length;
+  while (from > 0 && items[from - 1]!.lastHour >= firstHour) from--;
+  let to = from;
+  while (to < items.length && items[to]!.firstHour <= lastHour) to++;
+  const preceding = items[from - 1];
+  const first = items[from];
+  const last = items[to - 1];
+  const joined = !run.breakBefore && (first?.joined ?? adjacent(preceding, firstHour));
+  const replacement: WitnessedItem[] = [];
+  const keepStart = first && first.firstHour < firstHour;
+  const keepEnd = to > from && last && last.lastHour > lastHour;
+  if (keepStart && (first.value !== value || run.breakBefore)) {
+    replacement.push({ ...first, lastHour: firstHour - 1 });
+  }
+  replacement.push({
+    firstHour: keepStart && first.value === value && !run.breakBefore ? first.firstHour : firstHour,
+    lastHour: keepEnd && last.value === value ? last.lastHour : lastHour,
+    value,
+    joined,
+  });
+  if (keepEnd && last.value !== value) {
+    replacement.push({ ...last, firstHour: lastHour + 1, joined: false });
+  }
+  items.splice(from, to - from, ...replacement);
+}
+
+function closedSlice(bounded: BoundedSeries) {
+  return bounded.runs?.length ? bounded.runs : bounded.buckets;
+}
+
+export function lineEvidence(
+  bounded: BoundedSeries,
+  scale: number,
+  head: Sample | null,
+  closed?: readonly WitnessedItem[],
+): readonly WitnessedItem[] {
+  const slice = closedSlice(bounded);
+  const straddling = slice === bounded.buckets ? bounded.straddlingRuns : undefined;
+  const panel = bounded.panelRuns;
+  const segment = bounded.segmentStart;
+  if (closed && slice.length === slice.closedLength && !straddling?.length && !panel?.length && !segment && !head) return closed;
+  const items = closed ? [...closed] : sourceEvidence(slice, 0, slice.closedLength, scale, undefined);
+  const limit = straddling?.length ? slice.closedLength : slice.length;
+  items.push(...sourceEvidence(slice, slice.closedLength, limit, scale, items.at(-1)));
+  if (straddling?.length) {
+    const tail = bounded.buckets.at(slice.closedLength);
+    straddling.forEach((run, index) => {
+      const joined = !run.breakBefore && (index !== 0 || !tail?.firstBreak) && adjacent(items.at(-1), run.firstHour);
+      items.push({ firstHour: run.firstHour, lastHour: run.lastHour, value: run.value * scale, joined });
+    });
+  }
+  if (panel?.length) {
+    for (const run of panel) includeRun(items, run, scale);
+  } else if (segment) {
+    includeRun(items, { firstHour: segment.hour, lastHour: segment.lastHour, value: segment.value, breakBefore: true }, scale);
+  }
+  const last = items.at(-1);
+  if (head && (!last || head[0] > last.lastHour || (head[0] === last.lastHour && head[1] !== last.value))) {
+    items.push({ firstHour: head[0], lastHour: head[0], value: head[1], joined: adjacent(last, head[0]) });
+  }
+  return items;
+}
+
+export function lineGeometry(items: readonly WitnessedItem[], step: boolean): Sample[][] {
+  const paths: Sample[][] = [];
+  let path: Sample[] = [];
+  const add = (hour: number, value: number) => {
+    const previous = path.at(-1);
+    if (!previous || previous[0] !== hour || previous[1] !== value) path.push([hour, value]);
+  };
+  items.forEach((item, index) => {
+    if (!item.joined) {
+      path = [];
+      paths.push(path);
+    } else if (step) {
+      add(item.firstHour, items[index - 1]!.value);
+    }
+    add(item.firstHour, item.value);
+    if (step || !items[index + 1]?.joined) add(item.lastHour, item.value);
+  });
+  return paths;
+}
+
+interface LineEvidenceCache {
+  readonly items: WitnessedItem[];
+  length: number;
+}
+
+const evidence = new WeakMap<object, Map<number, LineEvidenceCache>>();
+
+export function cachedLineEvidence(bounded: BoundedSeries, scale: number, head: Sample | null): readonly WitnessedItem[] {
+  const slice = closedSlice(bounded);
+  const variants = variantsOf(evidence, slice.source);
+  let current = variants.get(scale);
+  if (!current || current.length > slice.closedLength) {
+    current = { items: [], length: 0 };
+    variants.set(scale, current);
+  }
+  const { items } = current;
+  for (const item of sourceEvidence(slice, current.length, slice.closedLength, scale, items.at(-1))) items.push(item);
+  current.length = slice.closedLength;
+  return lineEvidence(bounded, scale, head, items);
 }
 
 export interface ClosedSpan {
@@ -185,22 +164,9 @@ export interface ClosedSpan {
   readonly items: number;
 }
 
-export interface LineHistory extends ClosedSpan {
-  readonly subpaths: readonly HistorySubpath[];
-  readonly trace: LineTrace;
-}
-
 export interface ClosedExtent extends ClosedSpan {
   readonly low: number;
   readonly high: number;
-}
-
-interface Building {
-  subpaths: HistorySubpath[];
-  trace: LineTrace;
-  from: number;
-  to: number;
-  items: number;
 }
 
 interface Extent {
@@ -211,37 +177,7 @@ interface Extent {
   items: number;
 }
 
-const histories = new WeakMap<object, Map<string, Building>>();
-const INITIAL_SUBPATH_FLOATS = 64;
-
-function coordSink(state: Building): LineSink {
-  return {
-    move(hour, value) {
-      const coords = new Float64Array(2);
-      coords[0] = hour;
-      coords[1] = value;
-      state.subpaths.push({ coords, count: 1 });
-    },
-    line(hour, value) {
-      const sub = state.subpaths[state.subpaths.length - 1]!;
-      const offset = sub.count * 2;
-      if (offset + 2 > sub.coords.length) {
-        const grown = new Float64Array(Math.max(INITIAL_SUBPATH_FLOATS, sub.coords.length * 2));
-        grown.set(sub.coords);
-        sub.coords = grown;
-      }
-      sub.coords[offset] = hour;
-      sub.coords[offset + 1] = value;
-      sub.count++;
-    },
-  };
-}
-
-function closedSlice(bounded: BoundedSeries) {
-  return bounded.runs && bounded.runs.length > 0 ? bounded.runs : bounded.buckets;
-}
-
-function variantsOf<T>(cache: WeakMap<object, Map<string, T>>, source: object): Map<string, T> {
+function variantsOf<K, T>(cache: WeakMap<object, Map<K, T>>, source: object): Map<K, T> {
   let variants = cache.get(source);
   if (!variants) cache.set(source, variants = new Map());
   return variants;
@@ -269,34 +205,6 @@ export function closedExtent(bounded: BoundedSeries, scale: number): ClosedExten
     } else {
       const b = bounded.buckets.at(i);
       if (b) include(b.firstHour, b.lastHour, b.minValue * scale, b.maxValue * scale);
-    }
-  }
-  state.items = slice.closedLength;
-  return state;
-}
-
-export function lineHistory(bounded: BoundedSeries, step: boolean, scale: number): LineHistory {
-  const slice = closedSlice(bounded);
-  const useRuns = slice !== bounded.buckets;
-  const variants = variantsOf(histories, slice.source);
-  const key = `${useRuns ? 'r' : 'b'}${step ? 's' : 'l'}${scale}`;
-  let state = variants.get(key);
-  if (!state || state.items > slice.closedLength) {
-    state = { subpaths: [], trace: null!, from: Infinity, to: -Infinity, items: 0 };
-    state.trace = new LineTrace(step, scale, coordSink(state));
-    variants.set(key, state);
-  }
-  for (let i = state.items; i < slice.closedLength; i++) {
-    if (useRuns) {
-      const r = bounded.runs!.at(i)!;
-      state.trace.run(r);
-      if (r.firstHour < state.from) state.from = r.firstHour;
-      if (r.lastHour > state.to) state.to = r.lastHour;
-    } else {
-      const b = bounded.buckets.at(i);
-      state.trace.bucket(b);
-      if (b && b.firstHour < state.from) state.from = b.firstHour;
-      if (b && b.lastHour > state.to) state.to = b.lastHour;
     }
   }
   state.items = slice.closedLength;

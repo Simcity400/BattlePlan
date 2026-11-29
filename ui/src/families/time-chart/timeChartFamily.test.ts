@@ -11,7 +11,7 @@ import type { Run } from '../../charts/series.ts';
 import type { TiledLine } from '../../dashboard/tiles/view';
 import { readyArt } from '../art/types.ts';
 import { LaneArtCache } from '../art/laneCache.ts';
-import { boundTiledSeries, BoundedSeriesCursor, clipMissingSpans, createBoundedReadView, displayedHour } from '../boundedView.ts';
+import { boundTiledSeries, BoundedSeriesCursor, clipMissingSpans, createBoundedReadView, createBoundedSlice, displayedHour } from '../boundedView.ts';
 import { projectScene, sceneReadRecorder } from '../scene.ts';
 import { computeTimeAxisTicks } from '../../draw/kit.ts';
 import { timeChartCacheState } from './cacheControl.ts';
@@ -33,6 +33,7 @@ import { SceneTiles } from '../sceneTiles.ts';
 import { formatChartAxisValue, hoverTimeChartLayout, layoutTimeChart } from './layout.ts';
 import type { ChartMonthSlot, TimeChartModel } from './model.ts';
 import { buildLineSubpaths, collectVisibleChartArt, fillLineBuffer, fitTimeChartLegend } from './painter.ts';
+import { lineEvidence, type WitnessedItem } from './history.ts';
 import { addPathCalls, pathAllocations, pathCalls } from './path2d.fixture.ts';
 import { parseFollowed } from '../../test-support/followMessage.ts';
 import { message } from '../../dashboard/follow/messages.fixture.ts';
@@ -170,7 +171,9 @@ describe('paused line strokes', () => {
     return { strokes, dots };
   }
 
-  function panelSeriesOf(line: TiledLine) {
+  function panelSeriesOf(line: TiledLine, runAt = (hour: number) => hour < 103
+    ? { firstHour: 101, lastHour: 102, valueRaw: '15', startsSegment: true }
+    : { firstHour: 103, lastHour: 103, valueRaw: '20', startsSegment: false }) {
     const { summary } = line;
     const binding = {
       tiledBySource: { main: { GER: { ...line, source: 'main', binHours: summary.tiles!.binHours,
@@ -178,9 +181,7 @@ describe('paused line strokes', () => {
       headSourceBySeries: { main: { answerName: 'main', tags: ['GER'] } },
     };
     return (tiles: SceneTiles, hour: number) => {
-      const run = hour < 103
-        ? { firstHour: 101, lastHour: 102, valueRaw: '15', startsSegment: true }
-        : { firstHour: 103, lastHour: 103, valueRaw: '20', startsSegment: false };
+      const run = runAt(hour);
       const value = { kind: 'panel' as const, bytes: null, refused: null, data: { states: [{ tag: 'GER', run }] } };
       const scene = {
         widget: 1, model: null, subs: [{ id: 1, product: 'series-state', channel: 'pinned' as const }],
@@ -241,17 +242,28 @@ describe('paused line strokes', () => {
     }
   });
 
+  it('keeps the joined and step vertices of a gap-free chart', () => {
+    const line = makeTiledLine('GER', [
+      makeBucket(96, 99, 10, 10, 10, 10, 96), makeBucket(100, 103, 20, 20, 30, 30),
+    ]);
+    const coarse = { ...line, summary: { ...line.summary, tiles: { binHours: 4, valueAt: () => null } } };
+    const series = seriesOf(boundTiledSeries(coarse, displayedHour(103)), 30);
+    assert.deepEqual(paint(series, 103, [95, 105]).strokes, [[[96, 10], [100, 20], [103, 30]]]);
+    assert.deepEqual(paint({ ...series, step: true }, 103, [95, 105]).strokes,
+      [[[96, 10], [99, 10], [100, 10], [100, 20], [103, 20], [103, 30]]]);
+  });
+
   it('keeps only the proven exterior joins of a broken bucket', () => {
     for (const cut of [false, true]) {
       const line = makeTiledLine('GER', [makeBucket(96, 99, 10),
-        { ...makeBucket(100, 103, 12, 4, 30, 15, 102), minHour: 101, maxHour: 101, firstBreak: cut, hasBreak: true },
+        { ...makeBucket(100, 103, 12, 4, 30, 15), minHour: 101, maxHour: 102, firstBreak: cut, hasBreak: true },
         { ...makeBucket(104, 104, 20), firstBreak: cut },
       ]);
       const coarse: TiledLine = { ...line, summary: { ...line.summary, tiles: { binHours: 4, valueAt: () => null } } };
       const painted = paint(seriesOf(boundTiledSeries(coarse, displayedHour(104)), 20), 104, [95, 110]);
       assert.deepEqual(painted, cut
-        ? { strokes: [[[96, 10], [99, 10]]], dots: [[100, 12], [101, 4], [101, 30], [102, 15], [103, 15], [104, 20]] }
-        : { strokes: [[[96, 10], [99, 10], [100, 12]], [[103, 15], [104, 20]]], dots: [[101, 4], [101, 30], [102, 15]] });
+        ? { strokes: [[[96, 10], [99, 10]]], dots: [[100, 12], [101, 4], [102, 30], [103, 15], [104, 20]] }
+        : { strokes: [[[96, 10], [99, 10], [100, 12]], [[103, 15], [104, 20]]], dots: [[101, 4], [102, 30]] });
     }
   });
 
@@ -276,7 +288,7 @@ describe('paused line strokes', () => {
     const closed = makeTiledLine('GER', [makeBucket(98, 100, 10, 10, 40, 40, 99)]);
     const atBreak = panelSeriesOf(closed)(new SceneTiles(), 102);
     const split = paint(atBreak, 102, [95, 105]);
-    assert.deepEqual(split.strokes, [[[98, 10], [99, 40]], [[101, 15], [102, 15]]]);
+    assert.deepEqual(split.strokes, [[[98, 10], [99, 40], [100, 40]], [[101, 15], [102, 15]]]);
     assert.deepEqual(paint({ ...atBreak, step: true }, 102, [95, 105]).strokes,
       [[[98, 10], [99, 10], [99, 40], [100, 40]], [[101, 15], [102, 15]]]);
 
@@ -312,6 +324,88 @@ describe('paused line strokes', () => {
     assert.deepEqual(at(103, 4), { strokes: [], dots: [[100, 7], [103, 9], [103, 4]] });
     assert.deepEqual(at(104, 20), { strokes: [[[103, 4], [104, 20]]], dots: [[100, 7], [103, 9]] });
   });
+
+  it('paints the panel hold after a value change within a broken closed bin', () => {
+    const line = makeTiledLine('GER', [{ ...makeBucket(97, 101, 10, 10, 40, 15), maxHour: 98, hasBreak: true }]);
+    const series = panelSeriesOf(line, () => ({ firstHour: 99, lastHour: 101, valueRaw: '15', startsSegment: false }))(new SceneTiles(), 101);
+    for (const step of [false, true]) {
+      assert.deepEqual(paint({ ...series, step }, 101, [95, 105]), {
+        strokes: [[[99, 15], [101, 15]]], dots: [[97, 10], [98, 40]],
+      });
+    }
+  });
+
+  it('finishes the last closed hold while paused on a missing hour', () => {
+    const line = makeTiledLine('GER', [makeBucket(100, 104, 10)]);
+    const fine: TiledLine = { ...line, summary: { ...line.summary, runs: [
+      { firstHour: 100, lastHour: 104, value: 10 }, { firstHour: 106, lastHour: 106, value: 20 },
+    ] } };
+    const series = seriesOf(boundTiledSeries(fine, displayedHour(105)));
+    assert.deepEqual(paint(series, 105, [95, 110]), { strokes: [[[100, 10], [104, 10]]], dots: [] });
+  });
+
+  it('paints each distinct same-hour sample once and keeps the closing value', () => {
+    const line = makeTiledLine('GER', [
+      { ...makeBucket(100, 100, 4, 4, 9, 4), hasBreak: true }, makeBucket(101, 101, 20),
+    ]);
+    const coarse = { ...line, summary: { ...line.summary, tiles: { binHours: 1, valueAt: () => null } } };
+    const at = (hour: number, value: number) => paint(seriesOf(boundTiledSeries(coarse, displayedHour(hour)), value), hour, [95, 105]);
+    assert.deepEqual(at(100, 4), { strokes: [], dots: [[100, 9], [100, 4]] });
+    assert.deepEqual(at(101, 20), { strokes: [[[100, 4], [101, 20]]], dots: [[100, 9]] });
+  });
+
+  it('paints the exact samples of a bin with missing edges without crossing either edge', () => {
+    const line = makeTiledLine('GER', [
+      makeBucket(96, 101, 5, 5, 5, 5, 96),
+      { ...makeBucket(103, 106, 4, 2, 10, 10), minHour: 105, firstBreak: true },
+      { ...makeBucket(108, 108, 12), firstBreak: true },
+    ]);
+    const coarse = { ...line, summary: { ...line.summary, tiles: { binHours: 6, valueAt: () => null } } };
+    const series = seriesOf(boundTiledSeries(coarse, displayedHour(108)));
+    assert.deepEqual(paint(series, 108, [95, 110]), {
+      strokes: [[[96, 5], [101, 5]], [[103, 4], [105, 2], [106, 10]]], dots: [[108, 12]],
+    });
+    assert.equal(sampleSeriesValueAt(series, 102, 108), null);
+    assert.equal(sampleSeriesValueAt(series, 107, 108), null);
+  });
+});
+
+describe('line evidence', () => {
+  const item = (firstHour: number, lastHour: number, value: number, joined = false): WitnessedItem => ({ firstHour, lastHour, value, joined });
+  const exact = { ...makeBucket(0, 2, 4, 2, 9, 9), minHour: 1 };
+  const broken = { ...exact, hasBreak: true };
+  const run = { firstHour: 3, lastHour: 5, value: 10 };
+  const base = boundTiledSeries(makeTiledLine('GER', [exact]), displayedHour(5));
+  const cases: readonly {
+    readonly name: string;
+    readonly input: Partial<typeof base>;
+    readonly head?: readonly [number, number];
+    readonly expected: readonly WitnessedItem[];
+  }[] = [
+    { name: 'none', input: { buckets: createBoundedSlice([], 0) }, expected: [] },
+    { name: 'unbroken coarse', input: {}, expected: [item(0, 0, 4), item(1, 1, 2, true), item(2, 2, 9, true)] },
+    { name: 'broken coarse', input: { buckets: createBoundedSlice([broken, makeBucket(3, 3, 10)], 2) },
+      expected: [item(0, 0, 4), item(1, 1, 2), item(2, 2, 9), item(3, 3, 10, true)] },
+    { name: 'null bin and gap', input: { buckets: createBoundedSlice([exact, null, makeBucket(7, 7, 10)], 3) },
+      expected: [item(0, 0, 4), item(1, 1, 2, true), item(2, 2, 9, true), item(7, 7, 10)] },
+    { name: 'hourly runs', input: { runs: createBoundedSlice([{ firstHour: 0, lastHour: 2, value: 4 }, run], 2) },
+      expected: [item(0, 2, 4), item(3, 5, 10, true)] },
+    { name: 'clipped hourly run', input: { runs: createBoundedSlice([run], 0, { ...run, lastHour: 4 }) },
+      expected: [item(3, 4, 10)] },
+    { name: 'open coarse tail from points', input: { buckets: createBoundedSlice([exact], 1, makeBucket(5, 5, 10)), straddling: 'cut' },
+      expected: [item(0, 0, 4), item(1, 1, 2, true), item(2, 2, 9, true), item(5, 5, 10)] },
+    { name: 'open coarse tail from runs', input: { buckets: createBoundedSlice([broken], 1, makeBucket(3, 5, 10)), straddling: 'cut', straddlingRuns: [run] },
+      expected: [item(0, 0, 4), item(1, 1, 2), item(2, 2, 9), item(3, 5, 10, true)] },
+    { name: 'panel run inside a broken bucket', input: { buckets: createBoundedSlice([broken], 1), panelRuns: [{ firstHour: 2, lastHour: 5, value: 9 }] },
+      head: [5, 9], expected: [item(0, 0, 4), item(1, 1, 2), item(2, 5, 9)] },
+    { name: 'panel segment start', input: { buckets: createBoundedSlice([broken], 1), segmentStart: { hour: 3, lastHour: 5, value: 10 } },
+      expected: [item(0, 0, 4), item(1, 1, 2), item(2, 2, 9), item(3, 5, 10)] },
+    { name: 'head beyond a gap', input: { buckets: createBoundedSlice([broken], 1) }, head: [5, 10],
+      expected: [item(0, 0, 4), item(1, 1, 2), item(2, 2, 9), item(5, 5, 10)] },
+  ];
+  for (const { name, input, head, expected } of cases) {
+    it(name, () => assert.deepEqual(lineEvidence({ ...base, ...input }, 1, head ?? null), expected));
+  }
 });
 
 describe('time-chart BoundedSeries & Foundation C integration', () => {
@@ -381,7 +475,7 @@ describe('time-chart BoundedSeries & Foundation C integration', () => {
         to: base + 287,
         width: 300,
         buckets: [
-          makeBucket(base, base + 95, 10, 10, 20, 20, base + 72),
+          makeBucket(base, base + 95, 10, 10, 20, 20),
           makeBucket(base + 96, base + 191, 999, 10, 999, 999, base + 168),
           makeBucket(base + 192, base + 287, 5000, 5000, 5000, 5000, base + 264),
         ],

@@ -345,7 +345,9 @@ export class SceneTiles {
             }
           }
         }
-        const bounded = slot.cursor.advance(line, hour, { headPoint, headValue, segmentStart, ...(prefixRuns && !raw.runs ? { prefixRuns } : {}) });
+        const bounded = slot.cursor.advance(line, hour, {
+          headPoint, headValue, segmentStart, panelRuns: prefixRuns, ...(prefixRuns && !raw.runs ? { prefixRuns } : {}),
+        });
         if (allTagsSame && prevTagKeys!.next().value === tag && prevByTag!.get(tag) === bounded) continue;
         if (allTagsSame) {
           allTagsSame = false;

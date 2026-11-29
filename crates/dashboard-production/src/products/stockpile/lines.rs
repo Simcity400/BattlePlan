@@ -159,7 +159,7 @@ pub(super) fn bucketed(lines: &[Drawn], first: i32, clip: i32, bin_hours: i64) -
                 last_hour: to,
                 first_value: line.value,
                 last_value: line.value,
-                last_value_hour: from,
+                last_value_hour: to,
                 min_hour: from,
                 min_value: line.value,
                 max_hour: from,
@@ -174,11 +174,10 @@ pub(super) fn bucketed(lines: &[Drawn], first: i32, clip: i32, bin_hours: i64) -
             at = bin_end + 1;
         }
     }
-    for (slot, bucket) in buckets.iter_mut().enumerate() {
-        if let Some(bucket) = bucket {
-            let (bin_first, bin_last) = (start_bin + slot as i64 * bin_hours, start_bin + (slot as i64 + 1) * bin_hours - 1);
-            bucket.has_break |= i64::from(bucket.first_hour) > bin_first || i64::from(bucket.last_hour) < bin_last.min(i64::from(clip));
-        }
+    let mut next = start_bin;
+    for bucket in buckets.iter_mut().flatten() {
+        bucket.first_break |= i64::from(bucket.first_hour) > next;
+        next = i64::from(bucket.last_hour) + 1;
     }
     buckets
 }
