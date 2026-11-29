@@ -701,6 +701,17 @@ fn refuse_at(
                 format_args!("{refusal}; site={site}; stage={stage}"),
             )?;
         }
+        let withheld: &[&str] = match family {
+            Family::CountryInputs => &[
+                "Projects.runtime.pending_reward",
+                "CountryStabilityInputs manpower and exile inputs",
+            ],
+            Family::Missions => &["FleetCounterInputs.mission_regions"],
+            _ => &[],
+        };
+        for part in withheld {
+            build_gate::report(&Withheld::new(*part, refusal.as_str()))?;
+        }
         let mut failures = FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
         engine_allocation::reserve(&mut failures, 1)?;
         failures.push(Failure {
