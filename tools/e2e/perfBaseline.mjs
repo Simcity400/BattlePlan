@@ -67,11 +67,15 @@ export function compareCounts(entries, baseline, expected = () => false) {
 export function trend(run, results, records, entries) {
   const sessions = (run.sessions ?? []).map(s => {
     const frames = (records ?? []).filter(r => r.session === s.name.replaceAll(' ', '-') && r.t === 'frame');
-    return { name: s.name, sessionCpuSeconds: s.sessionCpuSeconds, sessionPeakCommitBytes: s.sessionPeakCommitBytes, pictures: frames.reduce((n, r) => n + (r.pictures ?? 0), 0), commits: frames.reduce((n, r) => n + (r.commits ?? 0), 0),
-      playingFrameMs: quantiles(frames.filter(r => r.playing).map(r => r.main)), playingIntervalMs: quantiles(frames.filter(r => r.playing).map(r => r.dt)) };
+    const playing = frames.filter(frame => frame.playing);
+    const playbackMethod = s.playbackPass ?? (s.phases?.includes('playback') ? run.playbackMode ?? 'combined' : null);
+    return { name: s.name, playbackMethod, sessionCpuSeconds: s.sessionCpuSeconds, sessionPeakCommitBytes: s.sessionPeakCommitBytes,
+      pictures: frames.reduce((n, r) => n + (r.pictures ?? 0), 0), commits: frames.reduce((n, r) => n + (r.commits ?? 0), 0),
+      wholeSessionPlayback: { frameMs: quantiles(playing.map(r => r.main)), intervalMs: quantiles(playing.map(r => r.dt)) } };
   });
   return { at: run.started, commit: run.commit, recording: run.fixture, sessions,
-    interactions: results.map(({ area, item, label, ms, timing, placeholderMs, placeholderAt, trace }) => ({ area, item, label, ms, timing, placeholderMs, placeholderAt,
+    interactions: results.map(({ area, item, label, ms, timing, placeholderMs, placeholderAt, trace, session, playbackPass, seconds, presentation, work, gameHours, pictures, outsideCpu }) => ({ area, item, label, ms, timing, placeholderMs, placeholderAt,
+      ...(playbackPass && { session, playbackPass, seconds, presentation, work, gameHours, pictures, outsideCpu }),
       ...(trace && { layout: { layouts: trace.layouts, dirtyObjects: trace.dirtyObjects, frames: trace.frames },
         mainThreadCpuMsPerFrame: Number.isFinite(trace.mainThreadCpuMs) && trace.frames > 0 ? trace.mainThreadCpuMs / trace.frames : null,
         traceElapsedMs: { main: trace.main, kinds: trace.kinds } }) })),
