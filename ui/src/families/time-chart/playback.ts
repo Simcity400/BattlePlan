@@ -239,7 +239,7 @@ interface LinePlaybackPair {
   readonly lines: readonly (LinePlaybackPath | null)[];
   readonly seriesIndex: ReadonlyMap<string, number>;
   readonly visibleSeries: readonly number[];
-  readonly heads: readonly number[];
+  readonly dots: readonly number[];
   readonly tails: readonly number[];
   readonly base: TimeChartLayout;
   readonly gaps: readonly IndexedGap[];
@@ -257,7 +257,7 @@ export interface LinePlayback {
   readonly lines: LinePlaybackPair['lines'];
   readonly seriesIndex: LinePlaybackPair['seriesIndex'];
   readonly visibleSeries: LinePlaybackPair['visibleSeries'];
-  readonly heads: LinePlaybackPair['heads'];
+  readonly dots: LinePlaybackPair['dots'];
   readonly tails: LinePlaybackPair['tails'];
   readonly stack?: StackTail;
   readonly column?: ColumnTail;
@@ -341,7 +341,7 @@ export function prepareLinePlayback(
   let shapes: Pick<LinePlaybackPair, 'stack' | 'column' | 'rows'> = {};
   let lines: LinePlaybackPair['lines'] = [];
   const visibleSeries: number[] = [];
-  const heads: number[] = [];
+  const dots: number[] = [];
   const tails: number[] = [];
   if (first.mode === 'lines') {
     const geometry = recordedLineGeometry(first, layout);
@@ -356,7 +356,7 @@ export function prepareLinePlayback(
       if (!series.bounded && !series.points?.length) {
         if (series.area) heldArea = true;
         if (missing) visibleSeries.push(i);
-        else if (headOf(series, first.hour)) heads.push(i);
+        if (missing || headOf(series, first.hour)) dots.push(i);
         return null;
       }
       const successor = next.series[i]!;
@@ -368,7 +368,10 @@ export function prepareLinePlayback(
       if (!series.bounded && value !== undefined) inlineCovered = true;
       const tipY = value == null || (layout.logShown && !series.step && value <= 0) ? null : layout.toY(value);
       if (series.area && tipY === null) heldArea = true;
-      if (visible.paths.length || missing) visibleSeries.push(i);
+      if (visible.paths.length || missing) {
+        visibleSeries.push(i);
+        dots.push(i);
+      }
       if (tipY !== null) tails.push(i);
       return {
         ...visible,
@@ -393,7 +396,7 @@ export function prepareLinePlayback(
       shapes = { rows };
     }
   }
-  const pair = { base: layout, span, tickWindows: new Map(), lines, visibleSeries, heads, tails, gaps: prepared.gaps, ...shapes,
+  const pair = { base: layout, span, tickWindows: new Map(), lines, visibleSeries, dots, tails, gaps: prepared.gaps, ...shapes,
     seriesIndex: new Map(first.series.map((series, index) => [series.id, index])) };
   successors.set(next, pair);
   return pair;
@@ -452,7 +455,7 @@ export function playbackLineFrame(
   if (!pair || pair.span > base.plotWidth * dpr) return null;
   const hour = first.hour + fraction;
   if (pair.column) return { hour, fraction, layout: base, lines: pair.lines, seriesIndex: pair.seriesIndex,
-    visibleSeries: pair.visibleSeries, heads: pair.heads, tails: pair.tails, column: pair.column };
+    visibleSeries: pair.visibleSeries, dots: pair.dots, tails: pair.tails, column: pair.column };
   const firstWindow = pair.rows ? null : zoom ?? first.view?.x;
   const nextWindow = pair.rows ? null : zoom ?? next.view?.x;
   const rawStart = interpolatePosition(firstWindow?.[0] ?? first.extent[0], nextWindow?.[0] ?? next.extent[0], fraction);
@@ -474,7 +477,7 @@ export function playbackLineFrame(
     ...(pair.rows && base.rows ? { rows: { ...base.rows, xDomain: [start, stop], toX, axisTicks: ticks } } : {}),
   };
   return {
-    hour, fraction, layout, lines: pair.lines, seriesIndex: pair.seriesIndex, visibleSeries: pair.visibleSeries, heads: pair.heads, tails: pair.tails,
+    hour, fraction, layout, lines: pair.lines, seriesIndex: pair.seriesIndex, visibleSeries: pair.visibleSeries, dots: pair.dots, tails: pair.tails,
     stack: pair.stack, rows: pair.rows,
   };
 }

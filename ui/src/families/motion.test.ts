@@ -4856,6 +4856,22 @@ describe('bounded line playback', () => {
     const strip = pair.moving.layout.toX(100.45);
     assert.ok(strip - pair.moving.layout.toX(100) > 9);
     assert.equal(hit(pair.playing, [strip, pair.base.toY(50.5)]).key, 'line:A@100');
+    const close = [{ firstHour: 0, lastHour: 100, value: 35 }, { firstHour: 101, lastHour: 101, value: 35 }];
+    const crossing = frames(motionChart(100, [motionLine(runs, 1), motionLine(close, 1, false, 'B')], 10),
+      motionChart(101, [motionLine(runs), { ...motionLine(close, 2, false, 'B'), headProof: undefined }], 10));
+    const near = crossing.moving.layout.toX(100.1);
+    assert.ok(near - crossing.moving.layout.toX(100) <= 9);
+    assert.equal(hit(crossing.playing, [near, crossing.base.toY(35)]).key, 'line:A@100');
+
+    const opening = [{ firstHour: 100, lastHour: 100, value: 30 }, { firstHour: 101, lastHour: 101, value: 80 }];
+    const start = (hour: number) => ({ ...motionChart(hour, [motionLine(opening, hour - 99)]), extent: [100, 110] as const });
+    const early = layout(start(100));
+    const narrow = playbackLineFrame(start(100), start(101), early, .25)!;
+    assert.ok(narrow.layout.xDomain[1] > 100.9);
+    const cold = timeChartLane.layout(start(100), binding, { width: 720, height: 270, dpr: 1 }, TEST_THEME, measure, 100, { previous: null, now: 0, speed: 1 });
+    const beyond = { model: start(100), layout: cold, moving: narrow } as never;
+    assert.equal(timeChartLane.hit(beyond, [narrow.layout.toX(100.9), early.toY(42.5)]), 'plot:100');
+    assert.equal(timeChartLane.hit(beyond, [narrow.layout.toX(100.2), early.toY(40)]), 'line:A@100');
 
     const stack = frames(shapeMotionChart('stack', 100), shapeMotionChart('stack', 101));
     const band = hit(stack.playing, [stack.moving.layout.toX(100.4), stack.base.toY(65)]);
@@ -4887,18 +4903,21 @@ describe('bounded line playback', () => {
     const dots = (model: TimeChartModel, when: ReturnType<typeof layout>, key: string, playback?: NonNullable<ReturnType<typeof playbackLineFrame>>) => {
       const canvas = makeRecordingCanvas();
       drawTimeChart(canvas.canvas.getContext('2d')!, model, when, TEST_THEME, key, 1, null, undefined, { playback });
-      return (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps
-        .filter(op => op.op === 'arc').map(op => [Number(op.args[0]), Number(op.args[1])] as const);
+      const ops = (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps;
+      return ops.flatMap((op, i) => op.op === 'arc'
+        ? [[Number(op.args[0]), Number(op.args[1]), ops.slice(i).find(later => later.op === 'fill')?.fillStyle] as const] : []);
     };
-    const first = motionChart(100, [motionLine(runs, 1), faction(100, 50)], 10);
-    const next = motionChart(101, [motionLine(runs), faction(101, 55)], 10);
+    const first = motionChart(100, [faction(100, 50), motionLine(runs, 1), faction(100, 30)], 10);
+    const next = motionChart(101, [faction(101, 55), motionLine(runs), faction(101, 30)], 10);
     const base = layout(first);
+    const colours = dots(first, base, 'plot:100').map(([, , colour]) => colour);
     for (const fraction of [.25, .5, .75]) {
       const moving = playbackLineFrame(first, next, base, fraction)!;
       const shown = dots(first, moving.layout, 'plot:100', moving);
       assert.ok(shown.some(([x, y]) => Math.abs(x - moving.layout.toX(100)) < 1e-9 && Math.abs(y - base.toY(50)) < 1e-9), `fraction ${fraction}`);
+      assert.deepEqual(shown.map(([, , colour]) => colour), colours, 'crosshair dots keep the series order');
     }
-    const missing = motionChart(100, [motionLine(runs, 1), faction(100, null)], 10);
+    const missing = motionChart(100, [faction(100, null), motionLine(runs, 1), faction(100, 30)], 10);
     const unread = playbackLineFrame(missing, next, layout(missing), .5)!;
     assert.ok(dots(missing, unread.layout, 'plot:100', unread).every(([, y]) => Math.abs(y - base.toY(50)) > 1e-9));
     const replaced = layout(next);
@@ -4942,6 +4961,20 @@ describe('bounded line playback', () => {
     assert.ok(crossed.scanned >= 40);
     assert.match(crossed.tip!, /"label":"B","value":"30"/);
     assert.equal(hover(.35).scanned, 0);
+
+    const unproven = motionChart(101, roster(3).map(line => ({ ...line, headProof: undefined })), 10);
+    const right = (fraction: number) => {
+      const moving = playbackLineFrame(first, unproven, base, fraction)!;
+      assert.deepEqual(moving.tails, []);
+      const edge = playbackLineFrame(first, unproven, base, .3)!.layout.toX(100) + 5;
+      reads = 0;
+      const key = timeChartLane.hit({ model: first, layout: cold, moving } as never, [edge, base.toY(60)]);
+      return { key, scanned: reads };
+    };
+    const held = right(.3);
+    assert.equal(held.key, 'line:A@100');
+    assert.ok(held.scanned >= 40);
+    assert.deepEqual(right(.35), { key: 'line:A@100', scanned: 0 });
   });
 
   it('takes the painted hit across a moving boundary for the same recorded reading and holds it for another', async () => {

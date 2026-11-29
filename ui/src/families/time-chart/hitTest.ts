@@ -182,31 +182,66 @@ function endLabelHit(labels: TimeChartLayout['endLabels'], px: number, py: numbe
   return key;
 }
 
-function lineHit(model: TimeChartModel, layout: TimeChartLayout, hour: number, px: number, py: number, at: number, playback: LinePlayback | undefined): string | null {
+function recordedLineHit(model: TimeChartModel, layout: TimeChartLayout, hour: number, py: number, skip: readonly number[] = []): { readonly id: string | null; readonly dy: number } {
+  let id: string | null = null;
+  let dy = 9;
+  let skipped = 0;
+  for (let i = 0; i < model.series.length; i++) {
+    if (skip[skipped] === i) {
+      skipped++;
+      continue;
+    }
+    const s = model.series[i]!;
+    const sampled = sampleSeriesValueAt(s, hour, model.hour);
+    if (!sampled) continue;
+    const d = Math.abs(py - layout.toY(sampled.value));
+    if (d <= dy) {
+      dy = d;
+      id = s.id;
+    }
+  }
+  return { id, dy };
+}
+
+interface HeldEnds {
+  readonly toY: TimeChartLayout['toY'];
+  readonly py: number;
+  readonly tails: readonly number[];
+  readonly hit: ReturnType<typeof recordedLineHit>;
+}
+
+const heldEnds = new WeakMap<TimeChartModel, HeldEnds>();
+
+function tailLineHit(model: TimeChartModel, layout: TimeChartLayout, px: number, py: number, at: number, playback: LinePlayback): string | null {
   let bestId: string | null = null;
   let bestDist = 9;
-  const nearEnd = !playback || px - layout.toX(model.hour) <= 9;
-  const count = nearEnd ? model.series.length : playback.tails.length;
-  for (let n = 0; n < count; n++) {
-    const i = nearEnd ? n : playback!.tails[n]!;
-    const s = model.series[i]!;
-    const moving = playback?.lines[i];
-    let sy: number;
-    if (playback && moving?.end && moving.tipY !== null) {
-      const [from, value] = moving.end;
-      const recorded = layout.toY(value);
-      const span = playback.hour - from;
-      const reach = span > 0 ? Math.min(1, Math.max(0, (at - from) / span)) : 1;
-      sy = interpolatePosition(recorded, interpolatePosition(recorded, moving.tipY, playback.fraction), reach);
-    } else {
-      const sampled = sampleSeriesValueAt(s, hour, model.hour);
-      if (!sampled) continue;
-      sy = layout.toY(sampled.value);
+  const hour = Math.floor(model.hour);
+  const endX = layout.toX(model.hour);
+  if (px - endX <= 9) {
+    let held = heldEnds.get(model);
+    if (!held || held.toY !== layout.toY || held.py !== py || held.tails !== playback.tails) {
+      held = { toY: layout.toY, py, tails: playback.tails, hit: recordedLineHit(model, layout, hour, py, playback.tails) };
+      heldEnds.set(model, held);
     }
-    const d = Math.abs(py - sy);
+    const d = Math.hypot(px - endX, held.hit.dy);
+    if (held.hit.id && d <= bestDist) {
+      bestDist = d;
+      bestId = held.hit.id;
+    }
+  }
+  const tipX = layout.toX(playback.hour);
+  for (const i of playback.tails) {
+    const moving = playback.lines[i]!;
+    if (!moving.end || moving.tipY === null) continue;
+    const [from, value] = moving.end;
+    const recorded = layout.toY(value);
+    const tip = interpolatePosition(recorded, moving.tipY, playback.fraction);
+    const span = playback.hour - from;
+    const d = at > playback.hour ? Math.hypot(px - tipX, py - tip)
+      : Math.abs(py - interpolatePosition(recorded, tip, span > 0 ? Math.max(0, (at - from) / span) : 1));
     if (d <= bestDist) {
       bestDist = d;
-      bestId = s.id;
+      bestId = model.series[i]!.id;
     }
   }
   return bestId ? `line:${bestId}@${hour}` : null;
@@ -296,15 +331,18 @@ export function hitTestTimeChart(
     }
   }
 
-  const moving = playback && at > model.hour ? playback : undefined;
+  const strip = playback && at > model.hour ? playback : undefined;
+  if (strip && model.mode === 'lines') return tailLineHit(model, layout, px, py, at, strip) ?? `plot:${clampedHour}`;
+  const moving = strip?.stack && !model.stack?.step ? strip : undefined;
   const held = moving ? undefined : seriesHits.get(model);
   let key: string | null;
   if (held && held.toY === layout.toY && held.hour === clampedHour && held.py === py) {
     key = held.key;
   } else {
-    key = model.mode === 'lines' ? lineHit(model, layout, clampedHour, px, py, at, moving)
+    key = model.mode === 'lines' ? recordedLineHit(model, layout, clampedHour, py).id
       : model.mode === 'stack' && model.stack && model.stack.hours.length > 0 ? stackHit(model, layout, clampedHour, py, at, moving)
         : null;
+    if (key !== null && model.mode === 'lines') key = `line:${key}@${clampedHour}`;
     if (!moving) seriesHits.set(model, { toY: layout.toY, hour: clampedHour, py, key });
   }
   return key ?? `plot:${clampedHour}`;
