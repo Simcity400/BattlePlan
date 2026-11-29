@@ -386,7 +386,7 @@ test('the verdict window retains observed failures and fails on missing outcomes
     });
     if (expectedError) await assert.rejects(pending, expectedError);
     const result = expectedError ? null : await pending;
-    assert.deepEqual(calls, ['play', 'watch', 'snapshot', '__e2e.endWidgetOutcomes()', ...(expectedError ? [] : ['unwatch']), 'pause']);
+    assert.deepEqual(calls, ['snapshot', 'play', 'watch', 'snapshot', '__e2e.endWidgetOutcomes()', ...(expectedError ? [] : ['unwatch']), 'pause']);
     return result;
   };
   const result = await drive(outcomes);

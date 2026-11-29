@@ -225,6 +225,7 @@ interface Held<TBinding extends LaneBinding, TModel, TLayout> {
   phases: { serves: number; projMs: number; layoutMs: number; paintMs: number; fieldsMs: number; auditMs: number };
   phasesField: Field | null;
   drawKey: readonly unknown[];
+  directContentKey?: readonly unknown[];
   content: string;
   hit: (point: readonly [number, number]) => string | null;
   motion: boolean;
@@ -329,6 +330,8 @@ function resetMirror<TBinding extends LaneBinding, TModel, TLayout>(held: Held<T
   held.mirrorSeek = -1;
   held.mirrorHasRows = false;
 }
+
+let nextDirectVersion = 0;
 
 function sameKey(a: readonly unknown[], b: readonly unknown[]): boolean {
   if (a.length !== b.length) return false;
@@ -1259,6 +1262,14 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           const repaint = !retainRecorded || moving !== null || dirty
             || !sameKey(keep.recordedPaint, recordedPaintKey(target?.lane.ctx ?? keep.ctx, shown));
           const painted = repaint ? drawCanvas(shown, target, moving === null) : undefined;
+          if (diagnostic && repaint && (typeof painted !== 'object' || painted.drew)) {
+            const overlay = typeof painted === 'object' ? painted.next === true ? now : painted.next : null;
+            const key = [recordedLayout, moving ? successor?.model : null, moving ? fraction : 0, inspect, keep.artRevision, surface.dpr, overlay];
+            if (!keep.directContentKey || !sameKey(keep.directContentKey, key)) {
+              keep.directContentKey = key;
+              diagnostic.content = { hour: shown.hour, version: `motion:${++nextDirectVersion}` };
+            }
+          }
           if (layoutTracksPlayback && (current.proven || !prior || sameReading)) {
             const through = proven ? Math.min(current.through, exact.until - 1) : sameReading && !unavailable ? prior.through : -Infinity;
             keep.playbackReading = { drawn: { binding, model: exact.model, layout: recordedLayout, hour: readingHour }, before, changedAt, through };

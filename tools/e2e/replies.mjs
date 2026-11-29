@@ -185,10 +185,13 @@ export class ReplyRecorder {
     const recorder = new ReplyRecorder(app, file);
     recorder.detach = [
       app.on('Target.attachedToTarget', ({ sessionId, targetInfo, waitingForDebugger }) => {
-        if (targetInfo.type === 'worker') recorder.workers.set(sessionId, recorder.paused ? null : recorder.installWorker(sessionId));
+        if (targetInfo.type === 'worker') {
+          recorder.workerUrls.set(sessionId, targetInfo.url);
+          recorder.workers.set(sessionId, recorder.paused ? null : recorder.installWorker(sessionId));
+        }
         if (waitingForDebugger) void recorder.releaseWorker(sessionId);
       }),
-      app.on('Target.detachedFromTarget', ({ sessionId }) => recorder.workers.delete(sessionId)),
+      app.on('Target.detachedFromTarget', ({ sessionId }) => { recorder.workers.delete(sessionId); recorder.workerUrls.delete(sessionId); }),
     ];
     await recorder.attachWorkers(true);
     await recorder.line({ kind: KIND, version: VERSION, formatDigest: format.digest, format: format.lines, app: { revision: app_revision }, recordedAt: new Date().toISOString() });
@@ -209,6 +212,7 @@ export class ReplyRecorder {
     this.queue = Promise.resolve();
     this.partial = '';
     this.workers = new Map();
+    this.workerUrls = new Map();
     this.paused = false;
     this.startTimer();
   }

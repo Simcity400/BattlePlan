@@ -383,6 +383,8 @@ export class PerfRecorder {
   private views = '';
   private laneCountValue: number | null = null;
   private framePictures = 0;
+  private readonly visibleContentKeys = new Map<string, string>();
+  dashboardBranch: string | null = null;
   private frameExpired: readonly string[] = [];
 
   constructor() {
@@ -531,6 +533,15 @@ export class PerfRecorder {
     this.push({ t: 'barPlayback', at: epoch(performance.now()), lane, hour, repainted, ms: round(ms), ...diagnostics });
   }
 
+  visibleContent(generation: number, placement: number, key: string, hour: number, route: 'page' | 'worker',
+    interpolated = false, at = performance.timeOrigin + performance.now()): void {
+    if (this.stopped) return;
+    const identity = `${generation}:${placement}:${route}`;
+    if (this.visibleContentKeys.get(identity) === key) return;
+    this.visibleContentKeys.set(identity, key);
+    this.push({ t: 'content-change', at, placement, generation, hour, route, interpolated, version: `${route}:${key}` });
+  }
+
   pictures(installed: number, expired: readonly string[]): void {
     this.framePictures += installed;
     this.frameExpired = expired;
@@ -662,8 +673,8 @@ export class PerfRecorder {
     } finally { this.sending = 0; }
   }
 
-  start(): Promise<void> {
-    this.push({ t: 'start', at: epoch(performance.now()) }, true);
+  start(runId?: string): Promise<void> {
+    this.push({ t: 'start', at: epoch(performance.now()), ...(runId ? { runId } : {}) }, true);
     return this.flush();
   }
 
@@ -718,9 +729,9 @@ export async function startPerf(): Promise<void> {
     void recorder.finish().then(complete => invoke('perf_finished', { complete }))
       .catch(error => console.error('Measurement finish failed:', error));
   });
-  Object.assign(window, { __perf: { start: () => recorder.start(), stop: () => recorder.stop(), flush: () => recorder.flush(),
+  Object.assign(window, { __perf: { start: (runId?: string) => recorder.start(runId), stop: () => recorder.stop(), flush: () => recorder.flush(),
     beginAudit: () => recorder.beginAudit(), auditPictures: () => recorder.auditPictures(), auditPicturesBatch: (limit: number) => recorder.auditPicturesBatch(limit),
-    pressureMerges: () => invoke('playback_pressure_merges'), hour: () => recorder.hour, lanes: () => recorder.laneCount,
+    pressureMerges: () => invoke('playback_pressure_merges'), hour: () => recorder.hour, lanes: () => recorder.laneCount, branch: () => recorder.dashboardBranch,
     preloadStatus: async () => (await import('../widgets/rendererLoaders.ts')).preloadStatus(),
     waitPreloadComplete: async () => (await import('../widgets/rendererLoaders.ts')).whenPreloadComplete() } });
 }

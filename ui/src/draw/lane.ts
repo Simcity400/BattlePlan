@@ -75,6 +75,7 @@ type StagedSlot = {
 
 type StagedPicture = {
   readonly slot: StagedSlot; readonly pixels: ImageBitmap; readonly overwroteDirect: boolean; readonly playback?: PlaybackRenderer;
+  readonly content?: { version: string; hour: number };
 };
 const MAX_STAGED_PICTURES = MAX_EARLY + 1;
 
@@ -193,6 +194,8 @@ export interface PlaybackPicture {
 
 type HitTest = (point: readonly [number, number]) => string | null;
 type PlaybackDraw = { kind: 'exact' | 'interpolated'; hit: HitTest; from: number; until: number; hitFollowsPaint?: true; repaintUntil?: number; repainted?: false };
+export type PlaybackPaintDiagnostic = MotionSampleDiagnostic & { content?: { version: string; hour: number } };
+export interface DrawContentChange { placement: number; version: string; hour: number; interpolated: boolean; at: number }
 type PlaybackTarget = { canvas: OffscreenCanvas; shared: PaintInput['sharedSurface'] };
 
 export type PlaybackPaint = (
@@ -201,7 +204,7 @@ export type PlaybackPaint = (
   position: number,
   target: PaintInput['sharedSurface'],
   inspect: string | null,
-  diagnostic?: MotionSampleDiagnostic,
+  diagnostic?: PlaybackPaintDiagnostic,
   now?: number,
   speed?: number,
   dirty?: boolean,
@@ -281,7 +284,7 @@ export interface LaneHost<B extends Bitmap> {
   schedule?(run: () => void): void;
   hit?(widget: number, key: string | null, installedId?: number, owner?: string): void;
   playbackHover?(widget: number, sameTarget: boolean): void;
-  served?(frame: { seek: number; target: number; exact: boolean; changed: number; ms: number; cancelled?: boolean; motionDiagnostics?: MotionDiagnostics; costs?: [widget: number, cost: number][] }): void;
+  served?(frame: { seek: number; target: number; exact: boolean; changed: number; ms: number; cancelled?: boolean; motionDiagnostics?: MotionDiagnostics; contentChanges?: DrawContentChange[]; contentOnly?: true; costs?: [widget: number, cost: number][] }): void;
   scrubbed?(frame: StripFrame, samples: readonly ScrubSample[]): void;
   budget?: number;
   earlyBuffer?: number;
@@ -2278,7 +2281,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
   }
 
   private drawPlaybackPicture(widget: Widget, target: PlaybackTarget, current: PlaybackPicture | null, next: PlaybackPicture | null,
-    position: number, diagnostic?: MotionSampleDiagnostic) {
+    position: number, diagnostic?: PlaybackPaintDiagnostic) {
     const held = widget.playback!;
     const previous = held.painted;
     const startPosition = this.playbackClock?.startPosition;
@@ -2325,6 +2328,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     let exact = 0;
     let keepGoing = false;
     const diagnostics: MotionDiagnostics | undefined = clock.diagnostics ? { skipped: {}, recorded: 0 } : undefined;
+    let contentChanges: DrawContentChange[] | undefined;
     const skip = (reason: MotionSkip, by = 1) => {
       if (diagnostics) diagnostics.skipped[reason] = (diagnostics.skipped[reason] ?? 0) + by;
     };
@@ -2347,9 +2351,11 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       const hour = Math.floor(pos);
       try {
         const { current, next: nextProven } = this.playbackBracket(widget, held.renderer, hour, (clock.lastHour ?? Infinity) + widget.binding.offset);
-        const diagnostic: MotionSampleDiagnostic | undefined = diagnostics ? {} : undefined;
+        const diagnostic: PlaybackPaintDiagnostic | undefined = diagnostics ? {} : undefined;
         const painted = this.drawPlaybackPicture(widget, target, current, nextProven, pos, diagnostic);
         const moving = typeof painted === 'object' && painted.kind === 'interpolated';
+        if (diagnostic?.content) (contentChanges ??= []).push({ placement: id, ...diagnostic.content,
+          interpolated: moving, at: performance.timeOrigin + this.time() });
         if (diagnostics) {
           if (current) diagnostics.proof = { widget: id, from: current.from, through: current.through, next: nextProven?.hour ?? null };
           if (diagnostic?.rowChange) {
@@ -2376,7 +2382,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     if (diagnostics) {
       diagnostics.recorded = exact;
       this.host.served?.({ seek: clock.seek, target: Math.floor(position), exact: false, changed, ms,
-        motionDiagnostics: diagnostics });
+        motionDiagnostics: diagnostics, ...(contentChanges ? { contentChanges } : {}) });
     }
     if (keepGoing && !resized) this.armPlayback();
   }
@@ -2389,6 +2395,12 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     }
     const worker = this.activeWorkerCanvas(id);
     return worker ? { canvas: worker.canvas, shared: undefined } : null;
+  }
+
+  private reportDirectContent(placement: number, seek: number, content: { version: string; hour: number }): void {
+    const at = performance.timeOrigin + this.time();
+    this.host.served?.({ seek, target: content.hour, exact: true, changed: 0, ms: 0, contentOnly: true,
+      contentChanges: [{ placement, ...content, interpolated: false, at }] });
   }
 
   private ownsPlayback(widget: Widget, seek: number, playing: boolean, canvas = this.playbackTarget(widget.id)?.canvas) {
@@ -2653,7 +2665,9 @@ export class Lane<B extends { readonly width: number; close(): void }> {
         const liveHour = Math.floor(live);
         const visible = liveHour === actual ? recorded : this.recordedPlayback(widget, liveHour, painted.playback);
         this.completePlaybackDraw(widget, request, painted.playback);
-        const drawn = this.drawPlaybackPicture(widget, target, visible, null, live);
+        const diagnostic: PlaybackPaintDiagnostic | undefined = this.playbackClock?.diagnostics ? {} : undefined;
+        const drawn = this.drawPlaybackPicture(widget, target, visible, null, live, diagnostic);
+        if (diagnostic?.content) this.reportDirectContent(wid, request.seek, diagnostic.content);
         if (drawn === 'release') {
           this.rememberPlayback(widget, undefined, request.seek, false);
           return;
@@ -2674,6 +2688,8 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       if (settlingPlayback && painted.repainted) {
         this.completePlaybackDraw(widget, request, current && request.speed === 0 ? painted.playback : undefined, accepted?.id);
       }
+      if (this.playbackClock?.diagnostics && painted.repainted && painted.surfaceContent !== undefined && !painted.waiting && painted.mode !== 'refused')
+        this.reportDirectContent(wid, request.seek, { version: painted.surfaceContent, hour: kept.lo });
       if (shared) shared.lane.dirtySlots.delete(wid);
       if (worker && !shared) this.dirtyWorkerCanvases.delete(wid);
       this.stagedViews.delete(wid);
@@ -2782,7 +2798,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     this.presented.delete(id);
   }
 
-  private showStaged(widget: number, id: number, { slot: { lane, slot, left, top }, pixels }: StagedPicture) {
+  private showStaged(widget: number, id: number, { slot: { lane, slot, left, top }, pixels, content }: StagedPicture) {
     if ((this.directPainted.get(widget) ?? 0) > id) return;
     if (lane !== this.sharedSurface || lane.slots.get(widget) !== slot || lane.dirtySlots.has(widget)) {
       this.markDirectDirty(widget);
@@ -2799,9 +2815,11 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       this.directPainted.set(widget, id);
     } catch {
       this.markDirectDirty(widget);
+      return;
     } finally {
       lane.ctx.restore();
     }
+    if (this.playbackClock?.diagnostics && content) this.reportDirectContent(widget, this.pageSeek, content);
   }
 
   private select(widget: Widget, target: number): Selected | null {
@@ -2980,6 +2998,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       return;
     }
     const inspect = new Map(request.inspect);
+    let contentChanges: DrawContentChange[] | undefined;
     const candidates = this.frameCandidates(request, began, inspect);
     const nextCandidate = (wid: number) => {
       const pause = request.speed === 0 && this.playbackPauses.has(wid);
@@ -3177,6 +3196,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
               ...(restorePlayback || pause ? { restorePlayback: true } : {}),
               ...(expired ? { deferPlaybackDraw: 'expired-refusal' } : {}),
               ...(playbackOwnsPixels ? { playbackOwnsPixels: true } : {}) }, widget.state, this.content);
+            const usedHandover = handoverMetadata !== undefined;
             handoverMetadata = undefined;
             if (expired && painted.playbackUnavailable) {
               if (painted.playback) {
@@ -3211,6 +3231,11 @@ export class Lane<B extends { readonly width: number; close(): void }> {
             if (painted.mode === undefined && refusals.length && refusals.every(refusal => refusal !== null)) { mode = 'refused'; reason = [...new Set(refusals)].join('; '); }
             else if (mode === 'picture' && refusals.some(refusal => refusal !== null))
               painted = { ...painted, fields: { ...painted.fields, ...Object.fromEntries(refusals.flatMap((refusal, at) => refusal === null ? [] : [[`refused:${widget.subs[at]}`, { content: refusal, value: refusal }]])) } };
+            if (this.playbackClock?.diagnostics && !staged && !usedHandover && (sharedArg || wc) && !playbackOwnsPixels &&
+              mode === 'picture' && painted.repainted && !painted.waiting && painted.surfaceContent !== undefined) {
+              (contentChanges ??= []).push({ placement: widget.id, version: painted.surfaceContent,
+                hour: activeSelected.window[0], interpolated: false, at: performance.timeOrigin + this.time() });
+            }
           } catch (error) {
             const message = 'drawing failed: ' + (error instanceof Error ? error.message : String(error));
             if (this.host.failWidget) {
@@ -3291,7 +3316,10 @@ export class Lane<B extends { readonly width: number; close(): void }> {
         if (staged && pixels) {
           let pictures = this.staged.get(widget.id);
           if (!pictures) this.staged.set(widget.id, pictures = new Map());
-          pictures.set(entry.id, { slot: staged, pixels, overwroteDirect: drewDirect, ...(painted.playback ? { playback: painted.playback } : {}) });
+          const content = this.playbackClock?.diagnostics && painted.surfaceContent !== undefined
+            ? { version: painted.surfaceContent, hour: activeSelected.window[0] } : undefined;
+          pictures.set(entry.id, { slot: staged, pixels, overwroteDirect: drewDirect, ...(painted.playback ? { playback: painted.playback } : {}),
+            ...(content ? { content } : {}) });
         } else if (drewDirect) this.directPainted.set(widget.id, entry.id);
         if (mode === 'picture') {
           painted.surfaces.forEach((surface, k) => {
@@ -3416,7 +3444,8 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     if (bytes) this.host.release(bytes);
     this.host.stretch?.(this.time() - began);
     const costs: [number, number][] | undefined = made.length ? made.map(({ widget }) => [widget.id, widget.cost]) : undefined;
-    this.host.served?.({ seek: request.seek, target: request.target, exact: request.exact, changed: entries.length, ms: this.time() - began, ...costs ? { costs } : {} });
+    this.host.served?.({ seek: request.seek, target: request.target, exact: request.exact, changed: entries.length, ms: this.time() - began,
+      ...costs ? { costs } : {}, ...contentChanges ? { contentChanges } : {} });
     if (request.speed > 0 && this.playbackClock?.diagnostics) {
       const skipped: MotionDiagnostics['skipped'] = {};
       for (const widget of this.widgets.values()) {

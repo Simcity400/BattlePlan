@@ -667,6 +667,11 @@ export class Pipeline {
       return;
     }
     if (message.type === 'served') {
+      if (perfLog && message.seek === this.page.seek) for (const change of message.contentChanges ?? []) {
+        const widget = this.page.widgets.get(change.placement);
+        if (widget) perfLog.visibleContent(this.generation, change.placement, change.version, change.hour - widget.offset, 'worker', change.interpolated, change.at);
+      }
+      if (message.contentOnly) return;
       if (message.costs) {
         for (const [id, cost] of message.costs) {
           const widget = this.widgets.get(id);
@@ -840,6 +845,14 @@ export class Pipeline {
   }
 
   view(id: number): WidgetView | null { return this.widgets.has(id) ? this.page.view(id) : null; }
+
+  recordAdoptedContent(id: number, hour: number, fields = false): void {
+    if (!perfLog) return;
+    const widget = this.page.widgets.get(id);
+    if (!widget) return;
+    const key = fields ? JSON.stringify(Object.entries(widget.content).filter(([part]) => part.startsWith('model:') || part.startsWith('texts:'))) : widget.content[0];
+    if (key !== undefined) perfLog.visibleContent(this.generation, id, key, hour - widget.offset, 'page');
+  }
 
   onInstall(id: number, listener: () => void) {
     const widget = this.widgets.get(id);

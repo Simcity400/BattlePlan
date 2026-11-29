@@ -711,6 +711,7 @@ class CountAcceptanceTests(unittest.TestCase):
                 (root / name).touch()
             for label, options, exit_code, roles in [
                 ("named", ["--profile", "weak"], 0, ["verdict", "score"]),
+                ("override", ["--profile", "weak", "--cpu-throttle", "6"], 0, ["verdict", "score"]),
                 ("explicit", ["--cores", "4", "--cpu-throttle", "4"], 0, ["verdict", "score"]),
                 ("diagnostic", ["--profile", "weak", "--diagnostic-playback"], 0, ["combined"]),
                 ("dirty-shutdown", ["--profile", "weak"], 1, ["verdict"]),
@@ -729,7 +730,7 @@ class CountAcceptanceTests(unittest.TestCase):
                         def close():
                             events.append(("close", pid))
                             return exit_code
-                        return SimpleNamespace(port=pid, desktop_name="test", info=SimpleNamespace(pid=pid),
+                        return SimpleNamespace(port=pid, job=pid, desktop_name="test", info=SimpleNamespace(pid=pid),
                                                running=lambda: False, usage=lambda: (0, 0), close=close)
 
                     def drive(script, _log, *args, seconds):
@@ -741,13 +742,16 @@ class CountAcceptanceTests(unittest.TestCase):
                     argv = ["run", "--app", str(root), "--game-dir", str(root), "--user-dir", str(root),
                             "--state", str(root / "state"), "--fixture", str(root), "--out", str(out),
                             "--tier", "quick", "--phases", "playback", "--stages", "copy,sweep", *options]
-                    with patch.object(suite, "launch", launch), patch.object(suite, "driver", drive), \
+                    with patch.object(suite, "launch", launch), patch.object(suite, "driver", drive), patch.object(suite, "sample_playback_cpu"), \
                          patch.object(suite, "machine_load", return_value={}), patch.object(suite, "system_affinity_mask", return_value=0xFFFF):
                         self.assertEqual(suite.main(argv), 0)
                     self.assertEqual([event[0] for event in events], ["launch", "drive", "close"] * len(roles))
                     flags = [event[1] for event in events if event[0] == "drive"]
                     self.assertEqual([f["--playback-pass"] for f in flags], roles)
-                    self.assertTrue(all(f["--phases"] == "playback" and f["--cpu-throttle"] == 4 for f in flags))
+                    rate = 6 if label == "override" else 4
+                    self.assertTrue(all(f["--phases"] == "playback" and f["--cpu-throttle"] == rate for f in flags))
+                    run_id = json.loads((out / "run.json").read_text())["runId"]
+                    self.assertTrue(all(f["--run-id"] == run_id and Path(f["--perf-work"]).name == run_id for f in flags))
                     if len(roles) == 2:
                         self.assertEqual([f["--playback-group"] for f in flags], ["quick", "quick"])
                         self.assertNotEqual(flags[0]["--session"], flags[1]["--session"])
@@ -826,6 +830,31 @@ class CountAcceptanceTests(unittest.TestCase):
                         self.assertEqual(len(rows), 1)
                         self.assertFalse(rows[0]["pass"])
                         self.assertIn("missing playback score pass", rows[0]["cells"][-1])
+
+    def test_report_rejects_a_verdict_file_left_by_an_earlier_run_in_the_same_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            run_id = "a" * 32
+            rows = []
+            for role in ("score", "verdict"):
+                slug = f"quick-playback-{role}"
+                rows.append({"name": slug.replace("-", " "), "phases": ["playback"], "playbackPass": role,
+                             "playbackGroup": "quick", "sweepExit": 0, "appExit": 0, "seconds": 1, "emptied": [], "kept": []})
+                row = {"page": "Heaviest", "speed": 1440, "scroll": 0, "session": slug, "playbackGroup": "quick",
+                       "playbackPass": role, "area": "playback" if role == "score" else "playback-verdict", "pass": True, "reasons": [],
+                       "runId": run_id if role == "score" else "b" * 32}
+                meta = {"session": slug, "pages": ["Heaviest"], "phases": ["playback"], "speeds": [1440], "seeks": [], "runId": row["runId"]}
+                (root / f"sweep-{slug}.json").write_text(json.dumps({"meta": meta, "results": [row], "console": []}), encoding="utf-8")
+            plan = {"groups": ["quick"], "pages": ["Heaviest"], "speeds": [1440]}
+            manifest = {"runId": run_id, "tier": "quick", "playbackPlan": plan, "playbackMode": "split", "requested": ["playback"], "sessions": rows}
+            (root / "run.json").write_text(json.dumps(manifest), encoding="utf-8")
+            code = suite.main(["run", "--app", str(root), "--game-dir", str(root), "--fixture", str(root),
+                               "--out", str(root), "--state", str(root / "state"), "--stages", "report"])
+            self.assertTrue((root / "e2e.md").exists(), (root / "report.log").read_text(encoding="utf-8"))
+            self.assertEqual(code, 1)
+            report = (root / "e2e.md").read_text(encoding="utf-8")
+            self.assertIn("missing playback verdict pass", report)
+            self.assertIn("Dashboard playback at 1,440 game hours per second", report)
 
     def test_selected_only_archive_and_atomic_replace(self):
         with tempfile.TemporaryDirectory() as folder:

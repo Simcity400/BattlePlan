@@ -899,6 +899,35 @@ window.hostDom = {
     return { left: box.left, top: box.top };
   },
 
+  async testAdoptedContent(pipe: number) {
+    const records: Parameters<PerfRecorder['visibleContent']>[] = [];
+    const original = perf.visibleContent;
+    perf.visibleContent = (...args) => {
+      if (args[1] === pipe && args[4] === 'page') records.push(args);
+      original.apply(perf, args);
+    };
+    const deliver = async (hour: number, value: bigint) => {
+      const id = pipeline.view(pipe)?.id;
+      clock.seek(hour);
+      seek = clock.getSnapshot().seekSequence;
+      sendHour(subsForPipe(pipe), hour, [value, 70n, 50n, 30n], true);
+      await until(() => pipeline.view(pipe)?.mode === 'picture' && pipeline.view(pipe)?.id !== id);
+    };
+    try {
+      measureWith(null);
+      await deliver(21, 95n);
+      const disabled = records.length;
+      measureWith(perf);
+      await deliver(22, 98n);
+      const enabled = records.some(record => record[3] === 22 && !!record[2]);
+      return { disabled, enabled };
+    } finally {
+      perf.visibleContent = original;
+      measureWith(perf);
+      await deliver(20, 90n);
+    }
+  },
+
   async testF1PinClearsOnCampaignSwitch() {
     const firstRow = container!.querySelector<HTMLTableRowElement>('[data-slot="primary"] table tbody tr')!;
     firstRow.focus();

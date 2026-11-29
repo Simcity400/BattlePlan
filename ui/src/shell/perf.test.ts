@@ -385,6 +385,27 @@ test('PerfRecorder schedules no animation frames or flush timers while paused an
   }
 });
 
+test('visible content records preserve commit timestamps and suppress a repeated version', async () => {
+  const env = installPerfEnv();
+  const recorder = new PerfRecorder();
+  try {
+    const lines = (recorder as unknown as { lines: string[] }).lines;
+    recorder.visibleContent(1, 2, 'first', 10, 'page', false, 100);
+    recorder.visibleContent(1, 2, 'first', 11, 'page', false, 110);
+    recorder.visibleContent(1, 2, 'next', 11, 'worker', true, 120);
+    assert.deepEqual(lines.map(line => JSON.parse(line)).filter(record => record.t === 'content-change'), [
+      { t: 'content-change', at: 100, placement: 2, generation: 1, hour: 10, route: 'page', interpolated: false, version: 'page:first' },
+      { t: 'content-change', at: 120, placement: 2, generation: 1, hour: 11, route: 'worker', interpolated: true, version: 'worker:next' },
+    ]);
+  } finally {
+    const finished = recorder.finish();
+    env.runFrame(999);
+    env.runAllTimeouts();
+    await finished.catch(() => {});
+    env.restore();
+  }
+});
+
 test('F6: Play after idle records the stall interval before the first animation callback without charging idle time', async () => {
   const env = installPerfEnv();
   let recorder: PerfRecorder | null = null;

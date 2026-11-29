@@ -10,6 +10,7 @@ import { sought, MAP_FRAME_MS, MAP_P99_MS, UNPRESENTED, asked, catalogueHour, cl
 import { BUDGET_MS, FRAME_BUDGET_MS, MAX_PLAYBACK_AGE_HOURS, SUSTAINED_DROPS, consoleFailures, failedReplies, firstContent, frameTimes, groupBy, item as summarizeItem, mapAcks, mapSeek, quantiles } from './verdicts.mjs';
 import { FAIL, PARTIAL, dashboardRows } from './playbackVerdicts.mjs';
 import { playbackPasses } from './playbackScore.mjs';
+import { HEAVIEST, VIEWS } from './allWidgets.mjs';
 import { perFrame } from './trace.mjs';
 
 const flag = name => { const at = process.argv.indexOf(name); return at < 0 ? null : process.argv[at + 1]; };
@@ -30,7 +31,8 @@ const sessionFiles = (names, pattern) => names.filter(name => {
 async function sweeps(folder) {
   const names = folder ? sessionFiles(await readdir(folder).catch(() => []), /^sweep-(.+)\.json$/) : [];
   if (!names.length) return null;
-  const parts = await Promise.all(names.map(name => readJSON(path.join(folder, name))));
+  const parts = (await Promise.all(names.map(name => readJSON(path.join(folder, name))))).filter(part => part && (!run.runId || part.meta.runId === run.runId));
+  if (!parts.length) return null;
   const meta = { ...parts[0].meta, catalogue: parts.find(part => part.meta.catalogue)?.meta.catalogue,
     seconds: parts.reduce((sum, part) => sum + (part.meta.seconds ?? 0), 0), sessions: parts.map(part => part.meta) };
   return { meta, results: parts.flatMap(part => part.results), console: parts.flatMap(part => part.console) };
@@ -344,19 +346,44 @@ if (sweep) {
   under('playback');
 
   const refresh = run.refreshHz ?? null;
-  const { scores, disturbed, missing } = playbackPasses(results);
+  const plan = run.playbackPlan;
+  const playbackPlan = plan?.groups.flatMap(group => (plan.pages ?? sweep?.meta.sessions?.find(s => s.playbackGroup === group)?.pages ?? []).map(requested => {
+    const view = Object.hasOwn(VIEWS, requested) ? VIEWS[requested] : null;
+    const page = view?.page ?? requested;
+    const plannedScrolls = sweep?.meta.sessions?.filter(s => s.playbackGroup === group).flatMap(s => s.playbackScrolls?.[page] ?? []);
+    return { group, page, speeds: requested === HEAVIEST ? [1440] : plan.speeds, plannedScrolls,
+      fixedScroll: view?.view === 'screen' || view?.view === 'tall' ? 0 : null };
+  }));
+  const { scores, disturbed, missing } = playbackPasses(results, { ...run, playbackPlan });
   if (scores.length || missing.length || (asked(run, 'playback') && run.playbackMode === 'split')) {
-    const ms = value => value?.toFixed(2) ?? '–';
-    const scoreRows = scores.map(row => ({ pass: row.pass, cells: [row.page, row.speed, row.scroll, ms(row.seconds), row.presentation?.count ?? '–',
-      ms(row.presentation?.p50), ms(row.presentation?.p95), ms(row.presentation?.p99), ms(row.rendererCpuMsPerSecond),
-      verdict(row.pass), why(row.reasons)] }));
-    const missingRows = missing.map(row => ({ pass: false, cells: [row.page, row.speed, row.scroll, '–', '–', '–', '–', '–', '–',
-      verdict(false), why([`missing playback ${row.required} pass`])] }));
-    section('Weak-profile playback score (60 native presentations per second, p95 at most 16.67 ms)',
-      ['Page', 'h/s', 'Scroll', 'Measured s', 'Presents', 'p50 ms', 'p95 ms', 'p99 ms', 'Renderer CPU ms/s', 'Result', 'Why'],
+    const ms = value => value?.toFixed(3) ?? '–';
+    const blank = ['–', '–', '–', '–', '–', '–'];
+    const scoreRows = scores.map(row => {
+      const issues = missing.filter(error => error.playbackGroup === row.playbackGroup && error.page === row.page && error.speed === row.speed && error.scroll === row.scroll);
+      const pass = row.pass && !issues.length;
+      const reasons = [...row.reasons, ...issues.map(issue => issue.reason ?? `missing playback ${issue.required} pass`)];
+      return { pass, cells: [row.page, row.speed, row.scroll, row.pictures ?? '–', ms(row.gameHours),
+        row.work?.map(thread => `${thread.role} ${ms(thread.msPerGameHour)} / ${ms(thread.msPerPicture)}`).join(', ') ?? '–',
+        row.presentation ? `${ms(row.presentation.p95)} ms, ${row.presentation.count} frames (${row.presentation.covers ? 'covered' : 'coverage missed'})` : '–',
+        row.association ? `${row.association.matched}/${row.association.records}` : '–',
+        row.outsideCpu == null ? '–' : `${ms(row.outsideCpu)}%${row.outsideCpu >= 50 ? ' (loaded)' : ''}`, verdict(pass), why(reasons)] };
+    });
+    const missingRows = missing.filter(row => !scores.some(score => score.playbackGroup === row.playbackGroup && score.page === row.page && score.speed === row.speed && score.scroll === row.scroll))
+      .map(row => ({ pass: false, cells: [row.page, row.speed, row.scroll, ...blank,
+      verdict(false), why([row.reason ?? `missing playback ${row.required} pass`])] }));
+    section('Weak-profile playback score (goal: to be set)',
+      ['Page', 'h/s', 'Scroll', 'Changed pictures', 'Game hours', 'Thread CPU ms per game hour / new picture', 'Delivery p95 and coverage', 'Changes matched within two frames', 'Outside Job CPU', 'Valid', 'Why'],
       [...scoreRows, ...missingRows, ...(!scoreRows.length && !missingRows.length ? [{ pass: false,
-        cells: ['–', '–', '–', '–', '–', '–', '–', '–', '–', verdict(false), 'no score pass was measured'] }] : [])],
-      'Both passes must pass. The score checks the page at its boundaries. It can miss loading or visibility changes that clear between snapshots. Picture contents are checked in the verdict pass.');
+        cells: ['–', '–', '–', ...blank, verdict(false), 'no score pass was measured'] }] : [])],
+      'CPU is measured with Windows thread clocks at the selected throttle, including synthetic worker slowdown. The hosted dashboard is assumed to be the only presenting output. Each content record is associated with the next native presentation.');
+    const contentRows = scores.flatMap(row => (row.content ?? []).map(placement => ({ pass: placement.recorded,
+      cells: [row.page, row.speed, row.scroll, placement.widget, placement.id, placement.surface,
+        placement.recorded ? placement.changes || 'no change' : 'not recorded'] })));
+    section('Changed content per dashboard placement', ['Page', 'h/s', 'Scroll', 'Widget', 'Placement', 'Surface', 'Changes'], contentRows);
+    const pixelRows = scores.flatMap(row => (row.pixelCheck ?? []).map(sample => ({ pass: true,
+      cells: [row.page, row.speed, row.scroll, sample.widget, sample.pixelsChanged ? 'changed' : 'held', sample.loggedChange == null ? 'not recorded' : sample.loggedChange ? 'changed' : 'held'] })));
+    if (pixelRows.length) section('Boundary pixel check', ['Page', 'h/s', 'Scroll', 'Widget', 'Pixels', 'Logged content'], pixelRows,
+      'The pixel check compares two samples of each stable widget crop outside the measured interval. Motion and fades can change those pixels independently of the recorded pictures.');
   }
   section(`Playback verdict pass (disturbed timings, frame time against ${FRAME_BUDGET_MS.toFixed(1)} ms; dropped: an interval over 1.5 refreshes of the ${refresh ?? '?'} Hz display, failing on ${SUSTAINED_DROPS} or more in a row)`,
     ['Page', 'h/s', 'Frames', 'Frame p50', 'Frame p95', 'Frame max', 'Interval p95', 'Dropped', 'Longest drop run', 'Result', 'Why'],
@@ -401,7 +428,7 @@ if (sweep) {
 
   const datedRuns = disturbed.filter(r => r.speed === 1440);
   let auditedPlacements = [];
-  if (datedRuns.length || sweep?.meta.sessions?.some(s => s.phases?.includes('playback') && s.playbackPass !== 'score' && s.speeds?.includes(1440))) {
+  if (datedRuns.length || playbackPlan?.some(row => row.speeds.includes(1440)) || (!plan && sweep?.meta.sessions?.some(s => s.phases?.includes('playback') && s.playbackPass !== 'score' && s.speeds?.includes(1440)))) {
     const result = datedPlaybackVerdict(datedRuns, records ?? [], { legacy });
     auditedPlacements = result.placements;
     await writeFile(path.join(files.out, 'dated-playback.json'), JSON.stringify({ timing: 'disturbed', ...result }, null, 2));
@@ -615,7 +642,7 @@ const lines = [
   machineLine(run),
   ...extraHeader.filter(line => !line.startsWith('> ')),
   ...(run.shell ? [`Measuring shell ${run.shell.folder} (${run.shell.revision?.slice(0, 10) ?? 'revision unknown'}) serving the production bundle ${run.shell.ui.folder}, built ${run.shell.ui.built}, ${run.shell.ui.files} files.`] : []),
-  `${failed} failing rows. ${run.playbackMode === 'split' ? 'The playback score includes the 60 fps gate.' : 'Timing budgets are informational.'}`, '',
+  `${failed} failing rows. Timing budgets are informational.`, '',
 ];
 for (const entry of judged) {
   lines.push(`## ${entry.title}`, '');

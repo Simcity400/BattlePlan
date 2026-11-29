@@ -2,6 +2,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { playbackPasses, scoreBoundaries, scoreTiming } from './playbackScore.mjs';
 
+test('split pairing rejects stale, duplicate, same-session and mismatched runs and requires every planned speed', () => {
+  const binding = { page: 'Heaviest', startHour: 100, placements: [['w', '1', 'table']], placementIds: [['w', 'table', 0]], fixture: 'sha256:example', branch: '0', viewport: [3840, 2160, 1], scroll: 0, speed: 24, motion: 'full' };
+  const score = { runId: 'run-b', playbackGroup: 'quick', area: 'playback', playbackPass: 'score', session: 'score', page: 'Heaviest', speed: 24, scroll: 0, binding };
+  const verdict = { ...score, area: 'playback-verdict', playbackPass: 'verdict', session: 'verdict' };
+  const run = { runId: 'run-b', fixture: { sha256: 'sha256:example' }, playbackPlan: [{ group: 'quick', page: 'Heaviest', speeds: [24, 1440], fixedScroll: 0 }] };
+  const failures = (rows, config = run) => playbackPasses(rows, config).missing.map(row => row.reason);
+  assert.match(failures([score, verdict]).join(), /missing playback score and verdict passes/);
+  const slow = { ...run, playbackPlan: [{ ...run.playbackPlan[0], speeds: [24] }] };
+  assert.deepEqual(failures([score, verdict], slow), []);
+  assert.deepEqual(failures([score, { ...verdict, binding: { ...binding, placements: [['w', '84', 'table']] } }], slow), []);
+  assert.match(failures([score, { ...verdict, session: 'score' }], slow).join(), /distinct sessions/);
+  assert.match(failures([score, score, verdict], slow).join(), /duplicate playback score/);
+  assert.match(failures([score, { ...verdict, runId: 'run-a' }], slow).join(), /missing playback verdict pass/);
+  for (const binding of [{ ...verdict.binding, startHour: 101 }, { ...verdict.binding, page: 'Overview' }])
+    assert.match(failures([score, { ...verdict, binding }], slow).join(), /different (startHour|page)/);
+});
+
 const widget = { id: 'w', title: 'Fuel', visible: true, outcome: 'content', placements: [{ id: '1', surface: 'table', visible: true }] };
 const snapshot = (widgets = [widget], placeholders = []) => ({ widgets, placeholders });
 
@@ -39,48 +56,39 @@ test('split playback selects only the score for timing and requires the matching
   assert.deepEqual(playbackPasses([combined]), { scores: [], disturbed: [combined], missing: [] });
 });
 
-test('score uses native presents and renderer CPU within the uninterrupted requested playing interval', () => {
-  const records = [{ t: 'tick', at: 100, hour: 0, playing: true, speed: 24 },
-    { t: 'tick', at: 1100, hour: 24, playing: true, speed: 24 }];
-  const events = [{ name: 'score-clock', ts: 0, pid: 1, tid: 2 },
-    { name: 'RunTask', ph: 'X', pid: 1, tid: 2, ts: 90_000, dur: 20_000, tts: 40_000, tdur: 10_000 },
-    { name: 'RunTask', ph: 'X', pid: 1, tid: 2, ts: 1_100_000, dur: 1000, tts: 50_000, tdur: 500 },
-    { name: 'RunTask', ph: 'X', pid: 1, tid: 3, ts: 200_000, dur: 10_000, tdur: 10_000 },
-    ...Array.from({ length: 61 }, (_, i) => ({ name: 'Display::FrameDisplayed', ts: 100_000 + Math.round(1e6 / 60 * i) }))];
-  const window = { anchor: 0, end: 1100, seconds: 1, speed: 24, playingAtEnd: true };
-  const result = scoreTiming(events, records, window);
-  assert.equal(result.from, 100);
-  assert.equal(result.to, 1100);
-  assert.equal(result.presentation.p95, 16.667);
-  assert.equal(result.presentation.count, 61);
-  assert.equal(result.rendererCpuMsPerSecond, 5);
-  assert.deepEqual(result.reasons, []);
-  assert.ok(scoreTiming(events, [records[0], { ...records[1], at: 400, playing: false }, records[1]], window).reasons.length);
-  assert.ok(scoreTiming(events, records, { ...window, end: 1000 }).reasons.length);
-  assert.match(scoreTiming(events.slice(0, 6), records, window).reasons.join(), /native presentations did not cover/);
-  assert.equal(scoreTiming([...events, { ...events[1], ts: 500_000, tts: 50_000, tdur: undefined }], records, window).rendererCpuMsPerSecond, 5);
-  assert.equal(scoreTiming(events.filter(event => event !== events[2]), records, window).rendererCpuMsPerSecond, null);
-  assert.match(scoreTiming(events, [...records, { t: 'lost', from: 500, to: 600, count: 1, source: 'map:1' }], window).reasons.join(), /lost 1 score records \(map:1\)/);
-  const freeze = events.filter(e => e.name !== 'Display::FrameDisplayed' || e.ts <= 266_667 || e.ts >= 933_333);
-  const frozen = scoreTiming(freeze, records, window);
-  assert.equal(frozen.presentation.p95, 16.667);
-  assert.match(frozen.reasons.join(), /below 60 fps/);
-  const fastBursts = Array.from({ length: 121 }, (_, i) => ({ name: 'Display::FrameDisplayed', ts: 100_000 + Math.round(1e6 / 120 * i) }))
-    .filter(e => e.ts <= 400_000 || e.ts >= 800_000);
-  const gap = scoreTiming([...events.slice(0, 4), ...fastBursts], records, window);
-  assert.equal(gap.presentation.count, 74);
-  assert.equal(gap.presentation.p95, 8.334);
-  assert.match(gap.reasons.join(), /native presentations did not cover/);
+const observation = (at, hour, extra = {}) => ({ t: 'tick', at, hour, playing: true, seek: 1, speed: 24, ...extra });
+const ticks = [observation(100, 0), observation(350, 6), observation(600, 12), observation(850, 18), observation(1100, 24)];
+const window = { anchor: 0, end: 1100, seconds: 1, speed: 24, lastHour: 100, playingAtEnd: true };
+const events = [{ name: 'score-clock', ts: 0, pid: 1, tid: 2 }, { name: 'score-draw-0', ts: 0, pid: 1, tid: 3 },
+  ...Array.from({ length: 61 }, (_, i) => ({ name: 'Display::FrameDisplayed', ts: 100_000 + Math.round(1e6 / 60 * i) }))];
+const opts = { traceLost: false, lanes: 1, throttle: 4, placements: [['w', '1', 'table'], ['w2', '2', 'bars']],
+  samples: [{ at: 100, capacity: 100, idle: 50, job: 10, threads: { '1:2': 5000, '1:3': 0 } },
+    { at: 1100, capacity: 200, idle: 90, job: 50, threads: { '1:2': 245000, '1:3': 960000 } }] };
+const change = (at, placement, version) => ({ t: 'content-change', at, placement, version });
+const content = [change(1, 1, 'initial'), change(1, 2, 'initial'), change(201, 1, 'superseded'), change(202, 1, 'new')];
 
-  const tail = Array.from({ length: 24 }, (_, i) => ({ name: 'Display::FrameDisplayed', ts: 1_100_000 + Math.round(1e6 / 60 * (i + 1)) }));
-  const extended = scoreTiming([...events, ...tail, { ...events[2], ts: 1_500_000, tts: 54_000 }],
-    [...records, { ...records[1], at: 1500, hour: 34 }, { ...records[1], at: 1510, hour: 190, playing: false }],
-    { ...window, end: 1500 });
-  assert.deepEqual([extended.from, extended.to, extended.seconds, extended.presentation.count], [100, 1500, 1.4, 85]);
-  assert.deepEqual(extended.reasons, []);
-  const stalled = scoreTiming([...events, ...tail, { ...events[2], ts: 1_500_000, tts: 54_000 }], records, { ...window, end: 1500 });
-  assert.deepEqual(stalled.reasons, ['the playback clock did not reach the trailing score boundary']);
-  const delayed = [records[0], { ...records[1], at: 1499, composedAt: 1100 }];
-  assert.deepEqual(scoreTiming([...events, ...tail, { ...events[2], ts: 1_500_000, tts: 54_000 }], delayed, { ...window, end: 1500 }).reasons,
-    stalled.reasons);
+test('scores the version reaching the display and normalizes measured Windows threads by work', () => {
+  const result = scoreTiming(events, [...ticks, ...content], window, opts);
+  assert.deepEqual(result.reasons, []);
+  assert.equal(result.gameHours, 24);
+  assert.deepEqual(result.content.map(p => p.changes), [1, 0]);
+  assert.deepEqual(result.association, { matched: 2, records: 2 });
+  assert.deepEqual(result.work.map(t => [t.msPerGameHour, t.msPerPicture]), [[1, 24], [4, 96]]);
+  assert.equal(result.outsideCpu, 20);
+  const gaps = scoreTiming(events.filter(e => e.ts < 400_000 || e.ts >= 800_000), [...ticks, ...content], window, opts);
+  assert.equal(gaps.presentation.covers, false);
+  assert.deepEqual(gaps.reasons, []);
+});
+
+test('rejects mid-window stalls, early pauses, branch end and trace loss', () => {
+  const examine = (records, overrides = {}, options = opts) => scoreTiming(events, [...records, ...content], { ...window, ...overrides }, options).reasons.join();
+  assert.match(examine([ticks[0], ticks[1], { ...ticks[2], hour: 6 }, ticks[3], ticks[4]]), /stalled/);
+  const frozen = [ticks[0], ticks[1], { ...ticks[2], composedAt: ticks[1].at, hour: ticks[1].hour }, ticks[3], ticks[4]];
+  assert.match(examine(frozen), /stalled/);
+  assert.match(examine([ticks[0], ticks[4]]), /stalled/);
+  assert.match(examine(ticks.slice(0, -1), { playingAtEnd: false }), /uninterrupted/);
+  assert.match(examine([...ticks, observation(530, 10, { playing: false })]), /uninterrupted/);
+  assert.match(examine(ticks, { lastHour: 24 }), /end of the branch/);
+  assert.match(examine(ticks, {}, { ...opts, traceLost: true }), /trace lost/);
+  assert.match(examine([...ticks, { t: 'lost', from: 500, to: 600, count: 1, source: 'map:1' }]), /lost 1 playback records/);
 });

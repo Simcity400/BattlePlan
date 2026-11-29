@@ -68,14 +68,14 @@ test('history labels whole-session playback separately from the native score win
   const records = sessions.flatMap(({ name }, i) =>
     [1, 2, 3].map(main => ({ session: name.replaceAll(' ', '-'), t: 'frame', playing: true, main: main * (i + 1), dt: 20 })));
   const score = { area: 'playback', playbackPass: 'score', session: 'quick-playback-score',
-    seconds: 1.4, presentation: { p95: 16.667 }, rendererCpuMsPerSecond: 120 };
+    seconds: 1.4, presentation: { p95: 16.667 }, work: [{ role: 'renderer main', msPerGameHour: 0.1 }] };
   const history = trend({ ...run, playbackMode: 'split', sessions: sessions.slice(0, 2) }, [score], records, []);
   assert.deepEqual(history.sessions.map(s => s.playbackMethod), ['score', 'verdict']);
   assert.deepEqual(history.sessions.map(s => s.wholeSessionPlayback.frameMs.p50), [2, 4]);
   assert.equal(history.sessions.some(s => Object.hasOwn(s, 'playingFrameMs') || Object.hasOwn(s, 'playingIntervalMs')), false);
-  const { playbackPass, presentation, rendererCpuMsPerSecond, seconds } = history.interactions[0];
-  assert.deepEqual({ playbackPass, presentation, rendererCpuMsPerSecond, seconds },
-    { playbackPass: 'score', presentation: { p95: 16.667 }, rendererCpuMsPerSecond: 120, seconds: 1.4 });
+  const { playbackPass, presentation, work, seconds } = history.interactions[0];
+  assert.deepEqual({ playbackPass, presentation, work, seconds },
+    { playbackPass: 'score', presentation: { p95: 16.667 }, work: [{ role: 'renderer main', msPerGameHour: 0.1 }], seconds: 1.4 });
   assert.equal(trend({ ...run, sessions: sessions.slice(2) }, [], records, []).sessions[0].playbackMethod, 'combined');
 });
 test('trace processor time uses the renderer thread clock and stays missing when its coverage is incomplete', () => {

@@ -25,13 +25,14 @@ test('recorded replies stop inspecting existing and newly attached workers durin
   });
   t.after(async () => { await recorder.finish(); await rm(folder, { recursive: true }); });
   const attach = (sessionId, waitingForDebugger) => listeners.get('Target.attachedToTarget')({
-    sessionId, targetInfo: { type: 'worker' }, waitingForDebugger,
+    sessionId, targetInfo: { type: 'worker', url: `https://example.test/assets/lane.worker-${sessionId}.js` }, waitingForDebugger,
   });
   const sent = (session, expression) => calls.some(call => call.session === session && call.params?.expression?.endsWith(expression));
   attach('old', true);
   await recorder.pause();
   assert.ok(sent('old', '__battleplanReplyCapture(true)'));
   assert.ok(sent('old', '__battleplanReplyCapture(false)'));
+  assert.deepEqual([...recorder.workerUrls], [['old', 'https://example.test/assets/lane.worker-old.js']]);
   assert.equal(calls.filter(call => call.method === 'Target.setAutoAttach').at(-1).params.waitForDebuggerOnStart, false);
   const start = calls.length;
   attach('new', false);
@@ -39,4 +40,6 @@ test('recorded replies stop inspecting existing and newly attached workers durin
   await recorder.resume();
   assert.ok(sent('new', '__battleplanReplyCapture(true)'));
   assert.equal(calls.filter(call => call.method === 'Target.setAutoAttach').at(-1).params.waitForDebuggerOnStart, true);
+  listeners.get('Target.detachedFromTarget')({ sessionId: 'old' });
+  assert.deepEqual([...recorder.workerUrls.keys()], ['new']);
 });

@@ -13,6 +13,9 @@ test('shared family host handles F1 campaign switch pin clear, F2 leave-then-dea
       await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
       const mounted = await act<{ pipeId: number }>('mountPrimary()');
       assert.ok(mounted.pipeId > 0);
+      await t.test('page adoption records a visible picture only with perf logging', async () => {
+        assert.deepEqual(await act(`testAdoptedContent(${mounted.pipeId})`), { disabled: 0, enabled: true });
+      });
 
       await t.test('identity demands reach a new reporter only for the current owner and binding', async () => {
         assert.deepEqual(await act('testIdentityDemandBinding()'), {
