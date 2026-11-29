@@ -515,15 +515,15 @@ function fixture(budget: number, table: boolean, chart = timeChartLane) {
     } satisfies FamilyMeterBinding);
     lane.bind(1, { generation: 2, owner: 'meters', offset: 0, pin: null, surfaces: [{ width: 480, height: 240, dpr: 1 }] });
   };
-  const bindLine = (kind: string, generation: number) => {
-    lane.bind(1, { generation, owner: 'track', offset: 0, pin: null, surfaces: [{ width: 480, height: 240, dpr: 2 }] }, {
+  const bindLine = (kind: string, generation: number, dpr = 2) => {
+    lane.bind(1, { generation, owner: 'track', offset: 0, pin: null, surfaces: [{ width: 480, height: 240, dpr }] }, {
       family: 'time-chart', kind, view: 'main', options: {}, sources: { s: 1 }, extent: [0, 30_000],
       scrollTop: 0, width: 480, height: 240, theme: TEST_THEME, revisions: { options: 1, sources: 1 },
     } satisfies TimeChartBinding);
   };
-  const mountLine = (kind: string) => {
+  const mountLine = (kind: string, dpr = 2) => {
     lane.mount(1, [1], 'time-chart', {});
-    bindLine(kind, 2);
+    bindLine(kind, 2, dpr);
   };
   const record = (hour: number, value?: Sample, seek = 1) => lane.receive('panels', datedPanel(1, hour, value, seek, 9));
   let serial = 0;
@@ -4049,29 +4049,52 @@ describe('bounded line playback', () => {
     assert.ok(layout(next).rawAxisTicks.some(tick => tick.hour === tomorrow));
   });
 
-  it('reuses the worker’s recorded layout and visible lines after a late successor and art settle', async () => {
+  for (const [label, dpr, compatible] of [
+    ['below the pixel threshold', 1, true],
+    ['across a series change', 2, false],
+    ['with a moving interval', 2, true],
+  ] as const) it(`reuses the worker’s recorded layout and visible lines ${label}`, async () => {
     const hour = 20_000;
     const outside = hour - 1_000;
     let reads = 0;
     let vertices = 0;
     let layouts = 0;
     let artPaints = 0;
-    const raw = new Proxy(Array.from({ length: hour + 2 }, (_, i) => ({
+    let runReads = 0;
+    let transformed = 0;
+    let spanReads = 0;
+    let paints = 0;
+    const runs = Array.from({ length: hour + 2 }, (_, i) => ({
       firstHour: i, lastHour: i, value: 30 + i % 20,
-    })), {
+    }));
+    const raw = new Proxy(runs, {
       get(target, key, receiver) {
-        if (typeof key === 'string' && /^\d+$/.test(key) && Number(key) < outside) reads++;
+        if (typeof key === 'string' && /^\d+$/.test(key)) {
+          runReads++;
+          if (Number(key) < outside) reads++;
+        }
         return Reflect.get(target, key, receiver);
       },
     });
-    const kind = 'worker-bounded-line-hour-cache';
+    const missingSpans = new Proxy(Array.from({ length: 1_999 }, (_, i) => ({
+      firstHour: i * 10, lastHour: i * 10 + 3, reason: 'Not recorded',
+    })), {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) spanReads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const kind = `worker-bounded-line-hour-cache-${dpr}`;
     const flag = { art: readyArt('art://recorded-line-cache', { frame: defaultArtFrame(20, 13) }) };
     registerFamilyProjection({
       kind, family: 'time-chart', playback: () => true,
       project(view) {
         const panel = view.panel<{ readonly value: number }>('s');
-        const line = motionLine(raw, view.hour + 1);
-        return motionChart(view.hour, [{ ...line, headValue: panel?.value, endLabel: { ...line.endLabel!, flag } }], 720);
+        const line = motionLine(runs, view.hour + 1);
+        const bounded = { ...line.bounded!, runs: createBoundedSlice(raw, view.hour + 1) };
+        const rendered = { ...line, bounded, missingSpans, headValue: panel?.value, endLabel: { ...line.endLabel!, flag } };
+        if (!compatible && view.hour > hour) rendered.color = '#66aa33';
+        return motionChart(view.hour, [rendered], 720);
       },
     }, 'main');
     const chart: typeof timeChartLane = {
@@ -4079,43 +4102,92 @@ describe('bounded line playback', () => {
       layout(...args) {
         const made = timeChartLane.layout(...args);
         const base = made.base;
-        if (!base || made.model.hour !== hour) return made;
+        if (!base || made.model.hour < hour) return made;
         layouts++;
+        assert.equal(base.plotWidth * dpr < 720, dpr === 1);
         return { ...made, base: { ...base, toX(at: number) {
+          transformed++;
           if (at < outside) vertices++;
           return base.toX(at);
         } } };
       },
       paint(ctx, frame) {
+        paints++;
         if (frame.art.resolve(flag.art).status === 'ready') artPaints++;
         return timeChartLane.paint(ctx, frame);
       },
     };
     await withLane(async f => {
-      f.mountLine(kind);
-      f.record(hour - 1, { value: raw[hour - 1]!.value });
+      f.mountLine(kind, dpr);
+      f.record(hour - 1, { value: runs[hour - 1]!.value });
       f.clock(hour - 1, 1, 1, true);
       await f.request(hour - 1, 1, 1, false, true);
       f.tick(0);
       await f.drain();
       reads = 0;
-      f.record(hour, { value: raw[hour]!.value });
+      f.record(hour, { value: runs[hour]!.value });
+      paints = spanReads = 0;
       f.tick(1000);
       await f.drain();
       const scans = () => ({ layouts, reads, vertices });
       const recorded = { layouts: 1, reads: outside, vertices: outside };
       assert.deepEqual(scans(), recorded, 'exact recorded hour');
+      const heldCounts = () => ({ paints, layouts, runReads, transformed, spanReads });
+      const recordCounts = heldCounts();
+      assert.equal(paints, 1, 'one paint at the recorded hour');
 
-      f.record(hour + 1, { value: raw[hour + 1]!.value });
+      if (dpr === 1 || !compatible) {
+        for (const elapsed of [100, 100, 100]) {
+          f.tick(elapsed);
+          await f.drain();
+          assert.deepEqual(heldCounts(), recordCounts, 'held frames without a successor');
+        }
+        f.record(hour + 1, { value: runs[hour + 1]!.value });
+        for (const elapsed of [100, 100, 100]) {
+          f.tick(elapsed);
+          await f.drain();
+          assert.deepEqual(heldCounts(), recordCounts, 'held frames after the successor arrives');
+        }
+        assert.ok(spanReads > 0 && spanReads < 100, `exact paint read ${spanReads} of ${missingSpans.length} missing spans`);
+        f.tick(400);
+        await f.drain();
+        assert.equal(paints - recordCounts.paints, 1, 'one paint at the next hour');
+        assert.deepEqual(scans(), { layouts: 2, reads: 2 * outside, vertices: 2 * outside }, 'next recorded hour');
+        const nextSpans = spanReads - recordCounts.spanReads;
+        assert.equal(runReads - recordCounts.runReads, 20_004, 'next recorded hour reads');
+        assert.equal(transformed - recordCounts.transformed, 20_179, 'next recorded hour transforms');
+        assert.ok(nextSpans > 0 && nextSpans < 100, `next paint read ${nextSpans} of ${missingSpans.length} missing spans`);
+
+        const nextCounts = heldCounts();
+        const nextScans = scans();
+        f.finishArtwork();
+        await f.drain();
+        f.tick(100);
+        await f.drain();
+        assert.ok(artPaints > 0);
+        assert.equal(paints - nextCounts.paints, 1, 'artwork repaints the held reading');
+        assert.deepEqual(scans(), nextScans, 'artwork uses visible geometry');
+        assert.equal(runReads, nextCounts.runReads, 'artwork reads no runs');
+        const artSpans = spanReads - nextCounts.spanReads;
+        assert.ok(artSpans > 0 && artSpans < 100, `artwork repaint read ${artSpans} of ${missingSpans.length} missing spans`);
+        return;
+      }
+
+      assert.ok(spanReads > 0 && spanReads < 100, `exact paint read ${spanReads} of ${missingSpans.length} missing spans`);
+
+      f.record(hour + 1, { value: runs[hour + 1]!.value });
       f.tick(100);
       assert.deepEqual(scans(), recorded, 'pending successor');
+      assert.deepEqual(heldCounts(), recordCounts, 'pending successor keeps the recorded pixels');
       await f.drain();
+      const preparedSpans = spanReads;
       f.tick(100);
       assert.equal(f.served.at(-1)?.changed, 1, 'the prepared successor draws a fractional picture');
       assert.deepEqual(scans(), recorded, 'first fractional paint');
+      assert.ok(spanReads > preparedSpans && spanReads - preparedSpans < 100, 'fractional paint finds visible missing spans by index');
       await f.drain();
 
-      f.record(hour + 1, { value: raw[hour + 1]!.value, key: 'revised successor' });
+      f.record(hour + 1, { value: runs[hour + 1]!.value, key: 'revised successor' });
       f.tick(100);
       await f.drain();
       f.tick(0);

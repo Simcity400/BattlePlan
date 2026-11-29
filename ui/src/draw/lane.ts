@@ -192,7 +192,7 @@ export interface PlaybackPicture {
 }
 
 type HitTest = (point: readonly [number, number]) => string | null;
-type PlaybackDraw = { kind: 'exact' | 'interpolated'; hit: HitTest; from: number; until: number; repaintUntil?: number };
+type PlaybackDraw = { kind: 'exact' | 'interpolated'; hit: HitTest; from: number; until: number; repaintUntil?: number; repainted?: false };
 type PlaybackTarget = { canvas: OffscreenCanvas; shared: PaintInput['sharedSurface'] };
 
 export type PlaybackPaint = (
@@ -204,12 +204,14 @@ export type PlaybackPaint = (
   diagnostic?: MotionSampleDiagnostic,
   now?: number,
   speed?: number,
+  dirty?: boolean,
 ) => PlaybackDraw | 'empty' | 'release';
 
 export interface PlaybackRenderer {
   readonly sampleEveryHour?: true;
   sameHit?(installed: string | null, painted: string | null): boolean;
   prepare?(current: PlaybackPicture, next: PlaybackPicture): void;
+  clear?(): void;
   paint: PlaybackPaint;
   unavailableFrom(picture: PlaybackPicture): number | undefined;
 }
@@ -2278,10 +2280,14 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     const held = widget.playback!;
     if (current && next) held.renderer.prepare?.(current, next);
     const drawn = current && current.pictures.every(picture => stopOf(picture) === null)
-      ? held.renderer.paint(current, next, position, target.shared, widget.inspect, diagnostic, this.time(), this.playbackClock?.speed)
+      ? held.renderer.paint(current, next, position, target.shared, widget.inspect, diagnostic, this.time(), this.playbackClock?.speed,
+        this.isDirectSlotDirty(widget.id))
       : 'empty';
     held.painted = typeof drawn === 'object' && current ? { draw: drawn, pictures: current.pictures } : undefined;
-    if (drawn === 'empty') this.clearDirectSlot(target.shared?.lane ?? null, target.shared?.slot, target.shared ? undefined : this.activeWorkerCanvas(widget.id));
+    if (drawn === 'empty') {
+      held.renderer.clear?.();
+      this.clearDirectSlot(target.shared?.lane ?? null, target.shared?.slot, target.shared ? undefined : this.activeWorkerCanvas(widget.id));
+    }
     if (drawn !== 'release') {
       target.shared?.lane.dirtySlots.delete(widget.id);
       this.dirtyWorkerCanvases.delete(widget.id);
@@ -2350,7 +2356,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
           continue;
         }
         if (moving) changed++;
-        else exact++;
+        else if (typeof painted !== 'object' || painted.repainted !== false) exact++;
         if (position < (clock.lastHour ?? Infinity) || (typeof painted === 'object' && (painted.repaintUntil ?? -Infinity) > began)) keepGoing = true;
       } catch (error) {
         const reason = 'drawing failed: ' + (error instanceof Error ? error.message : String(error));
@@ -2616,6 +2622,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       lo: selected.window[0], bindingSnapshot: widget.binding, inspect: widget.inspect,
     } : accepted;
     if (!kept) {
+      widget.playback?.renderer.clear?.();
       this.clearDirectSlot(shared?.lane ?? null, shared?.slot, shared ? undefined : worker);
       return;
     }

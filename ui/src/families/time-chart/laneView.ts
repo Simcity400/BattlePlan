@@ -227,7 +227,7 @@ export const timeChartLane: LaneFamily<TimeChartBinding, TimeChartModel, ChartLa
     const dpr = frame.surface.dpr > 0 ? frame.surface.dpr : 1;
     const playing = frame.exactPlayback && frame.speed > 0;
     const recordedGeometry = !frame.moving && playing && base
-      ? recordedLineGeometry(model, base, dpr)
+      ? recordedLineGeometry(model, base)
       : undefined;
     drawTimeChart(ctx, model, shown, frame.theme, frame.inspect, dpr, frame.layout.legend, frame.art,
       { cacheBackdrop: !playing, playback: frame.moving, recordedGeometry });

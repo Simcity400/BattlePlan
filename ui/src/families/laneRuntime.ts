@@ -210,6 +210,7 @@ interface Held<TBinding extends LaneBinding, TModel, TLayout> {
   demandFields: Record<string, Field>;
   layout: TLayout | null;
   readonly recordedLayouts: RecordedLayout<TBinding, TModel, TLayout>[];
+  recordedPaint: readonly unknown[];
   playbackReading: {
     drawn: LaneDrawn<TBinding, TModel, TLayout>;
     before: LaneDrawn<TBinding, TModel, TLayout> | null;
@@ -616,7 +617,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       kind: '', viewName: undefined, owner: undefined, inputs: undefined,
       parts: [], validFrom: Infinity, validUntil: -Infinity, drawFrom: Infinity, drawUntil: -Infinity, drawn: null, before: null, painting: null, changedAt: -Infinity, continuity: 0,
       demandFields: {},
-      layout: null, recordedLayouts: [], playbackReading: null, layoutKey: [], expiry: Infinity,
+      layout: null, recordedLayouts: [], recordedPaint: [], playbackReading: null, layoutKey: [], expiry: Infinity,
       windowKey: '', phases: { serves: 0, projMs: 0, layoutMs: 0, paintMs: 0, fieldsMs: 0, auditMs: 0 }, phasesField: null,
       drawKey: [], content: '', hit: () => null, motion: false, artShown: null, artSeen: null, artUrls: null, artUrlsKey: '', speed: 0, motionOverride: false,
       structureKey: [], structureFields: {},
@@ -942,7 +943,15 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       const drawChanged = !sameKey(keep.drawKey, drawKey);
       const shouldPaint = settlePlayback || slotDirty || keep.motion || effectiveNow >= keep.expiry || speedRedraw || drawChanged;
       const tablePlayback = animation !== undefined && family.family === 'table';
-      const drawCanvas = (shown = frame, sharedTarget = shared) => {
+      const recordedPaintKey = (ctx: OffscreenCanvasRenderingContext2D, shown: typeof frame) =>
+        [ctx, shown.layout, shown.inspect, keep.artRevision, shown.surface.dpr];
+      const paintScene = (ctx: OffscreenCanvasRenderingContext2D, shown: typeof frame, recorded: boolean) => {
+        keep.recordedPaint = [];
+        const result = family.paint(ctx, shown);
+        if (retainRecorded && recorded && shown.speed > 0) keep.recordedPaint = recordedPaintKey(ctx, shown);
+        return result;
+      };
+      const drawCanvas = (shown = frame, sharedTarget = shared, recorded = true) => {
         if (sharedTarget) {
           const { lane: sharedLane, slot } = sharedTarget;
           const sctx = sharedLane.ctx;
@@ -1011,7 +1020,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             sctx.beginPath();
             sctx.rect(0, 0, paintW, paintH);
             sctx.clip();
-            const result = family.paint(sctx, shown);
+            const result = paintScene(sctx, shown, recorded);
             keep.sharedPainted = true;
             return result;
           } finally {
@@ -1031,7 +1040,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             keep.ctx.fillStyle = theme.surface;
             keep.ctx.fillRect(0, 0, surface.width, surface.height);
           }
-          return family.paint(keep.ctx, shown);
+          return paintScene(keep.ctx, shown, recorded);
         } finally {
           keep.ctx.restore();
         }
@@ -1190,7 +1199,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             }
           });
         });
-        const paint: PlaybackPaint = (current, next, position, target, inspect, diagnostic, now = effectiveNow, speed = effectiveSpeed) => {
+        const paint: PlaybackPaint = (current, next, position, target, inspect, diagnostic, now = effectiveNow, speed = effectiveSpeed, dirty = false) => {
           const exact = modelAt(current);
           if (invalidPlayback.has(binding)) return 'release';
           if (!exact) {
@@ -1223,19 +1232,23 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             diagnostic.reason = position <= begin ? 'recordedHour' : !to ? 'modelValidity' : moving === null ? 'incompatible' : 'unchanged';
           }
           const shown = moving || recorded;
-          const painted = drawCanvas(shown, target);
+          const repaint = !retainRecorded || moving !== null || dirty
+            || !sameKey(keep.recordedPaint, recordedPaintKey(target?.lane.ctx ?? keep.ctx, shown));
+          const painted = repaint ? drawCanvas(shown, target, moving === null) : undefined;
           if (layoutTracksPlayback && (current.proven || !prior || sameReading)) {
             const through = proven ? Math.min(current.through, exact.until - 1) : sameReading && !unavailable ? prior.through : -Infinity;
             keep.playbackReading = { drawn: { binding, model: exact.model, layout: recordedLayout, hour: begin }, before, changedAt, through };
           }
           const repaintUntil = layoutTracksPlayback && typeof painted === 'object' && typeof painted.next === 'number' ? painted.next : undefined;
           return { kind: moving ? 'interpolated' : 'exact', hit: point => family.hit(shown, point), from: exact.from, until: exact.until,
+            ...(!repaint ? { repainted: false } as const : {}),
             ...(repaintUntil !== undefined ? { repaintUntil } : {}) };
         };
         playback = {
           ...(sampleEveryHour ? { sampleEveryHour: true as const } : {}),
           ...(animation.sameHit ? { sameHit: animation.sameHit } : {}),
           ...(prepare ? { prepare } : {}),
+          ...(retainRecorded ? { clear: () => { keep.recordedPaint = []; } } : {}),
           paint,
           unavailableFrom(picture) {
             const visual = modelAt(picture);

@@ -543,11 +543,11 @@ function drawLineMissing(
   spans: TimeChartSeriesModel['missingSpans'],
 ): void {
   if (!spans) return;
-  const first = layout.recordedHour === undefined ? 0 : firstIndex(spans.length, i => spans[i]!.lastHour <= layout.xDomain[0]);
+  const first = firstIndex(spans.length, i => spans[i]!.lastHour <= layout.xDomain[0]);
   const end = Math.min(layout.xDomain[1], hour);
   for (let i = first; i < spans.length; i++) {
     const span = spans[i]!;
-    if (layout.recordedHour !== undefined && span.firstHour >= end) break;
+    if (span.firstHour >= end) break;
     const start = Math.max(layout.xDomain[0], span.firstHour);
     const stop = Math.min(end, span.lastHour);
     if (stop <= start) continue;
@@ -1216,16 +1216,7 @@ function drawTimeChartBackdrop(
           if (signed) strokeSegment(tokens.shortage, { x0: layout.left, x1: layout.left + layout.plotWidth + 1, y0: clipZeroY, y1: layout.baseY + 4 });
         }
 
-        if (s.missingSpans && s.missingSpans.length > 0) {
-          for (const span of s.missingSpans) {
-            const sa = Math.max(layout.xDomain[0], span.firstHour);
-            const sb = Math.min(layout.xDomain[1], model.hour, span.lastHour);
-            if (sb <= sa) continue;
-            const sx0 = layout.toX(sa);
-            const sw = Math.max(2, layout.toX(sb) - sx0);
-            drawSeriesMissingStrip(ctx, sx0, layout.baseY - 6, sw, s.color, theme, 5);
-          }
-        }
+        drawLineMissing(ctx, layout, model.hour, s.color, theme, s.missingSpans);
         ctx.restore();
 
         if (end && s.endLabel) {

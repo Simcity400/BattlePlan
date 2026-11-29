@@ -155,12 +155,11 @@ export interface RecordedLineGeometry {
 
 const recordedGeometry = new WeakMap<TimeChartLayout, RecordedLineGeometry>();
 
-export function recordedLineGeometry(model: TimeChartModel, layout: TimeChartLayout, dpr: number): RecordedLineGeometry | undefined {
-  const span = layout.xDomain[1] - layout.xDomain[0];
-  if (span > layout.plotWidth * dpr || model.mode !== 'lines' || !model.series.some(series => series.bounded)
-    || model.series.some(series => series.area || series.points?.length)) return undefined;
+export function recordedLineGeometry(model: TimeChartModel, layout: TimeChartLayout): RecordedLineGeometry | undefined {
+  if (model.mode !== 'lines' || !model.series.some(series => series.bounded)) return undefined;
   let geometry = recordedGeometry.get(layout);
   if (!geometry) {
+    const span = layout.xDomain[1] - layout.xDomain[0];
     const width = model.series.reduce((widest, series) => Math.max(widest, series.width ?? 1.75), 1.75);
     const padding = (width / 2 + 2) * (span + 1) / layout.plotWidth;
     geometry = { from: layout.xDomain[0] - padding, to: layout.xDomain[1] + 1 + padding, lines: new Map() };
@@ -227,7 +226,7 @@ export function prepareLinePlayback(
   const nextStop = Math.max(nextStart + 1, nextEnd);
   const span = Math.max(layout.xDomain[1] - layout.xDomain[0], nextStop - nextStart);
   if (span > layout.plotWidth * dpr) return null;
-  const geometry = recordedLineGeometry(first, layout, dpr);
+  const geometry = recordedLineGeometry(first, layout);
   if (!geometry || nextStart < layout.xDomain[0] || nextStop > layout.xDomain[1] + 1) return null;
   let successors = pairs.get(layout);
   if (!successors) pairs.set(layout, successors = new WeakMap());
