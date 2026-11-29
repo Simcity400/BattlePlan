@@ -8242,10 +8242,10 @@ fn settle_models(side: &mut crate::playhead_host::MapSide, hour: replay_data::Ho
 
 fn settle_plan(side: &mut crate::playhead_host::MapSide, hour: replay_data::Hour, limit: Duration) -> Result<(), String> {
     let until = Instant::now() + limit;
-    let may_lag = side.orders_policy().may_lag();
     loop {
         let orders = side.draws("orders").then(|| side.parts().and_then(|(_, layers)| layers.iter().find_map(|layer| layer.any().downcast_ref::<viewer_layers_forces::orders::Orders>()))).flatten();
-        let Some(orders) = orders.filter(|orders| may_lag || orders.perspective().is_some()) else { return Ok(()) };
+        let Some(orders) = orders.filter(|orders| orders.policy().may_lag() || orders.perspective().is_some()) else { return Ok(()) };
+        let may_lag = orders.policy().may_lag();
         let made = orders.made_for();
         let ready = if may_lag { viewer_layer_core::layers::Layer::made_at(orders, hour) } else { made == Some(hour) };
         if ready {

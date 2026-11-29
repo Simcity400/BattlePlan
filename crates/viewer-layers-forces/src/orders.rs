@@ -322,6 +322,7 @@ pub struct Orders {
     maker: timeline::Maker,
     window: bool,
     policy: OrdersPolicy,
+    lags_once_answered: bool,
     show_allied: bool,
     hidden: bool,
     head: Option<Hour>,
@@ -347,6 +348,7 @@ impl Orders {
             maker: timeline::maker("battle_plan"),
             window: false,
             policy,
+            lags_once_answered: false,
             show_allied: false,
             hidden: false,
             head: None,
@@ -355,6 +357,20 @@ impl Orders {
             refused: None,
             marked: [0; 3],
         }
+    }
+
+    pub fn in_widget(plans: Arc<dyn Plans>) -> Self {
+        let mut orders = Self::with_policy(plans, OrdersPolicy::MayLag);
+        orders.lags_once_answered = true;
+        orders
+    }
+
+    pub fn policy(&self) -> OrdersPolicy {
+        self.policy
+    }
+
+    fn answers_request(&self) -> bool {
+        self.hidden || (self.vision.is_none() && self.refused.is_some()) || self.made_for().is_some()
     }
 
     pub fn set_views(&self, store: &views::Store) -> io::Result<()> {
@@ -627,7 +643,7 @@ impl Drop for Orders {
 
 impl Layer for Orders {
     fn lags_while_playing(&self) -> bool {
-        self.policy.may_lag()
+        self.policy.may_lag() && (!self.lags_once_answered || self.answers_request())
     }
 
     fn retirement(&self) -> Option<Retirement> {

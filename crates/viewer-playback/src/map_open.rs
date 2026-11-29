@@ -120,7 +120,7 @@ impl ForMap {
                 ground_units::Units::new(Arc::clone(&document) as Arc<dyn ground_units::Ground>)
                     .in_window(Arc::clone(&document) as Arc<dyn ground_units::models::Select>),
             ),
-            Box::new(orders::Orders::with_policy(Arc::clone(&document) as Arc<dyn orders::Plans>, policy).in_window()),
+            Box::new(if policy.may_lag() { orders::Orders::with_policy(Arc::clone(&document) as Arc<dyn orders::Plans>, policy) } else { orders::Orders::in_widget(Arc::clone(&document) as Arc<dyn orders::Plans>) }.in_window()),
             Box::new(buildings::BuildingsFed::for_first_picture(buildings::Buildings::reading_vision(Arc::clone(&document) as Arc<dyn buildings::Catalogue>), policy)),
             Box::new(naval::Naval::new(Arc::new(document.naval_dominance.clone()))),
             Box::new(engagements::Engagements::new(Some(engagements::Index { history: engaged, branch }), None).reading_vision()),

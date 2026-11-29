@@ -493,3 +493,111 @@ fn a_paused_side_with_an_overlay_rests_when_settled_and_wakes_on_refusal() {
     let ask = side.shared.asked().expect("ask held");
     assert!(super::rests(&turn, &ask, 4, false, false), "a refused overlay settles and rests");
 }
+
+struct Settles {
+    country: viewer_foundation::perspective::Country,
+    seen: Arc<Mutex<Vec<(viewer_foundation::perspective::Country, viewer_layer_core::layers::Settling)>>>,
+}
+
+impl Layer for Settles {
+    fn name(&self) -> &'static str { "settles" }
+    fn inputs(&mut self, _view: &View, inputs: &mut viewer_layer_core::layers::Inputs<'_>) -> std::io::Result<()> {
+        inputs.table(replay_data::rows::TableId::CountryLinks, true)
+    }
+    fn compose(&mut self, _mirrors: &viewer_layer_core::playhead_host::mirror::Mirrors) -> std::io::Result<()> { Ok(()) }
+    fn apply(&mut self, _step: &playhead::Step, _mirrors: &viewer_layer_core::playhead_host::mirror::Mirrors) {}
+    fn viewed(&mut self, view: &View, _mirrors: &viewer_layer_core::playhead_host::mirror::Mirrors) {
+        self.country = view.perspective.country.clone();
+    }
+    fn settle(&mut self, _mirrors: &viewer_layer_core::playhead_host::mirror::Mirrors, settling: viewer_layer_core::layers::Settling) -> std::io::Result<()> {
+        self.seen.lock().unwrap().push((self.country.clone(), settling));
+        Ok(())
+    }
+    fn carried(&self) -> viewer_layer_core::layers::Carried { Default::default() }
+    fn held(&self) -> usize { 0 }
+    fn any(&self) -> &dyn std::any::Any { self }
+}
+
+fn widget_orders_recording(name: &str) -> viewer_layer_core::playhead_host::units::Units {
+    use replay_columnar::{manifest::Status, state::Cell};
+    use replay_data::rows::TableId;
+    use viewer_layer_core::test_support::recorded::{column, record};
+
+    record(name, 12, |at, store| {
+        for table in viewer_counter_products::map::orders::memo_tables(false) {
+            store.status(table.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+        }
+        let mut links = store.table(TableId::CountryLinks.index()).unwrap();
+        links.insert_at(at, u128::from(at) + 7).unwrap();
+        links.write(at, column(TableId::CountryLinks, "canonical_slot"), Cell::U32(at)).unwrap();
+    })
+}
+
+fn widget_orders() -> Box<dyn Layer> {
+    use viewer_foundation::perspective::{Choice, Vision};
+    use viewer_layers_forces::orders::{Orders, Plans};
+
+    struct EmptyPlans;
+    impl Plans for EmptyPlans {
+        fn build(&self, _frame: &replay_frame::frame::DecodedFrame, _ours: u32, _show_allied: bool) -> std::io::Result<viewer_gpu::ribbon_content::OrderField> {
+            Ok(Default::default())
+        }
+    }
+
+    let orders = Orders::in_widget(Arc::new(EmptyPlans));
+    orders.set_vision(Choice::default(), Arc::new(Vision::sharing(3, [])));
+    Box::new(orders)
+}
+
+fn widget_planned(side: &mut SideThread, hour: replay_data::Hour) -> bool {
+    use viewer_layers_forces::orders::Orders;
+    side.on_screen().is_some_and(|on| on.layers_show_at(hour, false))
+        && side.with_side(|side| side.layer_parts().drawn::<Orders>("orders").is_some_and(|orders| orders.made_for() == Some(hour)))
+}
+
+#[test]
+fn a_paused_widgets_country_change_steps_its_bounded_layers() {
+    use viewer_foundation::perspective::Country;
+    use viewer_layer_core::{layers::Settling, playhead_host::{OrdersPolicy, views::tests::hourly_steps}};
+
+    let entry = open(widget_orders_recording("paused widget country change"), hourly_steps()).unwrap();
+    entry.set_capture(replay_data::scope::CaptureMode::Full);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let layers: Vec<Box<dyn Layer>> = vec![Box::new(Settles { country: Country::Recorded, seen: Arc::clone(&seen) }), widget_orders()];
+    let mut side = SideThread::new(MapSide::with_orders_policy(entry, layers, View::default(), OrdersPolicy::Bounded).unwrap(), Arc::new(|| {})).unwrap();
+    side.anchor(2, false, 1.0, true);
+    side.ask(View::default(), Head::Clock, None, None);
+    side.wait_window(|side| widget_planned(side, 2)).unwrap();
+
+    let mut france = View::default();
+    france.perspective.country = Country::Tag("FRA".into());
+    side.ask(france.clone(), Head::Clock, None, None);
+    side.wait_window(|side| side.view().perspective == france.perspective && widget_planned(side, 2)).unwrap();
+    let first = seen.lock().unwrap().iter().find(|(country, _)| *country == france.perspective.country).map(|(_, settling)| *settling);
+    assert_eq!(first, Some(Settling::step()), "the bounded layers take the viewpoint's first frame as a step");
+}
+
+#[test]
+fn a_paused_widget_on_a_shared_clock_finishes_after_another_map_seeks_and_resumes() {
+    use viewer_foundation::perspective::Country;
+    use viewer_layer_core::playhead_host::{OrdersPolicy, views::tests::hourly_steps};
+
+    let entry = open(widget_orders_recording("paused widget beside a seeking map"), hourly_steps()).unwrap();
+    entry.set_capture(replay_data::scope::CaptureMode::Full);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let pinned = MapSide::with_orders_policy(Arc::clone(&entry), vec![widget_orders()], View::default(), OrdersPolicy::Bounded).unwrap();
+    let mut pinned = SideThread::new(pinned, Arc::new(|| {})).unwrap();
+    let other = MapSide::with_orders_policy(Arc::clone(&entry), vec![Box::new(Settles { country: Country::Recorded, seen })], View::default(), OrdersPolicy::Bounded).unwrap();
+    let mut other = SideThread::new(other, Arc::new(|| {})).unwrap();
+    pinned.anchor(3, false, 1.0, true);
+    pinned.ask(View::default(), Head::Clock, None, None);
+    pinned.wait_window(|side| widget_planned(side, 3)).unwrap();
+
+    other.anchor(6, true, 1.0, true);
+    other.ask(View::default(), Head::Clock, None, None);
+    other.wait_window(|side| side.on_screen().is_some_and(|on| on.drawn.is_some_and(|drawn| drawn >= 6))).unwrap();
+    pinned.wait_window(|side| side.applied().is_some_and(|applied| applied >= 6)).unwrap();
+    assert!(entry.playhead().playing(), "the shared clock runs on from the other map's seek");
+    other.anchor(8, false, 1.0, false);
+    pinned.wait_window(|side| widget_planned(side, 8)).unwrap();
+}

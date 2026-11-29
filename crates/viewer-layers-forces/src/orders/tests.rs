@@ -689,6 +689,86 @@ fn the_map_can_play_past_orders_but_a_stopped_picture_owes_the_exact_plan() {
     assert_eq!((end.drawn, end.layers[0].shown), (Some(11), Some(4)), "Orders cannot pull a playing dashboard back at the recording end");
 }
 
+fn widget_side(name: &str, hours: u32) -> (viewer_layer_core::playhead_host::MapSide, Arc<Gated>) {
+    use viewer_layer_core::{layers::View, playhead_host::MapSide};
+
+    let entry = open(recorded::record(name, hours, busy), hourly_steps()).unwrap();
+    entry.set_capture(CaptureMode::Full);
+    let plans = Arc::new(Gated::default());
+    plans.set(true);
+    let orders = Orders::in_widget(Arc::clone(&plans) as Arc<dyn Plans>);
+    orders.set_vision(Choice::default(), Arc::new(Vision::sharing(3, [])));
+    let side = MapSide::with_orders_policy(entry, vec![Box::new(orders)], View::default(), OrdersPolicy::Bounded).unwrap();
+    (side, plans)
+}
+
+fn shown_at(side: &mut viewer_layer_core::playhead_host::MapSide, hour: i32, playing: bool) {
+    let limit = std::time::Instant::now() + LIMIT;
+    while !side.on_screen().unwrap().layers_show_at(hour, playing) {
+        assert!(std::time::Instant::now() < limit, "the picture of hour {hour} never showed: {:?}", side.on_screen());
+        side.frame_synced(hour).unwrap();
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_dashboard_widget_plays_past_orders_but_a_stopped_picture_owes_the_exact_plan() {
+    let (mut side, plans) = widget_side("widget orders live and stopped admissions", 12);
+    let _release = OpenGate(Arc::clone(&plans));
+    side.anchor(0, false, 1.0, true);
+    side.catch_up(0).unwrap();
+    side.anchor(0, true, 1.0, false);
+    plans.set(false);
+
+    recorded::frames_at(&mut side, 4, "the playing widget while orders are held", |side, frame| {
+        !side.composing() && frame.applied == Some(4)
+    });
+    let frame = side.last_frame();
+    assert_eq!((frame.drawn, frame.layers[0].shown), (Some(4), Some(0)), "the widget plays on with the plan of hour 0");
+    assert!(side.on_screen().unwrap().layers_show_at(4, true));
+    assert!(!side.on_screen().unwrap().layers_show_at(4, false));
+
+    side.anchor(4, false, 1.0, false);
+    assert_eq!(side.frame_still(4).unwrap().drawn, Some(0), "a paused widget waits for the plan of its hour");
+    assert!(!side.on_screen().unwrap().layers_show_at(4, false));
+    plans.set(true);
+    side.catch_up(4).unwrap();
+    assert!(side.on_screen().unwrap().layers_show_at(4, false));
+
+    side.anchor(4, true, 1.0, false);
+    plans.set(false);
+    recorded::frames_at(&mut side, 11, "the end of the playing widget", |side, frame| {
+        !side.composing() && frame.applied == Some(11)
+    });
+    assert_eq!(side.frame_still(11).unwrap().drawn, Some(4), "the widget's still picture at the recording end owes the exact plan");
+    plans.set(true);
+    shown_at(&mut side, 11, false);
+}
+
+#[test]
+fn a_dashboard_widget_holds_each_reset_for_a_plan_of_its_own_before_orders_lag() {
+    let (mut side, plans) = widget_side("widget orders after a playing seek", 16);
+    let _release = OpenGate(Arc::clone(&plans));
+    side.anchor(0, false, 1.0, true);
+    side.catch_up(0).unwrap();
+    side.anchor(0, true, 1.0, false);
+    plans.set(false);
+    recorded::frames_at(&mut side, 3, "the playing widget before the seek", |side, frame| {
+        !side.composing() && frame.applied == Some(3)
+    });
+    assert_eq!(side.last_frame().layers[0].shown, Some(0));
+
+    side.anchor(8, true, 1.0, true);
+    recorded::frames_at(&mut side, 10, "the playing widget after the seek while orders are held", |side, frame| {
+        !side.composing() && frame.applied == Some(10)
+    });
+    assert!(!side.on_screen().unwrap().layers_show_at(10, true), "the sought picture waits for a plan of its own seek");
+    plans.set(true);
+    shown_at(&mut side, 10, true);
+    let orders = side.layer_parts().drawn::<Orders>("orders").unwrap();
+    assert!(orders.made_for().is_some_and(|stands| stands >= 8), "the plan shown stands at {:?}", orders.made_for());
+}
+
 #[test]
 fn a_waiting_dashboard_publication_uses_the_plan_of_the_covering_rows() {
     use viewer_layer_core::layers::Settling;

@@ -1353,7 +1353,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn frame_step(&mut self, head: Hour, settling: Settling, lay: bool, wait_compose: bool, allow_lag: bool) -> io::Result<Frame> {
-        self.allow_lag = allow_lag && self.orders_policy.may_lag();
+        self.allow_lag = allow_lag;
         self.frame += 1;
         self.landed = viewer_runtime::landed::count();
         self.vision.take_made();
