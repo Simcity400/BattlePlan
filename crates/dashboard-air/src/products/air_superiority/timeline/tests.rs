@@ -414,7 +414,6 @@ fn a_history_extended_by_later_days_is_the_history_composed_whole() {
             absent,
             unread: Vec::new(),
             truncated: Vec::new(),
-            used: 0,
         }
     };
     let mut dictionary = Dictionary::default();
@@ -431,4 +430,37 @@ fn a_history_extended_by_later_days_is_the_history_composed_whole() {
     let (joined, whole) = (shown(&held), shown(&whole));
     assert_eq!(joined.cells, whole.cells);
     assert_eq!((joined.sides, joined.legend, joined.viewpoint, joined.excluded, joined.readouts), (whole.sides, whole.legend, whole.viewpoint, whole.excluded, whole.readouts), "sides are numbered as the whole view meets them");
+}
+
+#[test]
+fn an_open_branch_keeps_every_disjoint_history_tile_for_repeat_requests() {
+    let budget = 30;
+    let tiles: Vec<_> = (0..budget).map(|day| {
+        Arc::new(AirHistory {
+            through: (day as i32 + 1) * DAY - 1,
+            hours: vec![None],
+            excluded: vec![0],
+            viewpoints: vec![DayViewpoint::Keep],
+            theatres: None,
+            dictionary: Dictionary::default(),
+            regions: BTreeMap::new(),
+            absent: vec![(1, None)],
+            unread: Vec::new(),
+            truncated: Vec::new(),
+        })
+    }).collect();
+    let mut held = BranchHistories::default();
+    for (tile, history) in tiles.iter().enumerate() {
+        held.keep(tile.to_string(), Arc::clone(history), budget, &None);
+    }
+    for (tile, history) in tiles.iter().enumerate() {
+        assert!(Arc::ptr_eq(history, &held.get(&tile.to_string(), history.through, &None).unwrap()));
+    }
+    let mut oversized = (*tiles[0]).clone();
+    oversized.hours.resize(budget + 1, None);
+    held.keep("oversized".to_owned(), Arc::new(oversized), budget, &None);
+    assert_eq!(held.histories.len(), tiles.len());
+    held.keep("alternate view".to_owned(), Arc::clone(&tiles[0]), budget, &None);
+    assert!(held.get("0", tiles[0].through, &None).is_none());
+    assert!(held.get("1", tiles[1].through, &None).is_some());
 }

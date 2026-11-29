@@ -1,11 +1,10 @@
 
 use super::{
-    AirMode, AirSide, AirSuperiorityAt, AirSuperiorityParams, BAD_BELOW, GOOD_ABOVE, HourScores, RecordedSideResolver, SCALE, SideResolver,
+    AirMode, AirSide, AirSuperiorityAt, AirSuperiorityParams, BAD_BELOW, GOOD_ABOVE, HourScores, RecordedSideResolver, SCALE, ScoreOwners, ScoreReading, SideResolver,
     assignment::AssignedSide,
     compose::{Cell, Compose, Pair, Roster, View},
-    hour_scores,
     index::{self, AirIndex},
-    names, region_name, side_of,
+    names, region_name, score_owners, scores_with_owners, side_of,
 };
 use dashboard_base::{Source, products::{LoadContext, MAX_PRODUCT_REPLY_BYTES, Product, at_hour::{self, AtHour, Read}, regions::{ActiveRegions, NoRegions, automatic, no_regions}}, span::HourSpan};
 use dashboard_query::{Query, identity::Holders, timeline::Stretch};
@@ -17,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Weak, atomic::AtomicBool},
 };
 #[cfg(any(test, feature = "export-types"))]
 use ts_rs::TS;
@@ -235,13 +234,15 @@ dashboard_base::reply_warnings!(AirTimelineReply);
 
 pub(crate) struct DayRead {
     pub hour: i32,
-    pub witnesses: Vec<(u32, u32, i64, i64)>,
+    pub witnesses: Vec<ScoreReading>,
     pub complete: bool,
     pub links: Option<Arc<Vec<CountryLinkRow>>>,
 }
 
 pub(crate) trait RegionRows {
     fn rows(&self, day: usize, region: u32, out: &mut Vec<RaidAirScoreRow>);
+
+    fn summarized(&self, _day: usize) -> bool { false }
 }
 
 fn score((country, region, friendly, enemy): (u32, u32, i64, i64)) -> RaidAirScoreRow {
@@ -253,8 +254,8 @@ pub(crate) struct Composed<'c> {
     pub hour: i32,
     pub has_roster: bool,
     pub sides: &'c [AssignedSide],
-    pub compose: &'c Compose<'c>,
-    pub scores: &'c HourScores,
+    pub compose: &'c Compose<'c, &'c str>,
+    pub scores: &'c HourScores<'c>,
 }
 
 impl Composed<'_> {
@@ -288,6 +289,14 @@ pub(crate) struct Days<'a> {
     pub theatres: Option<&'a [Option<Result<HashSet<u32>, ()>>]>,
 }
 
+struct DayOwners<'a> {
+    links: &'a Arc<Vec<CountryLinkRow>>,
+    epoch: Option<usize>,
+    first: i32,
+    next: Option<i32>,
+    by_id: Option<ScoreOwners<'a>>,
+}
+
 impl<'a> Days<'a> {
     fn keep(&self) -> Option<HashSet<&'a str>> {
         self.params.sides.as_ref().filter(|keys| !keys.is_empty()).map(|keys| keys.iter().map(String::as_str).collect())
@@ -318,6 +327,7 @@ impl<'a> Days<'a> {
     fn each(&self, regions: &[u32], days: std::ops::Range<usize>, cancelled: &AtomicBool, mut each: impl FnMut(usize, Option<&Composed<'_>>)) -> io::Result<()> {
         let empty = Arc::default();
         let mut rows = Vec::new();
+        let mut owners: Option<DayOwners<'_>> = None;
         for (at, day) in self.days.iter().enumerate().take(days.end).skip(days.start) {
             if at % 64 == 0 {
                 dashboard_text::metadata::check_cancel(cancelled)?;
@@ -329,15 +339,35 @@ impl<'a> Days<'a> {
             let epoch = self.index.epochs.partition_point(|epoch| epoch.last < day.hour);
             let held = self.index.epochs.get(epoch).filter(|held| held.first <= day.hour);
             rows.clear();
-            rows.extend(day.witnesses.iter().copied().map(score));
+            let summarized = self.rows.summarized(at);
+            if !summarized {
+                rows.extend(day.witnesses.iter().copied().map(score));
+            }
             for &region in regions {
                 self.rows.rows(at, region, &mut rows);
             }
             let present = held.map_or(&empty, |held| &held.present);
-            let scores = hour_scores(&rows, day.complete, day.links.as_deref().map(Vec::as_slice), self.holders, present, day.hour);
-            let sides: &[AssignedSide] = held.and_then(|held| held.sides.as_deref()).map_or(&[], Vec::as_slice);
-            let roster = held.and_then(|held| held.sides.as_deref()).map(|sides| Roster::new(sides));
-            let compose = Compose::new(roster.as_ref(), &scores.operands, self.view(sides, day.hour));
+            let identity = held.map(|_| epoch);
+            let by_id = if let Some(links) = &day.links {
+                if owners.as_ref().is_none_or(|owner| {
+                    !Arc::ptr_eq(owner.links, links) || owner.epoch != identity || day.hour < owner.first || owner.next.is_some_and(|next| day.hour >= next)
+                }) {
+                    owners = Some(DayOwners {
+                        links,
+                        epoch: identity,
+                        first: day.hour,
+                        next: self.holders.next_change(day.hour),
+                        by_id: score_owners(links, self.holders, present, day.hour),
+                    });
+                }
+                owners.as_ref().and_then(|owner| owner.by_id.as_ref())
+            } else {
+                None
+            };
+            let scores = scores_with_owners(&rows, day.complete, by_id, present, summarized.then_some(day.witnesses.as_slice()));
+            let roster = held.and_then(|held| held.roster.as_ref());
+            let sides = roster.map_or(&[][..], Roster::sides);
+            let compose = Compose::new(roster, &scores.operands, self.view(sides, day.hour));
             each(at, Some(&Composed { epoch, hour: day.hour, has_roster: roster.is_some(), sides, compose: &compose, scores: &scores }));
         }
         Ok(())
@@ -420,13 +450,18 @@ impl<'a> Days<'a> {
         let mut viewpoints = vec![DayViewpoint::Keep; self.days.len()];
         self.each(regions, 0..self.days.len(), cancelled, |day, composed| {
             let unknown = composed.and_then(|composed| self.viewpoint_not_known(composed.hour));
+            let mut unscored = None;
             for (row, &region) in cells.iter_mut().zip(regions) {
                 let cell = composed.map(|composed| match (&unknown, self.theatre_reason(day, region)) {
                     (Some(reason), _) => AirDayCell::Reason { reason: reason.clone() },
                     (None, Some(reason)) => AirDayCell::Reason { reason: reason.into() },
-                    (None, None) => day_cell(composed.compose.cell(Some(composed.pairs(region))), composed, region, keep.as_ref(), &mut |position| {
-                        dictionary.index(index, composed.epoch, composed.hour, composed.sides, position, resolver)
-                    }),
+                    (None, None) => {
+                        let pairs = composed.pairs(region);
+                        let mut make = || day_cell(composed.compose.cell(Some(pairs)), composed, region, keep.as_ref(), &mut |position| {
+                            dictionary.index(index, composed.epoch, composed.hour, composed.sides, position, resolver)
+                        });
+                        if pairs.is_empty() { unscored.get_or_insert_with(make).clone() } else { make() }
+                    }
                 });
                 push_days(row, (1, cell));
             }
@@ -695,6 +730,10 @@ impl Charted<'_> {
 }
 
 impl RegionRows for Charted<'_> {
+    fn summarized(&self, day: usize) -> bool {
+        !self.at_hour.contains_key(&day)
+    }
+
     fn rows(&self, day: usize, region: u32, out: &mut Vec<RaidAirScoreRow>) {
         if self.at_hour.contains_key(&day) {
             return;
@@ -947,7 +986,6 @@ struct AirHistory {
     absent: DayRuns,
     unread: Vec<(usize, i32, String)>,
     truncated: Vec<(usize, i32, String)>,
-    used: u64,
 }
 
 impl AirHistory {
@@ -972,7 +1010,6 @@ impl AirHistory {
             absent,
             unread: window.unread,
             truncated: window.truncated,
-            used: 0,
         })
     }
 
@@ -1015,39 +1052,85 @@ impl AirHistory {
 }
 
 #[derive(Default)]
-struct HeldHistories {
-    histories: HashMap<String, AirHistory>,
+struct HeldHistories(HashMap<u64, BranchHistories>);
+
+#[derive(Default)]
+struct BranchHistories {
+    histories: HashMap<String, RetainedHistory>,
+    days: usize,
     uses: u64,
 }
 
-const HELD_HISTORIES: usize = 16;
+type ContentGeneration = Option<Arc<content_reader_layers::ResolvedContent>>;
 
-fn history(source: &Source, query: &Query<'_>, index: &AirIndex, params: &AirTimelineParams, load: &LoadContext, resolver: &mut dyn SideResolver, cancelled: &AtomicBool) -> io::Result<AirHistory> {
+struct RetainedHistory {
+    history: Arc<AirHistory>,
+    generation: Option<Weak<content_reader_layers::ResolvedContent>>,
+    used: u64,
+}
+
+impl BranchHistories {
+    fn get(&mut self, key: &str, last: i32, generation: &ContentGeneration) -> Option<Arc<AirHistory>> {
+        let RetainedHistory { history, generation: built, used } = self.histories.get_mut(key)?;
+        match (built, generation) {
+            (None, None) => {}
+            (Some(built), Some(generation)) if Weak::ptr_eq(built, &Arc::downgrade(generation)) => {}
+            _ => return None,
+        }
+        if history.through != last && (history.through > last || (history.through + 1).rem_euclid(DAY) != 0) {
+            return None;
+        }
+        self.uses += 1;
+        *used = self.uses;
+        Some(Arc::clone(history))
+    }
+
+    fn keep(&mut self, key: String, history: Arc<AirHistory>, budget: usize, generation: &ContentGeneration) {
+        if history.hours.len() > budget {
+            return;
+        }
+        if let Some(old) = self.histories.remove(&key) {
+            self.days -= old.history.hours.len();
+        }
+        let available = budget - history.hours.len();
+        while self.days > available {
+            let Some(oldest) = self.histories.iter().min_by_key(|(_, entry)| entry.used).map(|(key, _)| key.clone()) else { break };
+            let old = self.histories.remove(&oldest).expect("oldest history");
+            self.days -= old.history.hours.len();
+        }
+        self.uses += 1;
+        self.days += history.hours.len();
+        self.histories.insert(key, RetainedHistory { history, generation: generation.as_ref().map(Arc::downgrade), used: self.uses });
+    }
+}
+
+fn history(source: &Source, query: &Query<'_>, index: &AirIndex, params: &AirTimelineParams, load: &LoadContext, warnings: &mut Vec<String>, cancelled: &AtomicBool) -> io::Result<Arc<AirHistory>> {
     let (first, last) = (params.first_hour, params.last_hour);
+    let bound_generation = || load.content.as_ref().and_then(|options| source.bound_content(&options.options));
+    let generation = bound_generation();
+    let mut resolver = RecordedSideResolver::new(source, query, load, cancelled, warnings)?;
+    let cacheable = || load.content.is_none() || generation.as_ref().zip(bound_generation()).is_some_and(|(before, after)| Arc::ptr_eq(before, &after));
     let content = load.content.as_ref().map(|options| (dashboard_base::content::content_key(Some(options)), options.presentation.identity().clone()));
-    let key = format!("{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{content:?}", params.branch_id, first.div_euclid(DAY), params.mode, params.viewpoint, params.viewpoint_country, params.sides, params.theatres);
+    let key = format!("{}|{:?}|{:?}|{:?}|{:?}|{:?}|{content:?}", first.div_euclid(DAY), params.mode, params.viewpoint, params.viewpoint_country, params.sides, params.theatres);
     let state = source.state::<HeldHistories>();
-    let held = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).histories.get(&key).filter(|held| held.through == last || (held.through < last && (held.through + 1).rem_euclid(DAY) == 0)).cloned();
+    let branch = query.timeline.id;
+    let held = if cacheable() { state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0.entry(branch).or_default().get(&key, last, &generation) } else { None };
     let history = match held {
-        Some(held) if held.through == last => held,
-        Some(mut held) => {
+        Some(held) if held.through == last => return Ok(held),
+        Some(held) => {
             let regions: Vec<u32> = held.regions.keys().copied().collect();
-            let next = AirHistory::read(query, index, params, (held.through + 1, last), &regions, held.dictionary.clone(), resolver, cancelled)?;
+            let next = AirHistory::read(query, index, params, (held.through + 1, last), &regions, held.dictionary.clone(), &mut resolver, cancelled)?;
+            let mut held = (*held).clone();
             held.join(next);
             held
         }
-        None => AirHistory::read(query, index, params, (first, last), &[], Dictionary::default(), resolver, cancelled)?,
+        None => AirHistory::read(query, index, params, (first, last), &[], Dictionary::default(), &mut resolver, cancelled)?,
     };
-    let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    state.uses += 1;
-    let used = state.uses;
-    if state.histories.len() >= HELD_HISTORIES
-        && !state.histories.contains_key(&key)
-        && let Some(oldest) = state.histories.iter().min_by_key(|(_, held)| held.used).map(|(key, _)| key.clone())
-    {
-        state.histories.remove(&oldest);
+    let budget = (i64::from(query.timeline.last.div_euclid(DAY)) - i64::from(query.timeline.first.div_euclid(DAY)) + 1) as usize;
+    let history = Arc::new(history);
+    if cacheable() {
+        state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0.entry(branch).or_default().keep(key, Arc::clone(&history), budget, &generation);
     }
-    state.histories.insert(key, AirHistory { used, ..history.clone() });
     Ok(history)
 }
 
@@ -1114,8 +1197,7 @@ fn timeline(source: &Source, params: &AirTimelineParams, load: &LoadContext, cur
     let mut active_unlisted = ActiveRegions::default();
     let mut resolved = Vec::new();
     let (shown, mut cells, days) = if every {
-        let mut resolver = RecordedSideResolver::new(source, &query, load, cancelled, &mut resolved)?;
-        let history = history(source, &query, &index, params, load, &mut resolver, cancelled)?;
+        let history = history(source, &query, &index, params, load, &mut resolved, cancelled)?;
         warnings.extend(unread_warnings(&history.unread, history.hours.len()));
         warnings.extend(truncated_warnings(&history.truncated, history.hours.len()));
         let mut shown: Vec<u32> = history.regions.keys().copied().collect();
@@ -1123,7 +1205,7 @@ fn timeline(source: &Source, params: &AirTimelineParams, load: &LoadContext, cur
         let cells = history.regions.values().cloned().chain([history.absent.clone()]).collect();
         let composition = Composition { cells, excluded: history.excluded.clone(), viewpoints: history.viewpoints.clone() };
         let cells = finish(composition, &history.hours, &history.dictionary.sides, params.mode.unwrap_or_default());
-        (shown, cells, history.hours)
+        (shown, cells, history.hours.clone())
     } else {
         let shown_window = window(&query, params, view_first, view_last, current, cancelled)?;
         warnings.extend(unread_warnings(&shown_window.unread, shown_window.reads.len()));

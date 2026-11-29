@@ -1,7 +1,9 @@
 
 use super::assignment::AssignedSide;
 use std::{
+    borrow::{Borrow, Cow},
     collections::{BTreeSet, HashMap, HashSet},
+    hash::Hash,
     sync::Arc,
 };
 
@@ -30,11 +32,11 @@ impl Score<'_> {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Operands {
+pub struct Operands<Tag = String> {
     pub identity_known: bool,
     pub present: Arc<BTreeSet<String>>,
-    pub witnessed: HashSet<String>,
-    pub invalid: HashSet<String>,
+    pub witnessed: HashSet<Tag>,
+    pub invalid: HashSet<Tag>,
     pub complete: bool,
     pub unresolved: bool,
 }
@@ -74,48 +76,82 @@ enum State {
 }
 
 pub struct Roster<'a> {
-    sides: &'a [AssignedSide],
-    member_of: HashMap<&'a str, u32>,
+    sides: Cow<'a, [AssignedSide]>,
+    members: HashMap<Cow<'a, str>, Membership>,
+    collectives: Vec<u32>,
+}
+
+#[derive(Default)]
+struct Membership {
+    collective: Option<u32>,
+    lone: Option<u32>,
+}
+
+fn membership<'s, 'a>(sides: &'s [AssignedSide], key: impl Fn(&'s str) -> Cow<'a, str>) -> (HashMap<Cow<'a, str>, Membership>, Vec<u32>) {
+    let mut members = HashMap::<_, Membership>::with_capacity(sides.len());
+    let mut collectives = Vec::new();
+    for (position, side) in sides.iter().enumerate() {
+        let position = position as u32;
+        if side.lone() {
+            members.entry(key(&side.members[0])).or_default().lone.get_or_insert(position);
+        } else {
+            collectives.push(position);
+            for tag in &side.members {
+                members.entry(key(tag)).or_default().collective = Some(position);
+            }
+        }
+    }
+    (members, collectives)
 }
 
 impl<'a> Roster<'a> {
     pub fn new(sides: &'a [AssignedSide]) -> Self {
-        let member_of = sides.iter().enumerate().filter(|(_, side)| !side.lone()).flat_map(|(at, side)| side.members.iter().map(move |tag| (tag.as_str(), at as u32))).collect();
-        Self { sides, member_of }
+        let (members, collectives) = membership(sides, Cow::Borrowed);
+        Self { sides: Cow::Borrowed(sides), members, collectives }
     }
 
-    fn side(&self, position: u32) -> &'a AssignedSide {
+    pub fn owned(sides: Vec<AssignedSide>) -> Roster<'static> {
+        let (members, collectives) = membership(&sides, |tag| Cow::Owned(tag.to_owned()));
+        Roster { sides: Cow::Owned(sides), members, collectives }
+    }
+
+    pub fn sides(&self) -> &[AssignedSide] {
+        &self.sides
+    }
+
+    fn side(&self, position: u32) -> &AssignedSide {
         &self.sides[position as usize]
     }
 
     fn lone_position(&self, tag: &str) -> Option<u32> {
-        self.sides.iter().position(|side| side.lone() && side.members[0] == tag).map(|at| at as u32)
+        self.members.get(tag)?.lone
     }
 
     fn represented(&self, tag: &str) -> Option<u32> {
-        match self.member_of.get(tag) {
-            Some(&position) => {
+        let member = self.members.get(tag)?;
+        match member.collective {
+            Some(position) => {
                 let side = self.side(position);
                 match &side.leader {
                     Some(leader) => (leader == tag).then_some(position),
                     None => side.factions.is_empty().then_some(position),
                 }
             }
-            None => self.lone_position(tag),
+            None => member.lone,
         }
     }
 
     fn wanted(&self, tag: &str, present: &BTreeSet<String>) -> bool {
-        match self.member_of.get(tag) {
-            Some(&position) => self.side(position).leader.as_deref().is_none_or(|leader| leader == tag),
+        match self.members.get(tag).and_then(|member| member.collective) {
+            Some(position) => self.side(position).leader.as_deref().is_none_or(|leader| leader == tag),
             None => present.contains(tag),
         }
     }
 }
 
-pub struct Compose<'a> {
+pub struct Compose<'a, Tag = String> {
     roster: Option<&'a Roster<'a>>,
-    operands: &'a Operands,
+    operands: &'a Operands<Tag>,
     country: &'a str,
     state: State,
     complete: bool,
@@ -132,14 +168,14 @@ fn find<'p>(pairs: Option<&'p [Pair]>, tag: &str) -> Option<&'p Pair> {
     pairs.binary_search_by(|held| held.tag.as_str().cmp(tag)).ok().map(|at| &pairs[at])
 }
 
-impl<'a> Compose<'a> {
-    pub fn new(roster: Option<&'a Roster<'a>>, operands: &'a Operands, view: View<'a>) -> Self {
+impl<'a, Tag: Borrow<str> + Eq + Hash> Compose<'a, Tag> {
+    pub fn new(roster: Option<&'a Roster<'a>>, operands: &'a Operands<Tag>, view: View<'a>) -> Self {
         let mut compose = Self { roster, operands, country: "", state: State::Identity, complete: false, shown: Some(Vec::new()), excluded: 0 };
         if !operands.identity_known {
             return compose;
         }
         let complete = operands.complete && !operands.unresolved;
-        let wanted_invalid = |wanted: &dyn Fn(&str) -> bool| operands.invalid.iter().any(|tag| wanted(tag));
+        let wanted_invalid = |wanted: &dyn Fn(&str) -> bool| operands.invalid.iter().any(|tag| wanted(tag.borrow()));
         compose.state = match (view, roster) {
             (View::Country(tag), _) => {
                 compose.country = tag;
@@ -162,17 +198,17 @@ impl<'a> Compose<'a> {
                 if compose.complete {
                     let mut shown = Vec::new();
                     let mut excluded = 0;
-                    for (position, side) in roster.sides.iter().enumerate().filter(|(_, side)| !side.lone()) {
+                    for &position in &roster.collectives {
+                        let side = roster.side(position);
                         let (_, base) = compose.side_pair(side, None);
                         if matches!(base, Score::NoAir) && side.factions.is_empty() {
                             excluded += 1;
                         } else if !hidden(side, base) {
-                            shown.push(position as u32);
+                            shown.push(position);
                         }
                     }
-                    let lone = roster.sides.iter().filter(|side| side.lone()).count();
-                    let witnessed_lone = operands.witnessed.iter().filter(|tag| roster.lone_position(tag).is_some()).count();
-                    compose.excluded = excluded + lone - witnessed_lone;
+                    let witnessed_lone = operands.witnessed.iter().filter(|tag| roster.lone_position((*tag).borrow()).is_some()).count();
+                    compose.excluded = excluded + roster.sides.len() - roster.collectives.len() - witnessed_lone;
                     compose.shown = Some(shown);
                 } else {
                     compose.shown = None;
