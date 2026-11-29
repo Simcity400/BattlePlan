@@ -100,7 +100,7 @@ export interface TimelineLane {
   readonly outcome?: TimelineOutcome;
   readonly barHeight?: number;
   readonly height?: number;
-  readonly auditValue: string;
+  readonly auditValue: string | ((hour: number) => string);
   readonly meta?: unknown;
 }
 
@@ -118,6 +118,7 @@ export interface TimelineModel {
   readonly outcomeWidth?: number;
   readonly summaryText?: string | null;
   readonly summaryPartial?: string | null;
+  readonly incomplete?: true;
   readonly empty?: string | null;
   readonly emptyKind?: 'empty' | 'unavailable';
   readonly warnings: readonly string[];
@@ -154,14 +155,15 @@ export function visibleLanes(
   return lanes.filter(lane => !lane.parentKey || !closed.has(lane.parentKey));
 }
 
-export function deriveTimelineAudit(model: TimelineModel): FamilyAuditRow[] {
+export function deriveTimelineAudit(model: TimelineModel, hour: number = model.hour): FamilyAuditRow[] {
   const rows: FamilyAuditRow[] = [];
   if (model.summaryText) rows.push(auditRow('__summary__', `${model.summaryText}${model.summaryPartial ? `|partial:${model.summaryPartial}` : ''}`));
   if (model.notes?.length) rows.push(auditRow('__notes__', model.notes.join('|')));
   for (const lane of model.lanes) {
     const spans = lane.spans.map(spanAudit).join(',');
     const opened = lane.openedMarker ? `|opened:${lane.openedMarker.hour}` : '';
-    rows.push(auditRow(lane.key, `${lane.auditValue}|${lane.flagTag ?? ''}|${spans}${opened}`));
+    const value = typeof lane.auditValue === 'function' ? lane.auditValue(hour) : lane.auditValue;
+    rows.push(auditRow(lane.key, `${value}|${lane.flagTag ?? ''}|${spans}${opened}`));
   }
   return rows;
 }
@@ -202,4 +204,11 @@ export function decodeTimelineHit(token: string | null | undefined): TimelineHit
     ...(spanId ? { spanId } : {}),
     ...(Number.isFinite(hour) ? { hour } : {}),
   };
+}
+
+export function sameTimelineHit(firstKey: string | null, secondKey: string | null): boolean {
+  if (firstKey === secondKey) return true;
+  const first = decodeTimelineHit(firstKey);
+  const second = decodeTimelineHit(secondKey);
+  return first !== null && second !== null && first.kind === second.kind && first.laneKey === second.laneKey && first.spanId === second.spanId;
 }

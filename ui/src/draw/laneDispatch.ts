@@ -165,7 +165,7 @@ export function laneDispatch(post: (message: FromLane, transfer?: Transferable[]
         ...(installedId !== undefined ? { installedId } : {}),
         ...(owner !== undefined ? { owner } : {}),
       }),
-      playbackHover: widget => post({ type: 'playback-hover', widget }),
+      playbackHover: (widget, sameTarget) => post({ type: 'playback-hover', widget, sameTarget }),
       served: frame => post({ type: 'served', ...frame }),
       scrubbed: (frame, samples) => post({ type: 'scrubbed', frame, samples }),
       fail: reason => post({ type: 'failure', lane: index, reason }),

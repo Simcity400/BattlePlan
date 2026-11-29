@@ -47,6 +47,17 @@ test('a war timeline reply holds nothing after its hour and proves up to its nex
   assert.equal(warTimelineProof(ok, [0, 200], 250), null);
 });
 
+test('a retained unread stretch and independent missing capitulations cut timeline motion', () => {
+  const held = { ...reply(200, [war('1', 100, 199)]), nextChange: 205,
+    unobserved: [{ firstHour: 200, lastHour: 200 }], capitulationsUnobserved: [{ firstHour: 199, lastHour: 200 }] };
+  const model = warsProjection.project(createBoundedReadView({ hour: 203, panels: new Map([['main', held]]) }), OPTIONS);
+  assert.deepEqual(model.unobserved, [{ firstHour: 200, lastHour: 203 }]);
+  assert.equal(model.incomplete, true);
+  const completeWars = warsProjection.project(createBoundedReadView({ hour: 203, panels: new Map([['main', { ...held, unobserved: [] }]]) }), OPTIONS);
+  assert.deepEqual(completeWars.unobserved, []);
+  assert.equal(completeWars.incomplete, true);
+});
+
 test('every bar in the countries view identifies its country and resolves its war tooltip from the hovered span', () => {
   const ended = war('2', 100, 199);
   const identity = datedIdentity({ AAA: [{ from: 0, name: 'Alpha' }], BBB: [{ from: 0, name: 'Bravo' }], CCC: [{ from: 0, name: 'Charlie' }] });

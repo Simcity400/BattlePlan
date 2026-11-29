@@ -912,6 +912,10 @@ export function drawShareBar(
   ctx.restore();
 }
 
+export function trackBarFillWidth(width: number, fraction: number): number {
+  return width * Math.max(0, Math.min(1, fraction));
+}
+
 export function drawTrackBar(
   ctx: Canvas2D,
   x: number,
@@ -921,20 +925,24 @@ export function drawTrackBar(
   fraction: number,
   fill: string,
   theme: FamilyTheme,
+  fillWidth = trackBarFillWidth(width, fraction),
 ): void {
   if (width <= 0 || height <= 0) return;
   const tokens = resolveKitTokens(theme);
   const y = Math.round(middleY - height / 2);
-  const clamped = Math.max(0, Math.min(1, fraction));
   drawBar(ctx, x, y, width, height, tokens.barTrack, 'right');
-  if (clamped > 0) {
-    drawBar(ctx, x, y, width * clamped, height, fill, 'right');
+  if (fillWidth > 0) {
+    drawBar(ctx, x, y, fillWidth, height, fill, 'right');
   }
 }
 
 export interface ThresholdTick {
   readonly at: number;
   readonly reached: boolean;
+}
+
+export function thresholdTickX(x: number, width: number, at: number): number | null {
+  return at > 0 && at < 1 ? Math.round(x + width * at) + 0.5 : null;
 }
 
 export function drawThresholdMeter(
@@ -947,6 +955,7 @@ export function drawThresholdMeter(
   ticks: readonly ThresholdTick[],
   fill: string,
   theme: FamilyTheme,
+  geometry?: { readonly fillWidth: number; readonly tickXs?: readonly (number | null)[] },
 ): void {
   if (width <= 0 || height <= 0) return;
   const y = Math.round(middleY - height / 2);
@@ -954,14 +963,14 @@ export function drawThresholdMeter(
     drawHatchRect(ctx, x, y, width, height, barCornerRadius(height), theme);
     return;
   }
-  drawTrackBar(ctx, x, middleY, width, height, fraction, fill, theme);
+  drawTrackBar(ctx, x, middleY, width, height, fraction, fill, theme, geometry?.fillWidth);
   if (!ticks.length) return;
   ctx.save();
   ctx.lineWidth = 1.2;
   for (let i = 0; i < ticks.length; i++) {
     const tick = ticks[i]!;
-    if (tick.at <= 0 || tick.at >= 1) continue;
-    const tx = Math.round(x + width * tick.at) + 0.5;
+    const tx = geometry?.tickXs ? geometry.tickXs[i]! : thresholdTickX(x, width, tick.at);
+    if (tx === null) continue;
     ctx.strokeStyle = theme.muted;
     ctx.globalAlpha = tick.reached ? 0.9 : 0.55;
     ctx.beginPath();
@@ -1486,6 +1495,26 @@ export interface TimelineBarResult {
   readonly label: FittedLine | null;
 }
 
+export function timelineBarContent(ctx: Canvas2D, options: TimelineBarOptions) {
+  const { width, height } = options;
+  const notch = options.heldBefore && width > TIMELINE_NOTCH_WIDTH + 4 ? TIMELINE_NOTCH_WIDTH : 0;
+  const inset = notch > 0 ? notch + 2 : 4;
+  const limit = width - 4;
+  const iconSize = options.icon && options.icon.kind !== 'none' && width >= TIMELINE_LABEL_MIN_WIDTH
+    ? options.icon.kind === 'missing' ? Math.min(14, height) : height : 0;
+  const icon = iconSize > 0 && inset + iconSize <= limit ? iconSize : 0;
+  const labelInset = inset + (icon ? icon + 6 : 0);
+  let label: FittedLine | null = null;
+  if (options.label && width >= TIMELINE_LABEL_MIN_WIDTH && limit - labelInset >= 12) {
+    ctx.save();
+    ctx.font = `500 11.5px ${options.theme.font}`;
+    const fitted = fitLine(options.label, limit - labelInset, s => textWidth(ctx, s));
+    if (fitted.text) label = fitted;
+    ctx.restore();
+  }
+  return { notch, inset, icon, labelInset, label };
+}
+
 function fadeFill(ctx: Canvas2D, x: number, width: number, fill: string, fadeStart: boolean, fadeEnd: boolean): CanvasGradient | string {
   if ((!fadeStart && !fadeEnd) || width <= 2) return fill;
   const grad = ctx.createLinearGradient(x, 0, x + width, 0);
@@ -1502,7 +1531,7 @@ export function drawTimelineBar(ctx: Canvas2D, options: TimelineBarOptions): Tim
   const { x, y, width, height, theme } = options;
   if (width <= 0 || height <= 0) return { showedIcon: false, label: null };
   const fill = options.open ? options.fill : mix(options.fill, theme.surface, 0.5);
-  const notch = options.heldBefore && width > TIMELINE_NOTCH_WIDTH + 4 ? TIMELINE_NOTCH_WIDTH : 0;
+  const { notch, inset, icon, labelInset, label } = timelineBarContent(ctx, options);
   const radius = Math.min(TIMELINE_BAR_RADIUS, width / 2, height / 2);
   const left = notch > 0 || options.startBy ? 0 : radius;
   const right = options.open || options.endUnseen ? 0 : radius;
@@ -1524,33 +1553,16 @@ export function drawTimelineBar(ctx: Canvas2D, options: TimelineBarOptions): Tim
     ctx.lineTo(x + 3 + arm * 0.8, cy + arm);
     ctx.stroke();
   }
-  let showedIcon = false;
-  let label: FittedLine | null = null;
-  if (width >= TIMELINE_LABEL_MIN_WIDTH) {
-    let cursor = x + (notch > 0 ? notch + 2 : 4);
-    const limit = x + width - 4;
-    if (options.icon && options.icon.kind !== 'none') {
-      const size = options.icon.kind === 'missing' ? Math.min(14, height) : height;
-      if (cursor + size <= limit) {
-        drawArtSlot(ctx, cursor, y + (height - size) / 2, size, size, options.icon, theme, { radius: 2 });
-        cursor += size + 6;
-        showedIcon = true;
-      }
-    }
-    if (options.label && limit - cursor >= 12) {
-      ctx.font = `500 11.5px ${theme.font}`;
-      const fitted = fitLine(options.label, limit - cursor, s => textWidth(ctx, s));
-      if (fitted.text) {
-        ctx.fillStyle = contrastInkForFill(fill, theme);
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(fitted.text, cursor, y + height / 2);
-        label = fitted;
-      }
-    }
+  if (icon) drawArtSlot(ctx, x + inset, y + (height - icon) / 2, icon, icon, options.icon!, theme, { radius: 2 });
+  if (label) {
+    ctx.font = `500 11.5px ${theme.font}`;
+    ctx.fillStyle = contrastInkForFill(fill, theme);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label.text, x + labelInset, y + height / 2);
   }
   ctx.restore();
-  return { showedIcon, label };
+  return { showedIcon: icon > 0, label };
 }
 
 export interface TimeAxisTick {
@@ -1747,6 +1759,7 @@ export interface TimeAxisOptions extends TimeAxisFrame {
   readonly tickMarks?: boolean;
   readonly tickColor?: string;
   readonly firstLabelOnly?: boolean;
+  readonly labels?: readonly PlacedTimeAxisLabel[];
   readonly tabBounds?: { readonly left: number; readonly right: number };
   readonly tabY?: number;
   readonly labelY?: number;
@@ -1843,7 +1856,7 @@ export function drawTimeAxis(ctx: Canvas2D, ticks: readonly TimeAxisTick[], opti
       ctx.stroke();
     }
   }
-  for (const placed of timeAxisLabels(ticks, options, text => measureCanvasText(ctx, text, axisFont))) {
+  for (const placed of options.labels ?? timeAxisLabels(ticks, options, text => measureCanvasText(ctx, text, axisFont))) {
     ctx.fillStyle = placed.major ? tokens.textSecondary : theme.muted;
     ctx.fillText(placed.label, placed.x, labelY);
   }

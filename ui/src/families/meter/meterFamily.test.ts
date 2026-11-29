@@ -235,6 +235,15 @@ test('activeResearchProjection renders researching, idle, missing, stale caption
   assert.equal((sec.rows![0]!.meta as { country: string | null }).country, '\u00001', 'carries the installed country slot through activation');
   assert.equal(sec.rows![0]!.subtitle, 'Industry');
   assert.equal(sec.rows![0]!.figure, '68%');
+  for (const [live, figure] of [[4e-10, '0.00000004%'], [0.9999999996, '99.99%'], [1.0003, '100.03%'], [-0.01, '−1%']] as const) {
+    const again = activeResearchProjection.project(createBoundedReadView({
+      hour, panels: new Map([['main', reply]]), live: new Map([['main', makeLive({ [liveKey('0', 'progress')]: live })]]), art,
+    }), opts);
+    const row = again.sections![0]!.rows![0]!;
+    assert.equal(row.figure, figure, `a live reading of ${live} keeps its value and sign in the figure`);
+    assert.equal(row.audit, `Basic Machine Tools|${figure}|90 days left`);
+    assert.deepEqual(row.bar, { kind: 'track', fraction: live, height: 6 }, 'the fill takes the live fraction; only geometry clamps it');
+  }
   assert.equal(sec.rows![0]!.secondary, '90 days left');
   assert.equal(sec.rows![0]!.art?.result.status, 'ready');
   assert.equal(sec.rows![1]!.name, 'Idle');
