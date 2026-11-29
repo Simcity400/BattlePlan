@@ -35,6 +35,7 @@ function row(readView: BoundedReadView, info: ResourceInfo, ordinal: number, net
   return {
     kind: 'data',
     key: String(net.resource),
+    readingKey: JSON.stringify([info.token, info.ordinal]),
     subject: String(net.resource),
     label: info.name !== null && info.name.trim().length > 0 ? knownValue(resourceName(info)) : notRecorded('Resource name not recorded'),
     media: media(readView, info),
@@ -66,6 +67,8 @@ function project(readView: BoundedReadView, options: ResourceBalanceOptions): Ba
   if (reply.rows.length === 0 && reply.poolsMissing !== null) {
     return { ...base, rows: [], empty: reply.poolsMissing, emptyKind: 'unavailable', warnings: reply.warnings };
   }
+  const holder = options.country ? readView.who('country', options.country) : null;
+  const readingKey = holder?.holder.status === 'ready' && holder.holder.value === reply.tag ? holder.countryHolderKey ?? null : null;
   const byId = new Map(reply.resources.map(info => [info.id, info] as const));
   const rows = reply.rows.flatMap(net => {
     const info = byId.get(net.resource);
@@ -73,6 +76,8 @@ function project(readView: BoundedReadView, options: ResourceBalanceOptions): Ba
   });
   return {
     ...base,
+    readingKey,
+    nextChangeAt: holder?.nextChangeAt,
     rows,
     summaryText: summary(reply.short, reply.unrecorded),
     ...(rows.length ? {} : { empty: 'This recording names no resources.', emptyKind: 'empty' as const }),
@@ -81,7 +86,7 @@ function project(readView: BoundedReadView, options: ResourceBalanceOptions): Ba
 }
 
 export const resourceBalanceProjection: BarsProjection<ResourceBalanceOptions> = registerFamilyProjection({
-  kind: 'resource-balance', family: 'bars', nextChange: () => Infinity, project,
+  kind: 'resource-balance', family: 'bars', singleValueBars: () => 'net', nextChange: () => Infinity, project,
 }, 'bars');
 
 const countryOf = (ctx: FamilyPlanContext) => selectedCountryKeys(ctx.widget.countries, ctx.track)[0] ?? defaultCountryKey(ctx.track) ?? null;
