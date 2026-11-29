@@ -266,6 +266,10 @@ export class Pipeline {
     const clock: MotionClock = {
       playing: next.playing, speed, seek: next.seekSequence, exactHour: next.hour,
       anchorPosition: next.position,
+      ...(next.playing ? {
+        startPosition: previous?.playing && previous.seek === next.seekSequence
+          ? previous.startPosition ?? previous.anchorPosition : next.position,
+      } : {}),
       anchorTimeMs: performance.timeOrigin + (next.composedAt ?? performance.now()),
       ...(next.bounds ? { lastHour: next.bounds.lastHour } : {}),
       ...(perfLog ? { diagnostics: true } : {}),
