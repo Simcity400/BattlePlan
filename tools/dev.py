@@ -35,15 +35,18 @@ A full measurement from nothing, on cores 1, 3, 5 and 7 with the weak profile:
 Comparing two commits: build each, then
     python tools/dev.py compare --a <build A> --b <build B> --repeats 3 --recording vanilla --view game-score --profile weak --cores 0xAA
 
-The game: `python tools/dev.py run --game --label smoke -- powershell -File tools/smoke.ps1 ... -CaptureRoot <scratch>`
-takes %TEMP%\\claude\\hoi4_game.lock for the run and releases it after; the recorder always gets an --out or capture root
-inside scratch. Map harness, golden frames and first-data runs go through `run` the same way
+The game: `python tools/dev.py run --game --label launch -- powershell -File tools/smoke.ps1 -Action Launch ... -CaptureRoot
+<scratch>` holds %TEMP%\\claude\\hoi4_game.lock (with an owner token, refreshed while held) until the command and every
+process it started have ended, then releases it. A full `-Action Smoke` takes that lock itself: run it without --game.
+`run` refuses a recorder or smoke command without an --out, -Out or -CaptureRoot inside scratch, and stops only the
+processes the command started (a Job object) at its --minutes limit. Map harness, golden frames and first-data runs go through `run` the same way
 (tools/e2e/playback.py harness, tools/map_golden.py, tools/native-bench.py).
 
 Exit 0 when the task succeeded and every run it made was accepted, 1 when a run was refused, 2 when the task could not run.
 """
 
 import argparse
+import contextlib
 import hashlib
 import io
 import json
@@ -52,6 +55,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 
@@ -125,14 +129,14 @@ def build(args):
     scratch.require_free(work)
     sha = git("rev-parse", "--verify", f"{args.commit}^{{commit}}")
     head = git("rev-parse", "HEAD")
-    out = Path(args.out).resolve()
-    scratch.check(out)
-    if (out / "build.json").exists():
-        raise RuntimeError(f"{out} already holds a build; give a new folder")
+    out = scratch.within(args.out, work)
+    if out.exists() and any(out.iterdir()):
+        raise RuntimeError(f"{out} is not empty; a build goes into a new folder inside scratch")
     out.mkdir(parents=True, exist_ok=True)
     python, suite = sys.executable, str(ROOT / "tools" / "e2e" / "suite.py")
     if args.shell_from:
         shell = Path(args.shell_from).resolve(strict=True)
+        shell_receipt(shell)
     elif args.local_shell:
         if sha != head:
             raise RuntimeError("--local-shell compiles this checkout: check out the commit, or use the hosted shell")
@@ -145,8 +149,7 @@ def build(args):
                 raise RuntimeError(f"the hosted shell build for {sha[:10]} is running: repeat this command without --dispatch when it ends")
             raise RuntimeError(f"no hosted measuring shell for {sha[:10]} yet: add --dispatch to start its build, or --shell-from a "
                                "shell already on disk (the shell serves any UI bundle; only a Rust change needs its own)")
-    if not (shell / "replay-desktop.exe").is_file():
-        raise RuntimeError(f"{shell} holds no replay-desktop.exe")
+    shell_record = shell_receipt(shell)
     ui = out / "ui"
     if args.working_tree:
         if sha != head:
@@ -155,10 +158,8 @@ def build(args):
     else:
         if subprocess.run(["git", "diff", "--quiet", sha, "HEAD", "--", "package-lock.json"], cwd=ROOT).returncode:
             raise RuntimeError(f"{sha[:10]} pins different npm packages from this checkout: build its UI from a checkout of it")
-        source, dirty = work / "source" / sha[:12], False
-        if source.exists():
-            scratch.clean(source)
-        source.mkdir(parents=True)
+        (work / "source").mkdir(exist_ok=True)
+        source, dirty = Path(tempfile.mkdtemp(prefix=f"{sha[:12]}-", dir=work / "source")), False
         archive = git("archive", "--format=tar", sha, "ui", "package.json", "package-lock.json", binary=True)
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             members = tar.getmembers()
@@ -176,7 +177,6 @@ def build(args):
     finally:
         if source != ROOT:
             scratch.clean(source)
-    shell_record = json.loads((shell / "shell-build.json").read_text(encoding="utf-8")) if (shell / "shell-build.json").is_file() else None
     info = {"commit": sha, "uiDirty": dirty, "shell": {"folder": str(shell), "sha256": file_sha256(shell / "replay-desktop.exe"),
             "built": shell_record}, "ui": {"folder": str(ui), "sha256": tree_sha256(ui),
             "files": sum(1 for p in ui.rglob("*") if p.is_file())}}
@@ -231,16 +231,38 @@ def confine(scenario, parse_cores, system_mask=None):
     return cores
 
 
+def shell_receipt(shell):
+    """The shell's build record, or RuntimeError unless it is a measuring shell (built with served-ui, so it serves the
+    bundle it is given rather than an embedded one): a hosted shell whose bytes match its record, or a local cargo build."""
+    import suite
+    path = Path(shell) / "shell-build.json"
+    if not (Path(shell) / suite.APP_EXE).is_file() or not path.is_file():
+        raise RuntimeError(f"{shell} is not a measuring shell folder (replay-desktop.exe and shell-build.json)")
+    built = json.loads(path.read_text(encoding="utf-8"))
+    if built.get("source") == "local cargo":
+        if not any(suite.SHELL_FEATURE in argument for argument in built.get("cargo_arguments", [])):
+            raise RuntimeError(f"{shell}'s local build lacks {suite.SHELL_FEATURE}")
+    else:
+        suite.shell_build(shell, verify_hash=True)
+    return built
+
+
 def build_of(args):
+    """The shell, bundle and build record a run uses, after checking the files still hash to what was recorded."""
     if args.build:
         folder = Path(args.build).resolve(strict=True)
         info = json.loads((folder / "build.json").read_text(encoding="utf-8"))
-        return Path(info["shell"]["folder"]), Path(info["ui"]["folder"]), info
+        shell, ui = Path(info["shell"]["folder"]), Path(info["ui"]["folder"])
+        if file_sha256(shell / "replay-desktop.exe") != info["shell"]["sha256"]:
+            raise RuntimeError(f"{shell / 'replay-desktop.exe'} changed since {folder} was built")
+        if tree_sha256(ui) != info["ui"]["sha256"]:
+            raise RuntimeError(f"{ui} changed since {folder} was built")
+        return shell, ui, info
     if not (args.shell and args.ui):
         raise RuntimeError("give --build (from `dev.py build`), or --shell and --ui")
     shell, ui = Path(args.shell).resolve(strict=True), Path(args.ui).resolve(strict=True)
-    return shell, ui, {"commit": None, "shell": {"folder": str(shell), "sha256": file_sha256(shell / "replay-desktop.exe")},
-                       "ui": {"folder": str(ui), "sha256": tree_sha256(ui)}}
+    return shell, ui, {"commit": None, "shell": {"folder": str(shell), "sha256": file_sha256(shell / "replay-desktop.exe"),
+                       "built": shell_receipt(shell)}, "ui": {"folder": str(ui), "sha256": tree_sha256(ui)}}
 
 
 def clean_profile(profile, seconds=30):
@@ -379,13 +401,13 @@ def compare(args):
         by_arm = {arm: {repeat: record.lookup(run, path) for repeat, a, run in runs if a == arm and run["accepted"]} for arm in arms}
         summaries = {arm: stats.spread(list(values.values())) for arm, values in by_arm.items()}
         differences = stats.paired(by_arm["A"], by_arm["B"])
-        change = stats.median(list(differences.values()))
-        base = summaries["A"]["median"]
-        rows.append([head, stats.fmt_spread(summaries["A"]), stats.fmt_spread(summaries["B"]), stats.fmt(change),
-                     stats.fmt(100 * change / base if change is not None and base else None, 1) + ("%" if change is not None and base else "")])
+        percent = stats.median(list(stats.paired_percent(by_arm["A"], by_arm["B"]).values()))
+        rows.append([head, stats.fmt_spread(summaries["A"]), stats.fmt_spread(summaries["B"]),
+                     stats.fmt(stats.median(list(differences.values()))),
+                     "not recorded" if percent is None else f"{stats.fmt(percent, 1)}%", len(differences)])
         warnings += [f"{head}: arm {arm} spread {summaries[arm]['spreadPercent']:.0f}% of its median; add repeats"
                      for arm in arms if path.startswith(("work.", "counts.")) and stats.wide(summaries[arm])]
-    table = record.markdown(["figure", "A median [min–max]", "B median [min–max]", "paired B−A median", "change"], rows)
+    table = record.markdown(["figure", "A median [min–max]", "B median [min–max]", "paired B−A median", "paired change median", "pairs"], rows)
     accepted = [run for _, _, run in runs if run["accepted"]]
     comparison = record.new("compare", args.label or "compare", commit=record.commit(),
                             build={arm: json.loads((Path(folder) / "build.json").read_text(encoding="utf-8")) for arm, folder in arms.items()},
@@ -401,37 +423,63 @@ def compare(args):
     return 0 if comparison["accepted"] else 1
 
 
+CAPTURE_FLAGS = ("--out", "-out", "-captureroot")
+CAPTURE_TOOLS = ("recorder.exe", "smoke.ps1", "battleplan-recorder.exe")
+
+
+def capture_guard(command, work):
+    """Refuses a recorder or smoke command that does not send its output into scratch: their defaults are the user's
+    own capture library."""
+    if not any(tool in part.lower() for part in command for tool in CAPTURE_TOOLS):
+        return
+    given = [command[index + 1] for index, part in enumerate(command[:-1]) if part.lower() in CAPTURE_FLAGS]
+    if not given:
+        raise RuntimeError("a recorder or smoke command needs --out, -Out or -CaptureRoot inside scratch")
+    for folder in given:
+        scratch.within(folder, work)
+
+
 def run_task(args):
     work, results = folders(args)
     command = [part for part in args.command if part != "--"] if args.command[:1] == ["--"] else args.command
     if not command:
         raise RuntimeError("give the command after --")
+    capture_guard(command, work)
     scratch.require_free(work)
     run = record.new("run", args.label or Path(command[0]).name, commit=record.commit(), detail={"command": command})
     out = results / run["id"]
     out.mkdir(parents=True)
-    lock = machine.take_game_lock() if args.game else None
-    try:
+    environment = {**os.environ, "BATTLEPLAN_CACHE": os.environ.get("BATTLEPLAN_CACHE") or str(work / "recorder-cache")}
+    lingering = 0
+    with machine.GameLock() if args.game else contextlib.nullcontext() as lock:
         before = machine.state(work)
         started = time.monotonic()
-        with open(out / "output.log", "wb") as log:
-            process = subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
-            try:
-                code = process.wait(timeout=args.minutes * 60)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                code = process.wait()
-                run["reasons"].append(f"stopped at the {args.minutes} min limit")
+        deadline = started + args.minutes * 60
+        job = machine.OwnedJob()
+        try:
+            with open(out / "output.log", "wb") as log:
+                process = subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, env=environment)
+                job.assign(process)
+                try:
+                    code = process.wait(timeout=args.minutes * 60)
+                except subprocess.TimeoutExpired:
+                    job.terminate()
+                    code = process.wait()
+                    run["reasons"].append(f"stopped at the {args.minutes} min limit, with every process it started")
+            while lock and job.active() and time.monotonic() < deadline:
+                time.sleep(5)
+            lingering = job.active()
+        finally:
+            job.close()
         after = machine.state(work)
-    finally:
-        if lock:
-            machine.release_game_lock(lock)
     if code:
         run["reasons"].append(f"exited {code}: {out / 'output.log'}")
     run.update(seconds=round(time.monotonic() - started, 1), machine={"before": before, "after": after}, accepted=not run["reasons"],
-               loaded=bool(before["others"] or after["others"]), artifacts={"folder": str(out), "exit": code, "gameLock": bool(lock)})
+               loaded=bool(before["others"] or after["others"]),
+               artifacts={"folder": str(out), "exit": code, "gameLock": bool(lock), "processesLeftRunning": lingering})
     record.write(results, run)
-    print(f"{run['id']}: exit {code} in {run['seconds']} s; output {out / 'output.log'}")
+    print(f"{run['id']}: exit {code} in {run['seconds']} s; output {out / 'output.log'}"
+          + (f"; {lingering} processes it started still run" if lingering else ""))
     return 0 if run["accepted"] else 1
 
 
@@ -454,10 +502,10 @@ def scratch_task(args):
     if not args.clean:
         return 0
     left, left_files, failures = scratch.clean(folder)
-    print(f"cleaned: {left:,} bytes in {left_files:,} files left")
+    print(f"cleaned: {left:,} bytes in {left_files:,} files left" + ("" if folder.exists() else "; the folder is gone"))
     for failure in failures[:20]:
         print(f"  {failure}")
-    return 1 if left_files else 0
+    return 1 if failures or folder.exists() else 0
 
 
 def folder_arguments(parser):
@@ -526,7 +574,8 @@ def parse(argv):
             action.help = argparse.SUPPRESS
     one = tasks.add_parser("run", help="any local tool once, recorded")
     one.add_argument("--label")
-    one.add_argument("--game", action="store_true", help="hold the shared game lock for the run")
+    one.add_argument("--game", action="store_true", help="hold the shared game lock while the command and anything it started run "
+                     "(not for smoke.ps1 -Action Smoke, which takes the lock itself)")
     one.add_argument("--minutes", type=float, default=240, help="stop the command after this long (default 240)")
     one.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command")
     folder_arguments(one)

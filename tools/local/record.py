@@ -9,6 +9,7 @@ import re
 import subprocess
 from pathlib import Path
 
+import scratch
 from stats import fmt
 
 SCHEMA = 1
@@ -23,7 +24,7 @@ def results_dir(given=None, env=None):
     folder = given or (os.environ if env is None else env).get(RESULTS_ENV)
     if not folder:
         raise ValueError(f"name the results folder with --results or {RESULTS_ENV}")
-    path = Path(folder).resolve()
+    path = scratch.check(Path(folder).resolve(), env)
     path.mkdir(parents=True, exist_ok=True)
     return path
 

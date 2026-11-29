@@ -5,12 +5,14 @@ the manifest; `dev.py recordings --verify` rehashes)."""
 import hashlib
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
 FOLDER = "recordings"
 MANIFEST = "recordings.json"
 CHUNK = 8 * 2 ** 20
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
 def folder(scratch):
@@ -40,17 +42,23 @@ def stamp(path):
     return {"bytes": info.st_size, "mtimeNs": info.st_mtime_ns}
 
 
+def valid_name(name):
+    if not NAME.fullmatch(name or ""):
+        raise ValueError(f"a recording name is letters, digits, '.', '_' and '-' (not {name!r})")
+    return name
+
+
 def add(scratch, source, name=None, expect=None):
-    """Copies `source` into scratch as `<name>.battleplan` and hashes the copy; an existing copy of the same bytes is kept."""
+    """Copies `source` into scratch as `<name>.battleplan` and hashes the copy. A copy made from the same source file,
+    unchanged since (size and modification time), is kept; anything else is copied again."""
     source = Path(source).resolve(strict=True)
-    name = name or source.stem
+    name = valid_name(name or source.stem)
     entries = manifest(scratch)
     target = folder(scratch) / f"{name}.battleplan"
-    if name in entries and target.is_file() and unchanged(scratch, name):
-        if expect and entries[name]["sha256"] != expect:
-            raise ValueError(f"{name} in scratch has SHA-256 {entries[name]['sha256']}, not {expect}")
-        if entries[name].get("source") == str(source) and entries[name]["bytes"] == source.stat().st_size:
-            return entries[name]
+    entry = entries.get(name)
+    if (entry and unchanged(scratch, name) and entry.get("source") == str(source)
+            and entry.get("sourceStamp") == stamp(source) and (not expect or entry["sha256"] == expect)):
+        return entry
     folder(scratch).mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(".partial")
     shutil.copyfile(source, partial)
@@ -59,7 +67,8 @@ def add(scratch, source, name=None, expect=None):
         partial.unlink()
         raise ValueError(f"{source} has SHA-256 {digest}, not the expected {expect}")
     os.replace(partial, target)
-    entries[name] = {"name": name, "file": target.name, "sha256": digest, "source": str(source), **stamp(target)}
+    entries[name] = {"name": name, "file": target.name, "sha256": digest, "source": str(source), "sourceStamp": stamp(source),
+                     **stamp(target)}
     save(scratch, entries)
     return entries[name]
 
@@ -71,6 +80,7 @@ def unchanged(scratch, name):
 
 
 def get(scratch, name):
+    valid_name(name)
     entries = manifest(scratch)
     if name not in entries:
         known = ", ".join(sorted(entries)) or "none"

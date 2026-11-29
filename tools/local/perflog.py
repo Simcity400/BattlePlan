@@ -3,6 +3,7 @@ window: playing frames, game hours the clock advanced, new pictures installed, w
 animation frames. Counts are load-independent; the frame intervals are wall clock and come last."""
 
 import json
+import math
 from pathlib import Path
 
 
@@ -24,10 +25,11 @@ def read(path):
 
 
 def rank(values, share):
+    """The nearest-rank percentile the desktop app's own perf summary uses: the ceil(share * n)-th smallest."""
     ordered = sorted(values)
     if not ordered:
         return None
-    return ordered[min(len(ordered) - 1, max(0, round(share * len(ordered) + 0.5) - 1))]
+    return ordered[min(len(ordered), max(1, math.ceil(share * len(ordered)))) - 1]
 
 
 def hours_advanced(ticks):
@@ -54,11 +56,16 @@ def window(records, start, end, cut=False):
         reasons.append(f"the perf log lost {lost} records in the window")
     if not playing:
         reasons.append("no playing frames in the window")
+    if len(ticks) < 2:
+        reasons.append("fewer than two clock ticks in the window: game hours are not recorded")
+    unpictured = sum(1 for frame in playing if not isinstance(frame.get("pictures"), int))
+    if unpictured:
+        reasons.append(f"{unpictured} playing frames carry no picture count: new pictures are not recorded")
     painted = [frame for frame in playing if frame.get("paint")]
     pictured = [frame for frame in playing if frame.get("pictures")]
     counts = {
-        "frames": len(frames), "playingFrames": len(playing), "gameHours": round(hours_advanced(ticks), 3),
-        "pictures": sum(frame.get("pictures") or 0 for frame in playing),
+        "frames": len(frames), "playingFrames": len(playing), "gameHours": round(hours_advanced(ticks), 3) if len(ticks) > 1 else None,
+        "pictures": None if unpictured else sum(frame["pictures"] for frame in playing),
         "framesWithPicture": len(pictured), "framesWithPaint": len(painted),
         "framesPaintedWithoutPicture": sum(1 for frame in painted if not frame.get("pictures")),
         "widgetPaints": sum(len(frame["paint"]) for frame in painted),

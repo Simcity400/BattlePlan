@@ -47,6 +47,11 @@ def paired(before, after):
             if before[repeat] is not None and after[repeat] is not None}
 
 
+def paired_percent(before, after):
+    """100 (after - before) / before for each repeat both arms recorded with a non-zero base, by repeat number."""
+    return {repeat: 100.0 * change / before[repeat] for repeat, change in paired(before, after).items() if before[repeat]}
+
+
 def fmt(value, digits=2):
     if value is None:
         return "not recorded"

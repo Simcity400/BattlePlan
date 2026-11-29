@@ -20,22 +20,37 @@ def protected(env=None):
     return [Path(os.path.abspath(folder)) for folder in folders]
 
 
+def forms(path):
+    """The path as written and with every junction and link on it resolved."""
+    return {Path(os.path.abspath(path)), Path(os.path.realpath(path))}
+
+
 def inside(path, folder):
-    path, folder = Path(os.path.abspath(path)), Path(os.path.abspath(folder))
-    return path == folder or folder in path.parents
+    return any(one == other or other in one.parents for one in forms(path) for other in forms(folder))
 
 
 def check(path, env=None):
-    """The scratch path, or ValueError when it is a drive root, the user's home, or inside a protected folder."""
+    """The scratch path, or ValueError when it is a drive root, the user's home, or overlaps a protected folder either as
+    written or through a junction or link on the way."""
     path = Path(os.path.abspath(path))
-    if path.parent == path:
+    if any(form.parent == form for form in forms(path)):
         raise ValueError(f"{path} is a drive root, not a scratch folder")
     home = (os.environ if env is None else env).get("USERPROFILE")
-    if home and path == Path(os.path.abspath(home)):
+    if home and forms(path) & forms(home):
         raise ValueError(f"{path} is the user's home folder, not a scratch folder")
     for folder in protected(env):
         if inside(path, folder) or inside(folder, path):
             raise ValueError(f"{path} overlaps {folder}, which scratch must stay out of")
+    return path
+
+
+def within(path, scratch_root):
+    """A path strictly inside the scratch folder, resolved, or ValueError."""
+    path = check(path)
+    pairs = ((Path(os.path.abspath(path)), Path(os.path.abspath(scratch_root))),
+             (Path(os.path.realpath(path)), Path(os.path.realpath(scratch_root))))
+    if not all(folder in one.parents for one, folder in pairs):
+        raise ValueError(f"{path} is not inside the scratch folder {scratch_root}")
     return path
 
 
@@ -137,6 +152,8 @@ def clean(path, env=None):
         empty(path)
         remove(path, True)
     left_bytes, left_files = size(path)
+    if os.path.lexists(long_path(path)) and not failures:
+        failures.append(f"{path}: still present")
     return left_bytes, left_files, failures
 
 

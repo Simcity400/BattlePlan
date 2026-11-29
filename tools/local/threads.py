@@ -1,7 +1,7 @@
 """Thread CPU of a measured app: every thread of the processes in its Job object (or of one process), sampled with
 GetThreadTimes in the background, and the machine's busy time beside it. Chromium's CPU throttler thread spins to
 slow the page; it is its own figure, outside "webview". `summarise` turns two samples into CPU
-milliseconds by thread name, the load outside the app's Job, and what the sampler itself cost.
+milliseconds by thread name over an exact window, the load outside the app's Job, and what the sampler itself cost.
 
 A sample is {"at": epoch ms, "capacity": all processors' 100 ns, "idle": 100 ns, "job": the Job's 100 ns or None,
 "threads": {"pid:tid": 100 ns}, "sampler": the sampling thread's own CPU ms}. Thread handles stay open, so a thread
@@ -36,63 +36,82 @@ def group(info):
     return f"{info['exe']}: {family(info['name'])}"
 
 
-def delta(first, last, key, info):
-    """CPU 100 ns a thread used between two samples; a thread first seen after `first` counts from zero when it was
-    born inside the window, and is left out (None) when it was not."""
-    if key not in last["threads"]:
+def bracket(samples, at):
+    """The samples on either side of `at`; ValueError when the sampler did not cover it."""
+    before = [sample for sample in samples if sample["at"] <= at]
+    after = [sample for sample in samples if sample["at"] >= at]
+    if not before or not after:
+        raise ValueError(f"the sampler did not cover {at:.0f} (samples {samples[0]['at']:.0f} to {samples[-1]['at']:.0f})")
+    return before[-1], after[0]
+
+
+def interpolate(pair, at, read):
+    """A cumulative counter's value at `at`, linear between the bracketing samples; None when either sample lacks it."""
+    low, high = pair
+    a, b = read(low), read(high)
+    if a is None or b is None:
         return None
-    if key in first["threads"]:
-        return last["threads"][key] - first["threads"][key]
-    return last["threads"][key] if info.get("bornMs") is not None and info["bornMs"] >= first["at"] else None
+    if high["at"] == low["at"]:
+        return a
+    return a + (b - a) * (at - low["at"]) / (high["at"] - low["at"])
 
 
-def nearest(samples, at, before):
-    candidates = [sample for sample in samples if (sample["at"] <= at if before else sample["at"] >= at)]
-    if not candidates:
-        return samples[0] if before else samples[-1]
-    return candidates[-1] if before else candidates[0]
+def thread_value(key, info):
+    """Reads a thread's CPU from a sample: zero before it was born, None where the sampler did not have it."""
+    def read(sample):
+        if key in sample["threads"]:
+            return sample["threads"][key]
+        return 0 if info.get("bornMs") is not None and info["bornMs"] >= sample["at"] else None
+    return read
 
 
 def summarise(samples, infos, start, end):
-    """CPU ms by thread group and headline figure, and the load, between the samples bracketing [start, end]."""
+    """CPU ms by thread group and headline figure, and the load, over exactly [start, end] (epoch ms): every counter
+    is interpolated to both ends between the samples around them. A headline any of whose threads could not be read at
+    both ends is None, never a partial sum."""
     if len(samples) < 2:
         raise ValueError("the sampler took fewer than two samples")
-    first, last = nearest(samples, start, True), nearest(samples, end, False)
-    seconds = (last["at"] - first["at"]) / 1000
-    if seconds <= 0:
-        raise ValueError("the measured window holds no time between samples")
-    groups, headline, unknown = {}, {name: 0.0 for name in HEADLINE}, 0
+    if end <= start:
+        raise ValueError("the measured window is empty")
+    low, high = bracket(samples, start), bracket(samples, end)
+    seconds = (end - start) / 1000
+    groups, left_out = {}, 0
+    headline = {name: 0.0 for name in HEADLINE}
+    incomplete = set()
     for key, info in infos.items():
-        used = delta(first, last, key, info)
-        if used is None:
-            unknown += key in last["threads"]
+        read = thread_value(key, info)
+        begun, ended = interpolate(low, start, read), interpolate(high, end, read)
+        matched = [name for name, matches in HEADLINE.items() if matches(info)]
+        if begun is None or ended is None:
+            left_out += 1
+            incomplete.update(matched)
             continue
-        ms = used / TICKS_PER_MS
+        ms = (ended - begun) / TICKS_PER_MS
         entry = groups.setdefault(group(info), {"ms": 0.0, "threads": 0})
         entry["ms"] += ms
         entry["threads"] += 1
-        for name, matches in HEADLINE.items():
-            if matches(info):
-                headline[name] += ms
-    capacity = last["capacity"] - first["capacity"]
-    busy = capacity - (last["idle"] - first["idle"])
-    job = None if first.get("job") is None or last.get("job") is None else last["job"] - first["job"]
+        for name in matched:
+            headline[name] += ms
+    measured = {name for name in HEADLINE if any(HEADLINE[name](infos[key]) for key in infos)} - incomplete
+    span = lambda field: interpolate(high, end, lambda sample: sample.get(field)) - interpolate(low, start, lambda sample: sample.get(field))
+    capacity, busy = span("capacity"), span("capacity") - span("idle")
+    job = None if any(sample.get("job") is None for sample in (*low, *high)) else span("job")
     return {
         "seconds": round(seconds, 3),
-        "ms": {name: round(value, 3) for name, value in headline.items()},
+        "ms": {name: round(value, 3) if name in measured else None for name, value in headline.items()},
         "totalMs": round(sum(entry["ms"] for entry in groups.values()), 3),
         "groups": {name: {"ms": round(entry["ms"], 3), "threads": entry["threads"]}
                    for name, entry in sorted(groups.items(), key=lambda item: -item[1]["ms"])},
-        "threadsLeftOut": unknown,
+        "threadsLeftOut": left_out,
         "systemPercent": round(100 * busy / capacity, 1) if capacity > 0 else None,
         "outsidePercent": round(100 * (busy - job) / capacity, 1) if capacity > 0 and job is not None else None,
-        "samplerMsPerSecond": round((last["sampler"] - first["sampler"]) / seconds, 2),
+        "samplerMsPerSecond": round(span("sampler") / seconds, 2),
     }
 
 
 def per_unit(ms, units):
-    """Each headline figure's CPU ms per unit; a unit count of zero or None leaves the figure unrecorded."""
-    return {name: (round(value / units, 4) if units else None) for name, value in ms.items()}
+    """Each headline figure's CPU ms per unit; an unrecorded figure, or a unit count of zero or None, stays unrecorded."""
+    return {name: (round(value / units, 4) if units and value is not None else None) for name, value in ms.items()}
 
 
 class Accounting(c.Structure):

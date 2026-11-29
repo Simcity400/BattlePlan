@@ -39,6 +39,20 @@ class Cores(unittest.TestCase):
         self.assertEqual((found["throttle"], found["workerThrottle"]), (2.0, False))
 
 
+class CaptureGuard(unittest.TestCase):
+    def test_a_recorder_or_smoke_command_must_send_its_output_into_scratch(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as work:
+            inside = str(Path(work) / "captures")
+            dev.capture_guard(["python", "tools/map_golden.py", "--help"], Path(work))
+            dev.capture_guard(["recorder.exe", "record", "--out", inside], Path(work))
+            dev.capture_guard(["powershell", "-File", "tools/smoke.ps1", "-CaptureRoot", inside], Path(work))
+            for command in (["recorder.exe", "record"], ["recorder.exe", "record", "--out", str(Path(work).parent / "elsewhere")],
+                            ["powershell", "-File", "tools\smoke.ps1", "-Action", "Launch"]):
+                with self.assertRaises((RuntimeError, ValueError)):
+                    dev.capture_guard(command, Path(work))
+
+
 class Arguments(unittest.TestCase):
     def test_a_page_or_a_view_is_required_and_the_empty_view_is_allowed(self):
         with self.assertRaises(SystemExit):

@@ -42,6 +42,10 @@ class Stats(unittest.TestCase):
         self.assertEqual(stats.paired({1: 10.0, 2: 12.0, 3: None}, {1: 11.0, 2: 9.0, 3: 4.0, 4: 1.0}), {1: 1.0, 2: -3.0})
         self.assertEqual(stats.median([1.0, -3.0]), -1.0)
 
+    def test_a_paired_percentage_uses_each_pairs_own_base(self):
+        self.assertEqual(stats.paired_percent({1: 10.0, 2: 100.0, 3: 100.0}, {1: 20.0, 2: None}), {1: 100.0})
+        self.assertEqual(stats.paired_percent({1: 0.0, 2: 4.0}, {1: 1.0, 2: 3.0}), {2: -25.0})
+
 
 class Record(unittest.TestCase):
     def test_a_run_is_written_beside_its_artifacts_and_appended_to_the_ledger(self):
@@ -80,6 +84,25 @@ class Scratch(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scratch.root(None, env)
             self.assertEqual(scratch.check(Path(local).parent / "elsewhere", env), Path(local).parent / "elsewhere")
+
+    def test_a_junction_on_the_way_into_protected_data_is_seen_through(self):
+        with tempfile.TemporaryDirectory() as base:
+            real = Path(base) / "real"
+            (real / "BattlePlan" / "captures").mkdir(parents=True)
+            link = Path(base) / "link"
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(real), str(link))
+            else:
+                os.symlink(real, link)
+            with self.assertRaises(ValueError):
+                scratch.check(link / "BattlePlan" / "captures", {"LOCALAPPDATA": str(real)})
+            work = Path(base) / "work"
+            work.mkdir()
+            self.assertEqual(scratch.within(work / "b", work), work / "b")
+            for outside in (work, Path(base) / "other", work / ".." / "other"):
+                with self.assertRaises(ValueError):
+                    scratch.within(outside, work)
 
     def test_clean_removes_read_only_and_hidden_files_and_never_follows_a_link_out(self):
         with tempfile.TemporaryDirectory() as base:
@@ -125,6 +148,36 @@ class Recordings(unittest.TestCase):
                 recordings.get(work, "vanilla")
             with self.assertRaises(ValueError):
                 recordings.get(work, "dawn")
+            for bad in ("../vanilla", str(Path(base) / "x"), "a/b", "."):
+                with self.assertRaises(ValueError):
+                    recordings.add(work, source, bad)
+
+    def test_a_changed_source_is_copied_again_rather_than_answered_from_the_old_copy(self):
+        with tempfile.TemporaryDirectory() as base:
+            source = Path(base) / "campaign.battleplan"
+            source.write_bytes(b"first bytes")
+            work = Path(base) / "scratch"
+            first = recordings.add(work, source, "vanilla")
+            source.write_bytes(b"other bytes")
+            os.utime(source, ns=(first["sourceStamp"]["mtimeNs"] + 10 ** 9,) * 2)
+            again = recordings.add(work, source, "vanilla")
+            self.assertNotEqual(again["sha256"], first["sha256"])
+            self.assertEqual(again["sha256"], recordings.sha256(source))
+
+
+class GameLockTest(unittest.TestCase):
+    def test_the_lock_is_held_once_and_released_only_by_its_owner(self):
+        import machine
+        with tempfile.TemporaryDirectory() as base:
+            path = Path(base) / "hoi4_game.lock"
+            with machine.GameLock(path) as lock:
+                self.assertTrue(lock.owned())
+                with self.assertRaises(RuntimeError):
+                    machine.GameLock(path).__enter__()
+            self.assertFalse(path.exists())
+            with machine.GameLock(path):
+                (path / "owner").write_text("someone else", encoding="utf-8")
+            self.assertTrue(path.exists())
 
 
 def sample(at, capacity, idle, job, thread_ticks, sampler=0.0):
@@ -155,7 +208,8 @@ class Threads(unittest.TestCase):
         self.assertEqual(summary["ms"]["workers"], 13.0)
         self.assertEqual(summary["ms"]["webview"], 213.0)
         self.assertEqual(summary["ms"]["throttler"], 500.0)
-        self.assertEqual(summary["ms"]["app"], 10.0)
+        self.assertIsNone(summary["ms"]["app"])
+        self.assertIsNone(summary["ms"]["viewer"])
         self.assertEqual(summary["groups"]["msedgewebview2.exe: DedicatedWorker thread"], {"ms": 13.0, "threads": 2})
         self.assertEqual(summary["groups"]["replay-desktop.exe: loader"], {"ms": 10.0, "threads": 1})
         self.assertEqual(summary["threadsLeftOut"], 1)
@@ -168,15 +222,23 @@ class Threads(unittest.TestCase):
         no_job = [dict(entry, job=None) for entry in self.samples()]
         self.assertIsNone(threads.summarise(no_job, self.INFOS, 1000.0, 2000.0)["outsidePercent"])
 
-    def test_the_window_is_bracketed_by_the_samples_around_it(self):
+    def test_every_counter_is_interpolated_to_the_exact_window(self):
         summary = threads.summarise(self.samples(), self.INFOS, 1200.0, 1800.0)
-        self.assertEqual(summary["seconds"], 1.0)
+        self.assertEqual((summary["seconds"], summary["ms"]["rendererMain"]), (0.6, 120.0))
+        self.assertEqual((summary["systemPercent"], summary["samplerMsPerSecond"]), (50.0, 10.0))
         later = threads.summarise(self.samples(), self.INFOS, 1500.0, 1700.0)
-        self.assertEqual((later["seconds"], later["ms"]["rendererMain"]), (0.5, 100.0))
+        self.assertEqual((later["seconds"], later["ms"]["rendererMain"]), (0.2, 40.0))
+
+    def test_a_window_the_sampler_did_not_cover_is_refused(self):
+        with self.assertRaises(ValueError):
+            threads.summarise(self.samples(), self.INFOS, 900.0, 1800.0)
+        with self.assertRaises(ValueError):
+            threads.summarise(self.samples(), self.INFOS, 1200.0, 2100.0)
 
     def test_per_unit_figures_are_not_recorded_when_there_are_no_units(self):
         self.assertEqual(threads.per_unit({"rendererMain": 200.0}, 40), {"rendererMain": 5.0})
         self.assertEqual(threads.per_unit({"rendererMain": 200.0}, 0), {"rendererMain": None})
+        self.assertEqual(threads.per_unit({"rendererMain": None}, 40), {"rendererMain": None})
         with self.assertRaises(ValueError):
             threads.summarise(self.samples()[:1], self.INFOS, 0, 1)
 
@@ -218,7 +280,21 @@ class PerfLog(unittest.TestCase):
         lost = self.RECORDS + [{"t": "lost", "at": 1100, "count": 4}]
         self.assertIn("the perf log lost 4 records in the window", perflog.window(lost, 1000, 1200)[2])
         self.assertIn("the perf log ends in a cut line", perflog.window(self.RECORDS, 1000, 1200, cut=True)[2])
-        self.assertEqual(perflog.window(self.RECORDS, 2000, 3000)[2], ["no playing frames in the window"])
+        empty = perflog.window(self.RECORDS, 2000, 3000)
+        self.assertEqual(empty[2][0], "no playing frames in the window")
+        self.assertIsNone(empty[0]["gameHours"])
+        unpictured = [dict(record) for record in self.RECORDS]
+        del unpictured[2]["pictures"]
+        counts, _, reasons = perflog.window(unpictured, 1000, 1200)
+        self.assertIsNone(counts["pictures"])
+        self.assertIn("1 playing frames carry no picture count: new pictures are not recorded", reasons)
+
+    def test_percentiles_follow_the_apps_nearest_rank(self):
+        twenty = list(range(1, 20)) + [1000]
+        self.assertEqual(perflog.rank(twenty, 0.95), 19)
+        self.assertEqual(perflog.rank(twenty, 0.5), 10)
+        self.assertEqual(perflog.rank([5], 0.99), 5)
+        self.assertIsNone(perflog.rank([], 0.5))
 
     def test_reading_a_log_keeps_a_cut_last_line_out_and_refuses_a_broken_middle(self):
         with tempfile.TemporaryDirectory() as folder:
