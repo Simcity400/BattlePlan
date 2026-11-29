@@ -30,6 +30,7 @@ import { breakdownLane } from './breakdown/laneView.ts';
 import { heatLanesHostAdapter } from './heat/hostAdapter.ts';
 import { heatLanesLane } from './heat/lanesLaneView.ts';
 import { LANE_NAME_COMPACT_WIDTH, LANE_NAME_WIDTH, LANE_PAD } from './heat/lanesLayout.ts';
+import { StripPageContext, type StripPage } from '../dashboard/strip/driver.ts';
 import { DetailWindowHost } from './host/DetailWindowHost.tsx';
 import FamilyHost from './host/FamilyHost.tsx';
 import type { FamilyTooltipField } from './host/tooltips.ts';
@@ -92,6 +93,15 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
   let installReads = 0;
   let heldPresentations: FromLane[] | null = null;
   const workerCanvases: OffscreenCanvas[] = [];
+  const stripRegistrations = new Set<object>();
+  const strips = {
+    register: () => {
+      const token = {};
+      stripRegistrations.add(token);
+      return () => { stripRegistrations.delete(token); };
+    },
+    rowWindowChanged() {},
+  } as unknown as StripPage;
   const deliver = (message: FromLane) => worker.onmessage?.({ data: message } as MessageEvent<FromLane>);
   const worker: LaneWorker = {
     onmessage: null,
@@ -227,10 +237,10 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
               channel: 'panel', product: 'series-rank',
             }]} offset={0} pin={null} />;
           return detail
-            ? <DetailWindowHost open subject="lines" hour={100} title="Recorded lines" onClose={() => {}}>
+            ? <StripPageContext.Provider value={strips}><DetailWindowHost open subject="lines" hour={100} title="Recorded lines" onClose={() => {}}>
               <div className="detail-spacer" style={{ flex: 'none' }} />
               <div style={{ width: 480, height: 240, flex: 'none' }}>{chart}</div>
-            </DetailWindowHost>
+            </DetailWindowHost></StripPageContext.Provider>
             : chart;
         })()
         : <FamilyHost adapter={barsHostAdapter} declaration={armySizeRaceProjection} view="race"
@@ -341,7 +351,7 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
       return (offset: number, publish = true) => { now = anchor + offset; if (publish) frames.tick(now); };
     };
     return { send, sendTimeline, sendFlow, sendBreakdown, sendWeather, sendTable, sendLine, initial, play, view, followed, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close,
-      trackWidths, workerCanvases, counters: () => ({ commits, installReads }) };
+      trackWidths, workerCanvases, stripRegistrations, counters: () => ({ commits, installReads }) };
   } catch (error) {
     close();
     throw error;
@@ -694,6 +704,7 @@ async function checkDetailWindowLineMotion() {
     const spacer = document.querySelector<HTMLElement>('.detail-spacer')!;
     spacer.style.height = '4000px';
     const released = await until(() => !host.canvas());
+    const stripsWhileAway = host.stripRegistrations.size;
     const sent = host.workerCanvases.length;
     tick(600);
     await frame();
@@ -707,7 +718,7 @@ async function checkDetailWindowLineMotion() {
     });
     const inDetail = !!host.canvas()?.closest('.detail-window');
     return { installed, inDetail, presented: host.canvas()?.dataset.workerPresented ?? null, shared: host.sharedActive(),
-      moving: pictures.size, released, reinstalled };
+      moving: pictures.size, released, reinstalled, stripsWhileAway, stripsBack: host.stripRegistrations.size };
   } finally {
     host.close();
   }

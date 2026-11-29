@@ -507,7 +507,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
     stripWindowRef.current = window;
   }, [strips]);
   useLayoutEffect(() => {
-    if (!strips || !active) return;
+    if (!strips || !active || !nearView) return;
     const plan = stripPlanRef.current;
     const supported = plan?.supported === true;
     let reset = 0;
@@ -529,7 +529,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
       release = register(available);
     }) : undefined;
     return () => { stop?.(); stopReset?.(); release(); };
-  }, [strips, active, widget.id, pipeline, pipe, adapter.family, stripPlan?.key, stripPlan?.supported]);
+  }, [strips, active, nearView, widget.id, pipeline, pipe, adapter.family, stripPlan?.key, stripPlan?.supported]);
   const activeLane = pipeline && pipe !== null ? pipeline.lane(pipe) : (preferredLane ?? null);
   const sharedSubscribe = useCallback((cb: () => void) => (sharedHost ? sharedHost.subscribe(cb) : () => {}), [sharedHost]);
   const sharedRead = useCallback(() => Boolean(sharedHost?.laneAvailable(activeLane)), [sharedHost, activeLane]);
@@ -1695,6 +1695,7 @@ export default function FamilyHost<TModel = unknown, TOptions = unknown, TBindin
       unregisterShared?.();
       mounted.unmount();
       surfaceRef.current = null;
+      setTargets(NO_TARGETS);
       holdElement(frameRef.current, false);
       reportFamilyShownHour(reportShownRef.current, false, null);
       exportReportRef.current?.(`${widget.id}:${instanceId}`, null);
