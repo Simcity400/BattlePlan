@@ -493,12 +493,21 @@ fn a_bounded_scripts_worker_can_hold_a_publication_until_the_first_campaign_pict
     use viewer_layer_core::layers::Upstream;
 
     for policy in [OrdersPolicy::Bounded, OrdersPolicy::MayLag] {
-        let mut fixture = Fixture::new("held scripts");
-        let ours = super::ours(&self::fixture(), &perspective::Choice::default()).unwrap();
-        let needs: Vec<_> = read_by(&fixture, ours).into_iter().map(Need::every).collect();
+        let mut frame = self::fixture();
+        test_support::put::<tables::RaidTargetStatuses>(&mut frame, (0..101).map(|ordinal| test_support::status(ordinal, 3)).collect());
+        let mut fixture = Fixture::recorded("held scripts", &frame, |_, _, status| status);
+        let ours = super::ours(&frame, &perspective::Choice::default()).unwrap();
+        let needs: Vec<_> = read_from(&fixture, &frame, ours).into_iter().map(Need::every).collect();
         let mut scripts = fixture.scripts(&needs).for_first_picture(policy);
         assert!(!scripts.lags_while_playing());
-        live_reply(&mut fixture, &mut scripts);
+        scripts.ensure_open();
+        scripts.ask_rows();
+        fixture.posted();
+        scripts.offer(true);
+        let done = scripts.open.as_ref().unwrap().done.recv().unwrap();
+        scripts.take(done);
+        let first = fixture.hour;
+        assert!(scripts.made_at(first));
 
         let (send, done) = viewer_runtime::landed::channel();
         let (jobs, receive) = mpsc::channel();
@@ -510,7 +519,8 @@ fn a_bounded_scripts_worker_can_hold_a_publication_until_the_first_campaign_pict
         fixture.posted();
         let mirrors = viewer_layer_core::playhead_host::mirror::Mirrors::default();
         let upstream = Upstream::new(&[]);
-        scripts.offer(true);
+        scripts.clock.step(super::MUSIC_RATE.interval());
+        scripts.offer(false);
         let job = loop {
             if let super::Work::Evaluate(job) = receive.recv().unwrap() {
                 break job;
@@ -533,8 +543,23 @@ fn a_bounded_scripts_worker_can_hold_a_publication_until_the_first_campaign_pict
         }
 
         let mut worker = super::Evaluating::default();
-        let product = worker.evaluate(&job, &mut Vec::new()).expect("the bounded worker's rows cover its result");
-        send.send(super::Done { product: Some(product), missed: Vec::new(), ns: 0, request: job.request }).ok().unwrap();
+        let product = engine_executable::executable_tables::scope(Some(fixture.tables), || worker.evaluate(&job, &mut Vec::new())).expect("the bounded worker's rows cover its result");
+        assert!(!product.complete && product.music_evaluated);
+        assert_eq!(product.raids.as_ref().unwrap().report.cycle, (100, 101));
+        send.send(super::Done { product: Some(product), missed: Vec::new(), ns: 0, request: job.request, independent: job.independent }).ok().unwrap();
+        scripts.join(&mirrors, &upstream, Settling::step()).unwrap();
+        let icons = scripts.raids(RECORDING.branch, ours).unwrap();
+        let at = if policy.may_lag() { first } else { fixture.hour };
+        assert!(icons.drawable_at(RECORDING.branch, at, ours), "the late bounded batch may replace raids only on a bounded side");
+
+        scripts.offer(true);
+        let job = loop {
+            if let super::Work::Evaluate(job) = receive.recv().unwrap() {
+                break job;
+            }
+        };
+        let product = engine_executable::executable_tables::scope(Some(fixture.tables), || worker.evaluate(&job, &mut Vec::new())).unwrap();
+        send.send(super::Done { product: Some(product), missed: Vec::new(), ns: 0, request: job.request, independent: job.independent }).ok().unwrap();
         scripts.join(&mirrors, &upstream, bounded).unwrap();
         assert_eq!(scripts.stats().waited, waited + 1);
         assert_eq!(scripts.product().unwrap().hour, fixture.hour);

@@ -469,7 +469,12 @@ fn the_first_scripts_picture_can_acknowledge_a_seek_but_later_requests_need_thei
         target: at(4), id: Some(9), resume: None, since: viewer.last_step, expired: false,
     });
     map(&mut viewer).anchor(4, false, 0.0, true);
-    shown(map(&mut viewer), 4);
+    let stepped = |side: &mut viewer_playback::side::SideThread| {
+        side.ask(view.clone(), Head::Stepped(4), None, None);
+        let mut window = side.stepped_window(4).unwrap();
+        window.take(Default::default());
+    };
+    stepped(map(&mut viewer));
     whole_at(&mut viewer, 4);
     assert!(!viewer.embedded_seek_drawn(false));
 
@@ -481,10 +486,14 @@ fn the_first_scripts_picture_can_acknowledge_a_seek_but_later_requests_need_thei
     drawn(&mut viewer);
     viewer.drawn_at = Some(1.0);
     assert!(viewer.embedded_seek_drawn(true));
-    map(&mut viewer).ask(view, Head::Still(4), None, None);
-    map(&mut viewer).wait_window(|side| side.has_lagging_scripts()).unwrap();
+    viewer.begin_map_frame();
+    assert!(viewer.scripts_owed(), "the repeated hour still has the bounded startup snapshot");
+    assert!(!super::playback_cost::stepped_frame_ready(&viewer));
+    map(&mut viewer).with_side_mut(|side| assert!(side.first_picture_shown()));
+    stepped(map(&mut viewer));
     viewer.begin_map_frame();
     assert!(!viewer.scripts_owed());
+    assert!(super::playback_cost::stepped_frame_ready(&viewer));
     viewer.scene_target.texture = Some(eframe::egui::TextureId::User(7));
     viewer.remember_map_request();
     assert_eq!(viewer.kept_map_texture(Some(0)), viewer.scene_target.texture);

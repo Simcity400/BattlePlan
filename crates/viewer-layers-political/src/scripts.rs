@@ -134,6 +134,7 @@ struct Done {
     missed: Missed,
     ns: u64,
     request: Request,
+    independent: bool,
 }
 
 struct Chain {
@@ -197,9 +198,9 @@ impl Open {
                         music_evaluated: true,
                     })
                 });
-                let (request, ns) = (job.request, started.elapsed().as_nanos() as u64);
+                let (request, independent, ns) = (job.request, job.independent, started.elapsed().as_nanos() as u64);
                 drop(job);
-                if send.send(Done { product, missed, ns, request }).is_err() {
+                if send.send(Done { product, missed, ns, request, independent }).is_err() {
                     return;
                 }
                 progress();
@@ -434,6 +435,8 @@ pub struct Scripts {
     epoch: u64,
     stats: Stats,
     retiring: RetirementFlag,
+    #[cfg(any(test, feature = "test-support"))]
+    fail_worker_start: bool,
     #[cfg(test)]
     block_catch_up: bool,
 }
@@ -475,6 +478,12 @@ fn blocking_catch_up(_scripts: &Scripts) -> bool {
 }
 
 impl Scripts {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_worker_start_for_test(mut self) -> Self {
+        self.fail_worker_start = true;
+        self
+    }
+
     pub fn for_first_picture(mut self, policy: OrdersPolicy) -> Self {
         self.lag_after_first_picture = policy.may_lag();
         self
@@ -529,6 +538,8 @@ impl Scripts {
             epoch: 0,
             stats: Stats::default(),
             retiring: RetirementFlag::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            fail_worker_start: false,
             #[cfg(test)]
             block_catch_up: false,
         }
@@ -558,12 +569,14 @@ impl Scripts {
     }
 
     fn exact_product(&self, hour: Hour) -> bool {
-        self.product.as_ref().is_some_and(|product| {
-            self.request_current(product.request) && self.viewer.is_none_or(|viewer| product.viewer == viewer)
-                && product.hour == hour && product.complete
-                && (!self.shown.1 || product.music_evaluated)
-                && (!self.shown.0 || product.raids.is_some())
-        })
+        self.product.as_ref().is_some_and(|product| self.answers_exactly(product, hour))
+    }
+
+    fn answers_exactly(&self, product: &Product, hour: Hour) -> bool {
+        self.request_current(product.request) && self.viewer.is_none_or(|viewer| product.viewer == viewer)
+            && product.hour == hour && product.complete
+            && (!self.shown.1 || product.music_evaluated)
+            && (!self.shown.0 || product.raids.is_some())
     }
 
     pub fn raids(&self, branch: replay_data::BranchId, ours: u32) -> Option<Landed<Arc<RaidIcons>>> {
@@ -621,17 +634,23 @@ impl Scripts {
     }
 
     fn ensure_open(&mut self) {
+        if let Err(error) = self.open_worker() {
+            eprintln!("The map's scripts at the head are refused: {error}");
+        }
+    }
+
+    fn open_worker(&mut self) -> io::Result<()> {
         if self.open.is_some() || self.shown == (false, false) {
-            return;
+            return Ok(());
         }
-        let Some(views) = &self.views else { return };
-        match Open::new(views, &self.needs) {
-            Ok(open) => {
-                self.open = Some(open);
-                self.stats.opened += 1;
-            }
-            Err(error) => eprintln!("The map's scripts at the head are refused: {error}"),
+        let Some(views) = &self.views else { return Ok(()) };
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fail_worker_start {
+            return Err(io::Error::other("fixture refused the Scripts worker"));
         }
+        self.open = Some(Open::new(views, &self.needs)?);
+        self.stats.opened += 1;
+        Ok(())
     }
 
     fn receive(&mut self) {
@@ -644,6 +663,14 @@ impl Scripts {
         let Some(open) = &mut self.open else { return false };
         (open.busy, open.evaluating) = (false, None);
         if done.request.revision != self.epoch || (self.policy.may_lag() && !self.request_current(done.request)) {
+            self.stats.stale += 1;
+            return false;
+        }
+        if self.policy.may_lag() && !done.independent
+            && done.product.as_ref().is_some_and(|product| !self.answers_exactly(product, product.hour))
+        {
+            let open = self.open.as_mut().expect("held above");
+            (open.handed, open.handed_whole) = (false, false);
             self.stats.stale += 1;
             return false;
         }
@@ -825,7 +852,11 @@ impl Layer for Scripts {
             drop(self.close());
             return Ok(());
         }
-        self.ensure_open();
+        if campaign {
+            self.open_worker().map_err(|error| io::Error::other(format!("could not start the Scripts worker: {error}")))?;
+        } else {
+            self.ensure_open();
+        }
         inputs.table(TableId::Countries, true)
     }
 

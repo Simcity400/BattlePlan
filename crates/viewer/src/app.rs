@@ -5944,7 +5944,7 @@ impl Viewer {
                     None => filtered,
                 },
             );
-            let raids_drawable = live_of(&self.playhead_map).is_none_or(viewer_playback::side::SideThread::raids_drawable);
+            let raids_drawable = live_of(&self.playhead_map).is_none_or(|side| !side.has_lagging_scripts() || side.raids_drawable(&self.layer_view()));
             if !raids_drawable {
                 (layers.raids, layers.raids_hovered) = (false, false);
             }

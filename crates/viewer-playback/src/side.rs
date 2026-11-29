@@ -428,15 +428,19 @@ impl SideThread {
         self.products.scripts_refused
     }
 
-    pub fn raids_drawable(&self) -> bool {
-        !self.has_lagging_scripts() || self.products.drawn_raid_source.as_ref().is_some_and(|drawn| drawn.matches_schema(self.scripts_schema()))
+    pub fn raids_drawable(&self, asked: &View) -> bool {
+        !self.has_lagging_scripts() || self.products.drawn_raid_source.as_ref().is_some_and(|drawn| {
+            drawn.branch == self.products.branch && drawn.seek == self.entry.playhead().epoch()
+                && drawn.viewer.is_some() && drawn.viewer == self.products.ours
+                && Scripts::same_request(&self.products.view, asked) && drawn.matches_schema(self.scripts_schema())
+        })
     }
 
     pub fn scripts_overlay_matches(&self, tables: Option<&crate::document::OverlayTables>) -> bool {
         !self.campaign_scripts || !self.products.overlay_coming()
             || self.scripts_refused()
             || !self.products.view.graphics.counter(self.products.view.graphics.raid_icons)
-            || (self.raids_drawable() && self.products.exact_raids.as_ref().zip(tables).is_some_and(|(raids, tables)| Arc::ptr_eq(raids, &tables.raids())))
+            || (self.raids_drawable(&self.products.view) && self.products.exact_raids.as_ref().zip(tables).is_some_and(|(raids, tables)| Arc::ptr_eq(raids, &tables.raids())))
     }
 
     pub fn drawn_epoch(&self) -> Option<u64> {

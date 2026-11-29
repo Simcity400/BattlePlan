@@ -36,6 +36,64 @@ fn a_playing_seek_withholds_buildings_while_composition_holds_the_layers() {
 }
 
 #[test]
+fn a_missed_playing_window_withholds_raids_after_a_view_change_or_seek() {
+    use crate::overlay::RaidOverlaySource;
+    use viewer_foundation::perspective::Country;
+
+    let composes = Arc::new(Mutex::new(0));
+    let mut side = side("held raid overlay", Box::new(Sum::new(&composes)));
+    side.campaign_scripts = true;
+    side.products.lagging_scripts = true;
+    side.products.branch = Some(1);
+    side.products.ours = Some(7);
+    side.products.drawn_raid_source = Some(RaidOverlaySource {
+        branch: Some(1), seek: side.entry().playhead().epoch(), viewer: Some(7), schema: None,
+    });
+    let shown = side.products.view.clone();
+    let mut changed = shown.clone();
+    changed.perspective.country = Country::Tag("ENG".into());
+    let shared = Arc::clone(&side.shared);
+    let _held = super::lock(&shared.held);
+    assert!(side.window().is_none());
+    assert!(side.raids_drawable(&shown));
+    side.ask(changed.clone(), Head::Clock, None, None);
+    let country_matches = side.raids_drawable(&changed);
+    side.ask(shown.clone(), Head::Clock, None, None);
+    side.products.ours = Some(8);
+    let resolved_matches = side.raids_drawable(&shown);
+    side.products.ours = Some(7);
+    side.anchor(2, true, 1.0, true);
+    let seek_matches = side.raids_drawable(&shown);
+    assert_eq!((country_matches, resolved_matches, seek_matches), (false, false, false));
+}
+
+#[test]
+fn a_paused_picture_settles_when_the_scripts_worker_cannot_start() {
+    use viewer_layer_core::playhead_host::OrdersPolicy;
+    use viewer_layers_political::scripts::{Held, NAME, Scripts};
+
+    let (recording, _) = record(1, 8, busy);
+    let entry = open(units(recording, "refused Scripts worker"), quick()).unwrap();
+    let assets = Arc::new(viewer_raids::map::raids::test_support::unnamed_assets());
+    let triggers = Arc::new(assets.trigger_content.clone());
+    let policy = OrdersPolicy::MayLag;
+    let scripts = Scripts::with(Held::new(assets, triggers, None, None), Vec::new()).for_first_picture(policy).fail_worker_start_for_test();
+    let mut view = View::default();
+    (view.graphics.counters, view.graphics.raid_icons) = (true, true);
+    let composes = Arc::new(Mutex::new(0));
+    let host = MapSide::with_orders_policy(entry, vec![Box::new(Sum::new(&composes)), Box::new(scripts)], view.clone(), policy).unwrap();
+    assert!(host.refusals().any(|(layer, why)| layer == NAME && why.contains("fixture refused the Scripts worker")));
+    let mut side = SideThread::new(host, Arc::new(|| {})).unwrap();
+    side.anchor(2, false, 0.0, true);
+    side.ask(view.clone(), Head::Still(2), None, None);
+    side.wait_window(|side| side.on_screen().is_some_and(|on| on.drawn == Some(2))).unwrap();
+    assert!(side.scripts_refused());
+    assert!(side.scripts_exact_at(2));
+    assert!(side.scripts_view_matches(&view));
+    assert!(side.scripts_overlay_matches(None));
+}
+
+#[test]
 fn a_scripts_schema_change_withholds_raids_and_keeps_the_overlay() {
     use crate::overlay::RaidOverlaySource;
     use viewer_layer_core::playhead_host::OrdersPolicy;
@@ -54,22 +112,28 @@ fn a_scripts_schema_change_withholds_raids_and_keeps_the_overlay() {
     let before = schema(&host);
     assert!(before.is_some());
     view.sound = false;
-    host.set_view(view).unwrap();
+    host.set_view(view.clone()).unwrap();
     let after = schema(&host);
     assert!(after.is_some() && before != after);
 
     let mut side = SideThread::new(host, Arc::new(|| {})).unwrap();
-    let source = |schema| RaidOverlaySource { branch: Some(1), seek: 1, viewer: Some(7), schema };
+    let seek = side.entry().playhead().epoch();
+    let source = |schema| RaidOverlaySource { branch: Some(1), seek, viewer: Some(7), schema };
+    let before = source(before);
+    let after = source(after);
     side.products.lagging_scripts = true;
-    side.products.scripts_schema = after.clone();
-    side.products.drawn_raid_source = Some(source(before));
-    side.products.retain_overlay_for(&source(after.clone()));
+    side.products.branch = after.branch;
+    side.products.ours = after.viewer;
+    side.products.view = view.clone();
+    side.products.scripts_schema = after.schema.clone();
+    side.products.drawn_raid_source = Some(before);
+    side.products.retain_overlay_for(&after);
     assert!(!side.products.overlay_withdrawn);
     assert!(side.products.drawn_raid_source.is_some());
-    assert!(!side.raids_drawable());
+    assert!(!side.raids_drawable(&view));
 
-    side.products.drawn_raid_source = Some(source(after));
-    assert!(side.raids_drawable());
+    side.products.drawn_raid_source = Some(after);
+    assert!(side.raids_drawable(&view));
 }
 
 #[test]

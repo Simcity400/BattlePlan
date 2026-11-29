@@ -290,6 +290,15 @@ impl RaidAdmission {
     }
 }
 
+fn raid_request(side: &OverlayStep<'_>) -> (RaidAdmission, Option<viewer_layers_political::scripts::Schema>) {
+    use viewer_layers_political::scripts::Scripts;
+
+    let scripts = side.may_lag_target.then(|| side.layers.registered::<Scripts>()).flatten();
+    let independent = scripts.is_some_and(Layer::lags_while_playing);
+    let policy = RaidAdmission::for_frame(independent || (scripts.is_some() && !side.playing), side.playing);
+    (policy, scripts.and_then(Scripts::schema))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Tabled {
     branch: BranchId,
@@ -1509,10 +1518,7 @@ impl Overlaying<Products> for Overlay {
         let left = viewer_layers_political::left_to_layers::LeftToLayers::of(Some(side.layers));
         let draws_labels = side.layers.draws("labels");
         let engaged = side.engaged();
-        let scripts = side.may_lag_target.then(|| side.layers.registered::<viewer_layers_political::scripts::Scripts>()).flatten();
-        let independent = scripts.is_some_and(Layer::lags_while_playing);
-        let raid_admission = RaidAdmission::for_frame(independent || (scripts.is_some() && !side.playing), side.playing);
-        let scripts_schema = scripts.and_then(viewer_layers_political::scripts::Scripts::schema);
+        let (raid_admission, scripts_schema) = raid_request(&side);
         let seek = side.seek;
         let vision = side.vision(whole).map(Landed::into_inner);
         let (applied, branch) = (side.applied, side.branch);
@@ -1599,21 +1605,60 @@ mod tests {
 
     #[test]
     fn a_still_frame_at_playing_end_rejects_older_raid_icons() {
+        use viewer_layer_core::playhead_host::{OrdersPolicy, open};
+        use viewer_layer_core::test_support::{host_recording::{Sum, busy, quick, record, units}, recorded::frames_at};
+        use viewer_layers_political::scripts::{Held as ScriptInputs, Scripts};
         use viewer_raids::map::raids::RaidIcons;
 
-        let icons = Arc::new(RaidIcons { built_for: Some((1, 40, 7)), ..RaidIcons::default() });
-        let playing = RaidAdmission::for_frame(true, true);
-        assert!(Arc::ptr_eq(&icons, &playing.carry(Arc::clone(&icons), 1, 41, 7)));
-        let still = RaidAdmission::for_frame(true, false);
-        assert!(still.carry(Arc::clone(&icons), 1, 41, 7).report.pending);
-        assert!(Arc::ptr_eq(&icons, &still.carry(Arc::clone(&icons), 1, 40, 7)));
-        for (branch, hour, ours) in [(1, 39, 7), (1, 41, 8), (2, 41, 7)] {
-            assert!(playing.carry(Arc::clone(&icons), branch, hour, ours).report.pending);
+        struct RaidProbe {
+            earlier: Arc<RaidIcons>,
+            presented: Arc<Mutex<Vec<bool>>>,
         }
+        impl Overlaying<Products> for RaidProbe {
+            fn ask(&mut self, _ask: Ask) {}
+            fn ask_step(&mut self, step: OverlayStep<'_>, whole: bool, _lay: bool, _moved: Arc<MovedHours>) -> bool {
+                assert!(!whole);
+                let icons = raid_request(&step).0.carry(Arc::clone(&self.earlier), step.branch.unwrap(), step.applied.unwrap(), 7);
+                lock(&self.presented).push(Arc::ptr_eq(&icons, &self.earlier));
+                true
+            }
+            fn join(&mut self, _layers: &[Box<dyn Layer>], _perspective: &Choice, _branch: Option<BranchId>, _settling: Settling) -> bool { true }
+            fn stepped(&mut self) {}
+            fn stands_at(&self, _hour: Hour) -> bool { false }
+            fn take(&mut self) -> Option<Landed<Made>> { None }
+            fn reset(&mut self) {}
+            fn generation(&self) -> u64 { 0 }
+            fn hour(&self) -> Option<Hour> { None }
+            fn loading(&self) -> &[String] { &[] }
+            fn missed(&self) -> &[TableId] { &[] }
+            fn refused(&self) -> bool { false }
+            fn needs_reask(&self) -> bool { false }
+            fn offered_stale(&self, _layers: LayerParts<'_>, _branch: Option<BranchId>) -> bool { false }
+        }
+
+        let (recording, _) = record(1, 8, busy);
+        let entry = open(units(recording, "older raids at playing end"), quick()).unwrap();
+        let assets = Arc::new(viewer_raids::map::raids::test_support::unnamed_assets());
+        let triggers = Arc::new(assets.trigger_content.clone());
+        let scripts = Scripts::with(ScriptInputs::new(assets, triggers, None, None), Vec::new()).for_first_picture(OrdersPolicy::MayLag);
+        let mut view = viewer_layer_core::layers::View { sound: false, ..Default::default() };
+        view.graphics.raid_icons = false;
+        let mut map = crate::map_open::MapSide::with_orders_policy(entry, vec![Box::new(Sum::new(&Arc::default())), Box::new(scripts)], view, OrdersPolicy::MayLag).unwrap();
+        map.set_branch(1);
+        let last = map.entry().playhead().timeline().last();
+        map.anchor(last, true, 1.0, true);
+        frames_at(&mut map, last, "the final hour", |map, frame| !map.composing() && map.entry().playhead().holding().is_none() && frame.drawn == Some(last));
+        assert!(map.first_picture_shown());
+        let presented = Arc::new(Mutex::new(Vec::new()));
+        let earlier = Arc::new(RaidIcons { built_for: Some((1, last - 1, 7)), ..RaidIcons::default() });
+        map.set_overlay(Box::new(RaidProbe { earlier, presented: Arc::clone(&presented) }));
+        map.frame(last).unwrap();
+        map.frame_at_playing_end(last).unwrap();
+        assert_eq!(*lock(&presented), [true, false]);
     }
 
     #[test]
-    fn document_and_dashboard_raid_admission_keep_the_exact_hour() {
+    fn dashboard_raid_admission_keeps_the_exact_hour() {
         use viewer_raids::map::raids::RaidIcons;
 
         let icons = Arc::new(RaidIcons { built_for: Some((1, 40, 7)), ..RaidIcons::default() });
