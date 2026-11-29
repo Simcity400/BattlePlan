@@ -111,17 +111,25 @@ export function prepareColumns(first: TimeChartModel, next: TimeChartModel, layo
     return seg.id === later.id && seg.label === later.label && seg.color === later.color
       && Number.isFinite(seg.value) && Number.isFinite(later.value) && (seg.value < 0) === (later.value < 0);
   })) return null;
-  const complete = (view: TimeChartLayout, open: typeof a) => view.columns.every(({ month }) =>
-    month?.status === 'recorded' && month.scaleComplete === true && (month === open || !month.partial));
-  if (!complete(layout, a)) return null;
+  const complete = (view: TimeChartLayout, open: typeof a, fixed: boolean) => view.columns.every(({ month, foldMonths }) => {
+    if (month === open) return open.status === 'recorded' && open.scaleComplete === true;
+    if (foldMonths) return foldMonths.every(slot => slot.status === 'no-rows');
+    if (month?.status === 'no-rows') return true;
+    return month?.status === 'recorded' && (fixed || (month.scaleComplete === true && !month.partial));
+  });
+  if (!complete(layout, a, fixedValueAxis(first))) return null;
   const heights = b.segments.map(seg => columnHeight(layout, seg.value));
   if (!heights.some((height, i) => height !== columnHeight(layout, a.segments[i]!.value))) return null;
   const successor = nextLayout?.();
-  if (!successor || !complete(successor, b) || successor.logShown !== layout.logShown
+  if (!successor || !complete(successor, b, fixedValueAxis(next)) || successor.logShown !== layout.logShown
     || !sameFieldValue(successor.yDomain, layout.yDomain) || successor.plotHeight !== layout.plotHeight
     || successor.columns.length !== layout.columns.length
     || !successor.columns.every((item, i) => item.month?.firstHour === layout.columns[i]?.month?.firstHour)) return null;
   return { index: col.index, heights };
+}
+
+function fixedValueAxis(model: TimeChartModel): boolean {
+  return !!(model.view?.y || model.yAxis.fixed);
 }
 
 export function columnHeight(layout: TimeChartLayout, value: number): number {
