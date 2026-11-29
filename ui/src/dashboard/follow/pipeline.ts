@@ -669,7 +669,7 @@ export class Pipeline {
     if (message.type === 'served') {
       if (perfLog && message.seek === this.page.seek) for (const change of message.contentChanges ?? []) {
         const widget = this.page.widgets.get(change.placement);
-        if (widget) perfLog.visibleContent(this.generation, change.placement, change.version, change.hour - widget.offset, 'worker', change.interpolated, change.at);
+        if (widget) perfLog.visibleContent(this.generation, change.placement, change.version, change.hour === null ? null : change.hour - widget.offset, 'worker', change.interpolated, change.at);
       }
       if (message.contentOnly) return;
       if (message.costs) {

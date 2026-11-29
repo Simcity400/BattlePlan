@@ -44,6 +44,9 @@ test('a hidden required placement at a score boundary fails the score', () => {
   assert.deepEqual(scoreBoundaries(snapshot([pair]), snapshot(), ['w']), ['after playback: Fuel has 1 of 2 visible table placements']);
   const remountedPair = { ...pair, placements: pair.placements.map(p => ({ ...p, id: 'new-' + p.id })) };
   assert.deepEqual(scoreBoundaries(snapshot([pair]), snapshot([remountedPair]), ['w']), []);
+  const unlabelled = { ...widget, id: 'without-placement', title: 'Other widget', placements: [] };
+  const missing = snapshot([widget, unlabelled]);
+  assert.match(scoreBoundaries(missing, missing, ['w', unlabelled.id], { requirePlacements: true }).join(), /Other widget has no visible placement/);
 });
 
 test('split playback selects only the score for timing and requires the matching disturbed verdict', () => {
@@ -60,6 +63,7 @@ const observation = (at, hour, extra = {}) => ({ t: 'tick', at, hour, playing: t
 const ticks = [observation(100, 0), observation(350, 6), observation(600, 12), observation(850, 18), observation(1100, 24)];
 const window = { anchor: 0, end: 1100, seconds: 1, speed: 24, lastHour: 100, playingAtEnd: true };
 const events = [{ name: 'score-clock', ts: 0, pid: 1, tid: 2 }, { name: 'score-draw-0', ts: 0, pid: 1, tid: 3 },
+  { name: 'Display::FrameDisplayed', ts: 90_000 },
   ...Array.from({ length: 61 }, (_, i) => ({ name: 'Display::FrameDisplayed', ts: 100_000 + Math.round(1e6 / 60 * i) }))];
 const opts = { traceLost: false, lanes: 1, throttle: 4, placements: [['w', '1', 'table'], ['w2', '2', 'bars']],
   samples: [{ at: 100, capacity: 100, idle: 50, job: 10, threads: { '1:2': 5000, '1:3': 0 } },
@@ -91,4 +95,12 @@ test('rejects mid-window stalls, early pauses, branch end and trace loss', () =>
   assert.match(examine(ticks, { lastHour: 24 }), /end of the branch/);
   assert.match(examine(ticks, {}, { ...opts, traceLost: true }), /trace lost/);
   assert.match(examine([...ticks, { t: 'lost', from: 500, to: 600, count: 1, source: 'map:1' }]), /lost 1 playback records/);
+});
+
+test('a commit between the last baseline frame and the first scored frame counts, and a clear stays missing until restoration', () => {
+  const result = scoreTiming(events, [...ticks, change(1, 1, 'a'), change(1, 2, 'held'), change(99, 1, 'b'),
+    change(200, 1, null), change(250, 1, 'b')], window, opts);
+  assert.equal(result.pictures, 2);
+  assert.equal(result.content[0].missingFrames, 3);
+  assert.equal(result.content[1].missingFrames, 0);
 });

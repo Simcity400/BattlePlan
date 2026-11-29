@@ -376,10 +376,12 @@ if (sweep) {
       [...scoreRows, ...missingRows, ...(!scoreRows.length && !missingRows.length ? [{ pass: false,
         cells: ['–', '–', '–', ...blank, verdict(false), 'no score pass was measured'] }] : [])],
       'CPU is measured with Windows thread clocks at the selected throttle, including synthetic worker slowdown. The hosted dashboard is assumed to be the only presenting output. Each content record is associated with the next native presentation.');
-    const contentRows = scores.flatMap(row => (row.content ?? []).map(placement => ({ pass: placement.recorded,
-      cells: [row.page, row.speed, row.scroll, placement.widget, placement.id, placement.surface,
-        placement.recorded ? placement.changes || 'no change' : 'not recorded'] })));
-    section('Changed content per dashboard placement', ['Page', 'h/s', 'Scroll', 'Widget', 'Placement', 'Surface', 'Changes'], contentRows);
+    const contentRows = scores.flatMap(row => (row.content ?? []).map(placement => {
+      const changes = !placement.recorded ? 'not recorded' : placement.missingFrames === row.presentation?.count ? 'missing content' : placement.changes || 'no change';
+      return { pass: placement.recorded, cells: [row.page, row.speed, row.scroll, placement.widget, placement.id, placement.surface,
+        changes, placement.missingFrames ?? 'not recorded'] };
+    }));
+    section('Changed content per dashboard placement', ['Page', 'h/s', 'Scroll', 'Widget', 'Placement', 'Surface', 'Changes', 'Frames with missing content'], contentRows);
     const pixelRows = scores.flatMap(row => (row.pixelCheck ?? []).map(sample => ({ pass: true,
       cells: [row.page, row.speed, row.scroll, sample.widget, sample.pixelsChanged ? 'changed' : 'held', sample.loggedChange == null ? 'not recorded' : sample.loggedChange ? 'changed' : 'held'] })));
     if (pixelRows.length) section('Boundary pixel check', ['Page', 'h/s', 'Scroll', 'Widget', 'Pixels', 'Logged content'], pixelRows,

@@ -383,7 +383,7 @@ export class PerfRecorder {
   private views = '';
   private laneCountValue: number | null = null;
   private framePictures = 0;
-  private readonly visibleContentKeys = new Map<string, string>();
+  private readonly visibleContentKeys = new Map<string, string | null>();
   dashboardBranch: string | null = null;
   private frameExpired: readonly string[] = [];
 
@@ -533,13 +533,15 @@ export class PerfRecorder {
     this.push({ t: 'barPlayback', at: epoch(performance.now()), lane, hour, repainted, ms: round(ms), ...diagnostics });
   }
 
-  visibleContent(generation: number, placement: number, key: string, hour: number, route: 'page' | 'worker',
+  visibleContent(generation: number, placement: number, key: string | null, hour: number | null, route: 'page' | 'worker',
     interpolated = false, at = performance.timeOrigin + performance.now()): void {
     if (this.stopped) return;
-    const identity = `${generation}:${placement}:${route}`;
-    if (this.visibleContentKeys.get(identity) === key) return;
-    this.visibleContentKeys.set(identity, key);
-    this.push({ t: 'content-change', at, placement, generation, hour, route, interpolated, version: `${route}:${key}` });
+    if (route === 'page') {
+      const identity = `${generation}:${placement}`;
+      if (this.visibleContentKeys.get(identity) === key) return;
+      this.visibleContentKeys.set(identity, key);
+    }
+    this.push({ t: 'content-change', at, placement, generation, hour, route, interpolated, version: key === null ? null : `${route}:${key}` });
   }
 
   pictures(installed: number, expired: readonly string[]): void {

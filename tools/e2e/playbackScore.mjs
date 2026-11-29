@@ -91,7 +91,7 @@ function visibleBySurface(placements) {
   return counts;
 }
 
-export function scoreBoundaries(before, after, expected) {
+export function scoreBoundaries(before, after, expected, { requirePlacements = false } = {}) {
   const reasons = [];
   const beforeById = new Map(before.widgets.map(widget => [widget.id, widget]));
   for (const [label, snapshot] of [['before', before], ['after', after]]) {
@@ -105,6 +105,7 @@ export function scoreBoundaries(before, after, expected) {
         reasons.push(`${label} playback: ${name}: ${widget.detail ?? (widget.outcome === 'loading' ? 'still loading' : widget.outcome)}`);
       if (widget.outcome !== 'content') continue;
       const visible = visibleBySurface(widget.placements);
+      if (requirePlacements && !visible.size) reasons.push(`${label} playback: ${name} has no visible placement`);
       const required = new Map([...visible.keys()].map(surface => [surface, 1]));
       if (label === 'after') {
         for (const [surface, count] of visibleBySurface(previous?.placements ?? []))
@@ -242,8 +243,11 @@ export function scoreTiming(events, records, window, { samples, lanes, placement
     reasons.push('the trace did not uniquely identify every draw worker');
   if (from === null) return clock;
   const origin = window.anchor - mark.ts / 1000;
-  const presented = [...new Set(events.filter(event => event.name === 'Display::FrameDisplayed').map(event => origin + event.ts / 1000))]
-    .filter(at => at >= from && at <= to).sort((a, b) => a - b);
+  const native = [...new Set(events.filter(event => event.name === 'Display::FrameDisplayed').map(event => origin + event.ts / 1000))]
+    .sort((a, b) => a - b);
+  const presented = native.filter(at => at >= from && at <= to);
+  const baselinePresentation = native.findLast(at => at < from);
+  if (baselinePresentation === undefined) reasons.push('no native dashboard presentation before the score interval');
   const gaps = presented.slice(1).map((at, i) => at - presented[i]).sort((a, b) => a - b);
   const quantile = q => gaps[Math.ceil(gaps.length * q) - 1] ?? null;
   const longestGap = gaps.length ? Math.max(presented[0] - from, gaps.at(-1), to - presented.at(-1)) : null;
@@ -252,12 +256,12 @@ export function scoreTiming(events, records, window, { samples, lanes, placement
     assumption: 'The hosted dashboard is the only presenting output.' };
   if (!presented.length) reasons.push('no native dashboard presentations recorded');
 
-  const byPlacement = new Map(placements.map(([widget, id, surface]) => [String(id), { widget, id, surface, changes: 0, recorded: false }]));
+  const byPlacement = new Map(placements.map(([widget, id, surface]) => [String(id), { widget, id, surface, changes: 0, missingFrames: 0, recorded: false }]));
   const visible = new Map(), pending = new Map();
   let matched = 0, measured = 0, i = 0;
   const changes = records.filter(r => r.t === 'content-change' && r.at <= to && byPlacement.has(String(r.placement)))
     .sort((a, b) => a.at - b.at);
-  while (i < changes.length && changes[i].at < from) {
+  while (i < changes.length && changes[i].at < (baselinePresentation ?? from)) {
     const row = changes[i++];
     visible.set(String(row.placement), row.version);
     byPlacement.get(String(row.placement)).recorded = true;
@@ -271,9 +275,10 @@ export function scoreTiming(events, records, window, { samples, lanes, placement
       pending.set(id, row.version);
     }
     for (const [id, version] of pending) {
-      if (visible.get(id) !== version) byPlacement.get(id).changes++;
+      if (version !== null && visible.get(id) !== version) byPlacement.get(id).changes++;
       visible.set(id, version);
     }
+    for (const [id, row] of byPlacement) if (visible.get(id) == null) row.missingFrames++;
     pending.clear();
   }
   const content = [...byPlacement.values()];

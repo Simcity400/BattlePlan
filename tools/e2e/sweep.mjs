@@ -602,7 +602,7 @@ async function measurePlaybackScore(page, speed, scroll, expectedOnPage) {
     const { reasons: timingReasons, ...timing } = scoreTiming(events, records, {
       anchor, end: after.at, seconds: PLAY_SECONDS, speed, startHour: binding.startHour, lastHour: before.lastHour, playingAtEnd: after.playing,
     }, { samples: await scoreLog(cpuFile, 0, null), lanes, placements: binding.placements, traceLost: events.dataLossOccurred, throttle: rate });
-    const reasons = [...scoreBoundaries(before, after, expected), ...timingReasons];
+    const reasons = [...scoreBoundaries(before, after, expected, { requirePlacements: page === HEAVIEST }), ...timingReasons];
     for (const field of ['page', 'branch', 'placements', 'viewport', 'scroll', 'speed', 'motion'])
       if (JSON.stringify(binding[field]) !== JSON.stringify(endBinding[field])) reasons.push(`${field} changed during the score window`);
     if (!summary.complete && !Object.values(summary.losses ?? {}).some(loss => loss.count > 0)) reasons.push('the score perf log was incomplete');

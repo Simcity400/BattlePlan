@@ -225,7 +225,7 @@ interface Held<TBinding extends LaneBinding, TModel, TLayout> {
   phases: { serves: number; projMs: number; layoutMs: number; paintMs: number; fieldsMs: number; auditMs: number };
   phasesField: Field | null;
   drawKey: readonly unknown[];
-  directContentKey?: readonly unknown[];
+  directContent?: { key: readonly unknown[]; version: string };
   content: string;
   hit: (point: readonly [number, number]) => string | null;
   motion: boolean;
@@ -1265,10 +1265,8 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           if (diagnostic && repaint && (typeof painted !== 'object' || painted.drew)) {
             const overlay = typeof painted === 'object' ? painted.next === true ? now : painted.next : null;
             const key = [recordedLayout, moving ? successor?.model : null, moving ? fraction : 0, inspect, keep.artRevision, surface.dpr, overlay];
-            if (!keep.directContentKey || !sameKey(keep.directContentKey, key)) {
-              keep.directContentKey = key;
-              diagnostic.content = { hour: shown.hour, version: `motion:${++nextDirectVersion}` };
-            }
+            if (!keep.directContent || !sameKey(keep.directContent.key, key)) keep.directContent = { key, version: `motion:${++nextDirectVersion}` };
+            diagnostic.content = { hour: shown.hour, version: keep.directContent.version };
           }
           if (layoutTracksPlayback && (current.proven || !prior || sameReading)) {
             const through = proven ? Math.min(current.through, exact.until - 1) : sameReading && !unavailable ? prior.through : -Infinity;
