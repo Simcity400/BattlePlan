@@ -1070,7 +1070,7 @@ function isProvenOrderValue(value: Value | undefined): boolean {
 }
 
 function childStructure(row: TableRow): unknown {
-  return row.children && Object.fromEntries(row.children.map(child => [child.key, childStructure(child)]));
+  return row.children ? Object.fromEntries(row.children.map(child => [child.key, childStructure(child)])) : null;
 }
 
 function orderBetween(layout: TableLayout, end: TableLayout): readonly number[] | null {

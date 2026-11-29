@@ -5421,6 +5421,8 @@ it('Equipment stockpile slides complete variant ranks and keeps collapsed type m
   assert.ok(inside && inside.hitFollowsPaint);
   const collapsed = tableMotionFrame(from, at(101, [type('Tanks', -8), type('Trucks', -2, reordered)]), 'equipment');
   assert.ok(collapsed && collapsed.hitFollowsPaint);
+  const replaced = at(101, [type('Tanks', -8), type('Trucks', -2, [variant('A', 8), variant('C', 5)])]);
+  assert.equal(tableMotionFrame(from, replaced, 'equipment'), null, 'replacing a hidden variant cuts even when the count is unchanged');
   assert.equal(tableMotionFrame(from, at(101, [type('Trucks', -8, [variant('B', 9), variant('A', null)]), type('Tanks', -2)]),
     'equipment', { Trucks: true }), false);
 });
