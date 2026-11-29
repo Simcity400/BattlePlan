@@ -429,7 +429,7 @@ async function mountHostedTableHover() {
 async function checkHostedTableMotion() {
   const table = productionHost!;
   const currentTip = () => tooltipStore.get()?.content;
-  const tipShows = (value: string) => currentTip()?.rows?.some(row => row.label === 'Efficiency' && row.value === value) === true;
+  const tipShows = (value: string) => currentTip()?.rows?.some(row => row.label === 'Efficiency' && row.valueState?.kind === 'known' && row.valueState.text === value) === true;
   try {
     if (!await until(() => tipShows('60%'))) throw new Error('The initial tooltip did not show the recorded 60% efficiency');
     const tick = table.play();

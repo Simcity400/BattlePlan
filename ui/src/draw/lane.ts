@@ -97,6 +97,39 @@ function slotDeviceGeometry(slot: SharedSurfaceSlot, dpr: number): SlotDeviceGeo
   };
 }
 
+export function paintSharedSlotBox(shared: SharedLaneCanvas, slot: SharedSurfaceSlot, replace = false): void {
+  const color = shared.surfaceColor;
+  if ((!color && !replace) || !slot.visible) return;
+  const dpr = shared.dpr > 0 ? shared.dpr : 1;
+  const { box } = slotDeviceGeometry(slot, dpr);
+  const sw = box.right - box.left;
+  const sh = box.bottom - box.top;
+  if (sw <= 0 || sh <= 0) return;
+  shared.ctx.save();
+  shared.rawSetTransform(1, 0, 0, 1, 0, 0);
+  if (replace) shared.rawClearRect(box.left, box.top, sw, sh);
+  if (!color) {
+    shared.ctx.restore();
+    return;
+  }
+  shared.ctx.fillStyle = color;
+  const r = Math.min(shared.cornerRadius * dpr, sw / 2, sh / 2);
+  if (r > 0 && typeof shared.ctx.arcTo === 'function' && typeof shared.ctx.fill === 'function') {
+    shared.ctx.beginPath();
+    shared.ctx.moveTo(box.left, box.top);
+    shared.ctx.lineTo(box.right, box.top);
+    shared.ctx.lineTo(box.right, box.bottom - r);
+    shared.ctx.arcTo(box.right, box.bottom, box.right - r, box.bottom, r);
+    shared.ctx.lineTo(box.left + r, box.bottom);
+    shared.ctx.arcTo(box.left, box.bottom, box.left, box.bottom - r, r);
+    shared.ctx.closePath();
+    shared.ctx.fill();
+  } else {
+    shared.ctx.fillRect(box.left, box.top, sw, sh);
+  }
+  shared.ctx.restore();
+}
+
 function deviceRectsOverlap(a: DeviceRect, b: DeviceRect): boolean {
   return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
@@ -1151,7 +1184,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       if (payload.surfaceColor) {
         layoutPixels(() => {
           for (const slot of payload.slots) {
-            if (!owned.has(slot.widget)) this.fillSharedSlotBox(shared, slot, payload.surfaceColor);
+            if (!owned.has(slot.widget)) paintSharedSlotBox(shared, slot);
           }
         });
       }
@@ -2527,45 +2560,9 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     return kept.owner !== undefined && widget.binding.owner !== undefined && kept.owner !== widget.binding.owner ? null : kept;
   }
 
-  private fillSharedSlotBox(shared: SharedLaneCanvas, slot: SharedSurfaceSlot, color: string) {
-    if (!color || !slot.visible) return;
-    const dpr = shared.dpr > 0 ? shared.dpr : 1;
-    const { box } = slotDeviceGeometry(slot, dpr);
-    const sw = box.right - box.left;
-    const sh = box.bottom - box.top;
-    if (sw <= 0 || sh <= 0) return;
-    shared.ctx.save();
-    shared.rawSetTransform(1, 0, 0, 1, 0, 0);
-    shared.ctx.fillStyle = color;
-    const r = Math.min(shared.cornerRadius * dpr, sw / 2, sh / 2);
-    if (r > 0 && typeof shared.ctx.arcTo === 'function' && typeof shared.ctx.fill === 'function') {
-      shared.ctx.beginPath();
-      shared.ctx.moveTo(box.left, box.top);
-      shared.ctx.lineTo(box.right, box.top);
-      shared.ctx.lineTo(box.right, box.bottom - r);
-      shared.ctx.arcTo(box.right, box.bottom, box.right - r, box.bottom, r);
-      shared.ctx.lineTo(box.left + r, box.bottom);
-      shared.ctx.arcTo(box.left, box.bottom, box.left, box.bottom - r, r);
-      shared.ctx.closePath();
-      shared.ctx.fill();
-    } else {
-      shared.ctx.fillRect(box.left, box.top, sw, sh);
-    }
-    shared.ctx.restore();
-  }
-
   private clearDirectSlot(shared: SharedLaneCanvas | null, slot: SharedSurfaceSlot | undefined, wc: WorkerCanvasInfo | undefined) {
     if (shared && slot && slot.visible && shared.width > 0 && shared.height > 0) {
-      const dpr = shared.dpr > 0 ? shared.dpr : 1;
-      if (shared.surfaceColor) {
-        this.fillSharedSlotBox(shared, slot, shared.surfaceColor);
-      } else {
-        const { box } = slotDeviceGeometry(slot, dpr);
-        shared.ctx.save();
-        shared.rawSetTransform(1, 0, 0, 1, 0, 0);
-        shared.rawClearRect(box.left, box.top, box.right - box.left, box.bottom - box.top);
-        shared.ctx.restore();
-      }
+      paintSharedSlotBox(shared, slot, true);
     } else if (wc) {
       const ctx = wc.canvas.getContext('2d', wc.opaque ? { alpha: false } : undefined);
       if (ctx) {

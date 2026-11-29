@@ -1,7 +1,7 @@
 import type { Fact } from '../dashboard/follow/facts.ts';
 import type { FollowedAnswer } from '../dashboard/follow/message';
 import { sameRevision, type Revisions } from '../dashboard/follow/payloads.ts';
-import type { PlaybackPaint, PlaybackPicture, PlaybackRenderer, LaneView, Painted, PaintInput, Scene, Surface, Value as LaneValue } from '../draw/lane.ts';
+import { paintSharedSlotBox, type PlaybackPaint, type PlaybackPicture, type PlaybackRenderer, type LaneView, type Painted, type PaintInput, type Scene, type Surface, type Value as LaneValue } from '../draw/lane.ts';
 import { markCanvasPainted } from '../draw/laneDispatch.ts';
 import { setContextSlot, snapCanvasText } from '../draw/kit.ts';
 import { LaneArtCache, LaneArtPool, type LaneArtFetcher } from './art/laneCache.ts';
@@ -533,7 +533,10 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
     return { projected, until: until > hour ? until : hour + 1 };
   };
 
-  const clearColorGetters = new WeakMap<OffscreenCanvasRenderingContext2D, () => string>();
+  const canvasClears = new WeakMap<OffscreenCanvasRenderingContext2D, {
+    color: () => string;
+    raw: OffscreenCanvasRenderingContext2D['clearRect'];
+  }>();
 
   function configureContext(
     canvas: OffscreenCanvas,
@@ -544,13 +547,15 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
     if (!ctx) throw new Error('Could not acquire 2D canvas context');
     snapCanvasText(ctx);
     if (opaque) {
-      const wrapped = clearColorGetters.has(ctx);
-      clearColorGetters.set(ctx, getSurfaceColor);
-      if (!wrapped) {
-        const rawClearRect = ctx.clearRect.bind(ctx);
+      const wrapped = canvasClears.get(ctx);
+      if (wrapped) {
+        wrapped.color = getSurfaceColor;
+      } else {
+        const clear = { color: getSurfaceColor, raw: ctx.clearRect.bind(ctx) };
+        canvasClears.set(ctx, clear);
         ctx.clearRect = (x: number, y: number, w: number, h: number) => {
-          const color = clearColorGetters.get(ctx)?.() ?? '';
-          if (!color) { rawClearRect(x, y, w, h); return; }
+          const color = clear.color();
+          if (!color) { clear.raw(x, y, w, h); return; }
           const prev = ctx.fillStyle;
           ctx.fillStyle = color;
           ctx.fillRect(x, y, w, h);
@@ -886,6 +891,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       keep.speed = effectiveSpeed;
       const drawChanged = !sameKey(keep.drawKey, drawKey);
       const shouldPaint = settlePlayback || slotDirty || keep.motion || effectiveNow >= keep.expiry || speedRedraw || drawChanged;
+      const tablePlayback = animation !== undefined && family.family === 'table';
       const drawCanvas = (shown = frame, sharedTarget = shared) => {
         if (sharedTarget) {
           const { lane: sharedLane, slot } = sharedTarget;
@@ -905,7 +911,9 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           });
           sctx.save();
           try {
-            if (animation) {
+            if (tablePlayback) {
+              paintSharedSlotBox(sharedLane, slot, true);
+            } else if (animation) {
               const left = Math.round((slot.bx ?? slot.x) * sdpr);
               const top = Math.round((slot.by ?? slot.y) * sdpr);
               const right = Math.round(((slot.bx ?? slot.x) + (slot.bw ?? slot.w)) * sdpr);
@@ -962,8 +970,13 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         }
         keep.ctx.save();
         try {
+          if (tablePlayback) {
+            const rawClear = canvasClears.get(keep.ctx)?.raw ?? keep.ctx.clearRect;
+            keep.ctx.setTransform(1, 0, 0, 1, 0, 0);
+            rawClear.call(keep.ctx, 0, 0, width, height);
+          }
           keep.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          if (animation) keep.ctx.clearRect(0, 0, surface.width, surface.height);
+          if (animation && !tablePlayback) keep.ctx.clearRect(0, 0, surface.width, surface.height);
           if (keep.opaque && family.family !== 'table') {
             keep.ctx.fillStyle = theme.surface;
             keep.ctx.fillRect(0, 0, surface.width, surface.height);

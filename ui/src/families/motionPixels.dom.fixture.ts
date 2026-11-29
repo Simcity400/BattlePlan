@@ -64,16 +64,20 @@ function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'he
     : family === 'heat-matrix'
       ? { ...binding, family, scrollLeft: 0 } satisfies FamilyHeatMatrixBinding
       : family === 'table'
-        ? { ...binding, family, view: 'default', scrollLeft: 190, scrollTop: table?.scrollTop ?? 0, settings: productionMotionSettings(),
+        ? { ...binding, family, view: 'default', scrollLeft: 80, scrollTop: table?.scrollTop ?? 0, settings: productionMotionSettings(),
           options: { country: 'GER', playEfficiency: !table?.cold } } satisfies FamilyTableBinding
         : family === 'meters'
           ? { ...binding, family } satisfies FamilyMeterBinding
           : { ...binding, family } satisfies FamilyBarsBinding);
   lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width, height: 235, dpr }] });
-  const layout = (laneWidth = width + 9, scrollLeft = 0, slotX = 3) => lane.setLaneSlots({
-    width: laneWidth, height: 250, dpr, scrollLeft, scrollTop: 0, clipPathFallback: false, surfaceColor: theme.surface, cornerRadius: 9,
-    slots: [{ widget: 1, x: slotX, y: 4, w: width, h: 235, bx: slotX, by: 2, bw: width, bh: 238, visible: true }],
-  });
+  const layout = (laneWidth = width + 9, scrollLeft = 0, slotX = 3) => {
+    const x = table ? Math.round(slotX * dpr) / dpr : slotX;
+    const by = table ? Math.round(2 * dpr) / dpr : 2;
+    lane.setLaneSlots({
+      width: laneWidth, height: 250, dpr, scrollLeft, scrollTop: 0, clipPathFallback: false, surfaceColor: theme.surface, cornerRadius: 9,
+      slots: [{ widget: 1, x, y: 4, w: width, h: 235, bx: x, by, bw: width, bh: 238, visible: true }],
+    });
+  };
   if (table?.dedicated) lane.setCanvas(1, canvas, true);
   else layout();
   const tableReadings = () => {
@@ -532,9 +536,10 @@ async function checkTablePixels() {
       played.clock(true);
       await played.request(100, 1, true);
       played.step(0);
-      const exactFirst = changedBytes(played.pixels(), coldFirst.pixels());
+      const firstPixels = played.pixels();
+      const exactFirst = changedBytes(firstPixels, coldFirst.pixels());
       played.step(500);
-      const moving = changedBytes(played.pixels(), coldFirst.pixels());
+      const moving = changedBytes(played.pixels(), firstPixels);
       const interpolated = played.served.at(-1)?.changed === 1;
       played.clock(false, 100.5);
       await played.request(100, 0, true);
