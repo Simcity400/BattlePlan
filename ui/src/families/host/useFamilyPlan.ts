@@ -427,7 +427,8 @@ export function useFamilyPlan<TAux = unknown, TExtra = undefined>(
 
   const broker = identityBrokerFor(runtime.client);
   const laneDemands = useMemo<{ sig: string; asks: readonly IdentityAsk[]; publish: (() => void) | null }>(
-    () => ({ sig: '', asks: [], publish: null }), [broker, identityScope],
+    () => ({ sig: '', asks: [], publish: null }),
+    [broker, identityScope?.sourceId, identityScope?.revision, identityScope?.branchId, identityScope?.language],
   );
   const onIdentityDemands = useCallback((demands: readonly (readonly [EntityKind, string, number])[]) => {
     const sig = demands.map(([k, key, h]) => `${k}\u0000${key}\u0000${h}`).join('\u0001');

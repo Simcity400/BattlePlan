@@ -47,6 +47,8 @@ import '../../styles.css';
 type FollowAnswer = { id: number; hour: number; body: Uint8Array };
 const routesBySub = new Map<number, number>();
 const battleNameSources = new Set<string>();
+const REVISION_BATTLE = 'paused-revision-battle';
+const heldBattleNames = new Map<number, { abort: AbortSignal; release: () => void }>();
 
 function followMessage(route: number, hour: number, seek: number, answers: FollowAnswer[], reset = false) {
   const out = new Uint8Array(24 + answers.reduce((sum, a) => sum + 16 + a.body.length, 0));
@@ -93,7 +95,7 @@ const sourceB = makeSource('camp-B');
 const client = {
   available: true,
   openFollow: (opened: readonly MessagePort[]) => { ports = opened; return Promise.resolve(); },
-  product: async (request: { product: string; sourceId: string; revision: string; params: { hour?: number; id: number; route: number } }) => {
+  product: async (request: { product: string; sourceId: string; revision: string; params: { hour?: number; id: number; route: number } }, signal: AbortSignal) => {
     if (request.product === 'follow') {
       const { id, route } = request.params;
       routesBySub.set(id, route);
@@ -108,6 +110,12 @@ const client = {
     if (request.product === 'battle-names') {
       const { battles } = request.params as unknown as { battles: string[] };
       if (battles.includes('test-battle')) battleNameSources.add(request.sourceId);
+      if (battles.includes(REVISION_BATTLE)) {
+        await new Promise<void>(release => {
+          heldBattleNames.set(contentRevision(client).snapshot(), { abort: signal, release });
+          signal.addEventListener('abort', () => release(), { once: true });
+        });
+      }
       return { sourceId: request.sourceId, revision: request.revision, product: request.product,
         data: { titles: Object.fromEntries(battles.map(id => [id, { name: 'Recorded battle', missing: null }])), warnings: [] } };
     }
@@ -124,6 +132,7 @@ let reportGenericDiagnostics: ((lines: string[]) => void) | undefined;
 let genericHeader: HTMLDivElement | null = null;
 let dropNextPopulatedMirror = false;
 let identityDemandsPipe: number | null = null;
+let identityDemandKey = 'test-battle';
 const hoverReports: Array<readonly [number | null, readonly string[] | undefined]> = [];
 let holdHitsForPipe: number | null = null;
 const heldHits: Array<{ readonly key: string | null; readonly deliver: () => void }> = [];
@@ -173,7 +182,7 @@ function createLane(): LaneWorker {
           const painted = paint(input, state, content);
           if (painted.mode !== undefined && painted.mode !== 'picture') return painted;
           const fields: Record<string, PaintedField> = { ...(painted.fields as Record<string, PaintedField>), accessibleDescription: { value: 'Four countries ranked by factories', content: 'description' },
-            ...(input.widget === identityDemandsPipe ? { identityDemands: { value: [['battle', 'test-battle', 300]], content: 'test-battle' } } : {}),
+            ...(input.widget === identityDemandsPipe ? { identityDemands: { value: [['battle', identityDemandKey, 300]], content: identityDemandKey } } : {}),
             ...(hoverRanking ? { drawnKeys: { value: { main: hoverRanking }, content: hoverRanking.join(',') } } : {}),
             ...(mirrorMetaOverride ? {
               meta: {
@@ -393,11 +402,23 @@ let subjectCommits = 0;
 let genericActivated: InstalledAction[] = [];
 let genericViewports: number[] = [];
 const installCalls = new Map<number, number>();
+const installListeners = new Map<number, Set<() => void>>();
 const origOnInstall = pipeline.onInstall.bind(pipeline);
-pipeline.onInstall = ((id: number, listener: () => void) => origOnInstall(id, () => {
-  installCalls.set(id, (installCalls.get(id) ?? 0) + 1);
-  listener();
-})) as typeof pipeline.onInstall;
+pipeline.onInstall = (id, listener) => {
+  let listeners = installListeners.get(id);
+  if (!listeners) installListeners.set(id, listeners = new Set());
+  listeners.add(listener);
+  const stop = origOnInstall(id, () => {
+    installCalls.set(id, (installCalls.get(id) ?? 0) + 1);
+    listener();
+  });
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) installListeners.delete(id);
+    stop();
+  };
+};
+let primaryIdentityReporter: (() => void) | undefined;
 let container: HTMLDivElement | null = null;
 let commits = 0;
 let bindCount = 0;
@@ -428,6 +449,7 @@ let currentState = {
   paged: undefined as PagedRows | undefined,
   windowed: false,
   spanMounted: false,
+  spanFollowOnly: false,
   deepLogMounted: false,
   deepLogPaged: undefined as PagedRows | undefined,
   pointsMode: null as null | 'focusKey' | 'pointsNavigate',
@@ -629,6 +651,14 @@ const SPAN_DECLARATION = {
   projectionOptions: (_ctx: FamilyPlanContext, extra: { readonly extent: readonly [number, number] }) => ({ ...OPTIONS, firstHour: extra.extent[0] }),
 };
 
+const FOLLOW_ONLY_DECLARATION = {
+  ...SPAN_DECLARATION,
+  sources: (ctx: FamilyPlanContext): SourcePlan => {
+    const plan = SPAN_DECLARATION.sources(ctx);
+    return { ...plan, entries: plan.entries.slice(1) };
+  },
+};
+
 function renderApp() {
   const rt = RUNTIME_BY_SOURCE.get(currentState.source)!;
   const subs = SUBS_BY_SOURCE.get(currentState.source)!;
@@ -665,6 +695,7 @@ function renderApp() {
               offset={0}
               pin={null}
               bounds={BOUNDS}
+              onIdentityDemands={primaryIdentityReporter}
               onActivate={action => { activated.push(action.subject); }}
               onTooltipRow={(subject, by) => { tooltipRows.push([by, subject]); if (by === 'pointer') hoverRows.push(subject); }}
               {...currentState.owner ? { owner: currentState.owner } : {}}
@@ -727,11 +758,13 @@ function renderApp() {
           {currentState.spanMounted && (
             <div data-slot="span" style={{ width: '460px', height: '240px', display: 'flex', flexDirection: 'column' }}>
               <Profiler id="span" onRender={() => { spanCommits++; }}>
-                <DeclaredFamilyWidget {...({ adapter: SPAN_ADAPTER, chrome: TableChrome, declaration: SPAN_DECLARATION, widget, options: {}, runtime: rt, active: true } as unknown as DeclaredFamilyWidgetProps)} />
+                <DeclaredFamilyWidget {...({ adapter: SPAN_ADAPTER, chrome: TableChrome, declaration: currentState.spanFollowOnly ? FOLLOW_ONLY_DECLARATION : SPAN_DECLARATION, widget, options: {}, runtime: rt, active: true } as unknown as DeclaredFamilyWidgetProps)} />
               </Profiler>
-              <Profiler id="subject" onRender={() => { subjectCommits++; }}>
-                <IdentitySubject runtime={rt} />
-              </Profiler>
+              {!currentState.spanFollowOnly && (
+                <Profiler id="subject" onRender={() => { subjectCommits++; }}>
+                  <IdentitySubject runtime={rt} />
+                </Profiler>
+              )}
             </div>
           )}
           {currentState.statics && (
@@ -1496,6 +1529,101 @@ window.hostDom = {
     currentState = { ...currentState, source, spanMounted: false };
     renderApp();
     return { ...result, carriedIdentityDemand, newDemandAnswered };
+  },
+
+  async testPausedIdentityContentRevision() {
+    clock.setPlaying(false);
+    clock.seek(300);
+    seek = clock.getSnapshot().seekSequence;
+    measureWith(null);
+    try {
+      currentState = { ...currentState, spanMounted: true, spanFollowOnly: true };
+      renderApp();
+      let pipeS = -1;
+      if (!await until(() => {
+        const canvas = container!.querySelector<HTMLCanvasElement>('[data-slot="span"] canvas.fh-canvas');
+        pipeS = Number(canvas?.dataset.placement);
+        const subs = subsForPipe(pipeS);
+        return subs.length === 2 && subs.every(id => pipeline.status(id).status === 'followed');
+      })) throw new Error('Missing followed subscriptions for the revision probe');
+      identityDemandsPipe = pipeS;
+      const source = currentState.source;
+      const scope = { sourceId: source.id, revision: source.revision, branchId: '1', content: contentRevision(client).snapshot() };
+      const broker = identityBrokerFor(client);
+      identityDemandKey = REVISION_BATTLE;
+      sendHour(subsForPipe(pipeS), 300, [90n, 70n, 50n, 30n], true);
+      if (!await until(() => heldBattleNames.has(scope.content))) throw new Error('Missing held battle name request');
+      const pending = pipeline.view(pipeS);
+      const clockBeforeRevision = clock.getSnapshot();
+      const installsBeforeRevision = installCalls.get(pipeS);
+      const revision = contentRevision(client);
+      revision.observePresentation(0);
+      flushSync(() => revision.observePresentation(1));
+      const nextScope = { ...scope, content: revision.snapshot() };
+      await Promise.resolve();
+      const nextRequest = heldBattleNames.get(nextScope.content);
+      const afterRevision = pipeline.view(pipeS);
+      const contentRevisionResult = {
+        oldRequestAborted: heldBattleNames.get(scope.content)?.abort.aborted === true,
+        demandReissued: nextRequest !== undefined,
+        pictureHeld: pending?.mode === 'picture' && afterRevision?.mode === 'picture' && pending.id === afterRevision.id
+          && pending.binding === afterRevision.binding && pending.fields?.identityDemands === afterRevision.fields?.identityDemands
+          && installsBeforeRevision === installCalls.get(pipeS),
+        clockHeld: clock.getSnapshot() === clockBeforeRevision && !clockBeforeRevision.playing,
+        nameResolved: false,
+      };
+      if (nextRequest) {
+        nextRequest.release();
+        contentRevisionResult.nameResolved = await until(() => {
+          const answer = broker.resolve(nextScope, battleKey(REVISION_BATTLE), 300);
+          return answer.kind === 'known' && answer.name.kind === 'known' && answer.name.value === 'Recorded battle';
+        });
+      }
+      return contentRevisionResult;
+    } finally {
+      currentState = { ...currentState, spanMounted: false, spanFollowOnly: false };
+      identityDemandsPipe = null;
+      identityDemandKey = 'test-battle';
+      measureWith(perf);
+      renderApp();
+    }
+  },
+
+  testIdentityDemandBinding() {
+    const canvas = container!.querySelector<HTMLCanvasElement>('[data-slot="primary"] canvas.fh-canvas');
+    const pipe = Number(canvas?.dataset.placement);
+    const originalView = pipeline.view;
+    const view = originalView.call(pipeline, pipe);
+    if (!view?.owner || view.binding === undefined) throw new Error('Primary host has no owner and binding');
+    let shown = { ...view, installedOwner: view.owner, installedBinding: view.binding,
+      fields: { ...view.fields, identityDemands: [['battle', 'guard-battle', 300]] } };
+    const install = () => flushSync(() => { for (const listener of installListeners.get(pipe) ?? []) listener(); });
+    let originalCalls = 0;
+    let calls = 0;
+    try {
+      primaryIdentityReporter = () => { originalCalls++; };
+      renderApp();
+      pipeline.view = id => id === pipe ? shown : originalView.call(pipeline, id);
+      install();
+      primaryIdentityReporter = () => { calls++; };
+      renderApp();
+      if (canvas !== container!.querySelector('[data-slot="primary"] canvas.fh-canvas')) throw new Error('The demand probe replaced the host');
+      shown = { ...shown, installedOwner: 'previous owner' };
+      install();
+      const mismatchedOwner = calls;
+      shown = { ...shown, installedOwner: view.owner, installedBinding: view.binding - 1 };
+      install();
+      const staleBinding = calls - mismatchedOwner;
+      shown = { ...shown, installedBinding: view.binding };
+      install();
+      const currentBinding = calls - mismatchedOwner - staleBinding;
+      install();
+      return { originalCalls, mismatchedOwner, staleBinding, currentBinding, duplicate: calls - mismatchedOwner - staleBinding - currentBinding };
+    } finally {
+      pipeline.view = originalView;
+      primaryIdentityReporter = undefined;
+      renderApp();
+    }
   },
 
   async testF12DualPlacementAndTypeahead() {
