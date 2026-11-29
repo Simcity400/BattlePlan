@@ -4470,7 +4470,11 @@ impl Viewer {
             .or_else(|| self.embedded_seek_picture.as_ref().map(|seek| seek.target.hour));
         match (at, fixed) {
             (Head::Clock, Some(hour)) => Head::Still(hour),
-            (Head::Clock, None) if self.dashboard_map && self.clock_anchor.is_some_and(|(_, playing, _)| playing) => Head::PlayingClock,
+            (Head::Clock, None) if self.dashboard_map => match self.clock_anchor {
+                Some((target, false, _)) => Head::Still(target.hour),
+                Some((_, true, _)) => Head::PlayingClock,
+                None => at,
+            },
             _ => at,
         }
     }

@@ -585,11 +585,9 @@ fn advance(shared: &Shared) {
                 turn.published = Some(now);
                 let made = if fixed {
                     Made::Still
-                } else if at == Head::PlayingClock && moving.is_none() {
-                    Made::AtPlayingEnd
                 } else if moving.is_some() || viewpoint || turn.side.hurrying() {
                     Made::Playing
-                } else if turn.side.entry().playhead().playing() {
+                } else if at == Head::PlayingClock || turn.side.entry().playhead().playing() {
                     Made::AtPlayingEnd
                 } else {
                     Made::Still
