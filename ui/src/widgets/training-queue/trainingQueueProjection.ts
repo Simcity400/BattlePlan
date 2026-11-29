@@ -140,7 +140,8 @@ export const trainingQueueProjection: TableProjection<Record<string, never>> = r
       return {
         rows,
         fillPlayback: {
-          structure: { fields: [reply.orders.map(order => [order.order, order.templateName, order.divisions.map(division => [division.line, division.name, division.maxTrainingRaw])])] },
+          structure: { fields: [reply.orders.map(order => [order.order, order.template, order.templateName, order.divisions.map(division =>
+            [division.line, division.name, division.maxTrainingRaw, division.needMissing, division.need.map(need => [need.archetype, need.needRaw])])])] },
           columns: ['training', 'equipment'],
         },
         ...(!rows.length ? { empty: 'No divisions in training', emptyKind: 'empty' as const } : {}),

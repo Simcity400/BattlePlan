@@ -58,9 +58,12 @@ export const specialProjectsProjection: CardProjection<Record<string, never>> = 
         if (!run) continue;
         const info = reply.presentations[run.presentation]!;
         const fraction: Value<number> = run.progress <= 0 ? { kind: 'zero', value: 0 } : knownValue(run.progress / 100);
+        const person = reply.people[info.scientist];
         rows.push({
           kind: 'item',
           key: `running:${project.id}`,
+          readingKey: person?.assigned === null ? null : JSON.stringify([project.statuses.indexOf(run), project.attempts.filter(attempt => attempt.readHour <= hour).length,
+            run.presentation, person?.assigned ?? null, person?.id ?? null, person?.name ?? null]),
           subject: subjectOf(project.id),
           ...base(readView, reply, info, extraOf(run.state)),
           meter: { fraction, text: formatRecordedPercent(run.progress) },

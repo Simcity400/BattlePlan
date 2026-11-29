@@ -493,7 +493,9 @@ function cardMotion(first: CardModel, next: CardModel, fraction = .5) {
   const layoutOf = (model: CardModel) => layoutCards(model, binding.width, binding.height);
   const frame = { model: first, layout: layoutOf(first), binding, theme: LANE_THEME, surface: { width: 640, height: 420, dpr: 1 } };
   const moved = cardLane.playback!.frame(frame as never, next, fraction, () => layoutOf(next), true);
-  return moved ? (moved as unknown as { playbackMeters: ReadonlyMap<string, CardMeterPlayback> }).playbackMeters : moved;
+  if (!moved) return moved;
+  const { meters, fraction: at } = (moved as unknown as { playbackMeters: CardMeterPlayback }).playbackMeters;
+  return new Map([...meters].map(([key, [from, to]]) => [key, { from, to, fraction: at }]));
 }
 
 test('card progress fills move between proven readings, hold an unread end and cut when the cards change', async () => {
@@ -530,18 +532,25 @@ test('card progress fills move between proven readings, hold an unread end and c
   assert.equal(cardMotion(points(goals, 640_000), points(goals + DAY, null)), false, 'unread justification progress holds');
 
   const first = hour - 400 * DAY;
-  const project = (progress: number, state = 'running') => ({
+  const project = (progress: number, state = 'running', attempts: { ordinal: number; date: number; readHour: number; sinceRead: number | null }[] = [], scientist: { assigned: boolean | null; id: number | null; name: string | null } = { assigned: false, id: null, name: null }) => ({
     branchId: '1', tag: 'AAA', identities: [{ firstHour: first, lastHour: hour + 50, slot: 7, countryId: 9 }], unresolved: [], available: [{ firstHour: first, lastHour: hour + 50 }], partial: [],
-    projects: [{ id: 'support', owner: 1, local: 0, firstRead: first, firstState: 'running', entries: [], attempts: [],
+    projects: [{ id: 'support', owner: 1, local: 0, firstRead: first, firstState: 'running', entries: [], attempts,
       statuses: [{ firstHour: first, lastHour: hour + 50, readHour: first, presentation: 0, progress, state, iterations: null, scientistRead: null, lastScientistRead: null }] }],
     reads: [], presentations: [{ name: 'Invented project A', specialization: 'naval', specializationName: 'Naval', icon: null, iconMissing: 'No sprite', scientist: 0, lastScientist: null }],
-    people: [{ assigned: false, id: null, name: null, portrait: null, missing: null }], iterationTexts: {}, unavailable: null, warnings: [],
+    people: [{ ...scientist, portrait: null, missing: scientist.assigned === null ? 'The program read was not recorded' : null }], iterationTexts: {}, unavailable: null, warnings: [],
     shown: { through: hour, running: state === 'running' ? [0] : [], unknown: [], completed: state === 'running' ? [] : [{ project: 0, date: hour }], undated: 0 },
   });
   const running = specialProjectsProjection.project(view(hour, project(24)), {});
   assert.deepEqual(cardMotion(running, specialProjectsProjection.project(view(hour + DAY, project(30)), {})),
     new Map([['running:support', { from: .24, to: .3, fraction: .5 }]]));
   assert.equal(cardMotion(running, specialProjectsProjection.project(view(hour + DAY, project(100, 'completed')), {})), null, 'a completed project cuts');
+  const restarted = project(5, 'running', [{ ordinal: 0, date: hour + 12, readHour: hour + DAY, sinceRead: hour }]);
+  assert.equal(cardMotion(running, specialProjectsProjection.project(view(hour + DAY, restarted), {})), null, 'a new attempt never blends into the reset');
+  const named = (id: number) => specialProjectsProjection.project(view(hour, project(24, 'running', [], { assigned: true, id, name: `Scientist ${id}` })), {});
+  const other = specialProjectsProjection.project(view(hour + DAY, project(30, 'running', [], { assigned: true, id: 2, name: 'Scientist 2' })), {});
+  assert.equal(cardMotion(named(1), other), null, 'a different scientist cuts');
+  const unread = (progress: number) => specialProjectsProjection.project(view(hour, project(progress, 'running', [], { assigned: null, id: null, name: null })), {});
+  assert.equal(cardMotion(unread(24), unread(30)), false, 'an unread assignment holds its fill');
 
   const leader = {
     reference: '42', missing: null, name: 'Invented General',
@@ -562,7 +571,7 @@ test('a moving card fill paints between the recorded widths and keeps its record
     rows: [{ kind: 'item', key: 'a', title: { kind: 'known', value: 'Project' }, meter: { fraction: { kind: 'known', value: .2 }, text: '20%' } }],
   };
   const layout = layoutCards(model, 640, 200);
-  const paint = (playbackMeters?: ReadonlyMap<string, CardMeterPlayback>) => {
+  const paint = (playbackMeters?: CardMeterPlayback) => {
     const widths: number[] = [];
     const texts: string[] = [];
     const ctx = new Proxy({}, {
@@ -576,7 +585,7 @@ test('a moving card fill paints between the recorded widths and keeps its record
     return { widths, texts };
   };
   const recorded = paint();
-  const moving = paint(new Map([['a', { from: .2, to: .6, fraction: .5 }]]));
+  const moving = paint({ meters: new Map([['a', [.2, .6] as const]]), fraction: .5 });
   assert.equal(moving.widths[0], layout.meterWidth, 'the track keeps its width');
   assert.equal(recorded.widths[1], layout.meterWidth * .2);
   assert.equal(moving.widths[1], layout.meterWidth * .4, 'the fill is halfway between the recorded widths');

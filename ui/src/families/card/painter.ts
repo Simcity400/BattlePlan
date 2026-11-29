@@ -46,21 +46,22 @@ export interface DrawCardsInput {
   readonly inspectedKey?: string | null;
   readonly selectedKey?: string | null;
   readonly focusedKey?: string | null;
-  readonly playbackMeters?: ReadonlyMap<string, CardMeterPlayback>;
+  readonly playbackMeters?: CardMeterPlayback;
 }
 
 export interface CardMeterPlayback {
-  readonly from: number;
-  readonly to: number;
+  readonly meters: ReadonlyMap<string, readonly [from: number, to: number]>;
   readonly fraction: number;
 }
 
+type MeterMotion = readonly [from: number, to: number, fraction: number];
+
 const MUTED_ROW_ALPHA = 0.72;
 
-function playbackFillWidth(width: number, motion: CardMeterPlayback | undefined): number | undefined {
+function playbackFillWidth(width: number, motion: MeterMotion | undefined): number | undefined {
   if (!motion) return undefined;
-  const from = trackBarFillWidth(width, motion.from);
-  return from + (trackBarFillWidth(width, motion.to) - from) * motion.fraction;
+  const from = trackBarFillWidth(width, motion[0]);
+  return from + (trackBarFillWidth(width, motion[1]) - from) * motion[2];
 }
 
 function line(ctx: Canvas2D, text: string, x: number, y: number, width: number, font: string, color: string, align: CanvasTextAlign = 'left'): number {
@@ -79,7 +80,7 @@ function meterFraction(meter: Pick<CardMeter, 'fraction'>): number | null {
   return v.kind === 'known' || v.kind === 'partial' ? Number(v.value) : v.kind === 'zero' ? 0 : null;
 }
 
-function drawMeter(ctx: Canvas2D, meter: CardMeter, x: number, middleY: number, width: number, height: number, theme: FamilyTheme, motion?: CardMeterPlayback): void {
+function drawMeter(ctx: Canvas2D, meter: CardMeter, x: number, middleY: number, width: number, height: number, theme: FamilyTheme, motion?: MeterMotion): void {
   const fraction = meterFraction(meter);
   if (fraction === null) {
     drawMissingMark(ctx, x, middleY, width, theme, { figure: 'Progress' });
@@ -102,7 +103,7 @@ function drawGutter(ctx: Canvas2D, label: string | undefined, middleY: number, t
   return CARD_PAD_X + CARD_GUTTER + 12;
 }
 
-function drawMeterRow(ctx: Canvas2D, row: CardMeterRow, top: number, height: number, width: number, theme: FamilyTheme, motion?: CardMeterPlayback): void {
+function drawMeterRow(ctx: Canvas2D, row: CardMeterRow, top: number, height: number, width: number, theme: FamilyTheme, motion?: MeterMotion): void {
   const middleY = top + height / 2;
   let x = drawGutter(ctx, row.label, middleY, theme);
   let right = width - CARD_PAD_X;
@@ -158,7 +159,7 @@ function drawSection(ctx: Canvas2D, row: CardSectionRow, top: number, height: nu
   if (row.count !== undefined) line(ctx, String(row.count), CARD_PAD_X + used + 7, middleY, 80, `400 12px ${theme.font}`, theme.muted);
 }
 
-function drawHero(ctx: Canvas2D, row: CardHeroRow, top: number, layout: CardLayout, theme: FamilyTheme, artCache?: LaneArtCache, motion?: CardMeterPlayback): void {
+function drawHero(ctx: Canvas2D, row: CardHeroRow, top: number, layout: CardLayout, theme: FamilyTheme, artCache?: LaneArtCache, motion?: MeterMotion): void {
   const tokens = resolveKitTokens(theme);
   const x = CARD_PAD_X;
   const w = layout.width - CARD_PAD_X * 2;
@@ -198,7 +199,7 @@ function drawHero(ctx: Canvas2D, row: CardHeroRow, top: number, layout: CardLayo
   if (row.meter) drawMeter(ctx, row.meter, x + 11, top + 69, w - 22, 6, theme, motion);
 }
 
-function drawItem(ctx: Canvas2D, model: CardModel, row: CardItemRow, top: number, height: number, layout: CardLayout, theme: FamilyTheme, artCache?: LaneArtCache, motion?: CardMeterPlayback): void {
+function drawItem(ctx: Canvas2D, model: CardModel, row: CardItemRow, top: number, height: number, layout: CardLayout, theme: FamilyTheme, artCache?: LaneArtCache, motion?: MeterMotion): void {
   const middleY = top + height / 2;
   const columns = model.columns;
   ctx.save();
@@ -244,6 +245,10 @@ export function drawCards(ctx: Canvas2D, input: DrawCardsInput): void {
   const { model, layout, theme, scrollTop, artCache, inspectedKey, selectedKey, focusedKey, playbackMeters } = input;
   ctx.clearRect(0, 0, layout.width, layout.height);
   const width = layout.rowWidth;
+  const motionOf = (key: string): MeterMotion | undefined => {
+    const pair = playbackMeters?.meters.get(key);
+    return pair && [pair[0], pair[1], playbackMeters!.fraction];
+  };
   for (const i of visibleCardRows(layout, scrollTop)) {
     const row = model.rows[i]!;
     const top = layout.rowTops[i]! - scrollTop;
@@ -264,19 +269,19 @@ export function drawCards(ctx: Canvas2D, input: DrawCardsInput): void {
     }
     if (row.kind === 'meter' || row.kind === 'list') {
       if (inspectedKey === row.key) drawRowHover(ctx, 0, top, width, height, theme);
-      if (row.kind === 'meter') drawMeterRow(ctx, row, top, height, width, theme, playbackMeters?.get(row.key));
+      if (row.kind === 'meter') drawMeterRow(ctx, row, top, height, width, theme, motionOf(row.key));
       else drawListRow(ctx, row, top, height, width, theme);
       if (focusedKey === row.key) drawRowFocusRing(ctx, 0, top, width, height, theme);
       return;
     }
     if (row.kind === 'hero') {
-      drawHero(ctx, row, top, layout, theme, artCache, playbackMeters?.get(row.key));
+      drawHero(ctx, row, top, layout, theme, artCache, motionOf(row.key));
       if (focusedKey === row.key) drawRowFocusRing(ctx, CARD_PAD_X - 4, top - 2, width - CARD_PAD_X * 2 + 8, CARD_HERO_HEIGHT - 8, theme);
       return;
     }
     if (selectedKey === row.key) drawRowSelected(ctx, 0, top, width, height, theme);
     else if (inspectedKey === row.key) drawRowHover(ctx, 0, top, width, height, theme);
-    drawItem(ctx, model, row, top, height, layout, theme, artCache, playbackMeters?.get(row.key));
+    drawItem(ctx, model, row, top, height, layout, theme, artCache, motionOf(row.key));
     const next = model.rows[i + 1];
     if (!next || next.kind === 'item') drawRowHairline(ctx, CARD_PAD_X, width - CARD_PAD_X, top + height, theme, next ? 'normal' : 'strong');
     if (focusedKey === row.key) drawRowFocusRing(ctx, 0, top, width, height, theme);

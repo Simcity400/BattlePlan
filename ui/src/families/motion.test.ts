@@ -1812,7 +1812,7 @@ describe('Ordered bar playback', () => {
 
   it('slides Who spies on whom pairs across a recorded rank change and holds a changed or unproved pair', () => {
     const agents = (count: number, from: number) => Array.from({ length: count }, (_, n) => ({ id: String(from + n), name: null, nameMissing: null }));
-    const sample = (hour: number, french: number, { replace = false, readHour = hour } = {}) => {
+    const sample = (hour: number, french: number, { replace = false, readHour = hour as number | null } = {}) => {
       const pairs = [
         { spy: 0, target: 1, targetMissing: null, operatives: agents(3, 0) },
         { spy: 1, target: 2, targetMissing: null, operatives: agents(french, 10) },
@@ -1837,6 +1837,7 @@ describe('Ordered bar playback', () => {
     const [startEng, startGer] = [scene.frame.layout.rowTops[0]!, scene.frame.layout.rowTops[1]!];
     assert.ok(tops.get('ENG>GER')! > startEng && tops.get('GER>FRA')! < startGer, 'the pairs slide toward their next ranks');
     assert.equal(scene.at(sample(101, 5, { replace: true }), .5), null, 'a target held by a different country cuts');
+    assert.ok(sample(100, 1, { readHour: null }).rows.every(row => row.kind !== 'data' || row.readingKey === null), 'an undated census proves no pair');
     const late = scene.at(sample(101, 5, { readHour: 102 }), .5);
     assert.ok(late && !late.playbackRows, 'a pair whose holder is unproved at its reading cannot slide');
   });
@@ -5501,18 +5502,11 @@ it('Next elections, Operatives roster, Faction goals and Training queue move the
     const fill = (frame as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.columns.get(column)?.get(key);
     assert.ok(fill && fill[0] < fill[1], `${column} ${key} grows toward its next recorded width`);
   };
-  for (const projection of [electionsProjection, rosterProjection, factionGoalsProjection, trainingQueueProjection]) {
+  for (const projection of [rosterProjection, factionGoalsProjection, trainingQueueProjection]) {
     assert.equal(projection.playback?.({}), true, projection.kind);
   }
+  assert.equal(electionsProjection.playback, undefined, 'the daily term model changes inside one proven reading, so elections hold');
 
-  const DAY = 24;
-  const elections = (hour: number, next = 1010 * DAY) => electionsProjection.project(createBoundedReadView({ hour, identity: datedIdentity({ GER: [{ from: 0, name: 'Germany' }] }), panels: new Map([['main', {
-    branchId: '1', recorded: true, unknown: 0, refused: null, warnings: [],
-    rows: [{ key: 'GER', tag: 'GER', interval: 48, next, last: 990 * DAY }],
-  }]]) }), {});
-  const term = elections(1000 * DAY);
-  moved(tableMotionFrame(term, elections(1001 * DAY), 'country'), 'term', 'GER');
-  assert.equal(tableMotionFrame(term, elections(1001 * DAY, 1020 * DAY), 'country'), null, 'a rescheduled election cuts');
 
   const operative = (ratio: number | null, skill = 2) => ({
     id: '7', roster: 'GER', owner: { id: 1, tag: 'GER' }, name: 'Invented operative', unnamed: false, nameMissing: null, portrait: null, portraitMissing: 'No portrait',
@@ -5538,19 +5532,21 @@ it('Next elections, Operatives roster, Faction goals and Training queue move the
     live: new Map([['main', valuesOf(new Map([[liveKey('goal:0', 'progress'), progress]]), 'Not in the answer')]]) }), {});
   moved(tableMotionFrame(goals(100, 40_000), goals(101, 45_000), 'goal'), 'progress', 'goal:0');
 
-  const queue = (hour: number, training: string, maxTraining = '100000') => trainingQueueProjection.project(createBoundedReadView({ hour, panels: new Map([['main', {
+  const queue = (hour: number, training: string, maxTraining = '100000', needRaw = '100000000') => trainingQueueProjection.project(createBoundedReadView({ hour, panels: new Map([['main', {
     tag: 'GER', readHour: hour, missing: null, inTraining: 1, warnings: [],
     orders: [{
       order: '1', ordinal: 0, template: '5', templateName: 'Infantry 1940 A', templateMissing: null, icon: null, iconMissing: 'Template icon not recorded',
       amount: 1, priority: 1, priorityName: null, priorityMissing: null, location: 9, locationName: null, locationMissing: null,
       closed: false, exile: null, manpower: 10, manpowerNeeded: 10,
       divisions: [{ line: '197', ordinal: 0, name: '197. Infanterie-Division', nameMissing: null, trainingRaw: training, maxTrainingRaw: maxTraining,
-        manpower: 10, manpowerNeeded: 10, manpowerMissing: null, maxManpower: 10, contributors: [], equipment: [], need: [], needMissing: null,
+        manpower: 10, manpowerNeeded: 10, manpowerMissing: null, maxManpower: 10, contributors: [], equipment: [],
+        need: [{ archetype: 'infantry_equipment', name: 'Infantry equipment', needRaw, heldRaw: '50000000' }], needMissing: null,
         comparisonMissing: null, equipmentFillRaw: '50000', halted: false }],
     }],
   }]]) }), {});
   moved(tableMotionFrame(queue(100, '20000'), queue(101, '30000'), 'division', { 'order:1': true }), 'training', 'line:197');
   assert.equal(tableMotionFrame(queue(100, '20000'), queue(101, '30000', '200000'), 'division', { 'order:1': true }), null, 'a changed training maximum cuts');
+  assert.equal(tableMotionFrame(queue(100, '20000'), queue(101, '20000', '100000', '200000000'), 'division', { 'order:1': true }), null, 'a changed equipment requirement cuts');
 });
 
 it('Equipment stockpile slides complete variant ranks and keeps collapsed type membership', () => {

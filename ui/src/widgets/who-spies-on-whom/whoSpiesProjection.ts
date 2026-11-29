@@ -333,9 +333,10 @@ export function projectOperativePairs(readView: BoundedReadView, options?: Opera
     return made;
   };
   const pairReading = (spy: string, target: string | null): string | null => {
+    if (reply.readHour === null || target === null) return null;
     const spyHolder = holderAtReading(spy);
-    const targetHolder = target === null ? null : holderAtReading(target);
-    return spyHolder === null || (target !== null && targetHolder === null) ? null : JSON.stringify([spyHolder, targetHolder]);
+    const targetHolder = holderAtReading(target);
+    return spyHolder === null || targetHolder === null ? null : JSON.stringify([spyHolder, targetHolder]);
   };
   let scaleMax = 0;
   const rows: BarsDataRow[] = pairs.map(pair => {

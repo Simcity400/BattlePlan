@@ -14,8 +14,10 @@ export interface FamilyCardBinding<TOptions = unknown> extends LaneBinding<TOpti
 }
 
 type CardFrame = LaneFrame<FamilyCardBinding, CardModel, CardLayout> & {
-  readonly playbackMeters?: ReadonlyMap<string, CardMeterPlayback>;
+  readonly playbackMeters?: CardMeterPlayback;
 };
+
+const cardPairs = new WeakMap<CardLayout, { readonly next: CardLayout; readonly meters: CardMeterPlayback['meters'] | null }>();
 
 function meterValue(row: CardRow): Value<number> | undefined {
   if (row.kind === 'item' || row.kind === 'hero') return row.meter?.fraction;
@@ -59,12 +61,24 @@ function sameCardRow(first: CardRow, next: CardRow): boolean {
         && sameMedia(first.flag, next.flag) && sameMedia(first.art, next.art) && sameMedia(first.subtitleFlag, next.subtitleFlag)
         && first.state?.mark === next.state?.mark && first.state?.label === next.state?.label
         && !first.figure === !next.figure && first.figure?.figure === next.figure?.figure && first.figure?.muted === next.figure?.muted
-        && !first.date === !next.date && !first.meter === !next.meter && !first.meter?.text === !next.meter?.text;
+        && !first.date === !next.date && !first.meter === !next.meter && !first.meter?.text === !next.meter?.text
+        && (first.readingKey === undefined) === (next.readingKey === undefined)
+        && (first.readingKey == null || next.readingKey == null || first.readingKey === next.readingKey);
   }
 }
 
 function cardMotion(frame: CardFrame, next: CardModel, fraction: number, nextLayout: () => CardLayout, diagnostic?: MotionSampleDiagnostic): CardFrame | false | null {
-  const { model, layout } = frame;
+  const end = nextLayout();
+  let held = cardPairs.get(frame.layout);
+  if (held?.next !== end) {
+    held = { next: end, meters: cardMeters(frame.model, frame.layout, next, end, diagnostic) };
+    cardPairs.set(frame.layout, held);
+  }
+  if (!held.meters) return null;
+  return held.meters.size ? { ...frame, playbackMeters: { meters: held.meters, fraction } } : false;
+}
+
+function cardMeters(model: CardModel, layout: CardLayout, next: CardModel, end: CardLayout, diagnostic?: MotionSampleDiagnostic): CardMeterPlayback['meters'] | null {
   if (model.rows.length !== next.rows.length || model.rowHeight !== next.rowHeight || !sameFieldValue(model.columns, next.columns)) {
     if (diagnostic) diagnostic.rowChange = 'membership';
     return null;
@@ -75,11 +89,10 @@ function cardMotion(frame: CardFrame, next: CardModel, fraction: number, nextLay
     if (diagnostic) diagnostic.rowChange = next.rows.some(row => row.key === key) ? 'reorder' : 'membership';
     return null;
   }
-  const end = nextLayout();
   if (end.width !== layout.width || end.rowWidth !== layout.rowWidth || end.compact !== layout.compact
     || end.meterX !== layout.meterX || end.meterWidth !== layout.meterWidth
     || end.figureX !== layout.figureX || end.figureWidth !== layout.figureWidth) return null;
-  const playbackMeters = new Map<string, CardMeterPlayback>();
+  const meters = new Map<string, readonly [number, number]>();
   for (let index = 0; index < model.rows.length; index++) {
     const row = model.rows[index]!;
     const other = next.rows[index]!;
@@ -89,12 +102,13 @@ function cardMotion(frame: CardFrame, next: CardModel, fraction: number, nextLay
     }
     if (layout.rowTops[index] !== end.rowTops[index] || layout.rowHeights[index] !== end.rowHeights[index]
       || layout.rowLefts[index] !== end.rowLefts[index]) return null;
+    if (row.kind === 'item' && other.kind === 'item' && (row.readingKey === null || other.readingKey === null)) continue;
     const from = provenFraction(meterValue(row));
     const to = provenFraction(meterValue(other));
     if (from === null || to === null || from === to) continue;
-    playbackMeters.set(row.key, { from, to, fraction });
+    meters.set(row.key, [from, to]);
   }
-  return playbackMeters.size ? { ...frame, playbackMeters } : false;
+  return meters;
 }
 
 function navName(row: Exclude<CardRow, { readonly kind: 'section' }>): string {

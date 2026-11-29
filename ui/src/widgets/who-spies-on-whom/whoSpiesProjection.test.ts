@@ -63,6 +63,8 @@ test('each spy view resolves a country only once per hour it consults', () => {
   lookups.length = 0;
   projectOperativePairs(tracked);
   assert.equal(new Set(lookups).size, lookups.length, 'no pair country is resolved twice at the same hour');
+  const unknownTarget = projectOperativePairs(view(reply)).rows.find(row => row.kind === 'data' && row.key === 'ITA:unknown-target');
+  assert.equal(unknownTarget?.kind === 'data' && unknownTarget.readingKey, null, 'a pair whose target was not recorded proves no motion');
   assert.deepEqual([...new Set(lookups.map(lookup => lookup.split('@')[0]))].sort(), ['ENG', 'GER', 'ITA']);
 });
 
