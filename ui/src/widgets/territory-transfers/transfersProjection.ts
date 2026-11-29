@@ -61,7 +61,7 @@ const observed = (value: number, partial: string | null): Value => (partial === 
 export const transfersProjection: TableProjection<TransfersProjectionOptions> = registerFamilyProjection({
   kind: 'territory-transfers',
   family: 'table',
-  playback: options => options.playBars === true,
+  playback: () => true,
   nextChange: (readView: BoundedReadView, options: TransfersProjectionOptions) => filterNext(options.filter, readView.hour),
   project(readView, options): TableModel {
     const hour = readView.hour;
@@ -87,20 +87,23 @@ export const transfersProjection: TableProjection<TransfersProjectionOptions> = 
         },
       });
     }
-    const identities = options.playBars ? shown.map((country, index) => {
+    const identities = shown.map((country, index) => {
       const holder = readView.who('country', country.tag, Math.min(country.hour, hour)).countryHolderKey;
       const cell = rows[index]!.cells.country!;
       return [country.key, holder, cell.value, cell.artKey] as const;
-    }) : null;
+    });
     return {
       columns: TRANSFER_COLUMNS,
       rows,
       hour,
       nextChangeAt: boundary.next,
-      ...(identities?.every(([, holder]) => holder !== undefined) && reply.partial === null
+      ...(identities.every(([, holder]) => holder !== undefined) && reply.partial === null
         && !options.filter.unrecorded.some(([first, last]) => first <= hour && hour <= last) ? {
-        fillPlayback: behindBarPlayback(BAR_COLUMNS, [reply.branchId, Object.fromEntries(identities.map(([key, ...fields]) => [key, fields]))],
-          filterNext(options.filter, hour)),
+        fillPlayback: {
+          ...behindBarPlayback(options.playBars ? BAR_COLUMNS : [], [reply.branchId, Object.fromEntries(identities.map(([key, ...fields]) => [key, fields]))],
+            Math.min(boundary.next, filterNext(options.filter, hour))),
+          shapeColumns: ['net'],
+        },
       } : {}),
       rowTimeBoundaries: false,
       titleSummary: `${formatScalar(reply.transfers, 'integer')} ${reply.transfers === 1 ? 'transfer' : 'transfers'}`,

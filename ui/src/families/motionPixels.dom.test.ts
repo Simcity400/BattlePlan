@@ -124,6 +124,21 @@ test('Scoreboard behind-number bars settle to cold pixels on shared and dedicate
   });
 });
 
+test('signed, net, split, win-rate and share bars and Trade tints settle to cold table pixels', async () => {
+  await withNativePage('table-shape-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{
+      shape: string; dpr: number; dedicated: boolean; moving: number; paused: number; exactFirst: number;
+      exactLast: number; sought: number; interpolated: boolean;
+    }[]>('window.checkTablePixels(false, true)');
+    assert.equal(results.length, 12);
+    for (const { shape, dpr, dedicated, moving, paused, exactFirst, exactLast, sought, interpolated } of results) {
+      const detail = `${shape}, DPR ${dpr}, dedicated ${dedicated}`;
+      assert.ok(interpolated && moving > 0, detail);
+      assert.deepEqual([paused, exactFirst, exactLast, sought], [0, 0, 0, 0], detail);
+    }
+  });
+});
+
 test('breakdown parts, ring and mosaic move and match recorded endpoints, pauses and backward steps at each device scale', async () => {
   await withNativePage('breakdown-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     const results = await page.evaluate<{

@@ -8,6 +8,7 @@ import { Page, SAME, type Ack, type Refusal } from '../dashboard/follow/page.ts'
 import { PayloadSender } from '../dashboard/follow/payloads.ts';
 import type { WarContributionsReply, WarMeasureSide, WarsReply } from '../generated/dashboard.ts';
 import { MEASURE_VIEW, warContributionMeasureProjection, type MeasureOptions } from '../widgets/war-contribution/measureProjection.ts';
+import { warContributionSidesProjection } from '../widgets/war-contribution/sidesProjection.ts';
 import { airLossCausesProjection } from '../widgets/air-kills-losses/airKillsLossesProjection.ts';
 import type { MilitaryAirAtOptions } from '../widgets/bombing-damage/militaryAirAt.ts';
 import { resourceBalanceProjection } from '../widgets/resource-balance/resourceBalanceProjection.ts';
@@ -66,6 +67,7 @@ import { timelineLane, type FamilyTimelineBinding } from './timeline/laneView.ts
 import { productionLinesProjection } from '../widgets/production-lines/productionLinesProjection.ts';
 import { gameScoreColumns, gameScoreProjection } from '../widgets/game-score/gameScoreProjection.ts';
 import { scoreboardProjection } from '../widgets/scoreboard/scoreboardProjection.ts';
+import { generalsProjection } from '../widgets/generals/generalsProjection.ts';
 import { dockyardsProjection } from '../widgets/dockyards-and-repairs/dockyardsProjection.ts';
 import { EXILE_COLUMNS, exilesProjection } from '../widgets/governments-in-exile/exilesProjection.ts';
 import { TABLE_BASE as EXILE_BASE } from '../widgets/governments-in-exile/definition.ts';
@@ -76,19 +78,20 @@ import { tableLane, type FamilyTableBinding } from './table/laneView.ts';
 import type { TablePlaybackFills } from './table/cellPainters.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
 import { gameScoreMotionOptions, gameScoreMotionPanel, scoreEnd, scoreStart, scoreboardMotionOptions, scoreboardMotionPanel, scoreboardMotionSettings } from './table/scoreMotion.fixture.ts';
-import { tableDefaults } from './table/settings.ts';
+import { shapeMotionProjection, shapeMotionSettings, TABLE_SHAPES, type ShapeReading } from './table/shapeMotion.fixture.ts';
+import { CELL_INSET, tableDefaults } from './table/settings.ts';
 import type { TableModel } from './table/model.ts';
 import type { KeyedLiveSection, NavalRepairsReply, NavalRefitsReply, YardShip } from '../generated/dashboard.ts';
 import type { TimelineModel } from './timeline/model.ts';
 
-import type { CountryFlowReply, CountryGroupReply, IdeaHistoryReply, LeaderCareerReply, LeaderRole, ResearchHistoryReply, ResearchSlotsReply, SpecialProjectsReply, WarTimelineReply } from '../generated/dashboard.ts';
+import type { CountryFlowReply, CountryGroupReply, IdeaHistoryReply, LeaderCareerReply, LeaderRole, ResearchHistoryReply, ResearchSlotsReply, SpecialProjectsReply, UnitLeadersReply, WarTimelineReply } from '../generated/dashboard.ts';
 import { datedIdentity } from './identity/dated.fixture.ts';
 import { FLOW_VIEWS } from '../widgets/manifest/flow.ts';
 import { flowLane, type FamilyFlowBinding } from './flow/laneView.ts';
 import { flowIdentitySnapshot, flowReply } from './flow/motion.fixture.ts';
 import { drawFlow, hitFlow, layoutFlow, type FlowLayout, type FlowNodeBox } from './flow/painter.ts';
 import { findFlowTooltip, type FlowModel } from './flow/model.ts';
-import { tradeFlowProjection } from '../widgets/trade-flows/tradeFlowsProjection.ts';
+import { tradeFlowProjection, tradeTableProjection } from '../widgets/trade-flows/tradeFlowsProjection.ts';
 import { BREAKDOWN_FAMILY_VIEWS } from '../widgets/manifest/breakdown.ts';
 import { breakdownLane, type FamilyBreakdownBinding } from './breakdown/laneView.ts';
 import { PATH, type BreakdownModel, type BreakdownPart } from './breakdown/model.ts';
@@ -737,6 +740,129 @@ it('Occupied states carries the painted wider fit while the page is behind and r
   assert.ok(widths().law! < initial.law!, 'the paused table refits to the short laws in its sample');
 }, Infinity, true));
 
+describe('table cell shape playback', () => {
+  for (const shape of TABLE_SHAPES) {
+    it(`moves the ${shape} geometry and retains the recorded readout`, async () => withLane(async f => {
+      f.bindTable(shapeMotionProjection.kind, shapeMotionSettings(), { shape }, 1, 1, false, null, 0);
+      f.lane.receive('panels', datedPanel(1, 100, {}));
+      f.lane.receive('panels', datedPanel(1, 101, { end: true }));
+      await f.request(100);
+      const tokens = resolveKitTokens(TEST_THEME);
+      const ink = (op: CanvasOp) => {
+        const h = op.args[3];
+        if (shape === 'split') return op.op === 'fillRect' && h === 3;
+        if (op.op !== 'roundRect') return false;
+        if (shape === 'net') return h === 12 && op.fillStyle === tokens.twoWayNeutral;
+        if (shape === 'signed') return h === 12 && (op.fillStyle === tokens.shortFill || op.fillStyle === tokens.netBar);
+        if (shape === 'rate') return h === 4 && (op.fillStyle === tokens.goodFill || op.fillStyle === tokens.shortFill);
+        if (shape === 'share') return h === 4 && op.fillStyle === TEST_THEME.grey;
+        return h === 18 && op.fillStyle === TEST_THEME.accent;
+      };
+      const widths = () => f.operations().filter(ink).map(op => shape === 'tint' ? op.globalAlpha : Number(op.args[2]));
+      const figures = () => f.operations().filter(op => op.op === 'fillText').map(op => [op.args[0], op.fillStyle]);
+      const paintAt = (hour: number) => {
+        f.canvas.clearOps();
+        f.clock(hour, 1, 1, true);
+        f.tick(0);
+      };
+      const first = widths();
+      const recorded = figures();
+      assert.ok(first.length, shape);
+      paintAt(100.5);
+      assert.equal(f.served.at(-1)?.changed, 1);
+      const halfway = widths();
+      assert.deepEqual(figures(), recorded);
+      if (shape === 'signed' || shape === 'net') {
+        assert.deepEqual(halfway, shape === 'signed' ? [] : first.slice(1), 'the moving bar meets its zero axis');
+        paintAt(100.25);
+        assert.equal(widths()[0], first[0]! / 2);
+        paintAt(100.75);
+        assert.equal(widths()[0], first[0]! / 2);
+        if (shape === 'signed') assert.equal(f.operations().find(ink)?.fillStyle, tokens.netBar);
+        assert.deepEqual(figures(), recorded);
+      }
+      paintAt(101);
+      const last = widths();
+      if (shape !== 'signed' && shape !== 'net') {
+        assert.equal(halfway.length, first.length);
+        halfway.forEach((width, at) => assert.ok(Math.abs(width - (first[at]! + last[at]!) / 2) < 1e-9, shape));
+      }
+    }, Infinity, true));
+  }
+
+  it('holds each incomplete shape and keeps the recorded sign of Trade tints', async () => {
+    const cases: readonly (readonly [typeof TABLE_SHAPES[number], ShapeReading])[] = [
+      ...TABLE_SHAPES.map(shape => [shape, { missing: true }] as const),
+      ['tint', { end: true, oppositeTint: true }],
+    ];
+    for (const [shape, next] of cases) await withLane(async f => {
+      f.bindTable(shapeMotionProjection.kind, shapeMotionSettings(), { shape }, 1, 1, false, null, 0);
+      f.lane.receive('panels', datedPanel(1, 100, {}));
+      f.lane.receive('panels', datedPanel(1, 101, next));
+      await f.request(100);
+      f.canvas.clearOps();
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0, shape);
+    }, Infinity, true);
+  });
+
+  it('moves table tints across the entire proven stretch', async () => withLane(async f => {
+    f.bindTable(shapeMotionProjection.kind, shapeMotionSettings(), { shape: 'tint' }, 1, 1, false, null, 0);
+    f.lane.receive('panels', datedPanel(1, 100, {}));
+    f.lane.receive('panels', datedPanel(1, 102));
+    f.lane.receive('panels', datedPanel(1, 103, { end: true }));
+    await f.request(100);
+    const alpha = () => f.operations().find(op => op.op === 'roundRect' && op.args[3] === 18 && op.fillStyle === TEST_THEME.accent)?.globalAlpha;
+    const start = alpha()!;
+    for (const hour of [100.5, 101.5, 102.5]) {
+      f.canvas.clearOps();
+      f.clock(hour, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 1, String(hour));
+      assert.ok(Math.abs(alpha()! - (start + .2 * (hour - 100) / 3)) < 1e-9, String(hour));
+    }
+  }, Infinity, true));
+
+  it('opens and closes the win-rate gutter as a recorded side reaches zero', async () => {
+    for (const zeroAt of [100, 101]) await withLane(async f => {
+      f.bindTable(shapeMotionProjection.kind, shapeMotionSettings(), { shape: 'rate' }, 1, 1, false, null, 0);
+      f.lane.receive('panels', datedPanel(1, 100, { singleRateSide: zeroAt === 100 }));
+      f.lane.receive('panels', datedPanel(1, 101, { singleRateSide: zeroAt === 101, end: true }));
+      await f.request(100);
+      const tokens = resolveKitTokens(TEST_THEME);
+      const segments = () => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 4
+        && (op.fillStyle === tokens.goodFill || op.fillStyle === tokens.shortFill)).slice(0, 2);
+      const start = segments();
+      assert.equal(start[0]!.args[2], zeroAt === 100 ? 40 : 10);
+      const x = Number(start[0]!.args[0]);
+      f.canvas.clearOps();
+      f.clock(100.5, 1, 1, true);
+      f.tick(0);
+      const middle = segments();
+      const winWidth = zeroAt === 100 ? 34.5 : 25;
+      assert.deepEqual(middle.map(op => [Number(op.args[0]) - x, op.args[2]]),
+        [[0, winWidth], [winWidth + .5, zeroAt === 100 ? 5 : 14.5]]);
+      f.canvas.clearOps();
+      f.clock(101, 1, 1, true);
+      f.tick(0);
+      assert.equal(segments()[0]!.args[2], zeroAt === 101 ? 40 : 29);
+    }, Infinity, true);
+  });
+
+  it('holds a two-sided bar whose moving edge would enter the recorded figure', async () => withLane(async f => {
+    const settings = shapeMotionSettings();
+    settings.columns.net!.width = 80 + 2 * CELL_INSET;
+    f.bindTable(shapeMotionProjection.kind, settings, { shape: 'net' }, 1, 1, false, null, 0);
+    f.lane.receive('panels', datedPanel(1, 100, { narrowNet: true }));
+    f.lane.receive('panels', datedPanel(1, 101, { narrowNet: true, end: true }));
+    await f.request(100);
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 0);
+  }, Infinity, true));
+});
+
 describe('table bars behind recorded figures', () => {
   const gameScoreSettings = tableDefaults(gameScoreColumns(), { density: 'normal', sort: { column: 'total', direction: 'descending' } });
   const arrows = (f: ReturnType<typeof fixture>) => f.operations().filter(op => op.op === 'fillText' && /^[▲▼]/.test(String(op.args[0])));
@@ -744,6 +870,20 @@ describe('table bars behind recorded figures', () => {
     const settings = { ...scoreboardMotionSettings(), showRank: true };
     f.bindTable(scoreboardProjection.kind, settings, { ...scoreboardMotionOptions(playBars), rankMarkers: true }, 1, 1, false, null, 0);
   };
+  it('keeps the Scoreboard bars moving across a three-hour proven reading', async () => withLane(async f => {
+    const settings = scoreboardMotionSettings();
+    for (const [key, column] of Object.entries(settings.columns)) column.show = key === 'factories' || key === 'country';
+    f.bindTable(scoreboardProjection.kind, settings, scoreboardMotionOptions(), 1, 1, false, null, 0);
+    f.lane.receive('panels', scoreboardMotionPanel(1, 100, 1, 9, scoreStart));
+    f.lane.receive('panels', datedPanel(1, 102));
+    f.lane.receive('panels', scoreboardMotionPanel(1, 103, 1, 9, scoreEnd));
+    await f.request(100);
+    f.canvas.clearOps();
+    f.clock(101.5, 1, 1, true);
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 1);
+    assert.deepEqual(f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 22).map(op => op.args[2]), [49.5, 45]);
+  }, Infinity, true));
   for (const sample of [
     { kind: scoreboardProjection.kind, settings: scoreboardMotionSettings(), options: scoreboardMotionOptions(), column: 'factories',
       send: (hour: number, values: readonly (number | null)[], changed = false) => scoreboardMotionPanel(1, hour, 1, 9, values, changed) },
@@ -4472,6 +4612,108 @@ const flowIdentity = (options?: Parameters<typeof flowIdentitySnapshot>[1]) =>
   createSnapshotIdentityProvider(IdentityIndex.fromSnapshot(flowIdentitySnapshot('fixture', options)));
 const flowRead = (hour: number, reply: ReturnType<typeof flowReply>, identity = flowIdentity()) =>
   createBoundedReadView({ hour, identity, panels: new Map([['main', reply]]) });
+
+function readTableMotion(from: TableModel, to: TableModel, sort: string) {
+  const surface = { width: 900, height: 240, dpr: 1 };
+  const measure = makeRecordingCanvas().canvas.getContext('2d')!;
+  const binding: FamilyTableBinding = {
+    family: 'table', kind: 'test', options: {}, sources: {}, ...surface, theme: TEST_THEME, scrollLeft: 0, scrollTop: 0,
+    settings: tableDefaults(from.columns, { density: 'normal', sort: { column: sort, direction: 'descending' } }),
+  };
+  const layoutOf = (model: TableModel) => tableLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 });
+  const frame = { model: from, layout: layoutOf(from), binding, surface, theme: TEST_THEME } as Parameters<typeof tableLane.paint>[1];
+  const moving = tableLane.playback!.frame(frame, to, .5, () => layoutOf(to), true);
+  return moving && (moving as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.shapes;
+}
+
+it('Generals holds a win-rate split when the dated holder changes under the same country name', () => {
+  const at = (hour: number, won: number, identity = flowIdentity()) => {
+    const reply: UnitLeadersReply = {
+      leaders: [{
+        reference: '1', name: 'Leader', portrait: { image: null, missing: 'No portrait' },
+        role: { owner: 'FRA', kind: 1, category: 0, rank: 'General', attributeNames: [null, null, null, null], maximumSkill: 9 },
+        skill: 3, components: [3, 3, 3, 3], traits: [], traitDates: [], firstSeenHour: 100, fought: 4, won, lost: 4 - won,
+      }],
+      traits: [], withheld: [], missing: null, battlesPartialFrom: null, resultsMissing: 'Results not recorded',
+      skillIcons: { land: [], navy: [] }, warnings: [],
+    };
+    return generalsProjection.project(createBoundedReadView({ hour, identity, panels: new Map([['main', reply]]) }),
+      { filter: { passing: null, unrecorded: [], bounds: [] }, kind: 'land' });
+  };
+  const from = at(100, 1), to = at(101, 3);
+  const replaced = at(101, 3, flowIdentity({ replace: true }));
+  assert.deepEqual(replaced.rows[0]!.cells.country, to.rows[0]!.cells.country, 'the recorded appearance stays equal');
+  const movement = readTableMotion(from, to, 'winRate');
+  assert.ok(movement && movement.has('winRate'));
+  assert.equal(readTableMotion(from, replaced, 'winRate'), null);
+  assert.equal(readTableMotion(from, at(101, 3, flowIdentity({ unresolved: true })), 'winRate'), null);
+});
+
+it('cuts table share motion when otherwise matching rows exchange panes', () => {
+  const columns = [{ key: 'share', label: 'Share', as: 'plain', offered: ['plain'], priority: 1, numeric: true, cellKind: 'share' }] as const;
+  const at = (hour: number, swap = false): TableModel => ({
+    hour, columns, rows: [], fillPlayback: { columns: [], shapeColumns: ['share'], structure: { fields: [] } },
+    panes: ['First pane', 'Second pane'].map((key, index) => {
+      const name = (index === 0) !== swap ? 'Alpha' : 'Beta';
+      const value = knownValue(hour === 100 ? .25 : .75);
+      return { key, title: { name: knownValue(key) }, rows: [{ key: name, name, cells: { share: { value, bar: { fraction: value } } } }] };
+    }),
+  });
+  const start = at(100);
+  assert.ok(readTableMotion(start, at(101), 'share'));
+  assert.equal(readTableMotion(start, at(101, true), 'share'), null);
+});
+
+it('Trade flows uses proven resource maxima and dated partners for table tints', () => {
+  const at = (hour: number, oil: number | null, steel: number, identity = flowIdentity(), gap?: string) => {
+    const reply = flowReply(oil ?? 30);
+    const unread = "A deal's daily delivery was not recorded at this hour";
+    const [known, partner] = reply.incoming.links;
+    if (oil === null || gap) reply.incoming = {
+      ...reply.incoming, total: null, missing: gap ?? unread,
+      links: [known!, { ...partner!, total: null, missing: oil === null ? unread : gap!,
+        amounts: [{ part: 0, amount: oil === null ? null : String(oil) }, { part: 1, amount: String(steel) }] }],
+    };
+    reply.table = [{ partner: 1, cells: ['100', '100'], net: '200' },
+      { partner: 2, cells: [oil === null ? null : String(oil), String(steel)], net: oil === null || gap ? null : String(oil + steel) }];
+    return tradeTableProjection.project(flowRead(hour, reply, identity), {});
+  };
+  const from = at(100, 20, 20);
+  assert.deepEqual([...(readTableMotion(from, at(101, 60, 70), 'net') || new Map()).keys()], ['part:oil', 'part:steel']);
+  assert.deepEqual([...(readTableMotion(from, at(101, null, 70), 'net') || new Map()).keys()], ['part:steel']);
+  assert.equal(readTableMotion(from, at(101, null, 70, flowIdentity(), 'Some trade deals were not read'), 'net'), null);
+  assert.equal(readTableMotion(from, at(101, 60, 70, flowIdentity({ replace: true })), 'net'), null);
+});
+
+it('War contribution moves the recorded shares in their panes and holds the side with an incomplete denominator', () => {
+  const viewpointSide = ['GER', 'FRA'], opposingSide = ['ENG'];
+  const wars: WarsReply = {
+    branchId: '1', available: true, viewpoints: [], countryNames: [], unobserved: [], capitulationsUnobserved: [], warnings: [],
+    wars: [{ id: '1', firstHour: 100, lastHour: 110, startedBy: false, endedBy: false, participants: [], capitulations: [],
+      observations: [{ firstHour: 100, lastHour: 110, viewpointTag: 'GER', viewpointSide, opposingSide, attackersAreViewpoint: true,
+        representative: null, name: { text: 'War', known: true, reason: null, key: null } }],
+    }],
+  };
+  const side = (tags: string[], amounts: readonly number[], partial = false): WarMeasureSide => ({
+    total: '100', shareOfWar: null, partial,
+    members: tags.map((tag, i) => ({ tag, value: String(amounts[i]), shareOfSide: amounts[i]! * 100, shareOfWar: null, partial: false })),
+  });
+  const at = (hour: number, amounts: readonly number[], partial = false) => {
+    const reply: WarContributionsReply = { branchId: '1', hour, available: true, missing: null, warnings: [], contributions: [{
+      viewpointSide, opposingSide, participants: [], reason: null,
+      measures: [{ key: 'participation', viewpoint: side(viewpointSide, amounts, partial), opposing: side(opposingSide, [100]) }],
+    }] };
+    return warContributionSidesProjection.project(createBoundedReadView({
+      hour, identity: flowIdentity(), panels: new Map([['live', reply]]),
+    }), { wars, saved: '1' });
+  };
+  const from = at(100, [75, 25]), to = at(101, [25, 75]);
+  const motion = readTableMotion(from, to, 'participation');
+  assert.ok(motion);
+  assert.deepEqual([...motion.get('participation')!.keys()].sort(), ['viewpoint:FRA', 'viewpoint:GER']);
+  assert.equal(readTableMotion(from, at(101, [25, 75], true), 'participation'), false);
+});
+
 const projectFlow = (value: number, hour = 100, reply = flowReply(value), identity = flowIdentity()) =>
   tradeFlowProjection.project(flowRead(hour, reply, identity), {});
 const flowLayout = (model: FlowModel) => layoutFlow(model, 480, 240);

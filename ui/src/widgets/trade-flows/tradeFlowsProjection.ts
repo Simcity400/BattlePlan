@@ -17,6 +17,7 @@ import type { CountryFlowReply } from '../../generated/dashboard';
 
 const EMPTY_OPTIONS: Readonly<Record<string, never>> = {};
 const NOT_RECORDED = 'Trade was not recorded at this date.';
+const UNREAD_DELIVERY = "A deal's daily delivery was not recorded at this hour";
 const NO_TRADE = 'No trade at this date.';
 const SIGNED: ValueFormat = { decimals: 0, maxDecimals: 1, signed: true };
 const signedFormat = (decimals: number): ValueFormat => ({ decimals, maxDecimals: 1, signed: true });
@@ -92,7 +93,16 @@ export function projectTradeTable(readView: BoundedReadView): TableModel {
     sortable: false,
     hideable: true,
   } satisfies TableColumnSpec] : []);
+  const holder = (index: number) => {
+    const { slot, tag } = reply.endpoints[index]!;
+    return slot === null || !tag ? undefined : readView.who('country', countryKey(slot), hour).countryHolderKey;
+  };
   const subject = presentFlowEndpoint(readView, reply.endpoints[reply.subject]!);
+  const subjectHolder = holder(reply.subject);
+  const partners = reply.table.map(row => holder(row.partner));
+  const namedPartners = [reply.incoming, reply.outgoing].every(side => side.missing === null
+    || (side.missing === UNREAD_DELIVERY && side.links.some(link => link.missing === side.missing
+      && link.amounts.some(amount => amount.amount === null))));
   const rows: TableRow[] = reply.table.map(row => {
     const partner = presentFlowEndpoint(readView, reply.endpoints[row.partner]!);
     const flags = partner.unknown || !partner.flag ? {} : {
@@ -118,6 +128,13 @@ export function projectTradeTable(readView: BoundedReadView): TableModel {
     columns: [PARTNER, ...partColumns, NET],
     rows,
     unsorted: true,
+    ...(subjectHolder !== undefined && partners.every(key => key !== undefined) && namedPartners ? {
+      fillPlayback: {
+        structure: { fields: [subjectHolder, Object.fromEntries(rows.map((row, index) => [row.key, partners[index]]))] },
+        columns: [],
+        shapeColumns: partColumns.map(part => part.key),
+      },
+    } : {}),
     titleSummary: `Per day · + imports into ${subject.label}, − exports from it`,
     ...(notes.length ? { titleSummaryPartial: notes.join(' ') } : {}),
     warnings: notes.length ? [...reply.warnings, ...notes] : reply.warnings,
@@ -127,6 +144,7 @@ export function projectTradeTable(readView: BoundedReadView): TableModel {
 export const tradeTableProjection: TableProjection = {
   family: 'table',
   kind: 'trade-flows',
+  playback: () => true,
   project: readView => projectTradeTable(readView),
 };
 
