@@ -1,9 +1,9 @@
 import type { WidgetMeta } from '../../dashboard/definitions';
-import { TIME_CHART_TIME_OPTIONS } from '../../dashboard/lineChartOptions.ts';
+import { timeChartTimeOptions } from '../../dashboard/lineChartOptions.ts';
 import type { OptionField } from '../../dashboard/options';
 
 export const STABILITY_OPTIONS: readonly OptionField[] = [
-  ...TIME_CHART_TIME_OPTIONS,
+  ...timeChartTimeOptions(21, true),
   { key: 'stability', section: 'options', label: 'Stability', kind: 'toggle', default: true },
   { key: 'warSupport', section: 'options', label: 'War support', kind: 'toggle', default: true },
   { key: 'markWars', section: 'options', label: 'Markers: wars and capitulations', kind: 'toggle', default: true },

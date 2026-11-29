@@ -1,4 +1,5 @@
 import { widgetDefinition, type FamilyViewRenderer, type WidgetMeta, type WidgetRenderer, type WidgetViewSwitch } from '../dashboard/definitions.ts';
+import { TIME_CHART_TIME_OPTIONS } from '../dashboard/lineChartOptions.ts';
 import { resolveOptions, type OptionField, type OptionValue, type WidgetOptions } from '../dashboard/options.ts';
 import {
   manifestViewSwitch,
@@ -10,6 +11,7 @@ import {
   type FamilyViewEntry,
   type NativeWidgetEntry,
 } from '../families/manifest.ts';
+import { lineChartSettings } from '../families/time-chart/settings.ts';
 import { FAMILY_VIEWS } from './familyManifest.ts';
 import type { ProjectionKey } from '../draw/laneMessages';
 
@@ -158,6 +160,15 @@ export function widgetViewOptions(kind: string, storedOptions?: WidgetOptions, v
   let resolved = byView.get(key);
   if (!resolved) byView.set(key, resolved = Object.freeze(resolveOptions(viewOptionFields(kind, view), stored)));
   return resolved;
+}
+
+const FUEL_TIME_DRILL_OPTIONS = viewOwnedFields(TIME_CHART_TIME_OPTIONS, 'time');
+
+export function widgetDrillWindowHours(kind: string, view: string, stored?: WidgetOptions): number | null | undefined {
+  const fields = kind === 'stability' ? TIME_CHART_TIME_OPTIONS : kind === 'fuel-branches' && view === 'time' ? FUEL_TIME_DRILL_OPTIONS : undefined;
+  if (!fields) return undefined;
+  const options = resolveOptions(fields, stored);
+  return lineChartSettings(options, true).windowHours;
 }
 
 export interface PresetWidget { readonly title?: string; readonly options?: WidgetOptions }

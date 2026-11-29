@@ -37,7 +37,7 @@ const HOLDERS = { holders: true };
 const DETAIL_TITLE = 'Fuel consumption by consumer';
 
 export default function FuelBranchesWidget(props: FamilyViewProps) {
-  const { widget, runtime, active, options } = props;
+  const { widget, runtime, active, options, drillWindowHours = lineChartSettings(props.options, true).windowHours } = props;
   const widgetRegion = useRegion(widget);
   const drillControl = useDrill(runtime, widgetRegion, null, undefined, undefined, HOLDERS);
   const storedDrill = drillControl.state;
@@ -129,7 +129,7 @@ export default function FuelBranchesWidget(props: FamilyViewProps) {
     extent: drillExtent,
     playhead: drillFollows ? actualHour : pausedPlayhead,
     within: drillCountry?.history?.spans ?? null,
-    windowHours: lineChartSettings(options, drillFollows).windowHours,
+    windowHours: drillFollows ? drillWindowHours : null,
     detailHours: DETAIL_HOURS,
     region: drillControl.region,
     onPick: (hour: number) => { setDrillOwner(pickOwner); drillControl.pick(hour); },
