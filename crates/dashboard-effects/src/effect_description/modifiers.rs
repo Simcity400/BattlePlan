@@ -1028,6 +1028,11 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         let Some(modifier) = database.find(token)? else {
             return Ok(String::new());
         };
+        modifier.check_description(|key| {
+            let definitions = self.complete::<tables::ModifierDefinitions>(DEFINITION_TEXT)?;
+            let tokens = self.complete::<tables::LexicalTokens>(0)?;
+            Ok(named_definition(definitions, &tokens, key)?.is_some())
+        })?;
         let selected = if let Some(operand) = field(fields, "scope") {
             self.evaluator()?
                 .scoped_scope(scalar_operand(operand)?, scopes)

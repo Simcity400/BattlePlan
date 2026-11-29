@@ -50,6 +50,7 @@ pub struct Modifiers {
     pub values: Vec<Modifier>,
     pub hidden: BTreeSet<String>,
     tooltips: TooltipTable,
+    block_values: BTreeSet<String>,
     pub children: Vec<Modifiers>,
     pub unheld: Unheld,
 }
@@ -196,6 +197,7 @@ impl Modifiers {
             values: self.values.clone(),
             hidden: self.hidden.clone(),
             tooltips: self.tooltips.copied(),
+            block_values: self.block_values.clone(),
             children: self.children.iter().map(Self::copied).collect(),
             unheld: self.unheld.clone(),
         }
@@ -233,7 +235,7 @@ impl Modifiers {
                 for entry in item.value.items().unwrap_or_default() {
                     if let Some(modifier) = value(entry, &mut self.unheld) {
                         self.hidden.insert(modifier.name.clone());
-                        self.store(modifier);
+                        self.store(modifier, &entry.value);
                     }
                 }
             }
@@ -244,7 +246,7 @@ impl Modifiers {
             }
             _ => {
                 if let Some(modifier) = value(item, &mut self.unheld) {
-                    self.store(modifier);
+                    self.store(modifier, &item.value);
                 }
             }
         }
@@ -256,7 +258,12 @@ impl Modifiers {
         }
     }
 
-    fn store(&mut self, modifier: Modifier) {
+    fn store(&mut self, modifier: Modifier, operand: &Value) {
+        if operand.scalar().is_some() {
+            self.block_values.remove(&modifier.name);
+        } else {
+            self.block_values.insert(modifier.name.clone());
+        }
         match self
             .values
             .iter_mut()
@@ -265,6 +272,18 @@ impl Modifiers {
             Some(existing) => *existing = modifier,
             None => self.values.push(modifier),
         }
+    }
+
+    pub fn retain_values(&mut self, mut keep: impl FnMut(&Modifier, bool) -> bool) {
+        let blocks = &mut self.block_values;
+        self.values.retain(|value| {
+            if keep(value, !blocks.contains(&value.name)) {
+                true
+            } else {
+                blocks.remove(&value.name);
+                false
+            }
+        });
     }
 
     pub fn tooltips(&self) -> Vec<String> {
