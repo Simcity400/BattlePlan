@@ -1,4 +1,4 @@
-
+use crate::executable_tables::{self, keywords::FIXED_NAMES_WITHHELD};
 use engine_native_memory::{Memory, cpdx_lexer, msvc_string, read};
 use engine_native_parts::{cbuilding_database, modifier_definition as definition};
 
@@ -33,8 +33,6 @@ pub fn tokens() -> std::io::Result<impl Iterator<Item = Token> + Clone> {
 fn modifier_names() -> std::io::Result<&'static [&'static str]> {
     crate::executable_tables::keywords()?.fixed_modifiers()
 }
-
-const NAMES_WITHHELD: &str = "fixed modifier and token names are withheld on this build";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -113,7 +111,11 @@ const _: () = assert!(definition::TOKEN == definition::INDEX + 4);
 
 pub fn check(memory: &impl Memory, base: usize, buffer: &mut [u8]) -> Result<Report, &'static str> {
     let (Ok(names), Ok(fixed_tokens)) = (modifier_names(), tokens()) else {
-        return Err(NAMES_WITHHELD);
+        let reason = executable_tables::keywords()
+            .ok()
+            .and_then(|keywords| keywords.fixed_ids().err())
+            .unwrap_or(FIXED_NAMES_WITHHELD);
+        return Err(reason);
     };
     let (dictionary, witness) = cpdx_lexer::TokenNames::witnessed(memory, base)?;
     let table = definition::table(memory, base)?;
@@ -432,6 +434,31 @@ mod tests {
             );
             assert_eq!(report.failure(&[], &[token.id]).unwrap().name, token.name);
         }
+    }
+
+    #[test]
+    fn static_and_live_agreement_cannot_override_a_failed_reference_row() {
+        use executable_tables::synthetic::{Parts, check_fixed_keyword_row, keyword_table};
+
+        let fixture = Fixture::new();
+        assert!(check(&fixture, 0).unwrap().is_verified());
+        let pinned = executable_tables::keywords().unwrap();
+        let id = cpdx_lexer::IDLE_RESEARCH_TOKEN;
+        let unpinned = keyword_table(pinned.names.clone(), pinned.modifier_names.clone(), false);
+        executable_tables::enter(Some(Parts::empty().keywords(unpinned).assemble()));
+        assert_eq!(
+            super::check(&fixture, 0, &mut []),
+            Err(FIXED_NAMES_WITHHELD)
+        );
+
+        let table = keyword_table(pinned.names.clone(), pinned.modifier_names.clone(), true);
+        let table = Parts::empty()
+            .keywords(check_fixed_keyword_row(table, id))
+            .assemble();
+        executable_tables::enter(Some(table));
+        let reason = super::check(&fixture, 0, &mut []).unwrap_err();
+        assert!(reason.starts_with(FIXED_NAMES_WITHHELD));
+        assert!(reason.contains("idle research"));
     }
 
     #[test]

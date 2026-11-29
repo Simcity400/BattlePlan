@@ -1359,7 +1359,7 @@ def report(image, spec, recorded, layout_checked, identity=None):
             if fingerprint(image.img[end:end + f["tail"]], f["tail_mask"]) != f["tail_hash"]:
                 short_windows.update(k["rva"] for k in spec["keys"]
                                      if k["kind"] == "code" and k["index"] == i
-                                     and k["rva"] not in alternatives
+                                     and not isinstance(alternatives.get(k["rva"]), int)
                                      and k["rva"] - f["start"] + 16 > f["len"])
     return reasons, wrong, withheld, short_windows
 

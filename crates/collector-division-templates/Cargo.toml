@@ -32,6 +32,7 @@ collector-timing.workspace = true
 collector-workers.workspace = true
 engine-allocation.workspace = true
 engine-deployment.workspace = true
+engine-executable.workspace = true
 engine-mutations.workspace = true
 engine-native.workspace = true
 engine-occupation.workspace = true

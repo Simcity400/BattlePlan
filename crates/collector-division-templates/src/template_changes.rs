@@ -1,5 +1,6 @@
 use collector_certificates::watch_registry::{Notification, WatchRegistry};
 use collector_hooks::hook::Hook;
+use engine_executable::build::{BUILD_1_19_4_2, BUILD_1_19_5, BUILD_1_20_1};
 use engine_mutations::{
     template_mutations::DATA, template_mutations::MUTATIONS, template_mutations::Receiver,
 };
@@ -419,11 +420,10 @@ impl Hooks {
                 set_new_equipment_permission as *const () as usize
             };
             let manpower_call = alternate(HQ_MANPOWER_SITE);
-            let hq_destruction = if manpower_call {
-                destroy_hq_deployment_and_refresh_country as *const () as usize
-            } else {
-                destroy_hq_deployment as *const () as usize
-            };
+            let identity = engine_sites::located()
+                .filter(|located| located.base() == base)
+                .and_then(|located| located.identity());
+            let hq_destruction = hq_destruction_callback(identity) as *const () as usize;
             let callbacks: [usize; SITES] = [
                 assign_editable_template_data as *const () as usize,
                 assign_template_data as *const () as usize,
@@ -996,6 +996,28 @@ callback!(refund_hq_equipment, 53);
 callback!(destroy_hq_deployment, HQ_DESTRUCTION_SITE);
 callback!(set_garrison_priority, 55);
 
+fn hq_destruction_callback(identity: Option<&[u8; 32]>) -> NativeFunction {
+    match identity {
+        Some(hash) if *hash == BUILD_1_20_1.exe_sha256 => destroy_hq_deployment_and_refresh_country,
+        Some(hash) if [BUILD_1_19_5.exe_sha256, BUILD_1_19_4_2.exe_sha256].contains(hash) => {
+            destroy_hq_deployment
+        }
+        _ => destroy_hq_deployment_and_refresh_all_countries,
+    }
+}
+
+unsafe extern "system-unwind" fn destroy_hq_deployment_and_refresh_all_countries(
+    first: usize,
+    second: usize,
+    third: usize,
+    fourth: usize,
+) -> usize {
+    let countries = ManuallyDrop::new(WATCHES.notify_template(None));
+    let result = unsafe { destroy_hq_deployment(first, second, third, fourth) };
+    drop(ManuallyDrop::into_inner(countries));
+    result
+}
+
 unsafe extern "system-unwind" fn destroy_hq_deployment_and_refresh_country(
     first: usize,
     second: usize,
@@ -1023,6 +1045,19 @@ unsafe extern "system-unwind" fn destroy_hq_deployment_and_refresh_country(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hq_destruction_uses_verified_callbacks_or_refreshes_every_country() {
+        for (identity, expected) in [
+            (Some(&BUILD_1_19_4_2.exe_sha256), destroy_hq_deployment as NativeFunction),
+            (Some(&BUILD_1_19_5.exe_sha256), destroy_hq_deployment as NativeFunction),
+            (Some(&BUILD_1_20_1.exe_sha256), destroy_hq_deployment_and_refresh_country as NativeFunction),
+            (Some(&[0; 32]), destroy_hq_deployment_and_refresh_all_countries as NativeFunction),
+            (None, destroy_hq_deployment_and_refresh_all_countries as NativeFunction),
+        ] {
+            assert!(std::ptr::fn_addr_eq(hq_destruction_callback(identity), expected));
+        }
+    }
 
     #[test]
     fn unit_type_stores_preserve_quiet_only_for_a_readable_unchanged_word() {

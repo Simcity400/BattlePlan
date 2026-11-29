@@ -163,10 +163,18 @@ $script:ShimCursorFlag = 1
 $script:ShimFocusFlag = 2
 $script:ShimLeftFlag = 4
 
+function Get-PinnedGameBuild([string]$Source) {
+    $alias = [regex]::Match($Source, '(?m)^pub const PINNED_BUILD: Build = (\w+);\r?$')
+    $name = if ($alias.Success) { $alias.Groups[1].Value } else { 'PINNED_BUILD' }
+    $declaration = [regex]::Escape("pub const ${name}: Build = Build {")
+    $pinned = [regex]::Match($Source, "(?m)^$declaration" + '\s*version: "([^"]+)",\s*exe_size: ([\d_]+),\s*exe_sha256: \[([^\]]+)\]')
+    if (-not $pinned.Success) { throw 'PINNED_BUILD not found in crates/engine-executable/src/build.rs.' }
+    $pinned
+}
+
 function Get-GameBuild([string]$Path) {
     $source = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'crates\engine-executable\src\build.rs'))
-    $pinned = [regex]::Match($source, '(?s)pub const PINNED_BUILD: Build = Build \{\s*version: "([^"]+)",\s*exe_size: ([\d_]+),\s*exe_sha256: \[([^\]]+)\]')
-    if (-not $pinned.Success) { throw 'PINNED_BUILD not found in crates/engine-executable/src/build.rs.' }
+    $pinned = Get-PinnedGameBuild $source
     $wantedSize = [int64]($pinned.Groups[2].Value -replace '_', '')
     $wantedHash = (-join ([regex]::Matches($pinned.Groups[3].Value, '0x([0-9a-fA-F]{2})') | ForEach-Object { $_.Groups[1].Value })).ToLowerInvariant()
     $bytes = [IO.File]::ReadAllBytes($Path)
