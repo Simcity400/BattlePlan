@@ -5046,7 +5046,7 @@ describe('bounded line playback', () => {
       const later = await at(101.5);
       f.lane.pointer(1, 0, [later.painted, later.y], first.id);
       assert.equal(f.hits.at(-1), null);
-    }, Infinity, false, chart);
+    }, Infinity, false, (wake, options) => createLaneView(chart, wake, options));
   });
 
   it('holds an otherwise joined append without positive head proof', () => {
