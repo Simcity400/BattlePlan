@@ -10,15 +10,21 @@ import threading
 import time
 import uuid
 from ctypes import wintypes as w
+from functools import cache
 from pathlib import Path
 
 import scratch
-import threads
 
 GAME_LOCK = Path(tempfile.gettempdir()) / "claude" / "hoi4_game.lock"
 STALE_LOCK_SECONDS = 90 * 60
 CREATE_SUSPENDED = 0x4
 WATCHED = ("replay-desktop.exe", "hoi4.exe", "recorder.exe", "viewer.exe")
+
+
+def checked(value):
+    if not value:
+        raise c.WinError(c.get_last_error())
+    return value
 
 
 class ProcessEntry(c.Structure):
@@ -31,20 +37,88 @@ class MemoryStatus(c.Structure):
         "total", "available", "total_file", "available_file", "total_virtual", "available_virtual", "extended")]
 
 
+class JobLimits(c.Structure):
+    _fields_ = [("process_time", c.c_int64), ("job_time", c.c_int64), ("flags", w.DWORD),
+                ("min_ws", c.c_size_t), ("max_ws", c.c_size_t), ("active_limit", w.DWORD),
+                ("affinity", c.c_size_t), ("priority", w.DWORD), ("scheduling", w.DWORD)]
+
+
+class ExtendedJobLimits(c.Structure):
+    _fields_ = [("basic", JobLimits), ("io", c.c_uint64 * 6), ("process_memory", c.c_size_t),
+                ("job_memory", c.c_size_t), ("peak_process", c.c_size_t), ("peak_job", c.c_size_t)]
+
+
+class Accounting(c.Structure):
+    _fields_ = [("user", c.c_int64), ("kernel", c.c_int64), ("this_user", c.c_int64), ("this_kernel", c.c_int64),
+                ("faults", w.DWORD), ("processes", w.DWORD), ("active", w.DWORD), ("terminated", w.DWORD)]
+
+
+@cache
+def process_id_list(limit):
+    class ProcessIds(c.Structure):
+        _fields_ = [("assigned", w.DWORD), ("listed", w.DWORD), ("pids", c.c_size_t * limit)]
+    return ProcessIds
+
+
+class Startup(c.Structure):
+    _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR), ("title", w.LPWSTR),
+                ("x", w.DWORD), ("y", w.DWORD), ("width", w.DWORD), ("height", w.DWORD), ("xchars", w.DWORD),
+                ("ychars", w.DWORD), ("fill", w.DWORD), ("flags", w.DWORD), ("show", w.WORD),
+                ("reserved2size", w.WORD), ("reserved2", c.c_void_p), ("stdin", w.HANDLE), ("stdout", w.HANDLE),
+                ("stderr", w.HANDLE)]
+
+
+class ProcessInfo(c.Structure):
+    _fields_ = [("process", w.HANDLE), ("thread", w.HANDLE), ("pid", w.DWORD), ("tid", w.DWORD)]
+
+
+class ProcessMemory(c.Structure):
+    _fields_ = [("cb", w.DWORD), ("faults", w.DWORD)] + [(name, c.c_size_t) for name in (
+        "peak_working_set", "working_set", "peak_paged_pool", "paged_pool", "peak_nonpaged_pool", "nonpaged_pool",
+        "pagefile", "peak_pagefile", "private")]
+
+
 def kernel32():
     k = c.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.argtypes = [w.DWORD, w.DWORD]
     k.CreateToolhelp32Snapshot.restype = w.HANDLE
     k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [w.HANDLE, c.POINTER(ProcessEntry)]
     k.GetSystemTimes.argtypes = [c.POINTER(c.c_uint64)] * 3
     k.GlobalMemoryStatusEx.argtypes = [c.POINTER(MemoryStatus)]
+    k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    k.OpenProcess.restype = k.GetCurrentProcess.restype = w.HANDLE
+    k.GetProcessTimes.argtypes = [w.HANDLE] + [c.POINTER(c.c_uint64)] * 4
+    k.GetExitCodeProcess.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
+    k.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+    k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
+    k.GetProcessAffinityMask.argtypes = [w.HANDLE, c.POINTER(c.c_size_t), c.POINTER(c.c_size_t)]
+    k.SetProcessAffinityMask.argtypes = [w.HANDLE, c.c_size_t]
+    k.CreateJobObjectW.argtypes = [c.c_void_p, w.LPCWSTR]
+    k.CreateJobObjectW.restype = w.HANDLE
+    k.SetInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]
+    k.QueryInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.c_void_p]
+    k.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+    k.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
+    k.CreateProcessW.argtypes = [w.LPCWSTR, w.LPWSTR, c.c_void_p, c.c_void_p, w.BOOL, w.DWORD, c.c_void_p, w.LPCWSTR,
+                                 c.POINTER(Startup), c.POINTER(ProcessInfo)]
+    k.ResumeThread.argtypes = [w.HANDLE]
+    k.TerminateProcess.argtypes = [w.HANDLE, w.UINT]
     k.CloseHandle.argtypes = [w.HANDLE]
     return k
 
 
+def process_api():
+    api = c.WinDLL("psapi", use_last_error=True)
+    api.EnumProcesses.argtypes = [c.POINTER(w.DWORD), w.DWORD, c.POINTER(w.DWORD)]
+    api.GetProcessMemoryInfo.argtypes = [w.HANDLE, c.POINTER(ProcessMemory), w.DWORD]
+    return api
+
+
 def processes(k=None):
-    """(pid, exe) of every running process whose image is one of WATCHED."""
     k = k or kernel32()
     snapshot = k.CreateToolhelp32Snapshot(2, 0)
+    if snapshot in (None, w.HANDLE(-1).value):
+        return None
     found = []
     try:
         entry = ProcessEntry(size=c.sizeof(ProcessEntry))
@@ -58,25 +132,109 @@ def processes(k=None):
     return found
 
 
-def cpu_percent(seconds=1.0, k=None):
-    k = k or kernel32()
+def process_times(k, handle):
+    made, ended, kernel, user = (c.c_uint64() for _ in range(4))
+    if k.GetProcessTimes(handle, c.byref(made), c.byref(ended), c.byref(kernel), c.byref(user)):
+        return made.value, kernel.value + user.value
+    return None
 
-    def read():
-        idle, kernel, user = (c.c_uint64() for _ in range(3))
-        k.GetSystemTimes(c.byref(idle), c.byref(kernel), c.byref(user))
-        return idle.value, kernel.value + user.value
 
-    idle0, all0 = read()
+def process_image(k, handle):
+    name, size = c.create_unicode_buffer(1024), w.DWORD(1024)
+    if k.QueryFullProcessImageNameW(handle, 0, name, c.byref(size)):
+        return Path(name.value).name
+    return None
+
+
+def process_counters(k, api):
+    pids, used = (w.DWORD * 8192)(), w.DWORD()
+    api.EnumProcesses(pids, c.sizeof(pids), c.byref(used))
+    found = {}
+    for pid in pids[:used.value // c.sizeof(w.DWORD)]:
+        handle = k.OpenProcess(0x1000, False, pid)
+        if not handle:
+            continue
+        try:
+            times = process_times(k, handle)
+            if times is not None:
+                found[pid] = (times[1], process_image(k, handle) or str(pid))
+        finally:
+            k.CloseHandle(handle)
+    return found
+
+
+def system_times(k, *, strict=True):
+    idle, kernel, user = (c.c_uint64() for _ in range(3))
+    ok = k.GetSystemTimes(c.byref(idle), c.byref(kernel), c.byref(user))
+    if strict:
+        checked(ok)
+    return idle.value, kernel.value + user.value
+
+
+def cpu_load(seconds, k, *, api=None, strict=True):
+    idle0, all0 = system_times(k, strict=strict)
+    before = process_counters(k, api) if api is not None else {}
     time.sleep(seconds)
-    idle1, all1 = read()
-    return round(100 * (1 - (idle1 - idle0) / max(1, all1 - all0)), 1)
+    idle1, all1 = system_times(k, strict=strict)
+    after = process_counters(k, api) if api is not None else {}
+    total = all1 - all0
+    busy = [{"name": name, "pid": pid, "cpu": 100.0 * (ticks - before[pid][0]) / max(1, total)}
+            for pid, (ticks, name) in after.items() if pid in before and before[pid][1] == name]
+    busy.sort(key=lambda entry: -entry["cpu"])
+    return idle1 - idle0, total, busy
+
+
+def cpu_percent(seconds=1.0, k=None):
+    idle, total, _ = cpu_load(seconds, k or kernel32(), strict=False)
+    return round(100 * (1 - idle / max(1, total)), 1)
+
+
+def memory_status(k, *, strict=True):
+    status = MemoryStatus(length=c.sizeof(MemoryStatus))
+    ok = k.GlobalMemoryStatusEx(c.byref(status))
+    if strict:
+        checked(ok)
+    return status
 
 
 def free_memory(k=None):
-    k = k or kernel32()
-    status = MemoryStatus(length=c.sizeof(MemoryStatus))
-    k.GlobalMemoryStatusEx(c.byref(status))
-    return status.available
+    return memory_status(k or kernel32(), strict=False).available
+
+
+def job_accounting(k, job, *, strict=True):
+    accounting = Accounting()
+    ok = k.QueryInformationJobObject(job, 1, c.byref(accounting), c.sizeof(accounting), None)
+    if strict:
+        checked(ok)
+    return accounting if ok else None
+
+
+def job_pids(k, job, limit=4096):
+    listed = process_id_list(limit)()
+    checked(k.QueryInformationJobObject(job, 3, c.byref(listed), c.sizeof(listed), None))
+    return listed.pids[:listed.listed]
+
+
+def start_process(command, *, affinity=None, k=None, **options):
+    process = subprocess.Popen(command, **options)
+    if affinity:
+        k = k or kernel32()
+        if not k.SetProcessAffinityMask(int(process._handle), affinity):
+            error = c.WinError(c.get_last_error())
+            process.kill()
+            process.wait()
+            raise error
+    return process
+
+
+def wait_process(process, seconds):
+    try:
+        process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        return False
+    return True
 
 
 def game_lock(now=None, path=GAME_LOCK):
@@ -101,7 +259,7 @@ def wait_for(marker, timeout_seconds):
 def state(folder, own=(), seconds=1.0):
     """The machine now: CPU load over `seconds`, watched processes not in `own`, the game lock, free disk and memory."""
     k = kernel32()
-    others = [{"pid": pid, "exe": exe} for pid, exe in processes(k) if pid not in set(own)]
+    others = [{"pid": pid, "exe": exe} for pid, exe in (processes(k) or ()) if pid not in set(own)]
     return {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cpuPercent": cpu_percent(seconds, k), "logicalCpus": os.cpu_count(),
             "others": others, "gameLock": game_lock(), "freeDiskGiB": round(scratch.free(folder) / 2 ** 30, 1),
             "freeMemoryGiB": round(free_memory(k) / 2 ** 30, 1)}
@@ -153,22 +311,25 @@ class GameLock:
 class OwnedJob:
     """A Job object holding the processes one command started, so a timeout stops that tree and nothing else."""
 
-    def __init__(self):
-        self.k = c.WinDLL("kernel32", use_last_error=True)
-        self.k.CreateJobObjectW.restype = w.HANDLE
-        self.k.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
-        self.k.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
-        self.k.QueryInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.c_void_p]
-        self.handle = self.k.CreateJobObjectW(None, None)
-        if not self.handle:
-            raise c.WinError(c.get_last_error())
+    def __init__(self, k=None):
+        self.k = k or kernel32()
+        self.handle = checked(self.k.CreateJobObjectW(None, None))
+
+    def configure(self, *, affinity, priority, kill_on_close):
+        limits = ExtendedJobLimits()
+        limits.basic.flags = (0x2000 if kill_on_close else 0) | 0x20 | (0x10 if affinity else 0)
+        limits.basic.priority = priority
+        limits.basic.affinity = affinity or 0
+        checked(self.k.SetInformationJobObject(self.handle, 9, c.byref(limits), c.sizeof(limits)))
+
+    def assign(self, process_handle):
+        checked(self.k.AssignProcessToJobObject(self.handle, process_handle))
 
     def start(self, command, **options):
         """Starts `command` suspended, puts it in this Job, then lets it run, so everything it starts is inside."""
         process = subprocess.Popen(command, creationflags=CREATE_SUSPENDED, **options)
         try:
-            if not self.k.AssignProcessToJobObject(self.handle, int(process._handle)):
-                raise c.WinError(c.get_last_error())
+            self.assign(int(process._handle))
             if c.WinDLL("ntdll").NtResumeProcess(w.HANDLE(int(process._handle))):
                 raise OSError(f"could not resume process {process.pid}")
         except BaseException:
@@ -177,11 +338,38 @@ class OwnedJob:
             raise
         return process
 
+    def start_on_desktop(self, exe, args, environment, log, desktop_name):
+        import msvcrt
+
+        with open(os.devnull, "rb") as null:
+            out, inp = (msvcrt.get_osfhandle(stream.fileno()) for stream in (log, null))
+            for handle in (out, inp):
+                os.set_handle_inheritable(handle, True)
+            startup = Startup(cb=c.sizeof(Startup), desktop="winsta0\\" + desktop_name,
+                              flags=0x100, stdout=out, stderr=out, stdin=inp)
+            block = "".join(f"{key}={value}\0" for key, value in environment.items()) + "\0"
+            info = ProcessInfo()
+            command = c.create_unicode_buffer(subprocess.list2cmdline([str(exe), *args]))
+            checked(self.k.CreateProcessW(str(exe), command, None, None, True, 0x08000400 | CREATE_SUSPENDED,
+                                          (c.c_wchar * len(block))(*block), str(exe.parent), c.byref(startup), c.byref(info)))
+            try:
+                self.assign(info.process)
+                if self.k.ResumeThread(info.thread) == 0xFFFFFFFF:
+                    raise c.WinError(c.get_last_error())
+            except BaseException:
+                self.k.TerminateProcess(info.process, 1)
+                self.k.CloseHandle(info.thread)
+                self.k.CloseHandle(info.process)
+                raise
+        return info
+
+    def usage(self):
+        basic, limits = job_accounting(self.k, self.handle), ExtendedJobLimits()
+        checked(self.k.QueryInformationJobObject(self.handle, 9, c.byref(limits), c.sizeof(limits), None))
+        return (basic.user + basic.kernel) / 1e7, limits.peak_job
+
     def active(self):
-        accounting = threads.Accounting()
-        if not self.k.QueryInformationJobObject(self.handle, 1, c.byref(accounting), c.sizeof(accounting), None):
-            raise c.WinError(c.get_last_error())
-        return accounting.active
+        return job_accounting(self.k, self.handle).active
 
     def terminate(self):
         self.k.TerminateJobObject(self.handle, 1)

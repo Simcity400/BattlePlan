@@ -28,11 +28,14 @@ import subprocess
 import sys
 import threading
 import time
-from ctypes import wintypes as w
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE.parent / "local"))
+import machine
+
+
 LOCK_WAIT_SECONDS = 600
 MEMORY_TO_START = 8 << 30
 FLOOR_FRAMES = 600
@@ -41,99 +44,24 @@ SEEK_FRAMES = 15
 ROLES = ("floor", "layers", "layers-seeks", "proof")
 DEFAULT_ROLES = "floor,layers,layers-seeks"
 
-k = c.WinDLL("kernel32", use_last_error=True)
-psapi = c.WinDLL("psapi", use_last_error=True)
-
-
-class FileTime(c.Structure):
-    _fields_ = [("low", w.DWORD), ("high", w.DWORD)]
-
-    def ticks(self):
-        return self.high << 32 | self.low
-
-
-class MemoryStatus(c.Structure):
-    _fields_ = [("length", w.DWORD), ("load", w.DWORD)] + [(name, c.c_uint64) for name in (
-        "total_physical", "available_physical", "total_file", "available_file", "total_virtual", "available_virtual", "extended")]
-
-
-def available_memory():
-    status = MemoryStatus()
-    status.length = c.sizeof(status)
-    if not k.GlobalMemoryStatusEx(c.byref(status)):
-        raise c.WinError(c.get_last_error())
-    return status.available_physical
+k = machine.kernel32()
+psapi = machine.process_api()
 
 
 def wait_for_memory():
     """Seconds held until physical memory free reached MEMORY_TO_START."""
     began = time.monotonic()
-    while available_memory() < MEMORY_TO_START:
+    while machine.memory_status(k).available < MEMORY_TO_START:
         time.sleep(5)
     return round(time.monotonic() - began, 1)
 
 
-class Memory(c.Structure):
-    _fields_ = [("cb", w.DWORD), ("faults", w.DWORD)] + [(name, c.c_size_t) for name in (
-        "peak_working_set", "working_set", "peak_paged_pool", "paged_pool", "peak_nonpaged_pool", "nonpaged_pool",
-        "pagefile", "peak_pagefile", "private")]
-
-
-k.GetSystemTimes.argtypes = [c.POINTER(FileTime)] * 3
-k.GlobalMemoryStatusEx.argtypes = [c.POINTER(MemoryStatus)]
-k.GetProcessTimes.argtypes = [w.HANDLE] + [c.POINTER(FileTime)] * 4
-k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
-k.OpenProcess.restype = w.HANDLE
-k.CloseHandle.argtypes = [w.HANDLE]
-k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
-k.SetProcessAffinityMask.argtypes = [w.HANDLE, c.c_size_t]
-psapi.EnumProcesses.argtypes = [c.POINTER(w.DWORD), w.DWORD, c.POINTER(w.DWORD)]
-psapi.GetProcessMemoryInfo.argtypes = [w.HANDLE, c.POINTER(Memory), w.DWORD]
-QUERY_LIMITED = 0x1000
-
-
-def process_times():
-    """CPU 100 ns ticks and image name of every process this user can query, by PID."""
-    pids = (w.DWORD * 8192)()
-    used = w.DWORD()
-    psapi.EnumProcesses(pids, c.sizeof(pids), c.byref(used))
-    found = {}
-    for pid in pids[:used.value // 4]:
-        handle = k.OpenProcess(QUERY_LIMITED, False, pid)
-        if not handle:
-            continue
-        try:
-            times = [FileTime() for _ in range(4)]
-            name = c.create_unicode_buffer(1024)
-            size = w.DWORD(1024)
-            if k.GetProcessTimes(handle, *[c.byref(t) for t in times]):
-                k.QueryFullProcessImageNameW(handle, 0, name, c.byref(size))
-                found[pid] = (times[2].ticks() + times[3].ticks(), Path(name.value).name or str(pid))
-        finally:
-            k.CloseHandle(handle)
-    return found
-
-
 def machine_load(seconds=2.0):
-    """The machine's CPU over `seconds`, in percent of every logical processor, and the busiest processes in it."""
-    idle0, kernel0, user0 = FileTime(), FileTime(), FileTime()
-    k.GetSystemTimes(c.byref(idle0), c.byref(kernel0), c.byref(user0))
-    before = process_times()
-    time.sleep(seconds)
-    idle1, kernel1, user1 = FileTime(), FileTime(), FileTime()
-    k.GetSystemTimes(c.byref(idle1), c.byref(kernel1), c.byref(user1))
-    after = process_times()
-    total = (kernel1.ticks() - kernel0.ticks()) + (user1.ticks() - user0.ticks())
-    idle = idle1.ticks() - idle0.ticks()
-    busy = []
-    for pid, (ticks, name) in after.items():
-        if pid in before and before[pid][1] == name:
-            busy.append({"name": name, "pid": pid, "cpu": 100.0 * (ticks - before[pid][0]) / max(1, total)})
-    busy.sort(key=lambda entry: -entry["cpu"])
+    idle, total, busy = machine.cpu_load(seconds, k, api=psapi, strict=False)
     lock = os.environ.get("BATTLEPLAN_TIMING_LOCK", os.environ.get("HOI4_TIMING_LOCK"))
     return {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cpu_percent": round(100.0 * (total - idle) / max(1, total), 1),
             "busy": [{**entry, "cpu": round(entry["cpu"], 1)} for entry in busy[:8] if entry["cpu"] >= 0.5],
-            "lock": bool(lock) and Path(lock).is_dir(), "free_memory_mb": round(available_memory() / 2 ** 20)}
+            "lock": bool(lock) and Path(lock).is_dir(), "free_memory_mb": round(machine.memory_status(k).available / 2 ** 20)}
 
 
 def wait_for_lock():
@@ -155,29 +83,24 @@ def spawn(command, environment, folder, cores, minutes, stop_after):
     the machine had free while it ran, CPU seconds and wall seconds."""
     with open(folder / "stdout.txt", "wb") as out, open(folder / "stderr.txt", "wb") as err:
         began = time.monotonic()
-        process = subprocess.Popen(command, env=environment, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
-                                   creationflags=subprocess.CREATE_NO_WINDOW)
-        handle = w.HANDLE(int(process._handle))
-        if cores and not k.SetProcessAffinityMask(handle, cores):
-            process.kill()
-            process.wait()
-            raise c.WinError(c.get_last_error())
+        process = machine.start_process(command, affinity=cores, k=k, env=environment, stdout=out, stderr=err,
+                                        stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        handle = int(process._handle)
         (folder / "pid.txt").write_text(f"{process.pid}\n", encoding="utf-8")
-        peak = {"working_set": 0, "private": 0, "cpu": 0.0, "faults": 0, "least_free": available_memory()}
+        peak = {"working_set": 0, "private": 0, "cpu": 0.0, "faults": 0, "least_free": machine.memory_status(k).available}
         done = threading.Event()
 
         def sample():
-            memory = Memory()
-            memory.cb = c.sizeof(memory)
-            times = [FileTime() for _ in range(4)]
+            memory = machine.ProcessMemory(cb=c.sizeof(machine.ProcessMemory))
             while True:
                 if psapi.GetProcessMemoryInfo(handle, c.byref(memory), memory.cb):
                     peak["working_set"] = max(peak["working_set"], memory.peak_working_set)
                     peak["private"] = max(peak["private"], memory.private)
                     peak["faults"] = memory.faults
-                peak["least_free"] = min(peak["least_free"], available_memory())
-                if k.GetProcessTimes(handle, *[c.byref(t) for t in times]):
-                    peak["cpu"] = (times[2].ticks() + times[3].ticks()) / 1e7
+                peak["least_free"] = min(peak["least_free"], machine.memory_status(k).available)
+                times = machine.process_times(k, handle)
+                if times is not None:
+                    peak["cpu"] = times[1] / 1e7
                 if done.wait(0.05):
                     return
 
@@ -185,11 +108,7 @@ def spawn(command, environment, folder, cores, minutes, stop_after):
         sampler.start()
         limit = minutes * 60 if stop_after is None else min(minutes * 60, stop_after)
         stopped = None
-        try:
-            process.wait(timeout=limit)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+        if not machine.wait_process(process, limit):
             stopped = f"stopped after {stop_after} s, as asked" if stop_after is not None and stop_after <= minutes * 60 else f"stopped at the {minutes} min limit"
         done.set()
         sampler.join()

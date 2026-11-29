@@ -35,6 +35,7 @@ failed, 2 when the suite itself could not run.
 """
 
 import argparse
+from contextlib import ExitStack
 import ctypes as c
 import datetime
 import hashlib
@@ -57,6 +58,12 @@ APP_TITLES = ("BattlePlan (Alpha)", "BattlePlan (Nightly)")
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "local"))
+import machine
+import threads
+from machine import checked
+
+
 def _default_state(env=None):
     source_env = os.environ if env is None else env
     captures = source_env.get("BATTLEPLAN_CAPTURES") or source_env.get("HOI4_CAPTURES")
@@ -105,44 +112,10 @@ FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 GITHUB_REMOTE = re.compile(r"^(?:https?://github\.com/|ssh://git@github\.com/|git@github\.com:)([^/]+/[^/]+?)(?:\.git)?/?$")
 SHELL_PLACEHOLDER_HTML = "<!doctype html><title>BattlePlan Measuring Shell</title>\n"
 
-k = c.WinDLL("kernel32", use_last_error=True)
+k = machine.kernel32()
 u = c.WinDLL("user32", use_last_error=True)
 u.SetProcessDpiAwarenessContext.argtypes = [c.c_void_p]
 u.SetProcessDpiAwarenessContext(c.c_void_p(-4))
-
-
-def checked(value):
-    if not value:
-        raise c.WinError(c.get_last_error())
-    return value
-
-
-class Basic(c.Structure):
-    _fields_ = [("process_time", c.c_int64), ("job_time", c.c_int64), ("flags", w.DWORD),
-                ("min_ws", c.c_size_t), ("max_ws", c.c_size_t), ("active_limit", w.DWORD),
-                ("affinity", c.c_size_t), ("priority", w.DWORD), ("scheduling", w.DWORD)]
-
-
-class IO(c.Structure):
-    _fields_ = [(name, c.c_uint64) for name in ("read_ops", "write_ops", "other_ops", "read_bytes", "write_bytes", "other_bytes")]
-
-
-class Extended(c.Structure):
-    _fields_ = [("basic", Basic), ("io", IO), ("process_memory", c.c_size_t),
-                ("job_memory", c.c_size_t), ("peak_process", c.c_size_t), ("peak_job", c.c_size_t)]
-
-
-class Accounting(c.Structure):
-    _fields_ = [(name, c.c_int64) for name in ("user", "kernel", "period_user", "period_kernel")] + [
-        (name, w.DWORD) for name in ("faults", "total", "active", "terminated")]
-
-
-class Startup(c.Structure):
-    _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR), ("title", w.LPWSTR),
-                ("x", w.DWORD), ("y", w.DWORD), ("width", w.DWORD), ("height", w.DWORD), ("xchars", w.DWORD),
-                ("ychars", w.DWORD), ("fill", w.DWORD), ("flags", w.DWORD), ("show", w.WORD),
-                ("reserved2size", w.WORD), ("reserved2", c.c_void_p), ("stdin", w.HANDLE), ("stdout", w.HANDLE),
-                ("stderr", w.HANDLE)]
 
 
 class DisplayMode(c.Structure):
@@ -155,58 +128,6 @@ class DisplayMode(c.Structure):
                 ("panning_height", w.DWORD)]
 
 
-class ProcessInfo(c.Structure):
-    _fields_ = [("process", w.HANDLE), ("thread", w.HANDLE), ("pid", w.DWORD), ("tid", w.DWORD)]
-
-
-class MemoryStatus(c.Structure):
-    _fields_ = [("length", w.DWORD), ("load", w.DWORD)] + [
-        (name, c.c_uint64) for name in ("phys", "phys_free", "page", "page_free", "virtual", "virtual_free", "extended")]
-
-
-class ProcessEntry(c.Structure):
-    _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD), ("heap", c.c_size_t), ("module", w.DWORD),
-                ("threads", w.DWORD), ("parent", w.DWORD), ("priority", c.c_long), ("flags", w.DWORD),
-                ("exe", c.c_wchar * 260)]
-
-
-class JobProcessIdList(c.Structure):
-    _fields_ = [("assigned", w.DWORD), ("in_list", w.DWORD), ("pids", c.c_size_t * 256)]
-
-
-class ThreadEntry(c.Structure):
-    _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("tid", w.DWORD), ("pid", w.DWORD),
-                ("base_priority", w.LONG), ("delta_priority", w.LONG), ("flags", w.DWORD)]
-
-
-k.CreateJobObjectW.argtypes = [c.c_void_p, w.LPCWSTR]
-k.CreateJobObjectW.restype = w.HANDLE
-k.SetInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]
-k.QueryInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.c_void_p]
-k.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
-k.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
-k.CreateProcessW.argtypes = [w.LPCWSTR, w.LPWSTR, c.c_void_p, c.c_void_p, w.BOOL, w.DWORD, c.c_void_p, w.LPCWSTR,
-                             c.POINTER(Startup), c.POINTER(ProcessInfo)]
-k.ResumeThread.argtypes = [w.HANDLE]
-k.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
-k.GetExitCodeProcess.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
-k.CloseHandle.argtypes = [w.HANDLE]
-k.GetCurrentProcess.restype = w.HANDLE
-k.GetProcessAffinityMask.argtypes = [w.HANDLE, c.POINTER(c.c_size_t), c.POINTER(c.c_size_t)]
-k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
-k.GetSystemTimes.argtypes = [c.POINTER(c.c_uint64)] * 3
-k.GlobalMemoryStatusEx.argtypes = [c.POINTER(MemoryStatus)]
-k.CreateToolhelp32Snapshot.argtypes = [w.DWORD, w.DWORD]
-k.CreateToolhelp32Snapshot.restype = w.HANDLE
-k.Process32FirstW.argtypes = [w.HANDLE, c.POINTER(ProcessEntry)]
-k.Process32NextW.argtypes = [w.HANDLE, c.POINTER(ProcessEntry)]
-k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
-k.OpenProcess.restype = w.HANDLE
-k.GetProcessTimes.argtypes = [w.HANDLE] + [c.POINTER(c.c_uint64)] * 4
-k.Thread32First.argtypes = k.Thread32Next.argtypes = [w.HANDLE, c.POINTER(ThreadEntry)]
-k.OpenThread.argtypes = [w.DWORD, w.BOOL, w.DWORD]
-k.OpenThread.restype = w.HANDLE
-k.GetThreadTimes.argtypes = [w.HANDLE] + [c.POINTER(c.c_uint64)] * 4
 u.CreateDesktopW.argtypes = [w.LPCWSTR, w.LPCWSTR, c.c_void_p, w.DWORD, w.DWORD, c.c_void_p]
 u.CreateDesktopW.restype = w.HANDLE
 u.CloseDesktop.argtypes = [w.HANDLE]
@@ -265,50 +186,27 @@ class App:
         self.port = port
         self.affinity_mask = affinity_mask
         self.desktop_name = f"BattlePlanE2E-{uuid.uuid4().hex[:12]}"
-        self.desktop = checked(u.CreateDesktopW(self.desktop_name, None, None, 0, 0x1FF, None))
-        self.job = checked(k.CreateJobObjectW(None, None))
-        limits = Extended()
-        limits.basic.flags = 0x2000 | 0x20 | (0x10 if affinity_mask else 0)
-        limits.basic.priority = 0x8000
-        if affinity_mask:
-            limits.basic.affinity = affinity_mask
-        checked(k.SetInformationJobObject(self.job, 9, c.byref(limits), c.sizeof(limits)))
-        self.log = open(log, "wb")
-        null = open(os.devnull, "rb")
-        for stream in (self.log, null):
-            os.set_handle_inheritable(msvcrt_handle(stream), True)
-        startup = Startup()
-        startup.cb = c.sizeof(startup)
-        startup.desktop = "winsta0\\" + self.desktop_name
-        startup.flags = 0x100
-        startup.stdout = startup.stderr = msvcrt_handle(self.log)
-        startup.stdin = msvcrt_handle(null)
-        block = "".join(f"{key}={value}\0" for key, value in environment.items()) + "\0"
-        self.info = ProcessInfo()
-        command = c.create_unicode_buffer(subprocess.list2cmdline([str(exe), *args]))
-        checked(k.CreateProcessW(str(exe), command, None, None, True, 0x08000004 | 0x400, (c.c_wchar * len(block))(*block),
-                                 str(exe.parent), c.byref(startup), c.byref(self.info)))
-        checked(k.AssignProcessToJobObject(self.job, self.info.process))
-        if k.ResumeThread(self.info.thread) == 0xFFFFFFFF:
-            raise c.WinError(c.get_last_error())
-        null.close()
+        with ExitStack() as cleanup:
+            self.desktop = checked(u.CreateDesktopW(self.desktop_name, None, None, 0, 0x1FF, None))
+            cleanup.callback(u.CloseDesktop, self.desktop)
+            self.owned_job = machine.OwnedJob(k)
+            cleanup.callback(self.owned_job.close)
+            self.job = self.owned_job.handle
+            self.owned_job.configure(affinity=affinity_mask, priority=0x8000, kill_on_close=True)
+            self.log = cleanup.enter_context(open(log, "wb"))
+            self.info = self.owned_job.start_on_desktop(exe, args, environment, self.log, self.desktop_name)
+            cleanup.pop_all()
         self.started = time.monotonic()
         self.noted = note_app(self.info.process, self.info.pid)
 
     def usage(self):
         """CPU seconds and peak commit bytes of every process the app's tree has run."""
-        basic, extended = Accounting(), Extended()
-        checked(k.QueryInformationJobObject(self.job, 1, c.byref(basic), c.sizeof(basic), None))
-        checked(k.QueryInformationJobObject(self.job, 9, c.byref(extended), c.sizeof(extended), None))
-        return (basic.user + basic.kernel) / 1e7, extended.peak_job
+        return self.owned_job.usage()
 
     def confinement(self):
         """Processes currently in this app's Job object and their measured OS affinity masks."""
-        plist = JobProcessIdList()
-        checked(k.QueryInformationJobObject(self.job, 3, c.byref(plist), c.sizeof(plist), None))
         processes = []
-        for index in range(plist.in_list):
-            pid = int(plist.pids[index])
+        for pid in machine.job_pids(k, self.job, limit=256):
             handle = k.OpenProcess(0x1000, False, pid)
             if not handle:
                 processes.append({"pid": pid, "exe": None, "affinity": None, "confined": False})
@@ -316,9 +214,7 @@ class App:
             try:
                 proc_mask, sys_mask = c.c_size_t(), c.c_size_t()
                 ok = bool(k.GetProcessAffinityMask(handle, c.byref(proc_mask), c.byref(sys_mask)))
-                buf = c.create_unicode_buffer(1024)
-                size = w.DWORD(1024)
-                exe = Path(buf.value).name if k.QueryFullProcessImageNameW(handle, 0, buf, c.byref(size)) else None
+                exe = machine.process_image(k, handle)
                 confined = ok and (self.affinity_mask is None or proc_mask.value == self.affinity_mask)
                 processes.append({"pid": pid, "exe": exe, "affinity": f"{proc_mask.value:#x}" if ok else None, "confined": confined})
             finally:
@@ -400,10 +296,10 @@ class App:
             else:
                 code = self.exit_code()
         finally:
-            k.TerminateJobObject(self.job, 1)
+            self.owned_job.terminate()
             k.CloseHandle(self.info.thread)
             k.CloseHandle(self.info.process)
-            k.CloseHandle(self.job)
+            self.owned_job.close()
             u.CloseDesktop(self.desktop)
             self.log.close()
             if self.noted:
@@ -413,9 +309,7 @@ class App:
 
 def created(process):
     """A process's creation time, which tells it from a later process given the same id."""
-    times = [c.c_uint64() for _ in range(4)]
-    checked(k.GetProcessTimes(process, *map(c.byref, times)))
-    return times[0].value
+    return checked(machine.process_times(k, process))[0]
 
 
 def note_app(process, pid):
@@ -451,35 +345,16 @@ def running_apps(own):
         pid, _, creation = note.stem.partition("-")
         if pid.isdigit() and creation.isdigit() and alive(int(pid), int(creation)):
             noted += 1
-    machine = None
-    snapshot = k.CreateToolhelp32Snapshot(0x2, 0)
-    if snapshot and snapshot != c.c_void_p(-1).value:
-        try:
-            machine = 0
-            entry = ProcessEntry()
-            entry.size = c.sizeof(entry)
-            more = k.Process32FirstW(snapshot, c.byref(entry))
-            while more:
-                machine += entry.exe.lower() == APP_EXE
-                more = k.Process32NextW(snapshot, c.byref(entry))
-        finally:
-            k.CloseHandle(snapshot)
-    return {"thisRun": own, "otherRuns": max(0, noted - own), "machine": machine}
+    processes = machine.processes(k)
+    count = None if processes is None else sum(exe == APP_EXE for _, exe in processes)
+    return {"thisRun": own, "otherRuns": max(0, noted - own), "machine": count}
 
 
 def machine_load(own, seconds=1.0):
     """The share of all logical CPUs busy over `seconds`, the share of memory in use, and the apps running."""
-    def times():
-        idle, kernel, user = c.c_uint64(), c.c_uint64(), c.c_uint64()
-        checked(k.GetSystemTimes(c.byref(idle), c.byref(kernel), c.byref(user)))
-        return idle.value, kernel.value + user.value
-    idle, total = times()
-    time.sleep(seconds)
-    idle_after, total_after = times()
-    memory = MemoryStatus()
-    memory.length = c.sizeof(memory)
-    checked(k.GlobalMemoryStatusEx(c.byref(memory)))
-    busy = 1 - (idle_after - idle) / (total_after - total) if total_after > total else None
+    idle, total, _ = machine.cpu_load(seconds, k)
+    memory = machine.memory_status(k)
+    busy = 1 - idle / total if total > 0 else None
     return {"at": datetime.datetime.now().isoformat(timespec="seconds"),
             "cpuPercent": None if busy is None else round(100 * busy, 1), "memoryPercent": memory.load,
             "apps": running_apps(own)}
@@ -577,11 +452,6 @@ def recorded_replies(path, slug, sessions):
         return path
     path = Path(path)
     return str(path.with_name(f"{path.stem}-{slug}{path.suffix}"))
-
-
-def msvcrt_handle(stream):
-    import msvcrt
-    return msvcrt.get_osfhandle(stream.fileno())
 
 
 def refresh_hz():
@@ -744,61 +614,27 @@ def cold_profile(work):
 def driver(script, log, *arguments, seconds):
     """Runs a Node driver into its log; its exit code, or None when it ran out of time."""
     with open(log, "wb") as output:
-        process = subprocess.Popen([node(), str(HERE / script), *map(str, arguments)], cwd=ROOT, stdout=output,
-                                   stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
-        try:
-            return process.wait(timeout=seconds)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-            return None
+        process = machine.start_process([node(), str(HERE / script), *map(str, arguments)], cwd=ROOT, stdout=output,
+                                        stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+        return process.returncode if machine.wait_process(process, seconds) else None
 
 
 def sample_playback_cpu(job, file, stop):
-    handles = {}
+    counters = threads.ThreadCounters()
     refresh = 0
     try:
         with file.open("w", encoding="utf-8", buffering=1) as log:
             while not stop.is_set():
                 if time.monotonic() >= refresh:
-                    processes = JobProcessIdList()
-                    checked(k.QueryInformationJobObject(job, 3, c.byref(processes), c.sizeof(processes), None))
-                    pids = set(processes.pids[:processes.in_list])
-                    snapshot = k.CreateToolhelp32Snapshot(4, 0)
-                    if snapshot == c.c_void_p(-1).value:
-                        raise c.WinError(c.get_last_error())
-                    try:
-                        entry = ThreadEntry(size=c.sizeof(ThreadEntry))
-                        more = k.Thread32First(snapshot, c.byref(entry))
-                        while more:
-                            if entry.pid in pids:
-                                key = f"{entry.pid}:{entry.tid}"
-                                if key not in handles:
-                                    handle = k.OpenThread(0x800, False, entry.tid)
-                                    if handle:
-                                        handles[key] = handle
-                            more = k.Thread32Next(snapshot, c.byref(entry))
-                    finally:
-                        k.CloseHandle(snapshot)
+                    counters.discover(set(machine.job_pids(counters.k, job, limit=256)))
                     refresh = time.monotonic() + 0.75
                 started = time.time_ns()
-                idle, kernel, user = (c.c_uint64() for _ in range(3))
-                checked(k.GetSystemTimes(c.byref(idle), c.byref(kernel), c.byref(user)))
-                account = Accounting()
-                checked(k.QueryInformationJobObject(job, 1, c.byref(account), c.sizeof(account), None))
-                values = {}
-                times = tuple(c.c_uint64() for _ in range(4))
-                refs = tuple(c.byref(value) for value in times)
-                for name, handle in handles.items():
-                    if k.GetThreadTimes(handle, *refs) and not times[1].value:
-                        values[name] = times[2].value + times[3].value
-                row = {"at": (started + time.time_ns()) / 2e6, "idle": idle.value, "capacity": kernel.value + user.value,
-                       "job": account.kernel + account.user, "threads": values}
+                values = counters.sample(job, live_only=True)
+                row = {"at": (started + time.time_ns()) / 2e6, **values}
                 log.write(json.dumps(row, separators=(",", ":")) + "\n")
                 stop.wait(0.04)
     finally:
-        for handle in handles.values():
-            k.CloseHandle(handle)
+        counters.close()
 
 
 def state_lock(state):
