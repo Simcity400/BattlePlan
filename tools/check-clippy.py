@@ -6,11 +6,10 @@ usage: python tools/check-clippy.py --against REF [--head REV] [--input FILE]
 
 The warning lints in Cargo.toml do not stop a build on their own, while denied lints fail the
 build. This reads Cargo's human-readable Clippy output from FILE, from stdin, or from COMMAND
-(run here, its output passed through, as in `-- python tools/boat.py clippy --all-targets -p
+(run here, its output passed through, as in `-- cargo clippy --all-targets -p
 <crate>`), and fails on each finding whose primary line REV (default: the working tree,
 untracked files included) adds or changes against its merge base with REF. Findings on other
-lines are counted as existing. A COMMAND that exits nonzero fails too; a Boat exit of 75 is
-Boat itself failing: run it again. Exits 1 on any failure.
+lines are counted as existing. A COMMAND that exits nonzero fails too. Exits 1 on any failure.
 """
 import argparse
 import re
@@ -135,7 +134,7 @@ def main():
         print(f"{path}:{line}: {'' if lint in rust_lints else 'clippy::'}{lint} ({level}): {message}")
     print(f"Clippy: {len(new)} finding(s) on changed lines, {existing} elsewhere left as they are")
     if exit_code:
-        print(f"The command exited {exit_code}" + (": Boat itself failed, run it again" if exit_code == 75 else ""))
+        print(f"The command exited {exit_code}")
     return 1 if new or exit_code else 0
 
 

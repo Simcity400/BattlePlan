@@ -5,7 +5,6 @@ usage: python tools/setup_worktree.py   (T3 Code runs it when it creates a workt
 Runs `npm ci` in the worktree and leaves a marker in `.t3/`: `setup-running` holds this process's
 PID while it runs, then `setup-done`, or `setup-failed` with the tail of the error. While
 `setup-running` names a live process, wait for it; with no marker, setup never ran, so run this.
-Rust is not built here: it compiles on Boat (tools/boat.py).
 """
 import os
 import shutil

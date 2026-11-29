@@ -1,7 +1,6 @@
 """BattlePlan's acceptance suite: the release desktop app on a copy of a real recording.
 
     python tools/e2e/suite.py shell [--commit <ref>] [--out <shell dir> | --gate-dir <gate dir>] [--dispatch] [--repo <owner/name>]
-    python tools/e2e/suite.py build --out <app dir> [--shell]
     python tools/e2e/suite.py build-ui --out <bundle dir>
     python tools/e2e/suite.py run --app <app dir> | --shell <shell dir> --ui <bundle dir>
         --fixture <folder> --game-dir <the game folder> --out <report dir>
@@ -13,9 +12,8 @@
 `shell` fetches and verifies the hosted measuring shell built by `.github/workflows/measuring-shell.yml` for `--commit`
 (HEAD by default) via `gh`, reusing one already on disk; for a commit on main, `--gate-dir` (or `BATTLEPLAN_GATE_DIR`)
 places it in `<gate dir>/shared-shell/<sha[:10]>` so every agent shares one download. If no artifact exists yet,
-`--dispatch` starts the hosted build and prints the command to fetch it when it finishes. `build` compiles replay-desktop
-with the UI embedded on Boat; `build --shell` compiles the measuring shell on Boat (prefer `suite.py shell` to avoid
-Boat). The measuring shell is the same release app serving its UI from a production bundle on disk, so a UI change is
+`--dispatch` starts the hosted build and prints the command to fetch it when it finishes.
+The measuring shell is the same release app serving its UI from a production bundle on disk, so a UI change is
 measured by rebuilding only the bundle (`suite.py build-ui --out <bundle dir>` or `npx.cmd vite build --config ui/vite.config.ts`)
 and running the shell on it with `run --shell <shell dir> --ui <bundle dir>`; a shell is built once and serves any later
 bundle. `run` copies the fixture's recording into a fresh profile under `--out` and starts the app on that profile for each session.
@@ -70,7 +68,6 @@ PROFILES = {
     "weak": {"cores": "4", "cpu_throttle": 4.0},
     "weak8": {"cores": "4", "cpu_throttle": 8.0},
 }
-BOAT_FAILED = 75
 CLOSE_SECONDS = 60
 STAGES = ("copy", "sweep", "report")
 SESSIONS = (
@@ -94,14 +91,11 @@ APPS = Path(tempfile.gettempdir()) / "battleplan-e2e" / "apps"
 APP_EXE = "replay-desktop.exe"
 SHELL_PACKAGE = "replay-desktop"
 SHELL_PROFILE = "release"
-SHELL_BASE_FEATURE = "replay-desktop/custom-protocol"
 SHELL_FEATURE = "replay-desktop/served-ui"
-SHELL_FEATURES = (SHELL_BASE_FEATURE, SHELL_FEATURE)
+SHELL_FEATURES = ("replay-desktop/custom-protocol", SHELL_FEATURE)
 SHELL_WORKFLOW = "measuring-shell.yml"
 SHELL_ARTIFACT_PREFIX = "measuring-shell-"
 SHELL_RECORD = "shell-build.json"
-BOAT_RECORD = "boat-artifacts.json"
-SHELL_RECORDS = (SHELL_RECORD, BOAT_RECORD)
 SHELL_TARGET = "x86_64-pc-windows-msvc"
 SHELL_RUN_NAME_PREFIX = "Measuring shell "
 GATE_DIR_ENV = "BATTLEPLAN_GATE_DIR"
@@ -480,12 +474,6 @@ def machine_load(own, seconds=1.0):
             "apps": running_apps(own)}
 
 
-def shell_cargo_arguments(shell=True):
-    """Single shared Cargo build definition for the desktop app and measuring shell."""
-    features = ",".join(SHELL_FEATURES if shell else (SHELL_BASE_FEATURE,))
-    return ["build", f"--{SHELL_PROFILE}", "-p", SHELL_PACKAGE, "--features", features]
-
-
 def shell_artifact_name(revision):
     """GitHub Actions artifact name carrying the full commit SHA."""
     return f"{SHELL_ARTIFACT_PREFIX}{revision}"
@@ -503,14 +491,9 @@ def _is_regular_file(path):
     return os.path.lexists(path) and not _is_link_or_reparse(path) and stat.S_ISREG(os.lstat(path).st_mode)
 
 
-def _find_hosted_record(folder):
-    candidate = Path(folder) / SHELL_RECORD
-    return candidate if _is_regular_file(candidate) else None
-
-
 def _is_hosted_shell_only(folder):
     folder = Path(folder)
-    if _find_hosted_record(folder) is None:
+    if not _is_regular_file(folder / SHELL_RECORD):
         return False
     allowed = {SHELL_RECORD, APP_EXE, *SHADER_COMPILER}
     for entry in folder.iterdir():
@@ -519,45 +502,19 @@ def _is_hosted_shell_only(folder):
     return True
 
 
-def _select_shell_record(folder, require_hosted=False):
-    folder = Path(folder)
-    names = (SHELL_RECORD,) if require_hosted else SHELL_RECORDS
-    candidates = [folder / name for name in names if _is_regular_file(folder / name)]
-    if not candidates:
-        expected = SHELL_RECORD if require_hosted else f"{SHELL_RECORD} or {BOAT_RECORD}"
-        raise RuntimeError(f"{folder} holds no shell build record ({expected}): fetch one with `suite.py shell`")
-    if len(candidates) == 1:
-        record = candidates[0]
-        try:
-            built = json.loads(record.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            raise RuntimeError(f"{record} is unreadable ({error}): fetch the shell again with `suite.py shell`")
-        return record, built
-    exe = folder / APP_EXE
-    if not _is_regular_file(exe):
-        raise RuntimeError(f"{folder} holds both {SHELL_RECORD} and {BOAT_RECORD} without {APP_EXE}")
-    actual_sha = sha256_file(exe).lower()
-    for record in candidates:
-        try:
-            built = json.loads(record.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(built, dict):
-            continue
-        item = next((entry for entry in built.get("artifacts", [])
-                     if isinstance(entry, dict) and Path(entry.get("path", "")).name == APP_EXE), None)
-        if item and isinstance(item.get("sha256"), str) and item["sha256"].lower() == actual_sha:
-            return record, built
-    raise RuntimeError(f"{folder} holds both {SHELL_RECORD} and {BOAT_RECORD} and neither matches {APP_EXE} SHA-256 {actual_sha}")
-
-
-def shell_build(folder, expected_revision=None, verify_hash=False, require_hosted=False, require_compiler=False):
+def shell_build(folder, expected_revision=None, verify_hash=False, require_compiler=False):
     """What built a measuring shell, or why the folder holds none."""
     folder = Path(folder)
-    record, built = _select_shell_record(folder, require_hosted=require_hosted)
+    record = folder / SHELL_RECORD
+    if not _is_regular_file(record):
+        raise RuntimeError(f"{folder} holds no shell build record ({SHELL_RECORD}): fetch one with `suite.py shell`")
+    try:
+        built = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f"{record} is unreadable ({error}): fetch the shell again with `suite.py shell`") from error
     if not isinstance(built, dict):
         raise RuntimeError(f"{record} is not a JSON object")
-    if require_hosted and built.get("source") != "github-actions":
+    if built.get("source") != "github-actions":
         raise RuntimeError(f"{record} is not a hosted GitHub Actions measuring shell record")
     artifacts = built.get("artifacts", [])
     item = next((entry for entry in artifacts if isinstance(entry, dict) and Path(entry.get("path", "")).name == APP_EXE), None)
@@ -994,28 +951,6 @@ def accept_counts(args, folder, state):
     return 0
 
 
-def run_build_boat(out, shell=False, runner=subprocess.run, env=None):
-    """The release app with the UI embedded, or the measuring shell, compiled on Boat; a Boat failure is retried once,
-    as Boat asks."""
-    if shell:
-        print("note: `python tools/e2e/suite.py shell` fetches or dispatches the hosted measuring shell without Boat", file=sys.stderr)
-    cargo_args = shell_cargo_arguments(shell=shell)
-    out_dir = Path(out).resolve()
-    command = [sys.executable, str(ROOT / "tools" / "boat.py"), "build", "--out", str(out_dir), *cargo_args[1:]]
-    for attempt in (1, 2):
-        code = runner(command, cwd=ROOT).returncode
-        if code != BOAT_FAILED:
-            if code == 0 and shell:
-                shader_compiler(_default_state(env), out_dir, runner=runner)
-            return code
-        print(f"Boat failed (exit {code}), attempt {attempt}", file=sys.stderr)
-    return code
-
-
-def build(args):
-    return run_build_boat(args.out, shell=args.shell)
-
-
 def parse_github_repo(url):
     match = GITHUB_REMOTE.match(url.strip())
     return match.group(1) if match else None
@@ -1187,7 +1122,7 @@ def _install_staged_shell(staging, target, revision):
             backup.rename(target)
         elif backup is None and target.is_dir():
             try:
-                shell_build(target, expected_revision=revision, verify_hash=True, require_hosted=True, require_compiler=True)
+                shell_build(target, expected_revision=revision, verify_hash=True, require_compiler=True)
                 shutil.rmtree(staging, ignore_errors=True)
                 return
             except RuntimeError:
@@ -1207,23 +1142,14 @@ def _install_staged_shell(staging, target, revision):
                 ) from error
 
 
-def _current_head(runner=subprocess.run):
-    done = runner(["git", "-C", str(ROOT), "rev-parse", "--verify", "--quiet", "HEAD^{commit}"], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if done.returncode == 0:
-        sha = done.stdout.strip().lower()
-        if FULL_SHA.match(sha):
-            return sha
-    return None
-
-
 def run_fetch_shell(commit="HEAD", out=None, gate_dir=None, dispatch=False, repo=None, env=None, runner=subprocess.run):
     """Fetches and verifies the hosted measuring shell for `commit`, or dispatches the workflow when absent."""
     revision = resolve_commit(commit, runner=runner)
     target = validate_shell_target(shell_destination(revision, out=out, gate_dir=gate_dir, env=env, runner=runner))
     cache_state = _default_state(env)
-    if target.is_dir() and _find_hosted_record(target) is not None:
+    if _is_regular_file(target / SHELL_RECORD):
         try:
-            shell_build(target, expected_revision=revision, verify_hash=True, require_hosted=True)
+            shell_build(target, expected_revision=revision, verify_hash=True)
         except RuntimeError:
             pass
         else:
@@ -1244,7 +1170,7 @@ def run_fetch_shell(commit="HEAD", out=None, gate_dir=None, dispatch=False, repo
             if done.returncode != 0:
                 detail = (done.stderr or done.stdout or "").strip()
                 raise RuntimeError(f"gh run download failed (exit {done.returncode}): {detail}")
-            shell_build(staging, expected_revision=revision, verify_hash=True, require_hosted=True)
+            shell_build(staging, expected_revision=revision, verify_hash=True)
             shader_compiler(cache_state, staging, runner=runner)
             _install_staged_shell(staging, target, revision)
             print(f"Fetched measuring shell for {revision[:10]} into {target} (run {run_id})")
@@ -1286,10 +1212,7 @@ def run_fetch_shell(commit="HEAD", out=None, gate_dir=None, dispatch=False, repo
         )
         return 1
     dispatch_cmd = format_shell_command(revision, out=out, gate_dir=gate_dir, repo=repo, dispatch=True)
-    message = f"{why}.\nStart a hosted build with:\n  {dispatch_cmd}"
-    if _current_head(runner=runner) == revision:
-        message += "\nOr compile this checkout on Boat into a separate folder with:\n  python tools/e2e/suite.py build --shell --out <separate-dir>"
-    print(message, file=sys.stderr)
+    print(f"{why}.\nStart a hosted build with:\n  {dispatch_cmd}", file=sys.stderr)
     return 1
 
 
@@ -1302,14 +1225,14 @@ def _load_ci_module():
 
 
 def run_build_hosted_shell(out, target=None, source_root=None, env=None, runner=subprocess.run):
-    """Builds and packages the measuring shell on GitHub Actions using the shared Cargo definition."""
+    """Builds and packages the measuring shell on GitHub Actions."""
     source_env = os.environ if env is None else env
     if source_env.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("build-hosted-shell runs only on GitHub Actions (GITHUB_ACTIONS=true)")
     ci = _load_ci_module()
     work_root = Path(source_root).resolve() if source_root else ROOT
     revision = resolve_commit("HEAD", root=work_root, runner=runner)
-    target_dir = Path(target).resolve() if target else (work_root / ".cargo-target")
+    target_dir = Path(target).resolve() if target else work_root / "target"
     out_dir = Path(out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     if target_dir.is_dir():
@@ -1326,7 +1249,7 @@ def run_build_hosted_shell(out, target=None, source_root=None, env=None, runner=
         os.utime(ui_dist, (ci.SETTLED, ci.SETTLED))
         created_ui_dist = True
     started = time.monotonic()
-    cargo_args = shell_cargo_arguments(shell=True)
+    cargo_args = ["build", f"--{SHELL_PROFILE}", "-p", SHELL_PACKAGE, "--features", ",".join(SHELL_FEATURES)]
     command = ["cargo", *cargo_args, "--message-format=json-render-diagnostics"]
     cargo_env = dict(source_env)
     cargo_env["CARGO_TARGET_DIR"] = str(target_dir)
@@ -1385,7 +1308,7 @@ def run_build_hosted_shell(out, target=None, source_root=None, env=None, runner=
         }],
     }
     (out_dir / SHELL_RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    shell_build(out_dir, expected_revision=revision, verify_hash=True, require_hosted=True)
+    shell_build(out_dir, expected_revision=revision, verify_hash=True)
     live = ci.live_units(done.stdout or "")
     profile_dir = target_dir / SHELL_PROFILE
     pruned = ci.prune(profile_dir, live) if (profile_dir / ".fingerprint").is_dir() else 0
@@ -1526,12 +1449,8 @@ def parse(argv):
     shell_command.add_argument("--repo", help="GitHub repository as owner/name (defaults to GITHUB_REPOSITORY or origin)")
     hosted_command = commands.add_parser("build-hosted-shell", help="build and package the measuring shell on GitHub Actions")
     hosted_command.add_argument("--out", required=True, help="folder to stage replay-desktop.exe and shell-build.json")
-    hosted_command.add_argument("--target", help="Cargo target directory (default: .cargo-target)")
+    hosted_command.add_argument("--target", help="Cargo target directory (default: target)")
     hosted_command.add_argument("--source-root", help="source checkout to build (default: this script's repository root)")
-    build_command = commands.add_parser("build", help="compile replay-desktop on Boat")
-    build_command.add_argument("--out", required=True)
-    build_command.add_argument("--shell", action="store_true",
-                               help="compile the measuring shell on Boat (prefer `suite.py shell` for the hosted build)")
     build_ui_command = commands.add_parser("build-ui", help="build a production UI bundle for the measuring shell")
     build_ui_command.add_argument("--out", required=True)
     accept_command = commands.add_parser("accept", help="make a run's captures the visual baseline")
@@ -1543,7 +1462,7 @@ def parse(argv):
     run_command = commands.add_parser("run")
     app = run_command.add_mutually_exclusive_group(required=True)
     app.add_argument("--app", help="folder holding replay-desktop.exe; the pinned shader compiler is put beside it")
-    app.add_argument("--shell", help="folder holding the measuring shell (`suite.py shell` or `build --shell`); needs --ui")
+    app.add_argument("--shell", help="folder fetched by `suite.py shell` (requires --ui)")
     run_command.add_argument("--ui", help="the production bundle the shell serves (`vite build` output, ui/dist); builds nothing")
     run_command.add_argument("--record-replies", help="file the sweep records every reply and followed message the page receives to (tools/e2e/replies.mjs)")
     run_command.add_argument("--fixture", default=os.environ.get("BATTLEPLAN_E2E_FIXTURE", os.environ.get("HOI4_E2E_FIXTURE")), required=not os.environ.get("BATTLEPLAN_E2E_FIXTURE", os.environ.get("HOI4_E2E_FIXTURE")))
@@ -1656,12 +1575,6 @@ def main(argv):
             )
         except Exception as error:
             print(f"Hosted shell build failed: {error}", file=sys.stderr)
-            return 2
-    if args.command == "build":
-        try:
-            return build(args)
-        except Exception as error:
-            print(f"Build failed: {error}", file=sys.stderr)
             return 2
     if args.command == "build-ui":
         try:
