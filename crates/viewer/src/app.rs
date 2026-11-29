@@ -4609,6 +4609,7 @@ impl Viewer {
             {
                 let presentation = Arc::clone(&self.counter_view.presentation);
                 let side = self.playhead_map.as_mut().expect("the map's side is open");
+                let settle_saved = saved && (stepped.is_some() || !side.has_lagging_buildings());
                 let window = match stepped {
                     Some((view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask)) => {
                         side.ask(view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask);
@@ -4617,7 +4618,7 @@ impl Viewer {
                     _ => side.window(),
                 };
                 if let Some(mut window) = { window } {
-                    if saved && window.side().failure().is_none() {
+                    if settle_saved && window.side().failure().is_none() {
                         let hour = window.side().last_frame().head;
                         unsettled = settle_models(window.side_mut(), hour, Duration::from_secs(120))
                             .and_then(|()| settle_plan(window.side_mut(), hour, Duration::from_secs(120)))
