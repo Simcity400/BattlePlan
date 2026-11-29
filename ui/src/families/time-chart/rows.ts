@@ -103,7 +103,7 @@ export function drawChartRows(ctx: Canvas2D, model: TimeChartModel, frame: RowsF
     const end = playback ? firstIndex(row.months.length, i => row.months[i]!.firstHour <= frame.xDomain[1]) : row.months.length;
     for (let index = start; index < end; index++) {
       const month = row.months[index]!;
-      const moving = index === row.months.length - 1 ? playback?.rows?.[placed.index] : undefined;
+      const moving = index === row.months.length - 1 ? playback?.rows?.[placed.index] ?? undefined : undefined;
       const lastHour = moving ? interpolatePosition(month.lastHour, moving.lastHour, playback!.fraction) : month.lastHour;
       const [x, width] = monthBox(frame, month, lastHour);
       if (month.value === null) {
