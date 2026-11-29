@@ -939,40 +939,28 @@ test('R15: pictureError distinguishes absent reader, empty displayed rows, extra
   );
 });
 
-test('S20: version records name what each presented frame shows, so a change undone before the frame records nothing', async () => {
+test('S20: placements are captured after the frame renders, so a commit later in the same frame is what the record names', async () => {
   const env = installPerfEnv();
   let recorder: PerfRecorder | null = null;
   try {
     recorder = new PerfRecorder();
     const lines = (recorder as unknown as { lines: string[] }).lines;
-    const versions = () => lines.map(line => JSON.parse(line) as { t: string; at: number; placement?: number; route?: string; version?: string | null })
-      .filter(record => record.t === 'version').map(({ at, placement, route, version }) => [at, placement, route, version]);
-    let shown: { widget: string; placement: number; route: 'page' | 'worker' | 'pinned'; version: string | undefined }[] = [{ widget: 'w', placement: 4, route: 'page', version: 'A' }];
-    const stop = recorder.watchVersions(() => shown);
-    recorder.versionsChanged();
+    let committed = 'A';
+    const captured: [number, string][] = [];
+    let restarts = 0;
+    const stop = recorder.watchVersions({ capture: at => captured.push([at, committed]), restart: () => { restarts++; } });
+    requestAnimationFrame(() => { committed = 'B'; });
     env.runFrame(16);
-    assert.deepEqual(versions(), [[16, 4, 'page', 'A']]);
-    shown = [{ ...shown[0]!, route: 'worker', version: 'B' }];
-    recorder.versionsChanged();
-    shown = [{ ...shown[0]!, route: 'page', version: 'A' }];
+    assert.deepEqual(captured, [[16, 'B']], 'the capture runs after every animation callback of its frame');
+    recorder.version({ at: 16, widget: 'w', placement: 4, generation: 2, route: 'page', version: 'B' });
+    assert.deepEqual(lines.map(line => JSON.parse(line) as { t: string }).filter(record => record.t === 'version'),
+      [{ t: 'version', at: 16, widget: 'w', placement: 4, generation: 2, route: 'page', version: 'B' }]);
+    void recorder.start();
+    assert.equal(restarts, 1, 'a new recording names every shown version again');
+    stop();
     recorder.versionsChanged();
     env.runFrame(32);
-    assert.deepEqual(versions().length, 1, 'A to B to A before a presentation is still A');
-    let pending: typeof shown = [{ ...shown[0]!, version: undefined }];
-    [shown, pending] = [pending, shown];
-    recorder.versionsChanged();
-    env.runFrame(36);
-    assert.deepEqual(versions().length, 1, 'a version not yet delivered records neither a change nor a removal');
-    shown = pending;
-    env.setNow(40);
-    void recorder.start();
-    env.runFrame(48);
-    assert.deepEqual(versions().at(-1), [48, 4, 'page', 'A'], 'a new recording names every shown version again');
-    shown = [];
-    recorder.versionsChanged();
-    env.runFrame(64);
-    assert.deepEqual(versions().at(-1), [64, 4, undefined, null], 'a placement that leaves records no version');
-    stop();
+    assert.equal(captured.length, 1, 'a stopped source is not captured');
   } finally {
     if (recorder) {
       const stop = recorder.finish();

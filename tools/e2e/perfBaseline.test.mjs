@@ -159,7 +159,8 @@ test('the weak-profile report keeps the score clock and verdict placeholder fail
   const out = await mkdtemp(path.join(tmpdir(), 'bp-playback-report-'));
   t.after(() => rm(out, { recursive: true }));
   const identity = { item: 'Example/1440', page: 'Example', speed: 1440, scroll: 0, session: 'test', pass: false };
-  const score = { ...identity, area: 'playback', playbackPass: 'score', reasons: ['clock did not advance at 1440 h/s'] };
+  const score = { ...identity, area: 'playback', playbackPass: 'score', reasons: ['clock did not advance at 1440 h/s'],
+    content: [{ widget: 'w', identity: 'table', changes: 0, sampled: true }] };
   const placeholder = 'showed a loading placeholder for 123 ms (Example)';
   const disturbed = { ...identity, area: 'playback-verdict', playbackPass: 'verdict', reasons: [placeholder], playbackReasons: [placeholder] };
   const sweep = { meta: { session: 'test', phases: ['playback'], pages: ['Example'], seeks: [], speeds: [1440] }, results: [score, disturbed], console: [] };
@@ -175,6 +176,7 @@ test('the weak-profile report keeps the score clock and verdict placeholder fail
   assert.match(row('Weak-profile playback score').cells.at(-1), /clock did not advance/);
   assert.equal(row('Playback verdict pass').pass, false);
   assert.ok(row('Playback verdict pass').cells.at(-1).includes(placeholder));
+  assert.deepEqual(row('Visible content versions').cells.slice(3, 6), ['w', 'table', 'not recorded'], 'a score stored before version records shows its placements as not recorded');
   assert.equal(row('Dashboard playback at 1,440').pass, false);
   assert.ok(row('Dashboard playback at 1,440').cells.at(-1).includes(placeholder));
   const diagnostic = { ...identity, area: 'playback', session: 'quick', playbackPass: 'combined', speed: 24, reasons: [] };

@@ -162,14 +162,20 @@ test('a reused placement number across pipeline generations fails instead of joi
 });
 
 test('counts visible version changes per placement from the version shown when the window opened, by route', () => {
-  const version = (at, placement, value, route = 'page') => ({ t: 'version', at, widget: 'w', placement, route, version: value });
+  const version = (at, placement, value, route = 'page', extra = {}) => ({ t: 'version', at, widget: placement === 1 ? 'w' : 'w2', placement, generation: 1, route, version: value, ...extra });
   const records = [...ticks, ...content, version(50, 1, 'A'), version(200, 1, 'B', 'worker'), version(300, 1, 'B', 'worker'),
-    version(400, 1, 'A'), version(1200, 1, 'C')];
+    version(400, 1, 'A'), version(1200, 1, 'C'), { ...version(10, 2, 'X'), widget: 'w' }];
   const unrecorded = scoreTiming(events, records, window, opts);
   assert.deepEqual(unrecorded.versions.map(({ identity, recorded, changes, routes }) => [identity, recorded, changes, routes]),
-    [['table', true, 2, { worker: 1, page: 1 }], ['table', false, null, null]]);
+    [['table', true, 2, { worker: 1, page: 1 }], ['table', false, null, null]], 'another widget record under the same number is not this placement');
   assert.equal(unrecorded.visibleChanges, null, 'a placement without version records is missing, never zero');
+  const late = scoreTiming(events, [...records, version(500, 2, 'Y')], window, opts);
+  assert.deepEqual(late.versions.map(row => row.recorded), [true, false], 'a first version inside the window has no baseline');
   const result = scoreTiming(events, [...records, version(10, 2, 'X')], window, opts);
   assert.deepEqual(result.versions.map(row => row.changes), [2, 0]);
   assert.equal(result.visibleChanges, 2);
+  const lost = scoreTiming(events, [...records, version(10, 2, 'X'), version(600, 2, null, undefined, { lost: true })], window, opts);
+  assert.deepEqual([lost.versions[1].recorded, lost.visibleChanges], [false, null]);
+  const restarted = scoreTiming(events, [...records, version(10, 2, 'X'), version(600, 2, 'X', 'page', { generation: 2 })], window, opts);
+  assert.match(restarted.reasons.join(), /changed pipeline generation/);
 });

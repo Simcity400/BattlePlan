@@ -52,13 +52,18 @@ export function pictureVersion(binding: number, source: ShownPicture | ShownPlay
   return moving ? `moving:${versionHash(`${exact}>${pictureKey(source.next!)}@${source.position}`)}` : `picture:${versionHash(exact)}`;
 }
 
+const KEPT_CONTENTS = 16;
+
+const contents = (entry: Entry) => Object.keys(entry.content).filter(key => key !== 'hour').sort()
+  .map(key => `${key}=${entry.content[key]}`).join('|');
+
 const unchanged = (entry: Entry) => entry.mode === 'picture' && !entry.repainted
   && entry.surfaces.every(part => part === SAME) && Object.values(entry.fields).every(value => value === SAME);
 
 export class VisibleVersions {
   private readonly shown = new Map<number, ShownSource>();
   private presented: (readonly Entry[])[] = [];
-  private readonly lastEntry = new Map<number, string>();
+  private readonly kept = new Map<number, Map<string, string>>();
   private readonly reported = new Map<number, string>();
   private readonly post: (report: VersionReport) => void;
 
@@ -68,20 +73,23 @@ export class VisibleVersions {
 
   present(entries: readonly Entry[]) { this.presented.push(entries); }
 
-  forget(widget: number) { this.lastEntry.delete(widget); }
+  forget(widget: number) { this.kept.delete(widget); }
 
   report(lookups: VersionLookups) {
     const entries: [number, number, string][] = [];
     const batches = this.presented;
     this.presented = [];
     for (const batch of batches) for (const entry of batch) {
-      const sent = lookups.sent(entry.id);
-      const held = this.lastEntry.get(entry.widget);
-      const version = entry.mode !== 'picture' ? `${entry.mode}:${entry.reason ?? ''}`
-        : held !== undefined && unchanged(entry) ? held
-        : sent ? pictureVersion(entry.binding, sent) : undefined;
+      if (entry.mode !== 'picture') { entries.push([entry.widget, entry.id, `${entry.mode}:${entry.reason ?? ''}`]); continue; }
+      const sent = lookups.sent(entry.id), key = contents(entry);
+      let kept = this.kept.get(entry.widget);
+      const held = unchanged(entry) ? kept?.get(key) : undefined;
+      const version = held ?? (sent ? pictureVersion(entry.binding, sent) : undefined);
       if (version === undefined) continue;
-      this.lastEntry.set(entry.widget, version);
+      if (!kept) this.kept.set(entry.widget, kept = new Map());
+      kept.delete(key);
+      kept.set(key, version);
+      if (kept.size > KEPT_CONTENTS) kept.delete(kept.keys().next().value!);
       entries.push([entry.widget, entry.id, version]);
     }
     const direct: [number, string | null][] = [];

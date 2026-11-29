@@ -254,27 +254,31 @@ function sampledAdoptions(records, { from, to }, before, after, reasons) {
   return content;
 }
 
-function visibleVersions(records, { from, to }, before) {
-  const byPlacement = Map.groupBy(records.filter(record => record.t === 'version' && record.at <= to), record => String(record.placement));
+function visibleVersions(records, { from, to }, before, reasons) {
+  const byPlacement = Map.groupBy(records.filter(record => record.t === 'version' && record.at <= to), record => JSON.stringify([record.widget, String(record.placement)]));
   const rows = [];
   for (const widget of before.widgets.filter(widget => widget.visible)) {
-    for (const { id, identity, visible } of logicalPlacements(widget)) {
-      if (!visible || id === null) continue;
-      const history = (byPlacement.get(String(id)) ?? []).sort((a, b) => a.at - b.at);
-      const start = history.findLast(record => record.at < from);
-      const inside = history.filter(record => record.at >= from);
-      if (!start && !inside.length) { rows.push({ widget: widget.id, id, identity, recorded: false, changes: null, routes: null }); continue; }
+    for (const { id, identity, visible, notice } of logicalPlacements(widget)) {
+      if (!visible) continue;
+      if (id === null) { rows.push({ widget: widget.id, id, identity, recorded: false, changes: null, routes: null, notice }); continue; }
+      const history = (byPlacement.get(JSON.stringify([widget.id, String(id)])) ?? []).sort((a, b) => a.at - b.at);
+      const startAt = history.findLastIndex(record => record.at < from);
+      const span = startAt < 0 ? [] : history.slice(startAt);
+      const generations = new Set(span.map(record => record.generation));
+      if (generations.size > 1) reasons.push(`${widget.title ?? widget.id} placement ${identity} changed pipeline generation during the version window`);
+      if (startAt < 0 || generations.size > 1 || span.some(record => record.lost) || span[0].version === null) {
+        rows.push({ widget: widget.id, id, identity, recorded: false, changes: null, routes: null });
+        continue;
+      }
       const routes = {};
-      let changes = 0, shown = start?.version;
-      for (const record of inside) {
+      let changes = 0, shown = span[0].version;
+      for (const record of span.slice(1)) {
         if (record.version === shown) continue;
-        if (shown !== undefined) {
-          changes++;
-          routes[record.route ?? 'removed'] = (routes[record.route ?? 'removed'] ?? 0) + 1;
-        }
+        changes++;
+        routes[record.route ?? 'removed'] = (routes[record.route ?? 'removed'] ?? 0) + 1;
         shown = record.version;
       }
-      rows.push({ widget: widget.id, id, identity, recorded: true, changes, routes, version: shown ?? null });
+      rows.push({ widget: widget.id, id, identity, recorded: true, changes, routes, version: shown });
     }
   }
   return rows;
@@ -309,8 +313,9 @@ export function scoreTiming(events, records, window, { samples, lanes, before, a
   const content = sampledAdoptions(records.filter(record => record.at >= start), clock, before, after, reasons);
   const pageAdoptions = content.reduce((n, row) => n + row.changes, 0);
   const noticeChanges = content.reduce((n, row) => n + row.noticeChanges, 0);
-  const versions = visibleVersions(records.filter(record => record.at >= start), clock, before);
-  const visibleChanges = versions.length && versions.every(row => row.recorded) ? versions.reduce((n, row) => n + row.changes, 0) : null;
+  const versions = visibleVersions(records.filter(record => record.at >= start), clock, before, reasons);
+  const placed = versions.filter(row => row.id !== null);
+  const visibleChanges = placed.length && placed.every(row => row.recorded) ? placed.reduce((n, row) => n + row.changes, 0) : null;
   const cpu = cpuWindow(samples, from, to, threads, gameHours, pageAdoptions);
   reasons.push(...cpu.reasons);
   return { ...clock, content, pageAdoptions, noticeChanges, versions, visibleChanges, presentation, work: cpu.work,

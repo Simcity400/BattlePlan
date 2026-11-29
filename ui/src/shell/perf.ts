@@ -1,6 +1,8 @@
 import type { DrawSample, PictureSample } from '../draw/notifications';
 import type { MotionDiagnostics } from '../families/motion.ts';
-import type { PlacementVersion } from '../dashboard/follow/shownVersions.ts';
+import type { VersionRecord } from '../dashboard/follow/shownVersions.ts';
+
+export interface VersionSource { capture(at: number): void; restart(): void }
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { attributeCommits, takeCommits } from './commitCount.ts';
@@ -385,8 +387,8 @@ export class PerfRecorder {
   private laneCountValue: number | null = null;
   private framePictures = 0;
   private frameExpired: readonly string[] = [];
-  private readonly versionSources = new Set<() => readonly PlacementVersion[]>();
-  private readonly shownVersions = new Map<string, string>();
+  private readonly versionSources = new Set<VersionSource>();
+  private readonly postCapture: (at: number) => void;
 
   constructor() {
     const types = PerformanceObserver.supportedEntryTypes;
@@ -401,11 +403,17 @@ export class PerfRecorder {
       this.push({ ...entry.record, main });
     };
     this.postMain = (at: number) => rendered.port2.postMessage(at);
+    const captured = new MessageChannel();
+    captured.port1.onmessage = ({ data }: MessageEvent<number>) => {
+      if (this.stopped) return;
+      for (const source of this.versionSources) source.capture(epoch(data));
+    };
+    this.postCapture = (at: number) => captured.port2.postMessage(at);
     this.runFrame = (now: number) => {
       this.frameRequest = 0;
       if (this.stopped) return;
       this.dirty = false;
-      this.recordVersions(now);
+      if (this.versionSources.size) this.postCapture(now);
       if (this.lastFrame !== null) {
         const work = this.work.size ? Object.fromEntries(this.work) : undefined;
         const zones = this.zones.size ? Object.fromEntries(this.zones) : undefined;
@@ -461,28 +469,15 @@ export class PerfRecorder {
     });
   }
 
-  watchVersions(source: () => readonly PlacementVersion[]): () => void {
+  watchVersions(source: VersionSource): () => void {
     this.versionSources.add(source);
+    this.noteActivity();
     return () => { this.versionSources.delete(source); };
   }
 
   versionsChanged(): void { this.noteActivity(); }
 
-  private recordVersions(now: number): void {
-    if (!this.versionSources.size && !this.shownVersions.size) return;
-    const seen = new Set<string>();
-    for (const source of this.versionSources) for (const { widget, placement, route, version } of source()) {
-      const key = `${placement}`;
-      seen.add(key);
-      if (version === undefined || this.shownVersions.get(key) === version) continue;
-      this.shownVersions.set(key, version);
-      this.push({ t: 'version', at: epoch(now), widget, placement, route, version });
-    }
-    for (const key of this.shownVersions.keys()) if (!seen.has(key)) {
-      this.shownVersions.delete(key);
-      this.push({ t: 'version', at: epoch(now), placement: Number(key), version: null });
-    }
-  }
+  version(record: VersionRecord): void { this.push({ t: 'version', ...record }); }
 
   private hasPendingActivity(): boolean {
     return this.dirty || this.work.size > 0 || this.zones.size > 0 || this.causes.size > 0 || this.paints.size > 0;
@@ -691,7 +686,7 @@ export class PerfRecorder {
 
   start(): Promise<void> {
     this.push({ t: 'start', at: epoch(performance.now()) }, true);
-    this.shownVersions.clear();
+    for (const source of this.versionSources) source.restart();
     this.noteActivity();
     return this.flush();
   }

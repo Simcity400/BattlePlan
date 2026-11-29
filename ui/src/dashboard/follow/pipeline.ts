@@ -192,12 +192,15 @@ export class Pipeline {
   private readonly laneErrors: (Failure | undefined)[];
   private motionClock: MotionClock | null = null;
   private readonly preparedWaiters = new Set<() => void>();
-  private readonly shownVersions = perfLog ? new ShownVersions() : undefined;
+  private readonly shownVersions: ShownVersions | undefined;
+  private readonly pinnedNotices = new Map<number, Map<number, string>>();
   private stopVersions: (() => void) | undefined;
 
   constructor(clock: PlaybackController, client: DashboardClient, host: PipelineHost, generation = 0, motionClock: MotionClock | null = null) {
     this.clock = clock; this.client = client; this.host = host; this.rate = host.rate(); this.generation = generation;
     this.motionClock = motionClock;
+    const recorder = perfLog;
+    this.shownVersions = recorder ? new ShownVersions(generation, record => recorder.version(record)) : undefined;
     const count = host.laneCapacity ?? host.lanes.length;
     this.workers = Array.from({ length: count }, () => null);
     this.loads = Array.from({ length: count }, () => 0);
@@ -215,7 +218,10 @@ export class Pipeline {
     });
     if (this.activeLaneCount === 0) perfLog?.lanes(0);
     const versions = this.shownVersions;
-    if (versions) this.stopVersions = perfLog?.watchVersions(() => versions.sample(this.shared.values(), id => this.view(id), id => this.pinnedVersion(id)));
+    if (versions) this.stopVersions = perfLog?.watchVersions({
+      capture: at => versions.capture(at, this.shared.values(), id => this.view(id), id => this.pinnedVersion(id)),
+      restart: () => versions.restart(),
+    });
     this.stopPublish = clock.onPublish((previous, next) => this.published(previous, next), true);
     this.stopClock = clock.subscribe(() => this.anchor());
     const s = clock.getSnapshot();
@@ -461,8 +467,17 @@ export class Pipeline {
 
   private pinnedVersion(id: number): string | undefined {
     const owners = this.answered.get(id);
-    if (!owners?.size) return undefined;
-    return [...owners.values()].map(answer => `pinned:${versionHash(answer.subject ?? '')}@${answer.hour}`).sort().join('+');
+    if (owners?.size) return [...owners.values()].map(answer => `pinned:${versionHash(answer.subject ?? '')}@${answer.hour}`).sort().join('+');
+    const notices = this.pinnedNotices.get(id);
+    return notices?.size ? [...notices.values()].sort().join('+') : undefined;
+  }
+
+  pinnedNotice(id: number, owner: number, notice: string | null) {
+    if (this.closed || !this.shownVersions) return;
+    let owners = this.pinnedNotices.get(id);
+    if (notice !== null) { if (!owners) this.pinnedNotices.set(id, owners = new Map()); owners.set(owner, notice); }
+    else { owners?.delete(owner); if (owners && !owners.size) this.pinnedNotices.delete(id); }
+    perfLog?.versionsChanged();
   }
 
   answer(id: number, owner: number, shown: { hour: number; subject?: string | null; rows: () => readonly AuditRow[] | undefined } | null) {
@@ -681,7 +696,7 @@ export class Pipeline {
       return;
     }
     if (message.type === 'versions') {
-      this.shownVersions?.take(message);
+      this.shownVersions?.take(message, id => this.widgets.has(id));
       perfLog?.versionsChanged();
       return;
     }
@@ -807,6 +822,7 @@ export class Pipeline {
     this.audits.delete(id);
     this.hits.delete(id);
     this.shownVersions?.forget(id);
+    this.pinnedNotices.delete(id);
     this.dateWatchers.delete(widget);
     for (const sub of widget.subs.values()) this.release(sub, id);
     const sender = this.payloads[widget.lane]!;

@@ -14,7 +14,8 @@ import { FrameEngine } from '../../engine/frame.ts';
 import type { MotionClock } from '../../families/motion.ts';
 import { configuredStripPage } from '../strip/driver.ts';
 import { charge } from './split.ts';
-import { measureWith, type PerfRecorder } from '../../shell/perf.ts';
+import { measureWith, type PerfRecorder, type VersionSource } from '../../shell/perf.ts';
+import type { VersionRecord } from './shownVersions.ts';
 import { versionHash } from '../../draw/visibleVersions.ts';
 
 const surface = (): PageSurface<ImageBitmap> & { cleared: number } => ({ cleared: 0, install() {}, clear() { this.cleared++; } });
@@ -1719,10 +1720,15 @@ test('worker bar playback reports its own repaints without changing installed pi
 });
 
 const versionRecorder = () => {
-  const held: { sample?: () => readonly { widget: string; placement: number; route: string; version: string }[] } = {};
+  const held: { source?: VersionSource; records: VersionRecord[]; at: number } = { records: [], at: 0 };
   measureWith(new Proxy({}, { get: (_target, key) => key === 'watchVersions'
-    ? (source: typeof held.sample) => { held.sample = source; return () => { held.sample = undefined; }; } : () => undefined }) as PerfRecorder);
-  return (id: number) => held.sample?.().find(row => row.placement === id);
+    ? (source: VersionSource) => { held.source = source; return () => { held.source = undefined; }; }
+    : key === 'version' ? (record: VersionRecord) => held.records.push(record) : () => undefined }) as PerfRecorder);
+  return (id: number) => {
+    held.source?.capture(++held.at);
+    const record = held.records.filter(row => row.placement === id).at(-1);
+    return record && { widget: record.widget, placement: record.placement, route: record.route, version: record.version };
+  };
 };
 
 test('S23: page and pinned placements record changed, held, cleared and restored content by version', async () => {
@@ -1744,8 +1750,8 @@ test('S23: page and pinned placements record changed, held, cleared and restored
     assert.equal(shown(id)!.version, `${first}|dim`, 'held content past its confirmation keeps its version, dimmed');
     send(message(16, [{ id: sub, answer: { keys: [1n], columns: 1, values: [8n] } }], false, NATIVE, seek));
     for (let at = 0; at < 3; at++) clock.step(1);
-    assert.ok(await settle(() => pipeline.view(id)?.dim === false));
-    const changed = shown(id)!.version;
+    assert.ok(await settle(() => pipeline.view(id)?.dim === false && shown(id)?.version !== `${first}|dim`));
+    const changed = shown(id)!.version!;
     assert.ok(changed !== first && !changed.endsWith('|dim'), changed);
     fail('stream gone');
     assert.ok(await settle(() => pipeline.view(id)?.mode === 'failed'));
@@ -1759,6 +1765,9 @@ test('S23: page and pinned placements record changed, held, cleared and restored
     assert.equal(shown(pinned)?.version, `${fuel}@41`);
     pipeline.answer(pinned, -1000, null);
     assert.deepEqual(shown(pinned)?.route, 'page', 'a cleared pinned answer falls back to what the page shows');
+    pipeline.pinnedNotice(pinned, -1000, 'failed:Not in this recording');
+    assert.deepEqual(shown(pinned), { widget: 'pinned', placement: pinned, route: 'pinned', version: 'failed:Not in this recording' }, 'a pinned failure is its own version');
+    pipeline.pinnedNotice(pinned, -1000, null);
     pipeline.answer(pinned, -1000, { hour: 40, subject: 'fuel', rows: () => [] });
     assert.equal(shown(pinned)?.version, `${fuel}@40`, 'restored pinned content returns to its first version');
   } finally { env.close(); measureWith(null); }

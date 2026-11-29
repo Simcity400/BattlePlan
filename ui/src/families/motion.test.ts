@@ -23,6 +23,7 @@ import { colour, readableColour } from '../charts/palette.ts';
 import { countryKey } from '../dashboard/countryKey.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
 import { createLaneView, type LaneRuntimeOptions } from './laneRuntime.ts';
+import { VisibleVersions } from '../draw/visibleVersions.ts';
 import { type MotionClock, type MotionSampleDiagnostic } from './motion.ts';
 import { createBoundedReadView, createBoundedSlice } from './boundedView.ts';
 import { normalizeView } from './manifest.ts';
@@ -456,6 +457,7 @@ function fixture(budget: number, table: boolean, chart: ChartLane = timeCharts, 
   let ready = true;
   let paintCost = 0;
   let siblingCost = 0;
+  let duringPaint: (() => void) | undefined;
   let now = 1000;
   let settleArtwork!: (bitmap: ImageBitmap) => void;
   const artwork = new Promise<ImageBitmap>(resolve => { settleArtwork = resolve; });
@@ -492,6 +494,9 @@ function fixture(budget: number, table: boolean, chart: ChartLane = timeCharts, 
     paint(...args: Parameters<typeof view.paint>) {
       if (!ready) return { surfaces: [], fields: {}, motion: false, waiting: true as const };
       painted.push(args[0].widget);
+      const hook = duringPaint;
+      duringPaint = undefined;
+      hook?.();
       const result = view.paint(...args);
       const playback = result.playback;
       return playback ? { ...result, playback: {
@@ -619,6 +624,7 @@ function fixture(budget: number, table: boolean, chart: ChartLane = timeCharts, 
     ready: (value: boolean) => { ready = value; },
     paintCost: (value: number) => { paintCost = value; },
     advance: (ms: number) => { now += ms; },
+    duringPaint: (run: () => void) => { duringPaint = run; },
     pending: () => later.length,
     siblingCost: (value: number) => { siblingCost = value; },
   };
@@ -6673,4 +6679,59 @@ describe('Visible content versions', () => {
     }
     assert.deepEqual(ms[1], ms[0], 'time spent delivering versions is not charged to the reply or the scheduler');
   });
+
+  it('S22: time spent noting versions is outside the draw budget, and a report never lands inside a serve', async () => {
+    const show = VisibleVersions.prototype.show;
+    let costly: ReturnType<typeof fixture> | undefined;
+    VisibleVersions.prototype.show = function (...args) { costly?.advance(6); return show.apply(this, args); };
+    try {
+      const budgeted: unknown[] = [];
+      for (const versions of [undefined, () => {}]) {
+        await withLane(async f => {
+          costly = f;
+          f.mount(2);
+          for (const hour of [100, 101, 102]) f.record(hour, { value: hour - 60 });
+          f.clock(100, 1, 1);
+          await f.request(100, 1, 1, true);
+          f.paintCost(4);
+          const sampled = f.sampled.length;
+          f.tick(500);
+          budgeted.push(f.sampled.length - sampled);
+        }, 10, false, timeCharts, versions);
+      }
+      assert.deepEqual(budgeted, [2, 2], 'both slots are drawn within a 10 ms budget with logging on and off');
+    } finally {
+      VisibleVersions.prototype.show = show;
+      costly = undefined;
+    }
+
+    const replies: unknown[] = [];
+    let delivering: ReturnType<typeof fixture> | undefined;
+    for (const versions of [undefined, () => delivering!.advance(1000)]) {
+      await withLane(async f => {
+        delivering = f;
+        for (const hour of [100, 101, 102]) f.record(hour, { value: hour - 60 });
+        f.clock(100, 1, 1);
+        await f.request(100, 1, 1, true);
+        f.tick(500);
+        f.lane.setLaneSlots({ width: 480, height: 240, dpr: 1, scrollTop: 0, scrollLeft: 0, surfaceColor: TEST_THEME.surface,
+          cornerRadius: 8, clipPathFallback: false, slots: [{ widget: 1, x: 0, y: 0, w: 480, h: 240, visible: false }] });
+        f.lane.setLaneSlots({ width: 480, height: 240, dpr: 1, scrollTop: 0, scrollLeft: 0, surfaceColor: TEST_THEME.surface,
+          cornerRadius: 8, clipPathFallback: false, slots: [{ widget: 1, x: 0, y: 0, w: 480, h: 240, visible: true }] });
+        f.duringPaint(() => f.tick(100));
+        await f.request(101, 1, 1, true);
+        replies.push(f.served.map(frame => [frame.changed, frame.ms]), f.stretched);
+      }, Infinity, false, timeCharts, versions);
+    }
+    assert.deepEqual(replies.slice(2), replies.slice(0, 2), 'a playback report during a serve adds nothing to that serve');
+  });
+
+  it('S21: with logging off a direct playback frame keeps only what the product draws from', async () => withLane(async f => {
+    for (const hour of [100, 101]) f.record(hour, { value: hour - 60 });
+    f.clock(100, 1, 1);
+    await f.request(100, 1, 1, true);
+    f.tick(500);
+    const painted = (f.lane as unknown as { widgets: Map<number, { playback?: { painted?: object } }> }).widgets.get(1)?.playback?.painted;
+    assert.deepEqual(Object.keys(painted ?? {}).sort(), ['draw', 'pictures']);
+  }));
 });
