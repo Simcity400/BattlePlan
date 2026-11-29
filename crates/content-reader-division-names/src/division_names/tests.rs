@@ -782,23 +782,26 @@ fn the_replay_classes_hold_for_name_groups() {
 #[test]
 fn group_identity_follows_the_typed_tables() {
     content_reader_script::test_game::enter();
-    let mut names = Database::default();
-    let notes = names
-        .applied(
-            br#"G = { type = railway_gun unique = { "Rail" } }
+    let stack = content_reader_layers::test_support::Stack::new("typed_name_groups");
+    stack.write(
+        &stack.base(),
+        "common/units/names_divisions/synthetic.txt",
+        r#"G = { type = railway_gun unique = { "Rail" } }
             G = { unique = { "Army" } }
             R = { TYPE = Railway_Gun unique = { "One" } } R = { type = railway_gun unique = { "Two" } }
             A = { unique = { "First" } } A = { type = ship unique = { "Second" } }
             S = { type = ship unique = { "Ship" } } S = { type = army unique = { "Army" } }
             C = { type = codename unique = { "Code" } }
             L = { type = ship type = army unique = { "Last" } }"#,
-        )
-        .unwrap();
-    assert!(notes.is_empty(), "{notes:?}");
+    );
+    let (mut names, notes) = read::<crate::Diagnostic>(&stack.layers(&[])).unwrap();
+    assert_eq!(
+        notes,
+        [(crate::DiagnosticKind::Refused, "Name group r: railway_gun name groups are unsupported".into())],
+    );
     for (group, order, expected) in [
         ("g", 0, Ok("Army".to_owned())),
         ("G", 1, Err(Unresolved::NoFallback)),
-        ("R", 0, Err(Unresolved::GroupAbsent)),
         ("A", 1, Ok("Second".to_owned())),
         ("S", 0, Err(Unresolved::NotArmy(Table::Ship))),
         ("C", 0, Err(Unresolved::NotArmy(Table::Codename))),
@@ -806,6 +809,10 @@ fn group_identity_follows_the_typed_tables() {
     ] {
         assert_eq!(names.resolve(group, order, false), expected, "{group}");
     }
+    for refused in [names.resolve("R", 0, false), names.resolve_any("r", 1, true)] {
+        assert!(refused.unwrap_err().to_string().contains("railway_gun"));
+    }
+    assert_eq!(names.resolve_any("missing", 1, true), Err(Unresolved::GroupAbsent));
     names.applied(br#"R = { unique = { "Army R" } }"#).unwrap();
     assert_eq!(names.resolve("R", 0, false).as_deref(), Ok("Army R"));
     assert!(

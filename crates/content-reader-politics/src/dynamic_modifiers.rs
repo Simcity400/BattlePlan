@@ -3,7 +3,7 @@ use content_reader_key_names::key_name_products::KeyNamesExt as _;
 use content_reader_layers::ResolvedLayers;
 use content_reader_script::{key_names::KeyNames, modifiers, native::{self, Shape}};
 use content_reader_parser::parser::{self, Item};
-use std::{collections::BTreeMap, io};
+use std::{collections::{BTreeMap, BTreeSet}, io};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Dynamic {
@@ -11,6 +11,7 @@ pub struct Dynamic {
     pub modifiers: modifiers::Modifiers,
     pub scoped_modifiers: Vec<(String, Vec<u8>)>,
     pub icon: Vec<u8>,
+    pub unsupported_keys: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -28,6 +29,13 @@ impl Database {
             return Err(reason.clone());
         }
         if let Some(found) = self.definitions.get(name) {
+            if !found.unsupported_keys.is_empty() {
+                let keys: Vec<_> = found.unsupported_keys.iter().map(String::as_str).collect();
+                return Err(format!(
+                    "dynamic modifier {name}: modifier registry does not verify {}",
+                    keys.join(", "),
+                ));
+            }
             return Ok(Some(found));
         }
         match &self.gap {
@@ -79,6 +87,7 @@ fn parse_with_notes(input: &[u8], names: &KeyNames) -> io::Result<(Vec<Dynamic>,
                 _ => match registry(&field.key.text) {
                     Some(true) => Shape::One,
                     Some(false) => Shape::Skip,
+                    None if !field.skips_block() && !field.opens() => Shape::Skip,
                     None => Shape::Unsettled(format!(
                         "dynamic modifier {}: modifier token registry unavailable",
                         String::from_utf8_lossy(&field.key.text)
@@ -125,20 +134,27 @@ fn definition(item: &Item, names: &KeyNames) -> io::Result<Dynamic> {
             Some(b"icon") => {
                 result.icon = parser::c_string(field.value.scalar().unwrap_or_default()).to_vec();
             }
-            Some(b"attacker_modifier" | b"enable" | b"remove_trigger") => {}
+            Some(b"attacker_modifier" | b"enable" | b"remove_trigger" | b"name" | b"data") => {}
             Some(b"custom_modifier_tooltip" | b"hidden_modifier" | b"added_modifier") => {
                 result.modifiers.read(field)
             }
             _ => {
-                let value = field.value.scalar().unwrap_or(b"{");
-                if constant(value) {
-                    result.modifiers.read(field);
-                } else if field.keyword().is_some() {
-                    let key = field.key_str().map_err(|e| invalid(e.to_string()))?;
-                    if modifiers::registered(key.as_bytes(), Some(names)) == Some(true) {
-                        result
-                            .scoped_modifiers
-                            .push((key.to_ascii_lowercase(), parser::c_string(value).to_vec()));
+                let Some(value) = field.value.scalar() else {
+                    continue;
+                };
+                let literal = constant(value);
+                if field.keyword().is_none() && !(literal && field.key_quoted) {
+                    continue;
+                }
+                let key = field.key.as_deref().unwrap_or_default();
+                match modifiers::registered(key, Some(names)) {
+                    Some(true) if literal => result.modifiers.read(field),
+                    Some(true) => {
+                        let key = field.key_str().map_err(|e| invalid(e.to_string()))?;
+                        result.scoped_modifiers.push((key.to_ascii_lowercase(), parser::c_string(value).to_vec()));
+                    }
+                    _ => {
+                        result.unsupported_keys.insert(key.escape_ascii().to_string());
                     }
                 }
             }

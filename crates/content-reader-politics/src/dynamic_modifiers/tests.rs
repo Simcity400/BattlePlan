@@ -59,8 +59,34 @@ fn unknown_scoped_keys_skip_their_blocks_and_do_not_define_variables() {
     );
     let mut names = KeyNames::default();
     names.effects.modifiers_gap = Some("synthetic registry suffix".into());
-    let error = parse(b"SYN={unknown=var:power}", &names)
+    let error = parse(b"SYN={unknown={@maybe=9}}", &names)
         .unwrap_err()
         .to_string();
     assert!(error.contains("unknown") && error.contains("registry"));
+}
+
+#[test]
+fn unverified_scalar_modifiers_refuse_only_their_own_description() {
+    content_reader_script::test_game::enter();
+    let mut names_with_gap = KeyNames::default();
+    names_with_gap.effects.modifiers_gap = Some("synthetic registry suffix".into());
+    for names in [KeyNames::default(), names_with_gap] {
+        let definitions = parse(
+            b"affected={icon=example political_power_gain=1 generated_rate=var:rate other_generated_rate=1 rate_\xe9=1} \
+                unaffected={data=0 1=2 stability_factor=0.1 \"Stability_Factor\"=0.3}",
+            &names,
+        )
+        .unwrap();
+        let database = Database {
+            definitions: definitions.into_iter().map(|entry| (entry.name.clone(), entry)).collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            database.find("affected").unwrap_err(),
+            "dynamic modifier affected: modifier registry does not verify generated_rate, other_generated_rate, rate_\\xe9",
+        );
+        assert_eq!(database.definitions["affected"].icon, b"example");
+        let unaffected = database.find("unaffected").unwrap().unwrap();
+        assert_eq!(unaffected.modifiers.values[0].value, 30_000);
+    }
 }
