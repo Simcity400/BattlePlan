@@ -3,7 +3,7 @@ use super::group_members::GroupsAt;
 use dashboard_base::products::{Country, LoadContext, validate_country};
 use dashboard_base::{Source, catalogue::{self, Catalogue}, products::{at_hour::{At, AtHour, Edits, Keys, Owner, Read, ReadsAt, at_hour, before}, breakdown::{self, Amount, Breakdown, Exact, Leaf, Node, Unrecorded}}};
 use dashboard_query::coverage::{WitnessedRows, witnessed_rows, witnessed_selection};
-use dashboard_query::identity::{Holder, Holders};
+use dashboard_query::identity::{Holder, Holders, TAG_UNLINKED};
 use dashboard_query::series::ranked::GroupSelection;
 use replay_data::rows::{Recorded, TableId, TerritoryRegionTotalRow, TerritoryTotalRow, tables};
 
@@ -212,7 +212,7 @@ pub fn share(rows: &[TerritoryTotalRow], tags: &HashMap<u32, (&str, u32)>, ask: 
                 Err(_) => leaves.append(&mut unread),
             }
             if held.iter().any(|(_, slot)| !tags.contains_key(slot)) {
-                warnings.push("Some territory is held by countries no tag names at this hour; it counts in the rest of the world.".to_owned());
+                warnings.push(if ask.untagged_unresolved { "Some territory is held by countries whose tag is not known at this hour; it counts in the rest of the world." } else { "Some territory is held by countries no tag names at this hour; it counts in the rest of the world." }.to_owned());
             }
             if membership != TerritoryMembership::default() {
                 let mut why = Vec::new();
@@ -316,6 +316,7 @@ impl AtHour for TerritoryShare {
         let reply = match frame.complete::<tables::TerritoryTotals>() {
             Ok(rows) => {
                 let (untagged_unresolved, chosen_unresolved) = unresolved_at(at.holders, params, frame.hour);
+                let unnamed = unnamed.or_else(|| untagged_unresolved.then(|| format!("Who holds this country is not known: {TAG_UNLINKED}")));
                 let ask = ShareAsk { at: measure, top: params.top, chosen: chosen.as_ref(), unnamed: unnamed.as_deref(), untagged_unresolved, chosen_unresolved: &chosen_unresolved };
                 share(rows, &slot_tags(at.holders, frame.hour), &ask, frame.hour)
             }
@@ -892,6 +893,7 @@ mod tests {
         let room = share(&small, &tags, &unresolved(5), 500);
         assert_eq!(room.membership, Some(TerritoryMembership { unread: 0, unresolved: 1 }), "with room left in the top, any unresolved holder could join it");
         let large = [total(1, Recorded::Value(100), 0), total(2, Recorded::Value(50), 0), total(3, Recorded::Value(150), 0), total(WORLD, Recorded::Value(300), 0)];
+        assert!(below.warnings.iter().all(|warning| !warning.contains("no tag names")), "a slot whose tag is unresolved is never called untagged: {:?}", below.warnings);
         let over = share(&large, &tags, &unresolved(1), 500);
         assert_eq!((over.membership, unproven(&over)), (Some(TerritoryMembership { unread: 0, unresolved: 1 }), true), "an unresolved slot larger than the last shown could lead");
         let tied = [total(0, Recorded::Value(100), 0), total(1, Recorded::Value(100), 0), total(WORLD, Recorded::Value(200), 0)];

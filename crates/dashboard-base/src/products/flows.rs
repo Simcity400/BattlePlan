@@ -103,8 +103,8 @@ pub struct FlowLink {
     pub total: Option<String>,
     #[doc = " Why the total is not known, where an amount was not recorded."]
     pub missing: Option<String>,
-    #[doc = " A side's folded partners by slot, each with its dated holder: two readings that list the same fold the same partners. Null on any other link, or where a folded partner's holder is not known at the hour."]
-    pub folded: Option<Vec<(u32, u32)>>,
+    #[doc = " A folded link's partners: whether each is a receiver, its slot and its dated holder, in that order. Two readings that list the same partners fold the same partners. Null on an unfolded link, or where a folded partner's holder is not known at the hour."]
+    pub folded: Option<Vec<(bool, u32, u32)>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -241,6 +241,12 @@ pub struct FlowShape<'a> {
     pub holder: &'a dyn Fn(u32) -> Option<u32>,
 }
 
+fn dated_partners(partners: impl IntoIterator<Item = (bool, Key)>, holder: &dyn Fn(u32) -> Option<u32>) -> Option<Vec<(bool, u32, u32)>> {
+    let mut dated = partners.into_iter().map(|(receiver, key)| key.slot().and_then(|slot| holder(slot).map(|id| (receiver, slot, id)))).collect::<Option<Vec<_>>>()?;
+    dated.sort_unstable();
+    Some(dated)
+}
+
 pub fn dated_holder(holders: &Holders, slot: u32, hour: i32) -> Option<u32> {
     match holders.at(&Country::Slot(slot), hour)?.holder {
         Holder::Found { id, .. } => Some(id),
@@ -365,7 +371,7 @@ struct Ranked {
     known: i128,
 }
 
-fn rank(by: BTreeMap<Key, Grouped>, parts: usize, shape: &FlowShape<'_>, missing: Option<&str>, names: &mut Endpoints<'_>, place: impl Fn(Option<u32>) -> (Option<u32>, Option<u32>)) -> Ranked {
+fn rank(by: BTreeMap<Key, Grouped>, parts: usize, shape: &FlowShape<'_>, missing: Option<&str>, names: &mut Endpoints<'_>, receiver: bool, place: impl Fn(Option<u32>) -> (Option<u32>, Option<u32>)) -> Ranked {
     let mut whole = Grouped::new(parts);
     for grouped in by.values() {
         whole.absorb(grouped);
@@ -384,8 +390,7 @@ fn rank(by: BTreeMap<Key, Grouped>, parts: usize, shape: &FlowShape<'_>, missing
     let mut links = Vec::with_capacity(keep + held.len() + 1);
     let mut kept = HashSet::new();
     let mut rest = Grouped::new(parts);
-    let mut folded = 0u32;
-    let mut members = Some(Vec::new());
+    let mut folded = Vec::new();
     for (at, (key, grouped)) in known.into_iter().enumerate() {
         if at < keep {
             let (from, to) = place(Some(names.of(key)));
@@ -393,21 +398,13 @@ fn rank(by: BTreeMap<Key, Grouped>, parts: usize, shape: &FlowShape<'_>, missing
             kept.insert(key);
         } else {
             rest.absorb(&grouped);
-            folded += 1;
-            let member = key.slot().and_then(|slot| (shape.holder)(slot).map(|holder| (slot, holder)));
-            members = members.zip(member).map(|(mut members, member)| {
-                members.push(member);
-                members
-            });
+            folded.push(key);
         }
     }
-    if folded > 0 {
+    if !folded.is_empty() {
         let (from, to) = place(None);
-        let mut fold = link(from, to, Some(folded), &rest, shape.not_recorded);
-        fold.folded = members.map(|mut members| {
-            members.sort_unstable();
-            members
-        });
+        let mut fold = link(from, to, Some(folded.len() as u32), &rest, shape.not_recorded);
+        fold.folded = dated_partners(folded.into_iter().map(|key| (receiver, key)), shape.holder);
         links.push(fold);
     }
     for (key, grouped) in held {
@@ -500,8 +497,8 @@ pub fn build_flows(edges: &[FlowEdge], gaps: &[FlowGap], parts: Vec<FlowPart>, d
         }
         let in_missing = gaps.iter().find(into).map(|gap| gap.reason.as_str()).or(in_maybe.then_some(shape.unlinked));
         let out_missing = gaps.iter().find(out_of).map(|gap| gap.reason.as_str()).or(out_maybe.then_some(shape.unlinked));
-        let inbound = rank(incoming, count, shape, in_missing, &mut names, |partner| (partner, Some(at)));
-        let outbound = rank(outgoing, count, shape, out_missing, &mut names, |partner| (Some(at), partner));
+        let inbound = rank(incoming, count, shape, in_missing, &mut names, false, |partner| (partner, Some(at)));
+        let outbound = rank(outgoing, count, shape, out_missing, &mut names, true, |partner| (Some(at), partner));
         reply.largest = inbound.known.max(outbound.known).to_string();
         reply.incoming = inbound.side;
         reply.outgoing = outbound.side;
@@ -545,8 +542,8 @@ pub fn build_flows(edges: &[FlowEdge], gaps: &[FlowGap], parts: Vec<FlowPart>, d
         }
         let largest = sent.values().chain(received.values()).map(|grouped| grouped.known).max().unwrap_or(0);
         let missing = reaching.first().map(|gap| gap.reason.as_str()).or(maybe.then_some(shape.unlinked));
-        let senders = rank(sent, count, shape, missing, &mut names, |node| (node, None));
-        let receivers = rank(received, count, shape, missing, &mut names, |node| (None, node));
+        let senders = rank(sent, count, shape, missing, &mut names, false, |node| (node, None));
+        let receivers = rank(received, count, shape, missing, &mut names, true, |node| (None, node));
         let mut folded: BTreeMap<(Option<u32>, Option<u32>), (Grouped, HashSet<(bool, Key)>)> = BTreeMap::new();
         for ((from, to), grouped) in &pairs {
             let a = senders.kept.contains(from).then(|| names.of(*from));
@@ -565,7 +562,9 @@ pub fn build_flows(edges: &[FlowEdge], gaps: &[FlowGap], parts: Vec<FlowPart>, d
             }
         }
         for ((a, b), (grouped, partners)) in folded {
-            reply.links.push(link(a, b, Some(partners.len() as u32), &grouped, shape.not_recorded));
+            let mut fold = link(a, b, Some(partners.len() as u32), &grouped, shape.not_recorded);
+            fold.folded = dated_partners(partners, shape.holder);
+            reply.links.push(fold);
         }
         reply.senders = senders.side;
         reply.receivers = receivers.side;
@@ -672,15 +671,22 @@ mod tests {
         let fold = |side: &FlowSide| side.links.iter().find(|link| link.others.is_some()).map(|link| link.folded.clone());
         let edges = [edge(HOL, USA, 0, Some(26)), edge(RAJ, USA, 0, Some(24)), edge(IRN, USA, 0, Some(9)), edge(TUR, USA, 0, Some(12))];
         let reply = build(&edges, 1, &shape(Some(USA), Some(1), false));
-        assert_eq!(fold(&reply.incoming), Some(Some(vec![(RAJ, RAJ * 10), (TUR, TUR * 10), (IRN, IRN * 10)])), "the folded partners by slot, each with the holder dated at the hour");
+        assert_eq!(fold(&reply.incoming), Some(Some(vec![(false, RAJ, RAJ * 10), (false, TUR, TUR * 10), (false, IRN, IRN * 10)])), "the folded senders by slot, each with the holder dated at the hour");
         assert!(reply.incoming.links.iter().filter(|link| link.others.is_none()).all(|link| link.folded.is_none()), "a named link folds nothing");
         let unknown_holder = build(&[edge(HOL, USA, 0, Some(26)), edge(SPD, USA, 0, Some(9)), edge(TUR, USA, 0, Some(12))], 1, &shape(Some(USA), Some(1), false));
         assert_eq!(fold(&unknown_holder.incoming), Some(None), "a folded partner whose holder is not known leaves the fold unproven");
         let unlinked = build(&[edge(HOL, USA, 0, Some(26)), edge(FlowEnd::Raw(77), USA, 0, Some(9)), edge(TUR, USA, 0, Some(12))], 1, &shape(Some(USA), Some(1), false));
         assert_eq!(fold(&unlinked.incoming), Some(None), "an unlinked partner cannot be proven the same country at two hours");
         let group = build(&[edge(SOV, SPR, 0, Some(4)), edge(ITA, SPR, 0, Some(9)), edge(GER, SPR, 0, Some(2)), edge(POR, SPR, 0, Some(3))], 1, &shape(None, Some(2), false));
-        assert_eq!(fold(&group.senders), Some(Some(vec![(GER, GER * 10), (POR, POR * 10)])), "a group's sender fold proves its partners too");
-        assert!(group.links.iter().all(|link| link.folded.is_none()), "pair links follow their sides' folds");
+        assert_eq!(fold(&group.senders), Some(Some(vec![(false, GER, GER * 10), (false, POR, POR * 10)])), "a group's sender fold proves its partners too");
+        let ribbons = |edges: &[FlowEdge]| {
+            let reply = build(edges, 1, &shape(None, Some(1), false));
+            reply.links.iter().filter(|link| link.to.is_none()).map(|link| (slot(&reply, link.from), link.folded.clone())).collect::<Vec<_>>()
+        };
+        let before = ribbons(&[edge(ITA, SPR, 0, Some(20)), edge(ITA, GER, 0, Some(1)), edge(SOV, POR, 0, Some(1)), edge(SOV, SPR, 0, Some(9))]);
+        let after = ribbons(&[edge(ITA, SPR, 0, Some(20)), edge(ITA, POR, 0, Some(1)), edge(SOV, GER, 0, Some(1)), edge(SOV, SPR, 0, Some(9))]);
+        assert_eq!(before[0], (Some(Some(ITA)), Some(vec![(true, GER, GER * 10)])), "a pair ribbon into the fold names the folded partner it carries");
+        assert_ne!(before, after, "senders that swap folded partners keep the same fold but not the same ribbons");
     }
 
     #[test]

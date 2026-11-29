@@ -5987,13 +5987,21 @@ describe('Flow playback', () => {
     for (const identity of [flowIdentity({ replace: true }), flowIdentity({ unresolved: true })]) {
       assert.equal(flowFrame(projectFlow(30, 100, flowReply(30), identity), projectFlow(90, 101, last, identity)), null);
     }
-    const folded = (value: number, hour: number, members: CountryFlowReply['incoming']['links'][number]['folded'] = null) => {
+    type Folded = CountryFlowReply['incoming']['links'][number]['folded'];
+    const folded = (value: number, hour: number, members: Folded = null) => {
       const reply = flowReply(value);
       const [first, second] = reply.incoming.links;
       return projectFlow(value, hour, { ...reply, incoming: { ...reply.incoming, links: [first!, { ...second!, from: null, others: 2, folded: members }] } });
     };
-    assert.equal(flowFrame(folded(30, 100), folded(90, 101)), null, 'matching aggregate counts do not identify the folded partners');
-    const partners: [number, number][] = [[2, 3], [9, 40]];
+    const held = (first: FlowModel, next: FlowModel) => {
+      const diagnostic: MotionSampleDiagnostic = {};
+      const frame = flowLane.playback!.frame({
+        model: first, layout: flowLayout(first), theme: TEST_THEME, binding: { scrollTop: 0 }, surface: { height: 240 },
+      } as never, next, 0.5, () => flowLayout(next), true, diagnostic);
+      return frame === null ? diagnostic.rowChange ?? 'unnamed' : 'moved';
+    };
+    assert.equal(held(folded(30, 100), folded(90, 101)), 'reading', 'matching aggregate counts do not identify the folded partners');
+    const partners: Folded = [[false, 2, 3], [false, 9, 40]];
     const moving = flowFrame(folded(30, 100, partners), folded(90, 101, partners));
     assert.ok(moving, 'a fold that proves the same dated partners at both readings moves');
     const fold = moving.layout.nodes.find(box => box.node.key === 'left:others')!;
@@ -6001,10 +6009,23 @@ describe('Flow playback', () => {
     assert.equal(fold.height, before!.height + (after!.height - before!.height) * 0.5);
     assert.equal(fold.node.figure, '30', 'the fold keeps its recorded figure');
     assert.ok(moving.layout.ribbons.some(box => box.ribbon.from === 'left:others'), 'its ribbon moves with it');
-    for (const [label, changed] of [['a different partner', [[2, 3], [10, 40]]], ['a new holder in a folded slot', [[2, 3], [9, 41]]], ['an unproven fold', null]] as const) {
-      assert.equal(flowFrame(folded(30, 100, partners), folded(90, 101, changed as [number, number][] | null)), null, `${label} cuts`);
-      assert.equal(flowFrame(folded(30, 100, changed as [number, number][] | null), folded(90, 101, partners)), null, `${label} at the start cuts`);
+    for (const [label, changed, name] of [['a different partner', [[false, 2, 3], [false, 10, 40]], 'membership'], ['a new holder in a folded slot', [[false, 2, 3], [false, 9, 41]], 'membership'], ['an unproven fold', null, 'reading']] as const) {
+      assert.equal(held(folded(30, 100, partners), folded(90, 101, changed as Folded)), name, `${label} holds by name`);
+      assert.equal(held(folded(30, 100, changed as Folded), folded(90, 101, partners)), name, `${label} at the start holds by name`);
     }
+
+    const world = (value: number, hour: number, carried: number) => {
+      const reply = flowReply(value, true);
+      const [first, second, third] = reply.links;
+      const receivers = reply.receivers.links;
+      return tradeFlowProjection.project(flowRead(hour, {
+        ...reply,
+        receivers: { ...reply.receivers, links: [receivers[0]!, { ...receivers[1]!, to: null, others: 2, folded: [[true, 9, 90], [true, 10, 100]] }] },
+        links: [first!, second!, { ...third!, to: null, others: 1, folded: [[true, carried, carried * 10]] }],
+      }), {});
+    };
+    assert.equal(held(world(30, 100, 9), world(90, 101, 9)), 'moved', 'a ribbon into a proven fold that carries the same partner moves');
+    assert.equal(held(world(30, 100, 9), world(90, 101, 10)), 'membership', 'a sender that switches folded partners holds though the fold is the same');
   });
 
   it('moves a proven single-part flow when only its tooltip name is missing', () => {

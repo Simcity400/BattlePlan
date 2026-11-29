@@ -26,9 +26,9 @@ export const flowLane: LaneFamily<FamilyFlowBinding, FlowModel, FlowLayout> = {
     enabled: binding => !binding.motion && !binding.reducedMotion,
     supports: (_model, form) => form === true,
     unavailable: model => model.emptyKind === 'unavailable' || model.refused !== undefined,
-    frame(frame, next, fraction, nextLayout) {
+    frame(frame, next, fraction, nextLayout, _form, diagnostic) {
       if (frame.model === next) return false;
-      const layout = movingFlow(frame.model, next, frame.layout, nextLayout(), fraction, frame.binding.scrollTop, frame.surface.height);
+      const layout = movingFlow(frame.model, next, frame.layout, nextLayout(), fraction, frame.binding.scrollTop, frame.surface.height, diagnostic);
       return layout && { ...frame, layout };
     },
   },

@@ -5597,7 +5597,7 @@ scientistRead: number | null,
  */
 lastScientistRead: number | null,
 /**
- * The first hour of the attempt a running or paused status belongs to. A gap, another state, a drop in progress or an attempt the history proves starts a new one. None for any other state.
+ * The first hour of the attempt a running or paused status belongs to. A gap, another state, a drop in progress, or an attempt the history proves between the two statuses' Projects reads starts a new one. None for any other state.
  */
 attemptFrom: number | null, };
 export type OwnerRead = {
@@ -6024,9 +6024,9 @@ others: number | null, amounts: Array<FlowAmount>, total: string | null,
  */
 missing: string | null,
 /**
- * A side's folded partners by slot, each with its dated holder: two readings that list the same fold the same partners. Null on any other link, or where a folded partner's holder is not known at the hour.
+ * A folded link's partners: whether each is a receiver, its slot and its dated holder, in that order. Two readings that list the same partners fold the same partners. Null on an unfolded link, or where a folded partner's holder is not known at the hour.
  */
-folded: Array<[number, number]> | null, };
+folded: Array<[boolean, number, number]> | null, };
 export type FlowSide = {
 /**
  * Known amounts largest first, ties by slot, the rest of them folded into one link; then every link whose amount or partner is unknown.

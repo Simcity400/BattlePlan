@@ -65,6 +65,7 @@ export interface FlowRibbon {
   readonly bands: readonly FlowBand[];
   readonly missing?: boolean;
   readonly others?: boolean;
+  readonly membership?: string;
   readonly numeric: number | null;
   readonly audit: string;
   readonly tooltip?: FamilyTooltipPayload;

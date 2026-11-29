@@ -239,6 +239,7 @@ struct Hour {
     holder: Option<bool>,
     program: Option<(u64, bool)>,
     programs_whole: bool,
+    progress: i32,
 }
 
 fn hour(at: i32, state: (u32, u8, u8, u64)) -> Hour {
@@ -254,6 +255,7 @@ fn hour(at: i32, state: (u32, u8, u8, u64)) -> Hour {
         holder: Some(true),
         program: None,
         programs_whole: true,
+        progress: 0,
     }
 }
 
@@ -263,6 +265,7 @@ fn frame(at: i32, spec: &Hour) -> replay_frame::frame::DecodedFrame {
         let mut row = ProjectRow { owner: 9001, local_id: 1, definition_id: 40, program_reference, started, ..Default::default() };
         row.state.current_offset = offset;
         row.state.not_completed = not_completed;
+        row.state.prototype_progress = spec.progress;
         row
     });
     *frame.tables[TableId::Projects.index()] =
@@ -402,6 +405,25 @@ fn t3_markers_are_kept_once_each_across_an_unknown_state_and_unavailable_project
     assert_eq!(markers(&facts), [(20, 20, true), (22, 22, true)], "each marker once, from the read that first listed it, however often it is read again, though projects were unavailable then");
     assert_eq!(facts.observed, [(20, 21), (23, 26)], "an hour with projects unavailable is not published");
     assert_eq!(attempts(&facts).len(), 1, "a marker followed by a later entry in one read proves another attempt");
+}
+
+#[test]
+fn a_restart_the_history_proves_between_two_projects_reads_never_joins_their_progress() {
+    let facts = recorded("attempt-reads", 20, 40, |at| Hour {
+        history: if at < 25 { vec![(0, 41, 20)] } else { vec![(0, 43, 24), (1, 44, 24)] },
+        projects_read: Some(if at < 30 { 20 } else { 30 }),
+        progress: if at < 30 { 20 } else { 40 },
+        ..hour(at, RUNNING)
+    });
+    let project = &facts.projects[0];
+    let proven = &facts.evidence_of(project).unwrap().attempts;
+    assert_eq!(attempts(&facts), [(0, 25, Some(24))], "the history proves a new attempt at its read 25");
+    let shown: Vec<(i32, i32, i32, Option<i32>)> = project.runs.iter().zip(super::attempts_from(&project.runs, proven)).map(|(run, from)| (run.first, run.read, run.progress, from)).collect();
+    assert_eq!(shown.first().map(|run| run.3), Some(Some(20)));
+    let stale = shown.iter().filter(|run| run.1 == 20).map(|run| run.3).collect::<BTreeSet<_>>();
+    let fresh = shown.iter().filter(|run| run.1 == 30).map(|run| run.3).collect::<BTreeSet<_>>();
+    assert_eq!((stale.len(), fresh.len()), (1, 1), "each Projects read keeps one attempt: {shown:?}");
+    assert_ne!(stale, fresh, "the 20% read before the proven restart and the 40% read after it are different attempts: {shown:?}");
 }
 
 #[test]
@@ -1397,8 +1419,13 @@ fn the_card_at_an_hour_orders_running_by_progress_and_dates_a_completion_only_by
 
 #[test]
 fn an_attempt_continues_only_through_adjoining_active_statuses_that_never_lose_progress_or_cross_a_proven_attempt() {
-    use super::{attempts_from, facts::{Attempt, Entry, Run}};
+    use super::{attempt_from, facts::{Attempt, Entry, Run}};
     let run = |first: i32, last: i32, state: ProjectState, progress: i32| Run { first, last, read: first, look: 0, progress, state, iterations: None, scientist_read: None, last_scientist_read: None };
+    let attempts_from = |runs: &[Run], proven: &[Attempt]| {
+        let forward = super::attempts_from(runs, proven);
+        assert_eq!(forward, (0..runs.len()).map(|at| attempt_from(runs, at, proven)).collect::<Vec<_>>(), "the Current reply's walk back agrees with the whole history");
+        forward
+    };
     let proof = |read: i32| Attempt { read, since: None, entry: Entry { ordinal: 0, reward: 1, option: 1, date: read } };
     let steady = [run(0, 9, ProjectState::Running, 10), run(10, 19, ProjectState::Running, 20), run(20, 29, ProjectState::Paused, 20), run(30, 39, ProjectState::Running, 35)];
     assert_eq!(attempts_from(&steady, &[]), [Some(0); 4], "progress that grows or pauses stays one attempt");
@@ -1411,6 +1438,9 @@ fn an_attempt_continues_only_through_adjoining_active_statuses_that_never_lose_p
     assert_eq!(attempts_from(&steady, &[proof(5)]), [Some(0), Some(10), Some(10), Some(10)], "a proven attempt read inside a status starts a new attempt at the next status");
     assert_eq!(attempts_from(&steady, &[proof(10)]), [Some(0), Some(10), Some(10), Some(10)], "a proven attempt read at a status's first hour starts the attempt there");
     assert_eq!(attempts_from(&steady, &[proof(0), proof(45)]), [Some(0); 4], "proofs outside the stretch change nothing");
+    let stale = [run(0, 9, ProjectState::Running, 20), Run { iterations: Some(1), ..run(10, 23, ProjectState::Running, 20) }, run(24, 30, ProjectState::Running, 40)];
+    let stale = [stale[0].clone(), Run { read: 0, ..stale[1].clone() }, stale[2].clone()];
+    assert_eq!(attempts_from(&stale, &[proof(12)]), [Some(0), Some(0), Some(24)], "a proof is dated against the Projects reads: a status still showing the read before it stays in the old attempt");
     let unknown = [run(0, 9, ProjectState::Unknown, 10), run(10, 19, ProjectState::Completed, 100)];
     assert_eq!(attempts_from(&unknown, &[]), [None, None], "a state that is not running or paused has no attempt");
 }

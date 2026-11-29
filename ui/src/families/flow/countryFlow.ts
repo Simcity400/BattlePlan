@@ -156,6 +156,8 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
   };
   let notRecordedKey = false;
 
+  const membership = (link: FlowLink) => (link.folded ? { membership: link.folded.map(([receiver, slot, holder]) => `${receiver ? 'r' : 's'}${slot}:${holder}`).join(',') } : {});
+
   const node = (index: number | null, side: FlowSide, link: FlowLink, others?: number): FlowNode => {
     if (link.total === null) notRecordedKey = true;
     const key = keyOf(index, side);
@@ -172,7 +174,7 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
         numeric: value(amount),
         figure: amount === null ? figure(amount) : formatScalar(BigInt(amount), plainFormat),
         others: others ?? 0,
-        ...(link.folded ? { membership: link.folded.map(([slot, holder]) => `${slot}:${holder}`).join(',') } : {}),
+        ...membership(link),
         ...(fold ? { fold } : {}),
         spoken: `${label}: ${detail(link)}`,
         audit: `${label} · ${detail(link)}`,
@@ -212,7 +214,7 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
       to: to.key,
       bands: bands(link),
       ...(link.total === null ? { missing: true } : {}),
-      ...(from.others !== undefined || to.others !== undefined ? { others: true } : {}),
+      ...(from.others !== undefined || to.others !== undefined ? { others: true, ...membership(link) } : {}),
       numeric: value(link.total),
       audit: `${detail(link)}${identityAudit(from, to)}`,
       tooltip: {

@@ -122,7 +122,7 @@ pub struct ProjectStatus {
     pub scientist_read: Option<i32>,
     #[doc = " The program read that last named `lastScientist`."]
     pub last_scientist_read: Option<i32>,
-    #[doc = " The first hour of the attempt a running or paused status belongs to. A gap, another state, a drop in progress or an attempt the history proves starts a new one. None for any other state."]
+    #[doc = " The first hour of the attempt a running or paused status belongs to. A gap, another state, a drop in progress, or an attempt the history proves between the two statuses' Projects reads starts a new one. None for any other state."]
     pub attempt_from: Option<i32>,
 }
 
@@ -1199,24 +1199,38 @@ fn spans(spans: &[(i32, i32)]) -> Vec<HourSpan> {
     spans.iter().map(|&(first, last)| HourSpan { first_hour: first, last_hour: last }).collect()
 }
 
+fn active(run: &facts::Run) -> bool {
+    matches!(run.state, ProjectState::Running | ProjectState::Paused)
+}
+
+fn same_attempt(before: &facts::Run, run: &facts::Run, proven: &[facts::Attempt]) -> bool {
+    active(before) && before.last.checked_add(1) == Some(run.first) && run.progress >= before.progress && !proven.iter().any(|attempt| before.read < attempt.read && attempt.read <= run.read)
+}
+
 pub(crate) fn attempts_from(runs: &[facts::Run], proven: &[facts::Attempt]) -> Vec<Option<i32>> {
-    let active = |run: &facts::Run| matches!(run.state, ProjectState::Running | ProjectState::Paused);
     let mut from = None;
-    let mut before: Option<&facts::Run> = None;
     runs.iter()
-        .map(|run| {
-            let continues = before.is_some_and(|before| {
-                active(before) && before.last.checked_add(1) == Some(run.first) && run.progress >= before.progress && !proven.iter().any(|attempt| before.first < attempt.read && attempt.read <= run.first)
-            });
-            from = match (active(run), continues) {
+        .enumerate()
+        .map(|(at, run)| {
+            from = match (active(run), at.checked_sub(1).is_some_and(|before| same_attempt(&runs[before], run, proven))) {
                 (false, _) => None,
                 (true, true) => from,
                 (true, false) => Some(run.first),
             };
-            before = Some(run);
             from
         })
         .collect()
+}
+
+pub(crate) fn attempt_from(runs: &[facts::Run], at: usize, proven: &[facts::Attempt]) -> Option<i32> {
+    if !active(&runs[at]) {
+        return None;
+    }
+    let mut first = at;
+    while first > 0 && same_attempt(&runs[first - 1], &runs[first], proven) {
+        first -= 1;
+    }
+    Some(runs[first].first)
 }
 
 pub(crate) fn shown_runs(runs: &[facts::Run], hour: i32) -> Option<std::ops::RangeInclusive<usize>> {
@@ -1402,8 +1416,8 @@ fn present(query: &Query<'_>, params: &SpecialProjectsParams, content: &ProjectC
         for pick in &chosen {
             let project = pick.project;
             let runs: Vec<facts::Run> = pick.runs.iter().map(|&run| run.clone()).collect();
-            let every = attempts_from(&project.runs, &facts.evidence_of(project).unwrap_or(&none).attempts);
-            let from: Vec<Option<i32>> = runs.iter().map(|run| every[project.runs.partition_point(|held| held.first < run.first)]).collect();
+            let proven = &facts.evidence_of(project).unwrap_or(&none).attempts;
+            let from: Vec<Option<i32>> = runs.iter().map(|run| attempt_from(&project.runs, project.runs.partition_point(|held| held.first < run.first), proven)).collect();
             projects.push(record(project.country, project.owner, project.local, project.first, &runs, &from, &pick.marker.into_iter().collect::<Vec<_>>(), &[], &mut naming));
         }
     } else {

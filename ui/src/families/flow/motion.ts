@@ -1,4 +1,5 @@
 import { sameFieldValue } from '../laneRuntime.ts';
+import type { MotionRowChange, MotionSampleDiagnostic } from '../motion.ts';
 import type { FlowModel } from './model.ts';
 import type { FlowLayout, FlowNodeBox, FlowRibbonBox, FlowRibbonEdges } from './painter.ts';
 
@@ -10,41 +11,65 @@ interface VisiblePair {
   readonly ribbons: readonly Pair<FlowRibbonBox>[];
 }
 
-const pairs = new WeakMap<FlowLayout, WeakMap<FlowLayout, VisiblePair | null>>();
+const pairs = new WeakMap<FlowLayout, WeakMap<FlowLayout, VisiblePair | Held>>();
+
+interface Held {
+  readonly rowChange?: MotionRowChange;
+}
 
 const reading = (value: number | null) => value !== null && Number.isFinite(value) && value >= 0;
 
-function compatible(current: FlowModel, next: FlowModel, from: FlowLayout, to: FlowLayout): boolean {
-  if (current.incomplete || next.incomplete || current.mode !== next.mode || from.bodyTop !== to.bodyTop || from.height !== to.height
-    || from.legendHeight !== to.legendHeight || current.notRecordedKey !== next.notRecordedKey
-    || current.leftHeader !== next.leftHeader || current.rightHeader !== next.rightHeader || current.unitNote !== next.unitNote
-    || from.nodes.length !== to.nodes.length || from.ribbons.length !== to.ribbons.length
-    || (from.legendHeight > 0 && !sameFieldValue(current.parts, next.parts))) return false;
-  return from.nodes.every(({ node: a }, index) => {
-    const { node: b } = to.nodes[index]!;
-    const proven = a.others === undefined ? a.holder !== undefined && a.holder === b.holder : a.membership !== undefined && a.membership === b.membership;
-    return a.key === b.key && proven && a.tag === b.tag && reading(a.numeric) && reading(b.numeric);
-  }) && from.ribbons.every(({ ribbon: a }, index) => {
-    const { ribbon: b } = to.ribbons[index]!;
-    return a.key === b.key && !a.missing && !b.missing && reading(a.numeric) && reading(b.numeric)
-      && a.bands.length === b.bands.length && a.bands.every((band, at) => {
-        const other = b.bands[at]!;
-        const part = current.parts[band.part];
-        const nextPart = next.parts[other.part];
-        return part?.key === nextPart?.key && (part?.ordinal ?? band.part) === (nextPart?.ordinal ?? other.part)
-          && reading(band.numeric) && reading(other.numeric);
-      });
-  });
+function folded(a: { readonly membership?: string }, b: { readonly membership?: string }): Held | null {
+  if (a.membership === undefined || b.membership === undefined) return { rowChange: 'reading' };
+  return a.membership === b.membership ? null : { rowChange: 'membership' };
 }
 
-function visiblePair(current: FlowModel, next: FlowModel, from: FlowLayout, to: FlowLayout, top: number, bottom: number): VisiblePair | null {
+function compatible(current: FlowModel, next: FlowModel, from: FlowLayout, to: FlowLayout): Held | null {
+  if (current.incomplete || next.incomplete) return { rowChange: 'reading' };
+  if (current.mode !== next.mode || from.bodyTop !== to.bodyTop || from.height !== to.height
+    || from.legendHeight !== to.legendHeight || current.notRecordedKey !== next.notRecordedKey
+    || current.leftHeader !== next.leftHeader || current.rightHeader !== next.rightHeader || current.unitNote !== next.unitNote
+    || (from.legendHeight > 0 && !sameFieldValue(current.parts, next.parts))) return {};
+  if (from.nodes.length !== to.nodes.length || from.ribbons.length !== to.ribbons.length) return { rowChange: 'membership' };
+  for (const [index, { node: a }] of from.nodes.entries()) {
+    const { node: b } = to.nodes[index]!;
+    if (a.key !== b.key || a.tag !== b.tag) return { rowChange: 'membership' };
+    if (a.others !== undefined) {
+      const held = folded(a, b);
+      if (held) return held;
+    } else if (a.holder === undefined || a.holder !== b.holder) return { rowChange: 'reading' };
+    if (!reading(a.numeric) || !reading(b.numeric)) return { rowChange: 'reading' };
+  }
+  for (const [index, { ribbon: a }] of from.ribbons.entries()) {
+    const { ribbon: b } = to.ribbons[index]!;
+    if (a.key !== b.key || a.bands.length !== b.bands.length) return { rowChange: 'membership' };
+    if (a.others) {
+      const held = folded(a, b);
+      if (held) return held;
+    }
+    if (a.missing || b.missing || !reading(a.numeric) || !reading(b.numeric)) return { rowChange: 'reading' };
+    for (const [at, band] of a.bands.entries()) {
+      const other = b.bands[at]!;
+      const part = current.parts[band.part];
+      const nextPart = next.parts[other.part];
+      if (part?.key !== nextPart?.key || (part?.ordinal ?? band.part) !== (nextPart?.ordinal ?? other.part)) return { rowChange: 'membership' };
+      if (!reading(band.numeric) || !reading(other.numeric)) return { rowChange: 'reading' };
+    }
+  }
+  return null;
+}
+
+function visiblePair(current: FlowModel, next: FlowModel, from: FlowLayout, to: FlowLayout, top: number, bottom: number): VisiblePair | Held {
   let ends = pairs.get(from);
   if (!ends) pairs.set(from, ends = new WeakMap());
   const held = ends.get(to);
-  if (held === null || (held?.top === top && held.bottom === bottom)) return held;
-  if (!held && !compatible(current, next, from, to)) {
-    ends.set(to, null);
-    return null;
+  if (held && (!('nodes' in held) || (held.top === top && held.bottom === bottom))) return held;
+  if (!held) {
+    const hold = compatible(current, next, from, to);
+    if (hold) {
+      ends.set(to, hold);
+      return hold;
+    }
   }
   const nodes: Pair<FlowNodeBox>[] = [];
   const ribbons: Pair<FlowRibbonBox>[] = [];
@@ -63,10 +88,13 @@ function visiblePair(current: FlowModel, next: FlowModel, from: FlowLayout, to: 
 
 export function movingFlow(
   current: FlowModel, next: FlowModel, from: FlowLayout, to: FlowLayout,
-  fraction: number, scrollTop: number, height: number,
+  fraction: number, scrollTop: number, height: number, diagnostic?: MotionSampleDiagnostic,
 ): FlowLayout | false | null {
   const pair = visiblePair(current, next, from, to, scrollTop - 8, scrollTop + height + 8);
-  if (!pair) return null;
+  if (!('nodes' in pair)) {
+    if (diagnostic && pair.rowChange) diagnostic.rowChange = pair.rowChange;
+    return null;
+  }
   let changed = false;
   const blend = (a: number, b: number) => {
     changed ||= a !== b;
