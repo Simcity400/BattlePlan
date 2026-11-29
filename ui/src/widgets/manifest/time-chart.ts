@@ -1,6 +1,6 @@
 import { DEFAULT_VIEW, type FamilyManifestModule, type FamilyViewEntry, type FamilyViewModule } from '../../families/manifest.ts';
 import type { TimeChartProjection, TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
-import { END_LABELS_OPTION, LINE_AXIS_OPTIONS, LINES_VIEW_OPTIONS } from '../../dashboard/lineChartOptions.ts';
+import { END_LABELS_OPTION, LINE_AXIS_OPTIONS, LINES_VIEW_OPTIONS, timeChartTimeOptions } from '../../dashboard/lineChartOptions.ts';
 import type { OptionField } from '../../dashboard/options';
 import { OPTIONS as AIR_KILLS_LOSSES_OPTIONS } from '../air-kills-losses/definition.ts';
 import { OPTIONS as AIR_FORCE_SIZE_OPTIONS } from '../air-force-size/definition.ts';
@@ -41,7 +41,13 @@ const AIR_KILLS_LOSSES_LINES_OPTIONS = [
   ...LINES_VIEW_OPTIONS,
 ];
 const ARMY_SIZE_BREAKDOWN_OPTIONS = ARMY_SIZE_OPTIONS.filter(field => ['view', 'measure', 'countFor', 'log', 'yMin', 'yMax'].includes(field.key));
-const AUTONOMY_LINES_OPTIONS = AUTONOMY_OPTIONS.filter(field => ['view', 'countriesAre', 'grow'].includes(field.key));
+const AUTONOMY_LINES_OPTIONS: readonly OptionField[] = [
+  ...AUTONOMY_OPTIONS.filter(field => ['view', 'countriesAre', 'grow'].includes(field.key)),
+  ...timeChartTimeOptions(21).map<OptionField>(field => ({
+    ...field,
+    visibleWhen: (options, countries, time) => options.grow !== true && (field.visibleWhen?.(options, countries, time) ?? true),
+  })),
+];
 const DOCKYARD_MONTHS_OPTIONS = DOCKYARD_OPTIONS.filter(field => field.key === 'view' || field.key === 'icDecimals');
 const EQUIPMENT_PRODUCED_LINES_OPTIONS = [
   ...EQUIPMENT_PRODUCED_OPTIONS
@@ -94,6 +100,11 @@ const TERRITORY_LINES_OPTIONS = [
 const WORLD_TENSION_VIEW_FIELD = WORLD_TENSION_OPTIONS.filter(field => field.key === 'view');
 const WORLD_TENSION_TENSION_OPTIONS = [...WORLD_TENSION_VIEW_FIELD, ...TENSION_CHART_OPTIONS];
 
+const recentWindow = (options: readonly OptionField[], days: number, saveTogether = false): readonly OptionField[] => [
+  ...options.filter(field => field.key !== 'playback' && field.key !== 'windowDays'),
+  ...timeChartTimeOptions(days, saveTogether),
+];
+
 function timeChartSpec<TModule>(
   kind: string,
   view: string,
@@ -112,7 +123,7 @@ export const TIME_CHART_VIEWS: readonly FamilyViewEntry[] = [
     view: 'lines',
     label: 'Lines',
     family: 'time-chart',
-    options: AIR_FORCE_SIZE_LINES_OPTIONS,
+    options: recentWindow(AIR_FORCE_SIZE_LINES_OPTIONS, 14),
     viewOption: 'view',
     loadSpec: timeChartSpec(
       'air-force-size',
@@ -127,7 +138,7 @@ export const TIME_CHART_VIEWS: readonly FamilyViewEntry[] = [
     label: 'Lines',
     family: 'time-chart',
     viewOption: 'view',
-    options: AIR_KILLS_LOSSES_LINES_OPTIONS,
+    options: recentWindow(AIR_KILLS_LOSSES_LINES_OPTIONS, 21),
     loadSpec: timeChartSpec(
       'air-kills-losses',
       'lines',
@@ -176,7 +187,7 @@ export const TIME_CHART_VIEWS: readonly FamilyViewEntry[] = [
     view: 'lines',
     label: 'Lines',
     family: 'time-chart',
-    options: ARMY_SIZE_LINES_OPTIONS,
+    options: recentWindow(ARMY_SIZE_LINES_OPTIONS, 14),
     viewOption: 'view',
     loadSpec: timeChartSpec(
       'army-size',
@@ -216,7 +227,7 @@ export const TIME_CHART_VIEWS: readonly FamilyViewEntry[] = [
     label: 'Over time',
     family: 'time-chart',
     viewOption: 'view',
-    options: STOCKPILE_TIME_OPTIONS,
+    options: recentWindow(STOCKPILE_TIME_OPTIONS, 14),
     loadSpec: timeChartSpec(
       'equipment-stockpile',
       'time',
@@ -240,7 +251,7 @@ export const TIME_CHART_VIEWS: readonly FamilyViewEntry[] = [
     view: 'lines',
     label: 'Lines',
     family: 'time-chart',
-    options: FACTORIES_LINES_OPTIONS,
+    options: recentWindow(FACTORIES_LINES_OPTIONS, 14),
     viewOption: 'view',
     loadSpec: timeChartSpec(
       'factories',
@@ -255,7 +266,7 @@ export const TIME_CHART_VIEWS: readonly FamilyViewEntry[] = [
     label: 'Lines',
     family: 'time-chart',
     viewOption: 'view',
-    options: FACTION_STRENGTH_LINES_OPTIONS,
+    options: recentWindow(FACTION_STRENGTH_LINES_OPTIONS, 14),
     loadSpec: timeChartSpec(
       'faction-strength',
       'lines',
@@ -280,7 +291,7 @@ export const TIME_CHART_VIEWS: readonly FamilyViewEntry[] = [
     label: 'Over time',
     family: 'time-chart',
     viewOption: 'view',
-    options: FUEL_BRANCHES_TIME_OPTIONS,
+    options: recentWindow(FUEL_BRANCHES_TIME_OPTIONS, 14, true),
     loadSpec: timeChartSpec(
       'fuel-branches',
       'time',
@@ -294,7 +305,7 @@ export const TIME_CHART_VIEWS: readonly FamilyViewEntry[] = [
     label: 'Lines over time',
     family: 'time-chart',
     viewOption: 'view',
-    options: GAME_SCORE_LINES_OPTIONS,
+    options: recentWindow(GAME_SCORE_LINES_OPTIONS, 30),
     loadSpec: timeChartSpec(
       'game-score',
       'lines',
@@ -336,7 +347,7 @@ export const TIME_CHART_VIEWS: readonly FamilyViewEntry[] = [
     label: 'Lines',
     family: 'time-chart',
     viewOption: 'view',
-    options: NAVAL_LOSSES_LINES_OPTIONS,
+    options: recentWindow(NAVAL_LOSSES_LINES_OPTIONS, 14),
     loadSpec: timeChartSpec(
       'naval-losses',
       'lines',
@@ -349,7 +360,7 @@ export const TIME_CHART_VIEWS: readonly FamilyViewEntry[] = [
     view: 'lines',
     label: 'Lines',
     family: 'time-chart',
-    options: NAVY_SIZE_LINES_OPTIONS,
+    options: recentWindow(NAVY_SIZE_LINES_OPTIONS, 14),
     viewOption: 'view',
     loadSpec: timeChartSpec(
       'navy-size',
@@ -391,7 +402,7 @@ export const TIME_CHART_VIEWS: readonly FamilyViewEntry[] = [
     view: 'lines',
     label: 'Lines',
     family: 'time-chart',
-    options: LINES_VIEW_OPTIONS,
+    options: recentWindow(LINES_VIEW_OPTIONS, 21),
     viewOption: 'view',
     loadSpec: timeChartSpec(
       'occupation-trend',
@@ -503,7 +514,7 @@ export const TIME_CHART_VIEWS: readonly FamilyViewEntry[] = [
     label: 'Lines',
     family: 'time-chart',
     viewOption: 'view',
-    options: EQUIPMENT_PRODUCED_LINES_OPTIONS,
+    options: recentWindow(EQUIPMENT_PRODUCED_LINES_OPTIONS, 14),
     loadSpec: timeChartSpec(
       'equipment-produced',
       'lines',
@@ -517,7 +528,7 @@ export const TIME_CHART_VIEWS: readonly FamilyViewEntry[] = [
     label: 'Lines',
     family: 'time-chart',
     viewOption: 'view',
-    options: TERRITORY_LINES_OPTIONS,
+    options: recentWindow(TERRITORY_LINES_OPTIONS, 14),
     loadSpec: timeChartSpec(
       'territory',
       'lines',
