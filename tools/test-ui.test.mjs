@@ -65,9 +65,11 @@ test('browser shards schedule every browser file exactly once with a stable seri
   const shards = plan(files);
   assert.deepEqual(plan(files.slice().reverse()), shards);
   assert.deepEqual(shards.flat().sort(), browserTests.slice().sort());
-  const seconds = files => files.reduce((sum, file) => sum + weights.browser[file], 0);
+  const recorded = Object.values(weights.browser ?? {}).sort((a, b) => a - b);
+  const cost = file => weights.browser?.[file] ?? recorded[Math.floor(recorded.length / 2)] ?? 1;
+  const seconds = files => files.reduce((sum, file) => sum + cost(file), 0);
   const costs = shards.map(seconds);
-  assert.ok(Math.max(...costs) <= seconds(browserTests) / 4 + Math.max(...browserTests.map(file => weights.browser[file])));
+  assert.ok(Math.max(...costs) <= seconds(browserTests) / 4 + Math.max(...browserTests.map(cost)));
   for (const invalid of ['0/4', '5/4', '1/0', '1/4/extra', '1/9007199254740992']) {
     assert.throws(() => testArguments(['--group', 'browser', '--shard', invalid]), /--shard/);
   }
