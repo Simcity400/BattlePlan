@@ -2,7 +2,7 @@ import { countryFromKey } from '../../dashboard/countryKey.ts';
 import type { TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import { declareTableProjection, type DeclarativeColumnSpec, type TableProjection, type TooltipExtraRow } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { isTrackDisplay, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { behindBarsEnabled, isTrackDisplay, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { formatDateOnly, formatScalar } from '../../families/valueFormat.ts';
 import { knownValue, textValue, notApplicable, valueFromNullable, type Value } from '../../families/value.ts';
 import type { NavalRefitsReply, RefitLine, YardShip } from '../../generated/dashboard';
@@ -12,7 +12,9 @@ import type { CellArt } from '../../families/table/identityCell.ts';
 
 interface RefitsOptions {
   readonly playFills?: boolean;
+  readonly playBars?: boolean;
 }
+const BAR_COLUMNS = ['dockyards'];
 
 type RefitRow =
   | { readonly kind: 'line'; readonly key: string; readonly line: RefitLine; readonly children: readonly RefitRow[] }
@@ -43,7 +45,7 @@ export const refitsProjection: TableProjection<RefitsOptions> = registerFamilyPr
   declareTableProjection<NavalRefitsReply, RefitRow, RefitsOptions>({
     kind: 'refits',
     validate: validateRefits,
-    playback: options => options.playFills === true,
+    playback: options => options.playFills === true || options.playBars === true,
     columns: (reply, _options) => [
       REFIT_COLUMNS[0]!,
       { ...REFIT_COLUMNS[1]!, value: (row, live) => row.kind === 'line' ? refitProgress(reply, row.line, live) : notApplicable(ON_LINE),
@@ -62,12 +64,19 @@ export const refitsProjection: TableProjection<RefitsOptions> = registerFamilyPr
         line,
         children: line.ships.map(ship => ({ kind: 'ship', key: `${line.handle}|${ship.handle}`, ship, picture: shipPicture(ship, readView) })),
       }));
+      const complete = reply.censusComplete && reply.lines.every(line => line.shipsMissing === null);
       return {
         rows,
-        ...(options.playFills ? {
+        ...(options.playFills || options.playBars ? {
           fillPlayback: {
-            columns: ['progress', 'strength'],
-            structure: reply.censusComplete && reply.lines.every(line => line.shipsMissing === null)
+            columns: options.playFills ? ['progress', 'strength'] : [],
+            ...(options.playBars ? {
+              behindColumns: BAR_COLUMNS,
+              behindStructure: complete ? { fields: [Object.fromEntries(reply.lines.map(line => [
+                line.handle, [line.target, line.ships.map(ship => [ship.handle, shipLabel(ship).name])],
+              ]))] } : null,
+            } : {}),
+            structure: complete
               ? { fields: reply.lines.map(line => [line.handle, line.target, line.cost, line.ships.map(shipFillStructure)]) } : null,
           },
         } : {}),
@@ -133,6 +142,7 @@ export const refitsDeclaration: TableWidgetDeclaration<RefitsOptions> = {
   columns: REFIT_COLUMNS,
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
   projectionOptions: ctx => ({
+    playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS),
     playFills: ['progress', 'strength'].some(key => {
       const setting = ctx.settings.columns[key];
       return setting?.show && isTrackDisplay(setting.as);

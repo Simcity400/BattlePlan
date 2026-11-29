@@ -196,7 +196,12 @@ interface Held<TBinding extends LaneBinding, TModel, TLayout> {
   continuity: number;
   demandFields: Record<string, Field>;
   layout: TLayout | null;
-  playbackLayout: TLayout | null;
+  playbackReading: {
+    drawn: LaneDrawn<TBinding, TModel, TLayout>;
+    before: LaneDrawn<TBinding, TModel, TLayout> | null;
+    changedAt: number;
+    through: number;
+  } | null;
   layoutKey: readonly unknown[];
   expiry: number;
   windowKey: string;
@@ -597,7 +602,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       kind: '', viewName: undefined, owner: undefined, inputs: undefined,
       parts: [], validFrom: Infinity, validUntil: -Infinity, drawFrom: Infinity, drawUntil: -Infinity, drawn: null, before: null, painting: null, changedAt: -Infinity, continuity: 0,
       demandFields: {},
-      layout: null, playbackLayout: null, layoutKey: [], expiry: Infinity,
+      layout: null, playbackReading: null, layoutKey: [], expiry: Infinity,
       windowKey: '', phases: { serves: 0, projMs: 0, layoutMs: 0, paintMs: 0, fieldsMs: 0, auditMs: 0 }, phasesField: null,
       drawKey: [], content: '', hit: () => null, motion: false, artShown: null, artSeen: null, artUrls: null, artUrlsKey: '', speed: 0, motionOverride: false,
       structureKey: [], structureFields: {},
@@ -767,7 +772,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         && samePlacement(keep.painting, current);
       const layoutSpeed = layoutTracksPlayback ? (current.pin === null ? input.speed : 0) : effectiveSpeed;
       if (layoutTracksPlayback && !layoutContinues) keep.layout = null;
-      if (!layoutContinues || layoutSpeed <= 0) keep.playbackLayout = null;
+      if (!layoutContinues || layoutSpeed <= 0) keep.playbackReading = null;
       keep.painting = current;
       if (continuity === 'cut') {
         const hadEphemeral = keep.motion || Number.isFinite(keep.expiry);
@@ -846,11 +851,12 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
       }
 
       const layoutKey = [model, drawn, surface.width, surface.height, ...viewKey(binding, ['theme', ...family.view])];
-      if (layoutTracksPlayback) layoutKey.push(layoutSpeed > 0, surface.dpr, keep.playbackLayout);
+      const playbackLayout = keep.playbackReading?.drawn.layout ?? null;
+      if (layoutTracksPlayback) layoutKey.push(layoutSpeed > 0, surface.dpr, playbackLayout);
       if (!keep.layout || !sameKey(keep.layoutKey, layoutKey)) {
         const previous = continuity === 'continues' ? keep.drawn : null;
         keep.layout = family.layout(model, binding, surface, theme, keep.ctx, drawn, {
-          previous, ...(layoutTracksPlayback ? { previousLayout: keep.playbackLayout ?? keep.layout } : {}), now: effectiveNow, speed: layoutSpeed,
+          previous, ...(layoutTracksPlayback ? { previousLayout: playbackLayout ?? keep.layout } : {}), now: effectiveNow, speed: layoutSpeed,
         });
         keep.layoutKey = layoutKey;
       }
@@ -869,7 +875,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         index: keep.index,
         projection,
         projected: projected.view,
-        before: keep.before,
+        before: animation && layoutTracksPlayback ? null : keep.before,
         changedAt: keep.changedAt,
         continuity: keep.continuity,
         ...(slotDirty ? { fullRepaint: true } : {}),
@@ -1075,7 +1081,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           }
           return null;
         };
-        const paint: PlaybackPaint = (current, next, position, target, inspect, diagnostic) => {
+        const paint: PlaybackPaint = (current, next, position, target, inspect, diagnostic, now = effectiveNow, speed = effectiveSpeed) => {
           const exact = modelAt(current);
           if (invalidPlayback.has(binding)) return 'release';
           if (!exact) {
@@ -1087,17 +1093,30 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           const to = !unavailable && next && position > begin && position < next.hour && exact.until >= next.hour ? modelAt(next) : null;
           if (invalidPlayback.has(binding)) return 'release';
           const fraction = to && next ? (position - begin) / (next.hour - begin) : 0;
-          const recordedLayout = layoutOf(exact, begin, layoutTracksPlayback ? keep.playbackLayout ?? keep.layout : null);
-          const recorded = { ...frame, hour: begin, model: exact.model, layout: recordedLayout, projected: exact.projected, inspect };
+          const prior = keep.playbackReading;
+          const recordedLayout = layoutOf(exact, begin, layoutTracksPlayback ? prior?.drawn.layout ?? keep.layout : null);
+          const sameReading = prior?.drawn.hour === begin;
+          const proven = current.proven && !unavailable;
+          const continuing = prior && proven && begin > prior.drawn.hour && begin <= prior.through + 1;
+          const before = sameReading && !unavailable ? prior.before : continuing ? prior.drawn : null;
+          const changedAt = sameReading ? prior.changedAt : now;
+          const recorded = { ...frame, hour: begin, model: exact.model, layout: recordedLayout, projected: exact.projected, inspect,
+            ...(layoutTracksPlayback ? { before, changedAt, now, speed } : {}),
+          };
           const moving = to && next && !animation.unavailable(to.model)
             ? animation.frame(recorded, to.model, fraction, () => layoutOf(to, animation.layoutAtReadingHour ? next.hour : to.from, layoutTracksPlayback ? recordedLayout : null), form, diagnostic) : null;
           if (diagnostic && next) {
             diagnostic.reason = position <= begin ? 'recordedHour' : !to ? 'modelValidity' : moving === null ? 'incompatible' : 'unchanged';
           }
           const shown = moving || recorded;
-          drawCanvas(shown, target);
-          if (layoutTracksPlayback) keep.playbackLayout = recordedLayout;
-          return { kind: moving ? 'interpolated' : 'exact', hit: point => family.hit(shown, point), from: exact.from, until: exact.until };
+          const painted = drawCanvas(shown, target);
+          if (layoutTracksPlayback && (current.proven || !prior || sameReading)) {
+            const through = proven ? Math.min(current.through, exact.until - 1) : sameReading && !unavailable ? prior.through : -Infinity;
+            keep.playbackReading = { drawn: { binding, model: exact.model, layout: recordedLayout, hour: begin }, before, changedAt, through };
+          }
+          const repaintUntil = layoutTracksPlayback && typeof painted === 'object' && typeof painted.next === 'number' ? painted.next : undefined;
+          return { kind: moving ? 'interpolated' : 'exact', hit: point => family.hit(shown, point), from: exact.from, until: exact.until,
+            ...(repaintUntil !== undefined ? { repaintUntil } : {}) };
         };
         playback = {
           ...(animation.layoutAtReadingHour ? { sampleEveryHour: true as const } : {}),

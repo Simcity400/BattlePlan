@@ -16,6 +16,7 @@ import { armySizeRaceProjection } from '../widgets/army-size/armySizeRaceProject
 import { diplomaticPactsProjection } from '../widgets/diplomatic-pacts/diplomaticPactsProjection.ts';
 import { equipmentLossesBreakdown } from '../widgets/equipment-losses/equipmentLossesProjection.ts';
 import { productionLinesProjection } from '../widgets/production-lines/productionLinesProjection.ts';
+import { scoreboardProjection } from '../widgets/scoreboard/scoreboardProjection.ts';
 import { weatherProjection } from '../widgets/weather-by-region/weatherProjection.ts';
 import { tradeFlowProjection } from '../widgets/trade-flows/tradeFlowsProjection.ts';
 import { barsHostAdapter } from './bars/hostAdapter.ts';
@@ -40,6 +41,7 @@ import { tableHostAdapter } from './table/hostAdapter.ts';
 import TableChrome from './table/TableChrome.tsx';
 import { tableLane } from './table/laneView.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
+import { scoreEnd, scoreStart, scoreboardMotionOptions, scoreboardMotionPanel, scoreboardMotionSettings } from './table/scoreMotion.fixture.ts';
 import { formatDateHover, formatDateOnly } from './valueFormat.ts';
 import '../styles.css';
 import '../dashboard/dashboard.css';
@@ -54,8 +56,9 @@ const until = async (ready: () => boolean) => {
   return false;
 };
 
-async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdown' | 'heat-lanes' | 'table' = 'bars') {
-  const table = family === 'table';
+async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdown' | 'heat-lanes' | 'table' | 'scoreboard' = 'bars') {
+  const scoreboard = family === 'scoreboard';
+  const table = family === 'table' || scoreboard;
   let port: MessagePort | undefined;
   let read: { id: number; route: number } | undefined;
   const client = {
@@ -93,7 +96,7 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
         if (table) {
           const roundRect = ctx.roundRect.bind(ctx);
           ctx.roundRect = (x, y, w, h, radii) => {
-            if (h === 6) trackWidths.add(w);
+            if (h === (scoreboard ? 22 : 6)) trackWidths.add(w);
             roundRect(x, y, w, h, radii);
           };
         }
@@ -150,7 +153,17 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
   try {
     if (family === 'flow') registerFamilyProjection(tradeFlowProjection, 'flow');
     flushSync(() => root.render(<SharedSurfaceContext.Provider value={shared}>
-      {table ? <Profiler id="production-lines" onRender={() => { commits++; }}>
+      {scoreboard ? <Profiler id="scoreboard" onRender={() => { commits++; }}>
+        <FamilyHost adapter={tableHostAdapter} chrome={TableChrome} declaration={scoreboardProjection} view="default"
+          options={scoreboardMotionOptions()} settings={scoreboardMotionSettings()} identitySnapshot={flowIdentitySnapshot(source.id)}
+          label="Scoreboard" subject="scoreboard"
+          widget={{ id: 'scoreboard', kind: 'scoreboard', configVersion: 1, title: 'Scoreboard', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
+          runtime={runtime} active subscriptions={[{
+            name: 'main', source, branch: '1', offset: 0, query: { panel: 'scoreboard', branchId: '1', columns: ['factories'], countries: [] },
+            channel: 'panel', product: 'scoreboard',
+          }]} offset={0} pin={null} />
+      </Profiler>
+      : table ? <Profiler id="production-lines" onRender={() => { commits++; }}>
         <FamilyHost adapter={tableHostAdapter} chrome={TableChrome} declaration={productionLinesProjection} view="default"
           options={{ country: 'GER', playEfficiency: true }} settings={productionMotionSettings()}
           label="Production lines" subject="production lines"
@@ -228,6 +241,10 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
     });
     const sendTable = (hour: number, efficiencies: readonly number[]) => {
       const seek = clock.getSnapshot().seekSequence, { id, route } = read!;
+      if (scoreboard) {
+        port!.postMessage({ kind: 'panels', bytes: scoreboardMotionPanel(id, hour, seek, route, efficiencies) });
+        return;
+      }
       const first = hour === 100;
       port!.postMessage({ kind: 'panels', bytes: first ? productionMotionPanel(id, hour, seek, route) : datedPanel(id, hour, undefined, seek, route) });
       port!.postMessage({ kind: 'follow', bytes: productionMotionReading(hour, seek, route, efficiencies, first) });
@@ -614,12 +631,12 @@ async function checkHostedFlowHover() {
 
 let productionHost: HostedMotion | null = null;
 
-async function mountHostedTableHover() {
-  const table = productionHost = await mountHostedMotion('table');
+async function mountHostedTableHover(behind = false) {
+  const table = productionHost = await mountHostedMotion(behind ? 'scoreboard' : 'table');
   try {
-    table.sendTable(100, [20, 60]);
+    table.sendTable(100, behind ? scoreStart : [20, 60]);
     if (!await until(() => table.sharedActive() && table.view()?.through === 100 && !!table.view()?.fields?.nav)) {
-      throw new Error('Initial Production lines did not install');
+      throw new Error('Initial table did not install');
     }
     const output = table.view()!;
     const nav = output.fields!.nav as readonly (readonly unknown[])[];
@@ -633,28 +650,31 @@ async function mountHostedTableHover() {
   }
 }
 
-async function checkHostedTableMotion() {
+async function checkHostedTableMotion(behindBar = false) {
   const table = productionHost!;
+  const label = behindBar ? 'Factories' : 'Efficiency';
+  const first = behindBar ? '100' : '60%';
+  const last = behindBar ? '200' : '80%';
   const currentTip = () => tooltipStore.get()?.content;
-  const tipShows = (value: string) => currentTip()?.rows?.some(row => row.label === 'Efficiency' && row.valueState?.kind === 'known' && row.valueState.text === value) === true;
+  const tipShows = (value: string) => currentTip()?.rows?.some(row => row.label === label && row.valueState?.kind === 'known' && row.valueState.text === value) === true;
   try {
-    if (!await until(() => tipShows('60%'))) throw new Error('The initial tooltip did not show the recorded 60% efficiency');
+    if (!await until(() => tipShows(first))) throw new Error(`The initial tooltip did not show ${first}`);
     const tick = table.play();
-    table.sendTable(101, [80, 10]);
+    table.sendTable(101, behindBar ? scoreEnd : [80, 10]);
     const initialWidths = new Set(table.trackWidths);
     const before = table.counters();
     tick(500, false);
-    if (!await until(() => [...table.trackWidths].some(width => !initialWidths.has(width)))) throw new Error('The worker did not paint an intermediate Efficiency width');
+    if (!await until(() => [...table.trackWidths].some(width => !initialWidths.has(width)))) throw new Error('The worker did not paint an intermediate width');
     const after = table.counters();
-    const held = tipShows('60%') && table.view()?.through === 100;
+    const held = tipShows(first) && table.view()?.through === 100;
     table.labels.clear();
     tick(1000, false);
-    if (!await until(() => table.labels.has('80%'))) throw new Error('The worker did not paint the recorded reorder');
+    if (!await until(() => table.labels.has(last))) throw new Error('The worker did not paint the recorded reorder');
     const behind = table.view()?.through;
     const closed = await until(() => currentTip() === undefined);
     const replaced = await until(() => {
       tick(1000);
-      return table.view()?.through === 101 && tipShows('80%');
+      return table.view()?.through === 101 && tipShows(last);
     });
     return { commits: after.commits - before.commits, installReads: after.installReads - before.installReads, held, behind, closed, replaced };
   } finally {

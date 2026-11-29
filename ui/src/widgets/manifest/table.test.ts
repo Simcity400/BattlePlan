@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { WidgetSpec } from '../../dashboard/model';
 import { resolveOptions, type WidgetOptions } from '../../dashboard/options.ts';
 import { createBoundedReadView, displayedHour } from '../../families/boundedView.ts';
+import { datedIdentity } from '../../families/identity/dated.fixture.ts';
 import { familyViewOptionFields } from '../manifest.ts';
 import '../definitions.ts';
 import type { FamilyPlanContext, IdentityProvider } from '../../families/plan.ts';
@@ -34,6 +35,7 @@ interface Hosted {
   readonly projection: TableProjection<unknown>;
   readonly options: (stored: WidgetOptions) => Record<string, unknown>;
   readonly settings: (stored: WidgetOptions) => TableSettings;
+  readonly projectionContext: (stored: WidgetOptions) => DeclaredTableContext;
 }
 
 async function hosted(kind: string): Promise<Hosted> {
@@ -43,17 +45,22 @@ async function hosted(kind: string): Promise<Hosted> {
   const declaration = spec.declaration as AnyTableWidgetDeclaration;
   const fields = familyViewOptionFields(kind, entry.view);
   const options = (stored: WidgetOptions) => resolveOptions(fields, stored);
+  const projectionContext = (stored: WidgetOptions): DeclaredTableContext => {
+    const plan = context(options(stored));
+    return { ...plan, settings: tableHostAdapter.settings!.resolve(declaration, plan, plan.options) };
+  };
   return {
     declaration,
     projection: spec.projection as TableProjection<unknown>,
     options,
-    settings: stored => tableHostAdapter.settings!.resolve(declaration, null, options(stored)),
+    settings: stored => projectionContext(stored).settings,
+    projectionContext,
   };
 }
 
 const passingAll = { passing: null, unrecorded: [], bounds: [] };
 
-function context(options: Record<string, unknown>, widget: Partial<WidgetSpec> = {}): DeclaredTableContext {
+function context(options: Record<string, unknown>, widget: Partial<WidgetSpec> = {}): FamilyPlanContext {
   const branch = { id: '1', firstHour: 0, lastHour: 1000 };
   return {
     track: { source: { id: 's', revision: 'r' }, branch, axisOffset: 0 },
@@ -68,8 +75,7 @@ function context(options: Record<string, unknown>, widget: Partial<WidgetSpec> =
     countries: { all: true, tags: [], holders: null, every: [], top: null, membership: null, membershipRuns: null, unobserved: [], filter: passingAll },
     gateSpan: () => null,
     staticSpan: null,
-    settings: undefined,
-  } as unknown as DeclaredTableContext;
+  } as unknown as FamilyPlanContext;
 }
 
 test('stored table settings of the tables A widgets reach the table host through their manifest entries', async () => {
@@ -95,7 +101,7 @@ test('lend-lease agreements asks the product for what the chosen group receives 
   const table = await hosted('lend-lease-agreements');
   const widget = { countries: { kind: 'group', group: { type: 'faction', id: '42' }, membership: 'hour', aggregate: false } } as Partial<WidgetSpec>;
   const params = (stored: WidgetOptions) => {
-    const ctx = context(table.options(stored), widget) as FamilyPlanContext;
+    const ctx = context(table.options(stored), widget);
     return (table.declaration.sources(ctx, { following: true, staticSpan: null }).entries[0]!.read as unknown as { params: Record<string, unknown> }).params;
   };
   assert.deepEqual(params({ direction: 'received' }), { branchId: '1', countries: [], group: { type: 'faction', id: '42', membership: 'hour' }, only: 'agreements', leaseSide: 'received' },
@@ -107,7 +113,7 @@ test('next elections and the market send the group and the open tab to the produ
   const widget = { countries: { kind: 'group', group: { type: 'humans' }, membership: 'hour', aggregate: false } } as Partial<WidgetSpec>;
   const params = async (kind: string) => {
     const table = await hosted(kind);
-    const ctx = context(table.options({}), widget) as FamilyPlanContext;
+    const ctx = context(table.options({}), widget);
     return (table.declaration.sources(ctx, { following: true, staticSpan: null }).entries[0]!.read as unknown as { params: Record<string, unknown> }).params;
   };
   assert.deepEqual(await params('next-elections'), { branchId: '1', group: { type: 'humans', membership: 'hour' } });
@@ -115,7 +121,7 @@ test('next elections and the market send the group and the open tab to the produ
   assert.ok(market.includes('requests'), 'the requests tab has its own view');
   const spec = await TABLE_VIEWS.find(entry => entry.kind === 'international-market' && entry.view === 'requests')!.loadSpec();
   const declaration = spec.declaration as AnyTableWidgetDeclaration;
-  const read = declaration.sources(context({}, widget) as FamilyPlanContext, { following: true, staticSpan: null }).entries[0]!.read as unknown as { params: Record<string, unknown> };
+  const read = declaration.sources(context({}, widget), { following: true, staticSpan: null }).entries[0]!.read as unknown as { params: Record<string, unknown> };
   assert.deepEqual(read.params, { branchId: '1', countries: [], group: { type: 'humans', membership: 'hour' }, only: 'requests' }, 'requests are asked as requests, not every kind of terms');
 });
 
@@ -123,7 +129,7 @@ test('agency comparison asks the product for the stored top measure and for uncr
   const table = await hosted('agency-comparison');
   const widget = { countries: { kind: 'group', group: { type: 'top', count: 5 } } } as Partial<WidgetSpec>;
   const params = (stored: WidgetOptions) => {
-    const ctx = context(table.options(stored), widget) as FamilyPlanContext;
+    const ctx = context(table.options(stored), widget);
     const read = table.declaration.sources(ctx, { following: true, staticSpan: null }).entries[0]!.read;
     return (read as unknown as { params: { top?: { by: string }; includeUncreated: boolean } }).params;
   };
@@ -143,7 +149,7 @@ test('agency comparison opens the agency window by country id, and only for a cr
     agencies: [agency(7, true), agency(9, false)], defenseLabel: null, upgradesMissing: null, missing: null, warnings: [],
   };
   const readView = createBoundedReadView({ hour: displayedHour(500), panels: new Map([['main', reply]]), identity });
-  const draw = () => table.projection.project(readView, table.declaration.projectionOptions(context(table.options({ includeUncreated: true }))));
+  const draw = () => table.projection.project(readView, table.declaration.projectionOptions(table.projectionContext({ includeUncreated: true })));
   const view = (model: TableModel) => model.rows.map(row => [row.key, row.cells.view?.value.kind, row.tooltipAction ?? null]);
   assert.deepEqual(view(draw()).map(([key, status]) => [key, status]), [['7', 'notApplicable'], ['9', 'notApplicable']],
     'no View while no agency window is registered');
@@ -155,9 +161,9 @@ test('governments in exile does not report none when an exile with a known other
   const table = await hosted('governments-in-exile');
   const reply = { branchId: '1', view: 'exiles', exiles: [{ id: '9', tag: 'XXX', host: null }], exilesMissing: null, balances: [], current: null, unavailable: [], warnings: [] };
   const readView = createBoundedReadView({ hour: displayedHour(500), panels: new Map([['main', reply]]), identity });
-  const ctx = context(table.options({}));
+  const ctx = table.projectionContext({});
   const onlyHost = { passing: { HHH: [[0, 1000]] as [number, number][] }, unrecorded: [], bounds: [] };
-  const filtered = { ...ctx, countries: { ...ctx.countries, filter: onlyHost } } as DeclaredTableContext;
+  const filtered = { ...ctx, countries: { ...ctx.countries, filter: onlyHost } };
   const model = table.projection.project(readView, table.declaration.projectionOptions(filtered));
   assert.equal(model.rows.length, 0);
   assert.equal(model.emptyKind, 'unavailable', 'the exile may be hosted by the selected country');
@@ -169,6 +175,24 @@ test('territory transfers keeps the product order and no rank when its counts ar
   const country = (key: string, gained: number) => ({ key, tag: key, hour: 10, gained, lost: 0, net: null, netVictoryPoints: null, victoryPointsMissing: 'gap' });
   const reply = { branchId: '1', through: 500, transfers: 3, countries: [country('AAA', 1), country('BBB', 2)], nextChange: null, partial: 'gap', warnings: [] };
   const readView = createBoundedReadView({ hour: displayedHour(500), panels: new Map([['main', reply]]), identity });
-  const model = table.projection.project(readView, table.declaration.projectionOptions(context(table.options({}))));
+  const model = table.projection.project(readView, table.declaration.projectionOptions(table.projectionContext({})));
   assert.equal(model.populationPartial, 'gap', 'the rows are not table-sorted or ranked as exact');
+});
+
+test('territory transfer bars cut when the name at the latest transfer changes', async () => {
+  const table = await hosted('territory-transfers');
+  const options = table.declaration.projectionOptions(table.projectionContext({}));
+  const identity = datedIdentity({ GER: [
+    { from: 10, name: 'Germany', holderKey: 'holder' }, { from: 12, name: 'German Republic', holderKey: 'holder' },
+  ] });
+  const reading = (transferHour: number) => table.projection.project(createBoundedReadView({
+    hour: 20, identity, panels: new Map([['main', { branchId: '1', through: 20, transfers: 3,
+      countries: [{ key: '1', tag: 'GER', hour: transferHour, gained: 3, lost: 0, net: 3, netVictoryPoints: null, victoryPointsMissing: null }],
+      nextChange: null, partial: null, warnings: [],
+    }]]),
+  }), options);
+  assert.equal(reading(11).rows[0]?.cells.country?.value.kind, 'known');
+  assert.ok(reading(11).fillPlayback?.structure);
+  assert.ok(reading(12).fillPlayback?.structure);
+  assert.notDeepEqual(reading(11).fillPlayback?.structure, reading(12).fillPlayback?.structure);
 });

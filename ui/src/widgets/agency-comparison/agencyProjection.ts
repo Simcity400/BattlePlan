@@ -3,9 +3,9 @@ import type { WidgetSpec } from '../../dashboard/model';
 import type { BoundedReadView } from '../../families/contract.ts';
 import type { DeclaredCountryFilter, TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import { identityCell, newIdentityBoundary } from '../../families/table/identityCell.ts';
-import type { TableColumnSpec, TableModel, TableProjection, TableRow, TooltipExtraRow } from '../../families/table/model.ts';
+import { behindBarPlayback, type TableColumnSpec, type TableModel, type TableProjection, type TableRow, type TooltipExtraRow } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { behindBarsEnabled, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, notApplicable, notRecorded, zeroValue, type Value } from '../../families/value.ts';
 import { formatScalar } from '../../families/valueFormat.ts';
 import type { Agency, AgencyComparisonReply, Upgrades } from '../../generated/dashboard';
@@ -15,7 +15,10 @@ export interface AgencyProjectionOptions {
   readonly filter: DeclaredCountryFilter;
   readonly topped: boolean;
   readonly canOpen: boolean;
+  readonly playBars?: boolean;
 }
+
+const BAR_COLUMNS = ['upgrades'];
 
 const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const integer = (value: unknown): value is number => Number.isSafeInteger(value);
@@ -86,6 +89,7 @@ function upgradeRows(agency: Agency): readonly TooltipExtraRow[] {
 export const agencyProjection: TableProjection<AgencyProjectionOptions> = registerFamilyProjection({
   kind: 'agency-comparison',
   family: 'table',
+  playback: options => options.playBars === true,
   nextChange: (readView: BoundedReadView, options: AgencyProjectionOptions) => (options.topped ? Infinity : filterNext(options.filter, readView.hour)),
   project(readView, options): TableModel {
     const hour = readView.hour;
@@ -100,9 +104,9 @@ export const agencyProjection: TableProjection<AgencyProjectionOptions> = regist
     const columns = reply.defenseLabel ? AGENCY_COLUMNS.map(column => (column.key === 'defense' ? { ...column, label: reply.defenseLabel! } : column)) : AGENCY_COLUMNS;
     const boundary = newIdentityBoundary();
     const rows: TableRow[] = [];
-    for (const agency of reply.agencies) {
+    const shown = options.topped ? reply.agencies : reply.agencies.filter(agency => passes(options.filter, agency.country.tag, hour));
+    for (const agency of shown) {
       const tag = agency.country.tag;
-      if (!options.topped && !passes(options.filter, tag, hour)) continue;
       const name: Value<string> = agency.name !== null ? knownValue(agency.name) : notRecorded(agency.nameMissing ?? 'Agency name not recorded');
       rows.push({
         key: String(agency.country.id),
@@ -130,6 +134,12 @@ export const agencyProjection: TableProjection<AgencyProjectionOptions> = regist
       rows,
       hour,
       nextChangeAt: boundary.next,
+      ...(options.playBars && shown.every(agency => agency.country.tag !== null)
+        && (options.topped || !options.filter.unrecorded.some(([first, last]) => first <= hour && hour <= last)) ? {
+        fillPlayback: behindBarPlayback(BAR_COLUMNS, [Object.fromEntries(shown.map(agency => [
+          agency.country.id, [agency.country.tag, agency.created, agency.name],
+        ]))], options.topped ? Infinity : filterNext(options.filter, hour)),
+      } : {}),
       rowTimeBoundaries: false,
       ...(rows.length === 0 ? { empty: 'No agencies', emptyKind: 'empty' as const } : {}),
       warnings: reply.warnings,
@@ -182,5 +192,8 @@ export const agencyDeclaration: TableWidgetDeclaration<AgencyProjectionOptions> 
   projection: agencyProjection,
   columns: AGENCY_COLUMNS,
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
-  projectionOptions: ctx => ({ filter: ctx.countries.filter, topped: topOf(ctx.widget) !== null, canOpen: gameWindow('intelligenceAgency') !== null }),
+  projectionOptions: ctx => ({
+    filter: ctx.countries.filter, topped: topOf(ctx.widget) !== null, canOpen: gameWindow('intelligenceAgency') !== null,
+    playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS),
+  }),
 };

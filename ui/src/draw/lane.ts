@@ -192,7 +192,7 @@ export interface PlaybackPicture {
 }
 
 type HitTest = (point: readonly [number, number]) => string | null;
-type PlaybackDraw = { kind: 'exact' | 'interpolated'; hit: HitTest; from: number; until: number };
+type PlaybackDraw = { kind: 'exact' | 'interpolated'; hit: HitTest; from: number; until: number; repaintUntil?: number };
 type PlaybackTarget = { canvas: OffscreenCanvas; shared: PaintInput['sharedSurface'] };
 
 export type PlaybackPaint = (
@@ -202,6 +202,8 @@ export type PlaybackPaint = (
   target: PaintInput['sharedSurface'],
   inspect: string | null,
   diagnostic?: MotionSampleDiagnostic,
+  now?: number,
+  speed?: number,
 ) => PlaybackDraw | 'empty' | 'release';
 
 export interface PlaybackRenderer {
@@ -2274,7 +2276,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     position: number, diagnostic?: MotionSampleDiagnostic) {
     const held = widget.playback!;
     const drawn = current && current.pictures.every(picture => stopOf(picture) === null)
-      ? held.renderer.paint(current, next, position, target.shared, widget.inspect, diagnostic)
+      ? held.renderer.paint(current, next, position, target.shared, widget.inspect, diagnostic, this.time(), this.playbackClock?.speed)
       : 'empty';
     held.painted = typeof drawn === 'object' && current ? { draw: drawn, pictures: current.pictures } : undefined;
     if (drawn === 'empty') this.clearDirectSlot(target.shared?.lane ?? null, target.shared?.slot, target.shared ? undefined : this.activeWorkerCanvas(widget.id));
@@ -2344,7 +2346,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
         }
         if (moving) changed++;
         else exact++;
-        if (position < (clock.lastHour ?? Infinity)) keepGoing = true;
+        if (position < (clock.lastHour ?? Infinity) || (typeof painted === 'object' && (painted.repaintUntil ?? -Infinity) > began)) keepGoing = true;
       } catch (error) {
         const reason = 'drawing failed: ' + (error instanceof Error ? error.message : String(error));
         this.failWidget(widget, reason, widget.supplied.stamp);

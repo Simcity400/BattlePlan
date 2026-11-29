@@ -5,6 +5,7 @@ import type { FamilyPlanContext } from '../../families/contract.ts';
 import { overlapsHourRanges } from '../../families/holders.ts';
 import { nextWindowRangesChange, type HourRanges, type TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import {
+  behindBarPlayback,
   declareTableProjection,
   type DeclarativeColumnSpec,
   type TableColumnSpec,
@@ -12,7 +13,7 @@ import {
   type TableWho,
 } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { OFFERED, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { behindBarsEnabled, OFFERED, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, notApplicable, notRecorded, partialValue, wireFloat, wireWhole, zeroValue, type NullableMeaning, type Value } from '../../families/value.ts';
 import type { ApmReply, ApmSeries, ApmValue } from '../../generated/dashboard';
 import { APM_EMPTY, APM_NOT_RECORDED, formatApmRate, formatUnpausedMinutesText, GAPS_NOTE, parseUnsignedInt, playerNames, validateApm, valueNote } from './apmData.ts';
@@ -27,7 +28,10 @@ export interface ApmTableProjectionOptions {
   readonly branchFirst?: number;
   readonly windowHours?: number;
   readonly staticSpan?: readonly [number, number] | null;
+  readonly playBars?: boolean;
 }
+
+const BAR_COLUMNS = ['orders', 'paused'];
 
 type DisplayApmRow = ApmSeries & { readonly displayName: string | null };
 
@@ -35,6 +39,7 @@ interface ParsedApm {
   readonly rows: readonly DisplayApmRow[];
   readonly refusal?: string;
   readonly warnings: readonly string[];
+  readonly unkeyed?: boolean;
 }
 
 const APM = {
@@ -95,9 +100,12 @@ function apmRowName(row: DisplayApmRow, hour: number, opt: ApmTableProjectionOpt
 function parseAnswer(answer: FollowedAnswer): ParsedApm {
   if (answer.kind === 'notRecorded') return { rows: [], refusal: answer.reason, warnings: [] };
   const rows: ApmSeries[] = [];
+  let unkeyed = false;
   for (let row = 0; row < answer.rows; row++) {
     const at = row * answer.columns;
-    const id = rowName(answer, row) ?? String(row);
+    const recorded = rowName(answer, row);
+    if (recorded === null) unkeyed = true;
+    const id = recorded ?? String(row);
     const readFloat = (col: number): number | null => {
       const v = wireFloat(answer, at + col);
       return v.kind === 'known' || v.kind === 'zero' ? Number(v.value) : null;
@@ -133,7 +141,7 @@ function parseAnswer(answer: FollowedAnswer): ParsedApm {
       points: [],
     });
   }
-  return { rows: withDisplayNames(rows), warnings: [] };
+  return { rows: withDisplayNames(rows), warnings: [], unkeyed };
 }
 
 function parseReply(raw: unknown): ParsedApm {
@@ -192,6 +200,7 @@ export const apmTableProjection: TableProjection<ApmTableProjectionOptions> = re
     kind: 'apm-table',
     validate: parseReply,
     fromAnswer: parseAnswer,
+    playback: options => options.playBars === true,
     nextChange: (readView, opt) => (
       opt.staticSpan ? Infinity : nextWindowRangesChange(opt.unobserved, opt.windowHours ?? TRAILING_HOURS, readView.hour)
     ),
@@ -259,7 +268,7 @@ export const apmTableProjection: TableProjection<ApmTableProjectionOptions> = re
         };
       });
     },
-    rows: (parsed, _live, hour, opt) => {
+    rows: (parsed, _live, hour, opt, readView) => {
       if (parsed.refusal) return { rows: [], empty: parsed.refusal, emptyKind: 'unavailable', warnings: parsed.warnings };
       if (opt.unobserved?.length) {
         const win = opt.windowHours ?? TRAILING_HOURS;
@@ -269,7 +278,20 @@ export const apmTableProjection: TableProjection<ApmTableProjectionOptions> = re
         }
       }
       if (!parsed.rows.length) return { rows: [], empty: APM_EMPTY, emptyKind: 'empty', warnings: parsed.warnings };
-      return { rows: parsed.rows, warnings: parsed.warnings };
+      const identity = opt.playBars && !opt.staticSpan && !parsed.unkeyed && parsed.rows.every(row => row.id)
+        ? parsed.rows.map(row => {
+          const holder = opt.players ? row.id : row.tag === null ? undefined
+            : readView.who('country', row.tag, observationHour(row, hour)).countryHolderKey;
+          return [row.id, holder, row.tag, row.displayName] as const;
+        }) : null;
+      return {
+        rows: parsed.rows,
+        ...(identity?.every(([, holder]) => holder !== undefined) ? {
+          fillPlayback: behindBarPlayback(BAR_COLUMNS, [Object.fromEntries(identity.map(([key, ...fields]) => [key, fields]))],
+            nextWindowRangesChange(opt.unobserved, opt.windowHours ?? TRAILING_HOURS, hour)),
+        } : {}),
+        warnings: parsed.warnings,
+      };
     },
     rowKey: row => row.id,
     rowName: (row, hour, opt, who) => apmRowName(row, hour, opt, who),
@@ -349,6 +371,7 @@ export const apmTableDeclaration: TableWidgetDeclaration<ApmTableProjectionOptio
     branchFirst: ctx.branch.firstHour,
     windowHours: TRAILING_HOURS,
     staticSpan: ctx.staticSpan,
+    playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS),
   }),
   unavailable: ctx => (!ctx.following && ctx.staticSpan && ctx.countries.unobservedIn(ctx.staticSpan[0], ctx.staticSpan[1]))
     ? 'Country group membership was not recorded throughout this period.'

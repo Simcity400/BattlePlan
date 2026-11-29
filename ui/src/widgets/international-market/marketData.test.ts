@@ -5,6 +5,7 @@ import type { MarketAt } from '../../dashboard/market';
 import { cic, contractRows, marketDetail, offerRows, units } from './marketData.ts';
 import { internationalMarketProjection } from './internationalMarketProjection.ts';
 import { createBoundedReadView } from '../../families/boundedView.ts';
+import { datedIdentity } from '../../families/identity/dated.fixture.ts';
 import { liveKey } from '../../charts/live.ts';
 import { valuesOf } from '../../test-support/liveValues.ts';
 
@@ -24,6 +25,27 @@ const raw = { branchId: '1', purchasesMissing: null, agreementsMissing: null, un
   ],
   agreements: null };
 const reply: MarketAt = { ...validateMarketReply(raw), hour: 7 };
+
+test('each market tab cuts behind-bar motion when a displayed party name or dated holder changes', () => {
+  const identity = datedIdentity({
+    FRA: [{ from: 7, name: 'France', holderKey: 'seller' }, { from: 8, name: 'French Republic', holderKey: 'seller' },
+      { from: 9, name: 'French Republic', holderKey: 'new seller' }, { from: 10, name: 'French Republic' }],
+    GER: [{ from: 7, name: 'Germany', holderKey: 'buyer' }],
+  });
+  const terms = raw.contracts[0]!;
+  for (const tab of ['inventory', 'requests', 'contracts'] as const) {
+    const proof = (hour: number) => internationalMarketProjection.project(createBoundedReadView({
+      hour, identity,
+      panels: new Map([['main', { ...raw, unattributed: 0, offers: raw.offers.slice(0, 1), contracts: [{ ...terms, request: tab === 'requests' }] }]]),
+    }), { view: tab, playBars: true }).fillPlayback?.structure;
+    assert.ok(proof(7));
+    assert.ok(proof(8));
+    assert.ok(proof(9));
+    assert.notDeepEqual(proof(7), proof(8), tab);
+    assert.notDeepEqual(proof(8), proof(9), tab);
+    assert.equal(proof(10) ?? null, null, tab);
+  }
+});
 
 test('each tab lists the product\'s own rows of its kind, each variant in native order with its price level', () => {
   const contracts = contractRows(reply, 'contracts');

@@ -670,6 +670,11 @@ export function drawBar(
   ctx.restore();
 }
 
+export function behindBarWidth(fraction: number, maxWidth = BEHIND_BAR_MAX_WIDTH): number {
+  const clamped = Math.max(0, Math.min(1, fraction));
+  return clamped <= 0 ? 0 : Math.min(maxWidth, Math.max(BEHIND_BAR_MIN_WIDTH, Math.round(maxWidth * clamped)));
+}
+
 export function drawBarBehindFigure(
   ctx: Canvas2D,
   figureRight: number,
@@ -680,15 +685,14 @@ export function drawBarBehindFigure(
     readonly density?: RowDensity;
     readonly sorted?: boolean;
     readonly maxWidth?: number;
+    readonly width?: number;
     readonly theme: FamilyTheme;
   },
 ): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null {
-  const clamped = Math.max(0, Math.min(1, fraction));
-  if (clamped <= 0) return null;
+  const width = options.width ?? behindBarWidth(fraction, options.maxWidth);
+  if (width <= 0) return null;
   const density = options.density ?? 'normal';
   const height = BEHIND_BAR_HEIGHT[density];
-  const maxWidth = options.maxWidth ?? BEHIND_BAR_MAX_WIDTH;
-  const width = Math.min(maxWidth, Math.max(BEHIND_BAR_MIN_WIDTH, Math.round(maxWidth * clamped)));
   const startRight = figureRight + BEHIND_BAR_OFFSET;
   const x = startRight - width;
   const y = Math.round(middleY - height / 2);

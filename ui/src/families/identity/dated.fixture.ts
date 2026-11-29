@@ -6,6 +6,7 @@ export interface DatedLook {
   readonly from: number;
   readonly name: string | null;
   readonly colour?: readonly [number, number, number];
+  readonly holderKey?: string;
 }
 
 const LAST_HOUR = 2 ** 40;
@@ -24,5 +25,16 @@ export function datedIdentity(runs: Readonly<Record<string, readonly DatedLook[]
       }, look.from);
     });
   }
-  return createSnapshotIdentityProvider(index);
+  const identity = createSnapshotIdentityProvider(index);
+  return {
+    resolve(kind, key, hour) {
+      const shown = identity.resolve(kind, key, hour);
+      const looks = kind === 'country' ? runs[key] : undefined;
+      for (let index = (looks?.length ?? 0) - 1; index >= 0; index--) {
+        const look = looks![index]!;
+        if (look.from <= hour) return look.holderKey === undefined ? shown : { ...shown, countryHolderKey: look.holderKey };
+      }
+      return shown;
+    },
+  };
 }

@@ -1,29 +1,31 @@
 import { liveKey } from '../../charts/live.ts';
 import { countryFromKey } from '../../dashboard/countryKey.ts';
 import type { TableWidgetDeclaration } from '../../families/table/declaration.ts';
-import { declareTableProjection, type DeclarativeColumnSpec, type TableProjection } from '../../families/table/model.ts';
+import { behindBarPlayback, declareTableProjection, type DeclarativeColumnSpec, type TableProjection } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { behindBarsEnabled, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, textValue, valueFromLive, zeroValue } from '../../families/value.ts';
 import { formatDateOnly } from '../../families/valueFormat.ts';
 import type { AirMissionChoice, AirMissionRegion, AirMissionsReply } from '../../generated/dashboard';
 import { validateAirMissions } from './airMissionsData.ts';
 import { REGION_COLUMN as REGION, SETTINGS_COLUMNS, TABLE_BASE, WINGS_COLUMN, missionDefaults, missionKey } from './definition.ts';
 
-const NO_OPTIONS: Record<string, never> = {};
+interface AirMissionOptions { readonly playBars?: boolean; readonly country?: string | null }
+
+const BAR_COLUMNS = SETTINGS_COLUMNS.filter(column => column.key !== REGION.key).map(column => column.key);
 
 type MissionRow = { readonly region: AirMissionRegion; readonly flown: ReadonlySet<string> };
 
-const REGION_COLUMN: DeclarativeColumnSpec<MissionRow, Record<string, never>> = {
+const REGION_COLUMN: DeclarativeColumnSpec<MissionRow, AirMissionOptions> = {
   ...REGION, priority: 0, text: true, cellKind: 'item', hideable: false, widest: ['Eastern Poland'],
   value: row => textValue(row.region.name, row.region.missing ?? 'Region name unavailable'),
 };
 
-const WINGS: DeclarativeColumnSpec<MissionRow, Record<string, never>> = {
+const WINGS: DeclarativeColumnSpec<MissionRow, AirMissionOptions> = {
   ...WINGS_COLUMN, priority: 1, numeric: true, format: 'integer', widest: ['999'], liveField: 'wings',
 };
 
-function missionColumn(mission: AirMissionChoice, at: number): DeclarativeColumnSpec<MissionRow, Record<string, never>> {
+function missionColumn(mission: AirMissionChoice, at: number): DeclarativeColumnSpec<MissionRow, AirMissionOptions> {
   const field = missionKey(mission.id);
   return {
     ...missionDefaults(mission.id, mission.name),
@@ -36,9 +38,9 @@ function missionColumn(mission: AirMissionChoice, at: number): DeclarativeColumn
   };
 }
 
-const columnsCache = new WeakMap<readonly AirMissionChoice[], readonly DeclarativeColumnSpec<MissionRow, Record<string, never>>[]>();
+const columnsCache = new WeakMap<readonly AirMissionChoice[], readonly DeclarativeColumnSpec<MissionRow, AirMissionOptions>[]>();
 
-function missionColumns(reply: AirMissionsReply): readonly DeclarativeColumnSpec<MissionRow, Record<string, never>>[] {
+function missionColumns(reply: AirMissionsReply): readonly DeclarativeColumnSpec<MissionRow, AirMissionOptions>[] {
   let held = columnsCache.get(reply.missions);
   if (!held) {
     held = [REGION_COLUMN, ...reply.missions.map(missionColumn), WINGS];
@@ -47,16 +49,23 @@ function missionColumns(reply: AirMissionsReply): readonly DeclarativeColumnSpec
   return held;
 }
 
-export const airMissionsProjection: TableProjection<Record<string, never>> = registerFamilyProjection(
-  declareTableProjection<AirMissionsReply, MissionRow, Record<string, never>>({
+export const airMissionsProjection: TableProjection<AirMissionOptions> = registerFamilyProjection(
+  declareTableProjection<AirMissionsReply, MissionRow, AirMissionOptions>({
     kind: 'air-missions',
     validate: validateAirMissions,
+    playback: options => options.playBars === true,
     columns: missionColumns,
-    rows: reply => {
+    rows: (reply, _live, _hour, options, readView) => {
       if (reply.missing !== null) return { rows: [], empty: reply.missing, emptyKind: 'unavailable', warnings: reply.warnings };
       const rows = reply.regions.map(region => ({ region, flown: new Set(region.missions) }));
+      const holder = options.playBars && options.country ? readView.who('country', options.country).countryHolderKey : undefined;
       return {
         rows,
+        ...(holder !== undefined && reply.readHour !== null ? {
+          fillPlayback: behindBarPlayback(BAR_COLUMNS, [holder, reply.missions, Object.fromEntries(reply.regions.map(region => [
+            region.region, [region.name, region.missions],
+          ]))]),
+        } : {}),
         ...(!rows.length ? { empty: 'No air missions at this date', emptyKind: 'empty' as const } : {}),
         warnings: reply.warnings,
       };
@@ -67,7 +76,7 @@ export const airMissionsProjection: TableProjection<Record<string, never>> = reg
   }),
 );
 
-export const airMissionsDeclaration: TableWidgetDeclaration<Record<string, never>> = {
+export const airMissionsDeclaration: TableWidgetDeclaration<AirMissionOptions> = {
   family: 'table',
   kind: 'air-missions',
   label: 'Air missions by region',
@@ -101,6 +110,6 @@ export const airMissionsDeclaration: TableWidgetDeclaration<Record<string, never
   projection: airMissionsProjection,
   columns: SETTINGS_COLUMNS.map((column, at) => ({ ...column, priority: column.key === 'region' ? 0 : column.key === 'wings' ? 1 : at + 1 })),
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
-  projectionOptions: () => NO_OPTIONS,
+  projectionOptions: ctx => ({ country: ctx.countryTag, playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS) }),
   jumpToDate: true,
 };

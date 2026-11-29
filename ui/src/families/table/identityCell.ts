@@ -191,6 +191,7 @@ export function identityCell(readView: BoundedReadView, kind: EntityKind, key: s
 
 export interface CountryIdentitySnapshot {
   readonly tag: string;
+  readonly holderKey: string | undefined;
   readonly nameKind: Value['kind'];
   readonly nameText: string;
   readonly color: string | undefined;
@@ -228,7 +229,7 @@ export function captureCountryIdentity(
     artStatus = 'failed';
     artDetail = choice.reason;
   }
-  return { tag, nameKind: nameVal.kind, nameText, color, artKey, artStatus, artDetail };
+  return { tag, holderKey: who.countryHolderKey, nameKind: nameVal.kind, nameText, color, artKey, artStatus, artDetail };
 }
 
 export function matchesCountryIdentity(
@@ -238,6 +239,7 @@ export function matchesCountryIdentity(
   flag: ArtFlagSize = 'panel',
 ): boolean {
   const who = readView.who('country', snapshot.tag, atHour);
+  if (who.countryHolderKey !== snapshot.holderKey) return false;
   const choice = who.flagChoice;
   let artKey: string | undefined;
   let artStatus: ArtResult['status'];

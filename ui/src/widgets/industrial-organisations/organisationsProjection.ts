@@ -5,9 +5,9 @@ import { object } from '../../dashboard/validation.ts';
 import type { TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import { urlArtHandle } from '../../families/art/provider.ts';
 import { artKindCell } from '../../families/table/identityCell.ts';
-import type { TableColumnSpec, TableModel, TableProjection, TableRow, TooltipExtraRow } from '../../families/table/model.ts';
+import { behindBarPlayback, type TableColumnSpec, type TableModel, type TableProjection, type TableRow, type TooltipExtraRow } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { behindBarsEnabled, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, notApplicable, notRecorded, valueFromLive, zeroValue, type Value } from '../../families/value.ts';
 import { formatScalar } from '../../families/valueFormat.ts';
 import type { IndustrialOrganisationsReply, OrganisationNow } from '../../generated/dashboard';
@@ -15,7 +15,10 @@ import { COLUMNS, TABLE_BASE } from './definition.ts';
 
 export interface OrganisationsProjectionOptions {
   readonly canOpen: boolean;
+  readonly playBars?: boolean;
 }
+
+const BAR_COLUMNS = ['size', 'funds', 'traits'];
 
 export interface OrganisationMeta {
   readonly organisation: string;
@@ -74,6 +77,7 @@ function funds(value: Value): Value {
 export const organisationsProjection: TableProjection<OrganisationsProjectionOptions> = registerFamilyProjection({
   kind: 'industrial-organisations',
   family: 'table',
+  playback: options => options.playBars === true,
   project(readView, options): TableModel {
     const hour = readView.hour;
     const refused = readView.refused('main');
@@ -119,6 +123,11 @@ export const organisationsProjection: TableProjection<OrganisationsProjectionOpt
       rows,
       hour,
       nextChangeAt: nextDay,
+      ...(options.playBars ? {
+        fillPlayback: behindBarPlayback(BAR_COLUMNS, [Object.fromEntries(reply.organisations.map(row => [
+          row.id, [row.token, row.name, row.icon],
+        ]))]),
+      } : {}),
       rowTimeBoundaries: false,
       ...(rows.length === 0 ? { empty: 'No industrial organisations', emptyKind: 'empty' as const } : {}),
       warnings: reply.warnings,
@@ -160,5 +169,5 @@ export const organisationsDeclaration: TableWidgetDeclaration<OrganisationsProje
   projection: organisationsProjection,
   columns: ORGANISATION_COLUMNS,
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
-  projectionOptions: () => ({ canOpen: gameWindow('industrialOrganisation') !== null }),
+  projectionOptions: ctx => ({ canOpen: gameWindow('industrialOrganisation') !== null, playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS) }),
 };

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createBoundedReadView } from '../../families/boundedView.ts';
+import { datedIdentity } from '../../families/identity/dated.fixture.ts';
 import type { ArtHandle } from '../../families/plan.ts';
 import { formatValueState } from '../../families/valueFormat.ts';
 import type { BreakdownAmount, BreakdownPart, PowerSpendingBreakdownReply } from '../../generated/dashboard';
-import { commandSpendingProjection } from './powerSpendingProjection.ts';
+import { commandSpendingProjection, politicalSpendingProjection } from './powerSpendingProjection.ts';
 
 const exact = (numerator: string, denominator = '1'): BreakdownAmount => ({ numerator, denominator });
 
@@ -14,6 +15,28 @@ const part = (key: string, amount: BreakdownAmount | null, extra: Partial<Breakd
 });
 
 const icon = (key: string) => ({ key, frame: 0, text: true });
+
+test('spending playback matches full part paths within the same dated country holder', () => {
+  const identity = datedIdentity({ GER: [
+    { from: 100, name: 'Germany', holderKey: 'old holder' }, { from: 102, name: 'Germany', holderKey: 'new holder' },
+    { from: 103, name: 'Germany' },
+  ] });
+  for (const [projection, currency] of [[politicalSpendingProjection, 'Political'], [commandSpendingProjection, 'Command']] as const) {
+    const proof = (hour: number) => projection.project(createBoundedReadView({
+      hour, identity,
+      panels: new Map([['main', {
+        from: 0, hour, through: hour,
+        breakdown: { total: { amount: exact('10'), state: 'known', reason: null }, parts: [part('laws', exact('10'))], unrecordedHours: 0 },
+        gained: null, lostAtCap: null, gainedReason: null, lostAtCapReason: null, warnings: [],
+      } satisfies PowerSpendingBreakdownReply]]),
+    }), { country: 'GER', currency, playBars: true }).fillPlayback?.structure;
+    assert.ok(proof(100));
+    assert.deepEqual(proof(100), proof(101));
+    assert.ok(proof(102));
+    assert.notDeepEqual(proof(101), proof(102));
+    assert.equal(proof(103) ?? null, null);
+  }
+});
 
 test('spending rows are the product\'s categories and items, dated by their latest payment, with the title figures the rows do not show', () => {
   const reply: PowerSpendingBreakdownReply = {

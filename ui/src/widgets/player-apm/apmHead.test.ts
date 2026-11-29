@@ -10,6 +10,7 @@ import { parseFollowed } from '../../test-support/followMessage.ts';
 import { message } from '../../dashboard/follow/messages.fixture.ts';
 import type { Spec } from '../../dashboard/follow/messages.fixture.ts';
 import { createBoundedReadView } from '../../families/boundedView.ts';
+import { datedIdentity } from '../../families/identity/dated.fixture.ts';
 import { deriveTableTooltip, resolveCellAtHour, resolveTableRows } from '../../families/table/model.ts';
 import { tableSettingsOf } from '../../families/table/settings.ts';
 import type { ApmReply } from '../../generated/dashboard';
@@ -67,6 +68,23 @@ function headAnswer(rows: readonly {
   pad();
   return parseAnswer(new Uint8Array(bytes));
 }
+
+test('country eAPM bar identity follows the dated observation holder and holds unresolved observations', () => {
+  const identity = datedIdentity({ GER: [
+    { from: 40, name: 'Germany', holderKey: 'old holder' },
+    { from: 50, name: 'Germany', holderKey: 'new holder' },
+    { from: 60, name: 'Germany' },
+  ] });
+  const proof = (at: number) => apmTableProjection.project(createBoundedReadView({
+    hour: 100, identity, answers: new Map([['main', headAnswer([{
+      key: 1n, id: 'GER', values: [bits(2), bits(2), 50n, 3n, bits(25), 1n, 0n, 'GER', BigInt(at), 'Germany', null, '50', '25', '1'],
+    }])]]),
+  }), { players: false, showPaused: true, rankMarkers: false, playBars: true }).fillPlayback?.structure;
+  assert.ok(proof(49));
+  assert.ok(proof(50));
+  assert.notDeepEqual(proof(49), proof(50));
+  assert.equal(proof(60) ?? null, null);
+});
 
 test('a followed eAPM reads back as the request path\'s series: rates, counts, arbitrary UTF-8 tags, dated names, and missing values with reasons', () => {
   const followed = headAnswer([

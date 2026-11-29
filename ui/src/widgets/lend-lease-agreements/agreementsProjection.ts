@@ -7,9 +7,9 @@ import type { TableWidgetDeclaration } from '../../families/table/declaration.ts
 import { urlArtHandle } from '../../families/art/provider.ts';
 import { unavailableArt } from '../../families/art/types.ts';
 import { artNameCell, identityFlags, LOADING_NAME, newIdentityBoundary, resolveName } from '../../families/table/identityCell.ts';
-import type { TableCell, TableColumnSpec, TableModel, TableProjection, TableRow, TooltipExtraRow } from '../../families/table/model.ts';
+import { behindBarPlayback, type TableCell, type TableColumnSpec, type TableModel, type TableProjection, type TableRow, type TooltipExtraRow } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { behindBarsEnabled, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, notApplicable, notRecorded, partialValue, pendingValue, valueFromLive, zeroValue, type Value } from '../../families/value.ts';
 import type { LeaseTerms, MarketItem, MarketLendLeaseReply } from '../../generated/dashboard';
 import { COLUMNS, TABLE_BASE } from './definition.ts';
@@ -18,7 +18,10 @@ export type Direction = 'sent' | 'received';
 
 export interface AgreementsProjectionOptions {
   readonly direction: Direction;
+  readonly playBars?: boolean;
 }
+
+const BAR_COLUMNS = ['monthly', 'delivered'];
 
 const PRIORITY: Readonly<Record<string, number>> = { equipment: 0, delivered: 1, country: 2, monthly: 3, last: 4, since: 5 };
 export const AGREEMENT_COLUMNS: readonly TableColumnSpec[] = COLUMNS.map(column => ({
@@ -221,6 +224,7 @@ function agreementRows(
 export const agreementsProjection: TableProjection<AgreementsProjectionOptions> = registerFamilyProjection({
   kind: 'lend-lease-agreements',
   family: 'table',
+  playback: options => options.playBars === true,
   project(readView, options): TableModel {
     const hour = readView.hour;
     const refused = readView.refused('main');
@@ -245,6 +249,12 @@ export const agreementsProjection: TableProjection<AgreementsProjectionOptions> 
       rows,
       hour,
       nextChangeAt: boundary.next,
+      ...(options.playBars && reply.agreementsMissing === null && !reply.unattributed
+        && reply.agreements.every(terms => terms.giver !== null && terms.receiver !== null) ? {
+        fillPlayback: behindBarPlayback(BAR_COLUMNS, [reply.branchId, Object.fromEntries(reply.agreements.map(terms => [
+          terms.key, [terms.id, terms.giver, terms.receiver, terms.activeSince, terms.revision],
+        ]))]),
+      } : {}),
       rowTimeBoundaries: false,
       ...(rows.length === 0 ? emptyAgreements(reply, options.direction) : {}),
       warnings,
@@ -291,5 +301,5 @@ export const agreementsDeclaration: TableWidgetDeclaration<AgreementsProjectionO
   projection: agreementsProjection,
   columns: AGREEMENT_COLUMNS,
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
-  projectionOptions: ctx => ({ direction: ctx.options.direction === 'received' ? 'received' : 'sent' }),
+  projectionOptions: ctx => ({ direction: ctx.options.direction === 'received' ? 'received' : 'sent', playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS) }),
 };

@@ -1,6 +1,9 @@
 import { readableColour } from '../../charts/palette.ts';
 import { rgbaColor } from '../../shell/appearance/color.ts';
 import {
+  behindBarWidth,
+  BEHIND_BAR_HEIGHT,
+  BEHIND_BAR_OFFSET,
   drawActionButton,
   drawArtSlot,
   drawBarBehindFigure,
@@ -195,11 +198,11 @@ export function artGeometry(shape: TableCell['artShape'], density: TableDensity,
   return { width: s, height: s };
 }
 
-function shouldDrawBehindBar(column: FamilyColumnLayout, rc: CellRenderContext): boolean {
-  if (rc.barsMode === 'off') return false;
+export function drawsBehindBar(column: FamilyColumnLayout, barsMode: TableBarsMode, sortedColumn: string): boolean {
+  if (barsMode === 'off') return false;
   if (column.barEligible === false) return false;
   if (column.barEligible === true || column.display === 'faint') {
-    if (rc.barsMode === 'sorted') return column.key === rc.sortedColumn;
+    if (barsMode === 'sorted') return column.key === sortedColumn;
     return true;
   }
   return false;
@@ -246,6 +249,49 @@ export function trackEndpoint(
   const { trackW, numSlot } = trackReadout(theme, measure, text, cell.unitSuffix, available);
   const offset = figureStarts(column, { hideHeader }) ? left : left + available - numSlot - 10 - trackW;
   return offset < 0 || offset + trackW > column.width ? null : { trackW, offset, fill: trackBarFillWidth(trackW, fraction) };
+}
+
+export function behindEndpoint(
+  column: FamilyColumnLayout,
+  cell: TableCell,
+  model: CellPaintModel,
+  text: string,
+  fraction: number,
+  theme: TableTheme,
+  measure: CellRenderContext['measure'],
+  hideHeader: boolean,
+  rowHeight: number,
+  density: TableDensity,
+) {
+  if (cell.unitArt || cell.splitBar || cell.flags?.length || cell.artShape || cell.iconSlot
+    || cell.quantities?.length || column.inlineFlags?.length || BEHIND_BAR_HEIGHT[density] > rowHeight) return null;
+  const figureStart = CELL_INSET + (column.leadInset ?? 0);
+  const figureEnd = column.width - CELL_INSET - (column.trailInset ?? 0);
+  const available = figureEnd - figureStart;
+  const outOf = column.cellKind === 'outOf';
+  const secondary = outOf && cell.secondaryValue ? formatValueState(cell.secondaryValue, model.format) : null;
+  if (outOf && secondary?.kind !== 'known' && secondary?.kind !== 'zero') return null;
+  const suffix = secondary?.kind === 'known' || secondary?.kind === 'zero' ? ` / ${secondary.text}` : cell.unitSuffix ? ` ${cell.unitSuffix}` : '';
+  const measuredSuffix = suffix ? measure(suffix, fontOf(theme, outOf ? 12 : 11.5, 400)) : 0;
+  const suffixWidth = outOf || measuredSuffix + 12 <= available ? measuredSuffix : 0;
+  const figureWidth = measure(text, fontOf(theme, outOf ? 13.5 : 13, 500)) + suffixWidth;
+  if (figureWidth > available) return null;
+  const starts = !outOf && figureStarts(column, { hideHeader });
+  const right = figureEnd + BEHIND_BAR_OFFSET;
+  const fill = model.value.kind === 'zero' ? 0 : behindBarWidth(fraction);
+  if (right > column.width || right - fill < 0) return null;
+  return {
+    right, fill,
+    figureLeft: starts ? figureStart : figureEnd - figureWidth,
+    figureRight: starts ? figureStart + figureWidth : figureEnd,
+    color: model.countryColor,
+  };
+}
+
+function playbackWidth(rc: CellRenderContext, column: string, row: string): number | undefined {
+  const playback = rc.playbackFills;
+  const ends = playback?.columns.get(column)?.get(row);
+  return playback && ends ? ends[0] + (ends[1] - ends[0]) * playback.fraction : undefined;
 }
 
 function drawInlineRuns(
@@ -748,9 +794,7 @@ export function drawApprovedCell(rc: CellRenderContext, args: CellDrawArgs): voi
     const starts = figureStarts(column, rc);
     if (tracked) {
       const trackX = starts ? left : right - numSlot - 10 - trackW;
-      const playback = rc.playbackFills;
-      const ends = playback?.columns.get(column.key)?.get(item.key);
-      const width = playback && ends ? ends[0] + (ends[1] - ends[0]) * playback.fraction : undefined;
+      const width = playbackWidth(rc, column.key, item.key);
       drawTrackBar(ctx, trackX, middle, trackW, 6, fraction, paintModel.bar.alert ? tokens.shortFill : trackFillOf(column, theme), theme, width);
     }
     if (starts) {
@@ -889,12 +933,15 @@ export function drawApprovedCell(rc: CellRenderContext, args: CellDrawArgs): voi
     return;
   }
 
-  if (kind === 'outOf') {
-    const isSorted = column.key === rc.sortedColumn;
-    if (shouldDrawBehindBar(column, rc) && fraction !== null && fraction > 0 && formatted.kind !== 'zero') {
-      const barFill = paintModel.countryColor ?? tokens.barNeutral;
-      drawBarBehindFigure(ctx, right, middle, fraction, barFill, { density, sorted: isSorted, theme });
+  if ((kind === 'outOf' || column.numeric) && drawsBehindBar(column, rc.barsMode, rc.sortedColumn)) {
+    const width = playbackWidth(rc, column.key, item.key);
+    if (width !== undefined || (formatted.kind !== 'zero' && fraction !== null && fraction > 0)) {
+      const fill = paintModel.countryColor ?? tokens.barNeutral;
+      drawBarBehindFigure(ctx, right, middle, fraction ?? 0, fill, { density, sorted: column.key === rc.sortedColumn, theme, width });
     }
+  }
+
+  if (kind === 'outOf') {
     const maxVal = cell?.secondaryValue;
     const maxFormatted = maxVal ? formatValueState(maxVal, paintModel.format) : null;
     const maxText = maxFormatted && (maxFormatted.kind === 'known' || maxFormatted.kind === 'zero' || maxFormatted.kind === 'partial') ? maxFormatted.text : '—';
@@ -903,12 +950,7 @@ export function drawApprovedCell(rc: CellRenderContext, args: CellDrawArgs): voi
   }
 
   if (column.numeric) {
-    const isSorted = column.key === rc.sortedColumn;
     const isZero = formatted.kind === 'zero';
-    if (!isZero && shouldDrawBehindBar(column, rc) && fraction !== null && fraction > 0) {
-      const barFill = paintModel.countryColor ?? tokens.barNeutral;
-      drawBarBehindFigure(ctx, right, middle, fraction, barFill, { density, sorted: isSorted, theme });
-    }
     const font = fontOf(theme, 13, 500);
     const hasSplit = Boolean(cell?.splitBar && cell.splitBar.length > 0) && !(column.narrowed && column.narrow === 'total');
     const textMid = hasSplit ? middle - 3 : middle;

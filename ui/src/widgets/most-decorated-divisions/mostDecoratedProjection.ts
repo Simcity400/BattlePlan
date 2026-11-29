@@ -3,10 +3,10 @@ import { unavailableArt, type ArtResult } from '../../families/art/types.ts';
 import { nextChangeAfter } from '../../families/holders.ts';
 import type { DeclaredCountryFilter, TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import { resolveIdentity } from '../../families/table/identityCell.ts';
-import { declareTableProjection, type DeclarativeColumnSpec, type TableCellIconItem, type TableProjection, type TooltipExtraRow } from '../../families/table/model.ts';
+import { behindBarPlayback, declareTableProjection, type DeclarativeColumnSpec, type TableCellIconItem, type TableProjection, type TooltipExtraRow } from '../../families/table/model.ts';
 import type { BoundedReadView, FamilyViewportRequest } from '../../families/plan.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { CELL_INSET, ROW_HEIGHT, TABLE_SETTINGS_KEY, tableSettingsOf, type TableSettings } from '../../families/table/settings.ts';
+import { behindBarsEnabled, CELL_INSET, ROW_HEIGHT, TABLE_SETTINGS_KEY, tableSettingsOf, type TableSettings } from '../../families/table/settings.ts';
 import { ICON_STRIP_GAP, MEDAL_ICON_SIZE } from '../../draw/kit.ts';
 import { knownValue, textValue, notRecorded, zeroValue, type Value } from '../../families/value.ts';
 import type { CareerMedal, CareerRow, CareerTemplate, CountryHours, DecoratedDivisionsReply, DecoratedRank } from '../../generated/dashboard';
@@ -15,7 +15,10 @@ import { COLUMNS, ENEMY_KILLED_NOTE, TABLE_BASE } from './definition.ts';
 export interface DecoratedOptions {
   readonly filter: DeclaredCountryFilter;
   readonly descending: boolean;
+  readonly playBars?: boolean;
 }
+
+const BAR_COLUMNS = ['casualtiesTaken', 'enemyKilled'];
 
 
 interface DecoratedRow {
@@ -129,6 +132,7 @@ export const mostDecoratedProjection: TableProjection<DecoratedOptions> = regist
   declareTableProjection<DecoratedDivisionsReply, DecoratedRow, DecoratedOptions>({
     kind: 'most-decorated-divisions',
     validate: validateDecoratedDivisions,
+    playback: options => options.playBars === true,
     nextChange: (readView, options) => nextChangeAfter(options.filter.bounds, readView.hour),
     columns: DECORATED_COLUMNS,
     rows: (reply, _live, hour, options, readView) => {
@@ -145,7 +149,15 @@ export const mostDecoratedProjection: TableProjection<DecoratedOptions> = regist
         if (!kind) kinds.set(row.template, kind = productIconArt(readView, template?.icon, 'The product drew no counter for this template'));
         return { row, position, template, kind, ...countryOf(row.tag, readView), strip: medalStrip(row, reply, medalPictures) };
       });
-      return { rows, ...(!rows.length ? { empty: 'No divisions at this date', emptyKind: 'empty' as const } : {}), warnings };
+      return {
+        rows,
+        ...(options.playBars && reply.partial === null && rows.every(({ row }) => row.tag !== null) ? {
+          fillPlayback: behindBarPlayback(BAR_COLUMNS, [Object.fromEntries(rows.map(({ row, country, template }) => [
+            row.division, [row.tag, row.template, country, template?.icon],
+          ]))], nextChangeAfter(options.filter.bounds, hour)),
+        } : {}),
+        ...(!rows.length ? { empty: 'No divisions at this date', emptyKind: 'empty' as const } : {}), warnings,
+      };
     },
     rowKey: item => item.row.division,
     rowName: item => item.row.name ?? 'Division name unavailable',
@@ -153,7 +165,7 @@ export const mostDecoratedProjection: TableProjection<DecoratedOptions> = regist
   }),
 );
 
-const optionsCache = new WeakMap<DeclaredCountryFilter, Map<boolean, DecoratedOptions>>();
+const optionsCache = new WeakMap<DeclaredCountryFilter, Map<string, DecoratedOptions>>();
 export const mostDecoratedDeclaration: TableWidgetDeclaration<DecoratedOptions> = {
   family: 'table',
   kind: 'most-decorated-divisions',
@@ -194,10 +206,12 @@ export const mostDecoratedDeclaration: TableWidgetDeclaration<DecoratedOptions> 
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
   projectionOptions: ctx => {
     const descending = ctx.settings.sort.direction === 'descending';
+    const playBars = behindBarsEnabled(ctx.settings, BAR_COLUMNS.filter(key => ctx.settings.columns[key]?.as === 'faint'));
+    const key = `${descending}:${playBars}`;
     let byDirection = optionsCache.get(ctx.countries.filter);
     if (!byDirection) optionsCache.set(ctx.countries.filter, byDirection = new Map());
-    let held = byDirection.get(descending);
-    if (!held) byDirection.set(descending, held = { filter: ctx.countries.filter, descending });
+    let held = byDirection.get(key);
+    if (!held) byDirection.set(key, held = { filter: ctx.countries.filter, descending, playBars });
     return held;
   },
   jumpToDate: true,

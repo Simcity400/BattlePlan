@@ -1,6 +1,7 @@
 import { countryFromKey } from '../../dashboard/countryKey.ts';
 import type { TableWidgetDeclaration } from '../../families/table/declaration.ts';
-import { declareTableProjection, type DeclarativeColumnSpec, type TableProjection, type TooltipExtraRow } from '../../families/table/model.ts';
+import { behindBarPlayback, declareTableProjection, type DeclarativeColumnSpec, type TableProjection, type TooltipExtraRow } from '../../families/table/model.ts';
+import { behindBarsEnabled } from '../../families/table/settings.ts';
 import type { BoundedReadView, FamilyPlanContext, SourcePlan } from '../../families/plan.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
 import { isAbsentValue, knownValue, notRecorded, partialValue, textValue, zeroValue, type Value } from '../../families/value.ts';
@@ -11,7 +12,9 @@ import type { ArtResult } from '../../families/art/types.ts';
 import { TEMPLATE_BASE, TEMPLATE_COLUMNS, TEMPLATE_TABLE_KEY, TYPE_BASE, TYPE_COLUMNS, TYPE_TABLE_KEY } from './definition.ts';
 import { validateDivisionEquipment } from './divisionEquipmentData.ts';
 
-const NO_OPTIONS: Record<string, never> = {};
+interface EquipmentOptions { readonly playBars?: boolean }
+const TYPE_BARS = ['held', 'needed', 'short'];
+const TEMPLATE_BARS = ['divisions', 'short'];
 const FIXED = 100_000n;
 const PERCENT = 'progress' as const;
 
@@ -99,7 +102,7 @@ function typeName(row: EquipmentType): Value<string> {
   return row.unclassified ? knownValue('Unclassified equipment') : textValue(row.name, row.nameMissing ?? 'Equipment name unavailable');
 }
 
-const TYPE_SPEC: readonly DeclarativeColumnSpec<TypeRow, Record<string, never>>[] = [
+const TYPE_SPEC: readonly DeclarativeColumnSpec<TypeRow, EquipmentOptions>[] = [
   { ...PICTURE!, priority: 6, sortable: false, cellKind: 'kind', iconSlot: true, art: row => row.picture,
     extra: row => ({ artShape: 'equipment', ...(row.name ? { artName: row.name } : {}) }),
     value: typeName },
@@ -134,16 +137,26 @@ function typeTooltip(row: EquipmentType): TooltipExtraRow[] {
   return rows;
 }
 
-export const equipmentTypeProjection: TableProjection<Record<string, never>> = registerFamilyProjection(declareTableProjection<DivisionEquipmentReply, TypeRow, Record<string, never>>({
+export const equipmentTypeProjection: TableProjection<EquipmentOptions> = registerFamilyProjection(declareTableProjection<DivisionEquipmentReply, TypeRow, EquipmentOptions>({
     kind: 'division-equipment',
     validate: validateDivisionEquipment,
+    playback: options => options.playBars === true,
     columns: TYPE_SPEC,
-    rows: (reply, _live, _hour, _options, readView) => {
+    rows: (reply, _live, _hour, options, readView) => {
       const blocked = bodyState(reply);
       if (blocked) return { rows: [], ...blocked, warnings: reply.warnings };
       const pictures = typePictures(readView.panel<StockpileArtworkReply>('pictures'));
       const rows = reply.types.map(type => ({ ...type, picture: typePicture(type, pictures, readView), coverage: uncompared(type.unknownDivisions) }));
-      return { rows, titleSummary: summary(reply), titleSummaryPartial: uncompared(reply.unknownDivisions), warnings: reply.warnings };
+      const holder = options.playBars ? readView.who('country', reply.tag).countryHolderKey : undefined;
+      return {
+        rows,
+        ...(holder !== undefined ? {
+          fillPlayback: behindBarPlayback(reply.unknownDivisions === 0 ? TYPE_BARS : ['held'], [holder, reply.countFor, Object.fromEntries(reply.types.map(type => [
+            type.key, [type.archetype, type.name, type.unclassified],
+          ]))]),
+        } : {}),
+        titleSummary: summary(reply), titleSummaryPartial: uncompared(reply.unknownDivisions), warnings: reply.warnings,
+      };
     },
     rowKey: row => row.key,
     rowName: row => row.name ?? 'Equipment name unavailable',
@@ -159,7 +172,7 @@ function templateIcon(template: EquipmentTemplate, readView: BoundedReadView): P
 
 const [KIND, TEMPLATE, DIVISIONS, MANPOWER, STRENGTH, FILL, TYPES_SHORT] = TEMPLATE_COLUMNS;
 
-const TEMPLATE_SPEC: readonly DeclarativeColumnSpec<TemplateRow, Record<string, never>>[] = [
+const TEMPLATE_SPEC: readonly DeclarativeColumnSpec<TemplateRow, EquipmentOptions>[] = [
   { ...KIND!, priority: 6, sortable: false, cellKind: 'kind', iconSlot: true, art: row => row.icon,
     extra: () => ({ artShape: 'counter' }), value: row => textValue(row.template.name, row.template.nameMissing ?? 'Template name unavailable') },
   { ...TEMPLATE!, priority: 0, text: true, cellKind: 'item', hideable: false, widest: ['Infantry Division 1941'],
@@ -179,15 +192,22 @@ const TEMPLATE_SPEC: readonly DeclarativeColumnSpec<TemplateRow, Record<string, 
     sortValue: row => ranked(count(row.template.typesShort, 'Types short not recorded'), row.coverage) },
 ];
 
-export const equipmentTemplateProjection: TableProjection<Record<string, never>> = registerFamilyProjection(declareTableProjection<DivisionEquipmentReply, TemplateRow, Record<string, never>>({
+export const equipmentTemplateProjection: TableProjection<EquipmentOptions> = registerFamilyProjection(declareTableProjection<DivisionEquipmentReply, TemplateRow, EquipmentOptions>({
     kind: 'division-equipment',
     validate: validateDivisionEquipment,
+    playback: options => options.playBars === true,
     columns: TEMPLATE_SPEC,
-    rows: (reply, _live, _hour, _options, readView) => {
+    rows: (reply, _live, _hour, options, readView) => {
       const blocked = bodyState(reply);
       if (blocked) return { rows: [], ...blocked, warnings: reply.warnings };
+      const holder = options.playBars ? readView.who('country', reply.tag).countryHolderKey : undefined;
       return {
         rows: reply.templates.map(template => ({ template, ...templateIcon(template, readView), coverage: uncompared(template.unknownDivisions) })),
+        ...(holder !== undefined ? {
+          fillPlayback: behindBarPlayback(reply.unknownDivisions === 0 ? TEMPLATE_BARS : ['divisions'], [holder, reply.countFor, Object.fromEntries(reply.templates.map(template => [
+            template.template, [template.name, template.icon],
+          ]))]),
+        } : {}),
         titleSummary: summary(reply),
         titleSummaryPartial: uncompared(reply.unknownDivisions),
         warnings: reply.warnings,
@@ -241,7 +261,7 @@ function sources(ctx: FamilyPlanContext, view: DivisionEquipmentView): SourcePla
   };
 }
 
-export const equipmentTypeDeclaration: TableWidgetDeclaration<Record<string, never>> = {
+export const equipmentTypeDeclaration: TableWidgetDeclaration<EquipmentOptions> = {
   family: 'table',
   kind: 'division-equipment',
   label: 'Division equipment by equipment',
@@ -253,15 +273,16 @@ export const equipmentTypeDeclaration: TableWidgetDeclaration<Record<string, nev
   projection: equipmentTypeProjection,
   columns: TYPE_SPEC,
   settings: { kind: 'table', key: TYPE_TABLE_KEY, base: TYPE_BASE },
-  projectionOptions: () => NO_OPTIONS,
+  projectionOptions: ctx => ({ playBars: behindBarsEnabled(ctx.settings, TYPE_BARS) }),
   jumpToDate: true,
 };
 
-export const equipmentTemplateDeclaration: TableWidgetDeclaration<Record<string, never>> = {
+export const equipmentTemplateDeclaration: TableWidgetDeclaration<EquipmentOptions> = {
   ...equipmentTypeDeclaration,
   label: 'Division equipment by template',
   sources: ctx => sources(ctx, 'templates'),
   projection: equipmentTemplateProjection,
   columns: TEMPLATE_SPEC,
   settings: { kind: 'table', key: TEMPLATE_TABLE_KEY, base: TEMPLATE_BASE },
+  projectionOptions: ctx => ({ playBars: behindBarsEnabled(ctx.settings, TEMPLATE_BARS) }),
 };

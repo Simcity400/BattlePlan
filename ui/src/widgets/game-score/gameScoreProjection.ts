@@ -12,6 +12,7 @@ import {
 } from '../../families/table/declaration.ts';
 import { inHourRanges, nextFactionsChange } from '../../families/holders.ts';
 import {
+  behindBarPlayback,
   declareTableProjection,
   type DeclarativeColumnSpec,
   type TableColumnSpec,
@@ -20,7 +21,7 @@ import {
   type TooltipExtraRow,
 } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { OFFERED, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { behindBarsEnabled, OFFERED, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, notRecorded, valueFromLive, type Value } from '../../families/value.ts';
 import type { GameScoreRow } from '../../generated/dashboard';
 import { TABLE_BASE } from './definition.ts';
@@ -41,6 +42,7 @@ export interface GameScoreProjectionOptions {
   readonly factionUnobserved?: HourRanges;
   readonly factionIncomplete?: HourRanges;
   readonly rankMarkers: boolean;
+  readonly playBars?: boolean;
 }
 
 interface ResolvedFaction extends TableGroupSpec {
@@ -142,6 +144,7 @@ export const gameScoreProjection: TableProjection<GameScoreProjectionOptions> = 
   declareTableProjection<GameScoreReply, GameScoreRow, GameScoreProjectionOptions>({
     kind: 'game-score',
     validate: validateGameScore,
+    playback: options => options.playBars === true,
     nextChange: (readView, options) => nextGameScoreChange(readView.hour, options),
     incrementalLive: () => true,
     rank: true,
@@ -188,7 +191,15 @@ export const gameScoreProjection: TableProjection<GameScoreProjectionOptions> = 
       if (!filtered.length) {
         return { rows: [], empty: 'No country’s scores recorded at this time.', emptyKind: 'unavailable', warnings: reply.warnings };
       }
-      return { rows: filtered, warnings: reply.warnings };
+      return {
+        rows: filtered,
+        ...(options.playBars && filtered.every(row => Number.isSafeInteger(row.countryId))
+          && (options.top == null || filtered.length === reply.top?.tags.length)
+          && (!options.factions || filtered.every(row => !factionAt(options.factionRuns, row.tag, hour, options.factionUnobserved, options.factionIncomplete).missingReason)) ? {
+          fillPlayback: behindBarPlayback(SCORE_PARTS, [Object.fromEntries(filtered.map(row => [row.tag, row.countryId]))], nextGameScoreChange(hour, options)),
+        } : {}),
+        warnings: reply.warnings,
+      };
     },
     rowKey: row => row.tag,
     rowName: (row, hour, _options, who) => who(row.tag, hour).name,
@@ -263,6 +274,7 @@ export const gameScoreDeclaration: TableWidgetDeclaration<GameScoreProjectionOpt
     factionUnobserved: ctx.countries.factionUnobserved,
     factionIncomplete: ctx.countries.factionIncomplete,
     rankMarkers: ctx.options.rankMarkers === true,
+    playBars: behindBarsEnabled(ctx.settings, SCORE_PARTS),
   }),
   jumpToDate: true,
   keyByBranch: true,
