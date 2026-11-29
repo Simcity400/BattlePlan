@@ -1155,6 +1155,17 @@ fn naming_reads_the_country_tables_with_only_the_columns_it_names_by() {
     assert!(whole[0] > 2, "the fixture's countries hold more columns than naming reads: {whole:?}");
     let organisation = PowerItemRow { ordinal: 1, object_kind: PowerObjectKind::Organisation, object_reference: Some(1), ..decision };
     assert_eq!(columns(organisation), whole, "an organisation's name reads whole country rows");
+
+    let leader_trait = PowerItemRow { ordinal: 2, cause: PowerCause::LeaderTrait, holder: SLOT, first_read: 120, ..Default::default() };
+    let asked = [naming::Asked { run: 1, row: &leader_trait }];
+    let cancelled = AtomicBool::new(false);
+    let full = naming::name(&query, &asked, &context, &cancelled).unwrap();
+    let scoped = naming::context(&source, &LoadContext { content: None }).unwrap().for_command_breakdown();
+    let (names, counts) = replay_recording::cells::count_reads(|| naming::name(&query, &asked, &scoped, &cancelled).unwrap());
+    assert_eq!(full, names);
+    assert_eq!(counts[&TableId::Countries].columns, 2);
+    assert!(!counts.contains_key(&TableId::CountryLinks));
+    assert!(!counts.contains_key(&TableId::CountryAppearance));
 }
 
 #[test]
