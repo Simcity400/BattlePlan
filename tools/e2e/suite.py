@@ -840,6 +840,7 @@ def run(args):
                                               *(["--costs", args.costs] if args.costs else []),
                                               *(["--heaviest", args.heaviest] if args.heaviest is not None else []),
                                               *(["--record-replies", session["recordedReplies"]] if args.record_replies else []),
+                                              *(["--app-revision", args.app_revision] if args.app_revision else []),
                                               seconds=3 * 3600)
             finally:
                 try:
@@ -1465,6 +1466,7 @@ def parse(argv):
     app.add_argument("--shell", help="folder fetched by `suite.py shell` (requires --ui)")
     run_command.add_argument("--ui", help="the production bundle the shell serves (`vite build` output, ui/dist); builds nothing")
     run_command.add_argument("--record-replies", help="file the sweep records every reply and followed message the page receives to (tools/e2e/replies.mjs)")
+    run_command.add_argument("--app-revision", help="the commit the app was built from, for recorded replies when its folder has no shell-build.json")
     run_command.add_argument("--fixture", default=os.environ.get("BATTLEPLAN_E2E_FIXTURE", os.environ.get("HOI4_E2E_FIXTURE")), required=not os.environ.get("BATTLEPLAN_E2E_FIXTURE", os.environ.get("HOI4_E2E_FIXTURE")))
     run_command.add_argument("--game-dir", default=os.environ.get("BATTLEPLAN_GAME_DIR", os.environ.get("HOI4_GAME_DIR")), required=not os.environ.get("BATTLEPLAN_GAME_DIR", os.environ.get("HOI4_GAME_DIR")))
     run_command.add_argument("--user-dir", default=os.environ.get("BATTLEPLAN_USER_DIR", os.environ.get("HOI4_USER_DIR")), help="the Paradox user folder, else found as the recorder finds it")

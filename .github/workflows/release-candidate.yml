@@ -107,6 +107,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:FEED) { $env:BATTLEPLAN_RELEASES = $env:FEED }
           $env:BATTLEPLAN_VERSION = $env:VERSION
+          $env:CARGO_TARGET_DIR = Join-Path $env:GITHUB_WORKSPACE 'target'
           $userHome = $env:USERPROFILE
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $userHome '.cargo' }
           $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $userHome '.rustup' }
