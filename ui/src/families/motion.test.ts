@@ -635,7 +635,10 @@ it('Occupied states uses the held column fit for both playback endpoints and ref
   reading(100, 9_000_000n, 2_000_000n, 500_000n);
   reading(101, 1_000_000n, 6_000_000n, 500_000n);
   reading(102, 1_000_000n, 5_000_000n, 9_000_000n);
-  const widths = () => (f.presented.flatMap(reply => reply.entries).findLast(entry => typeof entry.fields.widths === 'object')?.fields.widths as { widths: Record<string, number> }).widths;
+  const widths = () => {
+    const field = f.presented.flatMap(reply => reply.entries).reverse().find(entry => typeof entry.fields.widths === 'object')?.fields.widths;
+    return (field as { widths: Record<string, number> }).widths;
+  };
   const trackX = () => f.operations().find(op => op.op === 'roundRect' && op.args[3] === 6)?.args[0];
   await f.request(100);
   const initial = widths();
