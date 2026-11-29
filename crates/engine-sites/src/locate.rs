@@ -1,6 +1,7 @@
 use crate::fingerprint::{fingerprint, head};
 use crate::generated::{
-    CHECKS, DATA, EDGES, FUNCTIONS, KEYS, LAYOUT_ALTERNATIVES, MASKS, VTABLES, WITNESSES,
+    CHECKS, CODE_ALTERNATIVES, DATA, EDGES, FUNCTIONS, KEYS, LAYOUT_ALTERNATIVES, MASKS, VTABLES,
+    WITNESSES,
 };
 use crate::image::Image;
 use crate::{Verified, Withheld};
@@ -41,6 +42,20 @@ pub(crate) struct LayoutWitness {
     pub hash: u64,
     pub position_hash: u64,
     pub slot: Option<u16>,
+}
+
+pub(crate) struct CodeAlternative {
+    pub len: u32,
+    pub head: u64,
+    pub hash: u64,
+    pub sites: &'static [(u32, u32)],
+}
+
+#[derive(Clone, Copy)]
+struct CodeLocation {
+    rva: u32,
+    function: u32,
+    end: u32,
 }
 
 impl LayoutWitness {
@@ -255,6 +270,7 @@ pub struct Located {
     live_keys: RvaMap,
     all_keys_verified: bool,
     originals: Vec<([u8; ORIGINAL], u8)>,
+    alternate_code: HashMap<u32, Result<CodeLocation, Reason>>,
     layout: Result<(), Reason>,
     messages: Vec<Option<String>>,
     summary: Summary,
@@ -266,6 +282,14 @@ fn slice<'a>(table: &'a [u32], (start, count): (u32, u32)) -> &'a [u32] {
 
 impl Located {
     pub fn locate(image: &Image<'_>, layout_checked: bool) -> Self {
+        Self::locate_image(image, layout_checked, None)
+    }
+
+    pub fn locate_build(image: &Image<'_>, identity: &[u8; 32]) -> Self {
+        Self::locate_image(image, crate::layout_checked(identity), Some(*identity))
+    }
+
+    fn locate_image(image: &Image<'_>, layout_checked: bool, identity: Option<[u8; 32]>) -> Self {
         let started = Instant::now();
         image.begin();
         let pdata = pdata(image);
@@ -469,6 +493,28 @@ impl Located {
             }
         }
 
+        let mut alternate_code = HashMap::new();
+        if layout.is_ok()
+            && let Some((_, alternatives)) = CODE_ALTERNATIVES.iter().find(|(build, _)| Some(*build) == identity)
+        {
+            for alternative in *alternatives {
+                let mut matching = pdata.iter().copied().filter(|&(start, end)| {
+                    end - start == alternative.len
+                        && image.section_of(start) == Some(b".text")
+                        && image.bytes(start, alternative.len as usize).is_some_and(|bytes| {
+                            head(&bytes, &[]) == alternative.head && fingerprint(&bytes, &[]) == alternative.hash
+                        })
+                });
+                let location = match (matching.next(), matching.next()) {
+                    (Some(range), None) => Ok(range),
+                    (Some(_), Some(_)) => Err(Reason::Ambiguous),
+                    _ => Err(Reason::Changed),
+                };
+                alternate_code.extend(alternative.sites.iter().map(|&(key, offset)| {
+                    (key, location.map(|(function, end)| CodeLocation { rva: function + offset, function, end }))
+                }));
+            }
+        }
         let mut by_live: Vec<(u32, u32, u16)> = functions
             .iter()
             .enumerate()
@@ -479,6 +525,10 @@ impl Located {
             .iter()
             .map(|k| {
                 let Kind::Code(f) = k.kind else { return ([0; ORIGINAL], 0) };
+                if let Some(location) = alternate_code.get(&k.rva) {
+                    let Ok(location) = location else { return ([0; ORIGINAL], 0) };
+                    return read_original(image, location.rva, location.end);
+                }
                 let Ok(start) = functions[f as usize] else { return ([0; ORIGINAL], 0) };
                 let function = &FUNCTIONS[f as usize];
                 let offset = k.rva - function.reference;
@@ -486,14 +536,7 @@ impl Located {
                     .bytes(start + function.len, function.tail as usize)
                     .filter(|bytes| function.tail > 0 && fingerprint(bytes, slice(&MASKS, function.tail_masks)) == function.tail_hash)
                     .map_or(0, |_| function.tail);
-                let verified = (function.len + tail - offset).min(ORIGINAL as u32) as usize;
-                let mut original = [0; ORIGINAL];
-                if let Some(bytes) = image.bytes(start + offset, verified) {
-                    original[..verified].copy_from_slice(&bytes);
-                    (original, verified as u8)
-                } else {
-                    ([0; ORIGINAL], 0)
-                }
+                read_original(image, start + offset, start + function.len + tail)
             })
             .collect::<Vec<_>>();
 
@@ -504,13 +547,14 @@ impl Located {
             data.fill(Err(Reason::Unreadable));
             by_live.clear();
             originals.fill(([0; ORIGINAL], 0));
+            alternate_code.clear();
             layout = Err(Reason::Unreadable);
         }
         let live_code_min = by_live.first().map_or(u32::MAX, |&(start, _, _)| start);
         let live_code_max = by_live.iter().map(|&(_, end, _)| end).max().unwrap_or(0);
         let mut located = Self {
             base: image.base,
-            identity: None,
+            identity,
             functions,
             vtables,
             data,
@@ -521,6 +565,7 @@ impl Located {
             live_keys: RvaMap::empty(),
             all_keys_verified: false,
             originals,
+            alternate_code,
             layout,
             messages: Vec::new(),
             summary: Summary::default(),
@@ -529,12 +574,7 @@ impl Located {
             let mut forward = Vec::with_capacity(KEYS.len());
             let mut reverse = Vec::with_capacity(KEYS.len());
             for k in KEYS {
-                let live = match k.kind {
-                    Kind::Code(f) => located.code_address(f, k.rva),
-                    Kind::Vtable(v) => located.vtables[v as usize].ok(),
-                    Kind::Data(d) => located.data[d as usize].ok(),
-                };
-                if let Some(live) = live {
+                if let Some(live) = located.key_address(k) {
                     forward.push((k.rva, live));
                     reverse.push((live, k.rva));
                 }
@@ -576,10 +616,6 @@ impl Located {
         self.identity.as_ref()
     }
 
-    pub(crate) fn set_identity(&mut self, sha256: [u8; 32]) {
-        self.identity = Some(sha256);
-    }
-
     pub fn base(&self) -> usize {
         self.base
     }
@@ -593,11 +629,7 @@ impl Located {
 
     pub fn moved(&self) -> impl Iterator<Item = (Rva, u32)> + '_ {
         KEYS.iter().filter_map(|k| {
-            let live = match k.kind {
-                Kind::Code(f) => self.code_address(f, k.rva),
-                Kind::Vtable(v) => self.vtables[v as usize].ok(),
-                Kind::Data(d) => self.data[d as usize].ok(),
-            }?;
+            let live = self.key_address(k)?;
             (live != k.rva).then_some((Rva(k.rva as usize), live))
         })
     }
@@ -610,6 +642,9 @@ impl Located {
     }
 
     fn why(&self, k: &Key) -> Option<Reason> {
+        if let Some(location) = self.alternate_code.get(&k.rva) {
+            return location.as_ref().err().copied();
+        }
         match k.kind {
             Kind::Code(f) => self.functions[f as usize].err().or(self.layout.err()),
             Kind::Vtable(v) => self.vtables[v as usize].err().or(self.layout.err()),
@@ -641,11 +676,7 @@ impl Located {
                 if let Some(reason) = self.why(k) {
                     return Err(Withheld::new(k.name, reason.text()));
                 }
-                match k.kind {
-                    Kind::Code(f) => self.code_address(f, rva),
-                    Kind::Vtable(v) => self.vtables[v as usize].ok(),
-                    Kind::Data(d) => self.data[d as usize].ok(),
-                }
+                self.key_address(k)
             }
             None => {
                 let i = FUNCTIONS.partition_point(|f| f.reference <= rva).checked_sub(1);
@@ -674,6 +705,17 @@ impl Located {
         Some(start + (rva - FUNCTIONS[function as usize].reference))
     }
 
+    fn key_address(&self, key: &Key) -> Option<u32> {
+        if let Some(location) = self.alternate_code.get(&key.rva) {
+            return location.as_ref().ok().map(|code| code.rva);
+        }
+        match key.kind {
+            Kind::Code(f) => self.code_address(f, key.rva),
+            Kind::Vtable(v) => self.vtables[v as usize].ok(),
+            Kind::Data(d) => self.data[d as usize].ok(),
+        }
+    }
+
     pub(crate) fn code(&self, base: usize, key: Rva) -> Verified<Code> {
         let address = self.resolve(base, key)?;
         let k = crate::locate::key(key)
@@ -682,13 +724,21 @@ impl Located {
             return Err(Withheld::new(k.name, "not a code site"));
         };
         let (original, verified) = index(key).map_or(([0; ORIGINAL], 0), |i| self.originals[i]);
-        let function = self.base + self.functions[f as usize].unwrap_or(0) as usize;
+        let alternate = self.alternate_code.get(&k.rva).and_then(|location| location.as_ref().ok());
+        let (function, end) = alternate.map_or_else(
+            || {
+                let start = self.functions[f as usize].unwrap_or(0);
+                (start, start + FUNCTIONS[f as usize].len)
+            },
+            |location| (location.function, location.end),
+        );
         Ok(Code {
             address,
-            function,
-            end: function + FUNCTIONS[f as usize].len as usize,
+            function: self.base + function as usize,
+            end: self.base + end as usize,
             original,
             verified: usize::from(verified),
+            alternate: alternate.is_some(),
         })
     }
 
@@ -748,6 +798,17 @@ impl Located {
             }
         }
         None
+    }
+}
+
+fn read_original(image: &Image<'_>, at: u32, end: u32) -> ([u8; ORIGINAL], u8) {
+    let verified = (end - at).min(ORIGINAL as u32) as usize;
+    let mut original = [0; ORIGINAL];
+    if let Some(bytes) = image.bytes(at, verified) {
+        original[..verified].copy_from_slice(&bytes);
+        (original, verified as u8)
+    } else {
+        ([0; ORIGINAL], 0)
     }
 }
 
