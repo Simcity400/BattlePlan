@@ -89,6 +89,37 @@ test('wars show a participant’s new identity at the recorded hour within a ret
   }
 });
 
+test('a former participant in an ongoing war updates identity and keeps its recorded end', () => {
+  const index = new IdentityIndex({ sourceId: 'fixture', revision: '1', branchId: '1', content: 1 });
+  index.ingestStyle({ tag: 'CCC', name: 'Charlie', color: [216, 155, 68], valid: [0, 204], flagChoice: { keys: ['old', null, null], reasons: [null, null, null] } }, 0);
+  index.ingestStyle({ tag: 'CCC', name: 'New Charlie', color: [143, 114, 199], valid: [205, 900], flagChoice: { keys: ['new', null, null], reasons: [null, null, null] } }, 205);
+  const readers = {
+    identity: createSnapshotIdentityProvider(index),
+    art: { resolve: (handle: ArtHandle) => readyArt(handle.kind === 'flag' ? handle.choice : 'sprite') },
+  };
+  const at = (hour: number) => ({ ...reply(hour, [war('w', 100, hour, {
+    observations: [{ ...seen(true, ['AAA', 'BBB']), lastHour: hour }],
+    participants: [run('AAA', 'attacker', 100, hour), run('CCC', 'attacker', 150, 180), run('BBB', 'defender', 100, hour)],
+  })]), nextChange: 250 });
+  const retained = at(200);
+  const scene = { widget: 1, subs: [], pictures: [], model: null };
+  const project = (hour: number, data: WarTimelineReply) => projectScene(scene, { sources: {}, staticPanels: { main: data } }, hour, readers,
+    readView => warsProjection.project(readView, OPTIONS));
+  const before = project(204, retained);
+  const after = project(205, retained);
+  const fresh = project(205, at(205));
+  const member = (model: typeof after.model) => model.lanes.find(lane => lane.flagTag === 'CCC')!;
+  assert.equal(member(before.model).label, 'Charlie');
+  assert.equal(member(after.model).label, 'New Charlie');
+  assert.notDeepEqual(member(before.model).flag, member(after.model).flag);
+  assert.notEqual(member(before.model).spans[0]?.color, member(after.model).spans[0]?.color);
+  assert.deepEqual(member(after.model).spans.map(span => [span.firstHour, span.lastHour, span.open]), [[150, 180, false]]);
+  assert.equal(before.boundary, 205);
+  assert.deepEqual(after.model, fresh.model);
+  const hit = { kind: 'lane', laneKey: member(after.model).key, hour: 205 } as const;
+  assert.match(warsProjection.tooltip!(after.model, hit, after.view, OPTIONS)?.items?.[0]?.value ?? '', /New Charlie/);
+});
+
 test('a retained unread stretch and independent missing capitulations cut timeline motion', () => {
   const held = { ...reply(200, [war('1', 100, 199)]), nextChange: 205,
     unobserved: [{ firstHour: 200, lastHour: 200 }], capitulationsUnobserved: [{ firstHour: 199, lastHour: 200 }] };

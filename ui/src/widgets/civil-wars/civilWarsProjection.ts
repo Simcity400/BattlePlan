@@ -501,7 +501,8 @@ export const civilWarsProjection: TimelineProjection<CivilWarsProjectionOptions>
       }
       for (const { index } of sideTree(war.sides)) {
         const side = war.sides[index]!;
-        const labelHour = Math.min(side.lastHour, model.hour);
+        const live = lane.spans[0]?.open && side.lastHour >= reply.hour;
+        const labelHour = live ? model.hour : Math.min(side.lastHour, model.hour);
         const tag = tagAt(side.tags, labelHour);
         const status = war.outcome?.winner === index
           ? 'Winner'

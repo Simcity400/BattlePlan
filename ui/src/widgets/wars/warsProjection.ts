@@ -193,7 +193,7 @@ function warLanes(readView: BoundedReadView, reply: WarTimelineReply, opt: WarsO
     const row = (runs: readonly WarParticipantRun[], index: number): TimelineLane => {
       const tag = runs[0]!.tag;
       const last = runs.at(-1)!.lastHour;
-      const look = countryAt(readView, tag, open && last >= reply.hour ? hour : Math.min(last, hour));
+      const look = countryAt(readView, tag, open ? hour : Math.min(last, hour));
       const late = runs[0]!.firstHour > war.firstHour;
       const fell = capitulated.get(tag);
       const fill = look.colour ? readableColour(look.colour, opt.surface) : colour(opt.surface, index + 2);

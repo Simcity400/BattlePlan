@@ -222,11 +222,11 @@ test('manual X includes every native holder and its aliases, while unrelated Y a
   assert.deepEqual(lanes.lanes.filter(lane => lane.heading).map(lane => lanes.info.get(lane.id)!.faction.id), ['1', '2']);
 });
 
-test('a membership continued across unrecorded hours is not said to have ended', () => {
+test('a membership bar that bridges unread hours distinguishes them from recorded membership', () => {
   const gap: CountryGroupReply = {
     ...reply, identityChanges: [], unobserved: { humans: [], factions: [{ firstHour: 200, lastHour: 209 }], wars: [], unattributed: [] },
     countryIdentities: [holder('AAA', 1, 100, 300), holder('CCC', 2, 100, 300)],
-    factions: [{ id: '1', name: 'Pact', recordedName: 'Pact', firstHour: 100, lastHour: 300, nameReason: null, names: [{ firstHour: 100, lastHour: 300, name: 'Pact', reason: null, token: null }], incomplete: [],
+    factions: [{ id: '1', name: 'Pact', recordedName: 'Pact', firstHour: 100, lastHour: 300, nameReason: null, names: [{ firstHour: 100, lastHour: 300, name: 'Pact', reason: null, token: null }], incomplete: [{ firstHour: 220, lastHour: 220 }],
       members: [run('AAA', 100, 199), run('AAA', 210, 300), run('CCC', 100, 150), run('CCC', 250, 300)], leaders: [] }],
   };
   const [view] = factionViews(gap, summaryName, id => id);
@@ -238,6 +238,18 @@ test('a membership continued across unrecorded hours is not said to have ended',
   assert.equal(membersAt(view, 205), null);
   const during = factionLanes([view], 205, options, text, gap.unobserved.factions, 0).lanes.map(lane => `${lane.identity?.label}: ${lane.label}`);
   assert.deepEqual(during.slice(1), ['AAA: Last recorded day 199', 'CCC: Left day 151'], 'inside the gap, a later reading does not make the membership continuous yet');
+
+  const opts = {
+    order: 'founded', members: 'joined', showEnded: true, firstHour: 0, branchFirstHour: 0,
+    surface: '#161616', selected: null, styles: {}, shared: {}, membership: null,
+  } as const;
+  const readView = createBoundedReadView({ hour: 300, panels: new Map([['main', { hour: 300, nextChange: null, groups: gap }]]) });
+  const model = factionsProjection.project(readView, opts);
+  const lane = model.lanes.find(lane => lane.flagTag === 'AAA')!;
+  assert.deepEqual(lane.spans.map(span => [span.firstHour, span.lastHour]), [[100, 300]]);
+  const tipAt = (hour: number) => factionsProjection.tooltip!(model, { kind: 'span', laneKey: lane.key, spanId: lane.spans[0]!.id, hour }, readView, opts);
+  assert.deepEqual(tipAt(205)?.items, [{ label: 'Membership', value: 'Not recorded' }]);
+  assert.equal(tipAt(220)?.items?.[0]?.label, 'Joined');
 });
 
 test('hours the rosters were not recorded after a faction was last seen are not a dissolution, a departure or an empty roster', () => {
