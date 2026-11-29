@@ -301,14 +301,10 @@ fn a_build_that_misses_three_tables_learns_the_three_in_one_round() {
     let mut side = side_with(record(), vec![("in order", InOrder { reads: reads.clone() })]);
     let at = side.applied().unwrap_or(0);
     side.frame(at).unwrap();
+    reach(&mut side, at);
     let _ = layer_of::<InOrder>(&side, 1).rebuilt().wait_settled(at, 0).unwrap();
     assert_eq!(layer_of::<InOrder>(&side, 1).rebuilt().builds().discovered, 1, "one round learned the three");
-    side.frame(at).unwrap();
-    recorded::reads_landed(&side);
-    let target = (at + 4).min(39);
-    reach(&mut side, target);
-    let reached = side.applied().expect("an hour applied");
-    let _ = layer_of::<InOrder>(&side, 1).rebuilt().wait_settled(reached, 1).unwrap();
+    play_until_built::<InOrder>(&mut side, at);
     let rebuilt = layer_of::<InOrder>(&side, 1).rebuilt();
     let tables = rebuilt.tables();
     assert!(reads.iter().all(|table| tables.contains(table)), "every table the build reaches is declared: {tables:?}");
@@ -359,6 +355,26 @@ fn reach(side: &mut MapSide, target: Hour) {
             .wait_step_after(before, cap)
             .unwrap_or_else(|error| panic!("the playhead stopped before hour {target}: {error}"));
         assert!(more, "the map side reached hour {:?} (target {target}) without advancing: {}", side.applied(), recorded::seen(side));
+    }
+}
+
+fn play_until_built<B: Build>(side: &mut MapSide, at: Hour) {
+    let last = side.entry().playhead().timeline().last();
+    loop {
+        recorded::reads_landed(side);
+        let before = side.entry().playhead().step_state();
+        let frame = if side.composing() { side.frame_waiting(before.0.unwrap_or(at)) } else { side.frame(before.0.unwrap_or(at)) }.unwrap();
+        if side.composing() || frame.steps > 0 || frame.swapped.is_some() || frame.superseded || frame.exact {
+            continue;
+        }
+        let rebuilt = layer_of::<B>(side, 1).rebuilt();
+        if rebuilt.newer(None).is_some() || rebuilt.builds().discovered > 1 {
+            return;
+        }
+        if !side.wait_step_after(before, last).unwrap_or_else(|error| panic!("the playhead stopped before the layer built: {error}")) {
+            let _ = layer_of::<B>(side, 1).rebuilt().wait_settled(at, 1).unwrap();
+            return;
+        }
     }
 }
 
