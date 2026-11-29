@@ -5846,7 +5846,7 @@ describe('Breakdown playback', () => {
     const { projection } = await entry.loadSpec();
     const view = normalizeView(entry.view);
     registerFamilyProjection(projection, view);
-    const run = (successor: boolean) => withLane(async f => {
+    const run = (successor: boolean, skipped = false) => withLane(async f => {
       const payloads = new PayloadSender(message => f.lane.payloads(message));
       const { wire } = payloads.acquire({
         ...breakdownBinding('parts'), kind: entry.kind, view, sources: { main: 1 }, width: 480, height: 240,
@@ -5856,7 +5856,7 @@ describe('Breakdown playback', () => {
       f.lane.bind(1, { generation: 2, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin: null }, wire);
       f.lane.receive('panels', datedPanel(1, 100, breakdownPanel(100, 80)));
       f.lane.receive('panels', datedPanel(1, 103));
-      if (successor) f.lane.receive('panels', datedPanel(1, 104, breakdownPanel(104, 60)));
+      if (successor) f.lane.receive('panels', datedPanel(1, skipped ? 105 : 104, breakdownPanel(skipped ? 105 : 104, 60)));
       await f.request(100);
       const labels = () => f.operations().filter(op => op.op === 'fillText').map(op => op.args[0]);
       const changed: number[] = [];
@@ -5865,12 +5865,13 @@ describe('Breakdown playback', () => {
         f.clock(position, 1, 1, true, 110);
         f.tick(0);
         changed.push(f.served.at(-1)?.changed ?? -1);
-        if (successor) assert.ok(labels().includes('80') && !labels().includes('60'), 'amounts stay at the recorded reading');
+        if (successor && !skipped) assert.ok(labels().includes('80') && !labels().includes('60'), 'amounts stay at the recorded reading');
       }
-      assert.deepEqual(changed, successor ? [1, 1, 1] : [0, 0, 0]);
+      assert.deepEqual(changed, successor && !skipped ? [1, 1, 1] : [0, 0, 0]);
     }, Infinity, false, (wake, options) => createLaneView(breakdownLane, wake, options));
     await run(true);
     await run(false);
+    await run(true, true);
   });
 
   it('interpolates visible segment bounds and keeps recorded labels, readouts and hit values on a seek', () => {
