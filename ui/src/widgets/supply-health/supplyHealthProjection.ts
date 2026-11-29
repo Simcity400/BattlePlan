@@ -14,7 +14,7 @@ import type { TooltipListItem } from '../../families/host/tooltips.ts';
 import { type TimeChartProjection, type TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
 import type { ChartGap, ChartHoverDetail } from '../../families/time-chart/model.ts';
-import { branchGapsOf, buildBoundedStack, headReading, type KnownHeadReading } from '../../families/time-chart/seriesHelpers.ts';
+import { boundedStackHead, branchGapsOf, buildBoundedStack, countryLineHolder, headReading, type KnownHeadReading } from '../../families/time-chart/seriesHelpers.ts';
 import { formatScalar, formatShare, formatShareRatio, notRecordedLabel } from '../../families/valueFormat.ts';
 import type { SeriesRankReply, SeriesState } from '../../generated/dashboard';
 import { SHARE_MEASURES, STATE_LABELS, STATES, SUPPLY_FAMILY, type SupplyState } from './supplyHealthData.ts';
@@ -111,6 +111,7 @@ function missingReasonOf(seriesList: readonly (BoundedSeries | null)[], firstHou
 export const supplyHealthProjection: TimeChartProjection<SupplyHealthOptions> = registerFamilyProjection({
   kind: 'supply-health',
   family: 'time-chart',
+  playback: () => true,
   variant: 'stacked-area',
   joinMode: 'join',
   measureTitle: 'Supply health',
@@ -119,9 +120,11 @@ export const supplyHealthProjection: TimeChartProjection<SupplyHealthOptions> = 
     const subject = options.subject;
     const seriesByState = STATES.map(state => (subject ? readView.series(state)?.get(subject) ?? null : null));
     const heads = STATES.map(state => (subject ? headReading(readView, state, { tag: subject }, SHARE_DECIMALS, PERCENT_SCALE) : null));
-    const stack = buildBoundedStack(STATES.map((state, idx) => {
+    const inputs = STATES.map((state, idx) => {
       const head = heads[idx]!;
       const series = seriesByState[idx];
+      const tileValue = head && 'value' in head && head.raw !== undefined && head.denominator !== undefined
+        ? Number(head.raw / PERCENT_SCALE.numerator) / Number(head.denominator) * 100 : undefined;
       return {
         id: state,
         key: state,
@@ -131,11 +134,14 @@ export const supplyHealthProjection: TimeChartProjection<SupplyHealthOptions> = 
         parts: [series ? { series } : {}],
         valueScale: 100,
         head,
+        playbackValue: tileValue,
         endLabel: !head || !('value' in head)
           ? null
           : { colorBar: measureColour(BAND_COLOURS[state], options.surface), name: STATE_LABELS[state], fullName: STATE_LABELS[state], value: formatSupplyShare(head) },
       };
-    }), hour);
+    });
+    const stack = buildBoundedStack(inputs, hour);
+    const playbackHead = subject ? boundedStackHead(inputs, hour, countryLineHolder(readView, subject)) : undefined;
 
     const allLoaded = seriesByState.every(s => s !== null);
     const hasValidPoint = stack.hours.some((_, i) => stack.bands.every(b => b.values[i] != null));
@@ -158,7 +164,7 @@ export const supplyHealthProjection: TimeChartProjection<SupplyHealthOptions> = 
       extent: options.extent,
       yAxis: { format: 'share', fixed: [0, 100], ticks: PERCENT_TICKS },
       series: [],
-      stack,
+      stack: { ...stack, playbackHead },
       gaps: options.gaps.length > 0 ? options.gaps : undefined,
       hoverDetail: subject ? supplyHoverDetail(readView, subject, options.surface) : null,
       empty,

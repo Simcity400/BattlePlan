@@ -8,7 +8,7 @@ import {
   type TimeChartWidgetDeclaration,
 } from '../../families/time-chart/declaration.ts';
 import type { ChartGap, ChartInlinePoint, TimeChartModel, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
-import { branchGapsOf } from '../../families/time-chart/seriesHelpers.ts';
+import { branchGapsOf, countryLineHolder, lineHeadProof } from '../../families/time-chart/seriesHelpers.ts';
 import { formatRational, formatRecordedPercent } from '../../families/valueFormat.ts';
 import type { WorldTensionStackReply } from '../../generated/dashboard';
 import { tensionBandLooks, tensionHover, validateWorldTensionHover, worldTensionStackSources } from './worldTensionProjection.ts';
@@ -37,6 +37,7 @@ function formatContributionPct(value: number, rawStr: string | null | undefined,
 export const worldTensionLinesProjection: TimeChartProjection<WorldTensionLinesOptions> = registerFamilyProjection({
   kind: 'world-tension',
   family: 'time-chart',
+  playback: () => true,
   variant: 'line',
   joinMode: 'step',
   measureTitle: 'Contribution to world tension',
@@ -101,6 +102,8 @@ export const worldTensionLinesProjection: TimeChartProjection<WorldTensionLinesO
     }
     const endHour = reply.endHour;
     const labelHour = endHour ?? hour;
+    const headCovered = endHour !== null && endHour <= hour && (reply.nextChangeHour === null || hour < reply.nextChangeHour)
+      && !reply.downsampled && !reply.endMissing;
     const hasNegative = reply.bands.some(band => [...band.values, ...(band.minValues ?? [])].some(v => v !== null && v < 0));
     const looks = tensionBandLooks(readView, reply, reply.hours[0] ?? options.extent[0], options.surface);
     const hover = tensionHover(readView);
@@ -146,6 +149,8 @@ export const worldTensionLinesProjection: TimeChartProjection<WorldTensionLinesO
         points,
         headValue,
         headHour: labelHour,
+        headHolder: band.remembered ? null : countryLineHolder(readView, countryKey(band.slot)),
+        headProof: lineHeadProof(hour, headCovered && !band.endMissing ? headValue : null),
         ...(exact ? { exact } : {}),
         ...(flag ? { flag } : {}),
         rank,

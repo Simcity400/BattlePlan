@@ -5,9 +5,12 @@ import { resolveCachedArt, toArtSlotState } from '../art/adapters.ts';
 import type { LaneArtCache } from '../art/laneCache.ts';
 import type { FamilyTheme } from '../contract.ts';
 import type { FamilyTooltipEntry } from '../host/tooltips.ts';
+import { interpolatePosition } from '../motion.ts';
 import { drawHatchRect } from '../valueCanvas.ts';
 import { formatDateOnly, notRecordedLabel } from '../valueFormat.ts';
 import type { ChartRowModel, ChartRowMonth, TimeChartModel } from './model.ts';
+import { firstIndex } from './history.ts';
+import type { LinePlayback } from './playback.ts';
 
 const ICON = 22;
 const BAR_SHARE = 0.38;
@@ -69,14 +72,14 @@ export function layoutChartRows(model: TimeChartModel, width: number, height: nu
   };
 }
 
-function monthBox(frame: RowsFrame, month: ChartRowMonth): readonly [number, number] {
+function monthBox(frame: RowsFrame, month: ChartRowMonth, lastHour = month.lastHour): readonly [number, number] {
   const x0 = frame.toX(month.firstHour);
-  const x1 = frame.toX(month.lastHour + 1);
+  const x1 = frame.toX(lastHour + 1);
   const width = x1 - x0;
   return width >= 4 ? [x0 + 0.5, width - 1] : [x0, Math.max(1, width)];
 }
 
-export function drawChartRows(ctx: Canvas2D, model: TimeChartModel, frame: RowsFrame, theme: FamilyTheme, inspect: { readonly row: number; readonly month: number } | null, artCache?: LaneArtCache): void {
+export function drawChartRows(ctx: Canvas2D, model: TimeChartModel, frame: RowsFrame, theme: FamilyTheme, inspect: { readonly row: number; readonly month: number } | null, artCache?: LaneArtCache, playback?: LinePlayback): void {
   const tokens = resolveKitTokens(theme);
   const negative = tokens.shortFill;
   const nameFont = `500 ${theme.fontSize.body}px ${theme.font}`;
@@ -96,19 +99,26 @@ export function drawChartRows(ctx: Canvas2D, model: TimeChartModel, frame: RowsF
     ctx.fillText(row.valueMissing ? notRecordedLabel() : row.valueText, frame.rows.valueRight, zeroY);
     ctx.restore();
     const reach = height * BAR_SHARE;
-    row.months.forEach((month, index) => {
-      const [x, width] = monthBox(frame, month);
+    const start = playback ? firstIndex(row.months.length, i => row.months[i]!.lastHour + 1 < frame.xDomain[0]) : 0;
+    const end = playback ? firstIndex(row.months.length, i => row.months[i]!.firstHour <= frame.xDomain[1]) : row.months.length;
+    for (let index = start; index < end; index++) {
+      const month = row.months[index]!;
+      const moving = index === row.months.length - 1 ? playback?.rows?.[placed.index] : undefined;
+      const lastHour = moving ? interpolatePosition(month.lastHour, moving.lastHour, playback!.fraction) : month.lastHour;
+      const [x, width] = monthBox(frame, month, lastHour);
       if (month.value === null) {
         drawHatchRect(ctx, x, zeroY - reach, width, reach * 2, 0, theme);
-        return;
+        continue;
       }
-      const length = scale > 0 ? Math.max(month.value === 0 ? 0 : 1, (Math.abs(month.value) / scale) * reach) : 0;
+      const lengthOf = (value: number, max: number) => max > 0 ? Math.max(value === 0 ? 0 : 1, (Math.abs(value) / max) * reach) : 0;
+      const recorded = lengthOf(month.value, scale);
+      const length = moving ? interpolatePosition(recorded, lengthOf(moving.value, moving.scale), playback!.fraction) : recorded;
       ctx.save();
       ctx.globalAlpha = inspect && inspect.row === placed.index && inspect.month === index ? 1 : 0.92;
       ctx.fillStyle = month.value < 0 ? negative : row.color;
       ctx.fillRect(x, month.value < 0 ? zeroY : zeroY - length, width, length);
       ctx.restore();
-    });
+    }
     ctx.save();
     ctx.strokeStyle = tokens.zeroLine;
     ctx.beginPath();
@@ -125,7 +135,7 @@ export function drawChartRows(ctx: Canvas2D, model: TimeChartModel, frame: RowsF
     endHour: frame.xDomain[1],
     toX: frame.toX,
     axisTop: frame.axisY,
-    playhead: model.hour,
+    playhead: playback?.hour ?? model.hour,
     playheadLabel: formatDateOnly(model.hour),
     playheadLineTop: frame.top,
     hairline: 'none',

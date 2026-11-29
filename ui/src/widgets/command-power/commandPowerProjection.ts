@@ -45,7 +45,7 @@ export const commandPowerProjection: TimeChartProjection<CommandPowerOptions> = 
   kind: 'command-power',
   family: 'time-chart',
   variant: 'rate-with-ceiling',
-  playback: options => options.tags.length !== 1 || !(options.settings ?? DEFAULT_POWER_SETTINGS).area,
+  playback: () => true,
   joinMode: 'join',
   measureTitle: 'Command power',
   project(readView: BoundedReadView, options: CommandPowerOptions) {

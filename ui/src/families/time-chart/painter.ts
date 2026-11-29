@@ -29,10 +29,11 @@ import type { FamilyTheme } from '../contract.ts';
 import { interpolatePosition } from '../motion.ts';
 import { formatDateOnly } from '../valueFormat.ts';
 import { parseChartInspect, sampleSeriesValueAt } from './hitTest.ts';
-import { boundedLine, firstIndex } from './history.ts';
+import { boundedLine, firstIndex, visitInlineLine } from './history.ts';
 import { chartGapLeft, chartGapRight, formatChartAxisValue, gapVisible, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartSeriesLook, type ChartStackBand, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
 import { retainLinePath, type LinePlayback, type LinePlaybackPath, type RecordedLineGeometry } from './playback.ts';
+import { columnHeight, stepStackGapAfter } from './playbackShapes.ts';
 import { drawChartRows, parseRowsInspect } from './rows.ts';
 
 export function timeChartLegendSpec(model: TimeChartModel, artCache?: LaneArtCache, ink?: string): LegendStripSpec | null {
@@ -332,50 +333,14 @@ function strokeBufferSubpath(ctx: Canvas2D, buf: LineVertexBuffer, subIndex: num
 }
 
 function fillPointsIntoBuffer(series: TimeChartSeriesModel, layout: TimeChartLayout, until: number, out: LineVertexBuffer): void {
-  const pts = series.points;
-  if (!pts || pts.length === 0) return;
-  const step = series.step === true;
-  let open = false;
-  let prevY = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const pt = pts[i]!;
-    if (pt.hour > until) break;
-    if (pt.value === null || !Number.isFinite(pt.value)) {
-      open = false;
-      continue;
-    }
-    const x = layout.toX(pt.hour);
-    const y = layout.toY(pt.value);
-    const hasRange = pt.min != null && pt.max != null && Number.isFinite(pt.min) && Number.isFinite(pt.max) && pt.min !== pt.max;
-    if (!open) {
-      if (hasRange) {
-        pushBufferSubpath(out, x, layout.toY(pt.min!));
-        pushBufferPoint(out, x, layout.toY(pt.max!));
-        pushBufferPoint(out, x, y);
-      } else {
-        pushBufferSubpath(out, x, y);
-      }
-      open = true;
-    } else if (step) {
-      pushBufferPoint(out, x, prevY);
-      if (hasRange) {
-        pushBufferPoint(out, x, layout.toY(pt.min!));
-        pushBufferPoint(out, x, layout.toY(pt.max!));
-        pushBufferPoint(out, x, y);
-      } else {
-        pushBufferPoint(out, x, y);
-      }
-    } else if (hasRange) {
-      pushBufferPoint(out, x, layout.toY(pt.min!));
-      pushBufferPoint(out, x, layout.toY(pt.max!));
-      pushBufferPoint(out, x, y);
-    } else {
-      pushBufferPoint(out, x, y);
-    }
-    prevY = y;
+  const end = visitInlineLine(series, until, (hour, value, startsPath) => {
+    if (startsPath) pushBufferSubpath(out, layout.toX(hour), layout.toY(value));
+    else pushBufferPoint(out, layout.toX(hour), layout.toY(value));
+  });
+  if (end) {
     out.hasEnd = true;
-    out.endX = x;
-    out.endY = y;
+    out.endX = layout.toX(end[0]);
+    out.endY = layout.toY(end[1]);
   }
 }
 
@@ -393,7 +358,7 @@ export function fillLineBuffer(
   out.hasEnd = false;
   out.offsets.length = 0;
   const bounded = series.bounded;
-  if (bounded) {
+  if (bounded || moving) {
     const appendPath = (points: readonly (readonly [number, number])[], projectY: (value: number) => number) => {
       const [hour, value] = points[0]!;
       pushBufferSubpath(out, layout.toX(hour), projectY(value));
@@ -414,13 +379,13 @@ export function fillLineBuffer(
           pushBufferPoint(out, layout.toX(playback.hour), interpolatePosition(layout.toY(end[1]), retained.tipY, playback.fraction));
         }
       }
-    } else if (recordedGeometry) {
+    } else if (recordedGeometry && bounded) {
       end = retainLinePath(recordedGeometry, series, bounded, layout, until, (hour, y, startsPath) => {
         const x = layout.toX(hour);
         if (startsPath) pushBufferSubpath(out, x, y);
         else pushBufferPoint(out, x, y);
       }).end;
-    } else {
+    } else if (bounded) {
       const recorded = boundedLine(series, bounded, until);
       end = recorded.end;
       for (const path of recorded.paths) appendPath(path, layout.toY);
@@ -826,13 +791,22 @@ function drawTimeChartBackdrop(
       }
       let yPos = layout.toY(0);
       let yNeg = layout.toY(0);
-      for (const seg of m.segments) {
-        if (seg.value === 0) continue;
-        const h = Math.abs(layout.toY(0) - layout.toY(seg.value));
+      const tail = playback?.column?.index === col.index ? playback.column : null;
+      if (tail) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(col.barX, layout.top, col.barWidth, layout.plotHeight);
+        ctx.clip();
+      }
+      for (const [index, seg] of m.segments.entries()) {
+        if (!tail && seg.value === 0) continue;
+        const height = columnHeight(layout, seg.value);
+        const h = tail ? interpolatePosition(height, tail.heights[index]!, playback!.fraction) : height;
+        if (tail && h === 0) continue;
         ctx.save();
         ctx.globalAlpha = m.partial ? 0.55 : 1;
         ctx.fillStyle = seg.color;
-        if (seg.value > 0) {
+        if (seg.value >= 0) {
           ctx.fillRect(col.barX, yPos - h, col.barWidth, h);
           yPos -= h;
         } else {
@@ -841,21 +815,31 @@ function drawTimeChartBackdrop(
         }
         ctx.restore();
       }
+      if (tail) ctx.restore();
     }
   } else if (model.mode === 'stack' && model.stack && model.stack.hours.length > 0) {
     const { hours, bands, total, step } = model.stack;
+    const tail = playback?.stack;
+    const through = tail ? playback.hour : model.hour;
     const fills = bands.some(band => band.identities?.length)
       ? bands.map(band => band.identities?.length ? bandFill(ctx, band, layout, model.hour) : band.color)
       : null;
-    let count = 0;
-    while (count < hours.length && hours[count]! <= model.hour) count++;
+    const recordedCount = firstIndex(hours.length, i => hours[i]! <= model.hour);
+    const first = tail ? Math.max(0, firstIndex(recordedCount, i => hours[i]! < layout.xDomain[0]) - 1) : 0;
+    const stop = tail ? Math.min(recordedCount, firstIndex(recordedCount, i => hours[i]! <= layout.xDomain[1]) + 1) : recordedCount;
+    const append = !!tail && !step && stop === recordedCount && recordedCount > 0;
+    const count = stop + Number(append);
+    const hourAt = (index: number) => append && index === stop ? through : hours[index]!;
+    const valueAt = (values: readonly (number | null)[], index: number, successor: number | undefined) =>
+      append && index === stop && successor !== undefined
+        ? interpolatePosition(values[stop - 1]!, successor, playback!.fraction) : values[index];
     if (count > 0 && step) {
-      const gapBetween = (a: number, b: number) =>
-        model.gaps?.some(g => g.firstHour > a && g.firstHour < b) ?? false;
+      const gapAfter = (index: number, before: number) => tail
+        ? tail.stepGaps?.[index] : stepStackGapAfter(model.gaps, hours[index]!, before);
       const isNullAt = (i: number) => (total?.values[i] == null) && bands.every(b => b.values[i] == null);
       const runs: { readonly start: number; readonly end: number; readonly endHour: number }[] = [];
       let runStart = -1;
-      for (let i = 0; i < count; i++) {
+      for (let i = first; i < count; i++) {
         if (isNullAt(i)) {
           if (runStart >= 0) {
             runs.push({ start: runStart, end: i - 1, endHour: hours[i]! });
@@ -863,17 +847,17 @@ function drawTimeChartBackdrop(
           }
           continue;
         }
-        if (runStart >= 0 && gapBetween(hours[i - 1]!, hours[i]!)) {
-          const hitGap = model.gaps!.find(g => g.firstHour > hours[i - 1]! && g.firstHour < hours[i]!);
-          runs.push({ start: runStart, end: i - 1, endHour: hitGap ? hitGap.firstHour : hours[i - 1]! });
+        const gap = runStart >= 0 ? gapAfter(i - 1, hours[i]!) : undefined;
+        if (gap !== undefined) {
+          runs.push({ start: runStart, end: i - 1, endHour: gap });
           runStart = i;
         } else if (runStart < 0) {
           runStart = i;
         }
       }
       if (runStart >= 0) {
-        const trailingGap = model.gaps?.find(g => g.firstHour > hours[count - 1]! && g.firstHour <= model.hour);
-        runs.push({ start: runStart, end: count - 1, endHour: trailingGap ? trailingGap.firstHour : Math.min(layout.xDomain[1], model.hour) });
+        const trailingGap = gapAfter(count - 1, Math.floor(through) + 1);
+        runs.push({ start: runStart, end: count - 1, endHour: trailingGap ?? Math.min(layout.xDomain[1], through) });
       }
       if (runs.length > 0) {
         ctx.save();
@@ -897,7 +881,7 @@ function drawTimeChartBackdrop(
           posTopYs.fill(stackZeroY, 0, len);
           negTopYs.fill(stackZeroY, 0, len);
           for (let k = 0; k < len; k++) xs[k] = layout.toX(hours[run.start + k]!);
-          const endX = layout.toX(Math.min(run.endHour, layout.xDomain[1], model.hour));
+          const endX = layout.toX(Math.min(run.endHour, layout.xDomain[1], through));
           xs[len] = endX;
           for (let bandIdx = 0; bandIdx < bands.length; bandIdx++) {
             const band = bands[bandIdx]!;
@@ -1023,10 +1007,10 @@ function drawTimeChartBackdrop(
     } else if (count > 0 && bands.length > 0) {
       const segments: [number, number][] = [];
       let segStart = -1;
-      for (let i = 0; i < count; i++) {
+      for (let i = first; i < count; i++) {
         let valid = true;
         for (let b = 0; b < bands.length; b++) {
-          const v = bands[b]!.values[i];
+          const v = valueAt(bands[b]!.values, i, tail?.bands[b]);
           if (v === null || v === undefined || !Number.isFinite(v)) { valid = false; break; }
         }
         if (valid) {
@@ -1043,9 +1027,9 @@ function drawTimeChartBackdrop(
         ctx.beginPath();
         ctx.rect(layout.left, layout.top - 2, layout.plotWidth + 1, layout.plotHeight + 4);
         ctx.clip();
-        ensureStackScratch(count);
+        ensureStackScratch(count - first);
         const xs = stackXsBuf;
-        for (let i = 0; i < count; i++) xs[i] = layout.toX(hours[i]!);
+        for (let i = first; i < count; i++) xs[i - first] = layout.toX(hourAt(i));
         const zeroY = layout.toY(0);
         for (const [start, end] of segments) {
           const len = end - start + 1;
@@ -1058,13 +1042,13 @@ function drawTimeChartBackdrop(
             const band = bands[bandIdx]!;
             const values = band.values;
             for (let k = 0; k < len; k++) {
-              const nextVal = acc[k]! + (values[start + k] ?? 0);
+              const nextVal = acc[k]! + (valueAt(values, start + k, tail?.bands[bandIdx]) ?? 0);
               acc[k] = nextVal;
               topYs[k] = layout.toY(nextVal);
             }
             ctx.beginPath();
             if (len === 1) {
-              const x0 = xs[start]!;
+              const x0 = xs[start - first]!;
               const x1 = Math.min(layout.playheadX, x0 + 1);
               const yTop = topYs[0]!;
               const yBot = botYs[0]!;
@@ -1073,9 +1057,9 @@ function drawTimeChartBackdrop(
               ctx.lineTo(x1, yBot);
               ctx.lineTo(x0, yBot);
             } else {
-              ctx.moveTo(xs[start]!, topYs[0]!);
-              for (let k = 1; k < len; k++) ctx.lineTo(xs[start + k]!, topYs[k]!);
-              for (let k = len - 1; k >= 0; k--) ctx.lineTo(xs[start + k]!, botYs[k]!);
+              ctx.moveTo(xs[start - first]!, topYs[0]!);
+              for (let k = 1; k < len; k++) ctx.lineTo(xs[start + k - first]!, topYs[k]!);
+              for (let k = len - 1; k >= 0; k--) ctx.lineTo(xs[start + k - first]!, botYs[k]!);
             }
             ctx.closePath();
             ctx.fillStyle = fills?.[bandIdx] ?? band.color;
@@ -1083,8 +1067,8 @@ function drawTimeChartBackdrop(
             ctx.fill();
             if (bandIdx < bands.length - 1 && len > 1) {
               ctx.beginPath();
-              ctx.moveTo(xs[start]!, topYs[0]!);
-              for (let k = 1; k < len; k++) ctx.lineTo(xs[start + k]!, topYs[k]!);
+              ctx.moveTo(xs[start - first]!, topYs[0]!);
+              for (let k = 1; k < len; k++) ctx.lineTo(xs[start + k - first]!, topYs[k]!);
               ctx.globalAlpha = 0.9;
               ctx.strokeStyle = theme.surface;
               ctx.lineWidth = 0.8;
@@ -1101,13 +1085,13 @@ function drawTimeChartBackdrop(
           ctx.lineWidth = 1.6;
           ctx.lineJoin = 'round';
           let open = false;
-          for (let i = 0; i < count; i++) {
-            const tv = total.values[i];
+          for (let i = first; i < count; i++) {
+            const tv = valueAt(total.values, i, tail?.total);
             if (tv == null || !Number.isFinite(tv)) {
               if (open) { ctx.stroke(); open = false; }
               continue;
             }
-            const x = xs[i]!;
+            const x = xs[i - first]!;
             const y = layout.toY(tv);
             if (!open) { ctx.beginPath(); ctx.moveTo(x, y); open = true; }
             else ctx.lineTo(x, y);
@@ -1263,7 +1247,9 @@ function drawTimeChartBackdrop(
         }
       };
 
-      for (let idx = seriesCount - 1; idx >= 0; idx--) {
+      const visible = playback?.visibleSeries;
+      for (let at = (visible?.length ?? seriesCount) - 1; at >= 0; at--) {
+        const idx = visible?.[at] ?? at;
         const s = model.series[idx]!;
         const baseOpacity = s.opacity ?? (s.role === 'tail' ? 0.22 : s.role === 'ceiling' ? 0.55 : 1);
         const opacity = hoveredSeriesId && hoveredSeriesId !== s.id ? Math.min(baseOpacity, 0.33) : baseOpacity;
@@ -1422,11 +1408,11 @@ function drawTimeChartBackdrop(
     const lineIndex = playback?.seriesIndex.get(label.seriesId);
     const recorded = lineIndex === undefined ? null : playback?.lines[lineIndex]?.end;
     const visibleDot = recorded && recorded[0] >= layout.xDomain[0] && recorded[0] <= layout.xDomain[1];
-    if (label.hasLeader && (!playback || visibleDot)) {
+    if (label.hasLeader && (!playback || playback.stack || visibleDot)) {
       ctx.strokeStyle = tokens.playhead;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo((visibleDot ? layout.toX(recorded[0]) : layout.playheadX) + 4,
+      ctx.moveTo((visibleDot ? layout.toX(recorded[0]) : playback?.stack && !model.stack?.step ? layout.toX(model.hour) : layout.playheadX) + 4,
         visibleDot ? layout.toY(recorded[1]) : label.anchorY);
       ctx.lineTo(label.x - 3, label.y);
       ctx.stroke();
@@ -1559,7 +1545,7 @@ export function drawTimeChart(
   if (layout.rows) {
     backdropCache.delete(contextWidgetKey(ctx));
     const inspected = parseRowsInspect(inspectKey);
-    drawChartRows(ctx, model, layout.rows, theme, inspected?.kind === 'cell' ? inspected : null, artCache);
+    drawChartRows(ctx, model, layout.rows, theme, inspected?.kind === 'cell' ? inspected : null, artCache, options?.playback);
     return;
   }
 
@@ -1709,11 +1695,8 @@ export function drawTimeChart(
       const xh = layout.toX(hoverHour);
       drawCrosshairLine(ctx, xh, layout.top - 2, layout.axisY, theme);
       if (model.mode === 'stack' && model.stack?.total && model.stack.hours.length > 0) {
-        let at = -1;
-        for (let i = 0; i < model.stack.hours.length; i++) {
-          if (model.stack.hours[i]! <= hoverHour) at = i;
-          else break;
-        }
+        const hours = model.stack.hours;
+        const at = firstIndex(hours.length, i => hours[i]! <= hoverHour) - 1;
         const tv = at >= 0 ? model.stack.total.values[at] : null;
         if (tv != null && Number.isFinite(tv)) {
           ctx.save();
@@ -1727,7 +1710,9 @@ export function drawTimeChart(
           ctx.restore();
         }
       }
-      for (const s of model.series) {
+      const visible = options?.playback?.visibleSeries;
+      for (let at = 0; at < (visible?.length ?? model.series.length); at++) {
+        const s = model.series[visible?.[at] ?? at]!;
         const sampled = sampleSeriesValueAt(s, hoverHour, model.hour);
         if (!sampled) continue;
         const dotColor = s.negRed && sampled.value < 0 ? tokens.shortage : seriesLookAt(s, hoverHour).color;

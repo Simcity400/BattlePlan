@@ -23,6 +23,8 @@ import {
 import {
   branchGapsOf,
   countrySeriesLooks,
+  countryLineHolder,
+  lineHeadProof,
   memberAt,
   chartTopOf,
 } from '../../families/time-chart/seriesHelpers.ts';
@@ -280,6 +282,7 @@ function buildHoverDetail(
 export const raidTallyLinesProjection: TimeChartProjection<RaidTallyLinesOptions> = registerFamilyProjection({
   kind: 'raid-tally',
   family: 'time-chart',
+  playback: () => true,
   variant: 'line',
   joinMode: 'step',
   measureTitle: 'Raid tally',
@@ -312,6 +315,7 @@ export const raidTallyLinesProjection: TimeChartProjection<RaidTallyLinesOptions
         auditRows: [],
       };
     }
+    const headCovered = reply.hour <= floorHour && (reply.nextChange === null || floorHour < reply.nextChange);
 
     const extendSpans = <T extends { readonly lastHour: number }>(spans: readonly T[]): readonly T[] => {
       if (floorHour <= reply.hour || spans.length === 0) return spans;
@@ -438,6 +442,7 @@ export const raidTallyLinesProjection: TimeChartProjection<RaidTallyLinesOptions
       const headRun = headMissing === null ? runAtHour(runs, floorHour) : null;
       const primaryField = options.metric === 'succeeded' ? 'succeeded' : 'launched';
       const primaryValue = headRun ? headRun[primaryField] : null;
+      const headHolder = countryLineHolder(readView, key, options.holders);
       const primaryPoints = runsToStepPoints(runs, primaryField, floorHour);
 
       if (headRun !== null) {
@@ -471,6 +476,8 @@ export const raidTallyLinesProjection: TimeChartProjection<RaidTallyLinesOptions
         points: primaryPoints,
         headValue: primaryValue,
         headHour: hour,
+        headHolder,
+        headProof: lineHeadProof(hour, headCovered && !(options.metric === 'both' ? headLaunchedPartial : headPartial) ? primaryValue : null),
         flag: look.flag,
         identities: options.metric === 'both'
           ? look.identities.map(run => ({ ...run, name: `${run.name} · Launched` }))
@@ -501,6 +508,8 @@ export const raidTallyLinesProjection: TimeChartProjection<RaidTallyLinesOptions
           points: succeededPoints,
           headValue: headRun ? headRun.succeeded : null,
           headHour: hour,
+          headHolder,
+          headProof: lineHeadProof(hour, headCovered && !headSucceededPartial ? headRun?.succeeded : null),
           identities: look.identities.map(run => ({ ...run, name: `${run.name} · Succeeded` })),
           missingSpans: seriesMissing,
           ...(succeededPartialSpans ? { partialSpans: succeededPartialSpans } : {}),

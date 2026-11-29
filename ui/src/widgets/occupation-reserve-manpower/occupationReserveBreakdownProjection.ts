@@ -321,6 +321,7 @@ function negativeNoteAt(
 export const occupationReserveBreakdownProjection: TimeChartProjection<OccupationReserveBreakdownOptions> = registerFamilyProjection({
   kind: 'occupation-reserve-manpower',
   family: 'time-chart',
+  playback: () => true,
   variant: 'stacked-area',
   joinMode: 'step',
   measureTitle: 'Reserve manpower by source country',
@@ -579,6 +580,8 @@ export const occupationReserveBreakdownProjection: TimeChartProjection<Occupatio
       stack: {
         hours,
         bands,
+        playbackHead: headTotal && headTotal.kind !== 'notRecorded' && headParts?.every(part => part.kind !== 'notRecorded')
+          ? { hour, holder: String(holder.id) } : undefined,
         step: true,
         total: {
           values: totalValues,

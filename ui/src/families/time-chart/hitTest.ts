@@ -1,7 +1,7 @@
 import type { FamilyTooltipEntry, TooltipListItem } from '../host/tooltips.ts';
 import type { BoundedSeries } from '../plan.ts';
 import { formatDateHover, formatDateOnly, formatRational, formatRecordedPercent, formatScalar, formatShare, formatShareRatio, notRecordedLabel } from '../valueFormat.ts';
-import { spanOverlapping } from './history.ts';
+import { firstIndex, spanOverlapping } from './history.ts';
 import { chartGapLeft, chartGapRight, formatChartAxisValue, gapVisible, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartMissingSpan, type ChartValueFormat, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
 import { hitChartRows, rowsTooltip } from './rows.ts';
@@ -126,19 +126,18 @@ export function sampleSeriesValueAt(
         ...(pt.raw !== undefined && pt.denominator !== undefined ? { raw: pt.raw, denominator: pt.denominator } : {}),
       };
     };
-    let prev: (typeof series.points)[number] | null = null;
-    for (const pt of series.points) {
-      if (pt.hour > until) break;
-      if (pt.hour > hour) {
-        if (!prev || prev.value === null) return null;
-        if (series.step || pt.value === null || prev.approximate) {
-          return pointSample(prev);
-        }
-        const f = (hour - prev.hour) / Math.max(1, pt.hour - prev.hour);
-        const v = prev.value + f * (pt.value - prev.value);
-        return { value: v, min: v, max: v, exact: true };
+    const points = series.points;
+    const index = firstIndex(points.length, i => points[i]!.hour <= hour);
+    const prev = points[index - 1];
+    const next = points[index];
+    if (next && next.hour <= until) {
+      if (!prev || prev.value === null) return null;
+      if (series.step || next.value === null || prev.approximate) {
+        return pointSample(prev);
       }
-      prev = pt;
+      const f = (hour - prev.hour) / Math.max(1, next.hour - prev.hour);
+      const v = prev.value + f * (next.value - prev.value);
+      return { value: v, min: v, max: v, exact: true };
     }
     if (prev && prev.value !== null) {
       return pointSample(prev);
@@ -228,11 +227,8 @@ export function hitTestTimeChart(
     }
     if (bestId) return `line:${bestId}@${clampedHour}`;
   } else if (model.mode === 'stack' && model.stack && model.stack.hours.length > 0) {
-    let at = -1;
-    for (let i = 0; i < model.stack.hours.length; i++) {
-      if (model.stack.hours[i]! <= clampedHour) at = i;
-      else break;
-    }
+    const hours = model.stack.hours;
+    const at = firstIndex(hours.length, i => hours[i]! <= clampedHour) - 1;
     if (at >= 0) {
       let posAcc = 0;
       let negAcc = 0;
@@ -300,11 +296,8 @@ function seriesTooltipItemsAt(model: TimeChartModel, hour: number, only?: string
   const entries: { readonly sortVal: number; readonly item: TooltipListItem }[] = [];
   if (model.mode === 'stack' && model.stack && model.stack.hours.length > 0) {
     if (hour > model.hour) return [];
-    let at = -1;
-    for (let i = 0; i < model.stack.hours.length; i++) {
-      if (model.stack.hours[i]! <= hour) at = i;
-      else break;
-    }
+    const hours = model.stack.hours;
+    const at = firstIndex(hours.length, i => hours[i]! <= hour) - 1;
     const anyBandAt = at >= 0 && model.stack.bands.some(band => (
       (band.values[at] !== null && band.values[at] !== undefined && Number.isFinite(band.values[at]) && !band.outside?.[at])
       || Boolean(!band.outside?.[at] && band.missingReason?.[at])

@@ -23,7 +23,7 @@ import type {
   TimeChartModel,
   TimeChartSeriesModel,
 } from '../../families/time-chart/model.ts';
-import { branchGapsOf } from '../../families/time-chart/seriesHelpers.ts';
+import { branchGapsOf, countryLineHolder, lineHeadProof } from '../../families/time-chart/seriesHelpers.ts';
 import { formatDateOnly } from '../../families/valueFormat.ts';
 import type {
   BalanceHistory,
@@ -184,6 +184,7 @@ function emptyModel(hour: number, extent: readonly [number, number], extra: Part
 export const balanceOfPowerProjection: TimeChartProjection<BalanceOfPowerOptions> = registerFamilyProjection({
   kind: 'balance-of-power',
   family: 'time-chart',
+  playback: () => true,
   variant: 'line',
   joinMode: 'step',
   measureTitle: 'Balance of power',
@@ -234,6 +235,8 @@ export const balanceOfPowerProjection: TimeChartProjection<BalanceOfPowerOptions
       points,
       headValue,
       headHour: hour,
+      headHolder: countryLineHolder(readView, options.subject),
+      headProof: lineHeadProof(hour, balanceHistoryProof(history, [history.hour, hour], hour) && readAt(known, hour) ? headValue : null),
       icon,
       endLabel: headRaw === null
         ? null
