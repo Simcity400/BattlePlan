@@ -40,12 +40,23 @@ pub(crate) struct LayoutWitness {
     pub len: u32,
     pub hash: u64,
     pub position_hash: u64,
+    pub slot: Option<u16>,
 }
 
 impl LayoutWitness {
     fn matches(&self, image: &Image<'_>, pdata: &[(u32, u32)], table: u32) -> bool {
+        let slot_start = if let Some(slot) = self.slot {
+            let Some(start) = table.checked_add(8 * u32::from(slot)).and_then(|at| image.pointer(at))
+            else {
+                return false;
+            };
+            Some(start)
+        } else {
+            None
+        };
         pdata.iter().any(|&(start, end)| {
             end - start == self.len
+                && slot_start.is_none_or(|target| start == target)
                 && fingerprint(&start.wrapping_sub(table).to_le_bytes(), &[]) == self.position_hash
                 && image.section_of(start) == Some(b".text")
                 && image
