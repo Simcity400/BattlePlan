@@ -3,7 +3,7 @@ use collector_hooks::hook::Hook;
 use engine_mutations::{
     template_mutations::DATA, template_mutations::MUTATIONS, template_mutations::Receiver,
 };
-use engine_native_memory::Memory;
+use engine_native_memory::{Memory, read};
 use std::{
     mem::ManuallyDrop,
     ops::Range,
@@ -51,7 +51,10 @@ fn same_hq_source(held: HqSource, current: HqSource) -> bool {
 }
 
 const SITES: usize = MUTATIONS.len();
+const NEW_EQUIPMENT_PERMISSION_SITE: usize = 7;
 const UNIT_TYPE_SITE: usize = 23;
+const HQ_MANPOWER_SITE: usize = 50;
+const HQ_DESTRUCTION_SITE: usize = 54;
 const AI_ROLE_SITE: usize = 25;
 const DIRTY_LOG_LEN: usize = 256;
 const fn is_hq_site(site: usize) -> bool {
@@ -148,10 +151,17 @@ impl Watches {
         if is_hq_site(site) {
             self.hq_registry.notify(template)
         } else {
-            let guard = self.registry.notify(template);
-            self.record_dirty(template);
-            guard
+            self.notify_template(Some(template))
         }
+    }
+
+    fn notify_template(&self, receiver: Option<usize>) -> Notification<'_> {
+        let guard = receiver.map_or_else(
+            || self.registry.notify_every(),
+            |receiver| self.registry.notify(receiver),
+        );
+        self.record_dirty(receiver.unwrap_or(0));
+        guard
     }
 
     fn unit_type_notification(
@@ -399,6 +409,21 @@ impl Hooks {
                     .is_ok()
             })
         {
+            let alternate = |index: usize| {
+                engine_sites::code(base, MUTATIONS[index].0.rva)
+                    .is_ok_and(|code| code.is_alternate())
+            };
+            let equipment_permission = if alternate(NEW_EQUIPMENT_PERMISSION_SITE) {
+                toggle_new_equipment_permission as *const () as usize
+            } else {
+                set_new_equipment_permission as *const () as usize
+            };
+            let manpower_call = alternate(HQ_MANPOWER_SITE);
+            let hq_destruction = if manpower_call {
+                destroy_hq_deployment_and_refresh_country as *const () as usize
+            } else {
+                destroy_hq_deployment as *const () as usize
+            };
             let callbacks: [usize; SITES] = [
                 assign_editable_template_data as *const () as usize,
                 assign_template_data as *const () as usize,
@@ -407,7 +432,7 @@ impl Hooks {
                 reset_template_data as *const () as usize,
                 rebuild_template_caches as *const () as usize,
                 set_foreign_equipment_permission as *const () as usize,
-                set_new_equipment_permission as *const () as usize,
+                equipment_permission,
                 set_regiment_cell as *const () as usize,
                 set_regiment_cell_and_rebuild as *const () as usize,
                 set_template_country as *const () as usize,
@@ -454,7 +479,7 @@ impl Hooks {
                 accept_hq_manpower as *const () as usize,
                 take_hq_equipment as *const () as usize,
                 refund_hq_equipment as *const () as usize,
-                destroy_hq_deployment as *const () as usize,
+                hq_destruction,
                 set_garrison_priority as *const () as usize,
                 update_template_tracked_variant as *const () as usize,
                 set_template_symbol as *const () as usize,
@@ -462,9 +487,22 @@ impl Hooks {
                 add_colonial_template_effect as *const () as usize,
             ];
             for (index, &(at, original)) in located.iter().enumerate() {
-                let hook = unsafe { Hook::new(at, callbacks[index], original) }
-                    .map_err(|_| "native hook construction failed")?;
-                ORIGINAL[index].store(hook.trampoline(), Ordering::Release);
+                let (hook, target) = if index == HQ_MANPOWER_SITE && manpower_call {
+                    let displacement = i32::from_le_bytes(original[1..5].try_into().unwrap());
+                    let target = at
+                        .checked_add(5)
+                        .and_then(|return_pc| return_pc.checked_add_signed(displacement as isize))
+                        .ok_or("HQ manpower call target overflows")?;
+                    let hook = unsafe { Hook::new_call(at, callbacks[index], original) }
+                        .map_err(|_| "HQ manpower call hook construction failed")?;
+                    (hook, target)
+                } else {
+                    let hook = unsafe { Hook::new(at, callbacks[index], original) }
+                        .map_err(|_| "native hook construction failed")?;
+                    let target = hook.trampoline();
+                    (hook, target)
+                };
+                ORIGINAL[index].store(target, Ordering::Release);
                 hooks.push(hook);
             }
         }
@@ -597,9 +635,7 @@ fn notification<'a>(
             if is_hq_site(site) {
                 watches.hq_registry.notify_every()
             } else {
-                let guard = watches.registry.notify_every();
-                watches.record_dirty(0);
-                guard
+                watches.notify_template(None)
             }
         }
     };
@@ -636,7 +672,36 @@ callback!(destroy_template, 3);
 callback!(reset_template_data, 4);
 callback!(rebuild_template_caches, 5);
 callback!(set_foreign_equipment_permission, 6);
-callback!(set_new_equipment_permission, 7);
+callback!(set_new_equipment_permission, NEW_EQUIPMENT_PERMISSION_SITE);
+
+unsafe extern "system-unwind" fn toggle_new_equipment_permission(
+    toggle: usize,
+    second: usize,
+    third: usize,
+    fourth: usize,
+) -> usize {
+    const TOGGLE_TEMPLATE_DATA: usize = 0x08;
+    let timing = collector_timing::hook_timing::enter(
+        collector_timing::hook_timing::Family::TemplateChanges,
+    );
+    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let data = toggle
+        .checked_add(TOGGLE_TEMPLATE_DATA)
+        .and_then(|at| read::<u64>(&memory, at))
+        .and_then(|pointer| usize::try_from(pointer).ok())
+        .unwrap_or(0);
+    let notification = ManuallyDrop::new(native_notification(
+        &WATCHES,
+        NEW_EQUIPMENT_PERMISSION_SITE,
+        data,
+        second,
+    ));
+    let original: NativeFunction =
+        unsafe { std::mem::transmute(ORIGINAL[NEW_EQUIPMENT_PERMISSION_SITE].load(Ordering::Acquire)) };
+    let result = timing.original(|| unsafe { original(toggle, second, third, fourth) });
+    drop(ManuallyDrop::into_inner(notification));
+    result
+}
 callback!(set_regiment_cell, 8);
 callback!(set_regiment_cell_and_rebuild, 9);
 callback!(set_template_country, 10);
@@ -898,9 +963,10 @@ unsafe extern "system-unwind" fn add_hq_manpower(
     let timing = collector_timing::hook_timing::enter(
         collector_timing::hook_timing::Family::TemplateChanges,
     );
-    let notification = ManuallyDrop::new(((second as i32) > 0).then(|| WATCHES.notify(first, 50)));
+    let notification =
+        ManuallyDrop::new(((second as i32) > 0).then(|| WATCHES.notify(first, HQ_MANPOWER_SITE)));
     let original: NativeFunction =
-        unsafe { std::mem::transmute(ORIGINAL[50].load(Ordering::Acquire)) };
+        unsafe { std::mem::transmute(ORIGINAL[HQ_MANPOWER_SITE].load(Ordering::Acquire)) };
     let result = timing.original(|| unsafe { original(first, second, third, fourth) });
     drop(ManuallyDrop::into_inner(notification));
     result
@@ -927,8 +993,32 @@ unsafe extern "system-unwind" fn accept_hq_manpower(
 }
 callback!(take_hq_equipment, 52);
 callback!(refund_hq_equipment, 53);
-callback!(destroy_hq_deployment, 54);
+callback!(destroy_hq_deployment, HQ_DESTRUCTION_SITE);
 callback!(set_garrison_priority, 55);
+
+unsafe extern "system-unwind" fn destroy_hq_deployment_and_refresh_country(
+    first: usize,
+    second: usize,
+    third: usize,
+    fourth: usize,
+) -> usize {
+    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let owner = first
+        .checked_add(engine_native_land::template_hq_context::OWNER)
+        .and_then(|at| read::<i32>(&memory, at));
+    let country = ManuallyDrop::new(owner.is_none_or(|owner| owner > 0).then(|| {
+        let base = BASE.load(Ordering::Acquire);
+        let receiver = owner
+            .and_then(|owner| {
+                engine_mutations::country_input_mutations::of_link(&memory, base, owner as u32)
+            })
+            .map(|country| country as usize);
+        WATCHES.notify_template(receiver)
+    }));
+    let result = unsafe { destroy_hq_deployment(first, second, third, fourth) };
+    drop(ManuallyDrop::into_inner(country));
+    result
+}
 
 #[cfg(test)]
 mod tests {
