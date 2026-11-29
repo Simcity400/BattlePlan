@@ -182,10 +182,13 @@ function endLabelHit(labels: TimeChartLayout['endLabels'], px: number, py: numbe
   return key;
 }
 
-function lineHit(model: TimeChartModel, layout: TimeChartLayout, hour: number, py: number, at: number, playback: LinePlayback | undefined): string | null {
+function lineHit(model: TimeChartModel, layout: TimeChartLayout, hour: number, px: number, py: number, at: number, playback: LinePlayback | undefined): string | null {
   let bestId: string | null = null;
   let bestDist = 9;
-  for (let i = 0; i < model.series.length; i++) {
+  const nearEnd = !playback || px - layout.toX(model.hour) <= 9;
+  const count = nearEnd ? model.series.length : playback.tails.length;
+  for (let n = 0; n < count; n++) {
+    const i = nearEnd ? n : playback!.tails[n]!;
     const s = model.series[i]!;
     const moving = playback?.lines[i];
     let sy: number;
@@ -299,7 +302,7 @@ export function hitTestTimeChart(
   if (held && held.toY === layout.toY && held.hour === clampedHour && held.py === py) {
     key = held.key;
   } else {
-    key = model.mode === 'lines' ? lineHit(model, layout, clampedHour, py, at, moving)
+    key = model.mode === 'lines' ? lineHit(model, layout, clampedHour, px, py, at, moving)
       : model.mode === 'stack' && model.stack && model.stack.hours.length > 0 ? stackHit(model, layout, clampedHour, py, at, moving)
         : null;
     if (!moving) seriesHits.set(model, { toY: layout.toY, hour: clampedHour, py, key });
@@ -637,8 +640,11 @@ export function deriveTimeChartTooltip(
   }
 
   if (parsed.kind === 'marker') {
-    const placed = layout.markers.find(marker => marker.index === parsed.index);
-    if (!placed) return null;
+    const found = layout.markers.find(marker => marker.index === parsed.index);
+    if (!found) return null;
+    const members = found.members && parsed.hour !== undefined && parsed.hour !== found.marker.hour ? found.members.filter(member => member.hour >= parsed.hour!) : found.members;
+    if (members?.length === 0) return null;
+    const placed = members ? { ...found, members, marker: members[0]! } : found;
     const m = placed.marker;
     const eventItems: TooltipListItem[] = [];
     for (const marker of placed.members ?? [m]) {

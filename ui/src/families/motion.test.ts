@@ -4849,6 +4849,14 @@ describe('bounded line playback', () => {
     assert.equal(hit(area.paused, [area.base.toX(100), area.base.toY(50)]).key, 'plot:100');
     assert.equal(hit(area.paused, [area.base.toX(100), area.base.toY(30)]).key, 'line:A@100');
 
+    const flat = [{ firstHour: 0, lastHour: 100, value: 50 }, { firstHour: 101, lastHour: 101, value: 50 }];
+    const pair = frames(motionChart(100, [motionLine(runs, 1), motionLine(flat, 1, false, 'B')], 10),
+      motionChart(101, [motionLine(runs), { ...motionLine(flat, 2, false, 'B'), headProof: undefined }], 10));
+    assert.equal(pair.moving.lines[1]?.tipY, null);
+    const strip = pair.moving.layout.toX(100.45);
+    assert.ok(strip - pair.moving.layout.toX(100) > 9);
+    assert.equal(hit(pair.playing, [strip, pair.base.toY(50.5)]).key, 'line:A@100');
+
     const stack = frames(shapeMotionChart('stack', 100), shapeMotionChart('stack', 101));
     const band = hit(stack.playing, [stack.moving.layout.toX(100.4), stack.base.toY(65)]);
     assert.equal(band.key, 'line:B@100');
@@ -5081,6 +5089,9 @@ describe('bounded line playback', () => {
     const tooltip = deriveTimeChartTooltip(first, moving.layout, key);
     assert.equal(tooltip?.hour, 201);
     assert.deepEqual(tooltip?.payload?.items?.filter(item => item.strong).map(item => item.label), ['Second']);
+    const installed = deriveTimeChartTooltip(first, base, key);
+    assert.equal(installed?.hour, 201);
+    assert.deepEqual(installed?.payload?.items?.filter(item => item.strong).map(item => item.label), ['Second']);
     const canvas = makeRecordingCanvas();
     drawTimeChart(canvas.canvas.getContext('2d')!, first, moving.layout, TEST_THEME, key, 2, null, undefined, { playback: moving });
     const ops = (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps;

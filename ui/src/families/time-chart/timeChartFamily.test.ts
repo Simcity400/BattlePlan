@@ -218,6 +218,12 @@ describe('paused line strokes', () => {
     assert.deepEqual(shown(dated, 9, 15), { key: 'line:GER@9', values: ['15'] });
     assert.deepEqual(shown(dated, 7, 15), { key: 'line:GER@7', values: ['5–20'] });
 
+    const line = makeTiledLine('GER', [makeBucket(0, 5, 4), { ...makeBucket(6, 9, 10, 5, 20, 15), minHour: 7, maxHour: 8 }]);
+    const closing = { ...line, summary: { ...line.summary, tiles: { binHours: 6, valueAt: () => null } } };
+    const closed: TimeChartModel = { ...dated.model, series: [{ ...seriesOf(boundTiledSeries(closing, displayedHour(9)), 15), headHour: 9 }] };
+    assert.equal(closed.series[0]!.bounded!.buckets.closedLength, 2);
+    assert.deepEqual(shown({ model: closed, layout: dated.layout }, 9, 15), { key: 'line:GER@9', values: ['15'] });
+
     const held = coarse(11, 12, [{ firstHour: 10, lastHour: 11, value: 12 }]);
     assert.deepEqual(shown(held, 10, 12), { key: 'line:GER@10', values: ['12'] });
     assert.deepEqual(shown(held, 7, 15), { key: 'line:GER@7', values: ['5–20'] });

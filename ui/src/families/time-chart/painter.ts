@@ -1711,8 +1711,10 @@ export function drawTimeChart(
         }
       }
       const visible = options?.playback?.visibleSeries;
-      for (let at = 0; at < (visible?.length ?? model.series.length); at++) {
-        const s = model.series[visible?.[at] ?? at]!;
+      const heads = options?.playback?.heads ?? [];
+      const shown = visible?.length ?? model.series.length;
+      for (let at = 0; at < shown + heads.length; at++) {
+        const s = model.series[at < shown ? visible?.[at] ?? at : heads[at - shown]!]!;
         const sampled = sampleSeriesValueAt(s, hoverHour, model.hour);
         if (!sampled) continue;
         const dotColor = s.negRed && sampled.value < 0 ? tokens.shortage : seriesLookAt(s, hoverHour).color;

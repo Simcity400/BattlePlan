@@ -313,8 +313,8 @@ export function witnessedOpenValue(bounded: BoundedSeries, scale: number, head: 
     open = { scale, head: shownHead, coverageEnd: closed.coverageEnd, held };
     openReadings.set(bounded, open);
   }
-  if (hour <= open.coverageEnd) return undefined;
   if (shownHead?.[0] === hour) return shownHead[1];
+  if (hour <= open.coverageEnd) return undefined;
   const { held } = open;
   const item = held[firstIndex(held.length, i => held[i]!.lastHour < hour)];
   return item && item.firstHour <= hour ? item.value : undefined;
