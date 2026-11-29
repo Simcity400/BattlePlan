@@ -201,8 +201,8 @@ describe('paused line strokes', () => {
 
   it('hovers the dated head and panel hold drawn over a coarse bucket and keeps the bucket range elsewhere', () => {
     const tail = { ...makeBucket(6, 9, 10, 5, 20, 15), minHour: 7, maxHour: 8 };
-    const chart = (hour: number, headValue: number, panelRuns?: readonly Run[], bounded?: ReturnType<typeof boundTiledSeries>) => {
-      const series = { ...seriesOf(bounded ?? {
+    const chart = (hour: number, headValue: number, panelRuns?: readonly Run[], bounded?: ReturnType<typeof boundTiledSeries>, labelled = false) => {
+      const series = { ...(labelled ? { endLabel: { name: 'Germany', value: String(headValue) } } : {}), ...seriesOf(bounded ?? {
         tag: 'GER', decimals: 0, binHours: 6, from: 0,
         buckets: createBoundedSlice([makeBucket(0, 5, 4)], 1, tail),
         missing: createBoundedSlice([], 0), straddling: 'cut', validInterval: [0, Infinity],
@@ -213,7 +213,7 @@ describe('paused line strokes', () => {
         yAxis: { format: 'number', fixed: [0, 50] }, series: [series],
       };
       const drawn = boundedLineGeometry(series.bounded, 1, [hour, headValue], false);
-      return { model, layout: layoutTimeChart(model, 600, 240, FONT, measure), drawn: [...drawn.paths.flat(), drawn.end] };
+      return { model, layout: layoutTimeChart(model, 600, 240, FONT, measure), drawn: drawn.paths.flat() };
     };
     const hover = ({ model, layout }: ReturnType<typeof chart>, hour: number, value: number) => {
       const key = hitTestTimeChart(model, layout, [layout.toX(hour), layout.toY(value)]);
@@ -234,6 +234,11 @@ describe('paused line strokes', () => {
     assert.ok(closed.drawn.some(vertex => vertex?.[0] === 9 && vertex[1] === 15), 'the closing hour draws the dated head');
     assert.deepEqual(hover(closed, 9, 15), { key: 'line:GER@9', values: ['15'] });
     assert.deepEqual(hover(closed, 7, 15), { key: 'line:GER@7', values: ['5–20'] });
+    const bounded = boundTiledSeries(closing, displayedHour(9));
+    const undrawn = chart(9, 35, undefined, bounded);
+    assert.ok(!undrawn.drawn.some(vertex => vertex[0] === 9 && vertex[1] === 35), 'a head inside closed coverage is not stroked');
+    assert.deepEqual(hover(undrawn, 9, 15), { key: 'line:GER@9', values: ['5–20'] }, 'an unlabelled head the painter does not draw keeps the bucket');
+    assert.deepEqual(hover(chart(9, 35, undefined, bounded, true), 9, 35), { key: 'line:GER@9', values: ['35'] }, 'a labelled series draws its end dot at the head');
 
     const held = chart(12, 12, [{ firstHour: 10, lastHour: 11, value: 12 }]);
     for (const hour of [10, 11]) assert.ok(held.drawn.some(vertex => vertex?.[0] === hour && vertex[1] === 12), `the painter holds 12 at ${hour}`);

@@ -4979,21 +4979,39 @@ describe('bounded line playback', () => {
     assert.equal(windowed.playing(100.4, 30).key, 'plot:100', 'the recorded height is not painted in the revealed strip');
     assert.equal(windowed.paused(100, 30).key, 'line:A@100');
     assert.equal(windowed.paused(100, 50).key, 'plot:100');
+
+    const late = [{ firstHour: 0, lastHour: 400, value: 30 }, { firstHour: 401, lastHour: 401, value: 80 }];
+    const dense = hitFrames(motionChart(400, [motionLine(late, 1)], 325), motionChart(401, [motionLine(late, 2)], 325), .5);
+    assert.ok(dense.moving.layout.toX(400.5) - dense.moving.layout.toX(400) < 1);
+    const steep = dense.playing(400, 30 + 50 * .25);
+    assert.equal(steep.key, 'line:A@400', 'a steep revealed tail is hit by its distance to the stroke');
+    assert.match(steep.tip!, /"value":"30"/);
+
+    const bucket = { firstHour: 90, lastHour: 95, firstValue: 10, lastValue: 15, lastValueHour: 95,
+      minHour: 92, minValue: 5, maxHour: 93, maxValue: 20, firstBreak: false, hasBreak: false };
+    const coarse: TimeChartSeriesModel = { id: 'C', key: 'C', name: 'C', color: '#cc5533', role: 'primary', bounded: {
+      tag: 'C', decimals: 0, binHours: 6, from: 90, buckets: createBoundedSlice([bucket], 1), missing: createBoundedSlice([], 0),
+      straddling: 'none', validInterval: [0, Infinity],
+    } };
+    const withCoarse = hitFrames(motionChart(100, [motionLine(runs, 1), coarse], 10), motionChart(101, [motionLine(runs), coarse], 10), .5);
+    const minimum = withCoarse.playing(92, 5);
+    assert.equal(minimum.key, 'line:C@92', 'a coarse line is hit at the minimum it draws');
+    assert.match(minimum.tip!, /"label":"C","value":"5–20"/);
   });
 
   it('hits a held line end on both sides of the recorded hour with its own hour, and not the empty space after it', () => {
     const late = [{ firstHour: 0, lastHour: 400, value: 30 }, { firstHour: 401, lastHour: 401, value: 80 }];
     const sparseHold = (hour: number, closed: number): TimeChartModel => motionChart(hour, [
-      motionLine(late, closed), { ...motionLine([{ firstHour: 0, lastHour: 399, value: 50 }], 1, false, 'B'), headProof: undefined },
+      motionLine(late, closed), { ...motionLine([{ firstHour: 0, lastHour: 399, value: 70 }], 1, false, 'B'), headProof: undefined },
     ], 325);
     const dense = hitFrames(sparseHold(400, 1), sparseHold(401, 2));
-    assert.deepEqual(dense.moving.lines[1]?.end, [399, 50]);
+    assert.deepEqual(dense.moving.lines[1]?.end, [399, 70]);
     assert.ok(dense.moving.layout.toX(400.25) - dense.moving.layout.toX(399) < 9);
     for (const hour of [399.75, 400.25]) {
-      const held = dense.playing(hour, 50);
+      const held = dense.playing(hour, 70);
       assert.equal(held.key, 'line:B@399', `the held end is hit at ${hour}`);
       assert.match(held.tip!, /"hour":399/);
-      assert.match(held.tip!, /"label":"B","value":"50"/);
+      assert.match(held.tip!, /"label":"B","value":"70"/);
     }
 
     const sparse = (hour: number): TimeChartModel => {
@@ -5007,6 +5025,11 @@ describe('bounded line playback', () => {
     assert.equal(quiet.playing(98, 60).key, 'plot:98', 'empty space after a held end is not hit');
     assert.equal(quiet.playing(100.1, 60).key, 'plot:100');
     assert.equal(quiet.playing(93.05, 60).key, 'line:B@93');
+
+    const zoomed = (hour: number) => ({ ...motionChart(hour, [motionLine([{ firstHour: 0, lastHour: 100, value: 30 }, { firstHour: 101, lastHour: 101, value: 30 }], hour - 99)], 23.5) });
+    const edge = hitFrames(zoomed(100), zoomed(101), .1);
+    assert.ok(Math.abs(edge.moving.layout.xDomain[0] - 76.6) < 1e-9);
+    assert.equal(edge.playing(76.7, 30).key, 'line:A@77', 'a path clipped at a fractional window start is hit at the plot edge');
   });
 
   it('switches a moving step stack between bands at its painted step', () => {
@@ -5026,6 +5049,7 @@ describe('bounded line playback', () => {
     assert.equal(joined.playing(100.4, 45).key, 'line:A@100');
     assert.equal(joined.paused(100, 65).key, 'plot:100');
     assert.equal(joined.paused(100, 45).key, 'line:B@100');
+    assert.equal(joined.playing(99, 23).key, 'line:A@99', 'the band is located on the painted edge between recorded hours');
   });
 
   it('hits nothing past the playhead on the first hour of a branch', () => {
@@ -5106,6 +5130,81 @@ describe('bounded line playback', () => {
     const moved = hover(.52, base.toY(51));
     assert.ok(moved.rosterReads >= 300, 'a moved pointer scans again');
     assert.equal(hover(.54, base.toY(51)).rosterReads, 0);
+  });
+
+  it('does bounded work for a still pointer over many crossing tails and a growing joined stack', () => {
+    const hypot = Math.hypot;
+    let distances = 0;
+    const counted = <T,>(work: () => T): T => {
+      distances = 0;
+      Math.hypot = (...values: number[]) => { distances++; return hypot(...values); };
+      try {
+        return work();
+      } finally {
+        Math.hypot = hypot;
+      }
+    };
+    const crossing = (hour: number) => motionChart(hour, Array.from({ length: 300 }, (_, i) =>
+      motionLine([{ firstHour: 90, lastHour: 100, value: 40 }, { firstHour: 101, lastHour: 101, value: 60 + i / 10 }], hour - 99, false, `T${i}`)), 10);
+    const first = crossing(100);
+    const next = crossing(101);
+    const base = layout(first);
+    const px = base.left + .99 * base.plotWidth;
+    const py = base.toY(50);
+    const lineHover = (fraction: number) => {
+      const moving = playbackLineFrame(first, next, base, fraction)!;
+      const key = counted(() => hitTestTimeChart(first, moving.layout, [px, py], moving));
+      const hour = moving.layout.fromX(px);
+      return { key, distances, hour };
+    };
+    lineHover(.3);
+    for (const fraction of [.32, .36, .4]) {
+      const { key, distances: work, hour } = lineHover(fraction);
+      const id = /^line:T(\d+)@100$/.exec(key ?? '');
+      assert.ok(id, `${fraction}: ${key}`);
+      const painted = 40 + (hour - 100) * (20 + Number(id[1]) / 10);
+      assert.ok(Math.abs(base.toY(painted) - py) <= 1, 'the chosen tail passes under the pointer');
+      assert.ok(work <= 6, `${fraction}: ${work} distance evaluations`);
+    }
+
+    const stack = (hour: number): TimeChartModel => {
+      const hours = [98, 100, 101].slice(0, hour - 98);
+      const bands = Array.from({ length: 300 }, (_, i) => ({
+        id: `S${i}`, key: `S${i}`, name: `S${i}`, color: '#14b878', values: [.2, .2, i === 0 ? 20 : .2].slice(0, hours.length),
+      }));
+      const lines = bands.map(band => ({
+        series: { ...motionLine(hours.map((at, i) => ({ firstHour: at, lastHour: at, value: band.values[i]! })), hours.length, false, band.id), headHolder: 'recorded-holder' },
+        recorded: band.values.at(-1)!,
+      }));
+      return { ...motionChart(hour, []), playbackHolder: 'recorded-holder', mode: 'stack', stack: { hours, bands, step: false, playbackHead: { hour, holder: 'recorded-holder', lines } } };
+    };
+    const stackFirst = stack(100);
+    const stackNext = stack(101);
+    const stackBase = layout(stackFirst);
+    let projections = 0;
+    const toY = (value: number) => {
+      projections++;
+      return stackBase.toY(value);
+    };
+    const stackPx = stackBase.left + .999 * stackBase.plotWidth;
+    const stackPy = stackBase.toY(40);
+    const stackHover = (fraction: number) => {
+      const moving = playbackLineFrame(stackFirst, stackNext, stackBase, fraction)!;
+      projections = 0;
+      const key = hitTestTimeChart(stackFirst, { ...moving.layout, toY }, [stackPx, stackPy], moving);
+      return { key, projections, hour: moving.layout.fromX(stackPx) };
+    };
+    stackHover(.5);
+    for (const fraction of [.52, .56, .6]) {
+      const { key, projections: work, hour } = stackHover(fraction);
+      const id = /^line:S(\d+)@100$/.exec(key ?? '');
+      assert.ok(id, `${fraction}: ${key}`);
+      const lower = .2 + (hour - 100) * 19.8;
+      const band = Number(id[1]);
+      const bottom = band === 0 ? 0 : lower + (band - 1) * .2;
+      assert.ok(bottom <= 40 + 1e-9 && 40 <= lower + band * .2 + 1e-9, 'the chosen band is painted under the pointer');
+      assert.ok(work <= 24, `${fraction}: ${work} projections`);
+    }
   });
 
   it('keeps a head-only faction dot in the moving crosshair until its reading is missing or replaced', () => {

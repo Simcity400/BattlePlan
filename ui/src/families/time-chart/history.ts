@@ -293,13 +293,52 @@ function openEvidence(
   return items;
 }
 
-export function openRunValue(bounded: BoundedSeries, scale: number, hour: number): number | undefined {
-  if (spanOverlapping(bounded.missing, hour)) return undefined;
-  let value: number | undefined;
-  visitOpen(bounded, closedEvidence(bounded, scale).coverageEnd, (entry, firstHour = entry.firstHour, lastHour = entry.lastHour) => {
-    if (value === undefined && 'value' in entry && firstHour <= hour && hour <= lastHour) value = entry.value * scale;
+interface OpenDrawing {
+  readonly scale: number;
+  readonly head: Sample | null;
+  readonly headDrawn: boolean;
+  readonly runs: readonly (readonly [firstHour: number, lastHour: number, value: number])[];
+}
+
+const openDrawings = new WeakMap<BoundedSeries, OpenDrawing>();
+
+function drawsValueAt(items: readonly WitnessedItem[], end: number, hour: number, value: number): boolean {
+  for (let i = end - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (item.firstHour <= hour && item.value === value && hour <= Math.max(item.lastHour, item.stepThrough ?? item.lastHour)) return true;
+    if (item.firstHour < hour) return false;
+  }
+  return false;
+}
+
+function openDrawing(bounded: BoundedSeries, scale: number, head: Sample | null): OpenDrawing {
+  const held = openDrawings.get(bounded);
+  if (held && held.scale === scale && held.head?.[0] === head?.[0] && held.head?.[1] === head?.[1]) return held;
+  const closed = closedEvidence(bounded, scale);
+  const runs: [number, number, number][] = [];
+  visitOpen(bounded, closed.coverageEnd, (entry, firstHour = entry.firstHour, lastHour = entry.lastHour) => {
+    if ('value' in entry) runs.push([firstHour, lastHour, entry.value * scale]);
   });
-  return value;
+  runs.sort((a, b) => a[0] - b[0]);
+  const shown = coveredHead(bounded.missing, head);
+  let headDrawn = false;
+  if (shown) {
+    const open = openEvidence(bounded, scale, shown, closed.items.at(-1), closed.coverageEnd);
+    headDrawn = drawsValueAt(open, open.length, shown[0], shown[1])
+      || drawsValueAt(closed.items, firstIndex(closed.items.length, i => closed.items[i]!.firstHour <= shown[0]), shown[0], shown[1]);
+  }
+  const drawing = { scale, head, headDrawn, runs };
+  openDrawings.set(bounded, drawing);
+  return drawing;
+}
+
+export function drawnOpenValue(bounded: BoundedSeries, scale: number, head: Sample | null, endDot: boolean, hour: number): number | undefined {
+  if (spanOverlapping(bounded.missing, hour)) return undefined;
+  const drawing = openDrawing(bounded, scale, head);
+  if (head?.[0] === hour && (endDot || drawing.headDrawn)) return head[1];
+  const { runs } = drawing;
+  const run = runs[firstIndex(runs.length, i => runs[i]![0] <= hour) - 1];
+  return run && hour <= run[1] ? run[2] : undefined;
 }
 
 export function lineEvidence(bounded: BoundedSeries, scale: number, head: Sample | null): readonly WitnessedItem[] {
