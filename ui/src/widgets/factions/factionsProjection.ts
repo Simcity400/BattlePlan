@@ -47,6 +47,7 @@ export interface FactionsOptions {
 export interface FactionLaneMeta {
   readonly factionId: string;
   readonly heading: boolean;
+  readonly memberKey?: string;
 }
 
 function nameOf(readView: BoundedReadView, opt: FactionsOptions, faction: FactionGroup, hour?: number) {
@@ -87,6 +88,7 @@ function viewsOf(readView: BoundedReadView, reply: CountryGroupReply, opt: Facti
 export const factionsProjection: TimelineProjection<FactionsOptions> = registerFamilyProjection<TimelineProjection<FactionsOptions>>({
   family: 'timeline',
   kind: 'factions',
+  playback: () => true,
 
   nextChange(readView, opt) {
     const at = groupsAt(readView, 'main');
@@ -127,10 +129,12 @@ export const factionsProjection: TimelineProjection<FactionsOptions> = registerF
       return timelineModel({ ...base, empty: resolved.kind === 'filtered' ? 'None of the chosen countries has been in a faction yet' : 'No factions yet', warnings: reply.warnings, nextChangeAt });
     }
     let headerKey = '';
+    let incomplete = false;
     const lanes: TimelineLane[] = built.lanes.map(source => {
       const about = built.info.get(source.id)!;
       const heading = about.member === null;
       if (heading) headerKey = source.id;
+      if (heading && inHourSpans(about.faction.unknown, hour)) incomplete = true;
       const unknown = clipSpansToHour(heading ? gaps : about.faction.unknown, hour);
       const spans: TimelineSpan[] = [];
       const runs = boundedRuns(source.spans, hour).sort((a, b) => a.firstHour - b.firstHour);
@@ -150,7 +154,7 @@ export const factionsProjection: TimelineProjection<FactionsOptions> = registerF
       const name = source.identity?.label ?? UNNAMED;
       const [tag] = heading ? [] : laneCountries([source], built.info, hour);
       const look = tag ? countryLook(readView, tag, hour) : null;
-      const meta: FactionLaneMeta = { factionId: about.faction.id, heading };
+      const meta: FactionLaneMeta = { factionId: about.faction.id, heading, ...(about.member ? { memberKey: about.member.key } : {}) };
       return {
         key: source.id,
         kind: heading ? 'group' as const : 'item' as const,
@@ -163,7 +167,7 @@ export const factionsProjection: TimelineProjection<FactionsOptions> = registerF
         meta,
       };
     });
-    return timelineModel({ ...base, lanes, unobserved: gaps, warnings: reply.warnings, nextChangeAt });
+    return timelineModel({ ...base, lanes, unobserved: gaps, incomplete, warnings: reply.warnings, nextChangeAt });
   },
 
   tooltip(model, hit, readView, opt) {
@@ -187,13 +191,16 @@ export const factionsProjection: TimelineProjection<FactionsOptions> = registerF
     const span = spanAt(lane, hit);
     const faction = model.lanes.find(item => item.key === lane.parentKey);
     const leads = view && lane.flagTag ? leaderAt(view.leaders, at) === lane.flagTag : false;
+    const unobserved = view?.unknown ?? (reply ? factionGaps(reply) : model.unobserved);
+    const unknown = inHourSpans(unobserved, at);
+    const joined = span && (!unknown || view?.members.some(member => member.key === meta?.memberKey && inHourSpans(member.runs, at))) ? span : undefined;
     return {
       title: lane.label,
       subtitle: faction?.label ?? 'Faction member',
       hour: at,
       items: [
-        ...(span ? [{ label: span.heldBefore ? 'Member before' : 'Joined', value: formatDateOnly(span.firstHour) }] : [{ label: 'Membership', value: inHourSpans(model.unobserved, at) ? 'Not recorded' : 'Not a member' }]),
-        ...(span && leads ? [{ label: 'Role', value: 'Leader' }] : []),
+        joined ? { label: joined.heldBefore ? 'Member before' : 'Joined', value: formatDateOnly(joined.firstHour) } : { label: 'Membership', value: unknown ? 'Not recorded' : 'Not a member' },
+        ...(joined && leads ? [{ label: 'Role', value: 'Leader' }] : []),
       ],
     };
   },

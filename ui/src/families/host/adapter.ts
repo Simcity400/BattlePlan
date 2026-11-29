@@ -400,6 +400,7 @@ export interface FamilyHostAdapter<TModel = unknown, TOptions = unknown, TBindin
   readonly buildBinding?: (ctx: FamilyBindingContext<TOptions, TSettings>) => FamilyBindingExtras<TBinding> | null;
   readonly buildView?: (ctx: { readonly viewport: FamilyViewportState }) => Readonly<Record<string, unknown>>;
   readonly parseHit?: (hitKey: string | null) => ParsedFamilyHit | null;
+  readonly sameHoverTarget?: (first: string | null, second: string | null) => boolean;
   readonly inspectToken?: (key: string) => string;
   readonly resolveHitAction?: (hit: ParsedFamilyHit, installed: InstalledPicture, fields: Readonly<Record<string, unknown>>) => InstalledAction | null;
   readonly getScrollExtent?: (fields: Readonly<Record<string, unknown>>) => FamilyScrollExtent | null;

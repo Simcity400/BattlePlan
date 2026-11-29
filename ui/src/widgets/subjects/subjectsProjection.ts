@@ -52,6 +52,7 @@ function viewsOf(reply: SubjectReply, groups: CountryGroupReply) {
 export const subjectsProjection: TimelineProjection<SubjectsOptions> = registerFamilyProjection<TimelineProjection<SubjectsOptions>>({
   family: 'timeline',
   kind: 'subjects',
+  playback: () => true,
 
   nextChange(readView, opt) {
     const main = subjectsAt(readView, 'main');

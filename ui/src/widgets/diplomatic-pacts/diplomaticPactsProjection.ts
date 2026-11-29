@@ -20,6 +20,7 @@ export interface DiplomaticPactsOptions {
 export const diplomaticPactsProjection: TimelineProjection<DiplomaticPactsOptions> = registerFamilyProjection<TimelineProjection<DiplomaticPactsOptions>>({
   family: 'timeline',
   kind: 'diplomatic-pacts',
+  playback: () => true,
 
   nextChange(readView) {
     return readView.panel<DiplomacyPactsReply>('main')?.nextChange ?? Infinity;

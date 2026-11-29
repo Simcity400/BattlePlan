@@ -10,12 +10,18 @@ import { PlaybackController } from '../dashboard/playback.ts';
 import { laneDispatch } from '../draw/laneDispatch.ts';
 import type { FromLane, ToLane } from '../draw/laneMessages.ts';
 import { FrameEngine } from '../engine/frame.ts';
+import type { DiplomacyPactsReply } from '../generated/dashboard.ts';
 import { armySizeRaceProjection } from '../widgets/army-size/armySizeRaceProjection.ts';
+import { diplomaticPactsProjection } from '../widgets/diplomatic-pacts/diplomaticPactsProjection.ts';
 import { barsHostAdapter } from './bars/hostAdapter.ts';
 import { barsLane } from './bars/laneView.ts';
 import FamilyHost from './host/FamilyHost.tsx';
 import type { FamilyTooltipField } from './host/tooltips.ts';
 import { createLaneView } from './laneRuntime.ts';
+import { timelineHostAdapter } from './timeline/hostAdapter.ts';
+import { timelineLane } from './timeline/laneView.ts';
+import { PLOT_GAP, RIGHT_PAD } from './timeline/layout.ts';
+import { formatDateHover, formatDateOnly } from './valueFormat.ts';
 import '../styles.css';
 import '../dashboard/dashboard.css';
 
@@ -27,7 +33,7 @@ const until = async (ready: () => boolean) => {
   return false;
 };
 
-async function mountHostedRank() {
+async function mountHostedMotion(timeline = false) {
   let port: MessagePort | undefined;
   let read: { id: number; route: number } | undefined;
   const client = {
@@ -46,6 +52,8 @@ async function mountHostedRank() {
   const runtime = { client, clock, tracks: [{ id: 't', source, branch, axisOffset: 0 }] } as unknown as WidgetRuntime;
   let now = performance.now();
   const labels = new Set<string>();
+  let heldPresentations: FromLane[] | null = null;
+  const deliver = (message: FromLane) => worker.onmessage?.({ data: message } as MessageEvent<FromLane>);
   const worker: LaneWorker = {
     onmessage: null,
     postMessage(message: ToLane) {
@@ -61,8 +69,11 @@ async function mountHostedRank() {
       queueMicrotask(() => dispatch(message));
     },
   };
-  const dispatch = laneDispatch(message => queueMicrotask(() => worker.onmessage?.({ data: message } as MessageEvent<FromLane>)), {
-    views: (_kind, wake) => createLaneView(barsLane, wake),
+  const dispatch = laneDispatch(message => queueMicrotask(() => {
+    if (heldPresentations && message.type === 'presentation') heldPresentations.push(message);
+    else deliver(message);
+  }), {
+    views: (_kind, wake) => timeline ? createLaneView(timelineLane, wake) : createLaneView(barsLane, wake),
     crop: async canvases => Promise.all(canvases.map(canvas => createImageBitmap(canvas as OffscreenCanvas))),
     later: draw => requestAnimationFrame(draw),
     clock: () => now,
@@ -87,14 +98,22 @@ async function mountHostedRank() {
   };
   try {
     flushSync(() => root.render(<SharedSurfaceContext.Provider value={shared}>
-      <FamilyHost adapter={barsHostAdapter} declaration={armySizeRaceProjection} view="race"
+      {timeline ? <FamilyHost adapter={timelineHostAdapter} declaration={diplomaticPactsProjection} view="default"
+        options={{ surface: '#16181d', countryTag: 'GER', kinds: null, showEnded: true, firstHour: 92 }}
+        label="Diplomatic agreements" subject="diplomacy"
+        widget={{ id: 'timeline', kind: 'diplomatic-pacts', configVersion: 1, title: 'Diplomatic agreements', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
+        runtime={runtime} active subscriptions={[{
+          name: 'main', source, branch: '1', offset: 0, query: { panel: 'diplomatic-pacts', branchId: '1', country: { tag: 'GER' } },
+          channel: 'panel', product: 'diplomatic-pacts',
+        }]} offset={0} pin={null} />
+        : <FamilyHost adapter={barsHostAdapter} declaration={armySizeRaceProjection} view="race"
         options={{ surface: '#16181d', top: 10, group: false, split: false, measure: 'divisions', countFor: 'owner' }}
         label="Army size" subject="armies"
         widget={{ id: 'rank', kind: 'army-size', configVersion: 1, title: 'Army size', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
         runtime={runtime} active subscriptions={[{
           name: 'main', source, branch: '1', offset: 0, query: { panel: 'series-rank', branchId: '1' },
           channel: 'panel', product: 'series-rank',
-        }]} offset={0} pin={null} />
+        }]} offset={0} pin={null} />}
     </SharedSurfaceContext.Provider>));
     if (!await until(() => !!read && pipeline.status(read.id).status === 'followed')) throw new Error('Rank subscription did not open');
     const send = (hour: number, value: number | null, france?: number) => port!.postMessage({
@@ -110,11 +129,30 @@ async function mountHostedRank() {
           }] })),
       }, clock.getSnapshot().seekSequence, read!.route),
     });
+    const sendTimeline = (hour: number, reading: 'same' | 'one-pact' | 'two-pacts' = 'one-pact') => port!.postMessage({
+      kind: 'panels',
+      bytes: datedPanel(read!.id, hour, reading === 'same' ? undefined : {
+        hour, nextChange: null, warnings: [], unobserved: [],
+        kinds: [{ kind: 'guarantee', name: 'Guarantee', count: reading === 'two-pacts' ? 2 : 1, reason: null }],
+        pacts: (reading === 'two-pacts' ? ['ITA', 'FRA'] : ['ITA']).map((second, i) => ({
+          kind: 'guarantee', first: 'GER', second, startHour: 92 + i, endHour: null,
+          firstSeen: 92 + i, lastSeen: hour, held: true, endedBy: false, goneBy: null,
+        })),
+      } satisfies DiplomacyPactsReply, clock.getSnapshot().seekSequence, read!.route),
+    });
     const overlay = () => mount.querySelector('.fh-overlay')?.textContent ?? null;
     const sharedActive = () => mount.querySelector('.fh-frame')?.getAttribute('data-shared-surface') === '1';
     const canvas = () => mount.querySelector<HTMLCanvasElement>('canvas.fh-canvas')!;
     const placement = () => Number(canvas()?.dataset.placement);
     const view = () => pipeline.view(placement());
+    const inspecting = () => pipeline.inspecting(placement());
+    const delayPresentations = () => {
+      const pending: FromLane[] = heldPresentations = [];
+      return () => {
+        heldPresentations = null;
+        for (const message of pending) deliver(message);
+      };
+    };
     const initial = async (france?: number) => {
       send(100, 37, france);
       if (!await until(() => sharedActive() && labels.has('37') && view()?.through === 100)) {
@@ -126,7 +164,7 @@ async function mountHostedRank() {
       const anchor = clock.composedAt();
       return (offset: number, publish = true) => { now = anchor + offset; if (publish) frames.tick(now); };
     };
-    return { send, initial, play, view, overlay, sharedActive, labels, canvas, mount, close };
+    return { send, sendTimeline, initial, play, view, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close };
   } catch (error) {
     close();
     throw error;
@@ -134,7 +172,7 @@ async function mountHostedRank() {
 }
 
 async function checkHostedRefusal() {
-  const { send, initial, play, view, overlay, sharedActive, labels, mount, close } = await mountHostedRank();
+  const { send, initial, play, view, overlay, sharedActive, labels, mount, close } = await mountHostedMotion();
   try {
     await initial();
     send(101, null);
@@ -169,10 +207,10 @@ async function checkHostedRefusal() {
   } finally { close(); }
 }
 
-let hoverRank: Awaited<ReturnType<typeof mountHostedRank>> | null = null;
+let hoverRank: Awaited<ReturnType<typeof mountHostedMotion>> | null = null;
 
 async function mountHostedHover() {
-  const rank = hoverRank = await mountHostedRank();
+  const rank = hoverRank = await mountHostedMotion();
   await rank.initial(20);
   const output = rank.view()!;
   const nav = output.fields!.nav as readonly (readonly unknown[])[];
@@ -207,4 +245,117 @@ async function checkHostedHover() {
   }
 }
 
-Object.assign(window, { checkHostedRefusal, mountHostedHover, checkHostedHover });
+type HostedMotion = Awaited<ReturnType<typeof mountHostedMotion>>;
+let hoverTimeline: HostedMotion | null = null;
+
+async function mountHostedTimelineHover(twoPacts = false) {
+  const timeline = await mountHostedMotion(true);
+  try {
+    timeline.sendTimeline(100, twoPacts ? 'two-pacts' : 'one-pact');
+    if (!await until(() => timeline.sharedActive() && timeline.view()?.through === 100 && !!timeline.view()?.fields?.nav)) {
+      throw new Error('Initial timeline did not install');
+    }
+    const output = timeline.view()!;
+    const nav = output.fields!.nav as readonly (readonly unknown[])[];
+    const box = timeline.canvas().getBoundingClientRect();
+    const width = output.viewport!.width;
+    const left = Math.floor(width * .38) + PLOT_GAP;
+    const x = left + (width - RIGHT_PAD - left) * .86;
+    hoverTimeline = timeline;
+    return nav.filter(([key]) => String(key).startsWith('agreement:')).map(([, , , , , , top, height]) => ({
+      x: box.left + x * box.width / width,
+      y: box.top + (Number(top) + Number(height) / 2) * box.height / output.viewport!.height,
+    }));
+  } catch (error) {
+    timeline.close();
+    throw error;
+  }
+}
+
+async function checkHostedTimelineHover() {
+  const timeline = hoverTimeline!;
+  const tip = () => (timeline.view()?.fields?.tooltip as FamilyTooltipField | undefined);
+  const shown = () => tooltipStore.get()?.content.subtitle;
+  let closed = 0;
+  let measuring = false;
+  const stop = tooltipStore.subscribe(() => { if (measuring && !tooltipStore.get()) closed++; });
+  try {
+    if (!await until(() => tip()?.key.startsWith('span:') === true && shown() === formatDateHover(99))) {
+      throw new Error(`The initial tooltip did not show the span at hour 99: ${tip()?.key} ${shown()}`);
+    }
+    const target = tip()!.key.split('\u001f').slice(0, 2).join('\u001f');
+    const tick = timeline.play();
+    const hours = [];
+    for (const hour of [101, 102, 103, 104]) {
+      timeline.sendTimeline(hour, 'same');
+      if (!await until(() => {
+        tick((hour - 100) * 1000);
+        return tip()?.key.startsWith(target + '\u001f') === true && shown() === formatDateHover(hour - 1);
+      })) throw new Error(`The tooltip did not refresh to hour ${hour - 1}: ${tip()?.key} ${shown()}`);
+      if (measuring) hours.push(tip()?.text?.hour);
+      measuring = true;
+    }
+    return { closed, hours };
+  } finally {
+    stop();
+    hoverTimeline = null;
+    timeline.close();
+  }
+}
+
+async function checkTimelineHoverAcrossReadings() {
+  const timeline = hoverTimeline!;
+  const shown = () => tooltipStore.get()?.content.subtitle;
+  let closed = 0;
+  try {
+    if (!await until(() => shown() === formatDateHover(99))) throw new Error('The initial agreement tooltip did not open');
+    const stop = tooltipStore.subscribe(() => { if (!tooltipStore.get()) closed++; });
+    try {
+      const tick = timeline.play();
+      timeline.sendTimeline(102, 'two-pacts');
+      tick(2000, false);
+      if (!await until(() => timeline.labels.has('2 in force'))) throw new Error('The worker did not paint the reading with a second agreement');
+      const behind = timeline.view()?.through;
+      const held = shown() === formatDateHover(99);
+      const refreshed = await until(() => {
+        tick(2000);
+        return timeline.view()?.through === 102 && shown() === formatDateHover(101);
+      });
+      return { behind, held, refreshed, closed };
+    } finally { stop(); }
+  } finally {
+    hoverTimeline = null;
+    timeline.close();
+  }
+}
+
+let releaseTimelineHover: (() => void) | undefined;
+
+async function pauseTimelineHoverReplacement() {
+  const timeline = hoverTimeline!;
+  if (!await until(() => tooltipStore.get()?.content.subtitle === formatDateHover(99))) throw new Error('The initial agreement tooltip did not open');
+  releaseTimelineHover = timeline.delayPresentations();
+}
+
+async function checkTimelineHoverReplacement() {
+  const timeline = hoverTimeline!;
+  const field = () => (timeline.view()?.fields?.tooltip as FamilyTooltipField | undefined)?.key;
+  try {
+    if (!await until(() => timeline.inspecting()?.includes('FRA') === true)) throw new Error('The pointer did not reach the second agreement');
+    const pending = field()?.includes('ITA');
+    const closed = !tooltipStore.get();
+    releaseTimelineHover!();
+    const replaced = await until(() => field()?.includes('FRA') === true
+      && tooltipStore.get()?.content.rows.some(row => row.label === 'Since' && row.value === formatDateOnly(93)) === true);
+    return { pending, closed, replaced };
+  } finally {
+    releaseTimelineHover = undefined;
+    hoverTimeline = null;
+    timeline.close();
+  }
+}
+
+Object.assign(window, {
+  checkHostedRefusal, mountHostedHover, checkHostedHover, mountHostedTimelineHover, checkHostedTimelineHover,
+  checkTimelineHoverAcrossReadings, pauseTimelineHoverReplacement, checkTimelineHoverReplacement,
+});

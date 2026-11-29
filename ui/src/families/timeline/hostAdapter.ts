@@ -1,6 +1,6 @@
 import type { FamilyHostAdapter, ParsedFamilyHit } from '../host/adapter.ts';
 import type { FamilyTimelineBinding, TimelineExtentField } from './laneView.ts';
-import { decodeTimelineHit, deriveTimelineAudit, type TimelineModel } from './model.ts';
+import { decodeTimelineHit, deriveTimelineAudit, sameTimelineHit, type TimelineModel } from './model.ts';
 
 export function parseTimelineHit(token: string | null): ParsedFamilyHit | null {
   const hit = decodeTimelineHit(token);
@@ -27,12 +27,13 @@ export const timelineHostAdapter: FamilyHostAdapter<TimelineModel, unknown, Fami
   auditOwnerId: -4,
   defaultSize: [480, 240],
   parseHit: parseTimelineHit,
+  sameHoverTarget: sameTimelineHit,
   inspectToken: key => `lane:${key}\u001f\u001f`,
   getScrollExtent: fields => {
     const extent = extentOf(fields);
     return extent ? { height: extent.height } : null;
   },
-  deriveAuditRows: model => deriveTimelineAudit(model),
+  deriveAuditRows: (model, hour) => deriveTimelineAudit(model, hour),
   auditOrdered: true,
-  buildBinding: ctx => ({ expanded: ctx.expanded }),
+  buildBinding: ctx => ({ expanded: ctx.expanded, reducedMotion: ctx.reducedMotion }),
 };

@@ -72,7 +72,7 @@ export function trackMarks(item: MasteryTrack, labels: boolean): MeterMark[] {
     reached: rewardUnlocked(item, index), ...labels ? { label: rewardName(next) } : {} }));
 }
 
-export const masteryText = (raw: string | bigint) => formatAmount(raw, 5, 2);
+export const masteryText = (raw: string | bigint) => formatAmount(raw, 5, 5);
 export const rateText = (raw: string | bigint) => formatRate(String(raw), 5);
 export const dailyText = (raw: bigint | null) => raw === null ? '' : `${raw < 0n ? '' : '+'}${rateText(raw)} a day`;
 

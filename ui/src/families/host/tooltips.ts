@@ -132,6 +132,7 @@ export interface TooltipSyncInput {
   readonly hoverTip: FamilyTooltipEntry | null;
   readonly hoverFieldKey?: string | null;
   readonly keepHoverWhilePending?: boolean;
+  readonly sameHoverTarget?: (first: string | null, second: string | null) => boolean;
   readonly focusInside: boolean;
   readonly focusedKey: string | null;
   readonly focusAnchor: { readonly x: number; readonly y: number };
@@ -220,11 +221,13 @@ export class FamilyTooltipController {
     if (this.dismissed !== null && hovering !== this.dismissed && focused !== this.dismissed) this.dismissed = null;
     if (!input.dim && !input.held) {
       if (input.inspectedKey && input.pointerPos) {
-        if (input.hoverTip && input.hoverTip.rowKey === input.inspectedKey) {
+        const pending = !input.inspectedToken || input.hoverFieldKey !== input.inspectedToken;
+        const sameTarget = input.sameHoverTarget;
+        if (input.hoverTip && input.hoverTip.rowKey === input.inspectedKey && (!sameTarget || !pending)) {
           this.show('hover', input.hoverTip, input.pointerPos, input.viewportHeight);
-        } else if (input.keepHoverWhilePending && (!input.inspectedToken || input.hoverFieldKey !== input.inspectedToken)) {
-          return;
-        } else {
+        } else if (!pending || !(sameTarget
+          ? input.hoverFieldKey && input.inspectedToken && sameTarget(input.hoverFieldKey, input.inspectedToken)
+          : input.keepHoverWhilePending)) {
           this.hideIfUnpinned();
         }
       } else if (input.focusInside && input.focusedKey && input.focusTip && input.focusTip.rowKey === input.focusedKey) {

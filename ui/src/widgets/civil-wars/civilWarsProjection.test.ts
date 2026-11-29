@@ -6,7 +6,7 @@ import { formatDateOnly } from '../../families/valueFormat.ts';
 import { datedIdentity } from '../../families/identity/dated.fixture.ts';
 import { assertQuietFrames, LANE_THEME } from '../../families/laneRuntime.fixture.ts';
 import { createLaneView } from '../../families/laneRuntime.ts';
-import { nextDayStart, timelineLane, type FamilyTimelineBinding } from '../../families/timeline/laneView.ts';
+import { timelineLane, type FamilyTimelineBinding } from '../../families/timeline/laneView.ts';
 import type { CivilWar, CivilWarSide, CivilWarsReply, HolderTag, HourSpan, SideExit } from '../../generated/dashboard';
 import {
   civilWarsDeclaration,
@@ -130,6 +130,37 @@ test('slot and holder country filters narrow civil wars across tag renames witho
   assert.deepEqual(byAlias.lanes.filter(l => l.expandable).map(l => l.key), ['cw:a']);
 });
 
+test('a civil war and its tooltip use the first selected hour within a retained reply', () => {
+  const at = (hour: number) => validateCivilWarsReply(reply(hour, [
+    war('w', 100, hour, [side(1, tags([0, 'SPA']), 100, hour, null, true), side(2, tags([100, 'SPR']), 100, hour, 0)]),
+    war('ended', 50, 90, [side(1, tags([0, 'SPA']), 50, 90, null, true), side(3, tags([50, 'SPC']), 50, 90, 0)]),
+  ], { nextChange: 300 }));
+  const retained = at(200);
+  const fresh = at(240);
+  const identity = datedIdentity({ SPA: [{ from: 0, name: 'Spain' }, { from: 230, name: 'New Spain' }] });
+  const viewAt = (hour: number, data: CivilWarsReply) => createBoundedReadView({ hour, identity, panels: new Map([['main', data]]) });
+  const project = (hour: number, data: CivilWarsReply, options: CivilWarsProjectionOptions) => civilWarsProjection.project(viewAt(hour, data), options);
+  for (const options of [
+    { ...OPTIONS, selected: [countryKey(1)], membership: { [countryKey(1)]: [[240, 250]] as const } },
+    { ...OPTIONS, selected: ['MOD'], holders: { MOD: [{ tag: 'SPA', firstHour: 240, lastHour: 250 }] } },
+  ]) {
+    const before = project(200, retained, options);
+    const expected = project(240, fresh, options);
+    assert.deepEqual(expected.lanes.filter(lane => lane.expandable).map(lane => lane.key), ['cw:w']);
+    assert.deepEqual(before.lanes, []);
+    assert.equal(before.nextChangeAt, 240);
+    assert.deepEqual(project(239, retained, options).lanes, []);
+    const after = project(240, retained, options);
+    assert.deepEqual(after, expected);
+    assert.equal(after.nextChangeAt, 300);
+    const hit = { kind: 'lane', laneKey: 'cw:w', hour: 240 } as const;
+    const expectedTip = civilWarsProjection.tooltip!(expected, hit, viewAt(240, fresh), options);
+    assert.equal(after.lanes.find(lane => lane.key === 'cw:w:s:0')?.label, 'New Spain');
+    assert.ok(expectedTip?.items?.some(item => item.label === 'New Spain'));
+    assert.deepEqual(civilWarsProjection.tooltip!(after, hit, viewAt(240, retained), options), expectedTip);
+  }
+});
+
 test('a Range counts and draws only the civil wars that overlap it, and an earlier start inside the recording is not "held before"', () => {
   const identity = datedIdentity({ SPA: [{ from: 0, name: 'Spain' }], SPR: [{ from: 0, name: 'Republic' }] });
   const pair = (id: string, first: number, last: number) =>
@@ -172,7 +203,7 @@ test('a civil wars reply holds nothing after its hour, proves up to nextChange, 
   assert.throws(() => validateCivilWarsReply(reply(10, [loop])), /malformed/);
 });
 
-test('a quiet stretch of played hours makes no extra civil-wars requests and paints at most once per day', () => {
+test('a quiet stretch reuses the civil-wars request and repeats no paints at the same hour', () => {
   const identity = datedIdentity({
     SPA: [{ from: 0, name: 'Nationalist Spain', colour: [216, 155, 68] }],
     SPR: [{ from: 0, name: 'Spain', colour: [143, 114, 199] }],
@@ -200,12 +231,24 @@ test('a quiet stretch of played hours makes no extra civil-wars requests and pai
   };
   const surface = { width: 720, height: 220, dpr: 1 };
   const nextWake = assertQuietFrames(() => createLaneView(timelineLane, () => {}), { label: 'civil-wars quiet', binding, hour: 400 }, 30, surface);
-  assert.equal(nextWake, nextDayStart(400));
+  assert.equal(nextWake, 400 + 1);
 
   for (let h = 400; h <= 450; h++) {
     assert.deepEqual(civilWarsProof(quietReply, [0, h], h), [400, 899]);
   }
   assert.equal(civilWarsDeclaration.kind, 'civil-wars');
+});
+
+test('a retained civil wars reply shows its trailing unread interval through the displayed hour within its proof', () => {
+  const data = validateCivilWarsReply(reply(200, [
+    war('w', 100, 199, [side(1, tags([0, 'SPA']), 100, 199, null, true), side(2, tags([100, 'SPR']), 100, 199, 0)]),
+  ], { known: [{ firstHour: 0, lastHour: 199 }], nextChange: 206 }));
+  const panels = new Map([['main', data]]);
+  for (const hour of [200, 203, 205]) {
+    assert.deepEqual(civilWarsProof(data, [0, hour], hour), [200, 205]);
+    const model = civilWarsProjection.project(createBoundedReadView({ hour, panels }), OPTIONS);
+    assert.deepEqual(model.unobserved, [{ firstHour: 200, lastHour: hour }]);
+  }
 });
 
 test('the war ends where its fighting ends for the Range, the bar and the tooltip alike, and a war never fought has no dated end cap', () => {
