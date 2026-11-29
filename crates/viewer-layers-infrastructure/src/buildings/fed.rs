@@ -8,6 +8,7 @@ use replay_data::{Hour, rows::TableId};
 use std::{
     collections::VecDeque,
     io,
+    ops::RangeInclusive,
     sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc},
     thread,
 };
@@ -274,6 +275,8 @@ pub struct BuildingsFed {
     epoch: u64,
     started: bool,
     owed: usize,
+    first_picture_jobs: VecDeque<Hour>,
+    first_picture_uncovered: Option<Hour>,
     products: Products<Made>,
     waiting: VecDeque<Arc<Step>>,
     declared: Option<Declared>,
@@ -321,6 +324,8 @@ impl BuildingsFed {
             epoch: 0,
             started: false,
             owed: 0,
+            first_picture_jobs: VecDeque::new(),
+            first_picture_uncovered: None,
             products: Products::default(),
             waiting: VecDeque::new(),
             declared: None,
@@ -402,6 +407,9 @@ impl BuildingsFed {
             && jobs.send(job).is_ok()
         {
             self.owed += 1;
+            if self.waiting_for_first_picture.load(Ordering::Acquire) {
+                self.first_picture_jobs.push_back(self.products.through().unwrap_or(Hour::MIN));
+            }
         }
     }
 
@@ -508,6 +516,17 @@ impl BuildingsFed {
                 };
                 if made.epoch == self.epoch {
                     self.owed -= made.answers;
+                    if !self.first_picture_jobs.is_empty() {
+                        let answered = self.first_picture_jobs.len().saturating_sub(self.owed);
+                        let oldest = self.first_picture_jobs.drain(..answered).min();
+                        if made.revision == self.revision && let Some(hour) = oldest {
+                            self.first_picture_uncovered = if made.covered {
+                                None
+                            } else {
+                                Some(self.first_picture_uncovered.map_or(hour, |held| held.min(hour)))
+                            };
+                        }
+                    }
                     if made.covered {
                         self.products.receive(made.stamp, made);
                     } else if made.revision == self.revision && let Some(error) = &made.error {
@@ -630,6 +649,8 @@ impl Layer for BuildingsFed {
             self.revise();
         }
         self.owed = 0;
+        self.first_picture_jobs.clear();
+        self.first_picture_uncovered = None;
         self.products.compose(mirrors.get(TableId::Provinces).and_then(Mirror::head));
         self.waiting.clear();
         if let Some((_, continues)) = self.pending.take() {
@@ -783,6 +804,22 @@ impl Layer for BuildingsFed {
             && (self.declared_now().columns.is_none() || (self.owed == 0 && self.products.through() == Some(head))))
     }
 
+    fn first_picture_coverage(&self, _drawn: Hour) -> Option<RangeInclusive<Hour>> {
+        if self.stopped || !self.current_seek() || !self.uploaded() {
+            return None;
+        }
+        if self.declared_now().columns.is_none() {
+            return Some(Hour::MIN..=Hour::MAX);
+        }
+        let hour = self.installed.as_ref()?.verified?;
+        if self.first_picture_uncovered.is_some_and(|uncovered| uncovered <= hour)
+            || self.first_picture_jobs.iter().any(|&pending| pending <= hour)
+        {
+            return None;
+        }
+        Some(hour..=hour)
+    }
+
     fn rows_reach(&self, head: Hour, mirrors: &Mirrors) -> bool {
         self.declared_now().columns.is_none() || rows_cover(mirrors, head)
     }
@@ -890,6 +927,40 @@ mod tests {
                 assert!(layer.made_at(10));
                 assert!(!layer.uploaded(), "the answer must still reach the scene");
             }
+        }
+    }
+
+    #[test]
+    fn a_first_buildings_picture_waits_for_its_own_hour_of_work() {
+        let kinds = replay_recording::schema::schema().unwrap();
+        let ready = |layer: &BuildingsFed| layer.first_picture_coverage(10).is_some_and(|coverage| coverage.contains(&10));
+        for pending in [10, 11] {
+            let mut layer = layer(OrdersPolicy::MayLag);
+            layer.waiting_for_first_picture.store(true, Ordering::Release);
+            declare(&mut layer, &View::default(), &kinds);
+            layer.products.applied_through(10);
+            let revision = layer.revision;
+            answer(&mut layer, Some(10), revision);
+            layer.installed = Some(Installed { revision, hour: Some(10), verified: Some(10), refusal: None });
+            let (jobs, queued) = mpsc::channel();
+            layer.jobs = Some(jobs);
+            layer.products.applied_through(pending);
+            layer.send_frame(None, Vec::new(), None, None, None);
+            assert!(matches!(queued.try_recv(), Ok(Job::Frame { stamp: Some(hour), .. }) if hour == pending));
+            assert_eq!(ready(&layer), pending == 11, "pending work at hour {pending}");
+
+            if pending == 10 {
+                layer.products.applied_through(11);
+                layer.send_frame(None, Vec::new(), None, None, None);
+                assert!(matches!(queued.try_recv(), Ok(Job::Frame { stamp: Some(11), .. })));
+            }
+            let mut work = Work { model: Box::new(layer.spec.fresh()), mirrors: Box::default(), vision: None, scene: None };
+            let (reply, receive) = landed::channel();
+            layer.made = Some(receive);
+            let uncovered = work.made(layer.epoch, revision, Some(11), layer.owed, false, Ok(None));
+            reply.send(uncovered).ok().unwrap();
+            layer.exchange(false).unwrap();
+            assert_eq!(ready(&layer), pending == 11, "an uncovered answer cannot settle hour {pending}");
         }
     }
 

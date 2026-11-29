@@ -4,6 +4,7 @@ use viewer_layer_core::layers::{Gpu, Installs, Retirement, View, drawn_layer as 
 use replay_data::Hour;
 use std::{
     io,
+    ops::RangeInclusive,
     sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError},
     time::{Duration, Instant},
 };
@@ -366,14 +367,16 @@ impl SideThread {
     }
 
     pub fn first_picture_shown(&mut self) {
-        self.products.first_picture_buildings_ready = None;
+        self.products.first_picture_buildings = FirstPictureBuildings::Presented;
         if let Some(buildings) = &self.buildings {
             buildings.first_picture.store(false, std::sync::atomic::Ordering::Release);
         }
     }
 
     pub fn first_picture_buildings_ready(&self) -> bool {
-        !self.shared.orders_policy.may_lag() || self.products.first_picture_buildings_ready == Some(true)
+        !self.shared.orders_policy.may_lag()
+            || matches!(&self.products.first_picture_buildings, FirstPictureBuildings::Waiting(Some(coverage))
+                if self.products.on_screen.and_then(|on| on.drawn).is_some_and(|hour| coverage.contains(&hour)))
     }
 
     pub fn buildings_view_matches(&self, asked: &View) -> bool {
@@ -785,6 +788,11 @@ pub struct Wants {
     pub highlight: bool,
 }
 
+enum FirstPictureBuildings {
+    Waiting(Option<RangeInclusive<Hour>>),
+    Presented,
+}
+
 pub struct Products {
     windows: u64,
     pub missed: Option<&'static str>,
@@ -804,7 +812,7 @@ pub struct Products {
     pub plan: Option<Landed<(Hour, Arc<viewer_gpu::ribbon_content::OrderField>)>>,
     orders_schema: Option<(Arc<views::Reader>, u64)>,
     buildings_hour: Option<Hour>,
-    first_picture_buildings_ready: Option<bool>,
+    first_picture_buildings: FirstPictureBuildings,
     pub routes: Option<Landed<(u64, Arc<viewer_unit_models::trade_routes::TradeRoutes>)>>,
     pub labels: Option<viewer_layers_political::labels::Stamped>,
     pub left: viewer_layers_political::left_to_layers::LeftToLayers,
@@ -858,7 +866,7 @@ impl Default for Products {
             plan: None,
             orders_schema: None,
             buildings_hour: None,
-            first_picture_buildings_ready: Some(false),
+            first_picture_buildings: FirstPictureBuildings::Waiting(None),
             routes: None,
             labels: None,
             left: Default::default(),
@@ -965,16 +973,17 @@ impl Products {
         }
         self.drawn.clear();
         self.drawn.extend(side.names().iter().map(|name| side.draws(name)));
+        self.on_screen = side.on_screen();
         let orders = drawn::<viewer_layers_forces::orders::Orders>(side, "orders");
         if side.orders_policy().may_lag() {
             self.orders_schema = orders.and_then(viewer_layers_forces::orders::Orders::schema);
             self.buildings_hour = side.layer_parts().registered::<viewer_layers_infrastructure::buildings::BuildingsFed>()
                 .and_then(|buildings| buildings.installed_hour());
-            if let Some(ready) = &mut self.first_picture_buildings_ready {
-                *ready = side.applied().is_some_and(|hour| side.layer_parts().settled_at("buildings", hour));
+            if let FirstPictureBuildings::Waiting(coverage) = &mut self.first_picture_buildings {
+                *coverage = self.on_screen.and_then(|on| on.drawn)
+                    .and_then(|hour| side.layer_parts().first_picture_coverage("buildings", hour));
             }
         }
-        self.on_screen = side.on_screen();
         self.untimed = side.untimed_hours();
         self.failure = side.failure().map(str::to_owned);
         if self.view != *side.view_shown() {

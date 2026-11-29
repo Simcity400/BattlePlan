@@ -115,7 +115,10 @@ fn shown(side: &mut viewer_playback::side::SideThread, hour: Hour) {
     frames_at(side, hour, |side| !side.composing() && side.last_frame().drawn == Some(hour));
 }
 
-struct BuildingsInstall(Arc<AtomicBool>);
+struct BuildingsInstall {
+    installed: Arc<AtomicBool>,
+    held_hour: Option<Hour>,
+}
 
 impl Layer for BuildingsInstall {
     fn name(&self) -> &'static str { "buildings" }
@@ -126,8 +129,11 @@ impl Layer for BuildingsInstall {
     fn carried(&self) -> Carried { Carried::default() }
     fn held(&self) -> usize { 0 }
     fn any(&self) -> &dyn std::any::Any { self }
-    fn uploaded(&self) -> bool { self.0.load(Ordering::Acquire) }
+    fn uploaded(&self) -> bool { self.installed.load(Ordering::Acquire) }
+    fn published(&self) -> Published { self.held_hour.map_or(Published::Current, Published::Cadence) }
+    fn made_at(&self, hour: Hour) -> bool { self.held_hour.is_none_or(|held| held == hour) }
     fn lags_while_playing(&self) -> bool { true }
+    fn lags_in_playing_picture(&self) -> bool { self.held_hour.is_none() }
 }
 
 fn buildings_installation(name: &str) -> (MapSide, Arc<AtomicBool>) {
@@ -142,10 +148,34 @@ fn buildings_side(entry: Arc<crate::playhead_host::Entry>) -> (MapSide, Arc<Atom
     let installed = Arc::new(AtomicBool::new(false));
     let mut side = MapSide::with_orders_policy(entry, vec![
         Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
-        Box::new(BuildingsInstall(Arc::clone(&installed))),
+        Box::new(BuildingsInstall { installed: Arc::clone(&installed), held_hour: None }),
     ], View::default(), OrdersPolicy::MayLag).unwrap();
     side.set_branch(BRANCH);
     (side, installed)
+}
+
+#[test]
+fn the_first_picture_can_present_the_installed_hour_while_the_next_is_in_flight() {
+    let units = record("Buildings still show hour 10", LAST as u32 + 1, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let entry = open(units, hourly_steps()).unwrap();
+    let installed = Arc::new(AtomicBool::new(false));
+    let mut side = MapSide::with_orders_policy(entry, vec![
+        Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
+        Box::new(BuildingsInstall { installed: Arc::clone(&installed), held_hour: Some(10) }),
+    ], View::default(), crate::playhead_host::OrdersPolicy::MayLag).unwrap();
+    side.set_branch(BRANCH);
+    let mut viewer = viewer(side, 11);
+    viewer.playing = true;
+    map(&mut viewer).anchor(10, true, 1.0, true);
+    installed.store(true, Ordering::Release);
+    frames_at(map(&mut viewer), 11, |side| !side.composing() && side.applied() == Some(11));
+    assert_eq!(viewer.layers_on_screen(), Some((BRANCH, 10)));
+    whole_at(&mut viewer, 10);
+    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    assert!(viewer.finish_first_picture(&mut playback, false, true), "hour 10 can be presented while Buildings for hour 11 are still in flight");
+    assert!(viewer.shown_whole);
 }
 
 #[test]

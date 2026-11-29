@@ -1089,7 +1089,7 @@ pub(crate) fn measure(
             );
             absorb_textures(surface.as_mut(), &state, result.map_err(io::Error::other)?)?;
             capture_alive(&viewer)?;
-            if viewer.drew_frame || !viewer.buildings_owed() || frame_start.elapsed() >= super::HELD_GIVEN_UP {
+            if viewer.drew_frame || (viewer.shown_whole && !viewer.buildings_owed()) || frame_start.elapsed() >= super::HELD_GIVEN_UP {
                 break;
             }
             std::thread::yield_now();

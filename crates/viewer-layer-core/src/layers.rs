@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     io,
     marker::PhantomData,
+    ops::RangeInclusive,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicI64, Ordering},
@@ -276,6 +277,10 @@ pub trait Layer: Send {
     fn made_at(&self, head: Hour) -> bool {
         let _ = head;
         true
+    }
+
+    fn first_picture_coverage(&self, drawn: Hour) -> Option<RangeInclusive<Hour>> {
+        (self.made_at(drawn) && self.uploaded()).then_some(drawn..=drawn)
     }
 
     fn rows_reach(&self, _head: Hour, _mirrors: &Mirrors) -> bool {

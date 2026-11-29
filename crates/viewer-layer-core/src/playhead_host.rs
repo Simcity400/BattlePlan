@@ -22,7 +22,7 @@ use viewer_counter_kit::Kinds;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io,
-    ops::RangeBounds,
+    ops::{RangeBounds, RangeInclusive},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
@@ -706,11 +706,14 @@ impl<'a> LayerParts<'a> {
         self.layers.iter().find_map(|layer| layer.any().downcast_ref::<T>())
     }
 
-    pub fn settled_at(&self, name: &str, hour: Hour) -> bool {
-        self.names.iter().position(|&held| held == name).is_none_or(|at| {
-            self.reads[at].is_err() || (!self.composing && !self.superseded
-                && self.ready[at] && self.layers[at].made_at(hour) && self.layers[at].uploaded())
-        })
+    pub fn first_picture_coverage(&self, name: &str, drawn: Hour) -> Option<RangeInclusive<Hour>> {
+        let Some(at) = self.names.iter().position(|&held| held == name).filter(|&at| self.reads[at].is_ok()) else {
+            return Some(Hour::MIN..=Hour::MAX);
+        };
+        if self.composing || self.superseded || !self.ready[at] {
+            return None;
+        }
+        self.layers[at].first_picture_coverage(drawn)
     }
 
     pub fn draws(&self, name: &str) -> bool {
