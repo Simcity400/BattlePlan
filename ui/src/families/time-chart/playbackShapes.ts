@@ -26,12 +26,13 @@ function stackValueMatches(recorded: number | null | undefined, sample: number |
   return recorded === sample || (!!witness && recorded === witness.recorded && sample === witness.series.headValue);
 }
 
-function sameStackValues(first: StackValues, next: StackValues, length: number, a: number, b: number, witness?: ChartStackLineWitness): boolean {
+function sameStackValues(first: StackValues, next: StackValues, length: number, a: number, b: number, witness?: ChartStackLineWitness, absent = false): boolean {
   for (let i = 0; i < length; i++) {
     if (!stackValueMatches(first.values[i], next.values[i], i === a ? witness : undefined)
       || first.missingReason?.[i] !== next.missingReason?.[i]
       || !!first.outside?.[i] !== !!next.outside?.[i] || !sameFieldValue(first.exact?.[i], next.exact?.[i])) return false;
   }
+  if (absent) return first.values[a] == null && next.values[b] == null && (first.missingReason?.[a] ?? null) === (next.missingReason?.[b] ?? null);
   return !first.missingReason?.[a] && !next.missingReason?.[b]
     && !!first.outside?.[a] === !!next.outside?.[b]
     && Number.isFinite(first.values[a]) && Number.isFinite(next.values[b]);
@@ -72,7 +73,8 @@ export function prepareStack(first: TimeChartModel, next: TimeChartModel): Stack
     const later = b.bands[i]!;
     return band.id === later.id && band.key === later.key && band.name === later.name
       && band.color === later.color && band.opacity === later.opacity && sameFieldValue(band.flag, later.flag)
-      && sameChartIdentities(band, later, first.hour) && sameStackValues(band, later, prefix, head, end, witnesses.get(band.id));
+      && sameChartIdentities(band, later, first.hour)
+      && sameStackValues(band, later, prefix, head, end, witnesses.get(band.id), !!a.step && !!a.playbackHead!.absent?.includes(band.id) && !!b.playbackHead!.absent?.includes(band.id));
   })) return null;
   if (a.total && b.total && !sameStackValues(a.total, b.total, prefix, head, end)) return null;
   return {

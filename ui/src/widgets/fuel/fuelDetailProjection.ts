@@ -6,11 +6,11 @@ import { FutureDataError, type BoundedReadView, type BoundedSeries, type FamilyP
 import type { TooltipListItem } from '../../families/host/tooltips.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
 import type { TableWidgetDeclaration } from '../../families/table/declaration.ts';
-import type { TableColumnSpec, TableModel, TableProjection, TableRow } from '../../families/table/model.ts';
+import { behindBarPlayback, type TableColumnSpec, type TableModel, type TableProjection, type TableRow } from '../../families/table/model.ts';
 import type { TimeChartProjection, TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
 import { spanOverlapping } from '../../families/time-chart/history.ts';
 import type { ChartExactRational, ChartGap, ChartHoverDetail, ChartLegendEntry, ChartStackBand, ChartStackModel, TimeChartModel } from '../../families/time-chart/model.ts';
-import { branchGapsOf, countryLineHolder, headReading, lineHeadProof } from '../../families/time-chart/seriesHelpers.ts';
+import { branchGapsOf, countryLineHolder, headReading, headValueOf, lineHeadProof } from '../../families/time-chart/seriesHelpers.ts';
 import { knownValue, notApplicable, notRecorded, partialValue, zeroValue } from '../../families/value.ts';
 import { formatExactRational, formatRational } from '../../families/valueFormat.ts';
 import type { CountryFuelReply, FuelAwardPart, FuelDemandPart, FuelDemandReply, HourSpan } from '../../generated/dashboard';
@@ -79,6 +79,7 @@ export function buildFuelAccountingTableModel(
   hour: number,
   reply: CountryFuelReply | undefined,
   options: FuelAccountingTableOptions,
+  holder?: string,
 ): TableModel {
   const columns = accountingColumnsFor(options.mode);
   const base: TableModel = {
@@ -93,13 +94,18 @@ export function buildFuelAccountingTableModel(
   }
   if (options.mode === 'consumption') {
     const consumption = reply.consumption;
-    const rawValues = [0, 1, 2].map(kind => consumption?.nativeDailyRaw[kind] ?? null);
-    const maxVal = rawValues.reduce((best, raw) => (raw !== null ? Math.max(best, Math.abs(Number(BigInt(raw)) / GAIN_SCALE)) : best), 0);
+    const rawValues = [0, 1, 2].map(kind => {
+      const raw = consumption?.nativeDailyRaw[kind];
+      return raw == null ? null : BigInt(raw);
+    });
+    const scaled = rawValues.every(raw => raw === null || raw >= 0n);
+    const magnitude = (raw: bigint) => raw < 0n ? -raw : raw;
+    const maxAbs = rawValues.reduce<bigint>((best, raw) => raw !== null && magnitude(raw) > best ? magnitude(raw) : best, 0n);
+    const format = { decimals: 5, maxDecimals: options.digits };
     const rows: TableRow[] = [0, 1, 2].map(kind => {
       const raw = rawValues[kind]!;
       const label = `${reply.consumerNames[kind] ?? 'Consumer name unavailable'} demand per day`;
       const reason = consumption?.reasons[kind] ?? reply.consumptionMissing ?? 'Unavailable';
-      const val = raw === null ? null : Number(BigInt(raw)) / GAIN_SCALE;
       return {
         key: String(kind),
         name: label,
@@ -109,15 +115,15 @@ export function buildFuelAccountingTableModel(
           amount: raw === null
             ? { value: notRecorded(reason), bar: null }
             : {
-                value: BigInt(raw) === 0n ? zeroValue() : knownValue(formatRational(BigInt(raw), GAIN_BIG, { maxDecimals: options.digits })),
-                sortValue: knownValue(val!),
-                bar: maxVal > 0 ? { fraction: knownValue(Math.abs(val!) / maxVal) } : null,
+                value: raw === 0n ? zeroValue() : knownValue(raw),
+                format,
+                ...(scaled ? {} : { bar: { fraction: knownValue(Number(magnitude(raw)) / Number(maxAbs)) } }),
               },
         },
         tooltipTitle: label,
       };
     });
-    return { ...base, rows };
+    return { ...base, rows, ...(holder !== undefined ? { fillPlayback: behindBarPlayback(['amount'], [holder, reply.consumerNames]) } : {}) };
   }
 
   if (!reply.read) {
@@ -216,9 +222,11 @@ export function buildFuelAccountingTableModel(
 export const fuelAccountingTableProjection: TableProjection<FuelAccountingTableOptions> = registerFamilyProjection({
   kind: FUEL_ACCOUNTING_TABLE_KIND,
   family: 'table',
+  playback: options => options.mode === 'consumption',
   project(readView: BoundedReadView, options: FuelAccountingTableOptions): TableModel {
     const reply = readView.panel<CountryFuelReply>('fuel');
-    return buildFuelAccountingTableModel(readView.hour, reply, options);
+    const holder = options.mode === 'consumption' && options.tag ? readView.who('country', options.tag).countryHolderKey : undefined;
+    return buildFuelAccountingTableModel(readView.hour, reply, options, holder ?? undefined);
   },
 });
 
@@ -821,6 +829,34 @@ function fuelSeriesHoverDetail(
   return { hour: hover.hour, items, replacesSeries: true };
 }
 
+interface PartHead {
+  readonly id: string;
+  readonly proven: boolean;
+  readonly at: boolean;
+  readonly before: boolean;
+  readonly absent: boolean;
+}
+
+interface PartsProof {
+  readonly proven: boolean;
+  readonly modeChanged: boolean;
+  readonly absent: readonly string[];
+}
+
+function gainAwardProof(heads: readonly PartHead[]): PartsProof {
+  const converted = heads.slice(0, GAIN_PARTS.length - 1);
+  const plain = heads.slice(GAIN_PARTS.length - 1);
+  const modeAt = (at: (head: PartHead) => boolean) => converted.some(at) ? (plain.some(at) ? 'both' : 'converted') : plain.some(at) ? 'plain' : null;
+  const now = modeAt(head => head.at);
+  const before = modeAt(head => head.before);
+  const split = now === 'converted' ? { kept: converted, left: plain } : now === 'plain' ? { kept: plain, left: converted } : null;
+  return {
+    proven: split !== null && split.kept.every(head => head.proven) && split.left.every(head => head.absent),
+    modeChanged: before !== null && before !== now,
+    absent: split ? split.left.map(head => head.id) : [],
+  };
+}
+
 export function buildFuelSeriesChartModel(readView: BoundedReadView, options: FuelSeriesChartOptions): TimeChartModel {
   const hour = Math.min(readView.hour, options.extent[1]);
   const parts = seriesPartsFor(options.mode);
@@ -841,12 +877,14 @@ export function buildFuelSeriesChartModel(readView: BoundedReadView, options: Fu
   let anyLoading = false;
   let complete = !!options.historyKey;
   let breakBefore = false;
+  const heads: PartHead[] = [];
   const seriesRuns = partDefs.flatMap(def => {
     const sourceMap = options.historyKey ? readView.series(def.measure) : undefined;
     const line = options.historyKey ? sourceMap?.get(options.historyKey) : undefined;
     if (!line) {
-      complete = false;
       if (options.historyKey && !sourceMap) anyLoading = true;
+      const head = sourceMap ? headReading(readView, def.measure, { tag: options.historyKey! }, 0, { denominator: BigInt(scale) }) : null;
+      heads.push({ id: def.id, proven: false, at: false, before: false, absent: !!sourceMap && headValueOf(head) === null });
       return [];
     }
     if (line.straddling === 'loading') anyLoading = true;
@@ -863,10 +901,19 @@ export function buildFuelSeriesChartModel(readView: BoundedReadView, options: Fu
     const head = headReading(readView, def.measure, { tag: options.historyKey! }, 0, { denominator: BigInt(scale) });
     const proof = lineHeadProof(hour, head);
     const run = runAt(runs, hour);
-    if (!proof || !run || proof.value !== run.value || spanOverlapping(line.missing, hour) || spanOverlapping(line.partial, hour)) complete = false;
+    heads.push({
+      id: def.id,
+      proven: !!proof && !!run && proof.value === run.value && !spanOverlapping(line.missing, hour) && !spanOverlapping(line.partial, hour),
+      at: !!run,
+      before: !!runAt(runs, hour - 1),
+      absent: !run && headValueOf(head) === null,
+    });
     if (line.segmentStart?.hour === hour || (run?.firstHour === hour && run.breakBefore)) breakBefore = true;
     return runs.length || missing.length ? [{ id: def.id, name: def.name, color: def.color, runs, missing }] : [];
   });
+  const proof: PartsProof = options.mode === 'gain' ? gainAwardProof(heads) : { proven: heads.every(head => head.proven), modeChanged: false, absent: [] };
+  if (!proof.proven) complete = false;
+  if (proof.modeChanged) breakBefore = true;
   const built = stackFromRuns(seriesRuns, options.extent[0], Math.min(options.extent[1], hour));
   const holder = complete && options.historyKey ? countryLineHolder(readView, options.historyKey) : null;
   const clampedReason = options.mode === 'burn' || options.mode === 'gain' || options.mode === 'incoming'
@@ -875,7 +922,7 @@ export function buildFuelSeriesChartModel(readView: BoundedReadView, options: Fu
   const stack = built.stack
     ? {
         ...built.stack,
-        playbackHead: holder && !anyLoading ? { hour, holder, breakBefore } : undefined,
+        playbackHead: holder && !anyLoading ? { hour, holder, breakBefore, ...(proof.absent.length ? { absent: proof.absent } : {}) } : undefined,
         ...(clampedReason
           ? { bands: built.stack.bands.map(band => ({ ...band, clampedZeroReason: clampedReason })) }
           : {}),

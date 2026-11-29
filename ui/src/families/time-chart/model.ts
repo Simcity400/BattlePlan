@@ -143,6 +143,7 @@ export interface ChartStackModel {
     readonly holder: string;
     readonly breakBefore?: boolean;
     readonly lines?: readonly ChartStackLineWitness[];
+    readonly absent?: readonly string[];
   };
   readonly reduced?: boolean;
   readonly bucketed?: boolean;

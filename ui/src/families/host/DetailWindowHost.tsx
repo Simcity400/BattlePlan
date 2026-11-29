@@ -4,6 +4,7 @@ import { Icon } from '../../components/Icons';
 import { Popover, usePopover } from '../../components/Popover';
 import { SharedSurfaceContext } from '../../dashboard/follow/sharedSurface.ts';
 import { formatDateHover } from '../valueFormat.ts';
+import { DedicatedSurfaceContext } from './surface.ts';
 import { centerWindowPosition, clampWindowPosition } from './windowPlacement.ts';
 import './detailWindow.css';
 
@@ -296,7 +297,9 @@ export function DetailWindowHost({
             </div>
           </div>
           <div className="detail-window-body">
-            <SharedSurfaceContext.Provider value={null}>{children}</SharedSurfaceContext.Provider>
+            <SharedSurfaceContext.Provider value={null}>
+              <DedicatedSurfaceContext.Provider value>{children}</DedicatedSurfaceContext.Provider>
+            </SharedSurfaceContext.Provider>
           </div>
         </DetailWindowCloseContext.Provider>
       )}

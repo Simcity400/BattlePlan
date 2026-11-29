@@ -10,7 +10,7 @@ import { PAGES } from '../pages.ts';
 import { PlaybackController } from '../playback.ts';
 import { Page, type FrameRequest } from './page.ts';
 import { Pipeline } from './pipeline.ts';
-import { computeSharedLaneGeometry, computeSpatialLaneMap, isImageBackdropActive, SharedSurfaceHost } from './sharedSurface.ts';
+import { computeSharedLaneGeometry, computeSpatialLaneMap, familySurfaceMode, isImageBackdropActive, SharedSurfaceHost } from './sharedSurface.ts';
 import { laneCount, lanesHost } from './useFollowed.ts';
 
 function fakeContext2D() {
@@ -148,6 +148,17 @@ test('no-straight-cut pinwheel layout activates clip-path path(...) fallback whi
       assert.equal(g.clipPathFallback, false, `${page.id} should not need clip-path at ${k} lanes`);
     }
   }
+});
+
+test('detail windows present on a dedicated canvas, and export and page preparation keep the bitmap canvas on either backdrop', () => {
+  for (const imageBackdrop of [false, true]) {
+    assert.equal(familySurfaceMode(false, true, true, imageBackdrop), 'bitmap');
+    assert.equal(familySurfaceMode(true, true, false, imageBackdrop), 'bitmap');
+    assert.equal(familySurfaceMode(false, false, true, imageBackdrop), 'worker');
+    assert.equal(familySurfaceMode(true, false, false, imageBackdrop), 'shared');
+  }
+  assert.equal(familySurfaceMode(false, false, false, true), 'worker');
+  assert.equal(familySurfaceMode(false, false, false, false), 'bitmap');
 });
 
 test('image backdrop disables shared surface host and restores it when cleared', () => {
