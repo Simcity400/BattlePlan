@@ -20,6 +20,9 @@ import { addPathCalls, pathCalls, RecordedPath2D } from './time-chart/path2d.fix
 import type { TimeChartBinding } from './time-chart/declaration.ts';
 import { timeChartLane } from './time-chart/laneView.ts';
 import { layoutTimeChart } from './time-chart/layout.ts';
+import { commandPowerProjection } from '../widgets/command-power/commandPowerProjection.ts';
+import { drawTimeChart } from './time-chart/painter.ts';
+import { DEFAULT_POWER_SETTINGS } from './time-chart/settings.ts';
 import type { TimeChartModel } from './time-chart/model.ts';
 import { motionChart, motionLine } from './time-chart/playback.fixture.ts';
 import { appendedLineValue, playbackLineFrame } from './time-chart/playback.ts';
@@ -3335,6 +3338,10 @@ describe('bounded line playback', () => {
         return projection.project(createBoundedReadView({
           hour, series: new Map(names.map(name => [name, new Map([['GER', line.bounded!]])])),
           panels: new Map(names.map(name => [name, panel])),
+          identity: { resolve: (kind, key) => ({
+            kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+            countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
+          }) },
         }), options) as TimeChartModel;
       };
       const first = model(100);
@@ -3376,6 +3383,7 @@ describe('bounded line playback', () => {
       { ...next, partialSpans: [{ firstHour: 101, lastHour: 101, reason: 'Partial' }] },
       { ...next, missingSpans: [{ firstHour: 101, lastHour: 101, reason: 'Missing' }] },
       { ...next, bounded: { ...next.bounded!, headValue: notRecorded('Missing') } },
+      { ...next, absentReason: 'The country has no reading at this hour' },
     ]) assert.equal(appendedLineValue(first, held, 100), null);
   });
 
@@ -3414,26 +3422,102 @@ describe('bounded line playback', () => {
     assert.equal(playbackLineFrame(first, { ...next, hour: 102 }, base, .5), null);
   });
 
-  it('submits one native history path and one tip vertex per fractional frame at 20,000 hours', () => {
+  it('holds a single-country Command power tip across a same-tag holder change', () => {
+    const options = {
+      tags: ['GER'], extent: [0, 120] as const, gaps: [], surface: TEST_THEME.surface, showCeiling: false,
+      settings: { ...DEFAULT_POWER_SETTINGS, area: false },
+      holders: { GER: [{ tag: 'GER', countryId: 1, firstHour: 0, lastHour: 100 }, { tag: 'GER', countryId: 2, firstHour: 101, lastHour: 120 }] },
+    };
+    const model = (hour: number) => commandPowerProjection.project(createBoundedReadView({
+      hour,
+      panels: new Map([['main', { decimals: 0, states: [{ country: 'GER', run: { valueRaw: hour === 100 ? '30' : '80' } }] }]]),
+      series: new Map([['main', new Map([['GER', motionLine(runs, 1).bounded!]])]]),
+    }), options);
+    const first = model(100);
+    const next = model(101);
+    const shown = playbackLineFrame(first, next, layout(first), .5)!;
+    assert.equal(shown.lines[0]?.tipY, null);
+  });
+
+  it('holds a joined tip with no position on the current logarithmic scale', () => {
+    for (const value of [0, -10]) {
+      const history = [runs[0]!, { ...runs[1]!, value }];
+      const yAxis = { format: 'number' as const, log: true, min: 1, max: 100 };
+      const first = { ...motionChart(100, [motionLine(history, 1)]), yAxis };
+      const next = { ...motionChart(101, [motionLine(history)]), yAxis };
+      const base = layout(first);
+      assert.equal(base.logShown, true);
+      assert.equal(playbackLineFrame(first, next, base, .5)?.lines[0]?.tipY, null);
+    }
+  });
+
+  it('resolves the same marker hit and crosshair after an earlier marker slides out', () => {
+    const first = { ...motionChart(100, [motionLine(runs, 1)], 10), markers: [
+      { id: 'a', hour: 90, title: 'First' }, { id: 'b', hour: 92, title: 'Second' },
+      { id: 'c', hour: 99, title: 'Third' },
+    ] };
+    const next = { ...motionChart(101, [motionLine(runs)], 10), markers: first.markers };
+    const base = layout(first);
+    const moving = playbackLineFrame(first, next, base, .5)!;
+    const binding = { family: 'time-chart', kind: first.kind, options: {}, sources: {}, scrollTop: 0, extent: first.extent, width: 720, height: 270 } satisfies TimeChartBinding;
+    const surface = { width: 720, height: 270, dpr: 1 };
+    const canvas = makeRecordingCanvas();
+    const ctx = canvas.canvas.getContext('2d')!;
+    const frame = { layout: timeChartLane.layout(first, binding, surface, TEST_THEME, ctx, 100, { previous: null, now: 0, speed: 1 }), moving };
+    const x = moving.layout.toX(92);
+    const key = timeChartLane.hit(frame as never, [x, base.baseY + 1]);
+    assert.equal(key, 'marker:1@92');
+    assert.equal(timeChartLane.tooltip(frame as never, key, false)?.hour, 92);
+    drawTimeChart(ctx, first, moving.layout, TEST_THEME, key, 1, null, undefined, { playback: moving });
+    const ops = (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps;
+    const crosshair = ops.find(op => op.op === 'moveTo' && op.args[1] === base.top - 2
+      && Math.abs(Number(op.args[0]) - x) <= 1);
+    assert.ok(crosshair, 'the marker crosshair is at the transformed hour 92');
+  });
+
+  it('starts a displaced end-label leader at the moving recorded dot', () => {
+    const first = motionChart(100, [motionLine(runs, 1), motionLine(runs, 1, false, 'B')], 3);
+    const next = motionChart(101, [motionLine(runs), motionLine(runs, 2, false, 'B')], 3);
+    const base = layout(first);
+    const moving = playbackLineFrame(first, next, base, .5)!;
+    const label = base.endLabels.find(item => item.hasLeader);
+    assert.ok(label);
+    const canvas = makeRecordingCanvas();
+    drawTimeChart(canvas.canvas.getContext('2d')!, first, moving.layout, TEST_THEME, null, 1, null, undefined, { playback: moving });
+    const ops = (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps;
+    const leader = ops.findIndex(op => op.op === 'lineTo' && op.args[0] === label.x - 3 && op.args[1] === label.y);
+    assert.ok(leader >= 1);
+    assert.deepEqual(ops[leader - 1]!.args, [moving.layout.toX(100) + 4, base.toY(30)]);
+  });
+
+  it('reuses the raster history across fractional frames and recorded hours at 20,000 hours', () => withLane(async () => {
     for (const length of [200, 20_000]) {
-      const runs = Array.from({ length: length + 2 }, (_, hour) => ({ firstHour: hour, lastHour: hour, value: 20 + hour % 60 }));
+      const runs = Array.from({ length: length + 3 }, (_, hour) => ({ firstHour: hour, lastHour: hour, value: 20 + hour % 60 }));
       const first = motionChart(length, [motionLine(runs, length + 1)]);
-      const next = motionChart(length + 1, [motionLine(runs)]);
+      const next = motionChart(length + 1, [motionLine(runs, length + 2)]);
+      const third = motionChart(length + 2, [motionLine(runs)]);
       const base = layout(first);
       const binding = { family: 'time-chart', kind: first.kind, options: {}, sources: {}, scrollTop: 0, extent: first.extent, width: 720, height: 270 } satisfies TimeChartBinding;
       const surface = { width: 720, height: 270, dpr: 1 };
       assert.equal(timeChartLane.playback?.enabled({ ...binding, reducedMotion: true }), false);
       const frame = timeChartLane.layout(first, binding, surface, TEST_THEME, measure, length, { previous: null, now: 0, speed: 1 });
-      playbackLineFrame(first, next, base, .1);
+      const paint = (moving: ReturnType<typeof playbackLineFrame>) =>
+        timeChartLane.paint(measure, { layout: frame, moving, surface, theme: TEST_THEME } as never);
+      paint(playbackLineFrame(first, next, base, .1));
       const begin = [pathCalls.count, addPathCalls.count];
       for (const fraction of [.25, .5, .75]) {
-        const moving = playbackLineFrame(first, next, base, fraction);
-        timeChartLane.paint(measure, { layout: frame, moving, surface, theme: TEST_THEME } as never);
+        paint(playbackLineFrame(first, next, base, fraction));
       }
-      assert.equal(pathCalls.count - begin[0]!, 3);
-      assert.equal(addPathCalls.count - begin[1]!, 3);
+      assert.equal(pathCalls.count - begin[0]!, 6);
+      assert.equal(addPathCalls.count - begin[1]!, 0, 'only the tip is stroked');
+      const beforeNext = pathCalls.count;
+      const nextFrame = timeChartLane.layout(next, binding, surface, TEST_THEME, measure, length + 1, { previous: null, now: 0, speed: 1 });
+      const moving = playbackLineFrame(next, third, nextFrame.base!, .5);
+      timeChartLane.paint(measure, { layout: nextFrame, moving, surface, theme: TEST_THEME } as never);
+      assert.ok(pathCalls.count - beforeNext < 10, 'only the newly recorded suffix is added');
+      assert.equal(addPathCalls.count - begin[1]!, 1, 'the new native path is the short suffix');
     }
-  });
+  }));
 });
 
 describe('registered timeline playback', () => {

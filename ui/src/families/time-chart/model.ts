@@ -98,6 +98,8 @@ export interface TimeChartSeriesModel {
   readonly points?: readonly ChartInlinePoint[];
   readonly headValue?: number | null;
   readonly headHour?: number | null;
+  readonly headHolder?: string | null;
+  readonly headIncomplete?: boolean;
   readonly endLabel?: ChartEndLabel | null;
   readonly flag?: ChartArtSlot;
   readonly identities?: readonly ChartIdentityRun[];

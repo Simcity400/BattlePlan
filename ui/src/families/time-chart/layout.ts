@@ -151,6 +151,7 @@ export interface TimeChartLayout {
   readonly markerLaneHeight: number;
   readonly axisY: number;
   readonly xDomain: readonly [number, number];
+  readonly recordedHour?: number;
   readonly yDomain: readonly [number, number];
   readonly logShown: boolean;
   readonly logRefused: boolean;
@@ -171,6 +172,33 @@ export interface TimeChartLayout {
   readonly toX: (hour: number) => number;
   readonly toY: (value: number) => number;
   readonly fromX: (px: number) => number;
+}
+
+export function markerVisible(layout: TimeChartLayout, mark: PlacedMarker): boolean {
+  return layout.recordedHour === undefined || (mark.marker.hour >= layout.xDomain[0] && mark.marker.hour <= layout.xDomain[1]);
+}
+
+export function chartMarkerX(layout: TimeChartLayout, mark: PlacedMarker): number {
+  return layout.recordedHour === undefined ? mark.x : layout.toX(mark.marker.hour);
+}
+
+export function gapVisible(layout: TimeChartLayout, placed: PlacedGap): boolean {
+  return layout.recordedHour === undefined || Math.max(layout.xDomain[0], placed.gap.firstHour)
+    <= Math.min(layout.xDomain[1], layout.recordedHour, placed.gap.lastHour);
+}
+
+export function chartGapRight(layout: TimeChartLayout, placed: PlacedGap): number {
+  if (layout.recordedHour === undefined) return placed.x1;
+  return Math.min(layout.left + layout.plotWidth, Math.max(
+    layout.toX(Math.max(layout.xDomain[0], placed.gap.firstHour)) + 2,
+    layout.toX(Math.min(layout.xDomain[1], layout.recordedHour, placed.gap.lastHour)),
+  ));
+}
+
+export function chartGapLeft(layout: TimeChartLayout, placed: PlacedGap, right: number): number {
+  return layout.recordedHour === undefined ? placed.x0 : Math.max(layout.left, Math.min(
+    layout.toX(Math.max(layout.xDomain[0], placed.gap.firstHour)), right - 2,
+  ));
 }
 
 const TOTAL_LABEL = '__total__';

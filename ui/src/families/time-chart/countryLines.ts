@@ -16,6 +16,7 @@ import { seriesLookAt } from './model.ts';
 import {
   branchGapsOf,
   chartTopOf,
+  countryLineHolder,
   countrySeriesLooks,
   auditReading,
   exactHoverByCountry,
@@ -272,6 +273,7 @@ export function buildCountryLinesView<TAux = unknown>(spec: CountryLinesSpec<TAu
         const reading = presentSet.has(tag) ? headReading(readView, 'main', headKey, options.decimals) ?? tileHeads?.get(tag) ?? null : undefined;
         if (reading !== undefined) auditRows.push(auditReading(tag, reading, recorded));
         const headValue = headValueOf(reading);
+        const headHolder = countryLineHolder(readView, tag, options.holders);
         const exact = exactByCountry?.get(tag) ?? null;
         const look = looks.get(tag)!;
         const { name, flag, color, identities } = look;
@@ -294,6 +296,8 @@ export function buildCountryLinesView<TAux = unknown>(spec: CountryLinesSpec<TAu
           bounded,
           headValue,
           headHour: hour,
+          headHolder,
+          headIncomplete: !presentSet.has(tag) || (reading != null && 'missing' in reading),
           exact: exact && memberAt(options.membership, tag, exact.hour) ? exact : null,
           flag,
           identities,
@@ -320,6 +324,8 @@ export function buildCountryLinesView<TAux = unknown>(spec: CountryLinesSpec<TAu
           bounded: secondBounded,
           headValue: headValueOf(secondReading),
           headHour: hour,
+          headHolder,
+          headIncomplete: !presentSet.has(tag) || (secondReading != null && 'missing' in secondReading),
           missingSpans: missingSpansOf(secondBounded),
           endLabel: null,
         });

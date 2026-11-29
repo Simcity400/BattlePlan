@@ -153,6 +153,16 @@ export function headReading(
 export const headValueOf = (reading: HeadReading | null | undefined): number | null =>
   reading != null && 'value' in reading ? reading.value : null;
 
+export function countryLineHolder(
+  readView: BoundedReadView, key: string, holders?: Readonly<Record<string, readonly HolderRun[]>> | null,
+): string | null {
+  const runs = holders?.[key];
+  const run = holderRunAt(runs, readView.hour);
+  if (run?.unresolved || (runs && !run)) return null;
+  if (run?.countryId !== undefined) return `${run.tag}:${run.countryId}`;
+  return readView.who('country', run?.tag ?? key).countryHolderKey ?? null;
+}
+
 export function formatPowerAmount(reading: KnownHeadReading, decimals: number): string {
   if (reading.raw !== undefined && reading.denominator !== undefined) {
     const absWhole = (reading.raw < 0n ? -reading.raw : reading.raw) / reading.denominator;
@@ -652,7 +662,15 @@ export function missingSpansOf(bounded: BoundedSeries | null | undefined): reado
   return out;
 }
 
-export function partialSpansOf(bounded: BoundedSeries | null | undefined): readonly ChartMissingSpan[] | undefined {
+export function partialSpansOf(
+  bounded: BoundedSeries | null | undefined, headHour?: number, headReason?: string | null,
+): readonly ChartMissingSpan[] | undefined {
+  const historical = historicalPartialSpans(bounded);
+  if (headHour === undefined || !headReason || historical?.some(span => span.firstHour <= headHour && headHour <= span.lastHour)) return historical;
+  return [...(historical ?? []), { firstHour: headHour, lastHour: headHour, reason: headReason }];
+}
+
+function historicalPartialSpans(bounded: BoundedSeries | null | undefined): readonly ChartMissingSpan[] | undefined {
   if (!bounded?.partial || bounded.partial.length === 0) return undefined;
   const cached = partialSpansCache.get(bounded.partial);
   if (cached) return cached;

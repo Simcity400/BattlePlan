@@ -16,9 +16,12 @@ import {
   fitLegendStrip,
   resolveKitTokens,
   snapCanvasText,
+  timeAxisLabels,
   type LegendFit,
   type LegendMeasure,
   type LegendStripSpec,
+  type PlacedTimeAxisLabel,
+  type TimeAxisOptions,
 } from '../../draw/kit.ts';
 import { parseColor, rgbaRgb } from '../../shell/appearance/color.ts';
 import { resolveCachedArt, toArtSlotState } from '../art/adapters.ts';
@@ -28,9 +31,9 @@ import type { FamilyTheme } from '../contract.ts';
 import { formatDateOnly } from '../valueFormat.ts';
 import { parseChartInspect, sampleSeriesValueAt } from './hitTest.ts';
 import { boundedLine } from './history.ts';
-import { formatChartAxisValue, type TimeChartLayout } from './layout.ts';
+import { chartGapLeft, chartGapRight, chartMarkerX, formatChartAxisValue, gapVisible, markerVisible, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartSeriesLook, type ChartStackBand, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
-import { playbackStroke, type LinePlayback } from './playback.ts';
+import { drawPlaybackLayers, playbackStroke, type LinePlayback } from './playback.ts';
 import { drawChartRows, parseRowsInspect } from './rows.ts';
 
 export function timeChartLegendSpec(model: TimeChartModel, artCache?: LaneArtCache, ink?: string): LegendStripSpec | null {
@@ -460,13 +463,22 @@ function bandFill(ctx: Canvas2D, band: ChartStackBand, layout: TimeChartLayout, 
   return gradient ?? color ?? band.color;
 }
 
-function colourStretches(s: TimeChartSeriesModel, layout: TimeChartLayout, hour: number): readonly { readonly color: string; readonly x0: number; readonly x1: number }[] | null {
+function colourStretches(s: TimeChartSeriesModel, layout: TimeChartLayout, hour: number, start = layout.xDomain[0]): readonly { readonly color: string; readonly x0: number; readonly x1: number }[] | null {
   const runs = s.identities;
   if (!runs || runs.length < 2) return null;
   const out: { color: string; x0: number; x1: number }[] = [];
   const pad = 4;
-  for (const run of runs) {
-    if (run.lastHour < layout.xDomain[0] || run.firstHour > Math.min(hour, layout.xDomain[1])) continue;
+  let low = 0;
+  let high = runs.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (runs[mid]!.lastHour < start) low = mid + 1;
+    else high = mid;
+  }
+  const last = Math.min(hour, layout.xDomain[1]);
+  for (let i = low; i < runs.length; i++) {
+    const run = runs[i]!;
+    if (run.firstHour > last) break;
     const x0 = layout.toX(Math.max(run.firstHour, layout.xDomain[0]));
     const x1 = layout.toX(Math.min(run.lastHour + 1, layout.xDomain[1]));
     const prev = out[out.length - 1];
@@ -477,6 +489,55 @@ function colourStretches(s: TimeChartSeriesModel, layout: TimeChartLayout, hour:
   out[0]!.x0 -= pad;
   out[out.length - 1]!.x1 += pad;
   return out;
+}
+
+function drawPlaybackHistory(ctx: Canvas2D, model: TimeChartModel, playback: LinePlayback, dpr: number, hover: string | null, shortage: string): void {
+  drawPlaybackLayers(ctx, playback, dpr, hover, shortage, (target, moving, paths, tip, prefix) => {
+    const { layout, lines } = moving;
+    const top = layout.top - 2;
+    const bottom = layout.top + layout.plotHeight + 2;
+    const defaultWidth = model.series.length > 2 ? 1.6 : 1.75;
+    target.save();
+    target.lineJoin = 'round';
+    target.lineCap = 'round';
+    for (let i = model.series.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      const history = paths[i] ?? null;
+      if (!line || (!history && (!tip || line.tipY === null))) continue;
+      const series = model.series[i]!;
+      const baseOpacity = series.opacity ?? (series.role === 'tail' ? 0.22 : series.role === 'ceiling' ? 0.55 : 1);
+      target.globalAlpha = hover && hover !== series.id ? Math.min(baseOpacity, 0.33) : baseOpacity;
+      target.lineWidth = series.width ?? (series.role === 'tail' ? 1 : series.role === 'ceiling' ? 1.4 : defaultWidth);
+      target.setLineDash([...(series.dash?.length ? series.dash : series.role === 'ceiling' ? CEILING_DASH : [])]);
+      target.lineDashOffset = -(prefix?.[i]?.distance ?? 0);
+      const stroke = playbackStroke(target, history, line, moving, tip);
+      const signed = series.negRed && layout.yDomain[0] < 0;
+      const stretches = history ? colourStretches(series, layout, model.hour, Math.max(layout.xDomain[0], history.firstHour)) : null;
+      if (!stretches && !signed) {
+        target.strokeStyle = series.color;
+        stroke();
+      } else {
+        const clipStroke = (colour: string, x0: number, x1: number, y0: number, y1: number) => {
+          if (x1 <= x0 || y1 <= y0) return;
+          target.save();
+          target.beginPath();
+          target.rect(x0, y0, x1 - x0, y1 - y0);
+          target.clip();
+          target.strokeStyle = colour;
+          stroke();
+          target.restore();
+        };
+        const above = signed ? layout.toY(0) : bottom;
+        if (stretches) {
+          for (const stretch of stretches) clipStroke(stretch.color, stretch.x0, stretch.x1, top, above);
+        } else {
+          clipStroke(series.color, 0, layout.width, top, above);
+        }
+        if (signed) clipStroke(shortage, 0, layout.width, above, layout.baseY + 4);
+      }
+    }
+    target.restore();
+  });
 }
 
 interface BackdropArtSnapshot {
@@ -660,6 +721,7 @@ function drawTimeChartBackdrop(
   legendFit: LegendFit | null | undefined,
   artCache: LaneArtCache | undefined,
   playback?: LinePlayback,
+  dpr = 1,
 ): void {
   const smallFont = `${theme.fontSize.small}px ${theme.font}`;
   const labelNameFont = `500 ${theme.fontSize.body}px ${theme.font}`;
@@ -715,7 +777,10 @@ function drawTimeChartBackdrop(
   }
 
   for (const g of layout.gaps) {
-    drawGapBand(ctx, g.x0, layout.top, g.x1 - g.x0, layout.plotHeight, theme);
+    if (!gapVisible(layout, g)) continue;
+    const right = chartGapRight(layout, g);
+    const left = chartGapLeft(layout, g, right);
+    drawGapBand(ctx, left, layout.top, right - left, layout.plotHeight, theme);
   }
 
   if (model.mode === 'columns') {
@@ -1169,6 +1234,7 @@ function drawTimeChartBackdrop(
       ctx.clip();
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
+      if (playback) drawPlaybackHistory(ctx, model, playback, dpr, hoveredSeriesId, tokens.shortage);
 
       let curAlpha = NaN;
       let curStroke = '';
@@ -1192,24 +1258,20 @@ function drawTimeChartBackdrop(
         const lineWidth = s.width ?? (s.role === 'tail' ? 1 : s.role === 'ceiling' ? 1.4 : defaultPrimaryWidth);
         const dash = s.dash?.length ? s.dash : s.role === 'ceiling' ? CEILING_DASH : null;
         const signed = s.negRed === true && signedGlobal;
-        const stretches = colourStretches(s, layout, model.hour);
+        const stretches = playback ? null : colourStretches(s, layout, model.hour);
 
         const movingLine = playback?.lines[idx];
-        const nativeStroke = playback && movingLine ? playbackStroke(ctx, movingLine, playback) : null;
-        if (!s.area && !stretches && !signed) {
+        if (!playback && !s.area && !stretches && !signed) {
           applyStroke(opacity, s.color, lineWidth, dash);
-          if (nativeStroke) nativeStroke();
-          else if (!playback) {
-            strokeLineDirect(ctx, s, layout, model.hour, directEnd);
-            if (directEnd.hasEnd && s.endLabel) {
-              endDots.push({ x: directEnd.x, y: directEnd.y, color: endDotColorOf(s), opacity });
-            }
+          strokeLineDirect(ctx, s, layout, model.hour, directEnd);
+          if (directEnd.hasEnd && s.endLabel) {
+            endDots.push({ x: directEnd.x, y: directEnd.y, color: endDotColorOf(s), opacity });
           }
-        } else if (!playback || nativeStroke) {
-          const buf = playback ? null : fillLineBuffer(s, layout, model.hour, scratchBuffer);
-          const subCount = buf?.subpathCount ?? 1;
+        } else if (!playback) {
+          const buf = fillLineBuffer(s, layout, model.hour, scratchBuffer);
+          const subCount = buf.subpathCount;
 
-          if (s.area && buf && subCount > 0) {
+          if (s.area && subCount > 0) {
             const baselineY = layout.toY(Math.max(layout.yDomain[0], 0));
             const areaRgb = parseColor(s.color);
             const topStop = areaRgb ? rgbaRgb(areaRgb, 0.26 * opacity) : '';
@@ -1265,7 +1327,7 @@ function drawTimeChartBackdrop(
           if (!stretches && !signed) {
             applyStroke(opacity, s.color, lineWidth, dash);
             for (let si = 0; si < subCount; si++) {
-              strokeBufferSubpath(ctx, buf!, si, !!s.bounded);
+              strokeBufferSubpath(ctx, buf, si, !!s.bounded);
             }
           } else {
             const above = signed ? clipZeroY : plotClipBottom;
@@ -1284,8 +1346,7 @@ function drawTimeChartBackdrop(
                 ctx.strokeStyle = stretch.color;
                 ctx.lineWidth = lineWidth;
                 if (needsDashOverride) ctx.setLineDash([...targetDash]);
-                if (nativeStroke) nativeStroke();
-                else strokeBufferSubpath(ctx, buf!, si, !!s.bounded);
+                strokeBufferSubpath(ctx, buf, si, !!s.bounded);
                 ctx.restore();
               }
               if (signed && layout.baseY + 4 > clipZeroY) {
@@ -1297,19 +1358,18 @@ function drawTimeChartBackdrop(
                 ctx.strokeStyle = tokens.shortage;
                 ctx.lineWidth = lineWidth;
                 if (needsDashOverride) ctx.setLineDash([...targetDash]);
-                if (nativeStroke) nativeStroke();
-                else strokeBufferSubpath(ctx, buf!, si, !!s.bounded);
+                strokeBufferSubpath(ctx, buf, si, !!s.bounded);
                 ctx.restore();
               }
             }
           }
 
-          if (buf?.hasEnd && s.endLabel) {
+          if (buf.hasEnd && s.endLabel) {
             endDots.push({ x: buf.endX, y: buf.endY, color: endDotColorOf(s), opacity });
           }
         }
 
-        const recordedEnd = movingLine?.recorded.end;
+        const recordedEnd = movingLine?.end;
         if (s.endLabel && recordedEnd && recordedEnd[0] >= layout.xDomain[0] && recordedEnd[0] <= layout.xDomain[1]) {
           endDots.push({ x: layout.toX(recordedEnd[0]), y: layout.toY(recordedEnd[1]), color: endDotColorOf(s), opacity });
         }
@@ -1359,11 +1419,15 @@ function drawTimeChartBackdrop(
   for (const label of layout.endLabels) {
     ctx.save();
     if (label.faded) ctx.globalAlpha = 0.35;
-    if (label.hasLeader) {
+    const lineIndex = playback?.seriesIndex.get(label.seriesId);
+    const recorded = lineIndex === undefined ? null : playback?.lines[lineIndex]?.end;
+    const visibleDot = recorded && recorded[0] >= layout.xDomain[0] && recorded[0] <= layout.xDomain[1];
+    if (label.hasLeader && (!playback || visibleDot)) {
       ctx.strokeStyle = tokens.playhead;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(layout.playheadX + 4, label.anchorY);
+      ctx.moveTo((visibleDot ? layout.toX(recorded[0]) : layout.playheadX) + 4,
+        visibleDot ? layout.toY(recorded[1]) : label.anchorY);
       ctx.lineTo(label.x - 3, label.y);
       ctx.stroke();
     }
@@ -1440,18 +1504,20 @@ function drawTimeChartBackdrop(
   }
 
   for (const m of layout.markers) {
+    if (!markerVisible(layout, m)) continue;
+    const x = chartMarkerX(layout, m);
     if (m.kind === 'flag' && m.marker.flag) {
-      drawFlagSlot(ctx, m.x - 8, m.y - 5, toArtSlotState(resolveCachedArt(m.marker.flag.art, artCache), m.marker.flag.tag ?? m.marker.flag.label), theme, { width: 16, height: 10 });
+      drawFlagSlot(ctx, x - 8, m.y - 5, toArtSlotState(resolveCachedArt(m.marker.flag.art, artCache), m.marker.flag.tag ?? m.marker.flag.label), theme, { width: 16, height: 10 });
     } else if (m.kind === 'icon' && m.marker.icon) {
-      drawArtSlot(ctx, m.x - 9, m.y - 9, 18, 18, toArtSlotState(resolveCachedArt(m.marker.icon.art, artCache), m.marker.icon.label), theme, { radius: 0 });
+      drawArtSlot(ctx, x - 9, m.y - 9, 18, 18, toArtSlotState(resolveCachedArt(m.marker.icon.art, artCache), m.marker.icon.label), theme, { radius: 0 });
     } else {
       ctx.save();
       ctx.strokeStyle = m.marker.tickColor ?? tokens.markerTick;
       ctx.lineWidth = 1.6;
       ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(m.x, m.y - m.size / 2);
-      ctx.lineTo(m.x, m.y + m.size / 2);
+      ctx.moveTo(x, m.y - m.size / 2);
+      ctx.lineTo(x, m.y + m.size / 2);
       ctx.stroke();
       ctx.restore();
     }
@@ -1467,13 +1533,67 @@ function drawTimeChartBackdrop(
   ctx.restore();
 
   for (const g of layout.gaps) {
-    drawSeriesMissingStrip(ctx, g.x0, layout.axisY - 2, g.x1 - g.x0, theme.hatch, theme, 5);
+    if (!gapVisible(layout, g)) continue;
+    const right = chartGapRight(layout, g);
+    const left = chartGapLeft(layout, g, right);
+    drawSeriesMissingStrip(ctx, left, layout.axisY - 2, right - left, theme.hatch, theme, 5);
   }
 }
 
 export interface DrawTimeChartOptions {
   readonly cacheBackdrop?: boolean;
   readonly playback?: LinePlayback;
+}
+
+type MovingTickLabel = PlacedTimeAxisLabel & { x: number; readonly half: number };
+
+interface MovingTickLabels {
+  readonly ticks: TimeChartLayout['rawAxisTicks'];
+  readonly font: string;
+  readonly revision: number;
+  readonly hover: number | null | undefined;
+  readonly labels: readonly MovingTickLabel[];
+  readonly visible: MovingTickLabel[];
+}
+
+const axisLabelCache = new WeakMap<LinePlayback['pair'], MovingTickLabels>();
+
+function playbackAxisLabels(ctx: Canvas2D, playback: LinePlayback, options: TimeAxisOptions): readonly PlacedTimeAxisLabel[] {
+  const { pair, layout } = playback;
+  const { base } = pair;
+  const { plotLeft, plotRight, playhead, hover, theme } = options;
+  const font = `400 ${theme.fontSize.small}px ${theme.font}`;
+  const revision = textWidthRevision();
+  let cached = axisLabelCache.get(pair);
+  if (!cached || cached.ticks !== layout.rawAxisTicks || cached.font !== font || cached.revision !== revision || cached.hover !== hover) {
+    const measure = (text: string) => measureCanvasText(ctx, text, font);
+    const labels = timeAxisLabels(layout.rawAxisTicks, {
+      ...options, toX: base.toX, startHour: base.xDomain[0], endHour: base.xDomain[1], playhead: pair.model.hour,
+    }, measure).map(label => ({ ...label, half: measure(label.label) / 2 }));
+    cached = { ticks: layout.rawAxisTicks, font, revision, hover, labels, visible: [] };
+    axisLabelCache.set(pair, cached);
+  }
+  const bounds = options.tabBounds!;
+  const width = layout.dateTabWidth;
+  const headLeft = playhead === null ? Infinity
+    : Math.max(bounds.left, Math.min(bounds.right - width, Math.round(layout.toX(playhead) - width / 2)));
+  const hoverWidth = options.hoverLabel ? measureCanvasText(ctx, options.hoverLabel, font) + 14 : 0;
+  const hoverLeft = hover == null ? Infinity
+    : Math.max(bounds.left, Math.min(bounds.right - hoverWidth, Math.round(layout.toX(hover) - hoverWidth / 2)));
+  cached.visible.length = 0;
+  let lastRight = -Infinity;
+  for (const label of cached.labels) {
+    const x = layout.toX(label.hour);
+    const left = x - label.half;
+    const right = x + label.half;
+    if (left < plotLeft - 4 || right > plotRight + 4 || left < lastRight + 8
+      || (right > headLeft - 6 && left < headLeft + width + 6)
+      || (right > hoverLeft - 6 && left < hoverLeft + hoverWidth + 6)) continue;
+    label.x = x;
+    lastRight = right;
+    cached.visible.push(label);
+  }
+  return cached.visible;
 }
 
 export function drawTimeChart(
@@ -1492,7 +1612,7 @@ export function drawTimeChart(
   const hoverHour = parsedInspect?.kind === 'plot' || parsedInspect?.kind === 'line'
     ? parsedInspect.hour
     : parsedInspect?.kind === 'marker'
-      ? layout.markers[parsedInspect.index]?.marker.hour ?? null
+      ? layout.markers.find(marker => marker.index === parsedInspect.index && markerVisible(layout, marker))?.marker.hour ?? null
       : null;
   const hoveredSeriesId = parsedInspect?.kind === 'label' || parsedInspect?.kind === 'line'
     ? parsedInspect.seriesId
@@ -1608,7 +1728,7 @@ export function drawTimeChart(
   }
   if (!usedBackdrop) {
     if (!trackedBackdrop) backdropCache.delete(contextWidgetKey(ctx));
-    drawTimeChartBackdrop(ctx, model, layout, theme, tokens, parsedInspect, hoveredSeriesId, legendFit, artCache, options?.playback);
+    drawTimeChartBackdrop(ctx, model, layout, theme, tokens, parsedInspect, hoveredSeriesId, legendFit, artCache, options?.playback, dpr);
   }
 
   const smallFont = `${theme.fontSize.small}px ${theme.font}`;
@@ -1686,7 +1806,7 @@ export function drawTimeChart(
         ctx.restore();
       }
     }
-    drawTimeAxis(ctx, layout.rawAxisTicks, {
+    const axisOptions: TimeAxisOptions = {
       plotLeft: layout.left,
       plotRight: layout.left + layout.plotWidth,
       startHour: layout.xDomain[0],
@@ -1705,6 +1825,8 @@ export function drawTimeChart(
       tabY: layout.axisY + 3,
       labelY: layout.axisY + 12,
       theme,
-    });
+    };
+    drawTimeAxis(ctx, layout.rawAxisTicks, options?.playback
+      ? { ...axisOptions, labels: playbackAxisLabels(ctx, options.playback, axisOptions) } : axisOptions);
   }
 }

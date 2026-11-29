@@ -9,6 +9,7 @@ import { chartAxis, chartWindow, DEFAULT_POWER_SETTINGS, powerChartSettings, typ
 import type { ChartArtSlot, ChartGap, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
 import {
   branchGapsOf,
+  countryLineHolder,
   countrySeriesLooks,
   exactHoverByCountry,
   memberAt,
@@ -95,6 +96,8 @@ export const politicalPowerProjection: TimeChartProjection<PoliticalPowerOptions
         bounded,
         headValue,
         headHour: hour,
+        headHolder: countryLineHolder(readView, tag, options.holders),
+        headIncomplete: !presentSet.has(tag) || (reading != null && 'missing' in reading),
         exact: exact && memberAt(options.membership, tag, exact.hour) ? exact : null,
         flag,
         ...(single ? {} : { identities }),

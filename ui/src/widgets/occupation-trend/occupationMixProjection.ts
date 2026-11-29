@@ -11,6 +11,7 @@ import {
   auditReading,
   branchGapsOf,
   countryNameAt,
+  countryLineHolder,
   countrySeriesLooks,
   exactHoverByCountry,
   headReading,
@@ -140,6 +141,7 @@ function project(readView: BoundedReadView, options: OccupationMixOptions): Time
     withFlag: true,
   });
   const look = looks.get(tag)!;
+  const headHolder = countryLineHolder(readView, tag);
   const drawnMain = readView.series('main')?.get(tag) ?? null;
   const mainReading = headReading(readView, 'main', { tag }, DECIMALS);
   const exact = exactHoverByCountry(readView, 'hover', DECIMALS)?.get(tag) ?? null;
@@ -158,6 +160,8 @@ function project(readView: BoundedReadView, options: OccupationMixOptions): Time
     bounded: drawnMain,
     headValue: headValueOf(mainReading),
     headHour: hour,
+    headHolder,
+    headIncomplete: mainReading !== null && 'missing' in mainReading,
     exact,
     flag: look.flag,
     identities: secondaryLabel
@@ -188,6 +192,8 @@ function project(readView: BoundedReadView, options: OccupationMixOptions): Time
       bounded: drawnSecond,
       headValue: headValueOf(secondReading),
       headHour: hour,
+      headHolder,
+      headIncomplete: secondReading !== null && 'missing' in secondReading,
       identities: look.identities.map(run => ({ ...run, name: `${run.name} · ${secondaryLabel}` })),
       missingSpans: missingSpansOf(drawnSecond),
       endLabel: secondReading && 'value' in secondReading && options.endLabels

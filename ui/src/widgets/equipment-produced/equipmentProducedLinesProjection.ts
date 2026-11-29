@@ -24,6 +24,7 @@ import {
 } from '../../families/time-chart/model.ts';
 import {
   branchGapsOf,
+  countryLineHolder,
   countrySeriesLooks,
   memberAt,
   missingSpansOf,
@@ -308,6 +309,8 @@ export const equipmentProducedLinesProjection: TimeChartProjection<EquipmentProd
         bounded: tile,
         headValue,
         headHour: hour,
+        headHolder: countryLineHolder(readView, key, options.holders),
+        headIncomplete: !!row?.unknown,
         flag: look.flag,
         identities: look.identities,
         missingSpans: missingSpansOf(tile),

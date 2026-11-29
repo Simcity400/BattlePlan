@@ -26,6 +26,7 @@ import type { StabilityBreakdownReply, StabilityMarker, StabilityMarkersReply } 
 import {
   branchGapsOf,
   cardItems,
+  countryLineHolder,
   countrySeriesLooks,
   memberAt,
   missingSpansOf,
@@ -192,6 +193,7 @@ export const stabilityProjection: TimeChartProjection<StabilityOptions> = regist
     const series: TimeChartSeriesModel[] = [];
     for (let rank = 0; rank < ordered.length; rank++) {
       const tag = ordered[rank]!;
+      const headHolder = countryLineHolder(readView, tag, options.holders);
       const isTail = !single && rank >= 8;
       const { name, flag, color: countryColor, identities } = looks.get(tag)!;
       const named = (suffix: string) => (single ? {} : { identities: identities.map(run => ({ ...run, name: `${run.name} · ${suffix}` })) });
@@ -212,6 +214,8 @@ export const stabilityProjection: TimeChartProjection<StabilityOptions> = regist
           valueScale: 100,
           headValue,
           headHour: hour,
+          headHolder,
+          headIncomplete: !presentSet.has(tag) || (stabReading !== null && 'missing' in stabReading),
           flag,
           ...named('Stability'),
           icon: single ? stabIcon : undefined,
@@ -244,6 +248,8 @@ export const stabilityProjection: TimeChartProjection<StabilityOptions> = regist
           valueScale: 100,
           headValue,
           headHour: hour,
+          headHolder,
+          headIncomplete: !presentSet.has(tag) || (warReading !== null && 'missing' in warReading),
           flag,
           ...named('War support'),
           icon: single ? warIcon : undefined,

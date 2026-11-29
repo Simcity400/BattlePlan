@@ -25,6 +25,7 @@ import {
 } from '../../families/time-chart/model.ts';
 import {
   branchGapsOf,
+  countryLineHolder,
   countrySeriesLooks,
   memberAt,
   missingSpansOf,
@@ -340,6 +341,8 @@ export const airKillsLossesLinesProjection: TimeChartProjection<AirKillsLossesLi
 
       const dealtValue = present && row ? rawToPlot(row.dealt) : null;
       const takenValue = present && row ? rawToPlot(row.taken) : null;
+      const headHolder = row ? `${row.identity}:${row.segmentFirstHour}` : countryLineHolder(readView, key, options.holders);
+      const headIncomplete = !present || (row ? !row.complete || !!row.partial : head != null);
 
       if (present && row) {
         const atLeast = row.partial ? ` (recorded subtotal: ${row.partial})` : '';
@@ -367,10 +370,12 @@ export const airKillsLossesLinesProjection: TimeChartProjection<AirKillsLossesLi
         bounded: dealtBounded,
         headValue: dealtValue,
         headHour: hour,
+        headHolder,
+        headIncomplete,
         flag: look.flag,
         identities: look.identities.map(run => ({ ...run, name: `${run.name} · Enemy losses` })),
         missingSpans: missingSpansOf(dealtBounded),
-        partialSpans: partialSpansOf(dealtBounded),
+        partialSpans: partialSpansOf(dealtBounded, hour, row?.partial),
         endLabel: dealtEndLabel,
       });
 
@@ -385,10 +390,12 @@ export const airKillsLossesLinesProjection: TimeChartProjection<AirKillsLossesLi
         bounded: takenBounded,
         headValue: takenValue,
         headHour: hour,
+        headHolder,
+        headIncomplete,
         flag: look.flag,
         identities: look.identities.map(run => ({ ...run, name: `${run.name} · Own losses` })),
         missingSpans: missingSpansOf(takenBounded),
-        partialSpans: partialSpansOf(takenBounded),
+        partialSpans: partialSpansOf(takenBounded, hour, row?.partial),
         endLabel: takenEndLabel,
       });
     });

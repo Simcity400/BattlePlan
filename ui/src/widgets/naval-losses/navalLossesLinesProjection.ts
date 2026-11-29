@@ -23,6 +23,7 @@ import {
 } from '../../families/time-chart/model.ts';
 import {
   branchGapsOf,
+  countryLineHolder,
   countrySeriesLooks,
   memberAt,
   missingSpansOf,
@@ -282,6 +283,8 @@ export const navalLossesLinesProjection: TimeChartProjection<NavalLossesLinesOpt
         bounded,
         headValue,
         headHour: hour,
+        headHolder: countryLineHolder(readView, key, options.holders),
+        headIncomplete: !present || (head != null && !row),
         absentReason,
         flag: look.flag,
         identities: look.identities,

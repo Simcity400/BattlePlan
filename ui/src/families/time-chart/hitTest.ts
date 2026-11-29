@@ -1,7 +1,7 @@
 import type { FamilyTooltipEntry, TooltipListItem } from '../host/tooltips.ts';
 import type { BoundedSeries } from '../plan.ts';
 import { formatDateHover, formatDateOnly, formatRational, formatRecordedPercent, formatScalar, formatShare, formatShareRatio, notRecordedLabel } from '../valueFormat.ts';
-import { formatChartAxisValue, type TimeChartLayout } from './layout.ts';
+import { chartGapLeft, chartGapRight, chartMarkerX, formatChartAxisValue, gapVisible, markerVisible, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartValueFormat, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
 import { hitChartRows, rowsTooltip } from './rows.ts';
 
@@ -168,7 +168,8 @@ export function hitTestTimeChart(
     let best: (typeof layout.markers)[number] | null = null;
     let bestDist = 11;
     for (const m of layout.markers) {
-      const d = Math.abs(px - m.x);
+      if (!markerVisible(layout, m)) continue;
+      const d = Math.abs(px - chartMarkerX(layout, m));
       if (d <= bestDist) {
         bestDist = d;
         best = m;
@@ -199,7 +200,9 @@ export function hitTestTimeChart(
   const clampedHour = Math.max(Math.floor(layout.xDomain[0]), Math.min(Math.floor(model.hour), rawHour));
 
   for (const gap of layout.gaps) {
-    if (px >= gap.x0 && px <= gap.x1) {
+    if (!gapVisible(layout, gap)) continue;
+    const right = chartGapRight(layout, gap);
+    if (px <= right && px >= chartGapLeft(layout, gap, right)) {
       const gapLast = Math.min(Math.floor(model.hour), Math.floor(gap.gap.lastHour));
       const gapHour = Math.max(Math.floor(gap.gap.firstHour), Math.min(gapLast, clampedHour));
       return `gap:${gap.index}@${gapHour}`;
@@ -580,7 +583,7 @@ export function deriveTimeChartTooltip(
   }
 
   if (parsed.kind === 'marker') {
-    const placed = layout.markers[parsed.index];
+    const placed = layout.markers.find(marker => marker.index === parsed.index && markerVisible(layout, marker));
     if (!placed) return null;
     const m = placed.marker;
     const eventItems: TooltipListItem[] = [];

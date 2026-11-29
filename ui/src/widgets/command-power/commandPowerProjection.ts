@@ -9,6 +9,7 @@ import { registerFamilyProjection } from '../../families/registry.ts';
 import type { ChartArtSlot, ChartGap, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
 import {
   branchGapsOf,
+  countryLineHolder,
   countrySeriesLooks,
   exactHoverByCountry,
   memberAt,
@@ -99,6 +100,7 @@ export const commandPowerProjection: TimeChartProjection<CommandPowerOptions> = 
       const { name, flag, color, identities } = looks.get(tag)!;
       const mainReading = headByTag.get(tag) ?? null;
       const headValue = headValueOf(mainReading);
+      const headHolder = countryLineHolder(readView, tag, options.holders);
       const ceilingBounded = options.showCeiling && !isTail ? (ceilingMap?.get(tag) ?? null) : null;
       const ceilingReading = options.showCeiling && !isTail ? (ceilingByTag.get(tag) ?? null) : null;
       const ceilingHead = headValueOf(ceilingReading);
@@ -115,6 +117,8 @@ export const commandPowerProjection: TimeChartProjection<CommandPowerOptions> = 
         bounded,
         headValue,
         headHour: hour,
+        headHolder,
+        headIncomplete: !presentSet.has(tag) || (mainReading !== null && 'missing' in mainReading),
         exact: exact && memberAt(options.membership, tag, exact.hour) ? exact : null,
         flag,
         ...(single ? {} : { identities }),
@@ -145,6 +149,8 @@ export const commandPowerProjection: TimeChartProjection<CommandPowerOptions> = 
           bounded: ceilingBounded,
           headValue: ceilingHead,
           headHour: hour,
+          headHolder,
+          headIncomplete: !presentSet.has(tag) || (ceilingReading !== null && 'missing' in ceilingReading),
           endLabel: !settings.endLabels || !ceilingReading || !('value' in ceilingReading)
             ? null
             : {

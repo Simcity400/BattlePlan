@@ -13,6 +13,7 @@ import {
   withinMapOf,
   auditReading,
   headReading,
+  countryLineHolder,
   headValueOf,
   type HeadReading,
   type KnownHeadReading,
@@ -57,6 +58,7 @@ export const fuelProjection: TimeChartProjection<FuelOptions> = registerFamilyPr
   project(readView: BoundedReadView, options: FuelOptions) {
     const hour = readView.hour;
     const tag = options.tag;
+    const headHolder = tag ? countryLineHolder(readView, tag) : null;
     const fuel = tag ? readView.series('fuel')?.get(tag) ?? null : null;
     const readings: [string, HeadReading | null][] = [];
     const fuelReading = tag ? headReading(readView, 'fuel', { tag }, 0, FUEL_RATIONAL_SCALE) : null;
@@ -75,6 +77,8 @@ export const fuelProjection: TimeChartProjection<FuelOptions> = registerFamilyPr
       valueScale: FUEL_SCALE,
       headValue: fuelHead,
       headHour: hour,
+      headHolder,
+      headIncomplete: fuelReading !== null && 'missing' in fuelReading,
       icon,
       missingSpans: missingSpansOf(fuel),
       endLabel: !fuelReading || !('value' in fuelReading) ? null : { icon, name: 'Fuel', fullName: 'Fuel', value: formatFuelReading(fuelReading, options.digits) },
@@ -98,6 +102,8 @@ export const fuelProjection: TimeChartProjection<FuelOptions> = registerFamilyPr
         valueScale: FUEL_SCALE,
         headValue: capacityHead,
         headHour: hour,
+        headHolder,
+        headIncomplete: capacityReading !== null && 'missing' in capacityReading,
         missingSpans: missingSpansOf(capacity),
         endLabel: !capacityReading || !('value' in capacityReading)
           ? null

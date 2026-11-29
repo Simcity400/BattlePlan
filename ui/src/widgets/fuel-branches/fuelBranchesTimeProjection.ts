@@ -10,6 +10,7 @@ import {
   auditReading,
   branchGapsOf,
   headReading,
+  countryLineHolder,
   headValueOf,
   missingSpansOf,
   type HeadReading,
@@ -181,6 +182,7 @@ function project(readView: BoundedReadView, options: FuelBranchesTimeOptions): T
   });
 
   const readings: [string, HeadReading | null][] = [];
+  const headHolder = countryLineHolder(readView, options.subject);
   const series: TimeChartSeriesModel[] = branches.map(branch => {
     const drawn = shares?.get(branch.id) ?? null;
     const reading = headReading(
@@ -200,6 +202,8 @@ function project(readView: BoundedReadView, options: FuelBranchesTimeOptions): T
       bounded: drawn,
       headValue: headValueOf(reading),
       headHour: hour,
+      headHolder,
+      headIncomplete: reading !== null && 'missing' in reading,
       missingSpans: missingSpansOf(drawn),
       endLabel: options.endLabels && reading && 'value' in reading
         ? { colorBar: branch.color, name: branch.name, fullName: branch.name, value: formatFuelShare(reading) }

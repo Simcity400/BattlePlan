@@ -24,6 +24,7 @@ import {
 } from '../../families/time-chart/model.ts';
 import {
   branchGapsOf,
+  countryLineHolder,
   countrySeriesLooks,
   missingSpansOf,
 } from '../../families/time-chart/seriesHelpers.ts';
@@ -352,6 +353,7 @@ export const autonomyLinesProjection: TimeChartProjection<AutonomyLinesOptions> 
         valueScale: 100,
         headValue,
         headHour: hour,
+        headHolder: countryLineHolder(readView, key, options.holders),
         flag: look.flag,
         identities: look.identities,
         missingSpans: missingSpansOf(tile),
@@ -387,6 +389,7 @@ export const autonomyLinesProjection: TimeChartProjection<AutonomyLinesOptions> 
         valueScale: 100,
         headValue: null,
         headHour: hour,
+        headHolder: countryLineHolder(readView, key, options.holders),
         flag: look.flag,
         identities: look.identities,
         missingSpans: missingSpansOf(tile),

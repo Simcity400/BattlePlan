@@ -12,6 +12,7 @@ import {
   withinMapOf,
   auditReading,
   headReading,
+  countryLineHolder,
   headValueOf,
   type HeadReading,
   type KnownHeadReading,
@@ -55,6 +56,7 @@ export const experienceProjection: TimeChartProjection<ExperienceOptions> = regi
   project(readView: BoundedReadView, options: ExperienceOptions) {
     const hour = readView.hour;
     const tag = options.tag;
+    const headHolder = tag ? countryLineHolder(readView, tag) : null;
     const readings: [string, HeadReading | null][] = [];
     const series: TimeChartSeriesModel[] = EXPERIENCE_BRANCHES.map((branch, rank) => {
       const bounded = tag ? readView.series(branch.id)?.get(tag) ?? null : null;
@@ -74,6 +76,8 @@ export const experienceProjection: TimeChartProjection<ExperienceOptions> = regi
         valueScale: EXPERIENCE_SCALE,
         headValue,
         headHour: hour,
+        headHolder,
+        headIncomplete: reading !== null && 'missing' in reading,
         exact,
         icon,
         missingSpans: missingSpansOf(bounded),
