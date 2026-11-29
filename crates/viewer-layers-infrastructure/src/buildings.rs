@@ -468,9 +468,6 @@ impl Buildings {
     }
 
     pub fn warnings(&self) -> Vec<String> {
-        if let Some(why) = &self.refused {
-            return vec![format!("Buildings: not drawn: {why}")];
-        }
         let mut summary = MapBuildingSummary::default();
         for (&token, &count) in &self.rows_of {
             if let Some(TokenClass::Refused { reason, .. }) = self.classes.get(&token) {
@@ -1155,7 +1152,6 @@ impl Buildings {
             self.hour = hour;
         }
         if self.refused.is_some() {
-            (self.cold, self.city_whole) = (true, true);
             return Ok(());
         }
         self.prepare(mirrors);

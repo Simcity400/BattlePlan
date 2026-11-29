@@ -1699,6 +1699,26 @@ fn a_step_joins_the_products_made_from_rows_at_the_head_and_stands_whole_at_its_
 }
 
 #[test]
+fn playback_on_the_same_side_counts_as_live_after_a_stepped_export() {
+    let (recording, _) = record(1, BLOCK, busy);
+    let entry = open(units(recording, "playing after stepping"), quick()).unwrap();
+    let layers: Vec<Box<dyn Layer>> = vec![Box::new(Sum::new(&Arc::new(Mutex::new(0))))];
+    let mut side = MapSide::new(Arc::clone(&entry), layers, View::default()).unwrap();
+    side.anchor(0, false, 4.0, true);
+    side.catch_up(0).unwrap();
+    let live_settles = |side: &MapSide| {
+        side.standing()["layers"].as_array().unwrap().iter().filter_map(|row| row["live_settles"].as_u64()).sum::<u64>()
+    };
+    assert_eq!(live_settles(&side), 0);
+
+    side.anchor(0, true, 4.0, false);
+    entry.playhead().wait_newest(4).unwrap();
+    let frame = side.frame_waiting(4).unwrap();
+    assert_eq!(frame.applied, Some(4));
+    assert_eq!(live_settles(&side), 1, "the next playing frame settles the layer live");
+}
+
+#[test]
 fn a_dependent_settles_every_frame_while_its_upstream_worker_holds_work() {
     struct Follower {
         settles: u64,

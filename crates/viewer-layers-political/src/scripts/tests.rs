@@ -143,7 +143,7 @@ fn cell<'a>(field: Field<'a>, strings: &BTreeMap<Vec<u8>, u32>) -> Cell<'a> {
     }
 }
 
-fn record(name: &str, frame: &DecodedFrame, status_at: impl Fn(TableId, u32, Status) -> Status) -> Units {
+fn record(name: &str, frame: &DecodedFrame) -> Units {
     let kinds = replay_recording::schema::schema().unwrap();
     let mut strings = BTreeMap::new();
     for view in &frame.tables {
@@ -173,7 +173,7 @@ fn record(name: &str, frame: &DecodedFrame, status_at: impl Fn(TableId, u32, Sta
                 TableView::Unavailable { reason } => Status::Unavailable { reason: strings[reason.as_bytes()] },
                 TableView::NotRecorded { .. } => Status::NotRecorded,
             };
-            store.status(table.index(), status_at(table, at, status), true, Some(at as i32), true).unwrap();
+            store.status(table.index(), status, true, Some(at as i32), true).unwrap();
             if at == 0
                 && let TableView::Complete(rows) | TableView::Truncated { rows, .. } = view
             {
@@ -200,12 +200,8 @@ fn hourly_steps() -> Settings {
 }
 
 fn music() -> Arc<viewer_audio::Content> {
-    music_with(&["base=1", "base=7 modifier={has_war_with=ENG factor=2}"])
-}
-
-fn music_with(chances: &[&str]) -> Arc<viewer_audio::Content> {
     let mut music = Music::default();
-    for (index, body) in chances.iter().enumerate() {
+    for (index, body) in ["base=1", "base=7 modifier={has_war_with=ENG factor=2}"].into_iter().enumerate() {
         music.tracks.push(Track { name: format!("t{index}"), path: format!("music/t{index}.ogg"), volume: 1.0, source: String::new() });
         music.songs.push(Song { track: index, station: "on".into(), chance: content_reader_parser::parser::parse(body.as_bytes()).unwrap().items, source: String::new() });
     }
@@ -231,16 +227,12 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        Self::recorded(name, &fixture(), |_, _, status| status)
-    }
-
-    fn recorded(name: &str, frame: &DecodedFrame, status_at: impl Fn(TableId, u32, Status) -> Status) -> Self {
         let tables = content_reader_script::test_game::enter();
         let mut raids = test_support::unnamed_assets();
         test_support::set_counts(&mut raids);
         let raids = Arc::new(raids);
         let triggers = Arc::new(raids.trigger_content.clone());
-        let entry = open(record(name, frame, status_at), hourly_steps()).unwrap();
+        let entry = open(record(name, &fixture()), hourly_steps()).unwrap();
         entry.set_capture(CaptureMode::Full);
         entry.playhead().seek(1);
         let mut fed = Apart::new(&entry, RECORDING.branch).unwrap();
@@ -282,10 +274,10 @@ fn today(fixture: &Fixture, hour: Hour, ours: u32) -> (String, String) {
     engine_executable::executable_tables::scope(Some(fixture.tables), || today_in(fixture, hour, ours))
 }
 
-fn read_by(fixture: &Fixture, source: &DecodedFrame, ours: u32) -> Vec<TableId> {
+fn read_by(fixture: &Fixture, ours: u32) -> Vec<TableId> {
     let mut found: Vec<TableId> = Vec::new();
     loop {
-        let mut frame = source.clone();
+        let mut frame = self::fixture();
         for table in TableId::ALL.into_iter().filter(|table| !found.contains(table)) {
             frame.tables[table.index()] = replay_frame::frame::not_declared(table);
         }
@@ -339,7 +331,7 @@ fn published(scripts: &Scripts, ours: u32, hour: Hour) -> Option<(String, String
 fn the_script_readers_read_rows_at_the_head_learning_their_tables_and_close_with_the_view() {
     let mut fixture = Fixture::new("readers");
     let ours = super::ours(&self::fixture(), &perspective::Choice::default()).unwrap();
-    let read = read_by(&fixture, &self::fixture(), ours);
+    let read = read_by(&fixture, ours);
     assert!(read.contains(&tables::WarRelations::ID), "{read:?}");
     let primed: Vec<TableId> = read.iter().copied().filter(|&table| table != tables::WarRelations::ID).collect();
     let mut scripts = fixture.scripts(&primed.iter().map(|&table| Need::keys(table)).collect::<Vec<Need>>());
@@ -381,7 +373,7 @@ fn the_script_readers_read_rows_at_the_head_learning_their_tables_and_close_with
 fn a_stopped_picture_shows_the_scripts_product_of_its_own_hour() {
     let mut fixture = Fixture::new("stopped");
     let ours = super::ours(&self::fixture(), &perspective::Choice::default()).unwrap();
-    let primed: Vec<Need> = read_by(&fixture, &self::fixture(), ours).iter().map(|&table| Need::every(table)).collect();
+    let primed: Vec<Need> = read_by(&fixture, ours).iter().map(|&table| Need::every(table)).collect();
     let mut scripts = fixture.scripts(&primed);
     let mut stopped = 0;
     while stopped < 3 {
@@ -393,14 +385,15 @@ fn a_stopped_picture_shows_the_scripts_product_of_its_own_hour() {
         assert_eq!(viewer_layer_core::layers::Layer::published(&scripts), viewer_layer_core::layers::Published::Current, "its product stands at the rows it has seen");
         stopped += 1;
     }
-    let waited = scripts.stats().waited;
+    let evaluations: u64 = scripts.stats().evaluations.values().sum();
     for _ in 0..8 {
-        let settling = Settling::step().behind_bound(u32::MAX, scripts.behind_bound());
-        assert!(!settling.waits());
-        step(&mut fixture, &mut scripts, settling).unwrap();
+        let behind = (fixture.hour + 1 - scripts.product().expect("published above").hour) as u32;
+        step(&mut fixture, &mut scripts, Settling::step().behind_bound(behind, viewer_layer_core::layers::BOUND)).unwrap();
+        let behind = fixture.hour - scripts.product().expect("published above").hour;
+        assert!((0..viewer_layer_core::layers::BOUND as Hour).contains(&behind), "{behind} hours behind at hour {}", fixture.hour);
     }
-    assert_eq!(scripts.stats().waited, waited);
-    scripts.asked_at = Some(scripts.clock.now());
+    assert!(scripts.stats().evaluations.values().sum::<u64>() > evaluations, "the cycle is evaluated at the publication's rate");
+    assert!(scripts.stats().rated > 0, "the music chances' rate withheld reads of them while the hours ran");
     let withheld = scripts.stats().rated;
     assert!(!scripts.music_due(false), "inside its interval the rate withholds the chances");
     assert_eq!(scripts.stats().rated, withheld + 1);
@@ -411,67 +404,7 @@ fn a_stopped_picture_shows_the_scripts_product_of_its_own_hour() {
     let stopped_at = fixture.hour;
     scripts.applied = Some(stopped_at);
     fixture.posted();
-    let paused = Settling::still().behind_bound(u32::MAX, scripts.behind_bound());
-    asked(&mut scripts, paused).unwrap();
-    assert!(scripts.stats().waited > waited, "a paused picture waits for its scripts");
+    asked(&mut scripts, Settling::Whole).unwrap();
     assert_eq!(scripts.stats().ran_out, 0);
     assert_eq!(published(&scripts, ours, stopped_at), Some(today(&fixture, stopped_at, ours)), "the picture the hours stopped on is its own hour's");
-}
-
-#[test]
-fn consecutive_worker_products_name_the_missing_script_variables_at_their_own_hours() {
-    let mut frame = self::fixture();
-    test_support::put::<tables::ScriptVariableValues>(&mut frame, vec![]);
-    test_support::put::<tables::ScriptVariableNames>(&mut frame, vec![]);
-    test_support::put::<tables::ScriptVariables>(&mut frame, vec![replay_data::rows::ScriptVariablesRow { scope_kind: 1, scope_id: 10, ..Default::default() }]);
-    test_support::put::<tables::RaidTargetStatuses>(&mut frame, vec![test_support::status(0, 4)]);
-    let mut fixture = Fixture::recorded("missing script variables", &frame, |table, hour, status| {
-        if table == TableId::ScriptVariableValues && hour >= 2 { Status::NotRecorded } else { status }
-    });
-    fixture.audio = music_with(&["base=7 modifier={has_variable=example factor=2}"]);
-    Arc::get_mut(&mut fixture.raids).unwrap().catalog.types[0].show_target = test_support::parse("has_variable = example");
-    let ours = super::ours(&frame, &perspective::Choice::default()).unwrap();
-    let needs: Vec<_> = read_by(&fixture, &frame, ours).into_iter().filter(|&table| table != TableId::ScriptVariableValues).map(Need::every).collect();
-    let mut scripts = fixture.scripts(&needs);
-    scripts.ensure_open();
-    for hour in 2..=3 {
-        fixture.hour = hour;
-        scripts.applied = Some(hour);
-        scripts.ask_rows();
-        fixture.posted();
-        asked(&mut scripts, Settling::Whole).unwrap();
-        assert!(scripts.made_at(hour), "the worker answered for hour {hour}");
-        let (at, chances) = scripts.music_at().unwrap();
-        assert_eq!((at, chances.weights.as_slice()), (hour, &[None][..]));
-        assert!(chances.refusals.iter().any(|why| why.contains("ScriptVariableValues")), "{:?}", chances.refusals);
-        let icons = scripts.raids(RECORDING.branch, ours).unwrap();
-        assert_eq!(icons.built_for, Some((RECORDING.branch, hour, ours)));
-        assert!(icons.report.reasons.keys().any(|why| why.contains("ScriptVariableValues")), "{:?}", icons.report);
-    }
-}
-
-#[test]
-fn a_script_reply_from_before_a_seek_is_discarded_even_before_local_recomposition() {
-    use super::{Done, Missed, Product};
-
-    let mut fixture = Fixture::new("scripts seek");
-    let mut scripts = fixture.scripts(&[]);
-    scripts.ensure_open();
-    fixture.posted();
-    let seek = scripts.open.as_ref().unwrap().reader.seek();
-    let epoch = scripts.epoch;
-    let hour = fixture.hour;
-    let (send, receive) = viewer_runtime::landed::channel();
-    let open = scripts.open.as_mut().unwrap();
-    open.done = receive;
-    open.busy = true;
-    let product = Product { raids: None, notes: None, music: None, hour, complete: true, rows_generation: 0, seek, viewer: None };
-    fixture.views.entry().playhead().seek(hour + 1);
-    assert_eq!(scripts.open.as_ref().unwrap().reader.seek(), seek);
-    assert_ne!(scripts.open.as_ref().unwrap().reader.source_seek(), seek);
-    assert_eq!(scripts.epoch, epoch);
-    send.send(Done { product: Some(product), missed: Missed::new(), ns: 0, epoch, seek }).ok().unwrap();
-    scripts.receive();
-    assert!(scripts.product.is_none(), "the worker's pre-seek reply is never installed");
-    assert_eq!(scripts.stats().stale, 1);
 }

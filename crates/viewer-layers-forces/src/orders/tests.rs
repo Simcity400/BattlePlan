@@ -611,6 +611,35 @@ fn a_plan_of_rows_behind_the_hour_applied_says_their_hour_and_never_current() {
 }
 
 #[test]
+fn the_live_map_advances_with_orders_owed_and_keeps_the_installed_plan_hour() {
+    use viewer_layer_core::{layers::{Published, View}, playhead_host::MapSide};
+
+    let entry = open(recorded::record("orders drawn hour", 60, busy), Settings { step_threads: 1, fetch_threads: 1, ahead: 2, ring: 3, speed: 1.0, rate: 1.0, ..Settings::default() }).unwrap();
+    entry.set_capture(CaptureMode::Full);
+    let plans = Arc::new(Gated::default());
+    plans.set(true);
+    let layer = Orders::new(Arc::clone(&plans) as Arc<dyn Plans>);
+    let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(layer)], View::default()).unwrap();
+    side.anchor(0, false, 1.0, true);
+    side.catch_up(0).unwrap();
+    side.anchor(0, true, 1.0, false);
+    entry.playhead().wait_newest(4).unwrap();
+    let frame = side.frame_waiting(4).unwrap();
+    assert_eq!((frame.applied, frame.drawn, frame.layers[0].shown), (Some(4), Some(4), None));
+
+    let orders = side.layers_mut()[0].any().downcast_ref::<Orders>().unwrap();
+    orders.set_vision(Choice::default(), Arc::new(Vision::sharing(3, [])));
+    side.catch_up(4).unwrap();
+    assert_eq!(side.layers_mut()[0].published(), Published::Current);
+    plans.set(false);
+    entry.playhead().wait_newest(8).unwrap();
+    let frame = side.frame_waiting(8);
+    plans.set(true);
+    let frame = frame.unwrap();
+    assert_eq!((frame.drawn, frame.oldest, frame.layers[0].shown), (Some(8), Some(4), Some(4)));
+}
+
+#[test]
 fn a_late_row_declaration_does_not_leave_the_old_plan_made_at_its_hour() {
     let (_entry, mut fed, mut layer, plans) = gated("orders late declaration", campaign);
     stands_at(&mut fed, &mut layer, 0);

@@ -176,17 +176,6 @@ impl KeyedNumbers for ScriptValues {
     }
 }
 
-pub(super) struct RequiredScriptValues(pub(super) Arc<ScriptValues>);
-
-impl KeyedNumbers for RequiredScriptValues {
-    fn read(&self, hour: Hour, key: Option<u128>) -> KeyedNumber {
-        match self.0.read(hour, key) {
-            KeyedNumber::NotRecorded => KeyedNumber::Unavailable(format!("hour {hour} {TABLE:?} is not recorded")),
-            value => value,
-        }
-    }
-}
-
 fn unavailable(hour: Hour, reason: &dyn std::fmt::Display) -> KeyedNumber {
     KeyedNumber::Unavailable(format!("hour {hour} {TABLE:?} is unavailable: {reason}"))
 }

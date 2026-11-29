@@ -851,8 +851,7 @@ impl RaidIcons {
         ours: u32,
     ) -> Arc<Self> {
         match icons.built_for {
-            Some((built, at, country)) if built == branch && country == ours && at <= hour => icons,
-            None if icons.report.worker_failed && icons.icons.is_empty() => icons,
+            Some(built) if built == (branch, hour, ours) => icons,
             _ => Arc::new(Self {
                 report: RaidReport {
                     pending: true,

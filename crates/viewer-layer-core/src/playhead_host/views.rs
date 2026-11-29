@@ -8,7 +8,7 @@ pub mod view;
 use super::{
     Entry, lock,
     mirror::{Mirror, Mirrors},
-    script_values::{ExactColumns, RequiredScriptValues, ScriptValues, TABLE as SCRIPT_VALUES},
+    script_values::{ExactColumns, ScriptValues, TABLE as SCRIPT_VALUES},
 };
 use crate::rebuilt::panicked;
 use playhead::changes::{Changes, Lives};
@@ -661,7 +661,6 @@ struct Telling {
 
 struct Reading {
     id: u64,
-    require_script_variables: bool,
     older: Option<VecDeque<(Arc<DecodedFrame>, u64)>>,
     name: &'static str,
     posted: Option<Instant>,
@@ -788,7 +787,6 @@ struct Shared {
     unwritten: Vec<std::sync::OnceLock<SharedView>>,
     entry: Arc<Entry>,
     script_values: Arc<ScriptValues>,
-    required_script_values: Arc<RequiredScriptValues>,
     exact_columns: Mutex<BTreeMap<usize, Arc<ExactColumns>>>,
     script_values_view: Mutex<Option<((Hour, BranchId, u64), SharedView)>>,
     learned: Mutex<BTreeMap<(&'static str, usize), (Option<Hour>, u64)>>,
@@ -913,7 +911,6 @@ impl Store {
             written,
             unwritten: (0..TABLE_COUNT).map(|_| std::sync::OnceLock::new()).collect(),
             entry: Arc::clone(entry),
-            required_script_values: Arc::new(RequiredScriptValues(Arc::clone(&script_values))),
             script_values,
             exact_columns: Mutex::default(),
             script_values_view: Mutex::default(),
@@ -992,7 +989,7 @@ impl Store {
     }
 
     pub fn reader(&self, name: &'static str, needs: &[Need]) -> Reader {
-        open(&self.shared, name, needs, false, Pace::Step, false, false)
+        open(&self.shared, name, needs, false, Pace::Step, false)
     }
 
     pub fn handle(&self) -> Views {
@@ -1008,7 +1005,7 @@ impl Store {
         for asked in asked {
             match asked {
                 Asked::Open { id, name, needs, pace } => {
-                    register(&self.shared, id, name, false, pace, true, false);
+                    register(&self.shared, id, name, false, pace, true);
                     declare(&self.shared, id, &needs, false);
                 }
                 Asked::Declare { id, needs } => declare(&self.shared, id, &needs, false),
@@ -1236,19 +1233,15 @@ impl Views {
     }
 
     pub fn reader(&self, name: &'static str, needs: &[Need]) -> Reader {
-        open(&self.shared, name, needs, false, Pace::Step, false, false)
+        open(&self.shared, name, needs, false, Pace::Step, false)
     }
 
     pub fn reader_at(&self, name: &'static str, needs: &[Need], pace: Pace) -> Reader {
-        open(&self.shared, name, needs, false, pace, false, false)
-    }
-
-    pub fn reader_with_required_script_variables(&self, name: &'static str, needs: &[Need], pace: Pace) -> Reader {
-        open(&self.shared, name, needs, false, pace, false, true)
+        open(&self.shared, name, needs, false, pace, false)
     }
 
     pub fn reader_through(&self, name: &'static str, needs: &[Need], pace: Pace) -> Reader {
-        open(&self.shared, name, needs, false, pace, true, false)
+        open(&self.shared, name, needs, false, pace, true)
     }
 
     pub fn reader_later(&self, name: &'static str, needs: &[Need], pace: Pace) -> Reader {
@@ -1259,7 +1252,7 @@ impl Views {
     }
 
     pub fn telling(&self, name: &'static str, needs: &[Need]) -> Reader {
-        open(&self.shared, name, needs, true, Pace::Step, false, false)
+        open(&self.shared, name, needs, true, Pace::Step, false)
     }
 
     pub fn holds(&self, reader: &Reader) -> bool {
@@ -1298,19 +1291,18 @@ impl Views {
     }
 }
 
-fn open(shared: &Arc<Shared>, name: &'static str, needs: &[Need], told: bool, pace: Pace, keeps_older: bool, require_script_variables: bool) -> Reader {
+fn open(shared: &Arc<Shared>, name: &'static str, needs: &[Need], told: bool, pace: Pace, keeps_older: bool) -> Reader {
     let id = shared.next.fetch_add(1, Ordering::AcqRel);
-    register(shared, id, name, told, pace, keeps_older, require_script_variables);
+    register(shared, id, name, told, pace, keeps_older);
     let reader = Reader { shared: Arc::clone(shared), id, later: false };
     reader.declared(needs);
     reader
 }
 
-fn register(shared: &Shared, id: u64, name: &'static str, told: bool, pace: Pace, keeps_older: bool, require_script_variables: bool) {
+fn register(shared: &Shared, id: u64, name: &'static str, told: bool, pace: Pace, keeps_older: bool) {
     let mut readers = lock(&shared.readers);
     readers.push(Reading {
         id,
-        require_script_variables,
         older: keeps_older.then(VecDeque::new),
         name,
         posted: None,
@@ -1736,23 +1728,15 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
         }
         let script_changed = !same_head && held[SCRIPT_VALUES.index()].is_some() && is_written(SCRIPT_VALUES.index());
         let mut failures: Vec<view::HeadFailure> = Vec::new();
-        let require_script_variables = readers[place].require_script_variables;
-        let tables = std::array::from_fn(|table| {
-            let view = match held[table].take() {
-                Some((view, failure)) => {
-                    if let Some(failure) = failure {
-                        failures.push(failure);
-                    }
-                    view
+        let tables = std::array::from_fn(|table| match held[table].take() {
+            Some((view, failure)) => {
+                if let Some(failure) = failure {
+                    failures.push(failure);
                 }
-                None if table == SCRIPT_VALUES.index() => shared.values_at((hour, branch, epoch)),
-                None => not_declared(TableId::ALL[table]),
-            };
-            if require_script_variables && table == SCRIPT_VALUES.index() {
-                view.with_keyed_numbers(shared.required_script_values.clone())
-            } else {
                 view
             }
+            None if table == SCRIPT_VALUES.index() => shared.values_at((hour, branch, epoch)),
+            None => not_declared(TableId::ALL[table]),
         });
         let frame = DecodedFrame { branch, hour, tables, metrics: Metrics::default() };
         told(&mut readers, kept, &mut made);
