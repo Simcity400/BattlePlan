@@ -4491,7 +4491,7 @@ describe('bounded line playback', () => {
       [1000, 300, [{ firstHour: 600, lastHour: 699, value: 50 }]]] as const) {
       const first = chart(hour, fill, window);
       const frame = playbackLineFrame(first, chart(hour + 1, fill, window), layout(first), .5);
-      assert.ok(frame?.visibleSeries.includes(1));
+      assert.ok(frame && frame.visibleSeries.includes(1));
       assert.equal(frame.lines[0]?.tipY ?? null, null);
       assert.equal(frame.lines[1]?.tipY, layout(first).toY(90));
     }
