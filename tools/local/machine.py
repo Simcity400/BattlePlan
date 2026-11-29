@@ -4,6 +4,7 @@ beside it. It is refused only for what would corrupt it or the machine (too litt
 
 import ctypes as c
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -16,6 +17,7 @@ import threads
 
 GAME_LOCK = Path(tempfile.gettempdir()) / "claude" / "hoi4_game.lock"
 STALE_LOCK_SECONDS = 90 * 60
+CREATE_SUSPENDED = 0x4
 WATCHED = ("replay-desktop.exe", "hoi4.exe", "recorder.exe", "viewer.exe")
 
 
@@ -147,8 +149,7 @@ class GameLock:
 
 
 class OwnedJob:
-    """A Job object holding the processes one command started, so a timeout stops that tree and nothing else. A process
-    the command starts before it is assigned (its first milliseconds) is outside it."""
+    """A Job object holding the processes one command started, so a timeout stops that tree and nothing else."""
 
     def __init__(self):
         self.k = c.WinDLL("kernel32", use_last_error=True)
@@ -160,9 +161,19 @@ class OwnedJob:
         if not self.handle:
             raise c.WinError(c.get_last_error())
 
-    def assign(self, process):
-        if not self.k.AssignProcessToJobObject(self.handle, int(process._handle)):
-            raise c.WinError(c.get_last_error())
+    def start(self, command, **options):
+        """Starts `command` suspended, puts it in this Job, then lets it run, so everything it starts is inside."""
+        process = subprocess.Popen(command, creationflags=CREATE_SUSPENDED, **options)
+        try:
+            if not self.k.AssignProcessToJobObject(self.handle, int(process._handle)):
+                raise c.WinError(c.get_last_error())
+            if c.WinDLL("ntdll").NtResumeProcess(w.HANDLE(int(process._handle))):
+                raise OSError(f"could not resume process {process.pid}")
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        return process
 
     def active(self):
         accounting = threads.Accounting()

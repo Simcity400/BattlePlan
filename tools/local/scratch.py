@@ -31,7 +31,9 @@ def inside(path, folder):
 
 def check(path, env=None):
     """The scratch path, or ValueError when it is a drive root, the user's home, or overlaps a protected folder either as
-    written or through a junction or link on the way."""
+    written or through a junction or link on the way. Device and extended-length path spellings are refused."""
+    if str(path).replace("/", "\\").startswith(("\\\\?\\", "\\\\.\\")):
+        raise ValueError(f"{path}: give a plain drive path, not a device or extended-length one")
     path = Path(os.path.abspath(path))
     if any(form.parent == form for form in forms(path)):
         raise ValueError(f"{path} is a drive root, not a scratch folder")

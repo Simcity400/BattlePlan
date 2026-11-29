@@ -57,7 +57,10 @@ class Record(unittest.TestCase):
             record.write(folder, record.new("run", "smoke", accepted=False))
             with open(Path(folder) / record.LEDGER, "a", encoding="utf-8") as ledger:
                 ledger.write('{"cut')
+            record.write(folder, record.new("build", "after the cut"))
             found = record.read(folder)
+            self.assertEqual(found[-1]["label"], "after the cut")
+            found = found[:-1]
             self.assertEqual([entry["task"] for entry in found], ["measure", "run"])
             self.assertEqual(list(found[0])[:4], ["schema", "id", "task", "label"])
             table = record.table(found)
@@ -148,9 +151,13 @@ class Recordings(unittest.TestCase):
                 recordings.get(work, "vanilla")
             with self.assertRaises(ValueError):
                 recordings.get(work, "dawn")
-            for bad in ("../vanilla", str(Path(base) / "x"), "a/b", "."):
+            for bad in ("../vanilla", str(Path(base) / "x"), "a/b", ".", "nul", "COM1.part", "trailing "):
                 with self.assertRaises(ValueError):
                     recordings.add(work, source, bad)
+            own = recordings.add(work, source, "France 1936–1940")
+            self.assertEqual(recordings.get(work, "France 1936–1940")["file"], "France 1936–1940.battleplan")
+            self.assertEqual(sorted(recordings.manifest(work)), ["France 1936–1940", "vanilla"])
+            self.assertEqual(own["sha256"], entry["sha256"])
 
     def test_a_changed_source_is_copied_again_rather_than_answered_from_the_old_copy(self):
         with tempfile.TemporaryDirectory() as base:
@@ -163,6 +170,19 @@ class Recordings(unittest.TestCase):
             again = recordings.add(work, source, "vanilla")
             self.assertNotEqual(again["sha256"], first["sha256"])
             self.assertEqual(again["sha256"], recordings.sha256(source))
+
+
+class OwnedJobTest(unittest.TestCase):
+    def test_a_command_runs_inside_its_own_job_and_leaves_nothing_behind(self):
+        import subprocess
+        import machine
+        job = machine.OwnedJob()
+        try:
+            process = job.start([sys.executable, "-c", "import sys; sys.exit(7)"], stdout=subprocess.DEVNULL)
+            self.assertEqual(process.wait(timeout=60), 7)
+            self.assertEqual(job.active(), 0)
+        finally:
+            job.close()
 
 
 class GameLockTest(unittest.TestCase):
@@ -228,6 +248,12 @@ class Threads(unittest.TestCase):
         self.assertEqual((summary["systemPercent"], summary["samplerMsPerSecond"]), (50.0, 10.0))
         later = threads.summarise(self.samples(), self.INFOS, 1500.0, 1700.0)
         self.assertEqual((later["seconds"], later["ms"]["rendererMain"]), (0.2, 40.0))
+
+    def test_a_thread_born_after_the_window_is_not_charged_to_it(self):
+        infos = {"1:30": {"exe": "msedgewebview2.exe", "name": "DedicatedWorker thread", "bornMs": 1900.0}}
+        samples = [sample(1000.0, 0, 0, 0, {}), sample(2000.0, 10, 5, 0, {"1:30": 1_000_000})]
+        self.assertEqual(threads.summarise(samples, infos, 1000.0, 1800.0)["ms"]["workers"], 0.0)
+        self.assertEqual(threads.summarise(samples, infos, 1000.0, 1950.0)["ms"]["workers"], 50.0)
 
     def test_a_window_the_sampler_did_not_cover_is_refused(self):
         with self.assertRaises(ValueError):

@@ -114,13 +114,17 @@ def local_shell(folder, sha):
     try:
         subprocess.run(cargo, cwd=ROOT, check=True)
     finally:
-        if made:
-            shutil.rmtree(placeholder)
+        page = placeholder / "index.html"
+        if made and page.is_file() and page.read_text(encoding="utf-8") == suite.SHELL_PLACEHOLDER_HTML:
+            page.unlink()
+            with contextlib.suppress(OSError):
+                placeholder.rmdir()
     folder.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "target" / suite.SHELL_PROFILE / suite.APP_EXE, folder / suite.APP_EXE)
     rust_dirty = bool(git("status", "--porcelain", "--untracked-files=no", "--", "crates", "Cargo.toml", "Cargo.lock"))
     (folder / "shell-build.json").write_text(json.dumps({"source": "local cargo", "revision": sha, "rustDirty": rust_dirty,
-                                                         "cargo_arguments": cargo[1:]}, indent=1) + "\n", encoding="utf-8")
+                                                         "cargo_arguments": cargo[1:], "sha256": file_sha256(folder / suite.APP_EXE)},
+                                                        indent=1) + "\n", encoding="utf-8")
     return folder
 
 
@@ -242,6 +246,8 @@ def shell_receipt(shell):
     if built.get("source") == "local cargo":
         if not any(suite.SHELL_FEATURE in argument for argument in built.get("cargo_arguments", [])):
             raise RuntimeError(f"{shell}'s local build lacks {suite.SHELL_FEATURE}")
+        if built.get("sha256") != file_sha256(Path(shell) / suite.APP_EXE):
+            raise RuntimeError(f"{shell}'s replay-desktop.exe is not the one its local build record names")
     else:
         suite.shell_build(shell, verify_hash=True)
     return built
@@ -253,6 +259,7 @@ def build_of(args):
         folder = Path(args.build).resolve(strict=True)
         info = json.loads((folder / "build.json").read_text(encoding="utf-8"))
         shell, ui = Path(info["shell"]["folder"]), Path(info["ui"]["folder"])
+        shell_receipt(shell)
         if file_sha256(shell / "replay-desktop.exe") != info["shell"]["sha256"]:
             raise RuntimeError(f"{shell / 'replay-desktop.exe'} changed since {folder} was built")
         if tree_sha256(ui) != info["ui"]["sha256"]:
@@ -316,7 +323,7 @@ def measure(args, build_dir=None, label=None):
         with threads.Sampler(job=app.job) as sampler:
             driver = [suite.node(), str(ROOT / "tools" / "local" / "page.mjs"), "--port", str(port), "--out", str(out / "page.json"),
                       "--seek", str(args.seek), "--speed", str(args.speed), "--seconds", str(args.seconds),
-                      "--throttle", str(scenario["throttle"]), "--motion", args.motion]
+                      "--throttle", str(scenario["throttle"]), "--motion", args.motion, "--screen", args.window.lower()]
             driver += ["--page", args.page] if args.page else ["--view", args.view]
             driver += (["--costs", str(Path(args.costs).resolve())] if args.costs else []) + (["--cores", str(cores["count"])] if cores else [])
             driver += (["--worker-throttle"] if scenario["workerThrottle"] else []) + (["--screenshot", str(out / "screenshot.png")] if args.screenshot else [])
@@ -358,18 +365,22 @@ def measure(args, build_dir=None, label=None):
         records, cut = perflog.read(perf)
         counts, wall, count_reasons = perflog.window(records, start, end, cut)
         reasons += count_reasons
-        cpu = threads.summarise(sampler.samples, sampler.infos, start, end)
-        counts["picturesPerThousandHours"] = round(1000 * counts["pictures"] / counts["gameHours"], 3) if counts["gameHours"] else None
-        run["work"] = {"ms": cpu["ms"], "perFrame": threads.per_unit(cpu["ms"], counts["playingFrames"]),
-                       "perHour": threads.per_unit(cpu["ms"], counts["gameHours"]),
-                       "perPicture": threads.per_unit(cpu["ms"], counts["pictures"]), "groups": cpu["groups"],
-                       "totalMs": cpu["totalMs"], "threadsLeftOut": cpu["threadsLeftOut"]}
+        hours, pictures = counts["gameHours"], counts["pictures"]
+        counts["picturesPerThousandHours"] = round(1000 * pictures / hours, 3) if pictures is not None and hours else None
         run["counts"] = counts
-        run["wall"] = {"seconds": cpu["seconds"], "gameHoursPerSecond": round(counts["gameHours"] / cpu["seconds"], 1), **wall,
-                       "settled": page["settled"]}
-        machine_state.update(systemPercent=cpu["systemPercent"], outsidePercent=cpu["outsidePercent"],
-                             samplerMsPerSecond=cpu["samplerMsPerSecond"])
-        run["loaded"] = cpu["outsidePercent"] is not None and cpu["outsidePercent"] >= LOADED
+        run["wall"] = {"seconds": round((end - start) / 1000, 3), **wall, "settled": page["settled"],
+                       "gameHoursPerSecond": round(1000 * hours / (end - start), 1) if hours is not None else None}
+        try:
+            cpu = threads.summarise(sampler.samples, sampler.infos, start, end)
+        except ValueError as error:
+            reasons.append(f"thread CPU is not recorded: {error}")
+        else:
+            run["work"] = {"ms": cpu["ms"], "perFrame": threads.per_unit(cpu["ms"], counts["playingFrames"]),
+                           "perHour": threads.per_unit(cpu["ms"], hours), "perPicture": threads.per_unit(cpu["ms"], pictures),
+                           "groups": cpu["groups"], "totalMs": cpu["totalMs"], "threadsLeftOut": cpu["threadsLeftOut"]}
+            machine_state.update(systemPercent=cpu["systemPercent"], outsidePercent=cpu["outsidePercent"],
+                                 samplerMsPerSecond=cpu["samplerMsPerSecond"])
+            run["loaded"] = cpu["outsidePercent"] is not None and cpu["outsidePercent"] >= LOADED
         if page["setup"].get("cores") and cores and page["setup"]["cores"] != cores["count"]:
             reasons.append(f"the page reports {page['setup']['cores']} cores, not {cores['count']}")
     elif page and args.seconds > 0:
@@ -404,10 +415,11 @@ def compare(args):
         percent = stats.median(list(stats.paired_percent(by_arm["A"], by_arm["B"]).values()))
         rows.append([head, stats.fmt_spread(summaries["A"]), stats.fmt_spread(summaries["B"]),
                      stats.fmt(stats.median(list(differences.values()))),
-                     "not recorded" if percent is None else f"{stats.fmt(percent, 1)}%", len(differences)])
+                     "not recorded" if percent is None else f"{stats.fmt(percent, 1)}%",
+                     f"{len(differences)} / {len(stats.paired_percent(by_arm['A'], by_arm['B']))}"])
         warnings += [f"{head}: arm {arm} spread {summaries[arm]['spreadPercent']:.0f}% of its median; add repeats"
                      for arm in arms if path.startswith(("work.", "counts.")) and stats.wide(summaries[arm])]
-    table = record.markdown(["figure", "A median [min–max]", "B median [min–max]", "paired B−A median", "paired change median", "pairs"], rows)
+    table = record.markdown(["figure", "A median [min–max]", "B median [min–max]", "paired B−A median", "paired change median", "pairs (change / %)"], rows)
     accepted = [run for _, _, run in runs if run["accepted"]]
     comparison = record.new("compare", args.label or "compare", commit=record.commit(),
                             build={arm: json.loads((Path(folder) / "build.json").read_text(encoding="utf-8")) for arm, folder in arms.items()},
@@ -424,24 +436,26 @@ def compare(args):
 
 
 CAPTURE_FLAGS = ("--out", "-out", "-captureroot")
-CAPTURE_TOOLS = ("recorder.exe", "smoke.ps1", "battleplan-recorder.exe")
 
 
 def capture_guard(command, work):
-    """Refuses a recorder or smoke command that does not send its output into scratch: their defaults are the user's
-    own capture library."""
-    if not any(tool in part.lower() for part in command for tool in CAPTURE_TOOLS):
+    """Refuses a recorder or smoke command that does not send its output into scratch (their defaults are the user's
+    own capture library), and the tray recorder, which writes to its configured save folder whatever it is given."""
+    names = {Path(part.strip('"')).name.lower() for part in command}
+    if {"battleplan-recorder", "battleplan-recorder.exe"} & names:
+        raise RuntimeError("the tray recorder writes to its configured save folder: run it by hand, not through dev.py")
+    if not {"recorder", "recorder.exe", "smoke.ps1"} & names:
         return
     given = [command[index + 1] for index, part in enumerate(command[:-1]) if part.lower() in CAPTURE_FLAGS]
     if not given:
         raise RuntimeError("a recorder or smoke command needs --out, -Out or -CaptureRoot inside scratch")
     for folder in given:
-        scratch.within(folder, work)
+        scratch.within(folder if Path(folder).is_absolute() else ROOT / folder, work)
 
 
 def run_task(args):
     work, results = folders(args)
-    command = [part for part in args.command if part != "--"] if args.command[:1] == ["--"] else args.command
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         raise RuntimeError("give the command after --")
     capture_guard(command, work)
@@ -450,7 +464,6 @@ def run_task(args):
     out = results / run["id"]
     out.mkdir(parents=True)
     environment = {**os.environ, "BATTLEPLAN_CACHE": os.environ.get("BATTLEPLAN_CACHE") or str(work / "recorder-cache")}
-    lingering = 0
     with machine.GameLock() if args.game else contextlib.nullcontext() as lock:
         before = machine.state(work)
         started = time.monotonic()
@@ -458,16 +471,17 @@ def run_task(args):
         job = machine.OwnedJob()
         try:
             with open(out / "output.log", "wb") as log:
-                process = subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, env=environment)
-                job.assign(process)
+                process = job.start(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, env=environment)
                 try:
                     code = process.wait(timeout=args.minutes * 60)
                 except subprocess.TimeoutExpired:
-                    job.terminate()
-                    code = process.wait()
-                    run["reasons"].append(f"stopped at the {args.minutes} min limit, with every process it started")
+                    code = None
             while lock and job.active() and time.monotonic() < deadline:
                 time.sleep(5)
+            if code is None or (lock and job.active()):
+                job.terminate()
+                process.wait()
+                run["reasons"].append(f"stopped at the {args.minutes} min limit, with every process it started")
             lingering = job.active()
         finally:
             job.close()
@@ -533,7 +547,8 @@ def measure_arguments(parser):
     how.add_argument("--worker-throttle", action="store_true", help="also stretch the drawing workers by the throttle")
     how.add_argument("--cores", help="core mask such as 0xAA, or a count; every app process is confined to it (Job object)")
     how.add_argument("--motion", choices=("full", "reduced"), default="full")
-    how.add_argument("--window", default="1920x1080", help="window client size in device pixels (default 1920x1080)")
+    how.add_argument("--window", default="3840x2160", help="window client size in device pixels; the page is scaled so its whole grid "
+                     "fits (default 3840x2160, the suite's screen)")
     how.add_argument("--screenshot", action="store_true", help="save the page as screenshot.png after the window, paused")
     how.add_argument("--after", help="wait for this file (another agent's slot marker) before starting")
     how.add_argument("--after-minutes", type=float, default=120)

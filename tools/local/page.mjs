@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { cdpSession, sleep } from '../e2e/cdp.mjs';
-import { allWidgetPages, costPages, HEAVIEST, SCREEN, SHELL_HEADER_HEIGHT, screenMetrics } from '../e2e/allWidgets.mjs';
+import { allWidgetPages, costPages, HEAVIEST, SHELL_HEADER_HEIGHT, screenMetrics } from '../e2e/allWidgets.mjs';
 
 const PRESETS = [0.25, 1, 4, 24, 168, 720, 1440];
 const LOAD = '.sidebar-menu button.sidebar-row[aria-label^="Load "]';
@@ -15,8 +15,11 @@ const { values: args } = parseArgs({ options: {
   costs: { type: 'string' }, seek: { type: 'string', default: '0.3' }, speed: { type: 'string', default: '1440' },
   seconds: { type: 'string', default: '4' }, throttle: { type: 'string', default: '1' }, cores: { type: 'string' },
   'worker-throttle': { type: 'boolean', default: false }, motion: { type: 'string', default: 'full' },
-  screenshot: { type: 'string' },
+  screenshot: { type: 'string' }, screen: { type: 'string', default: '3840x2160' },
 } });
+const [screenWidth, screenHeight] = args.screen.split('x').map(Number);
+if (!(screenWidth > 0 && screenHeight > 0)) throw Error('--screen is WIDTHxHEIGHT in device pixels');
+const screen = { width: screenWidth, height: screenHeight };
 const speed = Number(args.speed), seconds = Number(args.seconds), rate = Number(args.throttle), seek = Number(args.seek);
 if (!PRESETS.includes(speed)) throw Error(`--speed must be one of ${PRESETS.join(', ')}`);
 if (!(seek >= 0 && seek <= 1)) throw Error('--seek is a share of the branch, 0 to 1');
@@ -100,7 +103,7 @@ await until(`document.querySelector("input.header-timeline:not([disabled])") && 
 await click(PAGE_ROW, label);
 if (expected !== null) await until(`document.querySelectorAll(${JSON.stringify(WIDGET)}).length === ${expected}`);
 const needed = await evaluate('document.querySelector(".dash-grid-scroll")?.scrollHeight ?? 0');
-await app.send('Emulation.setDeviceMetricsOverride', { ...screenMetrics(Math.max(needed + SHELL_HEADER_HEIGHT, SCREEN.height)), mobile: false });
+await app.send('Emulation.setDeviceMetricsOverride', { ...screenMetrics(Math.max(needed + SHELL_HEADER_HEIGHT, screen.height), screen), mobile: false });
 await click('.header-speed');
 await click('.playback-speed-menu:popover-open .playback-speed-presets button', null, PRESETS.indexOf(speed));
 await until(`document.querySelector(".header-speed")?.dataset.tooltip?.startsWith(${JSON.stringify(`${speed} game hour`)})`);

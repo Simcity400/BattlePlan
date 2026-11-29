@@ -57,8 +57,12 @@ def write(results, record):
     folder.mkdir(parents=True, exist_ok=True)
     record = ordered(record)
     (folder / "record.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
-    with open(Path(results) / LEDGER, "a", encoding="utf-8") as ledger:
-        ledger.write(json.dumps(record, separators=(",", ":")) + "\n")
+    with open(Path(results) / LEDGER, "a+b") as ledger:
+        if ledger.tell():
+            ledger.seek(-1, os.SEEK_END)
+            if ledger.read(1) != b"\n":
+                ledger.write(b"\n")
+        ledger.write(json.dumps(record, separators=(",", ":")).encode("utf-8") + b"\n")
     return folder
 
 

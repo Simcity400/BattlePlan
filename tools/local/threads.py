@@ -45,9 +45,14 @@ def bracket(samples, at):
     return before[-1], after[0]
 
 
-def interpolate(pair, at, read):
-    """A cumulative counter's value at `at`, linear between the bracketing samples; None when either sample lacks it."""
+def interpolate(pair, at, read, born=None):
+    """A cumulative counter's value at `at`, linear between the bracketing samples, or from zero at `born` when the
+    thread was born between them; None when either sample lacks it."""
     low, high = pair
+    if born is not None and low["at"] <= born <= high["at"]:
+        if at <= born:
+            return 0
+        low = {**low, "at": born, "threads": {}}
     a, b = read(low), read(high)
     if a is None or b is None:
         return None
@@ -80,7 +85,8 @@ def summarise(samples, infos, start, end):
     incomplete = set()
     for key, info in infos.items():
         read = thread_value(key, info)
-        begun, ended = interpolate(low, start, read), interpolate(high, end, read)
+        born = info.get("bornMs")
+        begun, ended = interpolate(low, start, read, born), interpolate(high, end, read, born)
         matched = [name for name, matches in HEADLINE.items() if matches(info)]
         if begun is None or ended is None:
             left_out += 1

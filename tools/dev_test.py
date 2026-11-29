@@ -48,7 +48,8 @@ class CaptureGuard(unittest.TestCase):
             dev.capture_guard(["recorder.exe", "record", "--out", inside], Path(work))
             dev.capture_guard(["powershell", "-File", "tools/smoke.ps1", "-CaptureRoot", inside], Path(work))
             for command in (["recorder.exe", "record"], ["recorder.exe", "record", "--out", str(Path(work).parent / "elsewhere")],
-                            ["powershell", "-File", "tools\smoke.ps1", "-Action", "Launch"]):
+                            ["powershell", "-File", "tools/smoke.ps1", "-Action", "Launch"], ["target/release/recorder", "record"],
+                            ["recorder", "record", "--out", "captures"], ["battleplan-recorder.exe", "--out", inside]):
                 with self.assertRaises((RuntimeError, ValueError)):
                     dev.capture_guard(command, Path(work))
 
@@ -66,6 +67,8 @@ class Arguments(unittest.TestCase):
     def test_run_takes_the_command_after_the_separator(self):
         args = dev.parse(["run", "--label", "golden", "--", "python", "tools/map_golden.py", "--help"])
         self.assertEqual(args.command, ["--", "python", "tools/map_golden.py", "--help"])
+        nested = dev.parse(["run", "--", "cargo", "run", "-p", "x", "--", "--flag"]).command
+        self.assertEqual(nested[1:] if nested[:1] == ["--"] else nested, ["cargo", "run", "-p", "x", "--", "--flag"])
 
 
 if __name__ == "__main__":
