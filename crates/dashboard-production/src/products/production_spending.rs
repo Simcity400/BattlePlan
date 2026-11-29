@@ -7,6 +7,7 @@ use dashboard_text::variant_names::{self, Tags, Texts};
 use replay_lanes::lanes::{self, Cell, History, Keys, Step};
 use replay_data::rows::{DockyardRepairRateRow, LexicalTokenRow, OutputPurpose, ProductionCoverageRow, TableId, VariantDefinitionRow, VariantModuleRow, VariantUpgradeRow, tables};
 use replay_frame::frame::{DecodedFrame, HourFrame};
+use replay_recording::columnar_frames::TableCoverage;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -182,8 +183,26 @@ pub(crate) struct Read {
 
 impl Read {
     pub(crate) fn of(query: &Query<'_>, span: &Span, table: TableId, names: &[&str], keys: Keys<'_>) -> io::Result<Self> {
+        Self::read(table, names, |columns| cost::storage(|| lanes::history(query.replay.recording(), span.run, table, columns, keys, span.first, span.last)))
+    }
+
+    fn values(query: &Query<'_>, span: &Span, table: TableId, names: &[&str], keys: Keys<'_>) -> io::Result<Self> {
+        Self::read(table, names, |columns| {
+            let mut rows: BTreeMap<u128, Vec<Step>> = BTreeMap::new();
+            let (columns, texts) = cost::storage(|| replay_lanes::points::cells(
+                query.replay.recording(), span.run, table, columns, keys, span.first, span.last, None,
+                &mut |hour, key, cells| {
+                    rows.entry(key).or_default().push(Step { hour, cells: cells.map(Box::from) });
+                    true
+                },
+            ))?;
+            Ok(History { columns, texts, keys: rows.into_iter().collect(), to: span.last, ..History::default() })
+        })
+    }
+
+    fn read(table: TableId, names: &[&str], history: impl FnOnce(&[usize]) -> io::Result<History>) -> io::Result<Self> {
         let columns = names.iter().map(|name| dashboard_declare::field(table, name)).collect::<io::Result<Vec<_>>>()?;
-        let history = cost::storage(|| lanes::history(query.replay.recording(), span.run, table, &columns, keys, span.first, span.last))?;
+        let history = history(&columns)?;
         let at = columns
             .iter()
             .map(|column| history.columns.binary_search(column).map_err(|_| invalid(format!("{table:?} history lacks a column it was asked"))))
@@ -215,13 +234,27 @@ pub(crate) struct Row {
 }
 
 pub(crate) type LeafKey = (bool, u64, Option<u8>);
+pub(crate) type SpendingRows = BTreeMap<LeafKey, Vec<Piece<Option<Row>>>>;
+
+pub(super) struct ScopedSpending {
+    pub(super) lines: Vec<Piece<Context>>,
+    pub(super) equipment: Vec<Piece<Amount>>,
+    pub(super) rows: SpendingRows,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RocketRead {
+    Spending,
+    Designs,
+    Withholding,
+}
 
 pub(crate) struct SpanRead {
     pub(crate) span: Span,
     lines: Vec<Piece<Context>>,
     rocket: Vec<Piece<Context>>,
     country: Vec<Piece<Option<(Option<i64>, Option<i64>)>>>,
-    pub(crate) rows: BTreeMap<LeafKey, Vec<Piece<Option<Row>>>>,
+    pub(crate) rows: SpendingRows,
     pub(crate) archetypes: BTreeMap<u64, u32>,
     pub(crate) archetype_since: BTreeMap<u64, i32>,
     pub(crate) equipment_observations: BTreeSet<i32>,
@@ -243,13 +276,17 @@ pub(crate) fn reads_of(query: &Query<'_>, span: &Span, table: TableId) -> io::Re
 }
 
 impl SpanRead {
-    pub(crate) fn read(query: &Query<'_>, span: Span, repairs: bool) -> io::Result<Self> {
+    pub(crate) fn read(query: &Query<'_>, span: Span, repairs: bool, rocket_read: RocketRead, archetypes_only: bool) -> io::Result<Self> {
         let id = u128::from(span.id);
-        let country = Read::of(query, &span, TableId::ProductionCountryTotals, &["spent", "spent_without_refits"], Keys::These(&[id]))?;
-        let country = country.pieces(id, &span, |read, cells| (read.number(cells, 0), read.number(cells, 1)));
+        let country = if archetypes_only {
+            Vec::new()
+        } else {
+            let country = Read::values(query, &span, TableId::ProductionCountryTotals, &["spent", "spent_without_refits"], Keys::These(&[id]))?;
+            country.pieces(id, &span, |read, cells| (read.number(cells, 0), read.number(cells, 1)))
+        };
 
         let coverage_keys = [id << 8 | u128::from(ProductionCoverageRow::ROCKET), RUN << 8 | u128::from(ProductionCoverageRow::LINES), RUN << 8 | u128::from(ProductionCoverageRow::ROCKET)];
-        let coverage = Read::of(query, &span, TableId::ProductionCoverage, &["observation_since", "spending_unknown_from", "spending_reason"], Keys::These(&coverage_keys))?;
+        let coverage = Read::values(query, &span, TableId::ProductionCoverage, &["observation_since", "spending_unknown_from", "spending_reason"], Keys::These(&coverage_keys))?;
         let cells = |read: &Read, cells: &[Cell]| Coverage {
             observation: read.number(cells, 0).and_then(|hour| i32::try_from(hour).ok()),
             unknown_from: read.number(cells, 1).and_then(|hour| i32::try_from(hour).ok()),
@@ -261,34 +298,57 @@ impl SpanRead {
         let mut rocket_observations = observations(&run_rocket);
         rocket_observations.extend(observations(&own_rocket));
 
-        let shown: Vec<Piece<bool>> = country.iter().map(|&(first, last, row)| (first, last, row.is_some())).collect();
+        let shown: Vec<Piece<bool>> = if archetypes_only {
+            vec![(span.first, span.last, true)]
+        } else {
+            country.iter().map(|&(first, last, row)| (first, last, row.is_some())).collect()
+        };
         let lines = zip(&shown, &unknown_pieces(&run_lines), |&shown, why| Context::of(shown, *why));
 
-        let totals = Read::of(query, &span, TableId::ProductionTotals, &["spent", "spent_reason", "unproven", "archetype"], Keys::Range(id << 72, id << 72 | ((1u128 << 72) - 1)))?;
+        let columns: &[&str] = if archetypes_only { &["archetype"] } else { &["spent", "spent_reason", "unproven", "archetype"] };
+        let archetype_column = if archetypes_only { 0 } else { 3 };
+        let totals = Read::values(query, &span, TableId::ProductionTotals, columns, Keys::Range(id << 72, id << 72 | ((1u128 << 72) - 1)))?;
         let mut rows = BTreeMap::new();
         let mut archetypes = BTreeMap::new();
         let mut archetype_since: BTreeMap<u64, i32> = BTreeMap::new();
         for (key, steps) in &totals.history.keys {
             let variant = (key >> 8) as u64;
-            if let Some(archetype) = steps.iter().rev().filter_map(|step| step.cells.as_deref()).filter_map(|cells| totals.number(cells, 3)).find(|&token| token > 0) {
+            if let Some(archetype) = steps.iter().rev().filter_map(|step| step.cells.as_deref()).filter_map(|cells| totals.number(cells, archetype_column)).find(|&token| token > 0) {
                 archetypes.insert(variant, archetype as u32);
             }
-            if let Some(first) = steps.iter().find(|step| step.cells.as_deref().and_then(|cells| totals.number(cells, 3)).is_some_and(|token| token > 0)) {
+            if let Some(first) = steps.iter().find(|step| step.cells.as_deref().and_then(|cells| totals.number(cells, archetype_column)).is_some_and(|token| token > 0)) {
                 let first = first.hour.max(span.first);
                 archetype_since.entry(variant).and_modify(|held| *held = (*held).min(first)).or_insert(first);
             }
-            let row = totals.pieces(*key, &span, |read, cells| Row { spent: read.number(cells, 0), reason: read.number(cells, 1).map_or(0, |code| code as u8), unproven: read.number(cells, 2) });
+            let row = if archetypes_only { Vec::new() } else { Self::line_amounts(&totals, *key, &span) };
             rows.insert((false, variant, Some(*key as u8)), row);
         }
 
-        let rockets = Read::of(query, &span, TableId::RocketProductionOutput, &["spent_raw"], Keys::Ranges(&[(0, 0), (id << 64 | 1, id << 64 | u128::from(u64::MAX))]))?;
-        let world: Vec<Piece<bool>> = rockets.pieces(0, &span, |_, _| ()).into_iter().map(|(first, last, row)| (first, last, row.is_some())).collect();
-        let rocket_unknown = zip(&unknown_pieces(&run_rocket), &unknown_pieces(&own_rocket), either);
-        let rocket = zip(&world, &rocket_unknown, |&shown, why| if shown { Context::of(true, *why) } else { Context::Unknown(ProductionSpendingUnknown::RocketTableUnavailable) });
-        for (key, _) in rockets.history.keys.iter().filter(|(key, _)| *key != 0) {
-            let row = rockets.pieces(*key, &span, |read, cells| Row { spent: read.number(cells, 0), reason: 0, unproven: None });
-            rows.insert((true, *key as u64, None), row);
-        }
+        let rocket = match rocket_read {
+            RocketRead::Spending => {
+                let rockets = Read::values(query, &span, TableId::RocketProductionOutput, &["spent_raw"], Keys::Ranges(&[(0, 0), (id << 64 | 1, id << 64 | u128::from(u64::MAX))]))?;
+                let world: Vec<Piece<bool>> = rockets.pieces(0, &span, |_, _| ()).into_iter().map(|(first, last, row)| (first, last, row.is_some())).collect();
+                let rocket_unknown = zip(&unknown_pieces(&run_rocket), &unknown_pieces(&own_rocket), either);
+                for (key, _) in rockets.history.keys.iter().filter(|(key, _)| *key != 0) {
+                    let row = rockets.pieces(*key, &span, |read, cells| Row { spent: read.number(cells, 0), reason: 0, unproven: None });
+                    rows.insert((true, *key as u64, None), row);
+                }
+                zip(&world, &rocket_unknown, |&shown, why| if shown { Context::of(true, *why) } else { Context::Unknown(ProductionSpendingUnknown::RocketTableUnavailable) })
+            }
+            RocketRead::Designs => {
+                let rockets = Read::values(query, &span, TableId::RocketProductionOutput, &[], Keys::Range(id << 64 | 1, id << 64 | u128::from(u64::MAX)))?;
+                rows.extend(rockets.history.keys.into_iter().map(|(key, _)| ((true, key as u64, None), Vec::new())));
+                Vec::new()
+            }
+            RocketRead::Withholding => {
+                let recording = query.replay.recording();
+                let table = TableId::RocketProductionOutput;
+                if !matches!(recording.table_coverage(table.index(), span.run), TableCoverage::Valid) {
+                    Read::of(query, &span, table, &["spent_raw"], Keys::Ranges(&[(0, 0), (id << 64 | 1, id << 64 | u128::from(u64::MAX))]))?;
+                }
+                Vec::new()
+            }
+        };
 
         let repairs = repairs.then(|| RepairRead::read(query, &span)).transpose()?;
         Ok(Self { lines, rocket, country, rows, archetypes, archetype_since, equipment_observations, rocket_observations, repairs, span })
@@ -299,10 +359,38 @@ impl SpanRead {
     }
 
     pub(crate) fn amounts(&self, key: &LeafKey, cell: impl Fn(&Row) -> Option<i64>) -> Vec<Piece<Amount>> {
+        self.amounts_from(None, key, cell)
+    }
+
+    fn line_amounts(read: &Read, key: u128, span: &Span) -> Vec<Piece<Option<Row>>> {
+        read.pieces(key, span, |read, cells| Row { spent: read.number(cells, 0), reason: read.number(cells, 1).map_or(0, |code| code as u8), unproven: read.number(cells, 2) })
+    }
+
+    pub(super) fn lines_in(query: &Query<'_>, span: &Span, keys: &[u128], first: i32, last: i32) -> io::Result<SpendingRows> {
+        if keys.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let window = Span { first, last, ..*span };
+        let read = Read::values(query, &window, TableId::ProductionTotals, &["spent", "spent_reason", "unproven"], Keys::These(keys))?;
+        Ok(read.history.keys.iter().map(|&(key, _)| ((false, (key >> 8) as u64, Some(key as u8)), Self::line_amounts(&read, key, &window))).collect())
+    }
+
+    pub(super) fn equipment_in(&self, query: &Query<'_>, first: i32, last: i32) -> io::Result<ScopedSpending> {
+        let window = Span { first, last, ..self.span };
+        let id = u128::from(self.span.id);
+        let country = Read::values(query, &window, TableId::ProductionCountryTotals, &["spent"], Keys::These(&[id]))?;
+        let country = country.pieces(id, &window, |read, cells| read.number(cells, 0));
+        let lines = zip(&self.lines, &country, |context, row| if row.is_some() { *context } else { Context::NotShown });
+        let equipment = zip(&lines, &country, |context, row| context.amount(*row, ProductionSpendingUnknown::SpendingUnavailable));
+        Ok(ScopedSpending { lines, equipment, rows: BTreeMap::new() })
+    }
+
+    pub(super) fn amounts_from(&self, selected: Option<&ScopedSpending>, key: &LeafKey, cell: impl Fn(&Row) -> Option<i64>) -> Vec<Piece<Amount>> {
         let absent = [(self.span.first, self.span.last, None)];
-        let rows = self.rows.get(key).map_or(&absent[..], Vec::as_slice);
+        let (rows, context) = selected.map_or_else(|| (&self.rows, self.context(key.0)), |selected| (&selected.rows, selected.lines.as_slice()));
+        let rows = rows.get(key).map_or(&absent[..], Vec::as_slice);
         let reason = ProductionSpendingUnknown::SpendingUnavailable;
-        zip(self.context(key.0), rows, |context, row| match row {
+        zip(context, rows, |context, row| match row {
             Some(row) => context.amount(Some(cell(row)), if key.0 { reason } else { runs::reason(row.reason) }),
             None => context.amount(None, reason),
         })
@@ -326,9 +414,16 @@ impl SpanRead {
 }
 
 impl RepairRead {
+    pub(crate) fn total_rates(query: &Query<'_>, span: &Span) -> io::Result<Vec<Piece<Amount>>> {
+        let total_key = u128::from(span.id) << 72 | u128::from(DockyardRepairRateRow::TOTAL) << 64;
+        let rates = Read::values(query, span, TableId::DockyardRepairRates, &["rate"], Keys::These(&[total_key]))?;
+        Ok(rates.pieces(total_key, span, |read, cells| read.number(cells, 0))
+            .into_iter().map(|(first, last, rate)| (first, last, Self::total_amount(rate))).collect())
+    }
+
     fn read(query: &Query<'_>, span: &Span) -> io::Result<Self> {
         let owner = u128::from(span.id) << 72;
-        let rates = Read::of(query, span, TableId::DockyardRepairRates, &["rate", "split_known"], Keys::Range(owner, owner | ((1u128 << 72) - 1)))?;
+        let rates = Read::values(query, span, TableId::DockyardRepairRates, &["rate", "split_known"], Keys::Range(owner, owner | ((1u128 << 72) - 1)))?;
         let total_key = owner | u128::from(DockyardRepairRateRow::TOTAL) << 64;
         let total = rates.pieces(total_key, span, |read, cells| (read.number(cells, 0), read.number(cells, 1) == Some(1)));
         let mut parts = BTreeMap::new();
@@ -356,11 +451,15 @@ impl RepairRead {
     }
 
     pub(crate) fn total(&self) -> Vec<Piece<Amount>> {
-        zip(&self.total, &self.span(), |row, _| match row {
+        zip(&self.total, &self.span(), |row, _| Self::total_amount(row.map(|rate| rate.0)))
+    }
+
+    fn total_amount(rate: Option<Option<i64>>) -> Amount {
+        match rate {
             None => Amount::Unknown(ProductionSpendingUnknown::NotRecorded),
-            Some((Some(rate), _)) => Amount::Known(i128::from(*rate)),
-            Some((None, _)) => Amount::Unknown(ProductionSpendingUnknown::SpendingUnavailable),
-        })
+            Some(Some(rate)) => Amount::Known(i128::from(rate)),
+            Some(None) => Amount::Unknown(ProductionSpendingUnknown::SpendingUnavailable),
+        }
     }
 
     #[cfg(test)]

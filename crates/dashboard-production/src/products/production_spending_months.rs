@@ -1,5 +1,5 @@
 use crate::products::production_spending::{
-    self, Content, Domain, LeafKey, ProductionPurpose, ProductionSpendingUnknown, REPAIR_DENOMINATOR, RepairRead, SpanRead, UNRESOLVED_MARK,
+    self, Content, Domain, LeafKey, ProductionPurpose, ProductionSpendingUnknown, REPAIR_DENOMINATOR, RepairRead, RocketRead, SpanRead, UNRESOLVED_MARK,
     runs::{Amount, Piece, read_at},
 };
 use dashboard_base::Source;
@@ -260,9 +260,13 @@ fn build_branch(
     }
 
     let mut read = Vec::new();
+    let mut repairs_total = repairs.then(Vec::new);
     for span in production_spending::spans(query, country) {
         dashboard_text::metadata::check_cancel(cancelled)?;
-        read.push(SpanRead::read(query, span, repairs)?);
+        read.push(SpanRead::read(query, span, false, RocketRead::Withholding, false)?);
+        if let Some(total) = &mut repairs_total {
+            append_cached(total, &RepairRead::total_rates(query, &span)?, span.breaks);
+        }
     }
     let mut notes = BTreeSet::new();
     let mut named = Vec::with_capacity(read.len());
@@ -334,14 +338,6 @@ fn build_branch(
             CachedLeaf { classifications, purpose, runs, unproven }
         })
         .collect();
-
-    let repairs_total = repairs.then(|| {
-        cached_runs_of(&read, |span| {
-            span.repairs
-                .as_ref()
-                .map_or_else(|| vec![(span.span.first, span.span.last, Amount::Unknown(ProductionSpendingUnknown::NotRecorded))], RepairRead::total)
-        })
-    });
 
     let built = Arc::new(BranchSpending {
         branch_first: query.timeline.first,
@@ -828,6 +824,69 @@ mod tests {
             &source, "lease", params, &LoadContext { content: None }, &cancelled,
         ).unwrap_err();
         assert_eq!(error, withheld(&source, TableId::RocketProductionOutput));
+    }
+
+    #[test]
+    fn dockyard_queries_project_the_columns_each_reply_uses() {
+        use dashboard_base::products::breakdown::BreakdownAmount;
+        use production_spending::{ProductionSpending, ProductionSpendingParams, ProductionSpendingScope};
+        use replay_data::rows::{DockyardRepairRateRow, ProductionCountryTotalRow, ProductionTotalRow};
+        use replay_recording::cells::count_reads;
+
+        let hour = first_hour_of_month(1936 * 12);
+        let row = |part, design, rate: i64| DockyardRepairRateRow {
+            country: 9001, part, design, rate: rate.into(), ..Default::default()
+        };
+        let frames = (hour..=hour + 3).map(|hour| {
+            let mut frame = base_frame(1, hour, Some(1));
+            *frame.tables[TableId::Clock.index()] = TableView::Complete(TableRows::Clock(vec![ClockRow { hour, ..Default::default() }]));
+            frame
+        }).collect();
+        let writers = |columns: &[usize], current: &[usize]| {
+            let mut produced = current.to_vec();
+            for table in [TableId::ProductionCountryTotals, TableId::ProductionTotals, TableId::DockyardRepairRates] {
+                produced[table.index()] = 0;
+            }
+            recorder_derive::writers_within(columns, &produced)
+        };
+        let bytes = encode_framed_at(writers, replay_data::FORMAT_VERSION, CAMPAIGN.into(), &[records(1, frames)], |synthetic, decoded| {
+            let rate = if decoded.hour == hour { 24 * 100_000 } else { 0 };
+            let rates = [row(DockyardRepairRateRow::TOTAL, 0, rate), row(DockyardRepairRateRow::DESIGN, 77, rate)];
+            let spent = if decoded.hour < hour + 3 { 100_000 } else { 200_000 };
+            let totals = [ProductionCountryTotalRow { country: 9001, spent: spent.into(), ..Default::default() }];
+            let lines = [ProductionTotalRow {
+                country: 9001, variant: 88, purpose: OutputPurpose::New.raw(), spent: spent.into(), ..Default::default()
+            }];
+            let countries = decoded.complete::<tables::Countries>()?;
+            synthetic.table(TableId::Countries, Input::Snapshot { rows: countries, partial: None, read: true, sample: Sample::FromReadBit })?;
+            let links = decoded.complete::<tables::CountryLinks>()?;
+            synthetic.table(TableId::CountryLinks, Input::Snapshot { rows: links, partial: None, read: true, sample: Sample::FromReadBit })?;
+            synthetic.table(TableId::ProductionCountryTotals, Input::Snapshot { rows: &totals, partial: None, read: true, sample: Sample::FromReadBit })?;
+            synthetic.table(TableId::ProductionTotals, Input::Snapshot { rows: &lines, partial: None, read: true, sample: Sample::FromReadBit })?;
+            synthetic.table(TableId::DockyardRepairRates, Input::Snapshot { rows: &rates, partial: None, read: true, sample: Sample::FromReadBit })
+        }).unwrap();
+        let replay = Replay::open(bytes).unwrap().into_timelines(&Default::default()).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let source = Source::from_replay(SourceKey { source_id: "repair-totals".into(), revision: "1".into() },
+            "synthetic.battleplan".into(), Arc::new(replay), &cancelled).unwrap();
+        let params = ProductionSpendingMonthsParams {
+            branch_id: "1".into(), country: Country::Slot(7), domain: Domain::Naval, repairs: true, first_hour: hour, last_hour: hour,
+        };
+        let (reply, reads) = count_reads(|| ProductionSpendingMonths::load(&source, &params, &LoadContext { content: None }, &cancelled));
+        let reply = reply.unwrap();
+        assert_eq!(reply.months[0].parts[2].raw.as_deref(), Some("2400000"));
+        assert!(!reads.contains_key(&TableId::RocketProductionOutput));
+        assert_eq!(reads[&TableId::DockyardRepairRates].columns, 1);
+
+        let params = ProductionSpendingParams {
+            branch_id: "1".into(), country: Country::Slot(7), hour: hour + 1, from_hour: None, scope: ProductionSpendingScope::DockyardPurposes, include_refits: true,
+        };
+        let (reply, reads) = count_reads(|| ProductionSpending::load(&source, &params, &LoadContext { content: None }, &cancelled));
+        let reply = reply.unwrap();
+        assert_eq!(reply.through, hour + 2);
+        let unresolved = reply.breakdown.parts.iter().find(|part| part.key == "~unresolved").unwrap();
+        assert_eq!(unresolved.amount, Some(BreakdownAmount { numerator: "1".into(), denominator: "1".into() }));
+        assert_eq!(reads[&TableId::ProductionCountryTotals].columns, 1);
     }
 
     fn run(first_hour: i32, last_hour: i32, amount: Amount) -> CachedRun {
