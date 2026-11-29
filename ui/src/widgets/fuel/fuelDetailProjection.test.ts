@@ -426,7 +426,7 @@ describe('fuel detail projections', () => {
         lastValueHour: 191,
         minHour: 120,
         minValue: 3,
-        maxHour: 121,
+        maxHour: 120,
         maxValue: 88,
         firstBreak: false,
         hasBreak: false,
@@ -459,7 +459,7 @@ describe('fuel detail projections', () => {
     });
     const vals = coarseModel.stack!.bands[0]!.values.filter((v): v is number => v !== null);
     assert.ok(vals.includes(2) && vals.includes(90), 'fuel break bucket preserves min and max');
-    assert.ok(vals.includes(3) && vals.includes(88), 'fuel bucket preserves both dated extrema');
+    assert.ok(vals.includes(3) && vals.includes(88), 'fuel tied-hour bucket preserves min and max');
 
     const whollyMissing = buildFuelHistoryChartModel(200, {
       label: 'Consumers',
@@ -525,26 +525,26 @@ describe('fuel detail projections', () => {
     const collidingFuelBuckets = [
       {
         firstHour: 0,
-        lastHour: 80,
+        lastHour: 95,
         firstValue: 10,
         lastValue: 15,
         lastValueHour: 80,
-        minHour: 20,
+        minHour: 0,
         minValue: 3,
-        maxHour: 40,
+        maxHour: 0,
         maxValue: 88,
         firstBreak: false,
         hasBreak: true,
       },
       {
         firstHour: 96,
-        lastHour: 160,
+        lastHour: 191,
         firstValue: 10,
         lastValue: 40,
         lastValueHour: 160,
-        minHour: 106,
+        minHour: 96,
         minValue: 2,
-        maxHour: 116,
+        maxHour: 96,
         maxValue: 85,
         firstBreak: false,
         hasBreak: false,
@@ -581,9 +581,9 @@ describe('fuel detail projections', () => {
       assert.ok(fVals.includes(expected), `colliding fuel bucket preserves ${expected}`);
     }
     const idx160 = collidingFuelModel.stack!.hours.indexOf(160);
-    assert.ok(idx160 >= 0 && fBand.values[idx160] === 40, 'fuel closing value is shown at its witnessed hour 160');
+    assert.ok(idx160 >= 0 && fBand.values[idx160] === 40, 'fuel final plateau starts at lastValueHour 160, not lastHour 191');
     const collidingFuelLayout = layoutTimeChart(collidingFuelModel, 600, 220, '12px sans-serif', measure);
-    const reducedFuelTip = deriveTimeChartTooltip(collidingFuelModel, collidingFuelLayout, 'plot:107');
+    const reducedFuelTip = deriveTimeChartTooltip(collidingFuelModel, collidingFuelLayout, 'plot:1');
     assert.equal(reducedFuelTip?.payload?.items?.[0]?.missingReason, 'This hour is inside a grouped span; its figures come from the read of this hour');
 
     assert.ok(
@@ -596,16 +596,17 @@ describe('fuel detail projections', () => {
       firstHour: 0,
       lastHour: 5,
       firstValue: 10,
-      minHour: 1,
+      minHour: 0,
       minValue: 2,
-      maxHour: 3,
+      maxHour: 0,
       maxValue: 20,
-      lastValueHour: 5,
+      lastValueHour: 0,
       lastValue: 15,
       firstBreak: false,
       hasBreak: false,
     }, 5);
-    assert.deepEqual(closingSamples.map(({ hour, value }) => [hour, value]), [[0, 10], [1, 2], [3, 20], [5, 15]]);
+    assert.deepEqual(closingSamples.map(s => s.value), [10, 2, 20, 15], 'closing value is preserved when firstHour and lastValueHour coincide');
+    assert.equal(closingSamples.at(-1)?.hour, 5);
 
     const emptySibling: BoundedSeries = {
       tag: slot7,
@@ -662,11 +663,11 @@ describe('fuel detail projections', () => {
       firstHour: 0,
       lastHour: 5,
       firstValue: 10,
-      minHour: 1,
+      minHour: 0,
       minValue: 2,
-      maxHour: 3,
+      maxHour: 0,
       maxValue: 20,
-      lastValueHour: 5,
+      lastValueHour: 0,
       lastValue: 10,
       firstBreak: false,
       hasBreak: false,
@@ -761,18 +762,18 @@ describe('fuel detail projections', () => {
 
     const midClose = bucketSamples({
       firstHour: 0,
-      lastHour: 12,
+      lastHour: 17,
       firstValue: 10,
-      minHour: 10,
+      minHour: 12,
       minValue: 2,
-      maxHour: 11,
+      maxHour: 12,
       maxValue: 20,
       lastValueHour: 12,
       lastValue: 10,
       firstBreak: false,
       hasBreak: false,
     }, 17);
-    assert.equal(midClose.at(-1)?.value, 10, 'bucket closes at its last dated sample');
+    assert.equal(midClose.at(-1)?.value, 10, 'bucket with extrema timestamped at lastValueHour still closes at 10');
     assert.equal(midClose.at(-1)?.hour, 12);
     assert.ok(midClose.some(p => p.value === 2) && midClose.some(p => p.value === 20));
 

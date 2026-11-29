@@ -144,14 +144,16 @@ interface LinePoints {
 
 function headOf(series: TimeChartSeriesModel, until: number): readonly [number, number] | null {
   const headHour = series.headHour ?? until;
-  return series.headValue != null && Number.isFinite(series.headValue) ? [headHour, series.headValue] : null;
+  return Number.isFinite(headHour) && headHour <= until && series.headValue != null && Number.isFinite(series.headValue)
+    ? [headHour, series.headValue] : null;
 }
 
 function boundedLine(series: TimeChartSeriesModel, bounded: BoundedSeries, until: number) {
   const head = headOf(series, until);
   const items = cachedLineEvidence(bounded, series.valueScale ?? 1, head);
   const last = items.at(-1);
-  const end = head ?? (last ? [last.lastHour, last.value] as const : null);
+  const endHour = series.step ? last?.stepThrough ?? last?.lastHour : last?.lastHour;
+  const end = head ?? (last && endHour !== undefined ? [endHour, last.value] as const : null);
   return { paths: lineGeometry(items, series.step === true), end };
 }
 

@@ -209,7 +209,7 @@ pub fn tile(
     index: i64,
     with_marks: bool,
 ) -> io::Result<SeriesTileReply> {
-    level_of(bin_hours)?;
+    let level = level_of(bin_hours)?;
     let (first, last) = hours(bin_hours, index)?;
     let query = line.query();
     let key = line.series().key;
@@ -258,7 +258,7 @@ pub fn tile(
         }
         _ => {
             let mut buckets: Vec<Option<ChartBucket>> = Vec::with_capacity(asks.len() * BINS);
-            for (bins, _) in line.binned(&drawn, read_from, last, bin_hours)? {
+            for (bins, _) in line.binned_for_tile(&drawn, read_from, last, level, bin_hours)? {
                 debug_assert_eq!(bins.len(), BINS + 1);
                 buckets.extend(bins.into_iter().skip(1));
             }

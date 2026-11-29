@@ -44,14 +44,27 @@ impl ChartBucket {
 
 pub fn merge(first: Option<ChartBucket>, second: Option<ChartBucket>) -> Option<ChartBucket> {
     match (first, second) {
-        (None, bucket) | (bucket, None) => bucket,
+        (None, None) => None,
+        (Some(mut value), None) | (None, Some(mut value)) => {
+            value.has_break = true;
+            Some(value)
+        }
         (Some(a), Some(b)) => Some(ChartBucket {
             absolute_total: a.absolute_total + b.absolute_total,
             first_hour: a.first_hour,
             last_hour: b.last_hour,
             first_value: a.first_value,
             last_value: b.last_value,
-            last_value_hour: b.last_value_hour,
+            last_value_hour: if b.last_value_hour == b.first_hour
+                && !b.first_break
+                && i64::from(a.last_hour) + 1 == i64::from(b.first_hour)
+                && b.min_value == b.max_value
+                && a.last_value == b.first_value
+            {
+                a.last_value_hour
+            } else {
+                b.last_value_hour
+            },
             min_hour: if a.min_value <= b.min_value {
                 a.min_hour
             } else {

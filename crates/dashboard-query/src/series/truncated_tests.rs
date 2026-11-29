@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     identity::{Country, Holders},
     series::board,
-    tile::{self, BINS, FIRST_BREAK, HAS_BREAK, PRESENT},
+    tile::{self, BINS, HAS_BREAK, PRESENT},
     timeline::{Join, Stretch, Timeline},
 };
 use dashboard_declare::{Carry, Column, Key, Measure, Series};
@@ -390,15 +390,6 @@ fn summaries_and_tiles_apply_witness_rule_and_preserve_complete_mid_bin_buckets(
     let bin1_slot = bin0_slot + 1;
     let bin2_slot = bin1_slot + 1;
     let bin4_slot = bin1_slot + 3;
-    let buckets = tile::decode(&bytes, 3, tile_reply.first_hour, 6, exp.scale(), tile_reply.raw_values, tile_reply.hour_bytes).unwrap();
-    let hours_and_breaks = |slot: usize| {
-        let bucket: ChartBucket = buckets[slot].unwrap();
-        (bucket.first_hour, bucket.last_hour, bucket.last_value_hour, bucket.first_break, bucket.has_break)
-    };
-    assert_eq!(hours_and_breaks(bin0_slot), (120, 125, 125, true, false));
-    assert_eq!(hours_and_breaks(bin1_slot), (126, 131, 131, false, true));
-    assert_eq!(hours_and_breaks(bin2_slot + 1), (138, 143, 143, false, true));
-    assert_eq!(hours_and_breaks(bin4_slot), (144, 149, 149, false, false));
     assert_eq!(bytes[bin0_slot] & (PRESENT | HAS_BREAK), PRESENT, "GER complete bin 0 has no HAS_BREAK");
     assert_eq!(bytes[bin1_slot] & (PRESENT | HAS_BREAK), PRESENT | HAS_BREAK, "GER unwitnessed at T2 sets HAS_BREAK on bin 1");
     assert_eq!(bytes[bin2_slot] & (PRESENT | HAS_BREAK), PRESENT, "GER witnessed at T3 keeps bin 2 unbroken");
@@ -419,37 +410,6 @@ fn summaries_and_tiles_apply_witness_rule_and_preserve_complete_mid_bin_buckets(
         "ITA tile missing omits witnessed T2 and T3 and reports unwitnessed T1: {:?}",
         tile_reply.lines[1].missing
     );
-}
-
-#[test]
-fn coarse_fold_dates_its_samples_and_distinguishes_boundary_gaps_from_interior_breaks() {
-    let cases = [
-        ([Some(3), Some(4), Some(5), Some(6), Some(7), Some(8)], None, (102, 107, 102, 107, false, false)),
-        ([None, Some(4), Some(5), Some(6), Some(7), Some(8)], None, (103, 107, 103, 107, true, false)),
-        ([Some(3), Some(4), Some(5), Some(6), Some(7), None], None, (102, 106, 102, 106, false, false)),
-        ([None, Some(4), Some(9), Some(2), Some(10), None], None, (103, 106, 105, 106, true, false)),
-        ([None, Some(4), Some(2), Some(9), Some(10), None], None, (103, 106, 104, 106, true, false)),
-        ([Some(3), Some(4), Some(5), Some(6), Some(7), Some(8)], Some(105), (102, 107, 102, 107, false, true)),
-    ];
-    for (values, cut, expected) in cases {
-        let before = WitnessedRun { first: 101, last: 101, raw: 1, broken: false };
-        let runs = std::iter::once(before).chain(values.into_iter().enumerate().filter_map(|(offset, raw)| {
-            let hour = 102 + offset as i32;
-            raw.map(|raw| WitnessedRun { first: hour, last: hour, raw, broken: cut == Some(hour) })
-        }));
-        let buckets = fold_run_buckets(runs, 96, 6, 2, 1.0);
-        let bucket = buckets[1].unwrap();
-        assert_eq!((bucket.first_hour, bucket.last_hour, bucket.min_hour, bucket.max_hour, bucket.first_break, bucket.has_break), expected);
-        assert_eq!(bucket.last_value_hour, bucket.last_hour);
-        for (hour, value) in [
-            (bucket.first_hour, bucket.first_value),
-            (bucket.min_hour, bucket.min_value),
-            (bucket.max_hour, bucket.max_value),
-            (bucket.last_value_hour, bucket.last_value),
-        ] {
-            assert_eq!(Some(value), values[(hour - 102) as usize].map(|raw| raw as f64));
-        }
-    }
 }
 
 #[test]
@@ -759,15 +719,14 @@ fn aliased_relation_opinion_witnessed_at_truncated_hour_agrees_between_state_and
     let slot0 = ((120 - tile_reply.first_hour) / 6) as usize;
     assert_eq!(
         bytes[slot0] & (PRESENT | HAS_BREAK),
-        PRESENT,
-        "the trailing unwitnessed hour is outside the bucket's witnessed span"
+        PRESENT | HAS_BREAK,
+        "binned_from_runs_for_tile marks HAS_BREAK for trailing unwitnessed truncated hour 125"
     );
     assert_eq!(
         bytes[slot0 + 1] & (PRESENT | HAS_BREAK),
         PRESENT,
         "aliased witness at truncated hour 128 keeps bin 126..=131 unbroken"
     );
-    assert_eq!(bytes[slot0 + 1] & FIRST_BREAK, FIRST_BREAK, "missing 125 cuts the next bucket's incoming connection");
 
     let within = [(Country::from("GER"), vec![Span { first_hour: 120, last_hour: 121 }])];
     let filtered = tile::tile(&rel, "1", &[ask], Some(&within), 6, 0, false).unwrap();

@@ -223,9 +223,9 @@ function observeSpan(st: StraddleState, hour: number, from: number, to: number, 
   } else if (startsBreak || start > st.prevLast + 1) {
     st.hasBreak = true;
   }
-  if (end >= st.lastHour) {
+  if (end > st.lastHour || (end === st.lastHour && start >= st.lastValueHour)) {
     st.lastHour = end;
-    st.lastValueHour = end;
+    st.lastValueHour = start;
     st.lastValue = val;
   }
   if (val < st.minValue) {

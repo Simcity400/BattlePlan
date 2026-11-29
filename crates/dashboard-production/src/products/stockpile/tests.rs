@@ -275,6 +275,6 @@ fn a_tile_folds_pieces_into_its_bins_and_marks_a_bin_it_only_partly_covers() {
     let first = bins[0].as_ref().unwrap();
     assert_eq!((first.first_value, first.last_value, first.min_value, first.max_value, first.has_break), (1.0, 3.0, 1.0, 3.0, false));
     let second = bins[1].as_ref().unwrap();
-    assert_eq!((second.first_hour, second.last_hour, second.first_break, second.has_break), (14, 17, true, false));
+    assert_eq!((second.first_hour, second.last_hour, second.first_break, second.has_break), (14, 17, true, true));
     assert!(bins[2..].iter().all(Option::is_none));
 }

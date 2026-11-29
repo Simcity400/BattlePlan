@@ -155,6 +155,7 @@ fn bin_total(total: &[(i32, i32, Option<f64>, bool)], first: i32, clip: i32, bin
             continue;
         }
         let mut made: Option<ChartBucket> = None;
+        let mut gap = false;
         for &(run_lo, run_hi, value, opens) in total {
             let (a, b) = (i64::from(run_lo).max(lo), i64::from(run_hi).min(hi));
             let opens = opens && a == i64::from(run_lo);
@@ -162,6 +163,7 @@ fn bin_total(total: &[(i32, i32, Option<f64>, bool)], first: i32, clip: i32, bin
                 continue;
             }
             let Some(value) = value else {
+                gap |= made.is_some();
                 continue;
             };
             let (a, b) = (a as i32, b as i32);
@@ -188,10 +190,11 @@ fn bin_total(total: &[(i32, i32, Option<f64>, bool)], first: i32, clip: i32, bin
                     min_value: held.min_value.min(value),
                     max_hour: if value > held.max_value { a } else { held.max_hour },
                     max_value: held.max_value.max(value),
-                    has_break: held.has_break || opens || held.last_hour + 1 != a,
+                    has_break: held.has_break || gap || opens,
                     ..held
                 },
             });
+            gap = false;
         }
         *bucket = made;
     }

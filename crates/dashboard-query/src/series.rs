@@ -33,47 +33,6 @@ fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
 }
 
-fn fold_run_buckets(
-    runs: impl IntoIterator<Item = WitnessedRun>,
-    first_bin: i64,
-    bin_hours: i64,
-    bins: usize,
-    scale: f64,
-) -> Vec<Option<ChartBucket>> {
-    let mut buckets = vec![None; bins];
-    let mut previous = None;
-    for run in runs {
-        let mut at = i64::from(run.first);
-        let mut broken = run.broken || previous.is_none_or(|last| last + 1 != at);
-        let value = run.raw as f64 / scale;
-        while at <= i64::from(run.last) {
-            let slot = (at - first_bin).div_euclid(bin_hours);
-            let end = (first_bin + (slot + 1) * bin_hours - 1).min(i64::from(run.last));
-            let Some(bucket) = usize::try_from(slot).ok().and_then(|slot| buckets.get_mut(slot)) else { break };
-            let (first, last) = (at as i32, end as i32);
-            let piece = ChartBucket {
-                absolute_total: u128::from(run.raw.unsigned_abs()) * (end - at + 1) as u128,
-                first_hour: first,
-                last_hour: last,
-                first_value: value,
-                last_value: value,
-                last_value_hour: last,
-                min_hour: first,
-                min_value: value,
-                max_hour: first,
-                max_value: value,
-                first_break: broken,
-                has_break: false,
-            };
-            *bucket = crate::chart::merge(*bucket, Some(piece));
-            broken = false;
-            at = end + 1;
-        }
-        previous = Some(i64::from(run.last));
-    }
-    buckets
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Ask {
     pub country: Country,
@@ -107,18 +66,11 @@ pub struct Part {
     pub starts: bool,
 }
 
-#[derive(Clone, Copy)]
-struct WitnessedRun {
+struct ExtentRead {
+    chart: replay_lanes::lanes::Chart,
+    index: HashMap<u128, usize>,
     first: i32,
     last: i32,
-    raw: i64,
-    broken: bool,
-}
-
-impl WitnessedRun {
-    fn chart(self, scale: f64) -> ChartRun {
-        ChartRun { first_hour: self.first, last_hour: self.last, value: self.raw as f64 / scale, break_before: self.broken }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -481,6 +433,35 @@ pub fn whole_buckets(recording: &Recording, run: u32, (first, last): (i32, i32),
         false => to,
     };
     Ok((a, b))
+}
+
+pub fn charts_within(
+    recording: &Recording,
+    run: u32,
+    (table, column): (TableId, u32),
+    keys: Option<&[u128]>,
+    (first, last): (i32, i32),
+    level: u8,
+    bin_hours: i64,
+) -> io::Result<Vec<(replay_lanes::lanes::Chart, (i32, i32))>> {
+    let (a, b) = whole_buckets(recording, run, (first, last), level)?;
+    let below = match level {
+        0 => replay_lanes::lanes::WALKED,
+        _ => level - 1,
+    };
+    if a > b {
+        return charts_within(recording, run, (table, column), keys, (first, last), below, bin_hours);
+    }
+    let mut out = Vec::new();
+    if a > i64::from(first) {
+        out.extend(charts_within(recording, run, (table, column), keys, (first, (a - 1) as i32), below, bin_hours)?);
+    }
+    let chart = crate::cost::storage(|| replay_lanes::lanes::chart_at(recording, run, table, column, keys, a as i32, b as i32, level, bin_hours))?;
+    out.push((chart, (a as i32, b as i32)));
+    if b < i64::from(last) {
+        out.extend(charts_within(recording, run, (table, column), keys, ((b + 1) as i32, last), below, bin_hours)?);
+    }
+    Ok(out)
 }
 
 pub struct Line<'q, 'a> {
@@ -979,22 +960,31 @@ impl<'q, 'a> Line<'q, 'a> {
         let first_bin = i64::from(from).div_euclid(bin_hours) * bin_hours;
         let bins = ((i64::from(to) - first_bin) / bin_hours + 1) as usize;
         let recording = self.query.replay.recording();
+        let scale = self.scale();
         let holders = self.by_key();
         let tag_of = |key: u128, hour: i32| holders.get(&key)?.iter().find(|run| run.0 <= hour && hour <= run.1).map(|run| run.2);
-        let mut lines: BTreeMap<String, Vec<(i32, i32)>> = BTreeMap::new();
-        let mut place = |drawn: Vec<(&str, Vec<(i32, i32)>)>| {
-            for (tag, hours) in drawn {
-                let spans = lines.entry(tag.to_owned()).or_default();
+        let mut lines: BTreeMap<String, (Vec<Option<ChartBucket>>, Vec<(i32, i32)>)> = BTreeMap::new();
+        let mut withheld_spans: Vec<(i32, i32)> = Vec::new();
+        let mut place = |slot: usize, drawn: Vec<(&str, ChartBucket, Vec<(i32, i32)>)>| {
+            for (tag, bucket, hours) in drawn {
+                let (buckets, spans) = lines.entry(tag.to_owned()).or_insert_with(|| (vec![None; bins], Vec::new()));
+                let joined = hours.first().is_some_and(|&(from, _)| spans.last().is_some_and(|&(_, last)| i64::from(last) + 1 >= i64::from(from)));
+                let bucket = ChartBucket { first_break: !joined, ..bucket };
+                buckets[slot] = match buckets[slot] {
+                    Some(held) => crate::chart::merge(Some(held), Some(bucket)),
+                    None => Some(bucket),
+                };
                 for (from, to) in hours {
                     match spans.last_mut() {
-                        Some(last) if i64::from(last.1) + 1 >= i64::from(from) => last.1 = last.1.max(to),
+                        Some(last) if i64::from(last.1) + 1 >= i64::from(from) => last.1 = to,
                         _ => spans.push((from, to)),
                     }
                 }
             }
         };
         for mut stretch in self.query.timeline.within(from, to) {
-            if let Some((_, w_last, _)) = self.withheld_span(stretch.run, stretch.first, stretch.last) {
+            if let Some((w_first, w_last, _)) = self.withheld_span(stretch.run, stretch.first, stretch.last) {
+                withheld_spans.push((w_first, w_last));
                 if w_last >= stretch.last {
                     continue;
                 }
@@ -1007,7 +997,7 @@ impl<'q, 'a> Line<'q, 'a> {
                     let (lo, hi) = (start.max(i64::from(stretch.first)), (start + bin_hours - 1).min(i64::from(stretch.last)));
                     let slot = ((start.max(first_bin) - first_bin) / bin_hours) as usize;
                     if slot < bins {
-                        place(self.exact_top(stretch.run, (lo as i32, hi as i32), n, &holders)?);
+                        place(slot, self.exact_top(stretch.run, (lo as i32, hi as i32), replay_lanes::lanes::WALKED, bin_hours, n, &holders)?);
                     }
                     start += bin_hours;
                 }
@@ -1019,7 +1009,7 @@ impl<'q, 'a> Line<'q, 'a> {
             let best = crate::cost::storage(|| {
                 replay_lanes::lanes::top(recording, stretch.run, self.series.table, self.column, stretch.first, stretch.last, stretch_width, n + 1, replay_lanes::lanes::By::Last)
             })?;
-            let (whole_first, whole_last) = whole_buckets(recording, stretch.run, (stretch.first, stretch.last), level)?;
+            let (whole_first, whole_last) = self.whole_buckets(stretch.run, (stretch.first, stretch.last), level)?;
             let edges = (whole_first > i64::from(stretch.first), whole_last < i64::from(stretch.last));
             let count = best.len();
             for (bin, members) in best.into_iter().enumerate() {
@@ -1036,17 +1026,63 @@ impl<'q, 'a> Line<'q, 'a> {
                     .filter_map(|(key, value)| Some((tag_of(key, hi as i32)?, value)))
                     .collect();
                 let unproven = truncated && eligible.len() < n;
-                let drawn = match (bin == 0 && edges.0) || (bin + 1 == count && edges.1) || unproven {
-                    true => self.exact_top(stretch.run, (lo as i32, hi as i32), n, &holders)?,
-                    false => eligible.into_iter().take(n).map(|(tag, _)| (tag, vec![(lo as i32, hi as i32)])).collect(),
+                let drawn: Vec<(&str, ChartBucket, Vec<(i32, i32)>)> = match (bin == 0 && edges.0) || (bin + 1 == count && edges.1) || unproven {
+                    true => self.exact_top(stretch.run, (lo as i32, hi as i32), level, stretch_bins, n, &holders)?,
+                    false => eligible
+                        .into_iter()
+                        .take(n)
+                        .map(|(tag, value)| {
+                            let at_hour = |bucket: i32| (i64::from(bucket) * six).clamp(lo, hi) as i32;
+                            let bucket = ChartBucket {
+                                absolute_total: 0,
+                                first_hour: at_hour(value.first_bucket),
+                                last_hour: (i64::from(value.last_bucket) * six + six - 1).clamp(lo, hi) as i32,
+                                first_value: value.first as f64 / scale,
+                                last_value: value.last as f64 / scale,
+                                last_value_hour: at_hour(value.last_bucket),
+                                min_hour: at_hour(value.min_bucket),
+                                min_value: value.min as f64 / scale,
+                                max_hour: at_hour(value.max_bucket),
+                                max_value: value.max as f64 / scale,
+                                first_break: false,
+                                has_break: false,
+                            };
+                            (tag, bucket, vec![(lo as i32, hi as i32)])
+                        })
+                        .collect(),
                 };
-                place(drawn);
+                place(slot, drawn);
             }
         }
-        let drawn: Vec<_> = lines.into_iter().map(|(tag, spans)| (Ask::whole(tag), spans)).collect();
-        let charts = self.summaries_within(&drawn, from, to, if hours <= i64::from(asked) { asked } else { width })?;
-        Ok(drawn.into_iter().zip(charts).map(|((ask, membership), (summary, missing))|
-            RankedLine { tag: ask.country.key().into_owned(), summary, membership, missing }).collect())
+        if !withheld_spans.is_empty() {
+            for slot in 0..bins {
+                let lo = (first_bin + slot as i64 * bin_hours).max(i64::from(from)) as i32;
+                let hi = (first_bin + (slot as i64 + 1) * bin_hours - 1).min(i64::from(to)) as i32;
+                if withheld_spans.iter().any(|&(a, b)| a <= hi && lo <= b) {
+                    for (buckets, _) in lines.values_mut() {
+                        buckets[slot] = None;
+                    }
+                }
+            }
+        }
+        if hours <= i64::from(asked) {
+            let drawn: Vec<(Ask, Vec<(i32, i32)>)> = lines.iter().map(|(tag, (_, spans))| (Ask::whole(tag), spans.clone())).collect();
+            let charts = self.summaries_within(&drawn, from, to, asked)?;
+            return Ok(drawn
+                .into_iter()
+                .zip(charts)
+                .map(|((ask, membership), (summary, missing))| RankedLine { tag: ask.country.key().into_owned(), summary, membership, missing })
+                .collect());
+        }
+        lines
+            .into_iter()
+            .map(|(tag, (buckets, membership))| {
+                let country = Country::from(&tag);
+                let parts = self.parts(&country, from, to);
+                let missing = self.missing(&country, from, to, &parts)?;
+                Ok(RankedLine { summary: ChartSummary { from: f64::from(from), to: f64::from(to), width, buckets, runs: None }, membership, missing, tag })
+            })
+            .collect()
     }
 
     pub fn parts(&self, country: impl Into<Country>, from: i32, to: i32) -> Vec<Part> {
@@ -1382,14 +1418,14 @@ impl<'q, 'a> Line<'q, 'a> {
         let mut out = Vec::with_capacity(tags.len());
         match hours > i64::from(width) {
             true => {
-                let (_, bin_hours) = grid(hours, width);
-                for (tag, (buckets, held)) in tags.iter().zip(self.binned(drawn, from, to, bin_hours)?) {
+                let (level, bin_hours) = grid(hours, width);
+                for (tag, (buckets, held)) in tags.iter().zip(self.binned(drawn, from, to, level, bin_hours)?) {
                     let summary = ChartSummary { from: f64::from(from), to: f64::from(to), width, buckets, runs: None };
                     out.push((summary, self.missing(*tag, from, to, &held)?));
                 }
             }
             false => {
-                for (tag, (runs, held)) in tags.iter().zip(self.collect_runs(drawn, from, to, Self::key_runs)?) {
+                for (tag, (runs, held)) in tags.iter().zip(self.hourly_runs(drawn, from, to)?) {
                     out.push((self.hourly(runs, from, to, width), self.missing(*tag, from, to, &held)?));
                 }
             }
@@ -1512,19 +1548,21 @@ impl<'q, 'a> Line<'q, 'a> {
         Ok((out, complete))
     }
 
-    pub fn hourly_runs_for_tile(&self, drawn: &[(Ask, Vec<(i32, i32)>)], from: i32, to: i32) -> io::Result<Vec<(Vec<ChartRun>, Vec<Part>)>> {
-        let scale = self.scale();
-        let rows = self.collect_runs(drawn, from, to, Self::key_runs_witnessed)?;
-        Ok(rows.into_iter().map(|(runs, parts)| (runs.into_iter().map(|run| run.chart(scale)).collect(), parts)).collect())
+    pub(crate) fn hourly_runs(&self, drawn: &[(Ask, Vec<(i32, i32)>)], from: i32, to: i32) -> io::Result<Vec<(Vec<ChartRun>, Vec<Part>)>> {
+        self.collect_hourly_runs(drawn, from, to, Self::key_runs)
     }
 
-    fn collect_runs(
+    pub fn hourly_runs_for_tile(&self, drawn: &[(Ask, Vec<(i32, i32)>)], from: i32, to: i32) -> io::Result<Vec<(Vec<ChartRun>, Vec<Part>)>> {
+        self.collect_hourly_runs(drawn, from, to, Self::key_runs_witnessed)
+    }
+
+    fn collect_hourly_runs(
         &self,
         drawn: &[(Ask, Vec<(i32, i32)>)],
         from: i32,
         to: i32,
         fetch: fn(&Self, u32, &[u128], i32, i32) -> io::Result<HashMap<u128, read::Runs>>,
-    ) -> io::Result<Vec<(Vec<WitnessedRun>, Vec<Part>)>> {
+    ) -> io::Result<Vec<(Vec<ChartRun>, Vec<Part>)>> {
         let (held, parts) = self.drawn_parts(drawn, from, to);
         let parts: Vec<Vec<Part>> = parts.into_iter().map(|group| group.into_iter().filter_map(|part| self.valid_part(&part)).collect()).collect();
         let mut by_run: HashMap<u32, (Vec<u128>, i32, i32)> = HashMap::new();
@@ -1540,9 +1578,10 @@ impl<'q, 'a> Line<'q, 'a> {
             keys.dedup();
             read.insert(run, fetch(self, run, &keys, first, last)?);
         }
+        let scale = self.scale();
         let mut out = Vec::with_capacity(drawn.len());
         for (parts, held) in parts.iter().zip(held) {
-            let mut runs = Vec::new();
+            let mut runs: Vec<ChartRun> = Vec::new();
             for part in parts {
                 let mut broken = part.starts;
                 let held = read.get(&part.run).and_then(|keys| keys.get(&part.key)).into_iter().flatten();
@@ -1553,7 +1592,7 @@ impl<'q, 'a> Line<'q, 'a> {
                     }
                     match value {
                         Some(value) => {
-                            runs.push(WitnessedRun { first, last, raw: value, broken });
+                            runs.push(ChartRun { first_hour: first, last_hour: last, value: value as f64 / scale, break_before: broken });
                             broken = false;
                         }
                         None => broken = true,
@@ -1586,13 +1625,90 @@ impl<'q, 'a> Line<'q, 'a> {
         (held, cut)
     }
 
-    pub(crate) fn binned(&self, drawn: &[(Ask, Vec<(i32, i32)>)], from: i32, to: i32, bin_hours: i64) -> io::Result<Vec<(Vec<Option<ChartBucket>>, Vec<Part>)>> {
+    fn read_binned_extents(
+        &self,
+        drawn: &[(Ask, Vec<(i32, i32)>)],
+        from: i32,
+        to: i32,
+        level: u8,
+        bin_hours: i64,
+    ) -> io::Result<(Vec<Vec<Part>>, Vec<Vec<Part>>, HashMap<u32, Vec<(i32, i32)>>, HashMap<(u32, i32, i32), Vec<ExtentRead>>)> {
+        let (held, raw_parts) = self.drawn_parts(drawn, from, to);
+        let parts: Vec<Vec<Part>> = raw_parts.into_iter().map(|group| group.into_iter().filter_map(|part| self.valid_part(&part)).collect()).collect();
+        let mut covered: HashMap<u32, Vec<(i32, i32)>> = HashMap::new();
+        for part in parts.iter().flatten() {
+            covered.entry(part.run).or_default().push((part.first, part.last));
+        }
+        for spans in covered.values_mut() {
+            spans.sort_unstable();
+            spans.dedup_by(|next, kept| {
+                let joins = next.0 <= kept.1.saturating_add(1);
+                if joins {
+                    kept.1 = kept.1.max(next.1);
+                }
+                joins
+            });
+        }
+        let held_by = self.held_by_owner();
+        let mut extents: HashMap<(u32, i32, i32), Vec<u128>> = HashMap::new();
+        for part in parts.iter().flatten() {
+            let spans = &covered[&part.run];
+            let span = spans[spans.partition_point(|span| span.1 < part.first)];
+            let extent = match self.shared_edge(part, span, bin_hours, &held_by) {
+                true => (part.run, part.first, part.last),
+                false => (part.run, span.0, span.1),
+            };
+            extents.entry(extent).or_default().push(part.key);
+        }
+        let mut read: HashMap<(u32, i32, i32), Vec<ExtentRead>> = HashMap::new();
+        for (extent, mut keys) in extents {
+            keys.sort_unstable();
+            keys.dedup();
+            let (run, first, last) = extent;
+            read.insert(extent, self.charts_within(run, &keys, (first, last), level, bin_hours)?);
+        }
+        Ok((held, parts, covered, read))
+    }
+
+    pub(crate) fn binned(&self, drawn: &[(Ask, Vec<(i32, i32)>)], from: i32, to: i32, level: u8, bin_hours: i64) -> io::Result<Vec<(Vec<Option<ChartBucket>>, Vec<Part>)>> {
+        if self.query.replay.recording().withheld_reason(self.series.table.index()).is_some() {
+            let (held, _) = self.drawn_parts(drawn, from, to);
+            let first_bin = i64::from(from).div_euclid(bin_hours) * bin_hours;
+            let bins = ((i64::from(to) - first_bin) / bin_hours + 1) as usize;
+            return Ok(held.into_iter().map(|parts| (vec![None; bins], parts)).collect());
+        }
+        if dashboard_declare::read_by_key(self.series.table) {
+            return self.binned_from_runs_table(drawn, from, to, bin_hours);
+        }
+        let (held, parts, covered, read) = self.read_binned_extents(drawn, from, to, level, bin_hours)?;
+        let span_of = |part: &Part| {
+            let spans = &covered[&part.run];
+            spans[spans.partition_point(|span| span.1 < part.first)]
+        };
         let first_bin = i64::from(from).div_euclid(bin_hours) * bin_hours;
         let bins = ((i64::from(to) - first_bin) / bin_hours + 1) as usize;
-        let scale = self.scale();
         let mut out = Vec::with_capacity(drawn.len());
-        for (runs, held) in self.collect_runs(drawn, from, to, Self::key_runs_witnessed)? {
-            let mut buckets = fold_run_buckets(runs, first_bin, bin_hours, bins, scale);
+        for (parts, held) in parts.iter().zip(held) {
+            let mut buckets: Vec<Option<ChartBucket>> = vec![None; bins];
+            for part in parts {
+                let own = read.get(&(part.run, part.first, part.last)).filter(|reads| reads.iter().any(|read| read.index.contains_key(&part.key)));
+                let span = span_of(part);
+                let Some(reads) = own.or_else(|| read.get(&(part.run, span.0, span.1))) else { continue };
+                let mut previous = false;
+                for (slot, bucket) in self.fold_reads(reads, part.key, (part.first, part.last), level, first_bin, bin_hours, bins).into_iter().enumerate() {
+                    let Some(bucket) = bucket else {
+                        previous = false;
+                        continue;
+                    };
+                    let start = first_bin + slot as i64 * bin_hours;
+                    let now = ChartBucket { first_break: !previous || (part.starts && i64::from(part.first) >= start), ..bucket };
+                    buckets[slot] = match buckets[slot].take() {
+                        None => Some(now),
+                        Some(held) => crate::chart::merge(Some(held), Some(now)),
+                    };
+                    previous = true;
+                }
+            }
             for (slot, bucket) in buckets.iter_mut().enumerate() {
                 if bucket.is_none() {
                     continue;
@@ -1609,33 +1725,233 @@ impl<'q, 'a> Line<'q, 'a> {
     }
 
     pub fn tile_buckets(&self, drawn: &[(Ask, Vec<(i32, i32)>)], first: i32, last: i32, bin_hours: i64) -> io::Result<Vec<(Vec<Option<ChartBucket>>, Vec<MissingSpan>)>> {
-        crate::tile::level_of(bin_hours)?;
+        let level = crate::tile::level_of(bin_hours)?;
         let read_from = first - bin_hours as i32;
-        let clipped: Vec<_> = drawn.iter().map(|(ask, spans)| {
-            let spans = spans.iter().filter_map(|&(a, b)| {
-                let lo = a.max(read_from);
-                let hi = b.min(last);
-                (lo <= hi).then_some((lo, hi))
-            }).collect();
-            (ask.clone(), spans)
-        }).collect();
-        let binned = self.binned(&clipped, read_from, last, bin_hours)?;
-        let held_parts: Vec<_> = drawn.iter().map(|(ask, _)| self.held(ask, first, last)).collect();
-        let all_parts: Vec<_> = held_parts.iter().flatten().collect();
+        let clipped: Vec<(Ask, Vec<(i32, i32)>)> = drawn
+            .iter()
+            .map(|(ask, spans)| {
+                (
+                    ask.clone(),
+                    spans
+                        .iter()
+                        .filter_map(|&(a, b)| {
+                            let lo = a.max(read_from);
+                            let hi = b.min(last);
+                            (lo <= hi).then_some((lo, hi))
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        let binned = self.binned_for_tile(&clipped, read_from, last, level, bin_hours)?;
+        let held_parts: Vec<Vec<Part>> = drawn.iter().map(|(ask, _)| self.held(ask, first, last)).collect();
+        let all_parts: Vec<&Part> = held_parts.iter().flatten().collect();
         self.prefetch_unwitnessed(&all_parts, first, last)?;
-        drawn.iter().zip(binned).zip(held_parts).map(|(((ask, _), (bins, _)), parts)| {
+        let mut out = Vec::with_capacity(drawn.len());
+        for (((ask, _), (bins, _)), parts) in drawn.iter().zip(binned).zip(held_parts) {
             let missing = self.missing_for_tile(ask.country.clone(), first, last, &parts)?;
-            Ok((bins.into_iter().skip(1).collect(), missing))
-        }).collect()
+            out.push((bins.into_iter().skip(1).collect(), missing));
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn binned_for_tile(
+        &self,
+        drawn: &[(Ask, Vec<(i32, i32)>)],
+        from: i32,
+        to: i32,
+        level: u8,
+        bin_hours: i64,
+    ) -> io::Result<Vec<(Vec<Option<ChartBucket>>, Vec<Part>)>> {
+        if self.query.replay.recording().withheld_reason(self.series.table.index()).is_some() {
+            let (held, _) = self.drawn_parts(drawn, from, to);
+            let first_bin = i64::from(from).div_euclid(bin_hours) * bin_hours;
+            let bins = ((i64::from(to) - first_bin) / bin_hours + 1) as usize;
+            return Ok(held.into_iter().map(|parts| (vec![None; bins], parts)).collect());
+        }
+        if dashboard_declare::read_by_key(self.series.table) {
+            return self.binned_from_runs_for_tile(drawn, from, to, bin_hours);
+        }
+        let (held, parts, covered, read) = self.read_binned_extents(drawn, from, to, level, bin_hours)?;
+        let span_of = |part: &Part| {
+            let spans = &covered[&part.run];
+            spans[spans.partition_point(|span| span.1 < part.first)]
+        };
+        let mut run_incomplete: HashSet<u32> = HashSet::new();
+        if !covered.is_empty() {
+            let mut held_spans: HashMap<u32, (i32, i32)> = HashMap::new();
+            for part in held.iter().flatten().filter_map(|part| self.valid_part(part)) {
+                if !covered.contains_key(&part.run) {
+                    continue;
+                }
+                held_spans
+                    .entry(part.run)
+                    .and_modify(|span| {
+                        span.0 = span.0.min(part.first);
+                        span.1 = span.1.max(part.last);
+                    })
+                    .or_insert((part.first, part.last));
+            }
+            for (run, (a, b)) in held_spans {
+                let statuses = self.statuses(run, a, b)?;
+                if statuses.iter().any(|s| !matches!(s.status, Status::Complete)) {
+                    run_incomplete.insert(run);
+                }
+            }
+        }
+        if !run_incomplete.is_empty() {
+            let batch: Vec<&Part> = held.iter().flatten().filter(|part| run_incomplete.contains(&part.run)).collect();
+            self.prefetch_unwitnessed(&batch, from, to)?;
+        }
+        let first_bin = i64::from(from).div_euclid(bin_hours) * bin_hours;
+        let bins = ((i64::from(to) - first_bin) / bin_hours + 1) as usize;
+        let mut out = Vec::with_capacity(drawn.len());
+        for (parts, held) in parts.iter().zip(held) {
+            let mut buckets: Vec<Option<ChartBucket>> = vec![None; bins];
+            for part in parts {
+                let own = read.get(&(part.run, part.first, part.last)).filter(|reads| reads.iter().any(|read| read.index.contains_key(&part.key)));
+                let span = span_of(part);
+                let Some(reads) = own.or_else(|| read.get(&(part.run, span.0, span.1))) else { continue };
+                let part_gaps: Vec<(i32, i32)> = if run_incomplete.contains(&part.run) {
+                    let mut missing = Vec::new();
+                    self.part_coverage_row(part, part.first, part.last, &mut missing)?;
+                    missing.into_iter().map(|gap| (gap.first_hour, gap.last_hour)).collect()
+                } else {
+                    Vec::new()
+                };
+                let mut previous = false;
+                for (slot, bucket) in self.fold_reads(reads, part.key, (part.first, part.last), level, first_bin, bin_hours, bins).into_iter().enumerate() {
+                    let Some(mut bucket) = bucket else {
+                        previous = false;
+                        continue;
+                    };
+                    let start = first_bin + slot as i64 * bin_hours;
+                    let mut first_break = !previous || (part.starts && i64::from(part.first) >= start);
+                    if !part_gaps.is_empty() {
+                        let lo = start.max(i64::from(part.first)) as i32;
+                        let hi = (start + bin_hours - 1).min(i64::from(part.last)) as i32;
+                        if part_gaps.iter().any(|&(ga, gb)| ga <= hi && lo <= gb) {
+                            bucket.has_break = true;
+                        }
+                        if lo > part.first && part_gaps.iter().any(|&(ga, gb)| ga <= lo - 1 && lo - 1 <= gb) {
+                            first_break = true;
+                        }
+                    }
+                    let now = ChartBucket { first_break, ..bucket };
+                    buckets[slot] = match buckets[slot].take() {
+                        None => Some(now),
+                        Some(held) => crate::chart::merge(Some(held), Some(now)),
+                    };
+                    previous = true;
+                }
+            }
+            for (slot, bucket) in buckets.iter_mut().enumerate() {
+                if bucket.is_none() {
+                    continue;
+                }
+                let lo = (first_bin + slot as i64 * bin_hours).max(i64::from(from)) as i32;
+                let hi = (first_bin + (slot as i64 + 1) * bin_hours - 1).min(i64::from(to)) as i32;
+                if self.overlaps_withheld(&held, lo, hi) {
+                    *bucket = None;
+                }
+            }
+            out.push((buckets, held));
+        }
+        Ok(out)
+    }
+
+    fn whole_buckets(&self, run: u32, span: (i32, i32), level: u8) -> io::Result<(i64, i64)> {
+        whole_buckets(self.query.replay.recording(), run, span, level)
+    }
+
+    fn charts_within(&self, run: u32, keys: &[u128], span: (i32, i32), level: u8, bin_hours: i64) -> io::Result<Vec<ExtentRead>> {
+        Ok(charts_within(self.query.replay.recording(), run, (self.series.table, self.column), Some(keys), span, level, bin_hours)?
+            .into_iter()
+            .map(|(chart, (first, last))| {
+                let index = chart.keys.iter().enumerate().map(|(at, &key)| (key, at)).collect();
+                ExtentRead { chart, index, first, last }
+            })
+            .collect())
+    }
+
+    fn fold_reads(&self, reads: &[ExtentRead], key: u128, (first, last): (i32, i32), level: u8, first_bin: i64, bin_hours: i64, bins: usize) -> Vec<Option<ChartBucket>> {
+        use replay_columnar::summary::bucket_hours;
+        let scale = self.scale();
+        let six = bucket_hours(0);
+        let ratio = match level {
+            replay_lanes::lanes::WALKED => 1,
+            _ => bucket_hours(level) / six,
+        };
+        let mut folded: Vec<Option<(replay_lanes::lanes::Bin, u32, u128)>> = vec![None; bins];
+        for read in reads {
+            let Some(&at) = read.index.get(&key) else { continue };
+            let chart = &read.chart;
+            let (values, life, totals) = (chart.values(at), chart.life(at), chart.totals(at));
+            for (bin, value) in values.iter().enumerate() {
+                let start = chart.first_bin_hour + bin as i64 * bin_hours;
+                let Some(slot) = usize::try_from((start - first_bin).div_euclid(bin_hours)).ok().filter(|&slot| slot < bins) else { continue };
+                let lo = start.max(i64::from(first)).max(i64::from(read.first));
+                let hi = (start + bin_hours - 1).min(i64::from(last)).min(i64::from(read.last));
+                if lo > hi {
+                    continue;
+                }
+                let (held, lived, abs) = folded[slot].get_or_insert_with(Default::default);
+                *lived += life[bin];
+                *abs += totals.map_or(0, |totals| totals[bin].abs);
+                if value.hours == 0 {
+                    continue;
+                }
+                if held.hours == 0 {
+                    *held = *value;
+                    continue;
+                }
+                if value.min < held.min {
+                    (held.min, held.min_bucket) = (value.min, value.min_bucket);
+                }
+                if value.max > held.max {
+                    (held.max, held.max_bucket) = (value.max, value.max_bucket);
+                }
+                (held.last, held.last_bucket) = (value.last, value.last_bucket);
+                held.hours += value.hours;
+            }
+        }
+        let coarse = |bucket: i32| i64::from(bucket).div_euclid(ratio) * ratio;
+        folded
+            .into_iter()
+            .enumerate()
+            .map(|(slot, folded)| {
+                let (value, lived, abs) = folded.filter(|(value, ..)| value.hours > 0)?;
+                let start = first_bin + slot as i64 * bin_hours;
+                let (lo, hi) = (start.max(i64::from(first)), (start + bin_hours - 1).min(i64::from(last)));
+                let at_hour = |bucket: i32| (coarse(bucket) * six).clamp(lo, hi) as i32;
+                let last_six = (coarse(value.last_bucket) + ratio - 1) * six;
+                Some(ChartBucket {
+                    absolute_total: abs,
+                    first_hour: at_hour(value.first_bucket),
+                    last_hour: (last_six + six - 1).clamp(lo, hi) as i32,
+                    first_value: value.first as f64 / scale,
+                    last_value: value.last as f64 / scale,
+                    last_value_hour: last_six.clamp(lo, hi) as i32,
+                    min_hour: at_hour(value.min_bucket),
+                    min_value: value.min as f64 / scale,
+                    max_hour: at_hour(value.max_bucket),
+                    max_value: value.max as f64 / scale,
+                    first_break: false,
+                    has_break: value.hours < lived,
+                })
+            })
+            .collect()
     }
 
     fn exact_top<'t>(
         &self,
         run: u32,
         (first, last): (i32, i32),
+        level: u8,
+        bin_hours: i64,
         n: usize,
         holders: &HashMap<u128, Vec<(i32, i32, &'t str)>>,
-    ) -> io::Result<Vec<(&'t str, Vec<(i32, i32)>)>> {
+    ) -> io::Result<Vec<(&'t str, ChartBucket, Vec<(i32, i32)>)>> {
         let tag_of = |key: u128, hour: i32| holders.get(&key)?.iter().find(|run| run.0 <= hour && hour <= run.1).map(|run| run.2);
         let recording = self.query.replay.recording();
         let columns = read::columns_of(&self.source);
@@ -1665,13 +1981,187 @@ impl<'q, 'a> Line<'q, 'a> {
         if ranked.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(ranked.into_iter().map(|(_, key, tag)| {
-            let held = holders.get(&key).into_iter().flatten()
-                .filter(|run| run.2 == tag && run.0 <= last && first <= run.1)
-                .map(|run| (run.0.max(first), run.1.min(last)))
-                .collect();
-            (tag, held)
-        }).collect())
+        let mut by_hours: BTreeMap<Vec<(i32, i32)>, Vec<u128>> = BTreeMap::new();
+        for &(_, key, tag) in &ranked {
+            let mut held: Vec<(i32, i32)> =
+                holders.get(&key).into_iter().flatten().filter(|run| run.2 == tag && run.0 <= last && first <= run.1).map(|run| (run.0.max(first), run.1.min(last))).collect();
+            held.sort_unstable();
+            held.dedup_by(|next, kept| {
+                let joins = i64::from(kept.1) + 1 >= i64::from(next.0);
+                if joins {
+                    kept.1 = kept.1.max(next.1);
+                }
+                joins
+            });
+            by_hours.entry(held).or_default().push(key);
+        }
+        let first_bin = i64::from(first).div_euclid(bin_hours) * bin_hours;
+        let mut read: HashMap<u128, (Option<ChartBucket>, Vec<(i32, i32)>)> = HashMap::with_capacity(ranked.len());
+        for (held, mut keys) in by_hours {
+            keys.sort_unstable();
+            let mut buckets: Vec<Option<ChartBucket>> = vec![None; keys.len()];
+            for (at, &span) in held.iter().enumerate() {
+                let reads = self.charts_within(run, &keys, span, level, bin_hours)?;
+                for (bucket, &key) in buckets.iter_mut().zip(&keys) {
+                    let part = self.fold_reads(&reads, key, span, level, first_bin, bin_hours, 1).pop().flatten();
+                    *bucket = if at == 0 { part } else { crate::chart::merge(*bucket, part) };
+                }
+            }
+            for (key, bucket) in keys.into_iter().zip(buckets) {
+                read.insert(key, (bucket, held.clone()));
+            }
+        }
+        Ok(ranked
+            .into_iter()
+            .filter_map(|(_, key, tag)| {
+                let (bucket, held) = read.remove(&key)?;
+                Some((tag, bucket?, held))
+            })
+            .collect())
+    }
+
+    fn held_by_owner(&self) -> (HashMap<u128, Vec<(i32, i32)>>, Vec<(i32, i32)>) {
+        let mut owners: HashMap<u128, Vec<(i32, i32)>> = HashMap::new();
+        let mut unknown: Vec<(i32, i32)> = self.query.holders.unknown.iter().map(|(first, last, _)| (*first, *last)).collect();
+        for runs in self.query.holders.tags.values() {
+            for run in runs {
+                match run.holder {
+                    Holder::Found { slot, id } => owners.entry(self.series.key.of(slot, id)).or_default().push((run.first, run.last)),
+                    Holder::Unresolved => unknown.push((run.first, run.last)),
+                }
+            }
+        }
+        (owners, unknown)
+    }
+
+    fn shared_edge(&self, part: &Part, span: (i32, i32), bin_hours: i64, (owners, unknown): &(HashMap<u128, Vec<(i32, i32)>>, Vec<(i32, i32)>)) -> bool {
+        if self.series.key == dashboard_declare::Key::Singleton {
+            return part.first > span.0 || part.last < span.1;
+        }
+        let (first, last) = (i64::from(part.first), i64::from(part.last));
+        let before = (i64::from(span.0).max(first.div_euclid(bin_hours) * bin_hours), first - 1);
+        let after = (last + 1, i64::from(span.1).min((last.div_euclid(bin_hours) + 1) * bin_hours - 1));
+        let owner = match self.series.parts {
+            Some(parts) => parts.owner(part.key),
+            None => part.key,
+        };
+        let meets = |(a, b): (i64, i64)| {
+            a <= b
+                && owners.get(&owner).into_iter().flatten().chain(unknown).any(|&(from, to)| i64::from(from) <= b && a <= i64::from(to))
+        };
+        meets(before) || meets(after)
+    }
+
+    fn fold_run_buckets(&self, runs: Vec<ChartRun>, first_bin: i64, bin_hours: i64, bins: usize) -> Vec<Option<ChartBucket>> {
+        let scale = self.scale();
+        let mut buckets: Vec<Option<ChartBucket>> = vec![None; bins];
+        for run in runs {
+            let raw = (run.value * scale).round().abs() as u128;
+            let mut at = i64::from(run.first_hour);
+            while at <= i64::from(run.last_hour) {
+                let slot = (at - first_bin).div_euclid(bin_hours);
+                let end = (first_bin + (slot + 1) * bin_hours - 1).min(i64::from(run.last_hour));
+                let Some(bucket) = usize::try_from(slot).ok().and_then(|slot| buckets.get_mut(slot)) else { break };
+                let (first, last) = (at as i32, end as i32);
+                let now = ChartBucket {
+                    absolute_total: raw * (end - at + 1) as u128,
+                    first_hour: first,
+                    last_hour: last,
+                    first_value: run.value,
+                    last_value: run.value,
+                    last_value_hour: first,
+                    min_hour: first,
+                    min_value: run.value,
+                    max_hour: first,
+                    max_value: run.value,
+                    first_break: first == run.first_hour && run.break_before,
+                    has_break: false,
+                };
+                *bucket = match bucket.take() {
+                    None => Some(now),
+                    Some(held) => crate::chart::merge(Some(held), Some(now)),
+                };
+                at = end + 1;
+            }
+        }
+        buckets
+    }
+
+    fn binned_from_runs_table(
+        &self,
+        drawn: &[(Ask, Vec<(i32, i32)>)],
+        from: i32,
+        to: i32,
+        bin_hours: i64,
+    ) -> io::Result<Vec<(Vec<Option<ChartBucket>>, Vec<Part>)>> {
+        let first_bin = i64::from(from).div_euclid(bin_hours) * bin_hours;
+        let bins = ((i64::from(to) - first_bin) / bin_hours + 1) as usize;
+        let mut out = Vec::with_capacity(drawn.len());
+        for (runs, held) in self.hourly_runs(drawn, from, to)? {
+            let mut buckets = self.fold_run_buckets(runs, first_bin, bin_hours, bins);
+            for (slot, bucket) in buckets.iter_mut().enumerate() {
+                if bucket.is_none() {
+                    continue;
+                }
+                let lo = (first_bin + slot as i64 * bin_hours).max(i64::from(from)) as i32;
+                let hi = (first_bin + (slot as i64 + 1) * bin_hours - 1).min(i64::from(to)) as i32;
+                if self.overlaps_withheld(&held, lo, hi) {
+                    *bucket = None;
+                }
+            }
+            out.push((buckets, held));
+        }
+        Ok(out)
+    }
+
+    fn binned_from_runs_for_tile(
+        &self,
+        drawn: &[(Ask, Vec<(i32, i32)>)],
+        from: i32,
+        to: i32,
+        bin_hours: i64,
+    ) -> io::Result<Vec<(Vec<Option<ChartBucket>>, Vec<Part>)>> {
+        let first_bin = i64::from(from).div_euclid(bin_hours) * bin_hours;
+        let bins = ((i64::from(to) - first_bin) / bin_hours + 1) as usize;
+        let found = self.hourly_runs_for_tile(drawn, from, to)?;
+        let all_parts: Vec<&Part> = found.iter().flat_map(|(_, held)| held.iter()).collect();
+        self.prefetch_unwitnessed(&all_parts, from, to)?;
+        let mut out = Vec::with_capacity(drawn.len());
+        for ((_, spans), (runs, held)) in drawn.iter().zip(found) {
+            let mut buckets = self.fold_run_buckets(runs, first_bin, bin_hours, bins);
+            let mut raw_gaps: Vec<(i32, i32)> = Vec::new();
+            for part in &held {
+                let mut missing = Vec::new();
+                self.part_coverage_row(part, from, to, &mut missing)?;
+                raw_gaps.extend(missing.into_iter().map(|gap| (gap.first_hour, gap.last_hour)));
+            }
+            let part_gaps = meet(&union(raw_gaps), spans);
+            if !part_gaps.is_empty() {
+                for (slot, bucket) in buckets.iter_mut().enumerate() {
+                    let Some(bucket) = bucket else { continue };
+                    let lo = (first_bin + slot as i64 * bin_hours).max(i64::from(from)) as i32;
+                    let hi = (first_bin + (slot as i64 + 1) * bin_hours - 1).min(i64::from(to)) as i32;
+                    if part_gaps.iter().any(|&(ga, gb)| ga <= hi && lo <= gb) {
+                        bucket.has_break = true;
+                    }
+                    if lo > from && part_gaps.iter().any(|&(ga, gb)| ga <= lo - 1 && lo - 1 <= gb) {
+                        bucket.first_break = true;
+                    }
+                }
+            }
+            for (slot, bucket) in buckets.iter_mut().enumerate() {
+                if bucket.is_none() {
+                    continue;
+                }
+                let lo = (first_bin + slot as i64 * bin_hours).max(i64::from(from)) as i32;
+                let hi = (first_bin + (slot as i64 + 1) * bin_hours - 1).min(i64::from(to)) as i32;
+                if self.overlaps_withheld(&held, lo, hi) {
+                    *bucket = None;
+                }
+            }
+            out.push((buckets, held));
+        }
+        Ok(out)
     }
 
     pub fn missing(&self, country: impl Into<Country>, from: i32, to: i32, parts: &[Part]) -> io::Result<Vec<MissingSpan>> {
@@ -2031,18 +2521,55 @@ impl<'q, 'a> Line<'q, 'a> {
         out
     }
 
-    fn hourly(&self, runs: Vec<WitnessedRun>, from: i32, to: i32, width: u32) -> ChartSummary {
+    fn hourly(&self, runs: Vec<ChartRun>, from: i32, to: i32, width: u32) -> ChartSummary {
+        let scale = self.scale();
         let hours = i64::from(to) - i64::from(from) + 1;
         let bin_hours = (hours + i64::from(width) - 1) / i64::from(width);
         let bins = ((hours + bin_hours - 1) / bin_hours) as usize;
-        let scale = self.scale();
-        let buckets = fold_run_buckets(runs.iter().copied(), i64::from(from), bin_hours, bins, scale);
+        let mut buckets: Vec<Option<ChartBucket>> = vec![None; bins];
+        for run in &runs {
+            let mut hour = i64::from(run.first_hour).max(i64::from(from));
+            let end = i64::from(run.last_hour).min(i64::from(to));
+            let mut broken = run.break_before;
+            while hour <= end {
+                let bin = ((hour - i64::from(from)) / bin_hours) as usize;
+                let bin_end = (i64::from(from) + (bin as i64 + 1) * bin_hours - 1).min(end);
+                let now = ChartBucket {
+                    absolute_total: (run.value.abs() * scale) as u128 * (bin_end - hour + 1) as u128,
+                    first_hour: hour as i32,
+                    last_hour: bin_end as i32,
+                    first_value: run.value,
+                    last_value: run.value,
+                    last_value_hour: hour as i32,
+                    min_hour: hour as i32,
+                    min_value: run.value,
+                    max_hour: hour as i32,
+                    max_value: run.value,
+                    first_break: broken,
+                    has_break: false,
+                };
+                buckets[bin] = match buckets[bin].take() {
+                    None => Some(now),
+                    Some(held) => {
+                        let mut merged = crate::chart::merge(Some(held), Some(now)).expect("both held");
+                        merged.has_break |= broken;
+                        Some(merged)
+                    }
+                };
+                broken = false;
+                hour = bin_end + 1;
+            }
+        }
+        let clipped = runs
+            .into_iter()
+            .filter(|run| run.last_hour >= from && run.first_hour <= to)
+            .collect();
         ChartSummary {
             from: f64::from(from),
             to: f64::from(to),
             width,
             buckets,
-            runs: Some(runs.into_iter().map(|run| run.chart(scale)).collect()),
+            runs: (hours <= i64::from(width)).then_some(clipped),
         }
     }
 

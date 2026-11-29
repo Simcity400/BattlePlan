@@ -1,4 +1,4 @@
-import { bucketSamples, type ChartBucket } from '../../charts/chartSummary.ts';
+import type { ChartBucket } from '../../charts/chartSummary.ts';
 import type { Run } from '../../charts/series.ts';
 import type { BoundedSeries, BoundedSlice } from '../plan.ts';
 
@@ -14,14 +14,83 @@ export interface WitnessedItem {
   readonly lastHour: number;
   readonly value: number;
   readonly joined: boolean;
+  readonly isolated?: true;
+  readonly joinThrough?: number;
+  readonly stepThrough?: number;
 }
 
 function adjacent(previous: WitnessedItem | undefined, hour: number): boolean {
-  return previous !== undefined && previous.lastHour + 1 >= hour;
+  return previous !== undefined && (previous.joinThrough ?? previous.lastHour) + 1 >= hour;
+}
+
+function coveredSpans(missing: BoundedSeries['missing'], from: number, to: number): LineWindow[] {
+  let lo = 0;
+  let hi = missing.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (missing.at(mid)!.lastHour < from) lo = mid + 1;
+    else hi = mid;
+  }
+  const spans: LineWindow[] = [];
+  for (let i = lo; i < missing.length; i++) {
+    const gap = missing.at(i)!;
+    if (gap.firstHour > to) break;
+    if (gap.firstHour > from) spans.push({ from, to: gap.firstHour - 1 });
+    from = Math.max(from, gap.lastHour + 1);
+    if (from > to) return spans;
+  }
+  spans.push({ from, to });
+  return spans;
+}
+
+function nearestHour(hour: number, spans: readonly LineWindow[]): { hour: number; through: number } {
+  let best = { hour: spans[0]!.from, through: spans[0]!.to };
+  for (const span of spans) {
+    const clamped = Math.max(span.from, Math.min(hour, span.to));
+    if (Math.abs(clamped - hour) < Math.abs(best.hour - hour)) best = { hour: clamped, through: span.to };
+    if (hour <= span.to) break;
+  }
+  return best;
+}
+
+function bucketEvidence(
+  bucket: ChartBucket,
+  missing: BoundedSeries['missing'],
+  scale: number,
+  previous: WitnessedItem | undefined,
+): WitnessedItem[] {
+  const spans = coveredSpans(missing, bucket.firstHour, bucket.lastHour);
+  if (!spans.length) return [];
+  const anchors: Sample[] = [
+    [bucket.firstHour, bucket.firstValue], [bucket.minHour, bucket.minValue],
+    [bucket.maxHour, bucket.maxValue], [bucket.lastValueHour, bucket.lastValue],
+  ];
+  const samples = anchors.map(([hour, value]) => ({ ...nearestHour(hour, spans), value }));
+  samples.sort((a, b) => a.hour - b.hour);
+  const same = (a: typeof samples[number], b: typeof samples[number]) => a.hour === b.hour && a.value === b.value;
+  const first = samples[0]!;
+  const closing = samples.at(-1)!;
+  const distinct = bucket.hasBreak
+    ? samples.filter((sample, index) => sample === closing || (!same(sample, closing) && !samples.slice(0, index).some(other => same(sample, other))))
+    : samples.filter((sample, index) => index === 0 || !same(sample, samples[index - 1]!));
+  return distinct.map((sample, index): WitnessedItem => {
+    const prior = distinct[index - 1];
+    const last = index === distinct.length - 1;
+    const start = same(sample, first);
+    const joined = bucket.hasBreak ? start && !bucket.firstBreak && adjacent(previous, sample.hour)
+      : prior ? prior.through === sample.through : !bucket.firstBreak && adjacent(previous, sample.hour);
+    const through = last && sample.through > sample.hour ? sample.through : undefined;
+    return {
+      firstHour: sample.hour, lastHour: sample.hour, value: sample.value * scale, joined,
+      ...(bucket.hasBreak && !start && !last ? { isolated: true } : {}),
+      ...(through !== undefined ? { joinThrough: through, ...(!bucket.hasBreak ? { stepThrough: through } : {}) } : {}),
+    };
+  });
 }
 
 function sourceEvidence(
   slice: BoundedSlice<ChartBucket | Run | null>,
+  missing: BoundedSeries['missing'],
   from: number,
   to: number,
   scale: number,
@@ -37,16 +106,7 @@ function sourceEvidence(
         joined: !entry.breakBefore && adjacent(prior, entry.firstHour) });
       continue;
     }
-    const b = entry;
-    const samples = bucketSamples(b, Infinity);
-    samples.forEach(({ hour, value }, index) => {
-      items.push({
-        firstHour: hour,
-        lastHour: !b.hasBreak && index + 1 === samples.length ? Math.max(hour, b.lastHour) : hour,
-        value: value * scale,
-        joined: index === 0 ? !b.firstBreak && adjacent(prior, hour) : !b.hasBreak,
-      });
-    });
+    items.push(...bucketEvidence(entry, missing, scale, prior));
   }
   return items;
 }
@@ -65,6 +125,10 @@ function includeRun(items: WitnessedItem[], run: Run, scale: number): void {
   const replacement: WitnessedItem[] = [];
   const keepStart = first && first.firstHour < firstHour;
   const keepEnd = to > from && last && last.lastHour > lastHour;
+  if (preceding?.joinThrough !== undefined && preceding.joinThrough >= firstHour) {
+    items[from - 1] = { ...preceding, joinThrough: firstHour - 1,
+      ...(preceding.stepThrough !== undefined ? { stepThrough: firstHour - 1 } : {}) };
+  }
   if (keepStart && (first.value !== value || run.breakBefore)) {
     replacement.push({ ...first, lastHour: firstHour - 1 });
   }
@@ -95,9 +159,9 @@ export function lineEvidence(
   const panel = bounded.panelRuns;
   const segment = bounded.segmentStart;
   if (closed && slice.length === slice.closedLength && !straddling?.length && !panel?.length && !segment && !head) return closed;
-  const items = closed ? [...closed] : sourceEvidence(slice, 0, slice.closedLength, scale, undefined);
+  const items = closed ? [...closed] : sourceEvidence(slice, bounded.missing, 0, slice.closedLength, scale, undefined);
   const limit = straddling?.length ? slice.closedLength : slice.length;
-  items.push(...sourceEvidence(slice, slice.closedLength, limit, scale, items.at(-1)));
+  items.push(...sourceEvidence(slice, bounded.missing, slice.closedLength, limit, scale, items.at(-1)));
   if (straddling?.length) {
     const tail = bounded.buckets.at(slice.closedLength);
     straddling.forEach((run, index) => {
@@ -112,7 +176,8 @@ export function lineEvidence(
   }
   const last = items.at(-1);
   if (head && (!last || head[0] > last.lastHour || (head[0] === last.lastHour && head[1] !== last.value))) {
-    items.push({ firstHour: head[0], lastHour: head[0], value: head[1], joined: adjacent(last, head[0]) });
+    const withinBrokenTail = last?.joinThrough !== undefined && last.stepThrough === undefined && head[0] <= last.joinThrough;
+    items.push({ firstHour: head[0], lastHour: head[0], value: head[1], joined: !withinBrokenTail && adjacent(last, head[0]) });
   }
   return items;
 }
@@ -124,21 +189,26 @@ export function lineGeometry(items: readonly WitnessedItem[], step: boolean): Sa
     const previous = path.at(-1);
     if (!previous || previous[0] !== hour || previous[1] !== value) path.push([hour, value]);
   };
-  items.forEach((item, index) => {
+  for (const item of items) {
+    if (item.isolated) {
+      paths.push([[item.firstHour, item.value]]);
+      continue;
+    }
     if (!item.joined) {
       path = [];
       paths.push(path);
     } else if (step) {
-      add(item.firstHour, items[index - 1]!.value);
+      add(item.firstHour, path.at(-1)![1]);
     }
     add(item.firstHour, item.value);
-    if (step || !items[index + 1]?.joined) add(item.lastHour, item.value);
-  });
+    add(step ? item.stepThrough ?? item.lastHour : item.lastHour, item.value);
+  }
   return paths;
 }
 
 interface LineEvidenceCache {
   readonly items: WitnessedItem[];
+  readonly missingSource: object;
   length: number;
 }
 
@@ -148,12 +218,12 @@ export function cachedLineEvidence(bounded: BoundedSeries, scale: number, head: 
   const slice = closedSlice(bounded);
   const variants = variantsOf(evidence, slice.source);
   let current = variants.get(scale);
-  if (!current || current.length > slice.closedLength) {
-    current = { items: [], length: 0 };
+  if (!current || current.length > slice.closedLength || current.missingSource !== bounded.missing.source) {
+    current = { items: [], length: 0, missingSource: bounded.missing.source };
     variants.set(scale, current);
   }
   const { items } = current;
-  for (const item of sourceEvidence(slice, current.length, slice.closedLength, scale, items.at(-1))) items.push(item);
+  for (const item of sourceEvidence(slice, bounded.missing, current.length, slice.closedLength, scale, items.at(-1))) items.push(item);
   current.length = slice.closedLength;
   return lineEvidence(bounded, scale, head, items);
 }

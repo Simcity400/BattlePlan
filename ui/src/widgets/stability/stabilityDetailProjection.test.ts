@@ -262,7 +262,7 @@ describe('stability detail projections', () => {
         lastValueHour: 195,
         minHour: 160,
         minValue: 0.02,
-        maxHour: 161,
+        maxHour: 160,
         maxValue: 0.85,
         firstBreak: false,
         hasBreak: false,
@@ -290,8 +290,8 @@ describe('stability detail projections', () => {
     const posValues = coarseModel.stack!.bands.flatMap(b => b.values).filter((v): v is number => v !== null);
     assert.ok(posValues.some(v => Math.abs(v - -20) < 1e-6), 'bucket with break preserves min extremum');
     assert.ok(posValues.some(v => Math.abs(v - 90) < 1e-6), 'bucket with break preserves max extremum');
-    assert.ok(posValues.some(v => Math.abs(v - 2) < 1e-6), 'bucket preserves its dated minimum');
-    assert.ok(posValues.some(v => Math.abs(v - 85) < 1e-6), 'bucket preserves its dated maximum');
+    assert.ok(posValues.some(v => Math.abs(v - 2) < 1e-6), 'tied-hour bucket preserves min extremum');
+    assert.ok(posValues.some(v => Math.abs(v - 85) < 1e-6), 'tied-hour bucket preserves max extremum');
 
     const headLeakSeries: BoundedSeries = {
       ...seriesOf(100, 190, 0.2),
@@ -311,26 +311,26 @@ describe('stability detail projections', () => {
     const collidingBuckets = [
       {
         firstHour: 100,
-        lastHour: 140,
+        lastHour: 147,
         firstValue: 0.1,
         lastValue: 0.15,
         lastValueHour: 140,
-        minHour: 112,
+        minHour: 100,
         minValue: 0.03,
-        maxHour: 130,
+        maxHour: 100,
         maxValue: 0.88,
         firstBreak: false,
         hasBreak: true,
       },
       {
         firstHour: 148,
-        lastHour: 170,
+        lastHour: 195,
         firstValue: 0.1,
         lastValue: 0.4,
         lastValueHour: 170,
-        minHour: 149,
+        minHour: 148,
         minValue: 0.02,
-        maxHour: 160,
+        maxHour: 148,
         maxValue: 0.85,
         firstBreak: false,
         hasBreak: false,
@@ -361,9 +361,9 @@ describe('stability detail projections', () => {
       assert.ok(collidingVals.some(v => Math.abs(v - expected) < 1e-6), `colliding bucket preserves ${expected}%`);
     }
     const idx170 = collidingModel.stack!.hours.indexOf(170);
-    assert.ok(idx170 >= 0 && Math.abs((collidingBand.values[idx170] ?? 0) - 40) < 1e-6, 'closing value is shown at its witnessed hour 170');
+    assert.ok(idx170 >= 0 && Math.abs((collidingBand.values[idx170] ?? 0) - 40) < 1e-6, 'last plateau starts at lastValueHour 170, not lastHour 195');
     const collidingLayout = layoutTimeChart(collidingModel, 600, 220, '12px sans-serif', measure);
-    const reducedTip = deriveTimeChartTooltip(collidingModel, collidingLayout, 'plot:151');
+    const reducedTip = deriveTimeChartTooltip(collidingModel, collidingLayout, 'plot:101');
     assert.equal(reducedTip?.payload?.items?.[0]?.missingReason, 'This hour is inside a grouped span; its figures come from the read of this hour');
 
     const zeroObservedView = createBoundedReadView({
