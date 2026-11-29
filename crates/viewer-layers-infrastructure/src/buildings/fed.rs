@@ -762,7 +762,7 @@ impl Layer for BuildingsFed {
                 return Published::Nothing;
             }
             if let Published::At(hour) = self.products.published() {
-                return Published::Cadence(hour);
+                return if self.products.through() == Some(hour) { Published::Current } else { Published::Cadence(hour) };
             }
         }
         self.products.published()
@@ -911,6 +911,19 @@ mod tests {
 
         layer.seek = Some(1);
         assert!(!layer.made_at(10), "a seek invalidates the answer even when its hour matches");
+    }
+
+    #[test]
+    fn a_composed_buildings_answer_covers_an_applied_step_of_the_same_hour() {
+        let mut layer = layer(OrdersPolicy::MayLag);
+        let kinds = replay_recording::schema::schema().unwrap();
+        declare(&mut layer, &View::default(), &kinds);
+        layer.products.compose(Some(10));
+        layer.products.applied_through(10);
+        let revision = layer.revision;
+        answer(&mut layer, None, revision);
+        assert_eq!(layer.published(), Published::Current);
+        assert!(layer.made_at(10));
     }
 
     #[test]
