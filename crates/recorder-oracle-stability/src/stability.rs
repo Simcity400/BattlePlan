@@ -55,6 +55,8 @@ fn inputs(
     }
     let mut compared = 0;
     let mut stale = 0;
+    let mut ratio_withheld = 0;
+    let mut host_withheld = 0;
     for row in rows {
         if !full
             && replay_data::sliced::read_hour(reads, TableId::CountryStabilityInputs, row.country)
@@ -87,35 +89,46 @@ fn inputs(
             Some(row.war_support_raw),
             saved.war_support.as_ref(),
         );
-        if let Some(&ratio) = report.recorded(
-            &row.recruitment_ratio,
-            "CountryStabilityInputs.recruitment_ratio",
-            &label,
-        ) {
-            let expected = saved.recruitment_ratio.unwrap_or(0);
-            report.scalar_checks += 1;
-            if ratio != Some(expected) {
-                report.difference(format!("{label}.manpower.ratio"), ratio, Some(expected));
-            }
-        }
-        if let Some(&host) =
-            report.recorded(&row.exile_host, "CountryStabilityInputs.exile_host", &label)
+        match report
+            .recorded(
+                &row.recruitment_ratio,
+                "CountryStabilityInputs.recruitment_ratio",
+                &label,
+            )
+            .copied()
         {
+            Some(Some(ratio)) => {
+                let expected = saved.recruitment_ratio.unwrap_or(0);
+                report.scalar_checks += 1;
+                if ratio != expected {
+                    report.difference(
+                        format!("{label}.manpower.ratio"),
+                        Some(ratio),
+                        Some(expected),
+                    );
+                }
+            }
+            Some(None) => ratio_withheld += 1,
+            None => {}
+        }
+        let host = report
+            .recorded(&row.exile_host, "CountryStabilityInputs.exile_host", &label)
+            .copied();
+        if let Some(Some(host)) = host {
             let diplomacy = save
                 .intel
                 .countries
                 .get(tag)
                 .and_then(|country| country.diplomacy.as_ref());
-            let actual_host = host
-                .filter(|host| *host > 0)
-                .map(|host| required_country_tag(host as u32, links))
+            let actual_host = (host > 0)
+                .then(|| required_country_tag(host as u32, links))
                 .transpose()?;
             let expected_host = diplomacy.and_then(|diplomacy| diplomacy.exile_host.as_deref());
             report.scalar_checks += 1;
-            if host.is_none() || actual_host != expected_host {
+            if actual_host != expected_host {
                 report.difference(format!("{label}.exile_host"), actual_host, expected_host);
             }
-            if host.is_some_and(|host| host > 0) {
+            if host > 0 {
                 if let Some(&legitimacy) = report.recorded(
                     &row.exile_legitimacy,
                     "CountryStabilityInputs.exile_legitimacy",
@@ -156,6 +169,8 @@ fn inputs(
                     }
                 }
             }
+        } else if host == Some(None) {
+            host_withheld += 1;
         }
         let terms = &saved.stability_terms;
         let fixed = |value: &Option<content_reader_save::Decimal>| value.as_ref().map(|value| value.raw);
@@ -218,6 +233,14 @@ fn inputs(
             ),
         );
     }
+    for (field, missing) in [
+        ("CountryStabilityInputs.recruitment_ratio", ratio_withheld),
+        ("CountryStabilityInputs.exile_host", host_withheld),
+    ] {
+        if missing != 0 {
+            report.incomplete(field, format!("input was not recorded for {missing} countries"));
+        }
+    }
     report.compared("CountryStabilityInputs", compared);
     report.limitation(
         "no save writer serializes the war predicates (the current war test, offensive and defensive war), the interception ring sum, world tension used by war support, the loaded defines, the tracked modifier getter values, the tree's child count or the active language; the ruling party's popularity is saved per party but not joined here. These fields decode but are not certified against a save",
@@ -240,7 +263,7 @@ fn lines(frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
 mod tests {
     use super::*;
     use replay_data::{rows::CountryStabilityInputRow, rows::SliceReadRow, rows::TableRows};
-    use replay_frame::{frame::Metrics, frame::TableView};
+    use replay_frame::frame::{FrameDecoder, FrameEncoder, Metrics, TableView};
 
     const HOUR: i32 = 100;
 
@@ -301,6 +324,17 @@ states={ 1={owner="GER"} } provinces={ 2={controller="GER"} }
             forced_full: full,
             ..Default::default()
         };
+        let prepared = FrameEncoder::new()
+            .prepare_contained(
+                frame.into(),
+                true,
+                &mut std::array::from_fn(|_| None),
+                |_, error| Ok(error.to_string()),
+            )
+            .unwrap();
+        let frame = FrameDecoder::new()
+            .apply(&prepared.frame().decode().unwrap())
+            .unwrap();
         compare(&frame, &save(), &links, &mut report).unwrap();
         report
     }
@@ -356,6 +390,20 @@ states={ 1={owner="GER"} } provinces={ 2={controller="GER"} }
         changed.recruitment_ratio = Some(17).into();
         changed.exile_host = None.into();
         let report = run(changed, HOUR);
-        assert_eq!(report.differences.len(), 2, "{:?}", report.differences);
+        assert_eq!(report.differences.len(), 1, "{:?}", report.differences);
+        assert!(report.differences[0].contains(".manpower.ratio"));
+        assert!(report.failed_comparisons.contains_key("CountryStabilityInputs.exile_host"));
+        let refused = CountryStabilityInputRow {
+            recruitment_ratio: None.into(),
+            exile_host: None.into(),
+            propaganda_stability_q15: 0,
+            ..row()
+        };
+        let report = run(refused, HOUR);
+        assert_eq!(report.compared_tables["CountryStabilityInputs"], 1);
+        assert_eq!(report.differences.len(), 1, "{:?}", report.differences);
+        assert!(report.differences[0].contains("propaganda_stability_penalty"));
+        assert!(report.failed_comparisons.contains_key("CountryStabilityInputs.recruitment_ratio"));
+        assert!(report.failed_comparisons.contains_key("CountryStabilityInputs.exile_host"));
     }
 }

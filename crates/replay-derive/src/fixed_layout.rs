@@ -100,7 +100,10 @@ pub const LAND_COMBAT_DIVISIONS: Family = Family {
         keys::INITIATIVE_FACTOR,
     ],
     tokens: &[],
-    tables: &[TableId::LandCombatDivisions],
+    tables: &[
+        TableId::LandCombatDivisions,
+        TableId::LandCombatDivisionModifiers,
+    ],
 };
 
 pub const DIVISION_STATUS: Family = Family {
