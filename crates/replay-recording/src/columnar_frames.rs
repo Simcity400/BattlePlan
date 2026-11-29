@@ -374,10 +374,7 @@ impl<R: std::ops::Deref<Target = Recording>> Frames<R> {
 
     pub fn metrics(&mut self) -> io::Result<Metrics> {
         let Some(run) = self.run else { return Ok(Metrics::default()) };
-        let block = self.ordinal / BLOCK;
-        if self.clock.as_ref().is_none_or(|(held, _)| *held != block) {
-            self.clock = Some((block, self.recording.clock(run, block)?));
-        }
+        self.load_clock_page(run, self.ordinal / BLOCK)?;
         let hour = self.clock.as_ref().and_then(|(_, clock)| clock.get((self.ordinal % BLOCK) as usize)).copied().unwrap_or_default();
         let mut table_ns = [0; TABLE_COUNT];
         for slot in &self.slots {
@@ -386,6 +383,13 @@ impl<R: std::ops::Deref<Target = Recording>> Frames<R> {
             }
         }
         Ok(Metrics { total_ns: hour.total_ns, table_ns, pool_bytes: hour.pool_bytes, dropped_frames: hour.dropped_frames })
+    }
+
+    fn load_clock_page(&mut self, run: u32, block: u32) -> io::Result<()> {
+        if self.clock.as_ref().is_none_or(|(held, _)| *held != block) {
+            self.clock = Some((block, self.recording.clock(run, block)?));
+        }
+        Ok(())
     }
 
     pub fn frame(&mut self, branch: u64) -> io::Result<DecodedFrame> {
@@ -406,6 +410,17 @@ impl<R: std::ops::Deref<Target = Recording>> Frames<R> {
     }
 
     fn build_frame(&mut self, branch: u64, updates: bool) -> io::Result<DecodedFrame> {
+        let hour = self.build_views(updates)?;
+        let mut tables: [SharedView; TABLE_COUNT] = std::array::from_fn(|_| not_selected());
+        for slot in &self.slots {
+            if let Some(view) = &slot.view {
+                tables[slot.id.index()] = view.clone();
+            }
+        }
+        Ok(DecodedFrame { branch, hour, tables, metrics: self.metrics()? })
+    }
+
+    fn build_views(&mut self, updates: bool) -> io::Result<i32> {
         let hour = self.first_hour + self.ordinal as i32;
         let build = Build {
             hour,
@@ -422,13 +437,7 @@ impl<R: std::ops::Deref<Target = Recording>> Frames<R> {
         self.slots.par_iter_mut().try_for_each(|slot| build_slot(slot, &build))?;
         self.anew = false;
         self.built = self.run.map(|run| (run, self.ordinal));
-        let mut tables: [SharedView; TABLE_COUNT] = std::array::from_fn(|_| not_selected());
-        for slot in &self.slots {
-            if let Some(view) = &slot.view {
-                tables[slot.id.index()] = view.clone();
-            }
-        }
-        Ok(DecodedFrame { branch, hour, tables, metrics: self.metrics()? })
+        Ok(hour)
     }
 
     pub fn held_bytes(&self) -> usize {

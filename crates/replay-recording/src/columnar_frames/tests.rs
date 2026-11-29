@@ -81,6 +81,33 @@ fn frames_read_on_are_the_writer_s_tables_at_every_hour_of_every_run() {
 }
 
 #[test]
+fn campaign_coverage_does_not_materialize_unselected_tables() {
+    use replay_data::rows::CampaignRow;
+    use replay_frame::frame::{FrameInput, TableInput, count_unselected};
+
+    let campaign = b"campaign";
+    let rows = |id: &[u8]| TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: id.to_vec() }]));
+    let bytes = fixtures::recorded(recorder_derive::writers(), campaign, 7, |ordinal| {
+        let mut tables = std::array::from_fn(|_| TableInput::Sampled(TableView::NotRecorded { mode: CaptureMode::Full }));
+        tables[TableId::Campaign.index()] = TableInput::Sampled(match ordinal {
+            3 => rows(b"foreign campaign"),
+            5 => TableView::Unavailable { reason: "Campaign was not read".into() },
+            _ => rows(campaign),
+        });
+        FrameInput { branch: 4, hour: 100 + ordinal as i32, tables, metrics: Metrics::default() }
+    });
+    let recording = opened(bytes);
+    let mut reader = CampaignBlocks::new(&recording);
+    let mut hours = Vec::new();
+    let (result, unselected) = count_unselected(|| {
+        reader.visit_block(0, 101..=106, campaign, |hour| hours.push(hour), || Ok(()))
+    });
+    result.unwrap();
+    assert_eq!(hours, [101, 102, 104, 106]);
+    assert_eq!(unselected, 0);
+}
+
+#[test]
 fn a_derived_table_reads_back_as_its_writer_wrote_it_whatever_the_hours_say() {
     use replay_journal::synthetic::{Input, Sample};
     use replay_data::rows::{BalanceDropRow, CountryRow, CountryStabilityInputRow, CountryStabilityRow, Recorded};

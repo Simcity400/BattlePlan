@@ -1,5 +1,5 @@
-use super::{BLOCK, Frames, Recording, TableReader, invalid};
-use replay_data::{BranchId, Hour, rows::{TableId, tables}};
+use super::{BLOCK, Frames, Recording, TableReader, TableView, invalid};
+use replay_data::{Hour, rows::{TableId, TableRows}};
 use std::{io, ops::RangeInclusive};
 
 pub struct CampaignBlocks<'r> {
@@ -15,7 +15,6 @@ impl<'r> CampaignBlocks<'r> {
     pub fn visit_block(
         &mut self,
         run: u32,
-        branch: BranchId,
         hours: RangeInclusive<Hour>,
         campaign: &[u8],
         mut verified: impl FnMut(Hour),
@@ -46,10 +45,15 @@ impl<'r> CampaignBlocks<'r> {
                 check()?;
                 frames.go_to(run, ordinal)?;
             }
-            let frame = frames.frame(branch)?;
+            let hour = frames.build_views(false)?;
+            if ordinal == first {
+                frames.load_clock_page(run, first / BLOCK)?;
+            }
             check()?;
-            if frame.complete::<tables::Campaign>().is_ok_and(|rows| rows.len() == 1 && rows[0].id.as_slice() == campaign) {
-                verified(frame.hour);
+            if matches!(frames.slots[0].view.as_deref(),
+                Some(TableView::Complete(TableRows::Campaign(rows))) if rows.len() == 1 && rows[0].id.as_slice() == campaign)
+            {
+                verified(hour);
             }
         }
         if frames.reader(TableId::Campaign).is_some() {
