@@ -2,7 +2,7 @@ use content_reader_key_names::key_name_products::KeyNamesExt as _;
 
 use content_reader_layers::ResolvedLayers;
 use content_reader_script::{key_names::KeyNames, modifiers, native::{self, Shape}};
-use content_reader_parser::parser::{self, Item};
+use content_reader_parser::{fixed5::script_fixed5, parser::{self, Item}};
 use std::{collections::{BTreeMap, BTreeSet}, io};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -218,15 +218,21 @@ fn verify_values(
     unsupported: &mut BTreeSet<String>,
     candidates: &mut BTreeSet<String>,
 ) {
-    block.values.retain(|value| match modifiers::registered(value.name.as_bytes(), Some(names)) {
-        Some(true) => true,
-        None if constant(value.text.as_bytes()) => {
-            candidates.insert(value.key.clone());
-            true
+    block.retain_values(|value, scalar| {
+        let registered = modifiers::registered(value.name.as_bytes(), Some(names));
+        if !scalar {
+            return registered != Some(false);
         }
-        _ => {
-            unsupported.insert(value.key.as_bytes().escape_ascii().to_string());
-            false
+        match registered {
+            Some(true) => true,
+            None if script_fixed5(value.text.as_bytes()).is_some() => {
+                candidates.insert(value.key.clone());
+                true
+            }
+            _ => {
+                unsupported.insert(value.key.as_bytes().escape_ascii().to_string());
+                false
+            }
         }
     });
     for child in &mut block.children {
