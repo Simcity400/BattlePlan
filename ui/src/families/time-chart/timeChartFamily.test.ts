@@ -373,14 +373,14 @@ describe('paused line strokes', () => {
     }
   });
 
-  it('clips a panel hold to start after a broken bin and keeps its earlier closing sample', () => {
+  it('joins a clipped panel hold to the earlier closing sample of a broken bin', () => {
     const line = makeTiledLine('GER', [{ ...makeBucket(96, 101, 7, 7, 7, 7, 96), hasBreak: true }]);
     const seriesAt = panelSeriesOf(line, () => ({ firstHour: 100, lastHour: 104, valueRaw: '7', startsSegment: false }));
     const tiles = new SceneTiles();
     for (const step of [false, true]) {
       assert.deepEqual(paint({ ...seriesAt(tiles, 101), step }, 101, [95, 110]), { strokes: [], dots: [[96, 7]] });
       assert.deepEqual(paint({ ...seriesAt(tiles, 104), step }, 104, [95, 110]), {
-        strokes: [[[102, 7], [104, 7]]], dots: [[96, 7]],
+        strokes: [[[96, 7], [102, 7], [104, 7]]], dots: [],
       });
     }
   });
@@ -510,15 +510,39 @@ describe('line evidence', () => {
       head: [5, 9], expected: [item(0, 0, 4), isolated, item(2, 2, 9), item(3, 5, 9, true)] },
     { name: 'panel segment start', input: { buckets: createBoundedSlice([broken], 1), segmentStart: { hour: 3, lastHour: 5, value: 10 } },
       expected: [item(0, 0, 4), isolated, item(2, 2, 9), item(3, 5, 10)] },
+    ...[false, true].map(firstBreak => ({
+      name: `keeps the panel hour before the open prefix with firstBreak=${firstBreak}`,
+      input: {
+        buckets: createBoundedSlice([makeBucket(96, 98, 7)], 1, { ...makeBucket(100, 101, 7), firstBreak }),
+        straddling: 'cut' as const,
+        straddlingRuns: [{ firstHour: 100, lastHour: 101, value: 7 }],
+        panelRuns: [{ firstHour: 99, lastHour: 101, value: 7 }],
+      },
+      expected: [item(96, 96, 7), item(98, 98, 7, true), item(99, 99, 7, true), item(100, 101, 7, !firstBreak)],
+    })),
+    { name: 'joins the panel from the last witnessed hour of a coarse bucket', input: {
+      buckets: createBoundedSlice([makeBucket(96, 99, 7, 7, 7, 7, 96)], 1),
+      panelRuns: [{ firstHour: 100, lastHour: 101, value: 7 }],
+    }, expected: [{ ...item(96, 96, 7), coverageEnd: 99, stepThrough: 99 }, item(100, 101, 7, true)] },
+    { name: 'keeps panel hours before a fully masked bucket', input: {
+      buckets: createBoundedSlice([null, makeBucket(100, 103, 7)], 2),
+      missing: createBoundedSlice([{ firstHour: 100, lastHour: 103, reason: 'Unread' }], 1),
+      panelRuns: [{ firstHour: 98, lastHour: 104, value: 7 }],
+    }, expected: [item(98, 99, 7), item(104, 104, 7)] },
+    { name: 'clips through the final witnessed span and cuts the join across the gap', input: {
+      buckets: createBoundedSlice([makeBucket(96, 103, 7, 7, 7, 7, 96)], 1),
+      missing: createBoundedSlice([{ firstHour: 98, lastHour: 101, reason: 'Unread' }], 1),
+      panelRuns: [{ firstHour: 102, lastHour: 104, value: 7 }],
+    }, expected: [{ ...item(96, 96, 7), coverageEnd: 103, breakAfter: true, stepThrough: 97 }, item(104, 104, 7)] },
     { name: 'opening break on a deduplicated coarse sample at the panel start', input: {
-      buckets: createBoundedSlice([{ ...makeBucket(0, 2, 4, 4, 9, 4, 0), firstBreak: true, hasBreak: true }], 1),
-      panelRuns: [{ firstHour: 0, lastHour: 2, value: 4 }],
-    }, expected: [{ ...item(0, 0, 9), isolated: true }, { ...item(0, 0, 4), joinThrough: 2 }] },
+      buckets: createBoundedSlice([makeBucket(0, 0, 3), { ...makeBucket(1, 3, 4, 4, 9, 4, 1), firstBreak: true, hasBreak: true }], 2),
+      panelRuns: [{ firstHour: 1, lastHour: 3, value: 4 }],
+    }, expected: [item(0, 0, 3), { ...item(1, 1, 9), isolated: true }, { ...item(1, 1, 4), coverageEnd: 3 }] },
     { name: 'opening break cuts only the incoming edge of an unbroken coarse bucket', input: {
-      buckets: createBoundedSlice([{ ...makeBucket(0, 2, 4, 4, 9, 4, 0), firstBreak: true }], 1),
+      buckets: createBoundedSlice([makeBucket(0, 0, 3), { ...makeBucket(1, 3, 4, 4, 9, 4, 1), firstBreak: true }], 2),
     }, expected: [
-      item(0, 0, 4), item(0, 0, 9, true),
-      { ...item(0, 0, 4, true), joinThrough: 2, stepThrough: 2 },
+      item(0, 0, 3), item(1, 1, 4), item(1, 1, 9, true),
+      { ...item(1, 1, 4, true), coverageEnd: 3, stepThrough: 3 },
     ] },
     { name: 'head beyond a gap', input: { buckets: createBoundedSlice([broken], 1) }, head: [5, 10],
       expected: [item(0, 0, 4), isolated, item(2, 2, 9), item(5, 5, 10)] },
@@ -2808,7 +2832,7 @@ describe('playback cost', () => {
     const withPanel = { ...later, panelRuns: [{ firstHour: 160, lastHour: 165, value: 10 }] };
     const withHold = boundedLineGeometry(withPanel, 1, [165, 10], false).paths;
     assert.equal(withHold[0]!.filter((vertex, i) => vertex === redraw[i]).length, closed);
-    assert.deepEqual(withHold[1], [[164, 10], [165, 10]]);
+    assert.deepEqual(withHold, [redraw.slice(0, closed), [[164, 10], [165, 10]]]);
     assert.deepEqual(boundedLineGeometry(later, 1, [165, 9], false).paths.flat(), redraw);
 
     const rescaled = boundedLineGeometry(later, 10, [165, 90], false).paths.flat();
