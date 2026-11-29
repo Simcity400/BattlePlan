@@ -31,7 +31,6 @@ export interface FlowNodeBox {
   readonly height: number;
   readonly slotTop: number;
   readonly slotHeight: number;
-  readonly recorded?: FlowNodeBox;
 }
 
 export interface FlowRibbonEdges {
@@ -249,11 +248,7 @@ export function visibleFlow(layout: FlowLayout, scrollTop: number, height: numbe
   if (held?.scrollTop === scrollTop && held.height === height) return held.layout;
   const top = scrollTop - 8;
   const bottom = scrollTop + height + 8;
-  const nodes = layout.nodes.filter(box => {
-    const label = box.recorded ?? box;
-    return Math.min(box.slotTop, label.slotTop) <= bottom
-      && Math.max(box.slotTop + box.slotHeight, label.slotTop + label.slotHeight) >= top;
-  });
+  const nodes = layout.nodes.filter(box => box.slotTop <= bottom && box.slotTop + box.slotHeight >= top);
   const ribbons = layout.ribbons.filter(box => Math.min(box.a0, box.b0) <= bottom && Math.max(box.a1, box.b1) >= top);
   const visible = { ...layout, nodes, ribbons };
   windows.set(layout, { scrollTop, height, layout: visible });
@@ -281,17 +276,14 @@ function ribbonPath(ctx: Canvas2D, box: FlowRibbonBox, edges: FlowRibbonEdges): 
 export function hitFlow(layout: FlowLayout, x: number, y: number): string | null {
   for (const box of layout.nodes) {
     const node = box.node;
-    const label = box.recorded ?? box;
     let inside: boolean;
     if (node.side === 'left') {
-      const slot = x < box.x ? label : box;
-      inside = x >= 0 && x <= box.x + FLOW_BAR_WIDTH + 1 && y >= slot.slotTop && y <= slot.slotTop + slot.slotHeight;
+      inside = x >= 0 && x <= box.x + FLOW_BAR_WIDTH + 1 && y >= box.slotTop && y <= box.slotTop + box.slotHeight;
     } else if (node.side === 'right') {
-      const slot = x > box.x + FLOW_BAR_WIDTH ? label : box;
-      inside = x >= box.x - 1 && x <= layout.width && y >= slot.slotTop && y <= slot.slotTop + slot.slotHeight;
+      inside = x >= box.x - 1 && x <= layout.width && y >= box.slotTop && y <= box.slotTop + box.slotHeight;
     } else {
       inside = x >= box.x - 4 && x <= box.x + FLOW_CENTRE_WIDTH + 4
-        && ((y >= box.y && y <= box.y + box.height) || (y >= label.slotTop && y <= label.y));
+        && y >= box.slotTop && y <= box.y + box.height;
     }
     if (inside) return `node:${node.key}`;
   }
@@ -457,12 +449,11 @@ export function drawFlow(ctx: Canvas2D, input: DrawFlowInput): void {
       ctx.fill();
     }
     const highlighted = hoveredNode === node.key || focused === `node:${node.key}`;
-    const label = box.recorded ?? box;
-    drawNodeLabel(ctx, label, layout, theme, artCache, highlighted);
+    drawNodeLabel(ctx, box, layout, theme, artCache, highlighted);
     if (focused === `node:${node.key}`) {
       ctx.strokeStyle = theme.accent;
       ctx.lineWidth = 1.5;
-      ctx.strokeRect(node.side === 'left' ? 2 : box.x - 2, label.slotTop - 1, node.side === 'left' ? box.x + barWidth : layout.width - box.x, label.slotHeight + 2);
+      ctx.strokeRect(node.side === 'left' ? 2 : box.x - 2, box.slotTop - 1, node.side === 'left' ? box.x + barWidth : layout.width - box.x, box.slotHeight + 2);
     }
   }
   ctx.restore();

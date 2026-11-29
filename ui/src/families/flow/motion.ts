@@ -77,7 +77,7 @@ export function movingFlow(
   });
   const nodes = pair.nodes.map(([a, b]) => ({
     ...a, y: blend(a.y, b.y), height: blend(a.height, b.height),
-    slotTop: blend(a.slotTop, b.slotTop), slotHeight: blend(a.slotHeight, b.slotHeight), recorded: a,
+    slotTop: blend(a.slotTop, b.slotTop), slotHeight: blend(a.slotHeight, b.slotHeight),
   }));
   const ribbons = pair.ribbons.map(([a, b]) => ({
     ...a, ...edges(a, b),

@@ -1,4 +1,6 @@
+import type { Revision } from '../../dashboard/follow/payloads.ts';
 import { collectArtUrls, type ArtUrlInput } from '../art/provider.ts';
+import type { FamilyTheme } from '../contract.ts';
 import type { LaneBinding, LaneFamily } from '../laneRuntime.ts';
 import { deriveFlowAudit, deriveFlowMirror, deriveFlowNav, findFlowTooltip, type FlowModel } from './model.ts';
 import { movingFlow } from './motion.ts';
@@ -13,7 +15,7 @@ export interface FamilyFlowBinding<TOptions = unknown> extends LaneBinding<TOpti
 }
 
 const inspectedItem = (inspect: string | null): string | null => (inspect?.startsWith('node:') || inspect?.startsWith('ribbon:') ? inspect : null);
-const layouts = new WeakMap<FlowModel, { width: number; height: number; layout: FlowLayout }>();
+const layouts = new WeakMap<FlowModel, { width: number; height: number; theme: Revision | FamilyTheme; layout: FlowLayout }>();
 
 export const flowLane: LaneFamily<FamilyFlowBinding, FlowModel, FlowLayout> = {
   family: 'flow',
@@ -32,11 +34,12 @@ export const flowLane: LaneFamily<FamilyFlowBinding, FlowModel, FlowLayout> = {
   },
   status: model => (model.refused !== undefined ? { refused: model.refused } : model.emptyKind === 'unavailable' ? 'picture' : 'scene'),
   view: [],
-  layout(model, _binding, { width, height }) {
+  layout(model, binding, { width, height }, theme) {
+    const themeKey = binding.revisions?.theme ?? theme;
     const cached = layouts.get(model);
-    if (cached?.width === width && cached.height === height) return cached.layout;
+    if (cached?.width === width && cached.height === height && cached.theme === themeKey) return cached.layout;
     const layout = layoutFlow(model, width, height);
-    layouts.set(model, { width, height, layout });
+    layouts.set(model, { width, height, theme: themeKey, layout });
     return layout;
   },
   paint(ctx, frame) {
@@ -51,7 +54,9 @@ export const flowLane: LaneFamily<FamilyFlowBinding, FlowModel, FlowLayout> = {
     });
     return false;
   },
-  hit: (frame, point) => hitFlow(frame.layout, point[0], point[1] + frame.binding.scrollTop),
+  hit({ layout, binding: { scrollTop }, surface }, [x, y]) {
+    return hitFlow(visibleFlow(layout, scrollTop, surface.height), x, y + scrollTop);
+  },
   tooltip(frame, key, focus) {
     const item = focus ? key : inspectedItem(key);
     const payload = item ? findFlowTooltip(frame.model, item) : null;
