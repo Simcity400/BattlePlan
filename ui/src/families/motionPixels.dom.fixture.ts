@@ -152,6 +152,10 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     lastEntry: () => presented?.entries.at(-1),
     playbackDraws: () => playbackDraws,
     seekTable() { lane.bindRoute(1, 1, 9, ++seek, 0); tableReadings(); },
+    seekBars() {
+      lane.bindRoute(1, 1, 9, ++seek, 0);
+      for (const [i, value] of values.entries()) lane.receive('panels', datedPanel(1, 100 + i, value, seek, 9));
+    },
   };
 }
 
@@ -160,6 +164,59 @@ function changedBytes(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) changed++;
   return changed;
 }
+
+async function checkRankedBarsPixels() {
+  const kind = 'ranked-bars-pixel-motion';
+  registerFamilyProjection({
+    family: 'bars', kind, singleValueBars: () => true,
+    project(view): BarsModel {
+      const later = Number(view.panel('main')) > 100;
+      const values = [['Alpha', later ? 40 : 100], ['Beta', later ? 150 : 30]] as const;
+      const rows = values.map(([key, value], index) => ({
+        kind: 'data' as const, key, label: knownValue(key), color: index === 0 ? theme.blue : theme.red,
+        numeric: value, value: { value: knownValue(value) },
+      }));
+      return { form: 'ordered', hour: view.hour, scaleMax: 200, rows: later ? rows.reverse() : rows };
+    },
+  }, 'main');
+  const results = [];
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    const cold = rig(kind, dpr);
+    await cold.request(100);
+    const first = cold.pixels();
+    await cold.request(101);
+    const last = cold.pixels();
+    const played = rig(kind, dpr);
+    played.clock(true, 100);
+    await played.request(100, 1);
+    played.step(0);
+    const firstDifference = changedBytes(first, played.pixels());
+    played.step(650);
+    const midpoint = played.pixels();
+    played.step(350);
+    const lastDifference = changedBytes(last, played.pixels());
+    played.seekBars();
+    played.clock(true, 100.65);
+    await played.request(100, 1);
+    played.step(0);
+    const seek = changedBytes(midpoint, played.pixels());
+    const fractional = rig(kind, dpr);
+    fractional.clock(true, 100.65);
+    await fractional.request(100, 1);
+    fractional.step(0);
+    const coldFractional = changedBytes(midpoint, fractional.pixels());
+    played.clock(false, 100.65);
+    await played.request(100);
+    played.step(0);
+    const paused = changedBytes(first, played.pixels());
+    played.step(1000);
+    results.push({ dpr, moved: changedBytes(first, midpoint), firstDifference, lastDifference, seek, coldFractional, paused,
+      afterPause: changedBytes(first, played.pixels()) });
+  }
+  return results;
+}
+
+(window as unknown as { checkRankedBarsPixels: typeof checkRankedBarsPixels }).checkRankedBarsPixels = checkRankedBarsPixels;
 
 const matrixMarks = {
   fill: [{ kind: 'value', color: '#000000', text: '100' }, { kind: 'value', color: '#ffffff', text: '101' }],
@@ -333,7 +390,7 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
     family: 'bars', kind,
     singleValueBars: () => form,
     project(view): BarsModel {
-      const modelForm = form === true || form === 'target-markers' || form === 'ordered-segments' ? 'ordered' : form;
+      const modelForm = form === true || form === 'target-markers' || form === 'ordered-segments' || form === 'ordered-readout' ? 'ordered' : form;
       const refused = view.refused('main');
       if (refused) return { form: modelForm, hour: view.hour, rows: [], empty: refused, emptyKind: 'unavailable' };
       const value = Number(view.panel('main'));
@@ -347,6 +404,7 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
             target: { numeric: target, value: knownValue(target) },
             readout: { primary: String(value), secondary: `/ ${target} a day` },
           } : {}),
+          ...(form === 'ordered-readout' ? { readout: { primary: String(value) } } : {}),
           ...(form === 'ordered-segments' ? {
             segments: [
               { key: 'solid', label: 'Solid', share: value < 100 ? .75 : .25, color: theme.blue, value: knownValue(value * .25) },

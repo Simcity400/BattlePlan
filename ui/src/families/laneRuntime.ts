@@ -93,6 +93,7 @@ export interface LaneFrame<TBinding extends LaneBinding, TModel, TLayout> {
   readonly continuity: number;
   readonly fullRepaint?: boolean;
   readonly exactPlayback?: boolean;
+  readonly hitFollowsPaint?: true;
   readNow(): BoundedReadView;
 }
 
@@ -1045,10 +1046,16 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           keep.ctx.restore();
         }
       };
+      const requestArt = (shownFrame: typeof frame, offscreenChanged = false) => {
+        const shown = [...family.visibleArt(shownFrame)];
+        const shownKey = shown.join('\u0000');
+        if (offscreenChanged || shownKey !== keep.artShown) {
+          keep.artShown = shownKey;
+          keep.art.requestVisible(shown, keep.artUrls ?? []);
+        }
+      };
       let repainted = false;
       if (shouldPaint) {
-        const shown = [...family.visibleArt(frame)];
-        const shownKey = shown.join('\u0000');
         let offscreenChanged = false;
         if (projected.artUrls !== keep.artSeen) {
           const urlsKey = projected.artUrls.join('\u0000');
@@ -1059,10 +1066,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             keep.artUrlsKey = urlsKey;
           }
         }
-        if (offscreenChanged || shownKey !== keep.artShown) {
-          keep.artShown = shownKey;
-          keep.art.requestVisible(shown, keep.artUrls ?? projected.artUrls);
-        }
+        requestArt(frame, offscreenChanged);
         const canKeep = metadataOnly || (input.deferPlaybackDraw === 'expired-refusal' && playbackUnavailable)
           || (!settlePlayback && !input.playbackOwnsPixels && !slotDirty && keep.content && family.keepsCanvas?.(shared ? shared.lane.ctx : keep.ctx, frame));
         const painted = canKeep ? { drew: false, next: false } : drawCanvas();
@@ -1163,6 +1167,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         type Endpoint = { sample: PlaybackPicture; parts: ReturnType<typeof snapshotPictures>; dates: readonly number[] };
         type Bracket = { current: Endpoint; next: Endpoint; revision: number };
         let queued: Bracket | null = null;
+        let movingArt = false;
         let prepared: (Bracket & { successor: Visual | null; error?: unknown }) | null = null;
         const endpoint = (sample: PlaybackPicture): Endpoint => ({
           sample, parts: snapshotPictures(sample.pictures), dates: sample.pictures.map(picture => picture.c),
@@ -1232,6 +1237,10 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             diagnostic.reason = position <= begin ? 'recordedHour' : !to ? 'modelValidity' : moving === null ? 'incompatible' : 'unchanged';
           }
           const shown = moving || recorded;
+          if (movingArt || shown.hitFollowsPaint) {
+            movingArt = shown.hitFollowsPaint === true;
+            requestArt(shown);
+          }
           const repaint = !retainRecorded || moving !== null || dirty
             || !sameKey(keep.recordedPaint, recordedPaintKey(target?.lane.ctx ?? keep.ctx, shown));
           const painted = repaint ? drawCanvas(shown, target, moving === null) : undefined;
@@ -1241,6 +1250,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           }
           const repaintUntil = layoutTracksPlayback && typeof painted === 'object' && typeof painted.next === 'number' ? painted.next : undefined;
           return { kind: moving ? 'interpolated' : 'exact', hit: point => family.hit(shown, point), from: exact.from, until: exact.until,
+            ...(shown.hitFollowsPaint ? { hitFollowsPaint: true as const } : {}),
             ...(!repaint ? { repainted: false } as const : {}),
             ...(repaintUntil !== undefined ? { repaintUntil } : {}) };
         };

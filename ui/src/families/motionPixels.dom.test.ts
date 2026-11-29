@@ -160,7 +160,7 @@ test('a historical heat-lane tooltip stays open as the same run extends', async 
 
 test('bars settle to the same pixels as a cold draw after worker playback', async () => {
   await withNativePage('ordered-bars-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
-    for (const form of [true, 'target-markers', 'ordered-segments', 'share', 'two-sided', 'stacked', 'net']) {
+    for (const form of [true, 'target-markers', 'ordered-segments', 'ordered-readout', 'share', 'two-sided', 'stacked', 'net']) {
       const { results, tinyEndpoints, histories, afterScroll, afterResize, afterTick, afterRefusal } = await page.evaluate<{
         results: { dpr: number; moving: number; paused: number }[];
         tinyEndpoints: { dpr: number; first: number; last: number }[];
@@ -179,6 +179,21 @@ test('bars settle to the same pixels as a cold draw after worker playback', asyn
       assert.equal(afterResize, 0, 'the worker redraws owned pixels as the resized geometry takes effect');
       assert.equal(afterTick, 0, 'the next tick at the same clock hour draws identical pixels');
       assert.equal(afterRefusal, 0, 'a proven unavailable hour matches its recorded cold picture');
+    }
+  });
+});
+
+test('the bars race has the same fractional pixels after playback, a backward seek and a cold start', async () => {
+  await withNativePage('ranked-bars-pixel-motion', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{
+      dpr: number; moved: number; firstDifference: number; lastDifference: number; seek: number;
+      coldFractional: number; paused: number; afterPause: number;
+    }[]>('window.checkRankedBarsPixels()');
+    assert.equal(results.length, 4);
+    for (const result of results) {
+      assert.ok(result.moved > 0, `DPR ${result.dpr}`);
+      assert.deepEqual([result.firstDifference, result.lastDifference, result.seek, result.coldFractional, result.paused, result.afterPause],
+        [0, 0, 0, 0, 0, 0], `DPR ${result.dpr}`);
     }
   });
 });

@@ -1,13 +1,14 @@
 import { LABEL_WEIGHT } from '../../charts/draw.ts';
-import { textWidth } from '../../charts/textWidth.ts';
+import { textWidth, textWidthRevision } from '../../charts/textWidth.ts';
 import { shareBarGeometry, shareBarLabelDecisions, splitBarWidths, type ShareBarLabelDecision } from '../../draw/kit.ts';
 import type { BarsPlaybackForm } from '../contract.ts';
 import type { LaneBinding, LaneFamily, LaneFrame } from '../laneRuntime.ts';
 import type { MotionSampleDiagnostic } from '../motion.ts';
 import { glideDurationForSpeed } from '../table/painter.ts';
 import { barsAuditWindow, barsRangeForBand, barsScrollHeight, layoutFamilyBars, twoSidedBarScale, twoSidedBarWidth, visibleBarsRange, type BarsLayout } from './layout.ts';
-import { assertBarsModelValid, barsLabelText, deriveBarsAudit, deriveBarsMirror, deriveBarsTooltip, formatBarsValueField, supportsBarsPlayback, type BarsDataRow, type BarsModel, type BarsRow, type BarsValueField } from './model.ts';
+import { assertBarsModelValid, barsLabelText, deriveBarsAudit, deriveBarsMirror, deriveBarsTooltip, formatBarsValueField, supportsBarsPlayback, type BarsDataRow, type BarsModel, type BarsValueField } from './model.ts';
 import { collectVisibleBarsIcons, drawFamilyBars, easeBarFraction, hitFamilyBars, netBarExtent, orderedBarGeometry, type BarsEasedRow, type BarsGlideOffset } from './painter.ts';
+import { barsPlaybackWindow, type PaintedBarsRow } from './playbackRows.ts';
 import { hitPickList, pickAudit, pickedKey, pickNav, pickTooltip } from './pickList.ts';
 import { barsRegionRows } from './shareRows.ts';
 import { regionHitKey } from '../regions/regionRows.ts';
@@ -24,6 +25,7 @@ export interface FamilyBarsBinding<TOptions = unknown> extends LaneBinding<TOpti
 
 type BarsFrame = LaneFrame<FamilyBarsBinding, BarsModel, BarsLayout> & {
   readonly playbackValues?: ReadonlyMap<string, BarsEasedRow>;
+  readonly playbackRows?: readonly PaintedBarsRow[];
 };
 
 interface Glide {
@@ -213,140 +215,138 @@ function samePickList(first: BarsModel['pickList'], second: BarsModel['pickList'
   return JSON.stringify(first) === JSON.stringify(second);
 }
 
-function matchingRows(first: BarsModel, second: BarsModel, diagnostic?: MotionSampleDiagnostic): readonly BarsRow[] | null {
-  if (first === second) return second.rows;
+function matchingRows(first: BarsModel, second: BarsModel, diagnostic: MotionSampleDiagnostic): readonly number[] | null {
+  if (first.readingKey === null || first.readingKey !== second.readingKey) return null;
   if (!samePickList(first.pickList, second.pickList)) return null;
   if (first.showAxis !== second.showAxis || first.rowHeight !== second.rowHeight || first.barHeight !== second.barHeight
     || first.caption !== second.caption || first.scaleUnit !== second.scaleUnit || !sameFormat(first.scaleFormat, second.scaleFormat)
     || first.leftHeader !== second.leftHeader || first.rightHeader !== second.rightHeader || first.readoutHeader !== second.readoutHeader) return null;
   if (first.rows.length !== second.rows.length) {
-    if (diagnostic) diagnostic.rowChange = 'membership';
+    diagnostic.rowChange = 'membership';
     return null;
   }
   const reordered = first.rows.some((row, i) => row.key !== second.rows[i]!.key);
-  let endpoints = second.rows;
+  const indices: number[] = [];
   if (reordered) {
-    const byKey = new Map<string, { row: BarsRow; section: number }>();
+    const byKey = new Map<string, { index: number; section: number }>();
     let section = -1;
     for (const [i, row] of second.rows.entries()) {
       if (row.kind === 'section') section = i;
-      byKey.set(row.key, { row, section });
+      byKey.set(row.key, { index: i, section });
     }
-    const matched: BarsRow[] = [];
     let sectionMismatch = false;
     section = -1;
     for (const [i, row] of first.rows.entries()) {
       if (row.kind === 'section') section = i;
       const endpoint = byKey.get(row.key);
       if (!endpoint) {
-        if (diagnostic) diagnostic.rowChange = 'membership';
+        diagnostic.rowChange = 'membership';
         return null;
       }
       sectionMismatch ||= section !== endpoint.section;
-      matched.push(endpoint.row);
+      indices.push(endpoint.index);
       byKey.delete(row.key);
     }
     if (sectionMismatch) return null;
-    endpoints = matched;
+  } else {
+    for (let i = 0; i < first.rows.length; i++) indices.push(i);
   }
   for (const [i, row] of first.rows.entries()) {
-    const endpoint = endpoints[i]!;
+    const endpoint = second.rows[indices[i]!]!;
     if (row.kind !== endpoint.kind) return null;
     if (row.kind !== 'data' || endpoint.kind !== 'data') {
       if (row.label !== endpoint.label) {
-        if (diagnostic) diagnostic.rowChange = 'label';
+        diagnostic.rowChange = 'label';
         return null;
       }
       if (reordered && row.kind === 'section' && endpoint.kind === 'section' && row.count !== endpoint.count) return null;
       continue;
     }
     if (row.label?.kind !== endpoint.label?.kind || barsLabelText(row.label) !== barsLabelText(endpoint.label)) {
-      if (diagnostic) diagnostic.rowChange = 'label';
+      diagnostic.rowChange = 'label';
       return null;
     }
     if (row.subject !== endpoint.subject || row.group !== endpoint.group || row.region !== endpoint.region
       || row.media?.kind !== endpoint.media?.kind || (first.form !== 'stacked' && !sameFormat(row.value?.format, endpoint.value?.format))
       || Boolean(row.target) !== Boolean(endpoint.target) || !sameFormat(row.target?.format, endpoint.target?.format)
-      || Boolean(row.readout) !== Boolean(endpoint.readout)) return null;
+      || (first.form !== 'two-sided' && Boolean(row.readout) !== Boolean(endpoint.readout))) return null;
   }
-  if (diagnostic && reordered) diagnostic.rowChange = 'reorder';
-  return endpoints;
+  if (reordered) diagnostic.rowChange = 'reorder';
+  return indices;
 }
 
-function orderedMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLayout: () => BarsLayout, form: BarsPlaybackForm, diagnostic?: MotionSampleDiagnostic): BarsFrame | false | null {
-  const current = frame.model;
-  const endpoints = matchingRows(current, next, diagnostic);
-  if (!endpoints) return null;
-  const start = frame.layout;
-  const endLayout = nextLayout();
+type EasedExtent = (fraction: number) => BarsEasedRow;
+
+interface BarsMotion {
+  readonly rows: ReadonlyMap<string, EasedExtent>;
+  readonly plot?: (fraction: number) => BarsLayout;
+  readonly orderCompatible?: boolean;
+}
+
+function sameRowReading(first: BarsDataRow, next: BarsDataRow): boolean {
+  return first.readingKey !== null && first.readingKey === next.readingKey;
+}
+
+function blend(from: number, to: number, fraction: number): number {
+  return from + (to - from) * fraction;
+}
+
+function orderedMotion(current: BarsModel, next: BarsModel, indices: readonly number[], start: BarsLayout, endLayout: BarsLayout, form: BarsPlaybackForm): BarsMotion | null {
   const holdPlot = start.showReadout && endLayout.plotRight > start.plotRight;
   const endPlotLeft = holdPlot ? start.plotLeft : endLayout.plotLeft;
   const endPlotWidth = holdPlot ? start.plotWidth : endLayout.plotWidth;
-  const playbackValues = new Map<string, BarsEasedRow>();
-  const interpolate = (from: number, to: number) => from + (to - from) * fraction;
-  let changed = start.plotLeft !== endPlotLeft
-    || (start.showAxis && (start.plotWidth !== endPlotWidth || start.scaleMax !== endLayout.scaleMax));
-  for (let i = 0; i < current.rows.length; i++) {
-    const row = current.rows[i]!;
-    const end = endpoints[i]!;
+  const plotChanged = start.plotLeft !== endPlotLeft || start.plotWidth !== endPlotWidth || start.scaleMax !== endLayout.scaleMax;
+  const rows = new Map<string, EasedExtent>();
+  for (const [i, row] of current.rows.entries()) {
+    const end = next.rows[indices[i]!]!;
     if (row.kind === 'section') continue;
-    if (row.kind !== 'data' || end.kind !== 'data' || row.numeric == null || end.numeric == null
-      || !row.value || !end.value
-      || (row.value.value.kind !== 'zero' && row.value.value.kind !== 'known')
-      || (end.value.value.kind !== 'zero' && end.value.value.kind !== 'known')) return null;
+    if (row.kind !== 'data' || end.kind !== 'data' || !sameRowReading(row, end)
+      || row.numeric == null || end.numeric == null || !knownReading(row.value) || !knownReading(end.value)) return null;
     if (form === 'ordered-segments' && (row.segmentsIncomplete || end.segmentsIncomplete || (row.numeric < 0) !== (end.numeric < 0))) return null;
     if ((row.target && !measuredTarget(row.target)) || (end.target && !measuredTarget(end.target))) return null;
     const from = orderedBarGeometry(start.plotWidth, row.numeric / start.scaleMax, row.target && row.target.numeric / start.scaleMax);
     const to = orderedBarGeometry(endPlotWidth, end.numeric / endLayout.scaleMax, end.target && end.target.numeric / endLayout.scaleMax);
     const firstSegments = row.segments;
     const lastSegments = end.segments;
-    let segmentWidths: readonly number[] | undefined;
+    let segments: { from: readonly number[]; to: readonly number[] } | undefined;
+    let changed = from.fill !== to.fill || from.gapStart !== to.gapStart || from.gapEnd !== to.gapEnd
+      || from.gapStroke !== to.gapStroke || from.labelEnd !== to.labelEnd;
     if (firstSegments?.length || lastSegments?.length) {
       if (!firstSegments || !lastSegments || !compatibleSegments(firstSegments, lastSegments)) return null;
       const startWidths = splitBarWidths(start.plotLeft, from.fill, firstSegments.map(segment => segment.share));
       const endWidths = splitBarWidths(endPlotLeft, to.fill, lastSegments.map(segment => segment.share));
-      segmentWidths = startWidths.map((width, i) => interpolate(width, endWidths[i]!));
+      segments = { from: startWidths, to: endWidths };
       changed ||= startWidths.some((width, i) => width !== endWidths[i]);
     }
-    playbackValues.set(row.key, { segmentWidths, orderedGeometry: {
-      fill: interpolate(from.fill, to.fill),
-      gapStart: interpolate(from.gapStart, to.gapStart),
-      gapEnd: interpolate(from.gapEnd, to.gapEnd),
-      gapStroke: interpolate(from.gapStroke, to.gapStroke),
-      labelEnd: interpolate(from.labelEnd, to.labelEnd),
-    } });
-    changed ||= from.fill !== to.fill || from.gapStart !== to.gapStart || from.gapEnd !== to.gapEnd
-      || from.gapStroke !== to.gapStroke || from.labelEnd !== to.labelEnd;
+    if (changed || plotChanged) {
+      const segmentBounds = segments;
+      rows.set(row.key, fraction => ({
+        segmentWidths: segmentBounds?.from.map((width, n) => blend(width, segmentBounds.to[n]!, fraction)),
+        orderedGeometry: {
+          fill: blend(from.fill, to.fill, fraction),
+          gapStart: blend(from.gapStart, to.gapStart, fraction),
+          gapEnd: blend(from.gapEnd, to.gapEnd, fraction),
+          gapStroke: blend(from.gapStroke, to.gapStroke, fraction),
+          labelEnd: blend(from.labelEnd, to.labelEnd, fraction),
+        },
+      }));
+    }
   }
-  if (!changed) return false;
-  const plotWidth = interpolate(start.plotWidth, endPlotWidth);
-  const plotLeft = interpolate(start.plotLeft, endPlotLeft);
-  const pixelsPerUnit = interpolate(start.plotWidth / start.scaleMax, endPlotWidth / endLayout.scaleMax);
-  return {
-    ...frame,
-    layout: { ...start, plotWidth, plotLeft, plotRight: plotLeft + plotWidth, scaleMax: plotWidth / pixelsPerUnit },
-    playbackValues,
-  };
+  const plot = plotChanged ? (fraction: number) => {
+    const plotWidth = blend(start.plotWidth, endPlotWidth, fraction);
+    const plotLeft = blend(start.plotLeft, endPlotLeft, fraction);
+    const pixelsPerUnit = blend(start.plotWidth / start.scaleMax, endPlotWidth / endLayout.scaleMax, fraction);
+    return { ...start, plotWidth, plotLeft, plotRight: plotLeft + plotWidth, scaleMax: plotWidth / pixelsPerUnit };
+  } : undefined;
+  return { rows, plot };
 }
 
-function shareMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLayout: () => BarsLayout, diagnostic?: MotionSampleDiagnostic): BarsFrame | false | null {
+function shareMotion(frame: BarsFrame, next: BarsModel, indices: readonly number[], endLayout: BarsLayout): BarsMotion | null {
   const current = frame.model;
-  const endpoints = matchingRows(current, next, diagnostic);
-  if (!endpoints) return null;
   const layout = frame.layout;
-  const endLayout = nextLayout();
   if (layout.plotLeft !== endLayout.plotLeft || layout.plotWidth !== endLayout.plotWidth
     || layout.showReadout !== endLayout.showReadout) return null;
-  const playbackValues = new Map<string, BarsEasedRow>();
-  let changed = false;
-  const blend = (from: number, to: number) => {
-    changed ||= from !== to;
-    return from + (to - from) * fraction;
-  };
-  const blendBounds = (from: { x: number; width: number }, to: { x: number; width: number }) => ({
-    x: blend(from.x, to.x),
-    width: blend(from.width, to.width),
-  });
+  const rows = new Map<string, EasedExtent>();
   const measureCanvas = new OffscreenCanvas(1, 1).getContext('2d')!;
   measureCanvas.font = `600 11px ${frame.theme.font}`;
   const measure = (text: string) => textWidth(measureCanvas, text);
@@ -354,14 +354,14 @@ function shareMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLa
     && first.every((label, i) => label.kind === second[i]!.kind && label.align === second[i]!.align);
   for (const [i, row] of current.rows.entries()) {
     if (row.kind !== 'data') continue;
-    const end = endpoints[i]!;
-    if (end.kind !== 'data' || row.segmentsIncomplete || end.segmentsIncomplete
+    const end = next.rows[indices[i]!]!;
+    if (end.kind !== 'data' || !sameRowReading(row, end) || row.segmentsIncomplete || end.segmentsIncomplete
       || (row.value && row.value.value.kind !== 'known' && row.value.value.kind !== 'zero')
       || (end.value && end.value.value.kind !== 'known' && end.value.value.kind !== 'zero')) return null;
     const first = row.segments ?? [];
     const last = end.segments ?? [];
     if (!compatibleSegments(first, last, true)) return null;
-    if (!first.length) continue;
+    if (!first.length || first.every((segment, i) => segment.share === last[i]!.share && segment.inlineLabel === last[i]!.inlineLabel)) continue;
     const from = shareBarGeometry(layout.plotLeft, layout.plotWidth, first.map(segment => segment.share));
     const to = shareBarGeometry(layout.plotLeft, layout.plotWidth, last.map(segment => segment.share));
     const currentSegments = first.filter(segment => segment.share > 0).map(segment => ({
@@ -381,13 +381,19 @@ function shareMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLa
     })), measure);
     if (!sameLabels(currentLabels, nextLabels)
       || !sameLabels(currentLabels, narrowLabels)) continue;
-    playbackValues.set(row.key, { shareGeometry: {
-      segments: from.segments.map((bounds, i) => blendBounds(bounds, to.segments[i]!)),
-      remainder: blendBounds(from.remainder, to.remainder),
-      labels: currentLabels,
-    } });
+    rows.set(row.key, fraction => {
+      const blendBounds = (first: { x: number; width: number }, last: { x: number; width: number }) => ({
+        x: blend(first.x, last.x, fraction),
+        width: blend(first.width, last.width, fraction),
+      });
+      return { shareGeometry: {
+        segments: from.segments.map((bounds, i) => blendBounds(bounds, to.segments[i]!)),
+        remainder: blendBounds(from.remainder, to.remainder),
+        labels: currentLabels,
+      } };
+    });
   }
-  return changed ? { ...frame, playbackValues } : false;
+  return { rows };
 }
 
 function compatibleSideReading(
@@ -407,57 +413,43 @@ function compatibleSide(first: BarsDataRow['left'], second: BarsDataRow['left'])
     && compatibleSideReading(first?.value, second?.value, first?.numeric, second?.numeric);
 }
 
-function twoSidedMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLayout: () => BarsLayout, diagnostic?: MotionSampleDiagnostic): BarsFrame | false | null {
-  const current = frame.model;
-  const endpoints = matchingRows(current, next, diagnostic);
-  if (!endpoints) return null;
-  const start = frame.layout;
-  const endLayout = nextLayout();
+function twoSidedMotion(current: BarsModel, next: BarsModel, indices: readonly number[], start: BarsLayout, endLayout: BarsLayout): BarsMotion | null {
   if (start.twoSidedLayout !== endLayout.twoSidedLayout
     || start.plotLeft !== endLayout.plotLeft || start.plotRight !== endLayout.plotRight
     || start.centerX !== endLayout.centerX || start.rightPlotLeft !== endLayout.rightPlotLeft
     || start.rightPlotRight !== endLayout.rightPlotRight || start.showReadout !== endLayout.showReadout) return null;
-  const playbackValues = new Map<string, BarsEasedRow>();
-  let changed = false;
-  const blendWidth = (side: 'left' | 'right', first: number | null | undefined, last: number | null | undefined) => {
+  const rows = new Map<string, EasedExtent>();
+  const width = (side: 'left' | 'right', first: number | null | undefined, last: number | null | undefined) => {
     const from = twoSidedBarWidth(start, side, first);
     const to = twoSidedBarWidth(endLayout, side, last);
-    changed ||= from !== to;
-    return from + (to - from) * fraction;
+    return from !== to ? (fraction: number) => blend(from, to, fraction) : undefined;
   };
   for (const [i, row] of current.rows.entries()) {
     if (row.kind !== 'data') continue;
-    const end = endpoints[i]!;
-    if (end.kind !== 'data' || row.color !== end.color) return null;
+    const end = next.rows[indices[i]!]!;
+    if (end.kind !== 'data' || !sameRowReading(row, end) || row.color !== end.color) return null;
     if (start.twoSidedLayout === 'split-sides') {
       const right = row.rightSide, nextRight = end.rightSide;
       if (!compatibleSideReading(row.value, end.value, row.numeric, end.numeric)
         || !compatibleSide(right, nextRight) || right?.key !== nextRight?.key || right?.subject !== nextRight?.subject
         || right?.label.kind !== nextRight?.label.kind || barsLabelText(right?.label) !== barsLabelText(nextRight?.label)
         || right?.media?.kind !== nextRight?.media?.kind) return null;
-      playbackValues.set(row.key, {
-        numericWidth: row.value ? blendWidth('left', row.numeric, end.numeric) : undefined,
-        rightSideWidth: right ? blendWidth('right', right.numeric, nextRight?.numeric) : undefined,
-      });
+      const leftWidth = row.value && width('left', row.numeric, end.numeric);
+      const rightWidth = right && width('right', right.numeric, nextRight?.numeric);
+      if (leftWidth || rightWidth) rows.set(row.key, fraction => ({
+        numericWidth: leftWidth?.(fraction), rightSideWidth: rightWidth?.(fraction),
+      }));
     } else {
       if (!compatibleSide(row.left, end.left) || !compatibleSide(row.right, end.right)) return null;
-      playbackValues.set(row.key, {
-        leftWidth: row.left ? blendWidth('left', row.left.numeric, end.left?.numeric) : undefined,
-        rightWidth: row.right ? blendWidth('right', row.right.numeric, end.right?.numeric) : undefined,
-      });
+      const leftWidth = row.left && width('left', row.left.numeric, end.left?.numeric);
+      const rightWidth = row.right && width('right', row.right.numeric, end.right?.numeric);
+      if (leftWidth || rightWidth) rows.set(row.key, fraction => ({
+        leftWidth: leftWidth?.(fraction), rightWidth: rightWidth?.(fraction),
+      }));
     }
   }
-  return changed ? { ...frame, playbackValues } : false;
+  return { rows };
 }
-
-type EasedExtent = (fraction: number) => BarsEasedRow;
-type ExtentPair = {
-  readonly model: BarsModel;
-  readonly next: BarsModel;
-  readonly rows: ReadonlyMap<string, EasedExtent> | null;
-  readonly rowChange: MotionSampleDiagnostic['rowChange'];
-};
-const extentPairs = new WeakMap<BarsLayout, ExtentPair>();
 
 function knownReading(field: BarsValueField | undefined): boolean {
   const value = field?.value;
@@ -481,61 +473,109 @@ function sameLegend(first: BarsModel['legend'] = [], second: BarsModel['legend']
   });
 }
 
-function prepareExtents(model: BarsModel, next: BarsModel, layout: BarsLayout, nextLayout: () => BarsLayout,
-  diagnostic: MotionSampleDiagnostic): ReadonlyMap<string, EasedExtent> | null {
-  if (model.readingKey === null || model.readingKey !== next.readingKey) return null;
-  const endpoints = matchingRows(model, next, diagnostic);
-  if (!endpoints || !sameLegend(model.legend, next.legend)) return null;
+function extentMotion(model: BarsModel, next: BarsModel, indices: readonly number[], layout: BarsLayout, end: BarsLayout): BarsMotion | null {
+  if (!sameLegend(model.legend, next.legend)) return null;
   const net = model.form === 'net';
   if (net && (!knownNetScale(model) || !knownNetScale(next))) return null;
-  const end = nextLayout();
   if (layout.plotLeft !== end.plotLeft || layout.plotRight !== end.plotRight || layout.centerX !== end.centerX
     || layout.showReadout !== end.showReadout || layout.showPair !== end.showPair || layout.bodyBottom !== end.bodyBottom) return null;
 
   const rows = new Map<string, EasedExtent>();
+  let orderCompatible = true;
   for (const [i, row] of model.rows.entries()) {
-    const nextRow = endpoints[i]!;
-    if (row.kind !== 'data' || nextRow.kind !== 'data' || row.readingKey !== nextRow.readingKey) continue;
+    const nextRow = next.rows[indices[i]!]!;
+    if (row.kind !== 'data' || nextRow.kind !== 'data') continue;
+    if (!sameRowReading(row, nextRow)) {
+      orderCompatible = false;
+      continue;
+    }
     if (net) {
-      if (!knownNet(row) || !knownNet(nextRow) || row.color !== nextRow.color) continue;
+      if (!knownNet(row) || !knownNet(nextRow) || row.color !== nextRow.color) {
+        orderCompatible = false;
+        continue;
+      }
       const from = netBarExtent(layout, row.numeric);
       const to = netBarExtent(end, nextRow.numeric);
       if (from !== to) rows.set(row.key, fraction => ({ netExtent: from + (to - from) * fraction }));
     } else {
-      const first = row.segments;
-      const last = nextRow.segments;
-      if (!first?.length || !last || row.segmentsIncomplete || nextRow.segmentsIncomplete
+      const first = row.segments ?? [];
+      const last = nextRow.segments ?? [];
+      if (row.segmentsIncomplete || nextRow.segmentsIncomplete
         || (row.value && !knownReading(row.value)) || (nextRow.value && !knownReading(nextRow.value))
-        || !compatibleSegments(first, last, true) || first.every((segment, i) => segment.share === last[i]!.share)) continue;
+        || !compatibleSegments(first, last, true)) {
+        orderCompatible = false;
+        continue;
+      }
+      if (first.every((segment, i) => segment.share === last[i]!.share)) continue;
       const from = shareBarGeometry(layout.plotLeft, layout.plotWidth, first.map(segment => segment.share));
       const to = shareBarGeometry(end.plotLeft, end.plotWidth, last.map(segment => segment.share));
       const bounds = { from, to };
       rows.set(row.key, fraction => ({ stackedTransition: { bounds, fraction } }));
     }
   }
-  return rows;
+  return { rows, orderCompatible };
 }
 
-function extentMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLayout: () => BarsLayout,
+interface BarsMotionPair {
+  readonly model: BarsModel;
+  readonly next: BarsModel;
+  readonly fontRevision: number;
+  readonly motion: BarsMotion | null;
+  readonly rowChange: MotionSampleDiagnostic['rowChange'];
+  readonly end: BarsLayout;
+  readonly reorder?: readonly number[];
+  window?: { scrollTop: number; sample: ReturnType<typeof barsPlaybackWindow> };
+}
+
+const motionPairs = new WeakMap<BarsLayout, BarsMotionPair>();
+
+function prepareMotion(frame: BarsFrame, next: BarsModel, end: BarsLayout, form: BarsPlaybackForm): BarsMotionPair {
+  const { model, layout } = frame;
+  const changes: MotionSampleDiagnostic = {};
+  const indices = matchingRows(model, next, changes);
+  const pair = { model, next, end, fontRevision: textWidthRevision(), rowChange: changes.rowChange };
+  if (!indices) return { ...pair, motion: null };
+  const reordered = changes.rowChange === 'reorder';
+  if (reordered && (layout.bodyTop !== end.bodyTop || layout.bodyHeight !== end.bodyHeight || layout.barHeight !== end.barHeight
+    || indices.some((index, i) => layout.rowHeights[i] !== end.rowHeights[index]))) return { ...pair, motion: null };
+  const motion = form === 'share' ? shareMotion(frame, next, indices, end)
+    : form === 'two-sided' ? twoSidedMotion(model, next, indices, layout, end)
+      : form === 'stacked' || form === 'net' ? extentMotion(model, next, indices, layout, end)
+        : orderedMotion(model, next, indices, layout, end, form);
+  const reorder = reordered && motion?.orderCompatible !== false ? indices : undefined;
+  return { ...pair, motion, reorder };
+}
+
+function barsMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLayout: () => BarsLayout, form: BarsPlaybackForm,
   diagnostic?: MotionSampleDiagnostic): BarsFrame | false | null {
   const { model, layout, binding } = frame;
   if (model === next) return false;
-  let pair = extentPairs.get(layout);
-  if (!pair || pair.model !== model || pair.next !== next) {
-    const changes: MotionSampleDiagnostic = {};
-    const rows = prepareExtents(model, next, layout, nextLayout, changes);
-    extentPairs.set(layout, pair = { model, next, rows, rowChange: changes.rowChange });
+  const end = nextLayout();
+  let pair = motionPairs.get(layout);
+  if (!pair || pair.model !== model || pair.next !== next || pair.end !== end || pair.fontRevision !== textWidthRevision()) {
+    motionPairs.set(layout, pair = prepareMotion(frame, next, end, form));
   }
   if (diagnostic && pair.rowChange) diagnostic.rowChange = pair.rowChange;
-  if (!pair.rows) return null;
+  if (!pair.motion) return null;
+  const scrollTop = binding.scrollTop;
+  let playbackRows: readonly PaintedBarsRow[] | undefined;
+  if (pair.reorder) {
+    if (!pair.window || pair.window.scrollTop !== scrollTop) {
+      pair.window = { scrollTop, sample: barsPlaybackWindow(layout, end, pair.reorder, scrollTop) };
+    }
+    playbackRows = pair.window.sample(fraction);
+  }
   const playbackValues = new Map<string, BarsEasedRow>();
-  const { first, last } = visibleBarsRange(layout, binding.scrollTop);
-  for (let i = first; i < last; i++) {
+  const { first, last } = visibleBarsRange(layout, scrollTop);
+  for (let slot = 0; slot < (playbackRows?.length ?? last - first); slot++) {
+    const i = playbackRows?.[slot]?.index ?? first + slot;
     const key = model.rows[i]!.key;
-    const extent = pair.rows.get(key);
+    const extent = pair.motion.rows.get(key);
     if (extent) playbackValues.set(key, extent(fraction));
   }
-  return playbackValues.size ? { ...frame, playbackValues } : false;
+  return playbackRows || playbackValues.size || pair.motion.plot
+    ? { ...frame, layout: pair.motion.plot?.(fraction) ?? layout, playbackValues, playbackRows, hitFollowsPaint: playbackRows ? true : undefined }
+    : false;
 }
 
 export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
@@ -546,15 +586,10 @@ export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
   },
   redraw: () => Infinity,
   playback: {
-    sampleEveryHour: form => form === 'stacked' || form === 'net',
     enabled: binding => !binding.reducedMotion && !binding.motion,
     supports: supportsBarsPlayback,
     unavailable: model => model.emptyKind === 'unavailable',
-    frame: (frame, next, fraction, nextLayout, form, diagnostic) => form === 'share'
-      ? shareMotion(frame, next, fraction, nextLayout, diagnostic)
-      : form === 'two-sided' ? twoSidedMotion(frame, next, fraction, nextLayout, diagnostic)
-        : form === 'stacked' || form === 'net' ? extentMotion(frame, next, fraction, nextLayout, diagnostic)
-          : orderedMotion(frame, next, fraction, nextLayout, form, diagnostic),
+    frame: barsMotion,
   },
   status: model => (model.rows.length > 0 || model.empty !== undefined ? 'picture' : 'scene'),
   view: [],
@@ -577,6 +612,7 @@ export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
       now: frame.now,
       glideDuration: glide.duration,
       glide: glide.offsets,
+      playbackRows: frame.playbackRows,
       ...(values ? { easedValues: values } : {}),
       artCache: frame.art,
       inspectedKey: inspected(frame.inspect)?.key ?? null,
@@ -585,7 +621,7 @@ export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
     });
     return glide.moving || eased.moving;
   },
-  hit(frame, point) {
+  hit(frame: BarsFrame, point) {
     if (frame.model.pickList) {
       const picked = hitPickList(frame.model.pickList, frame.layout, { x: point[0], y: point[1] });
       if (picked) return picked;
@@ -596,7 +632,7 @@ export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
     const hovered = inspected(frame.inspect)?.key;
     if (hovered) shown.add(hovered);
     if (frame.binding.focusedKey) shown.add(frame.binding.focusedKey);
-    const res = hitFamilyBars(frame.layout, frame.model, { x: point[0], y: point[1] }, frame.binding.scrollTop, glide.moving ? glide.offsets : undefined, frame.now, glide.duration, shown);
+    const res = hitFamilyBars(frame.layout, frame.model, { x: point[0], y: point[1] }, frame.binding.scrollTop, glide.moving ? glide.offsets : undefined, frame.now, glide.duration, shown, frame.playbackRows);
     if (res.kind === 'none' || !res.rowKey) return null;
     if (res.kind === 'add-region') return regionHitKey('add', res.rowKey);
     if (res.kind === 'remove-region') return regionHitKey('remove', res.rowKey);
@@ -653,5 +689,5 @@ export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
     return deriveBarsMirror(frame.model, { first: shown.first, count: Math.max(0, shown.last - shown.first) }, frame.binding.focusedKey);
   },
   audit: frame => [...(frame.model.pickList && frame.layout.pickWidth > 0 ? pickAudit(frame.model.pickList) : []), ...deriveBarsAudit(frame.model, { window: barsAuditWindow(frame.layout, frame.binding.scrollTop) })],
-  visibleArt: frame => collectVisibleBarsIcons(frame.model, frame.layout, frame.binding.scrollTop),
+  visibleArt: (frame: BarsFrame) => collectVisibleBarsIcons(frame.model, frame.layout, frame.binding.scrollTop, frame.playbackRows),
 };

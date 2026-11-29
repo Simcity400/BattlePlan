@@ -9,12 +9,15 @@ import { PayloadSender } from '../dashboard/follow/payloads.ts';
 import type { WarContributionsReply, WarMeasureSide, WarsReply } from '../generated/dashboard.ts';
 import { MEASURE_VIEW, warContributionMeasureProjection, type MeasureOptions } from '../widgets/war-contribution/measureProjection.ts';
 import { airLossCausesProjection } from '../widgets/air-kills-losses/airKillsLossesProjection.ts';
+import { airStatisticsProjection } from '../widgets/air-statistics/airStatisticsProjection.ts';
+import { casualtiesButterflyProjection, casualtiesRaceProjection } from '../widgets/casualties/casualtiesProjection.ts';
+import { factionPooledManpowerProjection, factionPooledResourcesProjection } from '../widgets/faction-pooled-strength/factionPooledStrengthProjection.ts';
 import type { MilitaryAirAtOptions } from '../widgets/bombing-damage/militaryAirAt.ts';
 import { resourceBalanceProjection } from '../widgets/resource-balance/resourceBalanceProjection.ts';
-import type { MilitaryAirAtReply, ResourceBalanceReply } from '../generated/dashboard.ts';
+import type { AirStatisticsReply, FactionPoolsReply, MilitaryAirAtReply, ResourceBalanceReply, SeriesRankReply } from '../generated/dashboard.ts';
 import { colour, readableColour } from '../charts/palette.ts';
 import { countryKey } from '../dashboard/countryKey.ts';
-import type { FamilyTheme } from './contract.ts';
+import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { type MotionClock } from './motion.ts';
 import { createBoundedReadView, createBoundedSlice } from './boundedView.ts';
@@ -22,6 +25,8 @@ import { normalizeView } from './manifest.ts';
 import { registerFamilyProjection } from './registry.ts';
 import { barsLane, type FamilyBarsBinding } from './bars/laneView.ts';
 import type { BarsModel } from './bars/model.ts';
+import { drawFamilyBars } from './bars/painter.ts';
+import type { PaintedBarsRow } from './bars/playbackRows.ts';
 import { RecordedPath2D } from './time-chart/path2d.fixture.ts';
 import type { TimeChartBinding } from './time-chart/declaration.ts';
 import { timeChartLane } from './time-chart/laneView.ts';
@@ -1340,7 +1345,115 @@ describe('Meter playback', () => {
   });
 });
 
+function barsPlaybackFixture(model: BarsModel, scrollTop = 0) {
+  const surface = { width: 480, height: 240, dpr: 1 };
+  const recorded = makeRecordingCanvas();
+  const ctx = recorded.canvas.getContext('2d')!;
+  const binding: FamilyBarsBinding = { ...surface, family: 'bars', kind: 'fixture', options: {}, sources: {}, scrollTop, theme: TEST_THEME };
+  const layoutOf = (model: BarsModel) => barsLane.layout(model, binding, surface, TEST_THEME, ctx, model.hour, { previous: null, now: 0, speed: 0 });
+  const frame = {
+    model, binding, surface, theme: TEST_THEME, layout: layoutOf(model), hour: model.hour, exactPlayback: true,
+  } as Parameters<typeof barsLane.paint>[1];
+  return {
+    frame, ctx, layoutOf, operations: () => (recorded.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps,
+    at(next: BarsModel, fraction: number, form: BarsPlaybackForm = true, layout = layoutOf(next)) {
+      return barsLane.playback!.frame(frame, next, fraction, () => layout, form) as
+        | (typeof frame & { playbackRows?: readonly PaintedBarsRow[] })
+        | false | null;
+    },
+  };
+}
+
 describe('Ordered bar playback', () => {
+  it('moves the Air statistics region bars while the dated country holder and channel agree', () => {
+    const panel: AirStatisticsReply = {
+      readHour: 100, channels: [{ id: '3', ours: 'Ours', enemy: 'Enemy', divisor: 1 }],
+      regions: [{ region: '1', name: 'First', missing: null }, { region: '2', name: 'Second', missing: null }],
+      missing: null, theatres: null, theatresMissing: null, warnings: [],
+    };
+    const sample = (hour: number, amount: number, replace = false) => airStatisticsProjection.project(createBoundedReadView({
+      hour, panels: new Map([['main', { ...panel, readHour: hour, regions: amount > 100 ? panel.regions.slice().reverse() : panel.regions }]]),
+      identity: flowIdentity({ replace }),
+      live: new Map([['main', valuesOf(new Map([
+        [liveKey('1', 'ours'), amount], [liveKey('1', 'enemy'), 100],
+        [liveKey('2', 'ours'), 100], [liveKey('2', 'enemy'), 100],
+      ]), 'Not recorded')]]),
+    }), { country: countryKey(2), channel: '3', ratio: true });
+    const first = sample(100, 40);
+    const scene = barsPlaybackFixture(first);
+    const moving = scene.at(sample(101, 80), .5, 'two-sided');
+    assert.ok(moving);
+    assert.equal(moving.model, first);
+    assert.equal(scene.at(sample(101, 80, true), .5, 'two-sided'), null);
+    const noRatio = sample(100, 0);
+    const ratioAppears = barsPlaybackFixture(noRatio).at(sample(101, 150), .5, 'two-sided');
+    assert.ok(ratioAppears && ratioAppears.playbackRows);
+    const row = ratioAppears.model.rows[0]!;
+    assert.equal(row.kind === 'data' && row.readout, undefined);
+  });
+
+  it('moves both Casualties charts across a proven rank change and holds for a changed or partial reading', () => {
+    for (const [view, projection, form] of [
+      ['race', casualtiesRaceProjection, true], ['butterfly', casualtiesButterflyProjection, 'two-sided'],
+    ] as const) {
+      const sample = (hour: number, france: number, countryId = 3, partial = 0, segmentFirstHour = 100) => {
+        const measures = ['taken', 'dealt', 'unknown', 'partial'];
+        const panel: SeriesRankReply = {
+          branchId: '1', hour, from: hour, until: hour, refused: null,
+          measures: measures.map(name => ({ name, decimals: 0 })),
+          rows: (france > 60 ? [2, 1] : [1, 2]).map(slot => ({
+            country: slot, slot,
+            readings: [slot === 2 ? france : 60, 30, 0, partial].map(value => ({
+              country: slot, hour, drop: null, missing: null,
+              run: { valueRaw: String(value), firstHour: hour, lastHour: hour, slot, countryId: slot === 2 ? countryId : 2,
+                startsSegment: false, segmentFirstHour, firstExact: true, lastExact: true },
+            })),
+          })),
+        };
+        return projection.project(createBoundedReadView({
+          hour, panels: new Map([['rank', panel]]),
+          identity: flowIdentity(),
+        }), { view, includeUnknown: true, group: false });
+      };
+      const first = sample(100, 30);
+      const scene = barsPlaybackFixture(first);
+      const moving = scene.at(sample(101, 80), .5, form);
+      assert.ok(moving && moving.playbackRows, view);
+      assert.equal(moving.model, first);
+      assert.equal(scene.at(sample(101, 80, 4), .5, form), null, view);
+      assert.equal(scene.at(sample(101, 80, 3, 1), .5, form), null, view);
+      assert.equal(scene.at(sample(101, 80, 3, 0, 101), .5, form), null, view);
+    }
+  });
+
+  it('moves pooled Resources and Manpower only within the same faction and recorded row identities', () => {
+    for (const [pool, projection] of [
+      ['resources', factionPooledResourcesProjection], ['manpower', factionPooledManpowerProjection],
+    ] as const) {
+      const sample = (hour: number, amount: number, changedRow = false, faction = '7') => {
+        const panel: FactionPoolsReply = {
+          pool, status: 'ok', reason: null, faction, decimals: 0, warnings: [], research: null, doctrines: [],
+          resources: ['Oil', 'Steel'].map((name, ordinal) => ({ ordinal, token: changedRow ? null : name.toLowerCase(), name,
+            icon: null, iconReason: 'Icon not available', nameReason: null, missing: null, amount: String(ordinal ? 100 : amount) })),
+          manpower: ['GER', 'FRA'].map((tag, ordinal) => ({ ordinal, slot: ordinal + 1, tag, countryReason: null,
+            amount: String(ordinal ? amount : 100), missing: null })),
+          manpowerTotal: String(amount + 100),
+        };
+        return projection.project(createBoundedReadView({
+          hour, panels: new Map([['main', panel]]),
+          identity: flowIdentity({ replace: changedRow }),
+        }), { pool, surface: TEST_THEME.surface });
+      };
+      const first = sample(100, 40);
+      const scene = barsPlaybackFixture(first);
+      const moving = scene.at(sample(101, 80), .5, 'ordered-readout');
+      assert.ok(moving, pool);
+      assert.equal(moving.model, first);
+      assert.equal(scene.at(sample(101, 80, true), .5, 'ordered-readout'), null, pool);
+      assert.equal(scene.at(sample(101, 80, false, '8'), .5, 'ordered-readout'), null, pool);
+    }
+  });
+
   it('moves recorded air loss cause bounds while holding unproved or changed stacks', async t => {
     const options: MilitaryAirAtOptions = {
       surface: TEST_THEME.surface, family: 'airLosses', scale: 1, digits: 0, shownDecimals: 0,
@@ -1411,20 +1524,33 @@ describe('Ordered bar playback', () => {
       await f.request(100);
       assert.deepEqual(bounds(f), start);
     }));
-    await t.test('starts moving only in the hour before the next distinct reading', () => withLane(async f => {
+    await t.test('moves aircraft loss extents throughout a proven multi-hour stretch', () => withLane(async f => {
       const next = panel(103, 80, 40);
       await begin(f, next, 103, { ...first, validUntil: 102 });
-      const cold = bounds(f);
+      let previous = bounds(f)[0]![1];
       for (const position of [101, 101.5, 102]) {
         f.clock(position, 1, 1, true);
         f.tick(0);
-        assert.deepEqual(bounds(f), cold, `at hour ${position}`);
+        const width = bounds(f)[0]![1];
+        assert.ok(width > previous, `at hour ${position}`);
+        assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '100 lost'));
+        assert.equal(f.served.at(-1)?.changed, 1);
+        previous = width;
       }
-      f.clock(102.5, 1, 1, true);
-      f.tick(0);
-      assert.notDeepEqual(bounds(f), cold);
-      assert.equal(f.served.at(-1)?.changed, 1);
     }));
+    await t.test('holds aircraft losses ranks when a country changes the order of its causes', () => {
+      const read = (hour: number, ranks: MilitaryAirAtReply['rows']) => airLossCausesProjection.project(createBoundedReadView({
+        hour, panels: new Map([['main', { ...panel(hour, 0, 0), rows: ranks }]]), identity: flowIdentity(),
+      }), options);
+      const germany = first.rows[0]!;
+      const france = { ...germany, tag: 'FRA', identity: '2:3' };
+      const opening = read(100, [germany, france]);
+      const scene = barsPlaybackFixture(opening);
+      const sorted = scene.at(read(101, [{ ...france, taken: '120' }, germany]), .5, 'stacked');
+      assert.ok(sorted && sorted.playbackRows);
+      const reordered = scene.at(read(101, [{ ...france, taken: '120', causes: france.causes.slice().reverse() }, germany]), .5, 'stacked');
+      assert.equal(reordered, false);
+    });
     for (const [direction, start, end] of [['shrinking', 62, 57], ['growing', 57, 62]] as const) {
       await t.test(`holds a ${direction} segment when its recorded text does not fit the paint font at the narrower end`, () => withLane(async f => {
         const longLabel = (reply: MilitaryAirAtReply): MilitaryAirAtReply => ({ ...reply, rows: [{
@@ -1473,7 +1599,7 @@ describe('Ordered bar playback', () => {
     });
     const first = panel(-20, 40);
     const last = panel(40, 80);
-    const begin = async (f: ReturnType<typeof fixture>, next: ResourceBalanceReply | undefined, holder?: { replace?: boolean; unresolved?: boolean }) => {
+    const begin = async (f: ReturnType<typeof fixture>, next: ResourceBalanceReply | undefined, holder?: { replace?: boolean; unresolved?: boolean }, nextHour = 101) => {
       const payloads = new PayloadSender(message => f.lane.payloads(message));
       const { wire } = payloads.acquire({
         family: 'bars', kind: resourceBalanceProjection.kind, view: 'bars', options, sources: { main: 1 },
@@ -1482,7 +1608,8 @@ describe('Ordered bar playback', () => {
       } satisfies FamilyBarsBinding<typeof options>);
       f.lane.bind(1, { generation: 1, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin: null }, wire);
       f.lane.receive('panels', datedPanel(1, 100, first));
-      if (next) f.lane.receive('panels', datedPanel(1, 101, next));
+      if (nextHour > 101) f.lane.receive('panels', datedPanel(1, nextHour - 1));
+      if (next) f.lane.receive('panels', datedPanel(1, nextHour, next));
       await f.request(100);
     };
     const tokens = resolveKitTokens(TEST_THEME);
@@ -1490,6 +1617,18 @@ describe('Ordered bar playback', () => {
     const extent = (f: ReturnType<typeof fixture>) => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 12
       && (op.fillStyle === tokens.shortFill || op.fillStyle === oilColor)).at(-1);
     const zero = (f: ReturnType<typeof fixture>) => f.operations().find(op => op.op === 'moveTo' && op.strokeStyle === tokens.zeroLine)?.args[0];
+    await t.test('moves Resource balance widths and rank throughout a proven multi-hour stretch', () => withLane(async f => {
+      await begin(f, last, undefined, 104);
+      const cold = extent(f)!;
+      f.clock(101, 1, 1, true);
+      f.canvas.clearOps();
+      f.tick(0);
+      const moving = extent(f)!;
+      assert.equal(f.served.at(-1)?.changed, 1);
+      assert.equal(Number(moving.args[2]), Number(cold.args[2]) / 2);
+      assert.ok(Number(moving.args[1]) > Number(cold.args[1]));
+      assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '\u221220'));
+    }));
     await t.test('blends cold extents on either side of a stationary zero line and keeps the rest of the reading', () => withLane(async f => {
       await begin(f, last);
       const before = extent(f);
@@ -1500,7 +1639,7 @@ describe('Ordered bar playback', () => {
       const after = extent(f);
       assert.ok(after);
       assert.equal(zero(f), x);
-      assert.notEqual(before.args[1], after.args[1], 'sort changes at the hour');
+      assert.notEqual(before.args[1], after.args[1], 'the endpoints have different orders');
       f.canvas.clearOps();
       f.clock(100.25, 1, 1, true);
       await f.request(100, 1, 1, false, false, 100, [], 'row:1');
@@ -1513,7 +1652,7 @@ describe('Ordered bar playback', () => {
         if (sign === 0) assert.equal(op, undefined);
         else {
           assert.ok(op);
-          assert.equal(op.args[1], before.args[1]);
+          assert.equal(op.args[1], Number(before.args[1]) + (Number(after.args[1]) - Number(before.args[1])) * fraction);
           assert.equal(op.fillStyle, sign < 0 ? tokens.shortFill : oilColor);
           assert.ok(Math.abs(Number(op.args[2]) - Number(before.args[2]) / 2) < .01);
           assert.equal(sign < 0 ? Number(op.args[0]) + Number(op.args[2]) : op.args[0], after.args[0]);
@@ -2227,18 +2366,23 @@ describe('Ordered bar playback', () => {
     assert.ok(!f.served.some(frame => frame.motionDiagnostics && frame.changed));
   }));
 
-  it('interpolates each matched key under an unchanged section until the ranks swap at the boundary', async () => withLane(async f => {
+  it('slides swapping rows under an unchanged section and keeps their recorded labels and figures', async () => withLane(async f => {
     f.record(100, { value: 100, france: 50, sectionAt: 0 });
     f.record(101, { value: 80, france: 120, sectionAt: 0 });
     f.clock(100, 1, 1, true);
     await f.request(100, 1);
     const unit = f.barWidth() / 50;
+    const rowY = () => f.operations().filter(op => op.op === 'fillText' && ['Germany', 'France'].includes(String(op.args[0])))
+      .map(op => Number(op.args[2]));
+    const [top, bottom] = rowY();
+    assert.ok(top! < bottom!);
     await f.request(100, 1, 1, true);
     const bars = () => f.operations().filter(op => (op.op === 'fillRect' || op.op === 'roundRect') && op.fillStyle === BLUE)
       .map(op => Number(op.args[2]) / unit);
-    for (const [position, widths, values] of [
-      [100.75, [85, 102.5], ['100', '50']],
-      [101, [120, 80], ['120', '80']],
+    for (const [position, widths, values, rowPositions] of [
+      [100.5, [90, 85], ['100', '50'], [.5, .5]],
+      [100.75, [85, 102.5], ['100', '50'], [.75, .25]],
+      [101, [120, 80], ['120', '80'], [0, 1]],
     ] as const) {
       f.canvas.clearOps();
       f.clock(position, 1, 1, true);
@@ -2249,9 +2393,121 @@ describe('Ordered bar playback', () => {
       const rowValues = labels.filter(op => op.font === `500 ${TEST_THEME.fontSize.body}px ${TEST_THEME.font}`).map(op => op.args[0]);
       assert.deepEqual(rowValues, values);
       assert.deepEqual(labels.map(op => op.args[0]).filter(label => label === 'Germany' || label === 'France'), position < 101 ? ['Germany', 'France'] : ['France', 'Germany']);
+      assert.deepEqual(rowY(), rowPositions.map(fraction => Math.round(top! + (bottom! - top!) * fraction)));
       if (position < 101) assert.deepEqual(f.served.at(-1)?.motionDiagnostics?.rowChanges, { reorder: 1 });
     }
   }));
+
+  it('hits the sliding row over a different recorded slot before the next reading installs', async () => withLane(async f => {
+    f.record(100, { value: 100, france: 50 });
+    f.record(101, { value: 80, france: 120 });
+    f.clock(100, 1);
+    await f.request(100, 1);
+    const entry = f.presented.at(-1)!.entries[0]!;
+    await f.request(100, 1, 1, true);
+    f.tick(0);
+    const point = topRowPoint(entry.fields.nav);
+    f.lane.pointer(1, 0, point, entry.id);
+    f.clock(100.9, 1);
+    f.tick(0);
+    f.lane.pointer(1, 0, point, entry.id);
+    assert.deepEqual(f.hits, ['row:GER', 'row:FRA']);
+    await f.request(100, 1, 1, true, false, 100, [], 'row:FRA');
+    assert.match(JSON.stringify(f.presented.at(-1)?.entries[0]?.fields.tooltip), /"50"/);
+  }));
+
+  it('slides ranked bars across the full proven day between recorded orders', async () => withLane(async f => {
+    f.record(100, { value: 100, france: 50 });
+    f.record(123);
+    f.record(124, { value: 80, france: 120 });
+    f.clock(100, 1);
+    await f.request(100, 1);
+    const rowY = () => f.operations().flatMap(op => op.op === 'fillText' && ['Germany', 'France'].includes(String(op.args[0])) ? [Number(op.args[2])] : []);
+    const [top, bottom] = rowY();
+    for (const [position, fraction] of [[106, .25], [112, .5], [118, .75]] as const) {
+      f.canvas.clearOps();
+      f.clock(position, 1, 1, true);
+      f.tick(0);
+      assert.deepEqual(rowY(), [
+        Math.round(top! + (bottom! - top!) * fraction),
+        Math.round(bottom! + (top! - bottom!) * fraction),
+      ]);
+      assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '100'));
+    }
+  }));
+
+  it('rotates three rows by recorded key and cuts on simultaneous entry and exit', () => {
+    const model = (keys: string[], hour: number): BarsModel => ({
+      form: 'ordered', hour, scaleMax: 100, showAxis: false,
+      rows: keys.map(key => ({ kind: 'data', key, label: knownValue(key), value: { value: knownValue(50) }, numeric: 50 })),
+    });
+    const first = model(['A', 'B', 'C'], 100);
+    const scene = barsPlaybackFixture(first);
+    const to = model(['C', 'A', 'B'], 101);
+    const slide = scene.at(to, .5);
+    assert.ok(slide);
+    const distance = scene.frame.layout.dataRowHeight;
+    assert.deepEqual(slide.playbackRows?.map(row => [first.rows[row.index]!.key, row.top]), [
+      ['A', distance * .5], ['B', distance * 1.5], ['C', distance],
+    ]);
+    assert.equal(scene.at(model(['C', 'A', 'D'], 101), .5), null, 'entry and exit cut the entire reordered picture');
+    assert.equal(scene.at({ ...to, rowHeight: distance + 10 }, .5), null, 'changed row metrics cut the slide');
+  });
+
+  it('samples only the visible rows when a 1,500-row reversal crosses the viewport', () => {
+    const rows: BarsModel['rows'] = Array.from({ length: 1500 }, (_, index) => ({
+      kind: 'data', key: String(index), value: { value: knownValue(index) }, numeric: index,
+    }));
+    let rowReads = 0;
+    const countReads = (rows: BarsModel['rows']): BarsModel['rows'] => new Proxy(rows, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) rowReads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const first: BarsModel = { form: 'ordered', hour: 100, rowHeight: 30, scaleMax: 1500, rows: countReads(rows) };
+    const next = { ...first, hour: 101, rows: countReads(rows.slice().reverse()) };
+    const scene = barsPlaybackFixture(first, 6750);
+    const last = scene.layoutOf(next);
+    scene.at(next, .1, true, last);
+    rowReads = 0;
+    for (const fraction of [.2, .25, .7, .8]) {
+      const slide = scene.at(next, fraction, true, last);
+      assert.ok(slide && slide.playbackRows);
+      const expected = rows.flatMap((_row, index) => {
+        const from = scene.frame.layout.rowTops[index]!;
+        const top = from + fraction * (last.rowTops[rows.length - 1 - index]! - from);
+        const scroll = scene.frame.binding.scrollTop;
+        return top < scroll + scene.frame.layout.bodyHeight && top + scene.frame.layout.rowHeights[index]! > scroll ? [{ index, top }] : [];
+      });
+      assert.deepEqual(slide.playbackRows, expected);
+      const stats = drawFamilyBars(scene.ctx, {
+        model: slide.model, layout: slide.layout, theme: slide.theme, scrollTop: slide.binding.scrollTop,
+        now: 0, glideDuration: 0, playbackRows: slide.playbackRows,
+      });
+      assert.equal(stats.paintedRows, expected.length);
+    }
+    assert.ok(rowReads < 200, `${rowReads} row reads across four paints`);
+  });
+
+  it('fits distinct recorded names when both rows slide in from outside the cold viewport', () => {
+    const keys = Array.from({ length: 32 }, (_, index) => String(index));
+    keys[28] = 'Battalion of the western mountains';
+    keys[29] = 'Battalion of the eastern mountains';
+    const first: BarsModel = {
+      form: 'ordered', hour: 100, rowHeight: 23,
+      rows: keys.map(key => ({ kind: 'data', key, label: knownValue(key), numeric: 1, value: { value: knownValue(1) } })),
+    };
+    const scene = barsPlaybackFixture(first);
+    const stats = drawFamilyBars(scene.ctx, {
+      model: first, layout: { ...scene.frame.layout, nameWidth: 88 }, theme: TEST_THEME, scrollTop: 0,
+      now: 0, glideDuration: 0, playbackRows: [{ index: 28, top: 0 }, { index: 29, top: 23 }],
+    });
+    assert.deepEqual(stats.truncatedKeys, [keys[28], keys[29]]);
+    const text = scene.operations().filter(op => op.op === 'fillText' && op.font === `400 ${TEST_THEME.fontSize.body}px ${TEST_THEME.font}`);
+    assert.equal(text.length, 2);
+    assert.notEqual(text[0]!.args[0], text[1]!.args[0]);
+  });
 
   it('cuts when rows cross a section boundary or a key is replaced by a duplicate', async () => {
     for (const [first, second, rowChanges] of [
