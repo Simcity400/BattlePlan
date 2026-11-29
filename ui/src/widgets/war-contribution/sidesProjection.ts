@@ -81,6 +81,7 @@ interface Who {
   readonly cell: TableCell;
   readonly title: TablePaneTitle;
   readonly name: string;
+  readonly holder: string | undefined;
 }
 
 function who(readView: BoundedReadView, tag: string, hour: number): Who {
@@ -95,17 +96,29 @@ function who(readView: BoundedReadView, tag: string, hour: number): Who {
     cell: { value: name, iconSlot: true, country: tag, art: flagArt, ...(artKey ? { artKey } : {}), ...(colour ? { countryColor: colour } : {}) },
     title: { name, country: tag, ...(flag ? { flag } : {}), ...(flagPending ? { flagPending: true } : {}) },
     name: shownName,
+    holder: identity.countryHolderKey,
   };
 }
 
-function paneOf(readView: BoundedReadView, group: ContributionGroup, side: WarSide, lead: string, hour: number): TablePane {
+function paneOf(readView: BoundedReadView, group: ContributionGroup, side: WarSide, lead: string, hour: number) {
   const { measures, partial } = group;
   const participation = measures.find(measure => measure.key === 'participation') ?? measures[0];
   const order = participation && participation[side].total !== null ? participation[side].members.map(member => member.tag) : sideCountries(group, side);
   const missing = group.reason ?? NOT_A_MEMBER;
   const byMeasure = new Map(measures.map(measure => [measure.key, new Map(measure[side].members.map(member => [member.tag, member]))]));
+  const holders = new Map<string, string | undefined>();
+  const complete = new Set(measures.filter(measure => {
+    const reading = measure[side];
+    const members = byMeasure.get(measure.key)!;
+    return !partial && reading.total !== null && !reading.partial && members.size === order.length
+      && order.every(tag => {
+        const member = members.get(tag);
+        return member?.shareOfSide != null && !member.partial;
+      });
+  }).map(measure => measure.key));
   const rows: TableRow[] = order.map(tag => {
     const country = who(readView, tag, hour);
+    holders.set(tag, country.holder);
     const colour = country.cell.countryColor;
     return {
       key: `${side}:${tag}`,
@@ -113,7 +126,10 @@ function paneOf(readView: BoundedReadView, group: ContributionGroup, side: WarSi
       group: { key: 'side', label: 'Share of the side' },
       cells: {
         country: country.cell,
-        ...Object.fromEntries(measures.map(measure => [measure.key, memberCell(byMeasure.get(measure.key)!.get(tag), colour, missing, partial)])),
+        ...Object.fromEntries(measures.map(measure => [measure.key, {
+          ...memberCell(byMeasure.get(measure.key)!.get(tag), colour, missing, partial),
+          barScaleUnproven: !complete.has(measure.key),
+        }])),
       },
       tooltipTitle: country.name,
       tooltipExtra: (): TooltipExtraRow[] => MEASURES.flatMap(measure => {
@@ -127,9 +143,10 @@ function paneOf(readView: BoundedReadView, group: ContributionGroup, side: WarSi
     };
   });
   const totalLabel = partial ? 'Share within the recorded group' : 'Share of the war';
-  return {
+  const title = who(readView, lead, hour);
+  const pane: TablePane = {
     key: side,
-    title: who(readView, lead, hour).title,
+    title: title.title,
     rows,
     totalRow: {
       key: `total:${side}`,
@@ -140,11 +157,14 @@ function paneOf(readView: BoundedReadView, group: ContributionGroup, side: WarSi
       },
     },
   };
+  return { pane, identities: [title.holder, Object.fromEntries(holders)],
+    proven: title.holder !== undefined && [...holders.values()].every(holder => holder !== undefined) };
 }
 
 export const warContributionSidesProjection: TableProjection<SidesOptions> = registerFamilyProjection({
   kind: 'war-contribution',
   family: 'table',
+  playback: () => true,
   nextChange(readView, options) {
     return warContributionNextChange(readView.hour, options);
   },
@@ -153,14 +173,22 @@ export const warContributionSidesProjection: TableProjection<SidesOptions> = reg
     const chosen = chosenGroup(readView, options);
     if (chosen.kind === 'loading') return { hour, columns: columnsOf(null), rows: [] };
     if (chosen.kind === 'blank') return { hour, columns: columnsOf(null), rows: [], empty: chosen.empty, emptyKind: chosen.emptyKind };
-    const { group, reply, asOf, sides: [left, right] } = chosen;
+    const { group, reply, asOf, sides, war } = chosen;
     const heldFromEarlier = asOf !== hour;
+    const panes = sides.map(side => paneOf(readView, group, side, leadOf(group, side), asOf));
     return {
       hour,
       ...(heldFromEarlier ? { tooltipHour: asOf, titleSummary: `As of ${formatDateOnly(asOf)}` } : {}),
       columns: columnsOf(group.measures),
       rows: [],
-      panes: [paneOf(readView, group, left, leadOf(group, left), asOf), paneOf(readView, group, right, leadOf(group, right), asOf)],
+      panes: panes.map(({ pane }) => pane),
+      ...(!heldFromEarlier && panes.every(pane => pane.proven) ? {
+        fillPlayback: {
+          structure: { fields: [reply.branchId, war.id, sides, panes.map(pane => pane.identities)] },
+          columns: [], shapeColumns: group.measures.map(measure => measure.key),
+          until: warContributionNextChange(hour, options),
+        },
+      } : {}),
       ...(reply.warnings.length ? { warnings: reply.warnings } : {}),
     };
   },

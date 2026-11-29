@@ -752,6 +752,11 @@ export function splitBarWidths(x: number, width: number, fractions: readonly num
   });
 }
 
+export function gappedSplitBarWidths(width: number, segments: readonly SplitBarSegment[], gap: number): readonly number[] {
+  const span = Math.max(0, width - gap * (segments.filter(segment => segment.fraction > 0).length - 1));
+  return segments.map(segment => span * segment.fraction);
+}
+
 export function drawSplitBar(
   ctx: Canvas2D,
   x: number,
@@ -760,27 +765,27 @@ export function drawSplitBar(
   height: number,
   segments: readonly SplitBarSegment[],
   theme: FamilyTheme,
-  options?: { readonly gap?: number; readonly widths?: readonly number[] },
+  options?: { readonly gap?: number; readonly widths?: readonly number[]; readonly paintGap?: number },
 ): void {
   if (width <= 0 || height <= 0) return;
   const active = segments.filter(s => s.fraction > 0);
   if (!active.length) return;
   const gap = options?.gap ?? 0;
   if (gap > 0) {
-    const span = Math.max(0, width - gap * (active.length - 1));
+    const split = options?.widths ?? gappedSplitBarWidths(width, active, gap);
     ctx.save();
     ctx.beginPath();
     ctx.roundRect(x, y, width, height, Math.min(2, height / 2));
     ctx.clip();
     let at = x;
-    for (const segment of active) {
-      const segW = span * segment.fraction;
+    for (const [i, segment] of active.entries()) {
+      const segW = split[i]!;
       if (segment.hatched) drawHatchRect(ctx, at, y, segW, height, 0, theme);
       else {
         ctx.fillStyle = segment.fill;
         ctx.fillRect(at, y, segW, height);
       }
-      at += segW + gap;
+      at += segW + (options?.paintGap ?? gap);
     }
     ctx.restore();
     return;
@@ -1885,6 +1890,22 @@ export function winRateColor(rate: number, theme: FamilyTheme): string {
   return mix(tokens.textSecondary, tokens.goodInk, (rate - 0.5) / 0.15);
 }
 
+const WIN_RATE_BAR_WIDTH = 40;
+const WIN_RATE_PCT_SLOT = 38;
+const WIN_RATE_GAP = 9;
+
+export function winRateBarWidths(won: number, lost: number): readonly [number, number, number] {
+  const gap = won > 0 && lost > 0 ? 1 : 0;
+  const span = WIN_RATE_BAR_WIDTH - gap;
+  const winWidth = won > 0 ? Math.max(2, Math.round(span * Math.max(0, Math.min(1, won / (won + lost))))) : 0;
+  const lossWidth = lost > 0 ? Math.max(2, span - winWidth) : 0;
+  return [winWidth, lossWidth, gap];
+}
+
+export function winRateBarFits(width: number): boolean {
+  return width >= WIN_RATE_BAR_WIDTH + WIN_RATE_PCT_SLOT + WIN_RATE_GAP;
+}
+
 export function drawWinRateCell(
   ctx: Canvas2D,
   left: number,
@@ -1893,6 +1914,7 @@ export function drawWinRateCell(
   won: number | null,
   lost: number | null,
   theme: FamilyTheme,
+  widths?: readonly [number, number, number],
 ): { readonly pct: number | null } {
   const total = won !== null && lost !== null ? won + lost : 0;
   ctx.save();
@@ -1912,18 +1934,12 @@ export function drawWinRateCell(
   ctx.fillStyle = winRateColor(rate, theme);
   ctx.textAlign = 'right';
   ctx.fillText(`${pct}%`, right, middleY);
-  const barW = 40;
   const barH = 4;
-  const pctSlot = 38;
-  const gap = 9;
-  const barX = right - pctSlot - gap - barW;
+  const barX = right - WIN_RATE_PCT_SLOT - WIN_RATE_GAP - WIN_RATE_BAR_WIDTH;
   if (barX >= left) {
     const barY = Math.round(middleY - barH / 2);
-    const hasBoth = won! > 0 && lost! > 0;
-    const splitGap = hasBoth ? 1 : 0;
-    const usable = barW - splitGap;
-    const wonW = won! > 0 ? Math.max(2, Math.round(usable * rate)) : 0;
-    const lostW = lost! > 0 ? Math.max(2, usable - wonW) : 0;
+    const [wonW, lostW, splitGap] = widths ?? winRateBarWidths(won!, lost!);
+    const hasBoth = wonW > 0 && lostW > 0;
     if (wonW > 0) {
       ctx.fillStyle = tokens.goodFill;
       ctx.beginPath();
@@ -2191,6 +2207,12 @@ export function drawActionButton(
 
 export const NET_BAR_HEIGHT = 12;
 
+export function netBarWidth(width: number, share: number | null): number {
+  if (share === null || share === 0) return 0;
+  const half = Math.max(0, width / 2 - 2);
+  return Math.sign(share) * Math.max(BEHIND_BAR_MIN_WIDTH, Math.round(half * Math.min(1, Math.abs(share))));
+}
+
 export function drawNetBar(
   ctx: Canvas2D,
   x: number,
@@ -2199,6 +2221,7 @@ export function drawNetBar(
   rowHeight: number,
   share: number | null,
   theme: FamilyTheme,
+  signedWidth = netBarWidth(width, share),
 ): void {
   const tokens = resolveKitTokens(theme);
   const middleY = rowY + rowHeight / 2;
@@ -2211,12 +2234,9 @@ export function drawNetBar(
   ctx.lineTo(centerX, rowY + rowHeight);
   ctx.stroke();
   ctx.restore();
-  if (share === null || share === 0) return;
-  const half = Math.max(0, width / 2 - 2);
-  const barW = Math.max(BEHIND_BAR_MIN_WIDTH, Math.round(half * Math.min(1, Math.abs(share))));
   const barY = Math.round(middleY - NET_BAR_HEIGHT / 2);
-  if (share < 0) drawBar(ctx, centerX - barW, barY, barW, NET_BAR_HEIGHT, tokens.shortFill, 'left', 1);
-  else drawBar(ctx, centerX, barY, barW, NET_BAR_HEIGHT, tokens.netBar, 'right', 1);
+  if (signedWidth < 0) drawBar(ctx, centerX + signedWidth, barY, -signedWidth, NET_BAR_HEIGHT, tokens.shortFill, 'left', 1);
+  else if (signedWidth > 0) drawBar(ctx, centerX, barY, signedWidth, NET_BAR_HEIGHT, tokens.netBar, 'right', 1);
 }
 
 export interface ClockSummaryData {

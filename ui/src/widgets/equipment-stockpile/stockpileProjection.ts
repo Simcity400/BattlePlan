@@ -16,6 +16,7 @@ import { STOCKPILE_BASE, stockpileColumns, type StockpileLayout } from './stockp
 
 export interface StockpileProjectionOptions {
   readonly layout: StockpileLayout;
+  readonly country?: string;
 }
 
 const STORED: ValueFormat = { decimals: 5, maxDecimals: 0 };
@@ -138,7 +139,7 @@ function typeRow(readView: BoundedReadView, row: StockTypeRow, art: ReadonlyMap<
     name,
     cells: {
       picture: artKindCell(readView, urlArtHandle(picture?.icon ?? null), 'equipment', name, picture?.reason ?? 'Equipment picture unavailable'),
-      equipment: { value: row.name ? knownValue(row.name) : notRecorded(name), subtext: storedText(row.stored) },
+      equipment: { value: row.name ? knownValue(row.name) : notRecorded(name), subtext: storedText(row.stored), subtextIsReadout: true },
       net: { value: row.share === null ? notApplicable(row.balance.missing ?? 'No need to measure against') : knownValue(row.share), stockpile: stockpileCell(row, ai) },
       sum: { value: row.balance.raw === null ? notRecorded(row.balance.missing ?? 'Balance not recorded') : knownValue(BigInt(row.balance.raw)), stockpile: stockpileCell(row, ai) },
     },
@@ -177,11 +178,15 @@ function project(readView: BoundedReadView, options: StockpileProjectionOptions)
   if (!reply) return { ...base, rows: [] };
   const art = artIndex(readView);
   const rows = reply.rows.map(row => typeRow(readView, row, art, ai));
+  const holder = options.country ? readView.who('country', options.country, hour).countryHolderKey : undefined;
   const warnings = [...reply.warnings, ...(readView.panel<StockpileArtworkReply>('art')?.warnings ?? []), ...(rows.length && reply.rowsMissing ? [reply.rowsMissing] : [])];
   return {
     ...base,
     rows,
     nextChangeAt: reply.validUntil + 1,
+    ...(holder !== undefined && ai === null && reply.rowsMissing === null ? {
+      fillPlayback: { structure: { fields: [holder] }, columns: [], shapeColumns: ['net'] },
+    } : {}),
     ...(warnings.length ? { warnings } : {}),
     ...(rows.length ? {} : reply.rowsMissing
       ? { empty: 'Not recorded', emptyDetail: reply.rowsMissing, emptyKind: 'unavailable' as const }
@@ -189,7 +194,9 @@ function project(readView: BoundedReadView, options: StockpileProjectionOptions)
   };
 }
 
-export const stockpileProjection: TableProjection<StockpileProjectionOptions> = registerFamilyProjection<TableProjection<StockpileProjectionOptions>>({ kind: 'equipment-stockpile', family: 'table', project }, 'bars');
+export const stockpileProjection: TableProjection<StockpileProjectionOptions> = registerFamilyProjection<TableProjection<StockpileProjectionOptions>>({
+  kind: 'equipment-stockpile', family: 'table', playback: () => true, project,
+}, 'bars');
 
 export function validateStockpileTypes(raw: unknown): StockpileTypesReply {
   const reply = raw as Partial<StockpileTypesReply> | null;
@@ -259,6 +266,6 @@ export const stockpileDeclaration: TableWidgetDeclaration<StockpileProjectionOpt
   projection: stockpileProjection,
   columns: ctx => stockpileColumns(ctx.options.layout === 'parts' ? 'parts' : 'sum', null),
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: STOCKPILE_BASE },
-  projectionOptions: ctx => ({ layout: ctx.options.layout === 'parts' ? 'parts' : 'sum' }),
+  projectionOptions: ctx => ({ layout: ctx.options.layout === 'parts' ? 'parts' : 'sum', country: ctx.countryTag ?? undefined }),
   keyByBranch: true,
 };

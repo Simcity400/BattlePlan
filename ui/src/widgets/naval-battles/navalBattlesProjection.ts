@@ -139,9 +139,13 @@ function countrySummary(sides: readonly Value<string>[]): Value<string> {
   return sides.some(value => value.kind === 'pending') ? pendingValue(reason) : notRecorded(reason);
 }
 
-function battleRow(view: BoundedReadView, row: NavalBattleLogRow, boundary: IdentityBoundary, options: Options): TableRow {
+function battleRow(view: BoundedReadView, row: NavalBattleLogRow, boundary: IdentityBoundary, options: Options, identities: Map<string, unknown>): TableRow {
   const name = resolveName(view, 'battle', row.key, { boundary }).value;
   const sides = row.countries.map((slots, i) => slots.map(slot => resolveIdentity(view, 'country', countryKey(slot), { atHour: row.countriesHour[i], boundary })));
+  const holders = row.countries.map((slots, i) => slots.map(slot =>
+    view.who('country', countryKey(slot), row.countriesHour[i]!).countryHolderKey));
+  const unproven = row.countriesMissing.some(reason => reason !== null) || holders.some(side => side.some(holder => holder === undefined));
+  identities.set(row.key, [row.hour, row.detailId, holders]);
   const flags = row.countries.flatMap((slots, i) => {
     const reason = row.countriesMissing[i] ?? undefined;
     return slots.length || reason ? [{ tag: slots.length ? countryKey(slots[0]!) : null, atHour: row.countriesHour[i], missingLabel: reason }] : [];
@@ -179,7 +183,8 @@ function battleRow(view: BoundedReadView, row: NavalBattleLogRow, boundary: Iden
       date: logDateCell(row.hour),
       kind: artKindCell(view, { kind: 'sprite', key: 'GFX_naval_combat_icon', frame: 0 }, 'square', 'Naval battle', 'Battle artwork unavailable'),
       country: { ...logCountryCell(view, flags, row.hour, boundary), value: countrySummary(sideValues) }, item: { value: name },
-      shipsSunk: { ...shipsSunk, tooltipRows: [] }, icLost: { ...icLost, tooltipRows: [] }, ships: { ...ships, tooltipRows: [] }, status,
+      shipsSunk: { ...shipsSunk, tooltipRows: [], barScaleUnproven: unproven },
+      icLost: { ...icLost, tooltipRows: [], barScaleUnproven: unproven }, ships: { ...ships, tooltipRows: [] }, status,
       action: logWatchCell(),
     },
   };
@@ -200,13 +205,15 @@ const sprites: Readonly<Record<string, string>> = {
 const base = { columns: NAVAL_BATTLES_COLUMNS, rowTimeBoundaries: false, rhythm: 'log' } as const;
 export const navalBattlesProjection: TableProjection<Options> = registerFamilyProjection({
   kind: 'naval-battles', family: 'table',
+  playback: options => options.following,
   project(view, options): TableModel {
     const hour = view.hour;
     const source = view.rows<NavalBattleLogRow>('main');
     const refused = view.refused('main') ?? source?.refused;
     if (!source || refused) return { ...base, rows: [], hour, ...(refused ? { refused } : {}) };
     const boundary = newIdentityBoundary();
-    const page = projectPagedSlots(source, hour, view.rowWindow, row => battleRow(view, row, boundary, options));
+    const identities = new Map<string, unknown>();
+    const page = projectPagedSlots(source, hour, view.rowWindow, row => battleRow(view, row, boundary, options, identities));
     const columns = NAVAL_BATTLES_COLUMNS.map(column => {
       const key = sprites[column.key];
       if (!key || column.headerGroup?.kind !== 'pair') return column;
@@ -215,6 +222,10 @@ export const navalBattlesProjection: TableProjection<Options> = registerFamilyPr
       return { ...column, headerGroup: { ...column.headerGroup, ...icon } };
     });
     return { ...base, columns, ...page, dateGrouped: options.byDate, hour, nextChangeAt: boundary.next,
+      ...(options.following ? {
+        fillPlayback: { structure: { fields: [options.scope, Object.fromEntries(identities)] }, columns: [],
+          shapeColumns: ['shipsSunk', 'icLost'], until: boundary.next },
+      } : {}),
       warnings: (source.rawHead as NavalBattlesTailReply | undefined)?.warnings,
       ...(page.slots.length ? {} : { empty: 'No recorded battles match these settings.' }) };
   },

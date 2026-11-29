@@ -146,6 +146,7 @@ export interface TableCell {
   readonly value: Value;
   readonly format?: ValueFormat;
   readonly subtext?: string;
+  readonly subtextIsReadout?: boolean;
   readonly artTile?: 'raised' | 'flat';
   readonly glyph?: 'helmet' | 'place' | 'loss' | 'transfer';
   readonly inlinePrefix?: string;
@@ -282,6 +283,7 @@ export interface TableFillPlayback {
   readonly structure: TableFillStructure | null;
   readonly columns: readonly string[];
   readonly behindColumns?: readonly string[];
+  readonly shapeColumns?: readonly string[];
   readonly behindStructure?: TableFillStructure | null;
   readonly until?: number;
 }
@@ -1023,10 +1025,11 @@ export function computeColumnMaxima(
   return maxima;
 }
 
-export function hasCompleteBarMaximum(rows: readonly FlatTableRow[], key: string): boolean {
+export function hasCompleteBarMaximum(rows: readonly FlatTableRow[], key: string, blankZero = false): boolean {
   const complete = (row: TableRow): boolean => {
     const cell = row.cells[key];
     if (cell?.value.kind === 'notApplicable') return true;
+    if (blankZero && cell?.blank && cell.value.kind === 'zero' && !cell.barScaleUnproven) return true;
     if (!cell || cell.blank || cell.bar !== undefined || cell.maximum !== undefined || cell.barScaleUnproven) return false;
     return (cell.value.kind === 'known' || cell.value.kind === 'zero') && Number.isFinite(valueNumber(cell.value));
   };
