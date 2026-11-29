@@ -67,6 +67,8 @@ function project(readView: BoundedReadView, options: ResourceBalanceOptions): Ba
   if (reply.rows.length === 0 && reply.poolsMissing !== null) {
     return { ...base, rows: [], empty: reply.poolsMissing, emptyKind: 'unavailable', warnings: reply.warnings };
   }
+  const holder = options.country ? readView.who('country', options.country) : null;
+  const readingKey = holder?.holder.status === 'ready' && holder.holder.value === reply.tag ? holder.countryHolderKey ?? null : null;
   const byId = new Map(reply.resources.map(info => [info.id, info] as const));
   const rows = reply.rows.flatMap(net => {
     const info = byId.get(net.resource);
@@ -74,6 +76,8 @@ function project(readView: BoundedReadView, options: ResourceBalanceOptions): Ba
   });
   return {
     ...base,
+    readingKey,
+    nextChangeAt: holder?.nextChangeAt,
     rows,
     summaryText: summary(reply.short, reply.unrecorded),
     ...(rows.length ? {} : { empty: 'This recording names no resources.', emptyKind: 'empty' as const }),

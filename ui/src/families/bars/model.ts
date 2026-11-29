@@ -221,6 +221,7 @@ export interface BarsCaptionSide {
 
 export interface BarsModel {
   readonly form: BarsForm;
+  readonly readingKey?: string | null;
   readonly pickList?: BarsPickList;
   readonly captionSides?: readonly BarsCaptionSide[];
   readonly hour: number;

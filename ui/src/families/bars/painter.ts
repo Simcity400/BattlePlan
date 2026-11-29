@@ -1,7 +1,7 @@
 import { LABEL_WEIGHT, VALUE_WEIGHT } from '../../charts/draw.ts';
 import { readableColour } from '../../charts/palette.ts';
 import { disambiguateLabels, ellipsise, labelFitsTwoLines, labelLineHeight } from '../../charts/labels.ts';
-import { textWidth, textWidthRevision, type Canvas2D } from '../../charts/textWidth.ts';
+import { measureCanvasText, textWidth, textWidthRevision, type Canvas2D } from '../../charts/textWidth.ts';
 import { exactDecimal, linearTicks } from '../../charts/valueAxis.ts';
 import {
   barCornerRadius,
@@ -91,18 +91,21 @@ export interface StackedBounds {
 type StackedLabelFit = { readonly font: string; readonly revision: number; readonly labels: readonly ShareBarLabelDecision[] | null };
 const stackedLabelFits = new WeakMap<StackedBounds, StackedLabelFit>();
 
-function movingStackedGeometry(ctx: Canvas2D, segments: readonly ShareBarSegment[], transition: NonNullable<BarsEasedRow['stackedTransition']>): ShareBarGeometry {
+function movingStackedGeometry(ctx: Canvas2D, segments: readonly ShareBarSegment[], transition: NonNullable<BarsEasedRow['stackedTransition']>, theme: FamilyTheme): ShareBarGeometry {
   const { bounds, fraction } = transition;
   const { from, to } = bounds;
   let fit = stackedLabelFits.get(bounds);
   const revision = textWidthRevision();
   if (!fit || fit.font !== ctx.font || fit.revision !== revision) {
     const active = segments.filter(segment => segment.share > 0);
-    const measure = (text: string) => textWidth(ctx, text);
-    const labels = shareBarLabelDecisions(active, from.segments, measure);
-    const narrow = shareBarLabelDecisions(active, to.segments, measure);
-    const holds = labels.some(({ kind }, i) => kind === 'full' && narrow[i]!.kind !== 'full'
-      || kind === 'short' && narrow[i]!.kind === 'none');
+    const labels = shareBarLabelDecisions(active, from.segments, text => textWidth(ctx, text));
+    const holds = labels.some(({ kind }, i) => {
+      const width = to.segments[i]!.width;
+      if (kind === 'none' || width >= from.segments[i]!.width) return false;
+      const segment = active[i]!;
+      const text = (kind === 'full' ? segment.label : segment.shortLabel) ?? '';
+      return width < 34 || measureCanvasText(ctx, text, `600 11px ${theme.font}`) > width - 12;
+    });
     stackedLabelFits.set(bounds, fit = { font: ctx.font, revision, labels: holds ? null : labels });
   }
   if (!fit.labels) return from;
@@ -633,7 +636,7 @@ export function drawFamilyBars(ctx: Canvas2D, input: DrawFamilyBarsInput): BarsP
           segments,
           theme,
           2.5,
-          eased?.stackedTransition ? movingStackedGeometry(ctx, segments, eased.stackedTransition) : eased?.shareGeometry,
+          eased?.stackedTransition ? movingStackedGeometry(ctx, segments, eased.stackedTransition, theme) : eased?.shareGeometry,
         );
       } else {
         ctx.save();

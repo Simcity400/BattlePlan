@@ -13,6 +13,7 @@ import type { MilitaryAirAtOptions } from '../widgets/bombing-damage/militaryAir
 import { resourceBalanceProjection } from '../widgets/resource-balance/resourceBalanceProjection.ts';
 import type { MilitaryAirAtReply, ResourceBalanceReply } from '../generated/dashboard.ts';
 import { colour, readableColour } from '../charts/palette.ts';
+import { countryKey } from '../dashboard/countryKey.ts';
 import type { FamilyTheme } from './contract.ts';
 import { createLaneView } from './laneRuntime.ts';
 import { type MotionClock } from './motion.ts';
@@ -1337,12 +1338,13 @@ describe('Ordered bar playback', () => {
     });
     const first = panel(100, 60, 40);
     const last = panel(101, 80, 40);
-    const begin = async (f: ReturnType<typeof fixture>, next: MilitaryAirAtReply | undefined, hour = 101) => {
+    const begin = async (f: ReturnType<typeof fixture>, next: MilitaryAirAtReply | undefined, hour = 101, initial = first) => {
       f.lane.bind(1, { generation: 1, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin: null }, {
         family: 'bars', kind: airLossCausesProjection.kind, view: 'breakdown', options, sources: { main: 1 },
         scrollTop: 0, width: 480, height: 240, theme: TEST_THEME,
       } satisfies FamilyBarsBinding<MilitaryAirAtOptions>);
-      f.lane.receive('panels', datedPanel(1, 100, first));
+      f.lane.receive('panels', datedPanel(1, 100, initial));
+      if (initial.validUntil > initial.hour) f.lane.receive('panels', datedPanel(1, initial.validUntil));
       if (next) f.lane.receive('panels', datedPanel(1, hour, next));
       await f.request(100);
     };
@@ -1386,6 +1388,32 @@ describe('Ordered bar playback', () => {
       await f.request(100);
       assert.deepEqual(bounds(f), start);
     }));
+    await t.test('starts moving only in the hour before the next distinct reading', () => withLane(async f => {
+      const next = panel(103, 80, 40);
+      await begin(f, next, 103, { ...first, validUntil: 102 });
+      const cold = bounds(f);
+      for (const position of [101, 101.5, 102]) {
+        f.clock(position, 1, 1, true);
+        f.tick(0);
+        assert.deepEqual(bounds(f), cold, `at hour ${position}`);
+      }
+      f.clock(102.5, 1, 1, true);
+      f.tick(0);
+      assert.notDeepEqual(bounds(f), cold);
+      assert.equal(f.served.at(-1)?.changed, 1);
+    }));
+    await t.test('holds a shrinking segment when its recorded text no longer fits the paint font', () => withLane(async f => {
+      const longLabel = (reply: MilitaryAirAtReply): MilitaryAirAtReply => ({ ...reply, rows: [{
+        ...reply.rows[0]!, causes: [{ ...reply.rows[0]!.causes[0]!, name: 'Airbase bombing' }, reply.rows[0]!.causes[1]!],
+      }] });
+      f.canvas.canvas.getContext('2d')!.font = '400 10px Inter';
+      await begin(f, longLabel(panel(101, 57, 43)), 101, longLabel(panel(100, 62, 38)));
+      const cold = bounds(f);
+      assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === 'Airbase bombing 62%'));
+      f.clock(100.9, 1, 1, true);
+      f.tick(0);
+      assert.deepEqual(bounds(f), cold);
+    }));
     for (const [reason, next, hour] of [
       ['appearing segment', { ...last, rows: [{ ...last.rows[0]!, causes: [...last.rows[0]!.causes, { cause: 5, name: 'Other', missing: null, taken: '1' }] }] }, 101],
       ['disappearing segment', { ...last, rows: [{ ...last.rows[0]!, causes: last.rows[0]!.causes.slice(0, 1) }] }, 101],
@@ -1408,23 +1436,26 @@ describe('Ordered bar playback', () => {
   });
 
   it('moves the signed Resource balance extent through zero and holds an unproved scale', async t => {
-    const options = { country: 'GER', surface: TEST_THEME.surface };
+    const options = { country: countryKey(2), surface: TEST_THEME.surface };
     const resources: ResourceBalanceReply['resources'] = [
       { id: 1, token: 'oil', ordinal: 1, name: 'Oil', icon: null },
       { id: 2, token: 'steel', ordinal: 1, name: 'Steel', icon: null },
     ];
     const reading = (resource: number, net: number) => ({ resource, net: String(net), supply: String(net + 100), demand: '100', missing: null });
     const panel = (oil: number, steel: number): ResourceBalanceReply => ({
-      tag: 'GER', decimals: 0, resources, pools: [1, 2], poolsMissing: null, deals: [], dealsMissing: 'Trade detail unavailable', warnings: [],
+      tag: 'FRA', decimals: 0, resources, pools: [1, 2], poolsMissing: null, deals: [], dealsMissing: 'Trade detail unavailable', warnings: [],
       rows: oil < 0 ? [reading(1, oil), reading(2, steel)] : [reading(2, steel), reading(1, oil)], short: Number(oil < 0), unrecorded: 0,
     });
     const first = panel(-20, 40);
     const last = panel(40, 80);
-    const begin = async (f: ReturnType<typeof fixture>, next: ResourceBalanceReply | undefined) => {
-      f.lane.bind(1, { generation: 1, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin: null }, {
+    const begin = async (f: ReturnType<typeof fixture>, next: ResourceBalanceReply | undefined, holder?: { replace?: boolean; unresolved?: boolean }) => {
+      const payloads = new PayloadSender(message => f.lane.payloads(message));
+      const { wire } = payloads.acquire({
         family: 'bars', kind: resourceBalanceProjection.kind, view: 'bars', options, sources: { main: 1 },
         scrollTop: 0, width: 480, height: 240, theme: TEST_THEME,
+        identitySnapshot: flowIdentitySnapshot('track', holder),
       } satisfies FamilyBarsBinding<typeof options>);
+      f.lane.bind(1, { generation: 1, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin: null }, wire);
       f.lane.receive('panels', datedPanel(1, 100, first));
       if (next) f.lane.receive('panels', datedPanel(1, 101, next));
       await f.request(100);
@@ -1492,6 +1523,14 @@ describe('Ordered bar playback', () => {
       assert.equal(f.served.at(-1)?.changed, 0);
       assert.deepEqual(extent(f), before);
       assert.equal(zero(f), x);
+    }));
+    for (const holder of [{ replace: true }, { unresolved: true }]) await t.test(`holds for ${holder.replace ? 'a replaced' : 'an unresolved'} country holder`, () => withLane(async f => {
+      await begin(f, last, holder);
+      const before = extent(f);
+      f.clock(100.75, 1, 1, true);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0);
+      assert.deepEqual(extent(f), before);
     }));
   });
 

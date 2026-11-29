@@ -483,6 +483,7 @@ function sameLegend(first: BarsModel['legend'] = [], second: BarsModel['legend']
 
 function prepareExtents(model: BarsModel, next: BarsModel, layout: BarsLayout, nextLayout: () => BarsLayout,
   diagnostic: MotionSampleDiagnostic): ReadonlyMap<string, EasedExtent> | null {
+  if (model.readingKey === null || model.readingKey !== next.readingKey) return null;
   const endpoints = matchingRows(model, next, diagnostic);
   if (!endpoints || !sameLegend(model.legend, next.legend)) return null;
   const net = model.form === 'net';
@@ -518,6 +519,7 @@ function prepareExtents(model: BarsModel, next: BarsModel, layout: BarsLayout, n
 function extentMotion(frame: BarsFrame, next: BarsModel, fraction: number, nextLayout: () => BarsLayout,
   diagnostic?: MotionSampleDiagnostic): BarsFrame | false | null {
   const { model, layout, binding } = frame;
+  if (model === next) return false;
   let pair = extentPairs.get(layout);
   if (!pair || pair.model !== model || pair.next !== next) {
     const changes: MotionSampleDiagnostic = {};
@@ -544,6 +546,7 @@ export const barsLane: LaneFamily<FamilyBarsBinding, BarsModel, BarsLayout> = {
   },
   redraw: () => Infinity,
   playback: {
+    sampleEveryHour: form => form === 'stacked' || form === 'net',
     enabled: binding => !binding.reducedMotion && !binding.motion,
     supports: supportsBarsPlayback,
     unavailable: model => model.emptyKind === 'unavailable',
