@@ -2746,6 +2746,13 @@ impl Viewer {
             && !self.options.window_dump
     }
 
+    fn begin_map_frame(&mut self) {
+        self.drew_frame = false;
+        if let Some(side) = &mut self.playhead_map {
+            side.begin_frame(self.shown_whole);
+        }
+    }
+
     fn complete_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback) {
         if self.shown_whole || !self.playhead.is_some_and(|head| self.picture_whole(head, self.playing)) {
             return;
@@ -4567,7 +4574,7 @@ impl Viewer {
         let _art = whole.then(viewer_native_gui::native_resources::SynchronousWindowArt::enter);
         let _budget = viewer_runtime::frame_budget::begin(!whole);
         let map_timer = Instant::now();
-        self.drew_frame = false;
+        self.begin_map_frame();
         let mut laps = self
             .laps
             .take()

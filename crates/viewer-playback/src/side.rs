@@ -122,6 +122,7 @@ pub struct SideThread {
     sight: Option<Arc<crate::document::Content>>,
     views: views::Views,
     buildings: Option<viewer_layers_infrastructure::buildings::Placement>,
+    require_lagging_buildings: bool,
     products: Products,
     installs: Vec<Box<dyn Installs>>,
     install_failure: Option<String>,
@@ -164,7 +165,7 @@ impl SideThread {
                 advance(&shared);
             }
         })?;
-        Ok(Self { shared, entry, sight, views, buildings, products, installs, install_failure: None, doing, composed, thread: Some(thread), retirements, refused: None })
+        Ok(Self { shared, entry, sight, views, buildings, require_lagging_buildings: false, products, installs, install_failure: None, doing, composed, thread: Some(thread), retirements, refused: None })
     }
 
     pub fn ask(&self, view: View, at: Head, overlay: Option<overlay::Ask>, combat: Option<viewer_combat::Asking>) {
@@ -338,7 +339,8 @@ impl SideThread {
     pub fn on_screen(&self) -> Option<OnScreen> {
         let mut on = self.products.on_screen?;
         if self.shared.orders_policy.may_lag() && (on.settled || on.lagging_layers_at.is_some())
-            && !(self.answers_picture() && self.orders_schema_current())
+            && !(self.answers_picture() && self.orders_schema_current()
+                && (!self.require_lagging_buildings || self.products.lagging_buildings))
         {
             on.settled = false;
             on.lagging_layers_at = None;
@@ -358,7 +360,11 @@ impl SideThread {
     }
 
     pub fn has_lagging_buildings(&self) -> bool {
-        self.products.lagging_buildings
+        self.require_lagging_buildings || self.products.lagging_buildings
+    }
+
+    pub fn begin_frame(&mut self, shown_whole: bool) {
+        self.require_lagging_buildings = shown_whole && self.has_campaign_buildings();
     }
 
     pub fn first_picture_shown(&self) {
@@ -384,7 +390,9 @@ impl SideThread {
     }
 
     pub fn buildings_drawable(&self, asked: &View, through: Hour) -> bool {
-        !self.products.composing && self.buildings_view_matches(asked) && self.products.buildings_hour.is_none_or(|hour| hour <= through)
+        !self.products.composing && self.buildings_view_matches(asked)
+            && (!self.require_lagging_buildings || self.products.lagging_buildings || self.products.buildings_hour.is_some())
+            && self.products.buildings_hour.is_none_or(|hour| hour <= through)
     }
 
     fn orders_schema_current(&self) -> bool {

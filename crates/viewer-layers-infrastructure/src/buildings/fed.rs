@@ -24,12 +24,14 @@ struct Installed {
     revision: u64,
     hour: Option<Hour>,
     verified: Option<Hour>,
+    covered: bool,
     refusal: Option<String>,
 }
 
 struct PendingInstall {
     install: Install,
     revision: u64,
+    covered: bool,
 }
 
 struct VisionCopy {
@@ -86,7 +88,7 @@ enum Job {
 
 struct Made {
     epoch: u64,
-    request: Request,
+    revision: u64,
     stamp: Option<Hour>,
     answers: usize,
     covered: bool,
@@ -108,6 +110,7 @@ struct Work {
     mirrors: Box<Mirrors>,
     vision: Option<VisionCopy>,
     scene: Option<SceneInputs>,
+    unchecked_install: bool,
 }
 
 impl Work {
@@ -152,6 +155,19 @@ impl Work {
         self.model.columns.is_none() || hour.is_none_or(|hour| rows_cover(&self.mirrors, hour))
     }
 
+    fn settle_request(&mut self, compose: bool, request: Request, hour: Option<Hour>) -> (bool, io::Result<Option<Install>>) {
+        let covered = request.revision == 0 || self.covers(hour);
+        let may_lag = request.policy.may_lag();
+        if may_lag && std::mem::take(&mut self.unchecked_install) {
+            (self.model.cold, self.model.city_whole) = (true, true);
+        }
+        let result = self.settle(compose, !may_lag || covered);
+        if matches!(&result, Ok(Some(_))) {
+            self.unchecked_install = !covered;
+        }
+        (covered, result)
+    }
+
     fn settle(&mut self, compose: bool, covered: bool) -> io::Result<Option<Install>> {
         let upper = self.vision.as_ref().map(|copy| copy as &dyn Upper);
         if compose {
@@ -167,7 +183,7 @@ impl Work {
         self.model.make(bank, thresholds)
     }
 
-    fn made(&mut self, epoch: u64, request: Request, stamp: Option<Hour>, answers: usize, covered: bool, result: io::Result<Option<Install>>) -> Made {
+    fn made(&mut self, epoch: u64, revision: u64, stamp: Option<Hour>, answers: usize, covered: bool, result: io::Result<Option<Install>>) -> Made {
         let model = &mut self.model;
         let held = model.held() + self.mirrors.iter().map(Mirror::bytes).sum::<usize>();
         let (install, error) = match result {
@@ -176,7 +192,7 @@ impl Work {
         };
         Made {
             epoch,
-            request,
+            revision,
             stamp,
             answers,
             covered,
@@ -219,15 +235,14 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
                 epoch = of;
                 revision = request.revision;
                 let held = match (work.take(), model) {
-                    (_, Some(model)) => Work { model, mirrors, vision: None, scene: None },
+                    (_, Some(model)) => Work { model, mirrors, vision: None, scene: None, unchecked_install: false },
                     (Some(held), None) => Work { mirrors, ..held },
                     (None, None) => return,
                 };
                 let held = work.insert(held);
                 held.take(Some(declared), Vec::new(), seeing, given, scene);
-                let covered = revision == 0 || held.covers(hour);
-                let result = held.settle(true, !request.policy.may_lag() || covered);
-                held.made(epoch, request, None, 1, covered, result)
+                let (covered, result) = held.settle_request(true, request, hour);
+                held.made(epoch, revision, None, 1, covered, result)
             }
             Job::Frame { epoch: of, .. } if of != epoch => continue,
             Job::Frame { request, stamp, declared, steps, seeing, given, scene, .. } => {
@@ -251,19 +266,18 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
                     (held.model.cold, held.model.city_whole) = (true, true);
                 }
                 revision = request.revision;
-                let covered = revision == 0 || held.covers(stamp.or_else(|| held.mirrors.get(TableId::Provinces).and_then(Mirror::head)));
-                let result = held.settle(false, !request.policy.may_lag() || covered);
+                let hour = stamp.or_else(|| held.mirrors.get(TableId::Provinces).and_then(Mirror::head));
+                let (covered, result) = held.settle_request(false, request, hour);
                 if request.policy.may_lag() && held.model.refused.is_some() {
                     (held.model.cold, held.model.city_whole) = (true, true);
                 }
-                held.made(epoch, request, stamp, answers, covered, result)
+                held.made(epoch, revision, stamp, answers, covered, result)
             }
         };
-        let notify = product.request.policy.may_lag();
         if made.send(product).is_err() {
             return;
         }
-        if notify && let Some(wake) = &wake {
+        if let Some(wake) = &wake {
             wake();
         }
     }
@@ -371,7 +385,7 @@ impl BuildingsFed {
     }
 
     pub fn installed_hour(&self) -> Option<Hour> {
-        self.installed.as_ref().filter(|_| self.policy.may_lag())?.hour
+        self.installed.as_ref().filter(|held| held.covered)?.hour
     }
 
     pub fn set_vision(&self, choice: Choice, vision: Arc<Vision>) {
@@ -490,6 +504,14 @@ impl BuildingsFed {
         }
     }
 
+    fn warn_of_refusal(&mut self) {
+        if let Some(why) = &self.refused {
+            self.pending = None;
+            self.cold_owed = true;
+            self.warnings = vec![format!("Buildings: not drawn: {why}")];
+        }
+    }
+
     fn install_refusal(&mut self, withhold: impl FnOnce(String)) {
         let why = self.refused.as_ref().expect("a buildings refusal");
         let verified = self.products.shown();
@@ -499,12 +521,12 @@ impl BuildingsFed {
             held.verified = verified;
         } else {
             withhold(why.clone());
-            self.installed = Some(Installed { revision: self.revision, hour: None, verified, refusal: Some(why.clone()) });
+            self.installed = Some(Installed { revision: self.revision, hour: None, verified, covered: true, refusal: Some(why.clone()) });
         }
     }
 
     fn install_pending(&mut self, install: impl FnOnce(Install) -> io::Result<()>) -> io::Result<()> {
-        let PendingInstall { install: (product, continues), revision } = self.pending.take().expect("a product is pending");
+        let PendingInstall { install: (product, continues), revision, covered } = self.pending.take().expect("a product is pending");
         let hour = product.hour;
         let may_lag = self.policy.may_lag();
         let continues = if may_lag { continues && !self.cold_owed } else { continues && !std::mem::take(&mut self.cold_owed) };
@@ -513,7 +535,7 @@ impl BuildingsFed {
             self.cold_owed = false;
         }
         if self.tracks_request() {
-            self.installed = Some(Installed { revision, hour: Some(hour), verified: self.products.shown(), refusal: None });
+            self.installed = Some(Installed { revision, hour: Some(hour), verified: self.products.shown(), covered, refusal: None });
         }
         Ok(())
     }
@@ -523,6 +545,8 @@ impl BuildingsFed {
         if wait && self.owed > 0 && let Some(before_wait) = self.before_wait.take() {
             before_wait();
         }
+        let may_lag = self.policy.may_lag();
+        let mut last_uncovered = false;
         if let Some(receive) = &self.made {
             loop {
                 let made = if wait && self.owed > 0 { receive.recv().map_err(|_| mpsc::TryRecvError::Disconnected) } else { receive.try_recv() };
@@ -536,9 +560,12 @@ impl BuildingsFed {
                 };
                 if made.epoch == self.epoch {
                     self.owed -= made.answers;
-                    if made.covered || !made.request.policy.may_lag() {
+                    if may_lag && made.revision == self.revision {
+                        last_uncovered = !made.covered;
+                    }
+                    if made.covered || !may_lag {
                         self.products.receive(made.stamp, made);
-                    } else if made.request.revision == self.revision && let Some(error) = &made.error {
+                    } else if made.revision == self.revision && let Some(error) = &made.error {
                         self.error.get_or_insert_with(|| error.clone());
                     }
                 }
@@ -547,20 +574,16 @@ impl BuildingsFed {
         let mut due = Vec::new();
         self.products.take(|made| due.push(made.into_inner()));
         for made in due {
-            if self.policy.may_lag() {
-                if made.request.revision != self.revision {
-                    continue;
-                }
-                if made.refused.is_some() {
-                    self.pending = None;
-                    self.cold_owed = true;
-                }
+            if may_lag && made.revision != self.revision {
+                continue;
             }
-            self.shown_revision = Some(made.request.revision);
+            self.shown_revision = Some(made.revision);
             self.shown_covered = made.covered;
             if let Some((product, continues)) = made.install {
                 if made.scene == self.scene {
-                    if let Some(held) = self.pending.replace(PendingInstall { install: (product, continues), revision: made.request.revision }) {
+                    if let Some(held) = self.pending.replace(PendingInstall {
+                        install: (product, continues), revision: made.revision, covered: made.covered,
+                    }) {
                         self.cold_owed |= !held.install.1;
                     }
                 } else {
@@ -568,8 +591,8 @@ impl BuildingsFed {
                 }
             }
             (self.refused, self.warnings, self.marked) = (made.refused, made.warnings, made.marked);
-            if self.policy.may_lag() && let Some(why) = &self.refused {
-                self.warnings = vec![format!("Buildings: not drawn: {why}")];
+            if may_lag {
+                self.warn_of_refusal();
             }
             (self.causes, self.uploads, self.upload_ns, self.worker_held) = (made.causes, made.uploads, made.upload_ns, made.held);
             self.scoped.extend(made.scoped);
@@ -577,6 +600,7 @@ impl BuildingsFed {
                 self.error.get_or_insert(error);
             }
         }
+        self.shown_covered &= !last_uncovered;
         if self.stopped {
             self.pending = None;
             if self.policy.may_lag() {
@@ -752,7 +776,7 @@ impl Layer for BuildingsFed {
             }
             if self.pending.is_none() {
                 if let Some(held) = &mut self.installed {
-                    if held.revision == self.revision && held.refusal.is_none() {
+                    if held.revision == self.revision && held.covered && held.refusal.is_none() {
                         held.verified = self.products.shown();
                     } else {
                         self.withdraw(gpu);
@@ -776,7 +800,7 @@ impl Layer for BuildingsFed {
                 self.installed.is_none()
             } else {
                 self.ready_for_request() && self.pending.is_none()
-                    && self.installed.as_ref().is_some_and(|held| held.revision == self.revision && held.refusal == self.refused
+                    && self.installed.as_ref().is_some_and(|held| held.revision == self.revision && held.covered && held.refusal == self.refused
                         && held.verified == self.products.shown())
             };
         }
@@ -830,13 +854,29 @@ impl Layer for BuildingsFed {
             return false;
         }
         self.policy = OrdersPolicy::MayLag;
-        if self.pending.as_ref().is_some_and(|pending| pending.revision != self.revision) {
+        let pending_uncovered = self.pending.as_ref().is_some_and(|pending| !pending.covered);
+        if pending_uncovered || self.pending.as_ref().is_some_and(|pending| pending.revision != self.revision) {
             self.pending = None;
         }
-        !self.current_seek() || (self.declared_now().columns.is_some()
-            && self.pending.is_none()
-            && self.installed.as_ref().is_none_or(|held| held.revision != self.revision)
-            && !(self.refused.is_some() && self.ready_for_request()))
+        if !self.current_seek() {
+            return true;
+        }
+        if self.declared_now().columns.is_none() {
+            return false;
+        }
+        if self.ready_for_request() && self.shown_covered {
+            self.warn_of_refusal();
+        } else if self.refused.take().is_some() {
+            self.warnings.clear();
+        }
+        let held = self.installed.as_ref().filter(|held| held.revision == self.revision);
+        if self.pending.is_none() && held.is_none() && self.refused.is_none() {
+            return true;
+        }
+        if self.owed > 0 || !self.shown_covered || pending_uncovered || held.is_some_and(|held| !held.covered) {
+            self.send_frame(None, Vec::new(), None, None, None);
+        }
+        false
     }
 
     fn scope(&mut self, sight: &Sight<'_>) -> Option<Scope> {
@@ -865,8 +905,8 @@ mod tests {
     }
 
     fn answer(layer: &mut BuildingsFed, stamp: Option<Hour>, revision: u64) {
-        let mut work = Work { model: Box::new(layer.spec.fresh()), mirrors: Box::default(), vision: None, scene: None };
-        let made = work.made(layer.epoch, Request { revision, ..layer.request() }, stamp, 1, true, Ok(None));
+        let mut work = Work { model: Box::new(layer.spec.fresh()), mirrors: Box::default(), vision: None, scene: None, unchecked_install: false };
+        let made = work.made(layer.epoch, revision, stamp, 1, true, Ok(None));
         land(layer, made);
     }
 
@@ -899,18 +939,27 @@ mod tests {
 
     #[test]
     fn a_refusal_confirmed_by_the_buildings_worker_stays_in_the_warnings() {
-        let mut layer = layer(OrdersPolicy::MayLag);
-        let kinds = replay_recording::schema::schema().unwrap();
-        declare(&mut layer, &View::default(), &kinds);
-        layer.set_vision(Choice::default(), Arc::new(Vision::sharing(1, [])));
-        layer.compose(&mirrors_at(2, |table| (table != TableId::CountryLinks).then_some(2))).unwrap();
-        let why = layer.inspect().unwrap().refused.unwrap();
-        layer.exchange(true).unwrap();
-        assert!(why.contains("CountryLinks"), "{why}");
-        assert!(layer.warnings().iter().any(|warning| warning.contains(&why)));
-        assert!(layer.made_at(2) && !layer.uploaded());
-        layer.install_refusal(|refusal| assert_eq!(refusal, why));
-        assert!(layer.uploaded());
+        for before_first_picture in [false, true] {
+            let mut layer = if before_first_picture {
+                BuildingsFed::for_first_picture(Buildings::new(super::super::tests::catalogue()), OrdersPolicy::MayLag)
+            } else {
+                layer(OrdersPolicy::MayLag)
+            };
+            let view = View::default();
+            declare(&mut layer, &view, &replay_recording::schema::schema().unwrap());
+            layer.set_vision(Choice::default(), Arc::new(Vision::sharing(1, [])));
+            layer.compose(&mirrors_at(2, |table| (table != TableId::CountryLinks).then_some(2))).unwrap();
+            let why = layer.inspect().unwrap().refused.unwrap();
+            layer.exchange(true).unwrap();
+            assert!(why.contains("CountryLinks"), "{why}");
+            if before_first_picture {
+                assert!(!layer.first_picture_shown(&view));
+            }
+            assert!(layer.warnings().iter().any(|warning| warning.contains(&why)), "{why} must be reported");
+            assert!(layer.made_at(2) && !layer.uploaded());
+            layer.install_refusal(|refusal| assert_eq!(refusal, why));
+            assert!(layer.uploaded());
+        }
     }
 
     #[test]
@@ -948,12 +997,12 @@ mod tests {
             let mut bounded = layer(OrdersPolicy::Bounded);
             for layer in [&mut campaign, &mut bounded] {
                 declare(layer, &View::default(), &kinds);
-                let mut work = Work { model: Box::new(layer.spec.fresh()), mirrors: mirrors_at(10, |_| Some(10)), vision: None, scene: Some(([0; 32], None)) };
+                let mut work = Work { model: Box::new(layer.spec.fresh()), mirrors: mirrors_at(10, |_| Some(10)), vision: None, scene: Some(([0; 32], None)), unchecked_install: false };
                 layer.scene = work.scene;
                 work.take(Some(layer.declared_now()), Vec::new(), None, Some((Choice::default(), Arc::new(Vision::sharing(1, [])))), None);
                 layer.products.applied_through(10);
                 let complete = work.settle(true, true);
-                land(layer, work.made(layer.epoch, layer.request(), Some(10), 1, true, complete));
+                land(layer, work.made(layer.epoch, layer.revision, Some(10), 1, true, complete));
                 if installed {
                     install(layer);
                 }
@@ -991,6 +1040,7 @@ mod tests {
             mirrors: mirrors_at(10, |_| Some(10)),
             vision: None,
             scene: Some(([0; 32], None)),
+            unchecked_install: false,
         };
         layer.scene = work.scene;
         work.take(Some(layer.declared_now()), Vec::new(), None, Some((Choice::default(), Arc::new(Vision::sharing(1, [])))), None);
@@ -998,7 +1048,7 @@ mod tests {
         layer.products.applied_through(10);
         let complete = work.settle(true, true);
         let revision = layer.revision;
-        let made = work.made(layer.epoch, layer.request(), Some(10), 1, true, complete);
+        let made = work.made(layer.epoch, layer.revision, Some(10), 1, true, complete);
         land(&mut layer, made);
         layer.install_pending(|(product, _)| {
             assert_eq!(product.hour, 10);
@@ -1023,16 +1073,80 @@ mod tests {
         assert!(layer.ready_for_request(), "the unchanged request must keep the installed picture drawable");
         assert_eq!(layer.installed_hour(), Some(10));
         assert_eq!(layer.revision, revision);
-        assert!(matches!(queued.try_recv(), Err(mpsc::TryRecvError::Empty)));
         assert!(layer.uploaded());
-        assert_eq!(layer.installed_hour(), Some(10));
         assert!(!layer.made_at(11), "the held worker cannot certify hour 11 for a stopped picture");
 
-        assert!(!work.covers(Some(11)));
-        reply.send(work.made(layer.epoch, request, Some(11), 1, false, Ok(None))).ok().unwrap();
+        work.mirrors = mirrors_at(11, |table| Some(if table == TableId::StateBuildings { 10 } else { 11 }));
+        work.model.city_whole = true;
+        let (covered, mixed) = work.settle_request(false, request, Some(11));
+        assert!(!covered);
+        assert_eq!(mixed.as_ref().unwrap().as_ref().expect("a changed installation").0.hour, 11);
+        reply.send(work.made(layer.epoch, request.revision, Some(11), 1, covered, mixed)).ok().unwrap();
         layer.exchange(false).unwrap();
-        assert_eq!(layer.published(), Published::Current);
-        assert!(!layer.made_at(11), "the bounded reply has not verified the rows for hour 11");
+        assert!(layer.pending.is_none(), "a late reply from mixed rows cannot replace the installed Buildings");
+        assert_eq!(layer.installed_hour(), Some(10));
+        assert_eq!(layer.published(), Published::Cadence(10));
+
+        let Job::Frame { stamp: Some(11), request, .. } = queued.try_recv().unwrap() else {
+            panic!("the handoff must ask the worker to check hour 11 under MayLag");
+        };
+        assert!(request.policy.may_lag());
+        let (covered, still_mixed) = work.settle_request(false, request, Some(11));
+        assert!(!covered && still_mixed.as_ref().is_ok_and(Option::is_none));
+        reply.send(work.made(layer.epoch, request.revision, Some(11), 1, covered, still_mixed)).ok().unwrap();
+        layer.exchange(false).unwrap();
+        assert_eq!(layer.installed_hour(), Some(10));
+        assert!(!layer.made_at(11));
+
+        work.mirrors = mirrors_at(11, |_| Some(11));
+        layer.send_frame(None, Vec::new(), None, None, None);
+        let (covered, corrected) = work.settle_request(false, request, Some(11));
+        assert!(covered);
+        reply.send(work.made(layer.epoch, request.revision, Some(11), 1, covered, corrected)).ok().unwrap();
+        layer.exchange(false).unwrap();
+        assert!(layer.made_at(11) && !layer.uploaded());
+        layer.install_pending(|(product, _)| {
+            assert_eq!(product.hour, 11);
+            Ok(())
+        }).unwrap();
+        assert!(layer.uploaded());
+        assert_eq!(layer.installed_hour(), Some(11));
+    }
+
+    #[test]
+    fn an_exact_wait_is_notified_when_a_pre_handoff_job_lands() {
+        let mut layer = BuildingsFed::for_first_picture(Buildings::new(super::super::tests::catalogue()), OrdersPolicy::MayLag);
+        let view = View::default();
+        declare(&mut layer, &view, &replay_recording::schema::schema().unwrap());
+        let given = (Choice::default(), Arc::new(Vision::sharing(1, [])));
+        let mut work = Work {
+            model: Box::new(layer.spec.fresh()), mirrors: mirrors_at(2, |table| (table != TableId::CountryLinks).then_some(2)),
+            vision: None, scene: None, unchecked_install: false,
+        };
+        work.take(Some(layer.declared_now()), Vec::new(), None, Some(given.clone()), None);
+        let (covered, result) = work.settle_request(true, layer.request(), Some(2));
+        assert!(covered && work.model.refused.is_some());
+        layer.products.compose(Some(2));
+        let made = work.made(layer.epoch, layer.revision, None, 1, covered, result);
+        land(&mut layer, made);
+
+        let (jobs, queued) = mpsc::channel();
+        let (reply, receive) = landed::channel();
+        let (wake, progress) = mpsc::channel();
+        layer.jobs = Some(jobs);
+        layer.made = Some(receive);
+        layer.send(Job::Reset {
+            epoch: layer.epoch, request: layer.request(), hour: Some(2), model: Some(Box::new(layer.spec.fresh())),
+            mirrors: work.mirrors, declared: layer.declared_now(), seeing: None, given: Some(given), scene: None,
+        });
+        assert!(!layer.first_picture_shown(&view));
+        assert!(!layer.made_at(2), "the exact wait still owes the bounded job");
+        drop(layer.jobs.take());
+
+        run(queued, reply.clone(), Some(Arc::new(move || wake.send(()).unwrap())));
+        assert_eq!(progress.try_iter().count(), 2, "both the bounded job and its MayLag recheck must notify the waiter");
+        layer.exchange(false).unwrap();
+        assert!(layer.made_at(2));
     }
 
     #[test]
@@ -1100,11 +1214,11 @@ mod tests {
         declare(&mut layer, &View::default(), &kinds);
         layer.products.applied_through(10);
         answer(&mut layer, Some(8), 0);
-        let mut worker = Work { model: Box::new(layer.spec.fresh()), mirrors: Box::default(), vision: None, scene: None };
+        let mut worker = Work { model: Box::new(layer.spec.fresh()), mirrors: Box::default(), vision: None, scene: None, unchecked_install: false };
         let (send, receive) = landed::channel();
         layer.made = Some(receive);
         layer.owed = 1;
-        let made = worker.made(layer.epoch, layer.request(), Some(10), 1, true, Ok(None));
+        let made = worker.made(layer.epoch, layer.revision, Some(10), 1, true, Ok(None));
         let reply = send.clone();
         layer.before_wait = Some(Box::new(move || { reply.send(made).ok().unwrap(); }));
         assert_eq!(layer.published(), Published::At(8));
@@ -1138,13 +1252,14 @@ mod tests {
             mirrors: mirrors_at(2, |table| Some(if table == TableId::StateBuildings { 1 } else { 2 })),
             vision: None,
             scene: Some(([0; 32], None)),
+            unchecked_install: false,
         };
         layer.scene = work.scene;
         layer.products.applied_through(2);
         work.take(Some(layer.declared_now()), Vec::new(), None, Some((Choice::default(), Arc::new(Vision::sharing(1, [])))), None);
         let covered = work.covers(Some(2));
         let mixed = work.settle(true, covered);
-        let made = work.made(layer.epoch, layer.request(), Some(2), 1, covered, mixed);
+        let made = work.made(layer.epoch, layer.revision, Some(2), 1, covered, mixed);
         land(&mut layer, made);
         assert!(!layer.made_at(2));
         assert!(layer.pending.is_none());
@@ -1152,7 +1267,7 @@ mod tests {
         work.mirrors = mirrors_at(2, |_| Some(2));
         let covered = work.covers(Some(2));
         let complete = work.settle(true, covered);
-        let made = work.made(layer.epoch, layer.request(), Some(2), 1, covered, complete);
+        let made = work.made(layer.epoch, layer.revision, Some(2), 1, covered, complete);
         land(&mut layer, made);
         assert!(layer.made_at(2) && !layer.uploaded());
         layer.install_pending(|(empty, continues)| {
@@ -1165,6 +1280,7 @@ mod tests {
         layer.pending = Some(PendingInstall {
             install: (work.model.wired.clone().expect("the complete worker product"), true),
             revision: layer.revision,
+            covered: true,
         });
         layer.install_pending(|(_, continues)| {
             assert!(continues, "the first full installation consumed the animation reset");

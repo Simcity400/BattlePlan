@@ -387,6 +387,56 @@ fn a_pending_embedded_seek_is_acknowledged_on_the_first_picture() {
     map(&mut viewer).wait_window(|side| side.has_lagging_buildings()).unwrap();
 }
 
+#[test]
+fn a_paused_zoom_after_first_presentation_waits_for_buildings_when_the_window_is_missed() {
+    use crate::playhead_host::{Head, OrdersPolicy};
+    use viewer_gpu::camera::{MapDefines, MapSize, Placement};
+    use viewer_layer_core::test_support::host_recording::Sum;
+    use viewer_layers_infrastructure::buildings::BuildingsFed;
+
+    let units = record("paused zoom with the first side window held", LAST as u32 + 1, |at, store| {
+        store.status(TableId::ALL[0].index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let (gated, release, held) = Sum::held_settle(&Arc::new(Mutex::new(0)));
+    let armed = Arc::new(AtomicBool::new(false));
+    let mut gated = gated;
+    gated.settle_armed = Some(Arc::clone(&armed));
+    let camera_at = |height| Placement::map([0.0, 0.0], height).on(MapSize::TEST, MapDefines::test());
+    let mut viewer_camera = super::View { camera: camera_at(600.0), viewport: [256, 144], ui_scale: 1.0 };
+    let view = View { camera: Some(viewer_camera.camera.placement()), camera_height: 600.0, ..View::default() };
+    let entry = open(units, hourly_steps()).unwrap();
+    let mut side = MapSide::with_orders_policy(entry, vec![
+        Box::new(gated),
+        Box::new(BuildingsFed::for_first_picture(empty_buildings(), OrdersPolicy::MayLag)),
+    ], view, OrdersPolicy::MayLag).unwrap();
+    side.set_branch(BRANCH);
+    let mut viewer = viewer(side, 4);
+    viewer.last_view = Some(viewer_camera);
+    map(&mut viewer).anchor(4, false, 0.0, true);
+    shown(map(&mut viewer), 4);
+    whole_at(&mut viewer, 4);
+    drawn(&mut viewer);
+    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    assert!(viewer.finish_first_picture(&mut playback, false, true));
+    assert!(viewer.presentation_ready(at(4), false));
+
+    viewer_camera.camera = camera_at(100.0);
+    viewer.last_view = Some(viewer_camera);
+    viewer.begin_map_frame();
+    let zoomed = viewer.layer_view();
+    let side = map(&mut viewer);
+    assert!(!side.same_buildings_request(side.view(), &zoomed));
+    armed.store(true, Ordering::Release);
+    map(&mut viewer).ask(zoomed, Head::Still(4), None, None);
+    held.recv().unwrap();
+    let missed = map(&mut viewer).window().is_none();
+    let reports_whole = viewer.presentation_ready(at(4), false);
+    let owes_buildings = viewer.buildings_owed();
+    release.send(()).unwrap();
+    assert!(missed);
+    assert!(!reports_whole && owes_buildings, "the old picture cannot answer a zoom that reveals Buildings");
+}
+
 fn viewer(side: MapSide, hour: Hour) -> Viewer {
     let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None, None);
     viewer.playhead = Some(at(hour));
