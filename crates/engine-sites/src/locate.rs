@@ -1,5 +1,7 @@
 use crate::fingerprint::{fingerprint, head};
-use crate::generated::{CHECKS, DATA, EDGES, FUNCTIONS, KEYS, MASKS, VTABLES, WITNESSES};
+use crate::generated::{
+    CHECKS, DATA, EDGES, FUNCTIONS, KEYS, LAYOUT_ALTERNATIVES, MASKS, VTABLES, WITNESSES,
+};
 use crate::image::Image;
 use crate::{Verified, Withheld};
 use crate::{Code, ORIGINAL, Rva};
@@ -32,6 +34,25 @@ pub(crate) struct Vtable {
     pub slots: u16,
     pub witnesses: (u32, u32),
     pub veto: bool,
+}
+
+pub(crate) struct LayoutWitness {
+    pub len: u32,
+    pub hash: u64,
+    pub position_hash: u64,
+}
+
+impl LayoutWitness {
+    fn matches(&self, image: &Image<'_>, pdata: &[(u32, u32)], table: u32) -> bool {
+        pdata.iter().any(|&(start, end)| {
+            end - start == self.len
+                && fingerprint(&start.wrapping_sub(table).to_le_bytes(), &[]) == self.position_hash
+                && image.section_of(start) == Some(b".text")
+                && image
+                    .bytes(start, self.len as usize)
+                    .is_some_and(|bytes| fingerprint(&bytes, &[]) == self.hash)
+        })
+    }
 }
 
 pub(crate) struct Check {
@@ -420,7 +441,14 @@ impl Located {
                 if witnesses.is_empty() && vtables[index].is_ok() {
                     vtables[index] = Err(Reason::Unwitnessed);
                 }
-                if witnesses.iter().any(|&w| functions[w as usize].is_err()) {
+                if witnesses.iter().any(|&w| functions[w as usize].is_err())
+                    && !vtables[index].is_ok_and(|table| {
+                        LAYOUT_ALTERNATIVES.iter().any(|&(vtable, alternative)| {
+                            usize::from(vtable) == index
+                                && alternative.iter().all(|w| w.matches(image, &pdata, table))
+                        })
+                    })
+                {
                     if !v.veto && vtables[index].is_ok() {
                         vtables[index] = Err(Reason::Layout(index as u16));
                     } else if v.veto && layout.is_ok() {

@@ -64,6 +64,16 @@ test('bars settle to the same pixels as a cold draw after worker playback', asyn
   });
 });
 
+test('meters settle to the same pixels as a cold draw after worker playback', async () => {
+  await withNativePage('meter-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{ mode: string; dpr: number; moving: number; first: number; last: number; paused: number }[]>('window.checkMeterSettledPixels()');
+    for (const { mode, dpr, moving, first, last, paused } of results) {
+      assert.ok(moving > 0, `no meter movement in ${mode} at DPR ${dpr}`);
+      assert.deepEqual([first, last, paused], [0, 0, 0], `${mode} endpoints and pause at DPR ${dpr}`);
+    }
+  });
+});
+
 test('heat matrix colours move between readings and settle at every device pixel ratio', async () => {
   await withNativePage('heat-matrix-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     const results = await page.evaluate<{ mark: string; dpr: number; moving: number; paused: number; pausedDraws: number; first: number; last: number }[]>('window.checkMatrixSettledPixels()');
