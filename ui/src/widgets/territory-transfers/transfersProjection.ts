@@ -2,9 +2,9 @@ import { object, opaqueTag } from '../../dashboard/validation.ts';
 import type { BoundedReadView } from '../../families/contract.ts';
 import type { DeclaredCountryFilter, TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import { identityCell, newIdentityBoundary } from '../../families/table/identityCell.ts';
-import type { TableColumnSpec, TableModel, TableProjection, TableRow } from '../../families/table/model.ts';
+import { behindBarPlayback, type TableColumnSpec, type TableModel, type TableProjection, type TableRow } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { behindBarsEnabled, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, notRecorded, partialValue, zeroValue, type Value } from '../../families/value.ts';
 import { formatScalar } from '../../families/valueFormat.ts';
 import type { TerritoryTransfersReply } from '../../generated/dashboard';
@@ -12,7 +12,10 @@ import { COLUMNS, TABLE_BASE } from './definition.ts';
 
 export interface TransfersProjectionOptions {
   readonly filter: DeclaredCountryFilter;
+  readonly playBars?: boolean;
 }
+
+const BAR_COLUMNS = ['gained', 'lost'];
 
 const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
 const integer = (value: unknown) => Number.isSafeInteger(value);
@@ -58,6 +61,7 @@ const observed = (value: number, partial: string | null): Value => (partial === 
 export const transfersProjection: TableProjection<TransfersProjectionOptions> = registerFamilyProjection({
   kind: 'territory-transfers',
   family: 'table',
+  playback: options => options.playBars === true,
   nextChange: (readView: BoundedReadView, options: TransfersProjectionOptions) => filterNext(options.filter, readView.hour),
   project(readView, options): TableModel {
     const hour = readView.hour;
@@ -88,6 +92,11 @@ export const transfersProjection: TableProjection<TransfersProjectionOptions> = 
       rows,
       hour,
       nextChangeAt: boundary.next,
+      ...(options.playBars && reply.partial === null && !options.filter.unrecorded.some(([first, last]) => first <= hour && hour <= last) ? {
+        fillPlayback: behindBarPlayback(BAR_COLUMNS, [reply.branchId, Object.fromEntries(shown.map(country => [
+          country.key, country.tag,
+        ]))], filterNext(options.filter, hour)),
+      } : {}),
       rowTimeBoundaries: false,
       titleSummary: `${formatScalar(reply.transfers, 'integer')} ${reply.transfers === 1 ? 'transfer' : 'transfers'}`,
       ...(reply.partial !== null ? { titleSummaryPartial: reply.partial, populationPartial: reply.partial } : {}),
@@ -131,5 +140,5 @@ export const transfersDeclaration: TableWidgetDeclaration<TransfersProjectionOpt
   projection: transfersProjection,
   columns: TRANSFER_COLUMNS,
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
-  projectionOptions: ctx => ({ filter: ctx.countries.filter }),
+  projectionOptions: ctx => ({ filter: ctx.countries.filter, playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS) }),
 };

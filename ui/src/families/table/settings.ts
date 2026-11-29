@@ -44,6 +44,13 @@ export interface TableBase {
   sort: TableSettings['sort'];
 }
 
+export function behindBarsEnabled(settings: TableSettings, keys: readonly string[]): boolean {
+  return settings.barsBehind !== 'off' && keys.some(key => {
+    const column = settings.columns[key];
+    return column?.show && !isTrackDisplay(column.as) && (settings.barsBehind !== 'sorted' || settings.sort.column === key);
+  });
+}
+
 export interface TableColumnLayout {
   key: string;
   label: string;

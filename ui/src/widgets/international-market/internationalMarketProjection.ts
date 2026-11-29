@@ -7,6 +7,7 @@ import { urlArtHandle } from '../../families/art/provider.ts';
 import { unavailableArt } from '../../families/art/types.ts';
 import { cellArt, resolveIdentity, type ResolvedIdentity } from '../../families/table/identityCell.ts';
 import {
+  behindBarPlayback,
   type TableCell,
   type TableModel,
   type TableProjection,
@@ -14,6 +15,7 @@ import {
   type TooltipExtraRow,
 } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
+import { behindBarsEnabled } from '../../families/table/settings.ts';
 import { knownValue, notApplicable, notRecorded, valueFromLive, zeroValue } from '../../families/value.ts';
 import { MARKET_TABS, marketColumns, marketTableBase } from './definition.ts';
 
@@ -29,7 +31,10 @@ import { contractRows, levelText, offerRows, PRICE_MISSING, quoteText, type Mark
 
 export interface InternationalMarketProjectionOptions {
   readonly view: MarketTab;
+  readonly playBars?: boolean;
 }
+
+const BAR_COLUMNS = { inventory: ['amount'], requests: ['amount'], contracts: ['collected', 'deliveries'] } as const;
 
 const withArt = (who: ResolvedIdentity) => ({ ...(who.art ? { art: who.art } : {}), ...(who.artKey ? { artKey: who.artKey } : {}) });
 
@@ -37,6 +42,7 @@ const withArt = (who: ResolvedIdentity) => ({ ...(who.art ? { art: who.art } : {
 export const internationalMarketProjection: TableProjection<InternationalMarketProjectionOptions> = {
   kind: 'international-market',
   family: 'table',
+  playback: options => options.playBars === true,
   project(readView: BoundedReadView, options: InternationalMarketProjectionOptions): TableModel {
     const hour = readView.hour;
     const columns = marketColumns(options.view);
@@ -104,7 +110,15 @@ export const internationalMarketProjection: TableProjection<InternationalMarketP
           meta: { title: `${seller.name}: market`, section: 'offers', row: String(row.offer.country), variant: row.variant } satisfies MarketRowMeta,
         };
       });
-      return { columns, rows, hour, warnings: reply.warnings };
+      return {
+        columns, rows, hour,
+        ...(options.playBars && !unattributed && offers.every(row => row.seller !== null) ? {
+          fillPlayback: behindBarPlayback(BAR_COLUMNS.inventory, [reply.branchId, Object.fromEntries(offers.map(row => [
+            row.key, [row.offer.country, row.seller, row.variant, row.icon],
+          ]))]),
+        } : {}),
+        warnings: reply.warnings,
+      };
     }
 
     const listed = contractRows(at, options.view);
@@ -207,7 +221,16 @@ export const internationalMarketProjection: TableProjection<InternationalMarketP
       };
     });
 
-    return { columns, rows, hour, warnings };
+    return {
+      columns, rows, hour,
+      ...(options.playBars && !unattributed && listed.every(row => row.seller !== null && row.buyer !== null) ? {
+        fillPlayback: behindBarPlayback(BAR_COLUMNS[options.view], [reply.branchId, Object.fromEntries(listed.map(row => [
+          row.key, [row.terms.id, row.seller, row.buyer, row.terms.request, row.terms.purchase,
+            row.equipment.map(item => [item.variant, item.name, item.icon])],
+        ]))]),
+      } : {}),
+      warnings,
+    };
   },
 };
 
@@ -251,7 +274,7 @@ function marketDeclaration(view: MarketTab): TableWidgetDeclaration<Internationa
     projection: internationalMarketProjection,
     columns: marketColumns(view),
     settings: { kind: 'table', base: marketTableBase(view) },
-    projectionOptions: () => ({ view }),
+    projectionOptions: ctx => ({ view, playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS[view]) }),
     jumpToDate: true,
     keyByBranch: true,
   };

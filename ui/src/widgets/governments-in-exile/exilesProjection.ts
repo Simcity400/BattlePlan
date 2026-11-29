@@ -6,7 +6,7 @@ import type { DeclaredCountryFilter, TableWidgetDeclaration } from '../../famili
 import { identityCell, newIdentityBoundary } from '../../families/table/identityCell.ts';
 import type { TableCell, TableColumnSpec, TableModel, TableProjection, TableRow, TooltipExtraRow } from '../../families/table/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
+import { behindBarsEnabled, TABLE_SETTINGS_KEY } from '../../families/table/settings.ts';
 import { knownValue, notRecorded, valueFromLive, valueNumber, zeroValue, type Value } from '../../families/value.ts';
 import { object, opaqueTag } from '../../dashboard/validation.ts';
 import type { PoliticsStateReply } from '../../generated/dashboard';
@@ -15,7 +15,10 @@ import { COLUMNS, TABLE_BASE } from './definition.ts';
 export interface ExilesProjectionOptions {
   readonly filter: DeclaredCountryFilter;
   readonly playLegitimacy?: boolean;
+  readonly playBars?: boolean;
 }
+
+const BAR_COLUMNS = ['air', 'leaders'];
 
 const optionalText = (value: unknown) => value === null || typeof value === 'string';
 
@@ -79,7 +82,7 @@ function exileExtra(live: LiveValues<number | bigint | string> | null, id: strin
 export const exilesProjection: TableProjection<ExilesProjectionOptions> = registerFamilyProjection({
   kind: 'governments-in-exile',
   family: 'table',
-  playback: options => options.playLegitimacy === true,
+  playback: options => options.playLegitimacy === true || options.playBars === true,
   nextChange: (readView: BoundedReadView, options: ExilesProjectionOptions) => filterNext(options.filter, readView.hour),
   project(readView, options): TableModel {
     const hour = readView.hour;
@@ -126,11 +129,13 @@ export const exilesProjection: TableProjection<ExilesProjectionOptions> = regist
       columns: EXILE_COLUMNS,
       rows,
       hour,
-      ...(options.playLegitimacy ? {
+      ...(options.playLegitimacy || options.playBars ? {
         fillPlayback: {
           structure: reply.exilesMissing === null && membership === null && !unattributed && shown.every(exile => exile.tag !== null && exile.host !== null)
             ? { panel: reply, fields: [reply.branchId, reply.view, reply.exiles] } : null,
-          columns: ['legitimacy'], until: filterNext(options.filter, hour),
+          columns: options.playLegitimacy ? ['legitimacy'] : [],
+          ...(options.playBars ? { behindColumns: BAR_COLUMNS } : {}),
+          until: filterNext(options.filter, hour),
         },
       } : {}),
       nextChangeAt: boundary.next,
@@ -178,5 +183,8 @@ export const exilesDeclaration: TableWidgetDeclaration<ExilesProjectionOptions> 
   projection: exilesProjection,
   columns: EXILE_COLUMNS,
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
-  projectionOptions: ctx => ({ filter: ctx.countries.filter, playLegitimacy: ctx.settings?.columns.legitimacy?.show === true }),
+  projectionOptions: ctx => ({
+    filter: ctx.countries.filter, playLegitimacy: ctx.settings.columns.legitimacy?.show === true,
+    playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS),
+  }),
 };

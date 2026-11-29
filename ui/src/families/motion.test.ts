@@ -44,6 +44,8 @@ import type { AutonomyLevelsReply, DecryptionReply, DoctrineMasteryReply } from 
 import { TIMELINE_VIEWS } from '../widgets/manifest/timeline.ts';
 import { timelineLane, type FamilyTimelineBinding } from './timeline/laneView.ts';
 import { productionLinesProjection } from '../widgets/production-lines/productionLinesProjection.ts';
+import { gameScoreColumns, gameScoreProjection } from '../widgets/game-score/gameScoreProjection.ts';
+import { scoreboardProjection } from '../widgets/scoreboard/scoreboardProjection.ts';
 import { dockyardsProjection } from '../widgets/dockyards-and-repairs/dockyardsProjection.ts';
 import { EXILE_COLUMNS, exilesProjection } from '../widgets/governments-in-exile/exilesProjection.ts';
 import { TABLE_BASE as EXILE_BASE } from '../widgets/governments-in-exile/definition.ts';
@@ -53,6 +55,7 @@ import { refitsProjection } from '../widgets/refits/refitsProjection.ts';
 import { tableLane, type FamilyTableBinding } from './table/laneView.ts';
 import type { TablePlaybackFills } from './table/cellPainters.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
+import { gameScoreMotionOptions, gameScoreMotionPanel, scoreEnd, scoreStart, scoreboardMotionOptions, scoreboardMotionPanel, scoreboardMotionSettings } from './table/scoreMotion.fixture.ts';
 import { tableDefaults } from './table/settings.ts';
 import type { TableModel } from './table/model.ts';
 import type { KeyedLiveSection, NavalRepairsReply, NavalRefitsReply, YardShip } from '../generated/dashboard.ts';
@@ -451,9 +454,10 @@ function fixture(budget: number, table: boolean) {
   lane.bindRoute(1, 1, 9, 1, 0);
   const tablePayloads = new PayloadSender(message => lane.payloads(message));
   const bindTable = (kind = productionLinesProjection.kind, settings = productionMotionSettings(),
-    options: unknown = { country: 'GER', playEfficiency: true }, generation = 1, id = 1, reducedMotion = false, pin: number | null = null, scrollLeft = 190) => {
+    options: unknown = { country: 'GER', playEfficiency: true }, generation = 1, id = 1, reducedMotion = false, pin: number | null = null, scrollLeft = 190, view?: string) => {
     const { wire } = tablePayloads.acquire({
-      family: 'table', kind, options, sources: { main: 1 },
+      family: 'table', kind, view, options, sources: { main: 1 },
+      ...(kind === scoreboardProjection.kind ? { identitySnapshot: flowIdentitySnapshot('track') } : {}),
       settings, width: 480, height: 240, scrollLeft, scrollTop: 0, theme: TEST_THEME, audit: true, reducedMotion,
     } satisfies FamilyTableBinding);
     lane.bind(id, { generation, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin }, wire);
@@ -699,6 +703,71 @@ it('Occupied states carries the painted wider fit while the page is behind and r
   await f.request(103, 0, 1, true);
   assert.ok(widths().law! < initial.law!, 'the paused table refits to the short laws in its sample');
 }, Infinity, true));
+
+describe('table bars behind recorded figures', () => {
+  const gameScoreSettings = tableDefaults(gameScoreColumns(), { density: 'normal', sort: { column: 'total', direction: 'descending' } });
+  for (const sample of [
+    { kind: scoreboardProjection.kind, settings: scoreboardMotionSettings(), options: scoreboardMotionOptions(), column: 'factories',
+      send: (hour: number, values: readonly (number | null)[], changed = false) => scoreboardMotionPanel(1, hour, 1, 9, values, changed) },
+    { kind: gameScoreProjection.kind, view: 'table', settings: gameScoreSettings, options: gameScoreMotionOptions, column: 'total',
+      send: (hour: number, values: readonly (number | null)[], changed = false) => gameScoreMotionPanel(1, hour, values, changed) },
+  ]) {
+    it(`moves ${sample.kind} between cold maxima and preserves recorded figures and row order`, async () => withLane(async f => {
+      for (const [key, col] of Object.entries(sample.settings.columns)) col.show = key === sample.column || key === 'country';
+      f.bindTable(sample.kind, sample.settings, sample.options, 1, 1, false, null, 0, sample.view);
+      f.lane.receive('panels', sample.send(100, scoreStart));
+      f.lane.receive('panels', sample.send(101, scoreEnd));
+      await f.request(100);
+      const widths = () => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 22).map(op => Number(op.args[2]));
+      const figures = () => f.operations().filter(op => op.op === 'fillText' && /^\d+$/.test(String(op.args[0]))).map(op => op.args[0]);
+      assert.deepEqual(widths().slice(-2), [64, 26]);
+      f.clock(100.5, 1, 1, true);
+      f.canvas.clearOps();
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 1);
+      assert.deepEqual(widths(), [49.5, 45]);
+      assert.deepEqual(figures().filter(text => text !== '1' && text !== '2'), ['100', '40']);
+      f.clock(101, 1, 1, true);
+      f.canvas.clearOps();
+      f.tick(0);
+      assert.deepEqual(widths(), [64, 35]);
+      assert.deepEqual(figures().filter(text => text !== '1' && text !== '2'), ['200', '110']);
+    }, Infinity, true));
+
+    it(`holds ${sample.kind}'s whole column for missing or partial maxima and cuts changed membership or identity`, async () => {
+      for (const end of [
+        sample.send(101, [200, null]), sample.send(101, [200, 110], true), sample.send(101, [200]),
+      ]) {
+        await withLane(async f => {
+          f.bindTable(sample.kind, sample.settings, sample.options, 1, 1, false, null, 0, sample.view);
+          f.lane.receive('panels', sample.send(100, scoreStart));
+          f.lane.receive('panels', end);
+          await f.request(100);
+          f.clock(100.5, 1, 1, true);
+          f.tick(0);
+          assert.equal(f.served.at(-1)?.changed, 0);
+        }, Infinity, true);
+      }
+    });
+  }
+
+  it('holds a bar whose edge would cross the recorded figure and holds bars switched off', async () => {
+    for (const [settings, start, end] of [
+      [scoreboardMotionSettings(), [3, 100], [60, 150]],
+      [{ ...scoreboardMotionSettings(), barsBehind: 'off' as const }, scoreStart, scoreEnd],
+    ] as const) {
+      await withLane(async f => {
+        f.bindTable(scoreboardProjection.kind, settings, scoreboardMotionOptions(), 1, 1, false, null, 0);
+        f.lane.receive('panels', scoreboardMotionPanel(1, 100, 1, 9, start));
+        f.lane.receive('panels', scoreboardMotionPanel(1, 101, 1, 9, end));
+        await f.request(100);
+        f.clock(100.5, 1, 1, true);
+        f.tick(0);
+        assert.equal(f.served.at(-1)?.changed, 0);
+      }, Infinity, true);
+    }
+  });
+});
 
 describe('table fill playback across fresh seeded replies', () => {
   const filter = { passing: null, unrecorded: [], bounds: [] };
