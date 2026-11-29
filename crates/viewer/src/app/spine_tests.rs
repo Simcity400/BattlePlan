@@ -115,6 +115,126 @@ fn shown(side: &mut viewer_playback::side::SideThread, hour: Hour) {
     frames_at(side, hour, |side| !side.composing() && side.last_frame().drawn == Some(hour));
 }
 
+#[test]
+fn a_playing_visual_reload_holds_its_hour_until_buildings_are_installed() {
+    use crate::playhead_host::{Head, OrdersPolicy};
+
+    struct BuildingsInstall(Arc<AtomicBool>);
+
+    impl Layer for BuildingsInstall {
+        fn name(&self) -> &'static str { "buildings" }
+        fn inputs(&mut self, _view: &View, _inputs: &mut Inputs<'_>) -> io::Result<()> { Ok(()) }
+        fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> { Ok(()) }
+        fn apply(&mut self, _step: &Step, _mirrors: &Mirrors) {}
+        fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> io::Result<()> { Ok(()) }
+        fn carried(&self) -> Carried { Carried::default() }
+        fn held(&self) -> usize { 0 }
+        fn any(&self) -> &dyn std::any::Any { self }
+        fn uploaded(&self) -> bool { self.0.load(Ordering::Acquire) }
+        fn lags_while_playing(&self) -> bool { true }
+    }
+
+    let units = record("playing reload with Buildings held", LAST as u32 + 1, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let entry = open(units, hourly_steps()).unwrap();
+    let installed = Arc::new(AtomicBool::new(false));
+    let mut side = MapSide::with_orders_policy(entry, vec![
+        Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
+        Box::new(BuildingsInstall(Arc::clone(&installed))),
+    ], View::default(), OrdersPolicy::MayLag).unwrap();
+    side.set_branch(BRANCH);
+    let mut viewer = viewer(side, 2);
+    viewer.speed = 1.0;
+    let head = at(2);
+    let now = viewer.last_step;
+    viewer.restore_reloaded_clock(super::HeldClock { playhead: Some(head), playing: true, anchor: Some((head, true, 1.0)), at: now }, head, LAST, now);
+    assert!(viewer.playing);
+    map(&mut viewer).anchor(2, true, 1.0, true);
+    shown(map(&mut viewer), 2);
+    whole_at(&mut viewer, 2);
+    assert!(!viewer.load_complete(false, true), "the replacement map has drawn, but Buildings have yet to reach the scene");
+    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    viewer.complete_first_picture(&mut playback);
+    assert!(!viewer.shown_whole);
+    assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Still(2));
+    viewer.give_anchor(2, true, 1.0);
+    assert!(!map(&mut viewer).entry().playhead().playing());
+    viewer.tick_playhead(4.0, LAST);
+    assert_eq!(viewer.playhead, Some(head));
+
+    installed.store(true, Ordering::Release);
+    frames_at(map(&mut viewer), 2, |side| side.on_screen().is_some_and(|on| on.layers_show_at(2, false)));
+    assert!(viewer.load_complete(false, true));
+    viewer.complete_first_picture(&mut playback);
+    assert!(viewer.shown_whole && viewer.playing);
+    assert_eq!(viewer.hold_seek_head(Head::Clock), Head::Clock);
+    assert!(map(&mut viewer).entry().playhead().playing());
+}
+
+#[test]
+fn a_waiting_overlay_never_repaints_a_campaign_texture_for_another_request() {
+    use crate::playhead_host::OrdersPolicy;
+    use viewer_buildings::map_buildings::{CityTerrain, Defines, MapBuildingAssets};
+    use viewer_layers_infrastructure::buildings::{Buildings, BuildingsFed, Catalogue};
+
+    struct EmptyMap(MapBuildingAssets);
+
+    impl Catalogue for EmptyMap {
+        fn assets(&self) -> &MapBuildingAssets { &self.0 }
+        fn city(&self) -> CityTerrain<'_> { CityTerrain { width: 0, height: 0, spawn_city: &[] } }
+        fn sprawl_cutoff(&self) -> f32 { 200.0 }
+    }
+
+    for dashboard in [false, true] {
+        let policy = if dashboard { OrdersPolicy::Bounded } else { OrdersPolicy::MayLag };
+        let units = record(&format!("cached Buildings texture, dashboard={dashboard}"), LAST as u32 + 1, |at, store| {
+            store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+        });
+        let entry = open(units, hourly_steps()).unwrap();
+        let defines = Defines { shrink_distance: 180.0, destroyed: 6_000_000, recovered: 8_000_000, damaged: 80_000, max_levels: 10, popup_speed: 5.0 };
+        let assets = MapBuildingAssets::stub(&Default::default(), defines, vec![], vec![], vec![], None);
+        let layer = BuildingsFed::with_policy(Buildings::new(Arc::new(EmptyMap(assets))), policy);
+        let mut side = MapSide::with_orders_policy(entry, vec![
+            Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
+            Box::new(layer),
+        ], View::default(), policy).unwrap();
+        side.set_branch(BRANCH);
+        let mut viewer = viewer(side, 2);
+        viewer.dashboard_map = dashboard;
+        let generation = Some(9);
+        let texture = Some(eframe::egui::TextureId::User(7));
+        viewer.scene_target.texture = texture;
+        viewer.scene_target.generation = 9;
+        if !dashboard {
+            map(&mut viewer).anchor(2, true, 1.0, true);
+            shown(map(&mut viewer), 2);
+            viewer.remember_map_request();
+        }
+        assert!(viewer.overlay_frame.is_none());
+        assert_eq!(viewer.kept_map_texture(generation), texture);
+        let changed = if dashboard { texture } else { None };
+        let country = viewer.perspective.country.clone();
+        viewer.perspective.country = viewer_foundation::perspective::Country::Tag("FRA".into());
+        assert_eq!(viewer.kept_map_texture(generation), changed, "the replacement overlay belongs to another viewing country");
+        viewer.perspective.country = country;
+        assert_eq!(viewer.kept_map_texture(generation), texture);
+        map(&mut viewer).anchor(4, true, 1.0, true);
+        assert_eq!(viewer.kept_map_texture(generation), changed, "the new seek waits for its own pixels");
+        if !dashboard {
+            viewer.remember_map_request();
+            assert_eq!(viewer.kept_map_texture(generation), None, "the old draw still belongs to the old seek");
+            shown(map(&mut viewer), 4);
+            viewer.remember_map_request();
+        }
+        assert_eq!(viewer.kept_map_texture(generation), texture);
+        viewer.playhead = Some(Playhead { branch: BRANCH + 1, ..at(4) });
+        assert_eq!(viewer.kept_map_texture(generation), changed, "the clock has left the texture's branch");
+        viewer.follow_branch();
+        assert_eq!(viewer.kept_map_texture(generation), changed, "the retained target can still contain the prior branch");
+    }
+}
+
 fn viewer(side: MapSide, hour: Hour) -> Viewer {
     let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None, None);
     viewer.playhead = Some(at(hour));

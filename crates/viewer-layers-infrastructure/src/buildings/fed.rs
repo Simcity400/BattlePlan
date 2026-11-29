@@ -574,9 +574,12 @@ impl Layer for BuildingsFed {
             if !same_schema || self.view.as_ref().is_none_or(|held| !self.placement().same_request(held, view)) {
                 self.revise();
                 self.view = Some(view.clone());
+                self.declared_new = true;
             }
+        } else {
+            self.declared_new = true;
         }
-        (self.declared, self.declared_new) = (Some(Declared { columns: self.spec.columns, fog: self.spec.fog }), true);
+        self.declared = Some(Declared { columns: self.spec.columns, fog: self.spec.fog });
         result
     }
 
@@ -967,6 +970,8 @@ mod tests {
         layer.jobs = Some(send);
         layer.settle(&Mirrors::default(), Settling::step()).unwrap();
         assert!(matches!(receive.try_recv(), Ok(Job::Frame { declared: Some(_), .. })));
+        let muted = View { sound: !View::default().sound, ..View::default() };
+        declare(&mut layer, &muted, &kinds);
         layer.settle(&Mirrors::default(), Settling::step()).unwrap();
         assert!(matches!(receive.try_recv(), Err(mpsc::TryRecvError::Empty)));
     }

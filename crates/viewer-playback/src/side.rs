@@ -354,10 +354,18 @@ impl SideThread {
     }
 
     pub fn buildings_view_matches(&self, asked: &View) -> bool {
-        self.buildings.is_none_or(|placement| {
-            self.products.on_screen.is_some_and(|on| on.epoch == self.entry.playhead().epoch())
-                && placement.same_request(&self.products.view, asked)
-        })
+        !self.has_lagging_buildings()
+            || self.products.on_screen.is_some_and(|on| on.epoch == self.entry.playhead().epoch())
+                && self.same_buildings_request(&self.products.view, asked)
+    }
+
+    pub fn same_buildings_request(&self, held: &View, asked: &View) -> bool {
+        self.buildings.is_none_or(|placement| placement.same_request(held, asked))
+    }
+
+    pub fn drawn_epoch(&self) -> Option<u64> {
+        let on = self.products.on_screen?;
+        on.drawn.map(|_| on.epoch)
     }
 
     pub fn buildings_drawable(&self, asked: &View, through: Hour) -> bool {
