@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { WidgetRuntime } from '../../dashboard/definitions';
 import { canonical } from '../../dashboard/follow/canonical.ts';
 import { restartPipeline, type Pipeline } from '../../dashboard/follow/pipeline.ts';
 import { useElement, useFollowedWidget, usePipeline, useSurfaceLabel } from '../../dashboard/follow/useFollowed.ts';
 import { useWidgetKey } from '../../dashboard/follow/useFollow.ts';
 import { useWidgetFrame } from '../../dashboard/widgetFrame.tsx';
+import type { FamilySurfaceMode } from '../../dashboard/follow/sharedSurface.ts';
+import { NEAR_SCREEN } from '../../dashboard/follow/onScreen.ts';
 import { bitmapSurface, holdElement } from '../../draw/bitmapSurface.ts';
-import { isImageBackdropActive } from '../../dashboard/follow/sharedSurface.ts';
 import { perfLog } from '../../shell/perf.ts';
 import { AuditSnapshotStore, auditRowsOf, isFamilyAuditing, subscribeFamilyAuditing } from '../audit.ts';
 import type { FamilySourceSubscription } from '../contract.ts';
@@ -241,6 +242,8 @@ export interface MountedFamilyCanvas {
   readonly unmount: () => void;
 }
 
+export const DedicatedSurfaceContext = createContext(false);
+
 const NOOP_SURFACE: ReturnType<typeof bitmapSurface> = {
   install() {},
   clear() {},
@@ -253,11 +256,12 @@ export function mountFamilyCanvas(
   surfaceKind: string,
   canvasClassName: string,
   extentClassName: string,
-  useSharedSurface = false,
+  mode: FamilySurfaceMode,
 ): MountedFamilyCanvas {
   const extent = document.createElement('div');
-  const transparentFallback = !useSharedSurface && isImageBackdropActive();
-  const holdKey = useSharedSurface ? `${surfaceKind}:shared` : transparentFallback ? `${surfaceKind}:glass` : surfaceKind;
+  const useSharedSurface = mode === 'shared';
+  const workerFirst = mode === 'worker';
+  const holdKey = useSharedSurface ? `${surfaceKind}:shared` : workerFirst ? `${surfaceKind}:worker` : surfaceKind;
   const drawn = pipeline.held(pipe, holdKey, () => {
     const canvas = document.createElement('canvas');
     canvas.className = canvasClassName;
@@ -273,7 +277,7 @@ export function mountFamilyCanvas(
       canvas.dataset.workerPresented = 'shared';
       return { canvas, surface: NOOP_SURFACE, workerPresented: true };
     }
-    if (transparentFallback && typeof canvas.transferControlToOffscreen === 'function') {
+    if (workerFirst && typeof canvas.transferControlToOffscreen === 'function') {
       try {
         const offscreen = canvas.transferControlToOffscreen();
         canvas.dataset.workerPresented = '1';
@@ -303,6 +307,22 @@ export function mountFamilyCanvas(
       extent.remove();
     },
   };
+}
+
+export function useNearDetailWindowView(frameRef: { readonly current: HTMLElement | null }, dedicated: boolean): boolean {
+  const [near, setNear] = useState(true);
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    const root = frame?.closest('.detail-window-body') ?? null;
+    if (!dedicated || !frame || !root || typeof IntersectionObserver !== 'function') {
+      setNear(true);
+      return;
+    }
+    const observer = new IntersectionObserver(entries => setNear(entries[entries.length - 1]!.isIntersecting), { root, rootMargin: NEAR_SCREEN });
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [frameRef, dedicated]);
+  return near;
 }
 
 export interface FamilyAuditOptions {

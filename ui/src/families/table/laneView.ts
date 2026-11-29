@@ -8,6 +8,7 @@ import type { Surface } from '../../draw/lane.ts';
 import type { FamilyTheme } from '../contract.ts';
 import type { LaneBinding, LaneFamily, LaneFrame, LaneStep } from '../laneRuntime.ts';
 import { sameFieldValue } from '../laneRuntime.ts';
+import type { MotionSampleDiagnostic } from '../motion.ts';
 import { playbackRowWindow, type PaintedPlaybackRow } from '../playbackRows.ts';
 import { compareValues, valueNumber, type Value } from '../value.ts';
 import { formatScalar, formatValueState, valueStateProps } from '../valueFormat.ts';
@@ -1064,7 +1065,27 @@ interface TablePlaybackPair {
   readonly rowWindows?: readonly NonNullable<ReturnType<typeof playbackRowWindow>>[];
 }
 
-const playbackPairs = new WeakMap<TableLayout, { next: TableLayout; pair: TablePlaybackPair | null }>();
+const playbackPairs = new WeakMap<TableLayout, { next: TableLayout; pair: TablePlaybackPair | null; held?: { readonly change: MotionSampleDiagnostic['rowChange'] } }>();
+
+function heldPairChange(layout: TableLayout, end: TableLayout, proof: TableFillPlayback, after: TableFillPlayback): MotionSampleDiagnostic['rowChange'] {
+  const shape = layout.shape, target = end.shape;
+  if (shape.totalCount !== target.totalCount || shape.orderKeys.length !== target.orderKeys.length
+    || shape.orderKeys.some(key => !target.rowIndex.has(key))) return 'membership';
+  const behind = (fill: TableFillPlayback) => fill.behindStructure === undefined ? fill.structure : fill.behindStructure;
+  if (!sameFillStructure(proof.structure, after.structure) && !sameFillStructure(behind(proof), behind(after))) return 'reading';
+  const rowOf = (endpoint: TableShape, key: string) => {
+    const item = endpoint.flatRows[endpoint.rowIndex.get(key)!];
+    return item?.kind === 'data' ? item : undefined;
+  };
+  if (shape.orderKeys.some(key => rowOf(shape, key)?.parent !== rowOf(target, key)?.parent || rowOf(shape, key)?.level !== rowOf(target, key)?.level)) return 'membership';
+  const labels = barRowStructure(shape)?.fields[1] as Record<string, readonly unknown[]> | undefined;
+  const nextLabels = barRowStructure(target)?.fields[1] as Record<string, readonly unknown[]> | undefined;
+  if (labels && nextLabels && shape.orderKeys.some(key => {
+    const a = labels[key], b = nextLabels[key];
+    return !a || !b || a[0] !== b[0] || !sameFieldValue(a.at(-1), b.at(-1));
+  })) return 'label';
+  return undefined;
+}
 
 function isProvenOrderValue(value: Value | undefined): boolean {
   return value?.kind === 'known' || value?.kind === 'zero' || value?.kind === 'notApplicable';
@@ -1317,12 +1338,16 @@ function fillsBetween(
   return { fills: { columns: fills, ...(shapes.length ? { shapes: shapeFills } : {}) }, addRow, rowWindows };
 }
 
-function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, nextLayout: () => TableLayout): TableFrame | false | null {
+function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, nextLayout: () => TableLayout,
+  _form: unknown, diagnostic?: MotionSampleDiagnostic): TableFrame | false | null {
   const { model, layout } = frame;
   if (model === next) return false;
   const proof = model.fillPlayback;
   const after = next.fillPlayback;
-  if (!proof || !after || (proof.until ?? Infinity) <= next.hour) return null;
+  if (!proof || !after || (proof.until ?? Infinity) <= next.hour) {
+    if (diagnostic) diagnostic.rowChange = 'reading';
+    return null;
+  }
   const stable = (model.nextChangeAt ?? Infinity) > next.hour;
   const haveShapes = proof.shapeColumns?.length && after.shapeColumns?.length;
   const haveWidths = stable && (proof.columns.length && after.columns.length || proof.behindColumns?.length && after.behindColumns?.length);
@@ -1333,7 +1358,13 @@ function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, n
     held = { next: end, pair: fillsBetween(layout, end, proof, after, stable) };
     playbackPairs.set(layout, held);
   }
-  if (!held.pair) return null;
+  if (!held.pair) {
+    if (diagnostic) {
+      held.held ??= { change: heldPairChange(layout, end, proof, after) };
+      if (held.held.change) diagnostic.rowChange = held.held.change;
+    }
+    return null;
+  }
   const { fills, addRow, rowWindows } = held.pair;
   const playbackRows = rowWindows?.map((window, pane) => {
     const rows = window(fraction);

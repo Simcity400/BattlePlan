@@ -23,7 +23,7 @@ import { colour, readableColour } from '../charts/palette.ts';
 import { countryKey } from '../dashboard/countryKey.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
 import { createLaneView, type LaneRuntimeOptions } from './laneRuntime.ts';
-import { type MotionClock } from './motion.ts';
+import { type MotionClock, type MotionSampleDiagnostic } from './motion.ts';
 import { createBoundedReadView, createBoundedSlice } from './boundedView.ts';
 import { normalizeView } from './manifest.ts';
 import { registerFamilyProjection } from './registry.ts';
@@ -41,6 +41,7 @@ import { drawTimeChart } from './time-chart/painter.ts';
 import { DEFAULT_POWER_SETTINGS } from './time-chart/settings.ts';
 import type { ChartMonthSlot, TimeChartModel, TimeChartSeriesModel } from './time-chart/model.ts';
 import type { Run } from '../charts/series.ts';
+import { lineHeadProof } from './time-chart/seriesHelpers.ts';
 import { chartMotionForms, motionChart, motionLine, playbackLineFrame, shapeMotionChart } from './time-chart/playback.fixture.ts';
 import { appendedLineValue, playbackLineFrame as sampleLinePlayback, prepareLinePlayback } from './time-chart/playback.ts';
 import { knownValue, notRecorded } from './value.ts';
@@ -55,7 +56,7 @@ import { HEAT_MATRIX_VIEWS } from '../widgets/manifest/heat-matrix.ts';
 import { HEAT_LANES_VIEWS } from '../widgets/manifest/heat-lanes.ts';
 import { TIME_CHART_VIEWS } from '../widgets/manifest/time-chart.ts';
 import { supplyHealthProjection } from '../widgets/supply-health/supplyHealthProjection.ts';
-import { fuelHistoryChartProjection, fuelSeriesChartProjection } from '../widgets/fuel/fuelDetailProjection.ts';
+import { fuelAccountingTableProjection, fuelHistoryChartProjection, fuelSeriesChartProjection } from '../widgets/fuel/fuelDetailProjection.ts';
 import { stabilityPartsChartProjection } from '../widgets/stability/stabilityDetailProjection.ts';
 import { heatLanesLane, type FamilyHeatLanesBinding } from './heat/lanesLaneView.ts';
 import { heatLanesHourX, laneSpans, type MovingHeatLanes } from './heat/lanesLayout.ts';
@@ -1618,8 +1619,8 @@ function barsPlaybackFixture(model: BarsModel, scrollTop = 0) {
   } as Parameters<typeof barsLane.paint>[1];
   return {
     frame, ctx, layoutOf, operations: () => (recorded.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps,
-    at(next: BarsModel, fraction: number, form: BarsPlaybackForm = true, layout = layoutOf(next)) {
-      return barsLane.playback!.frame(frame, next, fraction, () => layout, form) as
+    at(next: BarsModel, fraction: number, form: BarsPlaybackForm = true, layout = layoutOf(next), diagnostic?: MotionSampleDiagnostic) {
+      return barsLane.playback!.frame(frame, next, fraction, () => layout, form, diagnostic) as
         | (typeof frame & { playbackRows?: readonly PaintedBarsRow[]; playbackValues?: ReadonlyMap<string, BarsEasedRow> })
         | false | null;
     },
@@ -1627,31 +1628,42 @@ function barsPlaybackFixture(model: BarsModel, scrollTop = 0) {
 }
 
 describe('Ordered bar playback', () => {
-  it('holds Air statistics even when both replies know the dated holder but omit the supplying row', () => {
+  it('moves Air statistics between replies that read the links and name the same supplying rows, and holds by name otherwise', () => {
     const panel: AirStatisticsReply = {
       readHour: 100, channels: [{ id: '3', ours: 'Ours', enemy: 'Enemy', divisor: 1 }],
-      regions: [{ region: '1', name: 'First', missing: null }, { region: '2', name: 'Second', missing: null }],
-      missing: null, theatres: null, theatresMissing: null, warnings: [],
+      regions: [{ region: '1', name: 'First', missing: null, supplier: 2, yearSlot: 3, yearWindowWrapped: 0 }, { region: '2', name: 'Second', missing: null, supplier: 2, yearSlot: 3, yearWindowWrapped: 0 }],
+      missing: null, theatres: null, theatresMissing: null, linksMissing: null, warnings: [],
     };
-    const sample = (hour: number, amount: number, warnings: string[] = []) => airStatisticsProjection.project(createBoundedReadView({
-      hour, panels: new Map([['main', { ...panel, warnings, readHour: hour, regions: amount > 100 ? panel.regions.slice().reverse() : panel.regions }]]),
-      identity: flowIdentity(),
-      live: new Map([['main', valuesOf(new Map([
-        [liveKey('1', 'ours'), amount], [liveKey('1', 'enemy'), 100],
-        [liveKey('2', 'ours'), 100], [liveKey('2', 'enemy'), 100],
-      ]), 'Not recorded')]]),
-    }), { country: countryKey(2), channel: '3', ratio: true });
+    const unread = 'Other link ids are not known at this hour';
+    const sample = (hour: number, amount: number, { linksMissing = null as string | null, supplier = 2, yearSlot = 3, identity = flowIdentity() } = {}) => {
+      const regions = panel.regions.map(region => region.region === '1' ? { ...region, supplier, yearSlot } : region);
+      return airStatisticsProjection.project(createBoundedReadView({
+        hour, panels: new Map([['main', { ...panel, readHour: hour, linksMissing, warnings: linksMissing ? [linksMissing] : [], regions: amount > 100 ? regions.reverse() : regions }]]),
+        identity,
+        live: new Map([['main', valuesOf(new Map([
+          [liveKey('1', 'ours'), amount], [liveKey('1', 'enemy'), 100],
+          [liveKey('2', 'ours'), 100], [liveKey('2', 'enemy'), 100],
+        ]), 'Not recorded')]]),
+      }), { country: countryKey(2), channel: '3', ratio: true });
+    };
     const first = sample(100, 0);
-    const next = sample(101, 150);
-    assert.equal(barsPlaybackFixture(first).at(next, .5, 'two-sided'), null);
-    const warnings = ['Country links are not recorded'];
-    const fallback = sample(101, 150, warnings);
-    assert.deepEqual(fallback.warnings, warnings);
-    assert.equal(barsPlaybackFixture(first).at(fallback, .5, 'two-sided'), null);
-    const ratioAppears = barsPlaybackFixture({ ...first, readingKey: 'same supplier' }).at({ ...next, readingKey: 'same supplier' }, .5, 'two-sided');
-    assert.ok(ratioAppears && ratioAppears.playbackRows);
-    const row = ratioAppears.model.rows[0]!;
-    assert.equal(row.kind === 'data' && row.readout, undefined);
+    const moving = barsPlaybackFixture(first).at(sample(101, 150), .5, 'two-sided');
+    assert.ok(moving && moving.playbackRows, 'the same supplying rows under read links slide and grow');
+    const row = moving.model.rows[0]!;
+    assert.equal(row.kind === 'data' && row.readout, undefined, 'the ratio stays at the recorded hour');
+    assert.deepEqual(sample(101, 150, { linksMissing: unread }).warnings, [unread], 'the widget carries the unread-link warning');
+    for (const [label, start, next] of [
+      ['a changed supplying row', first, sample(101, 150, { supplier: 12 })],
+      ['a new annual history slot', first, sample(101, 150, { yearSlot: 4 })],
+      ['a new dated holder', sample(100, 0, { identity: flowIdentity({ replace: true }) }), sample(101, 150, { identity: flowIdentity({ replace: true }) })],
+      ['links unread at the successor', first, sample(101, 150, { linksMissing: unread })],
+      ['links unread at the start', sample(100, 0, { linksMissing: unread }), sample(101, 150)],
+      ['links unread at both readings', sample(100, 0, { linksMissing: unread }), sample(101, 150, { linksMissing: unread })],
+    ] as const) {
+      const diagnostic: MotionSampleDiagnostic = {};
+      assert.equal(barsPlaybackFixture(start).at(next, .5, 'two-sided', undefined, diagnostic), null, label);
+      assert.equal(diagnostic.rowChange, 'reading', label);
+    }
   });
 
   it('keeps named ordered widths moving when an unnamed slot cannot slide', () => {
@@ -4938,6 +4950,82 @@ describe('bounded line playback', () => {
     }
   });
 
+  it('keeps a head-only faction dot in the moving crosshair until its reading is missing or replaced', () => {
+    const faction = (hour: number, value: number | null): TimeChartSeriesModel => ({
+      id: 'F', key: 'F', name: 'Faction', color: '#cc5533', role: 'primary', step: true,
+      headValue: value, headHour: hour, headProof: lineHeadProof(hour, value), endLabel: null,
+    });
+    const dots = (model: TimeChartModel, when: ReturnType<typeof layout>, key: string, playback?: NonNullable<ReturnType<typeof playbackLineFrame>>) => {
+      const canvas = makeRecordingCanvas();
+      drawTimeChart(canvas.canvas.getContext('2d')!, model, when, TEST_THEME, key, 1, null, undefined, { playback });
+      const ops = (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps;
+      return ops.flatMap((op, i) => op.op === 'arc'
+        ? [[Number(op.args[0]), Number(op.args[1]), ops.slice(i).find(later => later.op === 'fill')?.fillStyle] as const] : []);
+    };
+    const first = motionChart(100, [faction(100, 50), motionLine(runs, 1), faction(100, 30)], 10);
+    const next = motionChart(101, [faction(101, 55), motionLine(runs), faction(101, 30)], 10);
+    const base = layout(first);
+    const colours = dots(first, base, 'plot:100').map(([, , colour]) => colour);
+    for (const fraction of [.25, .5, .75]) {
+      const moving = playbackLineFrame(first, next, base, fraction)!;
+      const shown = dots(first, moving.layout, 'plot:100', moving);
+      assert.ok(shown.some(([x, y]) => Math.abs(x - moving.layout.toX(100)) < 1e-9 && Math.abs(y - base.toY(50)) < 1e-9), `fraction ${fraction}`);
+      assert.deepEqual(shown.map(([, , colour]) => colour), colours, 'crosshair dots keep the series order');
+    }
+    const missing = motionChart(100, [faction(100, null), motionLine(runs, 1), faction(100, 30)], 10);
+    const unread = playbackLineFrame(missing, next, layout(missing), .5)!;
+    assert.ok(dots(missing, unread.layout, 'plot:100', unread).every(([, y]) => Math.abs(y - base.toY(50)) > 1e-9));
+    const replaced = layout(next);
+    assert.ok(dots(next, replaced, 'plot:100').every(([, y]) => Math.abs(y - replaced.toY(50)) > 1e-9 && Math.abs(y - replaced.toY(55)) > 1e-9));
+  });
+
+  it('takes the painted hit across a moving boundary for the same recorded reading and holds it for another', async () => {
+    const kind = 'worker-moving-marker-hover';
+    const history = [{ firstHour: 0, lastHour: 100, value: 30 }, { firstHour: 101, lastHour: 101, value: 80 }, { firstHour: 102, lastHour: 102, value: 50 }];
+    registerFamilyProjection({
+      kind, family: 'time-chart', playback: () => true,
+      project: view => ({ ...motionChart(view.hour, [motionLine(history, view.hour - 99)], 10), markers: [{ id: 'm', hour: 95, title: 'Marker' }] }),
+    }, 'main');
+    type Shown = { readonly layout: { readonly base: ReturnType<typeof layout> }; readonly moving?: NonNullable<ReturnType<typeof playbackLineFrame>> };
+    let shown: Shown | null = null;
+    const chart: typeof timeChartLane = {
+      ...timeChartLane,
+      paint(ctx, frame) {
+        shown = frame as unknown as Shown;
+        return timeChartLane.paint(ctx, frame);
+      },
+    };
+    await withLane(async f => {
+      f.mountLine(kind, 1);
+      for (const hour of [100, 101, 102]) f.record(hour, { value: hour });
+      f.clock(100, 1);
+      await f.request(100, 1);
+      const first = f.presented.at(-1)!.entries[0]!;
+      await f.request(100, 1, 1, true);
+      f.tick(0);
+      await f.drain();
+      const at = async (position: number) => {
+        f.clock(position, 1);
+        f.tick(0);
+        await f.drain();
+        f.tick(0);
+        const frame = shown as Shown | null;
+        assert.ok(frame?.moving, `a fractional frame at ${position}`);
+        return { recorded: frame.layout.base.markers[0]!.x, painted: frame.moving.layout.markers[0]!.x, y: frame.layout.base.baseY + 1 };
+      };
+      const crossing = await at(100.5);
+      assert.ok(Math.abs(crossing.recorded - crossing.painted) > 11);
+      f.lane.pointer(1, 0, [crossing.painted, crossing.y], first.id);
+      assert.equal(f.hits.at(-1), 'marker:0@95');
+      f.lane.pointer(1, 0, [crossing.recorded, crossing.y], first.id);
+      assert.match(String(f.hits.at(-1)), /^plot:/);
+
+      const later = await at(101.5);
+      f.lane.pointer(1, 0, [later.painted, later.y], first.id);
+      assert.equal(f.hits.at(-1), null);
+    }, Infinity, false, (wake, options) => createLaneView(chart, wake, options));
+  });
+
   it('holds an otherwise joined append without positive head proof', () => {
     const first = motionLine(runs, 1);
     const next = { ...motionLine(runs), headProof: undefined };
@@ -5036,6 +5124,7 @@ describe('bounded line playback', () => {
     const tooltip = deriveTimeChartTooltip(first, moving.layout, key);
     assert.equal(tooltip?.hour, 201);
     assert.deepEqual(tooltip?.payload?.items?.filter(item => item.strong).map(item => item.label), ['Second']);
+    assert.equal(hitTestTimeChart(first, moving.layout, [x, base.baseY + 1], moving), null, 'a replaced group representative holds without a hit');
     const canvas = makeRecordingCanvas();
     drawTimeChart(canvas.canvas.getContext('2d')!, first, moving.layout, TEST_THEME, key, 2, null, undefined, { playback: moving });
     const ops = (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps;
@@ -5406,6 +5495,31 @@ function readTableMotion(from: TableModel, to: TableModel, sort: string) {
   const moving = tableMotionFrame(from, to, sort);
   return moving && (moving as typeof moving & { playbackFills: TablePlaybackFills }).playbackFills.shapes;
 }
+
+it('Fuel consumption bars move behind their exact amounts for the same holder and hold on a negative demand', () => {
+  const options = { tag: 'GER', mode: 'consumption', digits: 1, branchId: '1' } as const;
+  const at = (hour: number, raws: readonly [string | null, string | null, string | null], holder = 'country:holder:1:1') =>
+    fuelAccountingTableProjection.project(createBoundedReadView({
+      hour,
+      identity: { resolve: (kind, key) => ({
+        kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+        countryHolderKey: holder, validInterval: [0, Infinity], nextChangeAt: Infinity,
+      }) },
+      panels: new Map([['fuel', {
+        consumerNames: ['Army', 'Air Force', 'Navy'], warnings: [], consumptionMissing: null,
+        consumption: { nativeDailyRaw: raws, knownDailyRaw: raws, positiveDailyRaw: raws, reasons: [null, null, null] },
+      }]]),
+    }), options);
+  assert.equal(fuelAccountingTableProjection.playback?.(options), true);
+  const from = at(100, ['100000', '50000', '200000']);
+  const moving = tableMotionFrame(from, at(101, ['300000', '50000', '200000']), 'amount');
+  assert.ok(moving, 'the consumption bars move');
+  const army = (moving as typeof moving & { playbackFills: TablePlaybackFills }).playbackFills.columns.get('amount')?.get('0');
+  assert.ok(army && army[0] < army[1], 'the army bar grows toward the next reading');
+  assert.ok(!tableMotionFrame(from, at(101, ['300000', '50000', '200000'], 'country:holder:1:2'), 'amount'), 'a new holder holds');
+  assert.ok(!tableMotionFrame(from, at(101, ['-300000', '50000', '200000']), 'amount'), 'a negative native demand holds');
+  assert.ok(!tableMotionFrame(from, at(101, [null, '50000', '200000']), 'amount'), 'a missing family holds');
+});
 
 it('Generals slides on Skill and holds a win-rate split when the dated holder changes', () => {
   const at = (hour: number, won: number, identity = flowIdentity(), skill = 3) => {
