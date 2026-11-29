@@ -208,11 +208,12 @@ export function createSpendingMonthsView(spec: SpendingMonthsSpec): {
         const totalText = bar.totalRaw !== null
           ? formatExactIcText(bar.totalRaw, bar.totalDenominator, reply.decimals, options.digits)
           : '';
+        const scaleComplete = bar.totalRaw !== null && bar.parts.every(part => part.raw !== null && Number.isFinite(part.value) && !part.uncertain);
         const playbackHour = bar.monthFirstHour <= hour && hour <= bar.monthLastHour
           && (bar.monthFirstHour === bar.firstHour || (bar.firstHour === options.branchFirstHour && bar.firstHour - bar.monthFirstHour < 24))
           && bar.lastHour <= hour
           && (bar.lastHour === hour || (reply.nextChangeHour !== null && hour < reply.nextChangeHour))
-          && bar.totalRaw !== null && bar.parts.every(part => part.raw !== null && part.value !== null && !part.uncertain)
+          && scaleComplete
           ? hour : undefined;
         slots.push({
           year: bar.year,
@@ -226,6 +227,7 @@ export function createSpendingMonthsView(spec: SpendingMonthsSpec): {
           totalValue,
           totalText,
           playbackHour,
+          scaleComplete,
           ...(bar.totalRaw === null ? { totalMissingReason: bar.totalReason ?? 'Spending not recorded.' } : {}),
           ...(bar.note ? { note: bar.note } : {}),
         });

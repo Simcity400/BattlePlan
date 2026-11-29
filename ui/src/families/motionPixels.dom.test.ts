@@ -56,7 +56,7 @@ test('remaining time-chart forms move and settle to cold pixels after pause, see
       const { form, dpr, first, moving, paused, last, backward, seek, hold } = result;
       assert.ok(moving > 0, JSON.stringify(result));
       assert.deepEqual([first, paused, last, backward, seek], [0, 0, 0, 0, 0], `${form} at DPR ${dpr}`);
-      if (form !== 'area') assert.equal(hold, 0, `${form} holds at DPR ${dpr}`);
+      assert.equal(hold, 0, `${form} holds at DPR ${dpr}`);
     }
   });
 });

@@ -308,6 +308,7 @@ function resolveBar(
     segments,
     totalValue: toPlotted(totalRaw, unitScale),
     totalText: formatLossRaw(totalRaw, measure),
+    scaleComplete: bar.values.length === parts.length,
     playbackHour: bar.firstHour <= hour && hour <= bar.lastHour && !!live && !!bar.liveRow
       && parts.every(part => part.otherCount === 0) && bar.values.length === parts.length ? hour : undefined,
   };

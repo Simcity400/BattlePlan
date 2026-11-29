@@ -182,6 +182,7 @@ export interface ChartMonthSlot {
   readonly totalText: string;
   readonly totalMissingReason?: string;
   readonly playbackHour?: number;
+  readonly scaleComplete?: boolean;
   readonly note?: string;
 }
 

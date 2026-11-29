@@ -12,9 +12,8 @@ import { registerFamilyProjection } from '../../families/registry.ts';
 import type { TableWidgetDeclaration } from '../../families/table/declaration.ts';
 import type { TableColumnSpec, TableModel, TableProjection, TableRow } from '../../families/table/model.ts';
 import type { TimeChartProjection, TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
-import { spanOverlapping } from '../../families/time-chart/history.ts';
 import type { ChartGap, ChartHoverDetail, ChartStackBand, ChartStackModel, TimeChartModel } from '../../families/time-chart/model.ts';
-import { branchGapsOf, countryLineHolder, headReading, lineHeadProof } from '../../families/time-chart/seriesHelpers.ts';
+import { branchGapsOf } from '../../families/time-chart/seriesHelpers.ts';
 import { knownValue, zeroValue } from '../../families/value.ts';
 import type { HourSpan } from '../../generated/dashboard';
 import { engineSum, partLayers, partName, partsAtStates, partsWithin, REMAINDER_LABEL, type PartLayer } from './partsData.ts';
@@ -836,20 +835,7 @@ export function buildStabilityPartsChartModel(
   const layers = partLayers(shown, options.measure, palette, muted);
   const colorOf = new Map<string, string>(layers.flatMap(layer => layer.members.map(id => [id, layer.color] as const)));
   const built = buildStackFromParts(shown, layers, options.extent[0], displayedEnd, unresolvedById, missingById);
-  const owner = countryLineHolder(readView, options.ownerKey);
-  const active = options.parts.filter(part => !options.partSpans?.[part] || runAt(options.partSpans[part]!, hour));
-  const complete = owner && !anyLoading && (!options.spans || runAt(options.spans, hour))
-    && !options.missingSpans?.some(span => span.firstHour <= hour && hour <= span.lastHour)
-    && active.length > 0 && active.every(part => {
-      const line = seriesMap.get(keyId({ tag: options.ownerKey!, part }));
-      return line && !spanOverlapping(line.missing, hour) && !spanOverlapping(line.partial, hour)
-        && lineHeadProof(hour, headReading(readView, 'parts', { tag: options.ownerKey!, part, partBits: options.partBits }, DECIMALS));
-    });
-  const stack = built ? {
-    ...built,
-    ...(reduced ? { reduced: true, bucketed: true } : {}),
-    playbackHead: complete ? { hour, holder: JSON.stringify([owner, active, layers.map(layer => layer.members)]) } : undefined,
-  } : undefined;
+  const stack = built ? { ...built, ...(reduced ? { reduced: true, bucketed: true } : {}) } : undefined;
   const hoverDetail = stabilityChartHoverDetail(readView, options, names, colorOf);
   const allMissingReasons = [...new Set([...tileMissingReasons, ...catalogueMissingReasons])];
   const empty = shown.observed.length > 0
@@ -867,7 +853,6 @@ export function buildStabilityPartsChartModel(
 export const stabilityPartsChartProjection: TimeChartProjection<StabilityDetailOptions> = registerFamilyProjection({
   kind: STABILITY_PARTS_CHART_KIND,
   family: 'time-chart',
-  playback: () => true,
   variant: 'stacked-area',
   joinMode: 'step',
   measureTitle: 'Stability parts over time',

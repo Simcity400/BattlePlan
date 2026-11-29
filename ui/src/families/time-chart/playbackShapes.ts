@@ -83,7 +83,9 @@ export interface ColumnTail {
   readonly heights: readonly number[];
 }
 
-export function prepareColumns(first: TimeChartModel, next: TimeChartModel, layout: TimeChartLayout): ColumnTail | null {
+export function prepareColumns(first: TimeChartModel, next: TimeChartModel, layout: TimeChartLayout,
+  nextLayout: (() => TimeChartLayout | null) | undefined,
+): ColumnTail | null {
   const before = first.columns;
   const after = next.columns;
   if (!first.playbackHolder || !before || !after || before.months.length !== after.months.length || !before.months.length
@@ -103,9 +105,17 @@ export function prepareColumns(first: TimeChartModel, next: TimeChartModel, layo
     return seg.id === later.id && seg.label === later.label && seg.color === later.color
       && Number.isFinite(seg.value) && Number.isFinite(later.value) && (seg.value < 0) === (later.value < 0);
   })) return null;
+  const complete = (view: TimeChartLayout, open: typeof a) => view.columns.every(({ month }) =>
+    month?.status === 'recorded' && month.scaleComplete === true && (month === open || !month.partial));
+  if (!complete(layout, a)) return null;
   const heights = b.segments.map(seg => columnHeight(layout, seg.value));
-  return heights.some((height, i) => height !== columnHeight(layout, a.segments[i]!.value))
-    ? { index: col.index, heights } : null;
+  if (!heights.some((height, i) => height !== columnHeight(layout, a.segments[i]!.value))) return null;
+  const successor = nextLayout?.();
+  if (!successor || !complete(successor, b) || successor.logShown !== layout.logShown
+    || !sameFieldValue(successor.yDomain, layout.yDomain) || successor.plotHeight !== layout.plotHeight
+    || successor.columns.length !== layout.columns.length
+    || !successor.columns.every((item, i) => item.month?.firstHour === layout.columns[i]?.month?.firstHour)) return null;
+  return { index: col.index, heights };
 }
 
 export function columnHeight(layout: TimeChartLayout, value: number): number {
@@ -136,7 +146,8 @@ export function prepareRows(first: TimeChartModel, next: TimeChartModel): readon
       || x.value === null || y.value === null || !Number.isFinite(x.value) || !Number.isFinite(y.value)
       || (x.value < 0) !== (y.value < 0)) return null;
     for (let j = 0; j < row.months.length - 1; j++) {
-      if (!sameFieldValue(row.months[j], later.months[j])) return null;
+      const month = row.months[j]!;
+      if (month.partial || month.reason || !Number.isFinite(month.value) || !sameFieldValue(month, later.months[j])) return null;
     }
     const scale = later.months.reduce((max, month) => Math.max(max, Math.abs(month.value ?? 0)), 0);
     tails.push({ value: y.value, scale, lastHour: y.lastHour });

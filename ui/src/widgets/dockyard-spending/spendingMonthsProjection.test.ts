@@ -129,12 +129,13 @@ test('monthly spending moves a complete first-day branch start and holds a clipp
         totalRaw: String(98400000 + change * 2400000),
         parts: month.parts.map((part, i) => i === 0 ? { ...part, raw: String(3000000 + change * 100000), value: 30 + change } : part),
       }];
-      return projection.project(createBoundedReadView({ hour, panels: new Map([['main', reply]]),
+      const projected = projection.project(createBoundedReadView({ hour, panels: new Map([['main', reply]]),
         identity: { resolve: (kind, key) => ({
           kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
           countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
         }) },
       }), { domain, measureTitle: 'Spending', digits: 2, surface: '#111111', extent: [firstHour, apr1], branchFirstHour });
+      return { ...projected, view: { y: [0, 100] as const } };
     };
     const first = model(firstHour, firstHour);
     const base = layoutTimeChart(first, 720, 260, 'sans-serif', measure);

@@ -12,6 +12,7 @@ import { warContributionSidesProjection } from '../widgets/war-contribution/side
 import { airLossCausesProjection } from '../widgets/air-kills-losses/airKillsLossesProjection.ts';
 import type { MilitaryAirAtOptions } from '../widgets/bombing-damage/militaryAirAt.ts';
 import { resourceBalanceProjection } from '../widgets/resource-balance/resourceBalanceProjection.ts';
+import { resourceTimeProjection } from '../widgets/resource-balance/resourceTimeProjection.ts';
 import type { MilitaryAirAtReply, ResourceBalanceReply } from '../generated/dashboard.ts';
 import { colour, readableColour } from '../charts/palette.ts';
 import { countryKey } from '../dashboard/countryKey.ts';
@@ -3900,7 +3901,8 @@ describe('bounded line playback', () => {
     const entries = await Promise.all(TIME_CHART_VIEWS.map(entry => entry.loadSpec()));
     assert.deepEqual(entries.filter(entry => !entry.projection.playback).map(entry => `${entry.kind}/${normalizeView(entry.view)}`), []);
     assert.equal(entries.length, 34);
-    for (const detail of [fuelHistoryChartProjection, fuelSeriesChartProjection, stabilityPartsChartProjection]) assert.ok(detail.playback);
+    for (const detail of [fuelHistoryChartProjection, fuelSeriesChartProjection]) assert.ok(detail.playback);
+    assert.equal(stabilityPartsChartProjection.playback, undefined);
     for (const kind of ['command-power', 'political-power', 'fuel']) {
       const projection = entries.find(entry => entry.kind === kind)!.projection;
       assert.equal(projection.playback!({ tags: ['GER'], settings: { area: true }, area: true }), true);
@@ -3918,8 +3920,7 @@ describe('bounded line playback', () => {
       const frame = playbackLineFrame(first, next, base, .5);
       assert.ok(frame);
       const held = playbackLineFrame(first, shapeMotionChart(form, 101, false), base, .5);
-      if (form === 'area') assert.equal(held?.lines[0]?.tipY, null);
-      else assert.equal(held, null);
+      assert.equal(held, null);
       assert.equal(playbackLineFrame(first, next, base, 0), null);
       assert.equal(playbackLineFrame(first, next, base, 1), null);
       const canvas = makeRecordingCanvas();
@@ -3933,8 +3934,17 @@ describe('bounded line playback', () => {
         assert.ok(ops.some(op => op.op === 'lineTo' && op.args[0] === x && Math.abs(Number(op.args[1]) - y) < 1e-9));
       } else if (form === 'stack' || form === 'step-stack') {
         const x = frame.layout.toX(100.5);
-        for (const total of form === 'stack' ? [55, 75] : [30, 60]) {
-          assert.ok(ops.some(op => op.op === 'lineTo' && op.args[0] === x && Math.abs(Number(op.args[1]) - base.toY(total)) < 1e-9));
+        const edge = form === 'stack' ? 55 : 30;
+        for (const [color, values] of [['#14b878', [edge]], ['#cc5533', [edge, form === 'stack' ? 75 : 60]]] as const) {
+          const fill = ops.findIndex(op => op.op === 'fill' && op.fillStyle === color);
+          assert.ok(fill >= 0);
+          let start = fill - 1;
+          while (start >= 0 && ops[start]!.op !== 'beginPath') start--;
+          assert.ok(start >= 0);
+          const band = ops.slice(start, fill);
+          for (const value of values) {
+            assert.ok(band.some(op => op.op === 'lineTo' && op.args[0] === x && Math.abs(Number(op.args[1]) - base.toY(value)) < 1e-9));
+          }
         }
       } else {
         const fills = ops.filter(op => op.op === 'fillRect' && op.fillStyle === '#14b878');
@@ -3957,6 +3967,97 @@ describe('bounded line playback', () => {
       assert.equal(frame.layout.endLabels, base.endLabels);
     });
   }
+
+  it('holds a joined stack with an absent or unmatched active-band witness', () => {
+    const first = shapeMotionChart('stack', 100);
+    const second = shapeMotionChart('stack', 101);
+    const base = layout(first);
+    const head = second.stack!.playbackHead!;
+    for (const lines of [undefined, head.lines!.slice(0, 1), [head.lines![0]!, head.lines![0]!]]) {
+      assert.equal(playbackLineFrame(first, { ...second, stack: { ...second.stack!, playbackHead: { ...head, lines } } }, base, .5), null);
+    }
+  });
+
+  it('holds columns whose scale depends on an incomplete month or changes between readings', () => {
+    const column = (hour: number, incomplete = false, auto = false): TimeChartModel => {
+      const shape = shapeMotionChart('columns', hour);
+      const [closed, open] = shape.columns!.months;
+      return { ...shape, yAxis: auto ? { format: 'number' } : shape.yAxis,
+        columns: { ...shape.columns!, months: auto ? [open!] : [{ ...closed!, partial: incomplete }, open!] } };
+    };
+    const partial = column(100, true);
+    assert.equal(playbackLineFrame(partial, column(101, true), layout(partial), .5), null);
+    const first = column(100, false, true);
+    const next = column(101, false, true);
+    assert.notDeepEqual(layout(first).yDomain, layout(next).yDomain);
+    assert.equal(playbackLineFrame(first, next, layout(first), .5), null);
+  });
+
+  it('moves recorded resource rows with complete scale coverage and holds an incomplete older month', () => {
+    const project = (hour: number, incomplete = false) => resourceTimeProjection.project(createBoundedReadView({
+      hour,
+      panels: new Map([['months', { tag: 'GER', hour, nextChange: null, warnings: [], resources: [{
+        resource: { id: 1, token: 'steel', ordinal: 1, name: 'Steel', icon: null },
+        net: hour === 100 ? 30 : 80, missing: null,
+        months: [
+          { firstHour: 36, lastHour: 83, net: 60, days: 2, recordedDays: incomplete ? 1 : 2, missing: null },
+          { firstHour: 84, lastHour: hour, net: hour === 100 ? 30 : 80, days: 1, recordedDays: 1, missing: null },
+        ],
+      }] }]]),
+      identity: { resolve: (kind, key) => ({
+        kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+        countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
+      }) },
+    }), { extent: [60, 120], surface: TEST_THEME.surface });
+    const first = project(100);
+    const frame = playbackLineFrame(first, project(101), layout(first), .5);
+    assert.deepEqual(frame?.rows, [{ value: 80, scale: 80, lastHour: 101 }]);
+    assert.equal(deriveTimeChartTooltip(first, frame.layout, 'row:0')?.payload?.note, '+30 a day');
+    const partial = project(100, true);
+    assert.equal(playbackLineFrame(partial, project(101, true), layout(partial), .5), null);
+  });
+
+  it('keeps unsorted recording gaps visible and in projection order as the window slides', () => {
+    const gaps = [{ firstHour: 50, lastHour: 54, reason: 'Late' }, { firstHour: 10, lastHour: 10, reason: 'Passed' },
+      { firstHour: 20, lastHour: 35, reason: 'Early' }];
+    const chart = (hour: number) => ({ ...motionChart(hour, [motionLine(runs, hour - 99)]), gaps,
+      view: { x: [hour === 100 ? 10 : 12, hour] as const } });
+    const first = chart(100);
+    const base = layout(first);
+    const moving = playbackLineFrame(first, chart(101), base, .5);
+    assert.ok(moving);
+    assert.deepEqual(moving.layout.gaps, [base.gaps[0], base.gaps[2]]);
+    const key = hitTestTimeChart(first, moving.layout, [moving.layout.toX(52), moving.layout.top + 8]);
+    assert.equal(key, 'gap:0@52');
+  });
+
+  it('keeps cold inline span lookup and nonzero column draw operations', () => {
+    const inline = shapeMotionChart('inline', 100).series[0]!;
+    const missingSpans = [{ firstHour: 99, lastHour: 100, reason: 'Current' }, { firstHour: 50, lastHour: 51, reason: 'Earlier' }];
+    assert.equal(sampleSeriesValueAt({ ...inline, missingSpans }, 100, 100), null);
+
+    const column = shapeMotionChart('columns', 100);
+    const base = layout(column);
+    const canvas = makeRecordingCanvas();
+    drawTimeChart(canvas.canvas.getContext('2d')!, column, { ...base, toY: () => base.baseY }, TEST_THEME, null, 1);
+    assert.deepEqual(canvas.directOps().filter(op => op.op === 'fillRect' && op.fillStyle === '#14b878').map(op => op.args[3]), [0, 0]);
+  });
+
+  it('paints only prepared visible line indices from a 1,500-country roster', () => {
+    const shown = (hour: number) => motionLine(runs, hour - 99);
+    const hidden = Array.from({ length: 1499 }, (_, i) => motionLine([{ firstHour: 0, lastHour: 1, value: 20 }], 1, false, String(i)));
+    let visits = 0;
+    const series = new Proxy([shown(100), ...hidden], { get(target, key, receiver) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) visits++;
+      return Reflect.get(target, key, receiver);
+    } });
+    const first = motionChart(100, series, 5);
+    const moving = playbackLineFrame(first, motionChart(101, [shown(101), ...hidden], 5), layout(first), .5);
+    assert.deepEqual(moving?.visibleSeries, [0]);
+    visits = 0;
+    drawTimeChart(makeRecordingCanvas().canvas.getContext('2d')!, first, moving.layout, TEST_THEME, 'plot:100', 1, null, undefined, { playback: moving });
+    assert.equal(visits, 2);
+  });
 
   it('moves Supply health only when every band has an answered share from the same holder', () => {
     const project = (hour: number, missing = false, holder = 'country:holder:1:1', broken = false, constant = false) => {

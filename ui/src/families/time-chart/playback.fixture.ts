@@ -1,13 +1,16 @@
 import type { Run } from '../../charts/series.ts';
 import { createBoundedSlice, emptySlice } from '../boundedView.ts';
 import type { BoundedSeries } from '../plan.ts';
+import { layoutTimeChart } from './layout.ts';
 import type { ChartMonthSlot, TimeChartModel, TimeChartSeriesModel } from './model.ts';
 import { lineHeadProof } from './seriesHelpers.ts';
 import { playbackLineFrame as sampleLinePlayback, prepareLinePlayback } from './playback.ts';
 
 export function playbackLineFrame(...args: Parameters<typeof sampleLinePlayback>): ReturnType<typeof sampleLinePlayback> {
   const [first, next, base, , zoom, dpr] = args;
-  prepareLinePlayback(first, next, base, zoom, dpr);
+  const nextModel = zoom ? { ...next, view: { ...next.view, x: zoom } } : next;
+  prepareLinePlayback(first, next, base, zoom, dpr, () =>
+    layoutTimeChart(nextModel, base.width, base.height, 'sans-serif', text => text.length * 6));
   return sampleLinePlayback(...args);
 }
 
@@ -53,11 +56,16 @@ export function shapeMotionChart(form: typeof chartMotionForms[number], hour: nu
       { id: 'A', key: 'A', name: 'A', color: '#14b878', values: [20, 30, 80], endLabel: { value: String(value) } },
       { id: 'B', key: 'B', name: 'B', color: '#cc5533', values: [20, 30, 10] },
     ].map(band => ({ ...band, values: band.values.slice(0, hours.length) }));
+    const lines = form === 'stack' ? bands.map(band => ({
+      series: { ...motionLine(hours.map((at, i) => ({ firstHour: at, lastHour: at, value: band.values[i]! })), hours.length, false, band.id),
+        headHolder: 'recorded-holder' },
+      recorded: band.values.at(-1)!,
+    })) : undefined;
     return {
       ...base, mode: 'stack', stack: {
         hours, bands, step: form === 'step-stack',
         total: { values: [40, 60, 90].slice(0, hours.length) },
-        playbackHead: proven ? { hour, holder: 'recorded-holder' } : undefined,
+        playbackHead: proven ? { hour, holder: 'recorded-holder', lines } : undefined,
       },
     };
   }
@@ -66,6 +74,7 @@ export function shapeMotionChart(form: typeof chartMotionForms[number], hour: nu
       year: 1936, month: firstHour === 0 ? 1 : 2, firstHour, lastHour, status: 'recorded',
       segments: [{ id: 'one', label: 'One', color: '#14b878', value: amount, exactText: String(amount) }],
       totalValue: amount, totalText: String(amount),
+      scaleComplete: true,
     });
     const open = { ...month(24, 743, value), partial: true, partialToHour: hour, playbackHour: proven ? hour : undefined };
     return { ...base, mode: 'columns', columns: { foldUnrecorded: false, months: [month(0, 23, 40), open] } };

@@ -3,7 +3,7 @@ import type { BoundedSeries } from '../plan.ts';
 import { formatDateHover, formatDateOnly, formatRational, formatRecordedPercent, formatScalar, formatShare, formatShareRatio, notRecordedLabel } from '../valueFormat.ts';
 import { firstIndex, spanOverlapping } from './history.ts';
 import { chartGapLeft, chartGapRight, formatChartAxisValue, gapVisible, type TimeChartLayout } from './layout.ts';
-import { seriesLookAt, type ChartValueFormat, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
+import { seriesLookAt, type ChartMissingSpan, type ChartValueFormat, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
 import { hitChartRows, rowsTooltip } from './rows.ts';
 
 const NEGATIVE_SWATCH = 'var(--short-ink)';
@@ -108,7 +108,7 @@ export function sampleSeriesValueAt(
   hour: number,
   until: number,
 ): { readonly value: number; readonly min: number; readonly max: number; readonly exact: boolean; readonly raw?: bigint; readonly denominator?: bigint } | null {
-  if (hour > until || spanOverlapping(series.missingSpans, hour)) return null;
+  if (hour > until || readingSpan(series, series.missingSpans, hour)) return null;
   if (series.bounded) {
     const sampled = sampleBoundedAt(series.bounded, hour, series.valueScale ?? 1);
     if (sampled) return sampled;
@@ -147,6 +147,10 @@ export function sampleSeriesValueAt(
     return { value: series.headValue, min: series.headValue, max: series.headValue, exact: true };
   }
   return null;
+}
+
+function readingSpan(series: TimeChartSeriesModel, spans: readonly ChartMissingSpan[] | undefined, hour: number): ChartMissingSpan | undefined {
+  return series.bounded ? spanOverlapping(spans, hour) : spans?.find(span => span.firstHour <= hour && hour <= span.lastHour);
 }
 
 export function hitTestTimeChart(
@@ -413,7 +417,7 @@ function seriesTooltipItemsAt(model: TimeChartModel, hour: number, only?: string
         }
         continue;
       }
-      const missingSpan = spanOverlapping(s.missingSpans, hour);
+      const missingSpan = readingSpan(s, s.missingSpans, hour);
       if (missingSpan) {
         entries.push({
           sortVal: -Infinity,
@@ -457,7 +461,7 @@ function seriesTooltipItemsAt(model: TimeChartModel, hour: number, only?: string
         });
         continue;
       }
-      const partialSpan = spanOverlapping(s.partialSpans, hour);
+      const partialSpan = readingSpan(s, s.partialSpans, hour);
       const text = sampled.exact
         ? formatExactFigure(sampled.value, model, model.yAxis.format, sampled.raw, sampled.denominator)
         : `${formatChartAxisValue(sampled.min, model.yAxis.format)}\u2013${formatChartAxisValue(sampled.max, model.yAxis.format)}`;

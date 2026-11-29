@@ -799,9 +799,10 @@ function drawTimeChartBackdrop(
         ctx.clip();
       }
       for (const [index, seg] of m.segments.entries()) {
+        if (!tail && seg.value === 0) continue;
         const height = columnHeight(layout, seg.value);
         const h = tail ? interpolatePosition(height, tail.heights[index]!, playback!.fraction) : height;
-        if (h === 0) continue;
+        if (tail && h === 0) continue;
         ctx.save();
         ctx.globalAlpha = m.partial ? 0.55 : 1;
         ctx.fillStyle = seg.color;
@@ -1249,7 +1250,9 @@ function drawTimeChartBackdrop(
         }
       };
 
-      for (let idx = seriesCount - 1; idx >= 0; idx--) {
+      const visible = playback?.visibleSeries;
+      for (let at = (visible?.length ?? seriesCount) - 1; at >= 0; at--) {
+        const idx = visible?.[at] ?? at;
         const s = model.series[idx]!;
         const baseOpacity = s.opacity ?? (s.role === 'tail' ? 0.22 : s.role === 'ceiling' ? 0.55 : 1);
         const opacity = hoveredSeriesId && hoveredSeriesId !== s.id ? Math.min(baseOpacity, 0.33) : baseOpacity;
@@ -1710,7 +1713,9 @@ export function drawTimeChart(
           ctx.restore();
         }
       }
-      for (const s of model.series) {
+      const visible = options?.playback?.visibleSeries;
+      for (let at = 0; at < (visible?.length ?? model.series.length); at++) {
+        const s = model.series[visible?.[at] ?? at]!;
         const sampled = sampleSeriesValueAt(s, hoverHour, model.hour);
         if (!sampled) continue;
         const dotColor = s.negRed && sampled.value < 0 ? tokens.shortage : seriesLookAt(s, hoverHour).color;

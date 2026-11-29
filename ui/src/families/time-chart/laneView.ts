@@ -194,9 +194,10 @@ export const timeChartLane: LaneFamily<TimeChartBinding, TimeChartModel, ChartLa
     supports: (_model, form) => form === true,
     unavailable: model => model.empty?.kind === 'unavailable',
     sameHit: sameTimeChartHit,
-    prepare: (frame, next) => {
+    prepare: (frame, next, nextLayout) => {
       const { base, model } = frame.layout;
-      if (base && model.hour === frame.hour) prepareLinePlayback(model, next, base, frame.binding.zoom?.x, frame.surface.dpr > 0 ? frame.surface.dpr : 1);
+      if (base && model.hour === frame.hour) prepareLinePlayback(model, next, base, frame.binding.zoom?.x,
+        frame.surface.dpr > 0 ? frame.surface.dpr : 1, () => nextLayout().base);
     },
     frame: (frame, next, fraction): ChartFrame | null => {
       const { base, model } = frame.layout;
