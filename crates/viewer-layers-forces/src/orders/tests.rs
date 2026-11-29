@@ -106,26 +106,32 @@ fn paused_and_sought_orders_use_their_decoded_plan_or_named_refusal() {
         }
     }
 
-    let (entry, mut fed, mut layer, _) = gated("orders exact", recorded);
+    let entry = open(recorded::record("orders exact", 60, recorded), Settings { step_threads: 1, fetch_threads: 1, ahead: 2, ring: 3, speed: 1.0, rate: 1.0, ..Settings::default() }).unwrap();
+    entry.set_capture(CaptureMode::Full);
+    let mut fed = Apart::new(&entry, 0).unwrap();
+    let mut layer = Orders::new(Arc::new(Links));
     layer.show_allied = true;
+    layer.set_views(fed.store()).unwrap();
+    let reader = layer.rows.lock().unwrap().as_ref().cloned().unwrap();
+    let mut tables = orders::memo_tables(true);
+    tables.sort_unstable_by_key(|table| table.index());
+    tables.dedup();
+    reader.declare_only(&tables);
+    layer.set_vision(Choice::default(), Arc::new(Vision::sharing(3, [])));
     let mirrors = Mirrors::default();
     layer.ask(&mirrors, &Upstream::new(&[])).unwrap();
-    let until = std::time::Instant::now() + LIMIT;
-    while layer.shared.lock().made.as_ref().is_none() {
-        assert!(std::time::Instant::now() < until && fed.drive(0), "the worker never published the first plan");
-        std::thread::yield_now();
-    }
+    entry.playhead().seek(0);
+    let mut post = |hour| {
+        assert!(fed.drive(hour));
+        reader.wait(|frame| frame.hour == hour, LIMIT).unwrap();
+    };
+    post(0);
+    let (held, _) = layer.shared.done.wait_timeout_while(layer.shared.lock(), LIMIT, |held| held.made.as_ref().is_none()).unwrap();
+    assert!(held.made.as_ref().is_some(), "the worker published the first plan");
+    drop(held);
     layer.take();
     assert_eq!(layer.made_for(), Some(0), "the worker's decoded plan settles hour 0");
 
-    let reader = layer.rows.lock().unwrap().as_ref().cloned().unwrap();
-    let mut post = |hour| {
-        let until = std::time::Instant::now() + LIMIT;
-        while !reader.has_rows_at(hour) {
-            assert!(std::time::Instant::now() < until && fed.drive(hour), "the reader never reached hour {hour}");
-            std::thread::yield_now();
-        }
-    };
     post(1);
     layer.settle_at(1, Settling::still()).unwrap();
     assert_eq!(layer.plan().map(|(at, _)| at), Some(1));

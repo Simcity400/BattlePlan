@@ -341,25 +341,6 @@ mod tests {
     }
 
     #[test]
-    fn the_judge_refuses_a_layer_that_has_not_caught_up_once_the_hours_have_stopped() {
-        let mut standings = Standings::new(1);
-        standings.check = true;
-        let now = Instant::now();
-        standings.step(Some(10), now);
-        standings.settled(0, "buildings", Published::At(8), now, Some(BOUND), true).unwrap();
-        for _ in 0..=super::STOPPED {
-            standings.step(Some(10), now);
-            standings.settled(0, "buildings", Published::At(8), now, Some(BOUND), true).unwrap();
-        }
-        assert!(standings.hours_stopped(), "the hours have not moved for more than the bound");
-        let why = standings.stopped_whole([(0, "buildings")], false).expect_err("the hours stopped and it is behind").to_string();
-        assert!(why.contains("buildings") && why.contains("stopped"), "{why}");
-        standings.judged = false;
-        standings.settled(0, "buildings", Published::At(10), now, Some(BOUND), true).unwrap();
-        standings.stopped_whole([(0, "buildings")], false).expect("caught up, the stopped picture is whole");
-    }
-
-    #[test]
     fn repeated_live_hours_leave_the_freed_layers_to_be_judged_on_pause() {
         let mut standings = Standings::new(2);
         standings.check = true;
@@ -371,8 +352,11 @@ mod tests {
             standings.stopped_whole([(0, "political")], true).unwrap();
         }
         assert_eq!(standings.judges, 0);
-        let why = standings.stopped_whole([(0, "political"), (1, "buildings")], false).unwrap_err();
-        assert!(why.to_string().contains("buildings"));
+        let why = standings.stopped_whole([(0, "political"), (1, "buildings")], false).unwrap_err().to_string();
+        assert!(why.contains("buildings") && why.contains("stopped"), "{why}");
+        standings.judged = false;
+        standings.settled(1, "buildings", Published::Current, now, None, false).unwrap();
+        standings.stopped_whole([(0, "political"), (1, "buildings")], false).expect("caught up, the stopped picture is whole");
     }
 
     #[test]

@@ -282,10 +282,10 @@ fn today(fixture: &Fixture, hour: Hour, ours: u32) -> (String, String) {
     engine_executable::executable_tables::scope(Some(fixture.tables), || today_in(fixture, hour, ours))
 }
 
-fn read_by(fixture: &Fixture, ours: u32) -> Vec<TableId> {
+fn read_by(fixture: &Fixture, source: &DecodedFrame, ours: u32) -> Vec<TableId> {
     let mut found: Vec<TableId> = Vec::new();
     loop {
-        let mut frame = self::fixture();
+        let mut frame = source.clone();
         for table in TableId::ALL.into_iter().filter(|table| !found.contains(table)) {
             frame.tables[table.index()] = replay_frame::frame::not_declared(table);
         }
@@ -339,7 +339,7 @@ fn published(scripts: &Scripts, ours: u32, hour: Hour) -> Option<(String, String
 fn the_script_readers_read_rows_at_the_head_learning_their_tables_and_close_with_the_view() {
     let mut fixture = Fixture::new("readers");
     let ours = super::ours(&self::fixture(), &perspective::Choice::default()).unwrap();
-    let read = read_by(&fixture, ours);
+    let read = read_by(&fixture, &self::fixture(), ours);
     assert!(read.contains(&tables::WarRelations::ID), "{read:?}");
     let primed: Vec<TableId> = read.iter().copied().filter(|&table| table != tables::WarRelations::ID).collect();
     let mut scripts = fixture.scripts(&primed.iter().map(|&table| Need::keys(table)).collect::<Vec<Need>>());
@@ -381,7 +381,7 @@ fn the_script_readers_read_rows_at_the_head_learning_their_tables_and_close_with
 fn a_stopped_picture_shows_the_scripts_product_of_its_own_hour() {
     let mut fixture = Fixture::new("stopped");
     let ours = super::ours(&self::fixture(), &perspective::Choice::default()).unwrap();
-    let primed: Vec<Need> = read_by(&fixture, ours).iter().map(|&table| Need::every(table)).collect();
+    let primed: Vec<Need> = read_by(&fixture, &self::fixture(), ours).iter().map(|&table| Need::every(table)).collect();
     let mut scripts = fixture.scripts(&primed);
     let mut stopped = 0;
     while stopped < 3 {
@@ -431,18 +431,16 @@ fn consecutive_worker_products_name_the_missing_script_variables_at_their_own_ho
     fixture.audio = music_with(&["base=7 modifier={has_variable=example factor=2}"]);
     Arc::get_mut(&mut fixture.raids).unwrap().catalog.types[0].show_target = test_support::parse("has_variable = example");
     let ours = super::ours(&frame, &perspective::Choice::default()).unwrap();
-    let needs: Vec<_> = read_by(&fixture, ours).into_iter().filter(|&table| table != TableId::ScriptVariableValues).map(Need::every).collect();
+    let needs: Vec<_> = read_by(&fixture, &frame, ours).into_iter().filter(|&table| table != TableId::ScriptVariableValues).map(Need::every).collect();
     let mut scripts = fixture.scripts(&needs);
     scripts.ensure_open();
     for hour in 2..=3 {
         fixture.hour = hour;
         scripts.applied = Some(hour);
-        let until = std::time::Instant::now() + Duration::from_secs(60);
-        while !scripts.made_at(hour) {
-            assert!(std::time::Instant::now() < until, "the worker never answered for hour {hour}");
-            fixture.posted();
-            asked(&mut scripts, Settling::Whole).unwrap();
-        }
+        scripts.ask_rows();
+        fixture.posted();
+        asked(&mut scripts, Settling::Whole).unwrap();
+        assert!(scripts.made_at(hour), "the worker answered for hour {hour}");
         let (at, chances) = scripts.music_at().unwrap();
         assert_eq!((at, chances.weights.as_slice()), (hour, &[None][..]));
         assert!(chances.refusals.iter().any(|why| why.contains("ScriptVariableValues")), "{:?}", chances.refusals);
