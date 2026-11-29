@@ -53,11 +53,12 @@ describe('army-losses-by-month projection (acceptance cases 1-9)', () => {
   it('moves the live Army losses bucket against a complete recorded scale', () => {
     const sep = 1941 * 12 + 8;
     const start = firstHourOfMonth(sep);
-    const model = (hour: number, amount: number, missing: string | null = null) => {
+    const model = (hour: number, amount: number, missing: string | null = null, quiet = 0, fold = false) => {
       const reply = makeReply();
       const open = reply.rollup!.months.at(-1)!;
+      const peak = sep - 1 - quiet;
       reply.rollup!.months = [
-        { ...open, month: sep - 1, firstHour: firstHourOfMonth(sep - 1), lastHour: start - 1, liveRow: null,
+        { ...open, month: peak, firstHour: firstHourOfMonth(peak), lastHour: firstHourOfMonth(peak + 1) - 1, liveRow: null,
           total: '150000', values: ['150000', '0', '0'], missing },
         open,
       ];
@@ -72,11 +73,17 @@ describe('army-losses-by-month projection (acceptance cases 1-9)', () => {
           countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
         }) },
       }), { surface: '#111111', measure: 'manpower', ledger: 'combat', stack: 'channel',
-        foldUnrecorded: false, countryName: 'Germany', following: true, extent: [start - 24, start + 50] });
+        foldUnrecorded: fold, countryName: 'Germany', following: true, extent: [firstHourOfMonth(sep - quiet) - 24, start + 50] });
     };
     const first = model(start + 1, 50_000);
     const layout = layoutTimeChart(first, 720, 260, 'Segoe UI', measure);
     assert.equal(playbackLineFrame(first, model(start + 2, 80_000), layout, .5)?.column?.index, 1);
+    for (const [months, fold, dpr, slots] of [[1, false, 1, 3], [6, true, 6, 3]] as const) {
+      const quiet = model(start + 1, 50_000, null, months, fold);
+      const quietLayout = layoutTimeChart(quiet, 1200, 260, 'Segoe UI', measure);
+      assert.equal(quietLayout.columns.length, slots);
+      assert.equal(playbackLineFrame(quiet, model(start + 2, 80_000, null, months, fold), quietLayout, .5, null, dpr)?.column?.index, slots - 1);
+    }
     assert.equal(deriveTimeChartTooltip(first, layout, `month:1@${start}`)?.payload?.items?.find(item => item.label === 'Ground')?.value, '50,000');
 
     const missing = model(start + 1, 50_000, 'Combat log not recorded');
