@@ -191,8 +191,9 @@ export class Pipeline {
   private motionClock: MotionClock | null = null;
   private readonly preparedWaiters = new Set<() => void>();
 
-  constructor(clock: PlaybackController, client: DashboardClient, host: PipelineHost, generation = 0) {
+  constructor(clock: PlaybackController, client: DashboardClient, host: PipelineHost, generation = 0, motionClock: MotionClock | null = null) {
     this.clock = clock; this.client = client; this.host = host; this.rate = host.rate(); this.generation = generation;
+    this.motionClock = motionClock;
     const count = host.laneCapacity ?? host.lanes.length;
     this.workers = Array.from({ length: count }, () => null);
     this.loads = Array.from({ length: count }, () => 0);
@@ -253,6 +254,8 @@ export class Pipeline {
   }
 
   get lanes() { return this.workers.length; }
+
+  get playbackClock(): MotionClock | null { return this.motionClock; }
 
   get laneCount() { return this.workers.length; }
 
@@ -1301,7 +1304,7 @@ export function restartPipeline(pipeline: Pipeline): Pipeline | null {
   pipeline.close();
   const generation = (clockGeneration.get(clock) ?? 0) + 1;
   clockGeneration.set(clock, generation);
-  const next = new Pipeline(clock, slot.client, slot.host(), generation);
+  const next = new Pipeline(clock, slot.client, slot.host(), generation, pipeline.playbackClock);
   prepareFrom(clock, next);
   slot.pipeline = next;
   byClock.set(clock, slot);
