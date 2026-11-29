@@ -494,8 +494,13 @@ impl Scripts {
     }
 
     pub fn same_request(held: &View, asked: &View) -> bool {
+        let (raids, sound) = Self::shown_in(asked);
+        Self::matches_request(held, &asked.perspective, raids, sound)
+    }
+
+    pub fn matches_request(held: &View, perspective: &perspective::Choice, raids: bool, sound: bool) -> bool {
         let shown = Self::shown_in(held);
-        shown == Self::shown_in(asked) && (shown == (false, false) || held.perspective == asked.perspective)
+        shown == (raids, sound) && (shown == (false, false) || &held.perspective == perspective)
     }
 
     fn shown_in(view: &View) -> (bool, bool) {

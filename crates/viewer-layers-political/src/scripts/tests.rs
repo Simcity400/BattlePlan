@@ -428,6 +428,13 @@ fn scripts_readiness_expires_on_view_schema_and_seek_but_keeps_camera_changes() 
     assert!(scripts.made_at(hour));
     changed.sound = !view.sound;
     assert!(!Scripts::same_request(&view, &changed));
+    let mut hidden = View { sound: false, ..view.clone() };
+    hidden.graphics.raid_icons = true;
+    hidden.graphics.counters = false;
+    let mut other_country = hidden.clone();
+    other_country.graphics.raid_icons = false;
+    other_country.perspective.country = perspective::Country::Tag("ENG".into());
+    assert!(Scripts::same_request(&hidden, &other_country));
     let stamp = scripts.schema().unwrap();
     let open = scripts.open.as_ref().unwrap();
     open.reader.declare_only_needs(&[Need::every(TableId::Countries)]);

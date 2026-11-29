@@ -49,21 +49,24 @@ fn a_missed_playing_window_withholds_raids_after_a_view_change_or_seek() {
     side.products.drawn_raid_source = Some(RaidOverlaySource {
         branch: Some(1), seek: side.entry().playhead().epoch(), viewer: Some(7), schema: None,
     });
+    (side.products.view.graphics.counters, side.products.view.graphics.raid_icons, side.products.view.sound) = (true, true, true);
     let shown = side.products.view.clone();
     let mut changed = shown.clone();
     changed.perspective.country = Country::Tag("ENG".into());
     let shared = Arc::clone(&side.shared);
     let _held = super::lock(&shared.held);
     assert!(side.window().is_none());
-    assert!(side.raids_drawable(&shown));
+    assert!(side.raids_drawable(&shown.perspective, true, true));
+    assert!(!side.raids_drawable(&shown.perspective, false, true));
+    assert!(!side.raids_drawable(&shown.perspective, true, false));
     side.ask(changed.clone(), Head::Clock, None, None);
-    let country_matches = side.raids_drawable(&changed);
+    let country_matches = side.raids_drawable(&changed.perspective, true, true);
     side.ask(shown.clone(), Head::Clock, None, None);
     side.products.ours = Some(8);
-    let resolved_matches = side.raids_drawable(&shown);
+    let resolved_matches = side.raids_drawable(&shown.perspective, true, true);
     side.products.ours = Some(7);
     side.anchor(2, true, 1.0, true);
-    let seek_matches = side.raids_drawable(&shown);
+    let seek_matches = side.raids_drawable(&shown.perspective, true, true);
     assert_eq!((country_matches, resolved_matches, seek_matches), (false, false, false));
 }
 
@@ -130,10 +133,10 @@ fn a_scripts_schema_change_withholds_raids_and_keeps_the_overlay() {
     side.products.retain_overlay_for(&after);
     assert!(!side.products.overlay_withdrawn);
     assert!(side.products.drawn_raid_source.is_some());
-    assert!(!side.raids_drawable(&view));
+    assert!(!side.raids_drawable(&view.perspective, true, false));
 
     side.products.drawn_raid_source = Some(after);
-    assert!(side.raids_drawable(&view));
+    assert!(side.raids_drawable(&view.perspective, true, false));
 }
 
 #[test]

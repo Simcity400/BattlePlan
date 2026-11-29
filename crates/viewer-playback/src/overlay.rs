@@ -1651,6 +1651,9 @@ mod tests {
         assert!(map.first_picture_shown());
         let presented = Arc::new(Mutex::new(Vec::new()));
         let earlier = Arc::new(RaidIcons { built_for: Some((1, last - 1, 7)), ..RaidIcons::default() });
+        for (branch, hour, ours) in [(1, last - 2, 7), (2, last, 7), (1, last, 8)] {
+            assert!(RaidAdmission::Playing.carry(Arc::clone(&earlier), branch, hour, ours).report.pending);
+        }
         map.set_overlay(Box::new(RaidProbe { earlier, presented: Arc::clone(&presented) }));
         map.frame(last).unwrap();
         map.frame_at_playing_end(last).unwrap();

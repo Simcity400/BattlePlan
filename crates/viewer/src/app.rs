@@ -5944,7 +5944,9 @@ impl Viewer {
                     None => filtered,
                 },
             );
-            let raids_drawable = live_of(&self.playhead_map).is_none_or(|side| !side.has_lagging_scripts() || side.raids_drawable(&self.layer_view()));
+            let raids_drawable = live_of(&self.playhead_map).is_none_or(|side| {
+                side.raids_drawable(&self.perspective, self.graphics.counter(self.graphics.raid_icons), self.audio_focus)
+            });
             if !raids_drawable {
                 (layers.raids, layers.raids_hovered) = (false, false);
             }

@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 use viewer_runtime::landed::Landed;
+use viewer_foundation::perspective::Choice;
 use viewer_layers_political::scripts::{self, Scripts};
 
 pub const THREAD: &str = "map side";
@@ -428,19 +429,22 @@ impl SideThread {
         self.products.scripts_refused
     }
 
-    pub fn raids_drawable(&self, asked: &View) -> bool {
+    pub fn raids_drawable(&self, perspective: &Choice, raids: bool, sound: bool) -> bool {
         !self.has_lagging_scripts() || self.products.drawn_raid_source.as_ref().is_some_and(|drawn| {
             drawn.branch == self.products.branch && drawn.seek == self.entry.playhead().epoch()
                 && drawn.viewer.is_some() && drawn.viewer == self.products.ours
-                && Scripts::same_request(&self.products.view, asked) && drawn.matches_schema(self.scripts_schema())
+                && Scripts::matches_request(&self.products.view, perspective, raids, sound) && drawn.matches_schema(self.scripts_schema())
         })
     }
 
     pub fn scripts_overlay_matches(&self, tables: Option<&crate::document::OverlayTables>) -> bool {
+        let view = &self.products.view;
+        let raids = view.graphics.counter(view.graphics.raid_icons);
         !self.campaign_scripts || !self.products.overlay_coming()
             || self.scripts_refused()
-            || !self.products.view.graphics.counter(self.products.view.graphics.raid_icons)
-            || (self.raids_drawable(&self.products.view) && self.products.exact_raids.as_ref().zip(tables).is_some_and(|(raids, tables)| Arc::ptr_eq(raids, &tables.raids())))
+            || !raids
+            || (self.raids_drawable(&view.perspective, raids, view.sound)
+                && self.products.exact_raids.as_ref().zip(tables).is_some_and(|(raids, tables)| Arc::ptr_eq(raids, &tables.raids())))
     }
 
     pub fn drawn_epoch(&self) -> Option<u64> {
