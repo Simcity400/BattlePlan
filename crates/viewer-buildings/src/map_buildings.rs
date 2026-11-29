@@ -319,6 +319,10 @@ struct BuildingCounts {
 }
 
 impl BuildingHistory {
+    pub fn withdraw(&mut self) {
+        *self = Self { settling: self.settling, ..Self::default() };
+    }
+
     pub fn set(&mut self, prepared: PreparedBuildings, continued: bool) -> bool {
         let reset = !continued
             || self.prepared.as_ref().is_none_or(|previous| {

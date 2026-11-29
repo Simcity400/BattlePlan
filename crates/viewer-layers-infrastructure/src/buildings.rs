@@ -159,6 +159,25 @@ pub struct Declared {
     fog: bool,
 }
 
+#[derive(Clone, Copy)]
+pub struct Placement {
+    models: f32,
+    cities: f32,
+}
+
+impl Placement {
+    fn visible(self, view: &View) -> bool {
+        let height = |cutoff: f32, at: f32| at - viewer_gpu::camera::WATER_HEIGHT < cutoff;
+        let below = |cutoff: f32| view.camera.is_none() || height(cutoff, view.camera_height) || view.target.is_some_and(|target| height(cutoff, target.height));
+        (view.graphics.buildings && below(self.models)) || (view.graphics.city_sprawl && below(self.cities))
+    }
+
+    pub fn same_request(self, held: &View, asked: &View) -> bool {
+        let visible = self.visible(held);
+        visible == self.visible(asked) && (!visible || (held.fog, &held.perspective) == (asked.fog, &asked.perspective))
+    }
+}
+
 pub type Install = (wire::Buildings, bool);
 
 fn figures(causes: &[u64; CAUSES.len()], uploads: &[u64; 6], upload_ns: &[u64; 3]) -> serde_json::Value {
@@ -558,10 +577,11 @@ impl Buildings {
     }
 
     fn drawn(&self, view: &View) -> bool {
-        let height = |cutoff: f32, at: f32| at - viewer_gpu::camera::WATER_HEIGHT < cutoff;
-        let below = |cutoff: f32| view.camera.is_none() || height(cutoff, view.camera_height) || view.target.is_some_and(|target| height(cutoff, target.height));
-        let assets = self.content.assets();
-        (view.graphics.buildings && below(assets.defines.shrink_distance)) || (view.graphics.city_sprawl && below(self.content.sprawl_cutoff()))
+        self.placement().visible(view)
+    }
+
+    fn placement(&self) -> Placement {
+        Placement { models: self.assets().defines.shrink_distance, cities: self.content.sprawl_cutoff() }
     }
 
     fn assets(&self) -> &MapBuildingAssets {

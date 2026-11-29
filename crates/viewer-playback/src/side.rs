@@ -1,10 +1,10 @@
 use crate::{map_open::{Combat, MapSide}, overlay};
 use viewer_layer_core::playhead_host::{Doing, Entry, Frame, Head, LayerParts, OnScreen, OrdersPolicy, Overlaying, Waited, lock, views, whole_picture_drawn};
-use viewer_layer_core::layers::{Gpu, Installs, Retirement, View, drawn_layer as drawn};
+use viewer_layer_core::layers::{Gpu, Installs, Layer, Retirement, View, drawn_layer as drawn};
 use replay_data::Hour;
 use std::{
     io,
-    sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 use viewer_runtime::landed::Landed;
@@ -100,6 +100,7 @@ struct Turn {
 struct Shared {
     held: Mutex<Turn>,
     orders_policy: OrdersPolicy,
+    first_picture_shown: AtomicBool,
     ask: Mutex<Option<Ask>>,
     signal: Condvar,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -120,6 +121,8 @@ pub struct SideThread {
     entry: Arc<Entry>,
     sight: Option<Arc<crate::document::Content>>,
     views: views::Views,
+    buildings: Option<viewer_layers_infrastructure::buildings::Placement>,
+    require_lagging_buildings: bool,
     products: Products,
     installs: Vec<Box<dyn Installs>>,
     install_failure: Option<String>,
@@ -137,10 +140,16 @@ impl SideThread {
         let composed = Arc::clone(side.composed());
         let retirements = side.layer_retirements();
         let installs = side.take_installs();
-        let products = Products { branch: side.branch(), ..Products::default() };
+        let buildings = side.orders_policy().may_lag().then(|| {
+            side.layer_parts().registered::<viewer_layers_infrastructure::buildings::BuildingsFed>()
+        }).flatten();
+        let lagging_buildings = buildings.is_some_and(Layer::lags_while_playing);
+        let products = Products { branch: side.branch(), lagging_buildings, ..Products::default() };
+        let buildings = buildings.map(viewer_layers_infrastructure::buildings::BuildingsFed::placement);
         let tables = sight.as_ref().and_then(|content| content.tables);
         let shared = Arc::new(Shared {
             orders_policy: side.orders_policy(),
+            first_picture_shown: AtomicBool::new(false),
             held: Mutex::new(Turn { side, framed: true, answered: None, ready: None, published: None, reached: None, looks: 0, stop: false, refused: None }),
             ask: Mutex::new(None),
             signal: Condvar::new(),
@@ -156,7 +165,7 @@ impl SideThread {
                 advance(&shared);
             }
         })?;
-        Ok(Self { shared, entry, sight, views, products, installs, install_failure: None, doing, composed, thread: Some(thread), retirements, refused: None })
+        Ok(Self { shared, entry, sight, views, buildings, require_lagging_buildings: false, products, installs, install_failure: None, doing, composed, thread: Some(thread), retirements, refused: None })
     }
 
     pub fn ask(&self, view: View, at: Head, overlay: Option<overlay::Ask>, combat: Option<viewer_combat::Asking>) {
@@ -330,7 +339,8 @@ impl SideThread {
     pub fn on_screen(&self) -> Option<OnScreen> {
         let mut on = self.products.on_screen?;
         if self.shared.orders_policy.may_lag() && (on.settled || on.lagging_layers_at.is_some())
-            && !(self.answers_picture() && self.orders_schema_current())
+            && !(self.answers_picture() && self.orders_schema_current()
+                && (!self.require_lagging_buildings || self.products.lagging_buildings))
         {
             on.settled = false;
             on.lagging_layers_at = None;
@@ -340,7 +350,49 @@ impl SideThread {
 
     pub fn answers_picture(&self) -> bool {
         self.products.on_screen.is_some_and(|on| on.epoch == self.entry.playhead().epoch())
-            && lock(&self.shared.ask).as_ref().is_none_or(|ask| ask.view.orders_request() == self.products.view.orders_request())
+            && lock(&self.shared.ask).as_ref().is_none_or(|ask| {
+                ask.view.orders_request() == self.products.view.orders_request() && self.buildings_view_matches(&ask.view)
+            })
+    }
+
+    pub fn has_campaign_buildings(&self) -> bool {
+        self.buildings.is_some()
+    }
+
+    pub fn has_lagging_buildings(&self) -> bool {
+        self.require_lagging_buildings || self.products.lagging_buildings
+    }
+
+    pub fn begin_frame(&mut self, shown_whole: bool) {
+        self.require_lagging_buildings = shown_whole && self.has_campaign_buildings();
+    }
+
+    pub fn first_picture_shown(&self) {
+        if self.shared.orders_policy.may_lag() {
+            self.shared.first_picture_shown.store(true, Ordering::Release);
+            self.shared.signal.notify_all();
+        }
+    }
+
+    pub fn buildings_view_matches(&self, asked: &View) -> bool {
+        !self.has_lagging_buildings()
+            || self.products.on_screen.is_some_and(|on| on.epoch == self.entry.playhead().epoch())
+                && self.same_buildings_request(&self.products.view, asked)
+    }
+
+    pub fn same_buildings_request(&self, held: &View, asked: &View) -> bool {
+        self.buildings.is_none_or(|placement| placement.same_request(held, asked))
+    }
+
+    pub fn drawn_epoch(&self) -> Option<u64> {
+        let on = self.products.on_screen?;
+        on.drawn.map(|_| on.epoch)
+    }
+
+    pub fn buildings_drawable(&self, asked: &View, through: Hour) -> bool {
+        !self.products.composing && self.buildings_view_matches(asked)
+            && (!self.require_lagging_buildings || self.products.lagging_buildings || self.products.buildings_hour.is_some())
+            && self.products.buildings_hour.is_none_or(|hour| hour <= through)
     }
 
     fn orders_schema_current(&self) -> bool {
@@ -527,6 +579,10 @@ fn advance(shared: &Shared) {
         if turn.stop {
             return;
         }
+        if shared.first_picture_shown.load(Ordering::Acquire) {
+            turn.answered = None;
+            turn.ready = None;
+        }
         let Some(ask) = shared.asked().filter(|_| turn.side.failure().is_none()) else {
             turn = wait(shared, turn);
             continue;
@@ -538,7 +594,7 @@ fn advance(shared: &Shared) {
             Head::Stepped(hour) if turn.ready.as_ref().is_some_and(|ready| ready.answers(hour, &ask, &turn.side)) || turn.refused.is_some() => turn = wait(shared, turn),
             Head::Stepped(hour) => {
                 turn.ready = None;
-                match toward(&mut turn.side, &ask, hour, Made::Stepped) {
+                match toward(shared, &mut turn.side, &ask, hour, Made::Stepped) {
                     Ok(()) => {
                         let epoch = if shared.orders_policy.may_lag() { turn.side.on_screen().map(|on| on.epoch) } else { None };
                         turn.ready = Some(Ready::of(hour, &ask, epoch));
@@ -600,7 +656,7 @@ fn advance(shared: &Shared) {
                 } else {
                     Made::Still
                 };
-                if let Err(error) = toward(&mut turn.side, &ask, head, made) {
+                if let Err(error) = toward(shared, &mut turn.side, &ask, head, made) {
                     turn.side.fail(format!("The map's playhead stopped: {error}"));
                 }
                 turn.answered = Some((ask.serial, head));
@@ -629,12 +685,15 @@ enum Made {
     Stepped,
 }
 
-fn toward(side: &mut MapSide, ask: &Ask, head: Hour, made: Made) -> io::Result<()> {
+fn toward(shared: &Shared, side: &mut MapSide, ask: &Ask, head: Hour, made: Made) -> io::Result<()> {
     if let Some(error) = side.entry().playhead().error() {
         return Err(io::Error::other(format!("The playhead stopped: {error}")));
     }
     if side.view() != &ask.view {
         side.set_view(ask.view.clone())?;
+    }
+    if shared.first_picture_shown.load(Ordering::Acquire) && side.first_picture_shown() {
+        shared.first_picture_shown.store(false, Ordering::Release);
     }
     if let Some(overlay) = &ask.overlay {
         side.ask_overlay(overlay.clone());
@@ -751,6 +810,8 @@ pub struct Products {
     pub radar: Option<Arc<viewer_aircraft::radar_symbols::Field>>,
     pub plan: Option<Landed<(Hour, Arc<viewer_gpu::ribbon_content::OrderField>)>>,
     orders_schema: Option<(Arc<views::Reader>, u64)>,
+    buildings_hour: Option<Hour>,
+    lagging_buildings: bool,
     pub routes: Option<Landed<(u64, Arc<viewer_unit_models::trade_routes::TradeRoutes>)>>,
     pub labels: Option<viewer_layers_political::labels::Stamped>,
     pub left: viewer_layers_political::left_to_layers::LeftToLayers,
@@ -803,6 +864,8 @@ impl Default for Products {
             radar: None,
             plan: None,
             orders_schema: None,
+            buildings_hour: None,
+            lagging_buildings: false,
             routes: None,
             labels: None,
             left: Default::default(),
@@ -909,11 +972,16 @@ impl Products {
         }
         self.drawn.clear();
         self.drawn.extend(side.names().iter().map(|name| side.draws(name)));
+        self.on_screen = side.on_screen();
         let orders = drawn::<viewer_layers_forces::orders::Orders>(side, "orders");
         if side.orders_policy().may_lag() {
             self.orders_schema = orders.and_then(viewer_layers_forces::orders::Orders::schema);
+            let buildings = side.layer_parts().registered::<viewer_layers_infrastructure::buildings::BuildingsFed>();
+            self.buildings_hour = buildings.and_then(viewer_layers_infrastructure::buildings::BuildingsFed::installed_hour);
+            if let Some(buildings) = buildings {
+                self.lagging_buildings = buildings.lags_while_playing();
+            }
         }
-        self.on_screen = side.on_screen();
         self.untimed = side.untimed_hours();
         self.failure = side.failure().map(str::to_owned);
         if self.view != *side.view_shown() {
