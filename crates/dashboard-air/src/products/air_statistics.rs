@@ -80,6 +80,8 @@ pub struct AirStatisticsRanked {
     #[serde(flatten)]
     pub region: AirStatisticsRegion,
     pub supplier: u32,
+    pub year_slot: u32,
+    pub year_window_wrapped: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -154,6 +156,13 @@ fn channel_column(channel: usize) -> io::Result<usize> {
         .ok_or_else(|| dashboard_core::refused(format!("Air statistics channel {channel} is not in this build's schema")))
 }
 
+fn year_columns() -> io::Result<[usize; 2]> {
+    let table = TableId::AirStatistics;
+    let column = |name: &str| (0..table.field_count()).find(|&field| table.field_name(field) == Some(name))
+        .ok_or_else(|| dashboard_core::refused(format!("Air statistics {name} is not in this build's schema")));
+    Ok([column("year_slot")?, column("year_window_wrapped")?])
+}
+
 fn region(names: &Names, id: u32) -> AirStatisticsRegion {
     let (name, missing) = match names.regions.as_ref().map(|regions| regions.get(&id)) {
         Ok(Some(Ok(name))) => (Some(name.clone()), None),
@@ -219,7 +228,7 @@ pub(crate) fn reply(rows: io::Result<&[AirStatisticsRow]>, owners: &Owners, read
                 let shown = region(names, id);
                 live.value(&shown.region, "ours", Cell { table: TableId::AirStatistics, column: ours, key }, 1.0);
                 live.value(&shown.region, "enemy", Cell { table: TableId::AirStatistics, column: enemy, key }, 1.0);
-                regions.push(AirStatisticsRanked { region: shown, supplier: row.country });
+                regions.push(AirStatisticsRanked { region: shown, supplier: row.country, year_slot: row.year_slot, year_window_wrapped: row.year_window_wrapped });
             }
             (regions, None)
         }
@@ -288,7 +297,8 @@ impl AtHour for AirStatisticsAt {
     fn projection(params: &Self::Params, table: TableId, _plan: &[(Vec<Read>, i32)], _context: &Names) -> Option<Vec<usize>> {
         if table == TableId::AirStatistics {
             let channel = usize::from(params.channel);
-            return Some(vec![channel_column(channel).ok()?, channel_column(channel + PAIRS).ok()?]);
+            let [year, wrapped] = year_columns().ok()?;
+            return Some(vec![year, wrapped, channel_column(channel).ok()?, channel_column(channel + PAIRS).ok()?]);
         }
         crate::products::air_missions::theatre_columns(table)
     }

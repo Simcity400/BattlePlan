@@ -1630,15 +1630,15 @@ describe('Ordered bar playback', () => {
   it('moves Air statistics between replies that read the links and name the same supplying rows, and holds by name otherwise', () => {
     const panel: AirStatisticsReply = {
       readHour: 100, channels: [{ id: '3', ours: 'Ours', enemy: 'Enemy', divisor: 1 }],
-      regions: [{ region: '1', name: 'First', missing: null, supplier: 2 }, { region: '2', name: 'Second', missing: null, supplier: 2 }],
+      regions: [{ region: '1', name: 'First', missing: null, supplier: 2, yearSlot: 3, yearWindowWrapped: 0 }, { region: '2', name: 'Second', missing: null, supplier: 2, yearSlot: 3, yearWindowWrapped: 0 }],
       missing: null, theatres: null, theatresMissing: null, linksMissing: null, warnings: [],
     };
     const unread = 'Other link ids are not known at this hour';
-    const sample = (hour: number, amount: number, { linksMissing = null as string | null, supplier = 2 } = {}) => {
-      const regions = panel.regions.map(region => region.region === '1' ? { ...region, supplier } : region);
+    const sample = (hour: number, amount: number, { linksMissing = null as string | null, supplier = 2, yearSlot = 3, identity = flowIdentity() } = {}) => {
+      const regions = panel.regions.map(region => region.region === '1' ? { ...region, supplier, yearSlot } : region);
       return airStatisticsProjection.project(createBoundedReadView({
         hour, panels: new Map([['main', { ...panel, readHour: hour, linksMissing, warnings: linksMissing ? [linksMissing] : [], regions: amount > 100 ? regions.reverse() : regions }]]),
-        identity: flowIdentity(),
+        identity,
         live: new Map([['main', valuesOf(new Map([
           [liveKey('1', 'ours'), amount], [liveKey('1', 'enemy'), 100],
           [liveKey('2', 'ours'), 100], [liveKey('2', 'enemy'), 100],
@@ -1652,6 +1652,8 @@ describe('Ordered bar playback', () => {
     assert.equal(row.kind === 'data' && row.readout, undefined, 'the ratio stays at the recorded hour');
     for (const [label, start, next] of [
       ['a changed supplying row', first, sample(101, 150, { supplier: 12 })],
+      ['a new annual history slot', first, sample(101, 150, { yearSlot: 4 })],
+      ['a new dated holder', sample(100, 0, { identity: flowIdentity({ replace: true }) }), sample(101, 150, { identity: flowIdentity({ replace: true }) })],
       ['links unread at the successor', first, sample(101, 150, { linksMissing: unread })],
       ['links unread at the start', sample(100, 0, { linksMissing: unread }), sample(101, 150)],
       ['links unread at both readings', sample(100, 0, { linksMissing: unread }), sample(101, 150, { linksMissing: unread })],

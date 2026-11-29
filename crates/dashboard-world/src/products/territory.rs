@@ -174,6 +174,7 @@ pub fn share(rows: &[TerritoryTotalRow], tags: &HashMap<u32, (&str, u32)>, ask: 
     let mut membership_proven = true;
     match (ask.top, ask.chosen) {
         (Some(limit), None) => {
+            membership_proven = unread.is_empty() && (ask.unnamed.is_none() || held.iter().all(|(_, slot)| tags.contains_key(slot)));
             let mut shown_sum: i128 = 0;
             for &(value, slot) in held.iter().filter(|(_, slot)| tags.contains_key(slot)).take(limit as usize) {
                 shown_sum += i128::from(value);
@@ -188,7 +189,6 @@ pub fn share(rows: &[TerritoryTotalRow], tags: &HashMap<u32, (&str, u32)>, ask: 
                 warnings.push("Some territory is held by countries no tag names at this hour; it counts in the rest of the world.".to_owned());
             }
             if !unread.is_empty() {
-                membership_proven = false;
                 warnings.push(format!(
                     "The top {limit} is not proven: {} countries' {} are not recorded at this hour; they count in the rest of the world.",
                     unread.len(),
@@ -800,6 +800,13 @@ mod tests {
         let every = share(&unread_country, &tags, &ask(0, None), 500);
         assert_eq!(every.breakdown.total.state, BreakdownState::Known);
         assert!(every.membership_proven, "every country is a part, the unread one by name");
+
+        let unread_both = [total(1, Recorded::Value(5), 6), total(2, Recorded::NotRecorded, 1), total(WORLD, Recorded::NotRecorded, 12)];
+        assert!(!share(&unread_both, &tags, &ask(0, Some(10)), 500).membership_proven, "an unread contender leaves the top unproven when the world is unread too");
+        let untagged = [total(1, Recorded::Value(5), 6), total(3, Recorded::Value(9), 0), total(WORLD, Recorded::Value(14), 12)];
+        assert!(share(&untagged, &tags, &ask(0, Some(1)), 500).membership_proven, "a slot known to have no tag is not a contender");
+        let unresolved = ShareAsk { at: 0, top: Some(1), chosen: None, unnamed: Some("Country tags are not known at this hour") };
+        assert!(!share(&untagged, &tags, &unresolved, 500).membership_proven, "a slot whose tag is unresolved could lead the top");
         assert_eq!(every.breakdown.parts[0].share, Some(5.0 / 12.0), "a known country's share of the recorded world");
         assert_eq!(every.breakdown.parts.iter().map(|part| (part.key.as_str(), part.state)).collect::<Vec<_>>(), [("slot:1", BreakdownState::Known), ("slot:2", BreakdownState::NotRecorded)], "no land is claimed unheld while a country is unread");
     }

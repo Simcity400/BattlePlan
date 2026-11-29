@@ -49,6 +49,7 @@ function project(readView: BoundedReadView, options: AirStatisticsOptions): Bars
   if (reply.missing !== null) return { ...base, rows: [], empty: reply.missing, emptyKind: 'unavailable', warnings: reply.warnings };
   if (!channel) return { ...base, rows: [], empty: 'This statistic is not in this recording.', emptyKind: 'unavailable', warnings: reply.warnings };
   const live = readView.live('main');
+  const holder = options.country ? readView.who('country', options.country).countryHolderKey ?? undefined : undefined;
   const colour = options.country ? countryRowPresentation(readView, options.country).color : undefined;
   const rows: BarsDataRow[] = reply.regions.map(region => {
     const named = regionLabel(readView, region.region, region.name);
@@ -57,7 +58,7 @@ function project(readView: BoundedReadView, options: AirStatisticsOptions): Bars
     const enemy = live?.raw?.(enemyKey) ?? (live?.get(enemyKey) as number | undefined);
     const shown = options.ratio ? ratio(ours, enemy) : null;
     return {
-      kind: 'data', key: region.region, readingKey: reply.linksMissing === null ? String(region.supplier) : null,
+      kind: 'data', key: region.region, readingKey: reply.linksMissing === null ? `${region.supplier}:${region.yearSlot}:${region.yearWindowWrapped}` : null,
       subject: region.region, label: named.value,
       ...(colour ? { color: colour } : {}),
       left: side(ours, live?.missing(oursKey) ?? NOT_READ, channel),
@@ -67,7 +68,7 @@ function project(readView: BoundedReadView, options: AirStatisticsOptions): Bars
   });
   return {
     ...base,
-    readingKey: reply.linksMissing === null ? 'links' : null,
+    readingKey: reply.linksMissing === null && holder !== undefined ? holder : null,
     leftHeader: statisticName(channel.ours),
     rightHeader: statisticName(channel.enemy),
     ...(options.ratio ? { readoutHeader: 'Ratio' } : {}),

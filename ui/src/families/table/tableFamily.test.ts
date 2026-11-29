@@ -852,6 +852,13 @@ test('behind-bar motion cuts when an equal-count icon replacement changes the pa
   assert.equal(named({ ...next, fillPlayback: undefined }), 'reading', 'a reading without proof names the reading');
   assert.equal(named({ ...next, fillPlayback: { ...next.fillPlayback!, structure: { fields: ['other holder'] } } }), 'reading', 'a changed proof names the reading');
   assert.equal(named({ ...next, rows: [...next.rows, { key: 'new', name: 'New', cells: { score: { value: knownValue(1) } } }] }), 'membership', 'a new row names the membership');
+  const unnamed = { ...next, hideHeader: true };
+  const endLayout = frameOf(unnamed).layout;
+  for (const fraction of [.25, .75]) {
+    const diagnostic: MotionSampleDiagnostic = {};
+    assert.equal(tableLane.playback!.frame(frame, unnamed, fraction, () => endLayout, true, diagnostic), null);
+    assert.equal(diagnostic.rowChange, undefined, 'a hold with no established change stays unnamed');
+  }
   const skillChange = motionTo(at(101, 80, 'Attack Order', 3));
   assert.ok(skillChange, 'the skill badge number is a recorded figure');
   tableLane.paint(measure, skillChange);

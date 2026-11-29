@@ -778,7 +778,7 @@ export type AirStatisticsRegion = { region: string, name: string | null,
  * Why the name is not shown, without one.
  */
 missing: string | null, };
-export type AirStatisticsRanked = { supplier: number, region: string, name: string | null,
+export type AirStatisticsRanked = { supplier: number, yearSlot: number, yearWindowWrapped: number, region: string, name: string | null,
 /**
  * Why the name is not shown, without one.
  */

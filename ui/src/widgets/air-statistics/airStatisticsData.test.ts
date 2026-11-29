@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { channelIndex, statisticName, validateAirStatistics } from './airStatisticsData.ts';
 
-const reply = (regions: { region: string; name: string | null; missing: string | null; supplier: number }[], missing: string | null = null) => validateAirStatistics({
+const reply = (regions: { region: string; name: string | null; missing: string | null; supplier: number; yearSlot?: number; yearWindowWrapped?: number }[], missing: string | null = null) => validateAirStatistics({
   readHour: 48, missing, warnings: [], theatres: [{ id: '7', name: 'West', regions: ['10'] }], theatresMissing: null, linksMissing: null,
   channels: [{ id: '2', ours: 'Ships bombed', enemy: 'Ships sunk', divisor: 100000 }, { id: '3', ours: 'Fighters lost:', enemy: 'Fighters destroyed', divisor: 100000 }],
-  regions,
+  regions: regions.map(region => ({ yearSlot: 0, yearWindowWrapped: 0, ...region })),
 });
 
 test('a channel name drops the trailing colon the game writes', () => {
@@ -17,6 +17,8 @@ test('statistics missing at the hour hold no rows, and malformed replies are ref
   assert.throws(() => reply([{ region: '1', name: 'A', missing: null, supplier: 9 }], 'not recorded'), /malformed/);
   assert.throws(() => reply([{ region: '1', name: 'A', missing: 'both', supplier: 9 }]), /malformed/);
   assert.throws(() => reply([{ region: '1', name: 'A', missing: null } as never]), /malformed/, 'a row names the id that supplied it');
+  for (const supplier of [-1, 4294967296, 1.5]) assert.throws(() => reply([{ region: '1', name: 'A', missing: null, supplier }]), /malformed/, `supplier ${supplier} is no link id`);
+  assert.throws(() => reply([{ region: '1', name: 'A', missing: null, supplier: 9, yearWindowWrapped: 256 }]), /malformed/);
   assert.equal(channelIndex('11'), 11);
   assert.equal(channelIndex('12'), null);
 });

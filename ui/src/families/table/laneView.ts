@@ -1065,14 +1065,16 @@ interface TablePlaybackPair {
   readonly rowWindows?: readonly NonNullable<ReturnType<typeof playbackRowWindow>>[];
 }
 
-const playbackPairs = new WeakMap<TableLayout, { next: TableLayout; pair: TablePlaybackPair | null; held?: MotionSampleDiagnostic['rowChange'] }>();
+const playbackPairs = new WeakMap<TableLayout, { next: TableLayout; pair: TablePlaybackPair | null; held?: { readonly change: MotionSampleDiagnostic['rowChange'] } }>();
 
 function heldPairChange(layout: TableLayout, end: TableLayout, proof: TableFillPlayback, after: TableFillPlayback): MotionSampleDiagnostic['rowChange'] {
   const shape = layout.shape, target = end.shape;
   if (shape.totalCount !== target.totalCount || shape.orderKeys.length !== target.orderKeys.length
     || shape.orderKeys.some(key => !target.rowIndex.has(key))) return 'membership';
-  if (!sameFillStructure(proof.structure, after.structure)) return 'reading';
-  if (!sameFillStructure(barRowStructure(shape), barRowStructure(target))) return 'label';
+  const behind = (fill: TableFillPlayback) => fill.behindStructure === undefined ? fill.structure : fill.behindStructure;
+  if (!sameFillStructure(proof.structure, after.structure) && !sameFillStructure(behind(proof), behind(after))) return 'reading';
+  const labels = barRowStructure(shape), nextLabels = barRowStructure(target);
+  if (labels && nextLabels && !sameFillStructure(labels, nextLabels)) return 'label';
   return undefined;
 }
 
@@ -1348,7 +1350,10 @@ function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, n
     playbackPairs.set(layout, held);
   }
   if (!held.pair) {
-    if (diagnostic) diagnostic.rowChange = held.held ??= heldPairChange(layout, end, proof, after);
+    if (diagnostic) {
+      held.held ??= { change: heldPairChange(layout, end, proof, after) };
+      if (held.held.change) diagnostic.rowChange = held.held.change;
+    }
     return null;
   }
   const { fills, addRow, rowWindows } = held.pair;

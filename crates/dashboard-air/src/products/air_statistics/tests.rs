@@ -115,6 +115,10 @@ fn a_holders_other_link_ids_add_their_regions_and_a_region_two_ids_hold_is_the_l
     let shown: Vec<_> = reply.regions.iter().map(|ranked| (ranked.region.region.as_str(), ranked.supplier)).collect();
     assert_eq!(shown, [("11", 12), ("7", 9)], "id 10 and 13 are not the holder's; each region names the id whose row it shows");
     assert_eq!(reply.links_missing, None);
+    assert!(reply.regions.iter().all(|ranked| (ranked.year_slot, ranked.year_window_wrapped) == (3, 0)), "each row names its recorded year");
+    let params = AirStatisticsParams { branch_id: "1".into(), country: Country::Slot(7), channel: 3, regions: vec![], theatres: vec![], top: None };
+    let columns = AirStatisticsAt::projection(&params, TableId::AirStatistics, &[], &names()).expect("the statistics are projected");
+    assert_eq!(&columns[..2], &year_columns().unwrap(), "the follow read selects the year with the channel words");
     assert_eq!(cells.finish().groups[0].keys, [9u128 << 32 | 7, 12u128 << 32 | 11], "region 7 is id 9's row, never 12's");
     assert!(reply.warnings.iter().any(|warning| warning.starts_with("1 air statistics rows")), "{:?}", reply.warnings);
     let ids: BTreeSet<u32> = [9, 12].into();
