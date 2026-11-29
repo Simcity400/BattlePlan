@@ -68,6 +68,13 @@ pub(crate) struct LayoutWitness {
     pub hash: u64,
     pub position_hash: u64,
     pub slot: Option<u16>,
+    pub callee: Option<LayoutCallee>,
+}
+
+pub(crate) struct LayoutCallee {
+    pub call_end: u32,
+    pub len: u32,
+    pub hash: u64,
 }
 
 pub(crate) struct CodeAlternative {
@@ -102,8 +109,24 @@ impl LayoutWitness {
                 && image.section_of(start) == Some(b".text")
                 && image
                     .bytes(start, self.len as usize)
-                    .is_some_and(|bytes| fingerprint(&bytes, &[]) == self.hash)
+                    .is_some_and(|bytes| {
+                        fingerprint(&bytes, &[]) == self.hash
+                            && self.callee.as_ref().is_none_or(|callee| callee.matches(image, start, &bytes))
+                    })
         })
+    }
+}
+
+impl LayoutCallee {
+    fn matches(&self, image: &Image<'_>, start: u32, caller: &[u8]) -> bool {
+        let end = self.call_end as usize;
+        let displacement = i32::from_le_bytes(caller[end - 4..end].try_into().expect("generated call range"));
+        start
+            .checked_add(self.call_end)
+            .and_then(|address| address.checked_add_signed(displacement))
+            .filter(|&address| image.section_of(address) == Some(b".text"))
+            .and_then(|address| image.bytes(address, self.len as usize))
+            .is_some_and(|bytes| fingerprint(&bytes, &[]) == self.hash)
     }
 }
 
