@@ -959,6 +959,10 @@ impl<'a> Inputs<'a> {
         Self { kinds, layer, tables: BTreeMap::new(), after: Vec::new() }
     }
 
+    pub fn schema_for(&self, table: TableId) -> &'a [Kind] {
+        self.kinds.get(table.index()).map_or(&[], Vec::as_slice)
+    }
+
     pub fn table(&mut self, table: TableId, keyed: bool) -> io::Result<()> {
         self.kinds_of(table)?;
         let entry = self.tables.entry(table.index()).or_default();

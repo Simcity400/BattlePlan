@@ -1801,6 +1801,19 @@ impl Scene {
         )
     }
 
+    pub fn withhold_map_buildings(&mut self, refused: Option<String>) {
+        self.map_buildings = None;
+        self.building_history = BuildingHistory::default();
+        if let Some(presentation) = &mut self.city_presentation {
+            presentation.reset();
+            let damage = map_display_data::buildings::CityDamage { refused, ..Default::default() };
+            presentation.set_shared_damage(&Arc::new(viewer_buildings::sprawl::Damage::from_display(&damage)));
+        }
+        if let Some(pass) = &mut self.sprawl {
+            pass.reset_animation();
+        }
+    }
+
     fn install_map_buildings(
         (buildings, history, cities, sprawl): (
             &mut Option<ModelPass>,
@@ -4940,6 +4953,11 @@ impl Scene {
 
     pub fn map_buildings_drawn(&self) -> u32 {
         self.map_buildings.as_ref().map_or(0, ModelPass::drawn)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn has_map_building_pass(&self) -> bool {
+        self.map_buildings.is_some()
     }
 
     pub fn aircraft_drawn(&self) -> u32 {

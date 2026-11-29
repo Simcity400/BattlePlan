@@ -1922,6 +1922,9 @@ impl Viewer {
             }
         }
         if let Some(side) = self.playhead_map.take() {
+            if side.has_lagging_buildings() && let Some(scene) = &mut self.scene {
+                scene.withhold_map_buildings(None);
+            }
             self.drop_later(side);
         }
         self.frame_head.forget();
@@ -2672,6 +2675,15 @@ impl Viewer {
         })
     }
 
+    fn buildings_owed(&self) -> bool {
+        (!self.playing || self.saves_a_frame()) && self.playhead.is_some_and(|head| {
+            self.live_map().is_some_and(|side| side.has_lagging_buildings()
+                && !(side.buildings_view_matches(&self.layer_view()) && side.on_screen().is_some_and(|on| {
+                    !on.composing && on.drawn == Some(head.hour) && on.lagging_layers_at == Some(head.hour)
+                })))
+        })
+    }
+
     fn uses_map_seed(&self) -> bool {
         (self.embedded.is_some() || self.dashboard_map)
             && self.capture.is_none()
@@ -2696,6 +2708,7 @@ impl Viewer {
     fn picture_whole(&self, target: Playhead, playing: bool) -> bool {
         self.playhead_map.as_ref().is_some_and(|side| {
             (self.dashboard_map || !playing || side.answers_picture()) && side.mode_on_screen() == Some(&self.map_mode)
+                && (!side.has_lagging_buildings() || side.buildings_view_matches(&self.layer_view()))
                 && side.on_screen().is_some_and(|on| {
                     if !side.products().overlay_coming() {
                         return on.layers_show_at(target.hour, playing);
@@ -4393,6 +4406,25 @@ impl Viewer {
         result
     }
 
+    fn layer_view(&self) -> viewer_layer_core::layers::View {
+        viewer_layer_core::layers::View {
+            map_mode: self.map_mode.clone(),
+            perspective: self.perspective.clone(),
+            camera_height: self.last_view.as_ref().map_or(0.0, |view| view.camera.height),
+            camera: self.last_view.as_ref().map(|view| view.camera.placement()),
+            target: self.zoom.target(),
+            viewport: self.last_view.as_ref().map_or([0, 0], |view| view.viewport),
+            fog: self.perspective.fog,
+            graphics: self.graphics,
+            sound: self.audio_focus,
+            audio: self.volumes,
+            overlay: self.overlay_layers.clone(),
+            counters: self.counter_filter.clone(),
+            player_counters: self.player_counters,
+            selected: self.diplomatic_selected,
+        }
+    }
+
     fn side_ask(
         &mut self,
         document: &Document,
@@ -4410,22 +4442,7 @@ impl Viewer {
             drawing,
         );
         let at = self.hold_seek_head(at);
-        let view = viewer_layer_core::layers::View {
-            map_mode: self.map_mode.clone(),
-            perspective: self.perspective.clone(),
-            camera_height: self.last_view.as_ref().map_or(0.0, |view| view.camera.height),
-            camera: self.last_view.as_ref().map(|view| view.camera.placement()),
-            target: self.zoom.target(),
-            viewport: self.last_view.as_ref().map_or([0, 0], |view| view.viewport),
-            fog: self.perspective.fog,
-            graphics: self.graphics,
-            sound: self.audio_focus,
-            audio: self.volumes,
-            overlay: self.overlay_layers.clone(),
-            counters: self.counter_filter.clone(),
-            player_counters: self.player_counters,
-            selected: self.diplomatic_selected,
-        };
+        let view = self.layer_view();
         let shown_mode = match at {
             crate::playhead_host::Head::Stepped(_) => self.map_mode.clone(),
             _ => self.shown_mode().clone(),
@@ -4735,13 +4752,20 @@ impl Viewer {
             return Ok(());
         }
         let orders_owed = self.orders_owed();
-        if !self.picture_ready() || orders_owed {
+        let buildings_owed = self.buildings_owed();
+        if !self.picture_ready() || orders_owed || buildings_owed {
             if profiling() {
                 profile_print(format!("PROFILE no_map frame {}", self.profile_frame));
             }
             let asked = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
             self.wait_to_draw(asked, || {
-                if orders_owed { "the map and Orders did not show the requested hour" } else { "no picture of it was composed" }.to_owned()
+                if buildings_owed {
+                    "the map and its independently published layers did not show the requested hour"
+                } else if orders_owed {
+                    "the map and Orders did not show the requested hour"
+                } else {
+                    "no picture of it was composed"
+                }.to_owned()
             }, ui.ctx())?;
             self.rendered = None;
             ui.ctx().request_repaint();
@@ -6757,6 +6781,17 @@ impl Viewer {
         }
         let layered_radar = self.playhead_map.as_ref().and_then(|side| side.products().radar.clone());
         let layered = self.layered_orders(shown_hour);
+        if self.buildings_owed() {
+            self.rendered = None;
+            let hour = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
+            self.wait_to_draw(hour, || "the buildings' installation is still coming".to_owned(), ui.ctx())?;
+            ui.ctx().request_repaint();
+            return Ok(());
+        }
+        let mut graphics = self.graphics;
+        if self.live_map().is_some_and(|side| side.has_lagging_buildings() && !side.buildings_drawable(&self.layer_view(), shown_hour)) {
+            (graphics.buildings, graphics.city_sprawl) = (false, false);
+        }
         let scene = self.scene.as_mut().unwrap();
         scene.track_paused_motion((paused_motion == PausedMotion::Live).then_some(shown_hour));
         let (device, queue) = (&state.device, &state.queue);
@@ -6823,7 +6858,7 @@ impl Viewer {
             .apply(
                 &state.device,
                 &state.queue,
-                SceneInput::SetGraphics(self.graphics),
+                SceneInput::SetGraphics(graphics),
             )
             .map_err(|error| error.to_string())?;
         let library = document.unit_models.library();

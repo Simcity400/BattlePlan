@@ -7,6 +7,44 @@ use viewer_world::scene_faults::Point;
 
 #[test]
 #[ignore = "verified replay/content and GPU; requires BATTLEPLAN_SCENE_FAILURE_INPUT"]
+fn a_campaign_branch_change_clears_the_buildings_from_the_retained_scene() -> std::io::Result<()> {
+    let input = crate::map::scene_failure_tests::Input::load()?;
+    let profile = std::path::absolute(&input.output)?.join("building-branch-profile");
+    let folders = [
+        ("LOCALAPPDATA", profile.join("local")),
+        ("APPDATA", profile.join("roaming")),
+        ("TEMP", profile.join("temp")),
+        ("TMP", profile.join("temp")),
+    ];
+    if folders.iter().any(|(name, folder)| std::env::var_os(name).as_deref() != Some(folder.as_os_str())) {
+        for (_, folder) in &folders {
+            std::fs::create_dir_all(folder)?;
+        }
+        let test = concat!(module_path!(), "::a_campaign_branch_change_clears_the_buildings_from_the_retained_scene");
+        let (_, test) = test.split_once("::").expect("the test path includes its crate");
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--ignored", "--exact", test, "--nocapture"])
+            .envs(folders)
+            .status()?;
+        return if status.success() { Ok(()) } else { Err(std::io::Error::other(format!("Isolated branch-change test failed ({status})"))) };
+    }
+
+    let fixture = Fixture::from_input("building-branch", input)?;
+    let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None,
+        Some((fixture.state.device.clone(), fixture.state.queue.clone())));
+    viewer.scene = Some(fixture.scene()?);
+    let side = viewer_playback::map_open::for_document_at(&fixture.document, None, viewer.orders_policy())?;
+    viewer.side_opened(viewer_playback::side::SideThread::new(side, Arc::new(|| {}))?);
+    assert!(viewer.scene.as_ref().unwrap().has_map_building_pass());
+    viewer.playhead = Some(Playhead { branch: fixture.input.branch + 1, hour: fixture.input.hour, fraction: 0.0 });
+    viewer.follow_branch();
+    assert!(viewer.playhead_map.is_none(), "the replacement side has yet to arrive");
+    assert!(!viewer.scene.as_ref().unwrap().has_map_building_pass());
+    Ok(())
+}
+
+#[test]
+#[ignore = "verified replay/content and GPU; requires BATTLEPLAN_SCENE_FAILURE_INPUT"]
 fn a_failed_visual_reload_retries_the_same_recordings_seek_once() -> std::io::Result<()> {
     use crate::map::scene_failure_tests::Input;
     use dashboard_core::protocol::{MapPlayback, NativeEvent, replay_revision};

@@ -702,6 +702,10 @@ pub struct LayerParts<'a> {
 }
 
 impl<'a> LayerParts<'a> {
+    pub fn registered<T: 'static>(&self) -> Option<&'a T> {
+        self.layers.iter().find_map(|layer| layer.any().downcast_ref::<T>())
+    }
+
     pub fn draws(&self, name: &str) -> bool {
         self.names.iter().enumerate().any(|(at, held)| *held == name && self.reads[at].is_ok() && self.ready[at])
     }
@@ -2413,7 +2417,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         let drawn = (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at] && !matches!(self.layers[at].published(), Published::Cadence(_)));
         let whole = |at: usize| self.layers[at].carried().entities == 0 && self.layers[at].uploaded();
         let lagging = || self.layers.iter().enumerate().filter(|(at, layer)| layer.lags_while_playing() && self.reads[*at].is_ok());
-        let lagging_layers_at = self.applied.filter(|&hour| lagging().all(|(at, layer)| self.ready[at] && layer.made_at(hour)));
+        let lagging_layers_at = self.applied.filter(|&hour| lagging().all(|(at, layer)| self.ready[at] && layer.made_at(hour) && layer.uploaded()));
         Some(OnScreen {
             head: self.last.head,
             drawn: self.drawn,
