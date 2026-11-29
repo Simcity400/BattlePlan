@@ -43,8 +43,14 @@ import type { AutonomyLevelsReply, DecryptionReply, DoctrineMasteryReply } from 
 import { TIMELINE_VIEWS } from '../widgets/manifest/timeline.ts';
 import { timelineLane, type FamilyTimelineBinding } from './timeline/laneView.ts';
 import type { TimelineModel } from './timeline/model.ts';
-import type { CountryGroupReply, IdeaHistoryReply, LeaderCareerReply, LeaderRole, ResearchHistoryReply, ResearchSlotsReply, SpecialProjectsReply, WarTimelineReply } from '../generated/dashboard.ts';
+import type { CountryFlowReply, CountryGroupReply, IdeaHistoryReply, LeaderCareerReply, LeaderRole, ResearchHistoryReply, ResearchSlotsReply, SpecialProjectsReply, WarTimelineReply } from '../generated/dashboard.ts';
 import { datedIdentity } from './identity/dated.fixture.ts';
+import { FLOW_VIEWS } from '../widgets/manifest/flow.ts';
+import { flowLane, type FamilyFlowBinding } from './flow/laneView.ts';
+import { flowIdentitySnapshot, flowReply } from './flow/motion.fixture.ts';
+import { drawFlow, hitFlow, layoutFlow, type FlowLayout, type FlowNodeBox } from './flow/painter.ts';
+import { findFlowTooltip, type FlowModel } from './flow/model.ts';
+import { tradeFlowProjection } from '../widgets/trade-flows/tradeFlowsProjection.ts';
 import { BREAKDOWN_FAMILY_VIEWS } from '../widgets/manifest/breakdown.ts';
 import { breakdownLane, type FamilyBreakdownBinding } from './breakdown/laneView.ts';
 import { PATH, type BreakdownModel, type BreakdownPart } from './breakdown/model.ts';
@@ -3051,6 +3057,231 @@ describe('registered timeline playback', () => {
       }
     });
   }
+});
+
+const flowIdentity = (options?: Parameters<typeof flowIdentitySnapshot>[1]) =>
+  createSnapshotIdentityProvider(IdentityIndex.fromSnapshot(flowIdentitySnapshot('fixture', options)));
+const flowRead = (hour: number, reply: ReturnType<typeof flowReply>, identity = flowIdentity()) =>
+  createBoundedReadView({ hour, identity, panels: new Map([['main', reply]]) });
+const projectFlow = (value: number, hour = 100, reply = flowReply(value), identity = flowIdentity()) =>
+  tradeFlowProjection.project(flowRead(hour, reply, identity), {});
+const flowLayout = (model: FlowModel) => layoutFlow(model, 480, 240);
+
+function flowFrame(first: FlowModel, next: FlowModel, fraction = 0.5, layouts: readonly [FlowLayout, FlowLayout] = [flowLayout(first), flowLayout(next)], scrollTop = 0) {
+  const [layout, endpoint] = layouts;
+  return flowLane.playback!.frame({
+    model: first, layout, theme: TEST_THEME, binding: { scrollTop }, surface: { height: 240 },
+  } as never, next, fraction, () => endpoint, true);
+}
+
+function longFlow(count: number, amount: number, hour = 100): FlowModel {
+  const model = projectFlow(30, hour);
+  const node = model.left[0]!;
+  const ribbon = model.ribbons[0]!;
+  const left = Array.from({ length: count }, (_, index) => ({
+    ...node, key: `left:s${index + 10}`, holder: String(index + 10), numeric: index % 2 === 0 ? amount : 30,
+  }));
+  const ribbons = left.map(({ key, numeric }) => ({
+    ...ribbon, key: `${key}>${ribbon.to}`, from: key, numeric, bands: [{ part: 0, numeric }],
+  }));
+  return { ...model, left, ribbons };
+}
+
+describe('Flow playback', () => {
+  for (const entry of FLOW_VIEWS) {
+    const view = normalizeView(entry.view);
+    it(`${entry.kind}/${view} moves centred and bipartite geometry with recorded values`, async () => {
+      const { projection } = await entry.loadSpec();
+      registerFamilyProjection(projection, view);
+      const binding: FamilyFlowBinding = {
+        family: 'flow', kind: entry.kind, view, options: {}, sources: {},
+        width: 480, height: 240, scrollTop: 0, theme: TEST_THEME,
+      };
+      const lane = createLaneView(flowLane, () => {});
+      assert.equal(lane.playbackEligible?.(1, binding), true);
+      assert.equal(lane.playbackEligible?.(1, { ...binding, reducedMotion: true }), false);
+      for (const bipartite of [false, true]) {
+        const first: FlowModel = projection.project(flowRead(100, flowReply(30, bipartite)), {});
+        const last: FlowModel = projection.project(flowRead(101, flowReply(90, bipartite)), {});
+        const frame = flowFrame(first, last);
+        assert.ok(frame);
+        assert.equal(frame.model, first);
+        const firstLayout = flowLayout(first);
+        const lastLayout = flowLayout(last);
+        const node = frame.layout.nodes.find(box => box.node.key === 'left:s2')!;
+        const a = firstLayout.nodes.find(box => box.node.key === node.node.key)!;
+        const b = lastLayout.nodes.find(box => box.node.key === node.node.key)!;
+        assert.notEqual(a.height, b.height);
+        assert.equal(node.height, a.height + (b.height - a.height) * 0.5);
+        assert.equal(node.node.figure, '30');
+        assert.equal(hitFlow(frame.layout, 20, node.y + node.height / 2), 'node:left:s2');
+        assert.equal(findFlowTooltip(frame.model, 'node:left:s2')?.hour, 100);
+      }
+    });
+  }
+
+  it('interpolates painted band edges while keeping labels and exact tooltip readings at their hour', () => {
+    const start = projectFlow(0);
+    const last = projectFlow(90, 101);
+    const half = flowFrame(start, last);
+    assert.ok(half);
+    const ribbon = half.layout.ribbons.find(box => box.ribbon.from === 'left:s2')!;
+    const band = ribbon.bands[0]!;
+    assert.ok(band.visible && band.a1 > band.a0, 'a witnessed zero can grow along the same recorded link');
+    const coldLast = flowLayout(last).ribbons.find(box => box.ribbon.key === ribbon.ribbon.key)!.bands[0]!;
+    assert.equal(band.a1 - band.a0, (coldLast.a1 - coldLast.a0) / 2);
+    assert.equal(findFlowTooltip(half.model, `ribbon:${ribbon.ribbon.key}`)?.items?.[0]?.value, '0 per day');
+    assert.equal(findFlowTooltip(last, `ribbon:${ribbon.ribbon.key}`)?.items?.[0]?.value, '90 per day');
+    const labels = (layout: ReturnType<typeof flowLayout>) => {
+      const canvas = makeRecordingCanvas();
+      drawFlow(canvas.canvas.getContext('2d')!, { model: start, layout, theme: TEST_THEME, inspected: null, focused: null });
+      return (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps.filter(op => op.op === 'fillText').map(op => op.args.slice(0, 2));
+    };
+    assert.deepEqual(labels(half.layout), labels(flowLayout(start)));
+  });
+
+  it('keeps each recorded label, figure and focus outline with its shrinking node', () => {
+    const reply = (a: number, b: number) => {
+      const read = flowReply(b);
+      const withAmount = (link: CountryFlowReply['links'][number], amount: number) => ({
+        ...link, amounts: [{ part: 0, amount: String(amount) }], total: String(amount),
+      });
+      return {
+        ...read, parts: read.parts.slice(0, 1), largest: '100', largestLink: '100',
+        incoming: { ...read.incoming, links: [withAmount(read.incoming.links[0]!, a), withAmount(read.incoming.links[1]!, b)], total: String(a + b) },
+        outgoing: { ...read.outgoing, links: [withAmount(read.outgoing.links[0]!, 100)], total: '100' },
+      };
+    };
+    const first = projectFlow(40, 100, reply(60, 40));
+    const last = projectFlow(4, 101, reply(6, 4));
+    const layouts = [flowLayout(first), flowLayout(last)] as const;
+    for (const fraction of [0.2, 0.5, 0.8, 0.95]) {
+      const frame = flowFrame(first, last, fraction, layouts);
+      assert.ok(frame);
+      const canvas = makeRecordingCanvas();
+      drawFlow(canvas.canvas.getContext('2d')!, {
+        model: first, layout: frame.layout, theme: TEST_THEME, inspected: null, focused: 'node:left:s1',
+      });
+      const operations = (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps;
+      for (const [key, name, figure] of [['left:s1', 'Germany', '60'], ['left:s2', 'France', '40']]) {
+        const node: FlowNodeBox = frame.layout.nodes.find(box => box.node.key === key)!;
+        const middle = node.y + node.height / 2;
+        for (const text of [name, figure]) {
+          assert.ok(operations.some(op => op.op === 'fillText' && op.args[0] === text && op.args[2] === middle),
+            `${text} is at the centre of its own bar at fraction ${fraction}`);
+        }
+        assert.equal(hitFlow(frame.layout, 20, middle), `node:${key}`);
+      }
+      const focused = frame.layout.nodes.find(box => box.node.key === 'left:s1')!;
+      const outline = operations.find(op => op.op === 'strokeRect' && op.strokeStyle === TEST_THEME.accent);
+      assert.equal(outline?.args[1], focused.slotTop - 1);
+      assert.equal(outline?.args[3], focused.slotHeight + 2);
+    }
+  });
+
+  it('holds the recorded flow when the next reading changes the scroll extent', () => {
+    const first = projectFlow(30, 100);
+    const last = projectFlow(60, 101);
+    const [from, to] = [flowLayout(first), flowLayout(last)];
+    assert.ok(flowFrame(first, last, 0.5, [from, to]));
+    assert.equal(flowFrame(first, last, 0.5, [from, { ...to, height: to.height + 24 }]), null);
+  });
+
+  it('refreshes the layout when a paused flow changes font', () => {
+    const model = projectFlow(30);
+    const theme = { ...TEST_THEME, font: 'Changed font' };
+    const surface = { width: 480, height: 240, dpr: 1 };
+    const binding: FamilyFlowBinding = {
+      family: 'flow', kind: 'trade-flows', options: {}, sources: {}, scrollTop: 0, ...surface,
+    };
+    const measure = makeRecordingCanvas().canvas.getContext('2d')!;
+    const step = { previous: null, now: 0, speed: 0 };
+    const first = flowLane.layout(model, { ...binding, revisions: { theme: 1 } }, surface, TEST_THEME, measure, 100, step);
+    assert.equal(flowLane.layout(model, { ...binding, revisions: { theme: 1 } }, surface, TEST_THEME, measure, 101, step), first);
+    const changed = flowLane.layout(model, { ...binding, revisions: { theme: 2 } }, surface, theme, measure, 100, step);
+    assert.notEqual(changed, first);
+  });
+
+  it('hit-tests only visible nodes and ribbons on a blank-space miss', () => {
+    const layout = flowLayout(longFlow(1500, 90));
+    const scrollTop = 1500;
+    const height = 240;
+    let nodes = 0;
+    let ribbons = 0;
+    let windowScans = 0;
+    const counted = {
+      ...layout,
+      nodes: layout.nodes.map(box => ({
+        ...box, get node() { nodes++; return box.node; },
+        get slotTop() {
+          if (box.slotTop > scrollTop + height + 8) windowScans++;
+          return box.slotTop;
+        },
+      })),
+      ribbons: layout.ribbons.map(box => ({ ...box, get x0() { ribbons++; return box.x0; } })),
+    };
+    const afterGap = layout.nodes.find(box => box.node.side === 'left' && box.slotTop > scrollTop + 10)!;
+    const frame = { layout: counted, binding: { scrollTop }, surface: { height } } as never;
+    const point = [0, afterGap.slotTop - scrollTop - 3] as const;
+    assert.equal(flowLane.hit(frame, point), null);
+    nodes = ribbons = windowScans = 0;
+    assert.equal(flowLane.hit(frame, point), null);
+    assert.equal(nodes, layout.nodes.filter(box => box.slotTop <= scrollTop + height + 8 && box.slotTop + box.slotHeight >= scrollTop - 8).length);
+    assert.equal(ribbons, layout.ribbons.filter(box => Math.min(box.a0, box.b0) <= scrollTop + height + 8 && Math.max(box.a1, box.b1) >= scrollTop - 8).length);
+    assert.ok(nodes > 0 && nodes < layout.nodes.length && ribbons > 0 && ribbons < layout.ribbons.length);
+    assert.equal(windowScans, 0, 'the next hit reuses the visible window');
+  });
+
+  it('reuses the same endpoint layouts after scrolling and seeking back', () => {
+    const first = longFlow(40, 90);
+    const last = longFlow(40, 60, 101);
+    const layouts = [flowLayout(first), flowLayout(last)] as const;
+    const initial = flowFrame(first, last, 0.5, layouts);
+    assert.ok(initial);
+    const later = flowFrame(first, last, 0.9, layouts, 400);
+    assert.ok(later);
+    assert.notDeepEqual(later.layout.nodes.map(box => box.node.key), initial.layout.nodes.map(box => box.node.key));
+    assert.deepEqual(flowFrame(first, last, 0.5, layouts), initial);
+  });
+
+  it('holds partial readings and cuts unproven holders, folded partners, membership and order', () => {
+    const start = projectFlow(30);
+    const last = flowReply(90);
+    const incoming = last.incoming;
+    const [a, b] = incoming.links;
+    const missing = 'Some of the reading was not recorded';
+    const end = (change: Partial<typeof incoming>) => projectFlow(90, 101, { ...last, incoming: { ...incoming, ...change } });
+    assert.equal(flowFrame(start, end({ missing, total: null })), null);
+    assert.equal(flowFrame(start, end({ links: [a!, { ...b!, total: null, missing }] })), null);
+    assert.equal(flowFrame(start, end({ links: [a!] })), null);
+    assert.equal(flowFrame(start, end({ links: [b!, a!] })), null);
+    assert.equal(flowFrame(start, end({ links: [a!, { ...b!, amounts: b!.amounts.slice(0, 1) }] })), null);
+    for (const identity of [flowIdentity({ replace: true }), flowIdentity({ unresolved: true })]) {
+      assert.equal(flowFrame(projectFlow(30, 100, flowReply(30), identity), projectFlow(90, 101, last, identity)), null);
+    }
+    const folded = (value: number, hour: number) => {
+      const reply = flowReply(value);
+      const [first, second] = reply.incoming.links;
+      return projectFlow(value, hour, { ...reply, incoming: { ...reply.incoming, links: [first!, { ...second!, from: null, others: 2 }] } });
+    };
+    assert.equal(flowFrame(folded(30, 100), folded(90, 101)), null, 'matching aggregate counts do not identify the folded partners');
+  });
+
+  it('moves a proven single-part flow when only its tooltip name is missing', () => {
+    const reply = (value: number, recorded: boolean) => {
+      const read = flowReply(value);
+      const strip = ({ links, ...side }: typeof read.incoming) => ({
+        ...side, links: links.map(link => ({ ...link, amounts: [{ part: 0, amount: link.total }] })),
+      });
+      const name = recorded ? read.parts[0]! : { ...read.parts[0]!, name: null, nameMissing: 'Oil name was not recorded' };
+      return { ...read, parts: [name], incoming: strip(read.incoming), outgoing: strip(read.outgoing) };
+    };
+    const start = projectFlow(30, 100, reply(30, false));
+    const last = projectFlow(90, 101, reply(90, true));
+    const moving = flowFrame(start, last);
+    assert.ok(moving);
+    assert.ok(findFlowTooltip(moving.model, 'node:left:s2')?.items?.some(item => item.label === 'Oil name was not recorded'));
+  });
 });
 
 function breakdownPart(key: string, value: number, ordinal: number): BreakdownPart {
