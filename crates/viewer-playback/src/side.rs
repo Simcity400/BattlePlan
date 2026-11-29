@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 use viewer_runtime::landed::Landed;
+use viewer_foundation::perspective::Choice;
+use viewer_layers_political::scripts::{self, Scripts};
 
 pub const THREAD: &str = "map side";
 
@@ -72,7 +74,7 @@ impl Ready {
             && self.view == ask.view
             && self.combat == ask.combat.as_ref().map(viewer_combat::Asking::key)
             && (!side.orders_policy().may_lag()
-                || (self.epoch == Some(side.entry().playhead().epoch()) && side.exact_for_request(hour)))
+                || (self.epoch == Some(side.entry().playhead().epoch()) && side.exact_for_request(hour) && side.overlay_answers_request()))
             && match (&self.placed, &ask.overlay) {
                 (Some((camera, target, pixels, scale, view)), Some(overlay)) => {
                     (*camera, *target, *pixels, *scale) == (overlay.camera, overlay.target, overlay.pixels, overlay.ui_scale) && *view == overlay.view
@@ -123,6 +125,8 @@ pub struct SideThread {
     views: views::Views,
     buildings: Option<viewer_layers_infrastructure::buildings::Placement>,
     require_lagging_buildings: bool,
+    campaign_scripts: bool,
+    require_lagging_scripts: bool,
     products: Products,
     installs: Vec<Box<dyn Installs>>,
     install_failure: Option<String>,
@@ -144,7 +148,10 @@ impl SideThread {
             side.layer_parts().registered::<viewer_layers_infrastructure::buildings::BuildingsFed>()
         }).flatten();
         let lagging_buildings = buildings.is_some_and(Layer::lags_while_playing);
-        let products = Products { branch: side.branch(), lagging_buildings, ..Products::default() };
+        let scripts = side.orders_policy().may_lag().then(|| side.layer_parts().registered::<Scripts>()).flatten();
+        let campaign_scripts = scripts.is_some();
+        let lagging_scripts = scripts.is_some_and(Layer::lags_while_playing);
+        let products = Products { branch: side.branch(), lagging_buildings, lagging_scripts, ..Products::default() };
         let buildings = buildings.map(viewer_layers_infrastructure::buildings::BuildingsFed::placement);
         let tables = sight.as_ref().and_then(|content| content.tables);
         let shared = Arc::new(Shared {
@@ -165,7 +172,7 @@ impl SideThread {
                 advance(&shared);
             }
         })?;
-        Ok(Self { shared, entry, sight, views, buildings, require_lagging_buildings: false, products, installs, install_failure: None, doing, composed, thread: Some(thread), retirements, refused: None })
+        Ok(Self { shared, entry, sight, views, buildings, require_lagging_buildings: false, campaign_scripts, require_lagging_scripts: false, products, installs, install_failure: None, doing, composed, thread: Some(thread), retirements, refused: None })
     }
 
     pub fn ask(&self, view: View, at: Head, overlay: Option<overlay::Ask>, combat: Option<viewer_combat::Asking>) {
@@ -292,7 +299,11 @@ impl SideThread {
         if let Some(failure) = turn.side.failure() {
             return Err(failure.to_owned());
         }
-        turn.side.lay_overlay_again()
+        let made = turn.side.lay_overlay_again()?;
+        if self.shared.orders_policy.may_lag() {
+            self.products.drawn_raid_source = Some(made.raid_source());
+        }
+        Ok(made)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -340,7 +351,8 @@ impl SideThread {
         let mut on = self.products.on_screen?;
         if self.shared.orders_policy.may_lag() && (on.settled || on.lagging_layers_at.is_some())
             && !(self.answers_picture() && self.orders_schema_current()
-                && (!self.require_lagging_buildings || self.products.lagging_buildings))
+                && (!self.require_lagging_buildings || self.products.lagging_buildings)
+                && (!self.require_lagging_scripts || self.products.lagging_scripts))
         {
             on.settled = false;
             on.lagging_layers_at = None;
@@ -352,6 +364,7 @@ impl SideThread {
         self.products.on_screen.is_some_and(|on| on.epoch == self.entry.playhead().epoch())
             && lock(&self.shared.ask).as_ref().is_none_or(|ask| {
                 ask.view.orders_request() == self.products.view.orders_request() && self.buildings_view_matches(&ask.view)
+                    && self.scripts_view_matches(&ask.view)
             })
     }
 
@@ -365,6 +378,7 @@ impl SideThread {
 
     pub fn begin_frame(&mut self, shown_whole: bool) {
         self.require_lagging_buildings = shown_whole && self.has_campaign_buildings();
+        self.require_lagging_scripts = shown_whole && self.campaign_scripts;
     }
 
     pub fn first_picture_shown(&self) {
@@ -382,6 +396,55 @@ impl SideThread {
 
     pub fn same_buildings_request(&self, held: &View, asked: &View) -> bool {
         self.buildings.is_none_or(|placement| placement.same_request(held, asked))
+    }
+
+    pub fn has_lagging_scripts(&self) -> bool {
+        self.require_lagging_scripts || self.products.lagging_scripts
+    }
+
+    pub fn has_campaign_scripts(&self) -> bool {
+        self.campaign_scripts
+    }
+
+    pub fn scripts_view_matches(&self, asked: &View) -> bool {
+        !self.campaign_scripts || (!self.require_lagging_scripts || self.products.lagging_scripts)
+            && self.drawn_epoch() == Some(self.entry.playhead().epoch())
+            && Scripts::same_request(&self.products.view, asked)
+            && self.scripts_schema().is_none_or(scripts::Schema::current)
+    }
+
+    pub fn scripts_schema(&self) -> Option<&scripts::Schema> {
+        self.products.scripts_schema.as_ref()
+    }
+
+    pub fn scripts_still(&self) -> bool {
+        self.products.lagging_scripts && !self.products.scripts_playing
+    }
+
+    pub fn scripts_exact_at(&self, hour: Hour) -> bool {
+        self.products.scripts_exact_at == Some(hour)
+    }
+
+    pub fn scripts_refused(&self) -> bool {
+        self.products.scripts_refused
+    }
+
+    pub fn raids_drawable(&self, perspective: &Choice, raids: bool, sound: bool) -> bool {
+        !self.has_lagging_scripts() || self.products.drawn_raid_source.as_ref().is_some_and(|drawn| {
+            drawn.branch == self.products.branch && drawn.seek == self.entry.playhead().epoch()
+                && drawn.viewer.is_some() && drawn.viewer == self.products.ours
+                && Scripts::matches_request(&self.products.view, perspective, raids, sound) && drawn.matches_schema(self.scripts_schema())
+        })
+    }
+
+    pub fn scripts_overlay_matches(&self, tables: Option<&crate::document::OverlayTables>) -> bool {
+        let view = &self.products.view;
+        let raids = view.graphics.counter(view.graphics.raid_icons);
+        !self.campaign_scripts || !self.products.overlay_coming()
+            || self.scripts_refused()
+            || !raids
+            || (self.raids_drawable(&view.perspective, raids, view.sound)
+                && self.products.exact_raids.as_ref().zip(tables).is_some_and(|(raids, tables)| Arc::ptr_eq(raids, &tables.raids())))
     }
 
     pub fn drawn_epoch(&self) -> Option<u64> {
@@ -707,7 +770,7 @@ fn toward(shared: &Shared, side: &mut MapSide, ask: &Ask, head: Hour, made: Made
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct LayIns {
     pub labels: Option<(Arc<map_display_data::landscape::Labels>, u32)>,
     pub intel: Option<Landed<Arc<viewer_raids::map::intel_icons::IntelIcons>>>,
@@ -812,6 +875,13 @@ pub struct Products {
     orders_schema: Option<(Arc<views::Reader>, u64)>,
     buildings_hour: Option<Hour>,
     lagging_buildings: bool,
+    lagging_scripts: bool,
+    scripts_playing: bool,
+    scripts_exact_at: Option<Hour>,
+    scripts_refused: bool,
+    exact_raids: Option<Arc<viewer_raids::map::raids::RaidIcons>>,
+    scripts_schema: Option<scripts::Schema>,
+    drawn_raid_source: Option<overlay::RaidOverlaySource>,
     pub routes: Option<Landed<(u64, Arc<viewer_unit_models::trade_routes::TradeRoutes>)>>,
     pub labels: Option<viewer_layers_political::labels::Stamped>,
     pub left: viewer_layers_political::left_to_layers::LeftToLayers,
@@ -866,6 +936,13 @@ impl Default for Products {
             orders_schema: None,
             buildings_hour: None,
             lagging_buildings: false,
+            lagging_scripts: false,
+            scripts_playing: false,
+            scripts_exact_at: None,
+            scripts_refused: false,
+            exact_raids: None,
+            scripts_schema: None,
+            drawn_raid_source: None,
             routes: None,
             labels: None,
             left: Default::default(),
@@ -934,17 +1011,46 @@ impl Products {
         self.vision_refused.is_none() && self.failure.is_none() && !self.overlay_refused
     }
 
+    fn retain_overlay_for(&mut self, source: &overlay::RaidOverlaySource) {
+        if self.drawn_raid_source.as_ref().is_some_and(|drawn| !source.same_view(drawn)) {
+            (self.overlay, self.overlay_withdrawn, self.drawn_raid_source) = (None, true, None);
+        }
+    }
+
     fn take(&mut self, side: &mut MapSide, wants: Wants) {
+        if side.orders_policy().may_lag() {
+            let layers = side.layer_parts();
+            let scripts = layers.registered::<Scripts>();
+            let source = overlay::RaidOverlaySource::current(layers, side.branch(), side.entry().playhead().epoch());
+            self.lagging_scripts = source.is_some();
+            self.scripts_playing = side.playing_frame();
+            self.scripts_schema = scripts.and_then(Scripts::schema);
+            self.scripts_refused = side.refusals().any(|(name, _)| name == scripts::NAME);
+            self.scripts_exact_at = side.applied().filter(|&hour| self.scripts_refused || scripts::drawn(layers).is_some_and(|scripts| scripts.made_at(hour)));
+            if let Some(source) = &source {
+                self.retain_overlay_for(source);
+            }
+            let viewer = viewer_layer_core::vision::drawn(layers).and_then(viewer_layer_core::vision::Vision::ours);
+            self.exact_raids = side.branch().zip(viewer).zip(self.scripts_exact_at)
+                .and_then(|((branch, viewer), hour)| scripts::raids(layers, branch, viewer)
+                    .filter(|icons| icons.drawable_at(branch, hour, viewer))
+                    .map(Landed::into_inner));
+        }
         if side.take_overlay_withdrawal() {
             (self.overlay, self.overlay_withdrawn) = (None, true);
+            self.drawn_raid_source = None;
         }
         let made = side.take_overlay();
         let overlay_refused = side.overlay().is_some_and(Overlaying::refused);
         if overlay_refused && !self.overlay_refused {
             (self.overlay, self.overlay_withdrawn) = (None, true);
+            self.drawn_raid_source = None;
         }
         self.overlay_refused = overlay_refused;
         if let Some(made) = made {
+            if side.orders_policy().may_lag() {
+                self.drawn_raid_source = Some(made.raid_source());
+            }
             self.overlay = Some(made);
         }
         if self.combat_loading != side.combat_loading() {
