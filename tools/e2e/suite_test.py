@@ -556,7 +556,7 @@ class HostedShellTests(unittest.TestCase):
                 if cmd[0] == "cargo":
                     seen_cargo.append(cmd)
                     seen_cwd.append(Path(kwargs["cwd"]).resolve())
-                    self.assertEqual(Path(kwargs["env"]["CARGO_TARGET_DIR"]), target_dir)
+                    self.assertEqual(Path(kwargs["env"]["CARGO_TARGET_DIR"]).resolve(), target_dir.resolve())
                     self.assertTrue((source_root / "ui" / "dist" / "index.html").is_file())
                     exe = target_dir / "release" / suite.APP_EXE
                     exe.write_bytes(b"compiled-shell-binary")
