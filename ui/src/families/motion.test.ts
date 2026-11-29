@@ -706,6 +706,11 @@ it('Occupied states carries the painted wider fit while the page is behind and r
 
 describe('table bars behind recorded figures', () => {
   const gameScoreSettings = tableDefaults(gameScoreColumns(), { density: 'normal', sort: { column: 'total', direction: 'descending' } });
+  const arrows = (f: ReturnType<typeof fixture>) => f.operations().filter(op => op.op === 'fillText' && /^[▲▼]/.test(String(op.args[0])));
+  const bindRankedScoreboard = (f: ReturnType<typeof fixture>, playBars = true) => {
+    const settings = { ...scoreboardMotionSettings(), showRank: true };
+    f.bindTable(scoreboardProjection.kind, settings, { ...scoreboardMotionOptions(playBars), rankMarkers: true }, 1, 1, false, null, 0);
+  };
   for (const sample of [
     { kind: scoreboardProjection.kind, settings: scoreboardMotionSettings(), options: scoreboardMotionOptions(), column: 'factories',
       send: (hour: number, values: readonly (number | null)[], changed = false) => scoreboardMotionPanel(1, hour, 1, 9, values, changed) },
@@ -769,12 +774,10 @@ describe('table bars behind recorded figures', () => {
   });
 
   it('paints the normal rank-change arrows at the recorded reorder during behind-bar playback', async () => {
-    const arrows = (f: ReturnType<typeof fixture>) => f.operations().filter(op => op.op === 'fillText' && /^[▲▼]/.test(String(op.args[0])));
     const paint = async (playBars: boolean) => {
       const result: string[] = [];
       await withLane(async f => {
-        const settings = { ...scoreboardMotionSettings(), showRank: true };
-        f.bindTable(scoreboardProjection.kind, settings, { ...scoreboardMotionOptions(playBars), rankMarkers: true }, 1, 1, false, null, 0);
+        bindRankedScoreboard(f, playBars);
         f.lane.receive('panels', scoreboardMotionPanel(1, 100, 1, 9, scoreStart));
         f.lane.receive('panels', scoreboardMotionPanel(1, 101, 1, 9, scoreEnd));
         await f.request(100, 1);
@@ -806,6 +809,59 @@ describe('table bars behind recorded figures', () => {
     assert.deepEqual(main.sort(), ['▲1', '▼1']);
     assert.deepEqual((await paint(true)).sort(), main);
   });
+
+  it('keeps the same rank arrows when the successor arrives one worker tick late', async () => {
+    const paint = async (late: boolean) => {
+      const seen: unknown[] = [];
+      await withLane(async f => {
+        bindRankedScoreboard(f);
+        f.lane.receive('panels', scoreboardMotionPanel(1, 100, 1, 9, scoreStart));
+        const successor = () => f.lane.receive('panels', scoreboardMotionPanel(1, 101, 1, 9, scoreEnd));
+        if (!late) successor();
+        await f.request(100, 1);
+        f.clock(100.5, 1, 1, true);
+        f.tick(0);
+        f.clock(101, 1, 1, true);
+        if (late) {
+          f.canvas.clearOps();
+          f.tick(0);
+          assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '100'), 'the worker held hour 100');
+          assert.deepEqual(arrows(f), []);
+          successor();
+        }
+        f.canvas.clearOps();
+        f.tick(0);
+        assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '200'), 'the worker painted hour 101');
+        seen.push(...arrows(f).map(op => op.args));
+      }, Infinity, true);
+      return seen;
+    };
+    const onTime = await paint(false);
+    assert.equal(onTime.length, 2);
+    assert.deepEqual(await paint(true), onTime);
+  });
+
+  it('retains rank arrows through held repaints until their original deadline', async () => withLane(async f => {
+    bindRankedScoreboard(f);
+    f.lane.receive('panels', scoreboardMotionPanel(1, 100, 1, 9, scoreStart));
+    f.lane.receive('panels', scoreboardMotionPanel(1, 101, 1, 9, scoreEnd));
+    await f.request(100, 1);
+    f.clock(100.5, 1, 1, true);
+    f.tick(0);
+    f.canvas.clearOps();
+    f.clock(101, 1, 1, true);
+    f.tick(0);
+    const recorded = arrows(f).map(op => op.args);
+    assert.equal(recorded.length, 2);
+    f.clock(102, 1, 1, true);
+    f.canvas.clearOps();
+    f.tick(2499);
+    assert.deepEqual(arrows(f).map(op => op.args), recorded);
+    f.canvas.clearOps();
+    f.tick(1);
+    assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '200'), 'the worker still held hour 101');
+    assert.deepEqual(arrows(f), [], 'a held repaint does not restart the expiry timer');
+  }, Infinity, true));
 });
 
 describe('table fill playback across fresh seeded replies', () => {

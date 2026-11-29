@@ -44,7 +44,7 @@ import { capturePictures, capturePicturesBatch } from '../../dashboard/pulled.ts
 import { isFamilyAuditing, subscribeFamilyAuditing } from '../audit.ts';
 import { InvalidFamilyValueError, knownValue, notApplicable, notRecorded, partialValue, zeroValue, type Value } from '../value.ts';
 import { buildColumnLayouts, layoutFamilyTable, measureFixedColumnWidths } from './layout.ts';
-import { computeColumnMaxima, declareTableProjection, tableRank, deriveTableAudit, deriveTableMirror, deriveTableTooltip, resolveCellPaintModel, resolveTableRows, resolveTableRowsIncremental, updateColumnMaximaIncremental, type FlatTableRow, type TableColumnSpec, type TableModel, type TableModelSlot, type TableRow } from './model.ts';
+import { computeColumnMaxima, declareTableProjection, tableRank, deriveTableAudit, deriveTableMirror, deriveTableTooltip, resolveCellPaintModel, resolveTableRows, resolveTableRowsIncremental, updateColumnMaximaIncremental, type FlatTableRow, type TableCell, type TableColumnSpec, type TableModel, type TableModelSlot, type TableRow } from './model.ts';
 import { identityCell, resolveName } from './identityCell.ts';
 import { createTablePicture, drawFamilyTable, glideCrossing, hasGlideCrossing, hitFamilyTable, NO_GLIDE, tableGlide } from './painter.ts';
 import { combinedPaneRows, resolvePanes } from './panes.ts';
@@ -646,6 +646,52 @@ test('1,500 countries project, sort, audit identically, and paint only visible r
   assert.ok(held, 'the track can still move');
   assert.deepEqual([...(held as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.columns.keys()], ['value'],
     'a missing offscreen reading holds the entire behind-number column');
+});
+
+test('behind-bar motion cuts when an equal-count icon replacement changes the painted initials', () => {
+  const columns: readonly TableColumnSpec[] = [
+    { key: 'traits', label: 'Traits', as: 'plain', offered: ['plain'], priority: 0, cellKind: 'icons', numeric: true, minWidth: 100 },
+    { key: 'skill', label: 'Skill', as: 'plain', offered: ['plain'], priority: 1, cellKind: 'skill', numeric: true, widest: ['9'] },
+    { key: 'score', label: 'Score', as: 'faint', offered: ['faint'], priority: 2, numeric: true, widest: ['100'] },
+  ];
+  const surface = { width: 480, height: 100, dpr: 1 };
+  const binding: FamilyTableBinding = {
+    family: 'table', kind: 'table-bar-labels', options: {}, sources: {}, ...surface, theme: TEST_THEME,
+    scrollLeft: 0, scrollTop: 0,
+    settings: tableSettingsOf(undefined, columns, { density: 'normal', sort: { column: 'score', direction: 'descending' } }),
+  };
+  const icon = productArt({ status: 'confirmedMissing', reason: 'Missing art' });
+  const at = (hour: number, score: number, name: string, skill = 2, label: Partial<TableCell> = {}): TableModel => ({
+    columns, hour, fillPlayback: { columns: [], behindColumns: ['score'], structure: { fields: [] } },
+    rows: [
+      { key: 'leader', name: 'Leader', cells: {
+        traits: { value: knownValue(1), icons: [{ name, art: icon, count: 1 }] },
+        skill: { value: knownValue(skill), ...label }, score: { value: knownValue(score) },
+      } },
+      { key: 'lead', name: 'Lead', cells: {
+        traits: { value: knownValue(0) }, skill: { value: knownValue(9) }, score: { value: knownValue(100) },
+      } },
+    ],
+  });
+  const start = at(100, 60, 'Attack Order');
+  const { ctx, marks } = gridContext(surface.width, surface.height);
+  const measure = ctx as unknown as OffscreenCanvasRenderingContext2D;
+  const frameOf = (model: TableModel) => ({
+    model, layout: tableLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 }),
+    binding, surface, theme: TEST_THEME, hour: model.hour, now: 0, speed: 1, exactPlayback: true, inspect: null, art: new LaneArtCache(),
+  } as Parameters<typeof tableLane.paint>[1]);
+  const frame = frameOf(start);
+  const motionTo = (model: TableModel) => tableLane.playback!.frame(frame, model, .5, () => frameOf(model).layout, true);
+  assert.ok(motionTo(at(101, 80, 'Attack Order')), 'equal labels allow the changed score bar to move');
+  tableLane.paint(measure, frame);
+  assert.ok([...marks.values()].includes('AO'));
+  const replaced = at(101, 80, 'Defence Order');
+  const end = frameOf(replaced);
+  tableLane.paint(measure, end);
+  assert.ok([...marks.values()].includes('DO'));
+  assert.equal(motionTo(replaced), null);
+  assert.equal(motionTo(at(101, 80, 'Attack Order', 3)), null, 'the skill badge figure is a label');
+  assert.equal(motionTo(at(101, 80, 'Attack Order', 2, { glyph: 'place' })), null, 'a new glyph cuts');
 });
 
 test('occupied-states projection names countries at the hour, filter ranges, unrecorded membership, and live tooltip details', () => {

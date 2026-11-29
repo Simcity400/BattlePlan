@@ -1096,8 +1096,9 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           const prior = keep.playbackReading;
           const recordedLayout = layoutOf(exact, begin, layoutTracksPlayback ? prior?.drawn.layout ?? keep.layout : null);
           const sameReading = prior?.drawn.hour === begin;
-          const continuing = prior && current.proven && !unavailable && begin > prior.drawn.hour && begin <= prior.through + 1;
-          const before = !current.proven || unavailable ? null : sameReading ? prior.before : continuing ? prior.drawn : null;
+          const proven = current.proven && !unavailable;
+          const continuing = prior && proven && begin > prior.drawn.hour && begin <= prior.through + 1;
+          const before = sameReading && !unavailable ? prior.before : continuing ? prior.drawn : null;
           const changedAt = sameReading ? prior.changedAt : now;
           const recorded = { ...frame, hour: begin, model: exact.model, layout: recordedLayout, projected: exact.projected, inspect,
             ...(layoutTracksPlayback ? { before, changedAt, now, speed } : {}),
@@ -1109,10 +1110,10 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           }
           const shown = moving || recorded;
           const painted = drawCanvas(shown, target);
-          if (layoutTracksPlayback) keep.playbackReading = {
-            drawn: { binding, model: exact.model, layout: recordedLayout, hour: begin }, before, changedAt,
-            through: current.proven && !unavailable ? Math.min(current.through, exact.until - 1) : -Infinity,
-          };
+          if (layoutTracksPlayback && (current.proven || !prior || sameReading)) {
+            const through = proven ? Math.min(current.through, exact.until - 1) : sameReading && !unavailable ? prior.through : -Infinity;
+            keep.playbackReading = { drawn: { binding, model: exact.model, layout: recordedLayout, hour: begin }, before, changedAt, through };
+          }
           const repaintUntil = layoutTracksPlayback && typeof painted === 'object' && typeof painted.next === 'number' ? painted.next : undefined;
           return { kind: moving ? 'interpolated' : 'exact', hit: point => family.hit(shown, point), from: exact.from, until: exact.until,
             ...(repaintUntil !== undefined ? { repaintUntil } : {}) };

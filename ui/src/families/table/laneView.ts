@@ -28,6 +28,7 @@ import {
   updateColumnMaximaIncremental,
   type FlatTableRow,
   type TableCell,
+  type TableCellFlag,
   type TableColumnSpec,
   type TableFillPlayback,
   type TableModel,
@@ -257,6 +258,29 @@ function holdColumnWidths(measured: Record<string, number>, previous: Record<str
   return held;
 }
 
+function artAppearance(art: TableCell['art']) {
+  return art?.status === 'ready' ? [art.url, art.frame] : art?.status;
+}
+
+function flagAppearance(flag: TableCellFlag) {
+  return [flag.tag, flag.artName, flag.artKey, artAppearance(flag.art), flag.dimmed, flag.separator, flag.label, flag.note, flag.muted];
+}
+
+function barCellStructure(cell: TableCell, column: FamilyColumnLayout) {
+  const kind = column.cellKind;
+  const labelValue = !column.numeric || kind === 'skill' || kind === 'icons' || kind === 'status'
+    || kind === 'action' || kind === 'kind' || cell.statusKind !== undefined;
+  const heading = cell.heading && [cell.heading.text, cell.heading.note, flagAppearance(cell.heading.flag)];
+  const icons = cell.icons?.map(icon => [icon.name, icon.count, artAppearance(icon.art)]);
+  return [
+    labelValue ? cell.value : undefined, cell.format,
+    cell.subtext, cell.inlinePrefix, cell.inlineSubtext, cell.narrowText, cell.missingFigure, cell.strong, cell.unitSuffix,
+    cell.glyph, cell.status, cell.statusKind, cell.actionLabel, cell.actionIcon, cell.blank, cell.tone, cell.shortage, cell.countryColor, cell.bar?.alert,
+    cell.artKey, artAppearance(cell.art), artAppearance(cell.unitArt), cell.iconSlot, cell.artShape, cell.artTile, cell.artName,
+    cell.flags?.map(flagAppearance), heading, icons, cell.iconStripKind, cell.quantities, cell.pair, cell.splitBar, cell.stockpile,
+  ];
+}
+
 function barRowStructure(rows: readonly FlatTableRow[], rowGeom: RowLayoutGeometry | null, columns: readonly FamilyColumnLayout[]): FillStructure | null {
   const groups: FlatTableRow[] = [];
   const byKey: Record<string, unknown> = Object.create(null);
@@ -268,11 +292,11 @@ function barRowStructure(rows: readonly FlatTableRow[], rowGeom: RowLayoutGeomet
       const { row } = item;
       const labels = columns.map(column => {
         const cell = row.cells[column.key];
-        return cell && [column.numeric ? undefined : cell.value, cell.subtext, cell.inlinePrefix, cell.inlineSubtext, cell.narrowText,
-          cell.actionLabel, cell.unitSuffix, cell.artKey, cell.flags?.map(flag => [flag.tag, flag.dimmed, flag.separator])];
+        return cell && barCellStructure(cell, column);
       });
       byKey[item.key] = [item.name, item.level, item.parent, item.isTreeGroup, item.isOpen, item.childCount, row.group,
-        rowGeom?.heights[index], row.pageParent, row.detailColumn, row.muted, labels];
+        rowGeom?.heights[index], row.pageGroup, row.pageParent, row.detailColumn, row.detailEnd, row.muted,
+        item.showDate, item.isDayEnd, item.isLiveEnd, item.isTotal, labels];
     } else {
       return null;
     }
