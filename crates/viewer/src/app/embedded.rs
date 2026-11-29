@@ -515,7 +515,7 @@ impl Viewer {
         }
     }
 
-    fn reload_campaign_map(
+    pub(super) fn reload_campaign_map(
         &mut self,
         source: std::sync::Arc<dashboard_base::Source>,
         ctx: &egui::Context,
@@ -732,7 +732,8 @@ impl Viewer {
         if self.embedded_seek.as_mut().is_some_and(|queued| queued.update_resume(seek)) {
             return true;
         }
-        let same_recording = self.document.as_ref().is_some_and(|document| seek.matches(&document.source_path, self.revision.as_deref()));
+        let same_recording = self.document.as_ref().is_some_and(|document| seek.matches(&document.source_path, self.revision.as_deref()))
+            || (self.loading.is_some() && self.options.replay.as_ref().is_some_and(|path| seek.matches(path, self.expected_revision.as_deref())));
         if let Some((target, held)) = self.embedded_seek_picture.as_mut().and_then(|picture| picture.resume.as_mut())
             .filter(|(target, held)| same_recording && target.branch == seek.branch && same_clock(held))
         {
@@ -784,10 +785,17 @@ impl Viewer {
         if sent && expired.is_some() {
             self.embedded_seek_picture = None;
         }
-        if exact && sent
-            && let Some(seek) = self.embedded_seek_picture.take()
-            && let Some((target, clock)) = seek.resume.filter(|(_, clock)| clock.playing)
-            && let Some(last) = self.document.as_ref().and_then(|document| document.playback.range(seek.target.branch)).map(|(_, last)| last)
+        if exact && sent {
+            let last = self.embedded_seek_picture.as_ref().and_then(|seek| {
+                self.document.as_ref()?.playback.range(seek.target.branch).map(|(_, last)| last)
+            });
+            self.finish_embedded_seek(last, ctx);
+        }
+    }
+
+    pub(super) fn finish_embedded_seek(&mut self, last: Option<i32>, ctx: &egui::Context) {
+        if let Some((target, clock)) = self.embedded_seek_picture.take().and_then(|seek| seek.resume).filter(|(_, clock)| clock.playing)
+            && let Some(last) = last
         {
             let composed = crate::page_clock::ClockSample { origin: &clock.clock_id, composed_at: clock.composed_at };
             self.resume_after_seek(target, clock.hours_per_second, composed, Instant::now(), last);

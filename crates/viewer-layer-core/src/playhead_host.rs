@@ -1295,13 +1295,13 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     pub fn frame(&mut self, head: Hour) -> io::Result<Frame> {
-        self.stepped = false;
+        self.stepped &= !self.orders_policy.may_lag();
         self.frame_step(head, Settling::step(), true, false, self.entry.playhead.playing())
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn frame_waiting(&mut self, head: Hour) -> io::Result<Frame> {
-        self.stepped = false;
+        self.stepped &= !self.orders_policy.may_lag();
         let was = self.consumer.set_blocking(true);
         let result = self.frame_step(head, Settling::step(), true, true, self.entry.playhead.playing());
         self.consumer.set_blocking(was);
@@ -1325,12 +1325,12 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     pub fn frame_still(&mut self, head: Hour) -> io::Result<Frame> {
-        self.stepped = false;
+        self.stepped &= !self.orders_policy.may_lag();
         self.frame_step(head, Settling::still(), true, false, false)
     }
 
     pub fn frame_at_playing_end(&mut self, head: Hour) -> io::Result<Frame> {
-        self.stepped = false;
+        self.stepped &= !self.orders_policy.may_lag();
         self.frame_step(head, Settling::still(), true, false, self.entry.playhead.holding().is_none())
     }
 

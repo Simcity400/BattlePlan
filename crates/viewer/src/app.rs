@@ -2662,7 +2662,7 @@ impl Viewer {
         !self.dashboard_map && !self.playing && self.playhead.is_some_and(|head| {
             self.live_map().is_some_and(|side| side.names().contains(&"orders")
                 && !(self.orders_view_matches(side.view()) && side.on_screen().is_some_and(|on| {
-                    !on.composing && on.lagging_layers_at == Some(head.hour)
+                    !on.composing && on.drawn == Some(head.hour) && on.lagging_layers_at == Some(head.hour)
                 })))
         })
     }
@@ -3059,16 +3059,25 @@ impl Viewer {
         open_id: Option<u64>,
     ) {
         let _stage = viewer_runtime::load_record::stage("open.ui");
-        self.embedded_seek_picture = None;
         self.export_closed("its map was replaced before its picture was saved");
         if self.embedded.is_some() {
             match path.canonicalize() {
                 Ok(canonical) => path = canonical,
                 Err(error) => {
+                    self.embedded_seek_picture = None;
                     self.error = Some(format!("{}: {error}", path.display()));
                     return;
                 }
             }
+        }
+        let same_reload = self.held_view.as_ref().is_some_and(|(held, _)| held == &path)
+            && self.options.replay.as_ref() == Some(&path)
+            && expected_revision.is_some()
+            && self.revision == expected_revision;
+        if !same_reload {
+            self.embedded_seek_picture = None;
+        }
+        if self.embedded.is_some() {
             if self.loading.is_some() {
                 self.embedded_open = Some(crate::embedded::OpenRequest {
                     path,
@@ -4732,7 +4741,7 @@ impl Viewer {
             }
             let asked = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
             self.wait_to_draw(asked, || {
-                if orders_owed { "Orders had not answered the current request" } else { "no picture of it was composed" }.to_owned()
+                if orders_owed { "the map and Orders did not show the requested hour" } else { "no picture of it was composed" }.to_owned()
             }, ui.ctx())?;
             self.rendered = None;
             ui.ctx().request_repaint();
@@ -8121,11 +8130,13 @@ fn settle_models(side: &mut crate::playhead_host::MapSide, hour: replay_data::Ho
 
 fn settle_plan(side: &mut crate::playhead_host::MapSide, hour: replay_data::Hour, limit: Duration) -> Result<(), String> {
     let until = Instant::now() + limit;
+    let may_lag = side.orders_policy().may_lag();
     loop {
         let orders = side.draws("orders").then(|| side.parts().and_then(|(_, layers)| layers.iter().find_map(|layer| layer.any().downcast_ref::<viewer_layers_forces::orders::Orders>()))).flatten();
-        let Some(orders) = orders else { return Ok(()) };
+        let Some(orders) = orders.filter(|orders| may_lag || orders.perspective().is_some()) else { return Ok(()) };
         let made = orders.made_for();
-        if viewer_layer_core::layers::Layer::made_at(orders, hour) {
+        let ready = if may_lag { viewer_layer_core::layers::Layer::made_at(orders, hour) } else { made == Some(hour) };
+        if ready {
             return Ok(());
         }
         if Instant::now() >= until {
