@@ -7,6 +7,7 @@ import { compileFollowPlan, readsWithoutFollow } from '../../families/broker.ts'
 import type { FamilyPlanContext } from '../../families/plan.ts';
 import { deriveTimeChartTooltip } from '../../families/time-chart/hitTest.ts';
 import { layoutTimeChart } from '../../families/time-chart/layout.ts';
+import { playbackLineFrame } from '../../families/time-chart/playback.fixture.ts';
 import type { ProductionSpendingMonthsReply } from '../../generated/dashboard';
 import { factoryMonthsDeclaration, factoryMonthsProjection } from '../military-factory-spending/factoryMonthsProjection.ts';
 import { dockyardMonthsDeclaration, dockyardMonthsProjection } from './dockyardMonthsProjection.ts';
@@ -116,6 +117,33 @@ function dockyardReply(): ProductionSpendingMonthsReply {
     warnings: [],
   };
 }
+
+test('monthly spending moves a complete first-day branch start and holds a clipped start', () => {
+  const firstHour = jan1 + 12;
+  for (const [projection, domain] of [[dockyardMonthsProjection, 'naval'], [factoryMonthsProjection, 'land']] as const) {
+    const model = (hour: number, branchFirstHour: number) => {
+      const reply = { ...dockyardReply(), domain };
+      const month = reply.months[0]!;
+      const change = hour - firstHour;
+      reply.months = [{ ...month, firstHour, lastHour: hour, incomplete: true, totalValue: month.totalValue! + change,
+        totalRaw: String(98400000 + change * 2400000),
+        parts: month.parts.map((part, i) => i === 0 ? { ...part, raw: String(3000000 + change * 100000), value: 30 + change } : part),
+      }];
+      const projected = projection.project(createBoundedReadView({ hour, panels: new Map([['main', reply]]),
+        identity: { resolve: (kind, key) => ({
+          kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+          countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
+        }) },
+      }), { domain, measureTitle: 'Spending', digits: 2, surface: '#111111', extent: [firstHour, apr1], branchFirstHour });
+      return { ...projected, view: { y: [0, 100] as const } };
+    };
+    const first = model(firstHour, firstHour);
+    const base = layoutTimeChart(first, 720, 260, 'sans-serif', measure);
+    assert.ok(playbackLineFrame(first, model(firstHour + 1, firstHour), base, .5)?.column);
+    const clipped = model(firstHour, firstHour - 1);
+    assert.equal(playbackLineFrame(clipped, model(firstHour + 1, firstHour - 1), layoutTimeChart(clipped, 720, 260, 'sans-serif', measure), .5), null);
+  }
+});
 
 test('dockyard spending by month plots stacked columns, reserved grey unknown-purpose band, missing-part strips, and exact tooltips', () => {
   const reply = dockyardReply();

@@ -11,6 +11,7 @@ import { deriveTimeChartTooltip, hitTestTimeChart } from '../../families/time-ch
 import { parseTimeChartHit, timeChartHostAdapter } from '../../families/time-chart/hostAdapter.ts';
 import { chartNavStops } from '../../families/time-chart/laneView.ts';
 import { layoutTimeChart } from '../../families/time-chart/layout.ts';
+import { playbackLineFrame } from '../../families/time-chart/playback.fixture.ts';
 import type { MeasureText } from '../../charts/textWidth.ts';
 import type { ArmyLossesReply } from '../../generated/dashboard';
 import { gatedHour, openGate } from '../../test-support/gated.ts';
@@ -49,6 +50,40 @@ function makeReply(overrides: Partial<ArmyLossesReply> = {}): ArmyLossesReply {
 }
 
 describe('army-losses-by-month projection (acceptance cases 1-9)', () => {
+  it('moves the live Army losses bucket against a complete recorded scale', () => {
+    const sep = 1941 * 12 + 8;
+    const start = firstHourOfMonth(sep);
+    const model = (hour: number, amount: number, missing: string | null = null) => {
+      const reply = makeReply();
+      const open = reply.rollup!.months.at(-1)!;
+      reply.rollup!.months = [
+        { ...open, month: sep - 1, firstHour: firstHourOfMonth(sep - 1), lastHour: start - 1, liveRow: null,
+          total: '150000', values: ['150000', '0', '0'], missing },
+        open,
+      ];
+      const live = {
+        get: (key: string) => key === liveKey(open.liveRow!, 'p0') || key === liveKey(open.liveRow!, 'total') ? amount : undefined,
+        missing: () => NOT_LIVE_CELL,
+      };
+      return armyLossesProjection.project(createBoundedReadView({
+        hour, panels: new Map([['main', reply]]), live: new Map([['main', live]]),
+        identity: { resolve: (kind, key) => ({
+          kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+          countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
+        }) },
+      }), { surface: '#111111', measure: 'manpower', ledger: 'combat', stack: 'channel',
+        foldUnrecorded: false, countryName: 'Germany', following: true, extent: [start - 24, start + 50] });
+    };
+    const first = model(start + 1, 50_000);
+    const layout = layoutTimeChart(first, 720, 260, 'Segoe UI', measure);
+    assert.equal(playbackLineFrame(first, model(start + 2, 80_000), layout, .5)?.column?.index, 1);
+    assert.equal(deriveTimeChartTooltip(first, layout, `month:1@${start}`)?.payload?.items?.find(item => item.label === 'Ground')?.value, '50,000');
+
+    const missing = model(start + 1, 50_000, 'Combat log not recorded');
+    assert.equal(playbackLineFrame(missing, model(start + 2, 80_000, 'Combat log not recorded'),
+      layoutTimeChart(missing, 720, 260, 'Segoe UI', measure), .5), null);
+  });
+
   it('invalidates held strip options for a renamed country when the time axis changes', () => {
     const declaration = armyLossesDeclaration;
     const branch = { id: '1', firstHour: 0, lastHour: 200 };

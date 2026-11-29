@@ -1,10 +1,11 @@
 import { sameFieldValue } from '../laneRuntime.ts';
 import { interpolatePosition } from '../motion.ts';
 import type { BoundedSeries } from '../plan.ts';
-import { boundedLine, boundedLineEvidence, firstIndex, headOf, nextLineEvidence, sameSpanPrefix, spanOverlapping, type WitnessedItem } from './history.ts';
+import { boundedLine, boundedLineEvidence, firstIndex, headOf, nextLineEvidence, sameSpanPrefix, spanOverlapping, visitInlineLine, type WitnessedItem } from './history.ts';
 import { parseChartInspect } from './hitTest.ts';
-import type { TimeChartLayout } from './layout.ts';
-import type { TimeChartModel, TimeChartSeriesModel } from './model.ts';
+import type { PlacedGap, TimeChartLayout } from './layout.ts';
+import type { ChartMissingSpan, ChartStackModel, TimeChartModel, TimeChartSeriesModel } from './model.ts';
+import { prepareColumns, prepareRows, prepareStack, sameChartIdentities, type ColumnTail, type RowTail, type StackTail } from './playbackShapes.ts';
 
 type Sample = readonly [hour: number, value: number];
 type Evidence = ReturnType<typeof boundedLineEvidence>;
@@ -84,6 +85,43 @@ export function appendedLineValue(
   return first.step ? terminal.value : end.value;
 }
 
+function inlineSpanAt(spans: readonly ChartMissingSpan[] | undefined, hour: number): boolean {
+  return spans?.some(span => span.firstHour <= hour && hour <= span.lastHour) ?? false;
+}
+
+function sameInlineSpanPrefix(first: readonly ChartMissingSpan[] | undefined, next: readonly ChartMissingSpan[] | undefined, through: number): boolean {
+  if (first === next) return true;
+  const prefix = (spans: readonly ChartMissingSpan[] | undefined) => spans?.filter(span => span.firstHour <= through) ?? [];
+  const a = prefix(first);
+  const b = prefix(next);
+  return a.length === b.length && a.every((span, i) => span.firstHour === b[i]!.firstHour
+    && Math.min(span.lastHour, through) === Math.min(b[i]!.lastHour, through));
+}
+
+function inlineTail(first: TimeChartSeriesModel, next: TimeChartSeriesModel, hour: number): number | null | undefined {
+  const a = first.points;
+  const b = next.points;
+  const old = a?.at(-1);
+  const head = b?.at(-1);
+  if (!a || !b || !old || !head || old.hour > hour || head.hour > hour + 1
+    || old.value === null || head.value === null || old.approximate || head.approximate
+    || first.headProof?.hour !== hour || first.headProof.value !== old.value
+    || next.headProof?.hour !== hour + 1 || next.headProof.value !== head.value
+    || !first.headHolder || first.headHolder !== next.headHolder || first.step !== next.step
+    || inlineSpanAt(first.missingSpans, hour) || inlineSpanAt(next.missingSpans, hour + 1)
+    || inlineSpanAt(first.partialSpans, hour) || inlineSpanAt(next.partialSpans, hour + 1)
+    || !sameInlineSpanPrefix(first.missingSpans, next.missingSpans, hour)
+    || !sameInlineSpanPrefix(first.partialSpans, next.partialSpans, hour)) return undefined;
+  if (old.hour !== hour || head.hour !== hour + 1) {
+    return first.step && a.length === b.length && sameFieldValue(a, b) ? null : undefined;
+  }
+  const extended = b.length === a.length && a.length >= 2 && a[a.length - 2]!.value === old.value
+    && sameFieldValue(old, { ...head, hour });
+  const prefix = a.length - Number(extended);
+  if ((!extended && b.length !== a.length + 1) || !a.every((point, i) => i >= prefix || sameFieldValue(point, b[i]))) return undefined;
+  return first.step ? old.value : head.value;
+}
+
 export interface LinePlaybackPath {
   readonly paths: readonly VisiblePath[];
   readonly end: Sample | null;
@@ -156,7 +194,7 @@ export interface RecordedLineGeometry {
 const recordedGeometry = new WeakMap<TimeChartLayout, RecordedLineGeometry>();
 
 export function recordedLineGeometry(model: TimeChartModel, layout: TimeChartLayout): RecordedLineGeometry | undefined {
-  if (model.mode !== 'lines' || !model.series.some(series => series.bounded)) return undefined;
+  if (model.mode !== 'lines' || !model.series.some(series => series.bounded || series.points?.length)) return undefined;
   let geometry = recordedGeometry.get(layout);
   if (!geometry) {
     const span = layout.xDomain[1] - layout.xDomain[0];
@@ -166,6 +204,22 @@ export function recordedLineGeometry(model: TimeChartModel, layout: TimeChartLay
     recordedGeometry.set(layout, geometry);
   }
   return geometry;
+}
+
+function retainInlinePath(
+  geometry: RecordedLineGeometry, series: TimeChartSeriesModel, layout: TimeChartLayout, hour: number,
+): LinePlaybackPath {
+  const paths: Sample[][] = [];
+  const end = visitInlineLine(series, hour, (at, value, startsPath) => {
+    if (startsPath) paths.push([]);
+    paths.at(-1)!.push([at, value]);
+  });
+  const line = {
+    paths: visiblePaths(paths, layout, geometry.from, geometry.to, !!series.dash?.length || series.role === 'ceiling'),
+    end, tipY: null,
+  };
+  geometry.lines.set(series, line);
+  return line;
 }
 
 export function retainLinePath(
@@ -184,9 +238,14 @@ export function retainLinePath(
 interface LinePlaybackPair {
   readonly lines: readonly (LinePlaybackPath | null)[];
   readonly seriesIndex: ReadonlyMap<string, number>;
+  readonly visibleSeries: readonly number[];
   readonly base: TimeChartLayout;
+  readonly gaps: readonly IndexedGap[];
   readonly span: number;
   readonly tickWindows: Map<number, TimeChartLayout['rawAxisTicks']>;
+  readonly stack?: StackTail;
+  readonly column?: ColumnTail;
+  readonly rows?: readonly RowTail[];
 }
 
 export interface LinePlayback {
@@ -195,72 +254,152 @@ export interface LinePlayback {
   readonly layout: TimeChartLayout;
   readonly lines: LinePlaybackPair['lines'];
   readonly seriesIndex: LinePlaybackPair['seriesIndex'];
+  readonly visibleSeries: LinePlaybackPair['visibleSeries'];
+  readonly stack?: StackTail;
+  readonly column?: ColumnTail;
+  readonly rows?: readonly RowTail[];
 }
 
 function sameSeries(first: TimeChartSeriesModel, next: TimeChartSeriesModel): boolean {
   return first.id === next.id && first.key === next.key && first.name === next.name && first.color === next.color
     && first.role === next.role && first.width === next.width && first.opacity === next.opacity
-    && first.area === next.area && first.negRed === next.negRed && sameFieldValue(first.dash, next.dash);
+    && first.area === next.area && first.negRed === next.negRed && !!first.bounded === !!next.bounded
+    && sameFieldValue(first.dash, next.dash);
 }
 
-function sameIdentities(first: TimeChartSeriesModel, next: TimeChartSeriesModel, hour: number, nextHour = hour + 1): boolean {
-  const a = first.identities;
-  const b = next.identities;
-  if (a === b) return true;
-  return !!a && !!b && a.length === b.length && a.every((run, i) => {
-    const after = b[i]!;
-    return sameFieldValue(run, after) || (i === a.length - 1 && run.lastHour === hour && after.lastHour === nextHour
-      && sameFieldValue(run, { ...after, lastHour: hour }));
+interface IndexedGap {
+  readonly placed: PlacedGap;
+  readonly lastThrough: number;
+}
+
+function indexGaps(layout: TimeChartLayout): readonly IndexedGap[] {
+  let lastThrough = -Infinity;
+  return [...layout.gaps].sort((a, b) => a.gap.firstHour - b.gap.firstHour).map(placed => {
+    lastThrough = Math.max(lastThrough, placed.gap.lastHour);
+    return { placed, lastThrough };
   });
 }
 
-const pairs = new WeakMap<TimeChartLayout, WeakMap<TimeChartModel, LinePlaybackPair | null>>();
+const layouts = new WeakMap<TimeChartLayout, {
+  gaps: readonly IndexedGap[];
+  successors: WeakMap<TimeChartModel, LinePlaybackPair | null>;
+}>();
+
+function stackWitnesses(stack: ChartStackModel, hour: number) {
+  const sample = firstIndex(stack.hours.length, i => stack.hours[i]! <= hour) - 1;
+  const lines = stack.playbackHead?.lines;
+  if (sample < 0 || !lines?.length) return null;
+  const byId = new Map(lines.map(line => [line.series.id, line]));
+  const active = stack.bands.filter(band => !band.outside?.[sample]);
+  if (active.length !== lines.length || byId.size !== lines.length || !active.every(band => {
+    const line = byId.get(band.id);
+    return line?.series.key === band.key && line.recorded === band.values[sample];
+  })) return null;
+  return byId;
+}
+
+function provenStack(first: TimeChartModel, next: TimeChartModel): boolean {
+  const a = first.stack;
+  const b = next.stack;
+  if (!a || !b) return false;
+  if (a.step) return true;
+  const current = stackWitnesses(a, first.hour);
+  const after = stackWitnesses(b, next.hour);
+  return !!current && !!after && current.size === after.size && [...current].every(([id, witness]) => {
+    const nextWitness = after.get(id);
+    return !!nextWitness && appendedLineValue(witness.series, nextWitness.series, first.hour) !== null;
+  });
+}
 
 export function prepareLinePlayback(
   first: TimeChartModel, next: TimeChartModel, layout: TimeChartLayout,
-  zoom?: TimeChartLayout['xDomain'] | null, dpr = 1,
+  zoom?: TimeChartLayout['xDomain'] | null, dpr = 1, nextLayout?: () => TimeChartLayout | null,
 ): LinePlaybackPair | null {
-  const nextWindow = zoom ?? next.view?.x;
+  const nextWindow = next.mode === 'rows' ? null : zoom ?? next.view?.x;
   const nextEnd = Math.min(nextWindow?.[1] ?? next.hour, next.hour);
   const nextStart = Math.min(nextWindow?.[0] ?? next.extent[0], nextEnd);
   const nextStop = Math.max(nextStart + 1, nextEnd);
   const span = Math.max(layout.xDomain[1] - layout.xDomain[0], nextStop - nextStart);
-  if (span > layout.plotWidth * dpr) return null;
-  const geometry = recordedLineGeometry(first, layout);
-  if (!geometry || nextStart < layout.xDomain[0] || nextStop > layout.xDomain[1] + 1) return null;
-  let successors = pairs.get(layout);
-  if (!successors) pairs.set(layout, successors = new WeakMap());
+  if (span > layout.plotWidth * dpr || nextStart < layout.xDomain[0] || nextStop > layout.xDomain[1] + 1) return null;
+  let prepared = layouts.get(layout);
+  if (!prepared) layouts.set(layout, prepared = { gaps: indexGaps(layout), successors: new WeakMap() });
+  const { successors } = prepared;
   const cached = successors.get(next);
   if (cached !== undefined) return cached;
-  let pair: LinePlaybackPair | null = null;
-  if (first.mode === 'lines' && next.mode === 'lines' && next.hour === first.hour + 1 && !next.empty
-    && first.series.length === next.series.length && first.series.length > 0
-    && first.series.some(series => series.bounded)
-    && sameFieldValue(first.legend, next.legend) && sameFieldValue(first.drawnKeys, next.drawnKeys)
-    && sameFieldValue(first.followedTileRanks, next.followedTileRanks)
-    && first.series.every((series, i) =>
-      !series.area && !series.points?.length && sameSeries(series, next.series[i]!))) {
-    const gap = spanOverlapping(first.gaps, first.hour, next.hour) ?? spanOverlapping(next.gaps, first.hour, next.hour);
-    pair = {
-      base: layout,
-      span,
-      tickWindows: new Map(),
-      seriesIndex: new Map(first.series.map((series, index) => [series.id, index])),
-      lines: first.series.map((series, i) => {
-        if (!series.bounded) return null;
-        const successor = next.series[i]!;
-        const visible = geometry.lines.get(series) ?? retainLinePath(geometry, series, series.bounded, layout, first.hour);
-        const value = !gap && sameIdentities(series, successor, first.hour)
-          ? appendedLineValue(series, successor, first.hour) : null;
-        return {
-          ...visible,
-          tipY: value === null || (layout.logShown && !series.step && value <= 0) ? null : layout.toY(value),
-        };
-      }),
-    };
+  successors.set(next, null);
+  if (first.mode !== next.mode || next.hour !== first.hour + 1 || next.empty
+    || first.playbackHolder === null || first.playbackHolder !== next.playbackHolder
+    || !sameFieldValue(first.overlays, next.overlays)
+    || !sameFieldValue(first.legend, next.legend) || !sameFieldValue(first.drawnKeys, next.drawnKeys)
+    || !sameFieldValue(first.followedTileRanks, next.followedTileRanks)) return null;
+  const cuts = (model: TimeChartModel) => model.gaps?.some(item => item.firstHour <= next.hour && item.lastHour >= first.hour);
+  const gap = cuts(first) || cuts(next);
+  let shapes: Pick<LinePlaybackPair, 'stack' | 'column' | 'rows'> = {};
+  let lines: LinePlaybackPair['lines'] = [];
+  const visibleSeries: number[] = [];
+  if (first.mode === 'lines') {
+    const geometry = recordedLineGeometry(first, layout);
+    if (!geometry || first.series.length !== next.series.length
+      || !first.series.every((series, i) => sameSeries(series, next.series[i]!))) return null;
+    let inlineCovered = false;
+    let heldArea = false;
+    lines = first.series.map((series, i) => {
+      const spans = series.missingSpans;
+      const missing = series.bounded ? spanOverlapping(spans, geometry.from, geometry.to) !== undefined
+        : spans?.some(span => span.lastHour > geometry.from && span.firstHour < geometry.to);
+      if (!series.bounded && !series.points?.length) {
+        if (series.area) heldArea = true;
+        if (missing) visibleSeries.push(i);
+        return null;
+      }
+      const successor = next.series[i]!;
+      const visible = geometry.lines.get(series) ?? (series.bounded
+        ? retainLinePath(geometry, series, series.bounded, layout, first.hour)
+        : retainInlinePath(geometry, series, layout, first.hour));
+      const value = !gap && sameChartIdentities(series, successor, first.hour)
+        ? series.bounded ? appendedLineValue(series, successor, first.hour) : inlineTail(series, successor, first.hour) : undefined;
+      if (!series.bounded && value !== undefined) inlineCovered = true;
+      const tipY = value == null || (layout.logShown && !series.step && value <= 0) ? null : layout.toY(value);
+      if (series.area && tipY === null) heldArea = true;
+      if (visible.paths.length || missing) visibleSeries.push(i);
+      return {
+        ...visible,
+        tipY,
+      };
+    });
+    if (heldArea || (first.series.some(series => series.points?.length) && !inlineCovered)) return null;
+  } else {
+    if (gap) return null;
+    if (first.mode === 'stack') {
+      if (!provenStack(first, next)) return null;
+      const stack = prepareStack(first, next);
+      if (!stack) return null;
+      shapes = { stack };
+    } else if (first.mode === 'columns') {
+      const column = prepareColumns(first, next, layout, nextLayout);
+      if (!column) return null;
+      shapes = { column };
+    } else {
+      const rows = prepareRows(first, next);
+      if (!rows) return null;
+      shapes = { rows };
+    }
   }
+  const pair = { base: layout, span, tickWindows: new Map(), lines, visibleSeries, gaps: prepared.gaps, ...shapes,
+    seriesIndex: new Map(first.series.map((series, index) => [series.id, index])) };
   successors.set(next, pair);
   return pair;
+}
+
+function visibleGaps(gaps: readonly IndexedGap[], start: number, through: number): readonly PlacedGap[] {
+  const first = firstIndex(gaps.length, i => gaps[i]!.lastThrough < start);
+  const end = firstIndex(gaps.length, i => gaps[i]!.placed.gap.firstHour <= through);
+  const visible: PlacedGap[] = [];
+  for (let i = first; i < end; i++) {
+    const { placed } = gaps[i]!;
+    if (placed.gap.lastHour >= start) visible.push(placed);
+  }
+  return visible.sort((a, b) => a.index - b.index);
 }
 
 function visibleTicks(pair: LinePlaybackPair, start: number, stop: number): TimeChartLayout['rawAxisTicks'] {
@@ -301,12 +440,15 @@ export function playbackLineFrame(
   zoom?: TimeChartLayout['xDomain'] | null, dpr = 1,
 ): LinePlayback | null {
   if (fraction <= 0 || fraction >= 1) return null;
-  const pair = pairs.get(base)?.get(next);
+  const pair = layouts.get(base)?.successors.get(next);
   if (!pair || pair.span > base.plotWidth * dpr) return null;
   const hour = first.hour + fraction;
-  const nextWindow = zoom ?? next.view?.x;
-  const rawStart = interpolatePosition(zoom?.[0] ?? first.view?.x?.[0] ?? first.extent[0], nextWindow?.[0] ?? next.extent[0], fraction);
-  const rawEnd = Math.min(hour, interpolatePosition(zoom?.[1] ?? first.view?.x?.[1] ?? first.hour, nextWindow?.[1] ?? next.hour, fraction));
+  if (pair.column) return { hour, fraction, layout: base, lines: pair.lines, seriesIndex: pair.seriesIndex,
+    visibleSeries: pair.visibleSeries, column: pair.column };
+  const firstWindow = pair.rows ? null : zoom ?? first.view?.x;
+  const nextWindow = pair.rows ? null : zoom ?? next.view?.x;
+  const rawStart = interpolatePosition(firstWindow?.[0] ?? first.extent[0], nextWindow?.[0] ?? next.extent[0], fraction);
+  const rawEnd = Math.min(hour, interpolatePosition(firstWindow?.[1] ?? first.hour, nextWindow?.[1] ?? next.hour, fraction));
   const start = Math.min(rawStart, rawEnd);
   const stop = Math.max(start + 1, rawEnd);
   if (stop - start > base.plotWidth * dpr) return null;
@@ -314,15 +456,17 @@ export function playbackLineFrame(
   const fromX = (x: number) => start + ((x - base.left) / base.plotWidth) * (stop - start);
   const playheadX = Math.max(base.left, Math.min(base.left + base.plotWidth, toX(hour)));
   const selected = first.selectedHour;
+  const ticks = visibleTicks(pair, start, Math.min(stop, first.hour));
   const layout: TimeChartLayout = {
     ...base, xDomain: [start, stop], toX, fromX, playheadX, recordedHour: first.hour,
     selectedX: selected != null && selected >= start && selected <= stop ? toX(selected) : null,
-    rawAxisTicks: visibleTicks(pair, start, Math.min(stop, first.hour)),
+    rawAxisTicks: ticks,
     markers: visibleMarkers(base, start, stop, toX),
-    gaps: visibleItems(base.gaps, gap => gap.gap.lastHour < start, gap => gap.gap.firstHour <= Math.min(stop, first.hour)),
+    gaps: visibleGaps(pair.gaps, start, Math.min(stop, first.hour)),
+    ...(pair.rows && base.rows ? { rows: { ...base.rows, xDomain: [start, stop], toX, axisTicks: ticks } } : {}),
   };
   return {
-    hour, fraction, layout, lines: pair.lines, seriesIndex: pair.seriesIndex,
+    hour, fraction, layout, lines: pair.lines, seriesIndex: pair.seriesIndex, visibleSeries: pair.visibleSeries, stack: pair.stack, rows: pair.rows,
   };
 }
 

@@ -17,6 +17,31 @@ export function headOf(series: TimeChartSeriesModel, until: number): Sample | nu
     ? [hour, series.headValue] : null;
 }
 
+export function visitInlineLine(
+  series: TimeChartSeriesModel, until: number, emit: (hour: number, value: number, startsPath: boolean) => void,
+): Sample | null {
+  let open = false;
+  let end: Sample | null = null;
+  for (const point of series.points ?? []) {
+    if (point.hour > until) break;
+    const { hour, value, min, max } = point;
+    if (value === null || !Number.isFinite(value)) {
+      open = false;
+      continue;
+    }
+    const range = min != null && max != null && Number.isFinite(min) && Number.isFinite(max) && min !== max;
+    if (open && series.step) emit(hour, end![1], false);
+    if (range) {
+      emit(hour, min, !open);
+      emit(hour, max, false);
+    }
+    emit(hour, value, !open && !range);
+    open = true;
+    end = [hour, value];
+  }
+  return end;
+}
+
 export function boundedLine(series: TimeChartSeriesModel, bounded: BoundedSeries, until: number) {
   return boundedLineGeometry(bounded, series.valueScale ?? 1, headOf(series, until), series.step === true);
 }

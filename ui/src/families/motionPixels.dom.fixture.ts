@@ -39,7 +39,7 @@ import type { TimeChartBinding } from './time-chart/declaration.ts';
 import { timeChartLane } from './time-chart/laneView.ts';
 import { layoutTimeChart } from './time-chart/layout.ts';
 import { drawTimeChart } from './time-chart/painter.ts';
-import { motionChart, motionLine, playbackLineFrame } from './time-chart/playback.fixture.ts';
+import { chartMotionForms, motionChart, motionLine, playbackLineFrame, shapeMotionChart } from './time-chart/playback.fixture.ts';
 
 const colours = deriveColors(DEFAULT_SEEDS.dark);
 const theme: FamilyTheme = {
@@ -133,12 +133,13 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     lane.receive('panels', datedPanel(1, 101, undefined, seek, 9));
     lane.receive('follow', productionMotionReading(101, seek, 9, [80, 10]));
   };
-  if (family === 'table') tableReadings();
-  else {
+  const panelReadings = () => {
     for (const [i, value] of values.entries()) {
-      lane.receive('panels', datedPanel(1, 100 + i, family === 'flow' && value !== undefined ? flowReply(value) : value));
+      lane.receive('panels', datedPanel(1, 100 + i, family === 'flow' && value !== undefined ? flowReply(value) : value, seek));
     }
-  }
+  };
+  if (family === 'table') tableReadings();
+  else panelReadings();
   const request = async (now: number, speed = 0, acknowledge = false, refused: Refusal[] = []) => {
     const installed = acknowledge ? (presented?.entries ?? []).map(({ id, widget, binding }) => ({ id, widget, binding })) : [];
     lane.frame({ type: 'frame', serial: ++serial, now, target: now, exact: true, seek, speed, installed, refused, inspect: [] });
@@ -161,6 +162,7 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     lastEntry: () => presented?.entries.at(-1),
     playbackDraws: () => playbackDraws,
     seekTable() { lane.bindRoute(1, 1, 9, ++seek, 0); tableReadings(); },
+    seekChart() { lane.bindRoute(1, 1, 9, ++seek, 0); panelReadings(); },
     seekBars(hour: number) {
       lane.bindRoute(1, 1, 9, ++seek, 0);
       lane.receive('panels', datedPanel(1, hour, values[0], seek, 9));
@@ -889,6 +891,54 @@ async function checkLinePlaybackPixels() {
 }
 
 (window as unknown as { checkLinePlaybackPixels: typeof checkLinePlaybackPixels }).checkLinePlaybackPixels = checkLinePlaybackPixels;
+
+async function checkRemainingChartPixels() {
+  const results = [];
+  for (const form of chartMotionForms) {
+    const kind = `chart-shape-pixels-${form}`;
+    registerFamilyProjection({ kind, family: 'time-chart', playback: () => true,
+      project: view => shapeMotionChart(form, view.hour, view.panel('main') !== 0) }, 'main');
+    for (const dpr of [1, 1.25, 1.5, 2]) {
+      const cold = rig(kind, dpr, [1, 1], 'time-chart');
+      const played = rig(kind, dpr, [1, 1], 'time-chart');
+      await cold.request(100);
+      const initial = cold.pixels();
+      played.clock(true);
+      await played.request(100, 1, true);
+      played.step(0);
+      const first = changedBytes(initial, played.pixels());
+      played.step(500);
+      const moving = changedBytes(initial, played.pixels());
+      played.clock(false, 100.5);
+      await played.request(100);
+      played.step(0);
+      const paused = changedBytes(initial, played.pixels());
+      played.clock(true);
+      await played.request(100, 1, true);
+      played.step(1000);
+      await cold.request(101);
+      const last = changedBytes(cold.pixels(), played.pixels());
+      played.clock(false, 100);
+      await played.request(100);
+      played.step(0);
+      const backward = changedBytes(initial, played.pixels());
+      played.seekChart();
+      played.clock(false, 101);
+      await played.request(101);
+      played.step(0);
+      const seek = changedBytes(cold.pixels(), played.pixels());
+      const held = rig(kind, dpr, [1, 0], 'time-chart');
+      held.clock(true);
+      await held.request(100, 1, true);
+      held.step(500);
+      const hold = changedBytes(initial, held.pixels());
+      results.push({ form, dpr, first, moving, paused, last, backward, seek, hold });
+    }
+  }
+  return results;
+}
+
+(window as unknown as { checkRemainingChartPixels: typeof checkRemainingChartPixels }).checkRemainingChartPixels = checkRemainingChartPixels;
 
 async function checkLineThresholdPixels() {
   const kind = 'line-device-pixel-threshold';
