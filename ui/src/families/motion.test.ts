@@ -38,7 +38,8 @@ import { deriveTimeChartTooltip, hitTestTimeChart, sampleSeriesValueAt } from '.
 import { commandPowerProjection } from '../widgets/command-power/commandPowerProjection.ts';
 import { drawTimeChart } from './time-chart/painter.ts';
 import { DEFAULT_POWER_SETTINGS } from './time-chart/settings.ts';
-import type { TimeChartModel } from './time-chart/model.ts';
+import type { ChartMonthSlot, TimeChartModel, TimeChartSeriesModel } from './time-chart/model.ts';
+import type { Run } from '../charts/series.ts';
 import { chartMotionForms, motionChart, motionLine, playbackLineFrame, shapeMotionChart } from './time-chart/playback.fixture.ts';
 import { appendedLineValue, playbackLineFrame as sampleLinePlayback, prepareLinePlayback } from './time-chart/playback.ts';
 import { knownValue, notRecorded } from './value.ts';
@@ -4412,8 +4413,7 @@ describe('bounded line playback', () => {
     const entries = await Promise.all(TIME_CHART_VIEWS.map(entry => entry.loadSpec()));
     assert.deepEqual(entries.filter(entry => !entry.projection.playback).map(entry => `${entry.kind}/${normalizeView(entry.view)}`), []);
     assert.equal(entries.length, 34);
-    for (const detail of [fuelHistoryChartProjection, fuelSeriesChartProjection]) assert.ok(detail.playback);
-    assert.equal(stabilityPartsChartProjection.playback, undefined);
+    for (const detail of [fuelHistoryChartProjection, fuelSeriesChartProjection, stabilityPartsChartProjection]) assert.ok(detail.playback);
     for (const kind of ['command-power', 'political-power', 'fuel']) {
       const projection = entries.find(entry => entry.kind === kind)!.projection;
       assert.equal(projection.playback!({ tags: ['GER'], settings: { area: true }, area: true }), true);
@@ -4478,6 +4478,25 @@ describe('bounded line playback', () => {
       assert.equal(frame.layout.endLabels, base.endLabels);
     });
   }
+
+  it('moves a proven capacity line while an unproven fill outside the window holds', () => {
+    const chart = (hour: number, fill: readonly Run[] | null): TimeChartModel => {
+      const capacity: TimeChartSeriesModel = { ...motionLine([{ firstHour: 60, lastHour: hour, value: 90 }], 1, true, 'capacity'),
+        role: 'ceiling', headHolder: 'recorded-holder' };
+      const fuel: TimeChartSeriesModel = { ...(fill ? motionLine(fill, fill.length, false, 'fuel') : { id: 'fuel', key: 'fuel', name: 'fuel',
+        color: '#14b878', role: 'primary', step: false }), area: true, headProof: undefined, headHolder: 'recorded-holder' };
+      return { ...motionChart(hour, [fuel, capacity], 20), playbackHolder: 'recorded-holder' };
+    };
+    for (const fill of [[{ firstHour: 10, lastHour: 30, value: 50 }], null]) {
+      const first = chart(100, fill);
+      const frame = playbackLineFrame(first, chart(101, fill), layout(first), .5);
+      assert.deepEqual(frame?.visibleSeries, [1]);
+      assert.equal(frame.lines[0]?.tipY ?? null, null);
+      assert.equal(frame.lines[1]?.tipY, layout(first).toY(90));
+    }
+    const shown = chart(100, [{ firstHour: 85, lastHour: 100, value: 50 }]);
+    assert.equal(playbackLineFrame(shown, chart(101, [{ firstHour: 85, lastHour: 101, value: 50 }]), layout(shown), .5), null);
+  });
 
   it('holds a joined stack with an absent or unmatched active-band witness', () => {
     const first = shapeMotionChart('stack', 100);
@@ -4550,7 +4569,20 @@ describe('bounded line playback', () => {
         columns: { ...shape.columns!, months: auto ? [open!] : [{ ...closed!, partial: incomplete }, open!] } };
     };
     const partial = column(100, true);
-    assert.equal(playbackLineFrame(partial, column(101, true), layout(partial), .5), null);
+    assert.equal(playbackLineFrame(partial, column(101, true), layout(partial), .5)?.column?.index, 1);
+    const fitted = (hour: number, closed: Partial<ChartMonthSlot>): TimeChartModel => {
+      const shape = column(hour);
+      const [recorded, open] = shape.columns!.months;
+      const peak = { ...recorded!, lastHour: 11, totalValue: 90, segments: [{ ...recorded!.segments[0]!, value: 90 }] };
+      return { ...shape, yAxis: { format: 'number' },
+        columns: { ...shape.columns!, months: [peak, { ...recorded!, firstHour: 12, ...closed }, open!] } };
+    };
+    const quiet = { status: 'no-rows', segments: [], totalValue: 0, scaleComplete: undefined } as const;
+    for (const [closed, moves] of [[{}, true], [quiet, true], [{ partial: true }, false],
+      [{ ...quiet, status: 'not-recorded', reason: 'Combat log not recorded' }, false]] as const) {
+      const fit = fitted(100, closed);
+      assert.equal(playbackLineFrame(fit, fitted(101, closed), layout(fit), .5)?.column?.index ?? null, moves ? 2 : null, JSON.stringify(closed));
+    }
     const first = column(100, false, true);
     const next = column(101, false, true);
     assert.notDeepEqual(layout(first).yDomain, layout(next).yDomain);
@@ -4691,8 +4723,8 @@ describe('bounded line playback', () => {
     ['experience', 'default', ['army', 'navy', 'air']], ['fuel', 'default', ['fuel', 'capacity']],
     ['stability', 'default', ['stability', 'warSupport']], ['occupation-trend', 'mix', ['main', 'second']],
     ['equipment-stockpile', 'time', ['stock']],
-  ] as const) {
-    it(`${kind}/${view} reveals a plain append with answered heads`, async () => {
+  ] as const) for (const area of kind === 'command-power' || kind === 'political-power' || kind === 'fuel' ? [false, true] : [false]) {
+    it(`${kind}/${view}${area ? ' area' : ''} reveals a plain append with answered heads`, async () => {
       const { projection } = await TIME_CHART_VIEWS.find(entry => entry.kind === kind && entry.view === view)!.loadSpec();
       const countryOptions = {
         tag: 'GER', tags: ['GER'], top: null, unavailable: null, second: null, options: {},
@@ -4700,7 +4732,7 @@ describe('bounded line playback', () => {
       };
       const options = {
         ...countryOptions, countries: countryOptions, mode: 'countries', measureLabel: 'Fixture', measure: 'stock',
-        settings: { ...DEFAULT_POWER_SETTINGS, area: false }, showCeiling: true, capacity: true, area: false,
+        settings: { ...DEFAULT_POWER_SETTINGS, area }, showCeiling: true, capacity: true, area,
         subject: 'GER', shown: 'both', rank: 'resistance', showStability: true, showWarSupport: true,
         chosen: ['fixture'], yMin: null, yMax: null,
       };
@@ -4729,6 +4761,9 @@ describe('bounded line playback', () => {
       const frame = playbackLineFrame(first, next, from, .5);
       assert.equal(projection.playback?.(options), true);
       assert.equal(frame?.hour, 100.5);
+      assert.equal(first.series[0]?.area ?? false, area);
+      assert.equal(playbackLineFrame(first, next, from, 0), null);
+      assert.equal(playbackLineFrame(first, next, from, 1), null);
       assert.ok(frame.lines.length > 0);
       for (const [i, line] of frame.lines.entries()) {
         const reading = (first.series[i]?.step ? first : next).series[i]?.headProof;

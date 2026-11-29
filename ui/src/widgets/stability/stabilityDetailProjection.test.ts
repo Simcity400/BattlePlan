@@ -8,6 +8,7 @@ import type { BoundedSeries, FamilyPlanContext } from '../../families/contract.t
 import { SceneTiles } from '../../families/sceneTiles.ts';
 import { deriveTimeChartTooltip } from '../../families/time-chart/hitTest.ts';
 import { layoutTimeChart } from '../../families/time-chart/layout.ts';
+import { playbackLineFrame } from '../../families/time-chart/playback.fixture.ts';
 import { knownValue } from '../../families/value.ts';
 import { countryKey } from '../../dashboard/countryKey.ts';
 import { CELL, parseAnswer } from '../../dashboard/follow/message.ts';
@@ -22,6 +23,7 @@ import {
   STABILITY_PARTS_CHART_KIND,
   STABILITY_PARTS_TABLE_KIND,
   stabilityPartsChartDeclaration,
+  stabilityPartsChartProjection,
   stabilityPartsTableDeclaration,
   stabilityPartsTableProjection,
   type StabilityDetailOptions,
@@ -534,6 +536,62 @@ describe('stability detail projections', () => {
     assert.equal(cbBand.values[cbHours.indexOf(1)], null, 'unresolved hours 1..11 inside closed break bucket stay null instead of 0%');
     assert.equal(cbBand.values[cbHours.indexOf(12)], 50, 'closed break bucket keeps sample at 12');
     assert.equal(cbBand.values[cbHours.indexOf(13)], null, 'hours 13..17 after summary boundary stay null instead of 0% or invented run');
+  });
+
+  it('moves the parts stack only when every plotted part proves its answered endpoint and segment', () => {
+    const measure = (text: string) => text.length * 6.5;
+    const readings: Readonly<Record<string, number>> = { [TOTAL_PART]: 0.4, [POS_PART]: 0.5, [NEG_PART]: -0.15, [REMAINDER_PART]: 0.05 };
+    interface Variant {
+      readonly drop?: string;
+      readonly answer?: Readonly<Record<string, string | null>>;
+      readonly lifetime?: boolean;
+      readonly breakAt?: number;
+    }
+    const project = (hour: number, variant: Variant = {}) => {
+      const series = new Map<string, BoundedSeries>();
+      const states: { country: string; part: string; run: { valueRaw: string } | null; missing: string | null }[] = [];
+      for (const [part, value] of Object.entries(readings)) {
+        if (part === variant.drop) continue;
+        const last = variant.lifetime && part === NEG_PART ? 120 : hour;
+        const line = seriesOf(100, last, value);
+        series.set(keyId({ tag: 'GER', part }), variant.breakAt === undefined || part !== POS_PART ? line
+          : { ...line, runs: createBoundedSlice([{ firstHour: 100, lastHour: variant.breakAt - 1, value },
+            { firstHour: variant.breakAt, lastHour: last, value: value + 0.1, breakBefore: true }], 2) });
+        if (last !== hour) continue;
+        const raw = variant.answer && part in variant.answer ? variant.answer[part]!
+          : String(Math.round((variant.breakAt !== undefined && part === POS_PART && hour >= variant.breakAt ? value + 0.1 : value) * 100_000));
+        states.push({ country: 'GER', part, run: raw === null ? null : { valueRaw: raw }, missing: raw === null ? 'Not recorded at this hour' : null });
+      }
+      return buildStabilityPartsChartModel(createBoundedReadView({
+        hour,
+        series: new Map([['parts', series]]),
+        panels: new Map([['parts', { decimals: 5, states }]]),
+        identity: { resolve: (kind, key) => ({
+          kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+          countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
+        }) },
+      }), baseOptions({ partSpans: variant.lifetime ? { [NEG_PART]: [{ firstHour: 100, lastHour: 120 }] } : undefined }));
+    };
+    const frame = (variant: Variant = {}, next: Variant = variant) => {
+      const first = project(150, variant);
+      return playbackLineFrame(first, project(151, next), layoutTimeChart(first, 720, 260, '12px sans-serif', measure), .5);
+    };
+    assert.equal(stabilityPartsChartProjection.playback?.(baseOptions()), true);
+    assert.ok(frame()?.stack);
+    assert.ok(frame({ lifetime: true })?.stack, 'a part outside its recorded lifetime is proven absent');
+    const first = project(150);
+    const base = layoutTimeChart(first, 720, 260, '12px sans-serif', measure);
+    assert.equal(playbackLineFrame(first, project(151), base, 0), null);
+    assert.equal(playbackLineFrame(first, project(151), base, 1), null);
+    for (const [hold, variant, next] of [
+      ['a required part without a series', { drop: NEG_PART }],
+      ['a part without an answered head', { answer: { [NEG_PART]: null } }],
+      ['a part whose answer disagrees with its plotted run', { answer: { [POS_PART]: '49999' } }],
+      ['a successor that starts a new segment', {}, { breakAt: 151 }],
+    ] as const satisfies readonly (readonly [string, Variant, Variant?])[]) {
+      assert.equal(frame(variant, next ?? variant), null, hold);
+      assert.equal(next ? project(151, next).stack?.playbackHead?.breakBefore : project(150, variant).stack?.playbackHead, next ? true : undefined, hold);
+    }
   });
 
   it('surfaces recorded missing reasons on chart and table, builds exact series-next-change nav params, and resolves both Stability drawer kinds in a fresh worker process', () => {

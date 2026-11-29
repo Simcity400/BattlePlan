@@ -13,7 +13,8 @@ import type { TableWidgetDeclaration } from '../../families/table/declaration.ts
 import type { TableColumnSpec, TableModel, TableProjection, TableRow } from '../../families/table/model.ts';
 import type { TimeChartProjection, TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
 import type { ChartGap, ChartHoverDetail, ChartStackBand, ChartStackModel, TimeChartModel } from '../../families/time-chart/model.ts';
-import { branchGapsOf } from '../../families/time-chart/seriesHelpers.ts';
+import { spanOverlapping } from '../../families/time-chart/history.ts';
+import { branchGapsOf, countryLineHolder, headReading } from '../../families/time-chart/seriesHelpers.ts';
 import { knownValue, zeroValue } from '../../families/value.ts';
 import type { HourSpan } from '../../generated/dashboard';
 import { engineSum, partLayers, partName, partsAtStates, partsWithin, REMAINDER_LABEL, type PartLayer } from './partsData.ts';
@@ -519,6 +520,7 @@ function measurePartsFromSeries(
   partSpans?: Readonly<Record<string, readonly HourSpan[]>>,
 ): {
   readonly measured: MeasureParts;
+  readonly heads: ReadonlyMap<string, FixedRun>;
   readonly unresolvedById: ReadonlyMap<string, readonly HourSpan[]>;
   readonly missingById: ReadonlyMap<string, readonly HourSpan[]>;
   readonly missingReasons: readonly string[];
@@ -527,6 +529,7 @@ function measurePartsFromSeries(
 } {
   const observed: HourSpan[] = [];
   const byId = new Map<string, StabilityPart>();
+  const heads = new Map<string, FixedRun>();
   const unresolvedRaw = new Map<string, HourSpan[]>();
   const missingRaw = new Map<string, HourSpan[]>();
   const missingReasons: string[] = [];
@@ -558,6 +561,8 @@ function measurePartsFromSeries(
     }
     const { runs, reduced: partReduced } = boundedToRuns(series, until, headHour);
     if (partReduced) reduced = true;
+    const head = runs.at(-1);
+    if (head && head.lastHour === headHour) heads.set(part, { ...head });
     const meta = names.get(part);
     if (meta?.kind === 'total') {
       for (const run of runs) {
@@ -596,6 +601,7 @@ function measurePartsFromSeries(
   for (const [id, spans] of missingRaw) missingById.set(id, mergeSpans(spans));
   return {
     measured: { parts: [...byId.values()], observed: observed.sort((a, b) => a.firstHour - b.firstHour) },
+    heads,
     unresolvedById,
     missingById,
     missingReasons: [...new Set(missingReasons)],
@@ -729,6 +735,35 @@ function buildStackFromParts(
   return bands.length ? { hours, bands, step: true, bandFormat: 'signedPercent' } : undefined;
 }
 
+function partsPlaybackHead(
+  readView: BoundedReadView,
+  options: StabilityDetailOptions,
+  seriesMap: ReadonlyMap<string, BoundedSeries>,
+  heads: ReadonlyMap<string, FixedRun>,
+  hour: number,
+): ChartStackModel['playbackHead'] {
+  const owner = options.ownerKey;
+  if (!owner || hour !== readView.hour || (options.spans && !runAt(options.spans, hour))) return undefined;
+  const holder = countryLineHolder(readView, owner);
+  if (!holder) return undefined;
+  let breakBefore = false;
+  for (const part of options.parts) {
+    const series = seriesMap.get(keyId({ tag: owner, part }));
+    if (!series || spanOverlapping(series.missing, hour) || spanOverlapping(series.partial, hour)) return undefined;
+    const run = heads.get(part);
+    if (!run) {
+      const lifetime = options.partSpans?.[part];
+      if (lifetime && !runAt(lifetime, hour)) continue;
+      return undefined;
+    }
+    const reading = headReading(readView, 'parts', { tag: owner, part, partBits: options.partBits }, DECIMALS, { denominator: 1n });
+    if (!reading || !('value' in reading) || reading.answered !== true || reading.denominator !== BigInt(SCALE)
+      || reading.raw?.toString() !== run.valueRaw) return undefined;
+    if ((run.firstHour === hour && run.startsSegment) || series.segmentStart?.hour === hour) breakBefore = true;
+  }
+  return { hour, holder, breakBefore };
+}
+
 function stabilityChartHoverDetail(
   readView: BoundedReadView,
   options: StabilityDetailOptions,
@@ -818,7 +853,7 @@ export function buildStabilityPartsChartModel(
   const seriesMap = readView.series('parts');
   if (!seriesMap) return base;
   const names = namesMapOf(options.names);
-  const { measured: rawParts, unresolvedById, missingById, missingReasons: tileMissingReasons, reduced, anyLoading } = measurePartsFromSeries(
+  const { measured: rawParts, heads, unresolvedById, missingById, missingReasons: tileMissingReasons, reduced, anyLoading } = measurePartsFromSeries(
     options.ownerKey,
     options.parts,
     seriesMap,
@@ -835,7 +870,8 @@ export function buildStabilityPartsChartModel(
   const layers = partLayers(shown, options.measure, palette, muted);
   const colorOf = new Map<string, string>(layers.flatMap(layer => layer.members.map(id => [id, layer.color] as const)));
   const built = buildStackFromParts(shown, layers, options.extent[0], displayedEnd, unresolvedById, missingById);
-  const stack = built ? { ...built, ...(reduced ? { reduced: true, bucketed: true } : {}) } : undefined;
+  const playbackHead = built && !reduced && !anyLoading ? partsPlaybackHead(readView, options, seriesMap, heads, hour) : undefined;
+  const stack = built ? { ...built, ...(reduced ? { reduced: true, bucketed: true } : {}), ...(playbackHead ? { playbackHead } : {}) } : undefined;
   const hoverDetail = stabilityChartHoverDetail(readView, options, names, colorOf);
   const allMissingReasons = [...new Set([...tileMissingReasons, ...catalogueMissingReasons])];
   const empty = shown.observed.length > 0
@@ -854,6 +890,7 @@ export const stabilityPartsChartProjection: TimeChartProjection<StabilityDetailO
   kind: STABILITY_PARTS_CHART_KIND,
   family: 'time-chart',
   variant: 'stacked-area',
+  playback: () => true,
   joinMode: 'step',
   measureTitle: 'Stability parts over time',
   project: buildStabilityPartsChartModel,
