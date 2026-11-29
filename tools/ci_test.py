@@ -75,7 +75,7 @@ group = "all"
 tier = "check"
 kind = "crates"
 toolchain = "rust"
-command = ["boat", "test", "{packages}"]
+command = ["cargo", "test", "{packages}"]
 """
 
 
@@ -197,7 +197,7 @@ class Crates(unittest.TestCase):
 
 
     def test_a_widening_file_runs_the_workspace(self):
-        pipeline = PIPELINE.replace('command = ["boat", "test", "{packages}"]\n', 'command = ["boat", "test", "{packages}"]\nwiden = [".config/nextest.toml"]\n')
+        pipeline = PIPELINE.replace('command = ["cargo", "test", "{packages}"]\n', 'command = ["cargo", "test", "{packages}"]\nwiden = [".config/nextest.toml"]\n')
         ctx = context([".config/nextest.toml"])
         ctx.pipeline = ci.load_pipeline(pipeline)
         ctx.definitions = {job.name: job.definition for job in ctx.pipeline.jobs}
@@ -386,10 +386,10 @@ class ReviewOfFourteen(unittest.TestCase):
 
     def test_a_change_to_a_jobs_implementation_script_runs_it(self):
         self.assertEqual(decide("clippy", context(["tools/clippy-wrapper.py"])).arguments, ["--workspace"])
-        self.assertEqual(decide("clippy", context(["tools/boat.py"])).state, "skipped")
+        self.assertEqual(decide("clippy", context(["tools/setup_worktree.py"])).state, "skipped")
 
     def test_an_unreadable_crate_graph_never_skips_a_widened_job(self):
-        pipeline = PIPELINE.replace('command = ["boat", "test", "{packages}"]\n', 'command = ["boat", "test", "{packages}"]\nwiden = [".config/nextest.toml"]\n')
+        pipeline = PIPELINE.replace('command = ["cargo", "test", "{packages}"]\n', 'command = ["cargo", "test", "{packages}"]\nwiden = [".config/nextest.toml"]\n')
         ctx = context([".config/nextest.toml"])
         ctx.pipeline = ci.load_pipeline(pipeline)
         ctx.definitions = {job.name: job.definition for job in ctx.pipeline.jobs}
@@ -468,7 +468,7 @@ class Sharding(unittest.TestCase):
         return ci.json.dumps({"crates": {name: {"build": build, "test": test} for name, (build, test) in costs.items()}})
 
     def sharded(self, changed, tier="check", shards=2, everything=False):
-        pipeline = PIPELINE.replace('command = ["boat", "test", "{packages}"]\n', f'command = ["boat", "test", "{{packages}}"]\nshards = {shards}\n')
+        pipeline = PIPELINE.replace('command = ["cargo", "test", "{packages}"]\n', f'command = ["cargo", "test", "{{packages}}"]\nshards = {shards}\n')
         tree = {f"crates/{name}/src/lib.rs" for name in self.WORKSPACE}
         ctx = context(changed, tree=tree, workspace=self.WORKSPACE)
         ctx.pipeline = ci.load_pipeline(pipeline)
@@ -608,7 +608,7 @@ class Sharding(unittest.TestCase):
         with self.assertRaises(SystemExit):
             ci.load_pipeline(PIPELINE.replace('command = ["scan", "{files}"]\n', 'command = ["scan", "{files}"]\nshards = 2\n'))
         with self.assertRaises(SystemExit):
-            ci.load_pipeline(PIPELINE.replace('kind = "crates"\ntoolchain = "rust"\ncommand = ["boat"', 'kind = "crates"\ntoolchain = "rust"\nwarm = ["cargo"]\ncommand = ["boat"'))
+            ci.load_pipeline(PIPELINE.replace('kind = "crates"\ntoolchain = "rust"\ncommand = ["cargo", "test"', 'kind = "crates"\ntoolchain = "rust"\nwarm = ["cargo"]\ncommand = ["cargo", "test"'))
         with self.assertRaises(SystemExit):
             ci.load_pipeline(PIPELINE.replace('command = ["scan", "{files}"]\n', 'command = ["scan", "{files}"]\nwarm = ["cargo"]\n'))
         warmed = ci.load_pipeline(PIPELINE.replace('command = ["scan"]\n', 'command = ["scan"]\nwarm = ["cargo"]\n'))
@@ -676,8 +676,8 @@ class RestoredTarget(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             def run(code):
                 pipeline = Path(folder, "ci.toml")
-                pipeline.write_text(PIPELINE.replace('command = ["boat", "test", "{packages}"]\n',
-                                                     'command = ["boat", "test", "{packages}"]\nshards = 2\nwarm = '
+                pipeline.write_text(PIPELINE.replace('command = ["cargo", "test", "{packages}"]\n',
+                                                     'command = ["cargo", "test", "{packages}"]\nshards = 2\nwarm = '
                                                      + ci.json.dumps([sys.executable, "-c", f"import sys; sys.exit({code})"]) + "\n"), encoding="utf-8")
                 ci.PIPELINE = pipeline
                 output = Path(folder, f"output-{code}")
@@ -744,7 +744,7 @@ class Local(unittest.TestCase):
         runs_here = [decision.job for decision in sent]
         self.assertTrue(runs_here)
         self.assertFalse([job.name for job in runs_here if job.kind == "crates" or re.search(r"(^|-)tests?$", job.name)], [job.name for job in runs_here])
-        compiles = [job.name for job in runs_here if {"cargo", "tools/boat.py"} & set(job.command)]
+        compiles = [job.name for job in runs_here if "cargo" in job.command]
         self.assertEqual(compiles, [])
 
 
@@ -779,7 +779,7 @@ class Pipeline(unittest.TestCase):
         root = Path("repo")
         self.assertEqual(
             ci.nextest_deps_dir(["cargo", "nextest", "run", "--cargo-profile", "ci"], root=root, env={}),
-            root / ".cargo-target" / "ci" / "deps",
+            root / "target" / "ci" / "deps",
         )
         self.assertEqual(
             ci.nextest_deps_dir(["cargo", "nextest", "run", "--cargo-profile=release"], root=root, env={"CARGO_TARGET_DIR": "custom"}),
@@ -787,21 +787,21 @@ class Pipeline(unittest.TestCase):
         )
         self.assertEqual(
             ci.nextest_deps_dir(["cargo", "nextest", "run"], root=root, env={}),
-            root / ".cargo-target" / "debug" / "deps",
+            root / "target" / "debug" / "deps",
         )
 
     def test_stage_shader_compiler_copies_cached_dlls_beside_nextest_binaries(self):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            cache = root / ".cargo-target" / "shader-compiler"
+            cache = root / "target" / "shader-compiler"
             cache.mkdir(parents=True)
             for name in ci.SHADER_COMPILER:
                 (cache / name).write_bytes(name.encode("ascii"))
             log = root / "stage.log"
             code = ci.stage_shader_compiler(["cargo", "nextest", "run", "--cargo-profile", "ci"], log, root=root, env={})
             self.assertEqual(code, 0)
-            deps = root / ".cargo-target" / "ci" / "deps"
+            deps = root / "target" / "ci" / "deps"
             for name in ci.SHADER_COMPILER:
                 self.assertEqual((deps / name).read_bytes(), name.encode("ascii"))
 

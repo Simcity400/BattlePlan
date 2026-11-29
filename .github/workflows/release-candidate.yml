@@ -107,12 +107,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:FEED) { $env:BATTLEPLAN_RELEASES = $env:FEED }
           $env:BATTLEPLAN_VERSION = $env:VERSION
+          $env:CARGO_TARGET_DIR = Join-Path $env:GITHUB_WORKSPACE 'target'
           $userHome = $env:USERPROFILE
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $userHome '.cargo' }
           $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $userHome '.rustup' }
           $maps = @(
             "$userHome=/home", "$cargoHome=/cargo", "$rustupHome=/rustup",
-            "$env:GITHUB_WORKSPACE=/battleplan", "$(Join-Path $env:GITHUB_WORKSPACE '.cargo-target')=/target")
+            "$env:GITHUB_WORKSPACE=/battleplan", "$(Join-Path $env:GITHUB_WORKSPACE 'target')=/target")
           $flags = @($maps | ForEach-Object { "--remap-path-prefix=$_" }) + '-Clink-arg=/PDBALTPATH:%_PDB%'
           $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1F
           npm run build:desktop -- -- --profile $env:PROFILE
@@ -124,7 +125,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           shopt -s nullglob
-          built=(".cargo-target/$PROFILE/bundle/nsis/"*"_${VERSION}_x64-setup.exe")
+          built=("target/$PROFILE/bundle/nsis/"*"_${VERSION}_x64-setup.exe")
           if [[ ${#built[@]} -ne 1 ]]; then
             echo "::error::Expected one installer for $VERSION, found ${#built[@]}."
             exit 1

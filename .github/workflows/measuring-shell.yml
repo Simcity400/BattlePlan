@@ -84,7 +84,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            .cargo-target
+            target
           key: rust-measuring-shell-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ steps.meta.outputs.sha }}
           restore-keys: |
             rust-measuring-shell-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
@@ -92,10 +92,10 @@ jobs:
             rust-group-rust-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
 
       - name: Prepare restored target timestamps
-        run: python -c "import pathlib, sys; sys.path.insert(0, '.shell-driver/tools'); import ci; ci.ROOT = pathlib.Path('.').resolve(); sys.exit(ci.set_times('.cargo-target'))"
+        run: python -c "import pathlib, sys; sys.path.insert(0, '.shell-driver/tools'); import ci; ci.ROOT = pathlib.Path('.').resolve(); sys.exit(ci.set_times('target'))"
 
       - name: Build measuring shell
-        run: python .shell-driver/tools/e2e/suite.py build-hosted-shell --source-root . --out dist --target .cargo-target
+        run: python .shell-driver/tools/e2e/suite.py build-hosted-shell --source-root . --out dist --target target
 
       - name: Upload measuring shell
         uses: actions/upload-artifact@v7
@@ -113,5 +113,5 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            .cargo-target
+            target
           key: rust-measuring-shell-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ steps.meta.outputs.sha }}

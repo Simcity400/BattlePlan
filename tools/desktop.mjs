@@ -314,7 +314,9 @@ async function main() {
   }
   const metadata = JSON.parse(await run("cargo", metadataArgs(plan), plan.metadataCwd, true));
   const effectiveTargetDir = resolveTargetDir(plan, metadata.target_directory);
-  process.env.CARGO_TARGET_DIR = effectiveTargetDir;
+  if (plan.targetDir !== undefined || (plan.configArgs.length > 0 && path.relative(path.join(root, "target"), effectiveTargetDir) !== "")) {
+    process.env.CARGO_TARGET_DIR = effectiveTargetDir;
+  }
   let output = stageOutputDir({
     targetDir: effectiveTargetDir,
     outputDirName: plan.outputDirName,
@@ -329,7 +331,7 @@ async function main() {
         embeds,
         profile: plan.profile,
         targetArgs: plan.targetArgs,
-        targetDirArgs: ["--target-dir", effectiveTargetDir],
+        targetDirArgs: plan.targetDirArgs,
         configArgs: plan.configArgs,
       }), plan.cargoCwd, true);
     }

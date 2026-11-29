@@ -155,8 +155,8 @@ test('disposable adapter refuses debug input and its teardown removes it', async
   const root = await mkdtemp(path.join(tmpdir(), 'parity-adapter-'));
   try {
     await assert.rejects(startUI({}, { bridge: path.join(root, 'debug/dashboard-bridge.exe') }, root), /debug/);
-    const adapter = path.join(root, 'bridge'); await mkdir(path.join(adapter, '.cargo-target/debug'), { recursive: true });
-    await writeFile(path.join(adapter, '.cargo-target/debug/dxcompiler.dll'), 'copy');
+    const adapter = path.join(root, 'bridge'); await mkdir(path.join(adapter, 'target/debug'), { recursive: true });
+    await writeFile(path.join(adapter, 'target/debug/dxcompiler.dll'), 'copy');
     await removeAdapter(adapter);
     assert.equal(await stat(adapter).catch(() => null), null);
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -339,7 +339,7 @@ test('adapter preserves source-change timestamps and private native verification
     const config = { bridge: binary, recording: path.join(root, 'synthetic.battleplan'), gameDir: '', userDir: '' };
     server = await startUI({ root: repository, commit: 'synthetic' }, config, path.join(root, 'runs', 'capture'));
     const adapter = path.join(root, 'runs/capture/bridge');
-    const debug = path.join(adapter, '.cargo-target/debug');
+    const debug = path.join(adapter, 'target/debug');
     assert.equal((await stat(path.join(adapter, marker))).mtimeMs, sourceTime);
     assert.equal((await stat(path.join(debug, 'dashboard-bridge.exe'), { bigint: true })).mtimeNs,
       (await stat(binary, { bigint: true })).mtimeNs, 'release build identity preserves fractional timestamp precision');

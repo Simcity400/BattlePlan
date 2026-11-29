@@ -22,9 +22,7 @@ fn a_debug_dump_loads_and_renders_on_the_main_thread_stack() {
     let scratch_dir = scratch.base();
     fs::create_dir_all(&scratch_dir).unwrap();
     let out = scratch_dir.join("dump.png");
-    let viewer = std::env::var_os("CARGO_BIN_EXE_viewer")
-        .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_viewer")), PathBuf::from);
-    let result = Command::new(viewer)
+    let result = Command::new(env!("CARGO_BIN_EXE_viewer"))
         .env("APPDATA", &scratch_dir)
         .env("LOCALAPPDATA", &scratch_dir)
         .arg("--dump")

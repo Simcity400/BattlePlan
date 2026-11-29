@@ -74,7 +74,7 @@ JSON with the current source_commit and exactly three binaries entries
 (name, sha256, bytes) for recorder.exe, collector.dll and viewer.exe. A checkpoint
 writes build-receipt.json in Out; existing smoke-result.json has the same fields.
 .PARAMETER BinaryDirectory
-Directory of those binaries; defaults to this checkout's .cargo-target/release.
+Directory of those binaries; defaults to this checkout's target/release.
 All source and copied hashes and the clean current HEAD are verified before launch.
 The other actions read the game clock with the recorder.exe in this directory (same default):
 recorder.exe clock locates the game's sites on any build and names each field it withholds.
@@ -1133,7 +1133,7 @@ function Invoke-FullSmoke {
         }
         $format=[int]$formatText
         if ($format -lt 1) { throw 'FORMAT_VERSION not found in crates/replay-data/src/lib.rs.' }
-        $binarySource=Join-Path $repo '.cargo-target\release'
+        $binarySource=Join-Path $repo 'target\release'
         $expectedBinaries=@()
         if ($Checkpoint) {
             Stage 'checkpoint'
@@ -1144,7 +1144,7 @@ function Invoke-FullSmoke {
             $null=Run-Tool $cargo @('nextest','run','--workspace') 'checkpoint' 2400
             $summary=[regex]::Match([IO.File]::ReadAllText((Join-Path $output 'checkpoint.log')),'\d+ tests run: (\d+) passed')
             $report.tests_passed=[int]$summary.Groups[1].Value
-            $null=Run-Tool $cargo @('build','-p','recorder','-p','collector','-p','viewer','--release','--target-dir','.cargo-target') 'release' 600
+            $null=Run-Tool $cargo @('build','-p','recorder','-p','collector','-p','viewer','--release') 'release' 600
         } else {
             $receiptPath=(Resolve-Path -LiteralPath $BuildReceipt -ErrorAction Stop).ProviderPath
             if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) { throw 'BuildReceipt must identify an existing JSON file.' }

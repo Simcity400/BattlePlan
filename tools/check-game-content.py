@@ -2,7 +2,7 @@
 
 usage: python tools/check-game-content.py [--against REF] [--game DIR] [--user-dir DIR] [--cache DIR] [--tree-only]
 
-The files checked are those Git tracks or would add (untracked and not ignored), as Boat sends them.
+The files checked are those Git tracks or would add (untracked and not ignored).
 
 In the tree, on every machine:
 - `asset`: a file of an asset or game-data type (images, textures, sound, music, fonts, video,
