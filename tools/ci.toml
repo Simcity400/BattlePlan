@@ -227,8 +227,9 @@ group = "windows"
 tier = "check"
 toolchain = "node"
 ci-only = true
-inputs = ["ui/**", "tools/**/*.ts", "tools/**/*.mjs", "tools/**/*.js", "crates/**/*.json", "crates/**/*.golden"]
-command = ["{node}", "tools/test-ui.mjs", "--group", "browser"]
+inputs = ["ui/**", "tools/**/*.ts", "tools/**/*.mjs", "tools/**/*.js", "tools/ci-weights.json", "crates/**/*.json", "crates/**/*.golden"]
+command = ["{node}", "tools/test-ui.mjs", "--group", "browser", "--shard", "{shard}"]
+shards = 4
 
 [[job]]
 name = "rust-clippy"
@@ -251,9 +252,9 @@ tier = "check"
 toolchain = "rust"
 inputs = ["fuzz/**", "crates/replay-files/**"]
 manifest = "fuzz/Cargo.toml"
-command = ["cargo", "check", "--all-targets", "--manifest-path", "fuzz/Cargo.toml"]
+command = ["cargo", "check", "--all-targets", "--manifest-path", "fuzz/Cargo.toml", "--target-dir", "target"]
 ci-only = true
-warm = ["cargo", "check", "--all-targets", "--manifest-path", "fuzz/Cargo.toml"]
+warm = ["cargo", "check", "--all-targets", "--manifest-path", "fuzz/Cargo.toml", "--target-dir", "target"]
 
 [[job]]
 name = "dashboard-contract"

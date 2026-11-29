@@ -155,6 +155,8 @@ test('convoy-only sides show convoy counts and live zero sinkings stay qualified
   ]);
   assert.deepEqual(raidRow!.cells.shipsSunk!.splitBar?.map(segment => segment.fraction), [0, 1]);
   assert.deepEqual(escortedRow!.cells.ships!.pair, [{ kind: 'known', value: 4 }, { kind: 'known', value: '2s+5c' }]);
+  assert.deepEqual(escortedRow!.cells.ships!.sortValue, { kind: 'known', value: 11 });
+  assert.equal(raidRow!.cells.shipsSunk!.sortValue?.kind, 'partial');
   assert.deepEqual(escortedRow!.cells.shipsSunk!.pair, [{ kind: 'zero', value: 0 }, { kind: 'zero', value: 0 }]);
   assert.deepEqual(escortedRow!.cells.country!.value, { kind: 'known', value: 'Attackers: No countries on this side · Defenders: No countries on this side' });
   assert.equal(depletedRow!.cells.shipsSunk!.value.kind, 'notRecorded');

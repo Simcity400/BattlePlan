@@ -99,6 +99,9 @@ import { flowIdentitySnapshot, flowReply } from './flow/motion.fixture.ts';
 import { drawFlow, hitFlow, layoutFlow, type FlowLayout, type FlowNodeBox } from './flow/painter.ts';
 import { findFlowTooltip, type FlowModel } from './flow/model.ts';
 import { tradeFlowProjection, tradeTableProjection } from '../widgets/trade-flows/tradeFlowsProjection.ts';
+import { stockpileProjection } from '../widgets/equipment-stockpile/stockpileProjection.ts';
+import { equipmentTypeProjection } from '../widgets/division-equipment/divisionEquipmentProjection.ts';
+import type { DivisionEquipmentReply } from '../generated/dashboard.ts';
 import { BREAKDOWN_FAMILY_VIEWS } from '../widgets/manifest/breakdown.ts';
 import { breakdownLane, type FamilyBreakdownBinding } from './breakdown/laneView.ts';
 import { PATH, type BreakdownModel, type BreakdownPart } from './breakdown/model.ts';
@@ -458,7 +461,18 @@ function fixture(budget: number, table: boolean, chart = timeChartLane) {
       }) };
     },
   };
-  const view = table ? createLaneView(tableLane, widget => lane.touch(widget))
+  const instrumentedTable: typeof tableLane = {
+    ...tableLane,
+    layout(...args) {
+      const layout = tableLane.layout(...args);
+      if (args[1].kind !== 'table-art-rank') return layout;
+      return { ...layout, tops(index) {
+        if (index === 20) offscreenGeometryReads++;
+        return layout.tops(index);
+      } };
+    },
+  };
+  const view = table ? createLaneView(instrumentedTable, widget => lane.touch(widget), { fetchBitmap: () => artwork })
     : createLaneView(instrumentedBars, widget => lane.touch(widget), { fetchBitmap: () => artwork });
   const meters = createLaneView(meterLane, widget => lane.touch(widget));
   const charts = createLaneView(chart, widget => lane.touch(widget), { fetchBitmap: () => artwork });
@@ -564,10 +578,11 @@ function fixture(budget: number, table: boolean, chart = timeChartLane) {
     lane.frame({ type: 'frame', serial: ++serial, seek, now: hour, target, exact, speed, installed, refused, inspect: [[1, inspect]] });
     await drain();
   };
-  const clock = (anchorPosition: number, speed: number, seek = 1, diagnostics = false, lastHour?: number) => lane.setClock(baseClock({
+  const clock = (anchorPosition: number, speed: number, seek = 1, diagnostics = false, lastHour?: number, startPosition?: number) => lane.setClock(baseClock({
     anchorPosition, exactHour: Math.floor(anchorPosition), anchorTimeMs: performance.timeOrigin + now,
     speed, playing: speed > 0, seek, lastHour,
     ...(diagnostics ? { diagnostics: true } : {}),
+    ...(startPosition !== undefined ? { startPosition } : {}),
   }));
   const tick = (elapsed: number) => { now += elapsed; later.splice(0).forEach(run => run()); };
   const spendOnFactSelection = (cost: number) => {
@@ -605,7 +620,7 @@ describe('Production lines playback', () => {
   const reading = (f: ReturnType<typeof fixture>, hour: number, efficiencies: readonly (number | null)[]) =>
     f.lane.receive('follow', productionMotionReading(hour, 1, 9, efficiencies, hour === 100), 1);
 
-  it('moves only the Efficiency fill on a live-only update, then cuts the sort at the recorded hour', async () => withTable(async f => {
+  it('moves Production lines and their Efficiency fills together without revealing the next reading', async () => withTable(async f => {
     panel(f);
     reading(f, 100, [20, 60]);
     f.lane.receive('panels', datedPanel(1, 101));
@@ -620,12 +635,14 @@ describe('Production lines playback', () => {
     assert.equal(f.served.at(-1)?.changed, 1);
     const middle = fills(f);
     assert.equal(middle.length, 2);
-    assert.deepEqual(middle.map(op => op.args.slice(0, 2)), start.map(op => op.args.slice(0, 2)));
+    assert.deepEqual(middle.map(op => op.args[1]), Array(2).fill((Number(start[0]!.args[1]) + Number(start[1]!.args[1])) / 2));
     assert.ok(Number(middle[0]!.args[2]) < Number(start[0]!.args[2]));
     assert.ok(Number(middle[1]!.args[2]) > Number(start[1]!.args[2]));
     assert.deepEqual(labels(f).filter(label => typeof label === 'string' && label.endsWith('%')), ['60%', '20%']);
     f.lane.pointer(1, 0, [32, 20], first.id, true);
-    assert.equal(f.hits.at(-1), 'row:2');
+    assert.equal(f.hits.at(-1), null);
+    f.lane.pointer(1, 0, [32, 45], first.id, true);
+    assert.equal(f.hits.at(-1), 'row:1', 'the later recorded row paints and hits on top of the overlap');
     f.canvas.clearOps();
     f.clock(101, 1, 1, true);
     f.tick(0);
@@ -667,7 +684,7 @@ describe('Production lines playback', () => {
     panel(f);
     reading(f, 100, [20, 60]);
     f.lane.receive('panels', datedPanel(1, 101));
-    reading(f, 101, [80, 10]);
+    reading(f, 101, [10, 80]);
     await f.request(100);
     const recorded = fills(f).map(op => op.args);
     assert.equal(recorded.length, 2);
@@ -894,19 +911,52 @@ describe('table bars behind recorded figures', () => {
     const settings = { ...scoreboardMotionSettings(), showRank: true };
     f.bindTable(scoreboardProjection.kind, settings, { ...scoreboardMotionOptions(playBars), rankMarkers: true }, 1, 1, false, null, 0);
   };
-  it('keeps the Scoreboard bars moving across a three-hour proven reading', async () => withLane(async f => {
-    const settings = scoreboardMotionSettings();
+  it('slides Scoreboard ranks across a proven stretch and restarts from cold after a seek or resume', async () => withLane(async f => {
+    const settings = { ...scoreboardMotionSettings(), showRank: true };
     for (const [key, column] of Object.entries(settings.columns)) column.show = key === 'factories' || key === 'country';
-    f.bindTable(scoreboardProjection.kind, settings, scoreboardMotionOptions(), 1, 1, false, null, 0);
-    f.lane.receive('panels', scoreboardMotionPanel(1, 100, 1, 9, scoreStart));
-    f.lane.receive('panels', datedPanel(1, 102));
-    f.lane.receive('panels', scoreboardMotionPanel(1, 103, 1, 9, scoreEnd));
+    const populate = (seek: number) => {
+      f.bindTable(scoreboardProjection.kind, settings, scoreboardMotionOptions(), seek, 1, false, null, 0);
+      f.lane.receive('panels', scoreboardMotionPanel(1, 100, seek, 9, scoreStart));
+      f.lane.receive('panels', datedPanel(1, 102, undefined, seek, 9));
+      f.lane.receive('panels', scoreboardMotionPanel(1, 103, seek, 9, scoreEnd));
+    };
+    const yOf = (text: string) => Number(f.operations().find(op => op.op === 'fillText' && op.args[0] === text)?.args[2]);
+    const paint = (position: number, seek: number, start?: number) => {
+      f.canvas.clearOps();
+      f.clock(position, 1, seek, true, undefined, start);
+      f.tick(0);
+    };
+    populate(1);
     await f.request(100);
-    f.canvas.clearOps();
-    f.clock(101.5, 1, 1, true);
-    f.tick(0);
+    const top = yOf('100'), bottom = yOf('40');
+    assert.ok(top < bottom);
+    assert.equal(yOf('1'), top);
+    assert.equal(yOf('2'), bottom);
+    paint(101.5, 1);
     assert.equal(f.served.at(-1)?.changed, 1);
     assert.deepEqual(f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 22).map(op => op.args[2]), [49.5, 45]);
+    assert.deepEqual([yOf('1'), yOf('100'), yOf('2'), yOf('40')], Array(4).fill((top + bottom) / 2));
+
+    f.lane.bindRoute(1, 1, 9, 2, 0);
+    populate(2);
+    f.clock(101, 0, 2);
+    f.canvas.clearOps();
+    await f.request(101, 0, 2);
+    assert.deepEqual([yOf('100'), yOf('40')], [top, bottom]);
+    paint(101.01, 2, 101);
+    assert.ok(Math.abs(yOf('100') - top) < 1);
+    paint(102, 2, 101);
+    assert.deepEqual([yOf('100'), yOf('40')], Array(2).fill((top + bottom) / 2));
+    f.clock(102, 0, 2);
+    f.canvas.clearOps();
+    await f.request(102, 0, 2, true);
+    assert.deepEqual([yOf('100'), yOf('40')], [top, bottom]);
+    paint(102.01, 2, 102);
+    assert.ok(Math.abs(yOf('100') - top) < 1);
+    paint(102.5, 2, 102);
+    assert.deepEqual([yOf('100'), yOf('40')], Array(2).fill((top + bottom) / 2));
+    paint(103, 2, 102);
+    assert.deepEqual([yOf('200'), yOf('110')], [top, bottom]);
   }, Infinity, true));
   for (const sample of [
     { kind: scoreboardProjection.kind, settings: scoreboardMotionSettings(), options: scoreboardMotionOptions(), column: 'factories',
@@ -914,7 +964,7 @@ describe('table bars behind recorded figures', () => {
     { kind: gameScoreProjection.kind, view: 'table', settings: gameScoreSettings, options: gameScoreMotionOptions, column: 'total',
       send: (hour: number, values: readonly (number | null)[], changed = false) => gameScoreMotionPanel(1, hour, values, changed) },
   ]) {
-    it(`moves ${sample.kind} between cold maxima and preserves recorded figures and row order`, async () => withLane(async f => {
+    it(`moves ${sample.kind} between cold maxima while keeping the recorded figures`, async () => withLane(async f => {
       for (const [key, col] of Object.entries(sample.settings.columns)) col.show = key === sample.column || key === 'country';
       f.bindTable(sample.kind, sample.settings, sample.options, 1, 1, false, null, 0, sample.view);
       f.lane.receive('panels', sample.send(100, scoreStart));
@@ -956,7 +1006,7 @@ describe('table bars behind recorded figures', () => {
   it('holds a bar whose edge would cross the recorded figure and holds bars switched off', async () => {
     for (const [settings, start, end] of [
       [scoreboardMotionSettings(), [3, 100], [60, 150]],
-      [{ ...scoreboardMotionSettings(), barsBehind: 'off' as const }, scoreStart, scoreEnd],
+      [{ ...scoreboardMotionSettings(), barsBehind: 'off' as const }, scoreStart, [110, 200]],
     ] as const) {
       await withLane(async f => {
         f.bindTable(scoreboardProjection.kind, settings, scoreboardMotionOptions(), 1, 1, false, null, 0);
@@ -969,6 +1019,46 @@ describe('table bars behind recorded figures', () => {
       }, Infinity, true);
     }
   });
+
+  it('repaints finished table artwork without rebuilding the row crossing window', async () => withLane(async f => {
+    const kind = 'table-art-rank';
+    const columns: TableModel['columns'] = [
+      { key: 'country', label: 'Country', as: 'flagName', offered: ['flagName'], text: true, priority: 0, pinned: true },
+      { key: 'score', label: 'Score', as: 'faint', offered: ['faint'], numeric: true, priority: 1, widest: ['150'] },
+    ];
+    const flag = readyArt('art://table-art-rank', { frame: defaultArtFrame(20, 13) });
+    registerFamilyProjection({
+      family: 'table', kind, playback: () => true,
+      project(view): TableModel {
+        const reading = view.panel<Sample>('main')!;
+        return { hour: view.hour, columns, fillPlayback: { structure: { fields: [] }, columns: [], behindColumns: ['score'] },
+          rows: Array.from({ length: 24 }, (_, i) => ({
+            key: String(i), name: `Country ${i}`, cells: {
+              country: { value: knownValue(`Country ${i}`), ...(i === 0 ? { art: flag, iconSlot: true } : {}) },
+              score: { value: knownValue(i === 0 ? reading.value! : 101 - i) },
+            },
+          })),
+        };
+      },
+    });
+    f.bindTable(kind, tableDefaults(columns, { density: 'normal', sort: { column: 'score', direction: 'descending' } }), {}, 1, 1, false, null, 0);
+    f.record(100, { value: 150 });
+    f.record(101, { value: 99 });
+    await f.request(100);
+    const before = f.offscreenGeometryReads();
+    f.clock(100.25, 1, 1, true);
+    f.tick(0);
+    const reads = f.offscreenGeometryReads();
+    assert.equal(f.served.at(-1)?.changed, 1);
+    assert.equal(reads - before, 2);
+    f.canvas.clearOps();
+    f.finishArtwork();
+    await f.drain();
+    f.clock(100.75, 1);
+    f.tick(0);
+    assert.ok(f.operations().some(op => op.op === 'drawImage'));
+    assert.equal(f.offscreenGeometryReads(), reads);
+  }, Infinity, true));
 
   it('paints the normal rank-change arrows at the recorded reorder during behind-bar playback', async () => {
     const paint = async (playBars: boolean) => {
@@ -5216,27 +5306,33 @@ const flowIdentity = (options?: Parameters<typeof flowIdentitySnapshot>[1]) =>
 const flowRead = (hour: number, reply: ReturnType<typeof flowReply>, identity = flowIdentity()) =>
   createBoundedReadView({ hour, identity, panels: new Map([['main', reply]]) });
 
-function readTableMotion(from: TableModel, to: TableModel, sort: string) {
+function tableMotionFrame(from: TableModel, to: TableModel, sort: string, expanded?: Readonly<Record<string, boolean>>) {
   const surface = { width: 900, height: 240, dpr: 1 };
   const measure = makeRecordingCanvas().canvas.getContext('2d')!;
   const binding: FamilyTableBinding = {
     family: 'table', kind: 'test', options: {}, sources: {}, ...surface, theme: TEST_THEME, scrollLeft: 0, scrollTop: 0,
     settings: tableDefaults(from.columns, { density: 'normal', sort: { column: sort, direction: 'descending' } }),
+    expanded,
   };
   const layoutOf = (model: TableModel) => tableLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 0 });
   const frame = { model: from, layout: layoutOf(from), binding, surface, theme: TEST_THEME } as Parameters<typeof tableLane.paint>[1];
-  const moving = tableLane.playback!.frame(frame, to, .5, () => layoutOf(to), true);
-  return moving && (moving as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.shapes;
+  return tableLane.playback!.frame(frame, to, .5, () => layoutOf(to), true);
 }
 
-it('Generals holds a win-rate split when the dated holder changes under the same country name', () => {
-  const at = (hour: number, won: number, identity = flowIdentity()) => {
+function readTableMotion(from: TableModel, to: TableModel, sort: string) {
+  const moving = tableMotionFrame(from, to, sort);
+  return moving && (moving as typeof moving & { playbackFills: TablePlaybackFills }).playbackFills.shapes;
+}
+
+it('Generals slides on Skill and holds a win-rate split when the dated holder changes', () => {
+  const at = (hour: number, won: number, identity = flowIdentity(), skill = 3) => {
+    const leader = {
+      reference: '1', name: 'Leader', portrait: { image: null, missing: 'No portrait' },
+      role: { owner: 'FRA', kind: 1, category: 0, rank: 'General', attributeNames: [null, null, null, null], maximumSkill: 9 },
+      skill, components: [3, 3, 3, 3], traits: [], traitDates: [], firstSeenHour: 100, fought: 4, won, lost: 4 - won,
+    } satisfies UnitLeadersReply['leaders'][number];
     const reply: UnitLeadersReply = {
-      leaders: [{
-        reference: '1', name: 'Leader', portrait: { image: null, missing: 'No portrait' },
-        role: { owner: 'FRA', kind: 1, category: 0, rank: 'General', attributeNames: [null, null, null, null], maximumSkill: 9 },
-        skill: 3, components: [3, 3, 3, 3], traits: [], traitDates: [], firstSeenHour: 100, fought: 4, won, lost: 4 - won,
-      }],
+      leaders: [leader, { ...leader, reference: '2', name: 'Peer', skill: 4, won: 2, lost: 2 }],
       traits: [], withheld: [], missing: null, battlesPartialFrom: null, resultsMissing: 'Results not recorded',
       skillIcons: { land: [], navy: [] }, warnings: [],
     };
@@ -5248,8 +5344,65 @@ it('Generals holds a win-rate split when the dated holder changes under the same
   assert.deepEqual(replaced.rows[0]!.cells.country, to.rows[0]!.cells.country, 'the recorded appearance stays equal');
   const movement = readTableMotion(from, to, 'winRate');
   assert.ok(movement && movement.has('winRate'));
+  const ranked = tableMotionFrame(from, at(101, 3, flowIdentity(), 5), 'skill');
+  assert.ok(ranked && ranked.hitFollowsPaint);
   assert.equal(readTableMotion(from, replaced, 'winRate'), null);
   assert.equal(readTableMotion(from, at(101, 3, flowIdentity({ unresolved: true })), 'winRate'), null);
+});
+
+function generalsTieReading(hour: number, won: number, partial = false, skill = 3) {
+  const leader = (reference: string, wins: number): UnitLeadersReply['leaders'][number] => ({
+    reference, name: `Leader ${reference}`, portrait: { image: null, missing: 'No portrait' },
+    role: { owner: 'FRA', kind: 1, category: 0, rank: 'General', attributeNames: [null, null, null, null], maximumSkill: 9 },
+    skill: 3, components: [3, 3, 3, 3], traits: [], traitDates: [], firstSeenHour: 100, fought: 4, won: wins, lost: 4 - wins,
+  });
+  const changing = { ...leader('1', won), skill }, peer = leader('2', 2);
+  const reply: UnitLeadersReply = {
+    leaders: skill > 3 || won > 2 ? [changing, peer] : [peer, changing], traits: [], withheld: [], missing: null,
+    battlesPartialFrom: partial ? hour : null, resultsMissing: 'Results not recorded', skillIcons: { land: [], navy: [] }, warnings: [],
+  };
+  const model = generalsProjection.project(createBoundedReadView({ hour, identity: flowIdentity(), panels: new Map([['main', reply]]) }),
+    { filter: { passing: null, unrecorded: [], bounds: [] }, kind: 'land' });
+  return { ...model, columns: model.columns.filter(column => column.key === 'commander' || column.key === 'skill') };
+}
+
+it('Generals slides an equal-Skill reversal only with a proven product tie-break', () => {
+  const at = generalsTieReading;
+  const from = at(100, 1);
+  const slide = tableMotionFrame(from, at(101, 3), 'skill');
+  assert.ok(slide && slide.hitFollowsPaint, 'recorded wins decide the tied Skill order');
+  for (const [start, end] of [[at(100, 1, true), at(101, 3)], [from, at(101, 3, true)]] as const) {
+    assert.equal(tableMotionFrame(start, end, 'skill'), false, 'hidden partial wins cut a tied reversal');
+  }
+});
+
+it('Generals uses the tie-break proof from the hour with tied Skill', () => {
+  const from = generalsTieReading(100, 1);
+  const end = generalsTieReading(101, 1, true, 4);
+  const moving = tableMotionFrame(from, end, 'skill');
+  assert.ok(moving && moving.hitFollowsPaint, 'partial wins at the distinct-Skill reading cannot veto the earlier proven tie');
+  const reverse = tableMotionFrame({ ...end, hour: 100 }, { ...from, hour: 101 }, 'skill');
+  assert.ok(reverse && reverse.hitFollowsPaint, 'the same proof applies when the successor is the tied reading');
+});
+
+it('Division equipment cuts a tied reversal decided by a placeholder name', () => {
+  const identity = datedIdentity({ GER: [{ from: 0, name: 'Germany', holderKey: 'recorded-holder' }] });
+  const at = (hour: number, tankCount: number, name: string | null) => {
+    const type = (key: string, count: number, recordedName: string | null): DivisionEquipmentReply['types'][number] => ({
+      key, unclassified: false, archetype: key, name: recordedName, nameMissing: recordedName === null ? 'Equipment name unavailable' : null,
+      heldRaw: String(count * 100_000), neededRaw: '2000000', filledRaw: String(count * 100_000), missingRaw: String((20 - count) * 100_000),
+      divisionsShort: 1, unknownDivisions: 0, stockpileRaw: null, stockpileHour: null, variants: [], variantsMissing: null,
+    });
+    const data: DivisionEquipmentReply = {
+      tag: 'GER', countFor: 'owner', missing: null, poolHour: hour, divisions: 1, divisionsShort: 1, unknownDivisions: 0,
+      types: [type('artillery', 10, name), type('tanks', tankCount, 'Tanks')], templates: [], warnings: [],
+    };
+    return equipmentTypeProjection.project(createBoundedReadView({ hour, identity, panels: new Map([['main', data]]) }), { playBars: true });
+  };
+  const withNames = tableMotionFrame(at(100, 10, 'Artillery'), at(101, 11, 'Artillery'), 'held');
+  assert.ok(withNames && withNames.hitFollowsPaint, 'recorded names prove the tied order');
+  const withPlaceholder = tableMotionFrame(at(100, 10, null), at(101, 11, null), 'held');
+  assert.ok(!withPlaceholder || !withPlaceholder.hitFollowsPaint);
 });
 
 it('cuts table share motion when otherwise matching rows exchange panes', () => {
@@ -5279,11 +5432,19 @@ it('Trade flows uses proven resource maxima and dated partners for table tints',
     };
     reply.table = [{ partner: 1, cells: ['100', '100'], net: '200' },
       { partner: 2, cells: [oil === null ? null : String(oil), String(steel)], net: oil === null || gap ? null : String(oil + steel) }];
+    if (oil !== null && !gap && oil + steel > 200) reply.table.reverse();
     return tradeTableProjection.project(flowRead(hour, reply, identity), {});
   };
   const from = at(100, 20, 20);
+  const ranked = tableMotionFrame(from, at(101, 160, 70), 'net');
+  assert.ok(ranked && ranked.hitFollowsPaint, 'the product’s ranking can slide without a local sort');
+  const reversed = tableMotionFrame(at(100, 160, 70), at(101, -130, -70), 'net');
+  assert.ok(!reversed || !reversed.hitFollowsPaint,
+    'equal absolute net amounts need the product tie-break even with opposite signs');
   assert.deepEqual([...(readTableMotion(from, at(101, 60, 70), 'net') || new Map()).keys()], ['part:oil', 'part:steel']);
   assert.deepEqual([...(readTableMotion(from, at(101, null, 70), 'net') || new Map()).keys()], ['part:steel']);
+  assert.equal(readTableMotion(at(100, null, 150), at(101, null, 200), 'net'), false,
+    'a partner with unread net sets the changing steel maximum even when both orders agree');
   assert.equal(readTableMotion(from, at(101, null, 70, flowIdentity(), 'Some trade deals were not read'), 'net'), null);
   assert.equal(readTableMotion(from, at(101, 60, 70, flowIdentity({ replace: true })), 'net'), null);
 });
@@ -5297,24 +5458,87 @@ it('War contribution moves the recorded shares in their panes and holds the side
         representative: null, name: { text: 'War', known: true, reason: null, key: null } }],
     }],
   };
-  const side = (tags: string[], amounts: readonly number[], partial = false): WarMeasureSide => ({
-    total: '100', shareOfWar: null, partial,
-    members: tags.map((tag, i) => ({ tag, value: String(amounts[i]), shareOfSide: amounts[i]! * 100, shareOfWar: null, partial: false })),
-  });
+  const side = (tags: string[], amounts: readonly number[], partial = false): WarMeasureSide => {
+    const total = amounts.reduce((sum, amount) => sum + amount, 0);
+    return { total: String(total), shareOfWar: null, partial,
+      members: tags.map((tag, i) => ({
+        tag, value: String(amounts[i]), shareOfSide: total > 0 ? amounts[i]! * 100 : null, shareOfWar: null, partial: false,
+      })),
+    };
+  };
   const at = (hour: number, amounts: readonly number[], partial = false) => {
     const reply: WarContributionsReply = { branchId: '1', hour, available: true, missing: null, warnings: [], contributions: [{
       viewpointSide, opposingSide, participants: [], reason: null,
-      measures: [{ key: 'participation', viewpoint: side(viewpointSide, amounts, partial), opposing: side(opposingSide, [100]) }],
+      measures: [
+        { key: 'participation', viewpoint: side(viewpointSide, amounts, partial), opposing: side(opposingSide, [100]) },
+        { key: 'occupation', viewpoint: side(viewpointSide, [0, 0]), opposing: side(opposingSide, [0]) },
+      ],
     }] };
     return warContributionSidesProjection.project(createBoundedReadView({
       hour, identity: flowIdentity(), panels: new Map([['live', reply]]),
     }), { wars, saved: '1' });
   };
   const from = at(100, [75, 25]), to = at(101, [25, 75]);
+  const ranked = tableMotionFrame(from, to, 'participation');
+  assert.ok(ranked && ranked.hitFollowsPaint, 'compatible rows slide inside their own pane');
   const motion = readTableMotion(from, to, 'participation');
   assert.ok(motion);
   assert.deepEqual([...motion.get('participation')!.keys()].sort(), ['viewpoint:FRA', 'viewpoint:GER']);
   assert.equal(readTableMotion(from, at(101, [25, 75], true), 'participation'), false);
+});
+
+it('Equipment stockpile slides complete variant ranks and keeps collapsed type membership', () => {
+  const identity = datedIdentity({ GER: [{ from: 0, name: 'Germany', holderKey: 'recorded-holder' }] });
+  const known = (n: number) => ({ raw: String(n * 100_000), missing: null });
+  const variant = (id: string, amount: number | null) => ({
+    id, name: id, origin: null, stored: amount === null ? { raw: null, missing: 'Stored amount not recorded' } : known(amount),
+    produced: known(0),
+  });
+  const type = (key: string, balance: number, variants: readonly ReturnType<typeof variant>[] = [], need = 10) => ({
+    key, name: key, balance: known(balance), need: known(need), produced: known(balance + need), stored: known(10),
+    share: balance / need, variants,
+  });
+  const at = (hour: number, rows: readonly ReturnType<typeof type>[]) => {
+    const data = { hour, validUntil: hour, decimals: 5, warnings: [], rows, needMissing: null, rowsMissing: null };
+    return stockpileProjection.project(createBoundedReadView({ hour, identity, panels: new Map([['main', data]]) }),
+      { country: 'GER', layout: 'sum' });
+  };
+  const from = at(100, [type('Trucks', -8, [variant('A', 8), variant('B', 5)]), type('Tanks', -2)]);
+  const reordered = [variant('B', 9), variant('A', 8)];
+  const inside = tableMotionFrame(from, at(101, [type('Trucks', -8, reordered), type('Tanks', -2)]), 'equipment', { Trucks: true });
+  assert.ok(inside && inside.hitFollowsPaint);
+  const collapsed = tableMotionFrame(from, at(101, [type('Tanks', -8), type('Trucks', -2, reordered)]), 'equipment');
+  assert.ok(collapsed && collapsed.hitFollowsPaint);
+  const replaced = at(101, [type('Tanks', -8), type('Trucks', -2, [variant('A', 8), variant('C', 5)])]);
+  const replacement = tableMotionFrame(from, replaced, 'equipment');
+  assert.ok(!replacement || !replacement.hitFollowsPaint, 'replacing a hidden variant cuts the slide even when the count is unchanged');
+  const tied = at(101, [type('Tanks', -4), type('Trucks', -8, reordered, 20)]);
+  const tiedOrder = tableMotionFrame(from, tied, 'equipment');
+  assert.ok(!tiedOrder || !tiedOrder.hitFollowsPaint, 'the product ties on share of need, not on the balance');
+  assert.equal(tableMotionFrame(from, at(101, [type('Trucks', -8, [variant('B', 9), variant('A', null)]), type('Tanks', -2)]),
+    'equipment', { Trucks: true }), false);
+});
+
+it('Equipment stockpile keeps a stationary bar moving when a tied reorder cuts', () => {
+  const identity = datedIdentity({ GER: [{ from: 0, name: 'Germany', holderKey: 'recorded-holder' }] });
+  const known = (amount: number) => ({ raw: String(amount * 100_000), missing: null });
+  const type = (key: string, balance: number) => ({
+    key, name: key, balance: known(balance), need: known(10), produced: known(balance + 10), stored: known(10),
+    share: balance / 10, variants: [],
+  });
+  const at = (hour: number, rows: readonly ReturnType<typeof type>[]) => {
+    const data = { hour, validUntil: hour, decimals: 5, warnings: [], rows, needMissing: null, rowsMissing: null };
+    return stockpileProjection.project(createBoundedReadView({ hour, identity, panels: new Map([['main', data]]) }),
+      { country: 'GER', layout: 'sum' });
+  };
+  const from = at(100, [type('Trucks', -4), type('Tanks', -4), type('Supplies', 2)]);
+  const to = at(101, [type('Tanks', -5), type('Trucks', -4), type('Supplies', 4)]);
+  const frame = tableMotionFrame(from, to, 'equipment');
+  assert.ok(frame && !frame.hitFollowsPaint);
+  const fills = (frame as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills;
+  const bar = fills.shapes?.get('net')?.get('Supplies');
+  assert.ok(bar && bar.from[0]! < bar.to[0]!);
+  assert.equal(fills.fraction, .5);
 });
 
 const projectFlow = (value: number, hour = 100, reply = flowReply(value), identity = flowIdentity()) =>

@@ -26,7 +26,7 @@ impl SeekTarget {
         state.path.as_ref() == Some(&self.path)
             && state.revision.as_ref() == Some(&self.revision)
             && state.branch.as_ref() == Some(&self.branch)
-            && state.hour == Some(self.hour)
+            && viewer::whole_picture_drawn(true, state.hour, self.hour..=self.hour)
     }
 }
 

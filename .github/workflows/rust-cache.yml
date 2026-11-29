@@ -46,17 +46,17 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            .cargo-target
+            target
           key: rust-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
           restore-keys: |
             rust-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
             rust-${{ matrix.cache }}-
-      - run: python tools/ci.py times --target .cargo-target
+      - run: python tools/ci.py times --target target
       - id: warm
         shell: bash
         env:
           CACHE: ${{ matrix.cache }}
-        run: python tools/ci.py warm --cache "$CACHE" --target .cargo-target --github-output "$GITHUB_OUTPUT"
+        run: python tools/ci.py warm --cache "$CACHE" --target target --github-output "$GITHUB_OUTPUT"
       - if: steps.warm.outputs.save == 'true'
         uses: actions/cache/save@v6
         with:
@@ -64,5 +64,5 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            .cargo-target
+            target
           key: rust-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}

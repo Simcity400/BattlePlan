@@ -1,6 +1,6 @@
 
 function Resolve-ClockRecorder([string]$Directory) {
-    if (-not $Directory) { $Directory = Join-Path (Split-Path -Parent $PSScriptRoot) '.cargo-target\release' }
+    if (-not $Directory) { $Directory = Join-Path (Split-Path -Parent $PSScriptRoot) 'target\release' }
     $recorder = Join-Path $Directory 'recorder.exe'
     if (-not (Test-Path -LiteralPath $recorder -PathType Leaf)) {
         throw "The game clock is read by recorder.exe, and there is none at $recorder. Pass the directory of a recorder build."

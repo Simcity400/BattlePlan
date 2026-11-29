@@ -1,10 +1,11 @@
 use super::{
-    Content, Design, Domain, ProductionPurpose, ProductionSpendingParams, ProductionSpendingReply, ProductionSpendingScope, ProductionSpendingUnknown, REPAIR_DENOMINATOR,
-    RepairRead, RocketRead, ScopedSpending, SpanRead, UNRESOLVED_MARK, cached_rocket_name, designs, spans,
+    CatalogueMark, Content, Design, Domain, ProductionPurpose, ProductionSpendingParams, ProductionSpendingReply, ProductionSpendingScope, ProductionSpendingUnknown, REPAIR_DENOMINATOR,
+    RepairRead, RocketRead, ScopedSpending, SpanRead, UNRESOLVED_MARK, cached_rocket_name, prepare_point_designs, prepared_designs, spans,
     runs::{Amount as RunAmount, Piece},
 };
 use dashboard_base::{
     Source,
+    catalogue::{self, Catalogue},
     products::{
         Country, LoadContext,
         breakdown::{self, Amount, Breakdown, BreakdownPart, BreakdownState, Exact, Leaf, Node, Unrecorded},
@@ -15,10 +16,11 @@ use dashboard_query::{
     Query,
     identity::{Holder, Key, TAG_UNLINKED},
 };
+use replay_recording::columnar_frames::Recording;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io,
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 const SPENT_SCALE: i128 = 100_000;
@@ -217,6 +219,7 @@ pub(crate) struct SpendingIndex {
     pub(crate) warnings: Vec<String>,
 }
 
+#[derive(Clone)]
 enum RepairSegment {
     Gap(ProductionSpendingUnknown),
     Unsplit(i64),
@@ -241,7 +244,7 @@ impl RepairSegment {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct RepairIndex {
     total: Vec<Piece<RunAmount>>,
     segments: Vec<(i32, i32, RepairSegment)>,
@@ -538,22 +541,37 @@ impl SpendingIndex {
         through
     }
 
-    fn dockyard_lines(&self, query: &Query<'_>, hour: i32) -> io::Result<Option<ScopedSpending>> {
+    fn spending_at(&self, recording: &Recording, hour: i32, scope: ProductionSpendingScope, include_refits: bool) -> io::Result<Option<ScopedSpending>> {
         let Some(span) = self.spans.iter().find(|span| span.read.span.first <= hour && hour <= span.read.span.last) else {
             return Ok(None);
         };
-        let mut through = self.validity(span, hour, ProductionSpendingScope::DockyardPurposes);
+        let mut through = self.validity(span, hour, scope);
         if let Some(repairs) = &span.read.repairs {
             tighten_repairs(&mut through, repairs, hour);
         }
-        let mut selected = span.read.equipment_in(query, hour, through.max(hour))?;
-        tighten(&mut through, next_availability_edge(&selected.equipment, hour));
+        let purposed = matches!(scope, ProductionSpendingScope::DockyardPurposes | ProductionSpendingScope::AirPurposes | ProductionSpendingScope::LandPurposes);
         let owner = u128::from(span.read.span.id) << 72;
         let keys: Vec<u128> = span.read.rows.keys().filter_map(|&(rocket, variant, purpose)| {
-            (!rocket && !matches!(span.domain(variant, hour), Some(Domain::Land | Domain::Air)))
+            let domain = span.domain(variant, hour);
+            let relevant = match scope {
+                ProductionSpendingScope::Military => domain != Some(Domain::Naval),
+                ProductionSpendingScope::Dockyards | ProductionSpendingScope::DockyardPurposes => !matches!(domain, Some(Domain::Land | Domain::Air)),
+                ProductionSpendingScope::AirPurposes => !matches!(domain, Some(Domain::Land | Domain::Naval)),
+                ProductionSpendingScope::LandPurposes => !matches!(domain, Some(Domain::Air | Domain::Naval)),
+            };
+            (!rocket && relevant && (purposed || include_refits || purpose.map(ProductionPurpose::of) != Some(ProductionPurpose::Refit)))
                 .then_some(owner | u128::from(variant) << 8 | u128::from(purpose.unwrap_or_default()))
         }).collect();
-        selected.rows = SpanRead::lines_in(query, &span.read.span, &keys, hour, through.max(hour))?;
+        let rows = SpanRead::point_lines(recording, &span.read.span, &keys, hour, through.max(hour))?;
+        for pieces in rows.values() {
+            tighten(&mut through, next_piece_edge(pieces, hour));
+        }
+        let mut selected = span.read.equipment_in(recording, hour, through.max(hour), include_refits || purposed)?;
+        tighten(&mut through, next_availability_edge(&selected.equipment, hour));
+        selected.rows = rows;
+        if scope == ProductionSpendingScope::Military {
+            span.read.rockets_in(recording, hour, through.max(hour), &mut selected)?;
+        }
         Ok(Some(selected))
     }
 
@@ -626,13 +644,14 @@ impl SpendingIndex {
         let mut unassigned = false;
         let mut repair_gap = None;
         let mut repair_split_incomplete = false;
+        let rows = selected.map_or(&span.read.rows, |selected| &selected.rows);
 
         match scope {
             ProductionSpendingScope::Military => {
-                let rocket_pieces = span.read.rocket_total();
+                let rocket_pieces = span.read.rocket_total(selected);
                 tighten(&mut through, next_piece_edge(&rocket_pieces, hour));
                 let rocket_at = piece_at(&rocket_pieces, hour).map_or(RunAmount::Unknown(ProductionSpendingUnknown::RocketTableUnavailable), |piece| piece.2);
-                for (key, row_pieces) in &span.read.rows {
+                for (key, row_pieces) in rows {
                     let (rocket, variant, purpose) = *key;
                     if !rocket && !include_refits && purpose.map(ProductionPurpose::of) == Some(ProductionPurpose::Refit) {
                         continue;
@@ -673,7 +692,7 @@ impl SpendingIndex {
                     });
                 } else {
                     let mut by_variant: BTreeMap<u64, (i128, Option<ProductionSpendingUnknown>)> = BTreeMap::new();
-                    for key in span.read.rows.keys() {
+                    for key in rows.keys() {
                         let (rocket, variant, purpose) = *key;
                         if rocket || span.domain(variant, hour) == Some(Domain::Naval) {
                             continue;
@@ -681,7 +700,7 @@ impl SpendingIndex {
                         if !include_refits && purpose.map(ProductionPurpose::of) == Some(ProductionPurpose::Refit) {
                             continue;
                         }
-                        let pieces = span.read.amounts(key, |row| row.spent);
+                        let pieces = span.read.amounts_from(selected, key, |row| row.spent);
                         let amount = piece_at(&pieces, hour).map_or(RunAmount::Known(0), |piece| piece.2);
                         let entry = by_variant.entry(variant).or_insert((0, None));
                         match amount {
@@ -728,9 +747,9 @@ impl SpendingIndex {
                         });
                     }
                     RunAmount::Known(_) => {
-                        for key in span.read.rows.keys().filter(|key| key.0) {
+                        for key in rows.keys().filter(|key| key.0) {
                             let (_, variant, _) = *key;
-                            let pieces = span.read.amounts(key, |row| row.spent);
+                            let pieces = span.read.amounts_from(selected, key, |row| row.spent);
                             let amount = match piece_at(&pieces, hour).map_or(RunAmount::Known(0), |piece| piece.2) {
                                 RunAmount::Known(0) => continue,
                                 RunAmount::Known(value) => exact_spent(value),
@@ -751,7 +770,7 @@ impl SpendingIndex {
                 }
             }
             ProductionSpendingScope::Dockyards => {
-                for (key, row_pieces) in &span.read.rows {
+                for (key, row_pieces) in rows {
                     let (rocket, variant, purpose) = *key;
                     if rocket || (!include_refits && purpose.map(ProductionPurpose::of) == Some(ProductionPurpose::Refit)) {
                         continue;
@@ -771,7 +790,7 @@ impl SpendingIndex {
                     }));
                 }
                 let mut by_variant: BTreeMap<u64, (i128, Option<ProductionSpendingUnknown>)> = BTreeMap::new();
-                for key in span.read.rows.keys() {
+                for key in rows.keys() {
                     let (rocket, variant, purpose) = *key;
                     if rocket || matches!(span.domain(variant, hour), Some(Domain::Land | Domain::Air)) {
                         continue;
@@ -779,7 +798,7 @@ impl SpendingIndex {
                     if !include_refits && purpose.map(ProductionPurpose::of) == Some(ProductionPurpose::Refit) {
                         continue;
                     }
-                    let pieces = span.read.amounts(key, |row| row.spent);
+                    let pieces = span.read.amounts_from(selected, key, |row| row.spent);
                     let amount = piece_at(&pieces, hour).map_or(RunAmount::Known(0), |piece| piece.2);
                     let entry = by_variant.entry(variant).or_insert((0, None));
                     match amount {
@@ -816,7 +835,6 @@ impl SpendingIndex {
                 }
             }
             ProductionSpendingScope::DockyardPurposes => {
-                let rows = selected.map_or(&span.read.rows, |selected| &selected.rows);
                 for (key, row_pieces) in rows {
                     let (rocket, variant, _) = *key;
                     if rocket || matches!(span.domain(variant, hour), Some(Domain::Land | Domain::Air)) {
@@ -921,7 +939,7 @@ impl SpendingIndex {
             }
             ProductionSpendingScope::AirPurposes | ProductionSpendingScope::LandPurposes => {
                 let target = if scope == ProductionSpendingScope::AirPurposes { Domain::Air } else { Domain::Land };
-                for (key, row_pieces) in &span.read.rows {
+                for (key, row_pieces) in rows {
                     let (rocket, variant, _) = *key;
                     if rocket || (span.domain(variant, hour).is_some() && span.domain(variant, hour) != Some(target)) {
                         continue;
@@ -938,7 +956,7 @@ impl SpendingIndex {
                     }));
                 }
                 let mut unproven_purpose = false;
-                for key in span.read.rows.keys() {
+                for key in rows.keys() {
                     let (rocket, variant, purpose) = *key;
                     if rocket {
                         continue;
@@ -948,10 +966,10 @@ impl SpendingIndex {
                         continue;
                     }
                     let purpose = purpose.map_or(ProductionPurpose::Unknown, ProductionPurpose::of);
-                    let spent_pieces = span.read.amounts(key, |row| row.spent);
+                    let spent_pieces = span.read.amounts_from(selected, key, |row| row.spent);
                     let spent_at = piece_at(&spent_pieces, hour).map_or(RunAmount::Known(0), |piece| piece.2);
                     if purpose == ProductionPurpose::Unknown {
-                        let unproven_pieces = span.read.amounts(key, |row| row.unproven);
+                        let unproven_pieces = span.read.amounts_from(selected, key, |row| row.unproven);
                         if !matches!(piece_at(&unproven_pieces, hour).map_or(RunAmount::Known(0), |piece| piece.2), RunAmount::Known(0)) {
                             unproven_purpose = true;
                         }
@@ -984,14 +1002,14 @@ impl SpendingIndex {
     }
 
     pub(crate) fn at(&self, hour: i32, scope: ProductionSpendingScope, include_refits: bool) -> ProductionSpendingReply {
-        self.at_with(hour, scope, include_refits, None)
+        self.point_reply(hour, scope, include_refits, None).unwrap_or_else(|from| self.between(from, hour, scope, include_refits))
     }
 
-    fn at_with(&self, hour: i32, scope: ProductionSpendingScope, include_refits: bool, selected: Option<&ScopedSpending>) -> ProductionSpendingReply {
+    fn point_reply(&self, hour: i32, scope: ProductionSpendingScope, include_refits: bool, selected: Option<&ScopedSpending>) -> Result<ProductionSpendingReply, i32> {
         match self.build(hour, scope, include_refits, None, selected) {
-            Ok(built) if scope == ProductionSpendingScope::Military && built.rocket_from != built.from => self.between(built.from.max(built.rocket_from), hour, scope, include_refits),
-            Ok(built) => built.reply(hour),
-            Err(reply) => *reply,
+            Ok(built) if scope == ProductionSpendingScope::Military && built.rocket_from != built.from => Err(built.from.max(built.rocket_from)),
+            Ok(built) => Ok(built.reply(hour)),
+            Err(reply) => Ok(*reply),
         }
     }
 
@@ -1019,7 +1037,7 @@ impl SpendingIndex {
         let mut start = match self.build(from - 1, scope, include_refits, None, None) {
             Ok(start) if start.span == end.span && (!equipment_baseline || start.from == end.from) && (!rocket_baseline || start.rocket_from == end.rocket_from) => start,
             Ok(_) => return refused(unknown_reason(ProductionSpendingUnknown::ObservationRestarted)),
-            Err(_) if !equipment_baseline && piece_at(&self.spans[end.span].read.rocket_total(), from - 1).is_some_and(|piece| matches!(piece.2, RunAmount::Known(0))) => {
+            Err(_) if !equipment_baseline && piece_at(&self.spans[end.span].read.rocket_total(None), from - 1).is_some_and(|piece| matches!(piece.2, RunAmount::Known(0))) => {
                 Built { span: end.span, from: end.from, rocket_from: end.rocket_from, leaves: Vec::new(), reasons: Vec::new(), unassigned: false, repair_gap: None, repair_split_incomplete: false, through: end.through, warnings: Vec::new() }
             }
             Err(reply) => return refused(reply.breakdown.total.reason.as_deref().unwrap_or(unknown_reason(ProductionSpendingUnknown::NotRecorded))),
@@ -1040,16 +1058,24 @@ fn unresolved_spans(query: &Query<'_>, country: &Country) -> Vec<(i32, i32)> {
     merge_spans(spans)
 }
 
-fn build_index(source: &Source, query: &Query<'_>, country: &Country, scope: ProductionSpendingScope, archetypes_only: bool, context: &LoadContext, cancelled: &AtomicBool) -> io::Result<SpendingIndex> {
+fn build_index(source: &Source, query: &Query<'_>, params: &ProductionSpendingParams, archetypes_only: bool, context: &LoadContext, catalogue: io::Result<Arc<Catalogue>>, cancelled: &AtomicBool) -> io::Result<SpendingIndex> {
     let mut warnings = Vec::new();
-    let content = Content::read(source, context, &mut warnings);
+    let content = Content::from_catalogue(catalogue, &mut warnings);
     let mut indexed = Vec::new();
     let mut any_rocket = false;
-    let repairs = scope == ProductionSpendingScope::DockyardPurposes;
+    let country = &params.country;
+    let repairs = params.scope == ProductionSpendingScope::DockyardPurposes;
     let rockets = if repairs { RocketRead::Designs } else { RocketRead::Spending };
+    let recording = query.replay.recording();
     for span in spans(query, country) {
         dashboard_text::metadata::check_cancel(cancelled)?;
-        let read = SpanRead::read(query, span, repairs, rockets, archetypes_only)?;
+        let read = if archetypes_only {
+            let mut read = (*SpanRead::prepared(source, query, span, context)?).clone();
+            read.point_metadata(recording, repairs)?;
+            read
+        } else {
+            SpanRead::read(recording, span, repairs, rockets, false)?
+        };
         if read.rows.keys().any(|key| key.0) {
             any_rocket = true;
         }
@@ -1057,9 +1083,12 @@ fn build_index(source: &Source, query: &Query<'_>, country: &Country, scope: Pro
         for design in read.repairs.iter().flat_map(|repairs| repairs.parts.keys().flatten()) {
             variants.entry(*design).or_insert(0);
         }
-        let mut notes = BTreeSet::new();
-        let named = designs(query, &read.span, &variants, &content, &mut notes)?;
-        indexed.push(IndexedSpan::new(read, named, notes.into_iter().collect()));
+        let named = if archetypes_only {
+            prepare_point_designs(source, query, &read, variants, &content, context)?
+        } else {
+            prepared_designs(source, query, &span, variants, &content, context)?
+        };
+        indexed.push(IndexedSpan::new(read, named.designs.clone(), named.notes.iter().cloned().collect()));
     }
     let rocket_source = content.catalogue.as_ref().filter(|_| any_rocket).map(|catalogue| cached_rocket_name(source, catalogue));
     Ok(SpendingIndex {
@@ -1080,25 +1109,33 @@ pub(crate) fn load(source: &Source, params: &ProductionSpendingParams, context: 
     let query = dashboard_base::queries::query(source, branch)?;
     let repairs = params.scope == ProductionSpendingScope::DockyardPurposes;
     let held = |archetypes_only| {
-        let key = (params.branch_id.clone(), params.country.clone(), repairs, archetypes_only, query.timeline.first, query.timeline.last);
-        breakdown::held(source, context, key, || build_index(source, &query, &params.country, params.scope, archetypes_only, context, cancelled))
+        dashboard_text::metadata::check_cancel(cancelled)?;
+        let (catalogue, refusals) = catalogue::capture_isolated(|| Content::resolve_catalogue(source, context));
+        let mark = CatalogueMark::of(catalogue.as_ref().ok());
+        let key = (params.branch_id.clone(), params.country.clone(), repairs, archetypes_only, query.timeline.first, query.timeline.last, mark);
+        breakdown::held(source, context, key, || {
+            catalogue::credit(&refusals);
+            build_index(source, &query, params, archetypes_only, context, catalogue, cancelled)
+        })
     };
-    if repairs && params.from_hour.is_none()
-        && let Ok(index) = held(true)
-        && let Ok(selected) = index.dockyard_lines(&query, params.hour)
-    {
-        let reply = index.at_with(params.hour, params.scope, params.include_refits, selected.as_ref());
-        check_reply_budget(&reply)?;
-        return Ok(reply);
-    }
-    dashboard_text::metadata::check_cancel(cancelled)?;
-    let index = held(false)?;
     let reply = match params.from_hour {
-        Some(from) => index.between(from, params.hour, params.scope, params.include_refits),
-        None => index.at(params.hour, params.scope, params.include_refits),
+        Some(from) => held(false)?.between(from, params.hour, params.scope, params.include_refits),
+        None => load_point(query.replay.recording(), params, held)?,
     };
     check_reply_budget(&reply)?;
     Ok(reply)
+}
+
+pub(super) fn load_point(
+    recording: &Recording, params: &ProductionSpendingParams, index: impl Fn(bool) -> io::Result<Arc<SpendingIndex>>,
+) -> io::Result<ProductionSpendingReply> {
+    if let Ok(index) = index(true)
+        && let Ok(selected) = index.spending_at(recording, params.hour, params.scope, params.include_refits)
+        && let Ok(reply) = index.point_reply(params.hour, params.scope, params.include_refits, selected.as_ref())
+    {
+        return Ok(reply);
+    }
+    Ok(index(false)?.at(params.hour, params.scope, params.include_refits))
 }
 
 #[cfg(test)]

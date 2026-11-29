@@ -13,7 +13,7 @@ cc = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cc)
 
 OUTPUT = """\
-   Compiling replay-columnar v0.1.0 (/home/boat/src/crates/replay-columnar)
+   Compiling replay-columnar v0.1.0 (/workspace/crates/replay-columnar)
 warning: call to `std::mem::drop` with a value that does not implement `Drop`. Dropping such a type only extends its contained lifetimes
     --> crates/replay-columnar/src/writer/tests.rs:1341:9
      |

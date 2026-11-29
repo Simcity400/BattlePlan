@@ -123,6 +123,7 @@ function paneOf(readView: BoundedReadView, group: ContributionGroup, side: WarSi
     return {
       key: `${side}:${tag}`,
       name: country.name,
+      nameRecorded: country.cell.value.kind === 'known',
       group: { key: 'side', label: 'Share of the side' },
       cells: {
         country: country.cell,

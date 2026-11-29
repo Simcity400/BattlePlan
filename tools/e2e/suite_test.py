@@ -15,16 +15,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import suite
 
 
-def _write_shell_folder(folder, revision, *, record_name=suite.SHELL_RECORD, exe_bytes=b"fake-shell-exe", cargo_arguments=None, sha256=None, recorded_bytes=None, compiler=False):
+def _write_shell_folder(folder, revision, *, exe_bytes=b"fake-shell-exe", cargo_arguments=None, sha256=None, recorded_bytes=None, compiler=False):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     exe = folder / suite.APP_EXE
     exe.write_bytes(exe_bytes)
-    args = suite.shell_cargo_arguments(shell=True) if cargo_arguments is None else cargo_arguments
+    args = cargo_arguments if cargo_arguments is not None else [
+        "build", "--release", "-p", "replay-desktop", "--features", ",".join(suite.SHELL_FEATURES),
+    ]
     digest = hashlib.sha256(exe_bytes).hexdigest() if sha256 is None else sha256
     size = len(exe_bytes) if recorded_bytes is None else recorded_bytes
     record = {
-        "source": "github-actions" if record_name == suite.SHELL_RECORD else "boat",
+        "source": "github-actions",
         "revision": revision,
         "cargo_arguments": args,
         "artifacts": [{
@@ -34,7 +36,7 @@ def _write_shell_folder(folder, revision, *, record_name=suite.SHELL_RECORD, exe
             "cargo_arguments": args,
         }],
     }
-    (folder / record_name).write_text(json.dumps(record), encoding="utf-8")
+    (folder / suite.SHELL_RECORD).write_text(json.dumps(record), encoding="utf-8")
     if compiler:
         for name in suite.SHADER_COMPILER:
             (folder / name).write_bytes(f"fake-{name}".encode("utf-8"))
@@ -172,18 +174,17 @@ class HostedShellTests(unittest.TestCase):
         self.assertEqual(suite.parse_github_repo("ssh://git@github.com/Org/Repo.git"), "Org/Repo")
         self.assertIsNone(suite.parse_github_repo("https://example.invalid/Org/Repo.git"))
 
-    def test_shell_build_accepts_hosted_and_boat_records_and_rejects_mismatches(self):
+    def test_shell_build_validates_hosted_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             hosted = root / "hosted"
-            _write_shell_folder(hosted, self.SHA, record_name=suite.SHELL_RECORD)
+            _write_shell_folder(hosted, self.SHA)
             info = suite.shell_build(hosted, expected_revision=self.SHA, verify_hash=True)
             self.assertEqual(info["revision"], self.SHA)
             self.assertIn(suite.SHELL_FEATURE, ",".join(info["cargoArguments"]))
 
-            boat = root / "boat"
-            _write_shell_folder(boat, self.SHA, record_name=suite.BOAT_RECORD)
-            self.assertEqual(suite.shell_build(boat, expected_revision=self.SHA, verify_hash=True)["revision"], self.SHA)
+            with self.assertRaisesRegex(RuntimeError, "holds no shell build record"):
+                suite.shell_build(root)
 
             with self.assertRaisesRegex(RuntimeError, "not " + self.OTHER_SHA):
                 suite.shell_build(hosted, expected_revision=self.OTHER_SHA, verify_hash=True)
@@ -199,20 +200,11 @@ class HostedShellTests(unittest.TestCase):
                 suite.shell_build(bad_size, expected_revision=self.SHA, verify_hash=True)
 
             no_feature = root / "no-feature"
-            _write_shell_folder(no_feature, self.SHA, cargo_arguments=suite.shell_cargo_arguments(shell=False))
+            _write_shell_folder(no_feature, self.SHA, cargo_arguments=[
+                "build", "--release", "-p", "replay-desktop", "--features", "replay-desktop/custom-protocol",
+            ])
             with self.assertRaisesRegex(RuntimeError, "not a measuring shell"):
                 suite.shell_build(no_feature, expected_revision=self.SHA, verify_hash=True)
-
-            with self.assertRaisesRegex(RuntimeError, "holds no shell build record"):
-                suite.shell_build(boat, expected_revision=self.SHA, verify_hash=True, require_hosted=True)
-
-            both = root / "both-records"
-            _write_shell_folder(both, self.OTHER_SHA, record_name=suite.SHELL_RECORD, exe_bytes=b"old-hosted-exe")
-            _write_shell_folder(both, self.SHA, record_name=suite.BOAT_RECORD, exe_bytes=b"new-boat-exe")
-            self.assertEqual(suite.shell_build(both)["revision"], self.SHA)
-            (both / suite.APP_EXE).write_bytes(b"unknown-exe")
-            with self.assertRaisesRegex(RuntimeError, "neither matches"):
-                suite.shell_build(both)
 
     def test_shell_destination_uses_shared_shell_for_main_and_requires_out_for_branch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -338,7 +330,7 @@ class HostedShellTests(unittest.TestCase):
             (incomplete / "dxcompiler.dll").write_bytes(b"only-one")
 
             with self.assertRaisesRegex(RuntimeError, "dxil.dll"):
-                suite.shell_build(incomplete, expected_revision=self.SHA, verify_hash=True, require_hosted=True, require_compiler=True)
+                suite.shell_build(incomplete, expected_revision=self.SHA, verify_hash=True, require_compiler=True)
 
             def failing_installer(cmd, **kwargs):
                 if cmd[0] == "git" and "rev-parse" in cmd:
@@ -386,7 +378,7 @@ class HostedShellTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(len(installed), 1)
             self.assertIn(str(incomplete), stdout.getvalue())
-            self.assertEqual(suite.shell_build(incomplete, expected_revision=self.SHA, verify_hash=True, require_hosted=True, require_compiler=True)["revision"], self.SHA)
+            self.assertEqual(suite.shell_build(incomplete, expected_revision=self.SHA, verify_hash=True, require_compiler=True)["revision"], self.SHA)
             for name in suite.SHADER_COMPILER:
                 self.assertEqual((partial_cache / name).read_bytes(), f"staged-{name}".encode("utf-8"))
                 self.assertEqual((incomplete / name).read_bytes(), f"staged-{name}".encode("utf-8"))
@@ -435,7 +427,7 @@ class HostedShellTests(unittest.TestCase):
                 self.assertEqual((retry_cache / name).read_bytes(), f"staged-{name}".encode("utf-8"))
                 self.assertEqual((retry_shell / name).read_bytes(), f"staged-{name}".encode("utf-8"))
 
-    def test_fetch_shell_refuses_to_overwrite_unmarked_boat_or_mixed_folder(self):
+    def test_fetch_shell_refuses_to_overwrite_unmarked_or_mixed_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "user-stuff"
             target.mkdir()
@@ -450,16 +442,8 @@ class HostedShellTests(unittest.TestCase):
                 suite.run_fetch_shell(commit=self.SHA, out=target, env={}, runner=runner)
             self.assertEqual((target / "keep.txt").read_text(encoding="utf-8"), "keep")
 
-            boat_dir = Path(tmp) / "boat-output"
-            _write_shell_folder(boat_dir, self.SHA, record_name=suite.BOAT_RECORD)
-            (boat_dir / "recorder.exe").write_bytes(b"keep-recorder")
-            with self.assertRaisesRegex(RuntimeError, "dedicated hosted measuring shell"):
-                suite.run_fetch_shell(commit=self.SHA, out=boat_dir, env={}, runner=runner)
-            self.assertEqual((boat_dir / "recorder.exe").read_bytes(), b"keep-recorder")
-
             mixed_dir = Path(tmp) / "mixed-shell"
-            _write_shell_folder(mixed_dir, self.OTHER_SHA, record_name=suite.SHELL_RECORD)
-            _write_shell_folder(mixed_dir, self.OTHER_SHA, record_name=suite.BOAT_RECORD)
+            _write_shell_folder(mixed_dir, self.OTHER_SHA)
             (mixed_dir / "recorder.exe").write_bytes(b"keep-mixed-recorder")
             with self.assertRaisesRegex(RuntimeError, "dedicated hosted measuring shell"):
                 suite.run_fetch_shell(commit=self.SHA, out=mixed_dir, env={}, runner=runner)
@@ -509,40 +493,6 @@ class HostedShellTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual(len(dispatched), 1)
 
-    def test_fetch_shell_missing_hint_never_suggests_boat_into_shared_shell_or_mismatched_head(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            gate = Path(tmp) / "gate"
-
-            def make_runner(head_sha):
-                def runner(cmd, **kwargs):
-                    if cmd[0] == "git" and "rev-parse" in cmd:
-                        if "HEAD^{commit}" in cmd:
-                            return self._result(0, stdout=head_sha + "\n")
-                        return self._result(0, stdout=self.SHA + "\n")
-                    if cmd[0] == "git" and "merge-base" in cmd:
-                        return self._result(0)
-                    if cmd[0] == "git" and "remote" in cmd:
-                        return self._result(0, stdout="https://github.com/Owner/Repo.git\n")
-                    if cmd[:2] == ["gh", "api"] and "actions/artifacts?" in cmd[2]:
-                        return self._result(0, stdout=json.dumps({"artifacts": []}))
-                    if cmd[:2] == ["gh", "api"] and f"workflows/{suite.SHELL_WORKFLOW}/runs" in cmd[2]:
-                        return self._result(0, stdout=json.dumps({"workflow_runs": []}))
-                    raise AssertionError(f"unexpected command: {cmd}")
-                return runner
-
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr):
-                code = suite.run_fetch_shell(commit="origin/main", gate_dir=gate, env={}, runner=make_runner(self.OTHER_SHA))
-            self.assertEqual(code, 1)
-            self.assertNotIn("build --shell", stderr.getvalue())
-
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr):
-                code = suite.run_fetch_shell(commit="origin/main", gate_dir=gate, env={}, runner=make_runner(self.SHA))
-            self.assertEqual(code, 1)
-            self.assertIn("build --shell --out <separate-dir>", stderr.getvalue())
-            self.assertNotIn("shared-shell", stderr.getvalue())
-
     def test_fetch_shell_dispatches_pushed_commit_and_refuses_unpushed_commit(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "out"
@@ -580,62 +530,13 @@ class HostedShellTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "push your branch before dispatching"):
                 suite.run_fetch_shell(commit=self.SHA, out=target, dispatch=True, env={}, runner=unpushed_runner)
 
-    def test_build_shell_prints_hosted_note_and_shares_cargo_arguments(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            shell_out = root / "shell-out"
-            app_out = root / "app-out"
-            captures = root / "captures"
-            env = {"BATTLEPLAN_CAPTURES": str(captures)}
-            args = suite.parse(["build", "--shell", "--out", str(shell_out)])
-            self.assertTrue(args.shell)
-
-            seen = []
-            installed = []
-
-            def boat_without_dlls(cmd, **kwargs):
-                if cmd[0] == "powershell" and any("install-shader-compiler.ps1" in part for part in cmd):
-                    installed.append(cmd)
-                    return self._install_compiler(cmd)
-                seen.append(cmd)
-                shell_out.mkdir(parents=True, exist_ok=True)
-                return self._result(0)
-
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr):
-                code = suite.run_build_boat(shell_out, shell=True, env=env, runner=boat_without_dlls)
-            self.assertEqual(code, 0)
-            self.assertEqual(seen[0][-5:], suite.shell_cargo_arguments(shell=True)[1:])
-            self.assertIn("suite.py shell", stderr.getvalue())
-            self.assertEqual(len(installed), 1)
-            for name in suite.SHADER_COMPILER:
-                self.assertEqual((shell_out / name).read_bytes(), f"staged-{name}".encode("utf-8"))
-
-            shell_with_dlls = root / "shell-with-dlls"
-
-            def boat_with_dlls(cmd, **kwargs):
-                if cmd[0] == "powershell":
-                    raise AssertionError("installer must not run when Boat already placed the shader compiler")
-                _write_shell_folder(shell_with_dlls, self.SHA, record_name=suite.BOAT_RECORD, compiler=True)
-                return self._result(0)
-
-            with contextlib.redirect_stderr(io.StringIO()):
-                code = suite.run_build_boat(shell_with_dlls, shell=True, runner=boat_with_dlls, env=env)
-            self.assertEqual(code, 0)
-
-            stderr_app = io.StringIO()
-            with contextlib.redirect_stderr(stderr_app):
-                code = suite.run_build_boat(app_out, shell=False, runner=lambda cmd, cwd=None: self._result(0))
-            self.assertEqual(code, 0)
-            self.assertEqual(stderr_app.getvalue(), "")
-
     def test_build_hosted_shell_requires_github_actions_and_stages_record_and_prunes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source_root = root / "source-checkout"
             source_root.mkdir()
             out_dir = root / "dist"
-            target_dir = root / "target"
+            target_dir = source_root / "target"
             (target_dir / "ci" / ".fingerprint").mkdir(parents=True)
             (target_dir / "release" / "deps").mkdir(parents=True)
             (target_dir / "release" / ".fingerprint").mkdir(parents=True)
@@ -644,7 +545,7 @@ class HostedShellTests(unittest.TestCase):
             (target_dir / "release" / "deps" / f"libold-{unused}.rlib").write_bytes(b"old")
 
             with self.assertRaisesRegex(RuntimeError, "GITHUB_ACTIONS=true"):
-                suite.run_build_hosted_shell(out_dir, target=target_dir, source_root=source_root, env={})
+                suite.run_build_hosted_shell(out_dir, source_root=source_root, env={})
 
             seen_cargo = []
             seen_cwd = []
@@ -656,6 +557,7 @@ class HostedShellTests(unittest.TestCase):
                 if cmd[0] == "cargo":
                     seen_cargo.append(cmd)
                     seen_cwd.append(Path(kwargs["cwd"]).resolve())
+                    self.assertEqual(Path(kwargs["env"]["CARGO_TARGET_DIR"]).resolve(), target_dir.resolve())
                     self.assertTrue((source_root / "ui" / "dist" / "index.html").is_file())
                     exe = target_dir / "release" / suite.APP_EXE
                     exe.write_bytes(b"compiled-shell-binary")
@@ -668,16 +570,18 @@ class HostedShellTests(unittest.TestCase):
 
             code = suite.run_build_hosted_shell(
                 out_dir,
-                target=target_dir,
                 source_root=source_root,
                 env={"GITHUB_ACTIONS": "true", "GITHUB_RUN_ID": "4242"},
                 runner=runner,
             )
             self.assertEqual(code, 0)
-            self.assertEqual(seen_cargo[0], ["cargo", *suite.shell_cargo_arguments(shell=True), "--message-format=json-render-diagnostics"])
+            self.assertEqual(seen_cargo, [[
+                "cargo", "build", "--release", "-p", "replay-desktop", "--features",
+                ",".join(suite.SHELL_FEATURES), "--message-format=json-render-diagnostics",
+            ]])
             self.assertEqual(seen_cwd[0], source_root.resolve())
             self.assertFalse((source_root / "ui" / "dist").exists())
-            info = suite.shell_build(out_dir, expected_revision=self.SHA, verify_hash=True, require_hosted=True)
+            info = suite.shell_build(out_dir, expected_revision=self.SHA, verify_hash=True)
             self.assertEqual(info["revision"], self.SHA)
             self.assertFalse((target_dir / "ci").exists())
             self.assertFalse((target_dir / "release" / suite.APP_EXE).exists())

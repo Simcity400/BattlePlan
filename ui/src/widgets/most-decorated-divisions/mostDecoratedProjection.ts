@@ -161,6 +161,7 @@ export const mostDecoratedProjection: TableProjection<DecoratedOptions> = regist
     },
     rowKey: item => item.row.division,
     rowName: item => item.row.name ?? 'Division name unavailable',
+    rowNameRecorded: item => !!item.row.name,
     tooltipExtra: (item, reply) => (item.row.facts.awards.length ? awards(item.row, reply) : undefined),
   }),
 );

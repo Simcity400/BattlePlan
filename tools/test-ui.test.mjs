@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { browserTests, checkBrowserManifest, checkNodeImports, discoverTests, repositoryRoot, plannedGroups, runGroups, testArguments, testGroups } from './test-ui.mjs';
+import weights from './ci-weights.json' with { type: 'json' };
 
 const driverTimeoutMs = 30_000;
 let checkedFiles;
@@ -51,6 +52,29 @@ test('test:ui runs only the named files, in their own groups, and refuses names 
   assert.throws(() => testArguments(['--files', pure]), /Unknown option: --files/);
   assert.throws(() => testArguments(['--group', 'all']), /--group takes node or browser, not all/);
   assert.equal(plan([]).flat().length, files.length, 'no names runs every test');
+});
+
+test('browser shards schedule every browser file exactly once with a stable serial plan', async () => {
+  const files = await checkedTestFiles();
+  const plan = files => Array.from({ length: 4 }, (_, index) => {
+    const options = testArguments(['--group', 'browser', '--shard', `${index + 1}/4`]);
+    const [group] = plannedGroups(files, options);
+    assert.equal(group.concurrency, 1);
+    return group.files;
+  });
+  const shards = plan(files);
+  assert.deepEqual(plan(files.slice().reverse()), shards);
+  assert.deepEqual(shards.flat().sort(), browserTests.slice().sort());
+  const recorded = Object.values(weights.browser ?? {}).sort((a, b) => a - b);
+  const cost = file => weights.browser?.[file] ?? recorded[Math.floor(recorded.length / 2)] ?? 1;
+  const seconds = files => files.reduce((sum, file) => sum + cost(file), 0);
+  const costs = shards.map(seconds);
+  assert.ok(Math.max(...costs) <= seconds(browserTests) / 4 + Math.max(...browserTests.map(cost)));
+  for (const invalid of ['0/4', '5/4', '1/0', '1/4/extra', '1/9007199254740992']) {
+    assert.throws(() => testArguments(['--group', 'browser', '--shard', invalid]), /--shard/);
+  }
+  assert.throws(() => testArguments(['--group', 'node', '--shard', '1/4']), /--shard/);
+  assert.throws(() => testArguments(['--group', 'browser', '--shard', '1/4', browserTests[0]]), /--shard/);
 });
 
 test('test:ui:tab-full selects only the native Tab fixture with serial browser ownership', async () => {

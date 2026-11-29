@@ -28,6 +28,7 @@ import { productionLinesProjection } from '../widgets/production-lines/productio
 import { scoreboardProjection } from '../widgets/scoreboard/scoreboardProjection.ts';
 import { tableLane, type FamilyTableBinding } from './table/laneView.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
+import { MEDIA_ROW_HEIGHT } from './table/settings.ts';
 import { scoreEnd, scoreStart, scoreboardMotionOptions, scoreboardMotionPanel, scoreboardMotionSettings } from './table/scoreMotion.fixture.ts';
 import { shapeMotionProjection, shapeMotionSettings, TABLE_SHAPES, type TableShapeCase } from './table/shapeMotion.fixture.ts';
 import { knownValue } from './value.ts';
@@ -662,8 +663,16 @@ async function checkTablePixels(behind = false, shapes = false) {
       played.step(0);
       const firstPixels = played.pixels();
       const exactFirst = changedBytes(firstPixels, coldFirst.pixels());
+      const x = Math.round((dedicated ? 12 : 15) * dpr);
+      const y = Math.round((dedicated ? 1 : 5) * dpr);
+      const stripWidth = Math.floor((table.width - 24) * dpr);
+      const stripHeight = Math.floor((MEDIA_ROW_HEIGHT.normal / 2 - table.scrollTop - 1) * dpr);
+      const rowStrip = () => played.pixels(x, y, stripWidth, stripHeight);
+      const background = played.pixels(x, Math.round(160 * dpr), stripWidth, stripHeight);
+      const topBefore = changedBytes(rowStrip(), background);
       played.step(500);
       const moving = changedBytes(played.pixels(), firstPixels);
+      const topBetween = changedBytes(rowStrip(), background);
       const interpolated = played.served.at(-1)?.changed === 1;
       played.clock(false, 100.5);
       await played.request(100, 0, true);
@@ -677,7 +686,7 @@ async function checkTablePixels(behind = false, shapes = false) {
       await played.request(100, 0, true);
       played.step(0);
       const sought = changedBytes(played.pixels(), coldFirst.pixels());
-      results.push({ dpr, dedicated, shape, moving, paused, exactFirst, exactLast, sought, interpolated });
+      results.push({ dpr, dedicated, shape, moving, paused, exactFirst, exactLast, sought, interpolated, topBefore, topBetween });
     }
   }
   return results;

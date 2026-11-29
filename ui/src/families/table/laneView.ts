@@ -8,7 +8,8 @@ import type { Surface } from '../../draw/lane.ts';
 import type { FamilyTheme } from '../contract.ts';
 import type { LaneBinding, LaneFamily, LaneFrame, LaneStep } from '../laneRuntime.ts';
 import { sameFieldValue } from '../laneRuntime.ts';
-import { valueNumber } from '../value.ts';
+import { playbackRowWindow, type PaintedPlaybackRow } from '../playbackRows.ts';
+import { compareValues, valueNumber, type Value } from '../value.ts';
 import { formatScalar, formatValueState, valueStateProps } from '../valueFormat.ts';
 import { behindEndpoint, cellShapePair, drawsBehindBar, drawsPlainTrack, trackEndpoint, treeLevelsOf, type TablePlaybackFills } from './cellPainters.ts';
 import { buildColumnLayouts, computeRowLayout, END_NOTE_HEIGHT, extentTop, layoutFamilyTable, measureFixedColumnWidths, rowExtents, tableRowWindow, treeColumnOf, type FamilyColumnLayout, type FamilyTableLayout, type RowExtents, type RowLayoutGeometry } from './layout.ts';
@@ -24,6 +25,7 @@ import {
   resolveCellPaintModel,
   resolveTableRows,
   resolveTableRowsIncremental,
+  sortValueOf,
   tableRank,
   updateColumnMaximaIncremental,
   type FlatTableRow,
@@ -120,6 +122,7 @@ interface TableLayout {
 
 type TableFrame = LaneFrame<FamilyTableBinding, TableModel, TableLayout> & {
   readonly playbackFills?: TablePlaybackFills;
+  readonly playbackRows?: readonly (readonly PaintedPlaybackRow[])[];
 };
 
 interface PaintedTable {
@@ -265,7 +268,7 @@ function flagAppearance(flag: TableCellFlag) {
 }
 
 const READOUT_KINDS: ReadonlySet<string | undefined> = new Set([
-  undefined, 'standard', 'item', 'country', 'numeric', 'outOf', 'track', 'date', 'stockpileNet', 'stockpileSum', 'stockpileBalance',
+  undefined, 'standard', 'item', 'country', 'numeric', 'outOf', 'track', 'date', 'skill', 'stockpileNet', 'stockpileSum', 'stockpileBalance',
 ]);
 const CELL_FIELDS_OUTSIDE_LABELS: ReadonlySet<string> = new Set<keyof TableCell>([
   'value', 'secondaryValue', 'bar', 'maximum', 'barScaleUnproven', 'sortValue', 'tooltipRows', 'tooltipLabel',
@@ -1055,11 +1058,145 @@ function sameFillStructure(from: FillStructure | null, to: FillStructure | null)
 }
 
 type EndpointFills = Omit<TablePlaybackFills, 'fraction'>;
-const endpointFills = new WeakMap<TableLayout, { next: TableLayout; fills: EndpointFills | null }>();
+interface TablePlaybackPair {
+  readonly fills: EndpointFills;
+  readonly addRow: (index: number) => void;
+  readonly rowWindows?: readonly NonNullable<ReturnType<typeof playbackRowWindow>>[];
+}
+
+const playbackPairs = new WeakMap<TableLayout, { next: TableLayout; pair: TablePlaybackPair | null }>();
+
+function isProvenOrderValue(value: Value | undefined): boolean {
+  return value?.kind === 'known' || value?.kind === 'zero' || value?.kind === 'notApplicable';
+}
+
+function childStructure(row: TableRow): unknown {
+  return row.children ? Object.fromEntries(row.children.map(child => [child.key, childStructure(child)])) : null;
+}
+
+function orderBetween(layout: TableLayout, end: TableLayout): readonly number[] | null {
+  const { shape } = layout;
+  const target = end.shape;
+  const indices: number[] = [];
+  const sections: number[] = [];
+  const barriers = (item: FlatTableRow) => item.kind === 'group-header'
+    || item.kind === 'data' && (item.isTotal || item.isOpen && item.childCount > 0);
+  let section = 0;
+  for (const [i, before] of shape.flatRows.entries()) {
+    const after = target.flatRows[i]!;
+    if (barriers(before) || barriers(after)) {
+      if (before.key !== after.key) return null;
+      section++;
+    }
+    sections.push(section);
+  }
+  for (const [index, before] of shape.flatRows.entries()) {
+    if (before.kind === 'group-header') {
+      indices.push(index);
+      continue;
+    }
+    const to = target.rowIndex.get(before.key);
+    const after = to === undefined ? undefined : target.flatRows[to];
+    if (before.kind !== 'data' || to === undefined || after?.kind !== 'data'
+      || layout.heights(index) !== end.heights(to)
+      || !sameFieldValue(childStructure(before.row), childStructure(after.row))) return null;
+    indices.push(to);
+    if (sections[index] !== sections[to]) return null;
+  }
+  return indices;
+}
+
+const orderReadings = new WeakMap<TableShape, { target: TableShape; unproven: ReadonlySet<string> }>();
+
+function unprovenOrderRows(shape: TableShape, target: TableShape, columns: readonly FamilyColumnLayout[], sort: string | undefined) {
+  const cached = orderReadings.get(shape);
+  if (cached?.target === target) return cached.unproven;
+  const proven = (row: TableRow) => {
+    if (sort !== undefined && (row.cells[sort]?.barScaleUnproven || !isProvenOrderValue(sortValueOf(row, sort)))) return false;
+    return columns.every(column => {
+      const reading = row.cells[column.key];
+      return reading !== undefined && !reading.barScaleUnproven && isProvenOrderValue(reading.value)
+        && (column.cellKind !== 'winRate' || isProvenOrderValue(reading.secondaryValue))
+        && (reading.pair?.every(isProvenOrderValue) ?? true)
+        && (reading.bar ? isProvenOrderValue(reading.bar.fraction) : true);
+    });
+  };
+  const unproven = new Set<string>();
+  for (const before of shape.flatRows) {
+    if (before.kind !== 'data' || before.isTotal) continue;
+    const index = target.rowIndex.get(before.key);
+    const after = index === undefined ? undefined : target.flatRows[index];
+    if (after?.kind !== 'data' || !proven(before.row) || !proven(after.row)) unproven.add(before.key);
+  }
+  orderReadings.set(shape, { target, unproven });
+  return unproven;
+}
+
+function hasUnprovenTieReversal(shape: TableShape, target: TableShape, sort: string, proof: TableFillPlayback): boolean {
+  const productTieBreak = keepsProductOrder(shape.model) || shape.model.productTieBreak || shape.model.slots !== undefined;
+  const rows = shape.flatRows.flatMap(item => item.kind === 'data' && !item.isTotal ? [{
+    value: sortValueOf(item.row, sort),
+    targetIndex: target.rowIndex.get(item.key)!,
+    proven: productTieBreak ? proof.tieBreakRows?.has(item.key) : item.row.nameRecorded === true,
+  }] : []);
+  if (rows.every(row => row.proven)) return false;
+  rows.sort((a, b) => compareValues(a.value, b.value, 'ascending'));
+  let value: Value | undefined;
+  let furthest = -1;
+  let furthestUnproven = -1;
+  for (const row of rows) {
+    if (value === undefined || compareValues(row.value, value, 'ascending') !== 0) {
+      value = row.value;
+      furthest = furthestUnproven = -1;
+    }
+    if ((row.proven ? furthestUnproven : furthest) > row.targetIndex) return true;
+    furthest = Math.max(furthest, row.targetIndex);
+    if (!row.proven) furthestUnproven = Math.max(furthestUnproven, row.targetIndex);
+  }
+  return false;
+}
+
+function tablePlaybackWindows(layout: TableLayout, end: TableLayout, indices: readonly number[]) {
+  const { shape, localScrollTop, height } = layout;
+  const windowTop = extentTop(shape.extents, shape.rowHeight, shape.windowOffset);
+  const nextTop = extentTop(end.shape.extents, end.shape.rowHeight, end.shape.windowOffset);
+  if (windowTop !== nextTop || localScrollTop !== end.localScrollTop || height !== end.height) return null;
+  const ranges = shape.panes
+    ? shape.panes.map((pane, index) => ({
+      start: shape.paneStarts[index]! + 1, count: pane.rows.length, still: layout.visibleRows[2 * index + 1]!.count,
+    }))
+    : [{ start: 0, count: shape.flatRows.length, still: layout.visibleRows[0]!.count }];
+  const windows = [];
+  for (const { start, count, still } of ranges) {
+    const window = playbackRowWindow(count, index => {
+      const from = start + index;
+      return { from: layout.tops(from) - windowTop, to: end.tops(indices[from]!) - nextTop, height: layout.heights(from) };
+    }, localScrollTop, height, still);
+    if (!window) return null;
+    windows.push(window);
+  }
+  return windows;
+}
+
+function slideTableRows(layout: TableLayout, end: TableLayout, sort: string, proof: TableFillPlayback, after: TableFillPlayback) {
+  const { shape } = layout;
+  const target = end.shape;
+  if (!sameFillStructure(barRowStructure(shape), barRowStructure(target))
+    || shape.model.populationPartial !== undefined || target.model.populationPartial !== undefined
+    || keepsProductOrder(shape.model) !== keepsProductOrder(target.model)
+    || !!shape.model.productTieBreak !== !!target.model.productTieBreak || !!shape.model.slots !== !!target.model.slots
+    || shape.rowHeightMode !== target.rowHeightMode || shape.model.rhythm !== target.model.rhythm
+    || shape.model.dateGrouped !== target.model.dateGrouped || shape.model.dayDividersOnly !== target.model.dayDividersOnly
+    || shape.model.endNote !== target.model.endNote || proof.orderColumn !== after.orderColumn) return undefined;
+  const indices = orderBetween(layout, end);
+  if (!indices || hasUnprovenTieReversal(shape, target, sort, proof)
+    || hasUnprovenTieReversal(target, shape, sort, after)) return undefined;
+  return tablePlaybackWindows(layout, end, indices) ?? undefined;
+}
 
 function fillsBetween(
   layout: TableLayout, end: TableLayout, proof: TableFillPlayback, after: TableFillPlayback, stable: boolean,
-): EndpointFills | null {
+): TablePlaybackPair | null {
   const shape = layout.shape;
   const target = end.shape;
   if (!!shape.panes !== !!target.panes || shape.windowOffset !== target.windowOffset || shape.totalCount !== target.totalCount
@@ -1086,32 +1223,51 @@ function fillsBetween(
   const behindRows = behind && matchingRows;
   const shapeRows = shapes.length > 0 && matchingRows;
   if (!shapeRows && !behindRows && !tracks.length) return null;
-  const fills = new Map<string, ReadonlyMap<string, readonly [number, number]>>();
-  const shapeFills = new Map<string, ReadonlyMap<string, NonNullable<ReturnType<typeof cellShapePair>>>>();
   const columns = layout.visibleColumns ?? shape.columns.columns;
   const treeColumn = shape.hasTree ? shape.columns.columns[treeColumnOf(shape.columns.columns)] : undefined;
   const dpr = shape.dpr > 0 ? shape.dpr : 1;
-  for (const column of columns) {
-    if (column.notRecordedReason || column.width === 0 || column === treeColumn) continue;
+  const changedOrder = shape.orderKeys.some((key, index) => key !== target.orderKeys[index]);
+  const productOrder = keepsProductOrder(shape.model);
+  const sort = productOrder ? proof.orderColumn : shape.settings.sort.column;
+  const columnPlans = shape.columns.columns.flatMap(column => {
+    if (column.notRecordedReason || column.width === 0 || column === treeColumn) return [];
     const behind = behindRows && proof.behindColumns?.includes(column.key) && after.behindColumns?.includes(column.key)
       && isPlaybackBehindColumn(column, shape.settings);
-    const shaped = shapeRows && shapes.includes(column.key);
+    const shaped = shapeRows && shapes.includes(column.key)
+      && (column.cellKind !== 'share' || shape.settings.sort.column === column.key);
     const shared = column.cellKind === 'twoWay' || column.cellKind === 'shaded';
-    const provenScale = (behind || (shaped && shared && whole)) && provesBarMaximum(shape, column) && provesBarMaximum(target, column);
-    const moveBehind = behind && provenScale;
-    const moveShape = shaped && (!shared || provenScale);
     const track = tracks.includes(column.key) && drawsPlainTrack(column)
       && (column.cellKind === undefined || column.cellKind === 'numeric' || column.cellKind === 'track');
-    if (!moveBehind && !track && !moveShape) continue;
+    return behind || shaped || track ? [{ column, shared, behind, shaped, track }] : [];
+  });
+  const changingScale = whole && columnPlans.some(({ column, shared, behind, shaped }) =>
+    (behind || shaped && shared) && shape.maxima.get(column.key) !== target.maxima.get(column.key));
+  const unproven = changedOrder || changingScale
+    ? unprovenOrderRows(shape, target, columnPlans.map(plan => plan.column), sort) : undefined;
+  const rowWindows = changedOrder && sort !== undefined && !unproven?.size
+    ? slideTableRows(layout, end, sort, proof, after) : undefined;
+  const fills = new Map<string, ReadonlyMap<string, readonly [number, number]>>();
+  const shapeFills = new Map<string, ReadonlyMap<string, NonNullable<ReturnType<typeof cellShapePair>>>>();
+  const movers = columnPlans.flatMap(({ column, shared, behind, shaped, track }) => {
+    if (!columns.includes(column)) return [];
+    const provenScale = (behind || (shaped && shared && whole)) && provesBarMaximum(shape, column) && provesBarMaximum(target, column);
+    const maxFrom = shape.maxima.get(column.key);
+    const maxTo = target.maxima.get(column.key);
+    const setsMaximum = (endpoint: TableShape, key: string, max: number | undefined) => {
+      const index = endpoint.rowIndex.get(key);
+      const row = index === undefined ? undefined : endpoint.flatRows[index];
+      const cell = row?.kind === 'data' ? row.row.cells[column.key] : undefined;
+      return cell && cell.bar === undefined && cell.maximum === undefined && cellBarFraction(cell, cell.value, max, shared) === 1;
+    };
+    const holdScale = maxFrom !== maxTo && unproven && [...unproven].some(key =>
+      setsMaximum(shape, key, maxFrom) || setsMaximum(target, key, maxTo));
+    const moveBehind = behind && provenScale && !holdScale;
+    const moveShape = shaped && (!shared || provenScale && !holdScale);
+    if (!moveBehind && !track && !moveShape) return [];
     const widths = new Map<string, readonly [number, number]>();
     const geometry = new Map<string, NonNullable<ReturnType<typeof cellShapePair>>>();
-    for (const { first, count } of layout.visibleRows) for (let index = first; index < first + count; index++) {
-      const oldRow = shape.flatRows[index]!;
-      const nextIndex = target.rowIndex.get(oldRow.key);
-      const newRow = nextIndex === undefined ? undefined : target.flatRows[nextIndex];
-      if (oldRow.kind !== 'data' || newRow?.kind !== 'data' || oldRow.name !== newRow.name || oldRow.level !== newRow.level
-        || oldRow.row.detailColumn || newRow.row.detailColumn || oldRow.row.muted !== newRow.row.muted) continue;
-      if (moveShape && layout.heights(index) === end.heights(nextIndex!)) {
+    return [(oldRow: Extract<FlatTableRow, { kind: 'data' }>, newRow: typeof oldRow, index: number, nextIndex: number) => {
+      if (moveShape && layout.heights(index) === end.heights(nextIndex)) {
         const a = oldRow.row.cells[column.key], b = newRow.row.cells[column.key];
         if (a && b) {
           const from = resolveCellPaintModel(a, column, shape.maxima);
@@ -1120,25 +1276,45 @@ function fillsBetween(
           const quantize = (value: number | null) => value === null ? null : barPixels(value, span) / span;
           const pair = cellShapePair(column, a, from, quantize(from.bar.fraction), b, to, quantize(to.bar.fraction),
             shape.settings.sort.column, oldRow.isTotal === true, shape.theme, shape.measureText);
-          if (pair) geometry.set(oldRow.key, pair);
+          if (pair) {
+            geometry.set(oldRow.key, pair);
+            shapeFills.set(column.key, geometry);
+          }
         }
       }
       if (moveBehind) {
-        const pair = behindWidths(layout, end, column, oldRow.row, newRow.row, dpr, index, nextIndex!);
-        if (pair) widths.set(oldRow.key, pair);
-        continue;
+        const pair = behindWidths(layout, end, column, oldRow.row, newRow.row, dpr, index, nextIndex);
+        if (pair) {
+          widths.set(oldRow.key, pair);
+          fills.set(column.key, widths);
+        }
+        return;
       }
-      if (!track) continue;
+      if (!track) return;
       const from = endpointTrack(shape, column, oldRow.row, dpr);
       const to = endpointTrack(target, column, newRow.row, dpr);
       if (!from || !to || from.trackW !== to.trackW || from.offset !== to.offset
-        || from.alert !== to.alert || from.scale !== to.scale || from.fill === to.fill) continue;
+        || from.alert !== to.alert || from.scale !== to.scale || from.fill === to.fill) return;
       widths.set(oldRow.key, [from.fill, to.fill]);
-    }
-    if (widths.size) fills.set(column.key, widths);
-    if (geometry.size) shapeFills.set(column.key, geometry);
+      fills.set(column.key, widths);
+    }];
+  });
+  const seen = new Set<number>();
+  const addRow = (index: number) => {
+    if (seen.has(index)) return;
+    seen.add(index);
+    const oldRow = shape.flatRows[index]!;
+    const nextIndex = target.rowIndex.get(oldRow.key);
+    const newRow = nextIndex === undefined ? undefined : target.flatRows[nextIndex];
+    if (oldRow.kind !== 'data' || nextIndex === undefined || newRow?.kind !== 'data' || oldRow.name !== newRow.name
+      || oldRow.level !== newRow.level || oldRow.row.detailColumn || newRow.row.detailColumn
+      || oldRow.row.muted !== newRow.row.muted) return;
+    for (const move of movers) move(oldRow, newRow, index, nextIndex);
+  };
+  if (!rowWindows) for (const { first, count } of layout.visibleRows) {
+    for (let index = first; index < first + count; index++) addRow(index);
   }
-  return { columns: fills, ...(shapeFills.size ? { shapes: shapeFills } : {}) };
+  return { fills: { columns: fills, ...(shapes.length ? { shapes: shapeFills } : {}) }, addRow, rowWindows };
 }
 
 function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, nextLayout: () => TableLayout): TableFrame | false | null {
@@ -1152,18 +1328,27 @@ function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, n
   const haveWidths = stable && (proof.columns.length && after.columns.length || proof.behindColumns?.length && after.behindColumns?.length);
   if (!haveShapes && !haveWidths) return null;
   const end = nextLayout();
-  let held = endpointFills.get(layout);
+  let held = playbackPairs.get(layout);
   if (held?.next !== end) {
-    held = { next: end, fills: fillsBetween(layout, end, proof, after, stable) };
-    endpointFills.set(layout, held);
+    held = { next: end, pair: fillsBetween(layout, end, proof, after, stable) };
+    playbackPairs.set(layout, held);
   }
-  if (!held.fills) return null;
-  return held.fills.columns.size || held.fills.shapes?.size ? { ...frame, playbackFills: { fraction, ...held.fills } } : false;
+  if (!held.pair) return null;
+  const { fills, addRow, rowWindows } = held.pair;
+  const playbackRows = rowWindows?.map((window, pane) => {
+    const rows = window(fraction);
+    const start = layout.shape.panes ? layout.shape.paneStarts[pane]! + 1 : 0;
+    for (const row of rows) addRow(start + row.index);
+    return rows;
+  });
+  return playbackRows || fills.columns.size || fills.shapes?.size
+    ? { ...frame, playbackFills: { fraction, ...fills }, playbackRows, hitFollowsPaint: playbackRows ? true : undefined } : false;
 }
 
 export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> = {
   family: 'table',
   playback: {
+    retainsGeometryOnBitmapLoad: true,
     enabled: binding => !binding.reducedMotion && !binding.motion,
     supports: (_model, form) => form === true,
     unavailable: model => model.refused !== undefined || model.emptyKind === 'unavailable',
@@ -1257,6 +1442,7 @@ export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> 
           glide: NO_GLIDE,
           hasGroupHeaders: true,
           rowGeom: pane.geom,
+          playbackRows: frame.playbackRows?.[p],
           precomputedTreeLevels: typeof shape.treeLevels === 'number' ? shape.treeLevels : shape.treeLevels[p],
         }, picture);
         ctx.restore();
@@ -1283,6 +1469,7 @@ export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> 
         dayDividersOnly: model.dayDividersOnly,
         ...(model.endNote && shape.windowOffset + shape.flatRows.length >= shape.totalCount ? { endNote: model.endNote } : {}),
         rowGeom: shape.rowGeom,
+        playbackRows: frame.playbackRows?.[0],
         precomputedTreeLevels: typeof shape.treeLevels === 'number' ? shape.treeLevels : undefined,
         clockSummary: model.clockSummary,
       }, picture).drew;
@@ -1300,15 +1487,19 @@ export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> 
     }
     return { drew, next: Number.isFinite(until) ? until : false };
   },
-  hit(frame, point) {
+  hit(frame: TableFrame, point) {
     const { model, layout, binding } = frame;
     const shape = layout.shape;
     if (model.clockSummary) return null;
     if (shape.panes && shape.paneGeom) {
-      return hitPanes(shape.columns, shape.panes, shape.paneGeom, { x: point[0], y: point[1] }, shape.rowHeight, paneScroll(shape.columns, shape.paneGeom, binding.scrollLeft), binding.scrollTop);
+      return hitPanes(shape.columns, shape.panes, shape.paneGeom, { x: point[0], y: point[1] }, shape.rowHeight,
+        paneScroll(shape.columns, shape.paneGeom, binding.scrollLeft), binding.scrollTop, frame.playbackRows,
+        typeof shape.treeLevels === 'number' ? undefined : shape.treeLevels);
     }
     const { duration, glide } = paintedGlides.get(frame) ?? liveGlide(frame);
-    const at = hitFamilyTable(shape.columns, shape.flatRows, { x: point[0], y: point[1] }, shape.rowHeight, binding.scrollLeft, layout.localScrollTop, shape.rankShown, shape.rankWidth, glide, frame.now, duration, shape.rowGeom);
+    const at = hitFamilyTable(shape.columns, shape.flatRows, { x: point[0], y: point[1] }, shape.rowHeight,
+      binding.scrollLeft, layout.localScrollTop, shape.rankShown, shape.rankWidth, glide, frame.now, duration, shape.rowGeom,
+      frame.playbackRows?.[0], typeof shape.treeLevels === 'number' ? shape.treeLevels : undefined);
     if (at.kind !== 'row' || !at.rowKey) return null;
     return at.toggle ? `toggle:${at.rowKey}` : `row:${at.rowKey}`;
   },
@@ -1354,7 +1545,7 @@ export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> 
       rowAuditCache: shape.rowAuditCache,
     });
   },
-  visibleArt(frame) {
+  visibleArt(frame: TableFrame) {
     const { layout, binding } = frame;
     const shape = layout.shape;
     const items: ArtUrlInput[] = [];
@@ -1370,6 +1561,19 @@ export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> 
       hideHeader: shape.model.hideHeader === true,
       fontSize: shape.theme.fontSize,
     };
+    if (frame.playbackRows) {
+      for (const [p, rows] of frame.playbackRows.entries()) {
+        const pane = shape.panes?.[p];
+        const tops = new Map(rows.map(row => [row.index, row.top - layout.localScrollTop]));
+        collectVisibleTableArt(
+          pane?.rows ?? shape.flatRows, [...tops.keys()], index => tops.get(index)!, layout.height,
+          pane?.geom ?? shape.rowGeom, shape.rowHeight, shape.columns.columns, binding.settings.density,
+          { ...viewport, treeLevels: typeof shape.treeLevels === 'number' ? shape.treeLevels : shape.treeLevels[p] },
+          shape.theme.font, shape.measureText, true, items,
+        );
+      }
+      return collectArtUrls(items);
+    }
     if (shape.panes) {
       for (let p = 0; p < shape.panes.length; p++) {
         const pane = shape.panes[p]!;

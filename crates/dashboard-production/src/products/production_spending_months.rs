@@ -1,12 +1,13 @@
 use crate::products::production_spending::{
-    self, Content, Domain, LeafKey, ProductionPurpose, ProductionSpendingUnknown, REPAIR_DENOMINATOR, RepairRead, RocketRead, SpanRead, UNRESOLVED_MARK,
+    self, Content, Design, Domain, LeafKey, ProductionPurpose, ProductionSpendingUnknown, REPAIR_DENOMINATOR, RepairRead, RocketRead, SpanRead, UNRESOLVED_MARK,
     runs::{Amount, Piece, read_at},
 };
 use dashboard_base::Source;
-use dashboard_base::catalogue::Catalogue;
+use dashboard_base::catalogue::{self, Catalogue};
 use dashboard_base::products::{Country, LoadContext, Product, check_reply_budget, validate_country};
 use dashboard_query::Query;
 use replay_data::rows::OutputPurpose;
+use replay_recording::columnar_frames::Recording;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -44,10 +45,14 @@ pub(crate) fn month_of_hour(hour: i32) -> Option<i32> {
 }
 
 pub(crate) fn first_hour_of_month(month: i32) -> i32 {
+    month_start_hour(month) as i32
+}
+
+fn month_start_hour(month: i32) -> i64 {
     let m = i64::from(month);
     let year = m.div_euclid(12);
     let idx = m.rem_euclid(12) as usize;
-    (HOUR_EPOCH + (year * 365 + MONTH_START_DAYS[idx]) * 24) as i32
+    HOUR_EPOCH + (year * 365 + MONTH_START_DAYS[idx]) * 24
 }
 
 pub(crate) fn year_month(month: i32) -> (i32, u8) {
@@ -232,10 +237,113 @@ fn cached_runs_of(spans: &[SpanRead], mut each: impl FnMut(&SpanRead) -> Vec<Pie
     out
 }
 
+fn classify(span: &SpanRead, variant: u64, named: Option<&Design>) -> LeafClassification {
+    let domain = named.and_then(|design| design.domain);
+    LeafClassification {
+        first_hour: span.span.first,
+        last_hour: span.span.last,
+        domain,
+        unresolved: named.is_none_or(|design| design.type_key.starts_with(UNRESOLVED_MARK)),
+        classified_from: domain.and_then(|_| span.archetype_since.get(&variant).copied().into_iter().chain(named.and_then(|design| design.typed_since)).min()),
+    }
+}
+
+fn build_window(
+    source: &Source, query: &Query<'_>, recording: &Recording, params: &ProductionSpendingMonthsParams, context: &LoadContext, cancelled: &AtomicBool,
+) -> io::Result<Option<BranchSpending>> {
+    let spans = production_spending::spans(query, &params.country);
+    let [span] = spans.as_slice() else { return Ok(None) };
+    let first = params.first_hour.max(query.timeline.first);
+    let last = params.last_hour.min(query.timeline.last);
+    let (Some(first_m), Some(last_m)) = (month_of_hour(first), month_of_hour(last)) else { return Ok(None) };
+    let Ok(next_month) = i32::try_from(month_start_hour(last_m + 1)) else { return Ok(None) };
+    if first < span.first || last > span.last || first > last {
+        return Ok(None);
+    }
+
+    dashboard_text::metadata::check_cancel(cancelled)?;
+    let read = SpanRead::prepared(source, query, *span, context)?;
+    if read.rows.keys().any(|key| key.2 == Some(OutputPurpose::Unknown.raw())) {
+        return Ok(None);
+    }
+    SpanRead::check_rocket_withholding(recording, span)?;
+    let mut warnings = Vec::new();
+    let content = Content::read(source, context, &mut warnings);
+    dashboard_text::metadata::check_cancel(cancelled)?;
+    let variants = read.rows.keys().map(|&(_, variant, _)| (variant, read.archetypes.get(&variant).copied().unwrap_or(0))).collect();
+    let named = production_spending::prepared_designs(source, query, span, variants, &content, context)?;
+    warnings.extend(named.notes.iter().cloned());
+
+    let through = span.last.min(next_month);
+    let repairs_total = if params.repairs {
+        let mut runs = Vec::new();
+        append_cached(&mut runs, &RepairRead::total_rates(recording, &production_spending::Span { last: through, ..*span })?, span.breaks);
+        Some(runs)
+    } else {
+        None
+    };
+    let mut selected = read.equipment_in(recording, last, through, true)?;
+    let mut equipment_total = Vec::new();
+    append_cached(&mut equipment_total, &selected.equipment, span.breaks);
+    let through = next_run_boundary(&equipment_total, last).map_or(through, |edge| through.min(edge));
+    if last > span.first {
+        let mut prefix = read.equipment_presence(recording, last - 1)?;
+        prefix.append(&mut selected.lines);
+        selected.lines = prefix;
+    }
+    let mut equipment_coverage = Vec::new();
+    let coverage: Vec<_> = selected.lines.iter().map(|&(first, last, context)| (first, last, context.amount(None, ProductionSpendingUnknown::SpendingUnavailable))).collect();
+    append_cached(&mut equipment_coverage, &coverage, span.breaks);
+
+    let bins: Vec<_> = (first_m..=last_m).map(|month| {
+        let start = first_hour_of_month(month).max(first);
+        let end = (first_hour_of_month(month + 1) - 1).min(last);
+        (start, end)
+    }).collect();
+    let owner = u128::from(span.id) << 72;
+    let mut leaves = Vec::new();
+    let mut keys = Vec::new();
+    let mut samples = Vec::new();
+    for &key in read.rows.keys() {
+        let (_, variant, purpose) = key;
+        let leaf = CachedLeaf {
+            classifications: vec![classify(&read, variant, named.designs.get(&variant))],
+            purpose: purpose.map_or(ProductionPurpose::Unknown, ProductionPurpose::of), runs: Vec::new(), unproven: Vec::new(),
+        };
+        if !leaf.touches_domain(params.domain) {
+            continue;
+        }
+        let encoded = owner | u128::from(variant) << 8 | u128::from(purpose.unwrap_or_default());
+        keys.push(encoded);
+        for &(start, end) in &bins {
+            if leaf.classification_at(end).is_some_and(|(domain, unresolved)| unresolved || domain == Some(params.domain)) {
+                if start > span.first {
+                    samples.push((start - 1, encoded));
+                }
+                if end < last {
+                    samples.push((end, encoded));
+                }
+            }
+        }
+        leaves.push((key, leaf));
+    }
+    selected.rows = SpanRead::month_lines(recording, span, &samples, &keys, last, through)?;
+    let leaves = leaves.into_iter().map(|(key, mut leaf)| {
+        append_cached(&mut leaf.runs, &read.amounts_from(Some(&selected), &key, |row| row.spent), span.breaks);
+        leaf
+    }).collect();
+    Ok(Some(BranchSpending {
+        branch_first: query.timeline.first, branch_last: query.timeline.last,
+        tag: query.holders.name(&params.country, query.timeline.last),
+        equipment_observations: read.equipment_observations.iter().copied().collect(),
+        equipment_coverage, equipment_total, leaves, repairs_total, warnings,
+    }))
+}
+
 fn build_branch(
     source: &Source,
     query: &Query<'_>,
-    branch: u64,
+    recording: &Recording,
     country: &Country,
     repairs: bool,
     context: &LoadContext,
@@ -243,7 +351,7 @@ fn build_branch(
 ) -> io::Result<Arc<BranchSpending>> {
     let mut warnings = Vec::new();
     let content = Content::read(source, context, &mut warnings);
-    let key = (branch, format!("{country:?}"), repairs);
+    let key = (query.timeline.id, format!("{country:?}"), repairs);
     let state = source.state::<SpendingMonthsCache>();
     {
         let held = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -263,9 +371,9 @@ fn build_branch(
     let mut repairs_total = repairs.then(Vec::new);
     for span in production_spending::spans(query, country) {
         dashboard_text::metadata::check_cancel(cancelled)?;
-        read.push(SpanRead::read(query, span, false, RocketRead::Withholding, false)?);
+        read.push(SpanRead::read(recording, span, false, RocketRead::Withholding, false)?);
         if let Some(total) = &mut repairs_total {
-            append_cached(total, &RepairRead::total_rates(query, &span)?, span.breaks);
+            append_cached(total, &RepairRead::total_rates(recording, &span)?, span.breaks);
         }
     }
     let mut notes = BTreeSet::new();
@@ -278,7 +386,9 @@ fn build_branch(
             .filter(|&&(rocket, _, _)| !rocket)
             .map(|&(_, variant, _)| (variant, span.archetypes.get(&variant).copied().unwrap_or(0)))
             .collect();
-        named.push(production_spending::designs(query, &span.span, &variants, &content, &mut notes)?);
+        let held = production_spending::prepared_designs(source, query, &span.span, variants, &content, context)?;
+        notes.extend(held.notes.iter().cloned());
+        named.push(held);
     }
     warnings.extend(notes);
 
@@ -305,23 +415,7 @@ fn build_branch(
                 if !span.rows.contains_key(&leaf_key) {
                     continue;
                 }
-                let (domain, unresolved, classified_from) = match span_named.get(&variant) {
-                    Some(found) => (
-                        found.domain,
-                        found.type_key.starts_with(UNRESOLVED_MARK),
-                        found
-                            .domain
-                            .and_then(|_| span.archetype_since.get(&variant).copied().into_iter().chain(found.typed_since).min()),
-                    ),
-                    None => (None, true, None),
-                };
-                classifications.push(LeafClassification {
-                    first_hour: span.span.first,
-                    last_hour: span.span.last,
-                    domain,
-                    unresolved,
-                    classified_from,
-                });
+                classifications.push(classify(span, variant, span_named.designs.get(&variant)));
             }
             let purpose = purpose_raw.map_or(ProductionPurpose::Unknown, ProductionPurpose::of);
             let runs = cached_runs_of(&read, |span| span.amounts(&leaf_key, |row| row.spent));
@@ -747,20 +841,44 @@ impl Product for ProductionSpendingMonths {
         dashboard_text::metadata::check_cancel(cancelled)?;
         let branch = params.branch_id.parse().map_err(|_| invalid("Invalid branch"))?;
         let query = dashboard_base::queries::query(source, branch)?;
-        let held = build_branch(source, &query, branch, &params.country, params.repairs, context, cancelled)?;
-        let reply = compute_months(&held, &params.branch_id, params.domain, params.repairs, params.first_hour, params.last_hour);
-        check_reply_budget(&reply)?;
-        Ok(reply)
+        load_months(source, &query, query.replay.recording(), params, context, cancelled)
     }
+}
+
+fn load_months(
+    source: &Source, query: &Query<'_>, recording: &Recording, params: &ProductionSpendingMonthsParams, context: &LoadContext, cancelled: &AtomicBool,
+) -> io::Result<ProductionSpendingMonthsReply> {
+    if let Some(reply) = window_reply(params, cancelled, || build_window(source, query, recording, params, context, cancelled))? {
+        return Ok(reply);
+    }
+    let held = build_branch(source, query, recording, &params.country, params.repairs, context, cancelled)?;
+    let reply = compute_months(&held, &params.branch_id, params.domain, params.repairs, params.first_hour, params.last_hour);
+    check_reply_budget(&reply)?;
+    dashboard_text::metadata::check_cancel(cancelled)?;
+    Ok(reply)
+}
+
+fn window_reply(
+    params: &ProductionSpendingMonthsParams, cancelled: &AtomicBool, prepare: impl FnOnce() -> io::Result<Option<BranchSpending>>,
+) -> io::Result<Option<ProductionSpendingMonthsReply>> {
+    let (window, refusals) = catalogue::capture_isolated(prepare);
+    dashboard_text::metadata::check_cancel(cancelled)?;
+    let Ok(Some(held)) = window else { return Ok(None) };
+    let reply = compute_months(&held, &params.branch_id, params.domain, params.repairs, params.first_hour, params.last_hour);
+    check_reply_budget(&reply)?;
+    dashboard_text::metadata::check_cancel(cancelled)?;
+    catalogue::credit(&refusals);
+    Ok(Some(reply))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dashboard_base::{SourceKey, test_fixtures::{CAMPAIGN, records, source as base_frame}};
+    use dashboard_base::{SourceKey, test_fixtures::{CAMPAIGN, records, source as base_frame, visual_mods::Machine}};
     use dashboard_core::QueryError;
+    use production_spending::{ProductionSpending, ProductionSpendingParams, ProductionSpendingScope};
     use replay::campaign::{Replay, fixtures::encode_framed_at};
-    use replay_data::rows::{ClockRow, ProductionLineOutputRow, TableId, TableRows, compatibility::VARIANT_STAT_WITNESS_FORMAT, tables};
+    use replay_data::rows::{ClockRow, DockyardRepairRateRow, LexicalTokenRow, ProductionCountryTotalRow, ProductionCoverageRow, ProductionLineOutputRow, ProductionTotalRow, Recorded, RocketProductionOutputRow, TableId, TableRows, VariantDefinitionRow, compatibility::VARIANT_STAT_WITNESS_FORMAT, tables};
     use replay_frame::frame::TableView;
     use replay_journal::synthetic::{Input, Sample};
     use serde_json::json;
@@ -826,49 +944,92 @@ mod tests {
         assert_eq!(error, withheld(&source, TableId::RocketProductionOutput));
     }
 
-    #[test]
-    fn dockyard_queries_project_the_columns_each_reply_uses() {
-        use dashboard_base::products::breakdown::BreakdownAmount;
-        use production_spending::{ProductionSpending, ProductionSpendingParams, ProductionSpendingScope};
-        use replay_data::rows::{DockyardRepairRateRow, ProductionCountryTotalRow, ProductionTotalRow};
-        use replay_recording::cells::count_reads;
-
-        let hour = first_hour_of_month(1936 * 12);
+    fn spending_bytes(hour: i32, samples: &[Option<i64>], restart: Option<i32>, identity: Option<&replay_data::identity::Identity>) -> Vec<u8> {
         let row = |part, design, rate: i64| DockyardRepairRateRow {
             country: 9001, part, design, rate: rate.into(), ..Default::default()
         };
-        let frames = (hour..=hour + 3).map(|hour| {
+        let frames = (hour..hour + samples.len() as i32).map(|hour| {
             let mut frame = base_frame(1, hour, Some(1));
             *frame.tables[TableId::Clock.index()] = TableView::Complete(TableRows::Clock(vec![ClockRow { hour, ..Default::default() }]));
             frame
         }).collect();
+        let mut frames = records(1, frames);
+        if let Some(identity) = identity {
+            let replay_capture_spool::spool::Record::SessionStart(session) = &mut frames[0] else { unreachable!() };
+            session.identity = identity.clone();
+        }
         let writers = |columns: &[usize], current: &[usize]| {
             let mut produced = current.to_vec();
-            for table in [TableId::ProductionCountryTotals, TableId::ProductionTotals, TableId::DockyardRepairRates] {
+            for table in [TableId::ProductionCountryTotals, TableId::ProductionCoverage, TableId::ProductionTotals, TableId::DockyardRepairRates] {
                 produced[table.index()] = 0;
             }
             recorder_derive::writers_within(columns, &produced)
         };
-        let bytes = encode_framed_at(writers, replay_data::FORMAT_VERSION, CAMPAIGN.into(), &[records(1, frames)], |synthetic, decoded| {
+        encode_framed_at(writers, replay_data::FORMAT_VERSION, CAMPAIGN.into(), &[frames], |synthetic, decoded| {
             let rate = if decoded.hour == hour { 24 * 100_000 } else { 0 };
             let rates = [row(DockyardRepairRateRow::TOTAL, 0, rate), row(DockyardRepairRateRow::DESIGN, 77, rate)];
-            let spent = if decoded.hour < hour + 3 { 100_000 } else { 200_000 };
-            let totals = [ProductionCountryTotalRow { country: 9001, spent: spent.into(), ..Default::default() }];
+            let spent = samples[(decoded.hour - hour) as usize].map_or(Recorded::NotRecorded, Recorded::Value);
+            let totals = [ProductionCountryTotalRow { country: 9001, spent, ..Default::default() }];
             let lines = [ProductionTotalRow {
-                country: 9001, variant: 88, purpose: OutputPurpose::New.raw(), spent: spent.into(), ..Default::default()
+                country: 9001, variant: 88, purpose: OutputPurpose::New.raw(), spent, archetype: 1, ..Default::default()
             }];
+            let definitions = [VariantDefinitionRow { id: 88, equipment_token: 999, archetype_token: 1, ..Default::default() }];
+            let lexical = [LexicalTokenRow { token: 1, literal: b"syn_rifle".to_vec() }];
+            let coverage = [ProductionCoverageRow {
+                country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES,
+                observation_since: Some(restart.filter(|&from| from <= decoded.hour).unwrap_or(hour)), ..Default::default()
+            }];
+            let rockets = [RocketProductionOutputRow::default(), RocketProductionOutputRow { country: 9001, variant: 88, spent_raw: 500_000, ticks: 1, ..Default::default() }];
             let countries = decoded.complete::<tables::Countries>()?;
             synthetic.table(TableId::Countries, Input::Snapshot { rows: countries, partial: None, read: true, sample: Sample::FromReadBit })?;
             let links = decoded.complete::<tables::CountryLinks>()?;
             synthetic.table(TableId::CountryLinks, Input::Snapshot { rows: links, partial: None, read: true, sample: Sample::FromReadBit })?;
             synthetic.table(TableId::ProductionCountryTotals, Input::Snapshot { rows: &totals, partial: None, read: true, sample: Sample::FromReadBit })?;
+            synthetic.table(TableId::ProductionCoverage, Input::Snapshot { rows: &coverage, partial: None, read: true, sample: Sample::FromReadBit })?;
+            synthetic.table(TableId::RocketProductionOutput, Input::Snapshot { rows: &rockets, partial: None, read: true, sample: Sample::FromReadBit })?;
             synthetic.table(TableId::ProductionTotals, Input::Snapshot { rows: &lines, partial: None, read: true, sample: Sample::FromReadBit })?;
+            synthetic.table(TableId::VariantDefinitions, Input::Snapshot { rows: &definitions, partial: None, read: true, sample: Sample::FromReadBit })?;
+            synthetic.table(TableId::LexicalTokens, Input::Snapshot { rows: &lexical, partial: None, read: true, sample: Sample::FromReadBit })?;
             synthetic.table(TableId::DockyardRepairRates, Input::Snapshot { rows: &rates, partial: None, read: true, sample: Sample::FromReadBit })
-        }).unwrap();
+        }).unwrap()
+    }
+
+    fn spending_source(bytes: Vec<u8>) -> Source {
         let replay = Replay::open(bytes).unwrap().into_timelines(&Default::default()).unwrap();
+        Source::from_replay(SourceKey { source_id: "spending-fixture".into(), revision: "1".into() },
+            "synthetic.battleplan".into(), Arc::new(replay), &AtomicBool::new(false)).unwrap()
+    }
+
+    fn bytes_with_content(machine: &Machine, hour: i32, samples: &[Option<i64>]) -> (Vec<u8>, LoadContext) {
+        machine.write("common/units/equipment/syn.txt", b"equipments={ syn_rifle={ is_archetype=yes type=infantry } }");
+        let (source, options) = machine.open();
+        let replay = source.replay_ref();
+        assert!(!replay.content_verified());
+        let facts = replay.newest_facts().unwrap().unwrap();
+        let bytes = spending_bytes(hour, samples, None, Some(&replay.identity));
+        let path = machine.root.join("spending.battleplan");
+        std::fs::write(&path, &bytes).unwrap();
+        let recording = Recording::open(bytes).unwrap();
+        replay::campaign::writer::revise(&path, &recording, &replay::campaign::writer::Addition { facts: Some(&facts), ..Default::default() }, true, 3).unwrap();
+        (std::fs::read(path).unwrap(), LoadContext { content: Some(options) })
+    }
+
+    fn full_reply(source: &Source, query: &Query<'_>, recording: &Recording, params: &ProductionSpendingMonthsParams, context: &LoadContext) -> ProductionSpendingMonthsReply {
+        let whole = build_branch(source, query, recording, &params.country, params.repairs, context, &AtomicBool::new(false)).unwrap();
+        compute_months(&whole, &params.branch_id, params.domain, params.repairs, params.first_hour, params.last_hour)
+    }
+
+    #[test]
+    fn dockyard_queries_project_the_columns_each_reply_uses() {
+        use dashboard_base::products::breakdown::BreakdownAmount;
+        use replay_recording::cells::count_reads;
+
+        let hour = first_hour_of_month(1936 * 12 + 1) - 1;
+        let bytes = spending_bytes(hour, &[Some(100_000), Some(100_000), Some(100_000), Some(200_000)], Some(hour + 3), None);
+        let withheld = Recording::open(bytes.clone()).unwrap()
+            .with_coverage_from(TableId::ProductionCountryTotals, 0, 3, "Derived totals start at the fourth hour");
         let cancelled = AtomicBool::new(false);
-        let source = Source::from_replay(SourceKey { source_id: "repair-totals".into(), revision: "1".into() },
-            "synthetic.battleplan".into(), Arc::new(replay), &cancelled).unwrap();
+        let source = spending_source(bytes);
         let params = ProductionSpendingMonthsParams {
             branch_id: "1".into(), country: Country::Slot(7), domain: Domain::Naval, repairs: true, first_hour: hour, last_hour: hour,
         };
@@ -877,6 +1038,15 @@ mod tests {
         assert_eq!(reply.months[0].parts[2].raw.as_deref(), Some("2400000"));
         assert!(!reads.contains_key(&TableId::RocketProductionOutput));
         assert_eq!(reads[&TableId::DockyardRepairRates].columns, 1);
+
+        let two_months = ProductionSpendingMonthsParams { last_hour: hour + 1, ..params };
+        let query = dashboard_base::queries::query(&source, 1).unwrap();
+        let context = LoadContext { content: None };
+        let recording = query.replay.recording();
+        let (window, reads) = count_reads(|| build_window(&source, &query, recording, &two_months, &context, &cancelled));
+        let window = window.unwrap().unwrap();
+        assert_eq!(compute_months(&window, "1", Domain::Naval, true, hour, hour + 1), full_reply(&source, &query, recording, &two_months, &context));
+        assert_eq!(reads[&TableId::ProductionTotals].visited_ordinals, 1);
 
         let params = ProductionSpendingParams {
             branch_id: "1".into(), country: Country::Slot(7), hour: hour + 1, from_hour: None, scope: ProductionSpendingScope::DockyardPurposes, include_refits: true,
@@ -887,6 +1057,136 @@ mod tests {
         let unresolved = reply.breakdown.parts.iter().find(|part| part.key == "~unresolved").unwrap();
         assert_eq!(unresolved.amount, Some(BreakdownAmount { numerator: "1".into(), denominator: "1".into() }));
         assert_eq!(reads[&TableId::ProductionCountryTotals].columns, 1);
+        assert_eq!(reads[&TableId::ProductionTotals].columns, 3);
+
+        let military = ProductionSpendingParams { scope: ProductionSpendingScope::Military, hour: hour + 3, ..params };
+        let reply = ProductionSpending::load(&source, &military, &context, &cancelled).unwrap();
+        assert_eq!(reply.from, hour + 3);
+        assert!(!reply.breakdown.parts.iter().any(|part| part.key == "rocket"));
+        let unresolved = reply.breakdown.parts.iter().find(|part| part.key == "~unresolved").unwrap();
+        assert_eq!(unresolved.amount, Some(BreakdownAmount { numerator: "2".into(), denominator: "1".into() }));
+
+        let span = production_spending::Span { run: 0, first: hour, last: hour + 3, id: 9001, breaks: false };
+        production_spending::tests::assert_missing_dockyard_prefix(&withheld, span, hour);
+
+        let run_start = i32::MAX - replay_columnar::envelope::UNIT_ORDINALS as i32;
+        let last_month = month_of_hour(i32::MAX).unwrap();
+        let hour = first_hour_of_month(last_month);
+        assert!(month_start_hour(last_month + 1) > i64::from(i32::MAX));
+        let mut samples = vec![Some(100_000); (hour - run_start) as usize + 2];
+        samples.push(Some(200_000));
+        let source = spending_source(spending_bytes(run_start, &samples, None, None));
+        let query = dashboard_base::queries::query(&source, 1).unwrap();
+        let recording = query.replay.recording();
+        let params = ProductionSpendingMonthsParams { first_hour: hour, last_hour: hour + 1, ..two_months };
+        assert!(build_window(&source, &query, recording, &params, &context, &cancelled).unwrap().is_none());
+        let reply = ProductionSpendingMonths::load(&source, &params, &context, &cancelled).unwrap();
+        assert_eq!(reply.next_change_hour, Some(hour + 2));
+        assert_eq!(reply, full_reply(&source, &query, recording, &params, &context));
+
+        let machine = Machine::new("spending_month_endpoints");
+        let hour = first_hour_of_month(1936 * 12);
+        for middle in [None, Some(100_000)] {
+            let (bytes, context) = bytes_with_content(&machine, hour, &[Some(400_000), middle, Some(200_000)]);
+            let source = spending_source(bytes);
+            let query = dashboard_base::queries::query(&source, 1).unwrap();
+            let recording = query.replay.recording();
+            let params = ProductionSpendingMonthsParams { domain: Domain::Land, repairs: false, first_hour: hour + 1, last_hour: hour + 2, ..params.clone() };
+            source.in_scope(|| {
+                let reply = window_reply(&params, &cancelled, || build_window(&source, &query, recording, &params, &context, &cancelled)).unwrap().unwrap();
+                assert_eq!(reply.months[0].parts[0].raw.as_deref(), Some("-200000"));
+                assert_eq!(reply, full_reply(&source, &query, recording, &params, &context));
+            });
+        }
+    }
+
+    #[test]
+    fn spending_preparation_follows_catalogue_admission() {
+        use dashboard_base::products::breakdown::BreakdownAmount;
+
+        let machine = Machine::new("spending_catalogue_admission");
+        let hour = first_hour_of_month(1936 * 12);
+        let (bytes, mut allowed) = bytes_with_content(&machine, hour, &[Some(100_000), Some(200_000)]);
+        allowed.content.as_mut().unwrap().allow_unverified = true;
+        let mut denied = LoadContext { content: allowed.content.clone() };
+        denied.content.as_mut().unwrap().allow_unverified = false;
+        let source = spending_source(bytes.clone());
+        let fresh = spending_source(bytes);
+        let params = ProductionSpendingMonthsParams {
+            branch_id: "1".into(), country: Country::Slot(7), domain: Domain::Land, repairs: false, first_hour: hour, last_hour: hour + 1,
+        };
+        let point = ProductionSpendingParams {
+            branch_id: params.branch_id.clone(), country: params.country.clone(), hour: params.last_hour, from_hour: None,
+            scope: ProductionSpendingScope::LandPurposes, include_refits: true,
+        };
+        let cancelled = AtomicBool::new(false);
+        let (months, at) = source.in_scope(|| {
+            let before = ProductionSpendingMonths::load(&source, &params, &denied, &cancelled).unwrap();
+            assert_eq!(before.months[0].total_reason.as_deref(), Some(unknown_label(MonthUnknown::Unresolved)));
+            let before = ProductionSpending::load(&source, &point, &denied, &cancelled).unwrap();
+            assert!(before.breakdown.parts.iter().any(|part| part.key == "~unresolved"));
+            (
+                ProductionSpendingMonths::load(&source, &params, &allowed, &cancelled).unwrap(),
+                ProductionSpending::load(&source, &point, &allowed, &cancelled).unwrap(),
+            )
+        });
+        fresh.in_scope(|| {
+            let query = dashboard_base::queries::query(&fresh, 1).unwrap();
+            let expected_months = catalogue::capture_isolated(|| full_reply(&fresh, &query, query.replay.recording(), &params, &allowed)).0;
+            assert_eq!(months.months[0].parts[0].raw.as_deref(), Some("200000"));
+            assert_eq!(months, expected_months);
+            let expected_point = ProductionSpending::load(&fresh, &point, &allowed, &cancelled).unwrap();
+            let new = at.breakdown.parts.iter().find(|part| part.key == "new").unwrap();
+            assert_eq!(new.amount, Some(BreakdownAmount { numerator: "2".into(), denominator: "1".into() }));
+            assert_eq!(at, expected_point);
+        });
+    }
+
+    #[test]
+    fn monthly_window_drops_a_reply_cancelled_during_preparation() {
+        let hour = first_hour_of_month(1936 * 12);
+        let source = spending_source(spending_bytes(hour, &[Some(100_000)], None, None));
+        let query = dashboard_base::queries::query(&source, 1).unwrap();
+        let params = ProductionSpendingMonthsParams {
+            branch_id: "1".into(), country: Country::Slot(7), domain: Domain::Naval, repairs: true, first_hour: hour, last_hour: hour,
+        };
+        let context = LoadContext { content: None };
+        let cancelled = AtomicBool::new(false);
+        let error = window_reply(&params, &cancelled, || {
+            let prepared = build_window(&source, &query, query.replay.recording(), &params, &context, &cancelled).unwrap().unwrap();
+            cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(Some(prepared))
+        }).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn monthly_fallback_reports_only_the_full_read_warnings() {
+        let machine = Machine::new("spending_month_fallback_warnings");
+        let hour = first_hour_of_month(1936 * 12);
+        let (bytes, context) = bytes_with_content(&machine, hour, &[Some(100_000), Some(200_000), Some(300_000)]);
+        let withheld = Recording::open(bytes.clone()).unwrap()
+            .with_coverage_from(TableId::ProductionCountryTotals, 0, 1, "Derived totals start at the second hour");
+        let source = spending_source(bytes.clone());
+        let fresh = spending_source(bytes);
+        let params = ProductionSpendingMonthsParams {
+            branch_id: "1".into(), country: Country::Slot(7), domain: Domain::Land, repairs: false, first_hour: hour, last_hour: hour + 1,
+        };
+        let cancelled = AtomicBool::new(false);
+        let query = dashboard_base::queries::query(&source, 1).unwrap();
+        let expected_query = dashboard_base::queries::query(&fresh, 1).unwrap();
+        let reply = source.in_scope(|| load_months(&source, &query, &withheld, &params, &context, &cancelled)).unwrap();
+        let expected = fresh.in_scope(|| full_reply(&fresh, &expected_query, &withheld, &params, &context));
+        assert_eq!(reply, expected);
+        assert!(!reply.warnings.iter().any(|line| line.contains("equipment type token 999")));
+
+        let (attempt, refusals) = source.in_scope(|| catalogue::capture_isolated(|| build_window(&source, &query, &withheld, &params, &context, &cancelled)));
+        assert!(attempt.unwrap_err().to_string().contains("Derived totals start at the second hour"));
+        let lines = source.in_scope(|| {
+            let mut own = refusals;
+            catalogue::own_refusals(&mut own, || Content::resolve_catalogue(&source, &context).unwrap().refusal_lines())
+        });
+        assert!(lines.iter().any(|line| line.contains("equipment type token 999")), "{lines:?}");
     }
 
     fn run(first_hour: i32, last_hour: i32, amount: Amount) -> CachedRun {

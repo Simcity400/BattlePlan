@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use viewer_layer_core::playhead_host::whole_picture_drawn;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FallbackKey {
@@ -215,7 +216,9 @@ pub fn settled(
     loading: bool,
 ) -> bool {
     drew && rendered == Some(requested)
-        && shown.is_some_and(|(branch, hour, failed)| (branch, hour) == requested && !failed)
+        && shown.is_some_and(|(branch, hour, failed)| {
+            branch == requested.0 && whole_picture_drawn(!failed, Some(hour), requested.1..=requested.1)
+        })
         && !loading
 }
 

@@ -130,7 +130,7 @@ export function browserBridge(root: string, recordingsRoot: string, gameDir: str
     if (child) return child;
     const args = [...(gameDir ? ['--game-dir', gameDir] : []), ...(userDir ? ['--user-dir', userDir] : []),
       '--artwork-url', BROWSER_ARTWORK_BASE];
-    const process = spawn(path.join(root, '.cargo-target/debug/dashboard-bridge.exe'), args, { cwd: root, windowsHide: true });
+    const process = spawn(path.join(root, 'target/debug/dashboard-bridge.exe'), args, { cwd: root, windowsHide: true });
     const closed = new Promise<void>(resolve => process.once('close', () => resolve()));
     exits.add(closed); void closed.then(() => exits.delete(closed));
     child = process;
@@ -184,7 +184,7 @@ export function browserBridge(root: string, recordingsRoot: string, gameDir: str
     void bridgeLetGo().then(() => rm(path.dirname(target), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })).catch(() => {});
   });
   const requireBridge = async (source: string, message: string) => {
-    const binary = await stat(path.join(root, '.cargo-target/debug/dashboard-bridge.exe'));
+    const binary = await stat(path.join(root, 'target/debug/dashboard-bridge.exe'));
     if (binary.mtimeMs < (await stat(path.join(root, source))).mtimeMs) throw new Error(message);
   };
   const withinRoot = async (relative: string) => {
@@ -308,7 +308,7 @@ export function browserBridge(root: string, recordingsRoot: string, gameDir: str
             picker = controller;
             try {
               const initial = input.initial || (input.kind === 'replay' ? recordingsRoot : '');
-              const { stdout } = await runFile(path.join(root, '.cargo-target/debug/dashboard-bridge.exe'), ['--choose-folder', input.kind, initial], {
+              const { stdout } = await runFile(path.join(root, 'target/debug/dashboard-bridge.exe'), ['--choose-folder', input.kind, initial], {
                 windowsHide: true, encoding: 'utf8', maxBuffer: 128 * 1024, timeout: 300_000, signal: controller.signal,
               });
               response.end(JSON.stringify(JSON.parse(stdout)));

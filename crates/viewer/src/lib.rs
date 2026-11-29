@@ -57,6 +57,7 @@ mod renderer_host;
 mod screen_count;
 mod suite_input;
 pub mod video_export;
+pub use viewer_layer_core::playhead_host::whole_picture_drawn;
 use viewer_playback::visual_fallback;
 use viewer_playback::worker_pool;
 

@@ -104,6 +104,7 @@ export const organisationsProjection: TableProjection<OrganisationsProjectionOpt
       return {
         key: row.id,
         name,
+        nameRecorded: !!row.name,
         cells: {
           kind: artKindCell(readView, urlArtHandle(image), 'wide', row.name, 'The product drew no picture for this organisation'),
           organisation: { value: row.name ? knownValue(row.name) : notRecorded(row.nameUnknown ?? 'Organisation name not recorded') },

@@ -91,6 +91,7 @@ export const refitsProjection: TableProjection<RefitsOptions> = registerFamilyPr
     },
     rowKey: row => row.key,
     rowName: row => row.kind === 'line' ? (row.line.target ?? 'Refit design name unavailable') : shipLabel(row.ship).name,
+    rowNameRecorded: row => row.kind === 'line' ? !!row.line.target : !!row.ship.name,
     children: row => row.kind === 'line' ? row.children : undefined,
     initiallyOpen: () => false,
     tooltipExtra: (row, reply, live): TooltipExtraRow[] => {
