@@ -10,6 +10,9 @@ import { barsLane, type FamilyBarsBinding } from './bars/laneView.ts';
 import { layoutFamilyBars } from './bars/layout.ts';
 import type { BarsModel } from './bars/model.ts';
 import { drawFamilyBars } from './bars/painter.ts';
+import { breakdownLane, type FamilyBreakdownBinding } from './breakdown/laneView.ts';
+import type { BreakdownModel } from './breakdown/model.ts';
+import type { BreakdownViewMode } from './breakdown/options.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
 import { heatMatrixLane, type FamilyHeatMatrixBinding } from './heat/matrixLaneView.ts';
 import type { HeatMatrixModel, MatrixCell } from './heat/matrixModel.ts';
@@ -32,7 +35,7 @@ const theme: FamilyTheme = {
   hatchEdge: colours.border, font: 'Segoe UI, sans-serif', fontSize: { small: 11, body: 12 }, lineWidth: 1, hatchSpacing: 6,
 };
 
-function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 150], family: 'bars' | 'heat-matrix' | 'meters' | 'timeline' | 'flow' = 'bars') {
+function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 150], family: 'bars' | 'heat-matrix' | 'meters' | 'timeline' | 'flow' | 'breakdown' = 'bars', breakdown: BreakdownViewMode = 'parts') {
   let now = 1000;
   let serial = 0;
   let presented: Presented<ImageBitmap> | undefined;
@@ -40,13 +43,14 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
   const served: Parameters<NonNullable<LaneHost<ImageBitmap>['served']>>[0][] = [];
   const view = family === 'meters' ? createLaneView(meterLane, () => {})
     : family === 'timeline' ? createLaneView(timelineLane, () => {})
+    : family === 'breakdown' ? createLaneView(breakdownLane, () => {})
     : family === 'heat-matrix' ? createLaneView(heatMatrixLane, () => {})
     : family === 'flow' ? createLaneView(flowLane, () => {}) : createLaneView(barsLane, () => {});
   let playbackDraws = 0;
   const lane = new Lane<ImageBitmap>({
     lane: 0, lanes: 1, views: () => view, crop: async () => [], present: picture => { presented = picture; }, release() {},
     served(reply) {
-      if (family === 'timeline' || family === 'flow') served.push(reply);
+      if (family === 'timeline' || family === 'flow' || family === 'breakdown') served.push(reply);
       if (reply.motionDiagnostics) playbackDraws += reply.changed + reply.motionDiagnostics.recorded;
     },
     fail: reason => { throw new Error(reason); }, later: draw => queued.push(draw), clock: () => now,
@@ -65,6 +69,8 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
         ? { ...binding, family } satisfies FamilyMeterBinding
       : family === 'flow'
         ? { ...binding, family, identitySnapshot: flowIdentitySnapshot('flow-pixels'), revisions: { identitySnapshot: 1 } } satisfies FamilyFlowBinding
+      : family === 'breakdown'
+        ? { ...binding, family, options: { view: breakdown, namesInRing: true }, expanded: {} } satisfies FamilyBreakdownBinding
         : { ...binding, family } satisfies FamilyBarsBinding);
   lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width: 481, height: 235, dpr }] });
   const layout = (width = 490, scrollLeft = 0, slotX = 3) => lane.setLaneSlots({
@@ -545,3 +551,51 @@ async function checkFlowPixels() {
 }
 
 (window as unknown as { checkFlowPixels: typeof checkFlowPixels }).checkFlowPixels = checkFlowPixels;
+
+async function checkBreakdownPixels() {
+  const kind = 'breakdown-pixel-settle';
+  registerFamilyProjection({
+    family: 'breakdown', kind, playback: () => true,
+    project(view): BreakdownModel {
+      const value = view.panel<number>('main')!;
+      return {
+        hour: view.hour, rootLabel: 'Used', total: { known: true, value: 100, text: '100', unit: 'IC', verb: 'Used' },
+        parts: [value, 100 - value].map((value, ordinal) => ({
+          key: String(ordinal), name: ordinal ? 'Beta' : 'Alpha', value, ordinal, text: String(value), share: value / 100,
+        })),
+      };
+    },
+  }, 'main');
+  const results = [];
+  for (const view of ['parts', 'ring', 'mosaic'] as const) for (const dpr of [1, 1.25, 1.5, 2]) {
+    const played = rig(kind, dpr, [80, 70], 'breakdown', view);
+    const cold = rig(kind, dpr, [80, 70], 'breakdown', view);
+    await played.request(100, 1);
+    played.clock(true);
+    await played.request(100, 1, true);
+    played.step(0);
+    await cold.request(100);
+    const exactFirst = changedBytes(played.pixels(), cold.pixels());
+    played.step(500);
+    const moving = changedBytes(played.pixels(), cold.pixels());
+    played.clock(false, 100.5);
+    await played.request(100);
+    played.step(0);
+    const paused = changedBytes(played.pixels(), cold.pixels());
+    played.clock(true);
+    await played.request(100, 1, true);
+    played.step(1000);
+    await cold.request(101);
+    const exactLast = changedBytes(played.pixels(), cold.pixels());
+    const interpolated = played.served.some(sample => !sample.exact && sample.changed > 0);
+    played.clock(false, 100);
+    await played.request(100);
+    played.step(0);
+    await cold.request(100);
+    const backward = changedBytes(played.pixels(), cold.pixels());
+    results.push({ view, dpr, moving, paused, exactFirst, exactLast, interpolated, backward });
+  }
+  return results;
+}
+
+(window as unknown as { checkBreakdownPixels: typeof checkBreakdownPixels }).checkBreakdownPixels = checkBreakdownPixels;

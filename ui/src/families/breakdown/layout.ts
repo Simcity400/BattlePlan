@@ -1,3 +1,4 @@
+import { ellipsise, graphemes } from '../../charts/labels.ts';
 import { contrastInkForFill } from '../../draw/kit.ts';
 import { shadeColour, tintColour } from '../../shell/appearance/color.ts';
 import type { FamilyTheme } from '../contract.ts';
@@ -58,6 +59,8 @@ export interface PartsSegment {
   readonly width: number;
   readonly color: string;
   readonly inlineLabel: string | null;
+  readonly labelWidth: number;
+  readonly labelX?: number;
   readonly ink: string;
   readonly notRecorded: boolean;
 }
@@ -96,6 +99,7 @@ export interface PartsViewLayout {
   readonly totalLine: TotalLineLayout;
   readonly bodyTop: number;
   readonly rows: readonly PartsRowLayout[];
+  readonly paintedRows?: ReadonlyMap<number, PartsRowLayout>;
   readonly contentHeight: number;
   readonly expanded: Readonly<Record<string, boolean>>;
   readonly items: readonly DrawnItem[];
@@ -113,6 +117,8 @@ export interface RingInnerSlice {
     readonly y: number;
     readonly line1: string;
     readonly line2: string | null;
+    readonly width: number;
+    readonly height: number;
     readonly ink: string;
     readonly fontSize: number;
   } | null;
@@ -129,6 +135,7 @@ export interface RingOuterSlice {
   readonly arcLabel: {
     readonly text: string;
     readonly midAngle: number;
+    readonly halfAngle: number;
     readonly reversed: boolean;
     readonly ink: string;
   } | null;
@@ -190,24 +197,27 @@ export interface RingViewLayout {
   readonly items: readonly DrawnItem[];
 }
 
-export interface MosaicTile {
+interface MosaicLabel {
+  readonly text: string;
+  readonly x: number;
+  readonly y: number;
+  readonly font: string;
+  readonly align: 'left' | 'center' | 'right';
+  readonly alpha: number;
+  readonly bounds: Rect;
+}
+
+export interface MosaicTile extends Rect {
   readonly key: string;
   readonly parentKey: string | null;
   readonly part: BreakdownPart;
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
   readonly color: string;
   readonly ink: string;
   readonly hatched: boolean;
   readonly isGroup: boolean;
-  readonly headerHeight: number;
-  readonly headerRight: string | null;
-  readonly labelMode: 'full' | 'name' | 'none';
-  readonly valueLine: string;
-  readonly shareText: string;
+  readonly labels: readonly MosaicLabel[];
   readonly children: readonly MosaicTile[];
+  readonly childPacking?: readonly number[];
 }
 
 export interface MosaicViewLayout {
@@ -219,6 +229,7 @@ export interface MosaicViewLayout {
   readonly totalLine: TotalLineLayout;
   readonly area: Rect;
   readonly tiles: readonly MosaicTile[];
+  readonly packing: readonly number[];
   readonly contentHeight: number;
   readonly expanded: Readonly<Record<string, boolean>>;
   readonly items: readonly DrawnItem[];
@@ -415,11 +426,19 @@ function layoutPartsView(input: BreakdownLayoutInput): PartsViewLayout {
           const segColor = childTint(color, child, theme, SEGMENT_TINTS);
           const fullText = `${child.name} ${child.text}`;
           let inlineLabel: string | null = null;
+          let labelWidth = 0;
           if (!narrow && segW >= 36) {
-            if (measure(fullText, inlineFont) <= segW - 10) inlineLabel = fullText;
-            else if (measure(child.name, inlineFont) <= segW - 10) inlineLabel = child.name;
+            const fullWidth = measure(fullText, inlineFont);
+            const nameWidth = fullWidth <= segW - 10 ? 0 : measure(child.name, inlineFont);
+            if (fullWidth <= segW - 10) {
+              inlineLabel = fullText;
+              labelWidth = fullWidth;
+            } else if (nameWidth <= segW - 10) {
+              inlineLabel = child.name;
+              labelWidth = nameWidth;
+            }
           }
-          segments.push({ key: child.key, name: child.name, text: child.text, x: segX, width: segW, color: segColor, inlineLabel, ink: contrastInkForFill(segColor, theme), notRecorded: false });
+          segments.push({ key: child.key, name: child.name, text: child.text, x: segX, width: segW, color: segColor, inlineLabel, labelWidth, ink: contrastInkForFill(segColor, theme), notRecorded: false });
         }
         segX += segW + 1;
       }
@@ -536,12 +555,12 @@ function placeRingInnerLabel(
   if (shareText) {
     const twoLinePos = tryPlace(Math.max(wName, wShare), 27);
     if (twoLinePos) {
-      return { x: twoLinePos.x, y: twoLinePos.y, line1: name, line2: shareText, ink, fontSize: 12 };
+      return { ...twoLinePos, line1: name, line2: shareText, width: Math.max(wName, wShare), height: 27, ink, fontSize: 12 };
     }
   }
   const oneLinePos = tryPlace(wName, 14);
   if (oneLinePos) {
-    return { x: oneLinePos.x, y: oneLinePos.y, line1: name, line2: null, ink, fontSize: 12 };
+    return { ...oneLinePos, line1: name, line2: null, width: wName, height: 14, ink, fontSize: 12 };
   }
   return null;
 }
@@ -618,7 +637,11 @@ function layoutRingView(input: BreakdownLayoutInput): RingViewLayout {
       } else if (span >= 0.5 && shareText) {
         const mid = (a0 + a1) / 2;
         const rm = (r1i + r1o) / 2;
-        label = { x: cx + rm * Math.cos(mid), y: cy + rm * Math.sin(mid), line1: shareText, line2: null, ink, fontSize: narrow ? 11 : 12 };
+        const fontSize = narrow ? 11 : 12;
+        label = {
+          x: cx + rm * Math.cos(mid), y: cy + rm * Math.sin(mid), line1: shareText, line2: null,
+          width: measure(shareText, `600 ${fontSize}px ${theme.font}`), height: fontSize + 2, ink, fontSize,
+        };
       }
     }
     innerSlices.push({ key: part.key, part, a0, a1, color, hatched: hatchedRing, label });
@@ -645,7 +668,8 @@ function layoutRingView(input: BreakdownLayoutInput): RingViewLayout {
         if (measure(child.name, outerFont) <= rr * (b1 - b0) - 8) {
           const mid = (b0 + b1) / 2;
           const norm = ((mid % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-          arcLabel = { text: child.name, midAngle: mid, reversed: norm > Math.PI * 0.5 && norm < Math.PI * 1.5, ink: contrastInkForFill(chColor, theme) };
+          const glyphWidth = graphemes(child.name).reduce((width, glyph) => width + measure(glyph, outerFont), 0);
+          arcLabel = { text: child.name, midAngle: mid, halfAngle: glyphWidth / (2 * rr), reversed: norm > Math.PI * 0.5 && norm < Math.PI * 1.5, ink: contrastInkForFill(chColor, theme) };
         }
       }
       outerSlices.push({ key: child.key, parentKey: part.key, part: child, a0: b0, a1: b1, color: chColor, hatched: hatchedRing, arcLabel });
@@ -769,13 +793,13 @@ function worstAspect(row: readonly SquarifyItem[], rowSum: number, shortSide: nu
   return Math.max((s2 * maxVal) / (rowArea * rowArea), (rowArea * rowArea) / (s2 * minVal));
 }
 
-function squarify(items: readonly SquarifyItem[], bounds: Rect, gap: number): SquarifyRect[] {
+function squarify(items: readonly SquarifyItem[], bounds: Rect, gap: number) {
   const positive = items.filter(i => i.weight > 0);
-  if (!positive.length || bounds.width <= 0 || bounds.height <= 0) return [];
+  const rects: SquarifyRect[] = [];
+  const packing = [positive.length];
   const totalWeight = positive.reduce((s, i) => s + i.weight, 0);
-  if (totalWeight <= 0) return [];
+  if (totalWeight <= 0 || bounds.width <= 0 || bounds.height <= 0) return { rects, packing };
 
-  const result: SquarifyRect[] = [];
   let rx = bounds.x;
   let ry = bounds.y;
   let rw = bounds.width;
@@ -803,6 +827,7 @@ function squarify(items: readonly SquarifyItem[], bounds: Rect, gap: number): Sq
       cursor++;
     }
 
+    packing.push(horizontal ? row.length : -row.length);
     const rowArea = rowSum * scale;
     const thickness = shortSide > 0 ? rowArea / shortSide : 0;
     let offset = 0;
@@ -819,7 +844,7 @@ function squarify(items: readonly SquarifyItem[], bounds: Rect, gap: number): Sq
       const tw = Math.max(0, rawW - gap);
       const th = Math.max(0, rawH - gap);
       if (tw > 0.5 && th > 0.5) {
-        result.push({ x: tx, y: ty, width: tw, height: th, item });
+        rects.push({ x: tx, y: ty, width: tw, height: th, item });
       }
       offset += length;
     }
@@ -834,15 +859,63 @@ function squarify(items: readonly SquarifyItem[], bounds: Rect, gap: number): Sq
     remainingWeight -= rowSum;
   }
 
-  return result;
+  return { rects, packing };
 }
 
 const UNALLOCATED: BreakdownPart = { key: '__unallocated__', name: '', ordinal: 0, value: null, text: '' };
 
-function tileLabel(width: number, height: number): MosaicTile['labelMode'] {
-  if (width >= 56 && height >= 40) return 'full';
-  if (width >= 56 && height >= 22) return 'name';
-  return 'none';
+export function ringKeepsLabels(first: RingViewLayout, next: RingViewLayout): boolean {
+  return first.innerSlices.every(({ label, a0, a1 }, i) => {
+    const end = next.innerSlices[i]!;
+    if (!label || (a0 === end.a0 && a1 === end.a1)) return true;
+    return boxInSector(label.x, label.y, label.width, label.height, first.cx, first.cy, 0, Infinity, a0, a1)
+      && boxInSector(label.x, label.y, label.width, label.height, next.cx, next.cy, 0, Infinity, end.a0, end.a1);
+  }) && first.outerSlices.every(({ arcLabel, a0, a1 }, i) => {
+    const end = next.outerSlices[i]!;
+    if (!arcLabel || (a0 === end.a0 && a1 === end.a1)) return true;
+    return arcLabel.midAngle - arcLabel.halfAngle >= Math.max(a0, end.a0)
+      && arcLabel.midAngle + arcLabel.halfAngle <= Math.min(a1, end.a1);
+  });
+}
+
+function mosaicLabels(rect: Rect, part: BreakdownPart, shareText: string, theme: FamilyTheme, measure: MeasureTextFn, group: boolean): MosaicLabel[] {
+  const { x, y, width, height } = rect;
+  const labels: MosaicLabel[] = [];
+  const value = shareText ? `${part.text} · ${shareText}` : part.text;
+  const nameFont = `600 11.5px ${theme.font}`;
+  const valueFont = `400 10.5px ${theme.font}`;
+  const place = (text: string, at: number, cy: number, font: string, align: MosaicLabel['align'], alpha: number, room?: number) => {
+    const shown = room === undefined ? text : ellipsise(text, room, line => measure(line, font));
+    if (!shown) return 0;
+    const w = measure(shown, font);
+    const left = align === 'center' ? at - w / 2 : align === 'right' ? at - w : at;
+    labels.push({ text: shown, x: at, y: cy, font, align, alpha, bounds: { x: left, y: cy - 7, width: w, height: 14 } });
+    return w;
+  };
+  if (group) {
+    const cy = y + MOSAIC_GROUP_HEADER / 2;
+    let right = x + width - 6;
+    if (width > 120 && value) right -= place(value, right, cy, valueFont, 'right', 0.85) + 8;
+    place(part.name, x + 6, cy, nameFont, 'left', 1, Math.max(12, right - (x + 6)));
+  } else if (width >= 56 && height >= 22) {
+    const room = Math.max(8, width - 12);
+    if (height >= 40) {
+      place(part.name, x + 6, y + 13, nameFont, 'left', 1, room);
+      place(width >= 100 ? value : part.text, x + 6, y + 28, valueFont, 'left', 0.85, room);
+    } else {
+      place(part.name, x + width / 2, y + height / 2, `600 11px ${theme.font}`, 'center', 1, room);
+    }
+  }
+  return labels;
+}
+
+export function mosaicKeepsLabels(first: MosaicTile, next: MosaicTile): boolean {
+  return [first, next].every(tile => first.labels.every(({ bounds }) => bounds.x >= tile.x && bounds.x + bounds.width <= tile.x + tile.width
+    && bounds.y >= tile.y && bounds.y + bounds.height <= tile.y + (tile.isGroup ? MOSAIC_GROUP_HEADER : tile.height)));
+}
+
+export function mosaicGroupRoom(rect: Rect): boolean {
+  return rect.width > 70 && rect.height > 60;
 }
 
 function layoutMosaicView(input: BreakdownLayoutInput): MosaicViewLayout {
@@ -869,14 +942,15 @@ function layoutMosaicView(input: BreakdownLayoutInput): MosaicViewLayout {
   const tiles: MosaicTile[] = [];
   const items: DrawnItem[] = [];
 
-  for (const rect of squarify(placed, area, 3)) {
+  const packed = squarify(placed, area, 3);
+  for (const rect of packed.rects) {
     if (rect.item.part === UNALLOCATED) continue;
     const part = rect.item.part;
     const baseColor = partColour(part, theme);
     const shareText = hatchedAll || part.share == null ? '' : formatShare(part.share);
     const children = drawnChildren(part).filter(positive);
     const shares = subdivision(children);
-    const showGroup = shares !== null && rect.width > 70 && rect.height > 60;
+    const showGroup = shares !== null && mosaicGroupRoom(rect);
     items.push({ key: part.key, parentKey: null, depth: 0, part, open: -1, shareText });
 
     if (!showGroup) {
@@ -892,11 +966,7 @@ function layoutMosaicView(input: BreakdownLayoutInput): MosaicViewLayout {
         ink: contrastInkForFill(baseColor, theme),
         hatched: hatchedAll,
         isGroup: false,
-        headerHeight: 0,
-        headerRight: null,
-        labelMode: tileLabel(rect.width, rect.height),
-        valueLine: rect.width >= 100 && shareText ? `${part.text} · ${shareText}` : part.text,
-        shareText,
+        labels: mosaicLabels(rect, part, shareText, theme, measure, false),
         children: [],
       });
       continue;
@@ -913,7 +983,8 @@ function layoutMosaicView(input: BreakdownLayoutInput): MosaicViewLayout {
     const rest = 1 - shares!.reduce((sum, share) => sum + share, 0);
     if (rest > 1e-9) weights.push({ part, weight: rest, index: weights.length });
     const childTiles: MosaicTile[] = [];
-    for (const cr of squarify(weights, childArea, 1)) {
+    const packedChildren = squarify(weights, childArea, 1);
+    for (const cr of packedChildren.rects) {
       if (cr.item.part === part) continue;
       const child = cr.item.part;
       const chColor = childTint(baseColor, child, theme, TILE_TINTS);
@@ -930,11 +1001,7 @@ function layoutMosaicView(input: BreakdownLayoutInput): MosaicViewLayout {
         ink: contrastInkForFill(chColor, theme),
         hatched: hatchedAll,
         isGroup: false,
-        headerHeight: 0,
-        headerRight: null,
-        labelMode: tileLabel(cr.width, cr.height),
-        valueLine: cr.width >= 100 && chShare ? `${child.text} · ${chShare}` : child.text,
-        shareText: chShare,
+        labels: mosaicLabels(cr, child, chShare, theme, measure, false),
         children: [],
       });
       items.push({ key: child.key, parentKey: part.key, depth: 1, part: child, open: -1, shareText: chShare });
@@ -951,17 +1018,14 @@ function layoutMosaicView(input: BreakdownLayoutInput): MosaicViewLayout {
       ink: contrastInkForFill(groupColor, theme),
       hatched: hatchedAll,
       isGroup: true,
-      headerHeight: MOSAIC_GROUP_HEADER,
-      headerRight: rect.width > 120 ? (shareText ? `${part.text} · ${shareText}` : part.text) : null,
-      labelMode: 'name',
-      valueLine: part.text,
-      shareText,
+      labels: mosaicLabels(rect, part, shareText, theme, measure, true),
       children: childTiles,
+      childPacking: packedChildren.packing,
     });
   }
 
   items.push(...undrawnParts(level.parts, new Set(tiles.map(tile => tile.key)), level.total));
-  return { view: 'mosaic', width, height, narrow, padX, totalLine, area, tiles, contentHeight: height, expanded: {}, items, undrawn: undrawnNote(level.parts, tiles.length, level.total) };
+  return { view: 'mosaic', width, height, narrow, padX, totalLine, area, tiles, packing: packed.packing, contentHeight: height, expanded: {}, items, undrawn: undrawnNote(level.parts, tiles.length, level.total) };
 }
 
 function inRect(r: Rect | null | undefined, x: number, y: number): boolean {
@@ -996,8 +1060,10 @@ export function hitTestBreakdown(layout: BreakdownLayout, x: number, y: number, 
     if (inRect(layout.totalLine.partialTabRect, x, y)) return `row:${PARTIAL_KEY}`;
     if (inRect(layout.totalLine.comparisonRect, x, y)) return `row:${COMPARISON_KEY}`;
     if (y < layout.bodyTop) return null;
-    const row = rowAt(layout.rows, y - layout.bodyTop + scrollTop);
-    if (!row) return null;
+    const localY = y - layout.bodyTop + scrollTop;
+    const index = firstRowFrom(layout.rows, localY);
+    const row = layout.paintedRows?.get(index) ?? layout.rows[index];
+    if (!row || row.y > localY) return null;
     if (row.chevronRect && x >= row.chevronRect.x && x <= row.chevronRect.x + row.chevronRect.width + 6) return `toggle:${row.key}`;
     if (row.segments.length > 0 && x >= row.barX && x <= row.barX + row.barFillWidth) {
       const segment = row.segments.find(seg => x >= seg.x && x <= seg.x + seg.width);

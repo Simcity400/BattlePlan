@@ -36,6 +36,19 @@ test('timeline playback matches both recorded endpoints and the paused picture a
   });
 });
 
+test('breakdown parts, ring and mosaic move and match recorded endpoints, pauses and backward steps at each device scale', async () => {
+  await withNativePage('breakdown-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{
+      view: string; dpr: number; moving: number; paused: number; exactFirst: number; exactLast: number; backward: number; interpolated: boolean;
+    }[]>('window.checkBreakdownPixels()');
+    assert.equal(results.length, 12);
+    for (const { view, dpr, moving, paused, exactFirst, exactLast, backward, interpolated } of results) {
+      assert.ok(interpolated && moving > 0, `no movement for ${view} at DPR ${dpr}`);
+      assert.deepEqual([exactFirst, paused, exactLast, backward], [0, 0, 0, 0], `${view} recorded pictures at DPR ${dpr}`);
+    }
+  });
+});
+
 test('bars settle to the same pixels as a cold draw after worker playback', async () => {
   await withNativePage('ordered-bars-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     for (const form of [true, 'target-markers', 'ordered-segments', 'share', 'two-sided']) {
@@ -161,6 +174,17 @@ test('a stationary timeline pointer refreshes the dated tooltip in place while i
       const [point] = await page.evaluate<{ x: number; y: number }[]>('window.mountHostedTimelineHover()');
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
       assert.deepEqual(await page.evaluate('window.checkHostedTimelineHover()'), { closed: 0, hours: [101, 102, 103] });
+    } finally { cdp.close(); }
+  });
+});
+
+test('a breakdown tooltip follows recorded values while its shape moves during playback', async () => {
+  await withNativePage('breakdown-host-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedBreakdownHover()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkHostedBreakdownHover()'), { midpoint: true, next: true });
     } finally { cdp.close(); }
   });
 });
