@@ -2278,6 +2278,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
   private drawPlaybackPicture(widget: Widget, target: PlaybackTarget, current: PlaybackPicture | null, next: PlaybackPicture | null,
     position: number, diagnostic?: MotionSampleDiagnostic) {
     const held = widget.playback!;
+    const previous = held.painted;
     if (current && next) held.renderer.prepare?.(current, next);
     const drawn = current && current.pictures.every(picture => stopOf(picture) === null)
       ? held.renderer.paint(current, next, position, target.shared, widget.inspect, diagnostic, this.time(), this.playbackClock?.speed,
@@ -2292,7 +2293,11 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       target.shared?.lane.dirtySlots.delete(widget.id);
       this.dirtyWorkerCanvases.delete(widget.id);
     }
-    this.refreshPlaybackHover(widget);
+    const painted = held.painted;
+    if (widget.hover && (!painted || painted.draw.repainted !== false || !previous
+      || previous.draw.from !== painted.draw.from || previous.draw.until !== painted.draw.until
+      || previous.pictures.length !== painted.pictures.length
+      || previous.pictures.some((picture, i) => !samePicture(picture, painted.pictures[i]!)))) this.refreshPlaybackHover(widget);
     return drawn;
   }
 

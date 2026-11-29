@@ -4149,12 +4149,21 @@ describe('bounded line playback', () => {
           assert.deepEqual(heldCounts(), recordCounts, 'held frames after the successor arrives');
         }
         assert.ok(spanReads > 0 && spanReads < 100, `exact paint read ${spanReads} of ${missingSpans.length} missing spans`);
-        f.tick(400);
+        await f.request(hour, 1, 1, false, true);
+        await f.request(hour, 1, 1, true, true);
+        f.lane.pointer(1, 0, [100, 100], undefined, true);
+        assert.ok(f.hits.at(-1), 'a pointer over the held plot has an installed hit');
+        const hoverCounts = heldCounts();
+        f.tick(100);
         await f.drain();
-        assert.equal(paints - recordCounts.paints, 1, 'one paint at the next hour');
+        assert.deepEqual(heldCounts(), hoverCounts, 'a stationary pointer does no history work on a held frame');
+        f.lane.pointer(1, 0, null);
+        f.tick(300);
+        await f.drain();
+        assert.equal(paints - hoverCounts.paints, 1, 'one paint at the next hour');
         assert.deepEqual(scans(), { layouts: 2, reads: 2 * outside, vertices: 2 * outside }, 'next recorded hour');
-        const nextSpans = spanReads - recordCounts.spanReads;
-        assert.equal(runReads - recordCounts.runReads, 20_004, 'next recorded hour reads');
+        const nextSpans = spanReads - hoverCounts.spanReads;
+        assert.equal(runReads - hoverCounts.runReads, 20_004, 'next recorded hour reads');
         assert.equal(transformed - recordCounts.transformed, 20_179, 'next recorded hour transforms');
         assert.ok(nextSpans > 0 && nextSpans < 100, `next paint read ${nextSpans} of ${missingSpans.length} missing spans`);
 
