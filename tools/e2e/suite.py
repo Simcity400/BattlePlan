@@ -6,6 +6,7 @@
         --fixture <folder> --game-dir <the game folder> --out <report dir>
         [--tier full|quick] [--history <file>] [--pin all|product] [--record-replies <file>]
         [--state <dir>] [--stages copy,sweep,report] [--phases pages,...] [--cases id,...] [--pages page,...] [--pages-at <fraction>]
+        [--diagnostic-playback]
     python tools/e2e/suite.py accept --run <report dir> --reason "<the change it accepts>" [--state <dir>] [--counts <key> | --counts-file <JSON key list>]
     python tools/e2e/suite.py playback map|harness|dashboard ...   (tools/e2e/playback.py: the playback phase)
 
@@ -46,6 +47,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from ctypes import wintypes as w
@@ -172,6 +174,11 @@ class JobProcessIdList(c.Structure):
     _fields_ = [("assigned", w.DWORD), ("in_list", w.DWORD), ("pids", c.c_size_t * 256)]
 
 
+class ThreadEntry(c.Structure):
+    _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("tid", w.DWORD), ("pid", w.DWORD),
+                ("base_priority", w.LONG), ("delta_priority", w.LONG), ("flags", w.DWORD)]
+
+
 k.CreateJobObjectW.argtypes = [c.c_void_p, w.LPCWSTR]
 k.CreateJobObjectW.restype = w.HANDLE
 k.SetInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]
@@ -196,6 +203,10 @@ k.Process32NextW.argtypes = [w.HANDLE, c.POINTER(ProcessEntry)]
 k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
 k.OpenProcess.restype = w.HANDLE
 k.GetProcessTimes.argtypes = [w.HANDLE] + [c.POINTER(c.c_uint64)] * 4
+k.Thread32First.argtypes = k.Thread32Next.argtypes = [w.HANDLE, c.POINTER(ThreadEntry)]
+k.OpenThread.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+k.OpenThread.restype = w.HANDLE
+k.GetThreadTimes.argtypes = [w.HANDLE] + [c.POINTER(c.c_uint64)] * 4
 u.CreateDesktopW.argtypes = [w.LPCWSTR, w.LPCWSTR, c.c_void_p, w.DWORD, w.DWORD, c.c_void_p]
 u.CreateDesktopW.restype = w.HANDLE
 u.CloseDesktop.argtypes = [w.HANDLE]
@@ -743,6 +754,53 @@ def driver(script, log, *arguments, seconds):
             return None
 
 
+def sample_playback_cpu(job, file, stop):
+    handles = {}
+    refresh = 0
+    try:
+        with file.open("w", encoding="utf-8", buffering=1) as log:
+            while not stop.is_set():
+                if time.monotonic() >= refresh:
+                    processes = JobProcessIdList()
+                    checked(k.QueryInformationJobObject(job, 3, c.byref(processes), c.sizeof(processes), None))
+                    pids = set(processes.pids[:processes.in_list])
+                    snapshot = k.CreateToolhelp32Snapshot(4, 0)
+                    if snapshot == c.c_void_p(-1).value:
+                        raise c.WinError(c.get_last_error())
+                    try:
+                        entry = ThreadEntry(size=c.sizeof(ThreadEntry))
+                        more = k.Thread32First(snapshot, c.byref(entry))
+                        while more:
+                            if entry.pid in pids:
+                                key = f"{entry.pid}:{entry.tid}"
+                                if key not in handles:
+                                    handle = k.OpenThread(0x800, False, entry.tid)
+                                    if handle:
+                                        handles[key] = handle
+                            more = k.Thread32Next(snapshot, c.byref(entry))
+                    finally:
+                        k.CloseHandle(snapshot)
+                    refresh = time.monotonic() + 0.75
+                started = time.time_ns()
+                idle, kernel, user = (c.c_uint64() for _ in range(3))
+                checked(k.GetSystemTimes(c.byref(idle), c.byref(kernel), c.byref(user)))
+                account = Accounting()
+                checked(k.QueryInformationJobObject(job, 1, c.byref(account), c.sizeof(account), None))
+                values = {}
+                times = tuple(c.c_uint64() for _ in range(4))
+                refs = tuple(c.byref(value) for value in times)
+                for name, handle in handles.items():
+                    if k.GetThreadTimes(handle, *refs) and not times[1].value:
+                        values[name] = times[2].value + times[3].value
+                row = {"at": (started + time.time_ns()) / 2e6, "idle": idle.value, "capacity": kernel.value + user.value,
+                       "job": account.kernel + account.user, "threads": values}
+                log.write(json.dumps(row, separators=(",", ":")) + "\n")
+                stop.wait(0.04)
+    finally:
+        for handle in handles.values():
+            k.CloseHandle(handle)
+
+
 def state_lock(state):
     """Serializes explicit changes to the count baseline."""
     import msvcrt
@@ -756,6 +814,18 @@ def state_lock(state):
     return lock
 
 
+def write_report(out, work, state, history):
+    manifest = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    run_id = manifest.get("runId")
+    perf = work / "perf" / uuid.UUID(run_id).hex if run_id else work
+    arguments = ["--run", out / "run.json", "--sweeps", out, "--perf", perf, "--out", out,
+                 "--baseline", state / "visual-baseline", "--history", history, "--perf-baseline", state / "perf-baseline.json"]
+    code = driver("report.mjs", out / "report.log", *arguments, seconds=1800)
+    if code not in (0, 1):
+        raise RuntimeError(f"report.mjs failed (exit {code}); see {out / 'report.log'}")
+    return code
+
+
 def run(args):
     started = time.monotonic()
     args.out = Path(args.out).resolve()
@@ -764,17 +834,31 @@ def run(args):
     state.mkdir(parents=True, exist_ok=True)
     work = args.out / "work"
     stages = args.stages.split(",")
+    history = Path(args.history).resolve() if args.history else state / "history.json"
+    if "report" in stages and "sweep" not in stages:
+        if "copy" in stages:
+            raise RuntimeError("use --stages report to regrade an existing run without copying a recording")
+        if not (args.out / "run.json").is_file():
+            raise RuntimeError(f"no recorded run metadata in {args.out}")
+        return write_report(args.out, work, state, history)
+    weak = args.cores is not None and any(
+        args.cores["count"] == int(preset["cores"]) and args.cpu_throttle == preset["cpu_throttle"]
+        for preset in PROFILES.values()
+    )
+    split = (weak or args.profile in PROFILES) and not args.diagnostic_playback
+    run_id = uuid.uuid4().hex
+    perf = work / "perf" / run_id
     phases = {}
-    record = {"commit": git_head(), "started": datetime.datetime.now().isoformat(timespec="seconds"), "phases": phases,
+    record = {"runId": run_id, "commit": git_head(), "started": datetime.datetime.now().isoformat(timespec="seconds"), "phases": phases,
               "refreshHz": refresh_hz(), "tier": args.tier, "requested": [],
               "profile": args.profile, "cpuThrottle": args.cpu_throttle,
+              "playbackMode": "split" if split else "combined",
               "cores": {**args.cores, "mask": f"{args.cores['mask']:#x}"} if args.cores else None,
               "confinement": None,
               "windowClient": list(args.window_client) if args.window_client else None,
               "machine": {"logicalCpus": os.cpu_count(), "start": None, "end": None}}
     if args.ui:
         record["shell"] = {**shell_build(args.app), "ui": ui_bundle(args.ui)}
-    history = Path(args.history).resolve() if args.history else state / "history.json"
     if not (Path(args.game_dir) / "hoi4.exe").is_file():
         raise RuntimeError(f"{args.game_dir} holds no hoi4.exe")
     if not (Path(args.app) / "replay-desktop.exe").is_file():
@@ -804,21 +888,36 @@ def run(args):
             chosen = [phase for phase in session_phases.split(",") if (wanted is None or phase in wanted)
                       and (phase != "pages-at" or args.pages_at is not None)
                       and (phase != "widget-costs" or (wanted is not None and "widget-costs" in wanted))]
-            if chosen:
-                planned.append((name, chosen, environment))
-        for name, chosen, environment in planned:
-            record["requested"] += chosen
+            record["requested"].extend(phase for phase in chosen if phase not in record["requested"])
+            if split and "playback" in chosen:
+                other = [phase for phase in chosen if phase != "playback"]
+                if other:
+                    planned.append((name, other, environment, None, None))
+                for role in ("verdict", "score"):
+                    planned.append((f"{name} playback {role}", ["playback"], environment, role, name))
+            elif chosen:
+                planned.append((name, chosen, environment, "combined" if "playback" in chosen else None, None))
+        record["playbackPlan"] = {"groups": [group for _, _, _, role, group in planned if role == "score"],
+                                  "pages": args.pages.split(",") if args.pages else ["Politics", "Overview", "Army"] if args.tier == "quick" else None,
+                                  "speeds": [1440] if args.tier == "quick" else [24, 1440]}
+        perf.mkdir(parents=True)
+        (args.out / "run.json").write_text(json.dumps(record, indent=1), encoding="utf-8")
+        for name, chosen, environment, role, group in planned:
             began = time.monotonic()
             session = {"name": name, "phases": chosen, "emptied": list(CACHES), "kept": list(KEPT)}
+            if role:
+                session.update(playbackPass=role, playbackGroup=group)
             slug = name.replace(" ", "-")
             input_address = f"127.0.0.1:{free_port()}"
             if args.record_replies:
                 session["recordedReplies"] = recorded_replies(args.record_replies, slug, len(planned))
             try:
+                if role == "score" and record["sessions"][-1]["appExit"] != 0:
+                    raise RuntimeError("playback score unmeasured: the verdict app did not shut down cleanly")
                 cold_profile(work)
                 session["machine"] = {"before": machine_load(0)}
                 record["machine"]["start"] = record["machine"]["start"] or session["machine"]["before"]
-                app = launch(args, work, f"sweep-{slug}", {"BATTLEPLAN_PERF_LOG": str(work / f"perf-{slug}.jsonl"),
+                app = launch(args, work, f"sweep-{slug}", {"BATTLEPLAN_PERF_LOG": str(perf / f"perf-{slug}.jsonl"),
                                                            "BATTLEPLAN_E2E_INPUT": input_address, "BATTLEPLAN_E2E_CAPTURE_CLOCK": "0",
                                                            **environment})
             except Exception as error:
@@ -826,8 +925,16 @@ def run(args):
                 record["sessions"].append(session)
                 continue
             try:
-                session["sweepExit"] = driver("sweep.mjs", args.out / f"sweep-{slug}.log", "--port", app.port, "--out", args.out,
+                cpu_file = perf / f"cpu-{slug}.jsonl"
+                stop_cpu = threading.Event()
+                sampler = threading.Thread(target=sample_playback_cpu, args=(app.job, cpu_file, stop_cpu)) if role == "score" else None
+                if sampler:
+                    sampler.start()
+                try:
+                    session["sweepExit"] = driver("sweep.mjs", args.out / f"sweep-{slug}.log", "--port", app.port, "--out", args.out,
                                               "--work", work, "--session", slug, "--desktop", app.desktop_name, "--app-pid", app.info.pid,
+                                              "--run-id", run_id, "--perf-work", perf, "--fixture-hash", record["fixture"]["sha256"],
+                                              *(["--cpu-samples", cpu_file] if sampler else []),
                                               "--input", input_address,
                                               "--phases", ",".join(chosen), "--tier", args.tier, "--history", history, "--pin", args.pin,
                                               *(["--cpu-throttle", args.cpu_throttle] if args.cpu_throttle != 1.0 else []),
@@ -839,9 +946,15 @@ def run(args):
                                               *(["--all-views"] if args.all_views else []),
                                               *(["--costs", args.costs] if args.costs else []),
                                               *(["--heaviest", args.heaviest] if args.heaviest is not None else []),
+                                              *(["--playback-pass", role] if role else []),
+                                              *(["--playback-group", group] if group else []),
                                               *(["--record-replies", session["recordedReplies"]] if args.record_replies else []),
                                               *(["--app-revision", args.app_revision] if args.app_revision else []),
                                               seconds=3 * 3600)
+                finally:
+                    if sampler:
+                        stop_cpu.set()
+                        sampler.join()
             finally:
                 try:
                     if args.cores and app.running():
@@ -859,12 +972,7 @@ def run(args):
     (args.out / "run.json").write_text(json.dumps(record, indent=1), encoding="utf-8")
     if "report" not in stages:
         return 0
-    arguments = ["--run", args.out / "run.json", "--sweeps", args.out, "--perf", work, "--out", args.out,
-                 "--baseline", state / "visual-baseline", "--history", history, "--perf-baseline", state / "perf-baseline.json"]
-    code = driver("report.mjs", args.out / "report.log", *arguments, seconds=1800)
-    if code not in (0, 1):
-        raise RuntimeError(f"report.mjs failed (exit {code}); see {args.out / 'report.log'}")
-    return code
+    return write_report(args.out, work, state, history)
 
 
 def git_head():
@@ -1482,6 +1590,7 @@ def parse(argv):
     run_command.add_argument("--pages", help="pages the playback and control phases visit, all by default")
     run_command.add_argument("--pages-at", type=float, help="share of the timeline (0 to 1) the pages-at phase visits every page at")
     run_command.add_argument("--profile", choices=tuple(PROFILES), help="named machine profile: weak (4 cores, 4x) or weak8 (4 cores, 8x)")
+    run_command.add_argument("--diagnostic-playback", action="store_true", help="run the original combined playback checks with disturbed timings")
     run_command.add_argument("--cpu-throttle", type=float, help="CPU throttle rate (>= 1); forwarded to Chromium and drawing-lane stretch()")
     run_command.add_argument("--cores", help="logical processor count or hex affinity mask applied to the app Job object and page")
     run_command.add_argument("--kinds", help="comma-separated widget kinds for the widget-costs phase (all registered kinds by default)")

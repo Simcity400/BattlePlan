@@ -12,15 +12,16 @@ export async function startTrace(cdp, categories = TRACE_CATEGORIES) {
   let complete;
   const completed = new Promise(resolve => { complete = resolve; });
   const stops = [cdp.on('Tracing.dataCollected', ({ value }) => { for (const event of value) events.push(event); }),
-    cdp.on('Tracing.tracingComplete', () => complete())];
+    cdp.on('Tracing.tracingComplete', status => complete(status))];
   await cdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { recordMode: 'recordAsMuchAsPossible', includedCategories: categories } });
   let stopped = null;
   return () => stopped ??= (async () => {
     try {
       await cdp.send('Tracing.end');
       let timer;
-      await Promise.race([completed, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`the trace did not complete within ${COMPLETE_MS / 1000} s`)), COMPLETE_MS); })])
+      const status = await Promise.race([completed, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`the trace did not complete within ${COMPLETE_MS / 1000} s`)), COMPLETE_MS); })])
         .finally(() => clearTimeout(timer));
+      events.dataLossOccurred = status?.dataLossOccurred ?? null;
       return events;
     } finally { for (const stop of stops) stop?.(); }
   })();

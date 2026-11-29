@@ -152,19 +152,24 @@ export function createOutcomeWatcher({ grid, playHost, isPlaying, classify, obse
   return {
     end() {
       stopped = true;
-      stopActivation();
-      if (active || isPlaying()) { active = true; scanAll(); }
-      if (loadingFrame) { cancelFrame?.(loadingFrame); loadingFrame = 0; }
-      for (const [id, pending] of loading) {
-        finishLoading(id, pending);
-        remember(id, { outcome: 'error', detail: pending.detail ?? 'still loading' });
+      try {
+        if (active || isPlaying()) { active = true; scanAll(); }
+        for (const [id, pending] of loading) {
+          finishLoading(id, pending);
+          remember(id, { outcome: 'error', detail: pending.detail ?? 'still loading' });
+        }
+        return Object.fromEntries([...worst].map(([id, outcome]) => [id, {
+          ...outcome,
+          ...(firstLoading.has(id) ? { loading: firstLoading.get(id) } : {}),
+          ...(firstHeld.has(id) ? { held: firstHeld.get(id) } : {}),
+        }]));
+      } finally {
+        const disconnect = gridStop;
+        gridStop = null;
+        disconnect?.();
+        stopActivation();
+        if (loadingFrame) { cancelFrame?.(loadingFrame); loadingFrame = 0; }
       }
-      if (gridStop) { gridStop(); gridStop = null; }
-      return Object.fromEntries([...worst].map(([id, outcome]) => [id, {
-        ...outcome,
-        ...(firstLoading.has(id) ? { loading: firstLoading.get(id) } : {}),
-        ...(firstHeld.has(id) ? { held: firstHeld.get(id) } : {}),
-      }]));
     },
   };
 }
