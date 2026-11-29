@@ -159,6 +159,18 @@ const cases: Record<string, (projection: BarsProjection<unknown>) => void> = {
   'bombing-damage/default': projection => checkEmpty(projection, { ...settings, family: 'bombing', scale: 100, digits: 0, shownDecimals: 0, leftHeader: 'Taken', rightHeader: 'Dealt', unit: 'Levels', ratio: false, none: 'None', group: false, filters: { regions: [], causes: [] } }, 'two-sided'),
   'casualties/butterfly': projection => checkEmpty(projection, { ...settings, view: 'butterfly', includeUnknown: false }, 'two-sided'),
   'casualties-between/opponents': projection => checkEmpty(projection, {}, 'two-sided'),
+  'faction-pooled-strength/resources': projection => check(projection, { ...settings, pool: 'resources' }, 'ordered-readout', amount => ({
+    pool: 'resources', status: 'ok', reason: null, faction: '1', decimals: 0, warnings: [],
+    resources: [{ ordinal: 0, token: 'oil', name: 'Oil', icon: null, amount: String(amount), nameReason: null, iconReason: 'Icon unavailable', missing: null }],
+    manpower: [], manpowerTotal: null, research: null, doctrines: [],
+  })),
+  'faction-pooled-strength/manpower': projection => check(projection, { ...settings, pool: 'manpower' }, 'ordered-readout', amount => ({
+    pool: 'manpower', status: 'ok', reason: null, faction: '1', decimals: 0, warnings: [],
+    resources: [], manpower: [{ ordinal: 0, slot: 1, tag: 'GER', amount: String(amount), countryReason: null, missing: null }],
+    manpowerTotal: String(amount), research: null, doctrines: [],
+  })),
+  'faction-pooled-strength/research': projection => check(projection, { ...settings, pool: 'research' }, false, () => null),
+  'faction-pooled-strength/doctrine': projection => check(projection, { ...settings, pool: 'doctrine' }, false, () => null),
   'lend-lease-balance/default': projection => checkEmpty(projection, { measure: 'industry', chosen: null, membership: null, unobserved: [] }, 'two-sided'),
   'war-contribution/measure': projection => checkEmpty(projection, { ...settings, measure: 'participation', group: null, membership: null }, 'two-sided'),
   'fuel-branches/bars': projection => {

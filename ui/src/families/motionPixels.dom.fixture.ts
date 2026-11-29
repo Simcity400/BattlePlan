@@ -144,8 +144,9 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     lane.frame({ type: 'frame', serial: ++serial, now, target: now, exact: true, seek, speed, installed, refused, inspect: [] });
     for (let i = 0; i < 12; i++) await Promise.resolve();
   };
-  const clock = (playing: boolean, position = 100, speed = playing ? 1 : 0) => lane.setClock({
+  const clock = (playing: boolean, position = 100, speed = playing ? 1 : 0, startPosition?: number) => lane.setClock({
     playing, speed, anchorPosition: position, anchorTimeMs: performance.timeOrigin + now, seek, exactHour: Math.floor(position),
+    ...(startPosition !== undefined ? { startPosition } : {}),
     ...(family !== 'bars' ? { diagnostics: true } : {}),
   });
   const step = (elapsed = 200) => {
@@ -161,6 +162,11 @@ function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 15
     playbackDraws: () => playbackDraws,
     seekTable() { lane.bindRoute(1, 1, 9, ++seek, 0); tableReadings(); },
     seekChart() { lane.bindRoute(1, 1, 9, ++seek, 0); panelReadings(); },
+    seekBars(hour: number) {
+      lane.bindRoute(1, 1, 9, ++seek, 0);
+      lane.receive('panels', datedPanel(1, hour, values[0], seek, 9));
+      for (let i = hour - 100 + 1; i < values.length; i++) lane.receive('panels', datedPanel(1, 100 + i, values[i], seek, 9));
+    },
   };
 }
 
@@ -169,6 +175,72 @@ function changedBytes(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) changed++;
   return changed;
 }
+
+async function checkRankedBarsPixels() {
+  const kind = 'ranked-bars-pixel-motion';
+  registerFamilyProjection({
+    family: 'bars', kind, singleValueBars: () => true,
+    project(view): BarsModel {
+      const later = Number(view.panel('main')) > 100;
+      const row = (key: string, label: string, value: number, color = theme.blue) => ({
+        kind: 'data' as const, key, label: knownValue(label), color, numeric: value, value: { value: knownValue(value) },
+      });
+      const alpha = row('alpha', 'Alpha', later ? 40 : 100);
+      const beta = row('beta', 'Beta', later ? 150 : 30, theme.red);
+      const prefix = 'Expeditionary Battalion of the Republic of the Long Mountains';
+      const rows = [
+        row('visible', `${prefix} North`, 8),
+        ...(later ? [beta, alpha] : [alpha, beta]),
+        ...Array.from({ length: 7 }, (_, i) => row(`spare-${i}`, `Spare ${i}`, 4)),
+        row('overscan', `${prefix} South`, 3),
+      ];
+      return { form: 'ordered', hour: view.hour, scaleMax: 200, rowHeight: 24, rows };
+    },
+  }, 'main');
+  const values = Array.from({ length: 25 }, (_, i) => i === 0 ? 30 : i === 24 ? 150 : undefined);
+  const results = [];
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    const namePixels = (scene: ReturnType<typeof rig>) =>
+      scene.pixels(Math.floor(12 * dpr), Math.floor(10 * dpr), Math.ceil(201 * dpr), Math.ceil(22 * dpr));
+    const cold = rig(kind, dpr, values);
+    await cold.request(112);
+    const first = cold.pixels();
+    const firstName = namePixels(cold);
+    await cold.request(124);
+    const last = cold.pixels();
+    const played = rig(kind, dpr, values);
+    played.clock(true, 100, 1, 100);
+    await played.request(100, 1);
+    played.step(0);
+    played.step(1000);
+    const firstFraction = played.pixels();
+    played.step(11000);
+    const midpoint = played.pixels();
+    for (const reset of ['pause', 'seek'] as const) {
+      const resumed = reset === 'pause' ? played : rig(kind, dpr, values);
+      if (reset === 'seek') resumed.seekBars(112);
+      resumed.clock(false, 112);
+      await resumed.request(112);
+      resumed.step(0);
+      const exact = changedBytes(first, resumed.pixels());
+      resumed.step(1000);
+      const still = changedBytes(first, resumed.pixels());
+      resumed.clock(true, 112, 1, 112);
+      await resumed.request(112, 1);
+      resumed.step(0);
+      const restart = changedBytes(first, resumed.pixels());
+      resumed.step(500);
+      const fractional = changedBytes(firstFraction, resumed.pixels());
+      const name = changedBytes(firstName, namePixels(resumed));
+      resumed.step(11500);
+      results.push({ dpr, reset, moved: changedBytes(first, midpoint), exact, still, restart, fractional, name,
+        arrival: changedBytes(last, resumed.pixels()) });
+    }
+  }
+  return results;
+}
+
+(window as unknown as { checkRankedBarsPixels: typeof checkRankedBarsPixels }).checkRankedBarsPixels = checkRankedBarsPixels;
 
 const matrixMarks = {
   fill: [{ kind: 'value', color: '#000000', text: '100' }, { kind: 'value', color: '#ffffff', text: '101' }],
@@ -342,7 +414,7 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
     family: 'bars', kind,
     singleValueBars: () => form,
     project(view): BarsModel {
-      const modelForm = form === true || form === 'target-markers' || form === 'ordered-segments' ? 'ordered' : form;
+      const modelForm = form === true || form === 'target-markers' || form === 'ordered-segments' || form === 'ordered-readout' ? 'ordered' : form;
       const refused = view.refused('main');
       if (refused) return { form: modelForm, hour: view.hour, rows: [], empty: refused, emptyKind: 'unavailable' };
       const value = Number(view.panel('main'));
@@ -356,6 +428,7 @@ async function checkSettledPixels(form: BarsPlaybackForm) {
             target: { numeric: target, value: knownValue(target) },
             readout: { primary: String(value), secondary: `/ ${target} a day` },
           } : {}),
+          ...(form === 'ordered-readout' ? { readout: { primary: String(value) } } : {}),
           ...(form === 'ordered-segments' ? {
             segments: [
               { key: 'solid', label: 'Solid', share: value < 100 ? .75 : .25, color: theme.blue, value: knownValue(value * .25) },
