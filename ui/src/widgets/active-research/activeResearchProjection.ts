@@ -5,8 +5,8 @@ import { unavailableArt, NO_ART } from '../../families/art/types.ts';
 import type { MeterWidgetDeclaration } from '../../families/meter/declaration.ts';
 import type { MeterModel, MeterProjection, MeterRow } from '../../families/meter/model.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
-import { formatDateOnly } from '../../families/valueFormat.ts';
-import type { ResearchDefinitionText, ResearchSlotsReply } from '../../generated/dashboard';
+import { formatDateOnly, formatRational } from '../../families/valueFormat.ts';
+import type { ResearchDefinitionText, ResearchProgress, ResearchSlotsReply } from '../../generated/dashboard';
 import { researchArtwork, researchReadName, validateResearchReply, validateResearchSlots } from '../research/researchData.ts';
 import { slotNumbers } from '../research/researchSlots.ts';
 import type { ResearchData } from '../research/types';
@@ -26,6 +26,32 @@ export interface ActiveResearchRowMeta {
   readonly token: string;
   readonly databaseIndex: number;
   readonly definition: ResearchDefinitionText | null;
+}
+
+function liveRatio(live: number): readonly [bigint, bigint] {
+  const [mantissa, exponent] = live.toExponential().split('e') as [string, string];
+  const [whole, fraction = ''] = mantissa.replace('-', '').split('.') as [string, string?];
+  const digits = BigInt(whole + fraction) * (mantissa.startsWith('-') ? -1n : 1n);
+  const power = fraction.length - Number(exponent);
+  return power >= 0 ? [digits, 10n ** BigInt(power)] : [digits * 10n ** BigInt(-power), 1n];
+}
+
+function shownProgress(progress: ResearchProgress | null, live: number | undefined) {
+  if (!progress?.baseDaysRaw) return null;
+  if (live !== undefined && Number.isFinite(live)) return progressOf(...liveRatio(live));
+  return progressOf(BigInt(progress.progressRaw), BigInt(progress.baseDaysRaw));
+}
+
+function progressOf(done: bigint, base: bigint) {
+  if (base <= 0n) return null;
+  const percent = done * 100n;
+  const distance = done > base ? (done - base) * 100n : percent < 0n ? -percent : percent;
+  let decimals = 2;
+  for (let scaled = distance * 100n; scaled > 0n && scaled < base; scaled *= 10n) decimals++;
+  return {
+    fraction: Number(done) / Number(base),
+    text: formatRational(percent, base, { maxDecimals: decimals, percent: true }),
+  };
 }
 
 const nextDayAfter = (hour: number) => (Math.floor(hour / 24) + 1) * 24;
@@ -91,6 +117,7 @@ function techNameOf(
 export const activeResearchProjection: MeterProjection<ActiveResearchProjectionOptions> = registerFamilyProjection({
   family: 'meters',
   kind: 'active-research',
+  playback: () => true,
   nextChange(readView): number {
     const raw = readView.panel<unknown>('main');
     if (!raw) return Infinity;
@@ -206,7 +233,8 @@ export const activeResearchProjection: MeterProjection<ActiveResearchProjectionO
       const name = techNameOf(options.history, item.read, item.token);
       const folder = folderNameFor(options.history, item.token, item.databaseIndex);
       const artResult = readView.art({ kind: 'technology', token: item.token, databaseIndex: item.databaseIndex });
-      const pctText = numbers.fraction === null ? undefined : numbers.percent;
+      const progress = shownProgress(item.read.progress, progressNum);
+      const pctText = progress?.text;
       const daysText = numbers.left === null ? undefined : numbers.days;
       const opened = openedResearch(item);
       const meta: ActiveResearchRowMeta = {
@@ -228,17 +256,18 @@ export const activeResearchProjection: MeterProjection<ActiveResearchProjectionO
 
       rows.push({
         key,
+        readingKey: opened.firstObservedHour === null ? null : JSON.stringify([item.token, item.databaseIndex, opened.firstObservedHour]),
         name,
         subtitle: folder,
         art: { result: artResult, resolvedName: name, radius: 4 },
-        bar: { kind: 'track', fraction: numbers.fraction, height: 6 },
+        bar: { kind: 'track', fraction: progress?.fraction ?? null, height: 6 },
         figure: pctText,
-        figureMissing: numbers.fraction === null,
-        figureMissingLabel: numbers.fraction === null ? 'Not recorded' : undefined,
+        figureMissing: progress === null,
+        figureMissingLabel: progress === null ? 'Not recorded' : undefined,
         secondary: daysText,
         clickable: true,
-        spoken: `${name}${folder ? `, ${folder}` : ''}, ${numbers.percent}, ${numbers.days}`,
-        audit: `${name}|${numbers.percent}|${numbers.days}`,
+        spoken: `${name}${folder ? `, ${folder}` : ''}, ${pctText ?? 'Not recorded'}, ${numbers.days}`,
+        audit: `${name}|${pctText ?? 'Not recorded'}|${numbers.days}`,
         tooltip: {
           title: name,
           hour: readView.hour,
@@ -246,9 +275,9 @@ export const activeResearchProjection: MeterProjection<ActiveResearchProjectionO
             ...(folder ? [{ label: 'Category', value: folder }] : []),
             {
               label: 'Progress',
-              ...(numbers.fraction === null
+              ...(pctText === undefined
                 ? { missingReason: 'Research progress not recorded' }
-                : { value: numbers.percent }),
+                : { value: pctText }),
             },
             {
               label: 'Days left',

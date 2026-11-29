@@ -84,6 +84,7 @@ export interface FamilyProjection<TModel, TOptions> {
   readonly family: FamilyId;
   playback?(options: TOptions): boolean;
   singleValueBars?(options: TOptions): BarsPlaybackForm | false;
+  playback?(options: TOptions): boolean;
   project(readView: BoundedReadView, options: TOptions): TModel;
   nextChange?(readView: BoundedReadView, options: TOptions): number;
   readonly validateTail?: TailValidator;

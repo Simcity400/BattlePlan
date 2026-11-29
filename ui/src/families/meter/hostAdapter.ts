@@ -9,6 +9,7 @@ export const meterHostAdapter: FamilyHostAdapter<MeterModel, unknown, FamilyMete
   navigation: 'rows',
   mirror: 'listbox',
   auditOwnerId: -6,
+  buildBinding: ctx => ({ reducedMotion: ctx.reducedMotion }),
   getScrollExtent: fields => {
     const extent = fields.extent as { readonly height?: number } | undefined;
     return extent?.height !== undefined ? { height: extent.height } : null;
