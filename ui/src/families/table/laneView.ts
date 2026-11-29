@@ -355,7 +355,7 @@ function shapeOf(model: TableModel, binding: FamilyTableBinding, theme: FamilyTh
   const playing = step.speed > 0;
   const settings = binding.settings;
   const expanded = binding.expanded;
-  const sameSurface = prev !== null && prev.width === width && prev.height === height && prev.dpr === dpr && prev.theme === theme;
+  const sameSurface = prev !== null && prev.width === width && prev.height === height && prev.dpr === dpr && (prev.theme === theme || sameFieldValue(prev.theme, theme));
   if (prev && prev.model === model && prev.options === binding.options && prev.settings === settings && prev.expanded === expanded && sameSurface && (playing || !prev.heldWidths)) return prev;
   const sortSig = `${settings.sort.column}\u0000${settings.sort.direction}`;
   const sameSettings = prev !== null && (prev.settings === settings || sameFieldValue(prev.settings, settings));

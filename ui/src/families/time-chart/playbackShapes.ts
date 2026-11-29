@@ -1,7 +1,7 @@
 import { sameFieldValue } from '../laneRuntime.ts';
 import { firstIndex } from './history.ts';
 import type { TimeChartLayout } from './layout.ts';
-import type { ChartGap, ChartStackBand, ChartStackLineWitness, ChartStackModel, TimeChartModel } from './model.ts';
+import type { ChartGap, ChartStackBand, ChartStackLineWitness, ChartRowModel, ChartStackModel, TimeChartModel } from './model.ts';
 
 export function sameChartIdentities(
   first: Pick<ChartStackBand, 'identities'>, next: Pick<ChartStackBand, 'identities'>, hour: number,
@@ -111,17 +111,25 @@ export function prepareColumns(first: TimeChartModel, next: TimeChartModel, layo
     return seg.id === later.id && seg.label === later.label && seg.color === later.color
       && Number.isFinite(seg.value) && Number.isFinite(later.value) && (seg.value < 0) === (later.value < 0);
   })) return null;
-  const complete = (view: TimeChartLayout, open: typeof a) => view.columns.every(({ month }) =>
-    month?.status === 'recorded' && month.scaleComplete === true && (month === open || !month.partial));
-  if (!complete(layout, a)) return null;
+  const complete = (view: TimeChartLayout, open: typeof a, fixed: boolean) => view.columns.every(({ month, foldMonths }) => {
+    if (month === open) return open.status === 'recorded' && open.scaleComplete === true;
+    if (foldMonths) return foldMonths.every(slot => slot.status === 'no-rows');
+    if (month?.status === 'no-rows') return true;
+    return month?.status === 'recorded' && (fixed || (month.scaleComplete === true && !month.partial));
+  });
+  if (!complete(layout, a, fixedValueAxis(first))) return null;
   const heights = b.segments.map(seg => columnHeight(layout, seg.value));
   if (!heights.some((height, i) => height !== columnHeight(layout, a.segments[i]!.value))) return null;
   const successor = nextLayout?.();
-  if (!successor || !complete(successor, b) || successor.logShown !== layout.logShown
+  if (!successor || !complete(successor, b, fixedValueAxis(next)) || successor.logShown !== layout.logShown
     || !sameFieldValue(successor.yDomain, layout.yDomain) || successor.plotHeight !== layout.plotHeight
     || successor.columns.length !== layout.columns.length
     || !successor.columns.every((item, i) => item.month?.firstHour === layout.columns[i]?.month?.firstHour)) return null;
   return { index: col.index, heights };
+}
+
+function fixedValueAxis(model: TimeChartModel): boolean {
+  return !!(model.view?.y || model.yAxis.fixed);
 }
 
 export function columnHeight(layout: TimeChartLayout, value: number): number {
@@ -134,29 +142,35 @@ export interface RowTail {
   readonly lastHour: number;
 }
 
-export function prepareRows(first: TimeChartModel, next: TimeChartModel): readonly RowTail[] | null {
+export function prepareRows(first: TimeChartModel, next: TimeChartModel): readonly (RowTail | null)[] | null {
   const a = first.rows;
   const b = next.rows;
   if (!first.playbackHolder || !a?.length || !b || a.length !== b.length) return null;
-  const tails: RowTail[] = [];
+  const tails: (RowTail | null)[] = [];
   for (let i = 0; i < a.length; i++) {
     const row = a[i]!;
     const later = b[i]!;
     if (row.id !== later.id || row.name !== later.name || row.color !== later.color
       || !sameFieldValue(row.icon, later.icon) || row.months.length !== later.months.length) return null;
-    const x = row.months.at(-1);
-    const y = later.months.at(-1);
-    if (!x || !y || x.playbackHour !== first.hour || y.playbackHour !== next.hour
-      || x.lastHour > first.hour || y.lastHour > next.hour || y.lastHour < x.lastHour || x.firstHour !== y.firstHour
-      || x.partial || y.partial || x.reason || y.reason
-      || x.value === null || y.value === null || !Number.isFinite(x.value) || !Number.isFinite(y.value)
-      || (x.value < 0) !== (y.value < 0)) return null;
-    for (let j = 0; j < row.months.length - 1; j++) {
-      const month = row.months[j]!;
-      if (month.partial || month.reason || !Number.isFinite(month.value) || !sameFieldValue(month, later.months[j])) return null;
-    }
-    const scale = later.months.reduce((max, month) => Math.max(max, Math.abs(month.value ?? 0)), 0);
-    tails.push({ value: y.value, scale, lastHour: y.lastHour });
+    if (row.months.some((month, j) => month.firstHour !== later.months[j]!.firstHour
+      || (j < row.months.length - 1 && month.lastHour !== later.months[j]!.lastHour))) return null;
+    tails.push(rowTail(row, later, first.hour, next.hour));
   }
-  return tails;
+  return tails.some(tail => tail !== null) ? tails : null;
+}
+
+function rowTail(row: ChartRowModel, later: ChartRowModel, firstHour: number, nextHour: number): RowTail | null {
+  const x = row.months.at(-1);
+  const y = later.months.at(-1);
+  if (!x || !y || x.playbackHour !== firstHour || y.playbackHour !== nextHour
+    || x.lastHour > firstHour || y.lastHour > nextHour || y.lastHour < x.lastHour
+    || x.partial || y.partial || x.reason || y.reason
+    || x.value === null || y.value === null || !Number.isFinite(x.value) || !Number.isFinite(y.value)
+    || (x.value < 0) !== (y.value < 0)) return null;
+  for (let j = 0; j < row.months.length - 1; j++) {
+    const month = row.months[j]!;
+    if (month.partial || month.reason || !Number.isFinite(month.value) || !sameFieldValue(month, later.months[j])) return null;
+  }
+  const scale = later.months.reduce((max, month) => Math.max(max, Math.abs(month.value ?? 0)), 0);
+  return { value: y.value, scale, lastHour: y.lastHour };
 }

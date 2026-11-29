@@ -12,9 +12,9 @@ pub use live::ProductionLinesAt;
 use dashboard_query::read;
 use replay_recording::columnar_frames::Recording;
 use replay_columnar::summary::Source as Column;
-use replay_data::rows::TableId;
+use replay_data::rows::{CountryLinkRow, TableId};
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::{collections::BTreeSet, io};
 #[cfg(any(test, feature = "export-types"))]
 use ts_rs::TS;
 
@@ -63,6 +63,25 @@ pub struct RunLines {
     pub lines: Vec<LineLife>,
 }
 
+impl RunLines {
+    pub(crate) fn handles_at(&self, links: &[CountryLinkRow], slot: u32, hour: i32) -> (BTreeSet<u64>, i32) {
+        let mut through = i32::MAX;
+        let mut handles = BTreeSet::new();
+        for life in &self.lines {
+            if life.last < hour || dashboard_text::metadata::link_slot(links, life.country) != Some(slot) {
+                continue;
+            }
+            if life.first > hour {
+                through = through.min(life.first - 1);
+            } else {
+                through = through.min(life.last);
+                handles.insert(life.handle);
+            }
+        }
+        (handles, through)
+    }
+}
+
 fn run_hours(recording: &Recording, run: u32) -> io::Result<Option<(i32, i32)>> {
     let held = recording.run(run)?;
     if held.ordinals == 0 {
@@ -75,7 +94,7 @@ pub fn run_lines(recording: &Recording, run: u32) -> io::Result<RunLines> {
     let Some((from, to)) = run_hours(recording, run)? else { return Ok(RunLines::default()) };
     let country = dashboard_declare::field(TableId::ProductionLines, "country")?;
     let mut lines = Vec::new();
-    for (key, runs) in read::runs(recording, run, TableId::ProductionLines, Column::Cell(country), None, from, to)? {
+    for (key, runs) in read::witnessed_runs(recording, run, TableId::ProductionLines, Column::Cell(country), None, from, to)? {
         for (first, last, value) in runs {
             if let Some(country) = value {
                 lines.push(LineLife { handle: key as u64, first, last, country: country as u32 });

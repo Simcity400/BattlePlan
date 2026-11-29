@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { withNativePage } from '../../../tools/native-page.ts';
+import speeds from '../dashboard/playback-speeds.json' with { type: 'json' };
 
 test('the speed menu reopened takes a click at once: its presets are shown where they are the moment it opens', async () => {
   await withNativePage('playback-speed', '/ui/src/components/PlaybackSpeed.dom.fixture.tsx', page => page.stage('playback speed', async () => {
@@ -10,7 +11,14 @@ test('the speed menu reopened takes a click at once: its presets are shown where
     const reopened = await act<{ open: boolean; visibility: string; hits: boolean[] }>('reopened()');
     assert.equal(reopened.open, true);
     assert.equal(reopened.visibility, 'visible', 'reopened, the menu is shown in the task that opened it');
-    assert.ok(reopened.hits.length === 7 && reopened.hits.every(Boolean), `a click at each preset reaches it: ${JSON.stringify(reopened.hits)}`);
-    assert.deepEqual(await act('pick(6)'), [1440], 'the preset clicked is the speed taken');
+    assert.deepEqual(reopened.hits, speeds.map(() => true), 'a click at each preset reaches it');
+    const day = speeds.indexOf(24);
+    const picks = [...speeds.entries(), [day, 24], [day + 1, 60], [day + 2, 168], [day + 1, 60], [day, 24], [speeds.length - 1, 1440]] as const;
+    const chosen: number[] = [];
+    for (const [index, speed] of picks) {
+      if (chosen.length > 0) assert.equal(await act<{ open: boolean }>('reopened()').then(menu => menu.open), true);
+      chosen.push(speed);
+      assert.deepEqual(await act(`pick(${index})`), chosen);
+    }
   }));
 });

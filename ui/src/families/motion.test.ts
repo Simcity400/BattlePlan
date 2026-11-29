@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { Lane, type Bitmapped, type LaneHost, type Presented } from '../draw/lane.ts';
+import { Lane, type Bitmapped, type LaneHost, type LaneView, type Presented } from '../draw/lane.ts';
 import { contextWidgetKey, resolveKitTokens } from '../draw/kit.ts';
 import { engineHour } from '../dashboard/calendar.ts';
 import { datedPanel, datedRecord, message } from '../dashboard/follow/messages.fixture.ts';
@@ -14,14 +14,15 @@ import { airStatisticsProjection } from '../widgets/air-statistics/airStatistics
 import { casualtiesButterflyProjection, casualtiesRaceProjection } from '../widgets/casualties/casualtiesProjection.ts';
 import { factionPooledManpowerProjection, factionPooledResourcesProjection } from '../widgets/faction-pooled-strength/factionPooledStrengthProjection.ts';
 import { territoryRaceProjection } from '../widgets/territory/territoryRaceProjection.ts';
+import { operativePairsProjection } from '../widgets/who-spies-on-whom/whoSpiesProjection.ts';
 import type { MilitaryAirAtOptions } from '../widgets/bombing-damage/militaryAirAt.ts';
 import { resourceBalanceProjection } from '../widgets/resource-balance/resourceBalanceProjection.ts';
 import { resourceTimeProjection } from '../widgets/resource-balance/resourceTimeProjection.ts';
-import type { AirStatisticsReply, FactionPoolsReply, MilitaryAirAtReply, ResourceBalanceReply, SeriesRankReply } from '../generated/dashboard.ts';
+import type { AirStatisticsReply, FactionPoolsReply, MilitaryAirAtReply, OperativeMatrixReply, ResourceBalanceReply, SeriesRankReply } from '../generated/dashboard.ts';
 import { colour, readableColour } from '../charts/palette.ts';
 import { countryKey } from '../dashboard/countryKey.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
-import { createLaneView } from './laneRuntime.ts';
+import { createLaneView, type LaneRuntimeOptions } from './laneRuntime.ts';
 import { type MotionClock } from './motion.ts';
 import { createBoundedReadView, createBoundedSlice } from './boundedView.ts';
 import { normalizeView } from './manifest.ts';
@@ -38,7 +39,8 @@ import { deriveTimeChartTooltip, hitTestTimeChart, sampleSeriesValueAt } from '.
 import { commandPowerProjection } from '../widgets/command-power/commandPowerProjection.ts';
 import { drawTimeChart } from './time-chart/painter.ts';
 import { DEFAULT_POWER_SETTINGS } from './time-chart/settings.ts';
-import type { TimeChartModel } from './time-chart/model.ts';
+import type { ChartMonthSlot, TimeChartModel, TimeChartSeriesModel } from './time-chart/model.ts';
+import type { Run } from '../charts/series.ts';
 import { chartMotionForms, motionChart, motionLine, playbackLineFrame, shapeMotionChart } from './time-chart/playback.fixture.ts';
 import { appendedLineValue, playbackLineFrame as sampleLinePlayback, prepareLinePlayback } from './time-chart/playback.ts';
 import { knownValue, notRecorded } from './value.ts';
@@ -81,6 +83,10 @@ import { TABLE_BASE as EXILE_BASE } from '../widgets/governments-in-exile/defini
 import { OCCUPIED_COLUMNS, occupiedStatesProjection } from '../widgets/occupied-states/occupiedProjection.ts';
 import { TABLE_BASE as OCCUPIED_BASE } from '../widgets/occupied-states/definition.ts';
 import { refitsProjection } from '../widgets/refits/refitsProjection.ts';
+import { electionsProjection } from '../widgets/next-elections/electionsProjection.ts';
+import { rosterProjection } from '../widgets/operatives-roster/rosterProjection.ts';
+import { factionGoalsProjection } from '../widgets/faction-goals/factionGoalsProjection.ts';
+import { trainingQueueProjection } from '../widgets/training-queue/trainingQueueProjection.ts';
 import { tableLane, type FamilyTableBinding } from './table/laneView.ts';
 import type { TablePlaybackFills } from './table/cellPainters.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
@@ -402,7 +408,7 @@ registerFamilyProjection({ ...testProjection, kind: TWO_SIDED_KIND, singleValueB
 
 type TestBitmap = Bitmapped & { close(): void };
 
-async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void>, budget = Infinity, table = false, chart = timeChartLane) {
+async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void>, budget = Infinity, table = false, chart: ChartLane = timeCharts) {
   const prior = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
   Object.defineProperty(globalThis, 'OffscreenCanvas', {
     value: class {
@@ -431,7 +437,10 @@ async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void
   }
 }
 
-function fixture(budget: number, table: boolean, chart = timeChartLane) {
+type ChartLane = (wake: (widget: number) => void, options: LaneRuntimeOptions) => LaneView;
+const timeCharts: ChartLane = (wake, options) => createLaneView(timeChartLane, wake, options);
+
+function fixture(budget: number, table: boolean, chart: ChartLane = timeCharts) {
   const later: (() => void)[] = [];
   const presented: Presented<TestBitmap>[] = [];
   const served: Parameters<NonNullable<LaneHost<TestBitmap>['served']>>[0][] = [];
@@ -475,7 +484,7 @@ function fixture(budget: number, table: boolean, chart = timeChartLane) {
   const view = table ? createLaneView(instrumentedTable, widget => lane.touch(widget), { fetchBitmap: () => artwork })
     : createLaneView(instrumentedBars, widget => lane.touch(widget), { fetchBitmap: () => artwork });
   const meters = createLaneView(meterLane, widget => lane.touch(widget));
-  const charts = createLaneView(chart, widget => lane.touch(widget), { fetchBitmap: () => artwork });
+  const charts = chart(widget => lane.touch(widget), { fetchBitmap: () => artwork });
   const workerView = {
     ...view,
     paint(...args: Parameters<typeof view.paint>) {
@@ -1803,6 +1812,47 @@ describe('Ordered bar playback', () => {
       assert.ok(!scene.at(sample(101, 80, true), .5, 'ordered-readout'), pool);
       assert.equal(scene.at(sample(101, 80, false, '8'), .5, 'ordered-readout'), null, pool);
     }
+  });
+
+  it('slides Who spies on whom pairs across a recorded rank change and holds a changed or unproved pair', () => {
+    const agents = (count: number, from: number) => Array.from({ length: count }, (_, n) => ({ id: String(from + n), name: null, nameMissing: null }));
+    const sample = (hour: number, french: number, { replace = false, readHour = hour as number | null } = {}) => {
+      const pairs = [
+        { spy: 0, target: 1, targetMissing: null, operatives: agents(3, 0) },
+        { spy: 1, target: 2, targetMissing: null, operatives: agents(french, 10) },
+      ];
+      const panel: OperativeMatrixReply = {
+        countries: ['ENG', 'GER', 'FRA'].map(tag => ({ tag, factionId: null, factionName: null, factionNameMissing: null })),
+        rows: [], columns: [], cells: [], most: 0, largestMaximum: 0,
+        pairs: french > 3 ? pairs.reverse() : pairs,
+        readHour, missing: null, warnings: [],
+      };
+      return operativePairsProjection.project(createBoundedReadView({
+        hour, panels: new Map([['main', panel]]), identity: flowIdentity({ replace }),
+      }), {});
+    };
+    assert.equal(operativePairsProjection.singleValueBars?.({}), true);
+    const first = sample(100, 1);
+    const scene = barsPlaybackFixture(first);
+    const moving = scene.at(sample(101, 5), .5);
+    assert.ok(moving && moving.playbackRows);
+    assert.equal(moving.model, first);
+    const tops = new Map(moving.playbackRows.map(row => [first.rows[row.index]!.key, row.top]));
+    const [startEng, startGer] = [scene.frame.layout.rowTops[0]!, scene.frame.layout.rowTops[1]!];
+    assert.ok(tops.get('ENG>GER')! > startEng && tops.get('GER>FRA')! < startGer, 'the pairs slide toward their next ranks');
+    assert.equal(scene.at(sample(101, 5, { replace: true }), .5), null, 'a target held by a different country cuts');
+    assert.ok(sample(100, 1, { readHour: null }).rows.every(row => row.kind !== 'data' || row.readingKey === null), 'an undated census proves no pair');
+    const late = scene.at(sample(101, 5, { readHour: 102 }), .5);
+    assert.ok(!late || !late.playbackRows, 'a pair whose holder is unproved at its reading cannot slide');
+    const unknownSets = (hour: number, unknown: number) => operativePairsProjection.project(createBoundedReadView({
+      hour, identity: flowIdentity(), panels: new Map([['main', {
+        countries: ['ENG', 'GER', 'FRA'].map(tag => ({ tag, factionId: null, factionName: null, factionNameMissing: null })),
+        rows: [], columns: [], cells: [], most: 0, largestMaximum: 0, readHour: hour, missing: null, warnings: [],
+        pairs: [{ spy: 2, target: null, targetMissing: 'Target not recorded', operatives: agents(unknown, 20) }, { spy: 0, target: 1, targetMissing: null, operatives: agents(2, 0) }],
+      } satisfies OperativeMatrixReply]]),
+    }), {});
+    const steady = unknownSets(100, 4);
+    assert.equal(barsPlaybackFixture(steady).at(unknownSets(101, 8), .5), null, 'an unproven row that sets a changing maximum holds the steady proven pair');
   });
 
   it('moves recorded air loss cause bounds while holding unproved or changed stacks', async t => {
@@ -4412,8 +4462,7 @@ describe('bounded line playback', () => {
     const entries = await Promise.all(TIME_CHART_VIEWS.map(entry => entry.loadSpec()));
     assert.deepEqual(entries.filter(entry => !entry.projection.playback).map(entry => `${entry.kind}/${normalizeView(entry.view)}`), []);
     assert.equal(entries.length, 34);
-    for (const detail of [fuelHistoryChartProjection, fuelSeriesChartProjection]) assert.ok(detail.playback);
-    assert.equal(stabilityPartsChartProjection.playback, undefined);
+    for (const detail of [fuelHistoryChartProjection, fuelSeriesChartProjection, stabilityPartsChartProjection]) assert.ok(detail.playback);
     for (const kind of ['command-power', 'political-power', 'fuel']) {
       const projection = entries.find(entry => entry.kind === kind)!.projection;
       assert.equal(projection.playback!({ tags: ['GER'], settings: { area: true }, area: true }), true);
@@ -4478,6 +4527,30 @@ describe('bounded line playback', () => {
       assert.equal(frame.layout.endLabels, base.endLabels);
     });
   }
+
+  it('moves a proven capacity line while an unproven fill outside the window holds', () => {
+    const chart = (hour: number, fill: readonly Run[] | null, window = 20): TimeChartModel => {
+      const capacity: TimeChartSeriesModel = { ...motionLine([{ firstHour: 60, lastHour: hour, value: 90 }], 1, true, 'capacity'),
+        role: 'ceiling', headHolder: 'recorded-holder' };
+      const fuel: TimeChartSeriesModel = { ...(fill ? motionLine(fill, fill.length, false, 'fuel') : { id: 'fuel', key: 'fuel', name: 'fuel',
+        color: '#14b878', role: 'primary', step: false }), area: true, headProof: undefined, headHolder: 'recorded-holder' };
+      return { ...motionChart(hour, [fuel, capacity], window), playbackHolder: 'recorded-holder' };
+    };
+    for (const [hour, window, fill] of [[100, 20, [{ firstHour: 10, lastHour: 30, value: 50 }]], [100, 20, null],
+      [1000, 300, [{ firstHour: 600, lastHour: 699, value: 50 }]]] as const) {
+      const first = chart(hour, fill, window);
+      const frame = playbackLineFrame(first, chart(hour + 1, fill, window), layout(first), .5);
+      assert.ok(frame && frame.visibleSeries.includes(1));
+      assert.equal(frame.lines[0]?.tipY ?? null, null);
+      assert.equal(frame.lines[1]?.tipY, layout(first).toY(90));
+    }
+    const capped = (hour: number, fill: readonly Run[] | null) => chart(hour, fill, 1200);
+    const cap = [{ firstHour: 50, lastHour: 99, value: 50 }];
+    assert.ok(playbackLineFrame(capped(1300, null), capped(1301, null), layout(capped(1300, null)), .5, null, 3));
+    assert.equal(playbackLineFrame(capped(1300, cap), capped(1301, cap), layout(capped(1300, cap)), .5, null, 3), null);
+    const shown = chart(100, [{ firstHour: 85, lastHour: 100, value: 50 }]);
+    assert.equal(playbackLineFrame(shown, chart(101, [{ firstHour: 85, lastHour: 101, value: 50 }]), layout(shown), .5), null);
+  });
 
   it('holds a joined stack with an absent or unmatched active-band witness', () => {
     const first = shapeMotionChart('stack', 100);
@@ -4550,24 +4623,41 @@ describe('bounded line playback', () => {
         columns: { ...shape.columns!, months: auto ? [open!] : [{ ...closed!, partial: incomplete }, open!] } };
     };
     const partial = column(100, true);
-    assert.equal(playbackLineFrame(partial, column(101, true), layout(partial), .5), null);
+    assert.equal(playbackLineFrame(partial, column(101, true), layout(partial), .5)?.column?.index, 1);
+    const fitted = (hour: number, closed: Partial<ChartMonthSlot>): TimeChartModel => {
+      const shape = column(hour);
+      const [recorded, open] = shape.columns!.months;
+      const peak = { ...recorded!, lastHour: 11, totalValue: 90, segments: [{ ...recorded!.segments[0]!, value: 90 }] };
+      return { ...shape, yAxis: { format: 'number' },
+        columns: { ...shape.columns!, months: [peak, { ...recorded!, firstHour: 12, ...closed }, open!] } };
+    };
+    const quiet = { status: 'no-rows', segments: [], totalValue: 0, scaleComplete: undefined } as const;
+    for (const [closed, moves] of [[{}, true], [quiet, true], [{ partial: true }, false],
+      [{ ...quiet, status: 'not-recorded', reason: 'Combat log not recorded' }, false]] as const) {
+      const fit = fitted(100, closed);
+      assert.equal(playbackLineFrame(fit, fitted(101, closed), layout(fit), .5)?.column?.index ?? null, moves ? 2 : null, JSON.stringify(closed));
+    }
     const first = column(100, false, true);
     const next = column(101, false, true);
     assert.notDeepEqual(layout(first).yDomain, layout(next).yDomain);
     assert.equal(playbackLineFrame(first, next, layout(first), .5), null);
   });
 
-  it('moves recorded resource rows with complete scale coverage and holds an incomplete older month', () => {
-    const project = (hour: number, incomplete = false) => resourceTimeProjection.project(createBoundedReadView({
+  it('moves recorded resource rows with complete scale coverage and holds only the row with an incomplete older month', () => {
+    const resource = (id: number, token: string, hour: number, older: number, open: number, incomplete: boolean) => ({
+      resource: { id, token, ordinal: id, name: token, icon: null },
+      net: open, missing: null,
+      months: [
+        { firstHour: 36, lastHour: 83, net: older, days: 2, recordedDays: incomplete ? 1 : 2, missing: null },
+        { firstHour: 84, lastHour: hour, net: open, days: 1, recordedDays: 1, missing: null },
+      ],
+    });
+    const project = (hour: number, incomplete: readonly string[] = []) => resourceTimeProjection.project(createBoundedReadView({
       hour,
-      panels: new Map([['months', { tag: 'GER', hour, nextChange: null, warnings: [], resources: [{
-        resource: { id: 1, token: 'steel', ordinal: 1, name: 'Steel', icon: null },
-        net: hour === 100 ? 30 : 80, missing: null,
-        months: [
-          { firstHour: 36, lastHour: 83, net: 60, days: 2, recordedDays: incomplete ? 1 : 2, missing: null },
-          { firstHour: 84, lastHour: hour, net: hour === 100 ? 30 : 80, days: 1, recordedDays: 1, missing: null },
-        ],
-      }] }]]),
+      panels: new Map([['months', { tag: 'GER', hour, nextChange: null, warnings: [], resources: [
+        resource(1, 'steel', hour, 60, hour === 100 ? 30 : 80, incomplete.includes('steel')),
+        resource(2, 'oil', hour, 40, hour === 100 ? 10 : 20, incomplete.includes('oil')),
+      ] }]]),
       identity: { resolve: (kind, key) => ({
         kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
         countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
@@ -4575,10 +4665,28 @@ describe('bounded line playback', () => {
     }), { extent: [60, 120], surface: TEST_THEME.surface });
     const first = project(100);
     const frame = playbackLineFrame(first, project(101), layout(first), .5);
-    assert.deepEqual(frame?.rows, [{ value: 80, scale: 80, lastHour: 101 }]);
+    assert.deepEqual(frame?.rows, [{ value: 80, scale: 80, lastHour: 101 }, { value: 20, scale: 40, lastHour: 101 }]);
     assert.equal(deriveTimeChartTooltip(first, frame.layout, 'row:0')?.payload?.note, '+30 a day');
-    const partial = project(100, true);
-    assert.equal(playbackLineFrame(partial, project(101, true), layout(partial), .5), null);
+    const partial = project(100, ['steel']);
+    const base = layout(partial);
+    const held = playbackLineFrame(partial, project(101, ['steel']), base, .5);
+    assert.deepEqual(held?.rows, [null, { value: 20, scale: 40, lastHour: 101 }]);
+    const heights = (shown: typeof base, playback?: typeof held) => {
+      const canvas = makeRecordingCanvas();
+      drawTimeChart(canvas.canvas.getContext('2d')!, partial, shown, TEST_THEME, null, 1, null, undefined, { playback: playback ?? undefined });
+      const bars = canvas.directOps().filter(op => op.op === 'fillRect');
+      return [1, 2].map(id => Number(bars.filter(op => op.fillStyle === colour(TEST_THEME.surface, id)).at(-1)!.args[3]));
+    };
+    const [steel, oil] = heights(base);
+    const [heldSteel, movingOil] = heights(held.layout, held);
+    assert.equal(heldSteel, steel, 'the incomplete row keeps its recorded scale and height');
+    assert.ok(movingOil > oil, 'the complete row moves toward its next reading');
+    assert.equal(deriveTimeChartTooltip(partial, held.layout, 'row:0')?.payload?.note, '+30 a day');
+    const bothPartial = project(100, ['steel', 'oil']);
+    assert.equal(playbackLineFrame(bothPartial, project(101, ['steel', 'oil']), layout(bothPartial), .5), null);
+    const later = project(101);
+    const moved = { ...later, rows: [{ ...later.rows![0]!, months: [{ ...later.rows![0]!.months[0]!, lastHour: 82 }, later.rows![0]!.months[1]!] }, later.rows![1]!] };
+    assert.equal(playbackLineFrame(first, moved, layout(first), .5), null, 'a changed closed bucket boundary cuts every row');
   });
 
   it('keeps unsorted recording gaps visible and in projection order as the window slides', () => {
@@ -4691,8 +4799,8 @@ describe('bounded line playback', () => {
     ['experience', 'default', ['army', 'navy', 'air']], ['fuel', 'default', ['fuel', 'capacity']],
     ['stability', 'default', ['stability', 'warSupport']], ['occupation-trend', 'mix', ['main', 'second']],
     ['equipment-stockpile', 'time', ['stock']],
-  ] as const) {
-    it(`${kind}/${view} reveals a plain append with answered heads`, async () => {
+  ] as const) for (const area of kind === 'command-power' || kind === 'political-power' || kind === 'fuel' ? [false, true] : [false]) {
+    it(`${kind}/${view}${area ? ' area' : ''} reveals a plain append with answered heads`, async () => {
       const { projection } = await TIME_CHART_VIEWS.find(entry => entry.kind === kind && entry.view === view)!.loadSpec();
       const countryOptions = {
         tag: 'GER', tags: ['GER'], top: null, unavailable: null, second: null, options: {},
@@ -4700,7 +4808,7 @@ describe('bounded line playback', () => {
       };
       const options = {
         ...countryOptions, countries: countryOptions, mode: 'countries', measureLabel: 'Fixture', measure: 'stock',
-        settings: { ...DEFAULT_POWER_SETTINGS, area: false }, showCeiling: true, capacity: true, area: false,
+        settings: { ...DEFAULT_POWER_SETTINGS, area }, showCeiling: true, capacity: true, area,
         subject: 'GER', shown: 'both', rank: 'resistance', showStability: true, showWarSupport: true,
         chosen: ['fixture'], yMin: null, yMax: null,
       };
@@ -4729,6 +4837,9 @@ describe('bounded line playback', () => {
       const frame = playbackLineFrame(first, next, from, .5);
       assert.equal(projection.playback?.(options), true);
       assert.equal(frame?.hour, 100.5);
+      assert.equal(first.series[0]?.area ?? false, area);
+      assert.equal(playbackLineFrame(first, next, from, 0), null);
+      assert.equal(playbackLineFrame(first, next, from, 1), null);
       assert.ok(frame.lines.length > 0);
       for (const [i, line] of frame.lines.entries()) {
         const reading = (first.series[i]?.step ? first : next).series[i]?.headProof;
@@ -5138,7 +5249,7 @@ describe('bounded line playback', () => {
       f.tick(100);
       await f.drain();
       assert.deepEqual(scans(), recorded, 'replacement renderer');
-    }, Infinity, false, chart);
+    }, Infinity, false, (wake, options) => createLaneView(chart, wake, options));
   });
 
   it('starts a displaced end-label leader at the moving recorded dot', () => {
@@ -5457,6 +5568,59 @@ it('War contribution moves the recorded shares in their panes and holds the side
   assert.ok(motion);
   assert.deepEqual([...motion.get('participation')!.keys()].sort(), ['viewpoint:FRA', 'viewpoint:GER']);
   assert.equal(readTableMotion(from, at(101, [25, 75], true), 'participation'), false);
+});
+
+it('Operatives roster, Faction goals and Training queue move their recorded progress tracks while Next elections holds', () => {
+  const moved = (frame: ReturnType<typeof tableMotionFrame>, column: string, key: string) => {
+    assert.ok(frame, `${column} ${key}`);
+    const fill = (frame as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.columns.get(column)?.get(key);
+    assert.ok(fill && fill[0] < fill[1], `${column} ${key} grows toward its next recorded width`);
+  };
+  for (const projection of [rosterProjection, factionGoalsProjection, trainingQueueProjection]) {
+    assert.equal(projection.playback?.({}), true, projection.kind);
+  }
+  assert.equal(electionsProjection.playback, undefined, 'the daily term model changes inside one proven reading, so elections hold');
+
+
+  const operative = (ratio: number | null, skill = 2) => ({
+    id: '7', roster: 'GER', owner: { id: 1, tag: 'GER' }, name: 'Invented operative', unnamed: false, nameMissing: null, portrait: null, portraitMissing: 'No portrait',
+    skill, experienceRaw: '0', experienceText: null, experienceRatio: ratio, experienceMissing: ratio === null ? 'Experience was not read' : null, experienceAtCap: false,
+    assignment: 3, assignmentName: null, assignmentDuration: null, assignmentProgress: null, assignmentMissing: 'Mission not recorded', assignmentIcon: null, assignmentIconMissing: null,
+    target: null, captured: false, capturer: null, capturedHour: null, traitsMissing: null, traits: [],
+  });
+  const roster = (hour: number, ...operatives: ReturnType<typeof operative>[]) => rosterProjection.project(createBoundedReadView({ hour, panels: new Map([['main', {
+    artwork: [], operatives, unheld: [], agencyFeature: true, readHour: hour, missing: null, warnings: [],
+  }]]) }), {});
+  const before = roster(100, operative(.2));
+  moved(tableMotionFrame(before, roster(101, operative(.3)), 'operative'), 'progress', JSON.stringify(['GER', '7']));
+  assert.equal(tableMotionFrame(before, roster(101, operative(.05, 3)), 'operative'), null, 'a skill level gained cuts instead of sliding back');
+  const unread = tableMotionFrame(before, roster(101, operative(null)), 'operative');
+  assert.ok(!unread || !(unread as typeof unread & { playbackFills: TablePlaybackFills }).playbackFills.columns.get('progress')?.size, 'an unread progress holds');
+
+  const goals = (hour: number, progress: number) => factionGoalsProjection.project(createBoundedReadView({ hour,
+    panels: new Map([['main', {
+      faction: '9', goalReason: null, membershipMissing: null, warnings: [],
+      definitions: [{ token: 'conquest', name: 'Conquest and Domination', description: null, icon: null, category: null, categoryName: null, bands: [], reason: null }],
+      goals: [{ key: 'goal:0', definition: 0, state: 'inProgress', ordinal: 0, unrecognisedStatus: null }],
+    }]]),
+    live: new Map([['main', valuesOf(new Map([[liveKey('goal:0', 'progress'), progress]]), 'Not in the answer')]]) }), {});
+  moved(tableMotionFrame(goals(100, 40_000), goals(101, 45_000), 'goal'), 'progress', 'goal:0');
+
+  const queue = (hour: number, training: string, maxTraining = '100000', needRaw = '100000000') => trainingQueueProjection.project(createBoundedReadView({ hour, panels: new Map([['main', {
+    tag: 'GER', readHour: hour, missing: null, inTraining: 1, warnings: [],
+    orders: [{
+      order: '1', ordinal: 0, template: '5', templateName: 'Infantry 1940 A', templateMissing: null, icon: null, iconMissing: 'Template icon not recorded',
+      amount: 1, priority: 1, priorityName: null, priorityMissing: null, location: 9, locationName: null, locationMissing: null,
+      closed: false, exile: null, manpower: 10, manpowerNeeded: 10,
+      divisions: [{ line: '197', ordinal: 0, name: '197. Infanterie-Division', nameMissing: null, trainingRaw: training, maxTrainingRaw: maxTraining,
+        manpower: 10, manpowerNeeded: 10, manpowerMissing: null, maxManpower: 10, contributors: [], equipment: [],
+        need: [{ archetype: 'infantry_equipment', name: 'Infantry equipment', needRaw, heldRaw: '50000000' }], needMissing: null,
+        comparisonMissing: null, equipmentFillRaw: '50000', halted: false }],
+    }],
+  }]]) }), {});
+  moved(tableMotionFrame(queue(100, '20000'), queue(101, '30000'), 'division', { 'order:1': true }), 'training', 'line:197');
+  assert.equal(tableMotionFrame(queue(100, '20000'), queue(101, '30000', '200000'), 'division', { 'order:1': true }), null, 'a changed training maximum cuts');
+  assert.equal(tableMotionFrame(queue(100, '20000'), queue(101, '20000', '100000', '200000000'), 'division', { 'order:1': true }), null, 'a changed equipment requirement cuts');
 });
 
 it('Equipment stockpile slides complete variant ranks and keeps collapsed type membership', () => {
@@ -5815,6 +5979,39 @@ describe('Breakdown playback', () => {
       assert.match(tooltip?.payload?.items?.[0]?.value ?? '', /^80\b/);
     });
   }
+
+  it('glides spending shapes across a proven multi-hour stretch and holds at a gap', async () => {
+    const entry = BREAKDOWN_FAMILY_VIEWS.find(view => view.kind === 'construction-spending')!;
+    const { projection } = await entry.loadSpec();
+    const view = normalizeView(entry.view);
+    registerFamilyProjection(projection, view);
+    const run = (successor: boolean, skipped = false) => withLane(async f => {
+      const payloads = new PayloadSender(message => f.lane.payloads(message));
+      const { wire } = payloads.acquire({
+        ...breakdownBinding('parts'), kind: entry.kind, view, sources: { main: 1 }, width: 480, height: 240,
+        options: { view: 'parts', namesInRing: true, digits: 0 } as FamilyBreakdownBinding['options'],
+      } satisfies FamilyBreakdownBinding);
+      f.lane.mount(1, [1], 'time-chart', {});
+      f.lane.bind(1, { generation: 2, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin: null }, wire);
+      f.lane.receive('panels', datedPanel(1, 100, breakdownPanel(100, 80)));
+      f.lane.receive('panels', datedPanel(1, 103));
+      if (successor) f.lane.receive('panels', datedPanel(1, skipped ? 105 : 104, breakdownPanel(skipped ? 105 : 104, 60)));
+      await f.request(100);
+      const labels = () => f.operations().filter(op => op.op === 'fillText').map(op => op.args[0]);
+      const changed: number[] = [];
+      for (const position of [101.5, 102.5, 103.5]) {
+        f.canvas.clearOps();
+        f.clock(position, 1, 1, true, 110);
+        f.tick(0);
+        changed.push(f.served.at(-1)?.changed ?? -1);
+        if (successor && !skipped) assert.ok(labels().includes('80') && !labels().includes('60'), 'amounts stay at the recorded reading');
+      }
+      assert.deepEqual(changed, successor && !skipped ? [1, 1, 1] : [0, 0, 0]);
+    }, Infinity, false, (wake, options) => createLaneView(breakdownLane, wake, options));
+    await run(true);
+    await run(false);
+    await run(true, true);
+  });
 
   it('interpolates visible segment bounds and keeps recorded labels, readouts and hit values on a seek', () => {
     const base = breakdownReading(100, 80);

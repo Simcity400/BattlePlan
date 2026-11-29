@@ -5,7 +5,7 @@ const REFERENCE_HOUR: i32 = 60_826_314;
 
 #[test]
 fn playback_lighting_moves_on_every_frame_at_each_rate() {
-    for speed in [0.25, 1.0, 4.0, 24.0, 168.0, 720.0, 1440.0] {
+    for speed in [0.25, 1.0, 4.0, 24.0, 60.0, 168.0, 720.0, 1440.0] {
         let mut clock = DayNightPlayback::default();
         let initial = DayNight::at_hour(18);
         assert_eq!(clock.update(18, initial, 0.0, 1.0 / speed), initial);
