@@ -1,5 +1,6 @@
 """Thread CPU of a measured app: every thread of the processes in its Job object (or of one process), sampled with
-GetThreadTimes in the background, and the machine's busy time beside it. `summarise` turns two samples into CPU
+GetThreadTimes in the background, and the machine's busy time beside it. Chromium's CPU throttler thread spins to
+slow the page; it is its own figure, outside "webview". `summarise` turns two samples into CPU
 milliseconds by thread name, the load outside the app's Job, and what the sampler itself cost.
 
 A sample is {"at": epoch ms, "capacity": all processors' 100 ns, "idle": 100 ns, "job": the Job's 100 ns or None,
@@ -15,10 +16,12 @@ from pathlib import Path
 TICKS_PER_MS = 10_000
 EPOCH_OFFSET_MS = 11_644_473_600_000
 LOADED_PERCENT = 50.0
+THROTTLER = "CPUThrottlingThread"
 HEADLINE = {
     "rendererMain": lambda info: info["name"] == "CrRendererMain",
     "workers": lambda info: info["name"].startswith("DedicatedWorker"),
-    "webview": lambda info: info["exe"] == "msedgewebview2.exe",
+    "webview": lambda info: info["exe"] == "msedgewebview2.exe" and info["name"] != THROTTLER,
+    "throttler": lambda info: info["name"] == THROTTLER,
     "app": lambda info: info["exe"] == "replay-desktop.exe",
     "viewer": lambda info: info["exe"] == "viewer.exe",
 }

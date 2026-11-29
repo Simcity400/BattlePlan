@@ -138,13 +138,14 @@ class Threads(unittest.TestCase):
         "1:12": {"exe": "msedgewebview2.exe", "name": "DedicatedWorker thread", "bornMs": 1500.0},
         "2:20": {"exe": "replay-desktop.exe", "name": "loader 3", "bornMs": 0.0},
         "2:21": {"exe": "replay-desktop.exe", "name": "late", "bornMs": 100.0},
+        "1:13": {"exe": "msedgewebview2.exe", "name": "CPUThrottlingThread", "bornMs": 0.0},
     }
 
     def samples(self):
-        first = sample(1000.0, 0, 0, 0, {"1:10": 0, "1:11": 50_000, "2:20": 10_000}, sampler=1.0)
+        first = sample(1000.0, 0, 0, 0, {"1:10": 0, "1:11": 50_000, "2:20": 10_000, "1:13": 0}, sampler=1.0)
         middle = sample(1500.0, 40_000_000, 20_000_000, 5_000_000, {"1:10": 1_000_000, "1:11": 60_000, "2:20": 20_000, "2:21": 10_000})
         last = sample(2000.0, 80_000_000, 40_000_000, 10_000_000,
-                      {"1:10": 2_000_000, "1:11": 150_000, "1:12": 30_000, "2:20": 110_000, "2:21": 40_000}, sampler=11.0)
+                      {"1:10": 2_000_000, "1:11": 150_000, "1:12": 30_000, "2:20": 110_000, "2:21": 40_000, "1:13": 5_000_000}, sampler=11.0)
         return [first, middle, last]
 
     def test_a_window_counts_each_threads_cpu_by_name_and_a_thread_born_inside_from_zero(self):
@@ -153,6 +154,7 @@ class Threads(unittest.TestCase):
         self.assertEqual(summary["ms"]["rendererMain"], 200.0)
         self.assertEqual(summary["ms"]["workers"], 13.0)
         self.assertEqual(summary["ms"]["webview"], 213.0)
+        self.assertEqual(summary["ms"]["throttler"], 500.0)
         self.assertEqual(summary["ms"]["app"], 10.0)
         self.assertEqual(summary["groups"]["msedgewebview2.exe: DedicatedWorker thread"], {"ms": 13.0, "threads": 2})
         self.assertEqual(summary["groups"]["replay-desktop.exe: loader"], {"ms": 10.0, "threads": 1})

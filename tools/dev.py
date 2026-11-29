@@ -243,6 +243,16 @@ def build_of(args):
                        "ui": {"folder": str(ui), "sha256": tree_sha256(ui)}}
 
 
+def clean_profile(profile, seconds=30):
+    """Deletes a run's app profile; WebView2 processes in the closed Job can hold files for a moment after it ends."""
+    deadline = time.monotonic() + seconds
+    while True:
+        left = scratch.clean(profile)
+        if not left[1] or time.monotonic() >= deadline:
+            return left
+        time.sleep(1)
+
+
 def measure(args, build_dir=None, label=None):
     import suite
     work, results = folders(args)
@@ -300,7 +310,7 @@ def measure(args, build_dir=None, label=None):
         after = machine.state(work, own=[int(p["pid"]) for p in (confinement or {}).get("processes", [])], seconds=0.2)
     finally:
         app_exit = app.close()
-        cleaned = scratch.clean(profile)
+        cleaned = clean_profile(profile)
     reasons = []
     if exit_code != 0:
         reasons.append(f"the page driver {'ran out of time' if exit_code is None else f'exited {exit_code}'}: {out / 'driver.log'}")
@@ -312,9 +322,8 @@ def measure(args, build_dir=None, label=None):
         reasons.append(f"not every app process ran on {scenario['cores']}")
     if not recordings.unchanged(work, args.recording):
         reasons.append("the scratch recording changed during the run")
-    if cleaned[1]:
-        reasons.append(f"{cleaned[1]} profile files could not be removed: {cleaned[2][:1]}")
     run.update(seconds=round(time.monotonic() - started, 1), artifacts={"folder": str(out), "appExit": app_exit,
+               "profileLeft": {"files": cleaned[1], "first": cleaned[2][:1]} if cleaned[1] else None,
                "screenshot": str(out / "screenshot.png") if (out / "screenshot.png").is_file() else None})
     machine_state = {"before": before, "after": after}
     (out / "threads.json").write_text(json.dumps({"infos": sampler.infos, "samples": sampler.samples}), encoding="utf-8")
@@ -428,7 +437,7 @@ def run_task(args):
 
 def runs_task(args):
     found = record.read(record.results_dir(args.results))
-    found = [run for run in found if (not args.task or run["task"] == args.task) and (not args.label or args.label in run["label"])
+    found = [run for run in found if (not args.only_task or run["task"] == args.only_task) and (not args.label or args.label in run["label"])
              and (not args.commit or (record.lookup(run, "commit.sha") or "").startswith(args.commit))]
     found = found[-args.last:] if args.last else found
     if args.json:
@@ -522,7 +531,7 @@ def parse(argv):
     one.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command")
     folder_arguments(one)
     one = tasks.add_parser("runs", help="the ledger as a table")
-    one.add_argument("--task")
+    one.add_argument("--task", dest="only_task", help="runs of this task")
     one.add_argument("--label", help="runs whose label contains this")
     one.add_argument("--commit", help="runs made at a commit starting with this")
     one.add_argument("--last", type=int)
@@ -539,6 +548,8 @@ TASKS = {"build": build, "recordings": recordings_task, "measure": measure_task,
 
 
 def main(argv):
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
     args = parse(argv)
     try:
         return TASKS[args.task](args)

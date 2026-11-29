@@ -99,7 +99,7 @@ def status(record):
 
 
 COLUMNS = (
-    ("run", "id"), ("task", "task"), ("label", "label"), ("commit", "commit.sha"), ("recording", "recording.name"),
+    ("run", "id"), ("task", "task"), ("label", "label"), ("build", "build.commit"), ("recording", "recording.name"),
     ("renderer main ms/frame", "work.perFrame.rendererMain"), ("renderer main ms/game h", "work.perHour.rendererMain"),
     ("app ms/game h", "work.perHour.app"), ("frames", "counts.playingFrames"), ("game h", "counts.gameHours"),
     ("pictures", "counts.pictures"), ("outside-job %", "machine.outsidePercent"), ("cores", "scenario.cores"),
@@ -112,6 +112,6 @@ def table(records, columns=COLUMNS):
         cells = []
         for _, path in columns:
             value = lookup(record, path)
-            cells.append(value[:10] if path == "commit.sha" and value else fmt(value))
+            cells.append(value[:10] if path == "build.commit" and value else fmt(value))
         rows.append([*cells, status(record)])
     return markdown([head for head, _ in columns] + ["status"], rows)

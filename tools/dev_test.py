@@ -45,6 +45,10 @@ class Arguments(unittest.TestCase):
             dev.parse(["measure", "--recording", "vanilla"])
         self.assertEqual(dev.parse(["measure", "--recording", "vanilla", "--view", ""]).view, "")
 
+    def test_the_runs_filter_by_task_keeps_the_task_name(self):
+        args = dev.parse(["runs", "--task", "measure", "--last", "3"])
+        self.assertEqual((args.task, args.only_task, args.last), ("runs", "measure", 3))
+
     def test_run_takes_the_command_after_the_separator(self):
         args = dev.parse(["run", "--label", "golden", "--", "python", "tools/map_golden.py", "--help"])
         self.assertEqual(args.command, ["--", "python", "tools/map_golden.py", "--help"])
