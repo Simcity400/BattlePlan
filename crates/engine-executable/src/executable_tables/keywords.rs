@@ -12,7 +12,8 @@ use iced_x86::{
 use memchr::{memchr_iter, memmem};
 use sha2::{Digest, Sha256};
 
-use super::{leak_string, pe::PeImage, verify_digest};
+use super::{BUILD_1_20_1, leak_string, pe::PeImage, verify_digest};
+use crate::build::ExecutableIdentity;
 
 const MODIFIER_ALTERNATIVES: usize = 4;
 const KEYWORD_SHAPE: &[u8] = &[0x8b, 0x10, 0x48, 0x8d, 0x0d];
@@ -21,7 +22,7 @@ const CALL: u8 = 0xe8;
 
 pub const KEYWORDS_DIGEST: &str =
     "bdcff1acaf45b0562819380c1c2c0dab053d16e9b18374545e8645f9ef0813fb";
-const REGISTRY_KEYWORDS_DIGEST_1_20_1: &str =
+const KEYWORDS_DIGEST_1_20_1: &str =
     "dcbc76e2013dd6d3cbc6ee7853009f39a26b81c2bb7a8320f1737bf830772d00";
 pub const MODIFIERS_DIGEST: &str =
     "2c399037105446b0acbb08d9865541f94942f8894accd6ba4f91a100e0e57345";
@@ -41,7 +42,7 @@ impl KeywordTables {
         self.content
     }
 
-    pub fn decode(image: &PeImage) -> io::Result<Self> {
+    pub fn decode(image: &PeImage, identity: &ExecutableIdentity) -> io::Result<Self> {
         let keywords = locate_keywords(image)?;
         verify_token_initializer(image, keywords.0.token)?;
         verify_function_start(image, keywords.0.registration, "keywords")?;
@@ -58,7 +59,7 @@ impl KeywordTables {
         let names = names?;
         let modifiers = resolve_modifiers(&names, &reduce_modifier_groups(&assignments?)?)?;
 
-        let (fixed_keywords, fixed_modifiers, content) = fixed_ids(&names, &modifiers);
+        let (fixed_keywords, fixed_modifiers, content) = fixed_ids(&names, &modifiers, Some(identity));
 
         let mut folded = HashMap::with_capacity(names.len());
         let mut installed_names = Vec::with_capacity(names.len());
@@ -90,6 +91,7 @@ impl KeywordTables {
     pub(super) fn recorded(
         names: Vec<(u32, &'static str)>,
         modifier_names: Vec<&'static str>,
+        identity: Option<&ExecutableIdentity>,
     ) -> Self {
         let rows = |rows: &mut dyn Iterator<Item = (u32, &str)>| {
             rows.map(|(id, name)| (id, name.to_owned())).collect::<Vec<_>>()
@@ -97,6 +99,7 @@ impl KeywordTables {
         let (fixed_keywords, fixed_modifiers, content) = fixed_ids(
             &rows(&mut names.iter().copied()),
             &rows(&mut modifier_names.iter().enumerate().map(|(key, name)| (key as u32, *name))),
+            identity,
         );
         let folded = names
             .iter()
@@ -125,7 +128,7 @@ impl KeywordTables {
         names: Vec<(u32, &'static str)>,
         modifier_names: Vec<&'static str>,
     ) -> Self {
-        let mut tables = Self::recorded(names, modifier_names);
+        let mut tables = Self::recorded(names, modifier_names, None);
         tables.fixed_keywords = Ok(());
         tables.fixed_modifiers = if tables.modifier_names.len()
             == crate::build::FIXED_MODIFIER_GAP as usize
@@ -165,22 +168,8 @@ impl KeywordTables {
             .map_err(|reason| unpinned("token ids", reason))
     }
 
-    pub(super) fn verify_registry_ids(&self, build_1_20_1: bool) -> io::Result<()> {
-        if build_1_20_1 {
-            verify_digest(
-                "registry keywords",
-                canonical_rows(&self.names).as_bytes(),
-                REGISTRY_KEYWORDS_DIGEST_1_20_1,
-            )
-        } else {
-            self.fixed_ids()
-        }
-    }
-
     pub fn fixed_token(&self, id: u32) -> io::Result<&'static str> {
-        self.fixed_keywords
-            .as_ref()
-            .map_err(|reason| unpinned("token ids", reason))?;
+        self.fixed_ids()?;
         self.by_id(id).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -988,11 +977,16 @@ fn reduce_modifier_groups(assignments: &[ModifierAssignment]) -> io::Result<BTre
 fn fixed_ids(
     names: &[(u32, String)],
     modifiers: &[(u32, String)],
+    identity: Option<&ExecutableIdentity>,
 ) -> (Result<(), String>, Result<(), String>, [u8; 32]) {
     let keyword_rows = canonical_rows(names);
     let modifier_rows = canonical_rows(modifiers);
-    let fixed_keywords = verify_digest("keywords", keyword_rows.as_bytes(), KEYWORDS_DIGEST)
-        .map_err(|error| error.to_string());
+    let fixed_keywords = verify_digest(
+        "keywords",
+        keyword_rows.as_bytes(),
+        keyword_digest(identity),
+    )
+    .map_err(|error| error.to_string());
     let fixed_modifiers = verify_digest("modifiers", modifier_rows.as_bytes(), MODIFIERS_DIGEST)
         .map_err(|error| error.to_string())
         .and_then(|()| {
@@ -1012,6 +1006,14 @@ fn fixed_ids(
     (fixed_keywords, fixed_modifiers, content.finalize().into())
 }
 
+fn keyword_digest(identity: Option<&ExecutableIdentity>) -> &'static str {
+    if identity.is_some_and(|identity| BUILD_1_20_1.matches(identity)) {
+        KEYWORDS_DIGEST_1_20_1
+    } else {
+        KEYWORDS_DIGEST
+    }
+}
+
 fn canonical_rows(rows: &[(u32, impl AsRef<str>)]) -> String {
     let mut canonical = String::new();
     for (id, name) in rows {
@@ -1028,6 +1030,20 @@ mod tests {
     const DATA: u32 = 0x2000;
     const TOKEN_INITIALIZER: u32 = 0x1180;
     const REGISTRATION: u32 = 0x1190;
+
+    #[test]
+    fn alternate_keyword_digest_requires_the_verified_executable() {
+        let mut identity = ExecutableIdentity {
+            size: BUILD_1_20_1.exe_size,
+            sha256: BUILD_1_20_1.exe_sha256,
+        };
+        assert_eq!(keyword_digest(Some(&identity)), KEYWORDS_DIGEST_1_20_1);
+        identity.size += 1;
+        assert_eq!(keyword_digest(Some(&identity)), KEYWORDS_DIGEST);
+        identity.size = BUILD_1_20_1.exe_size;
+        identity.sha256[0] ^= 1;
+        assert_eq!(keyword_digest(Some(&identity)), KEYWORDS_DIGEST);
+    }
 
     fn synthetic_image(code: &[u8]) -> PeImage {
         let mut bytes = vec![0; 0x600];

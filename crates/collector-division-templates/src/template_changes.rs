@@ -1,5 +1,6 @@
 use collector_certificates::watch_registry::{Notification, WatchRegistry};
 use collector_hooks::hook::Hook;
+use engine_executable::build::{BUILD_1_19_4_2, BUILD_1_19_5, BUILD_1_20_1};
 use engine_mutations::{
     template_mutations::DATA, template_mutations::MUTATIONS, template_mutations::Receiver,
 };
@@ -419,10 +420,21 @@ impl Hooks {
                 set_new_equipment_permission as *const () as usize
             };
             let manpower_call = alternate(HQ_MANPOWER_SITE);
-            let hq_destruction = if manpower_call {
-                destroy_hq_deployment_and_refresh_country as *const () as usize
-            } else {
-                destroy_hq_deployment as *const () as usize
+            let identity = engine_sites::located()
+                .filter(|located| located.base() == base)
+                .and_then(|located| located.identity());
+            let hq_destruction = match identity {
+                Some(hash) if *hash == BUILD_1_20_1.exe_sha256 => {
+                    destroy_hq_deployment_and_refresh_country as *const () as usize
+                }
+                Some(hash)
+                    if [BUILD_1_19_5.exe_sha256, BUILD_1_19_4_2.exe_sha256].contains(hash) =>
+                {
+                    destroy_hq_deployment as *const () as usize
+                }
+                _ => {
+                    return Err("HQ deployment destruction country refresh is unverified on this build");
+                }
             };
             let callbacks: [usize; SITES] = [
                 assign_editable_template_data as *const () as usize,

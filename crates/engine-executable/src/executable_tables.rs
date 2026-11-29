@@ -19,7 +19,7 @@ pub use pe::PeImage;
 pub use registries::TriggerReader;
 
 use crate::availability::{Verified, Withheld};
-use crate::build::{self, ExecutableIdentity};
+use crate::build::{self, BUILD_1_20_1, ExecutableIdentity};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
@@ -28,16 +28,6 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 pub type Tables = &'static ExecutableTables;
-
-const TABLES_BUILD_1_20_1: build::Build = build::Build {
-    version: "1.20.1.0",
-    exe_size: 56_556_664,
-    exe_sha256: [
-        0xb6, 0xea, 0xc1, 0x9f, 0x0e, 0xbf, 0x96, 0x6a, 0x2b, 0xf2, 0x02, 0x5c, 0x0f, 0xd1, 0xba,
-        0xa1, 0x87, 0x46, 0x8e, 0x40, 0x78, 0xad, 0x15, 0xbc, 0xfb, 0xb7, 0x12, 0xa2, 0x6f, 0x65,
-        0xe4, 0x32,
-    ],
-};
 
 static REGISTRY: Mutex<Vec<Tables>> = Mutex::new(Vec::new());
 static PROCESS: OnceLock<Tables> = OnceLock::new();
@@ -276,7 +266,7 @@ pub fn decode(identity: ExecutableIdentity, bytes: Vec<u8>, game_dir: &Path) -> 
             })
         });
         let version = build::version_banner(&image.read_only_data().collect::<Vec<_>>());
-        let keywords = table(KEYWORDS, || keywords::KeywordTables::decode(image));
+        let keywords = table(KEYWORDS, || keywords::KeywordTables::decode(image, &table_identity));
         let (registries, auxiliary) = match &keywords {
             Err(withheld) => (
                 Err(withheld.requires(REGISTRIES)),
@@ -321,8 +311,9 @@ pub fn decode(identity: ExecutableIdentity, bytes: Vec<u8>, game_dir: &Path) -> 
 }
 
 pub fn registry_identities_source(bytes: Vec<u8>) -> io::Result<String> {
+    let identity = ExecutableIdentity::of(&bytes);
     let image = PeImage::parse(bytes)?;
-    let keywords = keywords::KeywordTables::decode(&image)?;
+    let keywords = keywords::KeywordTables::decode(&image, &identity)?;
     registries::pinned_source(&image, &keywords)
 }
 

@@ -75,7 +75,7 @@ pub fn keyword_table(
     if pinned {
         KeywordTables::pinned(names, modifier_names)
     } else {
-        KeywordTables::recorded(names, modifier_names)
+        KeywordTables::recorded(names, modifier_names, None)
     }
 }
 

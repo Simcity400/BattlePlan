@@ -72,9 +72,9 @@ pub fn decode(bytes: &[u8]) -> io::Result<ExecutableTables> {
         sha256: input.take(32)?.try_into().unwrap(),
     };
     let tables = ExecutableTables {
-        identity,
         version: input.verified(|input| input.string())?,
-        keywords: input.verified(keywords_in)?,
+        keywords: input.verified(|input| keywords_in(input, &identity))?,
+        identity,
         registries: input.verified(registries_in)?,
         auxiliary: input.verified(|input| auxiliary_in(input, version))?,
         variables: input.verified(variables_in)?,
@@ -123,10 +123,10 @@ fn keywords_out(out: &mut Out, table: &keywords::KeywordTables) {
     out.list(&table.modifier_names, |out, name| out.str(name));
 }
 
-fn keywords_in(input: &mut In) -> io::Result<keywords::KeywordTables> {
+fn keywords_in(input: &mut In, identity: &ExecutableIdentity) -> io::Result<keywords::KeywordTables> {
     let names = input.list(|input| Ok((input.u32()?, input.leaked()?)))?;
     let modifier_names = input.list(In::leaked)?;
-    Ok(keywords::KeywordTables::recorded(names, modifier_names))
+    Ok(keywords::KeywordTables::recorded(names, modifier_names, Some(identity)))
 }
 
 fn trigger_reader_out(out: &mut Out, reader: &registries::TriggerReader) {

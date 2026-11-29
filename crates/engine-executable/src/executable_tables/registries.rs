@@ -10,7 +10,7 @@ use iced_x86::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    TABLES_BUILD_1_20_1,
+    BUILD_1_20_1,
     keywords::KeywordTables,
     leak_string,
     pe::{Anchor, Hashed, PeImage},
@@ -203,8 +203,8 @@ impl RegistryTables {
         keywords: &KeywordTables,
         identity: &ExecutableIdentity,
     ) -> io::Result<Self> {
-        let build_1_20_1 = TABLES_BUILD_1_20_1.matches(identity);
-        keywords.verify_registry_ids(build_1_20_1)?;
+        let build_1_20_1 = BUILD_1_20_1.matches(identity);
+        keywords.fixed_ids()?;
         let raw = Raw::decode(image, keywords)?;
         let mut code = Fingerprints::new(image);
         for (table, vtable, expected) in [

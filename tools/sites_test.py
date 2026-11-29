@@ -142,6 +142,10 @@ class CodeAlternatives(unittest.TestCase):
         with patch.object(sites, "locate", return_value=([100], [], [], None)):
             self.assertEqual(sites.report(image, spec, {16: 100}, False)[3], {16})
             self.assertEqual(sites.report(image, spec, {16: 120}, False, identity)[3], set())
+            for hits in ([], [120, 140]):
+                with self.subTest(hits=hits):
+                    image.matches = lambda *_: hits
+                    self.assertEqual(sites.report(image, spec, {16: 100}, False, identity)[3], {16})
 
 
 class Declarations(unittest.TestCase):
