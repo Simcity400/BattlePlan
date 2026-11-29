@@ -147,10 +147,11 @@ export const equipmentTypeProjection: TableProjection<EquipmentOptions> = regist
       if (blocked) return { rows: [], ...blocked, warnings: reply.warnings };
       const pictures = typePictures(readView.panel<StockpileArtworkReply>('pictures'));
       const rows = reply.types.map(type => ({ ...type, picture: typePicture(type, pictures, readView), coverage: uncompared(type.unknownDivisions) }));
+      const holder = options.playBars ? readView.who('country', reply.tag).countryHolderKey : undefined;
       return {
         rows,
-        ...(options.playBars && reply.unknownDivisions === 0 ? {
-          fillPlayback: behindBarPlayback(TYPE_BARS, [reply.tag, reply.countFor, Object.fromEntries(reply.types.map(type => [
+        ...(holder !== undefined ? {
+          fillPlayback: behindBarPlayback(reply.unknownDivisions === 0 ? TYPE_BARS : ['held'], [holder, reply.countFor, Object.fromEntries(reply.types.map(type => [
             type.key, [type.archetype, type.name, type.unclassified],
           ]))]),
         } : {}),
@@ -199,10 +200,11 @@ export const equipmentTemplateProjection: TableProjection<EquipmentOptions> = re
     rows: (reply, _live, _hour, options, readView) => {
       const blocked = bodyState(reply);
       if (blocked) return { rows: [], ...blocked, warnings: reply.warnings };
+      const holder = options.playBars ? readView.who('country', reply.tag).countryHolderKey : undefined;
       return {
         rows: reply.templates.map(template => ({ template, ...templateIcon(template, readView), coverage: uncompared(template.unknownDivisions) })),
-        ...(options.playBars && reply.unknownDivisions === 0 ? {
-          fillPlayback: behindBarPlayback(TEMPLATE_BARS, [reply.tag, reply.countFor, Object.fromEntries(reply.templates.map(template => [
+        ...(holder !== undefined ? {
+          fillPlayback: behindBarPlayback(reply.unknownDivisions === 0 ? TEMPLATE_BARS : ['divisions'], [holder, reply.countFor, Object.fromEntries(reply.templates.map(template => [
             template.template, [template.name, template.icon],
           ]))]),
         } : {}),

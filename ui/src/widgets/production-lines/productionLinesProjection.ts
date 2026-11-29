@@ -211,7 +211,12 @@ export const productionLinesProjection: TableProjection<ProductionLinesProjectio
         fillPlayback: {
           structure: { panel: reply, fields: [reply.branchId, reply.tag, reply.decimals, reply.lines, reply.variants, reply.organisations, reply.icons] },
           columns: options.playEfficiency ? ['efficiency'] : [],
-          ...(options.playBars ? { behindColumns: BAR_COLUMNS } : {}),
+          ...(options.playBars ? {
+            behindColumns: BAR_COLUMNS,
+            behindStructure: { fields: [reply.branchId, reply.tag, reply.decimals, Object.fromEntries(reply.lines.map(line => [
+              line.handle, [line.kind, line.variant, line.mio],
+            ]))] },
+          } : {}),
         },
       } : {}),
       warnings: reply.warnings,

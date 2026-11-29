@@ -87,15 +87,20 @@ export const transfersProjection: TableProjection<TransfersProjectionOptions> = 
         },
       });
     }
+    const identities = options.playBars ? shown.map((country, index) => {
+      const holder = readView.who('country', country.tag, Math.min(country.hour, hour)).countryHolderKey;
+      const cell = rows[index]!.cells.country!;
+      return [country.key, holder, cell.value, cell.artKey] as const;
+    }) : null;
     return {
       columns: TRANSFER_COLUMNS,
       rows,
       hour,
       nextChangeAt: boundary.next,
-      ...(options.playBars && reply.partial === null && !options.filter.unrecorded.some(([first, last]) => first <= hour && hour <= last) ? {
-        fillPlayback: behindBarPlayback(BAR_COLUMNS, [reply.branchId, Object.fromEntries(shown.map(country => [
-          country.key, country.tag,
-        ]))], filterNext(options.filter, hour)),
+      ...(identities?.every(([, holder]) => holder !== undefined) && reply.partial === null
+        && !options.filter.unrecorded.some(([first, last]) => first <= hour && hour <= last) ? {
+        fillPlayback: behindBarPlayback(BAR_COLUMNS, [reply.branchId, Object.fromEntries(identities.map(([key, ...fields]) => [key, fields]))],
+          filterNext(options.filter, hour)),
       } : {}),
       rowTimeBoundaries: false,
       titleSummary: `${formatScalar(reply.transfers, 'integer')} ${reply.transfers === 1 ? 'transfer' : 'transfers'}`,

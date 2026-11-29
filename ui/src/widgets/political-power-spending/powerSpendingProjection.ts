@@ -14,6 +14,7 @@ import { POWER_SPENDING_BASE, powerSpendingColumns } from './powerSpendingOption
 export interface PowerSpendingProjectionOptions {
   readonly currency: SpendCurrency;
   readonly playBars?: boolean;
+  readonly country?: string | null;
 }
 
 const BAR_COLUMNS = ['spent'];
@@ -94,12 +95,13 @@ function projectSpending(readView: BoundedReadView, options: PowerSpendingProjec
   if (!reply) return { columns, rows: [], hour };
   const rows = reply.breakdown.parts.map(part => row(readView, part, true, ''));
   const said = summary(reply, options.currency);
+  const holder = options.playBars && options.country ? readView.who('country', options.country).countryHolderKey : undefined;
   const base: TableModel = {
     columns,
     rows,
     hour,
-    ...(options.playBars && reply.breakdown.total.state === 'known' && !reply.breakdown.unrecordedHours ? {
-      fillPlayback: behindBarPlayback(BAR_COLUMNS, [options.currency, reply.from, partsStructure(reply.breakdown.parts)]),
+    ...(holder !== undefined && reply.breakdown.total.state === 'known' && !reply.breakdown.unrecordedHours ? {
+      fillPlayback: behindBarPlayback(BAR_COLUMNS, [holder, options.currency, reply.from, partsStructure(reply.breakdown.parts)]),
     } : {}),
     titleSummary: said.text,
     titleSummaryPartial: said.partial,
@@ -156,7 +158,7 @@ export function powerSpendingDeclaration(kind: 'political-power-spending' | 'com
     projection: kind === 'political-power-spending' ? politicalSpendingProjection : commandSpendingProjection,
     columns: powerSpendingColumns(currency),
     settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: POWER_SPENDING_BASE },
-    projectionOptions: ctx => ({ currency, playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS) }),
+    projectionOptions: ctx => ({ currency, country: ctx.countryTag, playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS) }),
     keyByBranch: true,
   };
 }

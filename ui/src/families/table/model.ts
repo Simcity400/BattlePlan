@@ -273,10 +273,16 @@ export interface TablePane {
   readonly totalRow?: TableRow;
 }
 
+export interface TableFillStructure {
+  readonly panel?: object;
+  readonly fields: readonly unknown[];
+}
+
 export interface TableFillPlayback {
-  readonly structure: { readonly panel?: object; readonly fields: readonly unknown[] } | null;
+  readonly structure: TableFillStructure | null;
   readonly columns: readonly string[];
   readonly behindColumns?: readonly string[];
+  readonly behindStructure?: TableFillStructure | null;
   readonly until?: number;
 }
 
@@ -1018,12 +1024,16 @@ export function computeColumnMaxima(
 }
 
 export function hasCompleteBarMaximum(rows: readonly FlatTableRow[], key: string): boolean {
-  return rows.every(item => {
-    if (item.kind !== 'data') return item.kind === 'group-header';
-    const cell = item.row.cells[key];
+  const complete = (row: TableRow): boolean => {
+    const cell = row.cells[key];
     if (cell?.value.kind === 'notApplicable') return true;
     if (!cell || cell.blank || cell.bar !== undefined || cell.maximum !== undefined || cell.barScaleUnproven) return false;
     return (cell.value.kind === 'known' || cell.value.kind === 'zero') && Number.isFinite(valueNumber(cell.value));
+  };
+  const completeBranch = (row: TableRow): boolean => complete(row) && (row.children?.every(completeBranch) ?? true);
+  return rows.every(item => {
+    if (item.kind !== 'data') return item.kind === 'group-header';
+    return item.isOpen ? complete(item.row) : completeBranch(item.row);
   });
 }
 

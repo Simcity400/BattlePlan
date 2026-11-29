@@ -73,14 +73,20 @@ export const dockyardsProjection: TableProjection<DockyardsOptions> = registerFa
         port,
         children: port.queue.map((ship, index) => ({ kind: 'ship', key: `${port.province}|${index}|${ship.handle}`, ship, picture: shipPicture(ship, readView) })),
       }));
+      const complete = reply.censusComplete && reply.ports.every(port => port.queueMissing === null);
       return {
         rows,
         ...(options.playFills || options.playBars ? {
           fillPlayback: {
             columns: options.playFills ? ['strength'] : [],
-            ...(options.playBars ? { behindColumns: BAR_COLUMNS } : {}),
-            structure: reply.censusComplete && reply.ports.every(port => port.queueMissing === null)
-              ? { fields: reply.ports.map(port => [port.province, port.name, port.queue.map(shipFillStructure)]) } : null,
+            ...(options.playBars ? {
+              behindColumns: BAR_COLUMNS,
+              behindStructure: complete ? { fields: [Object.fromEntries(reply.ports.map(port => [
+                port.province, [port.name, port.queue.map(ship => [ship.handle, shipLabel(ship).name])],
+              ]))] } : null,
+            } : {}),
+            structure: complete
+              ? { fields: [Object.fromEntries(reply.ports.map(port => [port.province, [port.name, port.queue.map(shipFillStructure)]]))] } : null,
           },
         } : {}),
         ...(!rows.length

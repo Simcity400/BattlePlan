@@ -64,13 +64,19 @@ export const refitsProjection: TableProjection<RefitsOptions> = registerFamilyPr
         line,
         children: line.ships.map(ship => ({ kind: 'ship', key: `${line.handle}|${ship.handle}`, ship, picture: shipPicture(ship, readView) })),
       }));
+      const complete = reply.censusComplete && reply.lines.every(line => line.shipsMissing === null);
       return {
         rows,
         ...(options.playFills || options.playBars ? {
           fillPlayback: {
             columns: options.playFills ? ['progress', 'strength'] : [],
-            ...(options.playBars ? { behindColumns: BAR_COLUMNS } : {}),
-            structure: reply.censusComplete && reply.lines.every(line => line.shipsMissing === null)
+            ...(options.playBars ? {
+              behindColumns: BAR_COLUMNS,
+              behindStructure: complete ? { fields: [Object.fromEntries(reply.lines.map(line => [
+                line.handle, [line.target, line.ships.map(ship => [ship.handle, shipLabel(ship).name])],
+              ]))] } : null,
+            } : {}),
+            structure: complete
               ? { fields: reply.lines.map(line => [line.handle, line.target, line.cost, line.ships.map(shipFillStructure)]) } : null,
           },
         } : {}),

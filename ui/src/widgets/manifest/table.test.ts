@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { WidgetSpec } from '../../dashboard/model';
 import { resolveOptions, type WidgetOptions } from '../../dashboard/options.ts';
 import { createBoundedReadView, displayedHour } from '../../families/boundedView.ts';
+import { datedIdentity } from '../../families/identity/dated.fixture.ts';
 import { familyViewOptionFields } from '../manifest.ts';
 import '../definitions.ts';
 import type { FamilyPlanContext, IdentityProvider } from '../../families/plan.ts';
@@ -176,4 +177,22 @@ test('territory transfers keeps the product order and no rank when its counts ar
   const readView = createBoundedReadView({ hour: displayedHour(500), panels: new Map([['main', reply]]), identity });
   const model = table.projection.project(readView, table.declaration.projectionOptions(table.projectionContext({})));
   assert.equal(model.populationPartial, 'gap', 'the rows are not table-sorted or ranked as exact');
+});
+
+test('territory transfer bars cut when the name at the latest transfer changes', async () => {
+  const table = await hosted('territory-transfers');
+  const options = table.declaration.projectionOptions(table.projectionContext({}));
+  const identity = datedIdentity({ GER: [
+    { from: 10, name: 'Germany', holderKey: 'holder' }, { from: 12, name: 'German Republic', holderKey: 'holder' },
+  ] });
+  const reading = (transferHour: number) => table.projection.project(createBoundedReadView({
+    hour: 20, identity, panels: new Map([['main', { branchId: '1', through: 20, transfers: 3,
+      countries: [{ key: '1', tag: 'GER', hour: transferHour, gained: 3, lost: 0, net: 3, netVictoryPoints: null, victoryPointsMissing: null }],
+      nextChange: null, partial: null, warnings: [],
+    }]]),
+  }), options);
+  assert.equal(reading(11).rows[0]?.cells.country?.value.kind, 'known');
+  assert.ok(reading(11).fillPlayback?.structure);
+  assert.ok(reading(12).fillPlayback?.structure);
+  assert.notDeepEqual(reading(11).fillPlayback?.structure, reading(12).fillPlayback?.structure);
 });

@@ -10,7 +10,7 @@ import type { AirMissionChoice, AirMissionRegion, AirMissionsReply } from '../..
 import { validateAirMissions } from './airMissionsData.ts';
 import { REGION_COLUMN as REGION, SETTINGS_COLUMNS, TABLE_BASE, WINGS_COLUMN, missionDefaults, missionKey } from './definition.ts';
 
-interface AirMissionOptions { readonly playBars?: boolean }
+interface AirMissionOptions { readonly playBars?: boolean; readonly country?: string | null }
 
 const BAR_COLUMNS = SETTINGS_COLUMNS.filter(column => column.key !== REGION.key).map(column => column.key);
 
@@ -55,13 +55,14 @@ export const airMissionsProjection: TableProjection<AirMissionOptions> = registe
     validate: validateAirMissions,
     playback: options => options.playBars === true,
     columns: missionColumns,
-    rows: (reply, _live, _hour, options) => {
+    rows: (reply, _live, _hour, options, readView) => {
       if (reply.missing !== null) return { rows: [], empty: reply.missing, emptyKind: 'unavailable', warnings: reply.warnings };
       const rows = reply.regions.map(region => ({ region, flown: new Set(region.missions) }));
+      const holder = options.playBars && options.country ? readView.who('country', options.country).countryHolderKey : undefined;
       return {
         rows,
-        ...(options.playBars && reply.readHour !== null ? {
-          fillPlayback: behindBarPlayback(BAR_COLUMNS, [reply.missions, Object.fromEntries(reply.regions.map(region => [
+        ...(holder !== undefined && reply.readHour !== null ? {
+          fillPlayback: behindBarPlayback(BAR_COLUMNS, [holder, reply.missions, Object.fromEntries(reply.regions.map(region => [
             region.region, [region.name, region.missions],
           ]))]),
         } : {}),
@@ -109,6 +110,6 @@ export const airMissionsDeclaration: TableWidgetDeclaration<AirMissionOptions> =
   projection: airMissionsProjection,
   columns: SETTINGS_COLUMNS.map((column, at) => ({ ...column, priority: column.key === 'region' ? 0 : column.key === 'wings' ? 1 : at + 1 })),
   settings: { kind: 'table', key: TABLE_SETTINGS_KEY, base: TABLE_BASE },
-  projectionOptions: ctx => ({ playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS) }),
+  projectionOptions: ctx => ({ country: ctx.countryTag, playBars: behindBarsEnabled(ctx.settings, BAR_COLUMNS) }),
   jumpToDate: true,
 };

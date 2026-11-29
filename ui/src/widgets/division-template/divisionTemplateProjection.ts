@@ -174,7 +174,7 @@ export const divisionTemplateProjection: TableProjection<DivisionTemplateProject
         ? 'Summary row for templates with unrecorded status'
         : null),
     columns: TEMPLATE_COLUMNS,
-    rows: (reply, _live, _hour, options) => {
+    rows: (reply, _live, _hour, options, readView) => {
       const rows = templateRows(reply);
       if (!rows.length) {
         return {
@@ -184,10 +184,11 @@ export const divisionTemplateProjection: TableProjection<DivisionTemplateProject
           warnings: reply.warnings,
         };
       }
+      const holder = options.playBars ? readView.who('country', reply.tag).countryHolderKey : undefined;
       return {
         rows,
-        ...(options.playBars && reply.fieldedMissing === null ? {
-          fillPlayback: behindBarPlayback(BAR_COLUMNS, [reply.tag, reply.countFor, Object.fromEntries(reply.templates.map(entry => [
+        ...(holder !== undefined ? {
+          fillPlayback: behindBarPlayback(reply.fieldedMissing === null ? BAR_COLUMNS : ['width'], [holder, reply.countFor, Object.fromEntries(reply.templates.map(entry => [
             entry.template, [entry.name, entry.obsolete, entry.icon],
           ]))]),
         } : {}),

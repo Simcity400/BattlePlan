@@ -124,6 +124,7 @@ export const exilesProjection: TableProjection<ExilesProjectionOptions> = regist
       };
     });
     const membership = unrecordedAt(options.filter, hour);
+    const complete = reply.exilesMissing === null && membership === null && !unattributed && shown.every(exile => exile.tag !== null && exile.host !== null);
     const warnings = reply.unavailable.filter(entry => entry.label !== 'exile status').map(entry => `${entry.label} not recorded${entry.reason ? `: ${entry.reason}` : ''}`);
     return {
       columns: EXILE_COLUMNS,
@@ -131,10 +132,14 @@ export const exilesProjection: TableProjection<ExilesProjectionOptions> = regist
       hour,
       ...(options.playLegitimacy || options.playBars ? {
         fillPlayback: {
-          structure: reply.exilesMissing === null && membership === null && !unattributed && shown.every(exile => exile.tag !== null && exile.host !== null)
-            ? { panel: reply, fields: [reply.branchId, reply.view, reply.exiles] } : null,
+          structure: complete ? { panel: reply, fields: [reply.branchId, reply.view, reply.exiles] } : null,
           columns: options.playLegitimacy ? ['legitimacy'] : [],
-          ...(options.playBars ? { behindColumns: BAR_COLUMNS } : {}),
+          ...(options.playBars ? {
+            behindColumns: BAR_COLUMNS,
+            behindStructure: complete ? { fields: [reply.branchId, reply.view, Object.fromEntries(shown.map(exile => [
+              exile.id, [exile.tag, exile.host],
+            ]))] } : null,
+          } : {}),
           until: filterNext(options.filter, hour),
         },
       } : {}),

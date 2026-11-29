@@ -38,6 +38,24 @@ const BAR_COLUMNS = { inventory: ['amount'], requests: ['amount'], contracts: ['
 
 const withArt = (who: ResolvedIdentity) => ({ ...(who.art ? { art: who.art } : {}), ...(who.artKey ? { artKey: who.artKey } : {}) });
 
+function partyStructure(readView: BoundedReadView, rows: readonly TableRow[], sides: readonly string[]) {
+  const holders = new Map<string, string | undefined>();
+  const byRow: Record<string, unknown> = Object.create(null);
+  for (const row of rows) {
+    const parties = [];
+    for (const side of sides) {
+      const cell = row.cells[side];
+      const tag = cell?.country;
+      if (tag === undefined) return null;
+      if (!holders.has(tag)) holders.set(tag, readView.who('country', tag).countryHolderKey);
+      const holder = holders.get(tag);
+      if (holder === undefined) return null;
+      parties.push([holder, cell.value, cell.artKey]);
+    }
+    byRow[row.key] = parties;
+  }
+  return byRow;
+}
 
 export const internationalMarketProjection: TableProjection<InternationalMarketProjectionOptions> = {
   kind: 'international-market',
@@ -110,11 +128,12 @@ export const internationalMarketProjection: TableProjection<InternationalMarketP
           meta: { title: `${seller.name}: market`, section: 'offers', row: String(row.offer.country), variant: row.variant } satisfies MarketRowMeta,
         };
       });
+      const parties = options.playBars && !unattributed ? partyStructure(readView, rows, ['seller']) : null;
       return {
         columns, rows, hour,
-        ...(options.playBars && !unattributed && offers.every(row => row.seller !== null) ? {
-          fillPlayback: behindBarPlayback(BAR_COLUMNS.inventory, [reply.branchId, Object.fromEntries(offers.map(row => [
-            row.key, [row.offer.country, row.seller, row.variant, row.icon],
+        ...(parties ? {
+          fillPlayback: behindBarPlayback(BAR_COLUMNS.inventory, [reply.branchId, parties, Object.fromEntries(offers.map(row => [
+            row.key, [row.offer.country, row.variant, row.icon],
           ]))]),
         } : {}),
         warnings: reply.warnings,
@@ -221,11 +240,12 @@ export const internationalMarketProjection: TableProjection<InternationalMarketP
       };
     });
 
+    const parties = options.playBars && !unattributed ? partyStructure(readView, rows, ['seller', 'buyer']) : null;
     return {
       columns, rows, hour,
-      ...(options.playBars && !unattributed && listed.every(row => row.seller !== null && row.buyer !== null) ? {
-        fillPlayback: behindBarPlayback(BAR_COLUMNS[options.view], [reply.branchId, Object.fromEntries(listed.map(row => [
-          row.key, [row.terms.id, row.seller, row.buyer, row.terms.request, row.terms.purchase,
+      ...(parties ? {
+        fillPlayback: behindBarPlayback(BAR_COLUMNS[options.view], [reply.branchId, parties, Object.fromEntries(listed.map(row => [
+          row.key, [row.terms.id, row.terms.request, row.terms.purchase,
             row.equipment.map(item => [item.variant, item.name, item.icon])],
         ]))]),
       } : {}),
