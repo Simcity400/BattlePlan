@@ -4601,6 +4601,9 @@ describe('bounded line playback', () => {
     assert.equal(deriveTimeChartTooltip(partial, held.layout, 'row:0')?.payload?.note, '+30 a day');
     const bothPartial = project(100, ['steel', 'oil']);
     assert.equal(playbackLineFrame(bothPartial, project(101, ['steel', 'oil']), layout(bothPartial), .5), null);
+    const later = project(101);
+    const moved = { ...later, rows: [{ ...later.rows![0]!, months: [{ ...later.rows![0]!.months[0]!, lastHour: 82 }, later.rows![0]!.months[1]!] }, later.rows![1]!] };
+    assert.equal(playbackLineFrame(first, moved, layout(first), .5), null, 'a changed closed bucket boundary cuts every row');
   });
 
   it('keeps unsorted recording gaps visible and in projection order as the window slides', () => {

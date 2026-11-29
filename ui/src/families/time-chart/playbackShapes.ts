@@ -144,9 +144,8 @@ export function prepareRows(first: TimeChartModel, next: TimeChartModel): readon
     const later = b[i]!;
     if (row.id !== later.id || row.name !== later.name || row.color !== later.color
       || !sameFieldValue(row.icon, later.icon) || row.months.length !== later.months.length) return null;
-    const x = row.months.at(-1);
-    const y = later.months.at(-1);
-    if (x && y && x.firstHour !== y.firstHour) return null;
+    if (row.months.some((month, j) => month.firstHour !== later.months[j]!.firstHour
+      || (j < row.months.length - 1 && month.lastHour !== later.months[j]!.lastHour))) return null;
     tails.push(rowTail(row, later, first.hour, next.hour));
   }
   return tails.some(tail => tail !== null) ? tails : null;
