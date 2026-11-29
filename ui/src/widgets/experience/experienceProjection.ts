@@ -6,6 +6,7 @@ import { registerFamilyProjection } from '../../families/registry.ts';
 import { measureArtHandle, type ChartMeasureArt } from '../../families/time-chart/measureArt.ts';
 import type { ChartGap, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
   exactHoverReadings,
   missingSpansOf,
@@ -77,7 +78,7 @@ export const experienceProjection: TimeChartProjection<ExperienceOptions> = regi
         headValue,
         headHour: hour,
         headHolder,
-        headIncomplete: reading !== null && 'missing' in reading,
+        headProof: lineHeadProof(hour, reading),
         exact,
         icon,
         missingSpans: missingSpansOf(bounded),

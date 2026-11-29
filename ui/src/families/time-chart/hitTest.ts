@@ -2,7 +2,7 @@ import type { FamilyTooltipEntry, TooltipListItem } from '../host/tooltips.ts';
 import type { BoundedSeries } from '../plan.ts';
 import { formatDateHover, formatDateOnly, formatRational, formatRecordedPercent, formatScalar, formatShare, formatShareRatio, notRecordedLabel } from '../valueFormat.ts';
 import { spanOverlapping } from './history.ts';
-import { chartGapLeft, chartGapRight, chartMarkerX, formatChartAxisValue, gapVisible, markerVisible, type TimeChartLayout } from './layout.ts';
+import { chartGapLeft, chartGapRight, formatChartAxisValue, gapVisible, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartMissingSpan, type ChartValueFormat, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
 import { hitChartRows, rowsTooltip } from './rows.ts';
 
@@ -173,8 +173,7 @@ export function hitTestTimeChart(
     let best: (typeof layout.markers)[number] | null = null;
     let bestDist = 11;
     for (const m of layout.markers) {
-      if (!markerVisible(layout, m)) continue;
-      const d = Math.abs(px - chartMarkerX(layout, m));
+      const d = Math.abs(px - m.x);
       if (d <= bestDist) {
         bestDist = d;
         best = m;
@@ -588,7 +587,7 @@ export function deriveTimeChartTooltip(
   }
 
   if (parsed.kind === 'marker') {
-    const placed = layout.markers.find(marker => marker.index === parsed.index && markerVisible(layout, marker));
+    const placed = layout.markers.find(marker => marker.index === parsed.index);
     if (!placed) return null;
     const m = placed.marker;
     const eventItems: TooltipListItem[] = [];

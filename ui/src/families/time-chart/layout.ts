@@ -174,14 +174,6 @@ export interface TimeChartLayout {
   readonly fromX: (px: number) => number;
 }
 
-export function markerVisible(layout: TimeChartLayout, mark: PlacedMarker): boolean {
-  return layout.recordedHour === undefined || (mark.marker.hour >= layout.xDomain[0] && mark.marker.hour <= layout.xDomain[1]);
-}
-
-export function chartMarkerX(layout: TimeChartLayout, mark: PlacedMarker): number {
-  return layout.recordedHour === undefined ? mark.x : layout.toX(mark.marker.hour);
-}
-
 export function gapVisible(layout: TimeChartLayout, placed: PlacedGap): boolean {
   return layout.recordedHour === undefined || Math.max(layout.xDomain[0], placed.gap.firstHour)
     <= Math.min(layout.xDomain[1], layout.recordedHour, placed.gap.lastHour);

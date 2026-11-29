@@ -14,6 +14,7 @@ import { chartAxis, chartWindow, DEFAULT_LINE_SETTINGS, lineChartSettings, type 
 import type { ChartGap, ChartHoverDetail, ChartLegendEntry, ChartValueFormat, TimeChartModel, TimeChartSeriesModel } from './model.ts';
 import { seriesLookAt } from './model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
   chartTopOf,
   countryLineHolder,
@@ -297,7 +298,7 @@ export function buildCountryLinesView<TAux = unknown>(spec: CountryLinesSpec<TAu
           headValue,
           headHour: hour,
           headHolder,
-          headIncomplete: !presentSet.has(tag) || (reading != null && 'missing' in reading),
+          headProof: lineHeadProof(hour, presentSet.has(tag) ? reading : null),
           exact: exact && memberAt(options.membership, tag, exact.hour) ? exact : null,
           flag,
           identities,
@@ -325,7 +326,7 @@ export function buildCountryLinesView<TAux = unknown>(spec: CountryLinesSpec<TAu
           headValue: headValueOf(secondReading),
           headHour: hour,
           headHolder,
-          headIncomplete: !presentSet.has(tag) || (secondReading != null && 'missing' in secondReading),
+          headProof: lineHeadProof(hour, presentSet.has(tag) ? secondReading : null),
           missingSpans: missingSpansOf(secondBounded),
           endLabel: null,
         });

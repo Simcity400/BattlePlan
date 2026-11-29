@@ -37,8 +37,7 @@ import type { TimeChartBinding } from './time-chart/declaration.ts';
 import { timeChartLane } from './time-chart/laneView.ts';
 import { layoutTimeChart } from './time-chart/layout.ts';
 import { drawTimeChart } from './time-chart/painter.ts';
-import { playbackLineFrame } from './time-chart/playback.ts';
-import { motionChart, motionLine } from './time-chart/playback.fixture.ts';
+import { motionChart, motionLine, playbackLineFrame } from './time-chart/playback.fixture.ts';
 
 const colours = deriveColors(DEFAULT_SEEDS.dark);
 const theme: FamilyTheme = {

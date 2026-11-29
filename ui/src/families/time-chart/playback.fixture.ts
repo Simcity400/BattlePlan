@@ -2,6 +2,14 @@ import type { Run } from '../../charts/series.ts';
 import { createBoundedSlice, emptySlice } from '../boundedView.ts';
 import type { BoundedSeries } from '../plan.ts';
 import type { TimeChartModel, TimeChartSeriesModel } from './model.ts';
+import { lineHeadProof } from './seriesHelpers.ts';
+import { playbackLineFrame as sampleLinePlayback, prepareLinePlayback } from './playback.ts';
+
+export function playbackLineFrame(...args: Parameters<typeof sampleLinePlayback>): ReturnType<typeof sampleLinePlayback> {
+  const [first, next, base, , zoom, dpr] = args;
+  prepareLinePlayback(first, next, base, zoom, dpr);
+  return sampleLinePlayback(...args);
+}
 
 export function motionLine(runs: readonly Run[], closed = runs.length, step = false, tag = 'A'): TimeChartSeriesModel {
   const bounded: BoundedSeries = {
@@ -11,7 +19,8 @@ export function motionLine(runs: readonly Run[], closed = runs.length, step = fa
   const head = runs[closed - 1];
   return {
     id: tag, key: tag, name: tag, color: '#14b878', role: 'primary', step, bounded,
-    headValue: head?.value, headHour: head?.lastHour, endLabel: head ? { name: tag, value: String(head.value) } : null,
+    headValue: head?.value, headHour: head?.lastHour, headProof: head && lineHeadProof(head.lastHour, head.value),
+    endLabel: head ? { name: tag, value: String(head.value) } : null,
   };
 }
 

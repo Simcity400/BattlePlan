@@ -7,6 +7,7 @@ import { measureArtHandle } from '../../families/time-chart/measureArt.ts';
 import { lineChartSettings } from '../../families/time-chart/settings.ts';
 import type { ChartGap, ChartHoverDetail, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
   cardItems,
   missingSpansOf,
@@ -78,7 +79,7 @@ export const fuelProjection: TimeChartProjection<FuelOptions> = registerFamilyPr
       headValue: fuelHead,
       headHour: hour,
       headHolder,
-      headIncomplete: fuelReading !== null && 'missing' in fuelReading,
+      headProof: lineHeadProof(hour, fuelReading),
       icon,
       missingSpans: missingSpansOf(fuel),
       endLabel: !fuelReading || !('value' in fuelReading) ? null : { icon, name: 'Fuel', fullName: 'Fuel', value: formatFuelReading(fuelReading, options.digits) },
@@ -103,7 +104,7 @@ export const fuelProjection: TimeChartProjection<FuelOptions> = registerFamilyPr
         headValue: capacityHead,
         headHour: hour,
         headHolder,
-        headIncomplete: capacityReading !== null && 'missing' in capacityReading,
+        headProof: lineHeadProof(hour, capacityReading),
         missingSpans: missingSpansOf(capacity),
         endLabel: !capacityReading || !('value' in capacityReading)
           ? null

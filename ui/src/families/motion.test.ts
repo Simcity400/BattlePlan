@@ -26,12 +26,13 @@ import { RecordedPath2D } from './time-chart/path2d.fixture.ts';
 import type { TimeChartBinding } from './time-chart/declaration.ts';
 import { timeChartLane } from './time-chart/laneView.ts';
 import { layoutTimeChart } from './time-chart/layout.ts';
+import { deriveTimeChartTooltip, hitTestTimeChart } from './time-chart/hitTest.ts';
 import { commandPowerProjection } from '../widgets/command-power/commandPowerProjection.ts';
 import { drawTimeChart } from './time-chart/painter.ts';
 import { DEFAULT_POWER_SETTINGS } from './time-chart/settings.ts';
 import type { TimeChartModel } from './time-chart/model.ts';
-import { motionChart, motionLine } from './time-chart/playback.fixture.ts';
-import { appendedLineValue, playbackLineFrame, prepareLinePlayback } from './time-chart/playback.ts';
+import { motionChart, motionLine, playbackLineFrame } from './time-chart/playback.fixture.ts';
+import { appendedLineValue, playbackLineFrame as sampleLinePlayback, prepareLinePlayback } from './time-chart/playback.ts';
 import { knownValue, notRecorded } from './value.ts';
 import { defaultArtFrame, readyArt } from './art/types.ts';
 import { layoutHeatMatrix } from './heat/matrixLayout.ts';
@@ -3756,25 +3757,39 @@ describe('bounded line playback', () => {
     }
   });
 
-  for (const kind of ['factories', 'army-size', 'game-score', 'experience']) {
-    it(`${kind} produces motion from its recorded series`, async () => {
-      const { projection } = await TIME_CHART_VIEWS.find(entry => entry.kind === kind
-        && entry.view === (kind === 'experience' ? 'default' : 'lines'))!.loadSpec();
-      const experience = kind === 'experience';
-      const options = {
+  for (const [kind, view, sources = ['main']] of [
+    ['air-force-size', 'lines'], ['army-size', 'lines'], ['factories', 'lines'], ['game-score', 'lines'],
+    ['navy-size', 'lines'], ['nuclear-arsenal', 'lines'], ['occupation-trend', 'lines'], ['territory', 'lines'],
+    ['command-power', 'default', ['main', 'ceiling']], ['political-power', 'default'],
+    ['experience', 'default', ['army', 'navy', 'air']], ['fuel', 'default', ['fuel', 'capacity']],
+    ['stability', 'default', ['stability', 'warSupport']], ['occupation-trend', 'mix', ['main', 'second']],
+    ['equipment-stockpile', 'time', ['stock']],
+  ] as const) {
+    it(`${kind}/${view} reveals a plain append with answered heads`, async () => {
+      const { projection } = await TIME_CHART_VIEWS.find(entry => entry.kind === kind && entry.view === view)!.loadSpec();
+      const countryOptions = {
         tag: 'GER', tags: ['GER'], top: null, unavailable: null, second: null, options: {},
         decimals: 0, digits: null, endLabels: true, gaps: [], extent: [0, 150], surface: TEST_THEME.surface,
       };
-      const readings = experience ? runs.map(run => ({ ...run, value: run.value * 32768 })) : runs;
-      const names = experience ? ['army', 'navy', 'air'] : ['main'];
+      const options = {
+        ...countryOptions, countries: countryOptions, mode: 'countries', measureLabel: 'Fixture', measure: 'stock',
+        settings: { ...DEFAULT_POWER_SETTINGS, area: false }, showCeiling: true, capacity: true, area: false,
+        subject: 'GER', shown: 'both', rank: 'resistance', showStability: true, showWarSupport: true,
+        chosen: ['fixture'], yMin: null, yMax: null,
+      };
+      const readings = kind === 'experience' || kind === 'fuel' ? runs.map(run => ({ ...run, value: run.value * 32768 })) : runs;
+      const key = kind === 'equipment-stockpile' ? 'fixture' : 'GER';
       const model = (hour: number) => {
-        const line = motionLine(readings, hour - 99, false, 'GER');
+        const line = motionLine(readings, hour - 99, false, key);
         const panel = { states: [{ country: 'GER', hour, run: {
           firstHour: hour, lastHour: hour, valueRaw: String(line.headValue),
         } }] };
+        const panels = kind === 'equipment-stockpile'
+          ? new Map([['lines', { lines: [{ key, name: 'Fixture', value: line.headValue, missing: null, ordinal: 0 }] }]])
+          : new Map(sources.map(name => [name, panel]));
         return projection.project(createBoundedReadView({
-          hour, series: new Map(names.map(name => [name, new Map([['GER', line.bounded!]])])),
-          panels: new Map(names.map(name => [name, panel])),
+          hour, series: new Map(sources.map(name => [name, new Map([[key, line.bounded!]])])),
+          panels,
           identity: { resolve: (kind, key) => ({
             kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
             countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
@@ -3787,7 +3802,12 @@ describe('bounded line playback', () => {
       const frame = playbackLineFrame(first, next, from, .5);
       assert.equal(projection.playback?.(options), true);
       assert.equal(frame?.hour, 100.5);
-      assert.ok(frame.lines.every(line => line?.tipY === from.toY(80)));
+      assert.ok(frame.lines.length > 0);
+      for (const [i, line] of frame.lines.entries()) {
+        const reading = (first.series[i]?.step ? first : next).series[i]?.headProof;
+        assert.ok(reading);
+        assert.equal(line?.tipY, from.toY(reading.value));
+      }
     });
   }
 
@@ -3825,7 +3845,7 @@ describe('bounded line playback', () => {
     assert.equal(appendedLineValue(motionLine(runs, 1, true), motionLine(runs, 2, true), 100), 30);
     const open = (hour: number) => {
       const line = motionLine(runs, 1);
-      return { ...line, headHour: hour, bounded: {
+      return { ...line, headHour: hour, headProof: { hour, value: 30 }, bounded: {
         ...line.bounded!, runs: createBoundedSlice([], 0, { firstHour: 90, lastHour: hour, value: 30 }),
       } };
     };
@@ -3873,6 +3893,22 @@ describe('bounded line playback', () => {
       assert.equal(playbackLineFrame(first, next, base, 0), null);
       assert.equal(playbackLineFrame(first, next, base, 1), null);
     }
+  });
+
+  it('holds an otherwise joined append without positive head proof', () => {
+    const first = motionLine(runs, 1);
+    const next = { ...motionLine(runs), headProof: undefined };
+    assert.equal(appendedLineValue(first, next, 100), null);
+  });
+
+  it('holds an answered append when the successor reclassifies the recorded prefix as partial', () => {
+    const first = motionLine(runs, 1);
+    const next = motionLine(runs);
+    const partial = [{ firstHour: 100, lastHour: 100, reason: 'Partial reading' }];
+    for (const corrected of [
+      { ...next, partialSpans: partial },
+      { ...next, bounded: { ...next.bounded!, partial: createBoundedSlice(partial, partial.length) } },
+    ]) assert.equal(appendedLineValue(first, corrected, 100), null);
   });
 
   it('holds a broken tip under the moving axis and cuts when ranked membership or order changes', () => {
@@ -3941,6 +3977,49 @@ describe('bounded line playback', () => {
     assert.ok(crosshair, 'the marker crosshair is at the transformed hour 92');
   });
 
+  it('paints and inspects the surviving member of a marker group at DPR 2', () => {
+    const hour = 1000;
+    const history = [{ firstHour: 0, lastHour: hour, value: 30 }, { firstHour: hour + 1, lastHour: hour + 1, value: 80 }];
+    const first = { ...motionChart(hour, [motionLine(history, 1)], 800), markers: [
+      { id: 'a', hour: 200, title: 'First' }, { id: 'b', hour: 201, title: 'Second' },
+    ] };
+    const next = { ...motionChart(hour + 1, [motionLine(history)], 800), markers: first.markers };
+    const base = layout(first);
+    assert.deepEqual(base.markers[0]?.members?.map(mark => mark.id), ['a', 'b']);
+    const moving = playbackLineFrame(first, next, base, .5, null, 2)!;
+    const x = moving.layout.toX(201);
+    const key = hitTestTimeChart(first, moving.layout, [x, base.baseY + 1]);
+    assert.equal(key, 'marker:0@201');
+    const tooltip = deriveTimeChartTooltip(first, moving.layout, key);
+    assert.equal(tooltip?.hour, 201);
+    assert.deepEqual(tooltip?.payload?.items?.filter(item => item.strong).map(item => item.label), ['Second']);
+    const canvas = makeRecordingCanvas();
+    drawTimeChart(canvas.canvas.getContext('2d')!, first, moving.layout, TEST_THEME, key, 2, null, undefined, { playback: moving });
+    const ops = (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps;
+    assert.ok(ops.some(op => op.op === 'moveTo' && op.args[0] === x && op.args[1] === base.markers[0]!.y - base.markers[0]!.size / 2));
+    assert.ok(ops.some(op => op.op === 'moveTo' && Math.abs(Number(op.args[0]) - x) <= 1 && op.args[1] === base.top - 2));
+  });
+
+  it('fits another recorded tick when the first label slides into the gutter', () => {
+    const first = motionChart(100, [motionLine(runs, 1)], 4);
+    const next = motionChart(101, [motionLine(runs)], 4);
+    const original = layout(first);
+    const base = {
+      ...original, small: true, plotWidth: 100, playheadX: original.left + 100,
+      toX: (hour: number) => original.left + (hour - 96) * 25,
+      rawAxisTicks: [{ hour: 96.8, label: 'Earlier', major: true }, { hour: 98, label: 'Later', major: true }],
+    };
+    const labels = (when: typeof base, playback?: NonNullable<ReturnType<typeof playbackLineFrame>>) => {
+      const canvas = makeRecordingCanvas();
+      drawTimeChart(canvas.canvas.getContext('2d')!, first, when, TEST_THEME, null, 1, null, undefined, { playback });
+      const ops = (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps;
+      return ops.flatMap(op => op.op === 'fillText' && op.args[2] === when.axisY + 12 ? [op.args[0]] : []);
+    };
+    assert.deepEqual(labels(base), ['Earlier']);
+    const moving = playbackLineFrame(first, next, base, .75)!;
+    assert.deepEqual(labels({ ...base, ...moving.layout, rawAxisTicks: base.rawAxisTicks }, moving), ['Later']);
+  });
+
   it('starts a displaced end-label leader at the moving recorded dot', () => {
     const first = motionChart(100, [motionLine(runs, 1), motionLine(runs, 1, false, 'B')], 3);
     const next = motionChart(101, [motionLine(runs), motionLine(runs, 2, false, 'B')], 3);
@@ -3960,11 +4039,13 @@ describe('bounded line playback', () => {
     const hour = 20_000;
     const window = 24;
     let painting = false;
+    let runReads = 0;
     const runs = new Proxy(Array.from({ length: hour + 2 }, (_, hour) => ({
       firstHour: hour, lastHour: hour, value: 30 + hour % 20,
     })), {
       get(target, key, receiver) {
         if (painting && typeof key === 'string' && /^\d+$/.test(key)) {
+          runReads++;
           assert.ok(Number(key) >= hour - window - 1, `read historical run ${key}`);
         }
         return Reflect.get(target, key, receiver);
@@ -3984,11 +4065,15 @@ describe('bounded line playback', () => {
     const next = model(hour + 1);
     const base = layout(first);
     const canvas = makeRecordingCanvas();
-    assert.ok(prepareLinePlayback(first, next, base));
+    drawTimeChart(canvas.canvas.getContext('2d')!, first, base, TEST_THEME, null, 1);
     spanReads = 0;
     painting = true;
+    assert.equal(sampleLinePlayback(first, next, base, .1), null, 'an unprepared fractional paint does not read history');
+    assert.equal(runReads, 0);
+    assert.ok(prepareLinePlayback(first, next, base));
+    assert.equal(runReads, 1, 'preparation reads only the newly closed run');
     for (const fraction of [.1, .5, .9]) {
-      const moving = playbackLineFrame(first, next, base, fraction)!;
+      const moving = sampleLinePlayback(first, next, base, fraction)!;
       let vertices = 0;
       const visible = { ...moving.layout, toX(at: number) {
         assert.ok(at >= hour - window - 1 && at <= moving.hour, `transformed historical hour ${at}`);
@@ -3998,6 +4083,7 @@ describe('bounded line playback', () => {
       drawTimeChart(canvas.canvas.getContext('2d')!, first, visible, TEST_THEME, null, 1, null, undefined, { playback: moving });
       assert.ok(vertices >= window && vertices < window * 2, `transformed ${vertices} hours`);
     }
+    assert.equal(runReads, 1, 'the first and subsequent fractional paints read no runs');
     assert.ok(spanReads < 100, `indexed lookups visited ${spanReads} of ${spans.length} spans`);
   });
 });

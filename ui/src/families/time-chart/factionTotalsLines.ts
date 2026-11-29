@@ -1,7 +1,6 @@
 import { colour, tailColour } from '../../charts/palette.ts';
 import { factionIdentity, type FactionStyle } from '../../dashboard/campaignSettings.ts';
 import { countryFromKey, countryKey } from '../../dashboard/countryKey.ts';
-import { CELL, cellState, cellValue, rowReason } from '../../dashboard/follow/message.ts';
 import { auditRow, type FamilyAuditRow } from '../auditRow.ts';
 import {
   factionColourOrdinals,
@@ -32,7 +31,7 @@ import type {
   TimeChartModel,
   TimeChartSeriesModel,
 } from './model.ts';
-import { branchGapsOf, headReading, missingSpansOf, type HeadReading } from './seriesHelpers.ts';
+import { lineHeadProof, branchGapsOf, headReading, missingSpansOf } from './seriesHelpers.ts';
 import { chartAxis, chartWindow, lineChartSettings, type LineChartSettings } from './settings.ts';
 
 const COLOURED = 8;
@@ -237,21 +236,6 @@ function buildHoverDetail(
   return { hour: hover.hour, replacesSeries: true, items };
 }
 
-function factionHeadReading(readView: BoundedReadView, id: string, rowIndex: number): HeadReading | null {
-  const fromHelper = headReading(readView, 'main', { tag: id }, 0);
-  if (fromHelper !== null) return fromHelper;
-  const answer = readView.answer('main');
-  if (!answer) return null;
-  if (answer.kind === 'notRecorded') return { missing: answer.reason };
-  if (rowIndex < 0 || rowIndex >= answer.rows) return null;
-  const at = rowIndex * answer.columns;
-  if (cellState(answer, at) !== CELL.value) {
-    return { missing: rowReason(answer, rowIndex) ?? 'Not recorded at this hour' };
-  }
-  const raw = cellValue(answer, at);
-  return { value: Number(raw), raw, denominator: 1n };
-}
-
 export function factionTotalsLinesSources(
   ownerPrefix: string,
   ctx: FamilyPlanContext,
@@ -433,13 +417,13 @@ function projectDirectTiles(
   }
 
   const tiles = readView.series('main');
-  const candidates = options.factions.flatMap((faction, rowIndex) => {
+  const candidates = options.factions.flatMap(faction => {
     if (faction.firstHour > hour) return [];
     const active = activeAt(faction.spans, hour);
-    const reading = factionHeadReading(readView, faction.id, rowIndex);
+    const reading = headReading(readView, 'main', { tag: faction.id }, 0);
     const known = reading && 'value' in reading ? reading.value : null;
     const missing = active && reading && 'missing' in reading ? reading.missing : null;
-    return [{ faction, rowIndex, active, known, missing, bounded: tiles?.get(faction.id) ?? null }];
+    return [{ faction, active, reading, known, missing, bounded: tiles?.get(faction.id) ?? null }];
   });
 
   const rosterUnread = rosterUnreadAt(options, hour);
@@ -508,7 +492,7 @@ function projectDirectTiles(
       ...(item.bounded ? { bounded: item.bounded } : {}),
       headValue,
       headHour: hour,
-      headIncomplete: !item.active || item.missing !== null,
+      headProof: lineHeadProof(hour, item.active && !rosterUnread ? item.reading : null),
       absentReason,
       missingSpans: clipMissingSpans(missingSpansOf(item.bounded), item.faction.spans),
       endLabel: isTail || headValue === null || !options.endLabels
@@ -693,6 +677,7 @@ export function projectFactionTotalsLines(readView: BoundedReadView, options: Fa
       ...(bounded ? { bounded } : {}),
       headValue,
       headHour: hour,
+      headProof: lineHeadProof(hour, row.missing === null ? headValue : null),
       absentReason,
       missingSpans: missingSpansOf(bounded),
       endLabel: isTail || headValue === null || !options.endLabels

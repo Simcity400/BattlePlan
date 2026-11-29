@@ -8,6 +8,7 @@ import { type TimeChartProjection, type TimeChartWidgetDeclaration } from '../..
 import { registerFamilyProjection } from '../../families/registry.ts';
 import type { ChartArtSlot, ChartGap, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
   countryLineHolder,
   countrySeriesLooks,
@@ -118,7 +119,7 @@ export const commandPowerProjection: TimeChartProjection<CommandPowerOptions> = 
         headValue,
         headHour: hour,
         headHolder,
-        headIncomplete: !presentSet.has(tag) || (mainReading !== null && 'missing' in mainReading),
+        headProof: lineHeadProof(hour, presentSet.has(tag) ? mainReading : null),
         exact: exact && memberAt(options.membership, tag, exact.hour) ? exact : null,
         flag,
         ...(single ? {} : { identities }),
@@ -150,7 +151,7 @@ export const commandPowerProjection: TimeChartProjection<CommandPowerOptions> = 
           headValue: ceilingHead,
           headHour: hour,
           headHolder,
-          headIncomplete: !presentSet.has(tag) || (ceilingReading !== null && 'missing' in ceilingReading),
+          headProof: lineHeadProof(hour, presentSet.has(tag) ? ceilingReading : null),
           endLabel: !settings.endLabels || !ceilingReading || !('value' in ceilingReading)
             ? null
             : {

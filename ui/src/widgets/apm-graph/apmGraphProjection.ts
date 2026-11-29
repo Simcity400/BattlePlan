@@ -11,7 +11,7 @@ import {
   type TimeChartWidgetDeclaration,
 } from '../../families/time-chart/declaration.ts';
 import { seriesLookAt, type ChartGap, type TimeChartModel, type TimeChartSeriesModel } from '../../families/time-chart/model.ts';
-import { branchGapsOf, countryLineHolder, countrySeriesLooks, missingSpansOf } from '../../families/time-chart/seriesHelpers.ts';
+import { lineHeadProof, branchGapsOf, countryLineHolder, countrySeriesLooks, missingSpansOf } from '../../families/time-chart/seriesHelpers.ts';
 import type { ApmPlayer, ApmReply, ApmSeries, ApmValue } from '../../generated/dashboard';
 import { APM_EMPTY, APM_NOT_RECORDED, apmRateRational, formatApmOperands, formatApmRate, GAPS_NOTE, playerNames, validateApm } from '../player-apm/apmData.ts';
 import { apmHeadQuery, apmHeadRows } from '../player-apm/apmHead.ts';
@@ -452,7 +452,7 @@ export const apmGraphProjection: TimeChartProjection<ApmGraphOptions> = register
         headValue: entry.headValue,
         headHour: entry.obsHour,
         headHolder: options.group === 'country' ? countryLineHolder(readView, entry.tag ?? entry.id) : undefined,
-        headIncomplete: ready && (entry.headValue === null || !entry.summary?.complete || entry.summary.gaps),
+        headProof: lineHeadProof(hour, entry.summary?.complete && !entry.summary.gaps ? entry.headValue : null),
         ...(exact ? { exact } : {}),
         ...(flag ? { flag } : {}),
         missingSpans: missingSpansOf(entry.bounded),

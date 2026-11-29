@@ -64,10 +64,10 @@ describe('apm-graph projection', () => {
       }), options).series[0]!;
     };
     const first = project(hour, [reading(hour, 16)]);
-    assert.equal(appendedLineValue(first, project(hour + 1), hour), 18);
-    for (const rows of [[reading(hour + 1, null)], []]) {
+    assert.equal(appendedLineValue(first, project(hour + 1, [reading(hour + 1, 18)]), hour), 18);
+    for (const rows of [[reading(hour + 1, null)], [], undefined]) {
       const hold = project(hour + 1, rows);
-      assert.equal(hold.headIncomplete, true);
+      assert.equal(hold.headProof, undefined);
       assert.equal(appendedLineValue(first, hold, hour), null);
     }
   });

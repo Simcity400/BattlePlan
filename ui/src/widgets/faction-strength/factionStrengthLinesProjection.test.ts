@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { countryKey } from '../../dashboard/countryKey.ts';
+import { parseAnswer } from '../../dashboard/follow/message.ts';
+import { answerBody } from '../../dashboard/follow/messages.fixture.ts';
 import { tilesOf } from '../../dashboard/tiles/tile.ts';
 import { createBoundedReadView, createBoundedSlice, displayedHour, FutureDataError } from '../../families/boundedView.ts';
 import type { FamilyPlanContext, IdentityProvider } from '../../families/contract.ts';
@@ -12,6 +14,7 @@ import { resolveWidgetScopedOptions } from '../manifest.ts';
 import { withFactionTotalsStyles } from '../../families/time-chart/factionTotalsLines.ts';
 import { motionLine } from '../../families/time-chart/playback.fixture.ts';
 import { appendedLineValue } from '../../families/time-chart/playback.ts';
+import { knownValue } from '../../families/value.ts';
 import { factionStrengthLinesDeclaration, factionStrengthLinesProjection } from './factionStrengthLinesProjection.ts';
 
 function fakeIdentity(names: Readonly<Record<string, { readonly name: string; readonly color: string }>>): IdentityProvider {
@@ -330,6 +333,27 @@ test('a former faction keeps its recorded line when an unknown panel row accompa
   assert.equal(first.id, '10');
   assert.equal(first.headValue, null);
   assert.equal(appendedLineValue(first, next, 300), null);
+});
+
+test('an active faction holds when the answered roster omits it despite a known appending tile', () => {
+  const ctx = makeCtx({ factions: [{ id: '10', tag: 'GER', firstHour: 100, lastHour: 600 }] });
+  const options = factionStrengthLinesDeclaration.projectionOptions(ctx, { extent: [100, 600], surface: '#111111' });
+  const runs = [{ firstHour: 100, lastHour: 300, value: 30 }, { firstHour: 301, lastHour: 301, value: 80 }];
+  const lineAt = (hour: number, names: string[], values: bigint[]) => {
+    const bounded = { ...motionLine(runs, hour - 299).bounded!, headValue: knownValue(Number(hour === 300 ? 30 : 80)) };
+    return factionStrengthLinesProjection.project(createBoundedReadView({
+      hour: displayedHour(hour),
+      series: new Map([['main', new Map([['10', bounded]])]]),
+      answers: new Map([['main', parseAnswer(answerBody({ columns: 1, keys: names.map(BigInt), names, values }))]]),
+      identity: fakeIdentity({ 'faction:10': { name: 'Axis', color: '#6b7280' } }),
+    }), options).series[0]!;
+  };
+  const first = lineAt(300, ['10'], [30n]);
+  assert.equal(appendedLineValue(first, lineAt(301, ['10'], [80n]), 300), 30);
+  for (const omitted of [lineAt(301, [], []), lineAt(301, ['20'], [80n])]) {
+    assert.equal(omitted.id, '10');
+    assert.equal(appendedLineValue(first, omitted, 300), null);
+  }
 });
 
 test('an unread faction roster says so, never "No factions", and a Top N it could change is not shown as proved', () => {

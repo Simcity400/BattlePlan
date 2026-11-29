@@ -24,6 +24,7 @@ import type {
 import { formatRational, formatRecordedPercent, notRecordedLabel } from '../../families/valueFormat.ts';
 import type { StabilityBreakdownReply, StabilityMarker, StabilityMarkersReply } from '../../generated/dashboard';
 import {
+  lineHeadProof,
   branchGapsOf,
   cardItems,
   countryLineHolder,
@@ -215,7 +216,7 @@ export const stabilityProjection: TimeChartProjection<StabilityOptions> = regist
           headValue,
           headHour: hour,
           headHolder,
-          headIncomplete: !presentSet.has(tag) || (stabReading !== null && 'missing' in stabReading),
+          headProof: lineHeadProof(hour, presentSet.has(tag) ? stabReading : null),
           flag,
           ...named('Stability'),
           icon: single ? stabIcon : undefined,
@@ -249,7 +250,7 @@ export const stabilityProjection: TimeChartProjection<StabilityOptions> = regist
           headValue,
           headHour: hour,
           headHolder,
-          headIncomplete: !presentSet.has(tag) || (warReading !== null && 'missing' in warReading),
+          headProof: lineHeadProof(hour, presentSet.has(tag) ? warReading : null),
           flag,
           ...named('War support'),
           icon: single ? warIcon : undefined,

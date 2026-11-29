@@ -22,6 +22,7 @@ import {
   type TimeChartSeriesModel,
 } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
   countryLineHolder,
   countrySeriesLooks,
@@ -284,7 +285,7 @@ export const navalLossesLinesProjection: TimeChartProjection<NavalLossesLinesOpt
         headValue,
         headHour: hour,
         headHolder: countryLineHolder(readView, key, options.holders),
-        headIncomplete: !present || (head != null && !row),
+        headProof: lineHeadProof(hour, !headPartial && !row?.missing ? headValue : null),
         absentReason,
         flag: look.flag,
         identities: look.identities,

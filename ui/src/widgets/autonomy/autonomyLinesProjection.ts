@@ -23,6 +23,7 @@ import {
   type TimeChartSeriesModel,
 } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
   countryLineHolder,
   countrySeriesLooks,
@@ -353,6 +354,7 @@ export const autonomyLinesProjection: TimeChartProjection<AutonomyLinesOptions> 
         valueScale: 100,
         headValue,
         headHour: hour,
+        headProof: lineHeadProof(hour, item.progressUnknown == null ? headValue : null),
         headHolder: countryLineHolder(readView, key, options.holders),
         flag: look.flag,
         identities: look.identities,

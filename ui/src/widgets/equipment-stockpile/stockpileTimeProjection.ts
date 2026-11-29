@@ -8,7 +8,7 @@ import type { TooltipListItem } from '../../families/host/tooltips.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
 import type { TimeChartProjection, TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
 import type { ChartGap, ChartHoverDetail, ChartLegendEntry, TimeChartSeriesModel } from '../../families/time-chart/model.ts';
-import { branchGapsOf, countryLineHolder, missingSpansOf, withinMapOf } from '../../families/time-chart/seriesHelpers.ts';
+import { lineHeadProof, branchGapsOf, countryLineHolder, missingSpansOf, withinMapOf } from '../../families/time-chart/seriesHelpers.ts';
 import { formatCompactScalar, formatDateOnly, formatScalar } from '../../families/valueFormat.ts';
 import type { StockpileLineAt, StockpileLinesReply, StockpileTileFamily } from '../../generated/dashboard';
 
@@ -114,6 +114,7 @@ export const stockpileTimeProjection: TimeChartProjection<StockpileTimeOptions> 
         bounded,
         headValue,
         headHour: hour,
+        headProof: lineHeadProof(hour, line && line.missing == null && !readView.refused('lines') ? headValue : null),
         headHolder: options.tag ? countryLineHolder(readView, options.tag) : undefined,
         absentReason: line ? line.missing : head ? 'This campaign has no such equipment type.' : null,
         missingSpans: missingSpansOf(bounded),

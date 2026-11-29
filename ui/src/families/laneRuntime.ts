@@ -1084,6 +1084,45 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           }
           return null;
         };
+        type Endpoint = { sample: PlaybackPicture; parts: ReturnType<typeof snapshotPictures>; dates: readonly number[] };
+        type Bracket = { current: Endpoint; next: Endpoint; revision: number };
+        let queued: Bracket | null = null;
+        let prepared: (Bracket & { successor: Visual | null; error?: unknown }) | null = null;
+        const endpoint = (sample: PlaybackPicture): Endpoint => ({
+          sample, parts: snapshotPictures(sample.pictures), dates: sample.pictures.map(picture => picture.c),
+        });
+        const sameEndpoint = (a: Endpoint, b: PlaybackPicture) =>
+          a.sample.hour === b.hour && a.sample.from === b.from && samePictures(a.parts, b.pictures, true)
+          && b.pictures.every((picture, index) => picture.c === a.dates[index]);
+        const sameBracket = (bracket: Bracket | null, current: PlaybackPicture, next: PlaybackPicture): boolean =>
+          bracket !== null && bracket.revision === keep.artRevision
+          && sameEndpoint(bracket.current, current) && sameEndpoint(bracket.next, next);
+        const prepare: PlaybackRenderer['prepare'] = animation.prepare && ((current, next) => {
+          if (sameBracket(queued, current, next) || sameBracket(prepared, current, next)) return;
+          const willRun = queued === null;
+          queued = { current: endpoint(current), next: endpoint(next), revision: keep.artRevision };
+          if (!willRun) return;
+          queueMicrotask(() => {
+            const bracket = queued!;
+            queued = null;
+            try {
+              const exact = modelAt(bracket.current.sample);
+              const next = bracket.next.sample;
+              const nextHour = next.hour;
+              const begin = sampleEveryHour ? bracket.current.sample.hour : exact?.from;
+              const successor = exact && !animation.unavailable(exact.model) && begin !== undefined && nextHour > begin && exact.until >= nextHour
+                ? modelAt(next) : null;
+              const ready = successor && !animation.unavailable(successor.model) ? successor : null;
+              if (exact && begin !== undefined && ready) {
+                const layout = layoutOf(exact, animation.layoutAtReadingHour ? begin : exact.from, null);
+                animation.prepare!({ ...frame, hour: begin, model: exact.model, layout, projected: exact.projected }, ready.model);
+              }
+              prepared = { ...bracket, successor: ready };
+            } catch (error) {
+              prepared = { ...bracket, successor: null, error };
+            }
+          });
+        });
         const paint: PlaybackPaint = (current, next, position, target, inspect, diagnostic, now = effectiveNow, speed = effectiveSpeed) => {
           const exact = modelAt(current);
           if (invalidPlayback.has(binding)) return 'release';
@@ -1093,8 +1132,10 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
           }
           const unavailable = animation.unavailable(exact.model);
           const begin = sampleEveryHour ? current.hour : exact.from;
-          const to = !unavailable && next && (position > begin || (position === begin && animation.prepare))
-            && position < next.hour && exact.until >= next.hour ? modelAt(next) : null;
+          const bracket = next && sameBracket(prepared, current, next) ? prepared : null;
+          if (bracket?.error !== undefined) throw bracket.error;
+          const to = !unavailable && next && position > begin && position < next.hour && exact.until >= next.hour
+            ? prepare ? bracket?.successor ?? null : modelAt(next) : null;
           if (invalidPlayback.has(binding)) return 'release';
           const fraction = to && next ? (position - begin) / (next.hour - begin) : 0;
           const prior = keep.playbackReading;
@@ -1108,7 +1149,6 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
             ...(layoutTracksPlayback ? { before, changedAt, now, speed } : {}),
           };
           const successor = to && !animation.unavailable(to.model) ? to : null;
-          if (successor) animation.prepare?.(recorded, successor.model);
           const moving = successor && next && fraction > 0
             ? animation.frame(recorded, successor.model, fraction, () => layoutOf(successor, animation.layoutAtReadingHour ? next.hour : successor.from, layoutTracksPlayback ? recordedLayout : null), form, diagnostic) : null;
           if (diagnostic && next) {
@@ -1127,6 +1167,7 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
         playback = {
           ...(sampleEveryHour ? { sampleEveryHour: true as const } : {}),
           ...(animation.sameHit ? { sameHit: animation.sameHit } : {}),
+          ...(prepare ? { prepare } : {}),
           paint,
           unavailableFrom(picture) {
             const visual = modelAt(picture);

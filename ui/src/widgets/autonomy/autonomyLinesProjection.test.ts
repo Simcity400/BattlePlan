@@ -6,6 +6,8 @@ import { createBoundedReadView, createBoundedSlice, displayedHour } from '../../
 import { compileFollowPlan, readPlanExact } from '../../families/broker.ts';
 import type { BoundedSeries, FamilyPlanContext, IdentityProvider } from '../../families/contract.ts';
 import { ReadTarget, unitEntries } from '../../families/readUnits.ts';
+import { motionLine } from '../../families/time-chart/playback.fixture.ts';
+import { appendedLineValue } from '../../families/time-chart/playback.ts';
 import type { AutonomyLevelsReply, AutonomySubject } from '../../generated/dashboard';
 import { TIME_CHART_VIEWS } from '../manifest/time-chart.ts';
 import {
@@ -222,6 +224,28 @@ test('autonomy lines keys by slot, preserves missing progress with reason, filte
   assert.ok(hovered.hoverDetail?.items?.some(item => item.label === 'Dominion of Canada' && item.value === '82%'));
   assert.ok(hovered.hoverDetail?.items?.some(item => item.label === 'British Raj' && item.missingReason === 'No autonomy range'));
   assert.ok(!hovered.hoverDetail?.items?.some(item => item.label === 'Slovakia'));
+});
+
+test('an answered autonomy progress reading can extend a continuing subject line', () => {
+  const key = countryKey(11);
+  const options: AutonomyLinesOptions = {
+    filter: { passing: null, unrecorded: [], bounds: [100, 601] }, filterAll: true, bySubject: false, grow: true,
+    holders: { [key]: [{ tag: 'CAN', countryId: 11, firstHour: 100, lastHour: 600 }] },
+    extent: [100, 600], gaps: [], surface: '#111111',
+  };
+  const runs = [{ firstHour: 199, lastHour: 200, value: .3 }, { firstHour: 201, lastHour: 201, value: .8 }];
+  const project = (hour: number) => {
+    const progressMilli = hour === 200 ? 30_000 : 80_000;
+    const head: AutonomyLevelsReply = {
+      subjects: [makeSubject({ subjectId: 11, subject: 'CAN', overlord: 'ENG', progressMilli })],
+      levels: [{ token: 'dominion', name: 'Dominion', ordered: true }], missing: null, warnings: [],
+    };
+    return autonomyLinesProjection.project(createBoundedReadView({
+      hour, panels: new Map([['head', head]]),
+      series: new Map([['main', new Map([[key, motionLine(runs, hour - 199, true, key).bounded!]])]]),
+    }), options).series[0]!;
+  };
+  assert.equal(appendedLineValue(project(200), project(201), 200), 30);
 });
 
 test('the exact audit reads the dated autonomy levels, so a correct picture has an exact read to agree with', async () => {

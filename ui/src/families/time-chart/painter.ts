@@ -16,11 +16,9 @@ import {
   fitLegendStrip,
   resolveKitTokens,
   snapCanvasText,
-  timeAxisLabels,
   type LegendFit,
   type LegendMeasure,
   type LegendStripSpec,
-  type PlacedTimeAxisLabel,
   type TimeAxisOptions,
 } from '../../draw/kit.ts';
 import { parseColor, rgbaRgb } from '../../shell/appearance/color.ts';
@@ -32,7 +30,7 @@ import { interpolatePosition } from '../motion.ts';
 import { formatDateOnly } from '../valueFormat.ts';
 import { parseChartInspect, sampleSeriesValueAt } from './hitTest.ts';
 import { boundedLine, firstIndex } from './history.ts';
-import { chartGapLeft, chartGapRight, chartMarkerX, formatChartAxisValue, gapVisible, markerVisible, type TimeChartLayout } from './layout.ts';
+import { chartGapLeft, chartGapRight, formatChartAxisValue, gapVisible, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartSeriesLook, type ChartStackBand, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
 import type { LinePlayback, LinePlaybackPath } from './playback.ts';
 import { drawChartRows, parseRowsInspect } from './rows.ts';
@@ -1505,8 +1503,7 @@ function drawTimeChartBackdrop(
   }
 
   for (const m of layout.markers) {
-    if (!markerVisible(layout, m)) continue;
-    const x = chartMarkerX(layout, m);
+    const { x } = m;
     if (m.kind === 'flag' && m.marker.flag) {
       drawFlagSlot(ctx, x - 8, m.y - 5, toArtSlotState(resolveCachedArt(m.marker.flag.art, artCache), m.marker.flag.tag ?? m.marker.flag.label), theme, { width: 16, height: 10 });
     } else if (m.kind === 'icon' && m.marker.icon) {
@@ -1533,57 +1530,6 @@ export interface DrawTimeChartOptions {
   readonly playback?: LinePlayback;
 }
 
-type MovingTickLabel = PlacedTimeAxisLabel & { x: number; readonly half: number };
-
-interface MovingTickLabels {
-  readonly ticks: TimeChartLayout['rawAxisTicks'];
-  readonly font: string;
-  readonly revision: number;
-  readonly hover: number | null | undefined;
-  readonly labels: readonly MovingTickLabel[];
-  readonly visible: MovingTickLabel[];
-}
-
-const axisLabelCache = new WeakMap<LinePlayback['pair'], MovingTickLabels>();
-
-function playbackAxisLabels(ctx: Canvas2D, playback: LinePlayback, options: TimeAxisOptions): readonly PlacedTimeAxisLabel[] {
-  const { pair, layout } = playback;
-  const { base } = pair;
-  const { plotLeft, plotRight, playhead, hover, theme } = options;
-  const font = `400 ${theme.fontSize.small}px ${theme.font}`;
-  const revision = textWidthRevision();
-  let cached = axisLabelCache.get(pair);
-  if (!cached || cached.ticks !== layout.rawAxisTicks || cached.font !== font || cached.revision !== revision || cached.hover !== hover) {
-    const measure = (text: string) => measureCanvasText(ctx, text, font);
-    const labels = timeAxisLabels(layout.rawAxisTicks, {
-      ...options, toX: base.toX, startHour: base.xDomain[0], endHour: base.xDomain[1], playhead: layout.recordedHour!,
-    }, measure).map(label => ({ ...label, half: measure(label.label) / 2 }));
-    cached = { ticks: layout.rawAxisTicks, font, revision, hover, labels, visible: [] };
-    axisLabelCache.set(pair, cached);
-  }
-  const bounds = options.tabBounds!;
-  const width = layout.dateTabWidth;
-  const headLeft = playhead === null ? Infinity
-    : Math.max(bounds.left, Math.min(bounds.right - width, Math.round(layout.toX(playhead) - width / 2)));
-  const hoverWidth = options.hoverLabel ? measureCanvasText(ctx, options.hoverLabel, font) + 14 : 0;
-  const hoverLeft = hover == null ? Infinity
-    : Math.max(bounds.left, Math.min(bounds.right - hoverWidth, Math.round(layout.toX(hover) - hoverWidth / 2)));
-  cached.visible.length = 0;
-  let lastRight = -Infinity;
-  for (const label of cached.labels) {
-    const x = layout.toX(label.hour);
-    const left = x - label.half;
-    const right = x + label.half;
-    if (left < plotLeft - 4 || right > plotRight + 4 || left < lastRight + 8
-      || (right > headLeft - 6 && left < headLeft + width + 6)
-      || (right > hoverLeft - 6 && left < hoverLeft + hoverWidth + 6)) continue;
-    label.x = x;
-    lastRight = right;
-    cached.visible.push(label);
-  }
-  return cached.visible;
-}
-
 export function drawTimeChart(
   ctx: Canvas2D,
   model: TimeChartModel,
@@ -1600,7 +1546,7 @@ export function drawTimeChart(
   const hoverHour = parsedInspect?.kind === 'plot' || parsedInspect?.kind === 'line'
     ? parsedInspect.hour
     : parsedInspect?.kind === 'marker'
-      ? layout.markers.find(marker => marker.index === parsedInspect.index && markerVisible(layout, marker))?.marker.hour ?? null
+      ? layout.markers.find(marker => marker.index === parsedInspect.index)?.marker.hour ?? null
       : null;
   const hoveredSeriesId = parsedInspect?.kind === 'label' || parsedInspect?.kind === 'line'
     ? parsedInspect.seriesId
@@ -1814,7 +1760,6 @@ export function drawTimeChart(
       labelY: layout.axisY + 12,
       theme,
     };
-    drawTimeAxis(ctx, layout.rawAxisTicks, options?.playback
-      ? { ...axisOptions, labels: playbackAxisLabels(ctx, options.playback, axisOptions) } : axisOptions);
+    drawTimeAxis(ctx, layout.rawAxisTicks, axisOptions);
   }
 }

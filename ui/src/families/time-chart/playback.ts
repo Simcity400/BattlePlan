@@ -1,7 +1,7 @@
 import { sameFieldValue } from '../laneRuntime.ts';
 import { interpolatePosition } from '../motion.ts';
 import type { BoundedSeries } from '../plan.ts';
-import { boundedLine, boundedLineEvidence, firstIndex, headOf, spanOverlapping, type WitnessedItem } from './history.ts';
+import { boundedLine, boundedLineEvidence, firstIndex, headOf, nextLineEvidence, sameSpanPrefix, spanOverlapping, type WitnessedItem } from './history.ts';
 import { parseChartInspect } from './hitTest.ts';
 import type { TimeChartLayout } from './layout.ts';
 import type { TimeChartModel, TimeChartSeriesModel } from './model.ts';
@@ -38,16 +38,13 @@ function sameBuckets(first: BoundedSeries, next: BoundedSeries): boolean {
   return b.length === a.length || !!next.straddlingRuns?.length || !b.at(b.length - 1)?.hasBreak;
 }
 
-function missingAt(series: TimeChartSeriesModel, bounded: BoundedSeries, hour: number): boolean {
-  const contains = (span: { readonly firstHour: number; readonly lastHour: number } | undefined) =>
-    span !== undefined && span.firstHour <= hour && span.lastHour >= hour;
+function knownHeadAt(series: TimeChartSeriesModel, bounded: BoundedSeries, hour: number): boolean {
+  const proof = series.headProof;
   const head = bounded.headValue;
-  return !!series.absentReason || series.headIncomplete === true
-    || (head !== undefined && head.kind !== 'known' && head.kind !== 'zero')
-    || contains(bounded.missing.at(bounded.missing.length - 1))
-    || contains(bounded.partial?.at(bounded.partial.length - 1))
-    || spanOverlapping(series.missingSpans, hour) !== undefined
-    || spanOverlapping(series.partialSpans, hour) !== undefined;
+  return proof?.hour === hour && proof.value === series.headValue && (series.headHour ?? hour) === hour
+    && !series.absentReason && (head === undefined || head.kind === 'known' || head.kind === 'zero')
+    && !spanOverlapping(bounded.missing, hour) && !spanOverlapping(bounded.partial, hour)
+    && !spanOverlapping(series.missingSpans, hour) && !spanOverlapping(series.partialSpans, hour);
 }
 
 function evidenceOf(series: TimeChartSeriesModel, hour: number): Evidence | null {
@@ -62,9 +59,12 @@ export function appendedLineValue(
   const scale = first.valueScale ?? 1;
   if (!before || !a || !b || first.step !== next.step || scale !== (next.valueScale ?? 1)
     || first.headHolder === null || first.headHolder !== next.headHolder
-    || missingAt(first, a, hour) || missingAt(next, b, hour + 1) || !sameBuckets(a, b)) return null;
+    || !knownHeadAt(first, a, hour) || !knownHeadAt(next, b, hour + 1)
+    || !sameSpanPrefix(a.missing, b.missing, hour) || !sameSpanPrefix(a.partial, b.partial, hour)
+    || !sameSpanPrefix(first.missingSpans, next.missingSpans, hour)
+    || !sameSpanPrefix(first.partialSpans, next.partialSpans, hour) || !sameBuckets(a, b)) return null;
   const head = before.head;
-  const after = boundedLineEvidence(b, scale, headOf(next, hour + 1));
+  const after = nextLineEvidence(a, b, scale, headOf(next, hour + 1), before);
   const length = before.length + before.open.length;
   const nextLength = after.length + after.open.length;
   if (length === 0 || nextLength < length || nextLength > length + 1) return null;
@@ -141,6 +141,7 @@ interface LinePlaybackPair {
   readonly lines: readonly (LinePlaybackPath | null)[];
   readonly seriesIndex: ReadonlyMap<string, number>;
   readonly base: TimeChartLayout;
+  readonly span: number;
   readonly tickWindows: Map<number, TimeChartLayout['rawAxisTicks']>;
 }
 
@@ -150,7 +151,6 @@ export interface LinePlayback {
   readonly layout: TimeChartLayout;
   readonly lines: LinePlaybackPair['lines'];
   readonly seriesIndex: LinePlaybackPair['seriesIndex'];
-  readonly pair: LinePlaybackPair;
 }
 
 function sameSeries(first: TimeChartSeriesModel, next: TimeChartSeriesModel): boolean {
@@ -201,16 +201,18 @@ export function prepareLinePlayback(
     const to = Math.max(layout.xDomain[1], nextStop) + margin;
     pair = {
       base: layout,
+      span,
       tickWindows: new Map(),
       seriesIndex: new Map(first.series.map((series, index) => [series.id, index])),
       lines: first.series.map((series, i) => {
         if (!series.bounded) return null;
         const successor = next.series[i]!;
+        const { paths, end } = boundedLine(series, series.bounded, first.hour);
+        const visible = visiblePaths(paths, layout, from, to, !!series.dash?.length || series.role === 'ceiling');
         const value = !gap && sameIdentities(series, successor, first.hour)
           ? appendedLineValue(series, successor, first.hour) : null;
-        const { paths, end } = boundedLine(series, series.bounded, first.hour);
         return {
-          paths: visiblePaths(paths, layout, from, to, !!series.dash?.length || series.role === 'ceiling'), end,
+          paths: visible, end,
           tipY: value === null || (layout.logShown && !series.step && value <= 0) ? null : layout.toY(value),
         };
       }),
@@ -237,13 +239,29 @@ function visibleItems<T>(items: readonly T[], before: (item: T) => boolean, thro
   return first === 0 && end === items.length ? items : items.slice(first, end);
 }
 
+function visibleMarkers(
+  base: TimeChartLayout, from: number, through: number, toX: TimeChartLayout['toX'],
+): TimeChartLayout['markers'] {
+  return visibleItems(base.markers,
+    mark => (mark.members?.at(-1) ?? mark.marker).hour < from,
+    mark => (mark.members?.[0] ?? mark.marker).hour <= through,
+  ).flatMap(mark => {
+    if (!mark.members) return [{ ...mark, x: toX(mark.marker.hour) }];
+    const members = visibleItems(mark.members, member => member.hour < from, member => member.hour <= through);
+    if (members.length === 0) return [];
+    if (mark.marker.hour >= from && mark.marker.hour <= through) return [{ ...mark, members, x: toX(mark.marker.hour) }];
+    const marker = members[0]!;
+    return [{ ...mark, marker, members, x: toX(marker.hour), kind: 'tick', size: base.markerLaneHeight >= 20 ? 8 : 6 }];
+  });
+}
+
 export function playbackLineFrame(
   first: TimeChartModel, next: TimeChartModel, base: TimeChartLayout, fraction: number,
   zoom?: TimeChartLayout['xDomain'] | null, dpr = 1,
 ): LinePlayback | null {
   if (fraction <= 0 || fraction >= 1) return null;
-  const pair = prepareLinePlayback(first, next, base, zoom, dpr);
-  if (!pair) return null;
+  const pair = pairs.get(base)?.get(next);
+  if (!pair || pair.span > base.plotWidth * dpr) return null;
   const hour = first.hour + fraction;
   const nextWindow = zoom ?? next.view?.x;
   const rawStart = interpolatePosition(zoom?.[0] ?? first.view?.x?.[0] ?? first.extent[0], nextWindow?.[0] ?? next.extent[0], fraction);
@@ -259,11 +277,11 @@ export function playbackLineFrame(
     ...base, xDomain: [start, stop], toX, fromX, playheadX, recordedHour: first.hour,
     selectedX: selected != null && selected >= start && selected <= stop ? toX(selected) : null,
     rawAxisTicks: visibleTicks(pair, start, stop),
-    markers: visibleItems(base.markers, mark => mark.marker.hour < start, mark => mark.marker.hour <= stop),
+    markers: visibleMarkers(base, start, stop, toX),
     gaps: visibleItems(base.gaps, gap => gap.gap.lastHour < start, gap => gap.gap.firstHour <= Math.min(stop, first.hour)),
   };
   return {
-    hour, fraction, layout, lines: pair.lines, seriesIndex: pair.seriesIndex, pair,
+    hour, fraction, layout, lines: pair.lines, seriesIndex: pair.seriesIndex,
   };
 }
 

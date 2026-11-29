@@ -8,6 +8,7 @@ import { formatCountryValue } from '../../families/time-chart/countryLines.ts';
 import type { TimeChartProjection, TimeChartWidgetDeclaration } from '../../families/time-chart/declaration.ts';
 import { seriesLookAt, type ChartGap, type ChartHoverDetail, type ChartLegendEntry, type TimeChartModel, type TimeChartSeriesModel } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   auditReading,
   branchGapsOf,
   countryNameAt,
@@ -161,7 +162,7 @@ function project(readView: BoundedReadView, options: OccupationMixOptions): Time
     headValue: headValueOf(mainReading),
     headHour: hour,
     headHolder,
-    headIncomplete: mainReading !== null && 'missing' in mainReading,
+    headProof: lineHeadProof(hour, mainReading),
     exact,
     flag: look.flag,
     identities: secondaryLabel
@@ -193,7 +194,7 @@ function project(readView: BoundedReadView, options: OccupationMixOptions): Time
       headValue: headValueOf(secondReading),
       headHour: hour,
       headHolder,
-      headIncomplete: secondReading !== null && 'missing' in secondReading,
+      headProof: lineHeadProof(hour, secondReading),
       identities: look.identities.map(run => ({ ...run, name: `${run.name} · ${secondaryLabel}` })),
       missingSpans: missingSpansOf(drawnSecond),
       endLabel: secondReading && 'value' in secondReading && options.endLabels

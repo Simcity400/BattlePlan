@@ -23,6 +23,7 @@ import {
   type TimeChartSeriesModel,
 } from '../../families/time-chart/model.ts';
 import {
+  lineHeadProof,
   branchGapsOf,
   countryLineHolder,
   countrySeriesLooks,
@@ -310,7 +311,7 @@ export const equipmentProducedLinesProjection: TimeChartProjection<EquipmentProd
         headValue,
         headHour: hour,
         headHolder: countryLineHolder(readView, key, options.holders),
-        headIncomplete: !!row?.unknown,
+        headProof: lineHeadProof(hour, row && !row.unknown ? headValue : null),
         flag: look.flag,
         identities: look.identities,
         missingSpans: missingSpansOf(tile),
