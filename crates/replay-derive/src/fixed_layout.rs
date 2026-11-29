@@ -4,6 +4,7 @@ use crate::{
     rows::{TableId, tables},
 };
 use engine_executable::modifier_keys as keys;
+use engine_executable::executable_tables::fixed_tokens as fixed;
 use engine_native_parts::cbuilding_database;
 use engine_native_memory::cpdx_lexer;
 use engine_research::cresearch_slot;
@@ -170,7 +171,7 @@ pub const SHIP_ORGANISATION: Family = Family {
         keys::NAVAL_CRITICAL_EFFECT_FACTOR,
         keys::NAVY_WEATHER_PENALTY,
     ],
-    tokens: &[],
+    tokens: &[fixed::NULL_DEFINITION],
     tables: &[TableId::ShipModels],
 };
 
@@ -535,6 +536,70 @@ pub const FAMILIES: &[Family] = &[
     RESEARCH_IDLE,
     ORACLE_FIXED15,
     ORACLE_INFRASTRUCTURE,
+    Family {
+        name: "naval raiding save keys",
+        keys: &[],
+        tokens: &[
+            engine_native_naval::naval_mission_inputs::RAID_SPOTTING_SAVE_TOKEN,
+            engine_native_naval::naval_mission_inputs::RAID_REGION_SAVE_TOKEN,
+        ],
+        tables: &[TableId::NavalMissionTaskForces],
+    },
+    Family {
+        name: "naval patrol save keys",
+        keys: &[],
+        tokens: &[
+            fixed::PATROL_TARGET, fixed::MISSION_SPOTTING, fixed::PATROL_CHANCE,
+            fixed::PATROL_RADAR_CACHE, fixed::PATROL_AIR_CACHE,
+        ],
+        tables: &[TableId::NavalPatrolMissionInputs],
+    },
+    Family {
+        name: "nuclear arsenal tokens",
+        keys: &[],
+        tokens: RAID_SUCCESS.tokens,
+        tables: &[TableId::Nukes],
+    },
+    Family {
+        name: "railway building token",
+        keys: &[],
+        tokens: &[cbuilding_database::RAILWAY_TEMPLATE_TOKEN],
+        tables: &[TableId::RailwayConstruction],
+    },
+    Family {
+        name: "unselected native token",
+        keys: &[],
+        tokens: &[fixed::UNSELECTED],
+        tables: &[TableId::NavalRepairTaskForces, TableId::ProjectHistory, TableId::IndustrialOrganisationPolicies],
+    },
+    Family {
+        name: "market price tokens",
+        keys: &[],
+        tokens: &[fixed::MARKET_LOW_PRICE, fixed::MARKET_NORMAL_PRICE, fixed::MARKET_HIGH_PRICE],
+        tables: &[TableId::MarketEvents],
+    },
+    Family {
+        name: "operative save keys",
+        keys: &[],
+        tokens: &[
+            fixed::OPERATIVE_NAME, fixed::OPERATIVE_TARGET, fixed::OPERATIVE_ASSIGNMENT,
+            fixed::OPERATIVE_NATIONALITIES, fixed::OPERATIVE_BUILD_NETWORK,
+            fixed::OPERATIVE_COUNTER_INTELLIGENCE, fixed::OPERATIVE_BOOST_IDEOLOGY,
+            fixed::OPERATIVE_CONTROL_TRADE, fixed::OPERATIVE_DIPLOMATIC_PRESSURE,
+            fixed::OPERATIVE_PROPAGANDA, fixed::OPERATIVE_QUIET_NETWORK,
+            fixed::OPERATIVE_ROOT_OUT_RESISTANCE, fixed::OPERATIVE_RECRUITMENT_POOL,
+        ],
+        tables: &[TableId::OperativeMemberships, TableId::OperativeMissions],
+    },
+    Family {
+        name: "script effect tokens",
+        keys: &[],
+        tokens: &[
+            fixed::CONDITIONAL_EFFECT, fixed::ELSE_EFFECT, fixed::ELSE_IF_EFFECT,
+            fixed::POLITICAL_PARTY_EFFECT, fixed::DEPENDENT_OPTION_TOOLTIP,
+        ],
+        tables: &[],
+    },
 ];
 
 pub fn validate_recording(frame: &dyn DecodedSource, family: Family) -> Result<(), String> {

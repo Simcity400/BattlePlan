@@ -12,7 +12,7 @@ use iced_x86::{
 use memchr::{memchr_iter, memmem};
 use sha2::{Digest, Sha256};
 
-use super::{BUILD_1_20_1, leak_string, pe::PeImage, verify_digest};
+use super::{BUILD_1_20_1, fixed_tokens, leak_string, pe::PeImage, verify_digest};
 use crate::build::ExecutableIdentity;
 
 const MODIFIER_ALTERNATIVES: usize = 4;
@@ -33,6 +33,7 @@ pub struct KeywordTables {
     pub modifier_names: Vec<&'static str>,
     folded: HashMap<Vec<u8>, (u32, &'static str)>,
     pub(super) fixed_keywords: Result<(), String>,
+    reference_tokens: [Result<(), &'static str>; fixed_tokens::IDS.len()],
     pub(super) fixed_modifiers: Result<(), String>,
     pub(super) content: [u8; 32],
 }
@@ -79,6 +80,7 @@ impl KeywordTables {
             .map(|(_, name)| leak_string(name))
             .collect();
         Ok(Self {
+            reference_tokens: check_reference_tokens(&installed_names),
             names: installed_names,
             modifier_names,
             folded,
@@ -114,6 +116,7 @@ impl KeywordTables {
             })
             .collect();
         Self {
+            reference_tokens: check_reference_tokens(&names),
             names,
             modifier_names,
             folded,
@@ -127,9 +130,15 @@ impl KeywordTables {
     pub(super) fn pinned(
         names: Vec<(u32, &'static str)>,
         modifier_names: Vec<&'static str>,
+        checked_token: Option<u32>,
     ) -> Self {
         let mut tables = Self::recorded(names, modifier_names, None);
         tables.fixed_keywords = Ok(());
+        for (&id, result) in fixed_tokens::IDS.iter().zip(&mut tables.reference_tokens) {
+            if Some(id) != checked_token {
+                *result = Ok(());
+            }
+        }
         tables.fixed_modifiers = if tables.modifier_names.len()
             == crate::build::FIXED_MODIFIER_GAP as usize
         {
@@ -168,14 +177,11 @@ impl KeywordTables {
             .map_err(|reason| unpinned("token ids", reason))
     }
 
-    pub fn fixed_token(&self, id: u32) -> io::Result<&'static str> {
-        self.fixed_ids()?;
-        self.by_id(id).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("fixed token {id} is absent from the keyword table"),
-            )
-        })
+    pub fn fixed_token(&self, id: u32) -> Result<&'static str, &'static str> {
+        self.fixed_keywords.as_ref().map_err(|_| "executable keyword digest unverified")?;
+        let index = fixed_tokens::IDS.binary_search(&id).map_err(|_| "no reference token row")?;
+        self.reference_tokens[index]?;
+        self.by_id(id).ok_or("fixed token missing from the executable keyword table")
     }
 
     pub fn static_keyword(&self, word: &[u8]) -> Option<(u32, &'static str)> {
@@ -189,6 +195,17 @@ impl KeywordTables {
     pub fn id(&self, word: &[u8]) -> Option<u32> {
         self.static_keyword(word).map(|(id, _)| id)
     }
+}
+
+fn check_reference_tokens(
+    names: &[(u32, &str)],
+) -> [Result<(), &'static str>; fixed_tokens::IDS.len()] {
+    std::array::from_fn(|index| {
+        let row = &fixed_tokens::ROWS[index];
+        let at = names.binary_search_by_key(&row.id, |&(id, _)| id)
+            .map_err(|_| "fixed token missing from the executable keyword table")?;
+        row.verify_spelling(names[at].1.as_bytes())
+    })
 }
 
 fn unpinned(what: &str, reason: &str) -> io::Error {
@@ -1210,6 +1227,7 @@ mod tests {
     #[test]
     fn keyword_lookup_folds_ascii_and_stops_at_nul() {
         let tables = KeywordTables {
+            reference_tokens: [Err("synthetic"); fixed_tokens::IDS.len()],
             names: vec![(17, "SyntheticEntry")],
             modifier_names: Vec::new(),
             folded: [(b"syntheticentry".to_vec(), (17, "syntheticentry"))].into(),

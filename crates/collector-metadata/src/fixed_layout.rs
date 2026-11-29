@@ -333,27 +333,23 @@ mod tests {
     fn token_mismatch_refuses_its_consumers_by_name() {
         let idle = cresearch_slot::IDLE_HANDLE;
         let mut report = valid();
-        report.tokens[engine_fixed_layout::fixed_layout::tokens()
-            .unwrap()
-            .position(|token| token.id == idle)
-            .unwrap()] = Err("token spells a different name");
+        report.tokens[TOKEN_IDS.binary_search(&idle).unwrap()] =
+            Err("executable token disagrees with its reference spelling");
         let mut input = inputs();
         apply(&mut input, &Ok(report)).unwrap();
         for &table in RESEARCH_IDLE.tables {
             assert!(refused(
                 &input,
                 table,
-                &format!("research slots refused: synthetic_token_{idle} ({idle:#x})")
+                &format!("research slots refused: idle research ({idle:#x})")
             ));
         }
         assert!(untouched(&input, TableId::LexicalTokens));
 
         let fixed15 = cpdx_lexer::FIXED15_TOKEN;
         let mut report = valid();
-        report.tokens[engine_fixed_layout::fixed_layout::tokens()
-            .unwrap()
-            .position(|token| token.id == fixed15)
-            .unwrap()] = Err("exceeds the static token maximum");
+        report.tokens[TOKEN_IDS.binary_search(&fixed15).unwrap()] =
+            Err("exceeds the static token maximum");
         let mut input = inputs();
         let original = input.clone();
         apply(&mut input, &Ok(report)).unwrap();
@@ -364,7 +360,7 @@ mod tests {
             status["refusals"][0]["reason"]
                 .as_str()
                 .unwrap()
-                .contains(&format!("synthetic_token_{fixed15} ({fixed15:#x})"))
+                .contains(&format!("fixed15 formatter ({fixed15:#x})"))
         );
     }
 
