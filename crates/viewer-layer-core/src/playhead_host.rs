@@ -22,6 +22,7 @@ use viewer_counter_kit::Kinds;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io,
+    ops::RangeBounds,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
@@ -843,7 +844,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
             let asked = self.ask_overlay_step(true, true, Arc::default());
             self.post_makers();
-            let ready = |side: &Self| side.applied.is_some_and(|hour| side.whole_ready_at(hour));
+            let ready = |side: &Self| side.applied.is_some_and(|hour| side.exact_for_request(hour));
             if asked && ready(self) && self.join_overlay(Settling::Whole) && ready(self) {
                 break;
             }
@@ -1696,7 +1697,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 (Some(drawn), Some(every)) => Some(drawn.min(every)),
                 (drawn, every) => drawn.or(every),
             };
-            if mode_settled && self.drawn.is_some() {
+            if whole_picture_drawn(mode_settled, self.drawn, ..) {
                 self.mode = Some(self.view.map_mode.clone());
             }
         }
@@ -1826,7 +1827,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             if !self.composing && !self.superseded && self.applied == Some(head) && self.makers_home() && self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err()) {
                 if self.settle_makers()? && self.overlay_whole(head)? {
                     self.combat_whole = self.combat_whole();
-                    if self.whole_ready_at(head) {
+                    if self.exact_for_request(head) {
                         self.update_shown();
                         return Ok(());
                     }
@@ -1924,7 +1925,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at]).all(|at| self.layers[at].made_at(head))
     }
 
-    fn whole_ready_at(&self, head: Hour) -> bool {
+    fn exact_for_request(&self, head: Hour) -> bool {
         self.applied == Some(head) && !self.composing && !self.superseded && self.makers_home()
             && self.epoch == self.entry.playhead.epoch()
             && self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err()) && self.head_products_reached(head)
@@ -2029,7 +2030,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
         }
         self.doing.set(Doing::IDLE);
-        Ok(self.applied.is_none_or(|hour| self.whole_ready_at(hour)))
+        Ok(self.applied.is_none_or(|hour| self.exact_for_request(hour)))
     }
 
     pub fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
@@ -2383,7 +2384,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             || self.mode.as_ref() != Some(&view.map_mode)
             || !self.whole
             || !self.makers_home()
-            || !self.on_screen().is_some_and(|on| on.settled && on.drawn == Some(head))
+            || !self.on_screen().is_some_and(|on| on.layers_show_at(head, false))
             || self.overlay.as_deref().is_some_and(|overlay| overlay.offered_stale(self.layer_parts(), self.branch))
             || self.answers_waiting()
     }
@@ -2406,6 +2407,21 @@ pub struct OnScreen {
     pub settled: bool,
     pub furthest: Option<&'static str>,
     pub resets: u64,
+}
+
+pub fn whole_picture_drawn(whole: bool, drawn: Option<Hour>, hours: impl RangeBounds<Hour>) -> bool {
+    whole && drawn.is_some_and(|hour| hours.contains(&hour))
+}
+
+impl OnScreen {
+    pub fn layers_show_at(&self, hour: Hour, playing: bool) -> bool {
+        if playing {
+            let first = self.sought.unwrap_or(Hour::MIN);
+            whole_picture_drawn(!self.composing, self.drawn, first..=self.head.min(hour))
+        } else {
+            whole_picture_drawn(self.settled, self.drawn, hour..=hour)
+        }
+    }
 }
 
 impl<P: PlaybackProducts> Drop for MapSide<P> {
