@@ -25,10 +25,18 @@ pub(crate) struct Input {
     pub(crate) game: PathBuf,
     pub(crate) user: PathBuf,
     cache: PathBuf,
-    output: PathBuf,
+    pub(crate) output: PathBuf,
     pub(crate) branch: replay_data::BranchId,
     pub(crate) hour: i32,
     camera: [f32; 3],
+}
+
+impl Input {
+    pub(crate) fn load() -> io::Result<Self> {
+        let path = std::env::var_os("BATTLEPLAN_SCENE_FAILURE_INPUT").or_else(|| std::env::var_os("HOI4_SCENE_FAILURE_INPUT"))
+            .ok_or_else(|| io::Error::other("BATTLEPLAN_SCENE_FAILURE_INPUT is required"))?;
+        serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)
+    }
 }
 
 pub(crate) struct Fixture {
@@ -42,9 +50,10 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     pub(crate) fn load(name: &str) -> io::Result<Self> {
-        let path = std::env::var_os("BATTLEPLAN_SCENE_FAILURE_INPUT").or_else(|| std::env::var_os("HOI4_SCENE_FAILURE_INPUT"))
-            .ok_or_else(|| io::Error::other("BATTLEPLAN_SCENE_FAILURE_INPUT is required"))?;
-        let input: Input = serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)?;
+        Self::from_input(name, Input::load()?)
+    }
+
+    pub(crate) fn from_input(name: &str, input: Input) -> io::Result<Self> {
         fs::create_dir_all(&input.output)?;
         let output = input.output.join(name);
         fs::create_dir(&output)?;

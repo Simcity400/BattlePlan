@@ -8,8 +8,32 @@ use viewer_world::scene_faults::Point;
 #[test]
 #[ignore = "verified replay/content and GPU; requires BATTLEPLAN_SCENE_FAILURE_INPUT"]
 fn a_failed_visual_reload_retries_the_same_recordings_seek_once() -> std::io::Result<()> {
+    use crate::map::scene_failure_tests::Input;
     use dashboard_core::protocol::{MapPlayback, NativeEvent, replay_revision};
     use std::sync::mpsc;
+
+    let input = Input::load()?;
+    let profile = std::path::absolute(&input.output)?.join("reload-retry-profile");
+    let folders = [
+        ("LOCALAPPDATA", profile.join("local")),
+        ("APPDATA", profile.join("roaming")),
+        ("TEMP", profile.join("temp")),
+        ("TMP", profile.join("temp")),
+    ];
+    if folders.iter().any(|(name, folder)| std::env::var_os(name).as_deref() != Some(folder.as_os_str())) {
+        std::fs::create_dir_all(&input.output)?;
+        std::fs::create_dir(&profile)?;
+        for (_, folder) in &folders {
+            std::fs::create_dir_all(folder)?;
+        }
+        let test = concat!(module_path!(), "::a_failed_visual_reload_retries_the_same_recordings_seek_once");
+        let (_, test) = test.split_once("::").expect("the test path includes its crate");
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--ignored", "--exact", test, "--nocapture"])
+            .envs(folders)
+            .status()?;
+        return if status.success() { Ok(()) } else { Err(std::io::Error::other(format!("Isolated reload retry test failed ({status})"))) };
+    }
 
     fn poll_loader(viewer: &mut Viewer, ctx: &egui::Context, repaint: &mpsc::Receiver<()>) {
         assert!(viewer.loading.is_some(), "the background loader started");
@@ -22,7 +46,7 @@ fn a_failed_visual_reload_retries_the_same_recordings_seek_once() -> std::io::Re
         }
     }
 
-    let fixture = Fixture::load("reload-retry")?;
+    let fixture = Fixture::from_input("reload-retry", input)?;
     let path = fixture.document.source_path.clone();
     let revision = replay_revision(&path)?;
     let missing_content = fixture.output.join("incomplete-game");
