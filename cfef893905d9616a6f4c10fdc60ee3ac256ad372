@@ -1,0 +1,106 @@
+# Playback layout writes closing note
+
+All five prototype optimizations were dropped. The initial date canvas passed the isolated performance check, then Astra reproduced date and hour glyph overlap with the supported 20 px Cascadia Code setting. The corrected build bounded the two labels separately and passed the font regression. It passed the Vanilla performance gate, but the Millennium Dawn compositor gain was 0.117 full passes per adoption against a main spread of 0.132, renderer CPU improved by 0.020 ms against a spread of 0.255, and draw-worker CPU rose by 0.952 ms per adoption against a spread of 0.818. The final decision is to close the experiment without a PR. The prototype remains at cfef893905d9616a6f4c10fdc60ee3ac256ad372.
+
+## Paused chart fault
+
+A shared-canvas resize or takeover could put the older accepted pixels back and clear the repaint flag while a newer direct picture or bitmap was pending. The drawing lane now queues a full repaint when either pending picture ID is newer than the accepted picture. The paused seek browser regression fails without the fix and matches a cold chart at device scales 1, 1.25, 1.5 and 2 for both direct drawing and a real cropped ImageBitmap.
+
+The standalone fix is committed locally as e44dc50e1815d681363224c777721e8a8fd35cd2 on t3/playback-layout-writes, based on e62f2ca89208913592cb0347f7b7cde11ee42fcd. Main's UI and desktop shell sources in the measurement build matched that base.
+
+Both recordings displayed the Equipment produced lines in the paused production-shell captures, at Vanilla hour 60785580 and Millennium Dawn hour 61322643. The earlier date-only full-page captures had different flag-art states at the Vanilla chart ends and Faction goals was loading in the Dawn candidate while main had shown its empty state. Other differences included small raster-level channel deltas. The cold-chart comparison is the verified pixel parity here.
+
+## Ablations
+
+Each row below gives the medians after removing just that part from the all-on build. Each pair lists Vanilla / Millennium Dawn. The date was the only part whose removal raised full passes per adoption beyond the main spread on both recordings.
+
+| Part removed | Main CPU ms/adoption | Full passes/adoption | Decision |
+| --- | --- | --- | --- |
+| Main control | 3.080 / 2.847 | 0.224 / 0.274 | Reference |
+| All five active | 2.509 / 2.292 | 0.154 / 0.066 | Reference |
+| Scroll extent reserve | 2.868 / 5.306 | 0.097 / 0.108 | Drop |
+| Event-feed activity canvas | 2.351 / 2.550 | 0.180 / 0.067 | Drop |
+| Live date canvas | 2.376 / 4.226 | 0.314 / 0.192 | Drop after final isolation check |
+| Summary space reserve | 2.347 / 3.492 | 0.205 / 0.056 | Drop |
+| Screen-reader transition exclusion | 3.325 / 4.407 | 0.159 / 0.106 | Drop |
+
+## Main compared with the bounded date and paused-picture fix
+
+| Recording | Renderer CPU ms/adoption | Renderer CPU ms/1,000 h | Full passes/adoption | Full passes/1,000 h | Adoptions/1,000 h | Draw-worker CPU ms/adoption |
+| --- | --- | --- | --- | --- | --- | --- |
+| Vanilla | 2.014 → 1.657 | 210.81 → 165.85 | 0.166 → 0.112 | 14.77 → 9.47 | 104.70 → 100.09 | 4.03 → 4.13 |
+| Millennium Dawn | 2.261 → 2.241 | 181.02 → 133.07 | 0.242 → 0.126 | 19.48 → 10.33 | 84.61 → 71.46 | 4.38 → 5.33 |
+
+| Recording | Presented gap p50/p95/p99 in ms | Outside-job CPU for the presentation windows |
+| --- | --- | --- |
+| Vanilla | 10.58 / 34.97 / 54.73 → 10.57 / 31.83 / 55.03 | 12.84% → 11.88% |
+| Millennium Dawn | 10.53 / 22.53 / 51.00 → 10.53 / 28.14 / 44.12 | 15.21% → 11.18%, one candidate repeat loaded at 68.14% |
+
+Each cell used three accepted alternating Heaviest 30 windows at 1,440 game h/s on mask 0x55. A separate untraced window sampled Windows GetThreadTimes for renderer and two draw workers. The trace window counted Layerize spans with PaintArtifactCompositor::Update and captured presented gaps. Production Vite builds ran in the locally built replay shell. The gate compares each median change with the matched main min–max width and uses the untraced adoption count for adoption density. One Dawn activity trace with zero adoptions and one Vanilla confirmation trace with lost events were replaced. Presentation gaps remain a wall-clock check.
+
+## Observed ranges
+
+Columns for untraced windows are renderer CPU ms/adoption, renderer CPU ms/1,000 h, combined worker CPU ms/adoption, the two individual workers, adoptions/1,000 h and outside CPU %. Columns for traced windows are full passes/adoption, full passes/1,000 h, adoptions/1,000 h, outside CPU % and presentation gap p50/p95/p99 in ms. Each value is a median followed by the minimum and maximum.
+
+~~~text
+
+ vanilla none
+main/adopt, main/1kh, worker total/adopt, lane 0/adopt, lane 1/adopt, adoptions/1kh, outside%
+all 3 2.509 [2.025-3.114] / 215.608 [204.774-220.166] / 4.891 [4.057-6.291] / 2.417 [2.150-2.449] / 2.741 [1.608-3.874] / 87.740 [65.764-106.479] / 70.219 [69.758-75.026]
+date-bounded 3 1.657 [1.522-1.962] / 165.849 [154.483-175.222] / 4.127 [3.836-4.646] / 1.962 [1.494-2.418] / 2.633 [1.419-2.685] / 100.094 [89.308-101.473] / 20.028 [12.929-22.886]
+date-only 3 1.554 [1.116-1.966] / 179.475 [172.650-185.032] / 3.692 [2.972-4.315] / 2.257 [1.281-2.551] / 1.691 [1.435-1.764] / 111.088 [91.303-165.767] / 10.648 [10.346-15.306]
+main 3 3.080 [2.800-4.377] / 218.620 [197.967-221.618] / 5.924 [5.288-7.071] / 3.784 [3.111-4.610] / 2.178 [2.140-2.461] / 71.954 [45.228-78.065] / 76.868 [74.994-82.900]
+main-bounded 3 2.014 [1.719-2.282] / 210.808 [180.144-226.153] / 4.027 [3.751-4.160] / 2.359 [1.640-2.389] / 1.638 [1.391-2.520] / 104.696 [99.123-104.801] / 9.886 [8.878-22.365]
+main-final 3 1.675 [1.445-1.758] / 162.507 [162.370-170.002] / 3.947 [3.847-4.445] / 2.332 [1.542-2.790] / 1.656 [1.516-2.405] / 101.473 [92.353-112.423] / 12.404 [11.373-14.295]
+no-activity 3 2.351 [2.039-3.189] / 200.292 [179.370-212.773] / 5.191 [4.315-5.883] / 2.469 [2.052-3.722] / 2.161 [1.846-3.139] / 76.282 [66.711-98.218] / 62.262 [52.714-76.222]
+no-date 3 2.376 [1.972-5.399] / 192.540 [186.712-233.333] / 4.741 [4.221-8.593] / 2.683 [1.911-5.936] / 2.657 [1.538-2.830] / 78.576 [43.221-97.656] / 57.739 [50.319-59.262]
+no-extent 3 2.868 [2.056-3.076] / 149.716 [138.327-167.745] / 7.509 [5.189-7.977] / 4.659 [1.937-4.752] / 3.225 [2.850-3.252] / 54.542 [48.230-72.836] / 55.216 [53.717-74.119]
+no-mirror 3 3.325 [2.995-3.440] / 195.113 [194.114-195.998] / 6.715 [6.058-6.762] / 3.788 [2.556-4.116] / 2.599 [2.271-4.207] / 58.950 [56.716-64.822] / 57.199 [50.359-80.152]
+no-summary 3 2.347 [2.204-4.519] / 183.433 [180.615-216.565] / 5.016 [4.481-7.809] / 3.062 [1.729-3.218] / 2.751 [1.954-4.591] / 78.145 [47.928-81.943] / 77.704 [50.817-80.415]
+
+ vanilla layer
+full/adopt, full/1kh, adoptions/1kh, outside%, p50, p95, p99
+all 3 0.154 [0.100-0.167] / 9.389 [8.965-11.139] / 72.231 [53.531-93.800] / 74.711 [56.225-77.737] / 23.288 [16.572-29.381] / 81.408 [44.140-85.302] / 105.429 [68.265-115.812]
+date-bounded 3 0.112 [0.095-0.142] / 9.472 [9.135-10.479] / 93.962 [66.737-96.660] / 11.883 [10.444-16.760] / 10.572 [10.537-10.581] / 31.834 [27.529-33.513] / 55.029 [53.319-58.498]
+date-only 3 0.095 [0.095-0.130] / 9.409 [8.255-11.074] / 86.544 [85.366-99.144] / 12.718 [11.401-14.880] / 10.604 [10.584-10.645] / 38.412 [32.143-60.279] / 55.272 [53.694-86.465]
+main 3 0.224 [0.210-0.270] / 10.258 [8.428-10.892] / 40.052 [37.991-48.620] / 80.008 [70.545-81.555] / 19.957 [18.274-21.083] / 60.042 [46.778-64.081] / 83.008 [67.546-95.409]
+main-bounded 3 0.166 [0.140-0.166] / 14.769 [14.621-16.252] / 88.963 [87.901-116.282] / 12.844 [9.837-18.448] / 10.579 [10.576-11.743] / 34.973 [33.851-36.190] / 54.729 [48.473-65.878]
+main-final 3 0.207 [0.176-0.251] / 15.701 [15.467-17.528] / 75.803 [69.764-88.108] / 12.695 [12.668-14.119] / 10.546 [10.536-10.571] / 34.757 [23.846-39.107] / 55.282 [35.209-64.859]
+no-activity 3 0.180 [0.118-0.276] / 9.408 [9.138-11.203] / 52.182 [33.159-95.053] / 61.951 [59.727-74.323] / 21.125 [18.873-23.479] / 60.803 [48.678-63.247] / 90.942 [84.455-100.461]
+no-date 3 0.314 [0.111-0.339] / 14.046 [10.804-16.947] / 50.058 [44.754-96.978] / 66.236 [52.906-67.733] / 12.721 [12.147-25.945] / 48.040 [41.494-69.031] / 84.209 [69.036-90.512]
+no-extent 3 0.097 [0.090-0.103] / 5.495 [5.052-6.624] / 60.973 [48.957-68.598] / 63.707 [58.465-74.585] / 11.635 [10.576-23.387] / 46.419 [41.105-62.024] / 70.260 [66.489-88.658]
+no-mirror 3 0.159 [0.151-0.296] / 11.076 [10.442-12.615] / 73.189 [35.241-79.370] / 58.288 [52.700-80.399] / 17.454 [11.572-19.382] / 50.833 [41.484-53.080] / 79.759 [66.136-83.682]
+no-summary 3 0.205 [0.167-0.216] / 10.019 [9.642-10.455] / 48.875 [48.439-57.851] / 58.351 [56.056-80.794] / 11.117 [10.611-24.079] / 45.323 [39.243-68.837] / 77.897 [66.619-103.996]
+
+ dawn none
+main/adopt, main/1kh, worker total/adopt, lane 0/adopt, lane 1/adopt, adoptions/1kh, outside%
+all 3 2.292 [1.619-3.377] / 130.288 [127.538-151.328] / 6.898 [4.030-9.314] / 2.136 [1.286-2.918] / 4.762 [2.744-6.396] / 55.647 [38.584-93.473] / 59.010 [10.741-81.076]
+date-bounded 3 2.241 [1.862-2.455] / 133.067 [118.747-174.461] / 5.330 [4.726-6.289] / 3.356 [3.078-3.782] / 1.974 [1.648-2.507] / 71.461 [48.375-77.849] / 11.905 [8.218-17.228]
+date-only 3 2.337 [2.033-2.646] / 165.257 [156.487-173.434] / 4.967 [4.318-6.327] / 3.515 [1.099-4.279] / 2.048 [1.452-3.219] / 70.717 [59.141-85.321] / 32.543 [13.395-32.700]
+main 3 2.847 [1.922-4.548] / 230.503 [170.924-246.317] / 4.363 [3.895-7.476] / 2.654 [2.498-2.735] / 1.628 [1.241-4.978] / 86.530 [50.686-88.952] / 55.317 [7.817-78.248]
+main-bounded 3 2.261 [2.034-2.289] / 181.022 [161.239-191.306] / 4.379 [4.211-5.029] / 2.743 [1.581-2.985] / 1.468 [1.394-3.448] / 84.611 [70.435-88.985] / 9.378 [8.688-21.698]
+main-final 3 2.694 [2.557-2.718] / 184.438 [180.768-210.671] / 4.777 [4.321-5.257] / 2.813 [1.893-3.152] / 1.626 [1.508-3.364] / 70.695 [67.856-78.213] / 21.214 [7.962-24.709]
+no-activity 3 2.550 [2.357-3.451] / 144.358 [129.227-162.833] / 7.249 [6.484-8.970] / 4.587 [2.362-5.434] / 3.536 [1.897-4.887] / 54.836 [41.829-63.846] / 79.226 [51.419-79.916]
+no-date 3 4.226 [2.771-40.263] / 343.390 [162.857-384.503] / 8.583 [3.394-11.150] / 2.105 [0.000-5.118] / 3.465 [1.289-11.150] / 38.538 [9.550-123.905] / 82.763 [52.170-87.066]
+no-extent 3 5.306 [1.440-6.143] / 148.995 [115.767-261.090] / 8.868 [4.567-12.149] / 2.837 [2.246-8.223] / 3.926 [1.730-6.622] / 42.503 [28.081-80.403] / 55.714 [9.358-82.213]
+no-mirror 3 4.407 [3.214-6.395] / 202.879 [147.878-233.314] / 9.414 [7.472-11.885] / 3.900 [3.354-4.962] / 6.060 [2.509-7.985] / 36.482 [33.559-63.131] / 77.725 [54.495-81.459]
+no-summary 3 3.492 [3.087-4.274] / 141.309 [139.707-192.381] / 9.151 [6.615-11.934] / 4.744 [3.154-7.777] / 4.157 [1.870-5.997] / 40.012 [33.060-62.318] / 78.481 [53.180-81.459]
+
+ dawn layer
+full/adopt, full/1kh, adoptions/1kh, outside%, p50, p95, p99
+all 3 0.066 [0.032-0.204] / 3.572 [2.603-10.948] / 53.746 [39.448-111.137] / 52.202 [10.938-82.685] / 15.745 [10.529-18.925] / 42.531 [20.998-53.115] / 64.475 [25.721-75.625]
+date-bounded 3 0.126 [0.111-0.144] / 10.329 [6.841-13.537] / 82.232 [61.372-94.159] / 11.183 [10.300-68.137] / 10.532 [10.530-19.418] / 28.137 [21.091-46.848] / 44.124 [31.581-65.378]
+date-only 3 0.165 [0.125-0.417] / 11.728 [10.522-25.719] / 71.162 [61.607-84.376] / 12.703 [9.733-16.799] / 10.547 [10.542-10.550] / 25.849 [24.514-28.143] / 45.608 [41.737-46.843]
+main 3 0.274 [0.191-0.278] / 11.380 [8.940-17.914] / 59.697 [32.581-64.490] / 61.371 [23.509-80.718] / 14.345 [10.576-20.930] / 41.783 [31.279-51.062] / 70.442 [51.269-75.352]
+main-bounded 3 0.242 [0.234-0.367] / 19.476 [16.141-21.497] / 83.069 [44.039-88.776] / 15.208 [9.244-15.661] / 10.533 [10.529-10.568] / 22.525 [22.361-36.259] / 51.002 [36.032-63.385]
+main-final 3 0.216 [0.187-0.339] / 17.711 [14.696-23.868] / 70.411 [68.116-94.524] / 14.963 [14.472-54.645] / 10.585 [10.565-10.604] / 30.941 [27.771-31.576] / 47.155 [42.659-52.100]
+no-activity 3 0.067 [0.066-0.333] / 4.774 [3.579-11.962] / 54.281 [35.887-71.416] / 57.499 [22.037-77.083] / 10.615 [10.540-21.074] / 36.081 [27.394-63.165] / 57.749 [35.275-105.206]
+no-date 3 0.192 [0.154-0.217] / 10.159 [7.989-10.523] / 51.930 [46.812-54.801] / 78.980 [53.741-79.643] / 17.117 [10.552-20.621] / 51.025 [31.192-61.094] / 87.251 [47.954-93.246]
+no-extent 3 0.108 [0.074-0.111] / 5.375 [3.379-7.970] / 48.578 [31.204-107.794] / 59.327 [15.817-82.007] / 14.889 [10.541-17.096] / 37.971 [31.563-41.751] / 60.012 [49.251-72.286]
+no-mirror 3 0.106 [0.083-0.113] / 3.382 [2.980-6.973] / 40.978 [28.209-61.760] / 81.389 [47.790-82.483] / 12.863 [10.765-20.611] / 41.597 [32.008-42.125] / 56.663 [53.869-78.731]
+no-summary 3 0.056 [0.047-0.059] / 2.201 [2.189-2.786] / 39.221 [37.413-58.897] / 80.726 [49.005-82.853] / 15.486 [10.629-21.146] / 40.324 [32.869-58.514] / 74.074 [62.099-80.837]
+~~~
+
+## Verification
+
+All 50 selected browser tests passed on the standalone fix, including all 32 motion-pixel tests. The UI type and import checks, the diff check and all 10 applicable local CI checks passed. GPT-6.2 Astra at xhigh on Standard completed three source-only reviews. Round one approved the paused fix and its crop-test suggestion was applied. Round two found the large-font collision and a test-timing issue. Round three approved both corrections before the final performance gate rejected the optimization.
