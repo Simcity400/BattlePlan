@@ -867,12 +867,14 @@ const UNALLOCATED: BreakdownPart = { key: '__unallocated__', name: '', ordinal: 
 export function ringKeepsLabels(first: RingViewLayout, next: RingViewLayout): boolean {
   return first.innerSlices.every(({ label, a0, a1 }, i) => {
     const end = next.innerSlices[i]!;
-    return !label || (a0 === end.a0 && a1 === end.a1)
-      || boxInSector(label.x, label.y, label.width, label.height, next.cx, next.cy, 0, Infinity, end.a0, end.a1);
+    if (!label || (a0 === end.a0 && a1 === end.a1)) return true;
+    return boxInSector(label.x, label.y, label.width, label.height, first.cx, first.cy, 0, Infinity, a0, a1)
+      && boxInSector(label.x, label.y, label.width, label.height, next.cx, next.cy, 0, Infinity, end.a0, end.a1);
   }) && first.outerSlices.every(({ arcLabel, a0, a1 }, i) => {
     const end = next.outerSlices[i]!;
-    return !arcLabel || (a0 === end.a0 && a1 === end.a1)
-      || (arcLabel.midAngle - arcLabel.halfAngle >= end.a0 && arcLabel.midAngle + arcLabel.halfAngle <= end.a1);
+    if (!arcLabel || (a0 === end.a0 && a1 === end.a1)) return true;
+    return arcLabel.midAngle - arcLabel.halfAngle >= Math.max(a0, end.a0)
+      && arcLabel.midAngle + arcLabel.halfAngle <= Math.min(a1, end.a1);
   });
 }
 

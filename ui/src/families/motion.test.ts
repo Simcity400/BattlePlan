@@ -3191,6 +3191,19 @@ describe('Breakdown playback', () => {
     assert.equal(breakdownFrame(binding, reading(100, 2), reading(101, -13)).at(.5), false);
   });
 
+  it('holds an expanding narrow ring slice whose label straddles its recorded boundary', () => {
+    const reading = (hour: number, shares: readonly number[]): BreakdownModel => ({
+      ...breakdownReading(hour, shares[0]!),
+      parts: shares.map((share, index) => breakdownPart(['Alpha', 'Beta', 'Gamma'][index]!, share, index)),
+    });
+    const frame = breakdownFrame({ ...breakdownBinding('ring'), width: 320, height: 125 },
+      reading(100, [83.5, 9.5, 7]), reading(101, [70, 29, 1]));
+    const cold = frame.recorded.layout.layout;
+    assert.equal(cold.view, 'ring');
+    assert.equal(cold.innerSlices[1]?.label?.line1, '9.5%');
+    assert.equal(frame.at(.5), null);
+  });
+
   it('cuts on membership, order, parent, holder, period or mosaic packing changes', () => {
     const first = breakdownReading(100, 80);
     const next = breakdownReading(101, 70);
