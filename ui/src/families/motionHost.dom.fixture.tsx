@@ -11,19 +11,28 @@ import { PlaybackController } from '../dashboard/playback.ts';
 import { laneDispatch } from '../draw/laneDispatch.ts';
 import type { FromLane, ToLane } from '../draw/laneMessages.ts';
 import { FrameEngine } from '../engine/frame.ts';
-import type { DiplomacyPactsReply, EquipmentLossesReply } from '../generated/dashboard.ts';
+import type { DiplomacyPactsReply, EquipmentLossesReply, RegionalWeatherReply } from '../generated/dashboard.ts';
 import { armySizeRaceProjection } from '../widgets/army-size/armySizeRaceProjection.ts';
 import { diplomaticPactsProjection } from '../widgets/diplomatic-pacts/diplomaticPactsProjection.ts';
 import { equipmentLossesBreakdown } from '../widgets/equipment-losses/equipmentLossesProjection.ts';
 import { productionLinesProjection } from '../widgets/production-lines/productionLinesProjection.ts';
+import { weatherProjection } from '../widgets/weather-by-region/weatherProjection.ts';
+import { tradeFlowProjection } from '../widgets/trade-flows/tradeFlowsProjection.ts';
 import { barsHostAdapter } from './bars/hostAdapter.ts';
 import { barsLane } from './bars/laneView.ts';
+import { flowHostAdapter } from './flow/hostAdapter.ts';
+import { flowLane } from './flow/laneView.ts';
+import { flowIdentitySnapshot, flowReply } from './flow/motion.fixture.ts';
 import { breakdownHostAdapter } from './breakdown/hostAdapter.ts';
 import { breakdownDeclaration } from './breakdown/declaration.ts';
 import { breakdownLane } from './breakdown/laneView.ts';
+import { heatLanesHostAdapter } from './heat/hostAdapter.ts';
+import { heatLanesLane } from './heat/lanesLaneView.ts';
+import { LANE_NAME_COMPACT_WIDTH, LANE_NAME_WIDTH, LANE_PAD } from './heat/lanesLayout.ts';
 import FamilyHost from './host/FamilyHost.tsx';
 import type { FamilyTooltipField } from './host/tooltips.ts';
 import { createLaneView } from './laneRuntime.ts';
+import { registerFamilyProjection } from './registry.ts';
 import { timelineHostAdapter } from './timeline/hostAdapter.ts';
 import { timelineLane } from './timeline/laneView.ts';
 import { PLOT_GAP, RIGHT_PAD } from './timeline/layout.ts';
@@ -45,7 +54,7 @@ const until = async (ready: () => boolean) => {
   return false;
 };
 
-async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' | 'table' = 'bars') {
+async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdown' | 'heat-lanes' | 'table' = 'bars') {
   const table = family === 'table';
   let port: MessagePort | undefined;
   let read: { id: number; route: number } | undefined;
@@ -98,7 +107,9 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' | 'ta
   }), {
     views: (_kind, wake) => table ? createLaneView(tableLane, wake)
       : family === 'timeline' ? createLaneView(timelineLane, wake)
-      : family === 'breakdown' ? createLaneView(breakdownLane, wake) : createLaneView(barsLane, wake),
+      : family === 'flow' ? createLaneView(flowLane, wake)
+      : family === 'breakdown' ? createLaneView(breakdownLane, wake)
+      : family === 'heat-lanes' ? createLaneView(heatLanesLane, wake) : createLaneView(barsLane, wake),
     crop: async canvases => Promise.all(canvases.map(canvas => createImageBitmap(canvas as OffscreenCanvas))),
     later: draw => requestAnimationFrame(draw),
     clock: () => now,
@@ -137,6 +148,7 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' | 'ta
     viewport.remove();
   };
   try {
+    if (family === 'flow') registerFamilyProjection(tradeFlowProjection, 'flow');
     flushSync(() => root.render(<SharedSurfaceContext.Provider value={shared}>
       {table ? <Profiler id="production-lines" onRender={() => { commits++; }}>
         <FamilyHost adapter={tableHostAdapter} chrome={TableChrome} declaration={productionLinesProjection} view="default"
@@ -148,6 +160,14 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' | 'ta
             channel: 'panel', product: 'production-lines-at',
           }]} offset={0} pin={null} />
       </Profiler>
+      : family === 'flow' ? <FamilyHost adapter={flowHostAdapter} declaration={tradeFlowProjection} view="flow"
+        options={{}} identitySnapshot={flowIdentitySnapshot(source.id)}
+        label="Trade flows" subject="trade"
+        widget={{ id: 'flow', kind: 'trade-flows', configVersion: 1, title: 'Trade flows', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
+        runtime={runtime} active subscriptions={[{
+          name: 'main', source, branch: '1', offset: 0, query: { panel: 'trade-flow', branchId: '1' },
+          channel: 'panel', product: 'trade-flow',
+        }]} offset={0} pin={null} />
         : family === 'timeline' ? <FamilyHost adapter={timelineHostAdapter} declaration={diplomaticPactsProjection} view="default"
         options={{ surface: '#16181d', countryTag: 'GER', kinds: null, showEnded: true, firstHour: 92 }}
         label="Diplomatic agreements" subject="diplomacy"
@@ -163,6 +183,14 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' | 'ta
           runtime={runtime} active subscriptions={[{
             name: 'main', source, branch: '1', offset: 0, query: { panel: 'equipment-losses', branchId: '1', country: 'GER' },
             channel: 'panel', product: 'equipment-losses',
+          }]} offset={0} pin={null} />
+        : family === 'heat-lanes' ? <FamilyHost adapter={heatLanesHostAdapter} declaration={weatherProjection} view="default"
+          options={{ surface: '#16181d', show: 'conditions', modifier: null }}
+          label="Weather by region" subject="weather"
+          widget={{ id: 'heat-lanes', kind: 'weather-by-region', configVersion: 1, title: 'Weather by region', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
+          runtime={runtime} active subscriptions={[{
+            name: 'weather', source, branch: '1', offset: 0, query: { panel: 'regional-weather', branchId: '1' },
+            channel: 'panel', product: 'regional-weather',
           }]} offset={0} pin={null} />
         : <FamilyHost adapter={barsHostAdapter} declaration={armySizeRaceProjection} view="race"
         options={{ surface: '#16181d', top: 10, group: false, split: false, measure: 'divisions', countFor: 'owner' }}
@@ -204,6 +232,10 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' | 'ta
       port!.postMessage({ kind: 'panels', bytes: first ? productionMotionPanel(id, hour, seek, route) : datedPanel(id, hour, undefined, seek, route) });
       port!.postMessage({ kind: 'follow', bytes: productionMotionReading(hour, seek, route, efficiencies, first) });
     };
+    const sendFlow = (hour: number, value: number) => port!.postMessage({
+      kind: 'panels',
+      bytes: datedPanel(read!.id, hour, flowReply(value), clock.getSnapshot().seekSequence, read!.route),
+    });
     const sendBreakdown = (hour: number, lead: number) => {
       const amount = (value: number) => ({ numerator: String(value), denominator: '1' });
       const data: EquipmentLossesReply = {
@@ -219,6 +251,21 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' | 'ta
       };
       port!.postMessage({ kind: 'panels', bytes: datedPanel(read!.id, hour, data, clock.getSnapshot().seekSequence, read!.route) });
     };
+    const sendWeather = (hour: number, condition: 'light' | 'heavy', history = false) => port!.postMessage({
+      kind: 'panels', bytes: datedPanel(read!.id, hour, {
+        firstHour: history ? 72 : 96, lastHour: hour, validThrough: hour, dayHours: 24, temperature: 'available',
+        regions: [{ id: '5', name: 'Fixture region' }], flags: [{ id: 'light', name: 'Light rain' }, { id: 'heavy', name: 'Heavy rain' }], modifiers: [],
+        columns: {
+          days: 1, columns: [
+            ...(history ? [{ firstHour: 72, lastHour: 95, readHour: 95, sampledHour: 95, recorded: 1 }] : []),
+            { firstHour: 96, lastHour: hour, readHour: hour, sampledHour: hour, recorded: 1 },
+          ],
+          regions: [{ id: '5', pinned: false, observed: history ? [1, 1] : [1], clear: history ? [0, 0] : [0],
+            measures: [{ id: condition, days: history ? [1, 1] : [1] }] }],
+        },
+        legend: [], gaps: [], warnings: [], rankMissing: null, empty: null, activeUnlisted: { ids: [], missing: null },
+      } satisfies RegionalWeatherReply, clock.getSnapshot().seekSequence, read!.route),
+    });
     const overlay = () => mount.querySelector('.fh-overlay')?.textContent ?? null;
     const sharedActive = () => mount.querySelector('.fh-frame')?.getAttribute('data-shared-surface') === '1';
     const canvas = () => mount.querySelector<HTMLCanvasElement>('canvas.fh-canvas')!;
@@ -243,7 +290,7 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'breakdown' | 'ta
       const anchor = clock.composedAt();
       return (offset: number, publish = true) => { now = anchor + offset; if (publish) frames.tick(now); };
     };
-    return { send, sendTimeline, sendBreakdown, sendTable, initial, play, view, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close,
+    return { send, sendTimeline, sendFlow, sendBreakdown, sendWeather, sendTable, initial, play, view, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close,
       trackWidths, counters: () => ({ commits, installReads }) };
   } catch (error) {
     close();
@@ -435,6 +482,136 @@ async function checkTimelineHoverReplacement() {
   }
 }
 
+let hoverHeatLanes: { host: HostedMotion; tick: ReturnType<HostedMotion['play']> } | null = null;
+
+async function mountHostedHeatLaneHover(history = false) {
+  const host = await mountHostedMotion('heat-lanes');
+  try {
+    host.sendWeather(100, 'light', history);
+    if (!await until(() => host.sharedActive() && host.view()?.through === 100 && !!host.view()?.fields?.nav)) {
+      throw new Error('Initial heat lanes did not install');
+    }
+    const output = host.view()!;
+    const row = (output.fields!.nav as readonly (readonly unknown[])[])[0]!;
+    const meta = output.fields!.meta as { rowViewport: { top: number } };
+    const box = host.canvas().getBoundingClientRect();
+    const width = output.viewport!.width;
+    const nameWidth = width < 420 ? LANE_NAME_COMPACT_WIDTH : LANE_NAME_WIDTH;
+    host.sendWeather(101, history ? 'light' : 'heavy', history);
+    const tick = host.play();
+    tick(500);
+    hoverHeatLanes = { host, tick };
+    return {
+      x: box.left + (history ? nameWidth + LANE_PAD + 2 : width - LANE_PAD - 2) * box.width / width,
+      y: box.top + (meta.rowViewport.top + Number(row[6]) + Number(row[7]) / 2) * box.height / output.viewport!.height,
+    };
+  } catch (error) {
+    host.close();
+    throw error;
+  }
+}
+
+async function checkHostedHeatLaneHover() {
+  const { host, tick } = hoverHeatLanes!;
+  const tip = () => (host.view()?.fields?.tooltip as FamilyTooltipField | undefined)?.text;
+  const shows = (hour: number, label: string) => tip()?.hour === hour && tooltipStore.get()?.content.rows.some(row => row.label === label) === true;
+  try {
+    const before = await until(() => {
+      tick(500);
+      return shows(100, 'Light rain');
+    });
+    host.labels.clear();
+    tick(1500, false);
+    if (!await until(() => host.labels.has('Heavy rain'))) throw new Error('The worker did not paint heavy rain');
+    const behind = host.view()?.through;
+    const closed = await until(() => host.view()?.through === 100 && !tooltipStore.get());
+    const after = await until(() => {
+      tick(1500);
+      return shows(101, 'Heavy rain');
+    });
+    return { before, behind, closed, after };
+  } finally {
+    hoverHeatLanes = null;
+    host.close();
+  }
+}
+
+async function checkHostedHeatLaneHistory() {
+  const { host, tick } = hoverHeatLanes!;
+  const shows = () => {
+    const shown = tooltipStore.get()?.content;
+    return shown?.subtitle === formatDateHover(95) && shown.rows.some(row => row.label === 'Light rain');
+  };
+  let closed = 0;
+  try {
+    const before = await until(() => {
+      tick(500);
+      return shows();
+    });
+    if (!before) throw new Error('The historical weather tooltip did not open');
+    const stop = tooltipStore.subscribe(() => { if (!tooltipStore.get()) closed++; });
+    try {
+      host.labels.clear();
+      tick(1500, false);
+      if (!await until(() => host.labels.has('Light rain'))) throw new Error('The worker did not paint the extending weather run');
+      const behind = host.view()?.through;
+      const installed = await until(() => {
+        tick(1500);
+        return host.view()?.through === 101;
+      });
+      return { behind, installed, stillOpen: shows(), closed };
+    } finally { stop(); }
+  } finally {
+    hoverHeatLanes = null;
+    host.close();
+  }
+}
+
+let hoverFlow: HostedMotion | null = null;
+
+async function mountHostedFlowHover() {
+  const flow = await mountHostedMotion('flow');
+  try {
+    flow.sendFlow(100, 30);
+    if (!await until(() => flow.sharedActive() && flow.view()?.through === 100 && !!flow.view()?.fields?.nav)) {
+      throw new Error('Initial flow did not install');
+    }
+    const output = flow.view()!;
+    const nav = output.fields!.nav as readonly (readonly unknown[])[];
+    const [, , , , , , top, height] = nav.find(([key]) => key === 'node:left:s2')!;
+    const box = flow.canvas().getBoundingClientRect();
+    hoverFlow = flow;
+    return { x: box.left + 32 * box.width / output.viewport!.width, y: box.top + (Number(top) + Number(height) / 2) * box.height / output.viewport!.height };
+  } catch (error) {
+    flow.close();
+    throw error;
+  }
+}
+
+async function checkHostedFlowHover() {
+  const flow = hoverFlow!;
+  const shown = () => tooltipStore.get()?.content.rows.find(row => row.label === 'Total')?.value;
+  try {
+    if (!await until(() => shown() === '30 per day')) throw new Error('The initial flow tooltip did not show 30 per day');
+    const tick = flow.play();
+    flow.sendFlow(101, 90);
+    flow.labels.clear();
+    if (!await until(() => {
+      tick(500);
+      return flow.labels.has('30') && flow.view()?.through === 100 && shown() === '30 per day';
+    })) throw new Error('Flow playback did not keep the recorded tooltip');
+    const during = shown();
+    if (!await until(() => {
+      tick(1000);
+      return flow.view()?.through === 101 && shown() === '90 per day';
+    })) throw new Error('The next flow tooltip did not install');
+    return { during, after: shown() };
+  } finally {
+    hoverFlow = null;
+    flow.close();
+  }
+}
+
 let productionHost: HostedMotion | null = null;
 
 async function mountHostedTableHover() {
@@ -489,6 +666,8 @@ async function checkHostedTableMotion() {
 Object.assign(window, {
   checkHostedRefusal, mountHostedHover, checkHostedHover, mountHostedTimelineHover, checkHostedTimelineHover,
   checkTimelineHoverAcrossReadings, pauseTimelineHoverReplacement, checkTimelineHoverReplacement,
+  mountHostedHeatLaneHover, checkHostedHeatLaneHover, checkHostedHeatLaneHistory,
+  mountHostedFlowHover, checkHostedFlowHover,
   mountHostedTableHover, checkHostedTableMotion,
 });
 

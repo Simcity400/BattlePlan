@@ -6,6 +6,7 @@ import type { FlowProjection } from '../../families/flow/model.ts';
 export const licencesProjection: FlowProjection = {
   family: 'flow',
   kind: 'production-licences',
+  playback: () => true,
   project: (readView, options) => projectCountryFlow(readView, {
     leftHeader: 'Licensed from',
     rightHeader: 'Licensed to',

@@ -16,6 +16,16 @@ async function motionBrowser(url: string) {
   }
 }
 
+test('flow playback matches recorded endpoints, unchanged hours, pause and backward steps at each device scale', async () => {
+  await withNativePage('flow-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{ dpr: number; moving: number; paused: number; exactFirst: number; unchanged: number; exactUnchanged: number; exactLast: number; backward: number; interpolated: boolean }[]>('window.checkFlowPixels()');
+    for (const { dpr, moving, paused, exactFirst, unchanged, exactUnchanged, exactLast, backward, interpolated } of results) {
+      assert.ok(interpolated && moving > 0, `no movement at DPR ${dpr}`);
+      assert.deepEqual([paused, exactFirst, unchanged, exactUnchanged, exactLast, backward], [0, 0, 0, 0, 0, 0], `recorded pictures at DPR ${dpr}`);
+    }
+  });
+});
+
 test('timeline playback matches both recorded endpoints and the paused picture at each device scale', async () => {
   await withNativePage('timeline-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
     const results = await page.evaluate<{ dpr: number; moving: number; paused: number; exactFirst: number; exactLast: number; interpolated: boolean }[]>('window.checkTimelinePixels()');
@@ -47,6 +57,42 @@ test('breakdown parts, ring and mosaic move and match recorded endpoints, pauses
     for (const { view, dpr, moving, paused, exactFirst, exactLast, backward, interpolated } of results) {
       assert.ok(interpolated && moving > 0, `no movement for ${view} at DPR ${dpr}`);
       assert.deepEqual([exactFirst, paused, exactLast, backward], [0, 0, 0, 0], `${view} recorded pictures at DPR ${dpr}`);
+    }
+  });
+});
+
+test('heat lanes move between hours and settle to cold pixels at each device scale', async () => {
+  await withNativePage('heat-lanes-pixel-settle', '/ui/src/families/motionPixels.dom.fixture.ts', async page => {
+    const results = await page.evaluate<{ dpr: number; moving: number; paused: number; exactFirst: number; exactLast: number; backward: number; interpolated: boolean }[]>('window.checkHeatLanePixels()');
+    for (const { dpr, moving, paused, exactFirst, exactLast, backward, interpolated } of results) {
+      assert.ok(interpolated && moving > 0, `no movement at DPR ${dpr}`);
+      assert.deepEqual([paused, exactFirst, exactLast, backward], [0, 0, 0, 0], `recorded pictures at DPR ${dpr}`);
+    }
+  });
+});
+
+test('a heat-lane pointer closes a replaced cell before the new reading installs', async () => {
+  await withNativePage('heat-lanes-host-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedHeatLaneHover()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkHostedHeatLaneHover()'), { before: true, behind: 100, closed: true, after: true });
+    } finally {
+      cdp.close();
+    }
+  });
+});
+
+test('a historical heat-lane tooltip stays open as the same run extends', async () => {
+  await withNativePage('heat-lanes-host-history-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedHeatLaneHover(true)');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkHostedHeatLaneHistory()'), { behind: 100, installed: true, stillOpen: true, closed: 0 });
+    } finally {
+      cdp.close();
     }
   });
 });
@@ -224,6 +270,17 @@ test('moving to another timeline row clears the old tooltip while the replacemen
       await page.evaluate('window.pauseTimelineHoverReplacement()');
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...second });
       assert.deepEqual(await page.evaluate('window.checkTimelineHoverReplacement()'), { pending: true, closed: true, replaced: true });
+    } finally { cdp.close(); }
+  });
+});
+
+test('the shared flow tooltip keeps its recorded value until the next reading installs', async () => {
+  await withNativePage('flow-host-hover', '/ui/src/families/motionHost.dom.fixture.tsx', async page => {
+    const cdp = await motionBrowser(page.page);
+    try {
+      const point = await page.evaluate<{ x: number; y: number }>('window.mountHostedFlowHover()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      assert.deepEqual(await page.evaluate('window.checkHostedFlowHover()'), { during: '30 per day', after: '90 per day' });
     } finally { cdp.close(); }
   });
 });

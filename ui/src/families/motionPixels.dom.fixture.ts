@@ -14,6 +14,8 @@ import { breakdownLane, type FamilyBreakdownBinding } from './breakdown/laneView
 import type { BreakdownModel } from './breakdown/model.ts';
 import type { BreakdownViewMode } from './breakdown/options.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
+import { heatLanesLane, type FamilyHeatLanesBinding } from './heat/lanesLaneView.ts';
+import type { HeatLanesModel, HeatLanesProjection } from './heat/lanesModel.ts';
 import { heatMatrixLane, type FamilyHeatMatrixBinding } from './heat/matrixLaneView.ts';
 import type { HeatMatrixModel, MatrixCell } from './heat/matrixModel.ts';
 import { meterLane, type FamilyMeterBinding } from './meter/laneView.ts';
@@ -26,6 +28,9 @@ import { productionLinesProjection } from '../widgets/production-lines/productio
 import { tableLane, type FamilyTableBinding } from './table/laneView.ts';
 import { productionMotionPanel, productionMotionReading, productionMotionSettings } from './table/productionMotion.fixture.ts';
 import { knownValue } from './value.ts';
+import { flowLane, type FamilyFlowBinding } from './flow/laneView.ts';
+import { flowIdentitySnapshot, flowReply } from './flow/motion.fixture.ts';
+import { tradeFlowProjection } from '../widgets/trade-flows/tradeFlowsProjection.ts';
 
 const colours = deriveColors(DEFAULT_SEEDS.dark);
 const theme: FamilyTheme = {
@@ -35,7 +40,7 @@ const theme: FamilyTheme = {
   hatchEdge: colours.border, font: 'Segoe UI, sans-serif', fontSize: { small: 11, body: 12 }, lineWidth: 1, hatchSpacing: 6,
 };
 
-function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'heat-matrix' | 'meters' | 'timeline' | 'breakdown' | 'table' = 'bars',
+function rig(kind: string, dpr: number, values: (number | undefined)[] = [30, 150], family: 'bars' | 'heat-lanes' | 'heat-matrix' | 'meters' | 'timeline' | 'flow' | 'breakdown' | 'table' = 'bars',
   config: BreakdownViewMode | { dedicated?: boolean; cold?: boolean; width?: number; scrollTop?: number } = 'parts') {
   const table = typeof config === 'string' ? undefined : config;
   const breakdown = typeof config === 'string' ? config : 'parts';
@@ -49,12 +54,14 @@ function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'he
     : family === 'timeline' ? createLaneView(timelineLane, () => {})
     : family === 'table' ? createLaneView(tableLane, () => {})
     : family === 'breakdown' ? createLaneView(breakdownLane, () => {})
-    : family === 'heat-matrix' ? createLaneView(heatMatrixLane, () => {}) : createLaneView(barsLane, () => {});
+    : family === 'heat-lanes' ? createLaneView(heatLanesLane, () => {})
+    : family === 'heat-matrix' ? createLaneView(heatMatrixLane, () => {})
+    : family === 'flow' ? createLaneView(flowLane, () => {}) : createLaneView(barsLane, () => {});
   let playbackDraws = 0;
   const lane = new Lane<ImageBitmap>({
     lane: 0, lanes: 1, views: () => view, crop: async () => [], present: picture => { presented = picture; }, release() {},
     served(reply) {
-      if (family === 'timeline' || family === 'breakdown' || family === 'table') served.push(reply);
+      if (family === 'timeline' || family === 'flow' || family === 'breakdown' || family === 'heat-lanes' || family === 'table') served.push(reply);
       if (reply.motionDiagnostics) playbackDraws += reply.changed + reply.motionDiagnostics.recorded;
     },
     fail: reason => { throw new Error(reason); }, later: draw => queued.push(draw), clock: () => now,
@@ -65,6 +72,7 @@ function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'he
   lane.bindRoute(1, 1, 9, 1, 0);
   const width = table?.width ?? 481;
   const binding = { kind, view: 'main', options: {}, sources: { main: 1 }, scrollTop: 0, width, height: 235, theme };
+  if (family === 'flow') lane.payloads({ type: 'payloads', put: [[1, flowIdentitySnapshot('flow-pixels')]] });
   lane.mount(1, [1], family, family === 'timeline'
     ? { ...binding, family, expanded: {}, pauseFlush: 0, selectedKey: null, focusedKey: null } satisfies FamilyTimelineBinding
     : family === 'heat-matrix'
@@ -72,11 +80,15 @@ function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'he
       : family === 'table'
         ? { ...binding, family, view: 'default', scrollLeft: 80, scrollTop: table?.scrollTop ?? 0, settings: productionMotionSettings(),
           options: { country: 'GER', playEfficiency: !table?.cold } } satisfies FamilyTableBinding
-        : family === 'meters'
-          ? { ...binding, family } satisfies FamilyMeterBinding
-          : family === 'breakdown'
-            ? { ...binding, family, options: { view: breakdown, namesInRing: true }, expanded: {} } satisfies FamilyBreakdownBinding
-            : { ...binding, family } satisfies FamilyBarsBinding);
+      : family === 'meters'
+        ? { ...binding, family } satisfies FamilyMeterBinding
+      : family === 'flow'
+        ? { ...binding, family, identitySnapshot: flowIdentitySnapshot('flow-pixels'), revisions: { identitySnapshot: 1 } } satisfies FamilyFlowBinding
+      : family === 'breakdown'
+        ? { ...binding, family, options: { view: breakdown, namesInRing: true }, expanded: {} } satisfies FamilyBreakdownBinding
+      : family === 'heat-lanes'
+        ? { ...binding, family } satisfies FamilyHeatLanesBinding
+        : { ...binding, family } satisfies FamilyBarsBinding);
   lane.bind(1, { generation: 1, pin: null, offset: 0, surfaces: [{ width, height: 235, dpr }] });
   const layout = (laneWidth = width + 9, scrollLeft = 0, slotX = 3) => {
     const x = table ? Math.round(slotX * dpr) / dpr : slotX;
@@ -96,8 +108,9 @@ function rig(kind: string, dpr: number, values = [30, 150], family: 'bars' | 'he
   };
   if (family === 'table') tableReadings();
   else {
-    lane.receive('panels', datedPanel(1, 100, values[0]));
-    lane.receive('panels', datedPanel(1, 101, values[1]));
+    for (const [i, value] of values.entries()) {
+      lane.receive('panels', datedPanel(1, 100 + i, family === 'flow' && value !== undefined ? flowReply(value) : value));
+    }
   }
   const request = async (now: number, speed = 0, acknowledge = false, refused: Refusal[] = []) => {
     const installed = acknowledge ? (presented?.entries ?? []).map(({ id, widget, binding }) => ({ id, widget, binding })) : [];
@@ -567,6 +580,48 @@ async function checkTablePixels() {
   return results;
 }
 
+async function checkFlowPixels() {
+  const kind = 'flow-pixel-settle';
+  registerFamilyProjection({ ...tradeFlowProjection, kind }, 'main');
+  const results = [];
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    const played = rig(kind, dpr, [0, undefined, 90], 'flow');
+    const cold = rig(kind, dpr, [0, undefined, 90], 'flow');
+    await cold.request(100);
+    const first = cold.pixels();
+    await cold.request(102);
+    const last = cold.pixels();
+    await played.request(100, 1);
+    played.clock(true);
+    await played.request(100, 1, true);
+    played.step(0);
+    const exactFirst = changedBytes(played.pixels(), first);
+    played.step(500);
+    const unchanged = changedBytes(played.pixels(), first);
+    played.step(500);
+    const exactUnchanged = changedBytes(played.pixels(), first);
+    played.step(500);
+    const moving = changedBytes(played.pixels(), first);
+    played.clock(false, 101.5);
+    await played.request(101);
+    played.step(0);
+    const paused = changedBytes(played.pixels(), first);
+    played.clock(true, 101);
+    await played.request(101, 1, true);
+    played.step(1000);
+    const exactLast = changedBytes(played.pixels(), last);
+    played.clock(false, 100);
+    await played.request(100);
+    played.step(0);
+    const backward = changedBytes(played.pixels(), first);
+    const interpolated = played.served.some(sample => !sample.exact && sample.motionDiagnostics && sample.changed > 0);
+    results.push({ dpr, moving, paused, exactFirst, unchanged, exactUnchanged, exactLast, backward, interpolated });
+  }
+  return results;
+}
+
+(window as unknown as { checkFlowPixels: typeof checkFlowPixels }).checkFlowPixels = checkFlowPixels;
+
 async function checkBreakdownPixels() {
   const kind = 'breakdown-pixel-settle';
   registerFamilyProjection({
@@ -615,3 +670,53 @@ async function checkBreakdownPixels() {
 
 (window as unknown as { checkTablePixels: typeof checkTablePixels }).checkTablePixels = checkTablePixels;
 (window as unknown as { checkBreakdownPixels: typeof checkBreakdownPixels }).checkBreakdownPixels = checkBreakdownPixels;
+
+async function checkHeatLanePixels() {
+  const kind = 'heat-lanes-pixel-settle';
+  registerFamilyProjection<HeatLanesProjection>({
+    family: 'heat-lanes', kind,
+    playback: () => true,
+    project(view): HeatLanesModel {
+      const hour = view.hour;
+      return {
+        hour, firstHour: 92, lastHour: hour, playhead: hour, dayHours: 24,
+        rows: !view.panel('main') ? [] : [{ id: 'region', label: 'Region', runs: [
+          { firstHour: 92, lastHour: 96, readHour: 96, cell: { kind: 'solid', color: theme.red } },
+          { firstHour: 97, lastHour: hour, readHour: hour, cell: { kind: 'solid', color: theme.blue } },
+        ] }],
+      };
+    },
+  }, 'main');
+  const results = [];
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    const played = rig(kind, dpr, undefined, 'heat-lanes');
+    const cold = rig(kind, dpr, undefined, 'heat-lanes');
+    await played.request(100, 1);
+    played.clock(true);
+    await played.request(100, 1, true);
+    played.step(0);
+    await cold.request(100);
+    const exactFirst = changedBytes(played.pixels(), cold.pixels());
+    played.step(500);
+    const moving = changedBytes(played.pixels(), cold.pixels());
+    played.clock(false, 100.5);
+    await played.request(100);
+    played.step(0);
+    const paused = changedBytes(played.pixels(), cold.pixels());
+    played.clock(true, 100);
+    await played.request(100, 1, true);
+    played.step(1000);
+    await cold.request(101);
+    const exactLast = changedBytes(played.pixels(), cold.pixels());
+    played.clock(false, 100);
+    await played.request(100);
+    played.step(0);
+    await cold.request(100);
+    const backward = changedBytes(played.pixels(), cold.pixels());
+    const interpolated = played.served.some(sample => !sample.exact && sample.motionDiagnostics && sample.changed > 0);
+    results.push({ dpr, moving, paused, exactFirst, exactLast, backward, interpolated });
+  }
+  return results;
+}
+
+(window as unknown as { checkHeatLanePixels: typeof checkHeatLanePixels }).checkHeatLanePixels = checkHeatLanePixels;

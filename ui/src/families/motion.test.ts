@@ -26,6 +26,13 @@ import { matrixValuePaint, type MatrixValuePaint } from './heat/matrixPainter.ts
 import { IdentityIndex } from './identity/index.ts';
 import { createSnapshotIdentityProvider } from './identity/provider.ts';
 import { HEAT_MATRIX_VIEWS } from '../widgets/manifest/heat-matrix.ts';
+import { HEAT_LANES_VIEWS } from '../widgets/manifest/heat-lanes.ts';
+import { heatLanesLane, type FamilyHeatLanesBinding } from './heat/lanesLaneView.ts';
+import { heatLanesHourX, laneSpans, type MovingHeatLanes } from './heat/lanesLayout.ts';
+import type { HeatLaneCell, HeatLanesModel, HeatLanesProjection } from './heat/lanesModel.ts';
+import { projectConvoyHealth } from '../widgets/convoy-health/convoyHealthProjection.ts';
+import { projectSupremacyTimeline } from '../widgets/naval-supremacy/navalSupremacyProjection.ts';
+import type { AirTimelineReply, ConvoyHealthReply, NavalSupremacyReply, RegionalWeatherReply } from '../generated/dashboard.ts';
 import { liveKey } from '../charts/live.ts';
 import { valuesOf } from '../test-support/liveValues.ts';
 import { projectCasualtyMatrix } from '../widgets/casualties-between/casualtiesBetweenProjection.ts';
@@ -50,8 +57,14 @@ import { tableDefaults } from './table/settings.ts';
 import type { TableModel } from './table/model.ts';
 import type { KeyedLiveSection, NavalRepairsReply, NavalRefitsReply, YardShip } from '../generated/dashboard.ts';
 import type { TimelineModel } from './timeline/model.ts';
-import type { CountryGroupReply, IdeaHistoryReply, LeaderCareerReply, LeaderRole, ResearchHistoryReply, ResearchSlotsReply, SpecialProjectsReply, WarTimelineReply } from '../generated/dashboard.ts';
+import type { CountryFlowReply, CountryGroupReply, IdeaHistoryReply, LeaderCareerReply, LeaderRole, ResearchHistoryReply, ResearchSlotsReply, SpecialProjectsReply, WarTimelineReply } from '../generated/dashboard.ts';
 import { datedIdentity } from './identity/dated.fixture.ts';
+import { FLOW_VIEWS } from '../widgets/manifest/flow.ts';
+import { flowLane, type FamilyFlowBinding } from './flow/laneView.ts';
+import { flowIdentitySnapshot, flowReply } from './flow/motion.fixture.ts';
+import { drawFlow, hitFlow, layoutFlow, type FlowLayout, type FlowNodeBox } from './flow/painter.ts';
+import { findFlowTooltip, type FlowModel } from './flow/model.ts';
+import { tradeFlowProjection } from '../widgets/trade-flows/tradeFlowsProjection.ts';
 import { BREAKDOWN_FAMILY_VIEWS } from '../widgets/manifest/breakdown.ts';
 import { breakdownLane, type FamilyBreakdownBinding } from './breakdown/laneView.ts';
 import { PATH, type BreakdownModel, type BreakdownPart } from './breakdown/model.ts';
@@ -3338,6 +3351,230 @@ describe('registered timeline playback', () => {
   }
 });
 
+const flowIdentity = (options?: Parameters<typeof flowIdentitySnapshot>[1]) =>
+  createSnapshotIdentityProvider(IdentityIndex.fromSnapshot(flowIdentitySnapshot('fixture', options)));
+const flowRead = (hour: number, reply: ReturnType<typeof flowReply>, identity = flowIdentity()) =>
+  createBoundedReadView({ hour, identity, panels: new Map([['main', reply]]) });
+const projectFlow = (value: number, hour = 100, reply = flowReply(value), identity = flowIdentity()) =>
+  tradeFlowProjection.project(flowRead(hour, reply, identity), {});
+const flowLayout = (model: FlowModel) => layoutFlow(model, 480, 240);
+
+function flowFrame(first: FlowModel, next: FlowModel, fraction = 0.5, layouts: readonly [FlowLayout, FlowLayout] = [flowLayout(first), flowLayout(next)], scrollTop = 0) {
+  const [layout, endpoint] = layouts;
+  return flowLane.playback!.frame({
+    model: first, layout, theme: TEST_THEME, binding: { scrollTop }, surface: { height: 240 },
+  } as never, next, fraction, () => endpoint, true);
+}
+
+function longFlow(count: number, amount: number, hour = 100): FlowModel {
+  const model = projectFlow(30, hour);
+  const node = model.left[0]!;
+  const ribbon = model.ribbons[0]!;
+  const left = Array.from({ length: count }, (_, index) => ({
+    ...node, key: `left:s${index + 10}`, holder: String(index + 10), numeric: index % 2 === 0 ? amount : 30,
+  }));
+  const ribbons = left.map(({ key, numeric }) => ({
+    ...ribbon, key: `${key}>${ribbon.to}`, from: key, numeric, bands: [{ part: 0, numeric }],
+  }));
+  return { ...model, left, ribbons };
+}
+
+describe('Flow playback', () => {
+  for (const entry of FLOW_VIEWS) {
+    const view = normalizeView(entry.view);
+    it(`${entry.kind}/${view} moves centred and bipartite geometry with recorded values`, async () => {
+      const { projection } = await entry.loadSpec();
+      registerFamilyProjection(projection, view);
+      const binding: FamilyFlowBinding = {
+        family: 'flow', kind: entry.kind, view, options: {}, sources: {},
+        width: 480, height: 240, scrollTop: 0, theme: TEST_THEME,
+      };
+      const lane = createLaneView(flowLane, () => {});
+      assert.equal(lane.playbackEligible?.(1, binding), true);
+      assert.equal(lane.playbackEligible?.(1, { ...binding, reducedMotion: true }), false);
+      for (const bipartite of [false, true]) {
+        const first: FlowModel = projection.project(flowRead(100, flowReply(30, bipartite)), {});
+        const last: FlowModel = projection.project(flowRead(101, flowReply(90, bipartite)), {});
+        const frame = flowFrame(first, last);
+        assert.ok(frame);
+        assert.equal(frame.model, first);
+        const firstLayout = flowLayout(first);
+        const lastLayout = flowLayout(last);
+        const node = frame.layout.nodes.find(box => box.node.key === 'left:s2')!;
+        const a = firstLayout.nodes.find(box => box.node.key === node.node.key)!;
+        const b = lastLayout.nodes.find(box => box.node.key === node.node.key)!;
+        assert.notEqual(a.height, b.height);
+        assert.equal(node.height, a.height + (b.height - a.height) * 0.5);
+        assert.equal(node.node.figure, '30');
+        assert.equal(hitFlow(frame.layout, 20, node.y + node.height / 2), 'node:left:s2');
+        assert.equal(findFlowTooltip(frame.model, 'node:left:s2')?.hour, 100);
+      }
+    });
+  }
+
+  it('interpolates painted band edges while keeping labels and exact tooltip readings at their hour', () => {
+    const start = projectFlow(0);
+    const last = projectFlow(90, 101);
+    const half = flowFrame(start, last);
+    assert.ok(half);
+    const ribbon = half.layout.ribbons.find(box => box.ribbon.from === 'left:s2')!;
+    const band = ribbon.bands[0]!;
+    assert.ok(band.visible && band.a1 > band.a0, 'a witnessed zero can grow along the same recorded link');
+    const coldLast = flowLayout(last).ribbons.find(box => box.ribbon.key === ribbon.ribbon.key)!.bands[0]!;
+    assert.equal(band.a1 - band.a0, (coldLast.a1 - coldLast.a0) / 2);
+    assert.equal(findFlowTooltip(half.model, `ribbon:${ribbon.ribbon.key}`)?.items?.[0]?.value, '0 per day');
+    assert.equal(findFlowTooltip(last, `ribbon:${ribbon.ribbon.key}`)?.items?.[0]?.value, '90 per day');
+    const labels = (layout: ReturnType<typeof flowLayout>) => {
+      const canvas = makeRecordingCanvas();
+      drawFlow(canvas.canvas.getContext('2d')!, { model: start, layout, theme: TEST_THEME, inspected: null, focused: null });
+      return (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps.filter(op => op.op === 'fillText').map(op => op.args.slice(0, 2));
+    };
+    assert.deepEqual(labels(half.layout), labels(flowLayout(start)));
+  });
+
+  it('keeps each recorded label, figure and focus outline with its shrinking node', () => {
+    const reply = (a: number, b: number) => {
+      const read = flowReply(b);
+      const withAmount = (link: CountryFlowReply['links'][number], amount: number) => ({
+        ...link, amounts: [{ part: 0, amount: String(amount) }], total: String(amount),
+      });
+      return {
+        ...read, parts: read.parts.slice(0, 1), largest: '100', largestLink: '100',
+        incoming: { ...read.incoming, links: [withAmount(read.incoming.links[0]!, a), withAmount(read.incoming.links[1]!, b)], total: String(a + b) },
+        outgoing: { ...read.outgoing, links: [withAmount(read.outgoing.links[0]!, 100)], total: '100' },
+      };
+    };
+    const first = projectFlow(40, 100, reply(60, 40));
+    const last = projectFlow(4, 101, reply(6, 4));
+    const layouts = [flowLayout(first), flowLayout(last)] as const;
+    for (const fraction of [0.2, 0.5, 0.8, 0.95]) {
+      const frame = flowFrame(first, last, fraction, layouts);
+      assert.ok(frame);
+      const canvas = makeRecordingCanvas();
+      drawFlow(canvas.canvas.getContext('2d')!, {
+        model: first, layout: frame.layout, theme: TEST_THEME, inspected: null, focused: 'node:left:s1',
+      });
+      const operations = (canvas.canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps;
+      for (const [key, name, figure] of [['left:s1', 'Germany', '60'], ['left:s2', 'France', '40']]) {
+        const node: FlowNodeBox = frame.layout.nodes.find(box => box.node.key === key)!;
+        const middle = node.y + node.height / 2;
+        for (const text of [name, figure]) {
+          assert.ok(operations.some(op => op.op === 'fillText' && op.args[0] === text && op.args[2] === middle),
+            `${text} is at the centre of its own bar at fraction ${fraction}`);
+        }
+        assert.equal(hitFlow(frame.layout, 20, middle), `node:${key}`);
+      }
+      const focused = frame.layout.nodes.find(box => box.node.key === 'left:s1')!;
+      const outline = operations.find(op => op.op === 'strokeRect' && op.strokeStyle === TEST_THEME.accent);
+      assert.equal(outline?.args[1], focused.slotTop - 1);
+      assert.equal(outline?.args[3], focused.slotHeight + 2);
+    }
+  });
+
+  it('holds the recorded flow when the next reading changes the scroll extent', () => {
+    const first = projectFlow(30, 100);
+    const last = projectFlow(60, 101);
+    const [from, to] = [flowLayout(first), flowLayout(last)];
+    assert.ok(flowFrame(first, last, 0.5, [from, to]));
+    assert.equal(flowFrame(first, last, 0.5, [from, { ...to, height: to.height + 24 }]), null);
+  });
+
+  it('refreshes the layout when a paused flow changes font', () => {
+    const model = projectFlow(30);
+    const theme = { ...TEST_THEME, font: 'Changed font' };
+    const surface = { width: 480, height: 240, dpr: 1 };
+    const binding: FamilyFlowBinding = {
+      family: 'flow', kind: 'trade-flows', options: {}, sources: {}, scrollTop: 0, ...surface,
+    };
+    const measure = makeRecordingCanvas().canvas.getContext('2d')!;
+    const step = { previous: null, now: 0, speed: 0 };
+    const first = flowLane.layout(model, { ...binding, revisions: { theme: 1 } }, surface, TEST_THEME, measure, 100, step);
+    assert.equal(flowLane.layout(model, { ...binding, revisions: { theme: 1 } }, surface, TEST_THEME, measure, 101, step), first);
+    const changed = flowLane.layout(model, { ...binding, revisions: { theme: 2 } }, surface, theme, measure, 100, step);
+    assert.notEqual(changed, first);
+  });
+
+  it('hit-tests only visible nodes and ribbons on a blank-space miss', () => {
+    const layout = flowLayout(longFlow(1500, 90));
+    const scrollTop = 1500;
+    const height = 240;
+    let nodes = 0;
+    let ribbons = 0;
+    let windowScans = 0;
+    const counted = {
+      ...layout,
+      nodes: layout.nodes.map(box => ({
+        ...box, get node() { nodes++; return box.node; },
+        get slotTop() {
+          if (box.slotTop > scrollTop + height + 8) windowScans++;
+          return box.slotTop;
+        },
+      })),
+      ribbons: layout.ribbons.map(box => ({ ...box, get x0() { ribbons++; return box.x0; } })),
+    };
+    const afterGap = layout.nodes.find(box => box.node.side === 'left' && box.slotTop > scrollTop + 10)!;
+    const frame = { layout: counted, binding: { scrollTop }, surface: { height } } as never;
+    const point = [0, afterGap.slotTop - scrollTop - 3] as const;
+    assert.equal(flowLane.hit(frame, point), null);
+    nodes = ribbons = windowScans = 0;
+    assert.equal(flowLane.hit(frame, point), null);
+    assert.equal(nodes, layout.nodes.filter(box => box.slotTop <= scrollTop + height + 8 && box.slotTop + box.slotHeight >= scrollTop - 8).length);
+    assert.equal(ribbons, layout.ribbons.filter(box => Math.min(box.a0, box.b0) <= scrollTop + height + 8 && Math.max(box.a1, box.b1) >= scrollTop - 8).length);
+    assert.ok(nodes > 0 && nodes < layout.nodes.length && ribbons > 0 && ribbons < layout.ribbons.length);
+    assert.equal(windowScans, 0, 'the next hit reuses the visible window');
+  });
+
+  it('reuses the same endpoint layouts after scrolling and seeking back', () => {
+    const first = longFlow(40, 90);
+    const last = longFlow(40, 60, 101);
+    const layouts = [flowLayout(first), flowLayout(last)] as const;
+    const initial = flowFrame(first, last, 0.5, layouts);
+    assert.ok(initial);
+    const later = flowFrame(first, last, 0.9, layouts, 400);
+    assert.ok(later);
+    assert.notDeepEqual(later.layout.nodes.map(box => box.node.key), initial.layout.nodes.map(box => box.node.key));
+    assert.deepEqual(flowFrame(first, last, 0.5, layouts), initial);
+  });
+
+  it('holds partial readings and cuts unproven holders, folded partners, membership and order', () => {
+    const start = projectFlow(30);
+    const last = flowReply(90);
+    const incoming = last.incoming;
+    const [a, b] = incoming.links;
+    const missing = 'Some of the reading was not recorded';
+    const end = (change: Partial<typeof incoming>) => projectFlow(90, 101, { ...last, incoming: { ...incoming, ...change } });
+    assert.equal(flowFrame(start, end({ missing, total: null })), null);
+    assert.equal(flowFrame(start, end({ links: [a!, { ...b!, total: null, missing }] })), null);
+    assert.equal(flowFrame(start, end({ links: [a!] })), null);
+    assert.equal(flowFrame(start, end({ links: [b!, a!] })), null);
+    assert.equal(flowFrame(start, end({ links: [a!, { ...b!, amounts: b!.amounts.slice(0, 1) }] })), null);
+    for (const identity of [flowIdentity({ replace: true }), flowIdentity({ unresolved: true })]) {
+      assert.equal(flowFrame(projectFlow(30, 100, flowReply(30), identity), projectFlow(90, 101, last, identity)), null);
+    }
+    const folded = (value: number, hour: number) => {
+      const reply = flowReply(value);
+      const [first, second] = reply.incoming.links;
+      return projectFlow(value, hour, { ...reply, incoming: { ...reply.incoming, links: [first!, { ...second!, from: null, others: 2 }] } });
+    };
+    assert.equal(flowFrame(folded(30, 100), folded(90, 101)), null, 'matching aggregate counts do not identify the folded partners');
+  });
+
+  it('moves a proven single-part flow when only its tooltip name is missing', () => {
+    const reply = (value: number, recorded: boolean) => {
+      const read = flowReply(value);
+      const strip = ({ links, ...side }: typeof read.incoming) => ({
+        ...side, links: links.map(link => ({ ...link, amounts: [{ part: 0, amount: link.total }] })),
+      });
+      const name = recorded ? read.parts[0]! : { ...read.parts[0]!, name: null, nameMissing: 'Oil name was not recorded' };
+      return { ...read, parts: [name], incoming: strip(read.incoming), outgoing: strip(read.outgoing) };
+    };
+    const start = projectFlow(30, 100, reply(30, false));
+    const last = projectFlow(90, 101, reply(90, true));
+    const moving = flowFrame(start, last);
+    assert.ok(moving);
+    assert.ok(findFlowTooltip(moving.model, 'node:left:s2')?.items?.some(item => item.label === 'Oil name was not recorded'));
+  });
+});
 
 function breakdownPart(key: string, value: number, ordinal: number): BreakdownPart {
   return { key, name: key, ordinal, value, text: String(value), share: value / 100 };
@@ -3639,5 +3876,261 @@ describe('Breakdown playback', () => {
     assert.equal(valid.through, 108);
     assert.equal(breakdownFrame(breakdownBinding('parts'), first, next).at(.5), null);
     assert.equal(next.parts.at(-1)?.missingReason, expired.breakdown.parts.at(-1)?.reason);
+  });
+});
+
+function heatLanePanels(kind: string, hour: number, retainedFrom = hour): ReadonlyMap<string, unknown> {
+  const firstHour = 96;
+  const lastHour = retainedFrom;
+  const base = { firstHour, lastHour, gaps: [], warnings: [], rankMissing: null, empty: null, activeUnlisted: { ids: [], missing: null } };
+  switch (kind) {
+    case 'air-superiority-timeline': return new Map([['now', {
+      ...base, dayHours: 24, days: [lastHour], excluded: [0], sides: [], legend: [], viewpoint: null,
+      scale: 100000, badBelow: 0, goodAbove: 0,
+      rows: [{ region: 5, name: 'Fixture region', nameMissing: null, pinned: false,
+        cells: [[1, { kind: 'sides', lead: { kind: 'contested' }, parts: [], viewpoints: [], unknown: [], noAirObject: [], filtered: false }]] }],
+    } satisfies AirTimelineReply]]);
+    case 'convoy-health': return new Map([['now', {
+      ...base, branchId: '1', tag: 'GER', view: 'regions', validThrough: hour, scale: 100000,
+      known: [[{ firstHour, lastHour }], [], []], unheld: [], deals: [], leases: [], resources: [],
+      regions: [{ region: 5, name: 'Fixture region', missing: null, pinned: false, efficiency: [],
+        cells: [{ firstHour, lastHour, state: { kind: 'efficiency', value: 62500n } }], readout: { kind: 'efficiency', value: 62500n } }],
+    } satisfies ConvoyHealthReply]]);
+    case 'naval-supremacy': return new Map([['now', {
+      ...base, firstDayHour: firstHour, dayHours: 24, validThrough: hour, days: 1, unknown: [],
+      viewerName: 'Fixture country', legend: [], scale: 100000,
+      regions: [{ id: '5', name: 'Fixture region', pinned: false, ownShips: { kind: 'counted', ships: 0 }, enemyShips: { kind: 'counted', ships: 0 },
+        runs: [{ firstDay: 0, lastDay: 0, control: -1, friendly: '1', enemy: '9', share: '10000', own: '0' }] }],
+    } satisfies NavalSupremacyReply]]);
+    case 'weather-by-region': return new Map([['weather', {
+      ...base, validThrough: hour, dayHours: 24, flags: [{ id: 'light_rain', name: 'Light rain' }], modifiers: [],
+      regions: [{ id: '5', name: 'Fixture region' }], temperature: 'available', legend: [],
+      columns: { days: 1, columns: [{ firstHour, lastHour, readHour: lastHour, sampledHour: lastHour, recorded: 1 }],
+        regions: [{ id: '5', pinned: false, observed: [1], clear: [0], measures: [{ id: 'light_rain', days: [1] }] }] },
+    } satisfies RegionalWeatherReply]]);
+    default: throw new Error(`No heat-lanes fixture for ${kind}`);
+  }
+}
+
+function heatLaneSample(first: HeatLanesModel, next: HeatLanesModel, hour = first.hour, fraction = .5, width = 700) {
+  const surface = { width, height: 300, dpr: 1 };
+  const binding: FamilyHeatLanesBinding = { family: 'heat-lanes', kind: 'motion-fixture', ...surface, scrollTop: 0, theme: TEST_THEME, options: {}, sources: {} };
+  const measure = makeRecordingCanvas().canvas.getContext('2d')!;
+  const layout = (model: HeatLanesModel) => heatLanesLane.layout(model, binding, surface, TEST_THEME, measure, model.hour, { previous: null, now: 0, speed: 1 });
+  const frame = { binding, theme: TEST_THEME, model: first, layout: layout(first), hour, inspect: null } as Parameters<typeof heatLanesLane.hit>[0];
+  const moving = heatLanesLane.playback!.frame(frame, next, fraction, () => layout(next), true) as
+    (typeof frame & { readonly moving: MovingHeatLanes }) | null;
+  return { frame, moving };
+}
+
+describe('heat-lanes playback', () => {
+  for (const entry of HEAT_LANES_VIEWS) {
+    const view = normalizeView(entry.view);
+    it(`${entry.kind}/${view} continues a recorded heat lane`, async () => {
+      const projection = (await entry.loadSpec()).projection as HeatLanesProjection<unknown>;
+      registerFamilyProjection(projection, view);
+      const options = { surface: TEST_THEME.surface, historyStart: 96, tiles: 0, show: 'conditions', view: 'regions' };
+      const binding: FamilyHeatLanesBinding = { family: 'heat-lanes', kind: entry.kind, view, options, sources: {}, scrollTop: 0, width: 700, height: 300, theme: TEST_THEME };
+      const lane = createLaneView(heatLanesLane, () => {});
+      assert.equal(lane.playbackEligible?.(1, binding), true);
+      assert.equal(lane.playbackEligible?.(1, { ...binding, reducedMotion: true }), false);
+      const at = (hour: number, retainedFrom = hour) => createBoundedReadView({ hour, panels: heatLanePanels(entry.kind, hour, retainedFrom) });
+      const first = projection.project(at(100), options);
+      const next = projection.project(at(101), options);
+      const { moving } = heatLaneSample(first, next);
+      assert.ok(moving && moving.moving.rows.get(0));
+      assert.equal(moving.model, first);
+      if (entry.kind === 'convoy-health' || entry.kind === 'weather-by-region') {
+        assert.equal(projection.nextChange?.(at(100, 99), options), Infinity);
+        const held = heatLanePanels(entry.kind, 101, 100);
+        const projected = (hour: number) => projection.project(createBoundedReadView({ hour, panels: held }), options);
+        const from = createBoundedReadView({ hour: 100, panels: held });
+        assert.equal(projection.nextChange?.(from, options), 101);
+        assert.deepEqual(projected(100).rows.map(row => row.runs.at(-1)?.lastHour), first.rows.map(row => row.runs.at(-1)?.lastHour));
+        assert.deepEqual(projected(101).rows.map(row => row.runs.at(-1)?.lastHour), next.rows.map(row => row.runs.at(-1)?.lastHour));
+        assert.ok(heatLaneSample(projected(100), projected(101)).moving?.moving.rows.get(0));
+      }
+    });
+  }
+
+  const blue: HeatLaneCell = { kind: 'solid', color: '#0000ff', label: 'Recorded blue' };
+  const red: HeatLaneCell = { kind: 'solid', color: '#ff0000', label: 'Recorded red' };
+  const missing: HeatLaneCell = { kind: 'missing', reason: 'Reading missing' };
+  const partial: HeatLaneCell = { kind: 'parts', look: 'split', parts: [{ id: 'blue', label: 'Blue', color: '#0000ff', share: .75 }] };
+  const model = (hour: number, cells: readonly HeatLaneCell[]): HeatLanesModel => ({
+    hour, firstHour: 96, lastHour: 108, dayHours: 24, playhead: hour,
+    rows: cells.map((cell, i) => ({ id: `lane-${i}`, label: `Lane ${i}`, runs: [{ firstHour: 99, lastHour: hour, readHour: hour, cell }] })),
+  });
+
+  it('moves a proven edge and playhead while cuts and missing lanes keep the recorded paint and tooltip', () => {
+    const first = model(100, [blue, blue, missing, blue, partial]);
+    const next = model(101, [blue, missing, blue, red, partial]);
+    const { frame, moving } = heatLaneSample(first, next);
+    assert.ok(moving);
+    const motion = moving.moving;
+    assert.equal(motion.playhead, 100.5);
+    assert.ok(motion.playheadX > heatLanesHourX(frame.layout, 100));
+    const start = laneSpans(motion.from, first.rows[0]!.runs).at(-1)!;
+    const end = motion.rows.get(0)?.at(-1)!;
+    assert.ok(end.x + end.width > start.x + start.width);
+    assert.deepEqual([...motion.rows.values()].slice(1), [null, null, null, null]);
+    const x = start.x + start.width + (end.x + end.width - start.x - start.width) / 4;
+    const y = frame.layout.plotTop + frame.layout.rowHeight / 2;
+    const key = heatLanesLane.hit(moving, [x, y]);
+    assert.equal(key, 'lane:#0@100:100|lane-0');
+    const tooltip = heatLanesLane.tooltip(moving, key, false);
+    assert.equal(tooltip?.payload?.exactValue, 'Recorded blue');
+    assert.equal(tooltip?.rowKey, key.slice(5));
+    assert.equal(heatLanesLane.hit(frame, [x, y]), null);
+    assert.equal(heatLanesLane.tooltip(frame, 'lane:#2@100|lane-2', false)?.payload?.missingReason, 'Reading missing');
+    assert.equal(heatLanesLane.playback!.sameHit?.(key, 'lane:#0@101|other-lane'), false);
+  });
+
+  it('holds a changed terminal reading even when the cold painter coalesces it', () => {
+    const at = (hour: number, value: bigint) => {
+      const now = heatLanePanels('convoy-health', hour).get('now') as ConvoyHealthReply;
+      now.regions[0]!.cells = [
+        { firstHour: 96, lastHour: 97, state: { kind: 'efficiency', value: 30000n } },
+        { firstHour: 98, lastHour: hour, state: { kind: 'efficiency', value } },
+      ];
+      now.regions[0]!.readout = { kind: 'efficiency', value };
+      return projectConvoyHealth(createBoundedReadView({ hour, panels: new Map([['now', now]]) }), {
+        view: 'regions', surface: TEST_THEME.surface, country: null, tiles: 0, historyStart: 96,
+      });
+    };
+    const before = at(100, 62000n);
+    const after = at(101, 62001n);
+    assert.deepEqual(before.rows[0]!.runs.at(-1)?.cell, after.rows[0]!.runs.at(-1)?.cell);
+    assert.notDeepEqual(before.rows[0]!.readout, after.rows[0]!.readout);
+    assert.equal(heatLaneSample(before, after).moving?.moving.rows.get(0), null);
+
+    const split = (share: number): HeatLaneCell => ({ kind: 'parts', look: 'split', parts: [
+      { id: 'a', label: 'A', color: '#0000ff', share }, { id: 'b', label: 'B', color: '#ff0000', share: 1 - share },
+    ] });
+    const folded = (hour: number, share: number): HeatLanesModel => {
+      const first = model(hour, [split(share)]);
+      const row = first.rows[0]!;
+      return { ...first, rows: [{ ...row, runs: [
+        { firstHour: 96, lastHour: 98, readHour: 98, cell: split(.5) }, ...row.runs,
+      ] }] };
+    };
+    const { frame, moving } = heatLaneSample(folded(100, .5), folded(101, .50001));
+    assert.equal(laneSpans(frame.layout, frame.model.rows[0]!.runs).length, 1);
+    assert.equal(moving?.moving.rows.get(0), null);
+  });
+
+  it('keeps historical gap paint aligned to both moving and held rows', () => {
+    const at = (hour: number, cells: readonly HeatLaneCell[]): HeatLanesModel => {
+      const first = model(hour, cells);
+      return { ...first, firstHour: 0, lastHour: hour, gaps: [{ firstHour: 20, lastHour: 22 }],
+        rows: first.rows.map(row => ({ ...row, runs: [{ ...row.runs[0]!, firstHour: 0 }] })) };
+    };
+    const { moving } = heatLaneSample(at(35, [blue, blue]), at(36, [blue, red]), 35, .5, 484);
+    assert.ok(moving && moving.moving.rows.get(0));
+    const { canvas } = makeRecordingCanvas();
+    heatLanesLane.paint(canvas.getContext('2d')!, moving);
+    const bands = (canvas as unknown as { __bpOps: CanvasOp[] }).__bpOps.filter(op =>
+      op.op === 'fillRect' && op.fillStyle === resolveKitTokens(TEST_THEME).headerBand);
+    const { layout } = moving;
+    const edgeAt = (row: number) => {
+      const mid = layout.plotTop + layout.rowTops[row]! + layout.rowHeight / 2;
+      const band = bands.find(op => {
+        const [, y, , height] = op.args.map(Number);
+        return y! <= mid && mid < y! + height!;
+      });
+      assert.ok(band);
+      return Number(band.args[0]) + Number(band.args[2]);
+    };
+    assert.equal(edgeAt(0), heatLanesHourX(layout, 23, moving.moving));
+    assert.equal(edgeAt(1), heatLanesHourX(layout, 23));
+  });
+
+  it('holds naval control without a recorded share while known idle rows continue', () => {
+    const at = (hour: number, idle: boolean) => {
+      const now = heatLanePanels('naval-supremacy', hour).get('now') as NavalSupremacyReply;
+      const region = now.regions[0]!;
+      const run = region.runs[0]!;
+      run.share = null;
+      if (idle) Object.assign(run, { friendly: '0', enemy: '0', control: 0 });
+      return projectSupremacyTimeline(createBoundedReadView({ hour, panels: new Map([['now', now]]) }), {
+        surface: TEST_THEME.surface, viewer: null, tiles: 0, historyStart: 96,
+      });
+    };
+    assert.equal(at(100, false).rows[0]?.runs[0]?.cell.kind, 'solid');
+    assert.equal(heatLaneSample(at(100, false), at(101, false)).moving?.moving.rows.get(0), null);
+    assert.ok(heatLaneSample(at(100, true), at(101, true)).moving?.moving.rows.get(0));
+  });
+
+  it('hits the recorded terminal hour when its one-pixel span overlaps earlier spans', () => {
+    const at = (hour: number): HeatLanesModel => {
+      const first = model(hour, [red]);
+      const row = first.rows[0]!;
+      return { ...first, firstHour: 0, lastHour: hour, rows: [{ ...row, runs: [
+        { firstHour: 0, lastHour: 4798, readHour: 4798, cell: blue },
+        { firstHour: 4799, lastHour: 4799, readHour: 4799, cell: { kind: 'solid', color: '#00ff00' } },
+        { firstHour: 4800, lastHour: hour, readHour: hour, cell: red },
+      ] }] };
+    };
+    const { frame, moving } = heatLaneSample(at(4800), at(4801), 4800, .5, 484);
+    assert.ok(moving);
+    const { layout } = moving;
+    const point = [layout.plotLeft + layout.plotWidth - .5, layout.plotTop + layout.rowHeight / 2] as const;
+    assert.deepEqual([frame, moving].map(picture => heatLanesLane.hit(picture, point)), ['lane:#0@4800:4800|lane-0', 'lane:#0@4800:4800|lane-0']);
+  });
+
+  it('drops a hover when playback paints another recorded cell in the same row', () => {
+    assert.equal(heatLanesLane.playback!.sameHit?.('lane:#0@100|lane-0', 'lane:#0@101|lane-0'), false);
+    assert.equal(heatLanesLane.playback!.sameHit?.('lane:#0@100:100|lane-0', 'lane:#0@100:101|lane-0'), false);
+    assert.equal(heatLanesLane.playback!.sameHit?.('lane:#0@98:98|lane-0', 'lane:#0@98:98|lane-0'), true);
+  });
+
+  it('keeps the hovered convoy hour when an unchanged run extends', () => {
+    const at = (hour: number) => projectConvoyHealth(createBoundedReadView({ hour, panels: heatLanePanels('convoy-health', hour) }), {
+      view: 'regions', surface: TEST_THEME.surface, country: null, tiles: 0, historyStart: 96,
+    });
+    const before = at(100);
+    const after = at(101);
+    const first = heatLaneSample(before, after).frame;
+    const next = heatLaneSample(after, after).frame;
+    const { layout } = first;
+    const point = [layout.plotLeft + 2, layout.plotTop + layout.rowTops[0]! + layout.rowHeight / 2] as const;
+    const oldHit = heatLanesLane.hit(first, point);
+    const newHit = heatLanesLane.hit(next, point);
+    assert.equal(oldHit, 'lane:#0@96:96|r:5');
+    assert.equal(newHit, oldHit);
+  });
+
+  it('gives a reading that became missing its own hover key, and the hour after a finished run its own hit', () => {
+    const recorded = model(100, [blue]);
+    const row = recorded.rows[0]!;
+    const unread: HeatLanesModel = { ...recorded, inspect: () => ({ title: row.label, missingReason: 'Region not read' }) };
+    const { layout } = heatLaneSample(recorded, recorded).frame;
+    const point = [heatLanesHourX(layout, 100) + 1, layout.plotTop + layout.rowHeight / 2] as const;
+    const [before, after] = [recorded, unread].map(at => heatLanesLane.hit(heatLaneSample(at, at).frame, point));
+    assert.equal(before, 'lane:#0@100:100|lane-0');
+    assert.equal(after, 'lane:#0@100:undated!Region%20not%20read|lane-0');
+    assert.equal(heatLanesLane.playback!.sameHit?.(before!, after!), false);
+
+    const ended: HeatLanesModel = { ...recorded, rows: [{ ...row, runs: [{ firstHour: 96, lastHour: 99, readHour: 99, cell: blue }] }] };
+    const frame = heatLaneSample(ended, ended).frame;
+    const start = heatLanesHourX(frame.layout, 100);
+    assert.equal(laneSpans(frame.layout, ended.rows[0]!.runs).at(-1)!.x + laneSpans(frame.layout, ended.rows[0]!.runs).at(-1)!.width, start);
+    assert.match(heatLanesLane.hit(frame, [start, point[1]])!, /^lane:#0@100:/);
+  });
+
+  it('cuts on gaps, unavailable readings, and changes to lane identity or plot layout', () => {
+    const first = model(100, [blue, red]);
+    const next = model(101, [blue, red]);
+    for (const incompatible of [
+      { ...next, gaps: [{ firstHour: 101, lastHour: 101 }] },
+      { ...next, refused: 'Reading refused' },
+      { ...next, waiting: true },
+      { ...next, rows: next.rows.slice().reverse() },
+      { ...next, rows: next.rows.slice(1) },
+      { ...next, firstHour: 97 },
+      { ...next, rowHeight: 18 },
+      model(102, [blue, red]),
+    ]) assert.equal(heatLaneSample(first, incompatible).moving, null);
+    assert.equal(heatLaneSample(first, next, 99).moving, null);
   });
 });
