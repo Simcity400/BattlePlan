@@ -150,7 +150,8 @@ impl SamplePiece<'_> {
             let (live, after) = match lives.span()? {
                 summary::LifeSpan::Empty(count) => (false, next(bucket, count)?),
                 summary::LifeSpan::Full(count) => (true, next(bucket, count)?),
-                summary::LifeSpan::Part(lived) => (lived.hours > 0, bucket + 1),
+                summary::LifeSpan::Part(lived) if lived.hours <= directory.covered((bucket - first) as u32) => (lived.hours > 0, bucket + 1),
+                summary::LifeSpan::Part(_) => return Err(invalid("A life fold has unexpected coverage")),
             };
             seen |= live && inside(bucket, after);
             bucket = after;

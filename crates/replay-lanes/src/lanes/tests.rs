@@ -1239,6 +1239,9 @@ fn sampled_values_read_only_the_asked_buckets_but_keep_rows_seen_between_them() 
     }).expect("one live key is absent from a sampled bucket");
     let single = value_samples(&recorded, 0, TableId::Countries, [source], run.first_hour, run.last_hour(), &[hour]).unwrap().unwrap();
     assert_eq!(single.at(single.keys.binary_search(&key).unwrap(), 0), [None]);
+    let bucket_hours = summary::BASE_HOURS as i32;
+    let from = (run.first_hour.div_euclid(bucket_hours) + 1) * bucket_hours + 1;
+    assert!(value_samples(&recorded, 0, TableId::Countries, [source], from, run.last_hour(), &[from]).unwrap().is_none(), "a clipped starting bucket needs the chart reader");
     let (bare, _) = power_recording(Power::Bare);
     assert!(query(&bare).is_none());
 }

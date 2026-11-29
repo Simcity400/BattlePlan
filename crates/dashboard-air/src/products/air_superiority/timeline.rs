@@ -713,14 +713,20 @@ struct Part {
 
 enum ScoreCharts {
     Samples { first_day: i32, values: lanes::ValueSamples<2> },
-    Charts { friendly: Chart, enemy: Chart, enemy_of: Vec<Option<usize>> },
+    Charts(Box<FallbackCharts>),
+}
+
+struct FallbackCharts {
+    friendly: Chart,
+    enemy: Chart,
+    enemy_of: Vec<Option<usize>>,
 }
 
 impl ScoreCharts {
     fn keys(&self) -> &[u128] {
         match self {
             Self::Samples { values, .. } => &values.keys,
-            Self::Charts { friendly, .. } => &friendly.keys,
+            Self::Charts(charts) => &charts.friendly.keys,
         }
     }
 
@@ -730,9 +736,9 @@ impl ScoreCharts {
                 let [friendly, enemy] = values.at(at, (day - first_day) as usize);
                 (friendly, enemy)
             }
-            Self::Charts { friendly, enemy, enemy_of } => (
-                at_end(friendly, at, day, hour),
-                enemy_of[at].and_then(|at| at_end(enemy, at, day, hour)),
+            Self::Charts(charts) => (
+                at_end(&charts.friendly, at, day, hour),
+                charts.enemy_of[at].and_then(|at| at_end(&charts.enemy, at, day, hour)),
             ),
         };
         Some((friendly?, enemy.unwrap_or(0)))
@@ -818,7 +824,7 @@ fn part(query: &Query<'_>, stretch: &Stretch) -> io::Result<Part> {
             let enemy = chart(ids[1])?;
             let enemy_at: HashMap<u128, usize> = enemy.keys.iter().enumerate().map(|(at, &key)| (key, at)).collect();
             let enemy_of = friendly.keys.iter().map(|key| enemy_at.get(key).copied()).collect();
-            ScoreCharts::Charts { friendly, enemy, enemy_of }
+            ScoreCharts::Charts(Box::new(FallbackCharts { friendly, enemy, enemy_of }))
         }
     };
     let mut regions: HashMap<u32, Vec<usize>> = HashMap::new();

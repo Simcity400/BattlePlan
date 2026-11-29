@@ -514,7 +514,7 @@ fn score_pairs<'a>(
             }
         }
         for pairs in pairs.values_mut() {
-            pairs.sort_unstable_by(|a, b| a.tag.cmp(&b.tag));
+            pairs.sort_by(|a, b| a.tag.cmp(&b.tag));
             pairs.dedup_by(|a, b| a.raw == b.raw);
         }
         return pairs;

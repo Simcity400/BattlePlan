@@ -219,6 +219,13 @@ fn a_tag_s_rows_keep_its_greatest_raw_id_and_a_negative_score_is_not_read() {
     let pairs = |all_known| score_pairs(neutral.iter().map(score_reading), &owners, all_known, |_, _| {});
     assert!(pairs(true).is_empty(), "The neutral alias wins over the older active raw ID");
     assert_eq!(pairs(false)[&10].len(), 2);
+
+    let owners = score_owners(&links[2..], &holders, &present, 50).unwrap();
+    let duplicates = [score(3, 10, 70, 1), score(3, 10, 500, 2)];
+    for all_known in [false, true] {
+        let pairs = score_pairs(duplicates.iter().map(score_reading), &owners, all_known, |_, _| {});
+        assert_eq!(pairs[&10], [Pair { tag: "GER".into(), raw: 3, friendly: 70, enemy: 1 }]);
+    }
 }
 
 #[test]
