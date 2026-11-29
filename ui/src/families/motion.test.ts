@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { Lane, type Bitmapped, type LaneHost, type Presented } from '../draw/lane.ts';
+import { Lane, type Bitmapped, type LaneHost, type LaneView, type Presented } from '../draw/lane.ts';
 import { contextWidgetKey, resolveKitTokens } from '../draw/kit.ts';
 import { engineHour } from '../dashboard/calendar.ts';
 import { datedPanel, datedRecord, message } from '../dashboard/follow/messages.fixture.ts';
@@ -22,7 +22,7 @@ import type { AirStatisticsReply, FactionPoolsReply, MilitaryAirAtReply, Operati
 import { colour, readableColour } from '../charts/palette.ts';
 import { countryKey } from '../dashboard/countryKey.ts';
 import type { BarsPlaybackForm, FamilyTheme } from './contract.ts';
-import { createLaneView } from './laneRuntime.ts';
+import { createLaneView, type LaneRuntimeOptions } from './laneRuntime.ts';
 import { type MotionClock } from './motion.ts';
 import { createBoundedReadView, createBoundedSlice } from './boundedView.ts';
 import { normalizeView } from './manifest.ts';
@@ -407,7 +407,7 @@ registerFamilyProjection({ ...testProjection, kind: TWO_SIDED_KIND, singleValueB
 
 type TestBitmap = Bitmapped & { close(): void };
 
-async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void>, budget = Infinity, table = false, chart = timeChartLane) {
+async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void>, budget = Infinity, table = false, chart: ChartLane = timeCharts) {
   const prior = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
   Object.defineProperty(globalThis, 'OffscreenCanvas', {
     value: class {
@@ -436,7 +436,10 @@ async function withLane(run: (value: ReturnType<typeof fixture>) => Promise<void
   }
 }
 
-function fixture(budget: number, table: boolean, chart = timeChartLane) {
+type ChartLane = (wake: (widget: number) => void, options: LaneRuntimeOptions) => LaneView;
+const timeCharts: ChartLane = (wake, options) => createLaneView(timeChartLane, wake, options);
+
+function fixture(budget: number, table: boolean, chart: ChartLane = timeCharts) {
   const later: (() => void)[] = [];
   const presented: Presented<TestBitmap>[] = [];
   const served: Parameters<NonNullable<LaneHost<TestBitmap>['served']>>[0][] = [];
@@ -480,7 +483,7 @@ function fixture(budget: number, table: boolean, chart = timeChartLane) {
   const view = table ? createLaneView(instrumentedTable, widget => lane.touch(widget), { fetchBitmap: () => artwork })
     : createLaneView(instrumentedBars, widget => lane.touch(widget), { fetchBitmap: () => artwork });
   const meters = createLaneView(meterLane, widget => lane.touch(widget));
-  const charts = createLaneView(chart, widget => lane.touch(widget), { fetchBitmap: () => artwork });
+  const charts = chart(widget => lane.touch(widget), { fetchBitmap: () => artwork });
   const workerView = {
     ...view,
     paint(...args: Parameters<typeof view.paint>) {
@@ -4594,17 +4597,21 @@ describe('bounded line playback', () => {
     assert.equal(playbackLineFrame(first, next, layout(first), .5), null);
   });
 
-  it('moves recorded resource rows with complete scale coverage and holds an incomplete older month', () => {
-    const project = (hour: number, incomplete = false) => resourceTimeProjection.project(createBoundedReadView({
+  it('moves recorded resource rows with complete scale coverage and holds only the row with an incomplete older month', () => {
+    const resource = (id: number, token: string, hour: number, older: number, open: number, incomplete: boolean) => ({
+      resource: { id, token, ordinal: id, name: token, icon: null },
+      net: open, missing: null,
+      months: [
+        { firstHour: 36, lastHour: 83, net: older, days: 2, recordedDays: incomplete ? 1 : 2, missing: null },
+        { firstHour: 84, lastHour: hour, net: open, days: 1, recordedDays: 1, missing: null },
+      ],
+    });
+    const project = (hour: number, incomplete: readonly string[] = []) => resourceTimeProjection.project(createBoundedReadView({
       hour,
-      panels: new Map([['months', { tag: 'GER', hour, nextChange: null, warnings: [], resources: [{
-        resource: { id: 1, token: 'steel', ordinal: 1, name: 'Steel', icon: null },
-        net: hour === 100 ? 30 : 80, missing: null,
-        months: [
-          { firstHour: 36, lastHour: 83, net: 60, days: 2, recordedDays: incomplete ? 1 : 2, missing: null },
-          { firstHour: 84, lastHour: hour, net: hour === 100 ? 30 : 80, days: 1, recordedDays: 1, missing: null },
-        ],
-      }] }]]),
+      panels: new Map([['months', { tag: 'GER', hour, nextChange: null, warnings: [], resources: [
+        resource(1, 'steel', hour, 60, hour === 100 ? 30 : 80, incomplete.includes('steel')),
+        resource(2, 'oil', hour, 40, hour === 100 ? 10 : 20, incomplete.includes('oil')),
+      ] }]]),
       identity: { resolve: (kind, key) => ({
         kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
         countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
@@ -4612,10 +4619,28 @@ describe('bounded line playback', () => {
     }), { extent: [60, 120], surface: TEST_THEME.surface });
     const first = project(100);
     const frame = playbackLineFrame(first, project(101), layout(first), .5);
-    assert.deepEqual(frame?.rows, [{ value: 80, scale: 80, lastHour: 101 }]);
+    assert.deepEqual(frame?.rows, [{ value: 80, scale: 80, lastHour: 101 }, { value: 20, scale: 40, lastHour: 101 }]);
     assert.equal(deriveTimeChartTooltip(first, frame.layout, 'row:0')?.payload?.note, '+30 a day');
-    const partial = project(100, true);
-    assert.equal(playbackLineFrame(partial, project(101, true), layout(partial), .5), null);
+    const partial = project(100, ['steel']);
+    const base = layout(partial);
+    const held = playbackLineFrame(partial, project(101, ['steel']), base, .5);
+    assert.deepEqual(held?.rows, [null, { value: 20, scale: 40, lastHour: 101 }]);
+    const heights = (shown: typeof base, playback?: typeof held) => {
+      const canvas = makeRecordingCanvas();
+      drawTimeChart(canvas.canvas.getContext('2d')!, partial, shown, TEST_THEME, null, 1, null, undefined, { playback: playback ?? undefined });
+      const bars = canvas.directOps().filter(op => op.op === 'fillRect');
+      return [1, 2].map(id => Number(bars.filter(op => op.fillStyle === colour(TEST_THEME.surface, id)).at(-1)!.args[3]));
+    };
+    const [steel, oil] = heights(base);
+    const [heldSteel, movingOil] = heights(held.layout, held);
+    assert.equal(heldSteel, steel, 'the incomplete row keeps its recorded scale and height');
+    assert.ok(movingOil > oil, 'the complete row moves toward its next reading');
+    assert.equal(deriveTimeChartTooltip(partial, held.layout, 'row:0')?.payload?.note, '+30 a day');
+    const bothPartial = project(100, ['steel', 'oil']);
+    assert.equal(playbackLineFrame(bothPartial, project(101, ['steel', 'oil']), layout(bothPartial), .5), null);
+    const later = project(101);
+    const moved = { ...later, rows: [{ ...later.rows![0]!, months: [{ ...later.rows![0]!.months[0]!, lastHour: 82 }, later.rows![0]!.months[1]!] }, later.rows![1]!] };
+    assert.equal(playbackLineFrame(first, moved, layout(first), .5), null, 'a changed closed bucket boundary cuts every row');
   });
 
   it('keeps unsorted recording gaps visible and in projection order as the window slides', () => {
@@ -5175,7 +5200,7 @@ describe('bounded line playback', () => {
       f.tick(100);
       await f.drain();
       assert.deepEqual(scans(), recorded, 'replacement renderer');
-    }, Infinity, false, chart);
+    }, Infinity, false, (wake, options) => createLaneView(chart, wake, options));
   });
 
   it('starts a displaced end-label leader at the moving recorded dot', () => {
@@ -5905,6 +5930,39 @@ describe('Breakdown playback', () => {
       assert.match(tooltip?.payload?.items?.[0]?.value ?? '', /^80\b/);
     });
   }
+
+  it('glides spending shapes across a proven multi-hour stretch and holds at a gap', async () => {
+    const entry = BREAKDOWN_FAMILY_VIEWS.find(view => view.kind === 'construction-spending')!;
+    const { projection } = await entry.loadSpec();
+    const view = normalizeView(entry.view);
+    registerFamilyProjection(projection, view);
+    const run = (successor: boolean, skipped = false) => withLane(async f => {
+      const payloads = new PayloadSender(message => f.lane.payloads(message));
+      const { wire } = payloads.acquire({
+        ...breakdownBinding('parts'), kind: entry.kind, view, sources: { main: 1 }, width: 480, height: 240,
+        options: { view: 'parts', namesInRing: true, digits: 0 } as FamilyBreakdownBinding['options'],
+      } satisfies FamilyBreakdownBinding);
+      f.lane.mount(1, [1], 'time-chart', {});
+      f.lane.bind(1, { generation: 2, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin: null }, wire);
+      f.lane.receive('panels', datedPanel(1, 100, breakdownPanel(100, 80)));
+      f.lane.receive('panels', datedPanel(1, 103));
+      if (successor) f.lane.receive('panels', datedPanel(1, skipped ? 105 : 104, breakdownPanel(skipped ? 105 : 104, 60)));
+      await f.request(100);
+      const labels = () => f.operations().filter(op => op.op === 'fillText').map(op => op.args[0]);
+      const changed: number[] = [];
+      for (const position of [101.5, 102.5, 103.5]) {
+        f.canvas.clearOps();
+        f.clock(position, 1, 1, true, 110);
+        f.tick(0);
+        changed.push(f.served.at(-1)?.changed ?? -1);
+        if (successor && !skipped) assert.ok(labels().includes('80') && !labels().includes('60'), 'amounts stay at the recorded reading');
+      }
+      assert.deepEqual(changed, successor && !skipped ? [1, 1, 1] : [0, 0, 0]);
+    }, Infinity, false, (wake, options) => createLaneView(breakdownLane, wake, options));
+    await run(true);
+    await run(false);
+    await run(true, true);
+  });
 
   it('interpolates visible segment bounds and keeps recorded labels, readouts and hit values on a seek', () => {
     const base = breakdownReading(100, 80);
