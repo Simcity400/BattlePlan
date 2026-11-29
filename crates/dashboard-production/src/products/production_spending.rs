@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Weak, atomic::AtomicBool},
 };
 #[cfg(any(test, feature = "export-types"))]
 use ts_rs::TS;
@@ -374,7 +374,7 @@ impl SpanRead {
 
     pub(super) fn point_metadata(&mut self, recording: &Recording, repairs: bool) -> io::Result<()> {
         let table = TableId::ProductionCountryTotals;
-        let needs_full = match recording.table_coverage(table.index(), self.span.run) {
+        let needs_full = !repairs && match recording.table_coverage(table.index(), self.span.run) {
             TableCoverage::Valid => false,
             TableCoverage::WithheldAll(_) => true,
             TableCoverage::WithheldBefore { ordinal, .. } => recording.run(self.span.run)?.ordinal(self.span.last).is_none_or(|last| last < ordinal),
@@ -606,16 +606,41 @@ pub(crate) struct Content {
     pub(crate) units: Option<Arc<content_reader_key_names::equipment::Database>>,
 }
 
+pub(super) struct CatalogueMark(Option<Weak<Catalogue>>);
+
+impl CatalogueMark {
+    pub(super) fn of(catalogue: Option<&Arc<Catalogue>>) -> Self {
+        Self(catalogue.map(Arc::downgrade))
+    }
+}
+
+impl PartialEq for CatalogueMark {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Weak::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
 pub(crate) struct DesignPreparation {
     pub(crate) designs: HashMap<u64, Design>,
     pub(crate) notes: BTreeSet<String>,
     independent: bool,
+    refusals: catalogue::OwnRefusals,
 }
 
 pub(crate) fn prepared_designs(
     source: &Source, query: &Query<'_>, span: &Span, variants: BTreeMap<u64, u32>, content: &Content, context: &LoadContext,
 ) -> io::Result<Arc<DesignPreparation>> {
-    dashboard_base::products::breakdown::held(source, context, (*span, variants.clone()), || read_designs(query, span, &variants, content, Some((source, context))))
+    let mark = CatalogueMark::of(content.catalogue.as_ref());
+    let prepared = dashboard_base::products::breakdown::held(source, context, (*span, variants.clone(), mark), || {
+        let (designs, refusals) = catalogue::capture(|| read_designs(query, span, &variants, content, Some((source, context))));
+        Ok(DesignPreparation { refusals, ..designs? })
+    })?;
+    catalogue::credit(&prepared.refusals);
+    Ok(prepared)
 }
 
 pub(super) fn prepare_point_designs(
@@ -638,14 +663,22 @@ pub(super) fn prepare_point_designs(
         let mut designs = core.designs.clone();
         designs.extend(extra.designs.iter().map(|(&variant, design)| (variant, design.clone())));
         let notes = core.notes.union(&extra.notes).cloned().collect();
-        return Ok(Arc::new(DesignPreparation { designs, notes, independent: true }));
+        return Ok(Arc::new(DesignPreparation { designs, notes, independent: true, refusals: Default::default() }));
     }
     prepare(variants)
 }
 
 impl Content {
     pub(crate) fn read(source: &Source, context: &LoadContext, warnings: &mut Vec<String>) -> Self {
-        let catalogue = match context.content().and_then(|options| catalogue::catalogue(source, options)) {
+        Self::from_catalogue(Self::resolve_catalogue(source, context), warnings)
+    }
+
+    pub(super) fn resolve_catalogue(source: &Source, context: &LoadContext) -> io::Result<Arc<Catalogue>> {
+        context.content().and_then(|options| catalogue::catalogue(source, options))
+    }
+
+    pub(super) fn from_catalogue(catalogue: io::Result<Arc<Catalogue>>, warnings: &mut Vec<String>) -> Self {
+        let catalogue = match catalogue {
             Ok(catalogue) => {
                 warnings.extend(catalogue.refusal_lines());
                 Some(catalogue)
@@ -696,7 +729,7 @@ fn read_designs(
 ) -> io::Result<DesignPreparation> {
     let mut notes = BTreeSet::new();
     if variants.is_empty() {
-        return Ok(DesignPreparation { designs: HashMap::new(), notes, independent: true });
+        return Ok(DesignPreparation { designs: HashMap::new(), notes, independent: true, refusals: Default::default() });
     }
     let recording = query.replay.recording();
     let keys: Vec<u128> = variants.keys().map(|&variant| u128::from(variant)).collect();
@@ -987,7 +1020,7 @@ fn read_designs(
         let typed_since = definition.filter(|definition| definition.archetype_token > 0).and_then(|_| dated.get(&variant)).and_then(|dates| dates.typed);
         out.insert(variant, Design { type_key, name, domain, names, typed_since });
     }
-    Ok(DesignPreparation { designs: out, notes, independent })
+    Ok(DesignPreparation { designs: out, notes, independent, refusals: Default::default() })
 }
 
 const DEFINITION_COLUMNS: [usize; 8] = [0, 1, 2, 3, 7, 8, 9, 10];

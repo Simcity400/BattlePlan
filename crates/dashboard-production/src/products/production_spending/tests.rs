@@ -15,7 +15,7 @@ pub(crate) fn assert_missing_dockyard_prefix(recording: &Recording, span: Span, 
     let reads = std::cell::RefCell::new(Vec::new());
     let reply = load_point(recording, &params, |scoped| {
         reads.borrow_mut().push(scoped);
-        let read = prefix_index_span(recording, span, scoped)?;
+        let read = prefix_index_span(recording, span, scoped, false)?;
         Ok(Arc::new(SpendingIndex {
             from: span.first, to: span.last, country_label: "GER".into(), unknown: Vec::new(), unresolved: Vec::new(),
             spans: vec![IndexedSpan::new(read, HashMap::new(), Vec::new())], rocket_source: None, warnings: Vec::new(),
@@ -28,23 +28,29 @@ pub(crate) fn assert_missing_dockyard_prefix(recording: &Recording, span: Span, 
     assert_eq!(new.state, BreakdownState::NotRecorded);
     assert_eq!(new.amount, None);
 
-    let params = ProductionSpendingParams { hour: span.last, scope: ProductionSpendingScope::AirPurposes, ..params };
     let cutoff = span.last - 2;
     let split = [Span { last: cutoff, ..span }, Span { first: cutoff + 1, breaks: true, ..span }];
-    let error = load_point(recording, &params, |scoped| {
-        let spans = split.iter().map(|&span| prefix_index_span(recording, span, scoped).map(|read| IndexedSpan::new(read, HashMap::new(), Vec::new()))).collect::<std::io::Result<_>>()?;
+    let index = |spans: &[Span], scoped, repairs| {
+        let spans = spans.iter().map(|&span| prefix_index_span(recording, span, scoped, repairs).map(|read| IndexedSpan::new(read, HashMap::new(), Vec::new()))).collect::<std::io::Result<_>>()?;
         Ok(Arc::new(SpendingIndex {
             from: span.first, to: span.last, country_label: "GER".into(), unknown: Vec::new(), unresolved: Vec::new(),
             spans, rocket_source: None, warnings: Vec::new(),
         }))
-    }).unwrap_err();
+    };
+    let air = ProductionSpendingParams { hour: span.last, scope: ProductionSpendingScope::AirPurposes, ..params.clone() };
+    let error = load_point(recording, &air, |scoped| index(&split, scoped, false)).unwrap_err();
     assert!(error.to_string().contains("Derived totals start at the fourth hour"));
+
+    let dockyard = ProductionSpendingParams { hour: span.last, ..params };
+    let reply = load_point(recording, &dockyard, |scoped| index(&split, scoped, true)).unwrap();
+    let expected = index(&split[1..], false, true).unwrap().at(dockyard.hour, dockyard.scope, dockyard.include_refits);
+    assert_eq!(serde_json::to_vec(&reply).unwrap(), serde_json::to_vec(&expected).unwrap());
 }
 
-fn prefix_index_span(recording: &Recording, span: Span, scoped: bool) -> std::io::Result<SpanRead> {
-    let mut read = SpanRead::read(recording, span, false, RocketRead::Skip, scoped)?;
+fn prefix_index_span(recording: &Recording, span: Span, scoped: bool, repairs: bool) -> std::io::Result<SpanRead> {
+    let mut read = SpanRead::read(recording, span, repairs && !scoped, RocketRead::Designs, scoped)?;
     if scoped {
-        read.point_metadata(recording, false)?;
+        read.point_metadata(recording, repairs)?;
     }
     Ok(read)
 }

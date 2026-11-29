@@ -1,10 +1,11 @@
 use super::{
-    Content, Design, Domain, ProductionPurpose, ProductionSpendingParams, ProductionSpendingReply, ProductionSpendingScope, ProductionSpendingUnknown, REPAIR_DENOMINATOR,
+    CatalogueMark, Content, Design, Domain, ProductionPurpose, ProductionSpendingParams, ProductionSpendingReply, ProductionSpendingScope, ProductionSpendingUnknown, REPAIR_DENOMINATOR,
     RepairRead, RocketRead, ScopedSpending, SpanRead, UNRESOLVED_MARK, cached_rocket_name, prepare_point_designs, prepared_designs, spans,
     runs::{Amount as RunAmount, Piece},
 };
 use dashboard_base::{
     Source,
+    catalogue::{self, Catalogue},
     products::{
         Country, LoadContext,
         breakdown::{self, Amount, Breakdown, BreakdownPart, BreakdownState, Exact, Leaf, Node, Unrecorded},
@@ -1057,12 +1058,13 @@ fn unresolved_spans(query: &Query<'_>, country: &Country) -> Vec<(i32, i32)> {
     merge_spans(spans)
 }
 
-fn build_index(source: &Source, query: &Query<'_>, country: &Country, scope: ProductionSpendingScope, archetypes_only: bool, context: &LoadContext, cancelled: &AtomicBool) -> io::Result<SpendingIndex> {
+fn build_index(source: &Source, query: &Query<'_>, params: &ProductionSpendingParams, archetypes_only: bool, context: &LoadContext, catalogue: io::Result<Arc<Catalogue>>, cancelled: &AtomicBool) -> io::Result<SpendingIndex> {
     let mut warnings = Vec::new();
-    let content = Content::read(source, context, &mut warnings);
+    let content = Content::from_catalogue(catalogue, &mut warnings);
     let mut indexed = Vec::new();
     let mut any_rocket = false;
-    let repairs = scope == ProductionSpendingScope::DockyardPurposes;
+    let country = &params.country;
+    let repairs = params.scope == ProductionSpendingScope::DockyardPurposes;
     let rockets = if repairs { RocketRead::Designs } else { RocketRead::Spending };
     let recording = query.replay.recording();
     for span in spans(query, country) {
@@ -1108,8 +1110,13 @@ pub(crate) fn load(source: &Source, params: &ProductionSpendingParams, context: 
     let repairs = params.scope == ProductionSpendingScope::DockyardPurposes;
     let held = |archetypes_only| {
         dashboard_text::metadata::check_cancel(cancelled)?;
-        let key = (params.branch_id.clone(), params.country.clone(), repairs, archetypes_only, query.timeline.first, query.timeline.last);
-        breakdown::held(source, context, key, || build_index(source, &query, &params.country, params.scope, archetypes_only, context, cancelled))
+        let (catalogue, refusals) = catalogue::capture_isolated(|| Content::resolve_catalogue(source, context));
+        let mark = CatalogueMark::of(catalogue.as_ref().ok());
+        let key = (params.branch_id.clone(), params.country.clone(), repairs, archetypes_only, query.timeline.first, query.timeline.last, mark);
+        breakdown::held(source, context, key, || {
+            catalogue::credit(&refusals);
+            build_index(source, &query, params, archetypes_only, context, catalogue, cancelled)
+        })
     };
     let reply = match params.from_hour {
         Some(from) => held(false)?.between(from, params.hour, params.scope, params.include_refits),
