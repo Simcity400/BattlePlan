@@ -384,6 +384,37 @@ describe('paused line strokes', () => {
     }
   });
 
+  it('preserves a coarse tile opening break before and after the bucket closes', () => {
+    const line = makeTiledLine('GER', [makeBucket(96, 99, 7), { ...makeBucket(100, 103, 7), firstBreak: true }]);
+    const coarse = { ...line, summary: { ...line.summary, tiles: { binHours: 4, valueAt: () => null } } };
+    const seriesAt = panelSeriesOf(coarse, () => ({ firstHour: 96, lastHour: 104, valueRaw: '7', startsSegment: false }), true);
+    const tiles = new SceneTiles();
+    for (const step of [false, true]) {
+      const hours = [99, 101, 103, 104];
+      const actual = hours.map(hour => paint({ ...seriesAt(tiles, hour), step }, hour, [95, 110]));
+      assert.deepEqual(actual, hours.map(hour => ({
+        strokes: hour === 99 ? [[[96, 7], [99, 7]]] : [[[96, 7], [99, 7]], [[100, 7], [hour, 7]]],
+        dots: [],
+      })));
+    }
+  });
+
+  it('keeps a reported missing hour open even when a followed hold spans it', () => {
+    const line = makeTiledLine('GER', [makeBucket(96, 99, 7), { ...makeBucket(100, 103, 7), hasBreak: true }]);
+    const coarse = { ...line, missing: [{ firstHour: 100, lastHour: 100, reason: 'Unread' }],
+      summary: { ...line.summary, tiles: { binHours: 4, valueAt: () => null } } };
+    const seriesAt = panelSeriesOf(coarse, () => ({ firstHour: 96, lastHour: 104, valueRaw: '7', startsSegment: false }), true);
+    const tiles = new SceneTiles();
+    for (const step of [false, true]) {
+      assert.deepEqual(paint({ ...seriesAt(tiles, 100), step }, 100, [95, 110]), {
+        strokes: [[[96, 7], [99, 7]]], dots: [],
+      });
+      assert.deepEqual(paint({ ...seriesAt(tiles, 104), step }, 104, [95, 110]), {
+        strokes: [[[96, 7], [99, 7]], [[101, 7], [104, 7]]], dots: [],
+      });
+    }
+  });
+
   it('paints each distinct same-hour sample once and keeps the closing value', () => {
     const line = makeTiledLine('GER', [
       { ...makeBucket(96, 101, 4, 4, 9, 4, 96), hasBreak: true }, makeBucket(102, 102, 20),
@@ -443,7 +474,17 @@ describe('line evidence', () => {
     { name: 'panel run inside a broken bucket', input: { buckets: createBoundedSlice([broken], 1), panelRuns: [{ firstHour: 2, lastHour: 5, value: 9 }] },
       head: [5, 9], expected: [item(0, 0, 4), isolated, item(2, 5, 9)] },
     { name: 'panel segment start', input: { buckets: createBoundedSlice([broken], 1), segmentStart: { hour: 3, lastHour: 5, value: 10 } },
-      expected: [item(0, 0, 4), isolated, item(2, 2, 9), item(3, 5, 10)] },
+      expected: [item(0, 0, 4), isolated, item(2, 2, 9), { ...item(3, 5, 10), breakBefore: true }] },
+    { name: 'opening break on a deduplicated coarse sample at the panel start', input: {
+      buckets: createBoundedSlice([{ ...makeBucket(0, 2, 4, 4, 9, 4, 0), firstBreak: true, hasBreak: true }], 1),
+      panelRuns: [{ firstHour: 0, lastHour: 2, value: 4 }],
+    }, expected: [{ ...item(0, 2, 4), breakBefore: true }] },
+    { name: 'opening break cuts only the incoming edge of an unbroken coarse bucket', input: {
+      buckets: createBoundedSlice([{ ...makeBucket(0, 2, 4, 4, 9, 4, 0), firstBreak: true }], 1),
+    }, expected: [
+      { ...item(0, 0, 4), breakBefore: true }, item(0, 0, 9, true),
+      { ...item(0, 0, 4, true), joinThrough: 2, stepThrough: 2 },
+    ] },
     { name: 'head beyond a gap', input: { buckets: createBoundedSlice([broken], 1) }, head: [5, 10],
       expected: [item(0, 0, 4), isolated, item(2, 2, 9), item(5, 5, 10)] },
     { name: 'reported interior gap', input: { missing: createBoundedSlice([{ firstHour: 1, lastHour: 1, reason: 'Unread' }], 1) },

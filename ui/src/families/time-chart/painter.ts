@@ -149,11 +149,7 @@ function headOf(series: TimeChartSeriesModel, until: number): readonly [number, 
 }
 
 function boundedLine(series: TimeChartSeriesModel, bounded: BoundedSeries, until: number) {
-  const head = headOf(series, until);
-  const { paths, last } = boundedLineGeometry(bounded, series.valueScale ?? 1, head, series.step === true);
-  const endHour = series.step ? last?.stepThrough ?? last?.lastHour : last?.lastHour;
-  const end = head ?? (last && endHour !== undefined ? [endHour, last.value] as const : null);
-  return { paths, end };
+  return boundedLineGeometry(bounded, series.valueScale ?? 1, headOf(series, until), series.step === true);
 }
 
 export function buildLineSubpaths(series: TimeChartSeriesModel, layout: TimeChartLayout, until: number): LinePoints {
