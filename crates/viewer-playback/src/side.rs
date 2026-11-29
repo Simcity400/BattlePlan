@@ -120,7 +120,7 @@ pub struct SideThread {
     entry: Arc<Entry>,
     sight: Option<Arc<crate::document::Content>>,
     views: views::Views,
-    buildings: Option<viewer_layers_infrastructure::buildings::Placement>,
+    buildings: Option<BuildingPlayback>,
     products: Products,
     installs: Vec<Box<dyn Installs>>,
     install_failure: Option<String>,
@@ -131,6 +131,11 @@ pub struct SideThread {
     refused: Option<String>,
 }
 
+struct BuildingPlayback {
+    placement: viewer_layers_infrastructure::buildings::Placement,
+    first_picture: Arc<std::sync::atomic::AtomicBool>,
+}
+
 impl SideThread {
     pub fn new(mut side: MapSide, wake: Arc<dyn Fn() + Send + Sync>) -> io::Result<Self> {
         let (entry, sight, views) = (Arc::clone(side.entry()), side.sight().cloned(), side.views().handle());
@@ -139,7 +144,8 @@ impl SideThread {
         let retirements = side.layer_retirements();
         let installs = side.take_installs();
         let buildings = side.orders_policy().may_lag().then(|| {
-            side.layer_parts().registered::<viewer_layers_infrastructure::buildings::BuildingsFed>().map(|layer| layer.placement())
+            side.layer_parts().registered::<viewer_layers_infrastructure::buildings::BuildingsFed>()
+                .map(|layer| BuildingPlayback { placement: layer.placement(), first_picture: layer.first_picture_gate() })
         }).flatten();
         let products = Products { branch: side.branch(), ..Products::default() };
         let tables = sight.as_ref().and_then(|content| content.tables);
@@ -353,6 +359,23 @@ impl SideThread {
         self.buildings.is_some()
     }
 
+    pub fn require_first_picture(&self) {
+        if let Some(buildings) = &self.buildings {
+            buildings.first_picture.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub fn first_picture_shown(&mut self) {
+        self.products.first_picture_buildings_ready = None;
+        if let Some(buildings) = &self.buildings {
+            buildings.first_picture.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub fn first_picture_buildings_ready(&self) -> bool {
+        !self.shared.orders_policy.may_lag() || self.products.first_picture_buildings_ready == Some(true)
+    }
+
     pub fn buildings_view_matches(&self, asked: &View) -> bool {
         !self.has_lagging_buildings()
             || self.products.on_screen.is_some_and(|on| on.epoch == self.entry.playhead().epoch())
@@ -360,7 +383,7 @@ impl SideThread {
     }
 
     pub fn same_buildings_request(&self, held: &View, asked: &View) -> bool {
-        self.buildings.is_none_or(|placement| placement.same_request(held, asked))
+        self.buildings.as_ref().is_none_or(|buildings| buildings.placement.same_request(held, asked))
     }
 
     pub fn drawn_epoch(&self) -> Option<u64> {
@@ -781,6 +804,7 @@ pub struct Products {
     pub plan: Option<Landed<(Hour, Arc<viewer_gpu::ribbon_content::OrderField>)>>,
     orders_schema: Option<(Arc<views::Reader>, u64)>,
     buildings_hour: Option<Hour>,
+    first_picture_buildings_ready: Option<bool>,
     pub routes: Option<Landed<(u64, Arc<viewer_unit_models::trade_routes::TradeRoutes>)>>,
     pub labels: Option<viewer_layers_political::labels::Stamped>,
     pub left: viewer_layers_political::left_to_layers::LeftToLayers,
@@ -834,6 +858,7 @@ impl Default for Products {
             plan: None,
             orders_schema: None,
             buildings_hour: None,
+            first_picture_buildings_ready: Some(false),
             routes: None,
             labels: None,
             left: Default::default(),
@@ -945,6 +970,9 @@ impl Products {
             self.orders_schema = orders.and_then(viewer_layers_forces::orders::Orders::schema);
             self.buildings_hour = side.layer_parts().registered::<viewer_layers_infrastructure::buildings::BuildingsFed>()
                 .and_then(|buildings| buildings.installed_hour());
+            if let Some(ready) = &mut self.first_picture_buildings_ready {
+                *ready = side.applied().is_some_and(|hour| side.layer_parts().settled_at("buildings", hour));
+            }
         }
         self.on_screen = side.on_screen();
         self.untimed = side.untimed_hours();

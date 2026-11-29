@@ -290,6 +290,10 @@ pub trait Layer: Send {
         false
     }
 
+    fn lags_in_playing_picture(&self) -> bool {
+        self.lags_while_playing()
+    }
+
     fn wants_ahead(&self) -> bool {
         false
     }

@@ -8,7 +8,7 @@ use replay_data::{Hour, rows::TableId};
 use std::{
     collections::VecDeque,
     io,
-    sync::{Arc, atomic::Ordering, mpsc},
+    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc},
     thread,
 };
 use viewer_foundation::perspective::{Choice, Vision};
@@ -260,6 +260,7 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
 pub struct BuildingsFed {
     spec: Buildings,
     policy: OrdersPolicy,
+    waiting_for_first_picture: Arc<AtomicBool>,
     entry: Option<Arc<Entry>>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     seek: Option<u64>,
@@ -306,6 +307,7 @@ impl BuildingsFed {
         Self {
             spec: buildings,
             policy,
+            waiting_for_first_picture: Arc::default(),
             entry: None,
             wake: None,
             seek: None,
@@ -346,6 +348,10 @@ impl BuildingsFed {
 
     pub fn placement(&self) -> Placement {
         self.spec.placement()
+    }
+
+    pub fn first_picture_gate(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.waiting_for_first_picture)
     }
 
     pub fn installed_hour(&self) -> Option<Hour> {
@@ -632,7 +638,7 @@ impl Layer for BuildingsFed {
         self.error = None;
         let scene = self.scene;
         self.send(Job::Reset { epoch: self.epoch, revision: self.revision, hour: self.products.through(), model, mirrors: copies, declared, seeing, given, scene });
-        self.exchange(!self.policy.may_lag())
+        self.exchange(!self.lags_in_playing_picture())
     }
 
     fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
@@ -656,7 +662,7 @@ impl Layer for BuildingsFed {
     }
 
     fn settle_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
-        let whole = settling.waits() && !self.policy.may_lag();
+        let whole = settling.waits() && !self.lags_in_playing_picture();
         self.exchange(false)?;
         let applied = self.products.applied_hour();
         let mut steps = Vec::new();
@@ -704,7 +710,7 @@ impl Layer for BuildingsFed {
             Err(error) if self.refused.is_none() => return Err(error),
             Err(_) => {}
         }
-        self.exchange(gpu.whole && !may_lag)?;
+        self.exchange(gpu.whole && !self.lags_in_playing_picture())?;
         if may_lag {
             if !self.ready_for_request() {
                 self.withdraw(gpu);
@@ -787,6 +793,10 @@ impl Layer for BuildingsFed {
 
     fn lags_while_playing(&self) -> bool {
         self.policy.may_lag()
+    }
+
+    fn lags_in_playing_picture(&self) -> bool {
+        self.lags_while_playing() && !self.waiting_for_first_picture.load(Ordering::Acquire)
     }
 
     fn scope(&mut self, sight: &Sight<'_>) -> Option<Scope> {

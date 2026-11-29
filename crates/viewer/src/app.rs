@@ -153,6 +153,7 @@ struct Presented {
 struct DrawnMapRequest {
     branch: replay_data::BranchId,
     epoch: u64,
+    country: Option<u32>,
     view: viewer_layer_core::layers::View,
 }
 
@@ -768,7 +769,6 @@ pub struct Viewer {
     playing: bool,
     speed: f64,
     clock_anchor: Option<(Playhead, bool, f64)>,
-    reloading_at: Option<Playhead>,
     page_clock: crate::page_clock::PageClock,
     day_night: viewer_gpu::frame::DayNightPlayback,
     last_step: Instant,
@@ -1404,7 +1404,6 @@ impl Viewer {
             playing: false,
             speed: 24.0,
             clock_anchor: None,
-            reloading_at: None,
             page_clock: Default::default(),
             day_night: Default::default(),
             last_step: Instant::now(),
@@ -1570,7 +1569,6 @@ impl Viewer {
 
     pub(crate) fn install_map(&mut self, document: Document, scene: Scene, revision: String) {
         self.clock_anchor = None;
-        self.reloading_at = None;
         self.playhead = None;
         self.day_night = Default::default();
         self.ambient_clock = Default::default();
@@ -1935,8 +1933,13 @@ impl Viewer {
             }
         }
         if let Some(side) = self.playhead_map.take() {
-            if side.has_lagging_buildings() && let Some(scene) = &mut self.scene {
-                scene.withhold_map_buildings(None);
+            if !self.dashboard_map {
+                self.shown_whole = false;
+                self.rendered = None;
+                self.forget_overlay();
+                if side.has_lagging_buildings() && let Some(scene) = &mut self.scene {
+                    scene.withhold_map_buildings(None);
+                }
             }
             self.drop_later(side);
         }
@@ -1992,7 +1995,6 @@ impl Viewer {
         self.installed_open_id = None;
         self.map_preferences_seen = None;
         self.playhead = None;
-        self.reloading_at = None;
         self.seek_owed = false;
         self.embedded_seek_picture = None;
         self.held_view = None;
@@ -2106,7 +2108,7 @@ impl Viewer {
         if let Some(side) = &self.playhead_map {
             side.entry().follow_rate();
         }
-        if self.clock_moving()
+        if self.playing
             && let Some(head) = &mut self.playhead
         {
             self.playing = tick_clock(head, self.speed, seconds, last);
@@ -2117,12 +2119,7 @@ impl Viewer {
         self.playing = held.playing && tick_clock(&mut head, self.speed, now.duration_since(held.at).as_secs_f64(), last);
         self.playhead = Some(head);
         self.clock_anchor = held.anchor;
-        self.reloading_at = (!self.dashboard_map && self.playing).then_some(head);
         self.last_step = now;
-    }
-
-    fn clock_moving(&self) -> bool {
-        self.playing && self.reloading_at.is_none()
     }
 
     fn host_seeks(&self, target: Target, origin: Option<&str>) -> bool {
@@ -2151,17 +2148,8 @@ impl Viewer {
         let anchor = (target, playing, speed);
         self.seek_owed |= sought;
         if sought {
-            self.reloading_at = None;
             self.frame_head.forget();
         }
-        if let Some(head) = self.reloading_at.filter(|head| head.branch == target.branch) {
-            self.clock_anchor = Some(anchor);
-            self.speed = speed;
-            self.playing = playing;
-            self.give_anchor(head.hour, playing, speed);
-            return;
-        }
-        self.reloading_at = None;
         if !sought && !self.seek_owed && self.playhead.is_some() && self.clock_anchor == Some(anchor) {
             return;
         }
@@ -2190,7 +2178,7 @@ impl Viewer {
             self.scene_target.request = None;
             self.presented.seek = side.on_screen().map(|on| on.resets);
         }
-        side.anchor(hour, playing && self.reloading_at.is_none(), speed, sought);
+        side.anchor(hour, playing, speed, sought);
     }
 
     fn resume_after_seek(&mut self, target: Playhead, speed: f64, composed: crate::page_clock::ClockSample<'_>, now: Instant, last: i32) {
@@ -2207,6 +2195,9 @@ impl Viewer {
     }
 
     fn side_opened(&mut self, side: viewer_playback::side::SideThread) {
+        if !self.dashboard_map && !self.shown_whole {
+            side.require_first_picture();
+        }
         self.playhead_map = Some(side);
         if let Some(clock) = self.playhead {
             self.give_anchor(clock.hour, self.playing, self.speed);
@@ -2681,7 +2672,7 @@ impl Viewer {
             clock,
             published,
             speed: self.speed,
-            moving: self.clock_moving() && self.speed > 0.0 && !saved,
+            moving: self.playing && self.speed > 0.0 && !saved,
         });
         if viewer_runtime::view_record::on() {
             use viewer_runtime::view_record::{add, set};
@@ -2711,6 +2702,7 @@ impl Viewer {
         let side = self.live_map()?;
         (self.playhead.is_some_and(|head| head.branch == request.branch)
             && request.epoch == side.entry().playhead().epoch()
+            && request.country == side.products().ours
             && side.same_buildings_request(&request.view, &self.layer_view()))
             .then_some(texture)
     }
@@ -2725,10 +2717,11 @@ impl Viewer {
             return;
         };
         let view = side.view();
+        let country = self.overlay_tables.as_ref().map(|tables| tables.ours()).or(side.products().ours);
         if self.scene_target.request.as_ref().is_none_or(|held| {
-            held.branch != branch || held.epoch != epoch || !side.same_buildings_request(&held.view, view)
+            held.branch != branch || held.epoch != epoch || held.country != country || !side.same_buildings_request(&held.view, view)
         }) {
-            self.scene_target.request = Some(DrawnMapRequest { branch, epoch, view: view.clone() });
+            self.scene_target.request = Some(DrawnMapRequest { branch, epoch, country, view: view.clone() });
         }
     }
 
@@ -2742,7 +2735,7 @@ impl Viewer {
     }
 
     fn buildings_owed(&self) -> bool {
-        (!self.clock_moving() || self.saves_a_frame()) && self.playhead.is_some_and(|head| {
+        (!self.playing || self.saves_a_frame()) && self.playhead.is_some_and(|head| {
             self.live_map().is_some_and(|side| side.has_lagging_buildings()
                 && !(side.buildings_view_matches(&self.layer_view()) && side.on_screen().is_some_and(|on| {
                     !on.composing && on.drawn == Some(head.hour) && on.lagging_layers_at == Some(head.hour)
@@ -2761,17 +2754,25 @@ impl Viewer {
             return;
         }
         self.shown_whole = true;
+        if let Some(side) = &mut self.playhead_map {
+            side.first_picture_shown();
+        }
         if self.uses_map_seed() && let Some(frame) = playback.release_bootstrap_frame() {
             self.retire(frame);
-        }
-        if let Some(head) = self.reloading_at.take() {
-            self.last_step = Instant::now();
-            self.give_anchor(head.hour, self.playing, self.speed);
         }
     }
 
     fn first_picture_ready(&self) -> bool {
-        self.reloading_at.or(self.playhead).is_some_and(|head| self.picture_whole(head, self.clock_moving()))
+        self.playhead.is_some_and(|head| self.picture_whole(head, self.playing))
+            && (self.shown_whole || self.dashboard_map || self.live_map().is_some_and(|side| side.first_picture_buildings_ready()))
+    }
+
+    fn finish_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback, art_busy: bool, overlay_fresh: bool) -> bool {
+        let loaded = self.load_complete(art_busy, overlay_fresh);
+        if self.dashboard_map || loaded {
+            self.complete_first_picture(playback);
+        }
+        loaded && (self.dashboard_map || self.shown_whole)
     }
 
     fn presentation_ready(&self, target: Playhead, playing: bool) -> bool {
@@ -3151,7 +3152,6 @@ impl Viewer {
         open_id: Option<u64>,
     ) {
         let _stage = viewer_runtime::load_record::stage("open.ui");
-        self.reloading_at = None;
         self.export_closed("its map was replaced before its picture was saved");
         if self.embedded.is_some() {
             match path.canonicalize() {
@@ -3404,7 +3404,6 @@ impl Viewer {
         self.scene_error = None;
         self.close_playhead();
         self.playhead = None;
-        self.reloading_at = None;
         self.seek_owed = false;
         self.last_view = None;
         self.profile_frame = 0;
@@ -4557,12 +4556,11 @@ impl Viewer {
 
     fn hold_seek_head(&self, at: crate::playhead_host::Head) -> crate::playhead_host::Head {
         use crate::playhead_host::Head;
-        if at == Head::Clock
-            && let Some(head) = self.reloading_at.or_else(|| self.embedded_seek_picture.as_ref().map(|seek| seek.target))
-        {
-            return Head::Still(head.hour);
+        if at == Head::Clock && let Some(seek) = &self.embedded_seek_picture {
+            Head::Still(seek.target.hour)
+        } else {
+            at
         }
-        at
     }
 
     fn draw_map(
@@ -4620,7 +4618,7 @@ impl Viewer {
             && let Some(clock) = self.playhead
         {
             self.playhead_opened = true;
-            let at = crate::playhead_host::At { branch: clock.branch, hour: clock.hour, playing: self.clock_moving(), speed: self.speed };
+            let at = crate::playhead_host::At { branch: clock.branch, hour: clock.hour, playing: self.playing, speed: self.speed };
             let ctx = ui.ctx().clone();
             let opened = crate::playhead_host::open_document(document, Some(at), self.private_playhead, self.orders_policy(), move || ctx.request_repaint());
             match opened {
@@ -4668,7 +4666,7 @@ impl Viewer {
             let stepped = matches!(at, crate::playhead_host::Head::Stepped(_)).then(|| self.side_ask(document));
             let wanted = builds_warnings(self.diagnostics, self.capture.as_ref());
             let saved = self.saves_a_frame();
-            let through = shown_head.map(|head| head.hour).filter(|_| !saved && self.clock_moving());
+            let through = shown_head.map(|head| head.hour).filter(|_| !saved && self.playing);
             let mut installed = None;
             let mut withdrawn = false;
             let mut unsettled = None;
@@ -4730,7 +4728,7 @@ impl Viewer {
                 ui.ctx().request_repaint();
                 return Ok(());
             }
-            if self.clock_moving()
+            if self.playing
                 && !saved
                 && let Some(covered) = live_of(&self.playhead_map).and_then(|side| side.products().overlay_hour)
             {
@@ -6856,7 +6854,14 @@ impl Viewer {
             return Ok(());
         }
         let mut graphics = self.graphics;
-        let suspend_buildings = self.live_map().is_some_and(|side| side.has_lagging_buildings() && !side.buildings_drawable(&self.layer_view(), shown_hour));
+        let suspend_buildings = self.live_map().is_some_and(|side| {
+            let through = if self.shown_whole || !self.playing || self.saves_a_frame() {
+                shown_hour
+            } else {
+                side.products().applied.unwrap_or(shown_hour)
+            };
+            side.has_lagging_buildings() && !side.buildings_drawable(&self.layer_view(), through)
+        });
         if suspend_buildings {
             (graphics.buildings, graphics.city_sprawl) = (false, false);
         }
@@ -7251,13 +7256,14 @@ impl Viewer {
             .scene_target
             .texture
             .ok_or("Map target was not registered")?;
-        self.remember_map_request();
-        ui.painter().image(
-            texture,
-            rect,
-            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-            egui::Color32::WHITE,
-        );
+        let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+        let first_picture_slot = if self.shown_whole || self.dashboard_map {
+            self.remember_map_request();
+            ui.painter().image(texture, rect, uv, egui::Color32::WHITE);
+            None
+        } else {
+            Some(ui.painter().add(egui::Shape::Noop))
+        };
         if let Some((drag, stroke)) = box_stroke {
             ui.painter().with_clip_rect(rect).rect_stroke(drag, 0.0, stroke, egui::StrokeKind::Middle);
         }
@@ -7392,18 +7398,12 @@ impl Viewer {
         if !self.dashboard_map {
             self.ask_live(document);
         }
-        self.complete_first_picture(&mut document.playback);
-        if !self.shown_whole {
-            let cover = rect.intersect(ui.clip_rect());
-            ui.painter().rect_filled(cover, 0.0, ui.visuals().panel_fill);
-            ui.put(egui::Rect::from_center_size(cover.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
-        }
-        self.drew_frame = true;
         let overlay_fresh = match &now {
             Some(now) => self.prepared_overlay.as_ref().is_some_and(|prepared| !prepared.is_stale(now)),
             None => true,
         };
-        if self.load_complete(document.icons.lazy.busy(), overlay_fresh) {
+        let art_busy = document.icons.lazy.busy();
+        if self.finish_first_picture(&mut document.playback, art_busy, overlay_fresh) {
             if document.content.finish_loading()
                 && let Some(source) = &self.source
                 && std::env::var_os("BATTLEPLAN_SOURCE_ADMISSION_FILE").or_else(|| std::env::var_os("HOI4_SOURCE_ADMISSION_FILE")).is_some()
@@ -7412,6 +7412,21 @@ impl Viewer {
                 crate::perf_log::source_admission_probe(source, &options);
             }
         }
+        if !self.shown_whole {
+            let cover = rect.intersect(ui.clip_rect());
+            ui.painter().rect_filled(cover, 0.0, ui.visuals().panel_fill);
+            ui.put(egui::Rect::from_center_size(cover.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
+            if !self.dashboard_map {
+                self.scene_target.request = None;
+                self.rendered = None;
+                return Ok(());
+            }
+        }
+        if let Some(slot) = first_picture_slot {
+            ui.painter().set(slot, egui::Shape::image(texture, rect, uv, egui::Color32::WHITE));
+            self.remember_map_request();
+        }
+        self.drew_frame = true;
         self.drawn_at = Some(crate::perf_log::epoch_ms());
         self.drawn_frame = crate::perf_log::frame_number();
         self.drawn_options.clone_from(&self.applying_options);

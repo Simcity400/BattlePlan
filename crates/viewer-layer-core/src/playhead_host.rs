@@ -706,6 +706,13 @@ impl<'a> LayerParts<'a> {
         self.layers.iter().find_map(|layer| layer.any().downcast_ref::<T>())
     }
 
+    pub fn settled_at(&self, name: &str, hour: Hour) -> bool {
+        self.names.iter().position(|&held| held == name).is_none_or(|at| {
+            self.reads[at].is_err() || (!self.composing && !self.superseded
+                && self.ready[at] && self.layers[at].made_at(hour) && self.layers[at].uploaded())
+        })
+    }
+
     pub fn draws(&self, name: &str) -> bool {
         self.names.iter().enumerate().any(|(at, held)| *held == name && self.reads[at].is_ok() && self.ready[at])
     }
@@ -1713,7 +1720,7 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     fn layer_settling(&self, at: usize, settling: Settling) -> (Settling, Option<u32>) {
         let layer = &self.layers[at];
-        if layer.lags_while_playing() {
+        if (self.allow_lag && layer.lags_in_playing_picture()) || (!self.allow_lag && layer.lags_while_playing()) {
             return (if self.allow_lag { Settling::step() } else { Settling::still() }, None);
         }
         let bound = layer.behind_bound();
@@ -1726,7 +1733,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.fresh.resize(self.layers.len(), false);
         self.mode_settled.resize(self.layers.len(), false);
         let ready = |at: usize| self.ready[at] || self.reads[at].is_err();
-        let mut whole = (0..self.layers.len()).all(|at| ready(at) || (self.allow_lag && self.layers[at].lags_while_playing()));
+        let mut whole = (0..self.layers.len()).all(|at| ready(at) || (self.allow_lag && self.layers[at].lags_in_playing_picture()));
         let mut untimed_whole = whole;
         let mut mode_settled = true;
         let (mut oldest, mut untimed_oldest): (Option<Hour>, Option<Hour>) = (None, None);
@@ -1748,7 +1755,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                     Published::Nothing => (None, false),
                 };
             }
-            if self.allow_lag && layer.lags_while_playing() {
+            if self.allow_lag && layer.lags_in_playing_picture() {
                 fresh &= self.fresh[at];
                 continue;
             }
@@ -2446,7 +2453,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             settled: !self.composing() && (lagging().next().is_none() || lagging_layers_at == self.drawn) && drawn.clone().all(whole),
             epoch: self.epoch,
             lagging_layers_at,
-            furthest: drawn.filter(|&at| !self.allow_lag || !self.layers[at].lags_while_playing())
+            furthest: drawn.filter(|&at| !self.allow_lag || !self.layers[at].lags_in_playing_picture())
                 .min_by_key(|&at| (self.shown.get(at).copied().flatten(), whole(at))).map(|at| self.names[at]),
             resets: self.resets_shown,
         })
