@@ -40,6 +40,7 @@ struct Inner {
     path_open_id: u64,
     seek_id: u64,
     requested_seek: Option<SeekTarget>,
+    last_presented: Option<(String, i32)>,
     last_clock_target: Option<(String, viewer_runtime::presentation::Target)>,
     dashboard_views: Option<DashboardSnapshot>,
     active_dashboard: bool,

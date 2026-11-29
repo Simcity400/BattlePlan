@@ -1527,6 +1527,14 @@ impl Viewer {
         viewer
     }
 
+    fn orders_policy(&self) -> crate::playhead_host::OrdersPolicy {
+        if self.dashboard_map {
+            crate::playhead_host::OrdersPolicy::Bounded
+        } else {
+            crate::playhead_host::OrdersPolicy::MayLag
+        }
+    }
+
     pub(super) fn worker_pool(&mut self) -> std::io::Result<Arc<crate::worker_pool::WorkerPool>> {
         if let Some(pool) = &self.worker_pool {
             return Ok(Arc::clone(pool));
@@ -4367,8 +4375,10 @@ impl Viewer {
         let result = engine_executable::executable_tables::scope(tables, || {
             self.draw_map(ui, state, document, view_id)
         });
-        if !self.drew_frame {
+        if self.dashboard_map || !self.drew_frame {
             self.ask_live(document);
+        }
+        if !self.drew_frame {
             self.silence_unshown();
         }
         result
@@ -4520,7 +4530,7 @@ impl Viewer {
             self.playhead_opened = true;
             let at = crate::playhead_host::At { branch: clock.branch, hour: clock.hour, playing: self.playing, speed: self.speed };
             let ctx = ui.ctx().clone();
-            let opened = crate::playhead_host::open_document(document, Some(at), self.private_playhead, self.dashboard_map, move || ctx.request_repaint());
+            let opened = crate::playhead_host::open_document(document, Some(at), self.private_playhead, self.orders_policy(), move || ctx.request_repaint());
             match opened {
                 Ok(opening) => self.playhead_opening = Some(opening),
                 Err(error) => self.playhead_refused = Some(refusal(&error)),
@@ -7265,7 +7275,9 @@ impl Viewer {
                 }
             }
         }
-        self.ask_live(document);
+        if !self.dashboard_map {
+            self.ask_live(document);
+        }
         self.complete_first_picture(&mut document.playback);
         if !self.shown_whole {
             let cover = rect.intersect(ui.clip_rect());

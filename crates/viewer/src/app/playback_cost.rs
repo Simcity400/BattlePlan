@@ -613,6 +613,7 @@ pub(crate) fn measure(
         Some((state.device.clone(), state.queue.clone())),
     );
     viewer.campaign_tab = schedule.campaign_tab;
+    viewer.dashboard_map = extra_maps::as_dashboard_map();
     viewer.graphics.full_resolution = document.game_full_resolution;
     viewer.take_game_options(&document.game_options);
     viewer.scene = Some(load_scene(
@@ -627,14 +628,14 @@ pub(crate) fn measure(
         crate::playhead_host::register_only(names.clone());
     }
     let at = crate::playhead_host::At { branch, hour: start, playing: false, speed: schedule.paced.unwrap_or(0.0) };
-    let side = viewer_playback::map_open::for_document_at(&document, Some(at)).map_err(io::Error::other)?;
+    let policy = viewer.orders_policy();
+    let side = viewer_playback::map_open::for_document_at(&document, Some(at), policy).map_err(io::Error::other)?;
     viewer.playhead_map = Some(viewer_playback::side::SideThread::new(side, Arc::new(|| {})).map_err(io::Error::other)?);
     if let Some(side) = &viewer.playhead_map {
         document.playback.read_rosters_of(side.entry());
     }
     viewer.playhead_opened = true;
-    viewer.dashboard_map = extra_maps::as_dashboard_map();
-    let mut extras = extra_maps::Extras::open(&document, viewer.playhead_map.as_ref(), schedule.paced.unwrap_or(1440.0))?;
+    let mut extras = extra_maps::Extras::open(&document, viewer.playhead_map.as_ref(), schedule.paced.unwrap_or(1440.0), policy)?;
     let hovered = super::hover_rows::Family::from_env()?;
     if hovered.is_some() {
         viewer.hover_rows.time();

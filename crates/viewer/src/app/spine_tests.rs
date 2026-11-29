@@ -70,19 +70,25 @@ impl Layer for Gated {
 }
 
 fn side(name: &str) -> (MapSide, Arc<AtomicBool>) {
-    side_with(name, None, View::default())
-}
-
-fn side_with(name: &str, extra: Option<Box<dyn Layer>>, view: View) -> (MapSide, Arc<AtomicBool>) {
     let units = record(name, LAST as u32 + 1, |at, store| {
         store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
     });
     let entry = open(units, hourly_steps()).unwrap();
     let gate = Arc::new(AtomicBool::new(true));
     let layer = Gated { open: Arc::clone(&gate), next: None, published: None, viewed: false };
-    let mut layers: Vec<Box<dyn Layer>> = vec![Box::new(layer)];
-    layers.extend(extra);
-    let mut side = MapSide::with_products(entry, layers, view).unwrap();
+    let mut side = MapSide::with_products(entry, vec![Box::new(layer)], View::default()).unwrap();
+    side.set_branch(BRANCH);
+    (side, gate)
+}
+
+fn campaign_side(name: &str) -> (MapSide, Arc<AtomicBool>) {
+    let units = record(name, LAST as u32 + 1, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let entry = open(units, hourly_steps()).unwrap();
+    let gate = Arc::new(AtomicBool::new(true));
+    let layer = Gated { open: Arc::clone(&gate), next: None, published: None, viewed: false };
+    let mut side = MapSide::with_orders_policy(entry, vec![Box::new(layer)], View::default(), crate::playhead_host::OrdersPolicy::MayLag).unwrap();
     side.set_branch(BRANCH);
     (side, gate)
 }
@@ -181,16 +187,9 @@ fn the_window_is_ready_at_the_hosts_first_picture_and_loads_after_a_seek() {
     let state = viewer.map_state(&target(2, false));
     assert_eq!((state.loading, state.hour, state.branch_id.as_deref()), (false, Some(2), Some("1")), "{state:?}");
     viewer.perspective.country = viewer_foundation::perspective::Country::Tag("FRA".into());
-    let requested = View { perspective: viewer.perspective.clone(), ..View::default() };
-    map(&mut viewer).ask(requested.clone(), crate::playhead_host::Head::Clock, None, None);
-    assert!(!viewer.load_complete(false, true), "a picture of the previous country cannot finish loading");
+    assert!(viewer.load_complete(false, true), "on the frame of the country change the previously asked picture can finish loading");
     viewer.complete_first_picture(&mut playback);
-    assert!(bootstrap.is_alive(), "the first picture still owes the country asked on that frame");
-    map(&mut viewer).with_side_mut(|side| side.set_view(requested).unwrap());
-    shown(map(&mut viewer), 2);
-    assert!(viewer.load_complete(false, true));
-    viewer.complete_first_picture(&mut playback);
-    assert!(!bootstrap.is_alive(), "the picture of the requested country releases the bootstrap");
+    assert!(!bootstrap.is_alive(), "the first complete picture releases the bootstrap before the same frame's country ask");
     gate.store(false, Ordering::Release);
     viewer.anchor_playback(at(8), false, 0.0, true, None, Instant::now(), LAST);
     frames_at(map(&mut viewer), 8, |side| !side.composing() && side.applied() == Some(8));
@@ -208,7 +207,7 @@ fn the_window_is_ready_at_the_hosts_first_picture_and_loads_after_a_seek() {
 
 #[test]
 fn the_embedded_seek_is_acknowledged_only_after_the_exact_picture_is_drawn() {
-    let (side, gate) = side("embedded seek stamp");
+    let (side, gate) = campaign_side("embedded seek stamp");
     let mut viewer = viewer(side, 2);
     let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
     map(&mut viewer).anchor(2, false, 0.0, true);
@@ -257,10 +256,46 @@ fn a_playing_dashboard_request_at_the_last_hour_accepts_the_previous_hours_pictu
 }
 
 #[test]
+fn the_map_target_keeps_its_readiness_policy_without_an_orders_product() {
+    use crate::playhead_host::Head;
+
+    for dashboard in [true, false] {
+        let (side, _) = if dashboard {
+            side("dashboard readiness without orders")
+        } else {
+            campaign_side("campaign readiness without orders")
+        };
+        let mut viewer = viewer(side, 2);
+        viewer.dashboard_map = dashboard;
+        let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+        map(&mut viewer).anchor(2, false, 0.0, true);
+        shown(map(&mut viewer), 2);
+        whole_at(&mut viewer, 2);
+        drawn(&mut viewer);
+        assert!(!map(&mut viewer).names().contains(&"orders"));
+
+        map(&mut viewer).ask(View { camera_height: 4.0, sound: false, ..View::default() }, Head::Clock, None, None);
+        assert!(viewer.load_complete(false, true));
+        let mut view = View::default();
+        view.perspective.country = viewer_foundation::perspective::Country::Tag("FRA".into());
+        map(&mut viewer).ask(view.clone(), Head::Clock, None, None);
+        assert_eq!(viewer.load_complete(false, true), dashboard);
+        viewer.complete_first_picture(&mut playback);
+        assert_eq!(viewer.shown_whole, dashboard);
+        if !dashboard {
+            map(&mut viewer).with_side_mut(|side| side.set_view(view).unwrap());
+            shown(map(&mut viewer), 2);
+            viewer.complete_first_picture(&mut playback);
+            assert!(viewer.shown_whole);
+        }
+    }
+}
+
+#[test]
 fn a_same_hour_seek_waits_for_the_draw_with_the_new_allied_plans_setting() {
     use crate::playhead_host::Head;
 
-    let (side, _) = side("same hour with new allied plans");
+    let (side, _) = campaign_side("same hour with new allied plans");
     let mut viewer = viewer(side, 2);
     let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
     map(&mut viewer).anchor(2, false, 0.0, true);
@@ -288,7 +323,7 @@ fn resuming_a_late_seek_starts_the_viewer_and_side_at_the_same_hour() {
     use crate::page_clock::ClockSample;
     use viewer_runtime::presentation::Target;
 
-    let (side, _) = side("seek resumes both clocks");
+    let (side, _) = campaign_side("seek resumes both clocks");
     let mut viewer = viewer(side, 2);
     let now = viewer.last_step;
     let composed = ClockSample { origin: "first-page", composed_at: 0.0 };
@@ -407,13 +442,7 @@ fn the_load_ends_only_once_the_picture_asked_for_is_whole() {
     assert!(viewer.load_complete(false, true), "every part shows hour 8");
     map(&mut viewer).ask(View { camera_height: 4.0, ..View::default() }, crate::playhead_host::Head::Clock, None, None);
     assert!(viewer.load_complete(false, true), "a camera-only ask does not invalidate the drawn picture");
-    map(&mut viewer).ask(View { sound: false, ..View::default() }, crate::playhead_host::Head::Clock, None, None);
-    assert!(viewer.load_complete(false, true), "moving audio focus keeps the cached picture ready");
     assert!(!viewer.load_complete(true, true) && !viewer.load_complete(false, false), "art decoding, or an overlay laid out before it, holds the load");
-    let mut allied = View::default();
-    allied.graphics.show_allied_plans = !allied.graphics.show_allied_plans;
-    map(&mut viewer).ask(allied, crate::playhead_host::Head::Clock, None, None);
-    assert!(!viewer.load_complete(false, true), "changed allied plans need a current picture");
 }
 
 fn day_night_reset(viewer: &mut Viewer, hour: Hour) -> bool {

@@ -153,6 +153,15 @@ impl Inner {
         {
             self.requested_seek = None;
         }
+        let previous = &self.status.viewer;
+        if state.path.is_none() || state.revision.is_none()
+            || state.path != previous.path || state.revision != previous.revision
+            || state.branch.is_some() || state.hour.is_some()
+        {
+            self.last_presented = None;
+        } else if let Some((branch, hour)) = previous.branch.as_ref().zip(previous.hour) {
+            self.last_presented = Some((branch.clone(), hour));
+        }
         self.status.viewer = state;
     }
 
@@ -196,6 +205,7 @@ impl Inner {
         }
         if self.status.viewer.path.as_deref() == Some(path) {
             self.status.viewer = ViewerState::default();
+            self.last_presented = None;
         }
     }
 
@@ -236,6 +246,7 @@ impl Inner {
                     .branch
                     .clone()
                     .zip(self.status.viewer.hour)
+                    .or_else(|| self.last_presented.clone())
                     .map(|(branch, hour)| SeekTarget {
                         path: path.clone(),
                         revision: revision.clone(),

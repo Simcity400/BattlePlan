@@ -1,5 +1,5 @@
 
-use crate::{document::Document, playback_cost::distribution, playhead_host::{Entry, Head, MapSide, Opening}};
+use crate::{document::Document, playback_cost::distribution, playhead_host::{Entry, Head, MapSide, Opening, OrdersPolicy}};
 use viewer_layer_core::playhead_host;
 use viewer_playback::side::SideThread;
 use replay_data::Hour;
@@ -47,6 +47,7 @@ struct Pending {
 
 #[derive(Default)]
 pub(super) struct Extras {
+    orders_policy: OrdersPolicy,
     wanted: usize,
     churn: Option<u64>,
     hide: Option<(Hidden, u64, u64)>,
@@ -67,7 +68,7 @@ pub(super) struct Extras {
 }
 
 impl Extras {
-    pub(super) fn open(document: &Document, main: Option<&SideThread>, speed: f64) -> io::Result<Self> {
+    pub(super) fn open(document: &Document, main: Option<&SideThread>, speed: f64, orders_policy: OrdersPolicy) -> io::Result<Self> {
         let wanted = number("BATTLEPLAN_EXTRA_MAPS")?.unwrap_or(0) as usize;
         let churn = number("BATTLEPLAN_MAP_CHURN")?.filter(|&frames| frames > 0);
         let hide = match std::env::var("BATTLEPLAN_HIDE").or_else(|_| std::env::var("HOI4_HIDE")) {
@@ -89,7 +90,7 @@ impl Extras {
         if hide.is_some_and(|(which, _, _)| which == Hidden::Extra) && wanted == 0 {
             return Err(io::Error::other("BATTLEPLAN_HIDE=extra needs an extra map: set BATTLEPLAN_EXTRA_MAPS"));
         }
-        let mut extras = Self { wanted, churn, hide, entry: main.map(|side| Arc::clone(side.entry())), ..Self::default() };
+        let mut extras = Self { orders_policy, wanted, churn, hide, entry: main.map(|side| Arc::clone(side.entry())), ..Self::default() };
         extras.start(document, 0, false);
         if let Ok(path) = std::env::var("BATTLEPLAN_EXTRA_RECORDING").or_else(|_| std::env::var("HOI4_EXTRA_RECORDING"))
             && !path.trim().is_empty()
@@ -98,7 +99,7 @@ impl Extras {
             let first = units.timeline.first();
             let entry = playhead_host::open(units, playhead_host::settings())?;
             entry.set_capture(document.capture_mode());
-            let side = SideThread::new(MapSide::with_products(Arc::clone(&entry), Self::layers(document), main.map(|side| side.view().clone()).unwrap_or_default())?, Arc::new(|| {}))?;
+            let side = SideThread::new(MapSide::with_orders_policy(Arc::clone(&entry), Self::layers(document), main.map(|side| side.view().clone()).unwrap_or_default(), orders_policy)?, Arc::new(|| {}))?;
             entry.anchor(first, true, speed, true);
             extras.other = Some(side);
         }
@@ -121,7 +122,7 @@ impl Extras {
 
     fn start(&mut self, document: &Document, index: u64, shown: bool) {
         while self.sides.len() + self.pending.len() < self.wanted {
-            match crate::playhead_host::open_document(document, None, false, false, || {}) {
+            match crate::playhead_host::open_document(document, None, false, self.orders_policy, || {}) {
                 Ok(opening) => self.pending.push(Pending { opening, started: index, shown }),
                 Err(error) => {
                     eprintln!("An extra map's playhead is refused: {error}");

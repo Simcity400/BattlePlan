@@ -307,6 +307,19 @@ impl<P: PlaybackProducts> Opening<P> {
 
 pub const OPENING: &str = "map reader opening";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OrdersPolicy {
+    #[default]
+    Bounded,
+    MayLag,
+}
+
+impl OrdersPolicy {
+    pub fn may_lag(self) -> bool {
+        self == Self::MayLag
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Head {
     Clock,
@@ -744,6 +757,7 @@ impl OverlayStep<'_> {
 
 pub struct MapSide<P: PlaybackProducts = NoProducts> {
     entry: Arc<Entry>,
+    orders_policy: OrdersPolicy,
     reader: Reader,
     consumer: Consumer,
     view: View,
@@ -896,10 +910,22 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     pub fn with_products(entry: Arc<Entry>, layers: Vec<Box<dyn Layer>>, view: View) -> io::Result<Self> {
-        Self::with_readers(entry, layers, view, |_| ()).map(|(side, ())| side)
+        Self::with_orders_policy(entry, layers, view, OrdersPolicy::Bounded)
     }
 
-    pub fn with_readers<R>(entry: Arc<Entry>, mut layers: Vec<Box<dyn Layer>>, view: View, readers: impl FnOnce(&views::Store) -> R) -> io::Result<(Self, R)> {
+    pub fn with_orders_policy(entry: Arc<Entry>, layers: Vec<Box<dyn Layer>>, view: View, policy: OrdersPolicy) -> io::Result<Self> {
+        Self::with_policy_and_readers(entry, layers, view, policy, |_| ()).map(|(side, ())| side)
+    }
+
+    pub fn orders_policy(&self) -> OrdersPolicy {
+        self.orders_policy
+    }
+
+    pub fn with_readers<R>(entry: Arc<Entry>, layers: Vec<Box<dyn Layer>>, view: View, readers: impl FnOnce(&views::Store) -> R) -> io::Result<(Self, R)> {
+        Self::with_policy_and_readers(entry, layers, view, OrdersPolicy::Bounded, readers)
+    }
+
+    fn with_policy_and_readers<R>(entry: Arc<Entry>, mut layers: Vec<Box<dyn Layer>>, view: View, orders_policy: OrdersPolicy, readers: impl FnOnce(&views::Store) -> R) -> io::Result<(Self, R)> {
         let names: Vec<_> = layers.iter().map(|layer| layer.name()).collect();
         let counter_at = counters_at(&names);
         let views = views::Store::new(&entry);
@@ -932,6 +958,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         entry.maps.fetch_add(1, Ordering::AcqRel);
         let side = Self {
             entry,
+            orders_policy,
             reader,
             consumer,
             view,
@@ -1308,7 +1335,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn frame_step(&mut self, head: Hour, settling: Settling, lay: bool, wait_compose: bool, allow_lag: bool) -> io::Result<Frame> {
-        self.allow_lag = allow_lag;
+        self.allow_lag = allow_lag && self.orders_policy.may_lag();
         self.frame += 1;
         self.landed = viewer_runtime::landed::count();
         self.vision.take_made();

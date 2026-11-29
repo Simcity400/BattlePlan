@@ -121,9 +121,30 @@ fn a_seek_while_catching_up_leaves_the_rows_driven_at_the_stepped_hour() {
 }
 
 #[test]
-fn a_second_stepped_request_prepares_a_new_window_after_the_seek_epoch_changes() {
+fn a_second_stepped_request_reuses_the_cached_window_after_a_seek_epoch_changes() {
     let composes = Arc::new(Mutex::new(0));
     let mut side = side("stepped cache after seek", Box::new(Sum::new(&composes)));
+    side.ask(View::default(), Head::Stepped(6), None, None);
+    let made = side.stepped_window(6).expect("the first stepped window").side().last_frame().made;
+
+    let before = side.entry().playhead().epoch();
+    side.entry().playhead().seek(2);
+    assert_ne!(side.entry().playhead().epoch(), before);
+    side.ask(View::default(), Head::Stepped(6), None, None);
+    let window = side.stepped_window(6).expect("the second stepped window");
+    assert_eq!(window.side().last_frame().made, made, "the cache can still serve the earlier seek");
+}
+
+#[test]
+fn a_second_stepped_request_prepares_a_new_window_after_the_seek_epoch_changes() {
+    let composes = Arc::new(Mutex::new(0));
+    use viewer_layer_core::playhead_host::OrdersPolicy;
+
+    let (recording, _) = record(1, 8, busy);
+    let entry = open(units(recording, "campaign stepped cache after seek"), quick()).unwrap();
+    let side = MapSide::with_orders_policy(entry, vec![Box::new(Sum::new(&composes))], View::default(), OrdersPolicy::MayLag).unwrap();
+    let mut side = SideThread::new(side, Arc::new(|| {})).unwrap();
+    side.anchor(0, false, 1.0, true);
     side.ask(View::default(), Head::Stepped(6), None, None);
     let made = side.stepped_window(6).expect("the first stepped window").side().last_frame().made;
 
@@ -159,7 +180,7 @@ fn cached_readiness_expires_when_the_orders_reader_changes_schema() {
     use replay_data::{rows::TableId, scope::CaptureMode};
     use viewer_foundation::perspective::{Choice, Vision};
     use viewer_gpu::ribbon_content::OrderField;
-    use viewer_layer_core::{playhead_host::views::tests::hourly_steps, test_support::recorded::record};
+    use viewer_layer_core::{playhead_host::{OrdersPolicy, views::tests::hourly_steps}, test_support::recorded::record};
     use viewer_layers_forces::orders::{Orders, Plans};
 
     struct EmptyPlans;
@@ -176,9 +197,9 @@ fn cached_readiness_expires_when_the_orders_reader_changes_schema() {
     });
     let entry = open(recording, hourly_steps()).unwrap();
     entry.set_capture(CaptureMode::Full);
-    let orders = Orders::new(Arc::new(EmptyPlans));
+    let orders = Orders::with_policy(Arc::new(EmptyPlans), OrdersPolicy::MayLag);
     orders.set_vision(Choice::default(), Arc::new(Vision::sharing(3, [])));
-    let map = MapSide::with_products(entry, vec![Box::new(orders)], View::default()).unwrap();
+    let map = MapSide::with_orders_policy(entry, vec![Box::new(orders)], View::default(), OrdersPolicy::MayLag).unwrap();
     let mut side = SideThread::new(map, Arc::new(|| {})).unwrap();
     side.anchor(0, false, 1.0, true);
     side.ask(View::default(), Head::Stepped(0), None, None);

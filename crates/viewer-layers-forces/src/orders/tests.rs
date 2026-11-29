@@ -1,6 +1,7 @@
 use super::{Orders, Plans};
-use viewer_layer_core::{layers::Layer, test_support::recorded::{self, column}, playhead_host::{open, views::{apart::Apart, tests::hourly_steps}}};
+use viewer_layer_core::{layers::Layer, test_support::recorded::{self, column}, playhead_host::{open, views::apart::Apart}};
 use playhead::Settings;
+use viewer_layer_core::playhead_host::{OrdersPolicy, views::tests::hourly_steps};
 use replay_columnar::{manifest::Status, state::Cell, store::Store};
 use replay_data::{
     rows::{TableId, tables},
@@ -68,7 +69,7 @@ fn retiring_a_map_interrupts_an_orders_join_whose_plan_has_not_arrived() {
 
 #[test]
 fn a_seek_releases_the_join_waiting_for_the_superseded_plan() {
-    let (entry, mut fed, mut layer, plans) = gated("orders seek while joining", busy);
+    let (entry, mut fed, mut layer, plans) = gated_lagging("orders seek while joining", busy);
     let _release = OpenGate(Arc::clone(&plans));
     stands_at(&mut fed, &mut layer, 0);
     plans.set(false);
@@ -471,6 +472,21 @@ fn gated(name: &str, written: fn(u32, &mut Store)) -> (Arc<viewer_layer_core::pl
     (entry, fed, layer, plans)
 }
 
+fn gated_lagging(name: &str, written: fn(u32, &mut Store)) -> (Arc<viewer_layer_core::playhead_host::Entry>, Apart, Orders, Arc<Gated>) {
+    let entry = open(recorded::record(name, 60, written), Settings { step_threads: 1, fetch_threads: 1, ahead: 2, ring: 3, speed: 1.0, rate: 1.0, ..Settings::default() }).unwrap();
+    entry.set_capture(CaptureMode::Full);
+    let fed = Apart::new(&entry, 0).unwrap();
+    let plans = Arc::new(Gated::default());
+    plans.set(true);
+    let layer = Orders::with_policy(Arc::clone(&plans) as Arc<dyn Plans>, OrdersPolicy::MayLag);
+    layer.set_views(fed.store()).unwrap();
+    layer.set_vision(Choice::default(), Arc::new(Vision::sharing(3, [])));
+    let mut layer = layer;
+    layer.take_vision();
+    entry.playhead().seek(0);
+    (entry, fed, layer, plans)
+}
+
 fn live(fed: &mut Apart, layer: &mut Orders, hour: i32) {
     assert!(fed.drive(hour), "the store never reached hour {hour}");
     layer.head = Some(hour);
@@ -501,7 +517,7 @@ fn playing_the_plan_is_current_while_its_tables_are_unchanged_and_a_build_on_the
     live(&mut fed, &mut layer, 45);
     plans.begun_past(begun, "the change at hour 45 began no build");
     live(&mut fed, &mut layer, 45);
-    assert_eq!(layer.published(), Published::At(44), "a build of hour 45 is on the worker: the plan shown stands through 44");
+    assert_eq!(layer.published(), Published::Cadence(44), "a build of hour 45 is on the worker: the plan shown stands through 44");
     assert_eq!(layer.plan().map(|(hour, plan)| (hour, plan.report.recorded)), Some((0, 1)), "the plan drawn is the one its rows were last made for");
     assert_eq!(layer.carried().entities, 0, "the worker's build is not the frame thread's work");
     plans.set(true);
@@ -542,7 +558,7 @@ fn a_plan_of_rows_behind_the_hour_applied_says_their_hour_and_never_current() {
     stands_at(&mut fed, &mut layer, 0);
     layer.head = Some(3);
     layer.settle_at(3, viewer_layer_core::layers::Settling::step()).unwrap();
-    assert_eq!(layer.published(), Published::At(0), "the map applied hour 3, the plan's rows stand at 0");
+    assert_eq!(layer.published(), Published::Cadence(0), "the map applied hour 3, the plan's rows stand at 0");
     assert!(layer.plan().is_some());
     assert!(!layer.made_at(3));
     stands_at(&mut fed, &mut layer, 3);
@@ -563,8 +579,37 @@ fn a_late_row_declaration_does_not_leave_the_old_plan_made_at_its_hour() {
 }
 
 #[test]
+fn orders_without_a_viewing_country_finish_the_step_but_provide_no_drawn_hour() {
+    use viewer_layer_core::{layers::{Published, View}, playhead_host::MapSide};
+
+    let entry = open(recorded::record("orders without a viewing country", 2, campaign), Settings::default()).unwrap();
+    entry.set_capture(CaptureMode::Full);
+    entry.playhead().seek(0);
+    let mut side = MapSide::new(entry, vec![Box::new(Orders::new(Arc::new(Links)))], View::default()).unwrap();
+    side.catch_up(0).unwrap();
+    let orders = side.layer_parts().drawn::<Orders>("orders").expect("orders reads are present");
+    assert!(orders.refused().is_some_and(|why| why.contains("no vision of the viewing country")));
+    assert!(orders.made_at(0));
+    assert_eq!(orders.published(), Published::Nothing);
+    assert_eq!(side.on_screen().unwrap().drawn, None);
+}
+
+#[test]
+fn a_compose_shows_the_plan_before_it_and_counts_none_until_one_is_made_after_the_reset() {
+    use viewer_layer_core::layers::Published;
+    let (_entry, mut fed, mut layer, _plans) = gated("orders composed", campaign);
+    stands_at(&mut fed, &mut layer, 0);
+    layer.compose(&viewer_layer_core::playhead_host::mirror::Mirrors::default()).unwrap();
+    layer.take();
+    assert_eq!(layer.published(), Published::Nothing, "no plan of this picture yet");
+    assert!(layer.plan().is_some(), "the plan of the picture before is still drawn");
+    stands_at(&mut fed, &mut layer, 0);
+    assert_eq!(layer.published(), Published::Current);
+}
+
+#[test]
 fn the_same_hour_needs_a_new_plan_after_a_seek_or_allied_plans_change() {
-    let (entry, mut fed, mut layer, plans) = gated("orders request identity", |hour, store| {
+    let (entry, mut fed, mut layer, plans) = gated_lagging("orders request identity", |hour, store| {
         campaign(hour, store);
         let base = orders::memo_tables(false);
         for table in orders::memo_tables(true).into_iter().filter(|table| !base.contains(table)) {
@@ -589,7 +634,7 @@ fn the_same_hour_needs_a_new_plan_after_a_seek_or_allied_plans_change() {
 
 #[test]
 fn an_orders_refusal_settles_the_sought_hour_without_reusing_the_old_plan() {
-    let (entry, mut fed, mut layer, _plans) = gated("orders refused on seek", |hour, store| {
+    let (entry, mut fed, mut layer, _plans) = gated_lagging("orders refused on seek", |hour, store| {
         busy(hour, store);
         if hour == 2 {
             store.status(TableId::CountryLinks.index(), Status::Truncated { missing: 1 }, true, Some(2), true).unwrap();
@@ -611,9 +656,9 @@ fn the_map_can_play_past_orders_but_a_stopped_picture_owes_the_exact_plan() {
     entry.set_capture(CaptureMode::Full);
     let plans = Arc::new(Gated::default());
     plans.set(true);
-    let orders = Orders::new(Arc::clone(&plans) as Arc<dyn Plans>);
+    let orders = Orders::with_policy(Arc::clone(&plans) as Arc<dyn Plans>, OrdersPolicy::MayLag);
     orders.set_vision(Choice::default(), Arc::new(Vision::sharing(3, [])));
-    let mut side = MapSide::new(entry, vec![Box::new(orders)], View::default()).unwrap();
+    let mut side: MapSide = MapSide::with_orders_policy(entry, vec![Box::new(orders)], View::default(), OrdersPolicy::MayLag).unwrap();
     let _release = OpenGate(Arc::clone(&plans));
     side.anchor(0, false, 1.0, true);
     side.catch_up(0).unwrap();
@@ -645,33 +690,38 @@ fn the_map_can_play_past_orders_but_a_stopped_picture_owes_the_exact_plan() {
 }
 
 #[test]
-fn dashboard_orders_use_the_layer_wait_bound_during_playback() {
-    use viewer_layer_core::{layers::View, playhead_host::MapSide};
+fn a_waiting_dashboard_publication_uses_the_plan_of_the_covering_rows() {
+    use viewer_layer_core::layers::Settling;
 
-    let entry = open(recorded::record("bounded dashboard orders", 12, busy), hourly_steps()).unwrap();
-    entry.set_capture(CaptureMode::Full);
-    let plans = Arc::new(Gated::default());
-    plans.set(true);
-    let orders = Orders::new(Arc::clone(&plans) as Arc<dyn Plans>).bounded();
-    orders.set_vision(Choice::default(), Arc::new(Vision::sharing(3, [])));
-    let mut side = MapSide::new(entry, vec![Box::new(orders)], View::default()).unwrap();
+    let (_entry, mut fed, mut layer, plans) = gated("bounded dashboard orders", busy);
     let _release = OpenGate(Arc::clone(&plans));
-    side.anchor(0, false, 1.0, true);
-    side.catch_up(0).unwrap();
-    side.anchor(0, true, 1.0, false);
+    stands_at(&mut fed, &mut layer, 0);
     plans.set(false);
+    assert!(fed.drive(3));
+    let reader = layer.rows.lock().unwrap().as_ref().cloned().unwrap();
+    assert!(!reader.has_rows_at(2), "the reader has already advanced past the requested hour");
 
-    for hour in 1..=6 {
-        recorded::frames_at(&mut side, hour, "the dashboard with Orders held", |side, frame| {
-            !side.composing() && frame.applied == Some(hour)
-        });
-    }
-    assert_eq!(side.last_frame().layers[0].shown, Some(0));
-    assert!(side.standing()["layers"][0]["held"].as_u64().unwrap() > 0);
-    plans.set(true);
-    side.catch_up(6).unwrap();
-    assert!(side.on_screen().unwrap().layers_show_at(6, false));
+    let release = Arc::clone(&plans);
+    layer.shared.lock().on_wait = Some(Box::new(move || release.set(true)));
+    layer.head = Some(2);
+    layer.settle_at(2, Settling::still()).unwrap();
+    assert_eq!(layer.plan().map(|(hour, plan)| (hour, plan.report.recorded)), Some((3, 4)));
 }
+
+#[test]
+fn dashboard_orders_declare_rows_before_vision_arrives() {
+    let entry = open(recorded::record("dashboard orders before vision", 2, campaign), hourly_steps()).unwrap();
+    entry.set_capture(CaptureMode::Full);
+    let mut fed = Apart::new(&entry, 0).unwrap();
+    let orders = Orders::new(Arc::new(Links)).in_window();
+    orders.set_views(fed.store()).unwrap();
+    entry.playhead().seek(0);
+    assert!(fed.drive(0));
+    assert!(orders.perspective().is_none());
+    let reader = orders.rows.lock().unwrap().as_ref().cloned().unwrap();
+    assert_eq!(reader.frame().unwrap().complete::<tables::CountryLinks>().unwrap().len(), 1);
+}
+
 
 struct OpenGate(Arc<Gated>);
 
@@ -688,7 +738,7 @@ fn orders_without_a_viewing_country_finish_an_exact_picture_with_a_refusal() {
     let entry = open(recorded::record("orders without a viewing country", 2, campaign), Settings::default()).unwrap();
     entry.set_capture(CaptureMode::Full);
     entry.playhead().seek(0);
-    let mut side = MapSide::new(entry, vec![Box::new(Orders::new(Arc::new(Links)))], View::default()).unwrap();
+    let mut side: MapSide = MapSide::with_orders_policy(entry, vec![Box::new(Orders::with_policy(Arc::new(Links), OrdersPolicy::MayLag))], View::default(), OrdersPolicy::MayLag).unwrap();
     side.catch_up(0).unwrap();
     let orders = side.layer_parts().drawn::<Orders>("orders").expect("orders reads are present");
     assert!(orders.refused().is_some_and(|why| why.contains("no vision of the viewing country")));
@@ -702,10 +752,10 @@ fn hidden_orders_request_no_rows_and_finish_an_exact_picture() {
     use viewer_layer_core::{layers::View, playhead_host::MapSide};
 
     let entry = open(recorded::record("hidden orders", 2, campaign), hourly_steps()).unwrap();
-    let orders = Orders::new(Arc::new(Links));
+    let orders = Orders::with_policy(Arc::new(Links), OrdersPolicy::MayLag);
     let mut view = View::default();
     view.graphics.battle_plans = false;
-    let mut side = MapSide::new(entry, vec![Box::new(orders)], view).unwrap();
+    let mut side: MapSide = MapSide::with_orders_policy(entry, vec![Box::new(orders)], view, OrdersPolicy::MayLag).unwrap();
     side.anchor(0, false, 1.0, true);
     side.catch_up(0).unwrap();
     let orders = side.layer_parts().drawn::<Orders>("orders").unwrap();
@@ -718,7 +768,7 @@ fn hidden_orders_request_no_rows_and_finish_an_exact_picture() {
 #[test]
 fn a_compose_withholds_the_plan_until_one_is_made_after_the_reset() {
     use viewer_layer_core::layers::Published;
-    let (_entry, mut fed, mut layer, _plans) = gated("orders composed", campaign);
+    let (_entry, mut fed, mut layer, _plans) = gated_lagging("orders composed", campaign);
     stands_at(&mut fed, &mut layer, 0);
     layer.compose(&viewer_layer_core::playhead_host::mirror::Mirrors::default()).unwrap();
     layer.take();

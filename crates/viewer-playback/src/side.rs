@@ -1,5 +1,5 @@
 use crate::{map_open::{Combat, MapSide}, overlay};
-use viewer_layer_core::playhead_host::{Doing, Entry, Frame, Head, LayerParts, OnScreen, Overlaying, Waited, lock, views};
+use viewer_layer_core::playhead_host::{Doing, Entry, Frame, Head, LayerParts, OnScreen, OrdersPolicy, Overlaying, Waited, lock, views, whole_picture_drawn};
 use viewer_layer_core::layers::{Gpu, Installs, Retirement, View, drawn_layer as drawn};
 use replay_data::Hour;
 use std::{
@@ -50,7 +50,7 @@ impl Ask {
 #[derive(Debug)]
 struct Ready {
     hour: Hour,
-    epoch: u64,
+    epoch: Option<u64>,
     view: View,
     placed: Option<Placed>,
     combat: Option<viewer_combat::ReadKey>,
@@ -59,7 +59,7 @@ struct Ready {
 type Placed = (viewer_gpu::camera::Camera, Option<f32>, [u32; 2], f32, crate::map_views::CounterView);
 
 impl Ready {
-    fn of(hour: Hour, ask: &Ask, epoch: u64) -> Self {
+    fn of(hour: Hour, ask: &Ask, epoch: Option<u64>) -> Self {
         Self { hour, epoch, view: ask.view.clone(), placed: ask.overlay.as_ref().map(Self::placed), combat: ask.combat.as_ref().map(viewer_combat::Asking::key) }
     }
 
@@ -68,10 +68,11 @@ impl Ready {
     }
 
     fn answers(&self, hour: Hour, ask: &Ask, side: &MapSide) -> bool {
-        self.epoch == side.entry().playhead().epoch() && self.hour == hour
+        whole_picture_drawn(true, Some(self.hour), hour..=hour)
             && self.view == ask.view
             && self.combat == ask.combat.as_ref().map(viewer_combat::Asking::key)
-            && side.exact_for_request(hour)
+            && (!side.orders_policy().may_lag()
+                || (self.epoch == Some(side.entry().playhead().epoch()) && side.exact_for_request(hour)))
             && match (&self.placed, &ask.overlay) {
                 (Some((camera, target, pixels, scale, view)), Some(overlay)) => {
                     (*camera, *target, *pixels, *scale) == (overlay.camera, overlay.target, overlay.pixels, overlay.ui_scale) && *view == overlay.view
@@ -98,6 +99,7 @@ struct Turn {
 
 struct Shared {
     held: Mutex<Turn>,
+    orders_policy: OrdersPolicy,
     ask: Mutex<Option<Ask>>,
     signal: Condvar,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -138,6 +140,7 @@ impl SideThread {
         let products = Products { branch: side.branch(), ..Products::default() };
         let tables = sight.as_ref().and_then(|content| content.tables);
         let shared = Arc::new(Shared {
+            orders_policy: side.orders_policy(),
             held: Mutex::new(Turn { side, framed: true, answered: None, ready: None, published: None, reached: None, looks: 0, stop: false, refused: None }),
             ask: Mutex::new(None),
             signal: Condvar::new(),
@@ -326,7 +329,7 @@ impl SideThread {
 
     pub fn on_screen(&self) -> Option<OnScreen> {
         let mut on = self.products.on_screen?;
-        if !self.products.bounded_orders && (on.settled || on.lagging_layers_at.is_some())
+        if self.shared.orders_policy.may_lag() && (on.settled || on.lagging_layers_at.is_some())
             && !(self.answers_picture() && self.orders_schema_current())
         {
             on.settled = false;
@@ -536,7 +539,10 @@ fn advance(shared: &Shared) {
             Head::Stepped(hour) => {
                 turn.ready = None;
                 match toward(&mut turn.side, &ask, hour, Made::Stepped) {
-                    Ok(()) => turn.ready = turn.side.on_screen().map(|on| Ready::of(hour, &ask, on.epoch)),
+                    Ok(()) => {
+                        let epoch = if shared.orders_policy.may_lag() { turn.side.on_screen().map(|on| on.epoch) } else { None };
+                        turn.ready = Some(Ready::of(hour, &ask, epoch));
+                    }
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => turn.refused = Some((ask.serial, hour, error.to_string())),
                     Err(error) => turn.side.fail(format!("The map's playhead stopped: {error}")),
                 }
@@ -589,7 +595,7 @@ fn advance(shared: &Shared) {
                     Made::Still
                 } else if moving.is_some() || viewpoint || turn.side.hurrying() {
                     Made::Playing
-                } else if turn.side.entry().playhead().playing() {
+                } else if shared.orders_policy.may_lag() && turn.side.entry().playhead().playing() {
                     Made::AtPlayingEnd
                 } else {
                     Made::Still
@@ -744,7 +750,6 @@ pub struct Products {
     pub battles: Option<Landed<Option<Arc<viewer_audio::battle::Battles>>>>,
     pub radar: Option<Arc<viewer_aircraft::radar_symbols::Field>>,
     pub plan: Option<Landed<(Hour, Arc<viewer_gpu::ribbon_content::OrderField>)>>,
-    bounded_orders: bool,
     orders_schema: Option<(Arc<views::Reader>, u64)>,
     pub routes: Option<Landed<(u64, Arc<viewer_unit_models::trade_routes::TradeRoutes>)>>,
     pub labels: Option<viewer_layers_political::labels::Stamped>,
@@ -797,7 +802,6 @@ impl Default for Products {
             battles: None,
             radar: None,
             plan: None,
-            bounded_orders: false,
             orders_schema: None,
             routes: None,
             labels: None,
@@ -906,8 +910,9 @@ impl Products {
         self.drawn.clear();
         self.drawn.extend(side.names().iter().map(|name| side.draws(name)));
         let orders = drawn::<viewer_layers_forces::orders::Orders>(side, "orders");
-        self.bounded_orders = orders.is_some_and(|orders| !viewer_layer_core::layers::Layer::lags_while_playing(orders));
-        self.orders_schema = orders.and_then(viewer_layers_forces::orders::Orders::schema);
+        if side.orders_policy().may_lag() {
+            self.orders_schema = orders.and_then(viewer_layers_forces::orders::Orders::schema);
+        }
         self.on_screen = side.on_screen();
         self.untimed = side.untimed_hours();
         self.failure = side.failure().map(str::to_owned);

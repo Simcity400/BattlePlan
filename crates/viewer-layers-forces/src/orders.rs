@@ -3,7 +3,7 @@
 mod tests;
 
 use viewer_layer_core::layers::{Carried, Inputs, Layer, Published, Retirement, Settling, Upstream, View};
-use viewer_layer_core::playhead_host::{mirror::{Mirror, Mirrors}, timeline::{self, Mark}, views::{self, Need}};
+use viewer_layer_core::playhead_host::{OrdersPolicy, mirror::{Mirror, Mirrors}, timeline::{self, Mark}, views::{self, Need}};
 use playhead::Step;
 use replay_data::{Hour, rows::TableId};
 use replay_frame::frame::{DecodedFrame, discovering};
@@ -129,10 +129,10 @@ impl Shared {
         self.held.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn wait(&self, until: Instant, published: u64, reader: &views::Reader, hour: Hour) -> io::Result<()> {
+    fn wait(&self, until: Instant, published: u64, covered: impl FnOnce() -> bool) -> io::Result<()> {
         let held = self.lock();
         held.continuing()?;
-        if held.published != published || held.stopped.as_ref().is_some() || !rows_cover(reader, hour) {
+        if held.published != published || held.stopped.as_ref().is_some() || !covered() {
             return Ok(());
         }
         #[cfg(test)]
@@ -154,8 +154,15 @@ impl Shared {
     }
 }
 
-fn rows_cover(reader: &views::Reader, hour: Hour) -> bool {
-    reader.seek() == reader.source_seek() && reader.has_rows_at(hour)
+fn rows_cover(reader: &views::Reader, hour: Hour, strict: bool, policy: OrdersPolicy) -> bool {
+    if policy.may_lag() {
+        return reader.seek() == reader.source_seek() && reader.has_rows_at(hour);
+    }
+    if strict {
+        return reader.has_rows_at(hour);
+    }
+    reader.newest().and_then(|(frame, _)| reader.through_seek(Arc::as_ptr(&frame)))
+        .is_some_and(|(through, seek)| through >= hour && seek == reader.seek())
 }
 
 fn plan_notes(own: Result<usize, String>) -> Vec<String> {
@@ -182,9 +189,10 @@ fn declare(shared: &Shared, reader: &views::Reader, declared: &mut Vec<TableId>,
     }
 }
 
-fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timeline::Maker, mut declared: Vec<TableId>) {
+fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timeline::Maker, mut declared: Vec<TableId>, policy: OrdersPolicy) {
+    let may_lag = policy.may_lag();
     let mut learned: Vec<TableId> = Vec::new();
-    let mut built: Option<(TableKey, (u32, bool), u64, u64)> = None;
+    let mut built: Option<(TableKey, (u32, bool), u64, Option<u64>)> = None;
     let mut handled: Option<(u64, (u32, bool))> = None;
     let mut generation = 0;
     let mut build_seq = 0u64;
@@ -220,17 +228,19 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
         let Some((through, seek)) = reader.through_seek(Arc::as_ptr(&newest)) else {
             continue;
         };
-        if seek != reader.source_seek() || rows_generation != reader.schema_version() {
+        let current_seek = if may_lag { reader.source_seek() } else { reader.seek() };
+        if seek != current_seek || (may_lag && rows_generation != reader.schema_version()) {
             reader.wait_newer(published, LOOK);
             continue;
         }
         handled = Some((published, asked));
         timeline::mark(maker, Mark::Rows);
         let stands = through.max(newest.hour);
-        let key = (TableKey::of(&*newest, &declared), asked, rows_generation, seek);
+        let key = (TableKey::of(&*newest, &declared), asked, rows_generation, may_lag.then_some(seek));
         if built.as_ref() == Some(&key) {
             let mut held = shared.lock();
-            if held.generation == generation && held.asked == Some(asked) && reader.source_seek() == seek
+            if held.generation == generation
+                && (!may_lag || (held.asked == Some(asked) && reader.source_seek() == seek))
                 && let Some(mut made) = held.made.as_ref().filter(|made| made.generation == generation && stands > made.stands).cloned()
             {
                 let stamp = held.published + 1;
@@ -269,7 +279,9 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
         if held.stop {
             return;
         }
-        if held.generation != generation || reader.source_seek() != seek || reader.schema_version() != rows_generation {
+        if held.generation != generation
+            || (may_lag && (reader.source_seek() != seek || reader.schema_version() != rows_generation))
+        {
             (built, handled) = (None, None);
             continue;
         }
@@ -309,7 +321,7 @@ pub struct Orders {
     rows: Mutex<Option<Arc<views::Reader>>>,
     maker: timeline::Maker,
     window: bool,
-    bounded: bool,
+    policy: OrdersPolicy,
     show_allied: bool,
     hidden: bool,
     head: Option<Hour>,
@@ -321,6 +333,10 @@ pub struct Orders {
 
 impl Orders {
     pub fn new(plans: Arc<dyn Plans>) -> Self {
+        Self::with_policy(plans, OrdersPolicy::Bounded)
+    }
+
+    pub fn with_policy(plans: Arc<dyn Plans>, policy: OrdersPolicy) -> Self {
         Self {
             shared: Arc::new(Shared { held: Mutex::new(Held::default()), done: Condvar::new() }),
             plans,
@@ -330,7 +346,7 @@ impl Orders {
             rows: Mutex::new(None),
             maker: timeline::maker("battle_plan"),
             window: false,
-            bounded: false,
+            policy,
             show_allied: false,
             hidden: false,
             head: None,
@@ -342,13 +358,14 @@ impl Orders {
     }
 
     pub fn set_views(&self, store: &views::Store) -> io::Result<()> {
-        let tables = if self.window || self.hidden { Vec::new() } else { orders::memo_tables(false) };
+        let tables = if self.policy.may_lag() && (self.window || self.hidden) { Vec::new() } else { orders::memo_tables(false) };
         let reader = Arc::new(store.reader("orders", &tables.iter().copied().map(Need::every).collect::<Vec<Need>>()));
         *self.rows.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&reader));
         let (shared, plans, maker) = (Arc::clone(&self.shared), Arc::clone(&self.plans), self.maker);
+        let policy = self.policy;
         let worker = std::thread::Builder::new().name("battle plan".into()).spawn(move || {
             viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
-            work(&shared, &*plans, &reader, maker, tables);
+            work(&shared, &*plans, &reader, maker, tables, policy);
         });
         match worker {
             Ok(worker) => *self.worker.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(worker),
@@ -359,11 +376,6 @@ impl Orders {
 
     pub fn in_window(mut self) -> Self {
         self.window = true;
-        self
-    }
-
-    pub fn bounded(mut self) -> Self {
-        self.bounded = true;
         self
     }
 
@@ -403,7 +415,7 @@ impl Orders {
     }
 
     pub fn made_for(&self) -> Option<Hour> {
-        self.shown().map(|made| made.stands)
+        self.shown().filter(|made| made.generation == self.generation).map(|made| made.stands)
     }
 
     pub fn warnings(&self) -> Vec<String> {
@@ -428,20 +440,23 @@ impl Orders {
     fn settle_at(&mut self, hour: Hour, settling: Settling) -> io::Result<()> {
         let rows = self.rows.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
             .ok_or_else(|| io::Error::other("The orders layer has no rows at the head"))?;
-        let until = Instant::now() + settling.waiting(if settling.strict() { WHOLE } else { LOOK });
         let strict = settling.strict();
+        let policy = self.policy;
+        let may_lag = policy.may_lag();
+        let until = Instant::now() + settling.waiting(if may_lag && !strict { LOOK } else { WHOLE });
+        let covered = || rows_cover(&rows, hour, strict, policy);
         self.take_vision();
         let began = Instant::now();
         let mut waited = false;
         loop {
             let published = self.take();
             if self.refused.is_some() {
-                if settling.waits() {
+                if strict || (may_lag && settling.waits()) {
                     return Err(io::Error::other(format!("{}: hour {hour} asked; {}", self.refused.as_deref().unwrap_or_default(), self.maker_state())));
                 }
                 return Ok(());
             }
-            if self.made_for() == Some(hour) {
+            if self.made_for().is_some_and(|stands| stands == hour || (!may_lag && !strict && stands > hour)) {
                 self.mark_join(began, waited, true);
                 timeline::mark(self.maker, Mark::Joined);
                 return Ok(());
@@ -455,7 +470,7 @@ impl Orders {
                 timeline::mark(self.maker, Mark::Joined);
                 return Ok(());
             }
-            if !rows_cover(&rows, hour) {
+            if !covered() {
                 viewer_runtime::view_record::add("arrows", "joins_left_rows_pending", 1);
                 return self.shared.lock().continuing();
             }
@@ -464,7 +479,8 @@ impl Orders {
                 viewer_runtime::view_record::add("arrows", if held { "waits_for_the_build" } else { "waits_for_the_rows" }, 1);
             }
             waited = true;
-            self.shared.wait(until.min(now + LOOK), published, &rows, hour)?;
+            let check_again = if strict && !may_lag { until } else { until.min(now + LOOK) };
+            self.shared.wait(check_again, published, covered)?;
         }
     }
 
@@ -502,8 +518,9 @@ impl Orders {
     }
 
     fn take(&mut self) -> u64 {
+        let may_lag = self.policy.may_lag();
         let reader = self.rows.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-        let seek = reader.as_ref().map(|reader| reader.source_seek());
+        let seek = reader.as_ref().filter(|_| may_lag).map(|reader| reader.source_seek());
         let published = {
             let held = self.shared.lock();
             self.marked = held.marked;
@@ -511,9 +528,10 @@ impl Orders {
                 self.refused = Some(why.clone());
             }
             if let Some(made) = held.made.as_ref().filter(|made| {
-                made.generation == self.generation && Some(made.seek) == seek
-                    && self.vision.as_ref().is_some_and(|&(_, ours)| ours == made.ours)
-                    && self.show_allied == made.show_allied
+                made.generation == self.generation
+                    && (!may_lag || (Some(made.seek) == seek
+                        && self.vision.as_ref().is_some_and(|&(_, ours)| ours == made.ours)
+                        && self.show_allied == made.show_allied))
             })
                 && self.made.as_ref().is_none_or(|ours| ours.stamp < made.stamp)
             {
@@ -529,8 +547,13 @@ impl Orders {
         };
         if let Some(made) = self.made.take() {
             let made = if let Some(frame) = &made.frame {
-                let through = reader.and_then(|reader| reader.through_seek(Arc::as_ptr(frame)))
-                    .and_then(|(through, seek)| (seek == made.seek).then_some(through));
+                let through = reader.and_then(|reader| {
+                    if may_lag {
+                        reader.through_seek(Arc::as_ptr(frame)).and_then(|(through, seek)| (seek == made.seek).then_some(through))
+                    } else {
+                        reader.through(Arc::as_ptr(frame))
+                    }
+                });
                 made.map(|mut made| {
                     match through {
                         Some(through) => made.stands = made.stands.max(through),
@@ -547,11 +570,13 @@ impl Orders {
     }
 
     fn shown_landed(&self) -> Option<&viewer_runtime::landed::Landed<Made>> {
-        let made = self.made.as_ref()?;
+        let made = self.made.as_ref().filter(|made| self.vision.as_ref().is_some_and(|&(_, ours)| ours == made.ours))?;
+        if !self.policy.may_lag() {
+            return Some(made);
+        }
         let rows = self.rows.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         (!self.hidden && rows.as_ref().is_some_and(|reader| reader.source_seek() == made.seek && reader.schema_version() == made.rows_generation)
             && made.generation == self.generation
-            && self.vision.as_ref().is_some_and(|&(_, ours)| ours == made.ours)
             && self.head.is_none_or(|head| made.hour <= head)
             && self.show_allied == made.show_allied).then_some(made)
     }
@@ -568,6 +593,16 @@ impl Orders {
     }
 
     fn ask_worker(&mut self) {
+        if !self.policy.may_lag() {
+            if let Some(&(_, ours)) = self.vision.as_ref() {
+                let mut held = self.shared.lock();
+                let asked = Some((ours, self.show_allied));
+                if held.asked != asked {
+                    held.asked = asked;
+                }
+            }
+            return;
+        }
         let asked = self.vision.as_ref().filter(|_| !self.hidden).map(|&(_, ours)| (ours, self.show_allied));
         let mut held = self.shared.lock();
         if (held.asked, held.hidden) != (asked, self.hidden) {
@@ -592,7 +627,7 @@ impl Drop for Orders {
 
 impl Layer for Orders {
     fn lags_while_playing(&self) -> bool {
-        !self.bounded
+        self.policy.may_lag()
     }
 
     fn retirement(&self) -> Option<Retirement> {
@@ -619,17 +654,20 @@ impl Layer for Orders {
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
-        self.hidden = !self.bounded && !view.graphics.battle_plans;
-        self.show_allied = view.graphics.show_allied_plans;
-        self.ask_worker();
-        if self.hidden {
-            self.refused = None;
-            return Ok(());
+        if self.policy.may_lag() {
+            self.hidden = !view.graphics.battle_plans;
+            self.show_allied = view.graphics.show_allied_plans;
+            self.ask_worker();
+            if self.hidden {
+                self.refused = None;
+                return Ok(());
+            }
         }
         if self.window {
             inputs.after("vision");
         }
         inputs.table(TableId::ArmyOrders, true)?;
+        self.show_allied = view.graphics.show_allied_plans;
         Ok(())
     }
 
@@ -651,7 +689,7 @@ impl Layer for Orders {
                 Some(ours) if self.vision.as_ref().is_none_or(|(choice, held)| *held != ours || choice != vision.choice()) => {
                     self.vision = Some((vision.choice().clone(), ours));
                 }
-                None if !self.bounded || self.vision.as_ref().is_some_and(|(choice, _)| choice != vision.choice()) => self.vision = None,
+                None if self.policy.may_lag() || self.vision.as_ref().is_some_and(|(choice, _)| choice != vision.choice()) => self.vision = None,
                 _ => {}
             }
         }
@@ -667,7 +705,12 @@ impl Layer for Orders {
             return Ok(());
         }
         if self.vision.is_none() {
-            self.refused = Some("The orders layer is refused: it is given no vision of the viewing country".into());
+            let why = if self.policy.may_lag() {
+                "The orders layer is refused: it is given no vision of the viewing country"
+            } else {
+                "The orders layer is refused: it is given no vision of the viewing country yet"
+            };
+            self.refused = Some(why.into());
             return Ok(());
         }
         self.refused = None;
@@ -694,19 +737,27 @@ impl Layer for Orders {
     }
 
     fn published(&self) -> Published {
-        if self.hidden || (!self.bounded && self.vision.is_none() && self.refused.is_some()) {
+        if self.policy.may_lag() && (self.hidden || (self.vision.is_none() && self.refused.is_some())) {
             return Published::Current;
         }
         let Some(stands) = self.made_for() else { return Published::Nothing };
         match self.head {
-            Some(head) if stands < head && self.bounded => Published::Cadence(stands),
+            Some(head) if stands < head && !self.policy.may_lag() => Published::Cadence(stands),
             Some(head) if stands < head => Published::At(stands),
             _ => Published::Current,
         }
     }
 
     fn made_at(&self, hour: Hour) -> bool {
-        self.hidden || (self.vision.is_none() && (self.bounded || self.refused.is_some())) || self.made_for() == Some(hour)
+        if self.policy.may_lag() {
+            return self.hidden || (self.vision.is_none() && self.refused.is_some()) || self.made_for() == Some(hour);
+        }
+        self.perspective().is_none()
+            || self.made.as_ref().is_some_and(|made| {
+                made.rows_generation == self.rows.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map_or(0, |reader| reader.schema_version())
+                    && made.generation == self.generation
+                    && made.stands == hour
+            })
     }
 
     fn held(&self) -> usize {

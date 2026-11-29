@@ -202,23 +202,27 @@ fn an_expired_campaign_seek_keeps_its_error_and_is_not_restored() {
     };
     let mut inner = Inner {
         requested_seek: Some(target.clone()),
-        status: HostStatus {
-            viewer: ViewerState {
-                path: Some(target.path.clone()),
-                revision: Some(target.revision.clone()),
-                branch: Some(target.branch.clone()),
-                hour: Some(12),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
         ..Default::default()
     };
+    let waiting = ViewerState {
+        path: Some(target.path.clone()),
+        revision: Some(target.revision.clone()),
+        ..Default::default()
+    };
+    inner.note_viewer_state(ViewerState {
+        branch: Some(target.branch.clone()),
+        hour: Some(12),
+        drawn: Some(dashboard_core::protocol::DrawnMapFrame { branch: target.branch.clone(), hour: 12, drawn_at: 1.0, frame: 1 }),
+        ..waiting.clone()
+    }, None, None);
+    inner.note_viewer_state(waiting.clone(), None, None);
     inner.note_failed_seek(1, Some("An earlier seek expired".into()));
     assert_eq!(inner.requested_seek, Some(target));
     let error = "The campaign map could not draw the exact picture of hour 42";
+    inner.note_viewer_state(waiting, None, None);
     inner.note_failed_seek(2, Some(error.into()));
     assert!(inner.requested_seek.is_none());
+    assert!(inner.status.viewer.hour.is_none(), "the current report still has no picture");
     inner.restore_commands();
     let restored = inner.pending.seek.unwrap();
     assert_eq!((restored.hour, restored.id), (12, None));
