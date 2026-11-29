@@ -85,6 +85,13 @@ fn constant(text: &[u8]) -> bool {
         .all(|byte| b"-+0123456789.".contains(byte))
 }
 
+fn native_literal(text: &[u8]) -> bool {
+    script_fixed5(text).is_some()
+        || parser::c_string(text)
+            .iter()
+            .all(|byte| byte.is_ascii_whitespace() || b"-+0123456789.".contains(byte))
+}
+
 pub fn parse(input: &[u8], names: &KeyNames) -> io::Result<Vec<Dynamic>> {
     parse_with_notes(input, names).map(|(definitions, _)| definitions)
 }
@@ -225,7 +232,7 @@ fn verify_values(
         }
         match registered {
             Some(true) => true,
-            None if script_fixed5(value.text.as_bytes()).is_some() => {
+            None if native_literal(value.text.as_bytes()) => {
                 candidates.insert(value.key.clone());
                 true
             }

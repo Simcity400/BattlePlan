@@ -122,6 +122,8 @@ fn registry_gaps_keep_native_numeric_nested_values() {
             ("2e3", 200_000),
             (r#"" 0x10 ""#, 1_600_000),
             (r#""""#, 0),
+            (".0", 0),
+            (r#"" .0 ""#, 0),
         ] {
             let source = format!(
                 "D={{stability_factor=1 {block}={{candidate_rate=var:rate candidate_rate={operand}}}}}"
