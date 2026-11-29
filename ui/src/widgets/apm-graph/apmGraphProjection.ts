@@ -452,7 +452,7 @@ export const apmGraphProjection: TimeChartProjection<ApmGraphOptions> = register
         headValue: entry.headValue,
         headHour: entry.obsHour,
         headHolder: options.group === 'country' ? countryLineHolder(readView, entry.tag ?? entry.id) : undefined,
-        headIncomplete: entry.summary !== null && (!entry.summary.complete || entry.summary.gaps),
+        headIncomplete: ready && (entry.headValue === null || !entry.summary?.complete || entry.summary.gaps),
         ...(exact ? { exact } : {}),
         ...(flag ? { flag } : {}),
         missingSpans: missingSpansOf(entry.bounded),

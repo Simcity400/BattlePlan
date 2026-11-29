@@ -3505,17 +3505,71 @@ describe('bounded line playback', () => {
         timeChartLane.paint(measure, { layout: frame, moving, surface, theme: TEST_THEME } as never);
       paint(playbackLineFrame(first, next, base, .1));
       const begin = [pathCalls.count, addPathCalls.count];
-      for (const fraction of [.25, .5, .75]) {
+      for (const fraction of [.11, .12, .13]) {
         paint(playbackLineFrame(first, next, base, fraction));
       }
-      assert.equal(pathCalls.count - begin[0]!, 6);
-      assert.equal(addPathCalls.count - begin[1]!, 0, 'only the tip is stroked');
+      assert.equal(pathCalls.count - begin[0]!, 3, 'each frame extends the prepared vector path by one vertex');
+      assert.equal(addPathCalls.count - begin[1]!, 3, 'each frame transforms only its prepared suffix');
       const beforeNext = pathCalls.count;
       const nextFrame = timeChartLane.layout(next, binding, surface, TEST_THEME, measure, length + 1, { previous: null, now: 0, speed: 1 });
       const moving = playbackLineFrame(next, third, nextFrame.base!, .5);
       timeChartLane.paint(measure, { layout: nextFrame, moving, surface, theme: TEST_THEME } as never);
-      assert.ok(pathCalls.count - beforeNext < 10, 'only the newly recorded suffix is added');
-      assert.equal(addPathCalls.count - begin[1]!, 1, 'the new native path is the short suffix');
+      assert.ok(pathCalls.count - beforeNext < 150, 'only the cut region needs a prepared vector path');
+      assert.equal(addPathCalls.count - begin[1]!, 4);
+    }
+  }));
+
+  it('keeps closed strips out of warm frame work and refreshes a large append once', () => withLane(async () => {
+    let spanReads = 0;
+    const observed = <T,>(spans: readonly T[]): readonly T[] => new Proxy(spans, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) spanReads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const hour = 20_000;
+    const spans = Array.from({ length: 50 }, (_, i) => ({ firstHour: 100 + i * 10, lastHour: 103 + i * 10, reason: 'Gap' }));
+    const runs = [{ firstHour: 0, lastHour: hour - 28, value: 40 },
+      ...Array.from({ length: 31 }, (_, i) => ({ firstHour: hour - 27 + i, lastHour: hour - 27 + i, value: 30 + i }))];
+    const model = (at: number, length: number) => ({
+      ...motionChart(at, [{ ...motionLine(runs, length), missingSpans: observed(spans) }]), gaps: spans,
+    });
+    const first = model(hour, 1);
+    const next = model(hour + 1, 30);
+    const third = model(hour + 2, 31);
+    const firstLayout = layout(first);
+    const flat = layout(next);
+    const nextLayout = { ...flat, gaps: observed(flat.gaps) };
+    const ctx = makeRecordingCanvas().canvas.getContext('2d')!;
+    let rebuilds = 0;
+    const Raster = OffscreenCanvas;
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas')!;
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
+      ...descriptor,
+      value: class extends Raster {
+        constructor(width: number, height: number) {
+          super(width, height);
+          const ctx = this.getContext('2d')!;
+          const clear = ctx.clearRect;
+          ctx.clearRect = (...args) => { rebuilds++; clear.apply(ctx, args); };
+        }
+      },
+    });
+    const paint = (from: TimeChartModel, to: TimeChartModel, base: ReturnType<typeof layout>, fraction: number) => {
+      const moving = playbackLineFrame(from, to, base, fraction)!;
+      drawTimeChart(ctx, from, moving.layout, TEST_THEME, null, 1, null, undefined, { playback: moving });
+    };
+    try {
+      paint(first, next, firstLayout, .1);
+      assert.equal(rebuilds, 1);
+      paint(next, third, nextLayout, .1);
+      assert.equal(rebuilds, 2);
+      spanReads = 0;
+      for (const fraction of [.2, .5, .9]) paint(next, third, nextLayout, fraction);
+      assert.equal(rebuilds, 2);
+      assert.equal(spanReads, 0);
+    } finally {
+      Object.defineProperty(globalThis, 'OffscreenCanvas', descriptor);
     }
   }));
 });

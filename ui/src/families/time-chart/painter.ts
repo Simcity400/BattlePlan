@@ -491,28 +491,59 @@ function colourStretches(s: TimeChartSeriesModel, layout: TimeChartLayout, hour:
   return out;
 }
 
-function drawPlaybackHistory(ctx: Canvas2D, model: TimeChartModel, playback: LinePlayback, dpr: number, hover: string | null, shortage: string): void {
-  drawPlaybackLayers(ctx, playback, dpr, hover, shortage, (target, moving, paths, tip, prefix) => {
-    const { layout, lines } = moving;
+function drawChartGaps(ctx: Canvas2D, layout: TimeChartLayout, theme: FamilyTheme, gaps = layout.gaps, axis = false): void {
+  for (const gap of gaps) {
+    if (!gapVisible(layout, gap)) continue;
+    const right = chartGapRight(layout, gap);
+    const left = chartGapLeft(layout, gap, right);
+    if (axis) drawSeriesMissingStrip(ctx, left, layout.axisY - 2, right - left, theme.hatch, theme, 5);
+    else drawGapBand(ctx, left, layout.top, right - left, layout.plotHeight, theme);
+  }
+}
+
+function drawLineMissing(
+  ctx: Canvas2D, layout: TimeChartLayout, hour: number, color: string, theme: FamilyTheme,
+  spans: TimeChartSeriesModel['missingSpans'],
+): void {
+  if (!spans) return;
+  for (const span of spans) {
+    const start = Math.max(layout.xDomain[0], span.firstHour);
+    const stop = Math.min(layout.xDomain[1], hour, span.lastHour);
+    if (stop <= start) continue;
+    const x = layout.toX(start);
+    drawSeriesMissingStrip(ctx, x, layout.baseY - 6, Math.max(2, layout.toX(stop) - x), color, theme, 5);
+  }
+}
+
+function drawPlaybackHistory(
+  ctx: Canvas2D, model: TimeChartModel, playback: LinePlayback, dpr: number, hover: string | null, theme: FamilyTheme, shortage: string,
+): void {
+  drawPlaybackLayers(ctx, playback, dpr, hover, playbackThemeKey(theme), (target, tail, cut) => {
+    const { layout } = playback;
+    const gaps = tail ? tail.gaps : layout.gaps;
+    drawChartGaps(target, layout, theme, gaps);
     const top = layout.top - 2;
-    const bottom = layout.top + layout.plotHeight + 2;
+    const bottom = layout.baseY + 2;
     const defaultWidth = model.series.length > 2 ? 1.6 : 1.75;
+    const end = { hasEnd: false, x: 0, y: 0 };
     target.save();
+    target.beginPath();
+    target.rect(layout.left, top, layout.plotWidth + 1, bottom - top);
+    target.clip();
     target.lineJoin = 'round';
     target.lineCap = 'round';
     for (let i = model.series.length - 1; i >= 0; i--) {
-      const line = lines[i];
-      const history = paths[i] ?? null;
-      if (!line || (!history && (!tip || line.tipY === null))) continue;
       const series = model.series[i]!;
       const baseOpacity = series.opacity ?? (series.role === 'tail' ? 0.22 : series.role === 'ceiling' ? 0.55 : 1);
-      target.globalAlpha = hover && hover !== series.id ? Math.min(baseOpacity, 0.33) : baseOpacity;
+      const opacity = hover && hover !== series.id ? Math.min(baseOpacity, 0.33) : baseOpacity;
+      target.save();
+      target.globalAlpha = opacity;
       target.lineWidth = series.width ?? (series.role === 'tail' ? 1 : series.role === 'ceiling' ? 1.4 : defaultWidth);
       target.setLineDash([...(series.dash?.length ? series.dash : series.role === 'ceiling' ? CEILING_DASH : [])]);
-      target.lineDashOffset = -(prefix?.[i]?.distance ?? 0);
-      const stroke = playbackStroke(target, history, line, moving, tip);
+      const stroke = tail ? playbackStroke(target, tail, i, playback, drawLinePoint)
+        : () => strokeLineDirect(target, series, layout, model.hour, end);
       const signed = series.negRed && layout.yDomain[0] < 0;
-      const stretches = history ? colourStretches(series, layout, model.hour, Math.max(layout.xDomain[0], history.firstHour)) : null;
+      const stretches = colourStretches(series, layout, model.hour, tail ? layout.fromX(cut) : layout.xDomain[0]);
       if (!stretches && !signed) {
         target.strokeStyle = series.color;
         stroke();
@@ -535,9 +566,20 @@ function drawPlaybackHistory(ctx: Canvas2D, model: TimeChartModel, playback: Lin
         }
         if (signed) clipStroke(shortage, 0, layout.width, above, layout.baseY + 4);
       }
+      target.restore();
+      drawLineMissing(target, layout, model.hour, series.color, theme, tail ? tail.missing[i] : series.missingSpans);
     }
     target.restore();
+    drawChartGaps(target, layout, theme, gaps, true);
   });
+}
+
+const playbackThemeKeys = new WeakMap<FamilyTheme, string>();
+
+function playbackThemeKey(theme: FamilyTheme): string {
+  let key = playbackThemeKeys.get(theme);
+  if (key === undefined) playbackThemeKeys.set(theme, key = backdropThemeKey(theme));
+  return key;
 }
 
 interface BackdropArtSnapshot {
@@ -710,6 +752,17 @@ function backdropColorSpaceOf(ctx: Canvas2D): PredefinedColorSpace | null {
   return attrs?.colorSpace ?? 'srgb';
 }
 
+function drawChartAxisRule(ctx: Canvas2D, layout: TimeChartLayout, colour: string): void {
+  ctx.save();
+  ctx.strokeStyle = colour;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(layout.left, layout.axisY + 0.5);
+  ctx.lineTo(layout.left + layout.plotWidth, layout.axisY + 0.5);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawTimeChartBackdrop(
   ctx: Canvas2D,
   model: TimeChartModel,
@@ -776,12 +829,7 @@ function drawTimeChartBackdrop(
     ctx.restore();
   }
 
-  for (const g of layout.gaps) {
-    if (!gapVisible(layout, g)) continue;
-    const right = chartGapRight(layout, g);
-    const left = chartGapLeft(layout, g, right);
-    drawGapBand(ctx, left, layout.top, right - left, layout.plotHeight, theme);
-  }
+  if (!playback) drawChartGaps(ctx, layout, theme);
 
   if (model.mode === 'columns') {
     const hoveredColIdx = parsedInspect?.kind === 'month' || parsedInspect?.kind === 'fold' ? parsedInspect.index : -1;
@@ -1228,13 +1276,16 @@ function drawTimeChartBackdrop(
       const endDotColorOf = (s: TimeChartSeriesModel) =>
         s.negRed && s.headValue != null && s.headValue < 0 ? tokens.shortage : s.color;
 
+      if (playback) {
+        drawChartAxisRule(ctx, layout, tokens.zeroLine);
+        drawPlaybackHistory(ctx, model, playback, dpr, hoveredSeriesId, theme, tokens.shortage);
+      }
       ctx.save();
       ctx.beginPath();
       ctx.rect(layout.left, plotClipTop, plotClipWidth, layout.plotHeight + 4);
       ctx.clip();
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
-      if (playback) drawPlaybackHistory(ctx, model, playback, dpr, hoveredSeriesId, tokens.shortage);
 
       let curAlpha = NaN;
       let curStroke = '';
@@ -1374,7 +1425,7 @@ function drawTimeChartBackdrop(
           endDots.push({ x: layout.toX(recordedEnd[0]), y: layout.toY(recordedEnd[1]), color: endDotColorOf(s), opacity });
         }
 
-        if (s.missingSpans && s.missingSpans.length > 0) {
+        if (!playback && s.missingSpans && s.missingSpans.length > 0) {
           ctx.save();
           ctx.globalAlpha = incomingAlpha;
           ctx.lineCap = incomingLineCap;
@@ -1382,14 +1433,7 @@ function drawTimeChartBackdrop(
           ctx.lineWidth = incomingLineWidth;
           ctx.strokeStyle = incomingStrokeStyle;
           if (!sameDash(incomingDash, curDash)) ctx.setLineDash([...incomingDash]);
-          for (const span of s.missingSpans) {
-            const sa = Math.max(layout.xDomain[0], span.firstHour);
-            const sb = Math.min(layout.xDomain[1], model.hour, span.lastHour);
-            if (sb <= sa) continue;
-            const sx0 = layout.toX(sa);
-            const sw = Math.max(2, layout.toX(sb) - sx0);
-            drawSeriesMissingStrip(ctx, sx0, layout.baseY - 6, sw, s.color, theme, 5);
-          }
+          drawLineMissing(ctx, layout, model.hour, s.color, theme, s.missingSpans);
           ctx.restore();
         }
       }
@@ -1523,20 +1567,9 @@ function drawTimeChartBackdrop(
     }
   }
 
-  ctx.save();
-  ctx.strokeStyle = tokens.zeroLine;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(layout.left, layout.axisY + 0.5);
-  ctx.lineTo(layout.left + layout.plotWidth, layout.axisY + 0.5);
-  ctx.stroke();
-  ctx.restore();
-
-  for (const g of layout.gaps) {
-    if (!gapVisible(layout, g)) continue;
-    const right = chartGapRight(layout, g);
-    const left = chartGapLeft(layout, g, right);
-    drawSeriesMissingStrip(ctx, left, layout.axisY - 2, right - left, theme.hatch, theme, 5);
+  if (!playback) {
+    drawChartAxisRule(ctx, layout, tokens.zeroLine);
+    drawChartGaps(ctx, layout, theme, layout.gaps, true);
   }
 }
 

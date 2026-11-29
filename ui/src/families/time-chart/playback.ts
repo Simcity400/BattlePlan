@@ -3,10 +3,10 @@ import { contextWidgetKey } from '../../draw/kit.ts';
 import { sameFieldValue } from '../laneRuntime.ts';
 import { interpolatePosition } from '../motion.ts';
 import type { BoundedSeries } from '../plan.ts';
-import { boundedLineEvidence, headOf, lineEnd, visitItemVertices, type WitnessedItem } from './history.ts';
+import { boundedLine, boundedLineEvidence, headOf, lineEnd, type WitnessedItem } from './history.ts';
 import { parseChartInspect } from './hitTest.ts';
 import type { TimeChartLayout } from './layout.ts';
-import type { TimeChartModel, TimeChartSeriesModel } from './model.ts';
+import type { ChartMissingSpan, TimeChartModel, TimeChartSeriesModel } from './model.ts';
 
 type Sample = readonly [hour: number, value: number];
 type Evidence = ReturnType<typeof boundedLineEvidence>;
@@ -86,101 +86,6 @@ export function appendedLineValue(
   return first.step ? terminal.value : end.value;
 }
 
-interface RecordedLinePath {
-  readonly stroke: Path2D;
-  readonly dots: Path2D | null;
-  readonly loneEnd: Sample | null;
-  readonly last: Sample | null;
-  readonly openStroke: boolean;
-  readonly distance: number;
-  readonly firstHour: number;
-}
-
-interface NativeLine {
-  readonly origin: number;
-  readonly toY: TimeChartLayout['toY'];
-  readonly pixelsPerHour: number;
-  readonly stroke: Path2D;
-  dots: Path2D | null;
-  last: Sample | null;
-  lone: boolean;
-  distance: number;
-  seed?: Sample | null;
-}
-
-const DOT_STROKE_HEIGHT = 1 / 1024;
-
-function nativeDot(path: NativeLine, hour: number, value: number): void {
-  const dots = path.dots ??= new Path2D();
-  const x = hour - path.origin;
-  const y = path.toY(value);
-  dots.moveTo(x, y);
-  dots.lineTo(x, y + DOT_STROKE_HEIGHT);
-}
-
-function nativeVertex(path: NativeLine, hour: number, value: number): void {
-  const last = path.last;
-  if (last) {
-    if (last[0] === hour && last[1] === value) return;
-    if (path.lone) path.stroke.moveTo(last[0] - path.origin, path.toY(last[1]));
-    const y = path.toY(value);
-    path.stroke.lineTo(hour - path.origin, y);
-    if (path.pixelsPerHour) path.distance += Math.hypot((hour - last[0]) * path.pixelsPerHour, y - path.toY(last[1]));
-    path.lone = false;
-  } else {
-    path.lone = true;
-  }
-  path.last = [hour, value];
-}
-
-function nativeItem(path: NativeLine, item: WitnessedItem, step: boolean): void {
-  if (item.isolated) {
-    nativeDot(path, item.firstHour, item.value);
-    return;
-  }
-  if (!item.joined) {
-    if (path.lone && path.last && path.last !== path.seed) nativeDot(path, path.last[0], path.last[1]);
-    path.last = null;
-    path.distance = 0;
-  }
-  visitItemVertices(item, step, path.last?.[1], path, nativeVertex);
-}
-
-interface NativeHistory {
-  readonly fit: readonly number[];
-  readonly path: NativeLine;
-  length: number;
-}
-
-const nativeHistory = new WeakMap<Evidence['closed'], Map<boolean, NativeHistory>>();
-
-function recordedPath(evidence: Evidence, line: LinePlaybackPath, origin: number, layout: TimeChartLayout): RecordedLinePath {
-  const { step, dashed } = line;
-  let variants = nativeHistory.get(evidence.closed);
-  if (!variants) nativeHistory.set(evidence.closed, variants = new Map());
-  const pixelsPerHour = dashed ? layout.plotWidth / (layout.xDomain[1] - layout.xDomain[0]) : 0;
-  const fit = [origin, layout.top, layout.plotHeight, layout.yDomain[0], layout.yDomain[1], Number(layout.logShown), pixelsPerHour];
-  let closed = variants.get(step);
-  if (!closed || closed.length > evidence.length || !closed.fit.every((value, i) => value === fit[i])) {
-    closed = { fit, length: 0, path: {
-      origin, toY: layout.toY, pixelsPerHour, stroke: new Path2D(), dots: null, last: null, lone: false, distance: 0,
-    } };
-    variants.set(step, closed);
-  }
-  for (let i = closed.length; i < evidence.length; i++) nativeItem(closed.path, evidence.closed[i]!, step);
-  closed.length = evidence.length;
-  const path: NativeLine = {
-    ...closed.path,
-    stroke: new Path2D(closed.path.stroke),
-    dots: closed.path.dots ? new Path2D(closed.path.dots) : null,
-  };
-  for (const item of evidence.open) nativeItem(path, item, step);
-  return {
-    stroke: path.stroke, dots: path.dots, loneEnd: path.lone ? path.last : null, last: path.last,
-    openStroke: !path.lone && !!path.last, distance: path.distance, firstHour: origin,
-  };
-}
-
 interface LinePlaybackPath {
   readonly evidence: Evidence;
   readonly step: boolean;
@@ -190,7 +95,6 @@ interface LinePlaybackPath {
 }
 
 interface LinePlaybackPair {
-  readonly origin: number;
   readonly lines: readonly (LinePlaybackPath | null)[];
   readonly seriesIndex: ReadonlyMap<string, number>;
   readonly model: TimeChartModel;
@@ -203,7 +107,7 @@ export interface LinePlayback {
   readonly hour: number;
   readonly fraction: number;
   readonly layout: TimeChartLayout;
-  readonly transform: DOMMatrix2DInit;
+  readonly zoom: TimeChartLayout['xDomain'] | null;
   readonly lines: LinePlaybackPair['lines'];
   readonly seriesIndex: LinePlaybackPair['seriesIndex'];
   readonly pair: LinePlaybackPair;
@@ -240,10 +144,8 @@ function pairedLines(first: TimeChartModel, next: TimeChartModel, layout: TimeCh
     && sameFieldValue(first.followedTileRanks, next.followedTileRanks)
     && first.series.every((series, i) =>
       !series.area && !series.points?.length && sameSeries(series, next.series[i]!))) {
-    const origin = first.extent[0];
     const gap = [first, next].some(model => model.gaps?.some(gap => gap.firstHour <= next.hour && gap.lastHour >= first.hour));
     pair = {
-      origin,
       model: first,
       base: layout,
       widestStroke: first.series.reduce((width, series) => Math.max(width, series.width ?? 1.75), 1.75),
@@ -303,169 +205,268 @@ export function playbackLineFrame(
   };
   return {
     hour, fraction, layout, lines: pair.lines, seriesIndex: pair.seriesIndex, pair,
-    transform: { a: scale, e: toX(pair.origin) },
+    zoom: zoom ?? null,
   };
 }
 
-export function playbackStroke(ctx: Canvas2D, recorded: RecordedLinePath | null, line: LinePlaybackPath, moving: LinePlayback, tip: boolean) {
-  const { layout, transform, hour, fraction } = moving;
-  const { end } = line;
-  const tipY = tip ? line.tipY : null;
-  const loneEnd = recorded?.loneEnd;
-  const path = recorded || tipY !== null ? new Path2D() : null;
-  if (recorded) path!.addPath(recorded.stroke, transform);
-  if (end && tipY !== null && path) {
-    const y = layout.toY(end[1]);
-    if (!recorded?.openStroke || recorded.last?.[0] !== end[0] || recorded.last[1] !== end[1]) path.moveTo(layout.toX(end[0]), y);
-    path.lineTo(layout.toX(hour), interpolatePosition(y, tipY, fraction));
+interface TailStroke {
+  readonly path: Path2D | null;
+  readonly end: Sample;
+  readonly extend: boolean;
+  readonly distance: number;
+  readonly slope: number;
+}
+
+interface PlaybackTail {
+  readonly origin: number;
+  readonly scale: number;
+  readonly strokes: readonly (readonly TailStroke[])[];
+  readonly gaps: TimeChartLayout['gaps'];
+  readonly missing: readonly (readonly ChartMissingSpan[] | undefined)[];
+}
+
+function vertexAtOrAfter(path: readonly Sample[], hour: number): number {
+  let lo = 0;
+  let hi = path.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (path[mid]![0] < hour) lo = mid + 1;
+    else hi = mid;
   }
-  const dots = recorded?.dots ? new Path2D() : null;
-  if (dots) dots.addPath(recorded!.dots!, transform);
-  return () => {
-    if (path) ctx.stroke(path);
-    if (dots) {
-      ctx.save();
-      ctx.setLineDash([]);
-      ctx.stroke(dots);
-      ctx.restore();
+  return lo;
+}
+
+function horizontalScale(layout: TimeChartLayout): number {
+  return layout.plotWidth / (layout.xDomain[1] - layout.xDomain[0]);
+}
+
+function prepareTail(moving: LinePlayback, cut: number, dpr: number): PlaybackTail {
+  const { pair, layout } = moving;
+  const scale = horizontalScale(layout);
+  const origin = pair.model.extent[0];
+  const margin = pair.widestStroke / 2 + HISTORY_TOLERANCE / dpr;
+  const first = layout.fromX(cut - margin);
+  const last = layout.fromX(layout.left + layout.plotWidth + 1 + margin);
+  const stripStart = layout.fromX(cut - 2 - 1 / dpr);
+  return {
+    origin, scale,
+    gaps: layout.gaps.filter(({ gap }) => Math.max(gap.lastHour, gap.firstHour) >= stripStart),
+    missing: pair.model.series.map(series => series.missingSpans?.filter(span => span.lastHour >= stripStart)),
+    strokes: pair.model.series.map((series, index) => {
+      const line = pair.lines[index];
+      if (!line || !series.bounded) return [];
+      const { paths } = boundedLine(series, series.bounded, pair.model.hour);
+      const strokes: TailStroke[] = [];
+      for (let i = 0; i < paths.length; i++) {
+        const points = paths[i]!;
+        const end = points.at(-1)!;
+        if (end[0] < first || points[0]![0] > last) continue;
+        const extend = line.tipY !== null && line.end?.[0] === end[0] && line.end[1] === end[1] && i === paths.length - 1;
+        const start = Math.max(0, vertexAtOrAfter(points, first) - 1);
+        const stop = Math.min(points.length - 1, vertexAtOrAfter(points, last));
+        const path = points.length === 1 ? null : new Path2D();
+        let distance = 0;
+        let slope = 0;
+        if (path) {
+          const initial = points[start]!;
+          const following = points[start + 1];
+          const proportion = following && initial[0] < first
+            ? (first - initial[0]) / (following[0] - initial[0]) : 0;
+          const startY = layout.toY(initial[1]);
+          path.moveTo(proportion ? first - origin : initial[0] - origin,
+            proportion ? interpolatePosition(startY, layout.toY(following![1]), proportion) : startY);
+          for (let j = start + 1; j <= stop; j++) {
+            const [hour, value] = points[j]!;
+            path.lineTo(hour - origin, layout.toY(value));
+          }
+          if (line.dashed) {
+            for (let j = 1; j <= start + Number(proportion > 0); j++) {
+              const a = points[j - 1]!;
+              const b = points[j]!;
+              const dx = b[0] - a[0];
+              const segment = Math.hypot(dx * scale, layout.toY(b[1]) - layout.toY(a[1]));
+              const portion = j <= start ? 1 : proportion;
+              distance += portion * segment;
+              if (segment > 0) slope += portion * dx * dx * scale / segment;
+            }
+          }
+        }
+        strokes.push({ path, end, extend: extend && end[0] <= last, distance, slope });
+      }
+      if (line.tipY !== null && line.end && line.end[0] <= last && !strokes.some(stroke => stroke.extend)) {
+        strokes.push({ path: null, end: line.end, extend: true, distance: 0, slope: 0 });
+      }
+      return strokes;
+    }),
+  };
+}
+
+export function playbackStroke(
+  ctx: Canvas2D, tail: PlaybackTail, index: number, moving: LinePlayback, point: (ctx: Canvas2D, x: number, y: number) => void,
+): () => void {
+  const { layout, hour, fraction } = moving;
+  const scale = horizontalScale(layout);
+  const transform = { a: scale, e: layout.toX(tail.origin) };
+  const strokes = tail.strokes[index]!.map(({ path, end, extend, distance, slope }) => {
+    const visible = path || extend ? new Path2D() : null;
+    const x = layout.toX(end[0]);
+    const y = layout.toY(end[1]);
+    if (path) visible!.addPath(path, transform);
+    if (extend) {
+      if (!path) visible!.moveTo(x, y);
+      visible!.lineTo(layout.toX(hour), interpolatePosition(y, moving.lines[index]!.tipY!, fraction));
     }
-    if (loneEnd && tipY === null) {
-      ctx.beginPath();
-      ctx.arc(layout.toX(loneEnd[0]), layout.toY(loneEnd[1]), ctx.lineWidth / 2, 0, Math.PI * 2);
-      ctx.save();
-      ctx.fillStyle = ctx.strokeStyle;
-      ctx.fill();
-      ctx.restore();
+    return { visible, x, y, phase: distance + (scale - tail.scale) * slope };
+  });
+  return () => {
+    for (const { visible, x, y, phase } of strokes) {
+      if (visible) {
+        ctx.lineDashOffset = phase;
+        ctx.stroke(visible);
+      } else {
+        point(ctx, x, y);
+      }
     }
   };
 }
 
 const LIVE_HISTORY_ITEMS = 24;
 
-function continuedPath(
-  old: LinePlaybackPath, next: LinePlaybackPath, last: Sample | null, origin: number, layout: TimeChartLayout,
-): RecordedLinePath | null | false {
-  const { evidence: saved } = old;
-  const { evidence, step } = next;
+function coversPrefix(saved: Evidence, evidence: Evidence, frontier: number): boolean {
   const length = saved.length + saved.open.length;
   const end = evidence.length + evidence.open.length;
-  if (step !== old.step || end < length || end - length > LIVE_HISTORY_ITEMS) return false;
-  let from = length;
-  let extended: WitnessedItem | null = null;
-  if (length && !sameFieldValue(itemAt(saved, length - 1), itemAt(evidence, length - 1))) {
-    const a = itemAt(saved, length - 1);
-    const b = itemAt(evidence, length - 1);
-    if (a.isolated || a.stepThrough !== undefined || b.lastHour <= a.lastHour
-      || !sameFieldValue(a, { ...b, lastHour: a.lastHour })) return false;
-    extended = { firstHour: a.lastHour, lastHour: b.lastHour, value: b.value, joined: true };
-    from--;
+  if (end < length || end - length > LIVE_HISTORY_ITEMS) return false;
+  if (length === 0) return end === 0 || itemAt(evidence, 0).firstHour >= frontier;
+  const a = itemAt(saved, length - 1);
+  const b = itemAt(evidence, length - 1);
+  if (sameFieldValue(a, b)) {
+    if (end > length) {
+      const appended = itemAt(evidence, length);
+      const start = appended.joined ? a.stepThrough ?? a.lastHour : appended.firstHour;
+      if (start < frontier) return false;
+    }
+    return matchesPrefix(saved, evidence, length - 1);
   }
-  if (!matchesPrefix(saved, evidence, from)) return false;
-  if (!extended && end === length) return null;
-  const path: NativeLine = {
-    origin, toY: layout.toY, pixelsPerHour: 0, stroke: new Path2D(), dots: null, last, lone: true, seed: last, distance: 0,
-  };
-  if (extended) nativeItem(path, extended, step);
-  for (let i = length; i < end; i++) {
-    const item = itemAt(evidence, i);
-    if (next.dashed && !item.joined) return false;
-    nativeItem(path, item, step);
-  }
-  const firstItem = extended ?? itemAt(evidence, length);
-  return { stroke: path.stroke, dots: path.dots, loneEnd: path.lone && path.last !== last ? path.last : null,
-    last: path.last, openStroke: !path.lone && !!path.last, distance: 0, firstHour: Math.min(last?.[0] ?? Infinity, firstItem.firstHour) };
+  return !a.isolated && a.stepThrough === undefined && a.lastHour >= frontier && b.lastHour > a.lastHour
+    && sameFieldValue(a, { ...b, lastHour: a.lastHour }) && matchesPrefix(saved, evidence, length - 1);
 }
-
-type HistoryPaths = readonly (RecordedLinePath | null)[];
 
 interface HistoryLayer {
   readonly canvas: OffscreenCanvas;
   readonly basis: LinePlayback;
-  readonly paths: HistoryPaths;
+  readonly cut: number;
   readonly dpr: number;
   readonly hover: string | null;
-  readonly colour: string;
-  readonly ends: WeakMap<LinePlaybackPair, HistoryPaths | false>;
+  readonly style: string;
+  readonly colorSpace: PredefinedColorSpace | undefined;
+  readonly x: number;
+  readonly y: number;
+  pair: LinePlaybackPair;
+  tail: PlaybackTail;
 }
 
-type PlaybackStrokes = (ctx: Canvas2D, moving: LinePlayback, paths: HistoryPaths, tip: boolean, prefix?: HistoryPaths) => void;
+type PlaybackPaint = (ctx: Canvas2D, tail: PlaybackTail | null, cut: number) => void;
 
 const historyLayers = new WeakMap<object, HistoryLayer>();
 
-function continuedPaths(layer: HistoryLayer, moving: LinePlayback): HistoryPaths | false {
-  const { pair: before, lines: earlier } = layer.basis;
-  if (before === moving.pair) return [];
-  const { pair, lines } = moving;
-  const cached = layer.ends.get(pair);
-  if (cached !== undefined) return cached;
-  let continued: HistoryPaths | false = false;
-  if (before.origin === pair.origin && before.model.hour <= pair.model.hour && earlier.length === lines.length
-    && before.model.series.every((s, i) => sameSeries(s, pair.model.series[i]!)
-      && sameIdentities(s, pair.model.series[i]!, before.model.hour, pair.model.hour))) {
-    const paths: (RecordedLinePath | null)[] = [];
-    for (let i = 0; i < lines.length; i++) {
-      const a = earlier[i];
-      const b = lines[i];
-      if (Boolean(a) !== Boolean(b)) break;
-      const path = a && b ? continuedPath(a, b, layer.paths[i]?.last ?? null, pair.origin, moving.layout) : null;
-      if (path === false) break;
-      paths.push(path);
-    }
-    if (paths.length === lines.length) continued = paths;
-  }
-  layer.ends.set(pair, continued);
-  return continued;
+export function releaseLineHistory(key: object): void {
+  const layer = historyLayers.get(key);
+  if (!layer) return;
+  historyLayers.delete(key);
+  layer.canvas.width = 0;
+  layer.canvas.height = 0;
 }
 
-function sameLayerFit(layer: HistoryLayer, moving: LinePlayback, dpr: number, hover: string | null, colour: string): boolean {
+function layerCoversHistory(layer: HistoryLayer, { pair, lines }: LinePlayback): boolean {
+  if (layer.pair === pair) return true;
+  const before = layer.basis.pair.model;
+  const after = pair.model;
+  const frontier = layer.basis.layout.fromX(layer.cut + pair.widestStroke / 2 + HISTORY_TOLERANCE / layer.dpr);
+  return before.hour <= after.hour && before.series.length === after.series.length
+    && sameFieldValue(before.gaps, after.gaps)
+    && before.series.every((s, i) => {
+      const next = after.series[i]!;
+      const a = layer.basis.lines[i];
+      const b = lines[i];
+      return sameSeries(s, next) && sameIdentities(s, next, before.hour, after.hour)
+        && sameFieldValue(s.missingSpans, next.missingSpans)
+        && (a && b ? a.step === b.step && coversPrefix(a.evidence, b.evidence, frontier) : a === b);
+    });
+}
+
+const HISTORY_TOLERANCE = 0.5;
+const colorSpaces = new WeakMap<Canvas2D, PredefinedColorSpace | null>();
+
+function historyColorSpace(ctx: Canvas2D): PredefinedColorSpace | undefined {
+  let space = colorSpaces.get(ctx);
+  if (space === undefined) {
+    space = (ctx as CanvasRenderingContext2D).getContextAttributes?.()?.colorSpace ?? null;
+    colorSpaces.set(ctx, space);
+  }
+  return space ?? undefined;
+}
+
+function sameLayerFit(layer: HistoryLayer, moving: LinePlayback, dpr: number, hover: string | null, style: string,
+  colorSpace: PredefinedColorSpace | undefined): boolean {
   const a = layer.basis.layout;
   const b = moving.layout;
-  const ratio = b.plotWidth * (a.xDomain[1] - a.xDomain[0]) / (a.plotWidth * (b.xDomain[1] - b.xDomain[0]));
-  return layer.dpr === dpr && layer.hover === hover && layer.colour === colour
-    && a.width === b.width && a.height === b.height
-    && a.top === b.top && a.plotHeight === b.plotHeight && a.logShown === b.logShown
-    && a.yDomain[0] === b.yDomain[0] && a.yDomain[1] === b.yDomain[1]
-    && a.xDomain[0] <= b.xDomain[0]
-    && Math.abs(ratio - 1) * moving.pair.widestStroke * dpr <= .5
-    && (a.xDomain[1] >= layer.basis.pair.model.hour || a.xDomain[1] >= b.xDomain[1]);
+  if (layer.dpr !== dpr || layer.hover !== hover || layer.style !== style || layer.colorSpace !== colorSpace
+    || a.width !== b.width || a.height !== b.height || a.left !== b.left || a.plotWidth !== b.plotWidth
+    || a.top !== b.top || a.plotHeight !== b.plotHeight || a.axisY !== b.axisY || a.logShown !== b.logShown
+    || a.yDomain[0] !== b.yDomain[0] || a.yDomain[1] !== b.yDomain[1] || !sameFieldValue(layer.basis.zoom, moving.zoom)) return false;
+  const pad = moving.pair.widestStroke / 2 + 2;
+  const left = a.left - pad;
+  const right = a.left + a.plotWidth + pad;
+  return Math.max(Math.abs(b.toX(a.fromX(left)) - left), Math.abs(b.toX(a.fromX(right)) - right)) * dpr <= HISTORY_TOLERANCE;
 }
 
 export function drawPlaybackLayers(
-  ctx: Canvas2D, moving: LinePlayback, dpr: number, hover: string | null, colour: string, paint: PlaybackStrokes,
+  ctx: Canvas2D, moving: LinePlayback, dpr: number, hover: string | null, style: string, paint: PlaybackPaint,
 ): void {
   const key = contextWidgetKey(ctx);
   const { layout, pair } = moving;
+  const colorSpace = historyColorSpace(ctx);
   let layer = historyLayers.get(key);
-  let live: HistoryPaths | false = false;
-  if (layer && sameLayerFit(layer, moving, dpr, hover, colour)) live = continuedPaths(layer, moving);
-  if (live === false) {
-    const paths = moving.lines.map(line => line && recordedPath(line.evidence, line, pair.origin, layout));
-    const width = Math.ceil(layout.width * dpr);
-    const height = Math.ceil(layout.height * dpr);
-    const canvas = layer?.canvas.width === width && layer.canvas.height === height ? layer.canvas
-      : typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(width, height);
-    const target = canvas?.getContext('2d', { colorSpace: (ctx as CanvasRenderingContext2D).getContextAttributes?.()?.colorSpace });
-    if (!canvas || !target) {
-      paint(ctx, moving, paths, true);
+  if (!layer || !sameLayerFit(layer, moving, dpr, hover, style, colorSpace) || !layerCoversHistory(layer, moving)) {
+    const x = Math.floor(layout.left * dpr) / dpr;
+    const y = Math.floor((layout.top - 2) * dpr) / dpr;
+    const width = Math.ceil((layout.left + layout.plotWidth + 1 - x) * dpr);
+    const height = Math.ceil((layout.axisY + 3 - y) * dpr);
+    const trail = pair.widestStroke / 2 + HISTORY_TOLERANCE / dpr;
+    const cut = Math.floor(Math.max(layout.left, Math.min(layout.left + layout.plotWidth, layout.toX(pair.model.hour) - trail)) * dpr) / dpr;
+    let canvas = layer?.canvas;
+    if (canvas && (canvas.width !== width || canvas.height !== height || layer?.colorSpace !== colorSpace)) {
+      releaseLineHistory(key);
+      canvas = undefined;
+    }
+    canvas ??= typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(width, height) : undefined;
+    const target = canvas?.getContext('2d', { colorSpace });
+    if (!canvas || !target || typeof ctx.drawImage !== 'function') {
+      paint(ctx, prepareTail(moving, -Infinity, dpr), -Infinity);
       return;
     }
     target.setTransform(1, 0, 0, 1, 0, 0);
     target.clearRect(0, 0, width, height);
-    target.setTransform(dpr, 0, 0, dpr, 0, 0);
-    paint(target, moving, paths, false);
-    layer = { canvas, basis: moving, paths, dpr, hover, colour, ends: new WeakMap() };
+    target.setTransform(dpr, 0, 0, dpr, -x * dpr, -y * dpr);
+    target.save();
+    target.beginPath();
+    target.rect(x, y, cut - x, height / dpr);
+    target.clip();
+    paint(target, null, cut);
+    target.restore();
+    layer = { canvas, basis: moving, cut, dpr, hover, style, colorSpace, x, y, pair, tail: prepareTail(moving, cut, dpr) };
     historyLayers.set(key, layer);
-    live = [];
+  } else if (layer.pair !== pair) {
+    layer.pair = pair;
+    layer.tail = prepareTail(moving, layer.cut, dpr);
   }
-  const held = layer!;
-  const a = held.basis.layout;
-  const x = layout.toX(a.xDomain[0]);
-  const right = layout.toX(a.xDomain[1]);
-  const ratio = (right - x) / a.plotWidth;
-  const dx = x - ratio * a.left;
-  const close = Math.max(Math.abs(x - a.left), Math.abs(right - a.left - a.plotWidth)) * dpr <= .5;
-  ctx.drawImage(held.canvas, close ? 0 : dx, 0, held.canvas.width / dpr * (close ? 1 : ratio), held.canvas.height / dpr);
-  paint(ctx, moving, live, true, held.paths);
+  ctx.drawImage(layer.canvas, layer.x, layer.y, layer.canvas.width / dpr, layer.canvas.height / dpr);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(layer.cut, layer.y, layer.x + layer.canvas.width / dpr - layer.cut, layer.canvas.height / dpr);
+  ctx.clip();
+  paint(ctx, layer.tail, layer.cut);
+  ctx.restore();
 }
 
 export function sameTimeChartHit(first: string | null, next: string | null): boolean {

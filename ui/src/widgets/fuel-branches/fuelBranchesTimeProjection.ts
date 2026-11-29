@@ -1,6 +1,6 @@
 import { colour } from '../../charts/palette.ts';
 import { countryFromKey, countryKey } from '../../dashboard/countryKey.ts';
-import { heldParts, keyId, type HeldPart, type SeriesKey } from '../../dashboard/keyedSeriesData.ts';
+import { followedRow, heldParts, keyId, type HeldPart, type SeriesKey } from '../../dashboard/keyedSeriesData.ts';
 import { FutureDataError, type BoundedReadView, type FamilyPlanContext, type SourcePlan } from '../../families/contract.ts';
 import type { TooltipListItem } from '../../families/host/tooltips.ts';
 import { registerFamilyProjection } from '../../families/registry.ts';
@@ -18,7 +18,7 @@ import {
 } from '../../families/time-chart/seriesHelpers.ts';
 import { chartAxis, chartWindow, DEFAULT_LINE_SETTINGS, lineChartSettings, type LineChartSettings } from '../../families/time-chart/settings.ts';
 import { formatRational, formatScalar } from '../../families/valueFormat.ts';
-import type { FuelBranchesReply } from '../../generated/dashboard';
+import type { FuelBranchesReply, SeriesStateReply } from '../../generated/dashboard';
 import { branchName, FUEL_BRANCHES, FUEL_CONSUMERS, validateFuelBranches } from './fuelBranchesData.ts';
 
 export const FUEL_BRANCHES_TIME_VIEW = 'time';
@@ -183,6 +183,10 @@ function project(readView: BoundedReadView, options: FuelBranchesTimeOptions): T
 
   const readings: [string, HeadReading | null][] = [];
   const headHolder = countryLineHolder(readView, options.subject);
+  const answer = readView.answer('shares');
+  const panel = readView.panel<SeriesStateReply>('shares');
+  const panelKeys = panel?.states && new Set(panel.states.flatMap(state =>
+    state.part == null ? [] : [keyId({ tag: countryKey(state.country), part: state.part })]));
   const series: TimeChartSeriesModel[] = branches.map(branch => {
     const drawn = shares?.get(branch.id) ?? null;
     const reading = headReading(
@@ -192,6 +196,9 @@ function project(readView: BoundedReadView, options: FuelBranchesTimeOptions): T
       SHARE_PLACES,
     );
     readings.push([branch.part, reading]);
+    const omitted = answer && answer.kind !== 'notRecorded'
+      ? followedRow(answer, { tag: options.subject!, part: branch.part }, options.parts!.partBits) < 0
+      : panelKeys?.has(branch.id) === false;
     return {
       id: branch.id,
       key: branch.part,
@@ -203,7 +210,7 @@ function project(readView: BoundedReadView, options: FuelBranchesTimeOptions): T
       headValue: headValueOf(reading),
       headHour: hour,
       headHolder,
-      headIncomplete: reading !== null && 'missing' in reading,
+      headIncomplete: omitted || (reading !== null && 'missing' in reading),
       missingSpans: missingSpansOf(drawn),
       endLabel: options.endLabels && reading && 'value' in reading
         ? { colorBar: branch.color, name: branch.name, fullName: branch.name, value: formatFuelShare(reading) }

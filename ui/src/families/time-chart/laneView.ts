@@ -8,7 +8,7 @@ import { deriveTimeChartTooltip, hitTestTimeChart, parseChartInspect } from './h
 import { hoverTimeChartLayout, layoutTimeChart, type TimeChartLayout } from './layout.ts';
 import type { TimeChartModel } from './model.ts';
 import { clearTimeChartBackdrop, collectVisibleChartArt, drawTimeChart, fitTimeChartLegend } from './painter.ts';
-import { playbackLineFrame, sameTimeChartHit, type LinePlayback } from './playback.ts';
+import { playbackLineFrame, releaseLineHistory, sameTimeChartHit, type LinePlayback } from './playback.ts';
 import { rowMonthInspectKey } from './rows.ts';
 import type { LegendFit, TimeAxisTick } from '../../draw/kit.ts';
 import { timeChartCacheState } from './cacheControl.ts';
@@ -188,6 +188,7 @@ export const timeChartLane: LaneFamily<TimeChartBinding, TimeChartModel, ChartLa
   family: 'time-chart',
   boundary: (_model, hour) => hour + 1,
   redraw: () => Infinity,
+  releasePaint: releaseLineHistory,
   playback: {
     layoutAtReadingHour: true,
     enabled: binding => !binding.reducedMotion && !binding.motion,

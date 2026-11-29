@@ -235,6 +235,7 @@ export interface LaneView {
   playbackEligible?(widget: number, model: unknown): boolean;
   paint(input: PaintInput, state: Map<string, unknown>, content: () => string): Painted;
   onSpeed?(speed: number, state: Map<string, unknown>): void;
+  hide?(state: Map<string, unknown>): void;
   unmount?(widget: number, state: Map<string, unknown>): void;
   prepare?(): Promise<void>;
   scrub?(scene: Scene, statics: (validateTail?: TailValidator, window?: RowWindow) => ScrubInput, state: Map<string, unknown>, readers?: StripReaders): ScrubScene;
@@ -1100,6 +1101,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     for (const wid of shared.slots.keys()) {
       const held = this.widgets.get(wid);
       if (held) {
+        this.host.views(held.view).hide?.(held.state);
         held.forceFull = true;
         this.dirtyWidgets.add(wid);
       }
@@ -1246,11 +1248,12 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     let directChanged = false;
     for (const [wid, prev] of prevSlots) {
       const next = nextSlots.get(wid);
-      if (prev.visible && (!next || !next.visible)) {
+      if (prev.visible && (!next || !next.visible || payload.width <= 0 || payload.height <= 0)) {
         directChanged = true;
         shared.dirtySlots.delete(wid);
         const held = this.widgets.get(wid);
         if (held) {
+          this.host.views(held.view).hide?.(held.state);
           held.forceFull = true;
           this.dirtyWidgets.add(wid);
         }
@@ -1323,6 +1326,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
       this.inspectedWidgets.delete(widget);
     }
     const zeroSized = binding.surfaces.some(surface => surface.width <= 0 || surface.height <= 0);
+    if (zeroSized || binding.surfaces.length === 0) this.host.views(held.view).hide?.(held.state);
     if (!ownerChanged && zeroSized && (held.installed !== null || held.shown !== null || this.hasPresented(widget) || held.withdrawn !== null)) {
       held.installed = null;
       held.shown = null;
