@@ -476,13 +476,11 @@ impl BuildingsFed {
         let hour = product.hour;
         let may_lag = self.policy.may_lag();
         let continues = if may_lag { continues && !self.cold_owed } else { continues && !std::mem::take(&mut self.cold_owed) };
-        let started = Instant::now();
         install((product, continues))?;
         if may_lag {
             self.cold_owed = false;
             self.installed = Some(Installed { revision: self.revision, hour: Some(hour), verified: self.products.shown(), refusal: None });
         }
-        self.install_ns += Instant::now().duration_since(started).as_nanos() as u64;
         Ok(())
     }
 
@@ -727,7 +725,10 @@ impl Layer for BuildingsFed {
         if self.refused.is_some() || self.pending.is_none() {
             return Ok(());
         }
-        self.install_pending(|install| super::install(gpu, install))
+        let started = Instant::now();
+        self.install_pending(|install| super::install(gpu, install))?;
+        self.install_ns += Instant::now().duration_since(started).as_nanos() as u64;
+        Ok(())
     }
 
     fn uploaded(&self) -> bool {
