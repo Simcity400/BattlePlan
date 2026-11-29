@@ -47,6 +47,7 @@ export interface FactionsOptions {
 export interface FactionLaneMeta {
   readonly factionId: string;
   readonly heading: boolean;
+  readonly memberKey?: string;
 }
 
 function nameOf(readView: BoundedReadView, opt: FactionsOptions, faction: FactionGroup, hour?: number) {
@@ -153,7 +154,7 @@ export const factionsProjection: TimelineProjection<FactionsOptions> = registerF
       const name = source.identity?.label ?? UNNAMED;
       const [tag] = heading ? [] : laneCountries([source], built.info, hour);
       const look = tag ? countryLook(readView, tag, hour) : null;
-      const meta: FactionLaneMeta = { factionId: about.faction.id, heading };
+      const meta: FactionLaneMeta = { factionId: about.faction.id, heading, ...(about.member ? { memberKey: about.member.key } : {}) };
       return {
         key: source.id,
         kind: heading ? 'group' as const : 'item' as const,
@@ -190,14 +191,16 @@ export const factionsProjection: TimelineProjection<FactionsOptions> = registerF
     const span = spanAt(lane, hit);
     const faction = model.lanes.find(item => item.key === lane.parentKey);
     const leads = view && lane.flagTag ? leaderAt(view.leaders, at) === lane.flagTag : false;
-    const unobserved = reply ? factionGaps(reply) : model.unobserved;
+    const unobserved = view?.unknown ?? (reply ? factionGaps(reply) : model.unobserved);
+    const unknown = inHourSpans(unobserved, at);
+    const joined = span && (!unknown || view?.members.some(member => member.key === meta?.memberKey && inHourSpans(member.runs, at))) ? span : undefined;
     return {
       title: lane.label,
       subtitle: faction?.label ?? 'Faction member',
       hour: at,
       items: [
-        ...(span ? [{ label: span.heldBefore ? 'Member before' : 'Joined', value: formatDateOnly(span.firstHour) }] : [{ label: 'Membership', value: inHourSpans(unobserved, at) ? 'Not recorded' : 'Not a member' }]),
-        ...(span && leads ? [{ label: 'Role', value: 'Leader' }] : []),
+        joined ? { label: joined.heldBefore ? 'Member before' : 'Joined', value: formatDateOnly(joined.firstHour) } : { label: 'Membership', value: unknown ? 'Not recorded' : 'Not a member' },
+        ...(joined && leads ? [{ label: 'Role', value: 'Leader' }] : []),
       ],
     };
   },

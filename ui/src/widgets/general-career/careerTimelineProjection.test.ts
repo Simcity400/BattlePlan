@@ -357,3 +357,24 @@ test('the open month bar names the displayed hour as its end in its tooltip', ()
   const tip = careerTimelineProjection.tooltip!(model, { kind: 'span', laneKey: 'battles', spanId: bar.id, hour: later }, createBoundedReadView({ hour: later }), OPTIONS);
   assert.match(String(tip?.subtitle), new RegExp(`${formatDateOnly(later)}$`));
 });
+
+test('both pieces of a split battle month show the displayed month end in their tooltips', () => {
+  const read = H(1938, 1, 20);
+  const later = H(1938, 1, 21);
+  const career: LeaderCareerReply = {
+    ...careerReply(read, H(1938, 3, 1)),
+    observed: [[FIRST, H(1938, 1, 12)], [H(1938, 1, 18), read]],
+    runs: [{ firstHour: FIRST, lastHour: read, role, skill: 7, components: [6, 5, 5, 4] }],
+  };
+  const retained = projectAt(hourReply(), career);
+  const fresh = projectAt(hourReply(), career, { shownHour: later });
+  const pieces = retained.lanes.find(lane => lane.key === 'battles')!.spans;
+  assert.deepEqual(pieces.map(piece => Boolean(piece.open)), [false, true]);
+  const view = createBoundedReadView({ hour: later });
+  for (const piece of pieces) {
+    const hit = { kind: 'span', laneKey: 'battles', spanId: piece.id, hour: piece.firstHour } as const;
+    const expected = careerTimelineProjection.tooltip!(fresh, hit, view, OPTIONS);
+    assert.equal(expected?.subtitle, `${formatDateOnly(H(1938, 1, 1))} – ${formatDateOnly(later)}`);
+    assert.deepEqual(careerTimelineProjection.tooltip!(retained, hit, view, OPTIONS), expected);
+  }
+});
