@@ -1805,7 +1805,7 @@ impl Scene {
 
     pub fn withhold_map_buildings(&mut self, refused: Option<String>) {
         self.map_buildings = None;
-        self.building_history = BuildingHistory::default();
+        self.building_history.withdraw();
         if let Some(presentation) = &mut self.city_presentation {
             presentation.reset();
             let damage = map_display_data::buildings::CityDamage { refused, ..Default::default() };

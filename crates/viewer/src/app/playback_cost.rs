@@ -322,6 +322,14 @@ fn capture_alive(viewer: &Viewer) -> io::Result<()> {
     }
 }
 
+#[test]
+fn the_playback_harness_keeps_the_named_capture_refusal() {
+    let mut viewer = Viewer::create(super::Config::default(), Options::default(), None,
+        Arc::new(std::sync::Mutex::new(None)), None, None);
+    viewer.capture_note = Some("The Buildings inputs did not cover the requested hour".to_owned());
+    assert_eq!(capture_alive(&viewer).unwrap_err().to_string(), viewer.capture_note.as_deref().unwrap());
+}
+
 #[expect(clippy::too_many_arguments, reason = "one window frame's whole input")]
 fn frame_ui(
     ctx: &egui::Context,
@@ -876,6 +884,7 @@ pub(crate) fn measure(
                 }
             };
             let drained = Instant::now();
+            capture_alive(&viewer)?;
             if let Some(counting) = schedule.count_pictures
                 && counting.counts(index)
                 && let Some(targets) = viewer
