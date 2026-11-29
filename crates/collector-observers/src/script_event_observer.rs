@@ -8,7 +8,7 @@ use engine_decisions::cevent;
 use engine_events::script_event_sites as native;
 use engine_native_memory::{Memory, msvc_string::Descriptor};
 use replay_data::event_feed_rows::{EventFeedScript, EventFeedSource};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 mod decisions;
 mod delayed;
 mod lifecycle;
@@ -21,6 +21,16 @@ static FLIGHT_GATE: collector_primitives::asymmetric::FlightGate =
     collector_primitives::asymmetric::FlightGate::new(0);
 static DECISION_ORIGINAL: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
 static ACTIVATION_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static MISSION_REACTIVATED_CALLS: AtomicU64 = AtomicU64::new(0);
+
+pub fn decision_hook_calls() -> impl serde::Serialize {
+    collector_status::status::map(
+        decisions::hook_calls()
+            .chain(lifecycle::hook_calls())
+            .chain([(native::MISSION_REACTIVATED.rva, &MISSION_REACTIVATED_CALLS)])
+            .map(|(site, calls)| (engine_sites::name(site), calls.load(Ordering::Relaxed))),
+    )
+}
 
 pub(crate) struct Flight {
     guard: Option<collector_primitives::asymmetric::FlightGuard<'static>>,
@@ -469,14 +479,17 @@ fn observe_tap(registers: &Registers, index: usize, postern: bool) {
             if postern { registers.rbp } else { registers.r14 },
             registers.r12 as i32,
         ),
-        5 => staging::stage(
-            staging::Unit::AutoActivation,
-            staging::Witness::Reactivated {
-                status: registers.rbp,
-                definition: registers.rsi,
-                instance: registers.rdi,
-            },
-        ),
+        5 => {
+            MISSION_REACTIVATED_CALLS.fetch_add(1, Ordering::Relaxed);
+            staging::stage(
+                staging::Unit::AutoActivation,
+                staging::Witness::Reactivated {
+                    status: registers.rbp,
+                    definition: registers.rsi,
+                    instance: registers.rdi,
+                },
+            );
+        }
         7 => staging::stage(
             staging::Unit::ScriptedActivation,
             staging::Witness::Reactivated {

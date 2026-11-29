@@ -6,6 +6,24 @@ use replay_data::event_feed_rows::decisions::{self as rows, Operation};
 use std::cell::Cell;
 static ORIGINAL: [AtomicUsize; 27] = [const { AtomicUsize::new(0) }; 27];
 static CALL: [AtomicUsize; 17] = [const { AtomicUsize::new(0) }; 17];
+static TAP_CALLS: [AtomicU64; sites::TAPS.len()] = [const { AtomicU64::new(0) }; sites::TAPS.len()];
+static HOURLY_CALLS: AtomicU64 = AtomicU64::new(0);
+static CANDIDATE_FINALIZATION_CALLS: AtomicU64 = AtomicU64::new(0);
+static CLEANUP_CALLS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+pub(super) fn hook_calls() -> impl Iterator<Item = (engine_sites::Rva, &'static AtomicU64)> + Clone {
+    sites::TAPS
+        .into_iter()
+        .zip(&TAP_CALLS)
+        .filter(|(site, _)| site.rva != sites::CLEAR_CANDIDATES.rva)
+        .map(|(site, count)| (site.rva, count))
+        .chain([
+            (sites::HOURLY_UPDATE.rva, &HOURLY_CALLS),
+            (sites::CANDIDATE_FINALIZATION.rva, &CANDIDATE_FINALIZATION_CALLS),
+            (sites::CLEAN_TARGETED.rva, &CLEANUP_CALLS[0]),
+            (sites::CLEAN_TARGETED_TIMED.rva, &CLEANUP_CALLS[1]),
+        ])
+}
 #[doc = " [`sites::ENTRIES`] from the first enclosing detour of a pre-store writer."]
 const DETOURS: usize = 20;
 #[doc = " [`sites::CALLS`] of the duration adds and the replaced-event retirement."]
@@ -501,8 +519,36 @@ unsafe fn update(status: usize, b: usize, index: usize) -> usize {
     result
 }
 unsafe extern "system-unwind" fn hourly(a: usize, b: usize) -> usize {
+    HOURLY_CALLS.fetch_add(1, Ordering::Relaxed);
     unsafe { update(a, b, 18) }
 }
+
+#[cfg(test)]
+#[test]
+fn hourly_callback_counts_only_the_hourly_site() {
+    unsafe extern "system-unwind" fn original(a: usize, b: usize) -> usize {
+        a + b
+    }
+
+    let site = engine_sites::name(sites::HOURLY_UPDATE.rva);
+    let candidate = engine_sites::name(sites::CANDIDATE_FINALIZATION.rva);
+    let snapshot = || serde_json::to_value(super::decision_hook_calls()).unwrap();
+    let before = snapshot();
+
+    let prior = ORIGINAL[18].swap(original as *const () as usize, Ordering::AcqRel);
+    let results = unsafe { [hourly(5, 12), hourly(8, 13)] };
+    ORIGINAL[18].store(prior, Ordering::Release);
+
+    let after = snapshot();
+    assert_eq!(results, [17, 21]);
+    assert_eq!(after[site.as_ref()].as_u64().unwrap(), before[site.as_ref()].as_u64().unwrap() + 2);
+    assert_eq!(
+        after[candidate.as_ref()].as_u64().unwrap(),
+        before[candidate.as_ref()].as_u64().unwrap(),
+    );
+    assert!(after.get(engine_sites::name(sites::CLEAR_CANDIDATES.rva).as_ref()).is_none());
+}
+
 unsafe extern "system-unwind" fn refresh(a: usize, b: usize) -> usize {
     unsafe { update(a, b, 19) }
 }
@@ -558,7 +604,10 @@ detour_entry!(timed_selection, DETOURS + 2);
 detour_entry!(targeted_ignore_command, DETOURS + 3);
 detour_entry!(ignore_all_command, DETOURS + 4);
 detour_entry!(removal_request, DETOURS + 5);
-detour_entry!(candidate_finalization, DETOURS + 6);
+unsafe extern "system-unwind" fn candidate_finalization(a: usize, b: usize, c: usize) -> usize {
+    CANDIDATE_FINALIZATION_CALLS.fetch_add(1, Ordering::Relaxed);
+    unsafe { detour(a, b, c, DETOURS + 6) }
+}
 pub(super) fn selected_result(instance: usize, targeted: bool) {
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let at = if targeted {
@@ -734,8 +783,14 @@ call_entry!(append_removal, 1);
 call_entry!(transfer, 2);
 call_entry!(append_reenable, 3);
 call_entry!(expiry_transfer, 4);
-call_entry!(clean_targeted, 5);
-call_entry!(clean_targeted_timed, 6);
+unsafe extern "system-unwind" fn clean_targeted(a: usize, b: usize, c: usize) -> usize {
+    CLEANUP_CALLS[0].fetch_add(1, Ordering::Relaxed);
+    unsafe { call(a, b, c, 5) }
+}
+unsafe extern "system-unwind" fn clean_targeted_timed(a: usize, b: usize, c: usize) -> usize {
+    CLEANUP_CALLS[1].fetch_add(1, Ordering::Relaxed);
+    unsafe { call(a, b, c, 6) }
+}
 call_entry!(reactivate_days, 7);
 call_entry!(reactivate_state, 8);
 call_entry!(console_days, 9);
@@ -784,6 +839,7 @@ unsafe extern "system-unwind" fn tap_timed_selection_postern(r: &Registers, inde
 }
 
 fn observe_tap(r: &Registers, index: usize, timed_selection: usize) {
+    TAP_CALLS[index].fetch_add(1, Ordering::Relaxed);
     let _timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     match index {
         0 | 1 => {

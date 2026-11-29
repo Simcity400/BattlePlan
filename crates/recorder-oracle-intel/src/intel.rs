@@ -6175,7 +6175,7 @@ mod tests {
             7={
                 subversive_activity_level={ value=1.23456 } danger_level={ value=-0.5 }
                 trade_influence_modifier_of_buyers={ { "SOV" 2.5 } { "GER" 0 } }
-                diplomatic_pressure_from_countries={ { "SOV" { opinion=32768 tension=-16384 } } }
+                diplomatic_pressure_from_countries={ { "SOV" { opinion=1 tension=-0.5 } } }
             }
             8={ subversive_activity_level={ value=0 } danger_level={ value=0 } }
         } }"#;

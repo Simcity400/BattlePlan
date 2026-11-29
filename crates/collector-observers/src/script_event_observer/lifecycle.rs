@@ -2,6 +2,12 @@ use super::*;
 use super::{hook_failure, verify_hook};
 pub(super) mod adjustments;
 static ORIGINAL: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+static TAP_CALLS: [AtomicU64; native::LIFECYCLE_TAPS.len()] =
+    [const { AtomicU64::new(0) }; native::LIFECYCLE_TAPS.len()];
+
+pub(super) fn hook_calls() -> impl Iterator<Item = (engine_sites::Rva, &'static AtomicU64)> + Clone {
+    native::LIFECYCLE_TAPS.into_iter().map(|site| site.rva).zip(&TAP_CALLS)
+}
 
 pub(super) fn owner(status: usize) -> Result<usize, &'static str> {
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
@@ -25,6 +31,7 @@ unsafe extern "system-unwind" fn tap_postern(registers: &Registers, index: usize
 }
 
 fn observe_tap(registers: &Registers, index: usize, postern: bool) {
+    TAP_CALLS[index].fetch_add(1, Ordering::Relaxed);
     let _timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let result = (|| -> Result<(), &'static str> {
