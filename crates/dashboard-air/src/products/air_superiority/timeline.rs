@@ -14,8 +14,9 @@ use replay_data::rows::{CountryLinkRow, RaidAirScoreRow, TableId, tables};
 use replay_frame::frame::DecodedFrame;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     io,
+    mem::size_of,
     sync::{Arc, Weak, atomic::AtomicBool},
 };
 #[cfg(any(test, feature = "export-types"))]
@@ -843,6 +844,7 @@ struct Window {
     at_hours: HashMap<usize, DayRows>,
     reads: Vec<Option<DayRead>>,
     theatres: Option<Vec<Option<Result<HashSet<u32>, ()>>>>,
+    links_missing: bool,
     unread: Vec<(usize, i32, String)>,
     truncated: Vec<(usize, i32, String)>,
 }
@@ -971,7 +973,8 @@ fn window(query: &Query<'_>, params: &AirTimelineParams, view_first: i32, view_l
     }
     dashboard_text::metadata::check_cancel(cancelled)?;
     let theatres = params.theatres.as_deref().filter(|ids| !ids.is_empty()).map(|ids| theatre_days(query, &stretches, &reads, &days, ids));
-    Ok(Window { first_day, days, parts, at_hours, reads, theatres, unread: unread_notes, truncated: truncated_notes })
+    let links_missing = links.iter().any(Option::is_none);
+    Ok(Window { first_day, days, parts, at_hours, reads, theatres, links_missing, unread: unread_notes, truncated: truncated_notes })
 }
 
 #[derive(Clone)]
@@ -980,9 +983,9 @@ struct AirHistory {
     hours: Vec<Option<i32>>,
     excluded: Vec<u32>,
     viewpoints: Vec<DayViewpoint>,
-    theatres: Option<Vec<Option<Result<HashSet<u32>, ()>>>>,
+    links_missing: bool,
     dictionary: Dictionary,
-    regions: BTreeMap<u32, DayRuns>,
+    regions: Vec<(u32, DayRuns)>,
     absent: DayRuns,
     unread: Vec<(usize, i32, String)>,
     truncated: Vec<(usize, i32, String)>,
@@ -1004,7 +1007,7 @@ impl AirHistory {
             hours: window.reads.iter().map(|read| read.as_ref().map(|read| read.hour)).collect(),
             excluded,
             viewpoints,
-            theatres: window.theatres,
+            links_missing: window.links_missing,
             dictionary,
             regions: regions.into_iter().zip(cells).collect(),
             absent,
@@ -1013,94 +1016,130 @@ impl AirHistory {
         })
     }
 
-    fn unscored(&self, region: u32) -> DayRuns {
-        let mut out = DayRuns::new();
-        let mut day = 0usize;
-        for (count, cell) in &self.absent {
-            for _ in 0..*count {
-                let outside = cell.is_some() && matches!(self.theatres.as_ref().and_then(|theatres| theatres.get(day)), Some(Some(Ok(regions))) if !regions.contains(&region));
-                push_days(&mut out, (1, if outside { Some(AirDayCell::Reason { reason: "outside-theatres".into() }) } else { cell.clone() }));
-                day += 1;
-            }
-        }
-        out
-    }
-
     fn join(&mut self, next: Self) {
+        debug_assert!(!self.links_missing && !next.links_missing);
         let offset = self.hours.len();
-        for (region, runs) in next.regions {
-            if !self.regions.contains_key(&region) {
-                let earlier = self.unscored(region);
-                self.regions.insert(region, earlier);
-            }
-            if let Some(held) = self.regions.get_mut(&region) {
-                runs.into_iter().for_each(|run| push_days(held, run));
-            }
-        }
+        let mut prior = std::mem::take(&mut self.regions).into_iter().peekable();
+        self.regions = next.regions.into_iter().map(|(region, runs)| {
+            let mut row = prior.next_if(|(id, _)| *id == region).map_or_else(|| self.absent.clone(), |(_, row)| row);
+            runs.into_iter().for_each(|run| push_days(&mut row, run));
+            (region, row)
+        }).collect();
+        debug_assert!(prior.next().is_none());
         next.absent.into_iter().for_each(|run| push_days(&mut self.absent, run));
         self.hours.extend(next.hours);
         self.excluded.extend(next.excluded);
         self.viewpoints.extend(next.viewpoints);
-        if let (Some(held), Some(theatres)) = (self.theatres.as_mut(), next.theatres) {
-            held.extend(theatres);
-        }
         self.unread.extend(next.unread.into_iter().map(|(at, hour, error)| (at + offset, hour, error)));
         self.truncated.extend(next.truncated.into_iter().map(|(at, hour, error)| (at + offset, hour, error)));
         self.dictionary = next.dictionary;
         self.through = next.through;
     }
+
+    fn retained_bytes(&self) -> usize {
+        let notices = |values: &Vec<(usize, i32, String)>| {
+            vec_bytes(values) + values.iter().map(|(_, _, text)| text.capacity()).sum::<usize>()
+        };
+        let sides = &self.dictionary.sides;
+        size_of::<Self>() + 2 * size_of::<usize>()
+            + vec_bytes(&self.hours) + vec_bytes(&self.excluded) + vec_bytes(&self.viewpoints)
+            + vec_bytes(&self.regions) + self.regions.iter().map(|(_, runs)| runs_bytes(runs)).sum::<usize>()
+            + runs_bytes(&self.absent) + notices(&self.unread) + notices(&self.truncated)
+            + 2 * self.dictionary.at.capacity() * (size_of::<((usize, u32, i32), u32)>() + 1)
+            + vec_bytes(sides) + sides.iter().map(side_bytes).sum::<usize>()
+    }
 }
 
-#[derive(Default)]
-struct HeldHistories(HashMap<u64, BranchHistories>);
+fn vec_bytes<T>(values: &Vec<T>) -> usize {
+    values.capacity() * size_of::<T>()
+}
 
-#[derive(Default)]
-struct BranchHistories {
-    histories: HashMap<String, RetainedHistory>,
-    days: usize,
-    uses: u64,
+fn runs_bytes(runs: &DayRuns) -> usize {
+    vec_bytes(runs) + runs.iter().filter_map(|(_, cell)| cell.as_ref()).map(|cell| match cell {
+        AirDayCell::Reason { reason } => reason.capacity(),
+        AirDayCell::View { leader, friendly, enemy, .. } => leader.as_ref().map_or(0, String::capacity) + friendly.capacity() + enemy.capacity(),
+        AirDayCell::Sides(sides) => {
+            vec_bytes(&sides.parts) + sides.parts.iter().map(|part| part.tag.capacity() + part.friendly.capacity()).sum::<usize>()
+                + vec_bytes(&sides.viewpoints) + sides.viewpoints.iter().map(|(_, tag)| tag.capacity()).sum::<usize>()
+                + vec_bytes(&sides.unknown) + vec_bytes(&sides.no_air_object)
+        }
+    }).sum::<usize>()
+}
+
+fn side_bytes(side: &AirSide) -> usize {
+    side.key.capacity()
+        + [&side.faction, &side.colour_faction, &side.tag, &side.leader, &side.color_missing, &side.name, &side.name_missing]
+            .into_iter().filter_map(Option::as_ref).map(String::capacity).sum::<usize>()
+        + vec_bytes(&side.factions) + side.factions.iter().map(String::capacity).sum::<usize>()
+        + side.anchor.as_ref().map_or(0, |anchor| anchor.tag.capacity())
+}
+
+const HISTORY_BYTES: usize = 16 * 1024 * 1024;
+const HISTORY_ENTRIES: usize = 64;
+
+struct HeldHistories {
+    entries: VecDeque<RetainedHistory>,
+    bytes: usize,
+}
+
+impl Default for HeldHistories {
+    fn default() -> Self {
+        let entries = VecDeque::with_capacity(HISTORY_ENTRIES);
+        let bytes = size_of::<Self>() + entries.capacity() * size_of::<RetainedHistory>();
+        Self { entries, bytes }
+    }
 }
 
 type ContentGeneration = Option<Arc<content_reader_layers::ResolvedContent>>;
 
 struct RetainedHistory {
+    branch: u64,
+    key: String,
     history: Arc<AirHistory>,
     generation: Option<Weak<content_reader_layers::ResolvedContent>>,
-    used: u64,
+    bytes: usize,
 }
 
-impl BranchHistories {
-    fn get(&mut self, key: &str, last: i32, generation: &ContentGeneration) -> Option<Arc<AirHistory>> {
-        let RetainedHistory { history, generation: built, used } = self.histories.get_mut(key)?;
-        match (built, generation) {
+impl RetainedHistory {
+    fn new(branch: u64, key: String, history: Arc<AirHistory>, generation: &ContentGeneration) -> Self {
+        let generation_bytes = generation.as_ref().map_or(0, |_| size_of::<content_reader_layers::ResolvedContent>() + 2 * size_of::<usize>());
+        let bytes = key.capacity() + history.retained_bytes() + generation_bytes;
+        Self { branch, key, history, generation: generation.as_ref().map(Arc::downgrade), bytes }
+    }
+}
+
+impl HeldHistories {
+    fn get(&mut self, branch: u64, key: &str, last: i32, extend: bool, generation: &ContentGeneration) -> Option<Arc<AirHistory>> {
+        let at = self.entries.iter().position(|entry| entry.branch == branch && entry.key == key)?;
+        let RetainedHistory { history, generation: built, .. } = &self.entries[at];
+        match (built.as_ref(), generation.as_ref()) {
             (None, None) => {}
             (Some(built), Some(generation)) if Weak::ptr_eq(built, &Arc::downgrade(generation)) => {}
             _ => return None,
         }
-        if history.through != last && (history.through > last || (history.through + 1).rem_euclid(DAY) != 0) {
+        if history.through != last && (!extend || history.links_missing || history.through > last || (history.through + 1).rem_euclid(DAY) != 0) {
             return None;
         }
-        self.uses += 1;
-        *used = self.uses;
-        Some(Arc::clone(history))
+        let found = Arc::clone(history);
+        let entry = self.entries.remove(at).expect("retained history");
+        self.entries.push_front(entry);
+        Some(found)
     }
 
-    fn keep(&mut self, key: String, history: Arc<AirHistory>, budget: usize, generation: &ContentGeneration) {
-        if history.hours.len() > budget {
+    fn keep(&mut self, entry: RetainedHistory) {
+        let bytes = entry.bytes;
+        let index_bytes = size_of::<Self>() + self.entries.capacity() * size_of::<RetainedHistory>();
+        if bytes > HISTORY_BYTES - index_bytes {
             return;
         }
-        if let Some(old) = self.histories.remove(&key) {
-            self.days -= old.history.hours.len();
+        if let Some(at) = self.entries.iter().position(|held| held.branch == entry.branch && held.key == entry.key) {
+            self.bytes -= self.entries.remove(at).expect("replaced history").bytes;
         }
-        let available = budget - history.hours.len();
-        while self.days > available {
-            let Some(oldest) = self.histories.iter().min_by_key(|(_, entry)| entry.used).map(|(key, _)| key.clone()) else { break };
-            let old = self.histories.remove(&oldest).expect("oldest history");
-            self.days -= old.history.hours.len();
+        while self.bytes > HISTORY_BYTES - bytes || self.entries.len() == HISTORY_ENTRIES {
+            self.bytes -= self.entries.pop_back().expect("oldest history").bytes;
         }
-        self.uses += 1;
-        self.days += history.hours.len();
-        self.histories.insert(key, RetainedHistory { history, generation: generation.as_ref().map(Arc::downgrade), used: self.uses });
+        self.entries.push_front(entry);
+        self.bytes += bytes;
     }
 }
 
@@ -1114,22 +1153,28 @@ fn history(source: &Source, query: &Query<'_>, index: &AirIndex, params: &AirTim
     let key = format!("{}|{:?}|{:?}|{:?}|{:?}|{:?}|{content:?}", first.div_euclid(DAY), params.mode, params.viewpoint, params.viewpoint_country, params.sides, params.theatres);
     let state = source.state::<HeldHistories>();
     let branch = query.timeline.id;
-    let held = if cacheable() { state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0.entry(branch).or_default().get(&key, last, &generation) } else { None };
+    let extend = params.theatres.as_ref().is_none_or(Vec::is_empty);
+    let held = if cacheable() { state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(branch, &key, last, extend, &generation) } else { None };
+    let fresh = |resolver: &mut dyn SideResolver| AirHistory::read(query, index, params, (first, last), &[], Dictionary::default(), resolver, cancelled);
     let history = match held {
         Some(held) if held.through == last => return Ok(held),
         Some(held) => {
-            let regions: Vec<u32> = held.regions.keys().copied().collect();
+            let regions: Vec<u32> = held.regions.iter().map(|(region, _)| *region).collect();
             let next = AirHistory::read(query, index, params, (held.through + 1, last), &regions, held.dictionary.clone(), &mut resolver, cancelled)?;
-            let mut held = (*held).clone();
-            held.join(next);
-            held
+            if next.links_missing {
+                fresh(&mut resolver)?
+            } else {
+                let mut held = (*held).clone();
+                held.join(next);
+                held
+            }
         }
-        None => AirHistory::read(query, index, params, (first, last), &[], Dictionary::default(), &mut resolver, cancelled)?,
+        None => fresh(&mut resolver)?,
     };
-    let budget = (i64::from(query.timeline.last.div_euclid(DAY)) - i64::from(query.timeline.first.div_euclid(DAY)) + 1) as usize;
     let history = Arc::new(history);
     if cacheable() {
-        state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0.entry(branch).or_default().keep(key, Arc::clone(&history), budget, &generation);
+        let entry = RetainedHistory::new(branch, key, Arc::clone(&history), &generation);
+        state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keep(entry);
     }
     Ok(history)
 }
@@ -1200,9 +1245,9 @@ fn timeline(source: &Source, params: &AirTimelineParams, load: &LoadContext, cur
         let history = history(source, &query, &index, params, load, &mut resolved, cancelled)?;
         warnings.extend(unread_warnings(&history.unread, history.hours.len()));
         warnings.extend(truncated_warnings(&history.truncated, history.hours.len()));
-        let mut shown: Vec<u32> = history.regions.keys().copied().collect();
+        let mut shown: Vec<u32> = history.regions.iter().map(|(region, _)| *region).collect();
         shown.push(ABSENT);
-        let cells = history.regions.values().cloned().chain([history.absent.clone()]).collect();
+        let cells = history.regions.iter().map(|(_, cells)| cells.clone()).chain([history.absent.clone()]).collect();
         let composition = Composition { cells, excluded: history.excluded.clone(), viewpoints: history.viewpoints.clone() };
         let cells = finish(composition, &history.hours, &history.dictionary.sides, params.mode.unwrap_or_default());
         (shown, cells, history.hours.clone())
