@@ -619,21 +619,15 @@ fn run(
             );
         }
     }
-    collector_hook_failures::admit_essential(crate::hook_inventory::patches, installation_message)?;
-    let hourly = engine_sites::hook(base, cgame_state::HOURLY_UPDATE_RVA)
-        .and_then(|code| Ok((code.address, code.sentinel::<16>()?)));
-    let (hourly_site, sentinel) = match hourly {
-        Ok(site) => site,
-        Err(cause) => {
-            let _ = collector_hook_failures::refuse(
-                crate::hook_inventory::patches,
-                RestoreFamily::Hourly,
-                "sentinel",
-                cause,
-            );
-            return Err(cause);
-        }
-    };
+    collector_hook_failures::admit_essential(
+        base,
+        crate::hook_inventory::patches,
+        installation_message,
+    )?;
+    cgame_state::clock_sites(base)
+        .map_err(|cause| installation_message(format!("campaign clock: {cause}")))?;
+    let hourly = engine_sites::hook(base, cgame_state::HOURLY_UPDATE_RVA)?;
+    let (hourly_site, sentinel) = (hourly.address, hourly.sentinel::<16>()?);
     let output_lock = reserve_output(&config, &detach)?;
     progress.step("output_reserved", None);
     let mut history = PreparedCampaigns::load(&config.replay_dir, &session, |campaign| {
