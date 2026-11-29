@@ -499,7 +499,7 @@ def run_task(args):
                 if lock and not job.wait_empty(30):
                     lock.keep = True
                     run["reasons"].append("processes it started outlived the stop: the game lock is left in place")
-            lingering = job.active()
+            lingering = 0 if job.wait_empty(5) else job.active()
         except BaseException:
             if lock:
                 job.terminate()

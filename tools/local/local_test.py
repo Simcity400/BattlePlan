@@ -184,7 +184,7 @@ class OwnedJobTest(unittest.TestCase):
         try:
             process = job.start([sys.executable, "-c", "import sys; sys.exit(7)"], stdout=subprocess.DEVNULL)
             self.assertEqual(process.wait(timeout=60), 7)
-            self.assertEqual(job.active(), 0)
+            self.assertTrue(job.wait_empty(30))
         finally:
             job.close()
 
