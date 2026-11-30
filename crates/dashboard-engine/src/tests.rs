@@ -584,3 +584,40 @@ fn a_lateness_the_host_states_is_planned_for_before_any_answer_is_late() {
     assert_eq!(late_by_one(None)[3], Body::Held { since: 102 }, "a lateness never seen is learnt by being late once");
     assert_eq!(late_by_one(Some(1)), [Body::Picture, Body::Picture, Body::Picture, Body::Picture], "a host that states one frame is answered ahead from the start");
 }
+
+#[test]
+fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_and_a_pause() {
+    use crate::core::AHEAD;
+    let mut engine = Engine::new();
+    engine.set_extent(timeline::Span::new(0, 100_000).unwrap());
+    let source = engine.source(army());
+    engine.set_late(1);
+    let held = |e: &Engine| {
+        let s = &e.sources[source];
+        (s.asked.len(), s.answers.len() + s.ahead().len() + usize::from(s.picture.is_some()))
+    };
+    let playing = |frame: u32| clock(700.5 + f64::from(frame) * 24.0, 1_440.0, true, 0);
+    let mut silent = Vec::new();
+    for frame in 0..300 {
+        silent.extend(engine.frame(&playing(frame)).requests);
+        engine.presented();
+        assert!(held(&engine).0 <= AHEAD + 1, "frame {frame}: a silent host leaves {} requests outstanding", held(&engine).0);
+    }
+    for request in &silent {
+        engine.deliver(exact(request));
+    }
+    for frame in 300..320 {
+        let asked = engine.frame(&playing(frame)).requests;
+        assert!(asked.len() <= AHEAD + 1, "frame {frame}: a late burst asks {} hours", asked.len());
+        for request in &asked {
+            engine.deliver(exact(request));
+        }
+        engine.presented();
+        let (outstanding, readings) = held(&engine);
+        assert!(outstanding <= AHEAD + 1 && readings <= 2 * AHEAD + 2, "frame {frame}: {outstanding} outstanding, {readings} readings held");
+    }
+    let paused = clock(playing(319).position, 0.0, false, 0);
+    engine.frame(&paused);
+    let (outstanding, readings) = held(&engine);
+    assert!(outstanding <= 1 && readings <= 2 && engine.sources[source].ahead().is_empty(), "paused, a source keeps the window's hour and its picture, nothing ahead: {outstanding} outstanding, {readings} readings");
+}
