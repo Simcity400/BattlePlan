@@ -12,14 +12,22 @@ pub const CHUNK_HOURS: i32 = 4320;
 
 pub fn chunks(branch: Span) -> Vec<Span> {
     let mut out = Vec::new();
-    let mut start = branch.first();
-    while start <= branch.last() {
-        let end = (start.div_euclid(CHUNK_HOURS) + 1) * CHUNK_HOURS - 1;
-        let last = end.min(branch.last());
-        out.extend(Span::new(start, last));
-        start = last + 1;
+    let mut start = i64::from(branch.first());
+    loop {
+        let end = (start.div_euclid(i64::from(CHUNK_HOURS)) + 1) * i64::from(CHUNK_HOURS) - 1;
+        let last = end.min(i64::from(branch.last()));
+        let (Ok(first), Ok(last)) = (i32::try_from(start), i32::try_from(last)) else { break };
+        out.extend(Span::new(first, last));
+        if last == branch.last() {
+            break;
+        }
+        start = i64::from(last) + 1;
     }
     out
+}
+
+pub fn hours(span: Span) -> i64 {
+    i64::from(span.last()) - i64::from(span.first()) + 1
 }
 
 pub fn chunk_of(chunks: &[Span], hour: i32) -> Option<usize> {
@@ -189,6 +197,6 @@ pub fn read_manifests(cache: &timeline::Cache, identity: &[u8]) -> io::Result<Ve
         let parsed = parse_manifest(&text);
         out.extend(parsed.filter(|m| m.recording.identity == identity));
     }
-    out.sort_by_key(|m| std::cmp::Reverse(m.span.last() - m.span.first()));
+    out.sort_by_key(|m| std::cmp::Reverse(hours(m.span)));
     Ok(out)
 }

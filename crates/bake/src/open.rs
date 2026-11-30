@@ -57,7 +57,7 @@ pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::
     let metadata = source.metadata().map_err(|e| io::Error::other(e.to_string()))?;
     let chosen = match branch {
         Some(id) => metadata.branches.iter().find(|b| b.id.parse::<u64>().ok() == Some(id)),
-        None => metadata.branches.iter().max_by_key(|b| b.last_hour - b.first_hour),
+        None => metadata.branches.iter().max_by_key(|b| i64::from(b.last_hour) - i64::from(b.first_hour)),
     }
     .ok_or_else(|| io::Error::other("the recording holds no such branch"))?;
     let branch: u64 = chosen.id.parse().map_err(io::Error::other)?;

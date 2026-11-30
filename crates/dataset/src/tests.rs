@@ -208,3 +208,21 @@ fn item_r3_7_a_recording_is_keyed_by_its_saved_revision_not_its_physical_end() {
     assert_eq!(crate::recording_identity(&dir.0.join("grown.battleplan")).unwrap(), held, "an unsaved revision and an incomplete tail changed the recording's key");
     assert_eq!(crate::committed_identity(&saved[..]).unwrap(), held, "the path and the held snapshot are keyed by one routine");
 }
+
+#[test]
+fn item_r3_11_hours_at_the_ends_of_the_range_chunk_and_sort_without_overflow() {
+    for (first, last) in [(i32::MAX - 1, i32::MAX), (i32::MIN, i32::MIN + 1), (i32::MAX - crate::CHUNK_HOURS - 5, i32::MAX)] {
+        let branch = Span::new(first, last).unwrap();
+        let cut = chunks(branch);
+        assert_eq!((cut.first().unwrap().first(), cut.last().unwrap().last()), (first, last));
+        assert!(cut.windows(2).all(|pair| i64::from(pair[0].last()) + 1 == i64::from(pair[1].first())));
+    }
+    let dir = scratch("manifest-ends");
+    let cache = timeline::Cache::new(&dir.0, u64::MAX).unwrap();
+    let mut wide = manifest(1);
+    wide.span = Span::new(i32::MIN, i32::MAX).unwrap();
+    wide.recording.segments = vec![(1, i32::MIN, i32::MAX)];
+    crate::write_manifest(&cache, &wide).unwrap();
+    crate::write_manifest(&cache, &manifest(2)).unwrap();
+    assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [wide, manifest(2)], "the widest manifest comes first");
+}

@@ -91,7 +91,7 @@ fn parse() -> Result<Opts, String> {
 
 fn hour_of(demo: &Demo, value: f64) -> f64 {
     if (0.0..=1.0).contains(&value) {
-        f64::from(demo.span.first()) + value * f64::from(demo.span.last() - demo.span.first())
+        f64::from(demo.span.first()) + value * (f64::from(demo.span.last()) - f64::from(demo.span.first()))
     } else {
         value
     }
