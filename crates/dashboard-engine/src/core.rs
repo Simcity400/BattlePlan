@@ -245,6 +245,36 @@ impl Source {
     }
 }
 
+fn lookahead(grid: i32, stride: i32, position: f64, per_frame: f64, late: u64, last: i32, next: Option<i32>) -> Vec<i32> {
+    let stride = i64::from(stride.max(1));
+    let window = |hour: f64| i64::from(crate::cadence::on_grid(hour.min(f64::from(last)).floor() as i32, stride as i32));
+    let (grid, last) = (i64::from(grid), i64::from(last));
+    let farthest = position + late as f64 * per_frame;
+    let count = (window(farthest) - grid) / stride;
+    let mut out: Vec<i64> = next.map(i64::from).filter(|&n| n > grid && n <= last).into_iter().collect();
+    if count <= AHEAD as i64 {
+        out.extend((1..=count).map(|j| grid + j * stride));
+    } else {
+        let landings: Vec<i64> = (1..=late.min(AHEAD as u64)).map(|j| window(position + j as f64 * per_frame)).collect();
+        for k in 0..AHEAD as i64 {
+            for &landing in &landings {
+                for hour in [landing - k * stride, landing + k * stride] {
+                    if hour > grid && hour <= window(farthest) && !out.contains(&hour) && out.len() < AHEAD {
+                        out.push(hour);
+                    }
+                }
+            }
+        }
+    }
+    if farthest >= last as f64 && last > grid && !out.contains(&last) {
+        out.push(last);
+    }
+    out.sort_unstable();
+    out.dedup();
+    out.truncate(AHEAD);
+    out.into_iter().filter_map(|h| i32::try_from(h).ok()).collect()
+}
+
 fn settled(source: &mut Source, damaged: &[Damage], cadence: Option<Cadence>, generation: u64) -> Vec<Reading> {
     let Some(c) = cadence else { return Vec::new() };
     let at = source.at(c.slot, c.hour);
@@ -421,12 +451,7 @@ impl Engine {
             source.late = source.late.max(unanswered.unwrap_or(0));
             let slot = Some((grid, cadence.stride, generation));
             let wanted = source.read != slot || !source.presentable(at, generation);
-            let reach = (clock.position + source.late as f64 * per_frame).min(f64::from(last)).floor();
-            let next = cadence.next.filter(|&n| n <= last);
-            let ahead: Vec<i32> = (1..)
-                .map_while(|j: i64| i32::try_from(i64::from(grid) + j * i64::from(cadence.stride)).ok().filter(|&h| clock.playing && (f64::from(h) <= reach || Some(h) == next)))
-                .take(AHEAD)
-                .collect();
+            let ahead = if clock.playing { lookahead(grid, cadence.stride, clock.position, per_frame, source.late, last, cadence.next) } else { Vec::new() };
             let held = |hour: i32| hour >= kept && (!changed || hour <= cadence.hour);
             source.answers.retain(|a| held(a.hour));
             source.asked.retain(|a| held(a.hour));

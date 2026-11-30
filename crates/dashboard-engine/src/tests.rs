@@ -953,3 +953,24 @@ fn repair_after_source_replacement() {
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.panel(0).body(), &Body::Picture);
 }
+
+#[test]
+fn the_lookahead_keeps_the_windows_nearest_where_the_clock_lands_and_reaches_the_branchs_last_hour() {
+    let mut engine = Engine::new();
+    engine.set_extent(timeline::Span::new(0, 100_000).unwrap());
+    engine.source(army());
+    engine.set_late(1);
+    let slow = Clock { position: 1_000.5, speed: 1_440.0, frame_rate: 3.0, playing: true, generation: 0 };
+    let asked: Vec<i32> = engine.frame(&slow).requests.iter().map(|r| r.hour).collect();
+    let landing = crate::cadence::on_grid(1_480, 24);
+    assert!(asked.contains(&landing), "at 3 fps the window the clock lands in after one frame ({landing}) is asked: {asked:?}");
+    assert!(asked.len() <= crate::core::AHEAD + 1);
+
+    let mut engine = Engine::new();
+    engine.set_extent(timeline::Span::new(0, 121).unwrap());
+    engine.source(army());
+    engine.set_late(1);
+    let near = clock(120.5, 240.0, true, 0);
+    let asked: Vec<i32> = engine.frame(&near).requests.iter().map(|r| r.hour).collect();
+    assert!(asked.contains(&121), "the branch's last hour, off the grid, is asked ahead when the lookahead reaches it: {asked:?}");
+}
