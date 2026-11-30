@@ -86,6 +86,10 @@ pub struct Share {
 impl Share {
     pub fn of(part: &Value, whole: &Value) -> Self {
         let value = part.share(whole).unwrap_or_else(|_| Value::NotApplicable(Reason::new(UNSHARED).expect("a fixed reason")));
+        Share::new(value)
+    }
+
+    pub fn new(value: Value<Ratio>) -> Self {
         Share { value, text: OnceCell::new() }
     }
 
@@ -102,5 +106,26 @@ impl Share {
             return None;
         }
         self.value.measured().map(|r| (r.numerator() as f64 / r.denominator() as f64).clamp(0.0, 1.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Share, UNSHARED};
+    use crate::fixed::{Fixed, Ratio};
+    use crate::format::Look;
+    use crate::value::{Bound, Reason, Value};
+
+    #[test]
+    fn a_share_holds_a_ratio_given_to_it_with_its_state() {
+        let third = Ratio::of(Fixed::integer(1), Fixed::integer(3)).unwrap().unwrap();
+        let given = Share::new(Value::partial(third, Reason::new("Some battles unread").unwrap(), Bound::Partial));
+        assert_eq!(given.text().look, Look::Partial);
+        assert_eq!(given.text().reason.as_ref().map(Reason::as_str), Some("Some battles unread"));
+        assert!(given.fraction().is_some_and(|f| (f - 1.0 / 3.0).abs() < 1e-12));
+        let worked = Share::of(&Value::known(Fixed::integer(1)), &Value::known(Fixed::integer(3)));
+        assert_eq!(Share::new(worked.value.clone()).text(), worked.text());
+        let withheld = Share::new(Value::NotApplicable(Reason::new(UNSHARED).unwrap()));
+        assert_eq!((withheld.text().look, withheld.fraction()), (Look::NotApplicable, None));
     }
 }

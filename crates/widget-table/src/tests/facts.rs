@@ -1,0 +1,600 @@
+use widget_core::Shown;
+use widget_core::tooltip::{EXACT_VALUE, TipRow, Tooltip};
+
+use super::*;
+
+fn reading(m: &TableModel, d: &Drawn) -> Vec<widget_core::Drawn> {
+    TableFamily::drawn(m, &d.layout)
+}
+
+fn shown(m: &TableModel, d: &Drawn, row: &str, fact: &str) -> Option<Shown> {
+    reading(m, d).into_iter().find(|x| &*x.subject == row && x.fact == fact).map(|x| x.shown)
+}
+
+fn tip(m: &TableModel, d: &Drawn, target: TableTarget) -> Tooltip {
+    tooltip(m, &d.layout, &target).expect("a tooltip")
+}
+
+fn row_tip(m: &TableModel, d: &Drawn, row: &str) -> Tooltip {
+    tip(m, d, TableTarget::Row(RowKey::from(row)))
+}
+
+fn placed<'a>(d: &'a Drawn, row: &str) -> &'a Placed {
+    d.layout.placed(&RowKey::from(row)).expect("a placed row")
+}
+
+fn copy(m: &TableModel, row: &str, column: usize) -> String {
+    exact_text(m, m.rows().position(&RowKey::from(row)).expect("a row"), column)
+}
+
+fn at_least(v: i128) -> Value {
+    Value::partial(Fixed::integer(v), reason("2 days unread"), Bound::AtLeast)
+}
+
+fn rows_said(tip: &Tooltip) -> String {
+    tip.rows.iter().map(|r| format!("{} = {:?}", r.label, r.value)).collect::<Vec<_>>().join("; ")
+}
+
+fn has_row(tip: &Tooltip, f: impl Fn(&TipRow) -> bool) -> bool {
+    tip.rows.iter().any(f)
+}
+
+#[test]
+fn a_withheld_name_is_withheld_on_every_surface() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").not_recorded(reason("Names unread")).id();
+    let v = t.figure("v", "Value", Format::Integer).id();
+    t.sort(v, Direction::Descending);
+    t.row("FRA").who(who, Who::named("France")).value(v, known(5));
+    t.row("ZZZ").who(who, Who::named("Albania")).value(v, known(5));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    let fra = placed(&d, "FRA");
+    assert!(!fra.name.contains("France"), "the row's node says {}", fra.name);
+    assert!(!d.scene.semantics().iter().any(|n| n.name.contains("France")), "no node names the withheld France");
+    assert!(!row_tip(&m, &d, "FRA").title.contains("France"), "the tooltip title is not the withheld name");
+    assert_eq!(sorted_names(&m, &TableState::default()), ["FRA", "ZZZ"], "ties break by key, not by withheld names");
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let other = t.who("o", "Ally").id();
+    t.row("x").who(who, Who::named("First")).who(who, Who::named("Second")).who(other, Who::named("Ally"));
+    t.row("y").who(other, Who::named("Ally")).who(who, Who::named("Named"));
+    t.row("z").name(tv("Explicit")).who(who, Who::named("Cell")).who(other, Who::named("Ally"));
+    let m = t.build().unwrap().into_model();
+    let name = |k: &str| m.rows().info(m.rows().position(&RowKey::from(k)).unwrap()).name.clone();
+    assert_eq!(name("x"), tv("Second"), "the final name cell names the row");
+    assert_eq!(name("y"), tv("Named"), "the first name column names the row, whatever order the cells came in");
+    assert_eq!(name("z"), tv("Explicit"), "a row name given outright is kept");
+}
+
+fn bounds() -> TableModel {
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let v = t.figure("v", "Value", Format::Integer).id();
+    t.row("a").who(who, Who::named("A")).value(v, at_least(300));
+    t.row("b").who(who, Who::named("B")).value(v, Value::partial(Fixed::new(19, 1).unwrap(), reason("Ports unread"), Bound::Partial));
+    t.row("c").who(who, Who::named("C")).value(v, Value::partial(Fixed::new(-19, 1).unwrap(), reason("Ports unread"), Bound::AtLeast));
+    t.build().unwrap().into_model()
+}
+
+#[test]
+fn a_lower_bound_is_drawn_as_one_with_its_exact_digits() {
+    let kit = Kit::new();
+    let m = bounds();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    assert_eq!(shown(&m, &d, "a", "v"), Some(Shown::AtLeast));
+    let focused = tip(&m, &d, TableTarget::Cell(RowKey::from("b"), "v".into()));
+    assert!(!has_row(&focused, |r| r.label == EXACT_VALUE), "an incomplete reading has no exact-value row: {}", rows_said(&focused));
+    let c = cell_of(placed(&d, "c"), 2);
+    assert!(c.printed.contains("1.9"), "a bound is drawn with its exact digits: {}", c.printed);
+}
+
+#[test]
+fn a_lower_bound_says_at_least_on_every_surface() {
+    let kit = Kit::new();
+    let m = bounds();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    let a = cell_of(placed(&d, "a"), 2);
+    assert!(a.spoken.starts_with("at least 300"), "speech: {}", a.spoken);
+    assert!(copy(&m, "a", 2).starts_with("at least 300"), "copy: {}", copy(&m, "a", 2));
+    let t_a = row_tip(&m, &d, "a");
+    let row = t_a.rows.iter().find(|r| r.label == "Value").expect("the value's row");
+    assert_eq!(row.value, TipValue::AtLeast { exact: "300".into(), reason: "2 days unread".into() }, "the tooltip keeps the bound: {}", rows_said(&t_a));
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let date = t.date("d", "Date").id();
+    t.row("r").who(who, Who::named("A")).date(date, at_least(60_759_360));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    let when = widget_core::date::format_date_time(60_759_360);
+    assert_eq!(cell_of(placed(&d, "r"), date.index()).spoken, format!("at least {when}: 2 days unread"), "a lower-bound date speaks as every bound does");
+    let t_r = row_tip(&m, &d, "r");
+    assert!(has_row(&t_r, |r| r.value == TipValue::AtLeast { exact: when.clone(), reason: "2 days unread".into() }), "{}", rows_said(&t_r));
+}
+
+#[test]
+fn each_operand_of_a_compound_cell_keeps_its_own_state() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let of = t.figure_as("of", "Of", Format::Integer, Kind::OutOf).id();
+    let sum = t.stock("sum", "Sum", Format::Integer, StockForm::Sum).id();
+    let ai = t.stock("ai", "Run by the game", Format::Integer, StockForm::Sum).id();
+    t.scroll_when_narrow();
+    let odd = Stock { produced: Value::Pending(reason("Production loading")), need: Value::NotApplicable(reason("Nothing needed")), balance: known(-4), share: None, ai: false };
+    let run = Stock { produced: known(10), need: known(14), balance: known(-4), share: None, ai: true };
+    t.row("a").who(who, Who::named("A")).figure(of, Figure::of(known(3)).out_of(at_least(20))).stock(sum, odd).stock(ai, run.clone());
+    t.row("b").who(who, Who::named("B")).figure(of, Figure::of(Value::NotRecorded(reason("Losses unread"))).out_of(known(20))).stock(sum, run.clone()).stock(ai, run);
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 300.0));
+    assert_eq!(shown(&m, &d, "a", "of of"), Some(Shown::AtLeast), "the denominator keeps its lower bound");
+    assert!(cell_of(placed(&d, "a"), of.index()).printed.contains('\u{2265}'), "and draws it: {}", cell_of(placed(&d, "a"), of.index()).printed);
+    let b = cell_of(placed(&d, "b"), of.index());
+    assert!(b.printed.contains("20") && b.spoken.contains("20"), "a missing numerator still draws and speaks its recorded denominator: {b:?}");
+    assert_eq!((shown(&m, &d, "b", "of"), shown(&m, &d, "b", "of of")), (Some(Shown::Missing), Some(Shown::Exact)));
+    assert_eq!((shown(&m, &d, "a", "sum produced"), shown(&m, &d, "a", "sum need")), (Some(Shown::Missing), Some(Shown::Withheld)));
+    assert!(!marks_of(placed(&d, "a"), sum.index()).iter().any(|k| matches!(k, Mark::Hatch { .. })), "pending and not applicable operands draw their own marks, not the not-recorded hatch");
+    let run_by_game = cell_of(placed(&d, "a"), ai.index());
+    assert_eq!(copy(&m, "a", ai.index()), "10", "a sum run by the game reports the operand it draws");
+    assert!(!run_by_game.spoken.contains("needed"), "and does not speak what it does not draw: {}", run_by_game.spoken);
+}
+
+#[test]
+fn a_collection_keeps_its_own_state() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let flags = t.flags("f", "Allies").partial(reason("Pacts unread")).id();
+    let empty = t.flags("e", "Enemies").partial(reason("Wars unread")).id();
+    let icons = t.icons("i", "Traits").partial(reason("Traits unread")).id();
+    let loading = t.icons("l", "Ideas").absent_as(Value::Pending(reason("Ideas loading"))).id();
+    let text = t.text("t", "Motto").partial(reason("Text unread")).id();
+    t.scroll_when_narrow();
+    let icon = Icon { art: Art::new("icon:brave", "B"), name: Text::new("Brave").unwrap(), count: None };
+    t.row("r").who(who, Who::named("A")).flags(flags, vec![Who::named("X"), Who::named("Y")]).flags(empty, Vec::new()).icons(icons, vec![icon]).label(text, "Onward");
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 300.0));
+    let p = placed(&d, "r");
+    assert!(cell_of(p, flags.index()).spoken.contains("Pacts unread"), "{}", cell_of(p, flags.index()).spoken);
+    assert_eq!(shown(&m, &d, "r", "f"), Some(Shown::Partial));
+    let none = cell_of(p, empty.index());
+    assert!(none.spoken.contains("None") && none.spoken.contains("Wars unread"), "an empty partial list: {none:?}");
+    assert!(cell_of(p, icons.index()).spoken.contains("Traits unread"));
+    let ideas = cell_of(p, loading.index());
+    assert!(ideas.spoken.starts_with("Loading"), "pending icons are loading, not unrecorded: {}", ideas.spoken);
+    assert!(copy(&m, "r", loading.index()).starts_with("Loading"));
+    assert!(has_row(&row_tip(&m, &d, "r"), |r| r.label == "Ideas" && matches!(r.value, TipValue::Pending(_))));
+    assert_eq!(shown(&m, &d, "r", "t"), Some(Shown::Partial));
+    assert!(marks_of(p, text.index()).iter().any(|k| matches!(k, Mark::Hatch { .. })), "a partial text draws its partial tab");
+}
+
+#[test]
+fn a_figure_that_cannot_be_printed_keeps_its_state() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let s = t.figure("s", "Share", Format::Share).id();
+    let date = t.date("d", "Date").id();
+    t.row("r").who(who, Who::named("A")).value(s, Value::partial(Fixed::integer(2), reason("Some states unread"), Bound::Partial)).date(date, at_least(60_759_360));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
+    let p = placed(&d, "r");
+    let share = cell_of(p, s.index());
+    assert_ne!(share.spoken, "2", "a figure that cannot be printed is not an exact-looking 2");
+    assert!(share.spoken.contains("cannot be printed"), "{}", share.spoken);
+    assert!(!matches!(shown(&m, &d, "r", "s"), Some(Shown::Exact) | None));
+    assert_eq!(shown(&m, &d, "r", "d"), Some(Shown::AtLeast), "a lower-bound date keeps its bound");
+    assert!(cell_of(p, date.index()).spoken.starts_with("at least"), "{}", cell_of(p, date.index()).spoken);
+}
+
+#[test]
+fn lists_notes_counts_and_signs_are_rendered_once() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let icons = t.icons("i", "Traits").id();
+    let bare = t.icons("n", "Medals").id();
+    let flags = t.flags("f", "Allies").id();
+    let text = t.text("t", "Motto").id();
+    let fleet = t.figure("v", "Fleet", Format::Integer).id();
+    let swing = t.figure_as("s", "Swing", Format::Number(NumberFormat::new(0).signed()), Kind::Shaded).id();
+    t.scroll_when_narrow();
+    let brave = Icon { art: Art::new("icon:brave", "B"), name: Text::new("Brave").unwrap(), count: Some(2) };
+    let calm = Icon { art: Art::new("icon:calm", "C"), name: Text::new("Calm").unwrap(), count: Some(0) };
+    t.row("r")
+        .who(who, Who::named("Arvenia").note("exiled"))
+        .icons(icons, vec![brave, calm])
+        .icons(bare, Vec::new())
+        .flags(flags, vec![Who::new(TextValue::NotRecorded(reason("Ally unread"))), Who::named("B")])
+        .text_note(text, tv("Onward"), "draft")
+        .figure(fleet, Figure::of(Value::NotRecorded(reason("Fleet unread"))).tips(vec![TipLine::value("Ships", known(3), Format::Integer).indent().divider()]))
+        .value(swing, known(5));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 300.0));
+    let p = placed(&d, "r");
+    let tip = row_tip(&m, &d, "r");
+    let said = rows_said(&tip);
+    assert!(said.contains("Brave \u{d7}2"), "the tooltip keeps an icon's count: {said}");
+    assert!(cell_of(p, icons.index()).spoken.contains("Calm \u{d7}0"), "a count of none is not one icon: {}", cell_of(p, icons.index()).spoken);
+    assert_eq!(copy(&m, "r", bare.index()), "None", "an empty list copies as None");
+    assert!(has_row(&tip, |r| r.value == TipValue::NotRecorded("Ally unread".into())), "a listed flag keeps its reason: {said}");
+    for column in [who.index(), text.index()] {
+        assert!(cell_of(p, column).spoken.contains(if column == who.index() { "exiled" } else { "draft" }), "a drawn note is spoken: {}", cell_of(p, column).spoken);
+        assert!(copy(&m, "r", column).contains(if column == who.index() { "exiled" } else { "draft" }), "and copied: {}", copy(&m, "r", column));
+    }
+    assert!(has_row(&tip, |r| r.label == "Fleet" && r.value == TipValue::NotRecorded("Fleet unread".into())), "a custom tip is appended to the figure it explains: {said}");
+    let ships = tip.rows.iter().find(|r| r.label == "Ships").expect("the custom tip row");
+    assert!(ships.indent && ships.divider && !ships.strong, "the tooltip carries a line's emphasis as data");
+    assert_eq!(cell_of(p, swing.index()).spoken, "+5", "a signed format is signed once");
+}
+
+#[test]
+fn sort_ranks_on_what_is_reported() {
+    let kit = Kit::new();
+    let mk = |x: Value| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("c", "Country").id();
+        let v = t.figure("v", "Value", Format::Integer).id();
+        t.sort(v, Direction::Descending).ranked();
+        t.row("x").who(who, Who::named("X")).figure(v, Figure::of(x).sort(known(100)));
+        t.row("y").who(who, Who::named("Y")).value(v, known(5));
+        t.row("z").who(who, Who::named("Z")).value(v, known(3));
+        t.build().unwrap().into_model()
+    };
+    let m = mk(Value::NotRecorded(reason("Fleet unread")));
+    assert_eq!(sorted_names(&m, &TableState::default()), ["y", "z", "x"], "a figure that is not reported is not ranked on its hidden sort value");
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    assert!(d.layout.placed.iter().all(|p| p.rank == 0), "an unread contender withholds every rank");
+    assert_eq!(shown(&m, &d, "y", "rank"), Some(Shown::Withheld));
+    let t_y = row_tip(&m, &d, "y");
+    assert!(has_row(&t_y, |r| r.label == "Rank" && matches!(r.value, TipValue::NotApplicable(_))), "{}", rows_said(&t_y));
+    let m = mk(Value::NotApplicable(reason("No fleet")));
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    let ranks: Vec<(&str, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str(), p.rank)).collect();
+    assert_eq!(ranks, [("y", 1), ("z", 2), ("x", 0)], "a value that does not apply is not a contender");
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let bal = t.stock("b", "Output", Format::Integer, StockForm::Balance).id();
+    let win = t.win_rate("w", "Won\u{2013}lost").id();
+    t.row("r").who(who, Who::named("A")).stock(bal, Stock { produced: known(10), need: known(14), balance: known(-4), share: None, ai: true }).win_rate(win, Value::partial(Fixed::integer(7), reason("Some battles unread"), Bound::Partial), known(1));
+    let huge = Value::known(Fixed::integer(i128::MAX / 2 + 1));
+    t.row("s").who(who, Who::named("B")).stock(bal, Stock { produced: known(1), need: known(1), balance: known(0), share: None, ai: false }).win_rate(win, huge.clone(), huge);
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(1400.0, 300.0));
+    let t_r = row_tip(&m, &d, "r");
+    assert!(has_row(&t_r, |r| r.label == "Balance" && r.value == TipValue::Exact("\u{2212}4".into())), "the measure a stock ranks on is shown: {}", rows_said(&t_r));
+    assert!(!marks_of(placed(&d, "r"), win.index()).iter().any(|k| matches!(k, Mark::Fill { .. })), "a rate the model withholds draws no bar");
+    assert_eq!((shown(&m, &d, "r", "w won"), shown(&m, &d, "r", "w rate")), (Some(Shown::Partial), Some(Shown::Missing)), "the counts are drawn with their states, and the withheld rate as missing");
+    let s = m.rows().position(&RowKey::from("s")).unwrap();
+    let f = compose(&m, s, win.index(), None);
+    let rate = f.item(Field::Rate).expect("the rate fact");
+    assert!(matches!(rate.ratio(), Some(Value::NotApplicable(_))) && rate.fraction().is_none(), "the drawn rate is the model's, not one worked out again: {:?}", rate.ratio());
+}
+
+#[test]
+fn a_bar_moves_only_between_two_usable_ends() {
+    let kit = Kit::new();
+    let mk = |hour: i32, a: Figure, b: i64, reveal: Option<i32>| {
+        let mut t = TableBuilder::new(hour);
+        let who = t.who("c", "Country").id();
+        let v = t.figure("v", "Value", Format::Integer).bars().id();
+        t.sort(v, Direction::Descending);
+        let r = t.row("a").who(who, Who::named("A")).figure(v, a);
+        if let Some(h) = reveal {
+            r.reveal(h);
+        }
+        t.row("b").who(who, Who::named("B")).value(v, known(b));
+        t.build().unwrap().into_model()
+    };
+    let fraction = |f: i128| Value::known(Fixed::new(f, 1).unwrap());
+    let now = mk(1, Figure::of(known(5)).bar(Value::NotRecorded(reason("Scale unread"))), 10, None);
+    let next = mk(2, Figure::of(known(5)).bar(fraction(8)), 10, None);
+    let d = draw(&kit, &now, Some(&next), &TableState::default(), body(700.0, 300.0));
+    let a = placed(&d, "a");
+    let bar = marks_of(a, 2).into_iter().find_map(|k| if let Mark::Fill { rect, .. } = k { Some(*rect) } else { None });
+    assert!(bar.is_none_or(|b| b.from == b.to), "a bar with no fraction now does not grow out of zero: {bar:?}");
+    let now = mk(1, Figure::of(known(60)), 100, None);
+    let next = mk(2, Figure::of(known(100)), 100, Some(5));
+    let d = draw(&kit, &now, Some(&next), &TableState::default(), body(700.0, 300.0));
+    let bar = behind_bar(placed(&d, "a"), 2);
+    assert_eq!(bar.from, bar.to, "a row the next reading does not reveal holds its bar");
+}
+
+#[test]
+fn what_is_only_painted_is_also_said() {
+    let kit = Kit::new();
+    let mk = |hour: i32, x: i64| {
+        let mut t = TableBuilder::new(hour);
+        let who = t.who("c", "Country").id();
+        let v = t.figure("v", "Factories", Format::Integer).unit("per day").id();
+        let parts = t
+            .figure("p", "Balance", Format::Integer)
+            .head(HeadGroup::Parts(vec![Part { label: "Short".into(), operator: None, missing: Some(reason("Shortages unread")) }, Part { label: "Over".into(), operator: None, missing: None }].into()))
+            .id();
+        let shade = t.figure_as("s", "Swing", Format::Integer, Kind::Shaded).id();
+        t.sort(v, Direction::Descending).rank_markers().end_note("Counted at noon");
+        for (k, n) in [("x", x), ("y", 20), ("z", 30)] {
+            t.row(k).who(who, Who::named(k)).value(v, known(n)).value(parts, known(1)).value(shade, if k == "x" { Value::Zero } else { known(4) });
+        }
+        t.build().unwrap().into_model()
+    };
+    let now = mk(1, 10);
+    let next = mk(2, 40);
+    let d = draw(&kit, &now, Some(&next), &TableState::default(), body(900.0, 400.0));
+    let nodes = d.scene.semantics();
+    let x = nodes.iter().find(|n| n.role == Role::Row && n.name == "x").expect("row x");
+    assert!(x.value.as_ref().is_some_and(|v| v.spoken.contains("up 2")), "a rank arrow is said: {:?}", x.value);
+    let head = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Factories")).expect("the header");
+    assert!(head.name.contains("per day"), "the header's unit is said: {}", head.name);
+    let parts = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Balance")).expect("the parts header");
+    assert!(parts.value.as_ref().is_some_and(|v| v.spoken.contains("Shortages unread")), "a header part's missing reason is said: {:?}", parts.value);
+    assert!(nodes.iter().any(|n| n.name == "Counted at noon"), "the end note is said");
+    let cx = kit.cx();
+    let zero = marks_of(placed(&d, "x"), 4).into_iter().find_map(|k| if let Mark::Text { ink, text, .. } = k { glyphs(text).contains('0').then_some(*ink) } else { None }).expect("a drawn zero");
+    assert_eq!(zero, cx.ink(cx.styles.table.tertiary_ink), "a recorded zero in a shaded column is drawn in the muted ink");
+}
+
+fn arb_text() -> impl Strategy<Value = TextValue> {
+    prop_oneof![
+        4 => "[A-Z][a-z]{1,8}".prop_map(|s| tv(&s)),
+        1 => "[A-Z][a-z]{1,8}".prop_map(|s| TextValue::Partial { text: Text::new(s).unwrap(), reason: reason("Name partly read"), bound: Bound::Partial }),
+        1 => Just(TextValue::NotRecorded(reason("Name unread"))),
+        1 => Just(TextValue::NotApplicable(reason("No name"))),
+        1 => Just(TextValue::Pending(reason("Name loading"))),
+    ]
+}
+
+fn count(v: Value) -> Value {
+    match v.measured() {
+        Some(m) if m.is_negative() => match &v {
+            Value::Partial { reason, bound, .. } => Value::partial(m.abs().unwrap_or(Fixed::ZERO), reason.clone(), *bound),
+            _ => Value::known(m.abs().unwrap_or(Fixed::ZERO)),
+        },
+        _ => v,
+    }
+}
+
+fn whole_hour(v: Value) -> Value {
+    match v.measured() {
+        Some(m) => {
+            let h = Fixed::integer(60_759_360 + (m.trunc() % 1000).abs());
+            match v {
+                Value::Partial { reason, bound, .. } => Value::partial(h, reason, bound),
+                _ => Value::known(h),
+            }
+        }
+        None => v,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Every {
+    values: Vec<Value>,
+    texts: Vec<TextValue>,
+    counts: Vec<Option<u32>>,
+    lists: (u8, u8, bool, bool),
+    absent: (Value, Value),
+    notes: (bool, bool, bool),
+    ai: bool,
+    declared: bool,
+}
+
+fn arb_every() -> impl Strategy<Value = Every> {
+    (
+        prop::collection::vec(arb_value(), 24),
+        prop::collection::vec(arb_text(), 6),
+        prop::collection::vec(prop::option::of(0u32..4), 3),
+        (0u8..5, 0u8..5, any::<bool>(), any::<bool>()),
+        (arb_value(), arb_value()),
+        (any::<bool>(), any::<bool>(), any::<bool>()),
+        any::<bool>(),
+        prop::bool::weighted(0.2),
+    )
+        .prop_map(|(values, texts, counts, lists, absent, notes, ai, declared)| Every { values, texts, counts, lists, absent, notes, ai, declared })
+}
+
+fn every_kind(e: &Every) -> TableModel {
+    let v = |i: usize| e.values[i].clone();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("who", "Who").id();
+    let fig = t.figure("f", "Fleet", Format::Integer).bars().id();
+    let of = t.figure_as("of", "Of", Format::Integer, Kind::OutOf).id();
+    let track = t.figure_as("k", "Track", Format::Integer, Kind::Track).id();
+    let share = t.figure_as("s", "Share", Format::WholePercent, Kind::Share).id();
+    let two = t.figure_as("w2", "Swing", Format::Integer, Kind::TwoWay).id();
+    let shade = t.figure_as("sh", "Shade", Format::Number(NumberFormat::new(0).signed()), Kind::Shaded).id();
+    let skill = t.figure_as("sk", "Skill", Format::Integer, Kind::Skill).icon(Art::new("icon:skill", "S")).id();
+    let text = t.text("t", "Motto").id();
+    let flags = if e.declared { t.flags("fl", "Allies").partial(reason("Pacts unread")).id() } else { t.flags("fl", "Allies").id() };
+    let icons = t.icons("ic", "Traits").id();
+    let gone = t.flags("fa", "Enemies").absent_as(e.absent.0.clone()).id();
+    let lost = t.icons("ia", "Ideas").absent_as(e.absent.1.clone()).id();
+    let date = t.date("d", "Date").id();
+    let rate = t.win_rate("wr", "Won\u{2013}lost").id();
+    let net = t.stock("sn", "Net", Format::Integer, StockForm::Net).id();
+    let sum = t.stock("ss", "Sum", Format::Integer, StockForm::Sum).id();
+    let bal = t.stock("sb", "Balance", Format::Integer, StockForm::Balance).id();
+    let status = t.status("st", "Status").id();
+    let pair = t.pair("pr", "Battles", Format::Integer, ("Won", "Lost")).id();
+    t.scroll_when_narrow();
+    let stock = |k: usize| Stock { produced: v(k), need: v(k + 1), balance: v(k + 2), share: Fixed::new(-3, 1).ok(), ai: e.ai };
+    let mut figure = Figure::of(v(0)).out_of(v(1));
+    if e.notes.0 {
+        figure = figure.note("in port").prefix("Fleet").tips(vec![TipLine::value("Ships", v(2), Format::Integer).indent()]);
+    }
+    let mut person = Who::new(e.texts[0].clone()).art(Art::new("flag:who", "WHO"));
+    if e.notes.1 {
+        person = person.note("exiled");
+    }
+    let names = |n: u8, k: usize| (0..usize::from(n)).map(|i| Who::new(e.texts[(k + i) % e.texts.len()].clone())).collect::<Vec<_>>();
+    let marks = |n: u8| (0..usize::from(n)).map(|i| Icon { art: Art::new(format!("icon:{i}"), "I"), name: Text::new(format!("Trait {i}")).unwrap(), count: e.counts[i % e.counts.len()] }).collect::<Vec<_>>();
+    let r = t
+        .row("r")
+        .who(who, person)
+        .figure(fig, Figure::of(v(3)))
+        .figure(of, figure)
+        .value(track, v(4))
+        .value(share, v(5))
+        .value(two, v(6))
+        .value(shade, v(7))
+        .value(skill, v(8))
+        .flags(flags, names(e.lists.0, 1))
+        .icons(icons, marks(e.lists.1))
+        .date(date, whole_hour(v(9)))
+        .win_rate(rate, count(v(10)), count(v(11)))
+        .stock(net, stock(12))
+        .stock(sum, stock(15))
+        .stock(bal, stock(18))
+        .status(status, Status { word: e.texts[4].clone(), mark: StatusMark::Dot, tone: Tone::Positive })
+        .pair(pair, v(21), v(22), Vec::new());
+    let r = if e.notes.2 { r.text_note(text, e.texts[5].clone(), "draft") } else { r.text(text, e.texts[5].clone()) };
+    let r = if e.lists.2 { r } else { r.flags(gone, names(e.lists.0, 2)) };
+    if !e.lists.3 {
+        r.icons(lost, marks(e.lists.1));
+    }
+    t.build().unwrap().into_model()
+}
+
+fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
+    use widget_core::Look;
+    match (&row.value, f.look) {
+        (TipValue::Exact(x), Look::Figure | Look::Zero) => x == &f.exact,
+        (TipValue::AtLeast { exact, reason }, Look::AtLeast) => exact == &f.exact && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
+        (TipValue::Partial { exact, reason }, Look::Partial) => (exact == &f.exact || exact.ends_with(" listed") || exact == "None") && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
+        (TipValue::NotRecorded(r), Look::NotRecorded | Look::GameWindowMissing) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref().is_some_and(|x| x.as_str() == r),
+        _ => false,
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+    #[test]
+    fn every_drawn_fact_is_spoken_in_the_tooltip_and_in_the_copy(e in arb_every()) {
+        let kit = Kit::new();
+        let m = every_kind(&e);
+        let d = draw(&kit, &m, None, &TableState::default(), body(6000.0, 300.0));
+        let p = placed(&d, "r");
+        let tip = row_tip(&m, &d, "r");
+        let read = reading(&m, &d);
+        for c in 1..m.columns().len() {
+            let key = m.columns()[c].key.clone();
+            let drew = p.outs.iter().find(|o| o.column == c).is_some_and(|o| o.marks.iter().any(|k| !k.is_shown()));
+            let decorative = m.look(c).kind.decorative();
+            let spaced = format!("{key} ");
+            let entries: Vec<_> = read.iter().filter(|x| &*x.subject == "r" && (x.fact == *key || x.fact.starts_with(&spaced))).collect();
+            prop_assert!(!drew || decorative || !entries.is_empty(), "column {} draws but reports nothing it drew", key);
+            let f = compose(&m, 0, c, None);
+            let speech = cell_of(p, c).spoken.clone();
+            let copied = exact_text(&m, 0, c);
+            for x in entries {
+                if x.fact.strip_prefix(&spaced).is_some_and(|rest| rest.starts_with("art")) {
+                    prop_assert!(speech.contains("picture not available"), "{}: a missing picture is not spoken: {}", x.fact, speech);
+                    prop_assert!(tip.rows.iter().any(|r| r.label == "Picture"), "{}: a missing picture is not in the tooltip: {}", x.fact, rows_said(&tip));
+                    continue;
+                }
+                let item = f.items().into_iter().find(|i| i.field.name(&key) == x.fact);
+                prop_assert!(item.is_some(), "{} is drawn but is not a fact of the cell", x.fact);
+                let item = item.unwrap();
+                let t = item.text();
+                prop_assert_eq!(x.shown, item.shown(), "{} is drawn in another state than its fact", &x.fact);
+                prop_assert!(speech.contains(&t.spoken), "{} ({:?}) is not spoken: {}", x.fact, t.spoken, speech);
+                prop_assert!(copied.contains(&t.spoken), "{} ({:?}) is not copied: {}", x.fact, t.spoken, copied);
+                let listed = matches!(f.shape, crate::facts::Shape::List(ref l) if !l.items.is_empty() && l.items.iter().all(|i| tip.rows.iter().any(|r| tip_says(r, i.text()))));
+                let tipped = tip.rows.iter().any(|r| tip_says(r, t)) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
+                prop_assert!(tipped, "{} ({:?}) is not in the tooltip with its state: {}", x.fact, t, rows_said(&tip));
+            }
+        }
+    }
+}
+
+struct Atlas {
+    placeholder: bool,
+}
+
+impl widget_core::art::ArtAtlas for Atlas {
+    fn sprite(&self, handle: &str) -> Option<scene_marks::ArtId> {
+        handle.starts_with("flag:").then_some(scene_marks::ArtId(1))
+    }
+
+    fn placeholder(&self, _: scene_marks::ArtId) -> bool {
+        self.placeholder
+    }
+}
+
+#[test]
+fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let allies = t.flags("f", "Allies").id();
+    let traits = t.icons("i", "Traits").id();
+    t.scroll_when_narrow();
+    let brave = Icon { art: Art::new("icon:brave", "BRV"), name: Text::new("Brave").unwrap(), count: None };
+    t.row("GER").who(who, Who::named("German Reich").art(Art::new("flag:GER", "GER"))).flags(allies, vec![Who::named("Italy").art(Art::new("flag:ITA", "ITA"))]).icons(traits, vec![brave]);
+    let m = t.build().unwrap().into_model();
+    for (atlas, flags_shown) in [(Atlas { placeholder: false }, true), (Atlas { placeholder: true }, false)] {
+        let cx = kit.cx().with_art(&atlas);
+        let state = TableState::default();
+        let layout = TableFamily::layout(&m, None, &state, body(1400.0, 300.0), &cx);
+        let p = layout.placed(&RowKey::from("GER")).unwrap();
+        let read = TableFamily::drawn(&m, &layout);
+        let art = |fact: &str| read.iter().find(|x| &*x.subject == "GER" && x.fact == fact).map(|x| x.shown);
+        let tip = tooltip(&m, &layout, &TableTarget::Row(RowKey::from("GER"))).unwrap();
+        let named = |short: &str| tip.rows.iter().any(|r| r.label == "Picture" && r.value == TipValue::NotRecorded(format!("{short} picture not available")));
+        assert_eq!(art("i art 0"), Some(Shown::Missing), "an icon with no picture is shown as missing art");
+        assert!(cell_of(p, traits.index()).spoken.contains("BRV picture not available") && named("BRV"), "and named in speech and tooltip");
+        let flag = (art("c art 0"), art("f art 0"));
+        if flags_shown {
+            assert_eq!(flag, (None, None), "a flag the atlas holds is not missing");
+            assert!(!cell_of(p, who.index()).spoken.contains("picture not available") && !named("GER"));
+        } else {
+            assert_eq!(flag, (Some(Shown::Missing), Some(Shown::Missing)), "a placeholder flag is shown as missing art");
+            assert!(cell_of(p, who.index()).spoken.contains("GER picture not available") && named("GER") && named("ITA"), "and named: {}", rows_said(&tip));
+        }
+    }
+}
+
+#[test]
+fn a_cell_too_narrow_for_its_missing_mark_still_shows_the_state_with_area() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let v = t.figure("v", "Value", Format::Integer).width(Width::Slim).fixed().keep().id();
+    let rest = t.text("n", "Note").grow().id();
+    let ends = [("a", Value::NotRecorded(reason("Fleet unread"))), ("b", Value::Pending(reason("Fleet loading"))), ("c", Value::NotApplicable(reason("No fleet")))];
+    for (chain, end) in &ends {
+        for depth in 0..6 {
+            let key = format!("{chain}{depth}");
+            let r = t.row(&key).figure(v, Figure::of(if depth == 5 { end.clone() } else { known(1) })).label(rest, "Row");
+            let r = if depth < 5 { r.open() } else { r };
+            if depth > 0 {
+                r.parent(&format!("{chain}{}", depth - 1));
+            }
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(400.0, 900.0));
+    for (chain, end) in &ends {
+        let key = format!("{chain}5");
+        let p = placed(&d, &key);
+        let cell = cell_of(p, v.index()).rect;
+        assert!(cell.width() < kit.cx().styles.table.missing_chip_w + kit.cx().styles.table.tree_indent * 5.0, "the case needs a cell narrower than its indent and chip: {cell:?}");
+        let area = |r: Rect| r.width() > 0.0 && r.height() > 0.0;
+        let inside = |r: Rect| r.x0 >= cell.x0 - 1e-3 && r.x1 <= cell.x1 + 1e-3 && r.y0 >= cell.y0 - 1e-3 && r.y1 <= cell.y1 + 1e-3;
+        let marks = marks_of(p, v.index());
+        let state = marks.iter().filter_map(|k| match k {
+            Mark::Hatch { rect } => Some(*rect),
+            Mark::Fill { rect, .. } => Some(rect.from),
+            Mark::Text { origin, text, .. } => Some(Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent)),
+            _ => None,
+        });
+        let state: Vec<Rect> = state.collect();
+        assert!(state.iter().all(|r| area(*r)), "{key}: a state mark is emitted at zero width: {state:?}");
+        assert!(state.iter().any(|r| area(*r) && inside(*r)), "{key} ({end:?}): no mark with area inside its cell {cell:?}: {state:?}");
+        let shown = reading(&m, &d).into_iter().find(|x| *x.subject == *key && x.fact == "v").map(|x| x.shown);
+        assert_eq!(shown, Some(Shown::of(formatted(end, &Format::Integer).look)), "{key}");
+    }
+}
