@@ -6,6 +6,7 @@ pub mod family_page;
 pub mod meter_page;
 pub mod heat_page;
 pub mod table_page;
+pub mod timeline_page;
 pub mod page;
 pub mod present;
 

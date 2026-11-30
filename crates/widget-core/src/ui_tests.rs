@@ -1023,6 +1023,24 @@ fn one_rule_decides_whether_a_row_keeps_its_stamp() {
 }
 
 #[test]
+fn a_logged_row_is_unchanged_only_when_its_key_and_every_cell_are_the_same() {
+    use crate::model::{Cell, Column, Log, RowKey};
+    use crate::stamp::logged_unchanged;
+    let log = |key: &str, b: i64| {
+        let mut l: Log = Log::new(vec![Column::new("a", "A"), Column::new("b", "B")]);
+        l.append(RowKey::from("first"), vec![Cell::Int(0), Cell::Int(0)]).unwrap();
+        l.append(RowKey::from(key), vec![Cell::Int(1), Cell::Int(b)]).unwrap();
+        l
+    };
+    let before = log("r", 2);
+    assert!(logged_unchanged((&log("r", 2), 1), (&before, 1)), "the same row is unchanged");
+    assert!(!logged_unchanged((&log("r", 3), 1), (&before, 1)), "a changed cell is a change");
+    assert!(!logged_unchanged((&log("s", 2), 1), (&before, 1)), "another key is a change");
+    assert!(!logged_unchanged((&log("r", 2), 2), (&before, 2)), "a row the log does not hold is never unchanged");
+    assert!(!logged_unchanged((&log("r", 2), 0), (&before, 1)), "rows are compared where they are asked for");
+}
+
+#[test]
 fn each_design_ramp_has_its_own_renderer_ramp() {
     use crate::paint::ramp_id;
     use scene_style::RampKind;

@@ -281,6 +281,7 @@ dependencies = [
  "widget-meter",
  "widget-table",
  "widget-time-chart",
+ "widget-timeline",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
@@ -18508,6 +18509,17 @@ dependencies = [
 
 [[package]]
 name = "widget-time-chart"
+version = "0.1.0"
+dependencies = [
+ "game-model",
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
+]
+
+[[package]]
+name = "widget-timeline"
 version = "0.1.0"
 dependencies = [
  "game-model",

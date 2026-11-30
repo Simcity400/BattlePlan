@@ -344,6 +344,7 @@ widget-heat = { path = "crates/widget-heat" }
 widget-table = { path = "crates/widget-table" }
 widget-time-chart = { path = "crates/widget-time-chart" }
 widget-meter = { path = "crates/widget-meter" }
+widget-timeline = { path = "crates/widget-timeline" }
 widget-card = { path = "crates/widget-card" }
 engine-allocation = { path = "crates/engine-allocation" }
 engine-heap = { path = "crates/engine-heap" }
