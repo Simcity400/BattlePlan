@@ -18,22 +18,26 @@ content-reader-layers.workspace = true
 dashboard-base.workspace = true
 dashboard-core.workspace = true
 dashboard-engine.workspace = true
-dashboard-follow = { path = "../dashboard-follow" }
 dashboard-land.workspace = true
 dashboard-world.workspace = true
+blake3.workspace = true
 dataset.workspace = true
 engine-executable.workspace = true
 engine-heap.workspace = true
 platform.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
-playhead = { path = "../playhead" }
 replay-columnar.workspace = true
+replay-data.workspace = true
+replay-recording.workspace = true
 serde_json.workspace = true
 timeline.workspace = true
 views.workspace = true
 widget-bars.workspace = true
 widget-core.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Console"] }
