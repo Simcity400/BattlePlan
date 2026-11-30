@@ -20,6 +20,7 @@ pub fn name_of(t: Option<&TextValue>) -> Formatted {
 }
 
 pub const PICTURE: &str = "Picture";
+pub const UNREAD: &str = "No reading is recorded in the hours this chart shows.";
 pub const HIDDEN: &str = "more";
 
 pub fn hidden(count: usize) -> Formatted {

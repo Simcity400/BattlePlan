@@ -180,6 +180,9 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     out.hit(ChartTarget::Plot, plot);
     out.b.set_clip(slots.clip);
     out.group(Key::of(("tc", "g", "time")), stamps.time, |out| time(l, &slots, cx, out));
+    if let Some(words) = &l.unread {
+        out.group(Key::of(("tc", "g", "unread")), stamps.unread, |out| unread(l, words, cx, out));
+    }
     let mut scratch = Scratch::default();
     for &(c, _, stamp) in &stamps.chunks {
         out.group(Key::of(("tc", "g", "chunk", c)), stamp, |out| match l.form {
@@ -260,6 +263,17 @@ fn time(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>
     }
     for g in &l.gaps {
         out.hit(ChartTarget::Gap(g.key.clone()), Rect::new(g.x0 - l.x_origin, plot.y0, g.x1 - l.x_origin, plot.y1));
+    }
+}
+
+fn unread(l: &ChartLayout, words: &ShapedText, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    let st = &cx.styles.time_chart;
+    let plot = l.plot;
+    let k = Key::of(("tc", "unread"));
+    select(out, None);
+    out.b.hatch(k, plot, &hatch(cx, 0.0));
+    if plot.width() >= words.width + st.gap_label_gap {
+        out.b.text(k.child("words"), Point::new(plot.x0 + st.gap_label_gap, (plot.y0 + st.gap_label_gap + words.ascent).round()), words, cx.ink(st.missing_ink));
     }
 }
 
@@ -688,6 +702,9 @@ pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
     }
     for d in l.hover.iter().flat_map(|h| &h.dots) {
         add(d.key.as_str(), "point", d.shown);
+    }
+    if l.unread.is_some() {
+        add("plot", "history", Shown::Missing);
     }
     if let Some(shown) = l.legend_hidden.filter(|_| l.legend.is_some()) {
         add("legend", "more", shown);

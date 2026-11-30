@@ -1,20 +1,22 @@
 use crate::{
-    CacheKey, Codec, Error, Frontier, Span,
+    CacheKey, Codec, CodecError, Error, Frontier, Span,
     cache::{Removal, remove_locked},
-    cursor::{Engine, Target, frontier, read_header},
+    cursor::{Engine, Target, frontier},
+    file::{self, creation_value},
     format::{
-        Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, Entry, Header, KEY, KEYFRAME_EVERY, MAX_ENTRIES, NONE, Pass, MAX_KEY_BYTES, READING,
-        RecordHeader, Ref, SLOT_LEN, SLOT_OFFSETS, SUB, SUB_BASE_MIN_BYTES, SUB_BASE_RATIO, crc, encode_record,
+        Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, Entry, Header, KEY, KEYFRAME_EVERY, Kind, MAX_KEY_BYTES, NONE, Pass, READING,
+        RecordHeader, Ref, crc, encode_record,
     },
-    sys::{self, Lock},
+    sys,
     view::View,
 };
+#[cfg(test)]
+use crate::file::read_header;
+#[cfg(test)]
+use std::fs::OpenOptions;
 use std::{
-    fs::{self, File, OpenOptions},
-    hash::{BuildHasher, RandomState},
-    io,
+    fs::File,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 const FLUSH_BYTES: usize = 8 << 20;
@@ -22,11 +24,8 @@ const FLUSH_BYTES: usize = 8 << 20;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WriterStats {
     pub readings: u64,
-    pub sub_bases: u64,
-    pub day_deltas: u64,
     pub keyframes: u64,
     pub coarse_days: u64,
-    pub shared_payloads: u64,
     pub payload_bytes: u64,
     pub record_bytes: u64,
     pub commits: u64,
@@ -59,28 +58,29 @@ impl Chain {
     }
 }
 
-struct Fine<S> {
+struct Fine {
     next: i64,
     day: u32,
-    base: S,
-    sub: Option<(u8, S)>,
-    latest: S,
     entries: Vec<Entry>,
     chain: Chain,
     open: Option<(u64, u32)>,
     open_dirty: bool,
 }
 
-struct Coarse<S> {
+struct Coarse {
     days: u32,
-    end: S,
     chain: Chain,
 }
 
-#[derive(Clone, Copy, Default)]
-struct CoarseRefs {
-    day: Option<Ref>,
-    key: Option<Ref>,
+struct States<S> {
+    base: S,
+    latest: S,
+    coarse: S,
+}
+
+enum Feed<'a, C: Codec> {
+    States,
+    Deltas(&'a mut dyn FnMut() -> C::State),
 }
 
 pub struct Writer<C: Codec> {
@@ -93,26 +93,15 @@ pub struct Writer<C: Codec> {
     flushed: u64,
     pending: Vec<u8>,
     directory: Vec<(u64, [u8; DIR_SLOT])>,
-    fine: Fine<C::State>,
-    coarse: Coarse<C::State>,
-    coarse_refs: Vec<Option<CoarseRefs>>,
-    delta: Vec<u8>,
-    probe: Vec<u8>,
+    fine: Fine,
+    coarse: Coarse,
+    states: Option<States<C::State>>,
+    deltas: bool,
+    hourly: Vec<u8>,
+    scratch: Vec<u8>,
     stats: WriterStats,
     dirty: bool,
     poisoned: bool,
-}
-
-fn creation_value() -> u64 {
-    RandomState::new().hash_one((std::process::id(), std::time::SystemTime::now()))
-}
-
-fn temp_name(path: &Path) -> Result<std::path::PathBuf, Error> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let name = path.file_name().and_then(|name| name.to_str()).ok_or(Error::Mismatch("timeline path"))?;
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos());
-    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
-    Ok(path.with_file_name(format!("{name}.{}-{stamp:x}-{count}.tmp", std::process::id())))
 }
 
 impl<C: Codec> Writer<C> {
@@ -120,46 +109,14 @@ impl<C: Codec> Writer<C> {
         if key.canonical().len() > MAX_KEY_BYTES {
             return Err(Error::Mismatch("cache key is too long"));
         }
-        let path = &std::path::absolute(path)?;
-        for _ in 0..4 {
-            let temp = temp_name(path)?;
-            let file = OpenOptions::new().read(true).write(true).create_new(true).open(&temp)?;
-            #[cfg(test)]
-            sys::pause(&temp);
-            let file = match Self::claim(&temp, file) {
-                Ok(Some(file)) => file,
-                Ok(None) | Err(Error::WriterBusy | Error::InUse) => continue,
-                Err(error) => {
-                    let _ = fs::remove_file(&temp);
-                    return Err(error);
-                }
-            };
-            let result = Self::create_in(path, file, key, span, codec, initial).and_then(|writer| {
-                match fs::hard_link(&temp, path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(Error::Exists),
-                    Err(error) => return Err(error.into()),
-                }
-                match fs::remove_file(&temp) {
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-                    _ => {}
-                }
-                sys::sync_directory(path)?;
-                Ok(writer)
-            });
-            if result.is_err() {
-                let _ = fs::remove_file(&temp);
-            }
-            return result;
-        }
-        Err(Error::InUse)
+        file::create(path, |path, file| Self::create_in(path, file, key, span, codec, initial))
     }
 
     fn create_in(path: &Path, file: File, key: &CacheKey, span: Span, mut codec: C, initial: &C::State) -> Result<Self, Error> {
         let mut header = Header::new(span, key.canonical(), creation_value());
         let mut state = Vec::new();
         codec.encode_full(initial, &mut state);
-        let len = u32::try_from(state.len()).map_err(|_| Error::Codec(crate::CodecError("state exceeds 4 GiB")))?;
+        let len = u32::try_from(state.len()).map_err(|_| Error::Codec(CodecError("state exceeds 4 GiB")))?;
         header.initial = Ref { offset: header.data_start, len, crc: crc(&[&state]) };
         let mut bytes = header.encode();
         bytes.resize(header.data_start as usize, 0);
@@ -170,18 +127,16 @@ impl<C: Codec> Writer<C> {
         let fine = Fine {
             next: i64::from(span.first()) + 1,
             day: 0,
-            base: initial.clone(),
-            sub: None,
-            latest: initial.clone(),
             entries: Vec::new(),
             chain: Chain::new(u64::from(len)),
             open: None,
             open_dirty: false,
         };
-        let coarse = Coarse { days: 0, end: initial.clone(), chain: Chain::new(u64::from(len)) };
-        let mut writer = Self::assemble(path, file, codec, header, commit, fine, coarse);
+        let coarse = Coarse { days: 0, chain: Chain::new(u64::from(len)) };
+        let states = States { base: initial.clone(), latest: initial.clone(), coarse: initial.clone() };
+        let mut writer = Self::assemble(path, file, codec, (header, commit, fine, coarse, states));
         if span.first() == span.day_end(0) {
-            writer.finish_fine_day()?;
+            writer.finish_fine_day(&mut Feed::States)?;
         }
         writer.dirty = true;
         writer.commit()?;
@@ -191,8 +146,7 @@ impl<C: Codec> Writer<C> {
         Ok(writer)
     }
 
-    fn assemble(path: &Path, file: File, codec: C, header: Header, commit: Commit, fine: Fine<C::State>, coarse: Coarse<C::State>) -> Self {
-        let days = header.span.day_count() as usize;
+    fn assemble(path: &Path, file: File, codec: C, (header, commit, fine, coarse, states): Loaded<C::State>) -> Self {
         Self {
             path: path.to_owned(),
             file,
@@ -205,9 +159,10 @@ impl<C: Codec> Writer<C> {
             directory: Vec::new(),
             fine,
             coarse,
-            coarse_refs: vec![None; days],
-            delta: Vec::new(),
-            probe: Vec::new(),
+            states: Some(states),
+            deltas: false,
+            hourly: Vec::new(),
+            scratch: Vec::new(),
             stats: WriterStats::default(),
             dirty: false,
             poisoned: false,
@@ -219,27 +174,16 @@ impl<C: Codec> Writer<C> {
     }
 
     pub(crate) fn resume_held(path: &Path, key: &CacheKey, mut codec: C) -> Result<Self, (Error, Option<File>)> {
-        let path = &std::path::absolute(path).map_err(|error| (error.into(), None))?;
-        let mut claimed = None;
-        for _ in 0..4 {
-            let file = OpenOptions::new().read(true).write(true).open(path).map_err(|error| (error.into(), None))?;
-            claimed = Self::claim(path, file).map_err(|error| (error, None))?;
-            if claimed.is_some() {
-                break;
-            }
-        }
-        let file = claimed.ok_or((Error::InUse, None))?;
+        let (path, file) = file::claim_existing(path)?;
         match read_claimed(&file, key, &mut codec) {
-            Ok((header, commit, fine, coarse)) => Ok(Self::assemble(path, file, codec, header, commit, fine, coarse)),
+            Ok(loaded) => Ok(Self::assemble(&path, file, codec, loaded)),
             Err(error) => Err((error, Some(file))),
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn claim(path: &Path, file: File) -> Result<Option<File>, Error> {
-        if !sys::try_lock(&file, Lock::Writer, true)? {
-            return Err(Error::WriterBusy);
-        }
-        Ok(sys::named(path, &file)?.then_some(file))
+        file::claim(path, file)
     }
 
     pub(crate) fn into_file(self) -> File {
@@ -279,22 +223,39 @@ impl<C: Codec> Writer<C> {
     }
 
     pub fn append_hour(&mut self, hour: i32, state: Option<&C::State>) -> Result<(), Error> {
-        self.usable()?;
-        let next = self.next_hour().ok_or(Error::Complete)?;
-        if hour != next {
-            return Err(Error::Order { expected: i64::from(next), got: i64::from(hour) });
-        }
-        let result = self.hour(hour, state);
+        self.ready_hour(hour)?;
+        self.held_states()?;
+        let result = self.state_hour(hour, state);
         self.poison(result)
     }
 
     pub fn append_day(&mut self, day: u32, state: Option<&C::State>) -> Result<(), Error> {
-        self.usable()?;
-        let next = self.next_day().ok_or(Error::Complete)?;
-        if day != next {
-            return Err(Error::Order { expected: i64::from(next), got: i64::from(day) });
-        }
-        let result = self.day(day, state);
+        self.ready_day(day)?;
+        self.held_states()?;
+        let result = self.state_day(day, state);
+        self.poison(result)
+    }
+
+    pub fn append_hour_delta(&mut self, hour: i32, delta: Option<&[u8]>, state: impl FnOnce() -> C::State) -> Result<(), Error> {
+        self.ready_hour(hour)?;
+        self.feed_deltas();
+        let mut state = Some(state);
+        let result = self.shadow(Pass::Fine, hour, delta, || (state.take().expect("asked once"))()).and_then(|mut asked| {
+            let mut ask = || asked.take().unwrap_or_else(|| (state.take().expect("asked once"))());
+            self.hour(hour, delta, &mut Feed::Deltas(&mut ask))
+        });
+        self.poison(result)
+    }
+
+    pub fn append_day_delta(&mut self, day: u32, delta: Option<&[u8]>, state: impl FnOnce() -> C::State) -> Result<(), Error> {
+        self.ready_day(day)?;
+        self.feed_deltas();
+        let hour = self.header.span.day_end(day);
+        let mut state = Some(state);
+        let result = self.shadow(Pass::Coarse, hour, delta, || (state.take().expect("asked once"))()).and_then(|mut asked| {
+            let mut ask = || asked.take().unwrap_or_else(|| (state.take().expect("asked once"))());
+            self.day(day, delta, &mut Feed::Deltas(&mut ask))
+        });
         self.poison(result)
     }
 
@@ -328,108 +289,116 @@ impl<C: Codec> Writer<C> {
         result
     }
 
-    fn hour(&mut self, hour: i32, state: Option<&C::State>) -> Result<(), Error> {
-        if let Some(state) = state
-            && *state != self.fine.latest
-        {
-            self.reading(hour, state)?;
+    fn ready_hour(&self, hour: i32) -> Result<(), Error> {
+        self.usable()?;
+        let next = self.next_hour().ok_or(Error::Complete)?;
+        if hour == next { Ok(()) } else { Err(Error::Order { expected: i64::from(next), got: i64::from(hour) }) }
+    }
+
+    fn ready_day(&self, day: u32) -> Result<(), Error> {
+        self.usable()?;
+        let next = self.next_day().ok_or(Error::Complete)?;
+        if day == next { Ok(()) } else { Err(Error::Order { expected: i64::from(next), got: i64::from(day) }) }
+    }
+
+    fn held_states(&self) -> Result<(), Error> {
+        if self.deltas { Err(Error::Mismatch("a writer that was handed deltas takes no states")) } else { Ok(()) }
+    }
+
+    fn feed_deltas(&mut self) {
+        self.deltas = true;
+        if !cfg!(debug_assertions) {
+            self.states = None;
+        }
+    }
+
+    fn shadow(&mut self, pass: Pass, hour: i32, delta: Option<&[u8]>, state: impl FnOnce() -> C::State) -> Result<Option<C::State>, Error> {
+        let Some(states) = &mut self.states else { return Ok(None) };
+        let held = if pass == Pass::Fine { &mut states.latest } else { &mut states.coarse };
+        if let Some(delta) = delta {
+            self.codec.apply_delta(held, delta).map_err(|_| Error::WrongDelta { hour })?;
+        }
+        let state = state();
+        if state != *held {
+            return Err(Error::WrongDelta { hour });
+        }
+        Ok(Some(state))
+    }
+
+    fn state_hour(&mut self, hour: i32, state: Option<&C::State>) -> Result<(), Error> {
+        let states = self.states.as_mut().expect("the state path holds its states");
+        let mut delta = std::mem::take(&mut self.hourly);
+        delta.clear();
+        let changed = state.filter(|state| **state != states.latest);
+        if let Some(state) = changed {
+            self.codec.encode_delta(&states.latest, state, &mut delta);
+            states.latest.clone_from(state);
+        }
+        let result = self.hour(hour, changed.map(|_| delta.as_slice()), &mut Feed::States);
+        self.hourly = delta;
+        result
+    }
+
+    fn state_day(&mut self, day: u32, state: Option<&C::State>) -> Result<(), Error> {
+        let states = self.states.as_mut().expect("the state path holds its states");
+        let mut delta = std::mem::take(&mut self.hourly);
+        delta.clear();
+        let changed = state.filter(|state| **state != states.coarse);
+        if let Some(state) = changed {
+            self.codec.encode_delta(&states.coarse, state, &mut delta);
+            states.coarse.clone_from(state);
+        }
+        let result = self.day(day, changed.map(|_| delta.as_slice()), &mut Feed::States);
+        self.hourly = delta;
+        result
+    }
+
+    fn hour(&mut self, hour: i32, delta: Option<&[u8]>, feed: &mut Feed<'_, C>) -> Result<(), Error> {
+        if let Some(delta) = delta {
+            let payload = self.put(delta)?;
+            self.fine.entries.push(Entry { hour, role: READING, base: DAY_BASE, payload });
+            self.fine.open_dirty = true;
+            self.stats.readings += 1;
         }
         self.fine.next += 1;
         self.dirty = true;
         if hour == self.header.span.day_end(self.fine.day) {
-            self.finish_fine_day()?;
+            self.finish_fine_day(feed)?;
         }
         Ok(())
     }
 
-    fn reading(&mut self, hour: i32, state: &C::State) -> Result<(), Error> {
-        let fine = &mut self.fine;
-        let mut delta = std::mem::take(&mut self.delta);
-        delta.clear();
-        let mut base = DAY_BASE;
-        match &fine.sub {
-            Some((index, sub)) => {
-                base = *index;
-                self.codec.encode_delta(sub, state, &mut delta);
+    fn keyframe(&mut self, pass: Pass, feed: &mut Feed<'_, C>, out: &mut Vec<u8>) {
+        match feed {
+            Feed::States => {
+                let states = self.states.as_ref().expect("the state path holds its states");
+                self.codec.encode_full(if pass == Pass::Fine { &states.latest } else { &states.coarse }, out);
             }
-            None => self.codec.encode_delta(&fine.base, state, &mut delta),
+            Feed::Deltas(state) => self.codec.encode_full(&state(), out),
         }
-        let mut role = READING;
-        if delta.len() > SUB_BASE_MIN_BYTES && fine.entries.len() + 3 < MAX_ENTRIES {
-            self.probe.clear();
-            self.codec.encode_delta(&fine.latest, state, &mut self.probe);
-            if delta.len() > SUB_BASE_RATIO * self.probe.len().max(1) {
-                if base != DAY_BASE {
-                    delta.clear();
-                    self.codec.encode_delta(&fine.base, state, &mut delta);
-                }
-                base = DAY_BASE;
-                role |= SUB;
-            }
-        }
-        let day = self.fine.day;
-        let payload = match base {
-            DAY_BASE => self.shared(day, DAY, &delta)?,
-            _ => None,
-        };
-        let payload = match payload {
-            Some(payload) => payload,
-            None => self.put(&delta)?,
-        };
-        self.delta = delta;
-        let fine = &mut self.fine;
-        if role & SUB != 0 {
-            let index = fine.entries.len() as u8;
-            match &mut fine.sub {
-                Some((at, sub)) => {
-                    *at = index;
-                    sub.clone_from(state);
-                }
-                None => fine.sub = Some((index, state.clone())),
-            }
-            self.stats.sub_bases += 1;
-        }
-        fine.entries.push(Entry { hour, role, base, payload });
-        fine.latest.clone_from(state);
-        fine.open_dirty = true;
-        self.stats.readings += 1;
-        Ok(())
     }
 
-    fn finish_fine_day(&mut self) -> Result<(), Error> {
+    fn finish_fine_day(&mut self, feed: &mut Feed<'_, C>) -> Result<(), Error> {
         let day = self.fine.day;
         let day_end = self.header.span.day_end(day);
-        let changed = self.fine.latest != self.fine.base;
+        let mut bytes = std::mem::take(&mut self.scratch);
+        let result = self.close_fine_day(day, day_end, feed, &mut bytes);
+        self.scratch = bytes;
+        result
+    }
+
+    fn close_fine_day(&mut self, day: u32, day_end: i32, feed: &mut Feed<'_, C>, bytes: &mut Vec<u8>) -> Result<(), Error> {
+        let changed = !self.fine.entries.is_empty();
+        let day_bytes = self.fine.entries.iter().map(|entry| entry.payload.len).fold(0u32, u32::saturating_add);
         let mut keyed = false;
-        if changed {
-            let last = self.fine.entries.iter().rposition(|entry| entry.is(READING));
-            let day_bytes = match last {
-                Some(index) if self.fine.entries[index].base == DAY_BASE => {
-                    self.fine.entries[index].role |= DAY;
-                    self.fine.entries[index].payload.len
-                }
-                _ => {
-                    let mut delta = std::mem::take(&mut self.delta);
-                    delta.clear();
-                    self.codec.encode_delta(&self.fine.base, &self.fine.latest, &mut delta);
-                    let payload = self.payload(day, DAY, &delta)?;
-                    self.delta = delta;
-                    self.fine.entries.push(Entry { hour: day_end, role: DAY, base: DAY_BASE, payload });
-                    self.stats.day_deltas += 1;
-                    payload.len
-                }
-            };
-            if self.fine.chain.changed(day_bytes) {
-                let mut full = std::mem::take(&mut self.delta);
-                full.clear();
-                self.codec.encode_full(&self.fine.latest, &mut full);
-                let payload = self.payload(day, KEY, &full)?;
-                self.delta = full;
-                self.fine.entries.push(Entry { hour: day_end, role: KEY, base: DAY_BASE, payload });
-                self.fine.chain.keyed(payload.len);
-                self.stats.keyframes += 1;
-                keyed = true;
-            }
+        if changed && self.fine.chain.changed(day_bytes) {
+            bytes.clear();
+            self.keyframe(Pass::Fine, feed, bytes);
+            let payload = self.put(bytes)?;
+            self.fine.entries.push(Entry { hour: day_end, role: KEY, base: DAY_BASE, payload });
+            self.fine.chain.keyed(payload.len);
+            self.stats.keyframes += 1;
+            keyed = true;
         }
         let chain = self.fine.chain;
         let record = RecordHeader {
@@ -452,40 +421,34 @@ impl<C: Codec> Writer<C> {
             self.fine.chain.key = day;
         }
         self.slot(Pass::Fine, day, DirSlot { record: at, last_change: self.fine.chain.last_change });
+        if let Some(states) = &mut self.states {
+            states.base.clone_from(&states.latest);
+        }
         let fine = &mut self.fine;
-        fine.base.clone_from(&fine.latest);
-        fine.sub = None;
         fine.open = None;
         fine.open_dirty = false;
         fine.day += 1;
         Ok(())
     }
 
-    fn day(&mut self, day: u32, state: Option<&C::State>) -> Result<(), Error> {
+    fn day(&mut self, day: u32, delta: Option<&[u8]>, feed: &mut Feed<'_, C>) -> Result<(), Error> {
         let day_end = self.header.span.day_end(day);
         let mut entries = Vec::new();
         let mut keyed = false;
-        let mut refs = CoarseRefs::default();
-        if let Some(state) = state
-            && *state != self.coarse.end
-        {
-            let mut delta = std::mem::take(&mut self.delta);
-            delta.clear();
-            self.codec.encode_delta(&self.coarse.end, state, &mut delta);
-            let payload = self.put(&delta)?;
+        if let Some(delta) = delta {
+            let payload = self.put(delta)?;
             entries.push(Entry { hour: day_end, role: DAY, base: DAY_BASE, payload });
-            refs.day = Some(payload);
             if self.coarse.chain.changed(payload.len) {
-                delta.clear();
-                self.codec.encode_full(state, &mut delta);
-                let payload = self.put(&delta)?;
+                let mut full = std::mem::take(&mut self.scratch);
+                full.clear();
+                self.keyframe(Pass::Coarse, feed, &mut full);
+                let result = self.put(&full);
+                self.scratch = full;
+                let payload = result?;
                 entries.push(Entry { hour: day_end, role: KEY, base: DAY_BASE, payload });
-                refs.key = Some(payload);
                 self.coarse.chain.keyed(payload.len);
                 keyed = true;
             }
-            self.delta = delta;
-            self.coarse.end.clone_from(state);
         }
         let chain = self.coarse.chain;
         let record = RecordHeader {
@@ -505,75 +468,14 @@ impl<C: Codec> Writer<C> {
             self.coarse.chain.key = day;
         }
         self.slot(Pass::Coarse, day, DirSlot { record: at, last_change: self.coarse.chain.last_change });
-        self.coarse_refs[day as usize] = Some(refs);
         self.coarse.days += 1;
         self.stats.coarse_days += 1;
         self.dirty = true;
         Ok(())
     }
 
-    fn payload(&mut self, day: u32, role: u8, bytes: &[u8]) -> Result<Ref, Error> {
-        match self.shared(day, role, bytes)? {
-            Some(payload) => Ok(payload),
-            None => self.put(bytes),
-        }
-    }
-
-    fn shared(&mut self, day: u32, role: u8, bytes: &[u8]) -> Result<Option<Ref>, Error> {
-        if day >= self.coarse.days {
-            return Ok(None);
-        }
-        let refs = self.coarse_refs(day)?;
-        let Some(found) = (if role == KEY { refs.key } else { refs.day }) else {
-            return Ok(None);
-        };
-        if found.len as usize != bytes.len() || found.crc != crc(&[bytes]) {
-            return Ok(None);
-        }
-        let mut stored = vec![0; bytes.len()];
-        self.read_at(found.offset, &mut stored)?;
-        if stored != bytes {
-            if crc(&[&stored]) != found.crc {
-                return Err(Error::Corrupt("a stored payload is damaged"));
-            }
-            return Ok(None);
-        }
-        self.stats.shared_payloads += 1;
-        Ok(Some(found))
-    }
-
-    fn coarse_refs(&mut self, day: u32) -> Result<CoarseRefs, Error> {
-        if let Some(refs) = self.coarse_refs[day as usize] {
-            return Ok(refs);
-        }
-        let view = View { file: &self.file, image: None, header: &self.header, commit: &self.commit };
-        let refs = view.day_record(Pass::Coarse, day)?.map_or_else(CoarseRefs::default, |record| CoarseRefs {
-            day: record.find(DAY).map(|entry| entry.payload),
-            key: record.find(KEY).map(|entry| entry.payload),
-        });
-        self.coarse_refs[day as usize] = Some(refs);
-        Ok(refs)
-    }
-
-    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<(), Error> {
-        let end = offset.checked_add(buffer.len() as u64).ok_or(Error::Corrupt("read range"))?;
-        if end > self.end {
-            return Err(Error::Corrupt("read past the written data"));
-        }
-        let split = self.flushed.clamp(offset, end);
-        let (on_disk, in_memory) = buffer.split_at_mut((split - offset) as usize);
-        if !on_disk.is_empty() {
-            sys::read_exact_at(&self.file, on_disk, offset)?;
-        }
-        if !in_memory.is_empty() {
-            let from = (split - self.flushed) as usize;
-            in_memory.copy_from_slice(&self.pending[from..from + in_memory.len()]);
-        }
-        Ok(())
-    }
-
     fn put(&mut self, bytes: &[u8]) -> Result<Ref, Error> {
-        let len = u32::try_from(bytes.len()).map_err(|_| Error::Codec(crate::CodecError("payload exceeds 4 GiB")))?;
+        let len = u32::try_from(bytes.len()).map_err(|_| Error::Codec(CodecError("payload exceeds 4 GiB")))?;
         let payload = Ref { offset: self.end, len, crc: crc(&[bytes]) };
         self.pending.extend_from_slice(bytes);
         self.end += bytes.len() as u64;
@@ -646,91 +548,61 @@ impl<C: Codec> Writer<C> {
     }
 }
 
-type Loaded<S> = (Commit, Fine<S>, Coarse<S>);
+type Loaded<S> = (Header, Commit, Fine, Coarse, States<S>);
 
-fn read_claimed<C: Codec>(file: &File, key: &CacheKey, codec: &mut C) -> Result<(Header, Commit, Fine<C::State>, Coarse<C::State>), Error> {
-    let header = read_header(file)?;
-    if header.key != key.canonical() {
-        return Err(Error::ForeignKey);
-    }
-    let mut slots = [0u8; 2 * SLOT_LEN];
-    sys::read_exact_at(file, &mut slots, SLOT_OFFSETS[0] as u64)?;
-    let newest = match [0, SLOT_LEN].map(|at| Commit::decode(slots[at..at + SLOT_LEN].try_into().expect("a slot is SLOT_LEN bytes"), header.creation)) {
-        [Some(even), Some(odd)] if even.seq % 2 == 0 && even.seq.abs_diff(odd.seq) == 1 => {
-            if even.seq > odd.seq { even } else { odd }
-        }
-        _ => return Err(Error::Corrupt("the commit slots are not two consecutive commits in their own slots")),
-    };
-    if !newest.fits(&header, file.metadata()?.len()) {
-        return Err(Error::Corrupt("the newest commit does not fit the file"));
-    }
-    let (commit, fine, coarse) = match load(file, &header, codec, newest) {
+fn read_claimed<C: Codec>(file: &File, key: &CacheKey, codec: &mut C) -> Result<Loaded<C::State>, Error> {
+    let (header, newest) = file::resumable(file, key, Kind::Chain)?;
+    let (fine, coarse, states) = match load(file, &header, codec, &newest) {
         Err(Error::Codec(_)) => return Err(Error::Corrupt("the newest commit does not load")),
         loaded => loaded?,
     };
-    if file.metadata()?.len() > commit.data_end {
-        let _ = file.set_len(commit.data_end);
-    }
-    Ok((header, commit, fine, coarse))
+    file::cut_tail(file, newest.data_end)?;
+    Ok((header, newest, fine, coarse, states))
 }
 
-fn load<C: Codec>(file: &File, header: &Header, codec: &mut C, commit: Commit) -> Result<Loaded<C::State>, Error> {
-    let view = View { file, image: None, header, commit: &commit };
+fn load<C: Codec>(file: &File, header: &Header, codec: &mut C, commit: &Commit) -> Result<(Fine, Coarse, States<C::State>), Error> {
+    let view = View { file, image: None, header, commit };
     view.initial()?;
     let span = header.span;
     let frontier = commit.fine_frontier;
     let day = span.day_of(frontier);
     let mut engine = Engine::new();
-    let fine = if span.day_end(day) == frontier {
+    let (fine, base, latest) = if span.day_end(day) == frontier {
         engine.end_of(&view, codec, Pass::Fine, i64::from(day))?;
         let state = engine.end_state().ok_or(Error::Corrupt("fine state"))?.clone();
-        Fine {
+        let fine = Fine {
             next: i64::from(frontier) + 1,
             day: day + 1,
-            base: state.clone(),
-            sub: None,
-            latest: state,
             entries: Vec::new(),
             chain: chain_of(&view, Pass::Fine, day + 1)?,
             open: None,
             open_dirty: false,
-        }
+        };
+        (fine, state.clone(), state)
     } else {
         engine.materialize(&view, codec, Target::Fine(frontier))?;
         let latest = engine.state().ok_or(Error::Corrupt("fine state"))?.clone();
         let base = engine.end_state().ok_or(Error::Corrupt("fine day base"))?.clone();
         let entries: Vec<Entry> = view.fine_record(day)?.map(|record| record.entries().collect()).unwrap_or_default();
-        let last = entries.iter().rposition(|entry| entry.is(READING));
-        let sub = match entries.iter().rposition(|entry| entry.is(SUB)) {
-            None => None,
-            Some(index) if Some(index) == last => Some((index as u8, latest.clone())),
-            Some(index) => {
-                let uses = last.is_some_and(|last| usize::from(entries[last].base) == index);
-                let state = engine.sub_state().filter(|_| uses).ok_or(Error::Corrupt("sub-base is not in use"))?;
-                Some((index as u8, state.clone()))
-            }
-        };
-        Fine {
+        let fine = Fine {
             next: i64::from(frontier) + 1,
             day,
-            base,
-            sub,
-            latest,
             entries,
             chain: chain_of(&view, Pass::Fine, day)?,
             open: commit.open,
             open_dirty: false,
-        }
+        };
+        (fine, base, latest)
     };
-    let end = match commit.coarse_days.checked_sub(1) {
+    let coarse_end = match commit.coarse_days.checked_sub(1) {
         Some(last) => {
             engine.end_of(&view, codec, Pass::Coarse, i64::from(last))?;
             engine.end_state().ok_or(Error::Corrupt("coarse state"))?.clone()
         }
         None => codec.decode_full(&view.initial()?)?,
     };
-    let coarse = Coarse { days: commit.coarse_days, end, chain: chain_of(&view, Pass::Coarse, commit.coarse_days)? };
-    Ok((commit, fine, coarse))
+    let coarse = Coarse { days: commit.coarse_days, chain: chain_of(&view, Pass::Coarse, commit.coarse_days)? };
+    Ok((fine, coarse, States { base, latest, coarse: coarse_end }))
 }
 
 fn chain_of(view: &View<'_>, pass: Pass, days: u32) -> Result<Chain, Error> {
@@ -749,7 +621,7 @@ fn chain_of(view: &View<'_>, pass: Pass, days: u32) -> Result<Chain, Error> {
             break;
         }
         chain.since_key += 1;
-        chain.since_bytes += u64::from(record.find(DAY).map_or(0, |day| day.payload.len));
+        chain.since_bytes += record.entries().filter(|entry| entry.is(READING) || entry.is(DAY)).map(|entry| u64::from(entry.payload.len)).sum::<u64>();
         if chain.since_key > 4 * KEYFRAME_EVERY {
             return Err(Error::Corrupt("day chain without a keyframe"));
         }
@@ -795,18 +667,6 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_stored_payload_is_corrupt_not_a_sharing_miss() {
-        let dir = Dir::new("shared-damage");
-        let (path, _) = two_coarse_days(&dir);
-        let bytes = std::fs::read(&path).expect("read");
-        let at = bytes.windows(15).position(|window| window == b"first day state").expect("the day 0 delta");
-        write_at(&path, at as u64, b"F");
-        let mut writer = Writer::resume(&path, &key(), Raw).expect("resume does not read day 0's delta");
-        let result = writer.append_hour(1, Some(&b"first day state".to_vec()));
-        assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
-    }
-
-    #[test]
     fn an_entry_whose_range_overflows_is_corrupt_without_panicking() {
         let dir = Dir::new("overflow-entry");
         let path = dir.file("t.bptl");
@@ -841,19 +701,14 @@ mod tests {
         drop(file);
         let absurd = DirSlot { record: Some((offset, 64 << 20)), last_change: 0 };
         write_at(&path, header.dir_offset(Pass::Coarse, 0), &absurd.encode(Pass::Coarse, 0, header.creation));
-        let mut writer = Writer::resume(&path, &key(), Raw).expect("resume does not read day 0's record");
-        let result = writer.append_hour(1, Some(&b"first day state".to_vec()));
-        assert!(matches!(result, Err(Error::Corrupt("record longer than the format allows"))), "{result:?}");
-        drop(writer);
-        let overflowing = DirSlot { record: Some((u64::MAX - 8, 64)), last_change: 0 };
-        write_at(&path, header.dir_offset(Pass::Coarse, 0), &overflowing.encode(Pass::Coarse, 0, header.creation));
-        let mut writer = Writer::resume(&path, &key(), Raw).expect("resume");
-        assert!(matches!(writer.append_hour(1, Some(&b"first day state".to_vec())), Err(Error::Corrupt(_))));
-        drop(writer);
+        drop(Writer::resume(&path, &key(), Raw).expect("resume does not read day 0's record"));
         let mut cursor = Cursor::open(&path, &key(), span, Raw).expect("open");
-        write_at(&path, header.dir_offset(Pass::Coarse, 0), &absurd.encode(Pass::Coarse, 0, header.creation));
         let result = cursor.seek(23);
         assert!(matches!(result, Err(Error::Corrupt("record longer than the format allows"))), "{result:?}");
+        let overflowing = DirSlot { record: Some((u64::MAX - 8, 64)), last_change: 0 };
+        write_at(&path, header.dir_offset(Pass::Coarse, 0), &overflowing.encode(Pass::Coarse, 0, header.creation));
+        let mut cursor = Cursor::open(&path, &key(), span, Raw).expect("open");
+        assert!(matches!(cursor.seek(23), Err(Error::Corrupt(_))));
     }
 
     #[test]
@@ -866,33 +721,4 @@ mod tests {
         Writer::resume(&path, &key(), Raw).expect("the created file resumes");
     }
 
-    #[test]
-    fn a_shared_payload_is_checked_as_the_reader_checks_it() {
-        let dir = Dir::new("shared-header");
-        let path = dir.file("t.bptl");
-        let span = Span::new(0, 47).expect("span");
-        let magic = b"BPTLINE\x01".to_vec();
-        let mut writer = Writer::create(&path, &key(), span, Raw, &vec![0; 4]).expect("create");
-        writer.append_day(0, Some(&magic)).expect("day 0");
-        writer.append_day(1, Some(&b"second day state".to_vec())).expect("day 1");
-        writer.close().expect("close");
-        assert_eq!(std::fs::read(&path).expect("read")[..8], magic[..], "the file starts with these bytes");
-        let file = File::open(&path).expect("open");
-        let header = read_header(&file).expect("header");
-        let (offset, bytes) = record_at(&file, &header, Pass::Coarse, 0);
-        drop(file);
-        let record = decode_record(&bytes).expect("record");
-        let mut entries: Vec<Entry> = (0..record.count).map(|index| Entry::decode(&bytes[RECORD_HEADER + index * ENTRY..])).collect();
-        for entry in &mut entries {
-            entry.payload = Ref { offset: 0, len: magic.len() as u32, crc: crc(&[&magic]) };
-        }
-        let mut rewritten = Vec::new();
-        encode_record(&record, &entries, &mut rewritten);
-        write_at(&path, offset, &rewritten);
-        let mut writer = Writer::resume(&path, &key(), Raw).expect("resume does not read day 0's record");
-        let result = (1..=23)
-            .try_for_each(|hour| writer.append_hour(hour, (hour == 1).then_some(&magic)))
-            .and_then(|()| writer.commit().map(drop));
-        assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
-    }
 }

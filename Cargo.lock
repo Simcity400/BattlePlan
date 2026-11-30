@@ -181,6 +181,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-shell"
+version = "0.1.0"
+dependencies = [
+ "app-harness",
+ "app-state",
+ "dashboard-base",
+ "dashboard-core",
+ "dashboard-engine",
+ "dataset",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "engine-heap",
+ "platform",
+ "playback-clock",
+ "pollster 1.0.1",
+ "recorder-derive",
+ "replay",
+ "replay-files",
+ "replay-settings",
+ "scene-marks",
+ "scene-render",
+ "scene-style",
+ "scene-text",
+ "serde",
+ "serde_json",
+ "shader-pipeline",
+ "timeline",
+ "viewer",
+ "viewer-runtime",
+ "views",
+ "wgpu",
+ "widget-bars",
+ "widget-core",
+ "windows-sys 0.61.2",
+ "winit",
+]
+
+[[package]]
 name = "app-state"
 version = "0.1.0"
 dependencies = [
@@ -319,20 +358,22 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 name = "bake"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "content-reader-layers",
  "dashboard-base",
  "dashboard-core",
  "dashboard-engine",
- "dashboard-follow",
  "dashboard-land",
  "dashboard-world",
  "dataset",
  "engine-executable",
  "engine-heap",
+ "libc",
  "platform",
- "playhead",
  "proptest",
  "replay-columnar",
+ "replay-data",
+ "replay-recording",
  "scene-marks",
  "scene-style",
  "serde_json",
@@ -4911,7 +4952,6 @@ dependencies = [
  "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
- "linkme",
  "log",
  "num-traits",
  "once_cell",
@@ -5907,9 +5947,12 @@ name = "dataset"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "linkme",
  "proptest",
+ "recorder-derive-framework",
  "replay-columnar",
+ "replay-data",
+ "replay-journal",
+ "replay-recording",
  "scene-marks",
  "scene-style",
  "timeline",
