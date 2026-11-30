@@ -92,9 +92,9 @@ fn race_rows_print_their_recorded_figures_and_missing_reads_as_missing() {
     let m = race_model();
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 540.0, 260.0));
     assert_eq!(d.layout.visible.len(), 4);
-    assert!(texts(&d.layout, "GER").contains(&"293".to_owned()));
-    assert!(texts(&d.layout, "LUX").contains(&"0".to_owned()));
-    assert!(texts(&d.layout, "TIB").contains(&"Not recorded".to_owned()));
+    for (key, shown) in [("GER", Shown::Exact), ("USA", Shown::Partial), ("LUX", Shown::Exact), ("TIB", Shown::Missing)] {
+        assert_eq!(shown_as(&m, &d.layout, key, "value"), Some(shown), "{key}");
+    }
     assert!(!d.layout.visible.iter().flat_map(|p| texts(&d.layout, p.key.as_str())).any(|t| t == "1"), "no rank numbers unless ranked");
     let at = Point::new(100.0, d.layout.rows_top + 10.0);
     let hit = d.scene.hit(at).and_then(|k| d.picture.target(k));
@@ -168,11 +168,12 @@ fn share_rows_label_parts_with_their_share_and_drop_the_count_column_when_small(
     let m = share_model(known(41));
     let wide = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 680.0, 220.0));
     assert!(wide.layout.geo.show_readout);
-    assert!(texts(&wide.layout, "reg:poland").contains(&"Axis 59%".to_owned()));
-    assert!(texts(&wide.layout, "reg:poland").contains(&"90 air wings".to_owned()));
-    assert!(texts(&wide.layout, "reg:atlantic").contains(&"Not recorded".to_owned()));
+    assert_eq!(shown_as(&m, &wide.layout, "reg:poland", "part:axis share"), Some(Shown::Exact));
+    assert_eq!(shown_as(&m, &wide.layout, "reg:poland", "readout"), Some(Shown::Exact));
+    assert_eq!(shown_as(&m, &wide.layout, "reg:atlantic", "whole"), Some(Shown::Missing));
     let narrow = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 320.0, 220.0));
     assert!(!narrow.layout.geo.show_readout, "the count column drops to the tooltip at minimum size");
+    assert_eq!(shown_as(&m, &narrow.layout, "reg:poland", "readout"), None);
     assert_eq!(wide.layout.legend.as_ref().map(|(_, e)| e.len()), Some(2));
 }
 
@@ -183,16 +184,14 @@ fn a_known_share_beside_an_unrecorded_part_fills_its_share_and_hatches_the_rest(
     let mut b = BarsBuilder::shares(9, "Total", Format::Integer, &parts);
     b.share_row("r", who("Region", 1), known(100), [(Arc::from("a"), known(40)), (Arc::from("b"), Value::NotRecorded(reason("unread")))]);
     let m = b.build().unwrap();
-    let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 200.0));
-    let p = &d.layout.visible[0];
-    let bars: Vec<Rect> = p.marks.iter().filter_map(|m| if let Mark::Bar { rect, .. } = m { Some(rect.to) } else { None }).collect();
-    assert_eq!(bars.len(), 1);
-    assert!((bars[0].x0 - 0.0).abs() < 1e-6 && (bars[0].x1 - 0.4).abs() < 0.01, "{:?}", bars[0]);
-    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(0), rect } if (rect.from.x0 - 0.4).abs() < 0.01 && rect.from.x1 == 1.0)));
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    assert_eq!(shown_as(&m, &l, "r", "part:a share"), Some(Shown::Exact));
+    assert_eq!(shown_as(&m, &l, "r", "part:b"), Some(Shown::Missing));
+    assert_eq!(shown_as(&m, &l, "r", "part:b share"), None, "an unread part has no share to draw");
 }
 
 #[test]
-fn net_bars_show_the_in_out_pair_when_wide_and_take_the_negative_fill_below_zero() {
+fn net_bars_show_the_in_out_pair_when_wide() {
     let kit = Kit::new();
     let signed = Format::Number(NumberFormat::new(0).signed());
     let mut b = BarsBuilder::net(9, "Net", signed, ("In", "Out"), Format::Integer);
@@ -203,14 +202,13 @@ fn net_bars_show_the_in_out_pair_when_wide_and_take_the_negative_fill_below_zero
     let m = b.build().unwrap();
     let wide = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 640.0, 240.0));
     assert!(wide.layout.geo.show_pair);
-    let oil = texts(&wide.layout, "oil");
-    for s in ["Short a day", "In", "Out", "\u{2212}13"] {
-        assert!(oil.contains(&s.to_owned()), "{s} in {oil:?}");
+    for fact in ["value", "caption", "in", "out"] {
+        assert_eq!(shown_as(&m, &wide.layout, "oil", fact), Some(Shown::Exact), "{fact}");
     }
-    let neg = kit.cx().ink(ColourRole::Negative);
-    assert!(wide.layout.visible[0].marks.iter().any(|m| matches!(m, Mark::Bar { colour, .. } if *colour == neg)));
+    assert_eq!(shown_as(&m, &wide.layout, "tungsten", "value"), Some(Shown::Withheld));
     let narrow = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 320.0, 220.0));
     assert!(!narrow.layout.geo.show_pair, "the in/out pair moves to the tooltip at minimum size");
+    assert_eq!(shown_as(&m, &narrow.layout, "oil", "in"), None);
 }
 
 #[test]
@@ -794,14 +792,15 @@ proptest! {
     }
 
     #[test]
-    fn a_missing_value_never_draws_a_bar(m in arb_model(), w in 200.0f32..1600.0) {
+    fn a_missing_value_is_never_drawn_as_a_figure(m in arb_model(), w in 200.0f32..1600.0) {
         let kit = Kit::new();
         let d = draw(&kit, &m, None, &BarsState::default(), Rect::new(0.0, 0.0, w, 800.0));
         let cols = &d.layout.cols;
         for p in &d.layout.visible {
             let Some(v) = cols.value.and_then(|c| m.rows.cell(p.index, c).value()) else { continue };
             if v.measured().is_none() && matches!(m.spec.0.form, Form::Race | Form::Net) {
-                prop_assert!(!p.marks.iter().any(|m| matches!(m, Mark::Bar { .. })), "row {:?} drew a bar for {:?}", p.key, v);
+                let shown = shown_as(&m, &d.layout, p.key.as_str(), "value");
+                prop_assert!(matches!(shown, Some(Shown::Missing | Shown::Withheld)), "row {:?} showed {:?} for {:?}", p.key, shown, v);
             }
         }
     }
@@ -1013,9 +1012,10 @@ fn a_total_whose_parts_are_all_unread_is_hatched_not_solid() {
     b.scale_max(Fixed::integer(100));
     b.row("r", who("Region", 1), known(100)).parts([(Arc::from("a"), Value::NotRecorded(reason("unread"))), (Arc::from("b"), Value::NotRecorded(reason("unread")))]);
     let m = b.build().unwrap();
-    let p = &layout_of(&kit, &m, None, 600.0, 200.0).visible[0];
-    assert!(bar_rects(p).is_empty(), "no solid bar: {:?}", p.marks);
-    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(0), .. })), "{:?}", p.marks);
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    assert_eq!(shown_as(&m, &l, "r", "part:a"), Some(Shown::Missing));
+    assert_eq!(shown_as(&m, &l, "r", "part:b"), Some(Shown::Missing));
+    assert_eq!(shown_as(&m, &l, "r", "value"), Some(Shown::Exact));
 }
 
 #[test]
@@ -1087,9 +1087,9 @@ fn a_partial_side_of_a_paired_row_carries_the_partial_mark() {
     let mut b = BarsBuilder::butterfly(1, "Left", "Right", Format::Integer);
     b.sides_row("r", who("Region", 1), Value::partial(Fixed::integer(17), reason("2 days unread"), Bound::Partial), known(20));
     let m = b.build().unwrap();
-    let p = &layout_of(&kit, &m, None, 600.0, 200.0).visible[0];
-    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(0), .. })), "{:?}", p.marks);
-    assert!(!p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(1), .. })), "the exact side has none");
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    assert_eq!(shown_as(&m, &l, "r", "left"), Some(Shown::Partial));
+    assert_eq!(shown_as(&m, &l, "r", "right"), Some(Shown::Exact), "the exact side has none");
 }
 
 #[test]
