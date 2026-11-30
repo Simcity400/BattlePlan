@@ -1804,7 +1804,7 @@ impl Viewer {
                 self.playing = head.playing;
                 self.speed = head.hours_per_second;
             }
-            None => self.playing = false,
+            None => (self.playhead, self.playing) = (None, false),
         }
         self.follow_branch();
         self.give_reader();

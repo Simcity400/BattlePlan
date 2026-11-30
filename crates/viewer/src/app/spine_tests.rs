@@ -1022,3 +1022,10 @@ fn an_opener_for_a_branch_no_longer_followed_lets_the_followed_branch_open() {
     act(&mut viewer, elsewhere(BRANCH + 1, sample(3.0, false, 1.0, 2))).unwrap();
     assert_eq!((viewer.playhead_opened, viewer.playhead_refused.clone()), (false, None), "the next frame opens a reader on branch {}", BRANCH + 1);
 }
+
+#[test]
+fn a_hosted_map_has_no_head_until_it_follows_a_sample() {
+    let mut viewer = hosted("refused from the first sample");
+    act(&mut viewer, elsewhere(4, sample(3.0, false, 1.0, 1))).unwrap();
+    assert_eq!((viewer.head(), viewer.clock_refused()), (None, Some("Branch 4 is not in this recording")));
+}
