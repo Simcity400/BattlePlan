@@ -674,16 +674,24 @@ impl App {
         out
     }
 
+    fn released(&mut self, role: Role, recording: RecordingId) {
+        if let Some((held, header)) = self.headers.get_mut(&role) {
+            header.step(HeaderEvent::Reset);
+            *held = None;
+        }
+        self.export.step(ExportEvent::Closed(recording));
+    }
+
     fn follow_shown(&mut self, before: Shown, effects: &mut Vec<AppEffect>) {
-        let released: Vec<RecordingId> = effects
+        let released: Vec<(Role, RecordingId)> = effects
             .iter()
             .filter_map(|effect| match effect {
-                AppEffect::Campaign(_, CampaignEffect::Release { recording }) => Some(recording.clone()),
+                AppEffect::Campaign(role, CampaignEffect::Release { recording }) => Some((*role, recording.clone())),
                 _ => None,
             })
             .collect();
-        for recording in released {
-            self.export.step(ExportEvent::Closed(recording));
+        for (role, recording) in released {
+            self.released(role, recording);
         }
         if self.shown() == before {
             return;
