@@ -6,6 +6,8 @@ pub(crate) enum Lock {
     Presence,
 }
 
+pub(crate) type Identity = (u64, u64);
+
 impl Lock {
     fn offset(self) -> u64 {
         match self {
@@ -21,7 +23,9 @@ mod imp {
     use std::{fs::File, io, os::windows::fs::FileExt, os::windows::io::AsRawHandle, path::Path};
     use windows_sys::Win32::{
         Foundation::{ERROR_LOCK_VIOLATION, HANDLE},
-        Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx},
+        Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+        },
         System::IO::OVERLAPPED,
     };
 
@@ -69,12 +73,23 @@ mod imp {
     pub(crate) fn sync_directory(_: &Path) -> io::Result<()> {
         Ok(())
     }
+
+    pub(crate) fn identity(file: &File) -> io::Result<super::Identity> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is live for the borrow of `file`, and `info` outlives the call.
+        let found = unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &raw mut info) };
+        if found == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        Ok((u64::from(info.dwVolumeSerialNumber), index))
+    }
 }
 
 #[cfg(target_os = "linux")]
 mod imp {
     use super::Lock;
-    use std::{fs::File, io, os::fd::AsRawFd, os::unix::fs::FileExt, path::Path};
+    use std::{fs::File, io, os::fd::AsRawFd, os::unix::fs::FileExt, os::unix::fs::MetadataExt, path::Path};
 
     pub(crate) fn try_lock(file: &File, lock: Lock, exclusive: bool) -> io::Result<bool> {
         // SAFETY: `flock` is a plain C struct for which all-zero bytes are a valid value.
@@ -110,6 +125,11 @@ mod imp {
             None => Ok(()),
         }
     }
+
+    pub(crate) fn identity(file: &File) -> io::Result<super::Identity> {
+        let metadata = file.metadata()?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -129,4 +149,17 @@ pub(crate) fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::
 
 pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     imp::sync_directory(path)
+}
+
+pub(crate) fn identity(file: &File) -> io::Result<Identity> {
+    imp::identity(file)
+}
+
+pub(crate) fn named(path: &Path, file: &File) -> io::Result<bool> {
+    let named = match File::open(path) {
+        Ok(named) => named,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    Ok(imp::identity(&named)? == imp::identity(file)?)
 }
