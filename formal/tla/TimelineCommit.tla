@@ -1,28 +1,33 @@
 --------------------------- MODULE TimelineCommit ---------------------------
 (***************************************************************************)
-(* Models: crates/timeline/src/writer.rs (Writer::publish, Writer::resume), *)
-(*         crates/timeline/src/cursor.rs (latest_commit, Timeline::refresh),*)
-(*         crates/timeline/src/view.rs (every read bounded by the commit).  *)
+(* Models: crates/timeline/src/writer.rs (Writer::publish, Writer::resume, *)
+(*         Writer::retire_other_slot),                                     *)
+(*         crates/timeline/src/cursor.rs (read_slots, latest_commit,       *)
+(*         Timeline::refresh), crates/timeline/src/view.rs (every read     *)
+(*         bounded by the selected commit).                                *)
 (*                                                                         *)
-(* One timeline file. Each reading has payload bytes (data) and an index   *)
-(* entry that points at them (a record entry or a directory slot). Both    *)
-(* are written into the page cache; sync makes everything written so far   *)
-(* durable. Two checksummed commit slots name the committed frontier; the  *)
-(* writer writes slot (seq % 2), and a slot write can be observed torn.    *)
-(* A value names the writer session that wrote it, so a reader that ends   *)
-(* up with bytes from another session, or none, has read a reading that    *)
-(* was never written for the index it used.                                *)
+(* One timeline file. Reading i's payload bytes sit at file position i, so *)
+(* the file length is the highest position holding bytes and a commit's    *)
+(* data end is its frontier f. Each reading also has an index entry that   *)
+(* points at its bytes (a record entry or a directory slot). Both are      *)
+(* written into the page cache; sync makes everything written so far       *)
+(* durable. Two checksummed commit slots name the frontier; the writer     *)
+(* writes slot (seq % 2), and a slot write can be observed torn. A slot    *)
+(* can be selected only when it is valid and its data end fits the file.   *)
+(* A value names the writer session that wrote it.                         *)
 (*                                                                         *)
 (* Writer process crash: the page cache survives, a torn slot stays torn.  *)
 (* System crash: every write since the last sync independently reaches the *)
-(* disk or not, a slot that changed may also be torn, all processes die.   *)
-(* Resume reads the cache, takes the valid slot with the highest sequence,  *)
-(* and truncates data past its frontier; index entries past the frontier   *)
-(* (directory slots) are not truncated and stay stale.                     *)
+(* disk or not, a changed slot may also be torn, all processes die.        *)
+(* Truncation: the file loses a tail (a crash or damage), keeping at least *)
+(* one commit that still fits; index entries (directory slots) stay.       *)
+(* Resume picks the newest fitting slot, truncates the tail past it, then  *)
+(* syncs, overwrites the other slot so it cannot validate, and syncs again *)
+(* before any append can grow the file.                                    *)
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS N, MaxCrashes, CommitBeforeSync, ReaderTrustsIndex, SingleSlot
+CONSTANTS N, MaxCrashes, CommitBeforeSync, ReaderTrustsIndex, SingleSlot, RetainSuperseded, ReaderSkipsConfirm
 
 Slots == {0, 1}
 Readings == 1..N
@@ -32,13 +37,18 @@ SlotOf(seq) == IF SingleSlot THEN 0 ELSE seq % 2
 
 VARIABLES dataC, dataD, idxC, idxD, slotC, slotD,
           wpc, wsess, wnext, wseq, wf, wslot,
-          rpc, rf, rseq, rtmp, ri, rIdx, rData, crashes
+          rpc, rsel, rseq, rslots, rcand, ri, rIdx, rData, crashes
 
 vars == <<dataC, dataD, idxC, idxD, slotC, slotD, wpc, wsess, wnext, wseq, wf, wslot,
-          rpc, rf, rseq, rtmp, ri, rIdx, rData, crashes>>
-disk == <<dataD, idxD, slotD>>
+          rpc, rsel, rseq, rslots, rcand, ri, rIdx, rData, crashes>>
 writer == <<wpc, wsess, wnext, wseq, wf, wslot>>
-reader == <<rpc, rf, rseq, rtmp, ri, rIdx, rData>>
+reader == <<rpc, rsel, rseq, rslots, rcand, ri, rIdx, rData>>
+
+FileLen(data) == IF \E i \in Readings : data[i] /= 0
+                 THEN CHOOSE i \in Readings : data[i] /= 0 /\ \A j \in Readings : data[j] /= 0 => j <= i
+                 ELSE 0
+Fits(slot, data) == slot.ok /\ slot.f <= FileLen(data)
+Cut(data, k) == [i \in Readings |-> IF i > k THEN 0 ELSE data[i]]
 
 SlotValues == [seq : 0..((MaxCrashes + 1) * (N + 1) + 1), f : 0..N, ok : BOOLEAN]
 
@@ -46,21 +56,28 @@ TypeOK ==
     /\ dataC \in [Readings -> Sessions] /\ dataD \in [Readings -> Sessions]
     /\ idxC \in [Readings -> Sessions] /\ idxD \in [Readings -> Sessions]
     /\ slotC \in [Slots -> SlotValues] /\ slotD \in [Slots -> SlotValues]
-    /\ wpc \in {"idle", "index", "sync", "slot", "slotEnd", "lateSync", "dead"}
+    /\ wpc \in {"idle", "index", "sync", "slot", "slotEnd", "lateSync", "dead",
+                "truncate", "resumeSync", "retire", "retireSync"}
     /\ wnext \in 1..(N + 1) /\ wf \in 0..N /\ wslot \in Slots
-    /\ rpc \in {"slot0", "slot1", "pick", "index", "data", "checked"}
-    /\ rf \in 0..N /\ ri \in Readings /\ crashes \in 0..MaxCrashes
+    /\ rpc \in {"slot0", "slot1", "fit", "confirm", "pick", "index", "data", "checked"}
+    /\ rsel \in 0..N /\ rslots \in [Slots -> SlotValues] /\ rcand \in Slots
+    /\ ri \in Readings /\ crashes \in 0..MaxCrashes
 
 Init ==
     /\ dataC = [i \in Readings |-> 0] /\ dataD = dataC
     /\ idxC = [i \in Readings |-> 0] /\ idxD = idxC
     /\ slotC = [s \in Slots |-> IF s = SlotOf(1) THEN [seq |-> 1, f |-> 0, ok |-> TRUE] ELSE Torn]
     /\ slotD = slotC
-    /\ wpc = "idle" /\ wsess = 1 /\ wnext = 1 /\ wseq = 1 /\ wf = 0 /\ wslot = 0
-    /\ rpc = "slot0" /\ rf = 0 /\ rseq = 0 /\ rtmp = Torn /\ ri = 1 /\ rIdx = 0 /\ rData = 0
+    /\ wpc = "idle" /\ wsess = 1 /\ wnext = 1 /\ wseq = 1 /\ wf = 0 /\ wslot = SlotOf(1)
+    /\ rpc = "slot0" /\ rsel = 0 /\ rseq = 0 /\ rslots = [s \in Slots |-> Torn] /\ rcand = 0
+    /\ ri = 1 /\ rIdx = 0 /\ rData = 0
     /\ crashes = 0
 
-(* Writer::put: payload bytes appended to the pending buffer and written. *)
+ReaderReset ==
+    /\ rpc' = "slot0" /\ rsel' = 0 /\ rseq' = 0 /\ rslots' = [s \in Slots |-> Torn] /\ rcand' = 0
+    /\ ri' = 1 /\ rIdx' = 0 /\ rData' = 0
+
+(* Writer::put: payload bytes appended at the file's end. *)
 WriteData ==
     /\ wpc = "idle" /\ wnext <= N
     /\ dataC' = [dataC EXCEPT ![wnext] = wsess]
@@ -81,11 +98,14 @@ StartCommit ==
     /\ wpc' = IF CommitBeforeSync THEN "slot" ELSE "sync"
     /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, reader, crashes>>
 
-(* File::sync_data: everything in the cache, the previous commit slot too. *)
+(* File::sync_data: everything in the cache, slots and truncations too. *)
 Sync ==
-    /\ wpc \in {"sync", "lateSync"}
+    /\ wpc \in {"sync", "lateSync", "resumeSync", "retireSync"}
     /\ dataD' = dataC /\ idxD' = idxC /\ slotD' = slotC
-    /\ wpc' = IF wpc = "sync" THEN "slot" ELSE "idle"
+    /\ wpc' = CASE wpc = "sync" -> "slot"
+               [] wpc = "lateSync" -> "idle"
+               [] wpc = "resumeSync" -> "retire"
+               [] wpc = "retireSync" -> "idle"
     /\ UNCHANGED <<dataC, idxC, slotC, wsess, wnext, wseq, wf, wslot, reader, crashes>>
 
 (* The commit slot write starts: until it ends a reader can see it torn. *)
@@ -120,82 +140,132 @@ SystemCrash ==
            /\ slotD' = [s \in Slots |-> IF s = 0 THEN s0 ELSE s1]
            /\ slotC' = [s \in Slots |-> IF s = 0 THEN s0 ELSE s1]
     /\ wpc' = "dead" /\ crashes' = crashes + 1
-    /\ rpc' = "slot0" /\ rf' = 0 /\ rseq' = 0 /\ rtmp' = Torn /\ ri' = 1 /\ rIdx' = 0 /\ rData' = 0
+    /\ ReaderReset
     /\ UNCHANGED <<wsess, wnext, wseq, wf, wslot>>
 
-Valid(s) == slotC[s].ok
-Newest == CHOOSE s \in Slots : Valid(s) /\ \A t \in Slots : Valid(t) => slotC[t].seq <= slotC[s].seq
+(* The file loses its tail while nothing has it open, short of every commit. *)
+Truncation ==
+    /\ wpc = "dead" /\ crashes < MaxCrashes
+    /\ \E k \in 0..N :
+           /\ k < FileLen(dataC)
+           /\ \E s \in Slots : Fits(slotC[s], Cut(dataC, k)) /\ Fits(slotD[s], Cut(dataD, k))
+           /\ dataC' = Cut(dataC, k) /\ dataD' = Cut(dataD, k)
+    /\ crashes' = crashes + 1
+    /\ ReaderReset
+    /\ UNCHANGED <<idxC, idxD, slotC, slotD, writer>>
 
-(* Writer::resume: latest_commit over the cache, then set_len to its end. *)
-Resume ==
-    /\ wpc = "dead" /\ \E s \in Slots : Valid(s)
-    /\ wf' = slotC[Newest].f /\ wseq' = slotC[Newest].seq /\ wnext' = slotC[Newest].f + 1
-    /\ dataC' = [i \in Readings |-> IF i > slotC[Newest].f THEN 0 ELSE dataC[i]]
-    /\ wsess' = wsess + 1 /\ wpc' = "idle"
-    /\ UNCHANGED <<dataD, idxC, idxD, slotC, slotD, wslot, reader, crashes>>
+Newest(slots, data) ==
+    CHOOSE s \in Slots : Fits(slots[s], data) /\ \A t \in Slots : Fits(slots[t], data) => slots[t].seq <= slots[s].seq
 
-(* latest_commit reads the two slots one after the other. *)
-ReadSlot0 ==
-    /\ rpc = "slot0"
-    /\ rtmp' = slotC[0] /\ rpc' = "slot1"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rf, rseq, ri, rIdx, rData, crashes>>
+(* Writer::resume: latest_commit over the file, as two steps: pick, then set_len. *)
+ResumePick ==
+    /\ wpc = "dead" /\ \E s \in Slots : Fits(slotC[s], dataC)
+    /\ wslot' = Newest(slotC, dataC)
+    /\ wf' = slotC[Newest(slotC, dataC)].f /\ wseq' = slotC[Newest(slotC, dataC)].seq
+    /\ wpc' = "truncate"
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, reader, crashes>>
+
+ResumeTruncate ==
+    /\ wpc = "truncate"
+    /\ dataC' = Cut(dataC, wf)
+    /\ wsess' = wsess + 1 /\ wnext' = wf + 1
+    /\ wpc' = IF RetainSuperseded THEN "idle" ELSE "resumeSync"
+    /\ UNCHANGED <<dataD, idxC, idxD, slotC, slotD, wseq, wf, wslot, reader, crashes>>
+
+(* Writer::retire_other_slot: between its two syncs, the zeroed slot write. *)
+Retire ==
+    /\ wpc = "retire"
+    /\ slotC' = [slotC EXCEPT ![1 - wslot] = Torn]
+    /\ wpc' = "retireSync"
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotD, wsess, wnext, wseq, wf, wslot, reader, crashes>>
+
+(* read_slots takes both slots in one positional read; model them apart. *)
+ReadSlot(i, next) ==
+    /\ rslots' = [rslots EXCEPT ![i] = slotC[i]] /\ rpc' = next
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rsel, rseq, rcand, ri, rIdx, rData, crashes>>
+ReadSlot0 == rpc = "slot0" /\ ReadSlot(0, "slot1")
+ReadSlot1 == rpc = "slot1" /\ ReadSlot(1, "fit")
+
+Accept(c) == rsel' = rslots[c].f /\ rseq' = rslots[c].seq
+
+(* latest_commit, later than the slot read: the newest newer slot that fits now. *)
+Fit ==
+    /\ rpc = "fit"
+    /\ LET seen == {s \in Slots : Fits(rslots[s], dataC) /\ rslots[s].seq > rseq}
+       IN IF seen = {}
+          THEN rpc' = "pick" /\ UNCHANGED <<rsel, rseq, rcand>>
+          ELSE LET c == CHOOSE s \in seen : \A t \in seen : rslots[t].seq <= rslots[s].seq
+               IN /\ rcand' = c
+                  /\ IF ReaderSkipsConfirm
+                     THEN Accept(c) /\ rpc' = "pick"
+                     ELSE rpc' = "confirm" /\ UNCHANGED <<rsel, rseq>>
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rslots, ri, rIdx, rData, crashes>>
+
+(* latest_commit reads the slots again and keeps the choice only if it is still there. *)
+Confirm ==
+    /\ rpc = "confirm"
+    /\ IF slotC[rcand] = rslots[rcand] THEN Accept(rcand) ELSE UNCHANGED <<rsel, rseq>>
+    /\ rpc' = "pick"
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rslots, rcand, ri, rIdx, rData, crashes>>
 
 Indexed == IF \E i \in Readings : idxC[i] /= 0
            THEN CHOOSE i \in Readings : idxC[i] /= 0 /\ \A j \in Readings : idxC[j] /= 0 => j <= i
            ELSE 0
 
-ReadSlot1 ==
-    /\ rpc = "slot1"
-    /\ LET seen == {x \in {rtmp, slotC[1]} : x.ok}
-           best == IF seen = {} THEN Torn ELSE CHOOSE x \in seen : \A y \in seen : y.seq <= x.seq
-       IN IF ReaderTrustsIndex
-          THEN rf' = Indexed /\ rseq' = rseq
-          ELSE IF best.ok /\ best.seq > rseq
-               THEN rf' = best.f /\ rseq' = best.seq
-               ELSE UNCHANGED <<rf, rseq>>
-    /\ rpc' = "pick"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rtmp, ri, rIdx, rData, crashes>>
+Reach == IF ReaderTrustsIndex THEN Indexed ELSE rsel
 
 Pick ==
     /\ rpc = "pick"
-    /\ IF rf = 0
+    /\ IF Reach = 0
        THEN rpc' = "slot0" /\ ri' = ri
-       ELSE \E i \in 1..rf : ri' = i /\ rpc' = "index"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rf, rseq, rtmp, rIdx, rData, crashes>>
+       ELSE \E i \in 1..Reach : ri' = i /\ rpc' = "index"
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rsel, rseq, rslots, rcand, rIdx, rData, crashes>>
 
-(* View::day_record, then View::payload: two separate reads of the mapping. *)
+(* View::day_record, then View::payload: two separate reads. *)
 ReadIndex ==
     /\ rpc = "index"
     /\ rIdx' = idxC[ri] /\ rpc' = "data"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rf, rseq, rtmp, ri, rData, crashes>>
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rsel, rseq, rslots, rcand, ri, rData, crashes>>
 
 ReadData ==
     /\ rpc = "data"
     /\ rData' = dataC[ri] /\ rpc' = "checked"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rf, rseq, rtmp, ri, rIdx, crashes>>
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rsel, rseq, rslots, rcand, ri, rIdx, crashes>>
 
 Again ==
     /\ rpc = "checked"
     /\ rpc' = "slot0"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rf, rseq, rtmp, ri, rIdx, rData, crashes>>
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rsel, rseq, rslots, rcand, ri, rIdx, rData, crashes>>
 
 Next ==
     \/ WriteData \/ WriteIndex \/ StartCommit \/ Sync \/ BeginSlot \/ EndSlot
-    \/ WriterCrash \/ SystemCrash \/ Resume
-    \/ ReadSlot0 \/ ReadSlot1 \/ Pick \/ ReadIndex \/ ReadData \/ Again
+    \/ WriterCrash \/ SystemCrash \/ Truncation \/ ResumePick \/ ResumeTruncate \/ Retire
+    \/ ReadSlot0 \/ ReadSlot1 \/ Fit \/ Confirm \/ Pick \/ ReadIndex \/ ReadData \/ Again
 
 Spec == Init /\ [][Next]_vars
 
-(* A reader never takes bytes that were not written for the entry it used. *)
-ReaderSafe == rpc = "checked" => rIdx = rData /\ rData /= 0
+(* Every reading a reader returns is covered by the commit it selected,   *)
+(* was written for the entry it used, and is durable right now.          *)
+ReaderSafe ==
+    rpc = "checked" =>
+        /\ ri <= rsel
+        /\ rData /= 0 /\ rData = rIdx
+        /\ dataD[ri] = rData /\ idxD[ri] = rIdx
 
-(* A durable commit never names a reading whose bytes or entry are not durable. *)
+(* Every slot a reader could select now is over durable data and entries. *)
+SelectableDurable ==
+    \A s \in Slots : Fits(slotC[s], dataC) =>
+        \A i \in 1..slotC[s].f :
+            /\ dataC[i] /= 0 /\ dataC[i] = idxC[i]
+            /\ dataD[i] = dataC[i] /\ idxD[i] = idxC[i]
+
+(* A durable commit that fits the durable file names only durable readings. *)
 DurableCommit ==
-    \A s \in Slots : slotD[s].ok => \A i \in 1..slotD[s].f : dataD[i] /= 0 /\ dataD[i] = idxD[i]
+    \A s \in Slots : Fits(slotD[s], dataD) => \A i \in 1..slotD[s].f : dataD[i] /= 0 /\ dataD[i] = idxD[i]
 
-(* After any crash the disk still holds a valid commit to resume from. *)
-Recoverable == \E s \in Slots : slotD[s].ok
+(* After any crash the disk still holds a valid commit that fits. *)
+Recoverable == \E s \in Slots : Fits(slotD[s], dataD)
 
 (* A resumed writer's frontier only names readings that are present. *)
-ResumedFrontier == wpc /= "dead" => \A i \in 1..wf : dataC[i] /= 0 /\ dataC[i] = idxC[i]
+ResumedFrontier == wpc = "idle" => \A i \in 1..wf : dataC[i] /= 0 /\ dataC[i] = idxC[i]
 =============================================================================
