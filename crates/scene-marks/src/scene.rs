@@ -92,6 +92,7 @@ struct SlotState {
 #[derive(Clone, Debug)]
 struct MarkState {
     pool: Vec<u32>,
+    group: Option<Key>,
     slot: u16,
     text: bool,
     exiting: bool,
@@ -325,11 +326,12 @@ impl Scene {
         let Build { marks: built, records, items: built_items, fresh, .. } = &*build;
         for &ii in fresh {
             let ii = ii as usize;
+            let group = built_items[ii].group.map(|g| g.0);
             for m in &built[ranges(built_items, ends, ii).marks] {
             let slot = self.slot_map[usize::from(m.slot)];
             let recs = &records[m.start as usize..(m.start + m.len) as usize];
             let text = m.text;
-            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false });
+            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), group, slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false });
             let kept_len = st.pool.len().min(recs.len()) as u32;
             let placed = st.at != UNPLACED;
             let before = if placed { st.need() as usize } else { 0 };
@@ -356,6 +358,7 @@ impl Scene {
                     self.dirty_records.push(i);
                 }
             }
+            st.group = group;
             st.slot = slot;
             st.text = m.text;
             st.exiting = false;
@@ -501,9 +504,8 @@ impl Scene {
         let ends = build.ends();
         let mut doomed: KeyMap<()> = KeyMap::default();
         for key in &build.dropped {
-            if let Some(old) = old_items.remove(key) {
-                doomed.extend(old.marks.into_iter().map(|k| (k, ())));
-            }
+            old_items.remove(key);
+            doomed.insert(*key, ());
         }
         let Build { marks: built, hits, nodes, items: built_items, .. } = build;
         let mut items = Vec::with_capacity(built_items.len());
@@ -545,7 +547,7 @@ impl Scene {
                 continue;
             }
             let slot_exiting = self.slots[usize::from(st.slot)].as_ref().is_some_and(|s| s.exiting);
-            if st.slot != 0 && slot_exiting && !doomed.contains_key(&key) {
+            if st.slot != 0 && slot_exiting && !st.group.is_some_and(|g| doomed.contains_key(&g)) {
                 st.exiting = true;
                 match last_present {
                     Some(p) => anchors.entry(p).or_default().push(key),
