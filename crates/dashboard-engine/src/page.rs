@@ -8,7 +8,7 @@ use widget_core::body::{Choice, Subject};
 use widget_core::{Body, Ctx, FrameContent, Panel, TimeChip};
 
 use crate::cadence::Clock;
-use crate::core::{Decision, Delivery, Engine, Progress, Reading, Request, SourceId};
+use crate::core::{Decision, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId};
 use crate::store::Read;
 
 pub struct Placement {
@@ -57,6 +57,7 @@ pub struct FrameStats {
 pub struct Page {
     engine: Engine,
     widgets: Vec<Widget>,
+    due: Vec<(SourceId, Reading)>,
 }
 
 fn subject(view: &View) -> Subject {
@@ -256,7 +257,7 @@ impl Page {
             let panel = Panel::new(frame(placement.view, None, None), subject(placement.view), size);
             widgets.push(Widget { placement, source, built, panel, kept: None, offered: false, drawn: None, spare: None, restamped: false, decision: None, presented: None, cut: false, lookahead: None, posed: 0.0 });
         }
-        Ok(Self { engine, widgets })
+        Ok(Self { engine, widgets, due: Vec::new() })
     }
 
     pub fn engine(&self) -> &Engine {
@@ -288,11 +289,20 @@ impl Page {
     }
 
     pub fn requests(&mut self, clock: &Clock) -> Vec<Request> {
-        self.engine.frame(clock)
+        let frame = self.engine.frame(clock);
+        self.due.extend(frame.due);
+        frame.requests
     }
 
     pub fn deliver(&mut self, delivery: Delivery) -> bool {
-        self.engine.deliver(delivery)
+        let source = delivery.request.source;
+        match self.engine.deliver(delivery) {
+            Delivered::Taken(due) => {
+                self.due.extend(due.into_iter().map(|r| (source, r)));
+                true
+            }
+            Delivered::Dropped => false,
+        }
     }
 
     pub fn retry(&mut self, widget: usize) -> bool {
@@ -307,11 +317,11 @@ impl Page {
     }
 
     pub fn read(&mut self, store: &mut dyn Read, clock: &Clock) -> (usize, usize) {
-        let requests = self.engine.frame(clock);
+        let requests = self.requests(clock);
         let mut delivered = 0;
         for request in &requests {
             let delivery = store.read(self.engine.instance(request.source), request);
-            delivered += usize::from(self.engine.deliver(delivery));
+            delivered += usize::from(self.deliver(delivery));
         }
         (requests.len(), delivered)
     }
@@ -323,15 +333,14 @@ impl Page {
             Some(c) if clock.playing && clock.speed > 0.0 => (f64::from(c.stride) / clock.speed) as f32,
             _ => f32::INFINITY,
         };
-        let mut due: Vec<Vec<Reading>> = (0..self.engine.sources()).map(|source| self.engine.take_due(source)).collect();
-        for readings in &mut due {
-            readings.sort_by(|a, b| (b.generation, b.rank()).cmp(&(a.generation, a.rank())));
-        }
+        let mut due = std::mem::take(&mut self.due);
+        due.sort_by(|(_, a), (_, b)| (b.generation, b.rank()).cmp(&(a.generation, a.rank())));
         for (i, widget) in self.widgets.iter_mut().enumerate() {
             let decision = self.engine.decide(widget.source, clock.playing);
             let fraction = decision.fraction;
             let t0 = now();
-            for reading in &due[widget.source] {
+            let source = widget.source;
+            for (_, reading) in due.iter().filter(|(s, _)| *s == source) {
                 widget.offer(reading);
             }
             stats.models += usize::from(widget.apply(decision));

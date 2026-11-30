@@ -116,12 +116,12 @@ fn r3_1_a_seek_cuts_on_the_frame_the_new_reading_is_shown_however_late_it_comes(
 fn r3_2_a_lookahead_still_outstanding_is_the_current_request_when_the_clock_gets_there() {
     let mut engine = Engine::new();
     let source = engine.source(army());
-    let first = engine.frame(&clock(100.0, 30.0, true, 0));
+    let first = engine.frame(&clock(100.0, 30.0, true, 0)).requests;
     assert_eq!(hours(&first), [100, 101]);
     engine.deliver(exact(&first[0]));
-    let at_101 = engine.frame(&clock(101.0, 30.0, true, 0));
+    let at_101 = engine.frame(&clock(101.0, 30.0, true, 0)).requests;
     assert!(!hours(&at_101).contains(&101), "101 is asked twice: {:?}", hours(&at_101));
-    assert!(engine.deliver(exact(&first[1])), "the lookahead's answer is dropped");
+    assert!(engine.deliver(exact(&first[1])).accepted(), "the lookahead's answer is dropped");
     let shown = engine.decide(source, true);
     assert_eq!((shown.body, shown.hour), (Body::Picture, 101));
 }
@@ -132,10 +132,10 @@ fn r3_3_a_request_replaced_by_a_seek_takes_nothing_from_the_one_it_replaces() {
     let source = engine.source(army());
     engine.frame(&clock(500.0, 0.0, false, 0));
     engine.set_progress(source, cover(1, 2));
-    let sought = engine.frame(&clock(600.0, 0.0, false, 1));
+    let sought = engine.frame(&clock(600.0, 0.0, false, 1)).requests;
     assert_eq!(hours(&sought), [600]);
     engine.deliver(Delivery { request: sought[0], found: Found::Nothing });
-    assert!(engine.frame(&clock(600.0, 0.0, false, 1)).is_empty(), "coverage has not moved since 600 was asked, so it is not asked again");
+    assert!(engine.frame(&clock(600.0, 0.0, false, 1)).requests.is_empty(), "coverage has not moved since 600 was asked, so it is not asked again");
 }
 
 #[test]
@@ -143,22 +143,22 @@ fn r3_4_coverage_is_counted_so_the_last_hour_of_a_long_branch_still_counts() {
     let mut engine = Engine::new();
     let source = engine.source(army());
     engine.set_progress(source, cover(33_554_431, 33_554_432));
-    let first = engine.frame(&clock(500.0, 0.0, false, 0));
+    let first = engine.frame(&clock(500.0, 0.0, false, 0)).requests;
     engine.deliver(Delivery { request: first[0], found: Found::Nothing });
     engine.set_progress(source, cover(33_554_432, 33_554_432));
-    assert_eq!(hours(&engine.frame(&clock(500.0, 0.0, false, 0))), [500], "the last hour baked is a coverage change");
+    assert_eq!(hours(&engine.frame(&clock(500.0, 0.0, false, 0)).requests), [500], "the last hour baked is a coverage change");
 }
 
 #[test]
 fn r3_5_at_fast_playback_with_slow_answers_the_widget_advances_held_instead_of_freezing() {
     let mut engine = Engine::new();
     let source = engine.source(army());
-    let early = engine.frame(&clock(100.0, 1_440.0, true, 0));
-    let later = engine.frame(&clock(124.0, 1_440.0, true, 0));
+    let early = engine.frame(&clock(100.0, 1_440.0, true, 0)).requests;
+    let later = engine.frame(&clock(124.0, 1_440.0, true, 0)).requests;
     assert_eq!((hours(&early), hours(&later)), (vec![100], vec![124]));
-    assert!(engine.deliver(exact(&early[0])), "an answer for an earlier hour of this generation is dropped");
+    assert!(engine.deliver(exact(&early[0])).accepted(), "an answer for an earlier hour of this generation is dropped");
     assert_eq!(engine.decide(source, true).body, Body::Held { since: 100 });
-    assert!(engine.deliver(exact(&later[0])));
+    assert!(engine.deliver(exact(&later[0])).accepted());
     let shown = engine.decide(source, true);
     assert_eq!((shown.body, shown.hour), (Body::Picture, 124));
 }
@@ -168,7 +168,7 @@ fn r3_7_an_empty_or_older_lookahead_neither_blanks_the_widget_nor_jumps_it_back(
     for older in [false, true] {
         let mut engine = Engine::new();
         let source = engine.source(army());
-        let asked = engine.frame(&clock(100.0, 30.0, true, 0));
+        let asked = engine.frame(&clock(100.0, 30.0, true, 0)).requests;
         engine.deliver(exact(&asked[0]));
         let found = if older { Found::Reading { shows: 90, quality: Quality::Beyond, state: state(90) } } else { Found::Nothing };
         engine.deliver(Delivery { request: asked[1], found });
@@ -182,11 +182,11 @@ fn r3_8_the_first_hour_of_a_branch_reached_inside_a_stride_is_read() {
     let mut engine = Engine::new();
     let source = engine.source(army());
     engine.set_extent(Span::new(100, 400).unwrap());
-    let before = engine.frame(&clock(99.0, 1_440.0, true, 0));
+    let before = engine.frame(&clock(99.0, 1_440.0, true, 0)).requests;
     assert_eq!(hours(&before), [99]);
     engine.deliver(Delivery { request: before[0], found: Found::Outside });
     assert_eq!(on_grid(99, 24), on_grid(100, 24), "both samples fall in one stride");
-    let first = engine.frame(&clock(100.0, 1_440.0, true, 0));
+    let first = engine.frame(&clock(100.0, 1_440.0, true, 0)).requests;
     assert_eq!(hours(&first), [100], "the branch's first hour is never read while the stride lasts");
     engine.deliver(exact(&first[0]));
     assert_eq!(engine.decide(source, true).body, Body::Picture);
