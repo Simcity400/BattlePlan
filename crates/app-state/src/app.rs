@@ -6,7 +6,7 @@ use playback_clock::Sample;
 use serde::{Deserialize, Serialize};
 
 use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
-use crate::document::{Persisted, Save, SaveEffect, SaveEvent, WriteStatus};
+use crate::document::{Document, Persisted, Save, SaveEffect, SaveEvent, WriteStatus};
 use crate::export::{Export, ExportEffect, ExportEvent, Target};
 use crate::files::{FileJobs, FilesEffect, FilesEvent, Job};
 use crate::frame::{Frames, FramesEffect, FramesEvent, Place};
@@ -409,11 +409,13 @@ impl App {
             }
             AppEvent::ChooseJoin { role, segment, parent } => {
                 let Some((recording, _)) = self.campaigns.slot(role).and_then(Slot::shown) else { return Outcome::refuse(crate::session::NO_CAMPAIGN) };
-                let id = recording.id.clone();
-                let outcome = self.campaigns.step(role, CampaignEvent::ChooseJoin { segment: segment.clone(), parent: parent.clone() });
+                let next = self.notes.value().edited(NoteEdit::Join(recording.id.clone(), segment.clone(), parent.clone()));
+                if let Err(refusal) = Document::check(&next) {
+                    return Outcome::Refused(refusal);
+                }
+                let outcome = self.campaigns.step(role, CampaignEvent::ChooseJoin { segment, parent });
                 let Outcome::Applied(effects) = outcome else { return outcome.map(|effect| AppEffect::Campaign(role, effect)) };
                 let mut out: Vec<AppEffect> = effects.into_iter().map(|effect| AppEffect::Campaign(role, effect)).collect();
-                let next = self.notes.value().edited(NoteEdit::Join(id, segment, parent));
                 out.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
                 Outcome::Applied(out)
             }
@@ -429,17 +431,19 @@ impl App {
                 if event == MapEvent::Open {
                     map.step(MapEvent::Shows(self.showing()));
                 }
-                let aircraft = match (&event, surface, self.campaigns.shown()) {
-                    (MapEvent::Camera(camera), MapSurface::Page, Some((recording, _))) => Some((recording.id.clone(), camera.aircraft.clone())),
+                let notes = match (&event, surface, self.campaigns.shown()) {
+                    (MapEvent::Camera(camera), MapSurface::Page, Some((recording, _))) => Some(self.notes.value().edited(NoteEdit::Aircraft(recording.id.clone(), camera.aircraft.clone()))),
                     _ => None,
                 };
+                if let Some(Err(refusal)) = notes.as_ref().map(Document::check) {
+                    return Outcome::Refused(refusal);
+                }
                 let outcome = map.step(event).map(|effect| AppEffect::Map(surface, effect));
                 if outcome.applied() {
                     self.maps.insert(surface, map);
                 }
-                match (outcome, aircraft) {
-                    (Outcome::Applied(mut effects), Some((id, aircraft))) => {
-                        let next = self.notes.value().edited(NoteEdit::Aircraft(id, aircraft));
+                match (outcome, notes) {
+                    (Outcome::Applied(mut effects), Some(next)) => {
                         effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
                         Outcome::Applied(effects)
                     }
@@ -447,26 +451,33 @@ impl App {
                 }
             }
             AppEvent::Files(FilesEvent::Start(Job::ImportTheme { .. })) if self.theme != ThemeEditor::Closed => Outcome::refuse(FINISH_THEME),
+            AppEvent::Files(FilesEvent::Stored { token, image }) if self.files.awaiting().contains(&token) => {
+                let Some(Job::StoreImage { use_for, .. }) = self.files.job().cloned() else { return self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files) };
+                let next = self.settings.value().with_image(image.clone(), &use_for);
+                if let Err(refusal) = Document::check(&next) {
+                    return self.files.step(FilesEvent::NotDone { token, why: refusal.0 }).map(AppEffect::Files);
+                }
+                let mut out: Vec<AppEffect> = match self.files.step(FilesEvent::Stored { token, image }).split() {
+                    Ok(effects) => effects.into_iter().map(AppEffect::Files).collect(),
+                    Err(outcome) => return outcome,
+                };
+                out.extend(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings));
+                Outcome::Applied(out)
+            }
             AppEvent::Files(event) => {
-                let job = self.files.job().cloned();
-                let reply = event.clone();
+                let imported = match &event {
+                    FilesEvent::Imported { theme, .. } => Some(theme.clone()),
+                    _ => None,
+                };
                 let effects = match self.files.step(event).split() {
                     Ok(effects) => effects,
                     Err(outcome) => return outcome,
                 };
-                let mut out: Vec<AppEffect> = effects.into_iter().map(AppEffect::Files).collect();
-                match (reply, job) {
-                    (FilesEvent::Imported { theme, .. }, _) => {
-                        self.theme.step(ThemeEvent::Begin { base: None, draft: theme });
-                        self.location = Location::Settings(Section::Appearance);
-                    }
-                    (FilesEvent::Stored { image, .. }, Some(Job::StoreImage { use_for, .. })) => {
-                        let next = self.settings.value().with_image(image, &use_for);
-                        out.extend(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings));
-                    }
-                    _ => {}
+                if let Some(theme) = imported {
+                    self.theme.step(ThemeEvent::Begin { base: None, draft: theme });
+                    self.location = Location::Settings(Section::Appearance);
                 }
-                Outcome::Applied(out)
+                Outcome::Applied(effects.into_iter().map(AppEffect::Files).collect())
             }
             AppEvent::Notice(NoticeEvent::Raise(_) | NoticeEvent::Applied(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Notice(event) => self.notices.step(event).map(|never| match never {}),
@@ -608,10 +619,17 @@ impl App {
     }
 
     fn framed(&mut self, event: FramesEvent) -> Outcome<AppEffect> {
-        let effects = match self.frames.step(event).split() {
+        let mut frames = self.frames.clone();
+        let effects = match frames.step(event).split() {
             Ok(effects) => effects,
             Err(outcome) => return outcome,
         };
+        for FramesEffect::Change(id, change) in &effects {
+            if let Err(refusal) = self.assignable(*id, change) {
+                return Outcome::Refused(refusal);
+            }
+        }
+        self.frames = frames;
         let mut out = Vec::new();
         for FramesEffect::Change(id, change) in effects {
             out.extend(self.paged(PagesEvent::Change(id, change)).effects());
