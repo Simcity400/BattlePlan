@@ -335,6 +335,55 @@ fn frame_controls_and_state_actions_answer_only_a_primary_click() {
     assert_eq!(click(&mut panel, menu, Button::Primary, Button::Primary), vec![Intent::Control(FrameControl::Menu)]);
 }
 
+struct Lit;
+
+impl Family for Lit {
+    type Model = ();
+    type State = bool;
+    type Layout = ();
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &bool, _: Rect, _: &Ctx<'_>) {}
+
+    fn marks(_: &(), _: &(), on: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        if *on {
+            out.b.rect(scene_marks::Key::of("lit"), Rect::new(0.0, 0.0, 4.0, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+        }
+    }
+
+    fn reduce(_: &(), _: &(), on: &bool, _: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
+        (*on, Vec::new())
+    }
+
+    fn pointed(_: &(), _: &bool, _: &()) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &(), _: &u8) -> Option<Tooltip> {
+        None
+    }
+}
+
+#[test]
+fn a_state_handed_to_the_panel_is_drawn_and_an_equal_one_changes_nothing() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<Lit> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_body(Body::Picture);
+    panel.set_model((), None);
+    panel.rebuild(&cx, Fades::NONE);
+    let dark = panel.scene().draw_list().len();
+    panel.set_state(false);
+    assert!(!panel.is_dirty(), "an equal state leaves the panel clean");
+    panel.set_state(true);
+    assert!(panel.is_dirty());
+    assert!(*panel.state());
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.scene().draw_list().len(), dark + 1, "the handed state is drawn");
+}
+
 #[test]
 fn a_picture_body_before_its_model_arrives_shows_loading() {
     let k = kit();
