@@ -17,14 +17,21 @@ pub const NOT_A_RECORDING: &str = "This file isn’t a BattlePlan recording.";
 
 pub type Segments = Vec<(u32, i32, i32)>;
 
-pub fn chosen_manifest(manifests: Vec<dataset::Manifest>, branch: u64, segments: Option<&[(u32, i32, i32)]>) -> Option<dataset::Manifest> {
-    manifests.into_iter().find(|manifest| manifest.recording.branch == branch && segments.is_none_or(|segments| manifest.recording.segments == segments))
+pub fn baked(cache: &timeline::Cache, identity: &[u8], branch: u64, segments: Option<&[(u32, i32, i32)]>) -> io::Result<Option<dataset::Manifest>> {
+    let Some(segments) = segments else { return Ok(None) };
+    dataset::manifest_for(cache, identity, branch, segments)
 }
 
 pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
     off_frame();
     let campaign = replay::campaign::Replay::read_campaign_id(path)?;
     Ok(RecordingId(campaign.iter().map(|byte| format!("{byte:02x}")).collect()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rebuilt {
+    Done,
+    Busy,
 }
 
 pub struct Reader {
@@ -43,7 +50,7 @@ impl Reader {
         &self.path
     }
 
-    pub fn rebake(&self, branch: u64, content_cache: &Path, instance: &Instance, chunk: timeline::Span) -> Result<(), String> {
+    pub fn rebake(&self, branch: u64, content_cache: &Path, instance: &Instance, chunk: timeline::Span) -> Result<Rebuilt, String> {
         off_frame();
         let opened = {
             let mut held = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
@@ -59,7 +66,8 @@ impl Reader {
         };
         let failed = |why: &str| format!("Couldn’t rebuild a damaged part of {instance}: {why}");
         match bake::rebake(&opened, &self.cache, instance, chunk, &AtomicBool::new(false)).map_err(|error| failed(&error.to_string()))? {
-            bake::Done::Baked => Ok(()),
+            bake::Done::Baked => Ok(Rebuilt::Done),
+            bake::Done::Skipped(bake::Skip::WriterBusy) => Ok(Rebuilt::Busy),
             bake::Done::Stopped => Err(failed(STOPPED)),
             bake::Done::Skipped(skip) => Err(failed(skip.reason())),
         }
@@ -71,7 +79,7 @@ impl Reader {
         if let Some(store) = stores.get(&branch) {
             return Ok(Some(Arc::clone(store)));
         }
-        let Some(manifest) = chosen_manifest(dataset::read_manifests(&self.cache, &self.identity)?, branch, self.segments.get(&branch).map(Vec::as_slice)) else {
+        let Some(manifest) = baked(&self.cache, &self.identity, branch, self.segments.get(&branch).map(Vec::as_slice))? else {
             return Ok(None);
         };
         let store = Arc::new(Mutex::new(Store::new(self.cache.clone(), manifest.recording, manifest.span)));
@@ -118,10 +126,21 @@ pub const RECORD_MAGIC: &[u8] = b"BPTR";
 pub const BROKEN_MAGIC: &[u8] = b"BPTX";
 pub const HEADER_BYTES: usize = 256;
 
+fn main_chain(recording: &Path) -> Result<(u64, Segments), String> {
+    let key = dashboard_base::SourceKey { source_id: "battleplan-damage".into(), revision: dashboard_core::protocol::replay_revision(recording).map_err(|error| error.to_string())? };
+    let source = dashboard_base::Source::open_choosing(key, recording.to_owned(), &Default::default(), &AtomicBool::new(false)).map_err(|error| error.to_string())?;
+    let metadata = source.metadata().map_err(|error| error.to_string())?;
+    let branch = metadata.branches.iter().find(|branch| branch.main).or_else(|| metadata.branches.first()).ok_or("The recording holds no history.")?;
+    let id = branch.id.parse::<u64>().map_err(|error| error.to_string())?;
+    let query = dashboard_base::queries::query(&source, id).map_err(|error| error.to_string())?;
+    Ok((id, query.timeline.stretches.iter().map(|stretch| (stretch.run, stretch.first, stretch.last)).collect()))
+}
+
 pub fn damage(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance) -> Result<PathBuf, String> {
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| error.to_string())?;
     let identity = dataset::recording_identity(recording).map_err(|error| error.to_string())?;
-    let manifest = dataset::read_manifests(&cache, &identity).map_err(|error| error.to_string())?.into_iter().next().ok_or("This recording has nothing baked to damage.")?;
+    let (branch, segments) = main_chain(recording)?;
+    let manifest = baked(&cache, &identity, branch, Some(&segments)).map_err(|error| error.to_string())?.ok_or("This recording has nothing baked to damage.")?;
     let chunk = *dataset::chunks(manifest.span).first().ok_or("The baked branch holds no hours.")?;
     let path = cache.path(&dataset::cache_key(&manifest.recording, instance, chunk));
     guard.check(&path)?;
@@ -296,17 +315,19 @@ pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
 mod manifest_tests {
     use super::*;
 
-    fn manifest(branch: u64, segments: Segments) -> dataset::Manifest {
-        let recording = dataset::Recording { identity: b"campaign".to_vec(), branch, segments, content: None };
-        dataset::Manifest { recording, span: timeline::Span::new(0, 99).unwrap() }
-    }
-
     #[test]
     fn changed_join_rejects_the_previous_parents_bake() {
-        let old_parent = manifest(4, vec![(1, 0, 49), (2, 50, 99)]);
+        let folder = std::env::temp_dir().join(format!("battleplan-join-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let cache = timeline::Cache::new(&folder, u64::MAX).unwrap();
+        let identity = b"campaign".to_vec();
+        let old_parent: Segments = vec![(1, 0, 49), (2, 50, 99)];
         let now: Segments = vec![(3, 0, 49), (2, 50, 99)];
-        assert!(chosen_manifest(vec![old_parent.clone()], 4, Some(&now)).is_none(), "a bake made under another parent is not this branch's bake");
-        let current = manifest(4, now.clone());
-        assert_eq!(chosen_manifest(vec![old_parent, current.clone()], 4, Some(&now)), Some(current), "the bake made under the current choice is");
+        let recording = dataset::Recording { identity: identity.clone(), branch: 4, segments: old_parent.clone(), content: None };
+        dataset::write_manifest(&cache, &dataset::Manifest { recording, span: timeline::Span::new(0, 99).unwrap() }).unwrap();
+        assert!(baked(&cache, &identity, 4, Some(&now)).unwrap().is_none(), "a bake made under another parent is not this branch's bake: nothing is baked");
+        assert!(baked(&cache, &identity, 4, Some(&old_parent)).unwrap().is_some(), "under the choice it was made with, it is");
+        assert!(baked(&cache, &identity, 4, None).unwrap().is_none(), "a branch whose chain is unknown has nothing baked");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

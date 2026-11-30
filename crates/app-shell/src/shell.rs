@@ -130,7 +130,7 @@ pub enum Done {
     Filed { token: Token, destination: PathBuf, why: String },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
     Progressed { generation: u64, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool },
-    Rebaked { generation: u64, damage: dashboard_engine::Damage, result: Result<(), String> },
+    Rebaked { generation: u64, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
     BakeStarted { recording: RecordingId, branch: u64, child: Result<u32, String> },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
@@ -236,6 +236,7 @@ pub struct Shell {
     pub(crate) rebakes: (u64, u64),
     pub(crate) intents: Vec<String>,
     pub(crate) flags: crate::flags::Art,
+    busy: Vec<(f64, u64, dashboard_engine::Damage)>,
     pub(crate) held_frames: Vec<u32>,
     exit: bool,
 }
@@ -370,6 +371,7 @@ impl Shell {
             rebakes: (0, 0),
             intents: Vec::new(),
             flags: crate::flags::Art::default(),
+            busy: Vec::new(),
             held_frames: Vec::new(),
             exit: false,
             gpu,
@@ -909,7 +911,13 @@ impl Shell {
             }, move |why| Done::Delivered { generation, deliveries: asked.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() });
         }
         self.flag_pass(&reader);
-        let damaged = self.dashboard.take_damaged();
+        let mut damaged = self.dashboard.take_damaged();
+        let now = self.time;
+        let generation = self.dashboard.generation();
+        damaged.extend(self.busy.extract_if(.., |(at, held, _)| *at <= now || *held != generation).filter(|(_, held, _)| *held == generation).map(|(_, _, damage)| damage));
+        if let Some(at) = self.busy.iter().map(|(at, _, _)| *at).reduce(f64::min) {
+            self.due_in((at - now).max(0.0));
+        }
         if !damaged.is_empty() {
             let content = self.folders.content_cache.clone();
             for damage in damaged {
@@ -919,7 +927,7 @@ impl Shell {
                 let failed = damage.clone();
                 self.pool.run(move || {
                     let result = reader.rebake(branch, &content, &damage.instance, damage.chunk);
-                    if result.is_ok()
+                    if result == Ok(io::Rebuilt::Done)
                         && let Ok(Some(store)) = reader.store(branch)
                     {
                         store.lock().unwrap_or_else(PoisonError::into_inner).repaired(&damage);
@@ -1432,9 +1440,14 @@ impl Shell {
             Done::Rebaked { generation, damage, result } => {
                 self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(rebuilding(&damage))))].into());
                 match result {
-                    Ok(()) => {
+                    Ok(io::Rebuilt::Done) => {
                         self.rebakes.1 += 1;
                         self.dashboard.repaired(generation, &damage);
+                    }
+                    Ok(io::Rebuilt::Busy) => {
+                        self.rebakes.0 -= 1;
+                        self.busy.push((self.time + PROGRESS_SECONDS, generation, damage));
+                        self.due_in(PROGRESS_SECONDS);
                     }
                     Err(why) => self.post(About::Fact(BAKE.into()), why, Dismissal::ByUser),
                 }
@@ -1465,7 +1478,8 @@ impl Shell {
             self.post(About::Fact(BAKE.into()), why, Dismissal::ByUser);
             return;
         }
-        let order = crate::bake::order(&self.folders.baker, &path, branch, &self.folders.data, &self.folders.content_cache, &joins);
+        let from = self.app.sample().map(|sample| sample.hour());
+        let order = crate::bake::order(&self.folders.baker, &path, branch, from, &self.folders.data, &self.folders.content_cache, &joins);
         self.bakes.starting(recording.clone(), branch);
         let registry = self.bakes.registry();
         let failed = recording.clone();
