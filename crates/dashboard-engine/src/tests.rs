@@ -1010,3 +1010,51 @@ fn the_army_table_and_the_race_agree_that_a_chosen_country_without_a_reading_is_
     let rows = page.panel_of::<widget_table::TableFamily>(1).unwrap().model().unwrap().len();
     assert_eq!(rows, 2, "the missing contender is a row saying so");
 }
+
+static PROJECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn counted(_: &views::Options, state: &State, _: &dataset::rows::Population, hour: i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String> {
+    PROJECTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut b = widget_table::TableBuilder::new(hour);
+    let value = b.figure("value", "Battalions", widget_core::Format::Integer).id();
+    let total = state.table.column("battalions").ok_or("no totals")?;
+    for (i, row) in state.table.rows().iter().enumerate() {
+        b.row(row.key.as_str()).value(value, state.table.cell(i, total).value().cloned().ok_or("no value")?);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+static COUNTED: views::View = views::View {
+    kind: "test",
+    view: "counted",
+    title: "Counted",
+    group: "Test",
+    label: "Counted",
+    family: views::Family::Table,
+    reads: &[views::Read { dataset: "land.army", params: &[("count", views::Param::Fixed("owner"))] }],
+    options: &[views::common::TOP],
+    program: views::Program::Table(counted),
+    choose: None,
+};
+
+#[test]
+fn a_hidden_widget_rearranged_with_other_options_projects_nothing_until_shown() {
+    use std::sync::atomic::Ordering;
+    let kit = Kit::new();
+    let at = |top: u32| Placement { key: 7, view: &COUNTED, options: COUNTED.options([("top".to_owned(), views::OptionValue::Count(Some(top)))]).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 360.0) };
+    let mut page = Page::new(vec![at(10)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: army_parts(700) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    page.show(0, false);
+    let before = PROJECTED.load(Ordering::Relaxed);
+    page.arrange(vec![at(5)]).unwrap();
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(PROJECTED.load(Ordering::Relaxed), before, "the hidden replacement projects nothing");
+    page.show(0, true);
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert!(PROJECTED.load(Ordering::Relaxed) > before, "shown, it projects what its source holds");
+    assert_eq!(page.hosted(0).body(), &Body::Picture);
+}
