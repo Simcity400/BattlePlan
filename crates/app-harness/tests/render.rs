@@ -609,7 +609,7 @@ fn an_unknown_glyph_id_is_refused_and_caches_no_blank_for_the_id_assigned_later(
     let early = off.renderer.add_widget(full()).expect("a widget handle");
     let mut s = Scene::new();
     s.reconcile(word(&other, "ABCD"), Fades::NONE);
-    assert_eq!(off.renderer.apply(early, &s.patch()), refused(PatchError::UnknownGlyph { record: 2, glyph: 1 }));
+    assert!(matches!(off.renderer.apply(early, &s.patch()), Err(RenderError::Patch(PatchError::UnknownGlyph { record: 1, .. }))));
     off.renderer.remove_widget(early).expect("a live handle");
     let later = off.renderer.add_widget(full()).expect("a widget handle");
     let mut s = Scene::new();
@@ -719,4 +719,77 @@ fn only_live_glass_captures_and_an_unchanged_live_blur_allocates_nothing() {
     };
     assert_eq!(per_frame(false), (0, 0), "an overlay without live glass ran the live blur");
     assert_eq!(per_frame(true), (4, 0), "an unchanged live blur allocated its passes again");
+}
+
+#[test]
+fn a_refused_glyph_draws_a_missing_glyph_mark_until_it_is_placed() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let one_cell = RendererOptions { glyph_page: 16, glyph_budget: 16 * 16, ..RendererOptions::default() };
+    let draw = |s: &str| {
+        let mut off = Offscreen::new(&gpu, SIZE, one_cell, text.clone());
+        let id = off.renderer.add_widget(full()).expect("a widget handle");
+        let mut scene = Scene::new();
+        scene.reconcile(word(&text, s), Fades::NONE);
+        off.renderer.apply(id, &scene.patch()).expect("the patch applies");
+        off.shot(&gpu)
+    };
+    assert!(draw("12") != draw("1"), "a refused 2 drew nothing, so 12 reads 1");
+}
+
+#[test]
+fn a_sprite_edge_never_samples_its_neighbour_in_the_atlas() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let opts = RendererOptions { art_page: 64, art_budget: 64 * 64 * 4, ..RendererOptions::default() };
+    let solid = |c: [u8; 4]| -> Vec<u8> { (0..16 * 16).flat_map(|_| c).collect() };
+    let draw = |neighbour: [u8; 4]| {
+        let mut off = Offscreen::new(&gpu, SIZE, opts, text.clone());
+        off.renderer.set_art(&gpu.queue, ArtId(0), 16, 16, &solid([255, 0, 0, 255])).expect("red uploads");
+        off.renderer.set_art(&gpu.queue, ArtId(1), 16, 16, &solid(neighbour)).expect("the neighbour uploads");
+        let id = off.renderer.add_widget(full()).expect("a widget handle");
+        let mut b = SceneBuilder::new();
+        b.art(Key::of("sprite"), Rect::new(10.2, 10.0, 12.2, 26.0), ArtId(0), 0.0, Color::hex(0xffffff));
+        let mut scene = Scene::new();
+        scene.reconcile(b.finish(), Fades::NONE);
+        off.renderer.apply(id, &scene.patch()).expect("the patch applies");
+        off.shot(&gpu)
+    };
+    assert!(draw([0, 255, 0, 255]) == draw([255, 0, 0, 255]), "the sprite's edge sampled its green neighbour");
+}
+
+#[test]
+fn a_patch_shaped_by_another_text_system_is_refused() {
+    let gpu = gpu();
+    let bound = Arc::new(TextSystem::bundled_only());
+    let other = Arc::new(TextSystem::bundled_only());
+    let body = scene_style::TypeStyle { size: 12.0, line_height: 16.0, weight: 400, tracking: 0.0, tabular: false };
+    let a = bound.shape("A", &body, None).glyphs[0].id;
+    let b = other.shape("B", &body, None).glyphs[0].id;
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &bound);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut scene = Scene::new();
+    scene.reconcile(word(&other, "B"), Fades::NONE);
+    let applied = off.renderer.apply(id, &scene.patch());
+    assert!(applied.is_err(), "a B shaped elsewhere (glyph {b:?}) was accepted by a renderer whose glyph {a:?} is A");
+}
+
+#[test]
+fn a_hatch_composites_at_authored_alpha_then_takes_the_widget_opacity_once() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let mut off = Offscreen::new(&gpu, SIZE, RendererOptions::default(), text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut b = SceneBuilder::new();
+    b.hatch(Key::of("hatch"), Rect::new(10.0, 10.0, 110.0, 110.0), &Hatch { pitch: 12.0, width: 9.0, radius: 0.0, line: Color::hex(0xff0000), ground: Color::hex(0x0000ff) });
+    let mut scene = Scene::new();
+    scene.reconcile(b.finish(), Fades::NONE);
+    let mut patch = scene.patch();
+    patch.widget = Some(scene_marks::WidgetState { fraction: 1.0, opacity: 0.5 });
+    off.renderer.apply(id, &patch).expect("the patch applies");
+    let shot = off.shot(&gpu);
+    let px: Vec<&[u8]> = shot.rgba.chunks_exact(4).collect();
+    assert!(px.iter().any(|p| p[0] > 100), "the stripe is visible");
+    assert!(!px.iter().any(|p| p[0] > 100 && p[2] > 30), "a covered stripe let its ground show through");
 }

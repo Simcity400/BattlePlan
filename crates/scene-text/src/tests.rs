@@ -246,7 +246,7 @@ fn a_combining_cluster_that_needs_a_fallback_face_stays_in_one_face() {
     let text = TextSystem::new();
     let shaped = text.shape("q\u{306}",&style(12.5, 400, false), None);
     let inner = text.lock();
-    let faces: Vec<u16> = shaped.glyphs.iter().map(|g| inner.keys[g.id.0 as usize].face).collect();
+    let faces: Vec<u16> = shaped.glyphs.iter().map(|g| inner.keys[&g.id.0].face).collect();
     assert!(!faces.is_empty() && faces.iter().all(|&f| f == faces[0]), "the cluster was split across faces {faces:?}");
 }
 
