@@ -118,3 +118,56 @@ fn item_15_a_comparison_cache_is_opened_without_writing() {
     assert!(crate::verify::read_only(&other, &key, span).unwrap().is_some());
     assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old, "a comparison read touched the file");
 }
+
+#[test]
+fn item_r2_1_a_lost_creation_race_never_publishes_a_default_first_hour() {
+    let root = dir("lost-race");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("lost-race"), 1);
+    let evaluated = {
+        let mut table = widget_core::model::Table::new(vec![widget_core::model::Column::new("battalions", "Battalions")]);
+        table.push(widget_core::model::RowKey::from("AAA"), vec![widget_core::model::Cell::Int(42)]).unwrap();
+        Arc::new(State::new(table))
+    };
+    let mut attempts = 0;
+    let held = Arc::clone(&evaluated);
+    let writer = crate::acquire_with(
+        |make| {
+            attempts += 1;
+            if attempts == 1 {
+                let _ = make();
+                return Err(timeline::Error::Exists);
+            }
+            cache.writer(&key, span, || dataset::StateCodec, make)
+        },
+        move || held,
+    )
+    .unwrap()
+    .unwrap();
+    writer.close().unwrap();
+    let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().unwrap();
+    cursor.seek(0).unwrap();
+    assert_eq!(cursor.state().map(|s| (**s).clone()), Some((*evaluated).clone()), "the retry created the timeline with a default first hour");
+}
+
+#[test]
+fn item_r2_2_the_identity_is_hashed_through_the_handle_the_bake_holds() {
+    let root = dir("swap");
+    std::fs::create_dir_all(&root.0).unwrap();
+    let path = root.0.join("campaign.battleplan");
+    let first: Vec<u8> = (0..3u32 << 20).map(|i| (i % 241) as u8).collect();
+    let second: Vec<u8> = (0..3u32 << 20).map(|i| (i % 239) as u8).collect();
+    std::fs::write(&path, &first).unwrap();
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 7);
+    let held = options.open(&path).unwrap();
+    let moved = root.0.join("moved.battleplan");
+    std::fs::rename(&path, &moved).unwrap();
+    std::fs::write(&path, &second).unwrap();
+    let length = u64::try_from(first.len()).unwrap();
+    let got = crate::open::snapshot_identity_of(&held, length).unwrap();
+    assert_eq!(got, dataset::recording_identity(&moved).unwrap(), "the identity names the file the bake opened, not what the path names now");
+}
