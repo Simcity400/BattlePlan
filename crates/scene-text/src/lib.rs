@@ -7,6 +7,7 @@ use fonts::Fonts;
 use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
 use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_properties::props::{BidiMirroringGlyph, Script};
+use icu_properties::script::ScriptWithExtensions;
 use icu_properties::{CodePointMapData, PropertyNamesShortBorrowed};
 use unicode_bidi::{BidiInfo, Level};
 use unicode_segmentation::UnicodeSegmentation;
@@ -494,11 +495,11 @@ impl Inner {
     }
 
     fn shape(&mut self, text: &str, style: &Style, max_width: Option<f32>) -> ShapedText {
-        let level = BidiInfo::new(text, None).paragraphs.first().map(|p| p.level);
-        let mut laid = self.lay(text, style, level);
+        let levels: Vec<Level> = BidiInfo::new(text, None).paragraphs.iter().map(|p| p.level).collect();
+        let mut laid = self.lay(text, style, &levels);
         let truncated = max_width.is_some_and(|max| laid.pen > max + 0.01);
         if let Some(max) = max_width.filter(|_| truncated) {
-            laid = self.truncate(text, style, max, level);
+            laid = self.truncate(text, style, max, &levels);
         }
         let primary = self.fonts.primary();
         let ascent = primary.ascent * style.size / primary.upem;
@@ -506,14 +507,14 @@ impl Inner {
         ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated }
     }
 
-    fn truncate(&mut self, text: &str, style: &Style, max: f32, level: Option<Level>) -> Laid {
+    fn truncate(&mut self, text: &str, style: &Style, max: f32, levels: &[Level]) -> Laid {
         let mut kept = String::with_capacity(text.len() + 3);
         let ends: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
         for &end in ends.iter().rev() {
             kept.clear();
             kept.push_str(&text[..end]);
             kept.push('\u{2026}');
-            let l = self.lay(&kept, style, level);
+            let l = self.lay(&kept, style, levels);
             if l.pen <= max {
                 return l;
             }
@@ -526,18 +527,24 @@ impl Inner {
         let scripts = CodePointMapData::<Script>::new();
         let mirrors = CodePointMapData::<BidiMirroringGlyph>::new();
         let clusters: Vec<(usize, &str)> = text.grapheme_indices(true).collect();
-        let mut resolved: Vec<Option<Script>> = clusters
+        let extensions = ScriptWithExtensions::new();
+        let own: Vec<Option<Script>> = clusters
             .iter()
             .map(|(_, g)| g.chars().map(|c| scripts.get(c)).find(|s| ![Script::Common, Script::Inherited, Script::Unknown].contains(s)))
             .collect();
-        let mut last = None;
-        for s in &mut resolved {
-            *s = s.or(last);
-            last = *s;
+        let mut following: Vec<Option<Script>> = vec![None; own.len()];
+        for k in (0..own.len().saturating_sub(1)).rev() {
+            following[k] = own[k + 1].or(following[k + 1]);
         }
-        let leading = resolved.iter().flatten().next().copied();
-        for s in resolved.iter_mut().take_while(|s| s.is_none()) {
-            *s = leading;
+        let mut resolved: Vec<Option<Script>> = Vec::with_capacity(own.len());
+        for (k, (_, g)) in clusters.iter().enumerate() {
+            let previous = resolved.last().copied().flatten();
+            let allows = |s: Script| g.chars().next().is_some_and(|c| extensions.has_script(c, s));
+            resolved.push(own[k].or(match (previous, following[k]) {
+                (Some(p), _) if allows(p) => Some(p),
+                (_, Some(n)) if allows(n) => Some(n),
+                (p, n) => p.or(n),
+            }));
         }
         let mut cluster: Vec<char> = Vec::new();
         for (&(a, g), script) in clusters.iter().zip(resolved) {
@@ -551,32 +558,43 @@ impl Inner {
             match (cluster.len() > 1).then(|| self.fonts.face_for_cluster(&cluster, current)).flatten() {
                 Some(face) => extend_run(runs, first, FaceRun { face, script, start: a, end: b }),
                 None => {
+                    let chars: Vec<char> = g.chars().collect();
                     let mut at = a;
-                    for ch in g.chars() {
-                        let face = self.fonts.face_for(ch, runs[first..].last().map(|r| r.face)).unwrap_or(0);
-                        extend_run(runs, first, FaceRun { face, script, start: at, end: at + ch.len_utf8() });
-                        at += ch.len_utf8();
+                    let mut k = 0;
+                    while k < chars.len() {
+                        let unit = if chars.get(k + 1).is_some_and(|&c| fonts::variation_selector(c)) { &chars[k..k + 2] } else { &chars[k..k + 1] };
+                        let current = runs[first..].last().map(|r| r.face);
+                        let paired = (unit.len() == 2).then(|| self.fonts.face_for_cluster(unit, current)).flatten();
+                        let face = paired.or_else(|| self.fonts.face_for(unit[0], current)).unwrap_or(0);
+                        let len: usize = unit.iter().map(|c| c.len_utf8()).sum();
+                        extend_run(runs, first, FaceRun { face, script, start: at, end: at + len });
+                        at += len;
+                        k += unit.len();
                     }
                 }
             }
         }
     }
 
-    fn lay(&mut self, text: &str, style: &Style, level: Option<Level>) -> Laid {
+    fn lay(&mut self, text: &str, style: &Style, levels: &[Level]) -> Laid {
         let mut laid = Laid { glyphs: Vec::new(), pen: 0.0 };
-        let bidi = BidiInfo::new(text, level);
         let mut runs: Vec<(FaceRun, bool)> = Vec::new();
         let mut faces: Vec<FaceRun> = Vec::new();
-        for para in &bidi.paragraphs {
-            let (levels, visual) = bidi.visual_runs(para, para.range.clone());
-            for r in visual {
-                let rtl = levels[r.start].is_rtl();
-                faces.clear();
-                self.face_runs(&text[r.clone()], r.start, rtl, &mut faces);
-                if rtl {
-                    faces.reverse();
+        for (i, outer) in BidiInfo::new(text, None).paragraphs.iter().enumerate() {
+            let start = outer.range.start;
+            let part = &text[outer.range.clone()];
+            let bidi = BidiInfo::new(part, Some(levels.get(i).copied().unwrap_or(outer.level)));
+            for para in &bidi.paragraphs {
+                let (line, visual) = bidi.visual_runs(para, para.range.clone());
+                for r in visual {
+                    let rtl = line[r.start].is_rtl();
+                    faces.clear();
+                    self.face_runs(&part[r.clone()], start + r.start, rtl, &mut faces);
+                    if rtl {
+                        faces.reverse();
+                    }
+                    runs.extend(faces.iter().map(|&f| (f, rtl)));
                 }
-                runs.extend(faces.iter().map(|&f| (f, rtl)));
             }
         }
         for (run, rtl) in runs {

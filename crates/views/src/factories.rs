@@ -74,7 +74,7 @@ fn one_country(o: &Options, state: &State, hour: i32) -> Result<BarsModel, Strin
         b.row(group, Who::new(name, Paint::Series(u8::try_from(slot).unwrap_or(0))), value);
     }
     if let Some(Cell::Text(name)) = table.column("name").map(|c| table.cell(row, c)) {
-        b.caption(name.text().map_or(tag, |t| t.as_str()), None);
+        b.caption(name.clone(), None);
     }
     b.sorted(Direction::Descending);
     b.build().map_err(|e| e.to_string())

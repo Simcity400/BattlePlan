@@ -2,7 +2,7 @@ use std::f32::consts::{FRAC_PI_4, TAU};
 use std::hash::Hash;
 
 use scene_marks::{Key, Node, Point, Rect, RectStyle, Role, ShapedText};
-use scene_style::{ColourRole, RadiusRole, SpaceRole, TypeRole};
+use scene_style::{RadiusRole, SpaceRole, TypeRole};
 
 use crate::body::{Body, EmptyReason, StateText};
 use crate::ctx::{Ctx, baseline};
@@ -39,7 +39,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, skeleton: Skeleton,
             if let Some(title) = &text.title {
                 let t = cx.shape(title, TypeRole::Body, Some(rect.width()));
                 let at = Point::new((rect.centre().x - f32::midpoint(t.width, 0.0)).round(), baseline(rect.y0, rect.height(), &t));
-                out.b.text(Key::of(("state", "label")), at, &t, cx.ink(ColourRole::TextSecondary));
+                out.b.text(Key::of(("state", "label")), at, &t, cx.ink(cx.styles.frame.state_label_ink));
                 out.node(Node::new(Key::of(("state", "status")), Role::Status, rect).name(title.clone()));
             }
             return;
@@ -57,7 +57,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, skeleton: Skeleton,
     let width = f.state_max_width.min(rect.width() - pad - pad).max(0.0);
     let gap = f.state_line_gap;
     let title_role = if quiet { TypeRole::Body } else { TypeRole::BodyStrong };
-    let title_ink = if quiet { ColourRole::TextSecondary } else { ColourRole::TextPrimary };
+    let title_ink = if quiet { cx.styles.frame.state_quiet_title_ink } else { cx.styles.frame.state_title_ink };
     let titles: Vec<ShapedText> = text.title.as_deref().map(|t| cx.wrap(t, title_role, width)).unwrap_or_default();
     let swatch = if partial { f.partial_swatch + cx.space(SpaceRole::Sm) } else { 0.0 };
     let details: Vec<ShapedText> = text.detail.as_deref().map(|t| cx.wrap(t, TypeRole::Body, width - swatch)).unwrap_or_default();
@@ -86,7 +86,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, skeleton: Skeleton,
         out.b.hatch(Key::of(("state", "hatch")), rect, &hatch(cx, cx.radius(RadiusRole::Control)));
         let block_w = width.max(row_w);
         let plate = Rect::new(cxm - f32::midpoint(block_w, 0.0) - f.plate_pad, y - f.plate_pad, cxm + f32::midpoint(block_w, 0.0) + f.plate_pad, y + total + f.plate_pad);
-        out.b.rect(Key::of(("state", "plate")), plate.round(), &RectStyle::fill(cx.ink(ColourRole::GlassPanelFlat)).radius(cx.radius(RadiusRole::Control)));
+        out.b.rect(Key::of(("state", "plate")), plate.round(), &RectStyle::fill(cx.ink(cx.styles.frame.state_plate)).radius(cx.radius(RadiusRole::Control)));
     }
 
     if icon != Icon::None {
@@ -110,7 +110,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, skeleton: Skeleton,
             let s = Rect::from_size(x, (y + f32::midpoint(line, -f.partial_swatch)).round(), f.partial_swatch, f.partial_swatch);
             out.b.hatch(Key::of(("state", "swatch")), s, &hatch(cx, cx.radius(RadiusRole::Mark)));
         }
-        out.b.text(Key::of(("state", "detail", i)), Point::new(x + swatch, baseline(y, line, t)), t, cx.ink(ColourRole::TextSecondary));
+        out.b.text(Key::of(("state", "detail", i)), Point::new(x + swatch, baseline(y, line, t)), t, cx.ink(cx.styles.frame.state_detail_ink));
         y += line;
     }
     spoken.extend(text.detail.clone());
@@ -123,7 +123,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, skeleton: Skeleton,
         for (action, (t, w)) in text.actions.iter().zip(&buttons) {
             let r = Rect::from_size(x, y, *w, f.state_button_height);
             let key = Key::of(("state", "button", action.label()));
-            let (fill, ink) = if action.primary() { (ColourRole::Accent, ColourRole::TextOnAccent) } else { (ColourRole::FillControl, ColourRole::TextPrimary) };
+            let (fill, ink) = if action.primary() { (cx.styles.frame.state_primary_button_band, cx.styles.frame.state_primary_button_ink) } else { (cx.styles.frame.state_button_band, cx.styles.frame.state_button_ink) };
             out.b.rect(key, r, &RectStyle::fill(cx.ink(fill)).radius(cx.radius(RadiusRole::Chip)));
             out.b.text(key.child("label"), Point::new((r.centre().x - f32::midpoint(t.width, 0.0)).round(), baseline(r.y0, r.height(), t)), t, cx.ink(ink));
             let hit = r.centred(r.width().max(f.hit_target), r.height().max(f.hit_target));
@@ -137,9 +137,9 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, skeleton: Skeleton,
 fn icon_marks<T: Hash + Clone>(icon: Icon, d: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = &cx.styles.frame;
     let (disc, ink) = match icon {
-        Icon::Warning => (cx.ink(ColourRole::Warning).with_alpha(f.state_disc_opacity), cx.ink(ColourRole::Warning)),
-        Icon::Failure => (cx.ink(ColourRole::Negative).with_alpha(f.state_disc_opacity), cx.ink(ColourRole::Negative)),
-        _ => (cx.ink(ColourRole::FillControlHover), cx.ink(ColourRole::TextSecondary)),
+        Icon::Warning => (cx.ink(f.state_warning_band).with_alpha(f.state_disc_opacity), cx.ink(f.state_warning_mark)),
+        Icon::Failure => (cx.ink(f.state_failure_band).with_alpha(f.state_disc_opacity), cx.ink(f.state_failure_mark)),
+        _ => (cx.ink(f.state_info_band), cx.ink(f.state_info_mark)),
     };
     let key = Key::of(("state", "icon"));
     out.b.rect(key, d, &RectStyle::fill(disc).radius(d.width()));
@@ -174,7 +174,7 @@ fn skeleton_marks<T: Hash + Clone>(kind: Skeleton, rect: Rect, cx: &Ctx<'_>, out
         period: seconds(f.pulse_ms),
         only_playing: false,
     });
-    let fill = cx.ink(ColourRole::FillControlHover);
+    let fill = cx.ink(cx.styles.frame.skeleton_ground);
     let radius = cx.radius(RadiusRole::Mark);
     let style = RectStyle::fill(fill).radius(radius);
     match kind {

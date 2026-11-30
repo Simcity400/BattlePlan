@@ -9,8 +9,8 @@ mod theme;
 mod tokens;
 mod type_scale;
 
-pub use colour::{Colour, HexError, Srgb8, contrast_ratio};
-pub use gate::{GateReport, InkContrast, MarkContrast, PaletteReport, SurfaceColours, WeakestMark};
+pub use colour::{Colour, HexError, Srgb8, contrast_ratio, pack_alpha};
+pub use gate::{GateReport, InkContrast, MarkContrast, PaletteReport, PendingFigure, SurfaceColours, WeakestMark};
 pub use generated::*;
 pub use glass::{Backdrop, GlassRecipe, GlassTier, ShadowLayer};
 pub use motion::{CubicBezier, Easing, Follower, Motion, Spring};
@@ -20,5 +20,7 @@ pub use theme::{FloorTarget, Mode, Theme, ThemeError, ThemeInputs};
 pub use tokens::Tokens;
 pub use type_scale::TypeStyle;
 
+#[cfg(test)]
+mod handed;
 #[cfg(test)]
 mod tests;

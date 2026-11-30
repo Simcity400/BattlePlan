@@ -385,6 +385,11 @@ pub(crate) const DIVERGING: [[Srgb8; 7]; 2] = [
 
 pub(crate) const SEQUENTIAL_KEEP: Keep = Keep::Hue(Anchor::Input(Input::Accent));
 
+#[cfg(test)]
+pub(crate) const RENDERER_LIGHTS: usize = 2;
+#[cfg(test)]
+pub(crate) const RENDERER_RAMP_STOPS: usize = 16;
+
 pub(crate) const GATE: GateDesign = GateDesign {
     canvas: ColourRole::SurfaceCanvas,
     lights: &[ColourRole::BackdropGlowB, ColourRole::BackdropGlowA],
@@ -426,18 +431,17 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "missing.notApplicableInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[&[]], opacity: 1.0 },
         Pairing { name: "table.rankInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
         Pairing { name: "table.missingInk", ink: Ink::Role(ColourRole::Missing), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
-        Pairing { name: "table.primaryInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
-        Pairing { name: "table.secondaryInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
-        Pairing { name: "table.tertiaryInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
-        Pairing { name: "table.accentInk", ink: Ink::Role(ColourRole::AccentInk), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
-        Pairing { name: "table.positiveInk", ink: Ink::Role(ColourRole::TextPositive), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
-        Pairing { name: "table.negativeInk", ink: Ink::Role(ColourRole::TextNegative), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
+        Pairing { name: "table.primaryInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)], &[(ColourRole::DataMeasure, 0.22)], &[(ColourRole::RowHover, 1.0), (ColourRole::DataMeasure, 0.22)], &[(ColourRole::RowSelected, 1.0), (ColourRole::DataMeasure, 0.22)]], opacity: 1.0 },
+        Pairing { name: "table.secondaryInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)], &[(ColourRole::DataMeasure, 0.22)], &[(ColourRole::RowHover, 1.0), (ColourRole::DataMeasure, 0.22)], &[(ColourRole::RowSelected, 1.0), (ColourRole::DataMeasure, 0.22)]], opacity: 1.0 },
+        Pairing { name: "table.tertiaryInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)], &[(ColourRole::DataMeasure, 0.22)], &[(ColourRole::RowHover, 1.0), (ColourRole::DataMeasure, 0.22)], &[(ColourRole::RowSelected, 1.0), (ColourRole::DataMeasure, 0.22)]], opacity: 1.0 },
+        Pairing { name: "table.accentInk", ink: Ink::Role(ColourRole::AccentInk), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)], &[(ColourRole::DataMeasure, 0.22)], &[(ColourRole::RowHover, 1.0), (ColourRole::DataMeasure, 0.22)], &[(ColourRole::RowSelected, 1.0), (ColourRole::DataMeasure, 0.22)]], opacity: 1.0 },
+        Pairing { name: "table.positiveInk", ink: Ink::Role(ColourRole::TextPositive), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)], &[(ColourRole::DataMeasure, 0.22)], &[(ColourRole::RowHover, 1.0), (ColourRole::DataMeasure, 0.22)], &[(ColourRole::RowSelected, 1.0), (ColourRole::DataMeasure, 0.22)]], opacity: 1.0 },
+        Pairing { name: "table.negativeInk", ink: Ink::Role(ColourRole::TextNegative), text: true, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)], &[(ColourRole::DataMeasure, 0.22)], &[(ColourRole::RowHover, 1.0), (ColourRole::DataMeasure, 0.22)], &[(ColourRole::RowSelected, 1.0), (ColourRole::DataMeasure, 0.22)]], opacity: 1.0 },
         Pairing { name: "table.warningInk", ink: Ink::Role(ColourRole::TextWarning), text: true, on: &[&[]], opacity: 1.0 },
         Pairing { name: "table.accentMark", ink: Ink::Role(ColourRole::Accent), text: false, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
         Pairing { name: "table.positiveMark", ink: Ink::Role(ColourRole::Positive), text: false, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
         Pairing { name: "table.negativeMark", ink: Ink::Role(ColourRole::Negative), text: false, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
         Pairing { name: "table.measureMark", ink: Ink::Role(ColourRole::DataMeasure), text: false, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
-        Pairing { name: "table.behindBarMark", ink: Ink::Role(ColourRole::DataMeasure), text: false, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 0.22 },
         Pairing { name: "table.tertiaryMark", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
         Pairing { name: "table.chevronMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 1.0 },
         Pairing { name: "table.pointedMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[&[], &[(ColourRole::RowHover, 1.0)], &[(ColourRole::RowSelected, 1.0)]], opacity: 0.55 },
@@ -466,7 +470,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "timeChart.stackFillOpacity", ink: Ink::Series, text: false, on: &[&[]], opacity: 0.88 },
         Pairing { name: "focusRing.colour", ink: Ink::Role(ColourRole::FocusRing), text: false, on: &[&[]], opacity: 1.0 },
     ],
-    pending: &["bars.measureMark", "bars.needMark", "bars.negativeInk", "bars.primaryInk", "bars.rankInk", "bars.secondaryInk", "frame.artLabelInk", "frame.chipHeldInk", "frame.chipInk", "frame.stateButtonInk", "frame.viewInk", "meter.thresholdTick", "table.actionInk", "table.behindBarMark", "table.measureMark", "table.missingInk", "table.negativeInk", "table.pointedMark", "table.positiveInk", "table.primaryInk", "table.rankInk", "table.secondaryInk", "table.tertiaryInk", "timeChart.secondaryOpacity", "timeChart.stackFillOpacity", "timeline.playhead"],
+    pending: &[("bars.measureMark", 2.93), ("bars.needMark", 1.1), ("bars.negativeInk", 4.0), ("bars.rankInk", 4.11), ("meter.thresholdTick", 1.2), ("table.accentInk", 4.2), ("table.measureMark", 2.93), ("table.missingInk", 4.11), ("table.negativeInk", 3.24), ("table.pointedMark", 2.22), ("table.positiveInk", 3.24), ("table.rankInk", 4.11), ("table.secondaryInk", 4.37), ("table.tertiaryInk", 3.11), ("timeChart.secondaryOpacity", 1.92), ("timeChart.stackFillOpacity", 2.7), ("timeline.playhead", 2.12)],
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1410,7 +1414,7 @@ pub struct TableStyle {
     pub positive_mark: ColourRole,
     pub negative_mark: ColourRole,
     pub measure_mark: ColourRole,
-    pub behind_bar_mark: ColourRole,
+    pub behind_bar_band: ColourRole,
     pub tertiary_mark: ColourRole,
     pub chevron_mark: ColourRole,
     pub pointed_mark: ColourRole,
@@ -1519,7 +1523,7 @@ impl TableStyle {
             positive_mark: ColourRole::Positive,
             negative_mark: ColourRole::Negative,
             measure_mark: ColourRole::DataMeasure,
-            behind_bar_mark: ColourRole::DataMeasure,
+            behind_bar_band: ColourRole::DataMeasure,
             tertiary_mark: ColourRole::TextTertiary,
             chevron_mark: ColourRole::TextSecondary,
             pointed_mark: ColourRole::TextPrimary,

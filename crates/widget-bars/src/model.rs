@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, RowKey, Spec, Table, TableDelta, TableError, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, TableError, Writer};
 use widget_core::value::{Direction, Reason, Text, compare_rows};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
 
@@ -35,7 +35,7 @@ pub struct BarsSpec {
     pub scale_max: Option<Fixed>,
     pub axis_format: Format,
     pub unit: Option<Arc<str>>,
-    pub caption: Option<Arc<str>>,
+    pub caption: Option<TextValue>,
     pub caption_right: Option<Arc<str>>,
     pub left_header: Option<Arc<str>>,
     pub right_header: Option<Arc<str>>,
@@ -43,6 +43,8 @@ pub struct BarsSpec {
     pub ranks: bool,
     pub top: Option<u32>,
     pub followed: Option<RowKey>,
+    pub unranked: Option<Arc<str>>,
+    pub unsplit: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,16 +68,34 @@ impl Model for BarsModel {
         BarsDelta { hour: (self.hour != next.hour).then_some(next.hour), spec: self.spec.diff(&next.spec), rows: self.rows.diff(&next.rows) }
     }
 
-    fn apply(&mut self, d: &BarsDelta) -> Result<(), DeltaError> {
-        let form = d.spec.as_ref().map_or(self.spec.0.form, |s| s.form);
-        if !fits(form, d.rows.reset.as_ref().unwrap_or(&self.rows)) {
-            return Err(DeltaError::Schema);
-        }
+    fn change(&mut self, d: &BarsDelta) -> Result<(), DeltaError> {
         self.rows.apply(&d.rows)?;
         if let Some(h) = d.hour {
             self.hour = h;
         }
         self.spec.apply(&d.spec)
+    }
+
+    fn check(&self) -> Result<(), Refusal> {
+        check(self.spec.0.form, &self.rows).map_err(Refusal::from)
+    }
+
+    fn admits(&self, d: &BarsDelta) -> Result<(), Refusal> {
+        let form = d.spec.as_ref().map_or(self.spec.0.form, |s| s.form);
+        admits(form, &self.rows, self.spec.0.form, &d.rows).map_err(Refusal::from)
+    }
+}
+
+impl From<BuildError> for Refusal {
+    fn from(e: BuildError) -> Refusal {
+        let said = Refusal::new(e.to_string());
+        match e {
+            BuildError::DuplicateKey(row) => said.row(row),
+            BuildError::Negative { row, column, .. } => said.row(row).column(column),
+            BuildError::DuplicateColumn(column) | BuildError::UnknownPart(column) => said.column(column),
+            BuildError::MissingColumn { column, .. } => said.column(column),
+            BuildError::WrongForm { .. } | BuildError::BlankLabel => said,
+        }
     }
 }
 
@@ -108,7 +128,7 @@ pub mod col {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Who {
     pub name: TextValue,
-    pub paint: Paint,
+    pub paint: Option<Paint>,
     pub art: Option<Art>,
 }
 
@@ -116,7 +136,11 @@ pub const NO_NAME: &str = "The recording holds no name for this row.";
 
 impl Who {
     pub fn new(name: TextValue, paint: Paint) -> Self {
-        Self { name, paint, art: None }
+        Self { name, paint: Some(paint), art: None }
+    }
+
+    pub fn unpainted(name: TextValue) -> Self {
+        Self { name, paint: None, art: None }
     }
 
     pub fn named(name: &str, paint: Paint) -> Self {
@@ -154,7 +178,9 @@ pub enum BuildError {
     DuplicateKey(RowKey),
     WrongForm { form: Form, call: &'static str },
     UnknownPart(Arc<str>),
-    NegativeShare(RowKey),
+    DuplicateColumn(Arc<str>),
+    MissingColumn { form: Form, column: &'static str },
+    Negative { form: Form, row: RowKey, column: Arc<str> },
     BlankLabel,
 }
 
@@ -164,7 +190,9 @@ impl fmt::Display for BuildError {
             BuildError::DuplicateKey(k) => write!(f, "two bars rows share the key {k:?}"),
             BuildError::WrongForm { form, call } => write!(f, "{call} does not apply to {form:?} bars"),
             BuildError::UnknownPart(p) => write!(f, "part {p:?} was not declared"),
-            BuildError::NegativeShare(k) => write!(f, "row {k:?} has a negative share"),
+            BuildError::DuplicateColumn(c) => write!(f, "the column {c:?} is declared twice"),
+            BuildError::MissingColumn { form, column } => write!(f, "{form:?} bars need the column {column:?}"),
+            BuildError::Negative { form, row, column } => write!(f, "row {row:?} holds a negative {column:?}, which {form:?} bars cannot draw"),
             BuildError::BlankLabel => f.write_str("a section label is blank"),
         }
     }
@@ -240,16 +268,99 @@ impl RowMut<'_> {
     }
 }
 
-fn fits(form: Form, t: &Table) -> bool {
-    let own: &[&str] = match form {
+pub fn incomplete(n: usize, why: &str) -> String {
+    if n == 1 { format!("The ranking is incomplete: 1 contender is {why}.") } else { format!("The ranking is incomplete: {n} contenders are {why}.") }
+}
+
+fn own_columns(form: Form) -> &'static [&'static str] {
+    match form {
         Form::Race => &[col::VALUE, col::TARGET, col::READOUT, col::READOUT_NOTE, col::SHORTFALL],
         Form::Shares | Form::Stacked => &[col::WHOLE, col::READOUT],
         Form::Paired | Form::StackedPair => &[col::LEFT, col::RIGHT, col::READOUT],
         Form::Split => &[col::VALUE, col::OPP, col::OPP_NAME, col::OPP_ART, col::OPP_PAINT, col::OPP_VALUE],
         Form::Net => &[col::VALUE, col::IN, col::OUT, col::CAPTION],
-    };
+    }
+}
+
+fn unsigned(form: Form, column: &str) -> bool {
+    let measured = column.starts_with(col::PART);
+    measured
+        || match form {
+            Form::Race => column == col::VALUE || column == col::TARGET,
+            Form::Shares | Form::Stacked => false,
+            Form::Paired | Form::StackedPair => column == col::LEFT || column == col::RIGHT,
+            Form::Split => column == col::VALUE || column == col::OPP_VALUE,
+            Form::Net => false,
+        }
+}
+
+pub fn check_columns(form: Form, columns: &[Column]) -> Result<(), BuildError> {
+    let mut seen = HashSet::with_capacity(columns.len());
+    for c in columns {
+        if !seen.insert(&*c.key) {
+            return Err(BuildError::DuplicateColumn(c.key.clone()));
+        }
+    }
     let base = [col::NAME, col::ART, col::PAINT, col::SECTION, col::ACTION, col::RANK];
-    base.iter().chain(own).all(|k| t.column(k).is_some())
+    match base.iter().chain(own_columns(form)).find(|k| !seen.contains(**k)) {
+        Some(column) => Err(BuildError::MissingColumn { form, column }),
+        None => Ok(()),
+    }
+}
+
+pub fn check_cell(form: Form, column: &Column, row: &RowKey, cell: &Cell) -> Result<(), BuildError> {
+    let negative = cell.value().and_then(Value::measured).is_some_and(Fixed::is_negative);
+    if negative && unsigned(form, &column.key) {
+        return Err(BuildError::Negative { form, row: row.clone(), column: column.key.clone() });
+    }
+    Ok(())
+}
+
+fn check_row(form: Form, columns: &[Column], row: &Row) -> Result<(), BuildError> {
+    columns.iter().zip(&row.cells).try_for_each(|(c, cell)| check_cell(form, c, &row.key, cell))?;
+    if matches!(form, Form::Shares | Form::Stacked) {
+        let cells = || columns.iter().zip(&row.cells);
+        let negative_whole = cells().any(|(c, cell)| &*c.key == col::WHOLE && cell.value().and_then(Value::measured).is_some_and(Fixed::is_negative));
+        let measured_part = cells().any(|(c, cell)| c.key.starts_with(col::PART) && cell.value().and_then(Value::measured).is_some());
+        if negative_whole && measured_part {
+            return Err(BuildError::Negative { form, row: row.key.clone(), column: Arc::from(col::WHOLE) });
+        }
+    }
+    Ok(())
+}
+
+pub fn check(form: Form, t: &Table) -> Result<(), BuildError> {
+    check_columns(form, t.columns())?;
+    t.rows().iter().try_for_each(|r| check_row(form, t.columns(), r))
+}
+
+fn admits(form: Form, t: &Table, was: Form, d: &TableDelta) -> Result<(), BuildError> {
+    let base = d.reset.as_ref().unwrap_or(t);
+    match &d.reset {
+        Some(reset) => check(form, reset)?,
+        None => check_columns(form, base.columns())?,
+    }
+    let mut changed: HashMap<&RowKey, Vec<(usize, &Cell)>> = HashMap::new();
+    for (k, c, cell) in &d.cells {
+        if let Ok(c) = usize::try_from(*c) {
+            changed.entry(k).or_default().push((c, cell));
+        }
+    }
+    let removed: HashSet<&RowKey> = d.removed.iter().collect();
+    let after = |r: &Row| {
+        let mut r = r.clone();
+        for &(c, cell) in changed.get(&r.key).into_iter().flatten() {
+            if let Some(slot) = r.cells.get_mut(c) {
+                *slot = cell.clone();
+            }
+        }
+        r
+    };
+    let every = d.reset.is_none() && form != was;
+    for r in base.rows().iter().filter(|r| !removed.contains(&r.key) && (every || changed.contains_key(&r.key))) {
+        check_row(form, base.columns(), &after(r))?;
+    }
+    d.inserted.iter().try_for_each(|r| check_row(form, base.columns(), &after(r)))
 }
 
 fn base_columns() -> Vec<Column> {
@@ -276,11 +387,27 @@ impl BarsBuilder {
                 ranks: false,
                 top: None,
                 followed: None,
+                unranked: None,
+                unsplit: None,
             },
             table: Table::new(columns),
             error: None,
             sort: None,
         }
+    }
+
+    fn with_parts(mut self, parts: &[PartSpec], format: &Format, at: usize) -> Self {
+        let mut columns = self.table.columns().to_vec();
+        let mut seen = HashSet::with_capacity(parts.len());
+        for p in parts {
+            if !seen.insert(&*p.key) {
+                self.fail(BuildError::DuplicateColumn(format!("{}{}", col::PART, p.key).into()));
+            }
+        }
+        let at = at.min(columns.len());
+        columns.splice(at..at, Self::part_columns(parts, format));
+        self.table = Table::new(columns);
+        self
     }
 
     fn part_columns(parts: &[PartSpec], format: &Format) -> Vec<Column> {
@@ -296,18 +423,14 @@ impl BarsBuilder {
     }
 
     pub fn race_with_parts(hour: i32, label: &str, format: Format, parts: &[PartSpec]) -> Self {
-        let mut b = Self::race(hour, label, format.clone());
-        let mut columns = b.table.columns().to_vec();
-        columns.extend(Self::part_columns(parts, &format));
-        b.table = Table::new(columns);
-        b
+        Self::race(hour, label, format.clone()).with_parts(parts, &format, usize::MAX)
     }
 
     fn shares_like(form: Form, hour: i32, label: &str, format: Format, parts: &[PartSpec]) -> Self {
-        let mut extra = vec![Column::new(col::WHOLE, label).format(format.clone())];
-        extra.extend(Self::part_columns(parts, &format));
-        extra.push(Column::new(col::READOUT, col::READOUT));
-        Self::with(form, hour, extra)
+        let extra = vec![Column::new(col::WHOLE, label).format(format.clone()), Column::new(col::READOUT, col::READOUT)];
+        let b = Self::with(form, hour, extra);
+        let at = b.table.columns().len() - 1;
+        b.with_parts(parts, &format, at)
     }
 
     pub fn shares(hour: i32, label: &str, format: Format, parts: &[PartSpec]) -> Self {
@@ -374,7 +497,7 @@ impl BarsBuilder {
         let at = |k: &str| self.table.column(k).expect("base column");
         cells[at(col::NAME)] = Cell::Text(who.name.clone());
         cells[at(col::ART)] = who.art.clone().map_or(Cell::Empty, Cell::Art);
-        cells[at(col::PAINT)] = Cell::Paint(who.paint);
+        cells[at(col::PAINT)] = who.paint.map_or(Cell::Empty, Cell::Paint);
         match self.table.push(RowKey::from(key), cells) {
             Ok(i) => Some(i),
             Err(TableError::DuplicateKey) => {
@@ -423,7 +546,7 @@ impl BarsBuilder {
                 .set(col::OPP, Cell::Key(RowKey::from(k)), "pair_row")
                 .set(col::OPP_NAME, Cell::Text(w.name), "pair_row")
                 .set(col::OPP_ART, w.art.map_or(Cell::Empty, Cell::Art), "pair_row")
-                .set(col::OPP_PAINT, Cell::Paint(w.paint), "pair_row")
+                .set(col::OPP_PAINT, w.paint.map_or(Cell::Empty, Cell::Paint), "pair_row")
                 .set(col::OPP_VALUE, Cell::Value(v), "pair_row");
         }
         r
@@ -449,8 +572,8 @@ impl BarsBuilder {
         self
     }
 
-    pub fn caption(&mut self, caption: &str, right: Option<&str>) -> &mut Self {
-        self.spec.caption = Some(caption.into());
+    pub fn caption(&mut self, caption: TextValue, right: Option<&str>) -> &mut Self {
+        self.spec.caption = Some(caption);
         self.spec.caption_right = right.map(Into::into);
         self
     }
@@ -480,6 +603,16 @@ impl BarsBuilder {
         self
     }
 
+    pub fn unsplit(&mut self, why: &str) -> &mut Self {
+        self.spec.unsplit = Some(why.into());
+        self
+    }
+
+    pub fn unranked(&mut self, why: &str) -> &mut Self {
+        self.spec.unranked = Some(why.into());
+        self
+    }
+
     pub fn follow(&mut self, key: &str) -> &mut Self {
         self.spec.followed = Some(RowKey::from(key));
         self
@@ -494,18 +627,7 @@ impl BarsBuilder {
         if let Some(e) = self.error {
             return Err(e);
         }
-        if let (Some(w), Form::Shares | Form::Stacked) = (self.table.column(col::WHOLE), self.spec.form) {
-            for r in self.table.rows() {
-                if r.cells[w].value().and_then(Value::measured).is_some_and(Fixed::is_negative) {
-                    return Err(BuildError::NegativeShare(r.key.clone()));
-                }
-                for (i, c) in self.table.columns().iter().enumerate() {
-                    if c.key.starts_with(col::PART) && r.cells[i].value().and_then(Value::measured).is_some_and(Fixed::is_negative) {
-                        return Err(BuildError::NegativeShare(r.key.clone()));
-                    }
-                }
-            }
-        }
+        check(self.spec.form, &self.table)?;
         if let (Some(direction), Some(v)) = (self.sort, self.table.column(col::VALUE)) {
             let empty = Value::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
             let section = self.table.column(col::SECTION).expect("section column");
@@ -522,7 +644,11 @@ impl BarsBuilder {
                 let (va, vb) = (a.cells[v].value().unwrap_or(&empty), b.cells[v].value().unwrap_or(&empty));
                 ga.cmp(&gb).then(hb.cmp(&ha)).then_with(|| compare_rows((va, &name(a), &a.key), (vb, &name(b), &b.key), direction))
             });
-            if self.spec.ranks {
+            let unread = (0..self.table.len()).filter(|&i| matches!(self.table.cell(i, section), Cell::Empty) && self.table.cell(i, v).value().is_some_and(|x| matches!(x, Value::NotRecorded(_) | Value::Pending(_)))).count();
+            if self.spec.ranks && self.spec.unranked.is_none() && unread > 0 {
+                self.spec.unranked = Some(incomplete(unread, "not recorded").into());
+            }
+            if self.spec.ranks && self.spec.unranked.is_none() {
                 let rank = self.table.column(col::RANK).expect("rank column");
                 let mut last: Option<(Option<Fixed>, i64)> = None;
                 let mut place = 0i64;
@@ -556,12 +682,15 @@ impl Codec for BarsSpec {
         w.u8(AXES.iter().position(|f| *f == self.axis).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX));
         w.opt(&self.scale_max, |w, f| f.encode(w));
         self.axis_format.encode(w);
-        for s in [&self.unit, &self.caption, &self.caption_right, &self.left_header, &self.right_header, &self.readout_header] {
+        w.opt(&self.caption, |w, t| t.encode(w));
+        for s in [&self.unit, &self.caption_right, &self.left_header, &self.right_header, &self.readout_header] {
             w.opt(s, |w, s| w.str(s));
         }
         w.bool(self.ranks);
         w.opt(&self.top, |w, t| w.u64(u64::from(*t)));
         w.opt(&self.followed, |w, k| k.encode(w));
+        w.opt(&self.unranked, |w, s| w.str(s));
+        w.opt(&self.unsplit, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -571,8 +700,8 @@ impl Codec for BarsSpec {
         let axis = *AXES.get(usize::from(tag)).ok_or(CodecError::BadTag(tag))?;
         let scale_max = r.opt(Fixed::decode)?;
         let axis_format = Format::decode(r)?;
+        let caption = r.opt(TextValue::decode)?;
         let unit = r.opt(Reader::str)?;
-        let caption = r.opt(Reader::str)?;
         let caption_right = r.opt(Reader::str)?;
         let left_header = r.opt(Reader::str)?;
         let right_header = r.opt(Reader::str)?;
@@ -580,7 +709,9 @@ impl Codec for BarsSpec {
         let ranks = r.bool()?;
         let top = r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?;
         let followed = r.opt(RowKey::decode)?;
-        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed })
+        let unranked = r.opt(Reader::str)?;
+        let unsplit = r.opt(Reader::str)?;
+        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit })
     }
 }
 
@@ -595,9 +726,7 @@ impl Codec for BarsModel {
         let hour = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
         let spec: Spec<BarsSpec> = Spec::decode(r)?;
         let rows = Table::decode(r)?;
-        if !fits(spec.0.form, &rows) {
-            return Err(CodecError::Schema);
-        }
+        check(spec.0.form, &rows).map_err(|e| CodecError::Refused(e.into()))?;
         Ok(BarsModel { hour, spec, rows })
     }
 }

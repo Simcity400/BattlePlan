@@ -35,7 +35,15 @@ impl Config {
     }
 
     pub fn load_in(folders: &platform::Folders) -> io::Result<Self> {
-        Self::load_from(&Self::path_in(folders)?)
+        let path = Self::path_in(folders)?;
+        let config = Self::load_from(&path)?;
+        for folder in [&config.game_dir, &config.user_dir] {
+            if !folder.as_os_str().is_empty() && !folder.is_absolute() {
+                let shape = if cfg!(windows) { "not a full Windows path" } else { "not a full path on this system" };
+                return Err(invalid(format!("{}: the saved folder {} is {shape}; choose the folder again", path.display(), folder.display())));
+            }
+        }
+        Ok(config)
     }
 
     fn load_from(path: &Path) -> io::Result<Self> {
@@ -125,6 +133,20 @@ mod tests {
             std::env::temp_dir().join(format!("hoi4-content-config-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&folder).unwrap();
         folder
+    }
+
+    #[test]
+    fn a_saved_folder_of_the_other_systems_shape_is_refused_before_it_is_probed() {
+        let root = folder();
+        let folders = platform::Folders::under(&root, &root);
+        let path = Config::path_in(&folders).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let foreign = if cfg!(windows) { "/home/player/.local/share/Paradox Interactive" } else { "C:/Profiles/player" };
+        std::fs::write(&path, serde_json::json!({ "game_dir": root, "user_dir": foreign }).to_string()).unwrap();
+        let refused = Config::load_in(&folders).expect_err("a path of the other system is refused").to_string();
+        assert!(refused.contains(foreign), "{refused}");
+        assert!(Config::load_from(&path).is_ok(), "a later save can still merge over it");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

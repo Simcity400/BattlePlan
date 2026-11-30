@@ -57,33 +57,52 @@ fn the_cadence_is_hourly_at_low_speed_wider_as_speed_rises_and_daily_at_the_top(
 }
 
 #[test]
+fn an_engine_driven_without_a_page_keeps_no_state_the_clock_has_passed() {
+    let mut engine = Engine::new();
+    engine.source(army());
+    let mut passed = Vec::new();
+    for hour in 0..3_000 {
+        let c = clock(f64::from(hour) + 0.5, 15.0, true, u64::try_from(hour / 500).unwrap());
+        for request in engine.frame(&c).requests {
+            let state = state(request.hour);
+            if request.hour < 2_900 {
+                passed.push(Arc::clone(&state));
+            }
+            engine.deliver(Delivery { request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, state } });
+        }
+    }
+    let held = passed.iter().filter(|s| Arc::strong_count(s) > 1).count();
+    assert_eq!(held, 0, "of {} states delivered for hours the clock has passed, {held} are still held", passed.len());
+}
+
+#[test]
 fn pause_shows_the_exact_reading_of_the_clock_hour() {
     let mut engine = Engine::new();
     let source = engine.source(army());
-    let requests = engine.frame(&clock(500.9, 0.0, false, 0));
+    let requests = engine.frame(&clock(500.9, 0.0, false, 0)).requests;
     assert_eq!(requests, [Request { source, hour: 500, generation: 0 }]);
-    assert!(engine.deliver(exact(&requests[0])));
+    assert!(engine.deliver(exact(&requests[0])).accepted());
     let decision = engine.decide(source, false);
     assert_eq!(decision.body, Body::Picture);
     assert_eq!(decision.hour, 500);
     assert_eq!(decision.now.as_deref(), Some(&*state(500)));
     assert!(decision.next.is_none());
-    assert!(engine.frame(&clock(500.95, 0.0, false, 0)).is_empty());
+    assert!(engine.frame(&clock(500.95, 0.0, false, 0)).requests.is_empty());
 }
 
 #[test]
 fn a_seek_reads_again_and_drops_what_the_older_generation_asked_for() {
     let mut engine = Engine::new();
     let source = engine.source(army());
-    let before = engine.frame(&clock(100.0, 60.0, true, 0));
-    let after = engine.frame(&clock(9_000.0, 60.0, true, 1));
+    let before = engine.frame(&clock(100.0, 60.0, true, 0)).requests;
+    let after = engine.frame(&clock(9_000.0, 60.0, true, 1)).requests;
     assert_eq!(after[0].hour, 9_000);
-    assert!(!engine.deliver(exact(&before[0])));
+    assert!(!engine.deliver(exact(&before[0])).accepted());
     assert_eq!(engine.dropped(), 1);
     assert_eq!(engine.decide(source, true).body, Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false });
-    assert!(engine.deliver(exact(&after[0])));
+    assert!(engine.deliver(exact(&after[0])).accepted());
     assert_eq!(engine.decide(source, true).hour, 9_000);
-    let same_hour = engine.frame(&clock(9_000.0, 0.0, false, 2));
+    let same_hour = engine.frame(&clock(9_000.0, 0.0, false, 2)).requests;
     assert_eq!(same_hour.len(), 1, "a seek to the same hour still reads it again");
 }
 
@@ -92,14 +111,14 @@ fn past_the_frontier_the_newest_baked_reading_is_held_and_labelled() {
     let mut engine = Engine::new();
     let source = engine.source(army());
     engine.set_progress(source, Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1 });
-    let request = engine.frame(&clock(2_000.0, 0.0, false, 0))[0];
-    assert!(engine.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, state: state(1_200) } }));
+    let request = engine.frame(&clock(2_000.0, 0.0, false, 0)).requests[0];
+    assert!(engine.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, state: state(1_200) } }).accepted());
     let decision = engine.decide(source, false);
     assert_eq!(decision.body, Body::Held { since: 1_200 });
     assert_eq!(decision.chip, TimeChip::Held { hour: 1_200 });
     assert_eq!(decision.progress, Some(Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1 }));
-    let coarse = engine.frame(&clock(2_010.0, 0.0, false, 0))[0];
-    assert!(engine.deliver(Delivery { request: coarse, found: Found::Reading { shows: 1_991, quality: Quality::Coarse, state: state(1_991) } }));
+    let coarse = engine.frame(&clock(2_010.0, 0.0, false, 0)).requests[0];
+    assert!(engine.deliver(Delivery { request: coarse, found: Found::Reading { shows: 1_991, quality: Quality::Coarse, state: state(1_991) } }).accepted());
     assert_eq!(engine.decide(source, false).body, Body::Held { since: 1_991 });
 }
 
@@ -107,8 +126,8 @@ fn past_the_frontier_the_newest_baked_reading_is_held_and_labelled() {
 fn with_nothing_baked_the_widget_waits_with_progress() {
     let mut engine = Engine::new();
     let source = engine.source(army());
-    let request = engine.frame(&clock(10.0, 0.0, false, 0))[0];
-    assert!(engine.deliver(Delivery { request, found: Found::Nothing }));
+    let request = engine.frame(&clock(10.0, 0.0, false, 0)).requests[0];
+    assert!(engine.deliver(Delivery { request, found: Found::Nothing }).accepted());
     let decision = engine.decide(source, false);
     assert_eq!(decision.body, Body::Waiting);
     assert!(matches!(decision.chip, TimeChip::Reading { spinner: true, .. }));
@@ -119,7 +138,7 @@ fn with_nothing_baked_the_widget_waits_with_progress() {
 fn a_reading_the_recording_does_not_hold_shows_as_not_recorded() {
     let mut engine = Engine::new();
     let source = engine.source(army());
-    let request = engine.frame(&clock(10.0, 0.0, false, 0))[0];
+    let request = engine.frame(&clock(10.0, 0.0, false, 0)).requests[0];
     let refused = Arc::new(State { table: Table::default(), missing: Some("Army totals are not recorded".into()) });
     engine.deliver(Delivery { request, found: Found::Reading { shows: 10, quality: Quality::Exact, state: refused } });
     assert!(matches!(engine.decide(source, false).body, Body::NotRecorded { reason: Some(r), .. } if r.contains("not recorded")));
@@ -133,7 +152,7 @@ fn placements_reading_one_dataset_share_its_source() {
     let host = engine.source(catalogue::ARMY.instance(catalogue::ARMY.params([("count", "host")]).unwrap()));
     assert_eq!(a, b);
     assert_ne!(a, host);
-    assert_eq!(engine.frame(&clock(5.0, 0.0, false, 0)).len(), 2);
+    assert_eq!(engine.frame(&clock(5.0, 0.0, false, 0)).requests.len(), 2);
 }
 
 proptest! {
@@ -151,7 +170,7 @@ proptest! {
             position += advance;
             generation += seek;
             let c = clock(position, speed, playing && speed > 0.0, generation);
-            let requests = engine.frame(&c);
+            let requests = engine.frame(&c).requests;
             let cadence = engine.cadence().unwrap();
             let hour = position.floor() as i32;
             prop_assert_eq!(cadence.hour, hour);
@@ -172,7 +191,7 @@ proptest! {
             for r in &requests {
                 prop_assert_eq!(r.source, source);
                 prop_assert_eq!(r.generation, generation);
-                prop_assert!(engine.deliver(exact(r)));
+                prop_assert!(engine.deliver(exact(r)).accepted());
             }
             let decision = engine.decide(source, c.playing);
             if reading_frame {
@@ -191,15 +210,15 @@ proptest! {
         let source = engine.source(army());
         let mut stale = Vec::new();
         for (generation, hour) in hours.iter().enumerate() {
-            stale.extend(engine.frame(&clock(f64::from(*hour), 0.0, false, generation as u64)));
+            stale.extend(engine.frame(&clock(f64::from(*hour), 0.0, false, generation as u64)).requests);
         }
         let last = *stale.last().unwrap();
         for request in &stale[..stale.len() - 1] {
-            prop_assert!(!engine.deliver(exact(request)));
+            prop_assert!(!engine.deliver(exact(request)).accepted());
         }
         let loading = matches!(engine.decide(source, false).body, Body::Loading { .. });
         prop_assert!(loading);
-        prop_assert!(engine.deliver(exact(&last)));
+        prop_assert!(engine.deliver(exact(&last)).accepted());
         prop_assert_eq!(engine.decide(source, false).hour, *hours.last().unwrap());
     }
 }
@@ -245,14 +264,14 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
     page.read(&mut store, &paused);
     page.update(&cx, &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(store.reads, 1);
-    assert_eq!(page.panel(0).body, Body::Picture);
+    assert_eq!(*page.panel(0).body(), Body::Picture);
 
     let bind = match race.program {
         views::Program::Bars(f) => f(&race.options(Vec::new()).unwrap()),
         views::Program::BarsAt(_) => unreachable!(),
     };
     let direct_model = widget_bars::project(&bind, &state(700).table, 700).unwrap();
-    let mut direct = widget_core::Panel::<widget_bars::Bars>::new(page.panel(0).frame.clone(), page.panel(0).subject.clone(), (480.0, 300.0));
+    let mut direct = widget_core::Panel::<widget_bars::Bars>::new(page.panel(0).frame().clone(), page.panel(0).subject().clone(), (480.0, 300.0));
     direct.set_model(direct_model, None);
     direct.set_body(Body::Picture);
     direct.rebuild(&cx, Fades::NONE);
@@ -267,5 +286,5 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
         page.update(&cx, &playing, 1.0 / 60.0, Fades::NONE, |_, _| {});
     }
     assert_eq!(store.reads, 1 + 47, "the first playing frame is the paused hour, already read exactly");
-    assert_eq!(page.panel(1).body, Body::Held { since: 1_000 });
+    assert_eq!(*page.panel(1).body(), Body::Held { since: 1_000 });
 }

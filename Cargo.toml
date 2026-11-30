@@ -83,6 +83,7 @@ unify-windows-sys-0-61 = { package = "windows-sys", version = "0.61.2", default-
 unify-winit = { package = "winit", version = "0.30.13", default-features = false, features = ["ahash", "bytemuck", "default", "memmap2", "percent-encoding", "rwh_06", "sctk", "sctk-adwaita", "wayland", "wayland-backend", "wayland-client", "wayland-csd-adwaita", "wayland-dlopen", "wayland-protocols", "wayland-protocols-plasma", "x11", "x11-dl", "x11rb"] }
 # End generated declarations.
 playback-clock = { path = "crates/playback-clock" }
+app-state = { path = "crates/app-state" }
 video-export = { path = "crates/video-export" }
 scene-marks = { path = "crates/scene-marks" }
 scene-style = { path = "crates/scene-style" }

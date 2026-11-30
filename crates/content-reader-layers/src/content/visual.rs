@@ -196,7 +196,7 @@ fn workshop(folder: PathBuf, item: String) -> Candidate {
                         .copied()
                         .filter(|name| normalize_relative(name).is_ok_and(|normal| normal == *name))
                         .ok_or_else(|| invalid(format!("its archive {archive} has no file name")))?;
-                    fs::canonicalize(folder.join(name))
+                    located(&folder, name, Location::Archive)
                         .map(LayerSource::Archive)
                         .map_err(|error| {
                             invalid(format!("its archive {archive} cannot be read: {error}"))
@@ -309,6 +309,10 @@ pub(super) fn discover_installed(
             {
                 candidate.item.id = format!("workshop/{item}");
                 candidate.workshop_item = Some(item.to_owned());
+                let claimed = candidate.document.as_ref().and_then(|document| scalar(document, b"remote_file_id").ok().flatten());
+                if let Some(claimed) = claimed.filter(|id| !id.is_empty() && !same_mod_id(id, item)) {
+                    candidate.item.problem = Some(format!("its descriptor names mod {claimed}, but its folder is Workshop item {item}"));
+                }
             }
         }
     }

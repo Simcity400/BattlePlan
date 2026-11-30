@@ -565,9 +565,9 @@ impl Inner {
                     return;
                 }
                 let result = request_result(|| {
-                    history_choice(Path::new(&path), &segment_id, choice.as_deref())
+                    let warning = history_choice(Path::new(&path), &segment_id, choice.as_deref())
                         .map_err(|error| error.to_string())?;
-                    bounded_json(&serde_json::json!({}), &request.cancelled)
+                    bounded_json(&serde_json::json!({ "warning": warning }), &request.cancelled)
                 });
                 self.complete(request, result.map_err(Into::into));
             }
@@ -829,7 +829,7 @@ fn read_air_observed_ahead(source: &Arc<Source>) {
     });
 }
 
-fn history_choice(path: &Path, segment: &str, parent: Option<&str>) -> std::io::Result<()> {
+fn history_choice(path: &Path, segment: &str, parent: Option<&str>) -> std::io::Result<Option<String>> {
     use replay::campaign::{Replay, timelines};
     use std::io;
     let id = |text: &str| {
@@ -839,11 +839,12 @@ fn history_choice(path: &Path, segment: &str, parent: Option<&str>) -> std::io::
     let segment = id(segment)?;
     let parent = parent.map(id).transpose()?;
     let campaign = Replay::read_campaign_id(path)?;
-    timelines::write_choice(&campaign, segment, parent)?;
+    let warning = timelines::write_choice(&campaign, segment, parent)?;
     std::fs::File::options()
         .write(true)
         .open(path)?
-        .set_modified(std::time::SystemTime::now())
+        .set_modified(std::time::SystemTime::now())?;
+    Ok(warning)
 }
 
 fn request_result<T>(read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
