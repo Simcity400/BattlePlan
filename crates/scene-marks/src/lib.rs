@@ -11,7 +11,7 @@ mod text;
 mod tests;
 
 pub use builder::{
-    ArtId, Area, AreaPaint, Build, ClipId, Corners, Glass, GlassSource, Hatch, Paint, RectStyle, SceneBuilder, Shadow,
+    ArtId, Area, AreaPaint, Build, ClipId, Corners, Glass, GlassSource, Hatch, Held, Paint, RectStyle, SceneBuilder, Shadow,
     SlotId, Stroke, RampId,
 };
 pub use geom::{Color, Point, Rect, Transform, Tween};

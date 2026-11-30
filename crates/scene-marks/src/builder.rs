@@ -1,4 +1,6 @@
-use crate::key::KeyMap;
+use std::sync::Arc;
+
+use crate::key::{KeyMap, KeySet};
 use crate::record::{flag, kind, Record};
 use crate::semantics::{Node, NodeId};
 use crate::text::ShapedText;
@@ -129,12 +131,38 @@ pub struct Glass {
     pub source: GlassSource,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Keeping {
+    No,
+    Retain,
+    Kept,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct BuiltMark {
     pub key: Key,
     pub slot: u16,
+    pub clip: u16,
     pub start: u32,
     pub len: u32,
+    pub keeping: Keeping,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Held(pub(crate) Arc<KeySet>);
+
+impl Held {
+    pub fn holds(&self, key: Key) -> bool {
+        self.0.contains(&key)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -171,6 +199,8 @@ pub struct SceneBuilder {
     mark_keys: KeyMap<u32>,
     slot: u16,
     clip: u16,
+    held: Option<Held>,
+    group: bool,
 }
 
 impl SceneBuilder {
@@ -205,13 +235,43 @@ impl SceneBuilder {
         self.clip = clip.0;
     }
 
-    fn begin(&mut self, key: Key) -> Key {
+    pub fn holding(&mut self, held: Held) {
+        self.held = Some(held);
+    }
+
+    pub fn keep(&mut self, key: Key) -> bool {
+        debug_assert!(!self.group, "keep inside an open group");
+        if !self.held.as_ref().is_some_and(|h| h.holds(key)) {
+            return false;
+        }
+        self.open(key, Keeping::Kept);
+        true
+    }
+
+    pub fn group(&mut self, key: Key) {
+        debug_assert!(!self.group, "groups do not nest");
+        self.open(key, Keeping::Retain);
+        self.group = true;
+    }
+
+    pub fn end_group(&mut self) {
+        self.group = false;
+    }
+
+    fn open(&mut self, key: Key, keeping: Keeping) -> Key {
         let n = self.mark_keys.entry(key).or_insert(0);
         *n += 1;
         debug_assert!(*n == 1, "duplicate mark key {key:?}");
         let key = if *n == 1 { key } else { key.child(*n) };
-        self.build.marks.push(BuiltMark { key, slot: self.slot, start: self.build.records.len() as u32, len: 0 });
+        self.build.marks.push(BuiltMark { key, slot: self.slot, clip: self.clip, start: self.build.records.len() as u32, len: 0, keeping });
         key
+    }
+
+    fn begin(&mut self, key: Key) -> Key {
+        if self.group {
+            return key;
+        }
+        self.open(key, Keeping::No)
     }
 
     fn push(&mut self, mut r: Record) {
