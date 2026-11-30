@@ -15,6 +15,7 @@ pub const FLAT_TRACK: &str = "The track's full extent is not above zero, so no f
 pub const NO_TRACK: &str = "The track's full extent is not recorded, so the fill cannot be drawn.";
 pub const BOUND_BELOW: &str = "The reading is only a lower bound, and it lies below this threshold.";
 pub const UNSURE: &str = "The reading is not exact, so whether it passed this threshold is not known.";
+pub const AT_LEAST: &str = "\u{2265}";
 const PICTURE: &str = "Picture";
 const FILL: &str = "Fill";
 const REACHED: &str = "reached";
@@ -124,6 +125,7 @@ pub struct Printed {
     pub spoken: String,
     pub shown: Shown,
     pub bound: bool,
+    pub tab: bool,
 }
 
 pub struct Facts<'a> {
@@ -236,12 +238,18 @@ impl Facts<'_> {
         let v = self.value.text();
         let shown = Shown::of(v.look);
         let bound = v.look == Look::AtLeast;
+        let partial = v.look == Look::Partial;
         if v.look.is_missing() || self.figure == Figure::Value {
-            return Printed { drawn: v.drawn.clone(), spoken: v.spoken.clone(), shown, bound };
+            return Printed { drawn: v.drawn.clone(), spoken: v.spoken.clone(), shown, bound, tab: partial };
         }
         let m = self.max.text();
-        let max_drawn = if m.look.is_missing() { NOT_APPLICABLE_LABEL } else { m.drawn.as_str() };
-        Printed { drawn: format!("{} / {max_drawn}", v.drawn), spoken: format!("{} of {}", v.spoken, m.spoken), shown: worse(shown, Shown::of(m.look)), bound }
+        let max_drawn = match m.look {
+            l if l.is_missing() => NOT_APPLICABLE_LABEL.to_owned(),
+            Look::AtLeast => format!("{AT_LEAST}{}", m.drawn),
+            _ => m.drawn.clone(),
+        };
+        let tab = partial || m.look == Look::Partial || m.look.is_missing();
+        Printed { drawn: format!("{} / {max_drawn}", v.drawn), spoken: format!("{} of {}", v.spoken, m.spoken), shown: worse(shown, Shown::of(m.look)), bound, tab }
     }
 
     pub fn fill_reason(&self) -> Option<&Reason> {

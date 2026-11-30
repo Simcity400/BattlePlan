@@ -915,3 +915,27 @@ fn a_research_reading_keeps_its_value_and_sign_in_the_figure() {
         assert_eq!(f.value.text().exact, exact, "a live reading of {live} is exact in the tooltip");
     }
 }
+
+fn texts(row: &crate::row::Row) -> Vec<String> {
+    row.marks.iter().filter_map(|m| if let crate::row::Mark::Text { text, .. } = m { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect()
+}
+
+#[test]
+fn of_max_keeps_both_bounds() {
+    let kit = Kit::new();
+    let figure = |max: Value| {
+        let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
+        b.figure(Figure::OfMax);
+        b.meter("r", Who::named("Rail lines"), at_least(20), max);
+        let m = b.build().unwrap().into_model();
+        let d = draw(&kit, &m, 640.0, 300.0);
+        let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
+        (texts(&placed(&d.layout, "r").row).concat(), tip)
+    };
+    let (known_max, _) = figure(known(100));
+    let (bound_max, tip) = figure(at_least(100));
+    assert!(tip.rows.iter().filter(|r| matches!(r.value, TipValue::AtLeast { .. })).count() == 2, "the tooltip qualifies both: {:?}", tip.rows);
+    assert_ne!(bound_max, known_max, "a lower-bound maximum is not drawn as a known one");
+    assert_eq!(bound_max.matches('\u{2265}').count(), 2, "both bounds are drawn: {bound_max}");
+    assert!(bound_max.contains("\u{2265}100"), "the maximum carries its own sign: {bound_max}");
+}
