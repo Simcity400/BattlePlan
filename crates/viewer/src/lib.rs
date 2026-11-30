@@ -1180,8 +1180,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let (Some(output), true) = (&options.out, options.headless_dump) {
-        if let Some(error) = config_error {
-            return Err(invalid(format!("Content preferences: {error}")).into());
+        if let Some(error) = dump_preferences_error(config_error.as_deref(), options.game_dir.is_some(), options.user_dir.is_some()) {
+            return Err(invalid(error).into());
         }
         render::probe_dump_device()?;
         let graphics =
@@ -2305,6 +2305,16 @@ pub(crate) fn background_window(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| value == "1")
 }
 
+fn dump_preferences_error(error: Option<&str>, game_given: bool, user_given: bool) -> Option<String> {
+    let error = error?;
+    match (game_given, user_given) {
+        (true, true) => None,
+        (true, false) => Some(format!("Content preferences: {error}; the Paradox user folder still comes from them, so give --user-dir")),
+        (false, true) => Some(format!("Content preferences: {error}; the game folder still comes from them, so give --game-dir")),
+        (false, false) => Some(format!("Content preferences: {error}")),
+    }
+}
+
 pub fn cli() -> std::process::ExitCode {
     engine_heap::return_freed_memory_promptly();
     viewer_runtime::parallel::name_shared_pool();
@@ -2325,6 +2335,18 @@ pub fn cli() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_preferences_stop_a_dump_only_for_a_folder_still_taken_from_them() {
+        let broken = Some("content.json: the saved folder captures is not a full path");
+        assert_eq!(dump_preferences_error(None, false, false), None);
+        assert_eq!(dump_preferences_error(broken, true, true), None, "both folders given on the command line");
+        let user = dump_preferences_error(broken, true, false).expect("the user folder still comes from the preferences");
+        assert!(user.contains("not a full path") && user.contains("user folder") && user.contains("--user-dir"), "{user}");
+        let game = dump_preferences_error(broken, false, true).expect("the game folder still comes from the preferences");
+        assert!(game.contains("game folder") && game.contains("--game-dir"), "{game}");
+        assert!(dump_preferences_error(broken, false, false).is_some_and(|both| both.contains("not a full path")));
+    }
 
     fn parse(args: &[&str]) -> io::Result<Options> {
         Options::parse(args.iter().map(OsString::from))
