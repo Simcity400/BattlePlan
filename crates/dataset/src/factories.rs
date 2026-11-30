@@ -279,6 +279,10 @@ impl Fold for Factories {
         self.shown.take(out)
     }
 
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
     fn shown(&self) -> &State {
         self.shown.shown()
     }
