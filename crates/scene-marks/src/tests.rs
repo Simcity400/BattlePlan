@@ -1265,17 +1265,22 @@ fn a_joined_mark_in_a_kept_group_builds_nothing_and_one_changed_member_patches_o
     build(&mut b, &ys, stamp);
     scene.reconcile_from(&mut b, Fades::NONE);
     let _ = scene.patch();
+    let work = || [crate::work::take(&crate::work::PLACES), crate::work::take(&crate::work::ORDER_PUTS), crate::work::take(&crate::work::SLOT_SCANS)];
+    work();
     build(&mut b, &ys, stamp);
     scene.reconcile_from(&mut b, Fades::NONE);
     let r = scene.last_reconcile();
     assert_eq!((r.groups_kept, r.records_built - 1), (1, 0), "{r:?}");
-    assert!(scene.patch().records.is_empty());
+    assert!(!r.restructured);
+    assert_eq!(work(), [0, 0, 0], "an unchanged build around a kept join places, writes and sweeps nothing");
+    assert!(scene.patch().is_empty());
     let mut changed = ys;
     changed[3] = 9.0;
     build(&mut b, &changed, Stamp::fresh());
     scene.reconcile_from(&mut b, Fades::NONE);
     let p = scene.patch();
     assert!(!scene.last_reconcile().restructured);
+    assert_eq!(work(), [0, 0, 0], "a member that changes in place writes no order");
     assert_eq!(p.records.len(), 1, "only the changed member's record is sent");
     same_as_fresh(&scene, joined_scene(&changed, Stamp::fresh()));
 }
@@ -1309,4 +1314,71 @@ fn a_joined_mark_does_not_cross_a_group_boundary() {
     b.join(Key::of("run"));
     rect_in(&mut b, "a", 1);
     b.group(Key::of("g"), Stamp::fresh());
+}
+
+#[test]
+fn a_join_selecting_an_outside_slot_in_a_group_is_rebuilt_when_that_handle_names_another_key() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, key: &str| {
+        let s = b.slot(Key::of(key), Transform::translate(0.0, 40.0));
+        if !b.group(Key::of("g"), stamp) {
+            b.join(Key::of("run"));
+            rect_in(b, "first", 0x111111);
+            b.set_slot(s);
+            rect_in(b, "second", 0x222222);
+            b.end_join();
+            b.end_group();
+        }
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for (key, kept) in [("a", 0), ("b", 0), ("b", 1)] {
+        draw(&mut b, key);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        assert_eq!(scene.last_reconcile().groups_kept, kept, "under {key}");
+        let mut fresh = SceneBuilder::new();
+        draw(&mut fresh, key);
+        same_as_fresh(&scene, fresh.finish());
+        assert_eq!(scene.draw_list()[1].1.translate, [0.0, 40.0], "under {key}");
+    }
+}
+
+#[test]
+fn a_join_key_is_one_mark_key_and_its_members_keys_are_not() {
+    let run = |b: &mut SceneBuilder, key: &str, colour: u32| {
+        b.join(Key::of(key));
+        rect_in(b, "member", colour);
+        rect_in(b, "member", colour);
+        b.end_join();
+    };
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| match step {
+        0 => {
+            run(b, "k", 0x111111);
+            run(b, "k", 0x222222);
+        }
+        1 => {
+            rect_in(b, "k", 0x333333);
+            run(b, "k", 0x111111);
+        }
+        2 => {
+            run(b, "k", 0x111111);
+            rect_in(b, "k", 0x333333);
+            rect_in(b, "member", 0x444444);
+        }
+        _ => {
+            if !b.group(Key::of("g"), stamp) {
+                run(b, "k", 0x111111);
+                b.end_group();
+            }
+            rect_in(b, "k", 0x333333);
+        }
+    };
+    let steps = kept_and_fresh(&draw, 6);
+    assert_eq!(steps[0], (colours(&[0x111111, 0x111111]), 1), "two joins with one key");
+    assert_eq!(steps[1], (colours(&[0x333333]), 1), "a join whose key a loose mark took first");
+    assert_eq!(steps[2], (colours(&[0x111111, 0x111111, 0x444444]), 1), "a member's own key is free");
+    assert_eq!(steps[3], (colours(&[0x111111, 0x111111]), 1));
+    assert_eq!(steps[4], (colours(&[0x111111, 0x111111]), 1), "a loose mark reusing a kept group's join key");
+    assert_eq!(steps[5], (colours(&[0x111111, 0x111111]), 1));
 }
