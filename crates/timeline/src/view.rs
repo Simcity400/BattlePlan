@@ -4,6 +4,7 @@ use crate::{
         Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, ENTRY, Entry, Header, KEY, NONE, Pass, READING, RECORD_HEADER,
         RecordHeader, Ref, SUB, crc, decode_record,
     },
+    cursor::Mode,
     image::Image,
     sys,
 };
@@ -15,6 +16,7 @@ pub(crate) struct View<'a> {
     pub image: &'a Image,
     pub header: &'a Header,
     pub commit: &'a Commit,
+    pub mode: Mode,
 }
 
 #[derive(Clone)]
@@ -61,7 +63,7 @@ impl<'a> View<'a> {
         if day >= self.baked_days(pass) {
             return Err(Error::Corrupt("directory slot past the frontier"));
         }
-        let bytes = self.read(self.header.dir_offset(pass, day), DIR_SLOT, |bytes| DirSlot::decode(bytes).is_some(), "directory slot")?;
+        let bytes = self.metadata(self.header.dir_offset(pass, day), DIR_SLOT, "directory slot")?;
         let slot = DirSlot::decode(&bytes).ok_or(Error::Corrupt("directory slot checksum"))?;
         if slot.last_change != NONE && slot.last_change > day {
             return Err(Error::Corrupt("directory slot names a later day"));
@@ -123,10 +125,24 @@ impl<'a> View<'a> {
         {
             return Ok(Cow::Borrowed(bytes));
         }
+        if self.mode == Mode::Settled {
+            return Err(Error::Corrupt(what));
+        }
+        let bytes = self.positional(offset, len, what)?;
+        if valid(&bytes) { Ok(Cow::Owned(bytes)) } else { Err(Error::Corrupt(what)) }
+    }
+
+    fn metadata(&self, offset: u64, len: usize, what: &'static str) -> Result<Cow<'a, [u8]>, Error> {
+        match self.mode {
+            Mode::Settled => self.image.bytes(offset, len).map(Cow::Borrowed).ok_or(Error::Corrupt(what)),
+            Mode::Following => self.positional(offset, len, what).map(Cow::Owned),
+        }
+    }
+
+    fn positional(&self, offset: u64, len: usize, what: &'static str) -> Result<Vec<u8>, Error> {
         let mut bytes = vec![0; len];
         match sys::read_exact_at(self.file, &mut bytes, offset) {
-            Ok(()) if valid(&bytes) => Ok(Cow::Owned(bytes)),
-            Ok(()) => Err(Error::Corrupt(what)),
+            Ok(()) => Ok(bytes),
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Err(Error::Corrupt(what)),
             Err(error) => Err(error.into()),
         }
@@ -137,7 +153,7 @@ impl<'a> View<'a> {
         if offset < self.header.initial.end() || end > self.commit.data_end {
             return Err(Error::Corrupt("record outside committed data"));
         }
-        let bytes = self.read(offset, len as usize, |bytes| decode_record(bytes).is_ok(), "record")?;
+        let bytes = self.metadata(offset, len as usize, "record")?;
         let (header, _) = decode_record(&bytes)?;
         let record = Record { header, bytes };
         check_record(&record, self, pass, day, partial)?;

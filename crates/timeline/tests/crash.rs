@@ -219,3 +219,45 @@ fn a_key_too_long_to_read_back_is_refused_at_creation() {
     assert!(matches!(Writer::create(&path, &long, span, Keyed::default(), &initial[0]), Err(Error::Mismatch(_))));
     assert_eq!(fs::read_dir(&scratch.0).expect("list").count(), 0, "nothing is left behind");
 }
+
+#[test]
+fn a_clean_resume_keeps_the_older_commit_as_a_recovery_point() {
+    let scratch = Scratch::new("clean-resume");
+    let path = scratch.file("t.bptl");
+    let span = Span::new(EPOCH, EPOCH + 24 * 4 - 1).expect("span");
+    let profile = Profile { rows: 30, columns: 3, change_per_mille: 900, rows_per_change: 4, churn_per_mille: 50 };
+    let states = table_states(31, profile, 24 * 4);
+    let mut writer = Writer::create(&path, &key("crash"), span, Keyed::default(), &states[0]).expect("create");
+    let mut rng = Rng(5);
+    let older_hour = span.day_start(1) + 7;
+    bake_fine(&mut writer, &states, older_hour, &mut rng, 0);
+    let older = writer.commit().expect("older commit");
+    bake_fine(&mut writer, &states, span.day_end(2), &mut rng, 0);
+    writer.close().expect("newer commit");
+    Writer::resume(&path, &key("crash"), Keyed::default()).expect("clean resume").close().expect("close");
+    let len = fs::metadata(&path).expect("metadata").len();
+    fs::OpenOptions::new().write(true).open(&path).expect("open").set_len(len - 1).expect("cut");
+    let resumed = Writer::resume(&path, &key("crash"), Keyed::default()).expect("rollback");
+    assert_eq!(resumed.frontier(), older, "the older slot survived the clean resume");
+    drop(resumed);
+    verify(&path, span, &states).expect("readings up to the older commit");
+}
+
+#[test]
+fn a_damaged_initial_state_is_refused_on_resume() {
+    let scratch = Scratch::new("initial");
+    let path = scratch.file("t.bptl");
+    let span = Span::new(EPOCH, EPOCH + 24 * 40 - 1).expect("span");
+    let profile = Profile { rows: 30, columns: 3, change_per_mille: 900, rows_per_change: 4, churn_per_mille: 50 };
+    let states = table_states(41, profile, 24 * 40);
+    let mut writer = Writer::create(&path, &key("initial"), span, Keyed::default(), &states[0]).expect("create");
+    let mut rng = Rng(6);
+    bake_coarse(&mut writer, &states, span.day_count(), &mut rng, 100);
+    bake_fine(&mut writer, &states, span.last(), &mut rng, 100);
+    writer.close().expect("close");
+    let mut bytes = fs::read(&path).expect("read");
+    let offset = u64::from_le_bytes(bytes[48..56].try_into().expect("offset")) as usize;
+    bytes[offset] ^= 0x40;
+    fs::write(&path, &bytes).expect("damage the initial state");
+    assert!(matches!(Writer::resume(&path, &key("initial"), Keyed::default()), Err(Error::Corrupt(_))));
+}

@@ -195,17 +195,15 @@ fn main() {
         let mut walk = Walk::new(*source, index as u64 + 1);
         let bake_start = clock::thread_ns();
         let mut writer = Writer::create(&path, &key("bench"), span, Timed::default(), &walk.table).expect("create");
-        for hour in span.first() + 1..=span.last() {
+        for hour in span.first() + 1..span.last() {
             let changed = walk.step();
             writer.append_hour(hour, changed.then_some(&walk.table)).expect("append");
             if hour % 500 == 0 {
                 writer.commit().expect("commit");
             }
         }
-        let stats = writer.stats();
-        writer.close().expect("close");
+        writer.commit().expect("commit");
         let bake_ns = clock::thread_ns() - bake_start;
-        let bytes = std::fs::metadata(&path).expect("metadata").len();
         let mut cursor = Cursor::open(&path, &key("bench"), span, Timed::default()).expect("open");
         let mut rng = Rng(77);
         let runs = |stride: i32, count: usize, rng: &mut Rng| {
@@ -222,12 +220,23 @@ fn main() {
         let one = runs(1, 20_000, &mut rng);
         let day = runs(24, 20_000, &mut rng);
         let seeks: Vec<i32> = (0..5_000).map(|_| span.first() + rng.below(YEAR as u64) as i32).collect();
-        cursor.seek(one[0]).expect("warm");
-        let samples = [
-            ("step 1 h", runs_of(&mut cursor, &one, overhead)),
-            ("step 24 h", runs_of(&mut cursor, &day, overhead)),
-            ("random seek", measure(&mut cursor, &seeks, true, overhead)),
-        ];
+        let measure_all = |cursor: &mut Cursor<Timed>, state: &'static str| {
+            cursor.seek(one[0]).expect("warm");
+            [
+                (state, "step 1 h", runs_of(cursor, &one, overhead)),
+                (state, "step 24 h", runs_of(cursor, &day, overhead)),
+                (state, "random seek", measure(cursor, &seeks, true, overhead)),
+            ]
+        };
+        let following = measure_all(&mut cursor, "following");
+        let changed = walk.step();
+        writer.append_hour(span.last(), changed.then_some(&walk.table)).expect("append");
+        let stats = writer.stats();
+        writer.close().expect("close");
+        let bytes = std::fs::metadata(&path).expect("metadata").len();
+        assert_eq!(cursor.refresh().expect("refresh").fine_through, span.last());
+        let settled = measure_all(&mut cursor, "settled");
+        let samples: Vec<_> = following.into_iter().chain(settled).collect();
         let state_bytes = walk.table.heap_bytes();
         rows.push((source.name, bytes, stats, bake_ns, state_bytes, samples));
     }
@@ -246,13 +255,13 @@ fn main() {
             bake_ns as f64 / 1e3 / YEAR as f64,
             state_bytes / 1024
         );
-        for (what, sample) in samples {
+        for (state, what, sample) in samples {
             let mut sorted = sample.total.clone();
             sorted.sort_unstable();
             let sum: u64 = sorted.iter().sum();
             let count = sorted.len() as f64;
             println!(
-                "  {what:<12} p50 {:>8.2} us  p95 {:>8.2} us  max {:>8.2} us  mean {:>8.2} us, of which payload codec {:>8.2} us and store {:>8.2} us",
+                "  {state:<9} {what:<12} p50 {:>8.2} us  p95 {:>8.2} us  max {:>8.2} us  mean {:>8.2} us, of which payload codec {:>8.2} us and store {:>8.2} us",
                 ns(percentile(&sorted, 0.5)) / 1e3,
                 ns(percentile(&sorted, 0.95)) / 1e3,
                 ns(*sorted.last().unwrap_or(&0)) / 1e3,
