@@ -49,7 +49,7 @@ fn drawable(widget: usize, hour: i32) -> bool {
     !refused(hour) && (widget == 0 || !lacks(hour))
 }
 
-fn table(_: &Options, state: &State, hour: i32) -> Result<TableModel, String> {
+fn table(_: &Options, state: &State, hour: i32) -> Result<widget_core::model::Valid<TableModel>, String> {
     let t = &state.table;
     let total = t.column("all.available").ok_or("the dataset holds no factory totals")?;
     t.position(&RowKey::from("AAA")).ok_or_else(|| format!("The recording holds no row for AAA at {hour}"))?;
@@ -351,7 +351,7 @@ impl Run {
         Ok(requests)
     }
 
-    fn bars(&self, widget: usize, state: &State, hour: i32) -> Result<widget_bars::BarsModel, String> {
+    fn bars(&self, widget: usize, state: &State, hour: i32) -> Result<widget_core::model::Valid<widget_bars::BarsModel>, String> {
         let (view, options) = &self.views[widget];
         model(&BuiltProgram::of(view, options), options, state, hour)
     }
@@ -367,7 +367,7 @@ impl Run {
             (model.map(|m| m.hour), model.and_then(|m| m.rows.column(widget_bars::col::VALUE).filter(|_| m.rows.len() > 0).and_then(|c| m.rows.cell(0, c).value()).and_then(Value::measured)))
         } else {
             let model = self.page.panel_of::<TableFamily>(widget).expect("a table widget").model();
-            (model.map(TableModel::hour), model.and_then(|m| m.column("value").filter(|_| !m.is_empty()).and_then(|c| m.rows().cell(0, c).value()).and_then(Value::measured)))
+            (model.map(|m| m.hour()), model.and_then(|m| m.column("value").filter(|_| !m.is_empty()).and_then(|c| m.rows().cell(0, c).value()).and_then(Value::measured)))
         };
         Shown { body: hosted.body().clone(), chip: hosted.frame().time, hour, drawn: value.and_then(Drawn::decode), lookahead: self.page.lookahead(widget), fraction: self.page.fraction(widget) }
     }
@@ -463,7 +463,7 @@ impl Run {
         }
     }
 
-    fn clean<F: Family<Model: Clone>>(&self, widget: usize, panel: &Panel<F>, at: &Expected, project: impl Fn(&State, i32) -> Result<F::Model, String>) -> Result<(), String> {
+    fn clean<F: Family<Model: Clone>>(&self, widget: usize, panel: &Panel<F>, at: &Expected, project: impl Fn(&State, i32) -> Result<widget_core::model::Valid<F::Model>, String>) -> Result<(), String> {
         let Some(model) = panel.model() else { return Ok(()) };
         let next = self.page.lookahead(widget).and_then(|n| self.told(SOURCE[widget], n).and_then(|t| t.exact(n)).and_then(|s| project(s, n).ok()));
         let cx = Ctx::new(&self.kit.tokens, &self.kit.styles, &self.kit.text, 0);

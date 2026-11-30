@@ -1,7 +1,7 @@
 use dataset::State;
 use dataset::catalogue::PART;
 use widget_bars::{Bind, Parts};
-use widget_core::model::Cell;
+use widget_core::model::{Cell, Valid};
 use widget_core::{Direction, Reason, TextValue, Value};
 use widget_table::{TableBuilder, TableModel, Who};
 
@@ -53,7 +53,7 @@ fn chosen(options: &Options, key: &str) -> bool {
     only.is_empty() || only.iter().any(|t| **t == *tag)
 }
 
-fn army_table(options: &Options, state: &State, hour: i32) -> Result<TableModel, String> {
+fn army_table(options: &Options, state: &State, hour: i32) -> Result<Valid<TableModel>, String> {
     let t = &state.table;
     let column = |key: &str| t.column(key);
     let total = column("battalions").ok_or(NO_TOTALS)?;

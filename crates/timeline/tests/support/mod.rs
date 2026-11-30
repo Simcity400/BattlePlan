@@ -82,10 +82,6 @@ impl Codec for Opaque {
         self.scratch = out;
         result
     }
-
-    fn reapply(&mut self, state: &mut Vec<u8>, base: &Vec<u8>, _: Option<&[u8]>, delta: &[u8]) -> Result<(), CodecError> {
-        self.unpack(delta, Some(base), state)
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -101,9 +97,7 @@ impl Table {
 }
 
 #[derive(Default)]
-pub struct Keyed {
-    touched: Vec<u64>,
-}
+pub struct Keyed;
 
 fn put(out: &mut Vec<u8>, mut value: u64) {
     loop {
@@ -152,6 +146,16 @@ impl Reader<'_> {
         Ok(count as usize)
     }
 
+    fn text(&mut self) -> Result<String, CodecError> {
+        let len = self.count()?;
+        if len > self.bytes.len() {
+            return Err(CodecError("interned text is truncated"));
+        }
+        let (text, rest) = self.bytes.split_at(len);
+        self.bytes = rest;
+        String::from_utf8(text.to_vec()).map_err(|_| CodecError("interned text"))
+    }
+
     fn done(&self) -> Result<(), CodecError> {
         if self.bytes.is_empty() { Ok(()) } else { Err(CodecError("keyed payload has trailing bytes")) }
     }
@@ -171,7 +175,7 @@ impl Keyed {
         (0..columns).map(|_| reader.signed()).collect()
     }
 
-    fn walk(delta: &[u8], columns: usize, mut visit: impl FnMut(u64, Change<'_>) -> Result<(), CodecError>) -> Result<(), CodecError> {
+    fn walk(delta: &[u8], mut visit: impl FnMut(u64, Change<'_>) -> Result<(), CodecError>) -> Result<(), CodecError> {
         let mut reader = Reader { bytes: delta };
         let removed = reader.count()?;
         let mut key = 0u64;
@@ -184,16 +188,15 @@ impl Keyed {
         for _ in 0..upserts {
             key = key.wrapping_add(reader.get()?);
             match reader.get()? {
-                ROW => visit(key, Change::Row(Self::read_row(&mut reader, columns)?))?,
+                ROW => {
+                    let columns = reader.count()?;
+                    visit(key, Change::Row(Self::read_row(&mut reader, columns)?))?;
+                }
                 CELLS => {
                     let cells = reader.count()?;
                     let mut pairs = Vec::with_capacity(cells);
                     for _ in 0..cells {
-                        let column = reader.get()? as usize;
-                        if column >= columns {
-                            return Err(CodecError("keyed column"));
-                        }
-                        pairs.push((column, reader.signed()?));
+                        pairs.push((reader.get()? as usize, reader.signed()?));
                     }
                     visit(key, Change::Cells(&pairs))?;
                 }
@@ -202,6 +205,45 @@ impl Keyed {
         }
         reader.done()
     }
+
+    pub fn encode_changes(changes: &BTreeMap<u64, Composed>, out: &mut Vec<u8>) {
+        let removed: Vec<u64> = changes.iter().filter(|(_, change)| matches!(change, Composed::Remove)).map(|(key, _)| *key).collect();
+        put(out, removed.len() as u64);
+        let mut last = 0;
+        for key in removed {
+            put(out, key - last);
+            last = key;
+        }
+        put(out, changes.values().filter(|change| !matches!(change, Composed::Remove)).count() as u64);
+        last = 0;
+        for (&key, change) in changes {
+            match change {
+                Composed::Remove => continue,
+                Composed::Row(cells) => {
+                    put(out, key - last);
+                    put(out, ROW);
+                    put(out, cells.len() as u64);
+                    Self::row(out, cells);
+                }
+                Composed::Cells(cells) => {
+                    put(out, key - last);
+                    put(out, CELLS);
+                    put(out, cells.len() as u64);
+                    for (&column, &value) in cells {
+                        put(out, column as u64);
+                        put_signed(out, value);
+                    }
+                }
+            }
+            last = key;
+        }
+    }
+}
+
+pub enum Composed {
+    Remove,
+    Row(Vec<i64>),
+    Cells(BTreeMap<usize, i64>),
 }
 
 enum Change<'a> {
@@ -274,6 +316,7 @@ impl Codec for Keyed {
                 }
                 _ => {
                     put(&mut body, ROW);
+                    put(&mut body, cells.len() as u64);
                     Self::row(&mut body, cells);
                 }
             }
@@ -284,50 +327,24 @@ impl Codec for Keyed {
 
     fn apply_delta(&mut self, state: &mut Table, delta: &[u8]) -> Result<(), CodecError> {
         let columns = state.columns;
-        Self::walk(delta, columns, |key, change| {
+        Self::walk(delta, |key, change| {
             match change {
                 Change::Remove => {
                     state.rows.remove(&key).ok_or(CodecError("keyed remove of a missing row"))?;
                 }
-                Change::Row(cells) => {
+                Change::Row(cells) if cells.len() == columns => {
                     state.rows.insert(key, cells);
                 }
+                Change::Row(_) => return Err(CodecError("keyed row length")),
                 Change::Cells(pairs) => {
                     let row = state.rows.get_mut(&key).ok_or(CodecError("keyed cells of a missing row"))?;
                     for &(column, value) in pairs {
-                        row[column] = value;
+                        *row.get_mut(column).ok_or(CodecError("keyed column"))? = value;
                     }
                 }
             }
             Ok(())
         })
-    }
-
-    fn reapply(&mut self, state: &mut Table, base: &Table, previous: Option<&[u8]>, delta: &[u8]) -> Result<(), CodecError> {
-        let Some(previous) = previous else {
-            state.clone_from(base);
-            return self.apply_delta(state, delta);
-        };
-        self.touched.clear();
-        let touched = &mut self.touched;
-        Self::walk(previous, base.columns, |key, _| {
-            touched.push(key);
-            Ok(())
-        })?;
-        for key in &self.touched {
-            match base.rows.get(key) {
-                Some(cells) => match state.rows.get_mut(key) {
-                    Some(row) => row.clone_from(cells),
-                    None => {
-                        state.rows.insert(*key, cells.clone());
-                    }
-                },
-                None => {
-                    state.rows.remove(key);
-                }
-            }
-        }
-        self.apply_delta(state, delta)
     }
 }
 
@@ -484,4 +501,133 @@ pub fn known_hour(span: timeline::Span, frontier: timeline::Frontier, hour: i32)
         }
     }
     best
+}
+
+pub fn bake_fine_deltas<C: Codec>(
+    writer: &mut timeline::Writer<C>,
+    encoder: &mut C,
+    states: &[C::State],
+    until: i32,
+    rng: &mut Rng,
+    commit_per_mille: u64,
+) {
+    let first = writer.span().first();
+    while let Some(hour) = writer.next_hour().filter(|&hour| hour <= until) {
+        let at = (hour - first) as usize;
+        let (previous, state) = (&states[at - 1], &states[at]);
+        let delta = (state != previous || rng.chance(300)).then(|| {
+            let mut out = Vec::new();
+            encoder.encode_delta(previous, state, &mut out);
+            out
+        });
+        writer.append_hour_delta(hour, delta.as_deref(), || state.clone()).expect("append hour delta");
+        if rng.chance(commit_per_mille) {
+            writer.commit().expect("commit");
+        }
+    }
+}
+
+pub fn bake_coarse_deltas<C: Codec>(
+    writer: &mut timeline::Writer<C>,
+    encoder: &mut C,
+    states: &[C::State],
+    days: u32,
+    rng: &mut Rng,
+    commit_per_mille: u64,
+) {
+    let span = writer.span();
+    while let Some(day) = writer.next_day().filter(|&day| day < days) {
+        let previous = &states[day.checked_sub(1).map_or(0, |day| (span.day_end(day) - span.first()) as usize)];
+        let state = &states[(span.day_end(day) - span.first()) as usize];
+        let delta = (state != previous).then(|| {
+            let mut out = Vec::new();
+            encoder.encode_delta(previous, state, &mut out);
+            out
+        });
+        writer.append_day_delta(day, delta.as_deref(), || state.clone()).expect("append day delta");
+        if rng.chance(commit_per_mille) {
+            writer.commit().expect("commit");
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Named {
+    pub values: BTreeMap<String, i64>,
+}
+
+impl Named {
+    pub fn of(pairs: &[(&str, i64)]) -> Self {
+        Self { values: pairs.iter().map(|&(key, value)| (key.to_string(), value)).collect() }
+    }
+}
+
+pub struct Interned;
+
+fn put_text(out: &mut Vec<u8>, text: &str) {
+    put(out, text.len() as u64);
+    out.extend_from_slice(text.as_bytes());
+}
+
+impl Interned {
+    fn write<'a>(known: usize, added: impl ExactSizeIterator<Item = &'a String>, changes: &[(usize, i64)], out: &mut Vec<u8>) {
+        put(out, known as u64);
+        put(out, added.len() as u64);
+        for key in added {
+            put_text(out, key);
+        }
+        put(out, changes.len() as u64);
+        for &(rank, value) in changes {
+            put(out, rank as u64);
+            put_signed(out, value);
+        }
+    }
+}
+
+impl Codec for Interned {
+    type State = Named;
+
+    fn encode_full(&mut self, state: &Named, out: &mut Vec<u8>) {
+        let changes: Vec<(usize, i64)> = state.values.values().copied().enumerate().collect();
+        Self::write(0, state.values.keys(), &changes, out);
+    }
+
+    fn decode_full(&mut self, bytes: &[u8]) -> Result<Named, CodecError> {
+        let mut state = Named::default();
+        self.apply_delta(&mut state, bytes)?;
+        Ok(state)
+    }
+
+    fn encode_delta(&mut self, base: &Named, new: &Named, out: &mut Vec<u8>) {
+        let added: Vec<&String> = new.values.keys().filter(|key| !base.values.contains_key(*key)).collect();
+        let changes: Vec<(usize, i64)> =
+            new.values.iter().enumerate().filter(|(_, (key, value))| base.values.get(*key) != Some(value)).map(|(rank, (_, &value))| (rank, value)).collect();
+        Self::write(base.values.len(), added.into_iter(), &changes, out);
+    }
+
+    fn apply_delta(&mut self, state: &mut Named, delta: &[u8]) -> Result<(), CodecError> {
+        let mut reader = Reader { bytes: delta };
+        let known = reader.get()? as usize;
+        if known != state.values.len() {
+            return Err(CodecError("the delta was encoded against another key set"));
+        }
+        let added = (0..reader.count()?).map(|_| reader.text()).collect::<Result<Vec<_>, _>>()?;
+        let changes = (0..reader.count()?).map(|_| Ok((reader.get()? as usize, reader.signed()?))).collect::<Result<Vec<_>, CodecError>>()?;
+        reader.done()?;
+        let mut next = state.clone();
+        for key in added {
+            if next.values.insert(key, i64::MIN).is_some() {
+                return Err(CodecError("an added key is already held"));
+            }
+        }
+        let keys: Vec<String> = next.values.keys().cloned().collect();
+        for (rank, value) in changes {
+            *next.values.get_mut(keys.get(rank).ok_or(CodecError("interned rank"))?).expect("a ranked key") = value;
+        }
+        if next.values.values().any(|&value| value == i64::MIN) {
+            return Err(CodecError("an added key has no value"));
+        }
+        *state = next;
+        Ok(())
+    }
 }

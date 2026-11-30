@@ -7,6 +7,7 @@ use std::fmt;
 
 use dataset::{Instance, ParamError, State};
 use widget_bars::{BarsModel, Bind};
+use widget_core::model::Valid;
 
 pub use dataset;
 pub use linkme;
@@ -30,9 +31,9 @@ pub struct Read {
     pub params: &'static [(&'static str, Param)],
 }
 
-pub type PerHour = fn(&Options, &State, i32) -> Result<BarsModel, String>;
+pub type PerHour = fn(&Options, &State, i32) -> Result<Valid<BarsModel>, String>;
 
-pub type TableAt = fn(&Options, &State, i32) -> Result<widget_table::TableModel, String>;
+pub type TableAt = fn(&Options, &State, i32) -> Result<Valid<widget_table::TableModel>, String>;
 
 #[derive(Clone, Copy)]
 pub enum Program {
