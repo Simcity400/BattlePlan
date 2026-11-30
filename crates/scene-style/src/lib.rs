@@ -14,7 +14,7 @@ pub use gate::{GateReport, InkContrast, MarkContrast, PaletteReport, SurfaceColo
 pub use generated::*;
 pub use glass::{Backdrop, Blend, GlassRecipe, GlassTier, ShadowLayer};
 pub use motion::{CubicBezier, Easing, Follower, Motion, Spring};
-pub use palette::{Palette, RAMP_STEPS, Ramp, RampKind, SERIES_SLOTS, Vision, delta_e};
+pub use palette::{Palette, Ramp, RampKind, SERIES_SLOTS, Vision, delta_e};
 pub use scale::{ByDensity, Density, Scale, ScaleError};
 pub use theme::{FloorTarget, Mode, Theme, ThemeError, ThemeInputs};
 pub use tokens::Tokens;

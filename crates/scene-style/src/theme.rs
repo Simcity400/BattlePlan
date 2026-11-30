@@ -217,8 +217,9 @@ impl Theme {
 
     pub fn custom(inputs: ThemeInputs) -> Result<Theme, ThemeError> {
         let (min, max) = CONTRAST_RANGE;
-        if !(inputs.contrast >= min && inputs.contrast <= max) {
-            return Err(ThemeError::ContrastOutOfRange { contrast: inputs.contrast, min, max });
+        let contrast = f64::from(inputs.contrast);
+        if !(contrast >= min && contrast <= max) {
+            return Err(ThemeError::ContrastOutOfRange { contrast: inputs.contrast, min: min as f32, max: max as f32 });
         }
         let derived = Derivation::new(inputs).run(&RESOLVE_ORDER)?;
         let report = gate::check(&Gate::of(&GATE, &derived.colour, derived.series.colours(), inputs.mode))?;
@@ -286,10 +287,10 @@ impl Derivation {
             reference,
             sources,
             resolved: [None; ColourRole::COUNT],
-            sequential: Ramp::new(SEQUENTIAL[mode]),
+            sequential: Ramp::new(&SEQUENTIAL[mode]),
         };
         let steps = SEQUENTIAL[mode].map(|step| this.keep(step, SEQUENTIAL_KEEP));
-        this.sequential = Ramp::new(steps);
+        this.sequential = Ramp::new(&steps);
         this
     }
 
@@ -317,7 +318,7 @@ impl Derivation {
             colour: ColourRoles::from_array(colours),
             series: Palette::new(SERIES[mode].map(Colour::opaque)),
             sequential: self.sequential,
-            diverging: Ramp::new(DIVERGING[mode]),
+            diverging: Ramp::new(&DIVERGING[mode]),
             report: GateReport::default(),
         })
     }
@@ -335,7 +336,7 @@ impl Derivation {
             }
             Source::Ramp { ramp, step } => match ramp {
                 RampKind::Sequential => self.sequential.steps()[step],
-                RampKind::Diverging => Ramp::new(DIVERGING[self.inputs.mode.index()]).steps()[step],
+                RampKind::Diverging => Colour::opaque(DIVERGING[self.inputs.mode.index()][step]),
             },
             Source::Literal { srgb, alpha, rule } => {
                 let kept = self.keep(srgb, rule.keep);

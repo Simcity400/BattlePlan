@@ -264,7 +264,7 @@ pub(crate) const LIGHT_INPUTS: ThemeInputs = ThemeInputs {
 };
 
 pub(crate) const NEUTRAL_CHROMA_MIN: f64 = 0.012;
-pub(crate) const CONTRAST_RANGE: (f32, f32) = (50.0, 100.0);
+pub(crate) const CONTRAST_RANGE: (f64, f64) = (50.0, 100.0);
 
 pub(crate) const COLOUR_SOURCES: [[Source; 42]; 2] = [
     [
