@@ -16,12 +16,25 @@ use crate::model::{Form, Interpolation, Role, Span, TimeChartModel, col};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ChartTarget {
+    Plot,
     Hour(i32),
     Legend(RowKey),
     Label(RowKey),
     Marker(RowKey),
     Gap(RowKey),
     LegendMore,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Pin {
+    pub hour: i32,
+    pub gap: Option<RowKey>,
+}
+
+impl Pin {
+    pub fn target(&self) -> ChartTarget {
+        self.gap.clone().map_or(ChartTarget::Hour(self.hour), ChartTarget::Gap)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -41,7 +54,7 @@ pub struct Drag {
 pub struct ChartState {
     pub hover: Option<i32>,
     pub pointer_y: Option<f32>,
-    pub pinned: Option<i32>,
+    pub pinned: Option<Pin>,
     pub cursor: Option<i32>,
     pub line: Option<RowKey>,
     pub focus: Option<RowKey>,
@@ -49,12 +62,26 @@ pub struct ChartState {
     pub drag: Option<Drag>,
     pub focused: bool,
     pub over: Option<ChartTarget>,
-    pub legend_from: usize,
+    pub legend_from: Option<RowKey>,
 }
 
 impl ChartState {
+    pub fn pointed(&self) -> Option<ChartTarget> {
+        if let Some(p) = &self.pinned {
+            return Some(p.target());
+        }
+        match &self.over {
+            Some(t) if !matches!(t, ChartTarget::Plot | ChartTarget::Hour(_)) => Some(t.clone()),
+            _ => self.hover.or(self.cursor).map(ChartTarget::Hour),
+        }
+    }
+
     pub fn shown_hour(&self) -> Option<i32> {
-        self.pinned.or(self.hover).or(self.cursor)
+        match (&self.pinned, &self.over) {
+            (Some(p), _) => Some(p.hour),
+            (None, None | Some(ChartTarget::Plot | ChartTarget::Hour(_) | ChartTarget::Gap(_))) => self.hover.or(self.cursor),
+            (None, Some(_)) => None,
+        }
     }
 }
 
@@ -192,7 +219,7 @@ pub struct ChartLayout {
     pub time_ticks: Vec<(TimeTick, Option<ShapedText>)>,
     pub axis_band: Rect,
     pub legend: Option<(Rect, Vec<LegendEntry>, Vec<(ChartTarget, Rect)>)>,
-    pub legend_next: usize,
+    pub legend_next: Option<RowKey>,
     pub lines: Vec<LinePlace>,
     pub stack_key: u64,
     pub labels: Vec<EndLabel>,
@@ -447,19 +474,19 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
     }
     let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
-    let legend_for = |keys: &[RowKey]| -> (Vec<ChartTarget>, Vec<LegendEntry>, f32, usize) {
+    let legend_for = |keys: &[RowKey]| -> (Vec<ChartTarget>, Vec<LegendEntry>, f32, Option<RowKey>) {
         let all: Vec<&RowKey> = keys.iter().filter(|k| model.role(k) != Role::Tail).collect();
         let n = all.len();
         if n == 0 {
-            return (Vec::new(), Vec::new(), 0.0, 0);
+            return (Vec::new(), Vec::new(), 0.0, None);
         }
-        let from = state.legend_from % n;
+        let from = state.legend_from.as_ref().and_then(|k| all.iter().position(|x| *x == k)).unwrap_or(0);
         let order: Vec<&RowKey> = all[from..].iter().chain(&all[..from]).copied().collect();
         let mut entries: Vec<LegendEntry> = order.iter().map(|k| LegendEntry { label: name_of(model.name(k)).drawn, colour: line_look(model, k, state, cx).0, hatched: false }).collect();
         let mut targets: Vec<ChartTarget> = order.iter().map(|k| ChartTarget::Legend((*k).clone())).collect();
         let rows = |e: &[LegendEntry]| legend_rows(e, body.width(), spec.unit.as_deref(), cx).len();
         let most = ((f32::midpoint(body.height(), 0.0) / st.legend_height).floor() as usize).max(1);
-        let mut next = from;
+        let mut next = None;
         if rows(&entries) > most {
             let more = |hidden: usize| LegendEntry { label: format!("+{hidden} more"), colour: cx.ink(ColourRole::TextTertiary), hatched: true };
             let fits = |shown: usize| {
@@ -476,12 +503,12 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             entries.push(more(n - lo));
             targets.truncate(lo);
             targets.push(ChartTarget::LegendMore);
-            next = (from + lo) % n;
+            next = Some(all[(from + lo) % n].clone());
         }
         let h = rows(&entries).min(most) as f32 * st.legend_height;
         (targets, entries, h, next)
     };
-    let (mut legend_keys, mut entries, mut legend_h, mut legend_next) = if spec.legend { legend_for(&keys) } else { (Vec::new(), Vec::new(), 0.0, 0) };
+    let (mut legend_keys, mut entries, mut legend_h, mut legend_next) = if spec.legend { legend_for(&keys) } else { (Vec::new(), Vec::new(), 0.0, None) };
     if labels.len() > fit(body.y0 + legend_h + st.plot_pad_top) && !spec.legend {
         (legend_keys, entries, legend_h, legend_next) = legend_for(&keys);
     }
