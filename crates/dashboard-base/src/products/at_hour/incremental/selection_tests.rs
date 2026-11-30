@@ -84,7 +84,7 @@ fn compare_changed_selection_with_whole_read(with_validity: bool) {
             assert_eq!(rows, whole_rows, "hour {hour}");
         }
         *previous_from = updated.0;
-        ProductRead { value: Arc::new(Ok(Value::Null)), rows, fresh: true, pending: false, live: None,
+        ProductRead { typed: None, value: Arc::new(Ok(Value::Null)), rows, fresh: true, pending: false, live: None,
             lanes: paths[0].0.iter().filter_map(declared).collect(), from: updated.0 }
     });
     let panel = Panel { read: Arc::new(|_, _| Ok(Value::Null)), cold: Arc::new(|_, _| Ok(Value::Null)), advance };

@@ -43,7 +43,17 @@ pub fn is_over_budget(error: &io::Error) -> bool {
         .is_some_and(|inner| inner.is::<OverBudget>())
 }
 
+thread_local! { static TYPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+pub fn typed_scope<T>(read: impl FnOnce() -> T) -> T {
+    let before = TYPED.replace(true);
+    let made = read();
+    TYPED.set(before);
+    made
+}
+
 pub fn check_reply_budget<T: Serialize>(reply: &T) -> io::Result<()> {
+    if TYPED.get() { return Ok(()); }
     if crate::transport::json_len(reply, MAX_PRODUCT_REPLY_BYTES).is_none() {
         return Err(over_budget(format!(
             "This product reply exceeds the transport reply budget of {MAX_PRODUCT_REPLY_BYTES} bytes"
@@ -94,7 +104,7 @@ pub trait Product: 'static {
     const PREPARE: Option<super::read_ahead::Prepare<Self::Params>> = None;
     const FIELDS: Fields;
     type Params: DeserializeOwned + 'static;
-    type Reply: Serialize + ReplyWarnings + 'static;
+    type Reply: Serialize + ReplyWarnings + Send + Sync + 'static;
 
     fn validate(_params: &Self::Params) -> Result<(), &'static str> {
         Ok(())
