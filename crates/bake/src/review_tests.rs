@@ -336,3 +336,26 @@ fn item_r3_5_corruption_found_after_a_resume_removes_the_file_and_the_next_run_r
         assert!(!path.exists(), "the writer removed its own corrupt file");
     }
 }
+
+#[test]
+fn item_r3_6_the_picture_check_sees_a_wrong_time_chip_or_progress_label() {
+    use widget_core::{Body, TimeChip};
+    let tokens = scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
+    let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
+    let text = widget_core::testing::MonoMeasure { em: 0.55 };
+    let cx = widget_core::Ctx::new(&tokens, &styles, &text, 0);
+    let view = views::find("factories", "race").unwrap();
+    let rect = scene_marks::Rect::new(0.0, 0.0, 520.0, 340.0);
+    let broken: [fn(&mut widget_core::FrameContent); 2] = [|f| f.time = Some(TimeChip::Held { hour: 5 }), |f| f.summary = Some("Baked 50% hourly, 0% daily".into())];
+    for (case, break_it) in broken.into_iter().enumerate() {
+        let mut shown = crate::pictures::reference(view, rect);
+        break_it(&mut shown.frame);
+        let mut direct = crate::pictures::reference(view, rect);
+        for panel in [&mut shown, &mut direct] {
+            panel.set_body(Body::NotRecorded { reason: Some("not recorded".into()), span: None });
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel.pose(&cx, &widget_core::Clock::still(0.0));
+        }
+        assert!(crate::pictures::difference(&shown, &direct).is_some(), "case {case}: a wrong frame on the page went unseen");
+    }
+}
