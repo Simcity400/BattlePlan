@@ -1,0 +1,174 @@
+use scene_marks::record::{Record, flag, kind};
+use scene_marks::{Patch, Presented, Run};
+
+pub(crate) const BLANK: u32 = 0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Buffer {
+    Records,
+    Order,
+    Slots,
+    Clips,
+    GlyphTable,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PatchError {
+    RunOutsideLength { buffer: Buffer, first: u32, count: u32, len: usize },
+    PayloadLength { buffer: Buffer, runs: u64, payload: usize },
+    BlankRecordWritten,
+    OrderEntryOutsidePool { position: u32, entry: u32, pool: usize },
+    SlotOutsideSlots { record: u32, slot: u16, slots: usize },
+    UnknownGlyph { record: u32, glyph: u32 },
+    UnknownArt { record: u32, art: u32 },
+    UnknownRamp { record: u32, ramp: u8 },
+    BeyondDevice { buffer: Buffer, required: u64, limit: u64 },
+}
+
+pub(crate) struct Known<'a> {
+    pub glyphs: &'a scene_text::GlyphIds<'a>,
+    pub glyph_limit: u64,
+    pub art: &'a dyn Fn(u32) -> bool,
+    pub ramps: &'a [bool; 256],
+}
+
+fn check_runs(buffer: Buffer, runs: &[Run], payload: usize, len: usize) -> Result<(), PatchError> {
+    let mut total = 0u64;
+    for r in runs {
+        if u64::from(r.first) + u64::from(r.count) > len as u64 {
+            return Err(PatchError::RunOutsideLength { buffer, first: r.first, count: r.count, len });
+        }
+        total += u64::from(r.count);
+    }
+    if total != payload as u64 {
+        return Err(PatchError::PayloadLength { buffer, runs: total, payload });
+    }
+    Ok(())
+}
+
+pub(crate) fn written<'p, T>(runs: &'p [Run], payload: &'p [T]) -> impl Iterator<Item = (u32, &'p T)> {
+    runs.iter()
+        .scan(0usize, |k, r| {
+            let part = &payload[*k..*k + r.count as usize];
+            *k += r.count as usize;
+            Some((r.first, part))
+        })
+        .flat_map(|(first, part)| (first..).zip(part))
+}
+
+fn covered(runs: &[Run], p: u32) -> bool {
+    runs.iter().any(|r| p >= r.first && p - r.first < r.count)
+}
+
+fn check_record(i: u32, r: &Record, slots: usize, known: &Known<'_>) -> Result<(), PatchError> {
+    if *r == Record::default() {
+        return Ok(());
+    }
+    if i == 0 {
+        return Err(PatchError::BlankRecordWritten);
+    }
+    if usize::from(r.slot) >= slots {
+        return Err(PatchError::SlotOutsideSlots { record: i, slot: r.slot, slots });
+    }
+    match r.kind {
+        kind::GLYPH if !known.glyphs.contains(scene_marks::GlyphId(r.color2)) => Err(PatchError::UnknownGlyph { record: i, glyph: r.color2 }),
+        kind::GLYPH if u64::from(r.color2) >= known.glyph_limit => {
+            Err(PatchError::BeyondDevice { buffer: Buffer::GlyphTable, required: (u64::from(r.color2) + 1) * 32, limit: known.glyph_limit * 32 })
+        }
+        kind::ART if !(known.art)(r.color2) => Err(PatchError::UnknownArt { record: i, art: r.color2 }),
+        kind::RECT if r.flags & flag::RAMP != 0 && !known.ramps[(r.color & 0xff) as usize] => {
+            Err(PatchError::UnknownRamp { record: i, ramp: (r.color & 0xff) as u8 })
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn validate(m: &Presented, p: &Patch, known: &Known<'_>) -> Result<(), PatchError> {
+    let pool = p.pool_len.map_or(m.pool.len(), |n| n as usize);
+    let order = p.order_len.map_or(m.order.len(), |n| n as usize);
+    let slots = p.slot_len.map_or(m.slots.len(), |n| n as usize);
+    check_runs(Buffer::Records, &p.record_runs, p.records.len(), pool)?;
+    check_runs(Buffer::Order, &p.order_runs, p.order.len(), order)?;
+    check_runs(Buffer::Slots, &p.slot_runs, p.slots.len(), slots)?;
+    for (i, r) in written(&p.record_runs, &p.records) {
+        check_record(i, r, slots, known)?;
+    }
+    if slots < m.slots.len() {
+        for (i, r) in (0u32..).zip(&m.pool[..m.pool.len().min(pool)]) {
+            if !covered(&p.record_runs, i) {
+                check_record(i, r, slots, known)?;
+            }
+        }
+    }
+    for (position, &entry) in written(&p.order_runs, &p.order) {
+        if entry != BLANK && entry as usize >= pool {
+            return Err(PatchError::OrderEntryOutsidePool { position, entry, pool });
+        }
+    }
+    if pool < m.pool.len() {
+        for (position, &entry) in (0u32..).zip(&m.order[..m.order.len().min(order)]) {
+            if entry != BLANK && entry as usize >= pool && !covered(&p.order_runs, position) {
+                return Err(PatchError::OrderEntryOutsidePool { position, entry, pool });
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct Lengths {
+    pub pool: (usize, usize),
+    pub order: (usize, usize),
+    pub slots: (usize, usize),
+}
+
+pub(crate) fn commit(m: &mut Presented, drawn: &mut Vec<u32>, touched: &mut Vec<u32>, p: &Patch) -> Lengths {
+    let old = (m.pool.len(), m.order.len(), m.slots.len());
+    let pool = p.pool_len.map_or(old.0, |n| n as usize);
+    drawn.resize(drawn.len().max(old.0.max(pool)), 0);
+    let mut count = |o: u32, up: bool| {
+        if o != BLANK {
+            let n = &mut drawn[o as usize];
+            *n = if up { *n + 1 } else { *n - 1 };
+            touched.push(o);
+        }
+    };
+    if let Some(n) = p.order_len {
+        for &o in m.order.get(n as usize..).unwrap_or_default() {
+            count(o, false);
+        }
+        m.order.resize(n as usize, BLANK);
+    }
+    for (position, &new) in written(&p.order_runs, &p.order) {
+        let o = std::mem::replace(&mut m.order[position as usize], new);
+        if o != new {
+            count(o, false);
+            count(new, true);
+        }
+    }
+    if let Some(n) = p.pool_len {
+        m.pool.resize(n as usize, Record::default());
+    }
+    for (i, r) in written(&p.record_runs, &p.records) {
+        m.pool[i as usize] = *r;
+        touched.push(i);
+    }
+    if let Some(n) = p.slot_len {
+        m.slots.resize(n as usize, scene_marks::record::SlotRecord::IDENTITY);
+    }
+    for (i, s) in written(&p.slot_runs, &p.slots) {
+        m.slots[i as usize] = *s;
+    }
+    if let Some(c) = &p.clips {
+        m.clips.clone_from(c);
+    }
+    if let Some(w) = p.widget {
+        m.fraction = w.fraction;
+        m.opacity = w.opacity;
+    }
+    drawn.truncate(pool);
+    Lengths { pool: (old.0, pool), order: (old.1, m.order.len()), slots: (old.2, m.slots.len()) }
+}
+
+pub(crate) fn grown((old, new): (usize, usize)) -> Option<(u32, u32)> {
+    (new > old).then(|| (old as u32, (new - old) as u32))
+}

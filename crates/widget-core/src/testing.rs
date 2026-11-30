@@ -230,6 +230,10 @@ where
             self.full.pose(&fcx, &Clock::still(fraction));
             self.kept_shown.apply(&self.kept.patch());
             self.full_shown.apply(&self.full.patch());
+            let faults = (self.kept.scene().faults(), self.full.scene().faults());
+            if faults != (0, 0) {
+                return Err(fail(format!("the kept scene counted {} faults and the rebuilt one {}", faults.0, faults.1)));
+            }
             if draw_words(self.kept.scene().draw_list(), false) != draw_words(self.full.scene().draw_list(), false) {
                 return Err(fail("the kept scene differs from a full rebuild".into()));
             }

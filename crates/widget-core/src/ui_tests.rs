@@ -723,6 +723,7 @@ fn a_held_chip_names_the_hour_it_is_held_from_in_full_and_compact_forms() {
     assert_ne!(a.label(), b.label(), "two held readings on one day must not look or sound the same");
     assert!(a.label().ends_with("03:00") && b.label().ends_with("17:00"), "{} / {}", a.label(), b.label());
     assert_ne!(a.short(), b.short(), "the compact chip says which hour it holds");
+    assert_eq!((a.short(), a.shortest()), ("Held 5 Oct 03:00".to_owned(), "Held 03:00".to_owned()), "the compact chip keeps the day when it fits, the narrowest the hour alone");
 }
 
 #[test]

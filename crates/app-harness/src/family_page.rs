@@ -278,7 +278,11 @@ impl Live {
         }
     }
 
-    pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> Patch {
+    pub fn family(&self) -> crate::page::Family {
+        if matches!(self.kind, Kind::Chart(_)) { crate::page::Family::Chart } else { crate::page::Family::Bars }
+    }
+
+    pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> (Patch, bool) {
         let k = hour.floor() as i32;
         let slow = clock.interval.is_finite() && clock.interval * 60.0 >= 1.0;
         match &mut self.panel {
@@ -294,11 +298,11 @@ impl Live {
                     panel.set_body(body(self.kind, k));
                     panel.set_frame(frame(self.kind, k, playing));
                 }
-                panel.rebuild(cx, fades);
+                let rebuilt = panel.rebuild(cx, fades);
                 let held = matches!(panel.body(), Body::Held { .. });
                 let clock = Clock { fraction: if held { 0.0 } else { clock.fraction }, ..*clock };
                 panel.pose(cx, &clock);
-                panel.patch()
+                (panel.patch(), rebuilt)
             }
             Panels::Chart(panel, feed) => {
                 if k != self.reading {
@@ -309,7 +313,7 @@ impl Live {
                     panel.set_body(Body::Picture);
                     panel.set_frame(frame(self.kind, k, playing));
                 }
-                panel.rebuild(cx, fades);
+                let mut rebuilt = panel.rebuild(cx, fades);
                 if feed.chart == Chart::Zoom && !self.zoomed
                     && let Some(b) = panel.body_rect()
                 {
@@ -318,10 +322,10 @@ impl Live {
                     for _ in 0..6 {
                         panel.wheel(cx, at, Point::new(0.0, -1.0));
                     }
-                    panel.rebuild(cx, fades);
+                    rebuilt |= panel.rebuild(cx, fades);
                 }
                 panel.pose(cx, clock);
-                panel.patch()
+                (panel.patch(), rebuilt)
             }
         }
     }
@@ -333,7 +337,14 @@ pub enum Widget {
 }
 
 impl Widget {
-    pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> Patch {
+    pub fn family(&self) -> crate::page::Family {
+        match self {
+            Widget::Bars(l) => l.family(),
+            Widget::Table(_) => crate::page::Family::Table,
+        }
+    }
+
+    pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> (Patch, bool) {
         match self {
             Widget::Bars(l) => l.step(cx, hour, clock, fades, playing),
             Widget::Table(t) => t.step(cx, hour, clock, fades, playing),
@@ -419,11 +430,10 @@ impl FamilyPage {
         let mut stats = StepStats::default();
         for (i, (placement, live)) in self.widgets.iter_mut().enumerate() {
             let t = std::time::Instant::now();
-            let p = live.step(&cx, self.hour, &clock, fades, self.playing);
-            stats.seconds[0] += t.elapsed().as_secs_f64();
-            let b = p.bytes();
-            stats.patch_bytes += b;
-            stats.max_patch_bytes = stats.max_patch_bytes.max(b);
+            let (p, rebuilt) = live.step(&cx, self.hour, &clock, fades, self.playing);
+            stats.panel_seconds += t.elapsed().as_secs_f64();
+            stats.rebuilt += usize::from(rebuilt);
+            stats.add_patch(live.family(), p.bytes());
             stats.marks += live.scene().mark_count();
             stats.records += live.scene().record_count();
             out(i, placement, p);
@@ -455,5 +465,5 @@ pub fn single(kind: Kind, hour: i32, size: (f32, f32), mode: Mode, scale: f32, t
     let styles = FamilyStyles::at(Scale::new(scale).expect("scale"));
     let cx = Ctx::new(&tokens, &styles, text, crate::ctx_revision(mode, scale)).with_art(&Flags);
     let mut live = Live::new(kind, size);
-    live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false)
+    live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false).0
 }

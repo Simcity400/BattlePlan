@@ -10,7 +10,8 @@ use timeline::Cache;
 use views::{OptionValue, Options, View};
 use widget_bars::Bars;
 use widget_core::testing::MonoMeasure;
-use widget_core::{Body, Ctx, Panel};
+use widget_core::body::Subject;
+use widget_core::{Body, Ctx, FrameContent, Panel, TimeChip};
 
 use crate::verify::sample_hours;
 use crate::{Opened, evaluator};
@@ -30,6 +31,32 @@ fn leader(state: &State) -> Option<Arc<str>> {
 fn options(view: &'static View, country: Option<Arc<str>>) -> io::Result<Options> {
     let given = view.options.iter().filter(|o| o.name == "country").map(|_| ("country".to_owned(), OptionValue::Country(country.clone())));
     view.options(given).map_err(|e| io::Error::other(e.to_string()))
+}
+
+fn expected_frame(view: &View) -> FrameContent {
+    FrameContent { title: view.title.to_owned(), icon: None, subtitle: Some(view.label.to_owned()), summary: None, country: None, views: None, time: Some(TimeChip::Live { playing: false }), editing: false }
+}
+
+fn expected_subject(view: &View) -> Subject {
+    Subject { subject: view.title.to_lowercase(), things: "rows".into(), loading_label: None, pinned: false }
+}
+
+pub(crate) fn reference(view: &View, rect: Rect) -> Panel<Bars> {
+    Panel::<Bars>::new(expected_frame(view), expected_subject(view), (rect.width(), rect.height()))
+}
+
+pub(crate) fn difference(shown: &Panel<Bars>, direct: &Panel<Bars>) -> Option<String> {
+    if shown.frame() != direct.frame() {
+        return Some(format!("frame {:?} against {:?}", shown.frame(), direct.frame()));
+    }
+    if shown.subject() != direct.subject() {
+        return Some(format!("subject {:?} against {:?}", shown.subject(), direct.subject()));
+    }
+    if shown.body() != direct.body() {
+        return Some(format!("body {:?} against {:?}", shown.body(), direct.body()));
+    }
+    let same = shown.model() == direct.model() && shown.scene().semantics() == direct.scene().semantics() && shown.scene().draw_list() == direct.scene().draw_list();
+    (!same).then(|| "marks differ".to_owned())
 }
 
 pub fn verify_pictures(opened: &Opened, cache: &Cache, samples: u32, seed: u64) -> io::Result<Pictures> {
@@ -68,7 +95,7 @@ fn pictures_in(opened: &Opened, cache: &Cache, samples: u32, seed: u64) -> io::R
             let source = view.sources(&options).map_err(|e| io::Error::other(e.to_string()))?.remove(0);
             let state = &fresh[&source];
             let shown = page.panel(w);
-            let mut direct = Panel::<Bars>::new(shown.frame().clone(), shown.subject().clone(), (rect.width(), rect.height()));
+            let mut direct = reference(view, rect);
             let body = match (&state.missing, dashboard_engine::model(&BuiltProgram::of(view, &options), &options, state, hour)) {
                 (Some(missing), _) => Body::NotRecorded { reason: Some(missing.to_string()), span: None },
                 (None, Ok(model)) => {
@@ -81,12 +108,11 @@ fn pictures_in(opened: &Opened, cache: &Cache, samples: u32, seed: u64) -> io::R
             direct.rebuild(&cx, Fades::NONE);
             direct.pose(&cx, &widget_core::Clock::still(0.0));
             out.compared += 1;
-            let same = shown.body() == direct.body() && shown.model() == direct.model() && shown.scene().semantics() == direct.scene().semantics() && shown.scene().draw_list() == direct.scene().draw_list();
-            if same {
-                out.equal += 1;
-            } else if out.first_difference.is_none() {
-                let why = if shown.body() != direct.body() { format!("body {:?} against {:?}", shown.body(), direct.body()) } else { "marks differ".to_owned() };
-                out.first_difference = Some((hour, view.id(), why));
+            match difference(shown, &direct) {
+                None => out.equal += 1,
+                Some(why) => {
+                    out.first_difference.get_or_insert((hour, view.id(), why));
+                }
             }
         }
     }

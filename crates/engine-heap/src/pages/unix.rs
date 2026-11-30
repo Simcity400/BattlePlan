@@ -35,7 +35,7 @@ pub(super) unsafe fn grow(_base: *mut u8, _held: usize, _wanted: usize) -> bool 
 
 /// # Safety
 /// `base` is a block [`map`] returned, mapped for exactly `bytes`, that nothing uses again.
-pub(super) unsafe fn unmap(base: *mut u8, bytes: usize) {
+pub(super) unsafe fn unmap(base: *mut u8, bytes: usize) -> bool {
     // SAFETY: the block's whole mapping.
-    unsafe { libc::munmap(base.cast::<c_void>(), bytes) };
+    unsafe { libc::munmap(base.cast::<c_void>(), bytes) == 0 }
 }

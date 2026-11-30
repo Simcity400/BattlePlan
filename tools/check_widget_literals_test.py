@@ -54,6 +54,14 @@ class Findings(unittest.TestCase):
             (15, "number 1e3"),
         ])
 
+    def test_a_colour_role_path_outside_tests_is_reported_and_a_binding_read_is_not(self):
+        source = "fn draw(st: &Style) {\n    let a = st.rank_ink;\n    let b = ColourRole::TextPrimary;\n}\n#[cfg(test)]\nmod tests {\n    const C: ColourRole = ColourRole::Missing;\n}\n"
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "crates" / "widget-demo" / "src" / "lib.rs"
+            path.parent.mkdir(parents=True)
+            path.write_text(source, encoding="utf-8")
+            self.assertEqual(wl.colour_roles(Path(temp)), [("crates/widget-demo/src/lib.rs", 3, "ColourRole::TextPrimary")])
+
     def test_only_widget_crate_sources_outside_tests_are_checked(self):
         self.assertTrue(wl.checked(Path("crates/widget-table/src/layout.rs")))
         self.assertFalse(wl.checked(Path("crates/widget-table/src/tests.rs")))

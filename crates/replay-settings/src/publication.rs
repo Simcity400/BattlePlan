@@ -240,6 +240,37 @@ pub fn rename_replacing(source: &Path, target: &Path) -> io::Result<Option<io::E
 }
 
 #[cfg(target_os = "linux")]
+pub fn replace_in_folder(path: &Path, stage: &std::ffi::OsStr, write: impl FnOnce(&std::fs::File) -> io::Result<()>) -> io::Result<Option<io::Error>> {
+    use std::{ffi::CString, fs::File, os::{fd::{AsRawFd, FromRawFd}, unix::ffi::OsStrExt}};
+    let text = |name: &std::ffi::OsStr| CString::new(name.as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"));
+    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} names no file", path.display())))?;
+    let (name, stage) = (text(name)?, text(stage)?);
+    let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let directory = File::open(folder)?;
+    let at = directory.as_raw_fd();
+    // SAFETY: `at` is a folder held open for this call and `stage` is NUL-terminated.
+    let opened = unsafe { libc::openat(at, stage.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC, 0o666) };
+    if opened < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a descriptor this call just opened, which nothing else owns.
+    let file = unsafe { File::from_raw_fd(opened) };
+    let written = write(&file).and_then(|()| file.sync_all());
+    drop(file);
+    // SAFETY: as the open above: the same folder and NUL-terminated names.
+    let renamed = written.and_then(|()| match unsafe { libc::renameat(at, stage.as_ptr(), at, name.as_ptr()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    });
+    if let Err(error) = renamed {
+        // SAFETY: as the open above; only the stage this call made is removed.
+        unsafe { libc::unlinkat(at, stage.as_ptr(), 0) };
+        return Err(error);
+    }
+    Ok(directory.sync_all().err())
+}
+
+#[cfg(target_os = "linux")]
 fn rename_in_folders(source: &Path, target: &Path, flags: libc::c_uint) -> io::Result<Option<io::Error>> {
     use std::{ffi::CString, fs::File, os::{fd::AsRawFd, unix::ffi::OsStrExt}};
     let split = |path: &Path| -> io::Result<(std::path::PathBuf, CString)> {

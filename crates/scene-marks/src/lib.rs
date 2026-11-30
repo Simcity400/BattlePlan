@@ -10,6 +10,30 @@ mod text;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) mod work {
+    use std::cell::Cell;
+    use std::thread::LocalKey;
+
+    thread_local! {
+        pub static CLIP_COMPARES: Cell<usize> = const { Cell::new(0) };
+        pub static ORDER_PUTS: Cell<usize> = const { Cell::new(0) };
+        pub static SLOT_SCANS: Cell<usize> = const { Cell::new(0) };
+        pub static PLACES: Cell<usize> = const { Cell::new(0) };
+        pub static COMPACTIONS: Cell<usize> = const { Cell::new(0) };
+        pub static OWNER_VISITS: Cell<usize> = const { Cell::new(0) };
+        pub static ANCESTORS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn add(counter: &'static LocalKey<Cell<usize>>, n: usize) {
+        counter.with(|c| c.set(c.get() + n));
+    }
+
+    pub fn take(counter: &'static LocalKey<Cell<usize>>) -> usize {
+        counter.with(|c| c.replace(0))
+    }
+}
+
 pub use builder::{
     ArtId, Area, AreaPaint, Build, ClipId, Corners, Glass, GlassSource, Hatch, Paint, RectStyle, SceneBuilder, Shadow,
     SlotId, Stamp, Stroke, RampId,

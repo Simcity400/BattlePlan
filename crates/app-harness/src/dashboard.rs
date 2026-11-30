@@ -2,7 +2,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use dashboard_engine::{Clock, FrameStats, Page, Placement, Read, Store, Which};
+use dashboard_engine::{Clock, FrameStats, Page, Placement, Read, Store};
 use dataset::Manifest;
 use scene_marks::{Patch, Rect};
 use scene_render::{Layer, Placement as Slot};
@@ -39,7 +39,7 @@ fn options(view: &'static View, given: Vec<(&str, OptionValue)>) -> io::Result<v
 
 fn leader(store: &mut Store, at: i32) -> Option<String> {
     let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
-    let request = dashboard_engine::Request { source: 0, which: Which::Now, hour: at, generation: 0 };
+    let request = dashboard_engine::Request { source: 0, hour: at, generation: 0 };
     let dashboard_engine::Found::Reading { state, .. } = store.read(&factories, &request).found else { return None };
     let column = state.table.column("all.available")?;
     state.table.rows().iter().enumerate().filter_map(|(i, row)| Some((state.table.cell(i, column).value()?.measured()?, row.key.clone()))).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, key): (_, RowKey)| key.as_str().to_owned())
@@ -52,7 +52,7 @@ impl Demo {
         let manifest: Manifest = dataset::read_manifests(&cache, &identity)?.into_iter().next().ok_or_else(|| io::Error::other("nothing is baked for this recording yet: run battleplan-bake on it"))?;
         let span = manifest.span;
         let mut store = Store::new(cache, manifest.recording, span);
-        let country = country.or_else(|| leader(&mut store, span.first() + (span.last() - span.first()) / 3));
+        let country = country.or_else(|| leader(&mut store, i32::try_from(i64::from(span.first()) + (dataset::hours(span) - 1) / 3).unwrap_or(span.first())));
         let tag = country.clone().map(Arc::from);
         let grid = [
             (view("army-size", "race")?, vec![]),
@@ -113,8 +113,8 @@ impl Demo {
         self.page.progress(&mut self.store);
     }
 
-    pub fn offscreen(&self, gpu: &Gpu) -> (Offscreen, Vec<scene_render::WidgetId>) {
-        let mut off = Offscreen::new(gpu, self.size, scene_render::RendererOptions::default());
+    pub fn offscreen(&self, gpu: &Gpu, text: std::sync::Arc<TextSystem>) -> (Offscreen, Vec<scene_render::WidgetId>) {
+        let mut off = Offscreen::new(gpu, self.size, scene_render::RendererOptions::default(), text);
         let look = self.look();
         off.renderer.set_backdrop(look.backdrop);
         off.renderer.set_tier(look.tier);
@@ -122,7 +122,7 @@ impl Demo {
         for (id, ramp) in [(crate::page::SEQUENTIAL, self.tokens.ramp(scene_style::RampKind::Sequential)), (crate::page::DIVERGING, self.tokens.ramp(scene_style::RampKind::Diverging))] {
             off.renderer.set_ramp(id, ramp);
         }
-        let ids = self.slots.iter().map(|slot| off.renderer.add_widget(*slot)).collect();
+        let ids = self.slots.iter().map(|slot| off.renderer.add_widget(*slot).expect("a widget handle")).collect();
         (off, ids)
     }
 
@@ -132,7 +132,7 @@ impl Demo {
         let mut patches = Vec::with_capacity(ids.len());
         self.step(&clock, 0.0, text, |i, p| patches.push((i, p)));
         for (i, patch) in patches {
-            off.renderer.apply(ids[i], &patch, text);
+            off.renderer.apply(ids[i], &patch).expect("a widget patch applies");
         }
         off.shot(gpu)
     }
@@ -149,12 +149,12 @@ impl Demo {
         let (first, last) = (self.span.first(), self.span.last());
         for descriptor in dataset::all() {
             let instance = descriptor.instance(descriptor.defaults());
-            let timed = |store: &mut Store, hours: &[i32], which: Which| {
+            let timed = |store: &mut Store, hours: &[i32]| {
                 let start = platform::meter::precise_thread_ns();
                 let mut changed = 0u32;
                 let mut held: Option<Arc<dataset::State>> = None;
                 for (i, &hour) in hours.iter().enumerate() {
-                    let request = dashboard_engine::Request { source: 0, which, hour, generation: i as u64 };
+                    let request = dashboard_engine::Request { source: 0, hour, generation: i as u64 };
                     if let dashboard_engine::Found::Reading { state, .. } = store.read(&instance, &request).found {
                         changed += u32::from(held.as_ref().is_none_or(|h| !Arc::ptr_eq(h, &state)));
                         held = Some(state);
@@ -162,13 +162,13 @@ impl Demo {
                 }
                 (platform::meter::precise_thread_ns().saturating_sub(start) as f64 / 1e3 / hours.len().max(1) as f64, changed)
             };
-            let start = first + next(i64::from(last - first) / 2);
+            let start = first + next((dataset::hours(self.span) - 1) / 2);
             let hourly: Vec<i32> = (0..steps as i32).map(|i| (start + i).min(last)).collect();
             let daily: Vec<i32> = (0..steps as i32).map(|i| dashboard_engine::on_grid((start + 24 * i).min(last), 24)).filter(|h| *h >= first).collect();
-            let seeks: Vec<i32> = (0..steps / 4).map(|_| first + next(i64::from(last - first))).collect();
-            let (hour_us, hour_changes) = timed(&mut self.store, &hourly, Which::Now);
-            let (day_us, day_changes) = timed(&mut self.store, &daily, Which::Next);
-            let (seek_us, _) = timed(&mut self.store, &seeks, Which::Now);
+            let seeks: Vec<i32> = (0..steps / 4).map(|_| first + next(dataset::hours(self.span) - 1)).collect();
+            let (hour_us, hour_changes) = timed(&mut self.store, &hourly);
+            let (day_us, day_changes) = timed(&mut self.store, &daily);
+            let (seek_us, _) = timed(&mut self.store, &seeks);
             out.push(ReadCost { dataset: instance.to_string(), hour_us, hour_changes, day_us, day_changes, seek_us, steps });
         }
         out
@@ -199,7 +199,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let recording = dir.join("campaign.battleplan");
-        std::fs::write(&recording, b"not a real recording, only its key matters here").unwrap();
+        let identity = replay_columnar::envelope::Identity { schema: [1; 32], campaign: b"campaign".to_vec(), content: b"content".to_vec(), capture_mode: 2 };
+        let mut writer = replay_columnar::container::ContainerWriter::create(std::io::Cursor::new(Vec::new()), identity, 3, None).unwrap();
+        writer.commit(None, true, |_| Ok(())).unwrap();
+        std::fs::write(&recording, writer.file_mut().get_ref()).unwrap();
         let cache = timeline::Cache::new(dir.join("cache"), u64::MAX).unwrap();
         let identity = dataset::recording_identity(&recording).unwrap();
         let span = timeline::Span::new(0, 4_319).unwrap();

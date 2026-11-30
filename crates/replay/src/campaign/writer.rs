@@ -143,16 +143,23 @@ fn cut_back_held(file: &mut File, revision: Revision) -> io::Result<()> {
 }
 
 pub(crate) fn open_for_writing(options: &OpenOptions, path: &Path) -> io::Result<File> {
+    let busy = || io::Error::new(io::ErrorKind::ResourceBusy, format!("{}: another writer has this recording open", path.display()));
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::{Foundation::ERROR_SHARING_VIOLATION, Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ}};
+        let mut options = options.clone();
+        match options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(path) {
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Err(busy()),
+            opened => opened?,
+        }
+    };
+    #[cfg(not(windows))]
     let file = options.open(path)?;
     #[cfg(unix)]
     match file.try_lock() {
         Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => {
-            return Err(io::Error::new(
-                io::ErrorKind::ResourceBusy,
-                format!("{}: another writer has this recording open", path.display()),
-            ));
-        }
+        Err(std::fs::TryLockError::WouldBlock) => return Err(busy()),
         Err(std::fs::TryLockError::Error(error)) => return Err(error),
     }
     Ok(file)

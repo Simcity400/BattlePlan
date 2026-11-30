@@ -10,7 +10,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Reason, TextValue, Value};
 
 use crate::cadence::Clock;
-use crate::core::{Delivery, Engine, Found, Progress, Request, Which};
+use crate::core::{Delivery, Engine, Found, Progress, Request};
 use crate::page::{Page, Placement};
 use crate::store::Read;
 
@@ -85,7 +85,7 @@ fn item_3_coverage_that_grows_while_a_read_is_outstanding_retries_it_once() {
     let source = engine.source(army());
     let paused = clock(500.0, 0.0, false, 0);
     let first = engine.frame(&paused)[0];
-    engine.set_progress(source, Progress { hourly: 1.0, daily: 1.0 });
+    engine.set_progress(source, Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
     engine.deliver(Delivery { request: first, found: Found::Nothing });
     let again = engine.frame(&paused);
     assert_eq!(again.len(), 1, "the answer predates the final coverage, so it is asked once more");
@@ -184,7 +184,7 @@ fn item_8_outside_the_recording_stays_final_beside_an_older_held_reading() {
     engine.deliver(exact(&first));
     let outside = engine.frame(&clock(9_000.0, 0.0, false, 1))[0];
     engine.deliver(Delivery { request: outside, found: Found::Outside });
-    engine.set_progress(source, Progress { hourly: 0.5, daily: 1.0 });
+    engine.set_progress(source, Progress { hours_baked: 5, hours: 10, days_baked: 10, days: 10 });
     assert!(engine.frame(&clock(9_000.0, 0.0, false, 1)).is_empty(), "a delivered outside is final");
 }
 
@@ -194,11 +194,11 @@ fn item_9_a_coarse_next_reading_is_promoted_with_its_quality_not_fetched_again()
     let source = engine.source(army());
     let asked = engine.frame(&clock(100.0, 30.0, true, 0));
     for r in &asked {
-        if r.which == Which::Now { engine.deliver(exact(r)); } else { engine.deliver(coarse(r, 95)); }
+        if r.hour == 100 { engine.deliver(exact(r)); } else { engine.deliver(coarse(r, 95)); }
     }
     let at_101 = engine.frame(&clock(101.0, 30.0, true, 0));
-    assert!(at_101.iter().all(|r| r.which == Which::Next), "{at_101:?}");
-    assert_eq!(engine.decide(source, true).body, Body::Held { since: 95 });
+    assert!(at_101.iter().all(|r| r.hour == 102), "{at_101:?}");
+    assert_eq!(engine.decide(source, true).body, Body::Held { since: 100 }, "an older lookahead never jumps the widget back (R3-7)");
 }
 
 #[test]
@@ -210,5 +210,5 @@ fn item_9_a_pause_keeps_the_prefetched_next_reading() {
     }
     assert!(engine.frame(&clock(100.5, 0.0, false, 0)).is_empty());
     let resumed = engine.frame(&clock(101.0, 30.0, true, 0));
-    assert!(resumed.iter().all(|r| r.which == Which::Next && r.hour == 102), "{resumed:?}");
+    assert!(resumed.iter().all(|r| r.hour == 102), "{resumed:?}");
 }

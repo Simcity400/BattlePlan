@@ -138,13 +138,13 @@ pub fn candidate(
                             (layer, document)
                         };
                         if let Some(path) = descriptor_path
-                            && mod_id(&document, path)? != recorded.id
+                            && !super::same_mod_id(&mod_id(&document, path)?, &recorded.id)
                         {
                             let workshop_match = path
                                 .parent()
                                 .and_then(Path::file_name)
                                 .and_then(|name| name.to_str())
-                                == Some(recorded.id.as_str());
+                                .is_some_and(|name| super::same_mod_id(name, &recorded.id));
                             if !workshop_match {
                                 return Err(super::invalid("its descriptor names another mod"));
                             }
