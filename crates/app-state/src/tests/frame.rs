@@ -7,7 +7,7 @@ use crate::machine::{Ignored, Machine, Outcome};
 use super::pages::{catalogue, view};
 
 fn place(page: u32) -> Place {
-    Place { page: PageId(format!("p{page}")), layout: LayoutId(1) }
+    Place { page: PageId(format!("p{page}")), layout: LayoutId(1), draft: None }
 }
 
 fn placement(id: u32, zoom: u16) -> crate::layout::Placement {

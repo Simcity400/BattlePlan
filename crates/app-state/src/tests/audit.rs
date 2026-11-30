@@ -167,8 +167,8 @@ fn work(app: &App) -> Work {
 }
 
 fn holds(app: &App, effects: &[AppEffect]) {
-    let on = crate::frame::Place { page: app.pages().shown().clone(), layout: app.pages().document().shown().current };
-    assert_eq!(*app.frames().on(), on, "I1: the frames are not on the page and layout shown");
+    let (on, editing) = (app.frames().on(), matches!(app.pages().edit(app.pages().shown()), Edit::Editing { .. }));
+    assert_eq!((&on.page, on.layout, on.draft.is_some()), (app.pages().shown(), app.pages().document().shown().current, editing), "I1: the frames are not on the page, layout and draft shown");
     let open = |recording: &RecordingId| app.campaigns().roles().any(|(_, slot)| slot.shown().is_some_and(|(held, _)| held.id == *recording));
     let job = match app.export().state() {
         Exporting::Configuring { job, .. } => Some((job, true)),
@@ -442,7 +442,8 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
     let theme = Theme { id: "t9".into(), name: "Theme 9".into(), dark: Default::default(), light: Default::default() };
     let page = PageId(["overview", "land"][pick as usize % 2].into());
     let dirty = app.pages().dirty(app.pages().shown());
-    match choice % 13 {
+    let zoomed = AppEvent::Frames(crate::frame::FramesEvent::Set(first, crate::layout::Change::Zoom(150)));
+    match choice % 17 {
         0..=3 => match (app.pages().kind(), pick % 5) {
             (_, 0) => AppEvent::Pages(PagesEvent::Show(page)),
             ("viewing", _) => AppEvent::Pages(PagesEvent::Edit),
@@ -479,6 +480,17 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
             "staying" => AppEvent::Leave([Leave::Close, Leave::Restart][pick as usize % 2]),
             _ => AppEvent::Leaving([LeavingEvent::Discard, LeavingEvent::Save, LeavingEvent::Discard, LeavingEvent::Stay][pick as usize % 4].clone()),
         },
+        13..=16 => {
+            let zoom = app.pages().placements().first().map_or(100, |p| p.zoom);
+            match (app.frames().kind(), app.pages().kind()) {
+                (_, "confirming-discard" | "confirming-reset") => AppEvent::Pages(PagesEvent::Confirm),
+                ("undoable", "viewing") => [AppEvent::Pages(PagesEvent::Edit), AppEvent::Frames(crate::frame::FramesEvent::Undo)][pick as usize % 2].clone(),
+                ("undoable", "editing") => AppEvent::Pages([PagesEvent::Discard, PagesEvent::Reset, PagesEvent::Done][pick as usize % 3].clone()),
+                (_, "viewing" | "editing") if zoom != 150 => zoomed,
+                (_, "viewing" | "editing") => AppEvent::ResetWidget(first),
+                _ => AppEvent::Pages(PagesEvent::Back),
+            }
+        }
         _ => {
             let token = token_for(app, |r| *r == Request::Export, pick | 1);
             [AppEvent::ExportOf(Target::Map), AppEvent::Export(ExportEvent::Start), AppEvent::Export(ExportEvent::NotFinished { token, why: "Stopped.".into(), partial: None })][pick as usize % 3].clone()

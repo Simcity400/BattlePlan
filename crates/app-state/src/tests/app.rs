@@ -1001,3 +1001,19 @@ fn a_video_export_that_fails_while_its_prompt_is_open_waits_for_the_answer() {
     assert!(!failed.contains(&AppEffect::Exit), "{failed:?}");
     assert_eq!(app.leaving().kind(), "asking", "the prompt is left only by the user's answer");
 }
+
+#[test]
+fn undo_cannot_restore_a_discarded_draft_into_a_saved_layout() {
+    let mut app = start();
+    let chart = app.pages().placements()[1].clone();
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Frames(FramesEvent::Set(chart.id, Change::View(view("map")))));
+    app.step(AppEvent::Frames(FramesEvent::Set(chart.id, Change::Zoom(150))));
+    app.step(AppEvent::ResetWidget(chart.id));
+    app.step(AppEvent::Pages(PagesEvent::Discard));
+    app.step(AppEvent::Pages(PagesEvent::Confirm));
+    assert_eq!(app.pages().kind(), "viewing");
+    assert_eq!(app.frames().kind(), "resting", "the undo ended with its draft");
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
+    assert_eq!(app.pages().placements()[1], chart, "the saved chart is untouched");
+}
