@@ -380,7 +380,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
             done: Vec::new(),
             live: Vec::new(),
             readout: None,
-            spoken: (name.spoken.clone(), String::new(), String::new()),
+            spoken: (name.spoken, String::new(), String::new()),
             signature: (0, None, 0, None),
             done_stamp: Stamp::fresh(),
             live_stamp: Stamp::fresh(),
@@ -460,7 +460,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         done,
         live,
         readout: ro,
-        spoken: (name.spoken.clone(), printed, said.join(", ")),
+        spoken: (name.spoken, printed, said.join(", ")),
         signature,
         done_stamp: Stamp::fresh(),
         live_stamp: Stamp::fresh(),
@@ -476,6 +476,10 @@ pub fn relayout(model: &LanesModel, next: Option<&LanesModel>, state: &LanesStat
 }
 
 fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatLanes>>) -> LanesLayout {
+    let previous = match previous {
+        Some(p) if p.model == model && p.next == next && p.state == state && p.body == body => return p.layout,
+        other => other,
+    };
     let st = &cx.styles.heat_lanes;
     let index = Index::of(model, previous.as_ref().map(|p| (&p.layout.index, p.model)));
     let census = match &previous {

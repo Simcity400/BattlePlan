@@ -1,6 +1,7 @@
 pub mod dashboard;
 pub mod family_charts;
 pub mod family_page;
+pub mod heat_page;
 pub mod table_page;
 pub mod page;
 pub mod present;
