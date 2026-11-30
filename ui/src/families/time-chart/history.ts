@@ -303,10 +303,13 @@ interface OpenDrawing {
 
 const openDrawings = new WeakMap<BoundedSeries, OpenDrawing>();
 
-function drawsValueAt(items: readonly WitnessedItem[], end: number, hour: number, value: number, step: boolean): boolean {
-  for (let i = end - 1; i >= 0; i--) {
-    const item = items[i]!;
-    if (item.firstHour <= hour && item.value === value && hour <= (step ? item.stepThrough ?? item.lastHour : item.lastHour)) return true;
+function drawsValueAt(closed: readonly WitnessedItem[], open: readonly WitnessedItem[], hour: number, value: number, step: boolean): boolean {
+  const at = (i: number) => i < closed.length ? closed[i] : open[i - closed.length];
+  for (let i = firstIndex(closed.length + open.length, k => at(k)!.firstHour <= hour) - 1; i >= 0; i--) {
+    const item = at(i)!;
+    const next = at(i + 1);
+    const tread = step && !item.isolated && next?.joined && !next.isolated ? next.firstHour - 1 : item.stepThrough ?? item.lastHour;
+    if (item.value === value && hour <= (step ? Math.max(item.lastHour, tread) : item.lastHour)) return true;
     if (item.firstHour < hour) return false;
   }
   return false;
@@ -325,8 +328,7 @@ function openDrawing(bounded: BoundedSeries, scale: number, head: Sample | null,
   let headDrawn = false;
   if (shown) {
     const open = openEvidence(bounded, scale, shown, closed.items.at(-1), closed.coverageEnd);
-    headDrawn = drawsValueAt(open, open.length, shown[0], shown[1], step)
-      || drawsValueAt(closed.items, firstIndex(closed.items.length, i => closed.items[i]!.firstHour <= shown[0]), shown[0], shown[1], step);
+    headDrawn = drawsValueAt(closed.items, open, shown[0], shown[1], step);
   }
   const drawing = { scale, head, step, headDrawn, runs };
   openDrawings.set(bounded, drawing);

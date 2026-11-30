@@ -130,7 +130,7 @@ export interface LinePlaybackPath {
 
 interface VisiblePath {
   readonly points: readonly (readonly [hour: number, y: number])[];
-  readonly hours: readonly [first: number, last: number];
+  readonly ends: readonly [first: readonly [hour: number, y: number], last: readonly [hour: number, y: number]];
   readonly horizontal: number;
   readonly distance: number;
   readonly last: boolean;
@@ -171,7 +171,7 @@ function visiblePaths(paths: readonly (readonly Sample[])[], layout: TimeChartLa
     if (!inWindow) continue;
     const head = points[0]!;
     const tail = points.at(-1)!;
-    const hours = [head[0], tail[0]] as const;
+    const ends = [head, tail] as const;
     if (head[0] < from) {
       const second = points[1]!;
       const y = interpolatePosition(head[1], second[1], (from - head[0]) / (second[0] - head[0]));
@@ -182,7 +182,7 @@ function visiblePaths(paths: readonly (readonly Sample[])[], layout: TimeChartLa
       const prior = points[points.length - 2]!;
       points[points.length - 1] = [to, interpolatePosition(prior[1], tail[1], (to - prior[0]) / (tail[0] - prior[0]))];
     }
-    visible.push({ points, hours, horizontal, distance, last: i === paths.length - 1 && stop === path.length && tail[0] <= to });
+    visible.push({ points, ends, horizontal, distance, last: i === paths.length - 1 && stop === path.length && tail[0] <= to });
   }
   return visible;
 }

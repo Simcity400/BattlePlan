@@ -216,6 +216,7 @@ export interface LineVertexBuffer {
   endY: number;
   endHour: number;
   hours: number[];
+  sources: number[];
 }
 
 function createLineVertexBuffer(): LineVertexBuffer {
@@ -231,6 +232,7 @@ function createLineVertexBuffer(): LineVertexBuffer {
     endY: 0,
     endHour: 0,
     hours: [],
+    sources: [],
   };
 }
 
@@ -363,6 +365,7 @@ export function fillLineBuffer(
   out.hasEnd = false;
   out.offsets.length = 0;
   out.hours.length = 0;
+  out.sources.length = 0;
   const bounded = series.bounded;
   if (bounded || moving) {
     const appendPath = (points: readonly (readonly [number, number])[], projectY: (value: number) => number) => {
@@ -380,14 +383,29 @@ export function fillLineBuffer(
       const scale = layout.plotWidth / (layout.xDomain[1] - layout.xDomain[0]);
       for (const path of retained.paths) {
         out.offsets[out.subpathCount] = path.distance + path.horizontal * scale;
+        const startCoord = out.coordLen;
         appendPath(path.points, y => y);
         if (moving) {
-          const last = path.points.length - 1;
-          for (let i = 0; i <= last; i++) out.hours.push(i === 0 ? path.hours[0] : i === last ? path.hours[1] : path.points[i]![0]);
+          const { points } = path;
+          const last = points.length - 1;
+          for (let i = 0; i <= last; i++) {
+            const source = i === 0 ? path.ends[0] : i === last ? path.ends[1] : points[i]!;
+            const next = points[i + 1];
+            const riserFoot = series.step === true && i > 0 && points[i]![1] === points[i - 1]![1]
+              && next !== undefined && next[0] === points[i]![0] && next[1] !== points[i]![1];
+            out.hours.push(riserFoot ? out.hours.at(-1)! : source[0]);
+            if (source === points[i]) out.sources.push(out.coords[startCoord + i * 2]!, out.coords[startCoord + i * 2 + 1]!);
+            else out.sources.push(layout.toX(source[0]), source[1]);
+          }
         }
         if (playback && path.last && end && retained.tipY !== null) {
-          pushBufferPoint(out, layout.toX(playback.hour), interpolatePosition(layout.toY(end[1]), retained.tipY, playback.fraction));
-          if (moving) out.hours.push(end[0]);
+          const tipX = layout.toX(playback.hour);
+          const tipY = interpolatePosition(layout.toY(end[1]), retained.tipY, playback.fraction);
+          pushBufferPoint(out, tipX, tipY);
+          if (moving) {
+            out.hours.push(end[0]);
+            out.sources.push(tipX, tipY);
+          }
         }
       }
     } else if (recordedGeometry && bounded) {
@@ -413,18 +431,22 @@ export function fillLineBuffer(
   return out;
 }
 
-function recordStrokes(hits: PaintedHits | undefined, series: number, step: boolean, buf: LineVertexBuffer, dot: boolean): void {
+function recordStrokes(hits: PaintedHits | undefined, series: number, step: boolean, buf: LineVertexBuffer, points: boolean): void {
   if (!hits || buf.hours.length * 2 !== buf.coordLen) return;
-  const { coords, hours } = buf;
+  const { coords, hours, sources } = buf;
+  const source = (i: number) => [sources[i * 2]!, sources[i * 2 + 1]!] as const;
   for (let k = 0; k < buf.subpathCount; k++) {
     const first = buf.starts[k]! / 2;
     const count = buf.counts[k]!;
-    if (count === 1) hits.stroke(series, step, coords[first * 2]!, coords[first * 2 + 1]!, hours[first]!, coords[first * 2]!, coords[first * 2 + 1]!, hours[first]!);
+    if (count === 1 && points) {
+      hits.stroke(series, step, 'stroke', coords[first * 2]!, coords[first * 2 + 1]!, coords[first * 2]!, coords[first * 2 + 1]!,
+        source(first), source(first), hours[first]!, hours[first]!);
+    }
     for (let j = first; j < first + count - 1; j++) {
-      hits.stroke(series, step, coords[j * 2]!, coords[j * 2 + 1]!, hours[j]!, coords[j * 2 + 2]!, coords[j * 2 + 3]!, hours[j + 1]!);
+      hits.stroke(series, step, 'stroke', coords[j * 2]!, coords[j * 2 + 1]!, coords[j * 2 + 2]!, coords[j * 2 + 3]!,
+        source(j), source(j + 1), hours[j]!, hours[j + 1]!);
     }
   }
-  if (dot && buf.hasEnd) hits.stroke(series, step, buf.endX, buf.endY, buf.endHour, buf.endX, buf.endY, buf.endHour);
 }
 
 function strokeLineDirect(
@@ -943,10 +965,12 @@ function drawTimeChartBackdrop(
               while (k < len && sign[k] === s) k++;
               const subEnd = k - 1;
               const subEndX = xs[subEnd + 1]!;
-              for (let j = subStart; j <= subEnd; j++) {
-                const at = hours[run.start + j]!;
-                const until = j < len - 1 ? hours[run.start + j + 1]! - 1 : Math.floor(through);
-                hits?.ribbon(bandIdx, true, xs[j]!, topYs[j]!, botYs[j]!, at, xs[j + 1]!, topYs[j]!, botYs[j]!, Math.max(at, until));
+              if (hits) {
+                for (let j = subStart; j <= subEnd; j++) {
+                  const at = hours[run.start + j]!;
+                  const until = j < len - 1 ? hours[run.start + j + 1]! - 1 : Math.ceil(Math.min(run.endHour, through)) - 1;
+                  hits.ribbon(bandIdx, true, xs[j]!, topYs[j]!, botYs[j]!, at, xs[j + 1]!, topYs[j]!, botYs[j]!, Math.max(at, until));
+                }
               }
               ctx.beginPath();
               for (let j = subStart; j <= subEnd; j++) {
@@ -1151,7 +1175,7 @@ function drawTimeChartBackdrop(
   } else {
     const zeroY = layout.toY(0);
     const clipZeroY = layout.yDomain[0] < 0 ? zeroY : layout.baseY + 4;
-    const endDots: { readonly x: number; readonly y: number; readonly color: string; readonly opacity: number }[] = [];
+    const endDots: { readonly x: number; readonly y: number; readonly color: string; readonly opacity: number; readonly series?: number; readonly hour?: number; readonly step?: boolean }[] = [];
 
     if (!timeChartCacheState.enabled && !playback && !recordedGeometry) {
       for (let idx = model.series.length - 1; idx >= 0; idx--) {
@@ -1305,13 +1329,13 @@ function drawTimeChartBackdrop(
         if (!s.area && !stretches && !signed) {
           applyStroke(opacity, s.color, lineWidth, dash);
           strokeLineDirect(ctx, s, layout, model.hour, directEnd, playback, movingLine, recordedGeometry);
-          recordStrokes(hits, idx, s.step === true, scratchBuffer, !!s.endLabel);
+          recordStrokes(hits, idx, s.step === true, scratchBuffer, s.bounded !== undefined);
           if (directEnd.hasEnd && s.endLabel) {
-            endDots.push({ x: directEnd.x, y: directEnd.y, color: endDotColorOf(s), opacity });
+            endDots.push({ x: directEnd.x, y: directEnd.y, color: endDotColorOf(s), opacity, series: idx, hour: scratchBuffer.endHour, step: s.step === true });
           }
         } else {
           const buf = fillLineBuffer(s, layout, model.hour, scratchBuffer, playback, movingLine, recordedGeometry);
-          recordStrokes(hits, idx, s.step === true, buf, !!s.endLabel);
+          recordStrokes(hits, idx, s.step === true, buf, !!s.bounded);
           const subCount = buf.subpathCount;
 
           if (s.area && subCount > 0) {
@@ -1408,7 +1432,7 @@ function drawTimeChartBackdrop(
           }
 
           if (buf.hasEnd && s.endLabel) {
-            endDots.push({ x: buf.endX, y: buf.endY, color: endDotColorOf(s), opacity });
+            endDots.push({ x: buf.endX, y: buf.endY, color: endDotColorOf(s), opacity, series: idx, hour: buf.endHour, step: s.step === true });
           }
         }
 
@@ -1434,6 +1458,9 @@ function drawTimeChartBackdrop(
     }
 
     for (const dot of endDots) {
+      if (hits && dot.series !== undefined) {
+        hits.stroke(dot.series, dot.step === true, 'dot', dot.x, dot.y, dot.x, dot.y, [dot.x, dot.y], [dot.x, dot.y], dot.hour!, dot.hour!);
+      }
       ctx.save();
       ctx.globalAlpha = dot.opacity;
       ctx.beginPath();
@@ -1694,7 +1721,7 @@ export function drawTimeChart(
     }
   }
   if (options?.playback && (model.mode === 'lines' || model.mode === 'stack')) {
-    beginPaintedHits(options.playback, layout.left, layout.left + layout.plotWidth);
+    beginPaintedHits(options.playback, { left: layout.left, top: layout.top - 2, right: layout.left + layout.plotWidth + 1, bottom: layout.top + layout.plotHeight + 2 });
   }
   if (!usedBackdrop) {
     if (!trackedBackdrop) backdropCache.delete(contextWidgetKey(ctx));

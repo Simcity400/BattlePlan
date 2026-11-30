@@ -256,6 +256,18 @@ describe('paused line strokes', () => {
     assert.equal(hover(hourly, 10, 12).key, 'plot:10', 'an hourly series before its first tile run keeps main\'s paused hover');
     assert.deepEqual(hover(hourly, 12, 12), { key: 'line:GER@12', values: ['12'] });
 
+    const treadBounded = {
+      tag: 'GER', decimals: 0, binHours: 6, from: 0,
+      buckets: createBoundedSlice([makeBucket(0, 5, 4), makeBucket(6, 8, 10, 10, 20, 20, 8)], 2),
+      missing: createBoundedSlice([], 0), straddling: 'cut' as const, validInterval: [0, Infinity] as const,
+    };
+    const treadModel: TimeChartModel = {
+      kind: 'coarse-hover', measureTitle: 'Value', mode: 'lines', hour: 8, extent: [0, 8], yAxis: { format: 'number', fixed: [0, 50] },
+      series: [{ ...seriesOf(treadBounded, 10, true), headHour: 7 }],
+    };
+    const tread = { model: treadModel, layout: layoutTimeChart(treadModel, 600, 240, FONT, measure), drawn: [] };
+    assert.deepEqual(hover(tread, 7, 10), { key: 'line:GER@7', values: ['10'] }, 'a dated head on a drawn step tread reads its value');
+
     const held = chart(12, 12, [{ firstHour: 10, lastHour: 11, value: 12 }]);
     for (const hour of [10, 11]) assert.ok(held.drawn.some(vertex => vertex?.[0] === hour && vertex[1] === 12), `the painter holds 12 at ${hour}`);
     assert.deepEqual(hover(held, 10, 12), { key: 'line:GER@10', values: ['12'] });

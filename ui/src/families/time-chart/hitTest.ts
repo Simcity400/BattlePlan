@@ -5,7 +5,7 @@ import { drawnOpenValue, firstIndex, headOf, spanOverlapping } from './history.t
 import { chartGapLeft, chartGapRight, formatChartAxisValue, gapVisible, type TimeChartLayout } from './layout.ts';
 import { seriesLookAt, type ChartMissingSpan, type ChartStackModel, type ChartValueFormat, type TimeChartModel, type TimeChartSeriesModel } from './model.ts';
 import type { LinePlayback } from './playback.ts';
-import { PAINTED_REACH, paintedHitsOf } from './paintedHits.ts';
+import { PAINTED_REACH, paintedHitsOf, type PaintedMark } from './paintedHits.ts';
 import { hitChartRows, hitMovingRows, rowsTooltip } from './rows.ts';
 
 const NEGATIVE_SWATCH = 'var(--short-ink)';
@@ -74,6 +74,7 @@ function sampleBoundedAt(
   head: readonly [hour: number, value: number] | null,
   step: boolean,
   endDot: boolean,
+  mark?: PaintedMark,
 ): { readonly value: number; readonly min: number; readonly max: number; readonly exact: boolean } | null {
   if (bounded.runs && bounded.runs.length > 0) {
     let lo = 0;
@@ -90,7 +91,8 @@ function sampleBoundedAt(
     }
     return null;
   }
-  const drawn = bounded.binHours > 1 ? drawnOpenValue(bounded, scale, head, step, endDot, hour) : undefined;
+  const drawn = mark === 'stroke' || bounded.binHours > 1
+    ? drawnOpenValue(bounded, scale, head, step, mark === 'stroke' ? false : endDot, hour) : undefined;
   if (drawn !== undefined) return { value: drawn, min: drawn, max: drawn, exact: true };
   const idx = Math.floor((hour - bounded.from) / bounded.binHours);
   if (idx < 0 || idx >= bounded.buckets.length) return null;
@@ -114,10 +116,15 @@ export function sampleSeriesValueAt(
   series: TimeChartSeriesModel,
   hour: number,
   until: number,
+  mark?: PaintedMark,
 ): { readonly value: number; readonly min: number; readonly max: number; readonly exact: boolean; readonly raw?: bigint; readonly denominator?: bigint } | null {
   if (hour > until || readingSpan(series, series.missingSpans, hour)) return null;
+  if (mark === 'dot') {
+    const head = headOf(series, until);
+    if (head?.[0] === hour) return { value: head[1], min: head[1], max: head[1], exact: true };
+  }
   if (series.bounded) {
-    const sampled = sampleBoundedAt(series.bounded, hour, series.valueScale ?? 1, headOf(series, until), series.step === true, !!series.endLabel);
+    const sampled = sampleBoundedAt(series.bounded, hour, series.valueScale ?? 1, headOf(series, until), series.step === true, !!series.endLabel, mark);
     if (sampled) return sampled;
   }
   if (series.points && series.points.length > 0) {
@@ -252,7 +259,7 @@ function hitRecordedTimeChart(
   if (moving && (model.mode === 'lines' || model.mode === 'stack')) {
     const painted = px <= layout.playheadX + PAINTED_REACH ? paintedHitsOf(moving) : undefined;
     const hour = layout.fromX(px);
-    const target = model.mode === 'lines' ? painted?.nearestStroke(px, py, hour) : painted?.topBand(px, py, hour);
+    const target = model.mode === 'lines' ? painted?.nearestStroke(px, py, hour, px > layout.playheadX) : painted?.topBand(px, py, hour);
     const id = target ? (model.mode === 'lines' ? model.series[target.index]?.id : model.stack?.bands[target.index]?.id) : undefined;
     return id === undefined ? `plot:${clampedHour}` : `line:${id}@${target!.hour}`;
   } else if (model.mode === 'lines') {
@@ -337,7 +344,13 @@ function artUrlOf(slot: { readonly art: { readonly status: string; readonly url?
   return slot?.art.status === 'ready' ? slot.art.url : undefined;
 }
 
-function seriesTooltipItemsAt(model: TimeChartModel, hour: number, only?: string, mergeHover = false): TooltipListItem[] {
+export interface ChartTooltipMark {
+  readonly seriesId: string;
+  readonly hour: number;
+  readonly mark: PaintedMark;
+}
+
+function seriesTooltipItemsAt(model: TimeChartModel, hour: number, only?: string, mergeHover = false, mark?: ChartTooltipMark): TooltipListItem[] {
   const entries: { readonly sortVal: number; readonly item: TooltipListItem }[] = [];
   if (model.mode === 'stack' && model.stack && model.stack.hours.length > 0) {
     if (hour > model.hour) return [];
@@ -476,7 +489,7 @@ function seriesTooltipItemsAt(model: TimeChartModel, hour: number, only?: string
         });
         continue;
       }
-      const sampled = sampleSeriesValueAt(s, hour, model.hour);
+      const sampled = sampleSeriesValueAt(s, hour, model.hour, mark?.seriesId === s.id && mark.hour === hour ? mark.mark : undefined);
       if (!sampled) {
         if (s.absentReason) {
           entries.push({
@@ -532,6 +545,7 @@ export function deriveTimeChartTooltip(
   model: TimeChartModel,
   layout: TimeChartLayout,
   inspectKey: string | null | undefined,
+  mark?: ChartTooltipMark,
 ): FamilyTooltipEntry | null {
   if (layout.rows) return rowsTooltip(model, inspectKey);
   const parsed = parseChartInspect(inspectKey);
@@ -717,7 +731,7 @@ export function deriveTimeChartTooltip(
 
   const hour = Math.floor(parsed.hour);
   const atHour = model.hoverDetail && model.hoverDetail.hour === hour ? model.hoverDetail : null;
-  const items = atHour?.replacesSeries ? [] : seriesTooltipItemsAt(model, hour, undefined, Boolean(atHour));
+  const items = atHour?.replacesSeries ? [] : seriesTooltipItemsAt(model, hour, undefined, Boolean(atHour), mark);
   const detail = (parsed.kind === 'line' ? atHour?.itemsBySeries?.get(parsed.seriesId) : undefined) ?? atHour?.items;
   if (detail?.length) {
     if (items.length) items.push({ ...detail[0]!, divider: true }, ...detail.slice(1));
