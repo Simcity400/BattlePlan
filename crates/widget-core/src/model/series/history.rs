@@ -278,11 +278,8 @@ pub(crate) fn write_summary(w: &mut Writer, s: &Summary) {
 
 pub(crate) fn read_summary(r: &mut Reader<'_>) -> Result<Summary, CodecError> {
     let flags = r.u8()?;
-    let mut v = [0f32; 6];
-    for slot in &mut v {
-        *slot = f32::from_bits(u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?);
-    }
-    Ok(Summary { flags, first: v[0], last: v[1], min: v[2], max: v[3], partial_min: v[4], partial_max: v[5] })
+    let mut next = || -> Result<f32, CodecError> { Ok(f32::from_bits(u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?)) };
+    Ok(Summary { flags, first: next()?, last: next()?, min: next()?, max: next()?, partial_min: next()?, partial_max: next()? })
 }
 
 pub(crate) fn write_points(w: &mut Writer, start: u32, points: &[Point]) {
