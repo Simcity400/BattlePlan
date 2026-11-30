@@ -134,7 +134,7 @@ impl Demo {
         let (first, last) = (self.span.first(), self.span.last());
         for descriptor in dataset::all() {
             let instance = descriptor.instance(descriptor.defaults());
-            let mut timed = |store: &mut Store, hours: &[i32], which: Which| {
+            let timed = |store: &mut Store, hours: &[i32], which: Which| {
                 let start = platform::meter::precise_thread_ns();
                 let mut changed = 0u32;
                 let mut held: Option<Arc<dataset::State>> = None;
