@@ -308,6 +308,7 @@ impl Fold for Army {
         if mix_refused != self.mix_refused {
             self.mix_refused = mix_refused;
             all = true;
+            shape = true;
         }
         if shape {
             let parts = if self.mix_refused.is_some() { Vec::new() } else { self.part_set(&tokens) };
@@ -334,15 +335,13 @@ impl Fold for Army {
     }
 
     fn gap(&mut self, why: &str) {
-        self.shown.clear();
-        self.shown.refuse(Some(Arc::from(why)));
-        self.totals.clear();
-        self.mix.clear();
-        self.holding = Holding::default();
-        self.countries = Countries::default();
-        self.seen = u64::MAX;
+        let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
+        *self = Army::new(self.facts.clone(), self.host);
+        shown.clear();
+        shown.reset(columns(&ARMY));
+        shown.refuse(Some(Arc::from(why)));
+        self.shown = shown;
         self.refused = true;
-        self.unplaced = None;
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

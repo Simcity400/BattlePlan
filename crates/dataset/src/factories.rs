@@ -267,14 +267,12 @@ impl Fold for Factories {
     }
 
     fn gap(&mut self, why: &str) {
-        self.shown.clear();
-        self.shown.refuse(Some(Arc::from(why)));
-        self.readings.clear();
-        self.holding = Holding::default();
-        self.countries = Countries::default();
-        self.seen = u64::MAX;
+        let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
+        *self = Factories::new(self.facts.clone());
+        shown.clear();
+        shown.refuse(Some(Arc::from(why)));
+        self.shown = shown;
         self.refused = true;
-        self.unplaced = None;
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
