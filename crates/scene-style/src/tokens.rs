@@ -1,13 +1,15 @@
-use crate::colour::Colour;
+use crate::appearance::{Appearance, CountryColours};
+use crate::colour::{Colour, Srgb8};
+use crate::gate::{Panel, PanelSurfaces};
 use crate::generated::{
-    BACKDROP_BAKE_BLUR, BACKDROP_CANVAS, BACKDROP_LIGHTS, Blurs, ColourRole, ColourRoles, Elevations, FOLLOWERS,
+    BACKDROP_BAKE_BLUR, BACKDROP_CANVAS, BACKDROP_LIGHTS, Blurs, ColourRole, ColourRoles, Elevations, FOLLOWERS, GATE,
     FocusRing, Followers, GLASS_EDGE, GLASS_EDGE_WIDTH, GLASS_HIGHLIGHT, GLASS_SATURATION, GlassSurface,
     Grid, MOTIONS, Motions, Radii, Space, Strokes, TYPE_MIN_SIZE, TypeScale,
 };
 use crate::glass::{Backdrop, GlassRecipe, GlassTier};
 use crate::palette::{Palette, Ramp, RampKind};
 use crate::scale::Scale;
-use crate::theme::{Mode, Theme};
+use crate::theme::{Mode, Theme, solve_lightness};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tokens {
@@ -29,12 +31,14 @@ pub struct Tokens {
     pub glass_saturation: f32,
     pub motion: Motions,
     pub followers: Followers,
+    pub appearance: Appearance,
 }
 
 impl Tokens {
     pub fn resolve(theme: &Theme, scale: Scale) -> Self {
+        let appearance = *theme.appearance();
         let stroke = Strokes::at(scale);
-        let radius = Radii::at(scale);
+        let radius = appearance.radii(Radii::at(scale));
         Self {
             mode: theme.mode(),
             scale,
@@ -49,11 +53,12 @@ impl Tokens {
             focus_ring: FocusRing::at(scale, &stroke, &radius),
             radius,
             stroke,
-            blur: Blurs::at(scale),
+            blur: appearance.blurs(Blurs::at(scale)),
             elevation: Elevations::at(theme.mode(), scale),
             glass_saturation: GLASS_SATURATION,
-            motion: MOTIONS,
-            followers: FOLLOWERS,
+            motion: appearance.motions(MOTIONS),
+            followers: appearance.followers(FOLLOWERS),
+            appearance,
         }
     }
 
@@ -85,6 +90,16 @@ impl Tokens {
             radius: self.radius.get(spec.radius),
             shadow: self.elevation.get(spec.elevation),
         }
+    }
+
+    pub fn country_colour(&self, recorded: Srgb8) -> Colour {
+        let raw = Colour::opaque(recorded);
+        if self.appearance.country_colours == CountryColours::Raw {
+            return raw;
+        }
+        let gated = self.series.slot(0).unwrap_or(raw);
+        let Ok(surfaces) = PanelSurfaces::over(&Panel::of(&GATE, |role| self.colour(role))) else { return gated };
+        solve_lightness(recorded, 1.0, surfaces.all(), GATE.marks, self.mode == Mode::Dark).map_or(gated, Colour::opaque)
     }
 
     pub fn backdrop(&self) -> Backdrop {

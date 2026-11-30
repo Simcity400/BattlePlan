@@ -137,12 +137,31 @@ fn inputs(settings: &Settings, mode: Mode) -> Result<ThemeInputs, String> {
     Ok(ThemeInputs { canvas: read(CANVAS, reference.canvas)?, accent: read(ACCENT, reference.accent)?, glow: read(GLOW, reference.glow)?, contrast: look.contrast, mode })
 }
 
+fn appearance(settings: &Settings) -> scene_style::Appearance {
+    let look = &settings.appearance;
+    scene_style::Appearance {
+        glass: look.glass,
+        chrome_glass: look.chrome_glass,
+        radius: look.radius,
+        chart_motion: match look.chart_motion {
+            app_state::settings::ChartMotion::Snappy => scene_style::ChartMotion::Snappy,
+            app_state::settings::ChartMotion::Smooth => scene_style::ChartMotion::Smooth,
+            app_state::settings::ChartMotion::Cinematic => scene_style::ChartMotion::Cinematic,
+        },
+        country_colours: match look.country_colours {
+            app_state::settings::CountryColours::Raw => scene_style::CountryColours::Raw,
+            app_state::settings::CountryColours::Fixed => scene_style::CountryColours::Fixed,
+        },
+    }
+}
+
 pub fn theme(settings: &Settings, mode: Mode) -> Result<Theme, String> {
     let inputs = inputs(settings, mode)?;
+    let appearance = appearance(settings);
     if inputs == ThemeInputs::reference(mode) {
-        return Ok(Theme::built_in(mode).clone());
+        return Ok(Theme::built_in(mode).with_appearance(&appearance));
     }
-    Theme::custom(inputs).map_err(|error| error.to_string())
+    Theme::custom(inputs).map(|theme| theme.with_appearance(&appearance)).map_err(|error| error.to_string())
 }
 
 pub fn reduced(settings: &Settings) -> bool {
