@@ -196,8 +196,8 @@ fn a_header_click_sorts_text_ascending_numbers_descending_and_flips_on_a_second_
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     let click = |state: &TableState, l: &TableLayout, target: TableTarget| {
         let at = Point::new(1.0, 1.0);
-        let (s, _) = TableFamily::reduce(&m, l, state, &Input::Press { at, over: Some(target.clone()), button: Button::Primary }, &cx);
-        TableFamily::reduce(&m, l, &s, &Input::Release { at, over: Some(target), button: Button::Primary }, &cx).0
+        let (s, _) = TableFamily::reduce(&m, l, state, &Input::Press { at, over: Some(widget_core::Hit { target: target.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
+        TableFamily::reduce(&m, l, &s, &Input::Release { at, over: Some(widget_core::Hit { target: target, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx).0
     };
     let s = click(&TableState::default(), &d.layout, TableTarget::Head("country".into()));
     assert_eq!(s.sort, Some(("country".into(), Direction::Ascending)));
@@ -275,9 +275,9 @@ fn tree_rows_follow_their_parent_open_by_toggle_and_keep_product_order() {
     assert_eq!(arm.level, 2);
     let cx = kit.cx();
     let toggle = TableTarget::Toggle(RowKey::from("inf"));
-    let press = Input::Press { at: Point::new(1.0, 1.0), over: Some(toggle.clone()), button: Button::Primary };
+    let press = Input::Press { at: Point::new(1.0, 1.0), over: Some(widget_core::Hit { target: toggle.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary };
     let (s, _) = TableFamily::reduce(&m, &d.layout, &state, &press, &cx);
-    let (s, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at: Point::new(1.0, 1.0), over: Some(toggle), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at: Point::new(1.0, 1.0), over: Some(widget_core::Hit { target: toggle, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
     assert_eq!(sorted_names(&m, &s), ["inf", "inf/a", "inf/b", "arm", "arm/a", "mar"]);
     let d2 = draw(&kit, &m, None, &s, body(600.0, 400.0));
     let nodes = d2.scene.semantics();
@@ -468,8 +468,8 @@ fn activating_rows_navigates_and_ctrl_c_copies_the_exact_value() {
     let state = TableState::default();
     let at = Point::new(1.0, 1.0);
     let target = TableTarget::Cell(RowKey::from("e1"), "open".into());
-    let (s, _) = TableFamily::reduce(&m, &d.layout, &state, &Input::Press { at, over: Some(target.clone()), button: Button::Primary }, &cx);
-    let (s, intents) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at, over: Some(target), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&m, &d.layout, &state, &Input::Press { at, over: Some(widget_core::Hit { target: target.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
+    let (s, intents) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at, over: Some(widget_core::Hit { target: target, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
     assert_eq!(intents, vec![Intent::OpenDetail { detail: "event".into(), subject: "e1".into() }]);
     let s = TableState { cell: Some("event".into()), ..s };
     let (_, intents) = TableFamily::reduce(&m, &d.layout, &s, &Input::Key { nav: Nav::Char('c'), mods: Mods { ctrl: true, ..Mods::default() }, time_ms: 0 }, &cx);
@@ -1214,8 +1214,8 @@ fn a_users_expand_choice_survives_the_producer_changing_its_default() {
     let d = draw(&kit, &closed, None, &TableState::default(), body(600.0, 400.0));
     let toggle = TableTarget::Toggle(RowKey::from("inf"));
     let at = Point::new(1.0, 1.0);
-    let (s, _) = TableFamily::reduce(&closed, &d.layout, &TableState::default(), &Input::Press { at, over: Some(toggle.clone()), button: Button::Primary }, &cx);
-    let (s, _) = TableFamily::reduce(&closed, &d.layout, &s, &Input::Release { at, over: Some(toggle), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&closed, &d.layout, &TableState::default(), &Input::Press { at, over: Some(widget_core::Hit { target: toggle.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&closed, &d.layout, &s, &Input::Release { at, over: Some(widget_core::Hit { target: toggle, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
     assert_eq!(sorted_names(&closed, &s), ["inf", "inf/a", "inf/b", "arm", "arm/a", "mar"]);
     let mut t = TableBuilder::new(2);
     let name = t.text("name", "Template").id();
@@ -1247,8 +1247,8 @@ fn a_keyed_table_without_an_initial_sort_sorts_on_a_header_click() {
     assert!(head.sortable);
     let target = TableTarget::Head("v".into());
     let at = Point::new(1.0, 1.0);
-    let (s, _) = TableFamily::reduce(&m, &d.layout, &TableState::default(), &Input::Press { at, over: Some(target.clone()), button: Button::Primary }, &cx);
-    let (s, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at, over: Some(target), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&m, &d.layout, &TableState::default(), &Input::Press { at, over: Some(widget_core::Hit { target: target.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at, over: Some(widget_core::Hit { target: target, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
     assert_eq!(sorted_names(&m, &s), ["b", "a"]);
 }
 

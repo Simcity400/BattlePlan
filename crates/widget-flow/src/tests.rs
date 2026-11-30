@@ -306,7 +306,7 @@ fn parts_that_exceed_their_amount_withhold_the_split_and_keep_the_counts() {
     let kit = Kit::new();
     let d = draw(&kit, &m, 640.0, 300.0);
     assert_eq!(shown_as(&d.layout, "HOL>USA", "split"), Some(Shown::Withheld));
-    let tip = Flow::tooltip(&m, &d.layout, &ribbon("HOL", "USA")).unwrap();
+    let tip = Flow::tooltip(&m, &d.layout, &ribbon("HOL", "USA"), None).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Oil" && r.value == TipValue::Exact("8".into())), "{:?}", tip.rows);
 }
 
@@ -321,7 +321,7 @@ fn a_missing_edge_is_drawn_as_missing_never_as_a_zero_width_ribbon() {
     assert!(raj.marks.iter().any(|m| matches!(m, Mark::BandHatch { .. })), "the missing edge is a hatched band from end to end");
     assert!(!raj.hits.is_empty(), "the missing edge stays a target");
     assert!(raj.sem.spoken.contains(UNREAD) || raj.sem.spoken.contains("Not recorded"), "{}", raj.sem.spoken);
-    let tip = Flow::tooltip(&m, &d.layout, &ribbon("RAJ", "USA")).unwrap();
+    let tip = Flow::tooltip(&m, &d.layout, &ribbon("RAJ", "USA"), None).unwrap();
     assert_eq!(tip.rows[0].value, TipValue::NotRecorded(UNREAD.into()));
     let none = centred(known(26), Value::Zero, known(74));
     let d = draw(&kit, &none, 846.0, 360.0);
@@ -416,7 +416,7 @@ fn every_state_the_reading_can_report_changes_the_scene() {
     let cx = kit.cx().with_art(&Missing);
     let layout = Flow::layout(&exact, None, &FlowState::default(), Rect::new(0.0, 0.0, 640.0, 240.0), &cx);
     assert_eq!(crate::layout::drawn(&layout).into_iter().find(|d| &*d.subject == "HOL" && d.fact == "art").map(|d| d.shown), Some(Shown::Missing));
-    let tip = Flow::tooltip(&exact, &layout, &node("HOL")).unwrap();
+    let tip = Flow::tooltip(&exact, &layout, &node("HOL"), None).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Picture"), "{:?}", tip.rows);
     assert!(placed(&layout, &node("HOL")).sem.spoken.contains("picture not available"));
 }
@@ -457,7 +457,7 @@ fn small_nodes_fold_into_others_which_says_how_many_and_stays_reachable() {
     assert!(folded > 1, "{folded} folded");
     assert!(p.sem.name.starts_with(&format!("{folded} other partners")), "{}", p.sem.name);
     assert!(p.sem.spoken.contains("Country 39"), "the node lists its members: {}", p.sem.spoken);
-    let tip = Flow::tooltip(&m, &d.layout, &others).unwrap();
+    let tip = Flow::tooltip(&m, &d.layout, &others, None).unwrap();
     assert_eq!(tip.rows.len(), folded + 1, "the total, then every folded member");
     assert!(tip.rows.iter().any(|r| r.label == "Country 39"));
     let centre = p.hits[0].inside();
@@ -493,7 +493,7 @@ fn an_unread_or_at_least_contender_leaves_the_fold_unknown_and_says_so() {
     assert_eq!(d.layout.plan.unsure, vec![(Side::Left, reason(UNREAD))]);
     let others = FlowTarget::Node(End::Others(Side::Left));
     assert!(placed(&d.layout, &others).sem.spoken.contains(crate::layout::MEMBERSHIP));
-    let tip = Flow::tooltip(&unread_one, &d.layout, &others).unwrap();
+    let tip = Flow::tooltip(&unread_one, &d.layout, &others, None).unwrap();
     assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(UNREAD.into())), "{:?}", tip.rows);
     assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.2.as_deref() == Some(crate::layout::MEMBERSHIP)));
     let mut b = trade();
@@ -1035,7 +1035,7 @@ fn split_preserves_unattributed_amount() {
     let rest = hatched[0];
     assert!((rest.a0 - oil.a1).abs() < 1e-3 && (rest.a1 - whole.a1).abs() < 1e-3, "the hatch fills the rest of the ribbon: {rest:?} after {oil:?} in {whole:?}");
     assert_eq!(shown_as(&d.layout, "A>B", "split"), Some(Shown::Partial));
-    let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "B")).unwrap();
+    let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "B"), None).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Oil" && r.value == TipValue::Exact("20".into())), "{:?}", tip.rows);
     assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.1.iter().any(|e| &*e.label == "Partly recorded")), "the hatch is explained");
 }
@@ -1113,7 +1113,7 @@ fn lower_bound_cannot_prove_excess() {
     assert_eq!(f.unaccounted, Unaccounted::Withheld(reason(crate::facts::FLOWS_ABOVE_PART)), "what is unaccounted is not known");
     let kit = Kit::new();
     let d = draw(&kit, &m, 640.0, 300.0);
-    let tip = Flow::tooltip(&m, &d.layout, &node("A")).unwrap();
+    let tip = Flow::tooltip(&m, &d.layout, &node("A"), None).unwrap();
     assert!(tip.rows.iter().all(|r| !format!("{:?}", r.value).contains(FLOWS_EXCEED)), "{:?}", tip.rows);
     assert!(!placed(&d.layout, &node("A")).sem.spoken.contains(FLOWS_EXCEED));
     let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
@@ -1127,7 +1127,7 @@ fn lower_bound_cannot_prove_excess() {
     assert_ne!(e.split, Some(reason(PARTS_EXCEED)), "an amount of at least 10 does not bound its parts from above");
     assert_eq!(e.split, Some(reason(crate::facts::PARTS_ABOVE_PART)), "the split cannot be drawn within the recorded part of the amount");
     let d = draw(&kit, &m, 640.0, 300.0);
-    let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "R")).unwrap();
+    let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "R"), None).unwrap();
     assert!(tip.rows.iter().all(|r| !format!("{:?}", r.value).contains(PARTS_EXCEED)), "{:?}", tip.rows);
 }
 

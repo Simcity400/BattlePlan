@@ -258,7 +258,7 @@ fn a_zoomed_window_scales_from_its_own_span_and_wheel_and_drag_move_it() {
     let (wheeled, _) = TimeChart::reduce(&m, &d.layout, &state, &Input::Wheel { at: mid, delta: Point::new(0.0, -1.0) }, &kit.cx());
     let Some(crate::Zoom::Window(a, z)) = wheeled.zoom else { panic!("{:?}", wheeled.zoom) };
     assert!(z - a < zoom.1 - zoom.0, "wheel up zooms in");
-    let press = Input::Press { at: mid, over: Some(ChartTarget::Hour(0)), button: widget_core::Button::Primary };
+    let press = Input::Press { at: mid, over: Some(widget_core::Hit { target: ChartTarget::Hour(0), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
     let (s, _) = TimeChart::reduce(&m, &d.layout, &state, &press, &kit.cx());
     let (s, _) = TimeChart::reduce(&m, &d.layout, &s, &Input::Move { at: Point::new(mid.x - 80.0, mid.y), over: None }, &kit.cx());
     assert!(matches!(s.zoom, Some(crate::Zoom::Window(a, _)) if a > zoom.0), "dragging left pans later in time");
@@ -271,7 +271,7 @@ fn clicking_a_marker_seeks_to_its_hour_and_a_legend_entry_focuses_its_series() {
     let kit = Kit::new();
     let m = crowded();
     let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 260.0);
-    let rel = |t| Input::Release { at: Point::new(0.0, 0.0), over: Some(t), button: widget_core::Button::Primary };
+    let rel = |t| Input::Release { at: Point::new(0.0, 0.0), over: Some(widget_core::Hit { target: t, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
     let (_, intents) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &rel(ChartTarget::Marker(RowKey::from("m1"))), &kit.cx());
     assert_eq!(intents, vec![Intent::Seek { hour: H1936 + 50 * 24 }]);
     let (s, _) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &rel(ChartTarget::Legend(RowKey::from("ENG"))), &kit.cx());
@@ -779,9 +779,9 @@ fn a_hovered_gap_band_names_its_reason_and_never_a_neighbour_s_number() {
     let mid = Point::new(d.layout.to_px(f32::midpoint(g.x0, g.x1)), d.layout.plot.centre().y);
     let over = d.scene.hit(mid).and_then(|k| d.picture.target(k));
     let Some(widget_core::Target::Body(t @ ChartTarget::Gap(_))) = over else { panic!("{over:?}") };
-    let (s, _) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &Input::Move { at: mid, over: Some(t) }, &kit.cx());
+    let (s, _) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &Input::Move { at: mid, over: Some(widget_core::Hit { target: t, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }) }, &kit.cx());
     let pointed = TimeChart::pointed(&m, &s, &d.layout).unwrap();
-    let tip = TimeChart::tooltip(&m, &d.layout, &pointed).unwrap();
+    let tip = TimeChart::tooltip(&m, &d.layout, &pointed, None).unwrap();
     let words = format!("{:?} {:?}", tip.rows, tip.note);
     assert!(words.contains("Game not running") && !words.contains("Exact"), "{words}");
 }
@@ -1407,7 +1407,7 @@ fn interaction_targets_name_lines_and_gaps_by_key_across_a_reorder() {
     assert!(l.line(&RowKey::from("B")).unwrap().opacity == 1.0 && l.line(&RowKey::from("C")).unwrap().opacity < 1.0, "focus still names B");
     assert_eq!(l.hover.as_ref().and_then(|h| h.nearest.clone()), Some(RowKey::from("B")), "the selected line is still B");
     let hovering = ChartState { pinned: None, ..state };
-    let tip = TimeChart::tooltip(&after, l, &TimeChart::pointed(&after, &hovering, l).unwrap()).unwrap();
+    let tip = TimeChart::tooltip(&after, l, &TimeChart::pointed(&after, &hovering, l).unwrap(), None).unwrap();
     assert_eq!(tip.note.as_deref(), Some("Game not running"), "a hovered gap still names the same gap: {tip:?}");
 }
 
@@ -2026,7 +2026,7 @@ fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
     assert!(rect.height() <= f32::midpoint(body.height(), 0.0) && l.plot.y1 <= body.y1 && l.plot.height() > 0.0, "legend {rect:?} plot {:?}", l.plot);
     let more = hits.iter().find_map(|(t, r)| matches!(t, ChartTarget::LegendMore).then_some(*r)).expect("an entry that reaches the hidden ones");
     let first = hits.iter().find_map(|(t, _)| if let ChartTarget::Legend(k) = t { Some(k.clone()) } else { None });
-    let rel = Input::Release { at: more.centre(), over: Some(ChartTarget::LegendMore), button: widget_core::Button::Primary };
+    let rel = Input::Release { at: more.centre(), over: Some(widget_core::Hit { target: ChartTarget::LegendMore, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
     let (s, _) = TimeChart::reduce(&m, l, &ChartState::default(), &rel, &kit.cx());
     let d = draw(&kit, &m, None, &s, body.width(), body.height());
     let after = d.layout.legend.as_ref().unwrap().2.iter().find_map(|(t, _)| if let ChartTarget::Legend(k) = t { Some(k.clone()) } else { None });
