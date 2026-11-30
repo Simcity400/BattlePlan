@@ -81,6 +81,21 @@ impl Face {
     pub fn covers(&self, c: char) -> bool {
         self.font().charmap().map(c).is_some_and(|g| g.to_u32() != 0)
     }
+
+    pub fn covers_cluster(&self, cluster: &[char]) -> bool {
+        charmap_covers(&self.font().charmap(), cluster)
+    }
+}
+
+fn variation_selector(c: char) -> bool {
+    matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+fn charmap_covers(map: &skrifa::charmap::Charmap<'_>, cluster: &[char]) -> bool {
+    cluster.iter().enumerate().all(|(i, &c)| match i.checked_sub(1).map(|p| cluster[p]) {
+        Some(base) if variation_selector(c) => map.map_variant(base, c).is_some(),
+        _ => map.map(c).is_some_and(|g| g.to_u32() != 0),
+    })
 }
 
 pub(crate) struct Fonts {
@@ -129,7 +144,7 @@ impl Fonts {
     }
 
     pub fn face_for_cluster(&mut self, cluster: &[char], current: Option<u16>) -> Option<u16> {
-        let all = |f: &Face| cluster.iter().all(|&c| f.covers(c));
+        let all = |f: &Face| f.covers_cluster(cluster);
         if let Some(cur) = current
             && all(&self.faces[usize::from(cur)])
         {
@@ -164,15 +179,8 @@ impl Fonts {
         }
         let db = self.system.as_ref()?;
         let id = self.system_order.iter().copied().find(|id| match self.loaded.get(id) {
-            Some(&i) => cluster.iter().all(|&c| self.faces[usize::from(i)].covers(c)),
-            None => db
-                .with_face_data(*id, |data, index| {
-                    FontRef::from_index(data, index).is_ok_and(|f| {
-                        let map = f.charmap();
-                        cluster.iter().all(|&c| map.map(c).is_some_and(|g| g.to_u32() != 0))
-                    })
-                })
-                .unwrap_or(false),
+            Some(&i) => self.faces[usize::from(i)].covers_cluster(cluster),
+            None => db.with_face_data(*id, |data, index| FontRef::from_index(data, index).is_ok_and(|f| charmap_covers(&f.charmap(), cluster))).unwrap_or(false),
         })?;
         if let Some(&i) = self.loaded.get(&id) {
             return Some(i);
