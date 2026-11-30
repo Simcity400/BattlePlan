@@ -89,7 +89,8 @@ impl Cache {
     }
 
     pub fn usage(&self) -> io::Result<u64> {
-        Ok(self.files()?.iter().map(|file| file.listed.len).sum())
+        let files = self.files()?;
+        Ok(files.iter().filter(|file| !left_over(file, &files)).map(|file| file.listed.len).sum())
     }
 
     pub fn evict(&self) -> io::Result<Eviction> {
@@ -97,12 +98,11 @@ impl Cache {
         files.sort_by_key(|file| (!file.temporary, file.listed.modified));
         let mut total: u64 = files.iter().map(|file| file.listed.len).sum();
         let mut report = Eviction::default();
-        let published: Vec<u64> = files.iter().filter(|file| !file.temporary).filter_map(|file| file.listed.creation).collect();
         for file in &files {
             if !file.temporary && total <= self.budget {
                 break;
             }
-            if file.temporary && file.listed.creation.is_some_and(|creation| published.contains(&creation)) {
+            if left_over(file, &files) {
                 let _ = fs::remove_file(&file.path);
                 total -= file.listed.len;
                 continue;
@@ -196,6 +196,14 @@ impl Listed {
         };
         Ok(Self { creation, len: metadata.len(), modified: metadata.modified()? })
     }
+}
+
+fn left_over(file: &CachedFile, files: &[CachedFile]) -> bool {
+    file.temporary
+        && file.listed.creation.is_some()
+        && files.iter().filter(|other| !other.temporary && other.listed.creation == file.listed.creation).any(|published| {
+            File::open(&published.path).is_ok_and(|held| sys::named(&file.path, &held).unwrap_or(false))
+        })
 }
 
 fn touch(path: &Path) {
@@ -464,6 +472,37 @@ mod tests {
         assert!(b.exists(), "both files fit the budget: the unused one stays");
         assert!(a.exists() && !left.exists(), "the left-over name goes, the file stays under its own name");
         assert_eq!((report.removed_files, report.kept_bytes), (0, a_len + b_len));
+    }
+
+    #[test]
+    fn a_temporary_file_that_only_reads_like_a_published_one_is_not_taken_for_its_left_over_name() {
+        let dir = Dir::new("evict-lookalike-temporary");
+        let cache = Cache::new(&dir.0, u64::MAX).expect("cache");
+        let folder = cache.path(&key()).parent().expect("parent").to_owned();
+        fs::create_dir_all(&folder).expect("dir");
+        let (published, creating) = (folder.join("b.bptl"), folder.join("a.bptl.3.tmp"));
+        bake(&published, 10, 2);
+        fs::copy(&published, &creating).expect("another file whose header reads with the same creation value");
+        let creator = OpenOptions::new().read(true).write(true).open(&creating).expect("its creator");
+        assert!(sys::try_lock(&creator, Lock::Writer, true).expect("lock"), "the creator holds its temporary file");
+        let both = fs::metadata(&published).expect("published").len() + fs::metadata(&creating).expect("creating").len();
+        assert_eq!(cache.usage().expect("usage"), both, "two files are two files");
+        let report = cache.evict().expect("evict");
+        assert!(creating.exists(), "a creator's temporary file is never unlinked under it");
+        assert_eq!((report.removed_files, report.busy_files), (0, 1));
+        drop(creator);
+    }
+
+    #[test]
+    fn a_left_over_temporary_name_is_counted_once_in_the_usage() {
+        let dir = Dir::new("usage-left-temporary");
+        let cache = Cache::new(&dir.0, u64::MAX).expect("cache");
+        let folder = cache.path(&key()).parent().expect("parent").to_owned();
+        fs::create_dir_all(&folder).expect("dir");
+        let (a, left) = (folder.join("a.bptl"), folder.join("a.bptl.7.tmp"));
+        bake(&a, 10, 1);
+        fs::hard_link(&a, &left).expect("the creator stopped between its link and its unlink");
+        assert_eq!(cache.usage().expect("usage"), fs::metadata(&a).expect("a").len());
     }
 
     #[test]
