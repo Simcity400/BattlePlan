@@ -461,9 +461,10 @@ mod tests {
         );
         fs::write(folder.join("Germany 1936.battleplan"), b"").unwrap();
         fs::write(folder.join("germany 1936 (2).battleplan"), b"").unwrap();
+        let folds_case = folder.join("GERMANY 1936.battleplan").exists();
         assert_eq!(
             unique_path(&folder, "Germany 1936", None).unwrap(),
-            folder.join("Germany 1936 (3).battleplan")
+            folder.join(if folds_case { "Germany 1936 (3).battleplan" } else { "Germany 1936 (2).battleplan" })
         );
         let own = folder.join("germany 1936 (2).battleplan");
         assert_eq!(

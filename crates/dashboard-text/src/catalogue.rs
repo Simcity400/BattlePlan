@@ -1930,16 +1930,11 @@ pub mod tests {
             }
             #[cfg(unix)]
             {
-                let parent = mod_dir.join("map/strategicregions");
-                let backup = mod_dir.join("map/strategicregions_bak");
-                std::fs::rename(&parent, &backup).unwrap();
-                std::fs::write(&parent, b"").unwrap();
-                let error = cache
-                    .get_or_init(|| content_reader_regions::regions::read(&layers))
-                    .unwrap_err();
-                std::fs::remove_file(&parent).unwrap();
-                std::fs::rename(&backup, &parent).unwrap();
-                error
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&mod_region, std::fs::Permissions::from_mode(0o000)).unwrap();
+                let error = cache.get_or_init(|| content_reader_regions::regions::read(&layers));
+                std::fs::set_permissions(&mod_region, std::fs::Permissions::from_mode(0o644)).unwrap();
+                error.unwrap_err()
             }
         };
         assert_ne!(io_error.kind(), io::ErrorKind::InvalidData, "{io_error}");
