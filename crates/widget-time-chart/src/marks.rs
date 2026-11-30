@@ -270,7 +270,6 @@ fn unread(l: &ChartLayout, words: &ShapedText, cx: &Ctx<'_>, out: &mut Out<Chart
     let st = &cx.styles.time_chart;
     let plot = l.plot;
     let k = Key::of(("tc", "unread"));
-    select(out, None);
     out.b.hatch(k, plot, &hatch(cx, 0.0));
     if plot.width() >= words.width + st.gap_label_gap {
         out.b.text(k.child("words"), Point::new(plot.x0 + st.gap_label_gap, (plot.y0 + st.gap_label_gap + words.ascent).round()), words, cx.ink(st.missing_ink));
