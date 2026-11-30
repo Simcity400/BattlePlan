@@ -292,6 +292,7 @@ pub fn keep_registered(layers: &mut Vec<Box<dyn Layer>>) {
 pub struct At {
     pub branch: replay_data::BranchId,
     pub hour: Hour,
+    pub fraction: f64,
     pub playing: bool,
     pub speed: f64,
 }

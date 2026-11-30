@@ -131,23 +131,14 @@ impl Area {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Clock {
-    pub branch: u64,
-    pub hour: i32,
-    pub fraction: f64,
-    pub at: Instant,
-    pub playing: bool,
-    pub hours_per_second: f64,
-    pub seek: u64,
-}
+pub use playback_clock::{Clock, Extent, Sample};
 
 #[derive(Clone, Copy, Debug)]
-pub struct View<'a> {
+pub struct View {
     pub area: Area,
     pub pixels_per_point: f32,
     pub focused: bool,
-    pub clock: Option<&'a Clock>,
+    pub sample: Option<Sample>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -170,6 +161,7 @@ pub struct Shown {
 #[derive(Default)]
 pub struct Output {
     pub head: Option<Head>,
+    pub extent: Option<Extent>,
     pub shown: Option<Shown>,
     pub clock_refused: Option<String>,
     pub changes: Vec<Change>,
@@ -218,7 +210,7 @@ impl Map {
         wake: impl Fn(Duration) + Send + Sync + 'static,
     ) -> Self {
         let mut map = Self::with_failure(gpu.render_state(target_format), setup, Arc::default(), wake);
-        map.held().viewer.drive_privately();
+        map.drive_privately();
         map
     }
 
@@ -249,6 +241,10 @@ impl Map {
             textures: egui::TexturesDelta::default(),
             painting: None,
         }))
+    }
+
+    pub(crate) fn drive_privately(&mut self) {
+        self.held().viewer.drive_privately();
     }
 
     fn held(&mut self) -> &mut Held {
@@ -293,7 +289,7 @@ impl Map {
         held.ctx.request_repaint();
     }
 
-    pub fn frame(&mut self, view: View<'_>) -> Output {
+    pub fn frame(&mut self, view: View) -> Output {
         let held = self.held();
         let rect = view.area.points(view.pixels_per_point);
         let mut raw = egui::RawInput {
@@ -308,8 +304,8 @@ impl Map {
         viewport.native_pixels_per_point = Some(view.pixels_per_point);
         viewport.inner_rect = Some(rect);
         viewport.focused = Some(view.focused);
-        if let Some(clock) = view.clock {
-            held.viewer.follow_clock(clock, Instant::now());
+        if let Some(sample) = view.sample {
+            held.viewer.follow_sample(sample);
         }
         let aircraft = held.viewer.poll_fly_aircraft(&held.ctx);
         held.viewer.raw_input_hook(&held.ctx, &mut raw);
@@ -322,6 +318,7 @@ impl Map {
         let head = held.viewer.head().map(|head| Head { branch: head.branch, hour: head.hour, fraction: head.fraction, playing });
         let mut answer = Output {
             head,
+            extent: held.viewer.extent(),
             shown: held.viewer.shown().map(|(branch, hour, stale)| Shown { branch, hour, stale }),
             clock_refused: held.viewer.clock_refused().map(str::to_owned),
             changes: held.viewer.take_changes(),

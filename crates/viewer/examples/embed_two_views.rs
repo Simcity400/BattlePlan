@@ -22,7 +22,6 @@ const GAP: u32 = 24;
 
 enum Request {
     Attach(egui::Context),
-    Output(Box<egui::PlatformOutput>),
     Done,
 }
 
@@ -127,12 +126,10 @@ fn render(
     maps[1].configure(&dashboard_core::protocol::MapOptions { map_mode: Some("terrain".into()), fog: true, ..Default::default() });
     let _ = proxy.send_event(Request::Attach(maps[0].context().clone()));
     let mut configured = None;
-    let mut clock: Option<embed::Clock> = None;
-    let (mut focus, mut captured, mut hovered) = (0, None::<usize>, None::<usize>);
+    let mut clock = embed::Clock::new(6.0).map_err(|refused| refused.to_string())?;
+    let mut ticked = None::<Instant>;
+    let (mut focus, mut hovered) = (0, None::<usize>);
     let mut reported = None::<String>;
-    let mut space_held = false;
-    let mut window_focused = true;
-    let mut heads: [Option<embed::Head>; 2] = [None; 2];
     let mut playing_since = None::<Instant>;
     loop {
         let mut events = Vec::new();
@@ -156,17 +153,10 @@ fn render(
             if let Some(at) = pointer_at(&event) {
                 let over = placed.iter().position(|area| contains(*area, at, pixels_per_point));
                 if over != hovered {
-                    if let Some(left) = hovered.filter(|left| Some(*left) != captured) {
+                    if let Some(left) = hovered {
                         maps[left].input(egui::Event::PointerGone);
                     }
                     hovered = over;
-                }
-            }
-            if let egui::Event::WindowFocused(now) = event {
-                window_focused = now;
-                if !now {
-                    captured = None;
-                    space_held = false;
                 }
             }
             let target = match &event {
@@ -176,52 +166,16 @@ fn render(
                     }
                     continue;
                 }
-                egui::Event::PointerGone => {
-                    if let Some(left) = hovered.take().or(captured) {
-                        maps[left].input(event);
-                    }
-                    continue;
-                }
-                egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::MouseMoved(_) => Some(focus),
-                _ => captured.or(hovered),
-            };
-            let Some(target) = target else { continue };
-            let released = match &event {
-                egui::Event::PointerButton { pressed: false, pos, .. } => Some(*pos),
+                egui::Event::PointerGone => hovered.take(),
+                egui::Event::Key { .. } => Some(focus),
+                egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. } => hovered,
                 _ => None,
             };
-            if let egui::Event::PointerButton { pressed, .. } = &event {
-                captured = pressed.then_some(target);
+            let Some(target) = target else { continue };
+            if matches!(event, egui::Event::PointerButton { pressed: true, .. }) {
                 focus = target;
             }
-            let fresh_space = match &event {
-                egui::Event::Key { key: egui::Key::Space, pressed, .. } => !std::mem::replace(&mut space_held, *pressed) && *pressed,
-                _ => false,
-            };
-            if let egui::Event::Key { key: egui::Key::Space, modifiers, .. } = &event
-                && modifiers.ctrl
-                && let Some(clock) = &mut clock
-            {
-                if !fresh_space {
-                    continue;
-                }
-                let now = Instant::now();
-                let position = match heads[0] {
-                    Some(head) if clock.playing && !head.playing && head.branch == clock.branch => f64::from(head.hour) + head.fraction,
-                    _ => f64::from(clock.hour) + clock.fraction + if clock.playing { now.duration_since(clock.at).as_secs_f64() * clock.hours_per_second } else { 0.0 },
-                };
-                *clock = embed::Clock { hour: position.floor() as i32, fraction: position.fract(), at: now, playing: !clock.playing, ..*clock };
-                continue;
-            }
             maps[target].input(event);
-            if let Some(at) = released
-                && hovered != Some(target)
-            {
-                maps[target].input(egui::Event::PointerGone);
-                if let Some(over) = hovered {
-                    maps[over].input(egui::Event::PointerMoved(at));
-                }
-            }
         }
         if configured != Some(size) {
             let default = surface.get_default_config(&gpu.adapter, size[0], size[1]).ok_or("the adapter cannot draw in this window")?;
@@ -234,23 +188,29 @@ fn render(
             });
             configured = Some(size);
         }
+        let now = Instant::now();
+        if let Some(before) = ticked.replace(now) {
+            clock.advance(now.saturating_duration_since(before).as_secs_f64());
+        }
+        let sample = clock.sample();
         for (index, map) in maps.iter_mut().enumerate() {
-            let output = map.frame(embed::View { area: placed[index], pixels_per_point, focused: window_focused && index == focus, clock: clock.as_ref() });
-            heads[index] = output.head;
+            let output = map.frame(embed::View { area: placed[index], pixels_per_point, focused: index == focus, sample });
+            if sample.is_none()
+                && index == 0
+                && let (Some(head), Some(extent)) = (output.head, output.extent)
+            {
+                clock.open(head.branch, extent, f64::from(head.hour) + head.fraction).map_err(|refused| refused.to_string())?;
+                clock.play();
+            }
+            if let Some(refused) = output.clock_refused {
+                return Err(format!("map {index} refused the clock: {refused}"));
+            }
             if let Some(failure) = map.failure()
                 && reported.as_ref() != Some(&failure)
             {
                 eprintln!("map {index}: {failure}");
                 reported = Some(failure);
             }
-            if index == focus {
-                let _ = proxy.send_event(Request::Output(Box::new(output.platform)));
-            }
-        }
-        if clock.is_none()
-            && let [Some(main), Some(_)] = heads
-        {
-            clock = Some(embed::Clock { branch: main.branch, hour: main.hour, fraction: main.fraction, at: Instant::now(), playing: true, hours_per_second: 6.0, seek: 1 });
         }
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("demo frame") });
         let mut buffers = Vec::new();
@@ -259,6 +219,7 @@ fn render(
         }
         let texture = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
+            wgpu::CurrentSurfaceTexture::Lost => return Err("The demo window's surface was lost".into()),
             _ => {
                 configured = None;
                 continue;
@@ -282,8 +243,8 @@ fn render(
             map.render(&mut encoder, &view);
         }
         gpu.queue.submit(buffers.into_iter().chain([encoder.finish()]));
-        if clock.is_some() {
-            playing_since.get_or_insert_with(Instant::now);
+        if sample.is_some() {
+            playing_since.get_or_insert(now);
         }
         if let (Some(shot), Some(since)) = (&shot, playing_since)
             && since.elapsed() >= shot.after
@@ -349,11 +310,6 @@ impl ApplicationHandler<Request> for Demo {
         match (request, &self.window) {
             (Request::Attach(ctx), Some(window)) => {
                 self.state = Some(egui_winit::State::new(ctx, egui::ViewportId::ROOT, event_loop, Some(window.scale_factor() as f32), window.theme(), None));
-            }
-            (Request::Output(output), Some(window)) => {
-                if let Some(state) = &mut self.state {
-                    state.handle_platform_output(window, *output);
-                }
             }
             (Request::Done, _) => event_loop.exit(),
             _ => {}
