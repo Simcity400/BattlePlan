@@ -35,9 +35,14 @@ const SKIPPED: i32 = 3;
 
 fn main() {
     match run() {
-        Ok(0) => {}
-        Ok(skipped) => {
-            eprintln!("battleplan-bake: {skipped} timelines were held by another writer and were not baked");
+        Ok((0, 0)) => {}
+        Ok((skipped, readers)) => {
+            if skipped > 0 {
+                eprintln!("battleplan-bake: {skipped} timelines were held by another writer and were not baked");
+            }
+            if readers > 0 {
+                eprintln!("battleplan-bake: {readers} timelines must be rebuilt but are open in a reader; close the app's view of them and bake again");
+            }
             std::process::exit(SKIPPED);
         }
         Err(error) => {
@@ -47,14 +52,14 @@ fn main() {
     }
 }
 
-fn run() -> io::Result<u64> {
+fn run() -> io::Result<(u64, u64)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--list") {
         for d in dataset::all() {
             let registered = dashboard_base::datasets::evaluator(d.name).is_some();
             println!("{}\tv{}\t{}\t{}", d.name, d.version, d.title, if registered { "evaluator" } else { "no evaluator" });
         }
-        return Ok(0);
+        return Ok((0, 0));
     }
     let recording = args.first().filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     if args.iter().any(|a| a == "--identity") {
@@ -62,7 +67,7 @@ fn run() -> io::Result<u64> {
         let identity = dataset::recording_identity(&recording)?;
         let spent = platform::meter::thread_cpu_ns() - cpu;
         println!("{{\"identity\":\"{}\",\"bytes\":{bytes},\"cpuMs\":{:.1}}}", identity.iter().map(|b| format!("{b:02x}")).collect::<String>(), spent as f64 / 1e6);
-        return Ok(0);
+        return Ok((0, 0));
     }
     let cache_dir = value(&args, "--cache").map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     let content = match (value(&args, "--game"), value(&args, "--user"), value(&args, "--content-cache")) {
@@ -120,9 +125,10 @@ fn run() -> io::Result<u64> {
     }
     let hours = opened.span.last() - opened.span.first() + 1;
     let skipped: u64 = report.iter().flat_map(|r| r.costs.values()).map(|c| c.skipped).sum();
+    let readers: u64 = report.iter().flat_map(|r| r.costs.values()).map(|c| c.readers_present).sum();
     let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|((name, pass), c)| json!({
         "dataset": name, "pass": pass, "steps": c.steps, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
-        "skipped": c.skipped, "replies": c.replies, "states": c.states, "changed": c.changed, "evaluateMs": c.evaluate_ns as f64 / 1e6, "evaluateQuietMs": c.quiet_ns as f64 / 1e6, "encodeMs": c.encode_ns as f64 / 1e6, "advanceMs": c.advance_ns as f64 / 1e6,
+        "skipped": c.skipped, "readersPresent": c.readers_present, "replies": c.replies, "states": c.states, "changed": c.changed, "evaluateMs": c.evaluate_ns as f64 / 1e6, "evaluateQuietMs": c.quiet_ns as f64 / 1e6, "encodeMs": c.encode_ns as f64 / 1e6, "advanceMs": c.advance_ns as f64 / 1e6,
     })).collect();
     let out = json!({
         "recording": recording.display().to_string(),
@@ -139,7 +145,8 @@ fn run() -> io::Result<u64> {
         "pictures": pictures,
         "comparedWith": compared,
         "skipped": skipped,
+        "readersPresent": readers,
     });
     println!("{}", serde_json::to_string_pretty(&out).map_err(io::Error::other)?);
-    Ok(skipped)
+    Ok((skipped, readers))
 }

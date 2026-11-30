@@ -40,7 +40,7 @@ fn pictures_in(opened: &Opened, cache: &Cache, samples: u32, seed: u64) -> io::R
     let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
     let styles = FamilyStyles::at(Scale::ONE);
     let text = MonoMeasure { em: 0.55 };
-    let cx = Ctx::new(&tokens, &styles, &text);
+    let cx = Ctx::new(&tokens, &styles, &text, 0);
     let all: Vec<&'static View> = views::all().collect();
     let mut instances: Vec<Instance> = Vec::new();
     for view in &all {

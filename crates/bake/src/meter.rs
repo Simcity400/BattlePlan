@@ -23,6 +23,7 @@ pub struct Cost {
     pub states: u64,
     pub changed: u64,
     pub skipped: u64,
+    pub readers_present: u64,
     pub quiet_ns: u64,
 }
 
@@ -52,6 +53,7 @@ impl Cost {
         self.states += other.states;
         self.changed += other.changed;
         self.skipped += other.skipped;
+        self.readers_present += other.readers_present;
         self.quiet_ns += other.quiet_ns;
     }
 
