@@ -351,3 +351,51 @@ proptest! {
         prop_assert!(StreamWriter::resume(&path, &key("stream")).is_err());
     }
 }
+
+#[test]
+fn damage_in_committed_history_is_refused_by_readers_and_named_by_verify_not_by_resume() {
+    let scratch = Scratch::new("stream-verify");
+    let path = scratch.file("s.bptl");
+    let span = Span::new(EPOCH, EPOCH + 4999).expect("span");
+    let mut writer = StreamWriter::create(&path, &key("stream"), span, b"the records of hour zero").expect("create");
+    for hour in span.first() + 1..=span.first() + 2 {
+        writer.append_hour(hour, format!("records of hour {}", hour - span.first()).as_bytes()).expect("append");
+    }
+    writer.close().expect("close");
+    let mut clean = StreamCursor::open(&path, &key("stream"), span).expect("open");
+    assert_eq!(clean.verify().expect("verify"), None, "an undamaged stream verifies");
+    drop(clean);
+    let mut bytes = fs::read(&path).expect("read");
+    let at = bytes.windows(9).position(|window| window == b"hour zero").expect("hour zero's records");
+    bytes[at] ^= 0x20;
+    fs::write(&path, &bytes).expect("damage hour zero's bytes");
+    let mut resumed = StreamWriter::resume(&path, &key("stream")).expect("resume checks the frontier hour, not history");
+    resumed.append_hour(span.first() + 3, b"records of hour 3").expect("append after the damage");
+    resumed.close().expect("close");
+    let mut reader = StreamCursor::open(&path, &key("stream"), span).expect("open");
+    assert!(matches!(reader.hours(span.first(), span.first()), Err(Error::Corrupt("stream hour checksum"))));
+    assert!(matches!(reader.prefix(span.first() + 3), Err(Error::Corrupt(_))), "no prefix through the damage reads");
+    assert_eq!(reader.hours(span.first() + 1, span.first() + 3).expect("later hours").1.to_vec(), b"records of hour 1records of hour 2records of hour 3".to_vec());
+    assert_eq!(reader.verify().expect("verify"), Some(span.first()), "verify names hour zero");
+}
+
+#[test]
+fn verify_names_the_first_damaged_hour_past_its_first_chunk() {
+    let scratch = Scratch::new("stream-verify-chunks");
+    let path = scratch.file("s.bptl");
+    let span = Span::new(EPOCH, EPOCH + 2999).expect("span");
+    let records = |hour: i32| if hour % 7 == 0 { Vec::new() } else { format!("r{:05}", hour - EPOCH).into_bytes() };
+    let mut writer = StreamWriter::create(&path, &key("stream"), span, &records(span.first())).expect("create");
+    while let Some(hour) = writer.next_hour().filter(|&hour| hour < span.first() + 2500) {
+        writer.append_hour(hour, &records(hour)).expect("append");
+    }
+    writer.close().expect("close");
+    let mut bytes = fs::read(&path).expect("read");
+    for target in [b"r02001", b"r02400"] {
+        let at = bytes.windows(6).position(|window| window == target).expect("the hour's records");
+        bytes[at + 3] ^= 0x01;
+    }
+    fs::write(&path, &bytes).expect("damage two hours");
+    let mut reader = StreamCursor::open(&path, &key("stream"), span).expect("open");
+    assert_eq!(reader.verify().expect("verify"), Some(EPOCH + 2001));
+}
