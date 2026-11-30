@@ -2,6 +2,7 @@ pub mod art;
 pub mod body;
 pub mod ctx;
 pub mod date;
+pub mod fact;
 pub mod family;
 pub mod fixed;
 pub mod format;
@@ -21,6 +22,7 @@ pub mod value;
 pub use art::{Art, ArtAtlas, NoArt};
 pub use body::{Body, BodyFacts, Subject, decide, decision_table};
 pub use ctx::Ctx;
+pub use fact::{Fact, Share};
 pub use family::{Button, Family, Input, Intent, Mods, Nav, Previous, Skeleton};
 pub use fixed::{Fixed, NumberError, Overflow, Ratio};
 pub use format::{

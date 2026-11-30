@@ -5,7 +5,7 @@ use widget_core::ctx::{Ctx, baseline, shifted};
 use widget_core::out::{Axis, AxisKey, Moving, Out, RowWindow};
 use widget_core::paint::{band, focus_ring, hatch, legend};
 
-use crate::layout::{BarTarget, BarsLayout, BarsState, Mark, Placed};
+use crate::layout::{BarTarget, BarsLayout, BarsState, Mark, Placed, Sign};
 use crate::model::{BarsModel, Form};
 
 pub fn axis_key(i: usize) -> AxisKey {
@@ -43,7 +43,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         if p.head > 0 {
             out.group(p.ids.head, p.head_stamp, |out| head(p, cx, out));
         }
-        out.group(p.ids.group, p.stamp, |out| row(l, p, list, &bars, cx, out));
+        out.group(p.ids.group, p.stamp, |out| row(l, p, list, clip, &bars, cx, out));
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
@@ -160,7 +160,7 @@ fn head(p: &Placed, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     }
 }
 
-fn row(l: &BarsLayout, p: &Placed, list: NodeId, bars: &[SlotId], cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+fn row(l: &BarsLayout, p: &Placed, list: NodeId, clip: ClipId, bars: &[SlotId], cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let rk = p.key.as_str();
     let mut n = p.head as u32;
     for m in &p.marks[p.head..] {
@@ -190,8 +190,21 @@ fn row(l: &BarsLayout, p: &Placed, list: NodeId, bars: &[SlotId], cx: &Ctx<'_>, 
         out.b.set_slot(slot);
         for m in &p.marks {
             match m {
-                Mark::Bar { axis, rect, colour, corners, radius } if *axis == ai => {
+                Mark::Bar { axis, rect, colour, corners, radius, sign } if *axis == ai => {
+                    let a = l.axes[ai];
+                    let half = match (*sign, a.sign > 0.0) {
+                        (Sign::Any, _) => None,
+                        (Sign::Positive, true) | (Sign::Negative, false) => Some(Rect::new(a.origin, l.rows_top, l.body.x1, l.rows_top + l.viewport)),
+                        (Sign::Positive, false) | (Sign::Negative, true) => Some(Rect::new(l.body.x0, l.rows_top, a.origin, l.rows_top + l.viewport)),
+                    };
+                    if let Some(h) = half {
+                        let c = out.b.clip(h);
+                        out.b.set_clip(c);
+                    }
                     out.b.rect(next_key("bar"), *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
+                    if half.is_some() {
+                        out.b.set_clip(clip);
+                    }
                 }
                 Mark::Outline { axis, rect, colour, width, radius } if *axis == ai => {
                     out.b.rect(next_key("outline"), *rect, &RectStyle::fill(scene_marks::Color::TRANSPARENT).radius(*radius).stroke(*width, *colour));
