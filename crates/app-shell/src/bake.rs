@@ -63,9 +63,18 @@ struct Bake {
 #[derive(Default)]
 pub struct Bakes {
     bakes: Vec<Bake>,
+    changed: bool,
 }
 
 impl Bakes {
+    pub fn changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    pub fn running(&self) -> bool {
+        self.bakes.iter().any(|bake| matches!(bake.state, State::Running { .. } | State::Starting))
+    }
+
     pub fn asked(&self, recording: &RecordingId, branch: u64) -> bool {
         self.bakes.iter().any(|bake| bake.recording == *recording && bake.branch == branch)
     }
@@ -75,6 +84,7 @@ impl Bakes {
     }
 
     pub fn started(&mut self, recording: &RecordingId, branch: u64, child: Result<Child, String>, wanted: bool) {
+        self.changed = true;
         let Some(bake) = self.bakes.iter_mut().find(|bake| bake.recording == *recording && bake.branch == branch && bake.state == State::Starting) else {
             if let Ok(mut child) = child {
                 let _ = child.kill();
@@ -103,6 +113,7 @@ impl Bakes {
                 let pid = child.id();
                 if let State::Running { .. } = bake.state {
                     bake.state = State::Ended { pid, code: status.code() };
+                    self.changed = true;
                 }
                 bake.child = None;
             }

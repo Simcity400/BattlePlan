@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,12 +21,14 @@ pub struct Header {
     mint: Mint,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HeaderEvent {
     Pick { tag: String, slot: u32 },
     Follow,
+    #[serde(skip)]
     At { branch: u64, hour: i32 },
     Resolved { token: Token, holder: Option<String> },
+    #[serde(skip)]
     Reset,
 }
 

@@ -17,6 +17,8 @@ use widget_time_chart::{ChartState, TimeChart, TimeChartBuilder, TimeChartDelta,
 
 #[path = "../meter_bench.rs"]
 mod meter_bench;
+#[path = "../timeline_bench.rs"]
+mod timeline_bench;
 
 const REPEATS: u32 = 5;
 
@@ -492,6 +494,7 @@ fn main() {
     }
     chart_bench(&bench, seconds, &cx, &tokens);
     meter_bench::run(&bench, seconds, &cx);
+    timeline_bench::run(&bench, seconds, &cx);
 }
 
 const TEN_YEARS: i32 = 24 * 365 * 10;

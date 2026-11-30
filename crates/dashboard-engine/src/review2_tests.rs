@@ -125,7 +125,7 @@ fn item_4_a_held_state_that_cannot_be_projected_waits_instead_of_claiming_not_re
 #[test]
 fn item_5_a_seek_is_a_cut_even_with_an_interactive_callers_fades() {
     let kit = Kit::new();
-    let refused = Arc::new(State { table: Table::default(), missing: Some("Army totals are not recorded".into()) });
+    let refused = Arc::new(State::with_missing(Table::default(), "Army totals are not recorded"));
     let held = Arc::clone(&refused);
     let answer = move |r: &Request| if r.hour == 700 { Found::Reading { shows: 700, quality: Quality::Exact, state: state(700) } } else { Found::Reading { shows: r.hour, quality: Quality::Exact, state: Arc::clone(&held) } };
     let mut page = race_page();

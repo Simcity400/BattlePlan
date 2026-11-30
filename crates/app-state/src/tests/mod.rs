@@ -14,6 +14,8 @@ mod settings;
 mod input;
 mod app;
 mod country;
+mod script;
+mod audit;
 
 #[test]
 fn every_exported_table_names_the_resting_states_of_its_machine() {

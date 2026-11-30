@@ -1,8 +1,10 @@
+use serde::{Deserialize, Serialize};
+
 use crate::document::WriteStatus;
 use crate::layout::PageId;
 use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Token, Transition};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Leave {
     Close,
     Restart,
@@ -14,13 +16,7 @@ pub struct Unsaved {
     pub theme: Option<String>,
     pub writes: WriteStatus,
     pub exporting: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SaveTarget {
-    Page(PageId),
-    Theme,
-    RetryWrites,
+    pub filing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,24 +37,29 @@ fn listed(names: &[&str]) -> String {
 }
 
 impl Unsaved {
-    pub const NONE: Unsaved = Unsaved { pages: Vec::new(), theme: None, writes: WriteStatus::Saved, exporting: false };
+    pub const NONE: Unsaved = Unsaved { pages: Vec::new(), theme: None, writes: WriteStatus::Saved, exporting: false, filing: false };
 
     pub fn is_empty(&self) -> bool {
         *self == Unsaved::NONE
     }
 
-    fn export_only(&self) -> bool {
-        self.exporting && Unsaved { exporting: false, ..self.clone() }.is_empty()
+    fn in_flight(&self) -> bool {
+        self.writes == WriteStatus::Saving || self.filing
     }
 
-    pub fn first_save(&self) -> Option<SaveTarget> {
-        if let Some((page, _)) = self.pages.first() {
-            return Some(SaveTarget::Page(page.clone()));
-        }
-        if self.theme.is_some() {
-            return Some(SaveTarget::Theme);
-        }
-        (self.writes == WriteStatus::Failed).then_some(SaveTarget::RetryWrites)
+    fn beyond(&self, accepted: &Unsaved) -> bool {
+        let pages = self.pages.iter().any(|page| !accepted.pages.contains(page));
+        let theme = self.theme.is_some() && self.theme != accepted.theme;
+        let writes = self.writes == WriteStatus::Failed && accepted.writes != WriteStatus::Failed;
+        pages || theme || writes || (self.exporting && !accepted.exporting)
+    }
+
+    pub fn savable(&self) -> bool {
+        !self.pages.is_empty() || self.theme.is_some() || self.writes == WriteStatus::Failed
+    }
+
+    fn export_only(&self) -> bool {
+        self.exporting && !self.savable()
     }
 
     pub fn detail(&self) -> String {
@@ -83,6 +84,9 @@ impl Unsaved {
             WriteStatus::Failed => sentences.push("A settings change isn’t saved.".into()),
             WriteStatus::Saved => {}
         }
+        if self.filing {
+            sentences.push("A file is still being imported or written.".into());
+        }
         if self.exporting {
             sentences.push("A video export is still running and will be cancelled if BattlePlan closes.".into());
         }
@@ -94,9 +98,17 @@ impl Unsaved {
         match (kind, self.export_only()) {
             (Leave::Close, true) => Prompt { title: "Cancel video export and close?", detail, discard: "Cancel export and close", keep: "Keep exporting", save: false },
             (Leave::Restart, true) => Prompt { title: "Cancel video export and restart?", detail, discard: "Cancel export and restart", keep: "Keep exporting", save: false },
-            (Leave::Close, false) => Prompt { title: "Close BattlePlan without saving?", detail, discard: "Discard and close", keep: "Cancel", save: self.first_save().is_some() },
-            (Leave::Restart, false) => Prompt { title: "Restart to update without saving?", detail, discard: "Discard and restart", keep: "Cancel", save: self.first_save().is_some() },
+            (Leave::Close, false) => Prompt { title: "Close BattlePlan without saving?", detail, discard: "Discard and close", keep: "Cancel", save: self.savable() },
+            (Leave::Restart, false) => Prompt { title: "Restart to update without saving?", detail, discard: "Discard and restart", keep: "Cancel", save: self.savable() },
         }
+    }
+
+    pub fn finishing(&self, kind: Leave) -> Prompt {
+        let title = match kind {
+            Leave::Close => "Finishing before BattlePlan closes…",
+            Leave::Restart => "Finishing before BattlePlan restarts…",
+        };
+        Prompt { title, detail: self.detail(), discard: "", keep: "Cancel", save: false }
     }
 }
 
@@ -104,17 +116,20 @@ impl Unsaved {
 pub enum Leaving {
     Staying,
     Asking { kind: Leave, unsaved: Unsaved },
-    SavingFirst { kind: Leave, unsaved: Unsaved },
+    Finishing { kind: Leave, accepted: Unsaved, now: Unsaved },
     Going { kind: Leave },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LeavingEvent {
+    #[serde(skip)]
     Request { kind: Leave, unsaved: Unsaved },
     Stay,
     Discard,
     Save,
+    #[serde(skip)]
     Unsaved(Unsaved),
+    #[serde(skip)]
     RestartFailed,
 }
 
@@ -123,7 +138,7 @@ pub enum LeavingEffect {
     Exit,
     Restart,
     CancelExport,
-    Save(SaveTarget),
+    SaveAll,
 }
 
 impl Kind for LeavingEvent {
@@ -147,34 +162,40 @@ impl Kind for LeavingEffect {
             LeavingEffect::Exit => "exit",
             LeavingEffect::Restart => "restart",
             LeavingEffect::CancelExport => "cancel-export",
-            LeavingEffect::Save(_) => "save",
+            LeavingEffect::SaveAll => "save-all",
         }
     }
 }
 
+pub const LEAVING_NOW: &str = "The app is closing. Finish or cancel closing first.";
 pub const CLOSING: &str = "Closing BattlePlan…";
 pub const RESTARTING: &str = "Restarting BattlePlan to update…";
 
 impl Leaving {
-    fn go(&mut self, kind: Leave, cancel_export: bool) -> Outcome<LeavingEffect> {
-        *self = Leaving::Going { kind };
-        let leave = match kind {
-            Leave::Close => LeavingEffect::Exit,
-            Leave::Restart => LeavingEffect::Restart,
+    fn decide(&mut self, kind: Leave, now: Unsaved, accepted: Unsaved, mut effects: Vec<LeavingEffect>) -> Outcome<LeavingEffect> {
+        let next = if now.beyond(&accepted) {
+            Leaving::Asking { kind, unsaved: now }
+        } else if now.in_flight() {
+            Leaving::Finishing { kind, accepted, now }
+        } else {
+            effects.push(match kind {
+                Leave::Close => LeavingEffect::Exit,
+                Leave::Restart => LeavingEffect::Restart,
+            });
+            Leaving::Going { kind }
         };
-        Outcome::Applied(if cancel_export { vec![LeavingEffect::CancelExport, leave] } else { vec![leave] })
-    }
-
-    fn ask(&mut self, kind: Leave, unsaved: Unsaved) -> Outcome<LeavingEffect> {
-        if unsaved.is_empty() {
-            return self.go(kind, false);
-        }
-        let next = Leaving::Asking { kind, unsaved };
-        if *self == next {
+        if *self == next && effects.is_empty() {
             return Outcome::Ignored(Ignored::Unchanged);
         }
         *self = next;
-        Outcome::none()
+        Outcome::Applied(effects)
+    }
+
+    fn accepted(&self) -> Unsaved {
+        match self {
+            Leaving::Finishing { accepted, .. } => accepted.clone(),
+            _ => Unsaved::NONE,
+        }
     }
 }
 
@@ -183,52 +204,63 @@ impl Machine for Leaving {
     type Effect = LeavingEffect;
 
     const TABLE: &'static [Transition] = table! {
+        "staying", "request" => "asking";
+        "staying", "request" => "finishing";
         "staying", "request" => "going" ["exit"];
         "staying", "request" => "going" ["restart"];
-        "staying", "request" => "asking";
         "asking", "request" => "asking";
+        "asking", "request" => "finishing";
         "asking", "request" => "going" ["exit"];
         "asking", "request" => "going" ["restart"];
-        "saving-first", "request" => "asking";
-        "saving-first", "request" => "going" ["exit"];
-        "saving-first", "request" => "going" ["restart"];
-        "going", "request" => "going" ["exit"];
+        "finishing", "request" => "asking";
+        "finishing", "request" => "finishing";
+        "finishing", "request" => "going" ["exit"];
+        "finishing", "request" => "going" ["restart"];
         "asking", "stay" => "staying";
-        "saving-first", "stay" => "staying";
+        "finishing", "stay" => "staying";
+        "asking", "discard" => "finishing";
+        "asking", "discard" => "finishing" ["cancel-export"];
         "asking", "discard" => "going" ["exit"];
         "asking", "discard" => "going" ["restart"];
         "asking", "discard" => "going" ["cancel-export", "exit"];
         "asking", "discard" => "going" ["cancel-export", "restart"];
-        "asking", "save" => "saving-first" ["save"];
+        "asking", "save" => "finishing" ["save-all"];
         "asking", "unsaved" => "asking";
+        "asking", "unsaved" => "finishing";
         "asking", "unsaved" => "going" ["exit"];
         "asking", "unsaved" => "going" ["restart"];
-        "saving-first", "unsaved" => "asking";
-        "saving-first", "unsaved" => "going" ["exit"];
-        "saving-first", "unsaved" => "going" ["restart"];
+        "finishing", "unsaved" => "asking";
+        "finishing", "unsaved" => "finishing";
+        "finishing", "unsaved" => "going" ["exit"];
+        "finishing", "unsaved" => "going" ["restart"];
         "going", "restart-failed" => "staying";
     };
     const RESTING: &'static [&'static str] = &["staying", "going"];
 
     fn step(&mut self, event: LeavingEvent) -> Outcome<LeavingEffect> {
         match (self.clone(), event) {
-            (Leaving::Going { kind: Leave::Restart }, LeavingEvent::Request { kind: Leave::Close, .. }) => self.go(Leave::Close, false),
             (Leaving::Going { .. }, LeavingEvent::Request { .. }) => Outcome::Ignored(Ignored::Unchanged),
-            (_, LeavingEvent::Request { kind, unsaved }) => self.ask(kind, unsaved),
-            (Leaving::Asking { .. } | Leaving::SavingFirst { .. }, LeavingEvent::Stay) => {
+            (_, LeavingEvent::Request { kind, unsaved }) => {
+                let accepted = self.accepted();
+                self.decide(kind, unsaved, accepted, Vec::new())
+            }
+            (Leaving::Asking { .. } | Leaving::Finishing { .. }, LeavingEvent::Stay) => {
                 *self = Leaving::Staying;
                 Outcome::none()
             }
-            (Leaving::Asking { kind, unsaved }, LeavingEvent::Discard) => self.go(kind, unsaved.exporting),
-            (Leaving::Asking { kind, unsaved }, LeavingEvent::Save) => match unsaved.first_save() {
-                Some(target) => {
-                    *self = Leaving::SavingFirst { kind, unsaved };
-                    Outcome::one(LeavingEffect::Save(target))
-                }
-                None => Outcome::Ignored(Ignored::NotNow),
-            },
-            (Leaving::SavingFirst { unsaved: asked, .. }, LeavingEvent::Unsaved(unsaved)) if asked == unsaved => Outcome::Ignored(Ignored::Unchanged),
-            (Leaving::Asking { kind, .. } | Leaving::SavingFirst { kind, .. }, LeavingEvent::Unsaved(unsaved)) => self.ask(kind, unsaved),
+            (Leaving::Asking { kind, unsaved }, LeavingEvent::Discard) => {
+                let cancel = if unsaved.exporting { vec![LeavingEffect::CancelExport] } else { Vec::new() };
+                let now = Unsaved { exporting: false, ..unsaved.clone() };
+                self.decide(kind, now, unsaved, cancel)
+            }
+            (Leaving::Asking { kind, unsaved }, LeavingEvent::Save) if unsaved.savable() => {
+                *self = Leaving::Finishing { kind, accepted: Unsaved::NONE, now: unsaved };
+                Outcome::one(LeavingEffect::SaveAll)
+            }
+            (Leaving::Asking { kind, .. } | Leaving::Finishing { kind, .. }, LeavingEvent::Unsaved(unsaved)) => {
+                let accepted = self.accepted();
+                self.decide(kind, unsaved, accepted, Vec::new())
+            }
             (Leaving::Going { kind: Leave::Restart }, LeavingEvent::RestartFailed) => {
                 *self = Leaving::Staying;
                 Outcome::none()
@@ -241,7 +273,7 @@ impl Machine for Leaving {
         match self {
             Leaving::Staying => "staying",
             Leaving::Asking { .. } => "asking",
-            Leaving::SavingFirst { .. } => "saving-first",
+            Leaving::Finishing { .. } => "finishing",
             Leaving::Going { .. } => "going",
         }
     }

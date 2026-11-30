@@ -10,7 +10,7 @@ mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
-pub use descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamError, ParamSpec, Params, Shape, TAG, UNPLACED};
+pub use descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamError, ParamSpec, Params, Shape, TAG};
 pub use fold::{Dataset, Facts, Fold, Hour, Seed, Stored};
 pub use identity::{Identities, Identity};
 pub use state::{Shown, State, StateCodec};

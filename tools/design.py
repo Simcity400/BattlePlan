@@ -438,6 +438,7 @@ class Gen:
         self.gate()
         self.type_scale()
         self.simple("SpaceRole", "Space", "space", "space-", size)
+        self.grid()
         self.simple("RadiusRole", "Radii", "radius", "radius-", lambda v, where: size(v, where, zero=True))
         self.strokes()
         self.simple("BlurRole", "Blurs", "blur", "blur-", lambda v, where: size(v, where, zero=True))
@@ -791,6 +792,24 @@ class Gen:
         self.w("        Self {")
         for e, n in zip(entries, fields):
             self.w(f"            {n}: scale.px({number(e['value'], key + '.' + e['role'])}),")
+        self.w("        }")
+        self.w("    }")
+        self.w("}")
+        self.w()
+
+    def grid(self):
+        g = self.t["grid"]
+        self.w("#[derive(Clone, Copy, Debug, PartialEq)]")
+        self.w("pub struct Grid {")
+        self.w("    pub row: f32,")
+        self.w("    pub gap: f32,")
+        self.w("}")
+        self.w()
+        self.w("impl Grid {")
+        self.w("    pub(crate) fn at(scale: Scale) -> Self {")
+        self.w("        Self {")
+        self.w(f"            row: scale.px({size(g['row'], 'grid.row')}),")
+        self.w(f"            gap: scale.px({size(g['gap'], 'grid.gap', zero=True)}),")
         self.w("        }")
         self.w("    }")
         self.w("}")

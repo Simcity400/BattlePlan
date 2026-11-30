@@ -173,7 +173,7 @@ pub struct Catalogue {
     pub pages: Vec<DefaultPage>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     View(ViewRef),
     Option(String, OptionValue),
@@ -190,6 +190,26 @@ pub const NEW_PAGE: &str = "New page";
 pub const DEFAULT_LAYOUT: &str = "Default";
 pub const UNSUPPORTED_TIME: &str = "This widget does not support that time mode. Choose a supported mode in its settings.";
 pub const UNOFFERED: &str = "That value isn’t one this widget offers.";
+
+pub const OFF_THE_GRID: &str = "A widget must sit inside the grid, at least one cell wide and tall.";
+pub const ZOOM_RANGE: &str = "Zoom runs from 50% to 200%.";
+pub const RANGE_ORDER: &str = "A date range ends after it starts.";
+
+impl Placement {
+    pub fn check(&self) -> Result<(), Refusal> {
+        let cell = self.cell;
+        if cell.w == 0 || cell.h == 0 || cell.x + cell.w > COLUMNS {
+            return Err(Refusal::new(OFF_THE_GRID));
+        }
+        if !ZOOMS.contains(&self.zoom) {
+            return Err(Refusal::new(ZOOM_RANGE));
+        }
+        if matches!(self.time, TimeMode::Range { from, to } if from > to) {
+            return Err(Refusal::new(RANGE_ORDER));
+        }
+        Ok(())
+    }
+}
 
 pub fn not_installed(kind: &str) -> String {
     format!("Widget type “{kind}” is not installed. Its saved settings are retained.")
@@ -294,6 +314,12 @@ impl Catalogue {
     }
 
     pub fn changed(&self, placement: &Placement, change: Change) -> Result<Placement, Refusal> {
+        let next = self.one_change(placement, change)?;
+        next.check()?;
+        Ok(next)
+    }
+
+    fn one_change(&self, placement: &Placement, change: Change) -> Result<Placement, Refusal> {
         let mut next = placement.clone();
         match change {
             Change::View(view) => {
@@ -325,23 +351,25 @@ impl Catalogue {
                 if self.view(&placement.view).is_some_and(|entry| !entry.times.contains(&time.kind())) {
                     return Err(Refusal::new(UNSUPPORTED_TIME));
                 }
-                if let TimeMode::Range { from, to } = time {
-                    if from > to {
-                        return Err(Refusal::new("A date range ends after it starts."));
-                    }
-                }
                 next.time = time;
             }
             Change::Title(title) => next.title = title.map(|title| title.trim().to_owned()).filter(|title| !title.is_empty()),
-            Change::Zoom(zoom) => {
-                if !ZOOMS.contains(&zoom) {
-                    return Err(Refusal::new("Zoom runs from 50% to 200%."));
-                }
-                next.zoom = zoom;
-            }
+            Change::Zoom(zoom) => next.zoom = zoom,
             Change::Reads(reads) => next.reads = reads,
             Change::Map(toggles) => next.map = toggles,
-            Change::Settings(settings) => next = Placement { id: placement.id, cell: placement.cell, ..settings },
+            Change::Settings(settings) => {
+                if settings.view != next.view {
+                    next = self.one_change(&next, Change::View(settings.view.clone()))?;
+                }
+                let options = settings.options.into_iter().map(|(name, value)| Change::Option(name, value));
+                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Map(settings.map)];
+                for change in options.chain(fields) {
+                    let changed = self.one_change(&next, change.clone())?;
+                    if changed != next {
+                        next = changed;
+                    }
+                }
+            }
         }
         Ok(next)
     }
@@ -417,9 +445,11 @@ impl Document for PagesDocument {
                 }
                 let mut placements = BTreeSet::new();
                 for placement in &layout.placements {
-                    let cell = placement.cell;
-                    if !placements.insert(placement.id) || cell.w == 0 || cell.h == 0 || cell.x + cell.w > COLUMNS {
-                        return broken("a widget's place on the grid is invalid");
+                    if !placements.insert(placement.id) {
+                        return broken("two widgets on a layout share an id");
+                    }
+                    if let Err(refusal) = placement.check() {
+                        return broken(refusal.0.trim_end_matches('.'));
                     }
                 }
             }
@@ -434,10 +464,45 @@ impl Document for PagesDocument {
 pub const BREAKPOINTS: [(u32, u16); 4] = [(1280, 12), (850, 12), (520, 6), (0, 2)];
 pub const WIDEN_TO_EDIT: &str = "Widen the window to edit this layout. A narrow window shows it stacked.";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GridMetrics {
+    pub row: f32,
+    pub gap: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub fn cell_rect(cell: Cell, columns: u16, width: f32, metrics: GridMetrics) -> Rect {
+    let GridMetrics { row, gap } = metrics;
+    let columns = f32::from(columns.max(1));
+    let column = (width - gap * (columns - 1.0)) / columns;
+    let span = |cells: u16, size: f32| size * f32::from(cells) + gap * f32::from(cells.saturating_sub(1));
+    Rect {
+        x: ((column + gap) * f32::from(cell.x)).round(),
+        y: ((row + gap) * f32::from(cell.y)).round(),
+        w: span(cell.w, column).round(),
+        h: span(cell.h, row).round(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Arranged {
+    pub id: PlacementId,
+    pub cell: Cell,
+    pub rect: Rect,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Arrangement {
     pub columns: u16,
-    pub cells: Vec<(PlacementId, Cell)>,
+    pub widgets: Vec<Arranged>,
+    pub height: f32,
 }
 
 pub fn columns_at(width: u32) -> u16 {
@@ -448,23 +513,27 @@ pub fn narrow(width: u32) -> bool {
     columns_at(width) < COLUMNS
 }
 
-pub fn arranged(placements: &[Placement], width: u32) -> Arrangement {
+pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics) -> Arrangement {
     let columns = columns_at(width);
-    if columns == COLUMNS {
-        return Arrangement { columns, cells: placements.iter().map(|placement| (placement.id, placement.cell)).collect() };
-    }
-    let mut order: Vec<&Placement> = placements.iter().collect();
-    order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
-    let mut y = 0;
-    let cells = order
-        .into_iter()
-        .map(|placement| {
-            let cell = Cell { x: 0, y, w: columns, h: placement.cell.h };
-            y += placement.cell.h;
-            (placement.id, cell)
-        })
-        .collect();
-    Arrangement { columns, cells }
+    let cells: Vec<(PlacementId, Cell)> = if columns == COLUMNS {
+        placements.iter().map(|placement| (placement.id, placement.cell)).collect()
+    } else {
+        let mut order: Vec<&Placement> = placements.iter().collect();
+        order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
+        let mut y = 0;
+        order
+            .into_iter()
+            .map(|placement| {
+                let cell = Cell { x: 0, y, w: columns, h: placement.cell.h };
+                y += placement.cell.h;
+                (placement.id, cell)
+            })
+            .collect()
+    };
+    let rows = cells.iter().map(|(_, cell)| bottom(*cell)).max().unwrap_or(0);
+    let height = if rows == 0 { 0.0 } else { cell_rect(Cell { x: 0, y: 0, w: 1, h: rows }, columns, width as f32, metrics).h };
+    let widgets = cells.into_iter().map(|(id, cell)| Arranged { id, cell, rect: cell_rect(cell, columns, width as f32, metrics) }).collect();
+    Arrangement { columns, widgets, height }
 }
 
 pub fn fresh_placement(placements: &[Placement]) -> PlacementId {
