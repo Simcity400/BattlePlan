@@ -148,12 +148,13 @@ pub(crate) struct Lane {
     pub cost: Cost,
     pub done: Option<io::Result<Done>>,
     since: i32,
+    wrote: bool,
     bytes: Vec<u8>,
 }
 
 impl Lane {
     pub(crate) fn new(key: CacheKey) -> Self {
-        Self { key, writer: None, cost: Cost::default(), done: None, since: 0, bytes: Vec::new() }
+        Self { key, writer: None, cost: Cost::default(), done: None, since: 0, wrote: false, bytes: Vec::new() }
     }
 
     fn complete(&self, pass: Pass) -> bool {
@@ -172,6 +173,7 @@ impl Lane {
                 Some(next) if next == hour => {
                     let changed = fold.take(bytes);
                     writer.append_hour_delta(hour, changed.then_some(bytes.as_slice()), || fold.state())?;
+                    self.wrote = true;
                 }
                 _ => {
                     fold.take(bytes);
@@ -186,6 +188,7 @@ impl Lane {
                     Some(next) if next == day => {
                         let changed = fold.take(bytes);
                         writer.append_day_delta(day, changed.then_some(bytes.as_slice()), || fold.state())?;
+                        self.wrote = true;
                         self.since += 23;
                     }
                     _ => {
@@ -278,7 +281,7 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut Lane) -> Finished {
     };
     lane.cost.readings(&writer.stats());
     let corrupt = matches!(done, Ok(Done::Skipped(Skip::Corrupt)));
-    if !corrupt && !matches!(done, Ok(Done::Baked)) {
+    if !corrupt && (!matches!(done, Ok(Done::Baked)) || !lane.wrote) {
         let (closed, spent) = timed(|| writer.close());
         lane.cost.store_ns += spent;
         return Finished::Done(closed.map_err(io).and(done));
