@@ -912,7 +912,7 @@ proptest! {
                 let ix = Index::of(&m, &cols);
                 let f = compose_node(&m, &cols, &ix, m.nodes.position(k).unwrap());
                 if f.outward.is_none() {
-                    prop_assert_eq!(&p.sem.printed, &f.figure().text().drawn);
+                    prop_assert_eq!(&p.sem.printed, &crate::layout::figure_text(f.figure().text()));
                     if let Some(r) = f.figure().value().reason() {
                         prop_assert!(p.sem.spoken.contains(r.as_str()), "the reason is spoken: {}", p.sem.spoken);
                     }

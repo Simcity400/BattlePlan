@@ -241,6 +241,10 @@ impl Pen<'_, '_> {
     }
 }
 
+pub fn figure_text(f: &Formatted) -> String {
+    if f.look.is_missing() { widget_core::format::NOT_APPLICABLE_LABEL.to_owned() } else { f.drawn.clone() }
+}
+
 fn ink_of(f: &Formatted, normal: Color, cx: &Ctx<'_>) -> Color {
     if f.look.is_missing() { cx.ink(cx.styles.flow.missing_ink) } else { normal }
 }
@@ -256,13 +260,13 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     let cx = pen.cx;
     let st = &cx.styles.flow;
     let tab_w = cx.styles.table.partial_tab_w;
-    let figure = cx.shape(&l.figure.drawn, st.figure_font, None);
+    let figure = cx.shape(&figure_text(&l.figure), st.figure_font, None);
     let bound = l.figure.look == Look::AtLeast;
     let partial = l.figure.look == Look::Partial;
     let sign = bound.then(|| cx.shape(AT_LEAST, st.figure_font, None));
     let extra = sign.as_ref().map_or(0.0, |s| s.width + st.label_gap) + if partial { tab_w + st.label_gap } else { 0.0 };
     let flag = if l.art.is_some() { st.flag_w + st.flag_gap } else { 0.0 };
-    let name_room = (room - figure.width - extra - st.label_gap - flag).max(0.0);
+    let name_room = (room - figure.width - extra - st.label_gap - st.label_gap - flag).max(0.0);
     let name_ink = if l.muted { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
     let name = cx.shape(&l.name.drawn, st.name_font, Some(name_room));
     let fig_ink = ink_of(&l.figure, cx.ink(st.figure_ink), cx);
@@ -357,12 +361,14 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         (_, Side::Centre) => (cx.ink(st.centre_mark), false),
         _ => (cx.ink(st.node_mark), false),
     };
-    let then = c.then.filter(|(_, r)| glides(&read.figure, &r.entries[i].figure)).map(|(t, _)| t.nodes[i]);
+    let accounted = |g: &NodeGeo, u: &Unaccounted| if matches!(u, Unaccounted::Some(_)) { g.flows.min(g.solid) } else { g.solid };
+    let then = c.then.filter(|(_, r)| glides(&read.figure, &r.entries[i].figure) && matches!(r.entries[i].unaccounted, Unaccounted::Some(_)) == matches!(read.unaccounted, Unaccounted::Some(_))).map(|(t, r)| (t.nodes[i], &r.entries[i].unaccounted));
     let bar_state = shown_of(&read.figure);
     if read.figure.measured().is_some() {
-        if g.solid > 0.0 {
-            let now = bar_rect(x, w, &g, g.solid);
-            let to = then.filter(|t| t.solid > 0.0).map_or(now, |t| bar_rect(x, w, &t, t.solid));
+        let solid = accounted(&g, &read.unaccounted);
+        if solid > 0.0 {
+            let now = bar_rect(x, w, &g, solid);
+            let to = then.map(|(t, u)| (t, accounted(&t, u))).filter(|(_, s)| *s > 0.0).map_or(now, |(t, s)| bar_rect(x, w, &t, s));
             pen.marks.push(Mark::Rect { rect: Tween::new(now, to), radius, ink });
         }
         if matches!(read.figure, Value::Partial { .. }) {
@@ -454,7 +460,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         subject,
         marks: pen.marks,
         hits: vec![slot],
-        sem: Sem { rect: slot, name: name.spoken, printed: printed.drawn, spoken },
+        sem: Sem { rect: slot, name: name.spoken, printed: figure_text(&printed), spoken },
         row: row_key,
         edge: false,
         unshown: pen.unshown,
@@ -580,7 +586,7 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
         subject,
         marks: pen.marks,
         hits,
-        sem: Sem { rect: bounds, name: t, printed: printed.drawn, spoken },
+        sem: Sem { rect: bounds, name: t, printed: figure_text(&printed), spoken },
         row: single.map(|e| c.model.edges.rows()[e].key.clone()),
         edge: true,
         unshown: Vec::new(),

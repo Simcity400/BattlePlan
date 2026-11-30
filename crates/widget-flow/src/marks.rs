@@ -23,7 +23,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
         match m {
             Mark::Rect { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius)),
             Mark::Hatch { rect } => out.b.hatch(k, *rect, &hatch(cx, 0.0)),
-            Mark::Area { area, ink } => out.b.area(k, *area, &scene_marks::AreaPaint::Solid(*ink)),
+            Mark::Area { area, ink } => out.b.tiled_area(k, *area, &scene_marks::AreaPaint::Solid(*ink)),
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),

@@ -112,7 +112,8 @@ impl Curve {
             return true;
         }
         if lo <= hi {
-            let h = f32::midpoint(lo, hi);
+            let mid = f32::midpoint(lo, hi);
+            let h = [mid.round(), lo.ceil(), hi.floor()].into_iter().find(|h| (lo..=hi).contains(h)).unwrap_or(mid);
             let side = |e: &Ends, a: f32, b: f32| if e.flat() { (h, h) } else { (a, b) };
             let (n_top, t_top) = (side(now, na0, na1), side(then, ta0, ta1));
             let (n_bot, t_bot) = (side(now, nb0, nb1), side(then, tb0, tb1));
