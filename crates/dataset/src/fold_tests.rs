@@ -1,30 +1,20 @@
 use std::sync::Arc;
 
 use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, Recorded, TableId, TagHolderRow};
-use replay_journal::synthetic::{Input, Sample, Synthetic};
 use replay_recording::cells::TableReader;
 use replay_recording::columnar_frames::Recording;
 use widget_core::model::{Cell, Column, RowKey, Table};
 use widget_core::{Bound, Fixed, Reason, TextValue, Value};
 
 use crate::fold::{self, Facts};
+use crate::testing::{holder, recording, snapshot};
 use crate::{Dataset, Identities, Identity, State, StateCodec};
 
-fn snapshot<R: replay_data::rows::RowCodec>(synthetic: &mut Synthetic, table: TableId, rows: &[R]) {
-    synthetic.table(table, Input::Snapshot { rows, partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
-}
-
-fn holder(tag: &str, number: u32, slot: u32, id: u32) -> TagHolderRow {
-    TagHolderRow { number, epoch: 0, slot, id, tag: tag.as_bytes().to_vec() }
-}
-
-fn recording(hours: u32, mut write: impl FnMut(&mut Synthetic, u32)) -> Recording {
-    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    let (bytes, _) = replay_journal::fixtures::written(writers, b"fold tests", &[(1, 0, hours)], &[], |synthetic, _, ordinal| write(synthetic, ordinal));
-    Recording::open(bytes).unwrap()
-}
-
 fn drive(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params: &[(&str, &str)], hours: u32) -> Vec<State> {
+    drive_counted(recording, dataset, facts, params, hours).0
+}
+
+fn drive_counted(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params: &[(&str, &str)], hours: u32) -> (Vec<State>, Vec<u64>) {
     let instance = dataset.descriptor.instance(dataset.descriptor.params(params.iter().copied()).unwrap());
     let mut fold = (dataset.open)(&instance, facts);
     let mut readers: Vec<TableReader> = dataset
@@ -43,6 +33,7 @@ fn drive(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params
     let map: Vec<usize> = (0..readers.len()).collect();
     let mut before = vec![None; readers.len()];
     let mut out = Vec::new();
+    let mut visits = Vec::new();
     let mut held = fold.state();
     let mut bytes = Vec::new();
     for hour in 0..hours {
@@ -51,9 +42,12 @@ fn drive(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params
                 assert!(reader.step(recording).unwrap());
             }
         }
+        let start = fold::VISITS.with(std::cell::Cell::get);
         fold.hour(&fold::Hour::new(i32::try_from(hour).unwrap(), hour == 0, &readers, &map, &before));
         bytes.clear();
-        if fold.take(&mut bytes) {
+        let changed = fold.take(&mut bytes);
+        visits.push(fold::VISITS.with(std::cell::Cell::get) - start);
+        if changed {
             timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes).unwrap();
         }
         assert_eq!(*held, *fold.shown(), "hour {hour}: the fold's own deltas rebuild what it shows");
@@ -62,7 +56,7 @@ fn drive(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params
             *b = Some(r.status());
         }
     }
-    out
+    (out, visits)
 }
 
 fn keys(state: &State) -> Vec<&str> {
@@ -205,4 +199,84 @@ fn a_changed_count_costs_a_few_bytes_in_a_delta() {
     assert!(shown.take(&mut bytes));
     let per_cell = bytes.len() as f64 / 50.0;
     assert!(per_cell <= 4.0, "{per_cell} bytes per changed cell");
+}
+
+fn row(shown: &mut crate::Shown<u32>, id: u32, tag: &str) {
+    shown.set(id, RowKey::new(format!("{tag}#{id}")), vec![Cell::Empty, known(i64::from(id))]);
+}
+
+#[test]
+fn readded_row_has_one_day_end_order() {
+    let columns = || vec![Column::new("name", "name"), Column::new("battalions", "Battalions")];
+    let (mut hourly, mut daily, mut fresh) = (crate::Shown::<u32>::new(columns()), crate::Shown::<u32>::new(columns()), crate::Shown::<u32>::new(columns()));
+    for shown in [&mut hourly, &mut daily] {
+        row(shown, 1, "AAA");
+        row(shown, 2, "BBB");
+        shown.take(&mut Vec::new());
+    }
+    for hour in 1..=23 {
+        for shown in [&mut hourly, &mut daily] {
+            match hour {
+                1 => shown.remove(1),
+                2 => row(shown, 1, "AAA"),
+                _ => {}
+            }
+        }
+        hourly.take(&mut Vec::new());
+    }
+    daily.take(&mut Vec::new());
+    row(&mut fresh, 2, "BBB");
+    row(&mut fresh, 1, "AAA");
+    fresh.take(&mut Vec::new());
+    let order = |shown: &crate::Shown<u32>| keys_in_order(shown.shown());
+    assert_eq!(order(&fresh), ["AAA#1", "BBB#2"], "a fresh seed shows rows in slot order");
+    assert_eq!(order(&hourly), order(&fresh), "the hourly pass shows the same order as a fresh seed");
+    assert_eq!(order(&daily), order(&fresh), "the daily pass shows the same order as a fresh seed");
+}
+
+fn keys_in_order(state: &State) -> Vec<String> {
+    state.table.rows().iter().map(|r| r.key.as_str().to_owned()).collect()
+}
+
+#[test]
+fn missing_operands_stay_missing() {
+    let mut reading: crate::factories::Reading = [Some(0); 17];
+    reading[0] = Some(10 * 100_000);
+    reading[1] = None;
+    let counts = crate::factories::counts(&reading);
+    assert_eq!((counts[0], counts[12]), (Ok(10), Ok(10)), "built needs no damage, so it stays known");
+    for (at, figure) in [(1, "military.available"), (2, "military.top-bar"), (3, "military.damaged"), (13, "all.available"), (14, "all.top-bar")] {
+        assert_eq!(counts[at], Err(crate::factories::Missing::NotRecorded), "{figure} is made from the damage, which was not recorded");
+    }
+    assert_eq!(counts[4], Ok(0), "naval needs nothing that is missing");
+    let (parts, why) = crate::army::split(Some(6), &[(0, None), (1, Some(2))], 2);
+    assert_eq!(parts, [None, Some(2)], "a part whose battalions were not recorded is not recorded; the others stay known");
+    assert!(why.is_some(), "and the row's composition says why");
+}
+
+#[test]
+fn single_change_visits_single_row() {
+    use replay_journal::synthetic::{Input, Sample};
+    const COUNTRIES: u32 = 1_500;
+    let same = |synthetic: &mut replay_journal::synthetic::Synthetic, table| synthetic.table::<TagHolderRow>(table, Input::Same { read: true, sample: Sample::FromReadBit }).unwrap();
+    let held = recording(1, |synthetic, hour| {
+        let tables = [TableId::TagHolders, TableId::CountryFactories, TableId::ArmyTotals, TableId::ArmyMix];
+        if hour != 0 && hour != 3 {
+            tables.into_iter().for_each(|table| same(synthetic, table));
+            return;
+        }
+        let changed = |slot: u32| i64::from(hour == 3 && slot == 700);
+        let holders: Vec<TagHolderRow> = (0..COUNTRIES).map(|slot| holder(&format!("T{slot:04}"), slot, slot, 10_000 + slot)).collect();
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        snapshot(synthetic, TableId::CountryFactories, &(0..COUNTRIES).map(|slot| factories(10_000 + slot, 5 + changed(slot))).collect::<Vec<_>>());
+        snapshot(synthetic, TableId::ArmyTotals, &(0..COUNTRIES).map(|slot| ArmyTotalRow { slot, owner_battalions: Recorded::Value(9 + changed(slot)), ..Default::default() }).collect::<Vec<_>>());
+        snapshot(synthetic, TableId::ArmyMix, &(0..COUNTRIES).map(|slot| ArmyMixRow { slot, attribution: 0, token: 0, battalions: 9 + changed(slot) }).collect::<Vec<_>>());
+    });
+    for dataset in [&crate::factories::DATASET, &crate::army::DATASET] {
+        let (states, visits) = drive_counted(&held, dataset, &Facts::default(), &[], 5);
+        let name = dataset.descriptor.name;
+        assert_eq!(states[3].table.len(), COUNTRIES as usize, "{name}");
+        assert_eq!(visits[2], 0, "{name}: a quiet hour visits no row");
+        assert!(visits[3] <= 2, "{name}: one changed reading visited {} rows", visits[3]);
+    }
 }

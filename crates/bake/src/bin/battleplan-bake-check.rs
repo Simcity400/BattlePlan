@@ -51,6 +51,7 @@ fn differences(hour: i32, old: &State, new: &State) -> Vec<Value> {
     if old.missing != new.missing {
         out.push(json!({ "hour": hour, "row": null, "column": "missing", "old": old.missing.as_deref(), "new": new.missing.as_deref() }));
     }
+    let filled: Vec<bool> = (0..old.table.columns().len()).map(|column| old.table.rows().iter().any(|row| row.cells.get(column).is_some_and(|cell| *cell != Cell::Empty))).collect();
     let mut seen = vec![false; new.table.len()];
     for row in old.table.rows() {
         let Some(at) = matched(&new.table, &row.key) else {
@@ -58,7 +59,7 @@ fn differences(hour: i32, old: &State, new: &State) -> Vec<Value> {
             continue;
         };
         seen[at] = true;
-        for (column, cell) in old.table.columns().iter().zip(&row.cells) {
+        for ((column, cell), _) in old.table.columns().iter().zip(&row.cells).zip(&filled).filter(|(_, filled)| **filled) {
             let theirs = new.table.column(&column.key).map(|c| new.table.cell(at, c));
             if theirs != Some(cell) {
                 out.push(json!({ "hour": hour, "row": row.key.as_str(), "column": &*column.key, "old": shown(Some(cell)), "new": shown(theirs) }));
@@ -120,11 +121,10 @@ fn exact(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) -> io:
     Ok(json!({ "samples": samples, "seed": seed, "datasets": out }))
 }
 
-fn interrupt(recording: &std::path::Path, opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) -> io::Result<Value> {
+fn interrupt(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) -> io::Result<Value> {
     let reference = bake::other_cache_root(&PathBuf::from(value(args, "--reference").ok_or_else(|| io::Error::other(USAGE))?));
     let instances: Vec<Instance> = dataset::all().map(|d| d.instance(d.defaults())).collect();
     let plan = Plan { instances: instances.clone(), from: None, through: None, workers: number(args, "--workers", 1usize)?, coarse: true, fine: true };
-    bake::refuse_overwriting(recording, cache, &opened.recording, opened.span, &plan)?;
     let mut state = number(args, "--seed", 0x5eed_u64)? | 1;
     let mut interruptions = Vec::new();
     loop {
@@ -175,10 +175,30 @@ fn run() -> io::Result<()> {
     let out = if args.iter().any(|a| a == "exact") {
         exact(&opened, &cache, &args)?
     } else if args.iter().any(|a| a == "interrupt") {
-        interrupt(&recording, &opened, &cache, &args)?
+        interrupt(&opened, &cache, &args)?
     } else {
         return Err(io::Error::other(USAGE));
     };
     println!("{}", serde_json::to_string_pretty(&out).map_err(io::Error::other)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use dataset::State;
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Fixed, Text, TextValue, Value};
+
+    fn state(key: &str, battalions: i64, tag: Cell) -> State {
+        let mut table = Table::new(vec![Column::new("battalions", "Battalions"), Column::new("tag", "tag")]);
+        table.push(RowKey::from(key), vec![Cell::Value(Value::known(Fixed::from(battalions))), tag]).unwrap();
+        State::new(table)
+    }
+
+    #[test]
+    fn a_column_the_old_product_leaves_empty_is_not_compared() {
+        let tag = Cell::Text(TextValue::Known(Text::new("AAA").unwrap()));
+        assert_eq!(super::differences(0, &state("AAA", 5, Cell::Empty), &state("AAA#7", 5, tag.clone())), Vec::<serde_json::Value>::new(), "a sole holder's tag the old rows hold empty is not a difference");
+        assert_eq!(super::differences(0, &state("AAA", 5, Cell::Empty), &state("AAA#7", 6, tag)).len(), 1, "a column both sides fill is still compared");
+    }
 }

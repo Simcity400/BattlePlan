@@ -1,0 +1,285 @@
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use dataset::testing::{Campaign, Coverage, HourPlan, Op, Plan, RunPlan, plans};
+use replay_data::rows::TableId;
+use widget_core::model::{Cell, RowKey};
+use widget_core::Value;
+use dataset::{Dataset, Facts, Fold, Instance, State, StateCodec};
+use proptest::prelude::*;
+use proptest::test_runner::TestCaseError;
+use timeline::{Cache, CacheKey, Quality, Span, ViewKey};
+
+use crate::drive::{self, Feed, Finished, Lane, Readers};
+use crate::verify::describe;
+use crate::{Cost, Done, Pass};
+
+pub(crate) fn instances() -> Vec<(&'static Dataset, Instance)> {
+    let army = &dataset::army::DATASET;
+    let factories = &dataset::factories::DATASET;
+    let host = army.descriptor.params([("count", "host")]).unwrap();
+    vec![
+        (army, army.descriptor.instance(army.descriptor.defaults())),
+        (army, army.descriptor.instance(host)),
+        (factories, factories.descriptor.instance(factories.descriptor.defaults())),
+    ]
+}
+
+fn open(dataset: &'static Dataset, instance: &Instance) -> Box<dyn Fold> {
+    (dataset.open)(instance, &Facts::default())
+}
+
+pub(crate) fn hourly(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
+    let mut folds = vec![open(dataset, instance)];
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
+    let mut costs = [Cost::default()];
+    let mut bytes = Vec::new();
+    campaign
+        .hours()
+        .map(|hour| {
+            feed.hour(hour, &mut folds, &mut costs).unwrap();
+            bytes.clear();
+            folds[0].take(&mut bytes);
+            folds[0].shown().clone()
+        })
+        .collect()
+}
+
+pub(crate) fn seeded(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance, hour: i32) -> State {
+    let mut folds = vec![open(dataset, instance)];
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
+    feed.hour(hour, &mut folds, &mut [Cost::default()]).unwrap();
+    folds[0].take(&mut Vec::new());
+    folds[0].shown().clone()
+}
+
+fn day_end(span: Span, hour: i32) -> bool {
+    span.day_end(span.day_of(hour)) == hour
+}
+
+fn daily(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<(i32, State)> {
+    let mut folds = vec![open(dataset, instance)];
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
+    let mut costs = [Cost::default()];
+    let mut out = Vec::new();
+    for hour in campaign.hours() {
+        feed.hour(hour, &mut folds, &mut costs).unwrap();
+        if hour == campaign.span.first() || day_end(campaign.span, hour) {
+            folds[0].take(&mut Vec::new());
+        }
+        if day_end(campaign.span, hour) {
+            out.push((hour, folds[0].shown().clone()));
+        }
+    }
+    out
+}
+
+fn same(what: &str, name: &Instance, hour: i32, a: &State, b: &State) -> Result<(), TestCaseError> {
+    if a == b {
+        return Ok(());
+    }
+    Err(TestCaseError::fail(format!("{what} at hour {hour} for {name}: {}", describe(a, b))))
+}
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir() -> Dir {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    Dir(std::env::temp_dir().join(format!("bake-property-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+}
+
+struct Killing<'a> {
+    feed: Readers<'a>,
+    stop: Option<(&'a AtomicBool, i32)>,
+}
+
+impl Feed for Killing<'_> {
+    fn hour(&mut self, hour: i32, folds: &mut [Box<dyn Fold>], costs: &mut [Cost]) -> io::Result<()> {
+        self.feed.hour(hour, folds, costs)?;
+        if let Some((stop, at)) = self.stop
+            && hour >= at
+        {
+            stop.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+
+fn key(instance: &Instance, chunk: Span) -> CacheKey {
+    let mut view = ViewKey::new(instance.name()).param("chunk", chunk.first().to_string());
+    for (name, value) in instance.params.iter() {
+        view = view.param(name, value);
+    }
+    CacheKey::new(b"generated campaign".to_vec(), 1, view, instance.descriptor.version)
+}
+
+fn job(cache: &Cache, campaign: &Campaign, chunk: Span, pass: Pass, kill: Option<i32>) -> Result<bool, TestCaseError> {
+    let units = instances();
+    let datasets: Vec<&'static Dataset> = units.iter().map(|(d, _)| *d).collect();
+    let mut folds: Vec<Box<dyn Fold>> = units.iter().map(|(d, i)| open(d, i)).collect();
+    let mut lanes: Vec<Lane> = units.iter().map(|(_, i)| Lane::new(key(i, chunk))).collect();
+    let stop = AtomicBool::new(false);
+    let mut feed = Killing { feed: Readers::new(&campaign.recording, &campaign.stretches, &datasets), stop: kill.map(|at| (&stop, at)) };
+    drive::produce(cache, chunk, pass, &mut lanes, &mut folds, &mut feed, &stop);
+    if stop.load(Ordering::Relaxed) {
+        for lane in &mut lanes {
+            drop(lane.writer.take());
+        }
+        return Ok(false);
+    }
+    for (lane, (_, instance)) in lanes.iter_mut().zip(&units) {
+        match drive::finish(cache, chunk, lane) {
+            Finished::Done(Ok(Done::Baked)) => {}
+            Finished::Done(other) => return Err(TestCaseError::fail(format!("{instance} {pass:?} {}..{} ended {other:?}", chunk.first(), chunk.last()))),
+            Finished::Rebuild => return Err(TestCaseError::fail(format!("{instance} {pass:?} {}..{} was found damaged", chunk.first(), chunk.last()))),
+        }
+    }
+    Ok(true)
+}
+
+fn chunked(campaign: &Campaign, cuts: &[u8], kill: (bool, u8, u8), hourly: &[Vec<State>]) -> Result<(), TestCaseError> {
+    let span = campaign.span;
+    let mut firsts: Vec<i32> = cuts.iter().map(|&c| span.first() + i32::from(c)).filter(|&h| h > span.first() && h <= span.last()).collect();
+    firsts.sort_unstable();
+    firsts.dedup();
+    firsts.insert(0, span.first());
+    let chunks: Vec<Span> = firsts.iter().enumerate().map(|(i, &first)| Span::new(first, firsts.get(i + 1).map_or(span.last(), |next| next - 1)).unwrap()).collect();
+    let root = dir();
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let (kill_coarse, kill_chunk, kill_at) = kill;
+    let kill_chunk = usize::from(kill_chunk) % chunks.len();
+    for pass in [Pass::Coarse, Pass::Fine] {
+        for (at, &chunk) in chunks.iter().enumerate() {
+            let killed = (at == kill_chunk && (pass == Pass::Coarse) == kill_coarse).then(|| chunk.first() + i32::from(kill_at) % (chunk.last() - chunk.first() + 1));
+            if killed.is_some() && job(&cache, campaign, chunk, pass, killed)? {
+                continue;
+            }
+            if !job(&cache, campaign, chunk, pass, None)? {
+                return Err(TestCaseError::fail("an uninterrupted job stopped"));
+            }
+        }
+    }
+    for ((_, instance), states) in instances().iter().zip(hourly) {
+        for &chunk in &chunks {
+            let mut cursor = cache.open(&key(instance, chunk), chunk, StateCodec).unwrap().ok_or_else(|| TestCaseError::fail(format!("{instance} {}..{} is not stored", chunk.first(), chunk.last())))?;
+            cursor.verify_chain().map_err(|why| TestCaseError::fail(format!("{instance} {}..{}: the stored chain does not check: {why}", chunk.first(), chunk.last())))?;
+            for hour in chunk.first()..=chunk.last() {
+                let position = cursor.seek(hour).unwrap();
+                prop_assert_eq!(position.quality, Quality::Exact, "{} hour {}", instance, hour);
+                let index = usize::try_from(hour - span.first()).unwrap();
+                same("(c) stored against continuous", instance, hour, cursor.state().unwrap(), &states[index])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check(plan: &Plan, cuts: &[u8], kill: (bool, u8, u8)) -> Result<(), TestCaseError> {
+    let campaign = plan.write();
+    let mut all = Vec::new();
+    for (dataset, instance) in instances() {
+        let states = hourly(&campaign, dataset, &instance);
+        for (hour, state) in campaign.hours().zip(&states) {
+            same("(a) continuous against seeded", &instance, hour, state, &seeded(&campaign, dataset, &instance, hour))?;
+        }
+        for (hour, state) in daily(&campaign, dataset, &instance) {
+            same("(b) daily against hourly", &instance, hour, &state, &states[usize::try_from(hour - campaign.span.first()).unwrap()])?;
+        }
+        all.push(states);
+    }
+    chunked(&campaign, cuts, kill, &all)
+}
+
+fn cases() -> u32 {
+    std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(48)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
+    #[test]
+    fn a_datasets_stored_state_is_a_function_of_the_recording(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), kill in (any::<bool>(), any::<u8>(), any::<u8>())) {
+        check(&plan, &cuts, kill)?;
+    }
+}
+
+fn day(mut hours: Vec<HourPlan>) -> Vec<HourPlan> {
+    hours.resize(24, HourPlan::recorded(Vec::new()));
+    hours
+}
+
+fn states_of(plan: &Plan, name: &str) -> Vec<State> {
+    let campaign = plan.write();
+    let (dataset, instance) = instances().into_iter().find(|(_, i)| i.to_string() == name).expect("an instance the property bakes");
+    hourly(&campaign, dataset, &instance)
+}
+
+fn cell<'a>(state: &'a State, key: &str, column: &str) -> &'a Cell {
+    let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("no row {key} in {:?}", state.table.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
+    state.table.cell(row, state.table.column(column).unwrap_or_else(|| panic!("no column {column}")))
+}
+
+const FACTORIES: &str = "world.factories";
+const ARMY: &str = "land.army?count=owner";
+
+#[test]
+fn gap_clears_pending_daily_rows() {
+    let hours = day(vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Hold { slot: 0, number: 0 }, Op::Factories { slot: 0, military: Some(7) }]), HourPlan::gap(), HourPlan::recorded(vec![Op::Release { slot: 0, number: 0 }])]);
+    check(&Plan { empty: true, ..Plan::new(vec![RunPlan::new(hours)]) }, &[], (false, 0, 0)).unwrap();
+}
+
+#[test]
+fn new_run_uses_its_own_names() {
+    let first = RunPlan { tags: [0, 1, 2], tokens: [0, 1], ..RunPlan::new(vec![HourPlan::recorded(Vec::new()); 3]) };
+    let second = RunPlan { tags: [1, 0, 2], tokens: [2, 2], ..RunPlan::new(vec![HourPlan::recorded(Vec::new()); 3]) };
+    let plan = Plan::new(vec![first, second]);
+    let army = states_of(&plan, ARMY);
+    assert!(army[4].table.position(&RowKey::from("BBB#0")).is_some(), "in the second run tag number 0 is BBB");
+    assert!(army[4].table.column("part:unknown:artillery").is_some() && army[4].table.column("part:unknown:infantry").is_none(), "in the second run token 0 is artillery");
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}
+
+#[test]
+fn unavailable_holder_is_not_reused() {
+    let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Factories { slot: 0, military: Some(9) }]).covered(TableId::TagHolders, Coverage::Unavailable)];
+    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let factories = states_of(&plan, FACTORIES);
+    assert!(factories[1].table.is_empty(), "no reading is attributed while who holds what is not recorded");
+    assert!(factories[1].missing.as_deref().is_some_and(|why| why.contains(dataset::testing::WITHHELD)), "the rows say why: {:?}", factories[1].missing);
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}
+
+#[test]
+fn army_shape_tracks_coverage() {
+    let hours = vec![
+        HourPlan::recorded(vec![Op::Mix { slot: 0, token: 1, battalions: None }, Op::Mix { slot: 0, token: 0, battalions: Some(6) }, Op::Total { slot: 0, battalions: Some(Some(6)) }]).covered(TableId::ArmyMix, Coverage::Truncated),
+        HourPlan::recorded(Vec::new()),
+        HourPlan::gap(),
+        HourPlan::recorded(Vec::new()),
+    ];
+    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let army = states_of(&plan, ARMY);
+    assert_eq!(cell(&army[1], "AAA#0", "part:unknown:infantry"), &Cell::Value(Value::known(widget_core::Fixed::from(6))), "once the mix is complete the breakdown is recorded");
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}
+
+#[test]
+fn unplaced_survives_recovery() {
+    let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Factories { slot: 4, military: Some(3) }]).covered(TableId::CountryFactories, Coverage::Truncated), HourPlan::recorded(Vec::new())];
+    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let factories = states_of(&plan, FACTORIES);
+    assert_eq!(dataset::rows::population(&factories[2]).unplaced, 1, "the reading of a slot nobody holds is counted once the table is whole again");
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}
+
+#[test]
+fn refused_hour_has_no_part_columns() {
+    let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(Vec::new()).covered(TableId::TagHolders, Coverage::Truncated), HourPlan::recorded(Vec::new()).covered(TableId::TagHolders, Coverage::Truncated)];
+    check(&Plan::new(vec![RunPlan::new(hours)]), &[], (false, 0, 0)).unwrap();
+}

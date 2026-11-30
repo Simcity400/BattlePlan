@@ -25,6 +25,7 @@ pub struct Cost {
     pub readers_present: u64,
     pub corrupt: u64,
     pub rebuilt: u64,
+    pub damaged: u64,
 }
 
 impl Cost {
@@ -48,6 +49,7 @@ impl Cost {
         self.readers_present += other.readers_present;
         self.corrupt += other.corrupt;
         self.rebuilt += other.rebuilt;
+        self.damaged += other.damaged;
     }
 
     pub(crate) fn skipped(&mut self, skip: Skip) {
