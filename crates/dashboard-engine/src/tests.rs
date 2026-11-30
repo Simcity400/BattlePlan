@@ -577,6 +577,7 @@ fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours_and_re
     assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
     assert!(cache.discard(&key).unwrap(), "the store that found the damage no longer holds the unit, so the host can discard it");
     write(&cache);
+    store.repaired(&crate::core::Damage { instance: instance.clone(), chunk });
     let again = store.read(&instance, &request).found;
     std::fs::remove_dir_all(&root).unwrap();
     assert!(matches!(&again, Found::Reading { shows: 12, quality: Quality::Exact, .. }), "the rebaked unit reads with the same store: {again:?}");
@@ -648,7 +649,7 @@ fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_and_a_pause(
 }
 
 #[test]
-fn a_retry_re_asks_damage_found_ahead_of_the_clock_which_is_reported_at_once_and_shown_only_when_reached() {
+fn a_repair_re_asks_damage_found_ahead_of_the_clock_which_is_reported_at_once_and_shown_only_when_reached() {
     let kit = Kit::new();
     let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 10_000).unwrap()).unwrap();
     let unit = timeline::Span::new(4_320, 4_487).unwrap();
@@ -663,7 +664,8 @@ fn a_retry_re_asks_damage_found_ahead_of_the_clock_which_is_reported_at_once_and
     page.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert_eq!(frame.damaged.len(), 1, "damage found ahead is reported at once");
     assert_eq!(page.panel(0).body(), &Body::Picture, "and not shown before the clock reaches it");
-    assert!(page.retry(0), "the host's retry after its repair clears the failure, wherever the clock is");
+    assert!(!page.retry(0), "the user's retry does nothing to a damaged unit");
+    page.repaired(&frame.damaged[0]);
     let paused = clock(4_320.0, 0.0, false, 0);
     for request in page.frame(&paused).requests {
         page.deliver(exact(&request));
@@ -879,6 +881,75 @@ fn repair_covers_reads_already_in_flight() {
 }
 
 fn repaired(page: &mut Page, damage: &crate::core::Damage) {
-    page.retry(0);
-    let _ = damage;
+    page.repaired(damage);
+}
+
+fn damaged_store(name: &str) -> (std::path::PathBuf, timeline::Cache, crate::store::Store, timeline::CacheKey, Instance, timeline::Span) {
+    let root = std::env::temp_dir().join(format!("engine-store-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cache = timeline::Cache::new(&root, u64::MAX).unwrap();
+    let recording = dataset::Recording { identity: format!("engine {name}").into_bytes(), branch: 0, segments: vec![(0, 0, 400)], content: None };
+    let branch = timeline::Span::new(0, 400).unwrap();
+    let chunk = dataset::chunks(branch)[0];
+    let instance = army();
+    let key = dataset::cache_key(&recording, &instance, chunk);
+    write_unit(&cache, &key, chunk);
+    let path = cache.path(&key);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(6).position(|w| w == b"hour 9").expect("the stored hour");
+    bytes[at] = b'H';
+    std::fs::write(&path, &bytes).unwrap();
+    let store = crate::store::Store::new(cache.clone(), recording, branch);
+    (root, cache, store, key, instance, chunk)
+}
+
+fn write_unit(cache: &timeline::Cache, key: &timeline::CacheKey, chunk: timeline::Span) {
+    let named = |hour: i32| {
+        let mut table = Table::new(vec![Column::new("name", "name")]);
+        table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some(format!("hour {hour}").as_str()), Reason::new("no name").unwrap()))]).unwrap();
+        State::new(table)
+    };
+    let mut writer = cache.writer(key, chunk, || dataset::StateCodec, || Arc::new(State::default())).unwrap();
+    for hour in chunk.first() + 1..chunk.first() + 24 {
+        writer.append_hour(hour, Some(&Arc::new(named(hour)))).unwrap();
+    }
+    writer.close().unwrap();
+}
+
+#[test]
+fn progress_between_damage_and_discard() {
+    let (root, cache, mut store, key, instance, chunk) = damaged_store("progress");
+    let request = Request { source: 0, hour: 12, generation: 0, serial: 0 };
+    let found = store.read(&instance, &request).found;
+    assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
+    store.progress(&instance);
+    let discarded = cache.discard(&key).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(discarded, "progress does not reopen a unit found damaged, so it can be discarded");
+}
+
+#[test]
+fn repair_after_source_replacement() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let unit = timeline::Span::new(0, 167).unwrap();
+    let paused = clock(12.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Damaged(unit) });
+    }
+    page.arrange(Vec::new()).unwrap();
+    page.arrange(vec![placement("army-size", "race", rect)]).unwrap();
+    let frame = page.frame(&paused);
+    assert_eq!(frame.damaged, [crate::core::Damage { instance: army(), chunk: unit }], "the report names the unit, not a source");
+    assert!(frame.requests.is_empty(), "nothing reads a unit known to be damaged");
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert!(matches!(page.panel(0).body(), Body::Failed { failure, .. } if failure.detail.contains("damaged")), "the restored widget shows the named failure: {:?}", page.panel(0).body());
+    assert!(!page.retry(0), "the user's retry does nothing to a damaged unit");
+    page.repaired(&frame.damaged[0]);
+    let asked = page.requests(&paused);
+    assert_eq!(asks(&asked), [(0, 12, 0)], "the repair re-asks");
+    page.deliver(exact(&asked[0]));
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.panel(0).body(), &Body::Picture);
 }
