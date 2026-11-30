@@ -15,9 +15,23 @@ use crate::pool::off_frame;
 
 pub const NOT_A_RECORDING: &str = "This file isn’t a BattlePlan recording.";
 
+pub type Segments = Vec<(u32, i32, i32)>;
+
+pub fn baked(cache: &timeline::Cache, identity: &[u8], branch: u64, segments: Option<&[(u32, i32, i32)]>) -> io::Result<Option<dataset::Manifest>> {
+    let Some(segments) = segments else { return Ok(None) };
+    dataset::manifest_for(cache, identity, branch, segments)
+}
+
 pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
     off_frame();
-    dashboard_core::protocol::replay_revision(path).map(RecordingId)
+    let campaign = replay::campaign::Replay::read_campaign_id(path)?;
+    Ok(RecordingId(campaign.iter().map(|byte| format!("{byte:02x}")).collect()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rebuilt {
+    Done,
+    Busy,
 }
 
 pub struct Reader {
@@ -28,6 +42,7 @@ pub struct Reader {
     stores: Mutex<HashMap<u64, Arc<Mutex<Store>>>>,
     opened: Mutex<Option<Arc<bake::Opened>>>,
     pub choices: std::collections::BTreeMap<u64, u64>,
+    segments: HashMap<u64, Segments>,
 }
 
 impl Reader {
@@ -35,7 +50,7 @@ impl Reader {
         &self.path
     }
 
-    pub fn rebake(&self, branch: u64, content_cache: &Path, instance: &Instance, chunk: timeline::Span) -> Result<(), String> {
+    pub fn rebake(&self, branch: u64, content_cache: &Path, instance: &Instance, chunk: timeline::Span) -> Result<Rebuilt, String> {
         off_frame();
         let opened = {
             let mut held = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
@@ -50,8 +65,10 @@ impl Reader {
             }
         };
         let failed = |why: &str| format!("Couldn’t rebuild a damaged part of {instance}: {why}");
-        match bake::rebake(&opened, &self.cache, instance, chunk, &AtomicBool::new(false)).map_err(|error| failed(&error.to_string()))? {
-            bake::Done::Baked => Ok(()),
+        let registration = catalogue::dataset(instance.name()).ok_or_else(|| failed("no dataset of that name is registered"))?;
+        match bake::rebake_unit(&opened, &self.cache, registration, instance, chunk, &AtomicBool::new(false)).map_err(|error| failed(&error.to_string()))? {
+            bake::Done::Baked => Ok(Rebuilt::Done),
+            bake::Done::Skipped(bake::Skip::WriterBusy) => Ok(Rebuilt::Busy),
             bake::Done::Stopped => Err(failed(STOPPED)),
             bake::Done::Skipped(skip) => Err(failed(skip.reason())),
         }
@@ -63,7 +80,7 @@ impl Reader {
         if let Some(store) = stores.get(&branch) {
             return Ok(Some(Arc::clone(store)));
         }
-        let Some(manifest) = dataset::read_manifests(&self.cache, &self.identity)?.into_iter().find(|manifest| manifest.recording.branch == branch) else {
+        let Some(manifest) = baked(&self.cache, &self.identity, branch, self.segments.get(&branch).map(Vec::as_slice))? else {
             return Ok(None);
         };
         let store = Arc::new(Mutex::new(Store::new(self.cache.clone(), manifest.recording, manifest.span)));
@@ -73,16 +90,61 @@ impl Reader {
 }
 
 pub const STOPPED: &str = "the rebuild was stopped";
+pub const RECORDING_DESTINATION: &str = "BattlePlan never writes over a recording, the game install or the Paradox user folder";
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Guard {
+    pub open: Vec<PathBuf>,
+    pub recordings: Option<PathBuf>,
+    pub game: Option<PathBuf>,
+    pub user: Option<PathBuf>,
+}
+
+fn resolved(path: &Path) -> PathBuf {
+    if let Ok(found) = std::fs::canonicalize(path) {
+        return found;
+    }
+    match (path.parent().and_then(|parent| std::fs::canonicalize(parent).ok()), path.file_name()) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => std::path::absolute(path).unwrap_or_else(|_| path.to_owned()),
+    }
+}
+
+impl Guard {
+    pub fn check(&self, destination: &Path) -> Result<(), String> {
+        let at = resolved(destination);
+        let inside = |folder: &Option<PathBuf>| folder.as_deref().is_some_and(|folder| at.starts_with(resolved(folder)));
+        let recording = at.extension().is_some_and(|ext| ext == "battleplan");
+        let open = self.open.iter().any(|open| resolved(open) == at);
+        let existing = at.is_file() && replay_files::recording_files::is_recording(&at);
+        if open || existing || (recording && inside(&self.recordings)) || inside(&self.game) || inside(&self.user) {
+            return Err(format!("{RECORDING_DESTINATION}: {} was not written.", destination.display()));
+        }
+        Ok(())
+    }
+}
+
 pub const RECORD_MAGIC: &[u8] = b"BPTR";
 pub const BROKEN_MAGIC: &[u8] = b"BPTX";
 pub const HEADER_BYTES: usize = 256;
 
-pub fn damage(cache: &Path, recording: &Path, instance: &Instance) -> Result<PathBuf, String> {
+fn main_chain(recording: &Path) -> Result<(u64, Segments), String> {
+    let key = dashboard_base::SourceKey { source_id: "battleplan-damage".into(), revision: dashboard_core::protocol::replay_revision(recording).map_err(|error| error.to_string())? };
+    let source = dashboard_base::Source::open_choosing(key, recording.to_owned(), &Default::default(), &AtomicBool::new(false)).map_err(|error| error.to_string())?;
+    let metadata = source.metadata().map_err(|error| error.to_string())?;
+    let branch = metadata.branches.iter().find(|branch| branch.main).or_else(|| metadata.branches.first()).ok_or("The recording holds no history.")?;
+    let id = branch.id.parse::<u64>().map_err(|error| error.to_string())?;
+    let query = dashboard_base::queries::query(&source, id).map_err(|error| error.to_string())?;
+    Ok((id, query.timeline.stretches.iter().map(|stretch| (stretch.run, stretch.first, stretch.last)).collect()))
+}
+
+pub fn damage(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance) -> Result<PathBuf, String> {
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| error.to_string())?;
     let identity = dataset::recording_identity(recording).map_err(|error| error.to_string())?;
-    let manifest = dataset::read_manifests(&cache, &identity).map_err(|error| error.to_string())?.into_iter().next().ok_or("This recording has nothing baked to damage.")?;
+    let (branch, segments) = main_chain(recording)?;
+    let manifest = baked(&cache, &identity, branch, Some(&segments)).map_err(|error| error.to_string())?.ok_or("This recording has nothing baked to damage.")?;
     let chunk = *dataset::chunks(manifest.span).first().ok_or("The baked branch holds no hours.")?;
     let path = cache.path(&dataset::cache_key(&manifest.recording, instance, chunk));
+    guard.check(&path)?;
     let mut bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut at = HEADER_BYTES;
     let mut broken = 0;
@@ -105,7 +167,8 @@ pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Res
         return Err(NOT_A_RECORDING.into());
     }
     let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
-    let key = dashboard_base::SourceKey { source_id: "battleplan".into(), revision: id.0.clone() };
+    let revision = dashboard_core::protocol::replay_revision(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
+    let key = dashboard_base::SourceKey { source_id: "battleplan".into(), revision };
     let mut choices = std::collections::BTreeMap::new();
     for (segment, parent) in joins {
         let (Ok(segment), Ok(parent)) = (segment.parse::<u64>(), parent.parse::<u64>()) else {
@@ -115,6 +178,12 @@ pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Res
     }
     let source = dashboard_base::Source::open_choosing(key, path.to_owned(), &choices, &AtomicBool::new(false)).map_err(|error| format!("Couldn’t open the recording: {error}"))?;
     let metadata = source.metadata().map_err(|error| format!("Couldn’t read the recording’s histories: {error}"))?;
+    let mut segments = HashMap::new();
+    for branch in &metadata.branches {
+        let Ok(id) = branch.id.parse::<u64>() else { continue };
+        let query = dashboard_base::queries::query(&source, id).map_err(|error| format!("Couldn’t read the recording’s history {id}: {error}"))?;
+        segments.insert(id, query.timeline.stretches.iter().map(|stretch| (stretch.run, stretch.first, stretch.last)).collect::<Segments>());
+    }
     drop(source);
     let mut branches = Vec::with_capacity(metadata.branches.len());
     for branch in &metadata.branches {
@@ -146,7 +215,7 @@ pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Res
     let identity = dataset::recording_identity(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let recording = Recording { id: id.clone(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
-    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices }))
+    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices, segments }))
 }
 
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
@@ -186,9 +255,10 @@ fn hidden(_: &std::fs::DirEntry) -> bool {
     false
 }
 
-pub fn write<T: Document>(path: &Path, document: &Stored<T>) -> Result<(), String> {
+pub fn write<T: Document>(guard: &Guard, path: &Path, document: &Stored<T>) -> Result<(), String> {
     off_frame();
     let failed = |error: io::Error| format!("Couldn’t save the {}: {error}", T::NAME);
+    guard.check(path).map_err(|why| format!("Couldn’t save the {}: {why}", T::NAME))?;
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(failed)?;
     }
@@ -240,4 +310,25 @@ pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
         None => dialog,
     };
     dialog.pick_folder()
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn changed_join_rejects_the_previous_parents_bake() {
+        let folder = std::env::temp_dir().join(format!("battleplan-join-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let cache = timeline::Cache::new(&folder, u64::MAX).unwrap();
+        let identity = b"campaign".to_vec();
+        let old_parent: Segments = vec![(1, 0, 49), (2, 50, 99)];
+        let now: Segments = vec![(3, 0, 49), (2, 50, 99)];
+        let recording = dataset::Recording { identity: identity.clone(), branch: 4, segments: old_parent.clone(), content: None };
+        dataset::write_manifest(&cache, &dataset::Manifest { recording, span: timeline::Span::new(0, 99).unwrap() }).unwrap();
+        assert!(baked(&cache, &identity, 4, Some(&now)).unwrap().is_none(), "a bake made under another parent is not this branch's bake: nothing is baked");
+        assert!(baked(&cache, &identity, 4, Some(&old_parent)).unwrap().is_some(), "under the choice it was made with, it is");
+        assert!(baked(&cache, &identity, 4, None).unwrap().is_none(), "a branch whose chain is unknown has nothing baked");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }

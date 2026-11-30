@@ -10,6 +10,7 @@ pub struct Job<D> {
     pub token: Token,
     pub label: String,
     pub run: Box<dyn FnOnce() -> D + Send>,
+    pub failed: Box<dyn FnOnce(String) -> D + Send>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

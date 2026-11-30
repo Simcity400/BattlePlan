@@ -50,6 +50,8 @@ windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 [dev-dependencies]
 dashboard-base = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
+native-diplomacy.workspace = true
+native-world.workspace = true
 proptest.workspace = true
 
 [lints]

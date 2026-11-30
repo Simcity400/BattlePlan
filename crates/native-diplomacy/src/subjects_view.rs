@@ -3,15 +3,7 @@ use views::{Family, Gain, Options, Program, Read, Slice, Stepping, View};
 use widget_core::model::Valid;
 use widget_timeline::TimelineModel;
 
-use crate::stand_in::SUBJECTS;
-
-pub fn overlord(key: u64) -> u64 {
-    key >> 32
-}
-
-pub fn subject(key: u64) -> u64 {
-    key & 0xffff_ffff
-}
+use crate::subjects::{SUBJECTS, subject};
 
 pub const LOOK: Look = Look { lane: |lane| format!("#{lane}"), label: |key| format!("#{}", subject(key)) };
 

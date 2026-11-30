@@ -19,7 +19,8 @@ use widget_timeline::{Timeline, TimelineModel};
 use crate::cadence::Clock;
 use crate::core::{Content, Found, Request};
 use crate::page::{Page, Placement};
-use crate::store::{Read, Store, stream_key, window_at};
+use crate::store::{Read, Store, window_at};
+use dataset::{Level, stream_key};
 
 pub(crate) static SCORES: Descriptor = Descriptor {
     name: "test.scores",
@@ -148,7 +149,7 @@ impl Root {
             let kept: Vec<(i32, Vec<u8>)> = hours.iter().filter(|(h, _)| chunk.contains(*h)).cloned().collect();
             let stored: Vec<&(i32, Vec<u8>)> = kept.iter().filter(|(h, _)| *h <= through).collect();
             let Some((first, rest)) = stored.split_first() else { continue };
-            let mut writer = self.cache.stream_writer(&stream_key(&self.recording, instance, chunk, None), chunk, &first.1).unwrap();
+            let mut writer = self.cache.stream_writer(&stream_key(&self.recording, instance, chunk, Level::Hour), chunk, &first.1).unwrap();
             for (hour, bytes) in rest {
                 writer.append_hour(*hour, bytes).unwrap();
             }
@@ -160,7 +161,7 @@ impl Root {
             let built = level::build(chunk, &stored).unwrap();
             for (l, &shift) in LEVELS.iter().enumerate() {
                 let Some((first, rest)) = built[l].split_first() else { continue };
-                let mut writer = self.cache.stream_writer(&stream_key(&self.recording, instance, chunk, Some(shift)), level_span(chunk, shift), &first.1).unwrap();
+                let mut writer = self.cache.stream_writer(&stream_key(&self.recording, instance, chunk, Level::Shift(shift)), level_span(chunk, shift), &first.1).unwrap();
                 for (bucket, bytes) in rest {
                     writer.append_hour(*bucket, bytes).unwrap();
                 }
@@ -342,7 +343,7 @@ fn a_window_over_a_partly_baked_chunk_shows_what_is_stored_and_a_damaged_level_n
     assert_eq!((shows, quality), (frontier, Quality::Beyond), "the window shows the stored hours and says it is short of the hour asked");
     assert_eq!(slice.through, frontier);
     let chunk = dataset::chunks(branch)[0];
-    let key = stream_key(&root.recording, &scores(), chunk, Some(LEVELS[1]));
+    let key = stream_key(&root.recording, &scores(), chunk, Level::Shift(LEVELS[1]));
     let path = root.cache.stream_path(&key);
     let mut bytes = std::fs::read(&path).unwrap();
     let at = bytes.len() / 2;
@@ -604,7 +605,7 @@ fn every_family_is_hosted_through_its_program_beside_the_others_on_one_page() {
 }
 
 fn scores_with_darkness(branch: Span, keys: u64, gaps: &[(i32, i32)], blind: &[(i32, i32)]) -> Vec<(i32, Vec<u8>)> {
-    let mut out = SeriesOut::new(native_world::game_score::ABSENT);
+    let mut out = SeriesOut::new(native_world::score::ABSENT);
     let mut hours = Vec::new();
     let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
     for hour in branch.first()..=branch.last() {

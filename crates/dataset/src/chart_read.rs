@@ -4,7 +4,7 @@ use std::sync::Arc;
 use timeline::Span;
 
 use crate::level::{Bucket, Held, LEVELS, LevelReader, Population, RECORDED, Sum, bucket_of, bucket_start, level_span};
-use crate::stream::{Decoder, SEGMENT_SHIFT};
+use crate::stream::{Decoder, Record, SEGMENT_SHIFT};
 
 pub trait Source {
     fn chunks(&self) -> &[Span];
@@ -205,18 +205,21 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
         }
         None => {
             let mut population = Population::default();
+            let checkpoint = i32::try_from((i64::from(window_hour) >> SEGMENT_SHIFT) << SEGMENT_SHIFT).unwrap_or(window_hour);
             for (chunk, span) in chunks.iter().enumerate().skip(start) {
                 let through = span.last().min(edge_from - 1);
                 if through < span.first() {
                     break;
                 }
-                source.hours(chunk, span.first(), through, &mut |hour, bytes| {
+                let from = if chunk == start { checkpoint.max(span.first()) } else { span.first() };
+                source.hours(chunk, from, through, &mut |hour, bytes| {
                     cost.hour_entries += 1;
                     cost.hour_bytes += bytes.len() as u64;
                     if failed.is_err() {
                         return;
                     }
                     match decoder.hour(hour, bytes) {
+                        Ok(records) if hour == from && !records.iter().any(|r| matches!(r, Record::Seed { .. })) => failed = Err(format!("the hour stream holds no seed at {from}, where a read must start")),
                         Ok(records) => {
                             population.hour(hour, &records);
                             let parts: BTreeMap<u64, Bucket> = population.state.iter().filter(|(_, h)| **h != Held::Absent).map(|(k, h)| (*k, Bucket { sum: Sum::held(h), end: h.clone(), reason: reason_of(h) })).collect();

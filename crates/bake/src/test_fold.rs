@@ -80,7 +80,7 @@ pub(crate) struct Hours<'a> {
 }
 
 impl Feed for Hours<'_> {
-    fn hour(&mut self, hour: i32, folds: &mut [Box<dyn Fold>], _: &mut [Cost]) -> io::Result<()> {
+    fn hour(&mut self, hour: i32, folds: &mut [crate::drive::Folding], _: &mut [Cost]) -> io::Result<()> {
         for fold in folds.iter_mut() {
             fold.hour(&Hour::new(hour, false, &[], &[], &[]));
         }
@@ -91,4 +91,17 @@ impl Feed for Hours<'_> {
         }
         Ok(())
     }
+}
+
+pub(crate) struct TempDir(pub std::path::PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn temp_dir(name: &str) -> TempDir {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    TempDir(std::env::temp_dir().join(format!("bake-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
 }

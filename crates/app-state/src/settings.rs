@@ -175,6 +175,11 @@ impl Folders {
         }
     }
 
+    pub fn over(&self, saved: &Folders) -> Folders {
+        let pick = |given: &Option<PathBuf>, saved: &Option<PathBuf>| given.clone().or_else(|| saved.clone());
+        Folders { game: pick(&self.game, &saved.game), user: pick(&self.user, &saved.user), recordings: pick(&self.recordings, &saved.recordings) }
+    }
+
     pub fn kept(&self, syntax: PathSyntax) -> (Folders, Vec<String>) {
         let keep = |path: &Option<PathBuf>| path.clone().filter(|path| syntax.full(path));
         let dropped = self.named().into_iter().filter_map(|(what, path)| path.filter(|path| !syntax.full(path)).map(|path| not_full(what, path))).collect();
