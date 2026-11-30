@@ -88,6 +88,14 @@ impl Kind for FilesEffect {
 
 pub const WAIT_FOR_FILE: &str = "Another file is still being read or written. Wait for it, or cancel it.";
 
+pub fn job_name(job: &Job) -> &'static str {
+    match job {
+        Job::ImportTheme { .. } => "theme import",
+        Job::ExportTheme { .. } => "theme export",
+        Job::StoreImage { .. } => "image copy",
+    }
+}
+
 pub fn not_opened(theme: &str) -> String {
     format!("The theme “{theme}” was imported but not opened, because another theme is being edited. Finish or cancel that one, then import “{theme}” again.")
 }

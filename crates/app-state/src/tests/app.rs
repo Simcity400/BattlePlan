@@ -161,7 +161,7 @@ fn a_save_that_fails_while_leaving_is_asked_about_again_and_stay_keeps_the_app_o
     app.step(AppEvent::Leave(Leave::Close));
     let token = layout_write(&app.step(AppEvent::Leaving(LeavingEvent::Save)).effects());
     app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(token, "The disk is full.".into())));
-    assert_eq!((app.leaving().kind(), app.prompt().unwrap().detail.as_str()), ("asking", "A settings change isn’t saved."), "the failed write is asked about again");
+    assert_eq!((app.leaving().kind(), app.prompt().unwrap().detail.as_str()), ("asking", "Your pages and layouts couldn’t be saved."), "the failed write is asked about again");
     app.step(AppEvent::Leaving(LeavingEvent::Stay));
     assert_eq!(*app.leaving(), Leaving::Staying, "a close never lurks behind a failed save");
 }
@@ -959,4 +959,45 @@ fn discard_requires_confirmation_to_revoke_a_save() {
     app.step(AppEvent::Pages(PagesEvent::Back));
     assert_eq!(app.pages().document().shown().layout().name, "X", "nothing revoked the save before the user confirmed");
     assert_eq!(disk.as_ref().map(|doc| doc.shown().layout().name.as_str()), Some("X"));
+}
+
+#[test]
+fn discarding_failed_notes_does_not_discard_a_later_setting() {
+    use crate::files::{FilesEffect, FilesEvent, ImageUse, Job};
+    let mut app = start();
+    let notes = app.step(AppEvent::Note(crate::session::NoteEdit::Rename(crate::session::RecordingId("r".into()), "Plan Z".into()))).effects();
+    let Some(token) = notes.iter().find_map(|e| match e { AppEffect::Notes(SaveEffect::Write { token, .. }) => Some(*token), _ => None }) else { panic!("{notes:?}") };
+    app.step(AppEvent::NotesWrite(SaveEvent::NotWritten(token, "The disk is full.".into())));
+    let [AppEffect::Files(FilesEffect::Store { token: file, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
+    app.step(AppEvent::Leave(Leave::Close));
+    app.step(AppEvent::Leaving(LeavingEvent::Discard));
+    let stored = app.step(AppEvent::Files(FilesEvent::Stored { token: file, image: "img-1".into() })).effects();
+    let Some(setting) = stored.iter().find_map(|e| match e { AppEffect::Settings(SaveEffect::Write { token, .. }) => Some(*token), _ => None }) else { panic!("{stored:?}") };
+    let failed = app.step(AppEvent::SettingsWrite(SaveEvent::NotWritten(setting, "The disk is full.".into()))).effects();
+    assert!(!failed.contains(&AppEffect::Exit), "the settings failure was never accepted: {failed:?}");
+    assert_eq!(app.leaving().kind(), "asking");
+}
+
+#[test]
+fn failed_export_reasks_before_exit() {
+    use crate::files::{FilesEffect, FilesEvent, Job};
+    let mut app = start();
+    let theme = crate::settings::Theme { id: "dusk".into(), name: "Dusk".into(), dark: Default::default(), light: Default::default() };
+    let [AppEffect::Files(FilesEffect::Export { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ExportTheme { theme, to: "/themes/dusk.json".into() }))).effects()[..] else { panic!() };
+    app.step(AppEvent::Leave(Leave::Close));
+    let failed = app.step(AppEvent::Files(FilesEvent::NotDone { token, why: "The folder is gone.".into() })).effects();
+    assert!(!failed.contains(&AppEffect::Exit), "a failed theme export is asked about: {failed:?}");
+    assert_eq!(app.leaving().kind(), "asking");
+}
+
+#[test]
+fn a_video_export_that_fails_while_its_prompt_is_open_waits_for_the_answer() {
+    let mut app = start();
+    open(&mut app, 0);
+    app.step(AppEvent::ExportOf(Target::Map));
+    let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
+    app.step(AppEvent::Leave(Leave::Close));
+    let failed = app.step(AppEvent::Export(crate::export::ExportEvent::NotFinished { token, why: "The encoder stopped.".into(), partial: None })).effects();
+    assert!(!failed.contains(&AppEffect::Exit), "{failed:?}");
+    assert_eq!(app.leaving().kind(), "asking", "the prompt is left only by the user's answer");
 }
