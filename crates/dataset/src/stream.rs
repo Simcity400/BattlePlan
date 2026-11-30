@@ -32,6 +32,19 @@ pub enum Reading {
     Missing(Arc<str>),
 }
 
+impl Reading {
+    pub fn share(part: i64, whole: i64, zero: &str) -> Reading {
+        if whole == 0 {
+            return Reading::Missing(Arc::from(zero));
+        }
+        let scaled = i128::from(part) * 10i128.pow(u32::from(crate::level::SHARE_DECIMALS));
+        let whole = i128::from(whole);
+        let (quotient, rest) = (scaled / whole, scaled % whole);
+        let rounded = if 2 * rest.abs() >= whole.abs() { quotient + scaled.signum() * whole.signum() } else { quotient };
+        i64::try_from(rounded).map_or_else(|_| Reading::Missing(Arc::from(crate::level::SHARE_OVERFLOW)), Reading::Value)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Record {
     Seed { absent: Arc<str> },
