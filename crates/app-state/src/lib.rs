@@ -8,6 +8,7 @@ pub mod layout;
 pub mod leaving;
 pub mod library;
 pub mod machine;
+pub mod map;
 pub mod pages;
 pub mod playback;
 pub mod session;
@@ -21,7 +22,7 @@ mod tests;
 
 pub use machine::{Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
-pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 13] {
+pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 14] {
     fn of<M: Machine>(name: &'static str) -> (&'static str, &'static [Transition], &'static [&'static str]) {
         (name, M::TABLE, M::RESTING)
     }
@@ -38,6 +39,7 @@ pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str
         of::<leaving::Leaving>("leaving"),
         of::<settings::ThemeEditor>("theme editor"),
         of::<input::Input>("input"),
+        of::<map::Map>("map view"),
         of::<document::Persisted<session::CampaignNotes>>("campaign notes"),
     ]
 }

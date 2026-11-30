@@ -12,6 +12,7 @@ use crate::layout::{Catalogue, Change, PagesDocument, PlacementId, Reads};
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, SaveTarget, Unsaved};
 use crate::library::{Library, LibraryEffect, LibraryEvent};
 use crate::machine::{Ignored, Machine, Outcome, Refusal};
+use crate::map::{Map, MapEffect, MapEvent, MapSurface};
 use crate::pages::{Pages, PagesEffect, PagesEvent};
 use crate::playback::{Playback, PlaybackEvent};
 use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Campaigns, NoteEdit, RecordingId, Role, Slot};
@@ -52,6 +53,7 @@ pub enum AppEvent {
     Campaign(Role, CampaignEvent),
     ChooseJoin { role: Role, segment: String, parent: Option<String> },
     Header(Role, HeaderEvent),
+    Map(MapSurface, MapEvent),
     Library(LibraryEvent),
     Note(NoteEdit),
     NotesWrite(SaveEvent<CampaignNotes>),
@@ -78,6 +80,7 @@ pub enum AppEvent {
 pub enum AppEffect {
     Campaign(Role, CampaignEffect),
     Header(Role, HeaderEffect),
+    Map(MapSurface, MapEffect),
     Library(LibraryEffect),
     Notes(SaveEffect<CampaignNotes>),
     Layouts(SaveEffect<PagesDocument>),
@@ -108,6 +111,7 @@ pub struct App {
     input: Input,
     width: u32,
     headers: BTreeMap<Role, (Option<RecordingId>, Header)>,
+    maps: BTreeMap<MapSurface, Map>,
 }
 
 type Shown = Option<(RecordingId, u64)>;
@@ -132,6 +136,7 @@ impl App {
             input: Input::default(),
             width: crate::layout::BREAKPOINTS[0].0,
             headers: BTreeMap::new(),
+            maps: BTreeMap::new(),
         };
         let mut effects = Vec::new();
         if let Some(folder) = app.settings.value().folders.recordings.clone() {
@@ -211,6 +216,19 @@ impl App {
         self.header(role).map_or(Followed::Player, Header::followed)
     }
 
+    pub fn map(&self, surface: MapSurface) -> Option<&Map> {
+        self.maps.get(&surface)
+    }
+
+    pub fn map_toggles(&self, surface: MapSurface) -> crate::map::Shown {
+        let campaign = self.campaigns.shown().and_then(|(recording, _)| self.notes.value().of(&recording.id)).map(|notes| &notes.map);
+        let widget = match surface {
+            MapSurface::Widget(id) => self.pages.placement(id).map(|placement| &placement.map),
+            _ => None,
+        };
+        crate::map::resolve(&self.settings.value().map, campaign, widget)
+    }
+
     pub fn arrangement(&self) -> crate::layout::Arrangement {
         crate::layout::arranged(self.pages.placements(), self.width)
     }
@@ -249,6 +267,7 @@ impl App {
         };
         self.follow_shown(shown, &mut effects);
         self.follow_header(at, &mut effects);
+        self.follow_maps(&mut effects);
         self.follow_settings(&settings, &mut effects);
         self.follow_frames();
         self.follow_layout_save();
@@ -302,6 +321,22 @@ impl App {
                 Some((_, header)) => header.step(event).map(|effect| AppEffect::Header(role, effect)),
                 None => Outcome::refuse(crate::session::NO_CAMPAIGN),
             },
+            AppEvent::Map(MapSurface::Page | MapSurface::Widget(_), MapEvent::Open | MapEvent::Close) | AppEvent::Map(MapSurface::Page | MapSurface::Widget(_), MapEvent::NextMonitor) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Map(surface, event) => {
+                let aircraft = match (&event, surface, self.campaigns.shown()) {
+                    (MapEvent::Camera(camera), MapSurface::Page, Some((recording, _))) => Some((recording.id.clone(), camera.aircraft.clone())),
+                    _ => None,
+                };
+                let outcome = self.maps.entry(surface).or_default().step(event).map(|effect| AppEffect::Map(surface, effect));
+                match (outcome, aircraft) {
+                    (Outcome::Applied(mut effects), Some((id, aircraft))) => {
+                        let next = self.notes.value().edited(NoteEdit::Aircraft(id, aircraft));
+                        effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
+                        Outcome::Applied(effects)
+                    }
+                    (outcome, _) => outcome,
+                }
+            }
             AppEvent::Library(LibraryEvent::SetFolder(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Library(event) => {
                 let outcome = self.library.step(event).map(AppEffect::Library);
@@ -569,6 +604,34 @@ impl App {
         }
         if let Some((_, header)) = self.headers.get_mut(&role) {
             effects.extend(header.step(HeaderEvent::At { branch, hour }).effects().into_iter().map(|effect| AppEffect::Header(role, effect)));
+        }
+    }
+
+    fn follow_maps(&mut self, effects: &mut Vec<AppEffect>) {
+        let mut wanted = Vec::new();
+        if let Some((recording, _)) = self.campaigns.shown() {
+            let aircraft = self.notes.value().of(&recording.id).and_then(|notes| notes.aircraft.clone());
+            wanted.push((MapSurface::Page, Some(aircraft)));
+        }
+        if self.location == Location::Analytics {
+            let catalogue = self.pages.catalogue();
+            wanted.extend(self.pages.placements().iter().filter(|placement| catalogue.view(&placement.view).is_some_and(|entry| entry.map)).map(|placement| (MapSurface::Widget(placement.id), None)));
+        }
+        let stale: Vec<MapSurface> = self.maps.iter().filter(|(surface, map)| **surface != MapSurface::PopOut && !map.closed() && !wanted.iter().any(|(want, _)| want == *surface)).map(|(surface, _)| *surface).collect();
+        for surface in stale {
+            let map = self.maps.get_mut(&surface).expect("listed above");
+            effects.extend(map.step(MapEvent::Close).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
+        }
+        for (surface, aircraft) in wanted {
+            let map = self.maps.entry(surface).or_default();
+            if !map.closed() {
+                continue;
+            }
+            if let Some(aircraft) = aircraft {
+                let camera = crate::map::Camera { aircraft, ..map.camera().clone() };
+                map.step(MapEvent::Camera(camera));
+            }
+            effects.extend(map.step(MapEvent::Open).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
         }
     }
 

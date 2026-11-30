@@ -423,6 +423,8 @@ pub struct Notes {
     pub factions: BTreeMap<String, Faction>,
     pub counter_countries: BTreeMap<String, Vec<String>>,
     pub joins: Joins,
+    pub map: crate::map::MapToggles,
+    pub aircraft: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -453,6 +455,8 @@ pub enum NoteEdit {
     Faction(RecordingId, String, Faction),
     Counter(RecordingId, String, Vec<String>),
     Join(RecordingId, String, Option<String>),
+    Map(RecordingId, crate::map::MapToggles),
+    Aircraft(RecordingId, Option<String>),
     Shared(String, Option<Rgb>),
     ColourSet(ColourSet),
     DropColourSet(String),
@@ -528,6 +532,8 @@ impl CampaignNotes {
                     notes.joins.remove(&segment);
                 }
             }),
+            NoteEdit::Map(id, toggles) => next.campaign(id, |notes| notes.map = toggles),
+            NoteEdit::Aircraft(id, aircraft) => next.campaign(id, |notes| notes.aircraft = aircraft),
             NoteEdit::Shared(identity, Some(colour)) => {
                 next.shared.insert(identity, colour);
             }
