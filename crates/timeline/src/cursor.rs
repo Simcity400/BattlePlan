@@ -621,4 +621,89 @@ mod tests {
         }
     }
 
+    struct Tear {
+        path: PathBuf,
+        old: [u8; SLOT_LEN],
+        new: [u8; SLOT_LEN],
+        quiet: Commit,
+        change: Vec<u8>,
+        hour: i32,
+        span: Span,
+    }
+
+    fn reviewer_file(dir: &Dir, name: &str, span: Span, initial_end: u64, change_hour: i32, change_len: usize) -> Tear {
+        let path = dir.0.join(name);
+        let data_start = Header::new(span, key().canonical()).data_start;
+        let initial = vec![0u8; (initial_end - data_start) as usize];
+        let change = vec![1u8; change_len];
+        let mut writer = Writer::create(&path, &key(), span, Raw, &initial).expect("create");
+        writer.append_hour(span.first() + 1, None).expect("quiet hour");
+        writer.commit().expect("sequence 2");
+        for hour in span.first() + 2..change_hour {
+            writer.append_hour(hour, None).expect("quiet hour");
+        }
+        writer.append_hour(change_hour, Some(&change)).expect("the change");
+        let file = File::open(&path).expect("open");
+        let read_slot = |file: &File| {
+            let mut slot = [0u8; SLOT_LEN];
+            sys::read_exact_at(file, &mut slot, SLOT_OFFSETS[1] as u64).expect("slot");
+            slot
+        };
+        let old = read_slot(&file);
+        writer.commit().expect("sequence 3 over sequence 1");
+        let new = read_slot(&file);
+        let quiet = read_slots(&file).expect("slots").into_iter().find(|commit| commit.seq == 2).expect("sequence 2");
+        drop(writer);
+        Tear { path, old, new, quiet, change, hour: change_hour, span }
+    }
+
+    fn hybrid(tear: &Tear, landed: impl Fn(usize) -> bool) -> [u8; SLOT_LEN] {
+        std::array::from_fn(|at| if landed(at) { tear.new[at] } else { tear.old[at] })
+    }
+
+    fn plant(tear: &Tear, slot: &[u8; SLOT_LEN]) {
+        let file = std::fs::OpenOptions::new().write(true).open(&tear.path).expect("open for write");
+        sys::write_all_at(&file, slot, SLOT_OFFSETS[1] as u64).expect("plant the hybrid");
+    }
+
+    fn check_hybrid(tear: &Tear, hybrid: [u8; SLOT_LEN]) {
+        plant(tear, &hybrid);
+        if let Some(commit) = Commit::decode(&hybrid) {
+            let mut cursor = Cursor::open(&tear.path, &key(), tear.span, Raw).expect("open");
+            let position = cursor.seek(tear.hour).expect("seek");
+            let right = cursor.state() == Some(&tear.change);
+            panic!("the hybrid validates as {commit:?}; seek({}) is {position:?}, state right: {right}", tear.hour);
+        }
+        assert!(matches!(Writer::resume(&tear.path, &key(), Raw), Err(Error::Corrupt(_))));
+        let mut cursor = Cursor::open(&tear.path, &key(), tear.span, Raw).expect("open");
+        assert_eq!(cursor.frontier().fine_through, tear.quiet.fine_frontier, "a reader takes the other slot");
+        let position = cursor.seek(tear.hour).expect("seek");
+        assert_eq!((position.quality, position.shows), (Quality::Beyond, tear.quiet.fine_frontier));
+        drop(cursor);
+        let cache_dir = Dir::new(&format!("r5-cache-{}", tear.hour));
+        let cache = crate::Cache::new(&cache_dir.0, u64::MAX).expect("cache");
+        let cached = cache.path(&key());
+        std::fs::create_dir_all(cached.parent().expect("parent")).expect("dir");
+        std::fs::copy(&tear.path, &cached).expect("copy into the cache");
+        let rebuilt = cache.writer(&key(), tear.span, || Raw, Vec::new).expect("rebuild");
+        assert_eq!(rebuilt.frontier().fine_through, tear.span.first());
+    }
+
+    #[test]
+    fn a_tear_landing_slot_bytes_0_to_24_and_62_does_not_validate() {
+        let dir = Dir::new("tear-62");
+        let tear = reviewer_file(&dir, "t.bptl", Span::new(0, 23).expect("span"), 591, 9, 90_925);
+        let new = Commit::decode(&tear.new).expect("the intended commit");
+        assert_eq!((new.seq, new.fine_frontier, new.data_end, new.open), (3, 9, 91_572, Some((91_516, 56))));
+        check_hybrid(&tear, hybrid(&tear, |at| at < 24 || at == 62));
+    }
+
+    #[test]
+    fn a_contiguous_tear_of_the_first_24_bytes_does_not_validate() {
+        let dir = Dir::new("tear-24");
+        let tear = reviewer_file(&dir, "t.bptl", Span::new(0, 24 * 12 - 1).expect("span"), 10_000, 283, 392_562);
+        let new = Commit::decode(&tear.new).expect("the intended commit");
+        assert_eq!((new.seq, new.fine_frontier, new.data_end, new.open), (3, 283, 402_618, Some((402_562, 56))));
+        check_hybrid(&tear, hybrid(&tear, |at| at < 24));
+    }
 }
