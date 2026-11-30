@@ -735,6 +735,7 @@ fn place_line(g: &LineCx<'_, '_>, line: usize, local: usize, top: f32, height: f
             let up = next.lines[nl].rank < l.rank;
             let delta = l.rank.abs_diff(next.lines[nl].rank);
             let colour = if up { cx.ink(ColourRole::Positive) } else { cx.ink(ColourRole::Negative) };
+            let ink = if up { cx.ink(ColourRole::TextPositive) } else { cx.ink(ColourRole::TextNegative) };
             let s = st.marker_size;
             let mx = x0 + st.rank_width + f32::midpoint(s, 0.0);
             let my = f32::midpoint(height, 0.0);
@@ -742,7 +743,7 @@ fn place_line(g: &LineCx<'_, '_>, line: usize, local: usize, top: f32, height: f
             p.marks.push((ROW, Mark::Line { from: Point::new(mx - f32::midpoint(s, 0.0), foot), to: Point::new(mx, tip), width: cx.hairline() + cx.hairline(), colour }));
             p.marks.push((ROW, Mark::Line { from: Point::new(mx, tip), to: Point::new(mx + f32::midpoint(s, 0.0), foot), width: cx.hairline() + cx.hairline(), colour }));
             let t = cx.shape(&delta.to_string(), TypeRole::Micro, None);
-            p.marks.push((ROW, Mark::Text { origin: Point::new((mx + s).round(), baseline(0.0, height, &t)), text: t, ink: colour }));
+            p.marks.push((ROW, Mark::Text { origin: Point::new((mx + s).round(), baseline(0.0, height, &t)), text: t, ink }));
         }
     }
 
