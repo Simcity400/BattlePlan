@@ -43,7 +43,14 @@ fn run(args: Args) -> Result<(), String> {
         return frames.join().map_err(|_| "The headless run stopped unexpectedly.".to_owned())?;
     }
     let build: app_shell::window::Build = Box::new(move |gpu, size, scale, wake: Arc<dyn Fn() + Send + Sync>| Shell::new(gpu, folders, &overrides, size, scale, wake));
-    app_shell::window::run(app_shell::chrome::app_name().to_owned(), size, build)
+    let script = match &args.script {
+        Some(path) => {
+            let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            app_shell::script::parse(&text)?.into_iter().map(app_shell::script::action).collect::<Result<Vec<_>, _>>()?
+        }
+        None => Vec::new(),
+    };
+    app_shell::window::run(app_shell::chrome::app_name().to_owned(), size, build, script)
 }
 
 fn main() -> ExitCode {

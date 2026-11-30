@@ -16,6 +16,38 @@ pub const FRAME_STACK: usize = 64 << 20;
 
 pub type Build = Box<dyn FnOnce(Gpu, [u32; 2], f32, Arc<dyn Fn() + Send + Sync>) -> Result<Shell, String> + Send>;
 
+#[derive(Default)]
+struct Driver {
+    actions: std::collections::VecDeque<crate::script::Action>,
+    wait: u32,
+    shot: Option<std::path::PathBuf>,
+}
+
+impl Driver {
+    fn before(&mut self, shell: &mut Shell, app: &mut Vec<AppEvent>, events: &mut Vec<egui::Event>) -> Result<(), String> {
+        use crate::script::Action;
+        while self.wait == 0 {
+            let Some(action) = self.actions.pop_front() else { return Ok(()) };
+            match action {
+                Action::App(event) => app.push(event),
+                Action::Input(more) => events.extend(more),
+                Action::RetryWidget(index) => {
+                    shell.retry_widget(index);
+                }
+                Action::Frames { count, .. } => self.wait = count,
+                Action::Settle | Action::Visible(_) => {}
+                Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
+                Action::Shot(path) => {
+                    self.shot = Some(path);
+                    self.wait = 1;
+                }
+                Action::Snapshot(path) => crate::headless::write_snapshot(shell, &path)?,
+            }
+        }
+        Ok(())
+    }
+}
+
 enum Message {
     Events(Vec<egui::Event>),
     Window(Window),
@@ -38,6 +70,7 @@ pub struct Stats {
 
 struct Main {
     build: Option<Build>,
+    script: Vec<crate::script::Action>,
     title: String,
     size: [u32; 2],
     window: Option<Arc<Winit>>,
@@ -77,6 +110,7 @@ impl ApplicationHandler<Back> for Main {
         };
         let (sender, inputs) = mpsc::channel();
         let Some(build) = self.build.take() else { return };
+        let build = (build, std::mem::take(&mut self.script));
         let ctx = egui::Context::default();
         self.state = Some(egui_winit::State::new(ctx, egui::ViewportId::ROOT, event_loop, Some(window.scale_factor() as f32), window.theme(), None));
         let (drawn, proxy, failed, wake) = (Arc::clone(&window), self.proxy.clone(), Arc::clone(&self.failed), sender.clone());
@@ -138,7 +172,9 @@ fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2]) -> Result<(
     Ok(())
 }
 
-fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surface<'static>, inputs: Receiver<Message>, wake: Sender<Message>, build: Build, proxy: &EventLoopProxy<Back>) -> Result<(), String> {
+fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surface<'static>, inputs: Receiver<Message>, wake: Sender<Message>, (build, script): (Build, Vec<crate::script::Action>), proxy: &EventLoopProxy<Back>) -> Result<(), String> {
+    let mut driver = Driver { actions: script.into(), ..Driver::default() };
+    let _ = platform::meter::precise_thread_ns();
     let gpu = Gpu::new(&instance, Some(&surface), None)?;
     let mut state = window_state(&window, false);
     let mut scale = window.scale_factor() as f32;
@@ -168,6 +204,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
         for message in inputs.try_iter() {
             take(message, &mut events, &mut app);
         }
+        driver.before(&mut shell, &mut app, &mut events)?;
         let now = Instant::now();
         let dt = now.saturating_duration_since(last).as_secs_f64();
         last = now;
@@ -189,7 +226,13 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
                 None
             }
         });
+        if turned == Turn::Drawn {
+            driver.wait = driver.wait.saturating_sub(1);
+        }
         if let Some(texture) = texture {
+            if let Some(path) = driver.shot.take() {
+                crate::headless::read(shell.gpu(), &texture.texture)?.write_png(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            }
             window.pre_present_notify();
             shell.gpu().queue().present(texture);
         }
@@ -220,10 +263,10 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
     }
 }
 
-pub fn run(title: String, size: [u32; 2], build: Build) -> Result<(), String> {
+pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::script::Action>) -> Result<(), String> {
     let event_loop = EventLoop::<Back>::with_user_event().build().map_err(|error| error.to_string())?;
     let failed = Arc::new(Mutex::new(None));
-    let mut main = Main { build: Some(build), title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None };
+    let mut main = Main { build: Some(build), script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None };
     event_loop.run_app(&mut main).map_err(|error| error.to_string())?;
     drop(main.sender.take());
     if let Some(frame) = main.frame.take() {

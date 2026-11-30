@@ -130,6 +130,13 @@ pub fn snapshot(shell: &Shell) -> Value {
         },
         "frames": { "drawn": counts.frames, "hidden": counts.hidden_turns, "deviceLosses": counts.device_losses, "lastLoss": shell.last_lost, "lastFrameCpuNs": shell.frame_cpu_ns() },
         "exit": shell.exiting(),
+        "meter": shell.meter.iter().map(|(mode, (frames, cpu, worst))| (mode.clone(), json!({ "frames": frames, "cpuNsPerFrame": cpu.checked_div(*frames).unwrap_or(0), "worstCpuNs": worst }))).collect::<serde_json::Map<String, Value>>(),
+        "memory": {
+            "privateBytes": platform::meter::memory().private,
+            "workingSetBytes": platform::meter::memory().working_set,
+            "rendererGpuBytes": shell.renderer_memory().gpu.tracked_total(),
+            "rendererCpuBytes": shell.renderer_memory().cpu.tracked_total(),
+        },
         "export": { "state": app.export().kind(), "detail": format!("{:?}", app.export().state()) },
         "update": { "state": app.update().kind(), "detail": format!("{:?}", app.update().state()) },
         "files": format!("{:?}", app.files().state()),
