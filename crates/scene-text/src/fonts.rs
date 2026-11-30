@@ -5,16 +5,37 @@ use std::sync::Arc;
 
 pub(crate) type FontData = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
-const INTER: [&[u8]; 8] = [
-    include_bytes!("../fonts/Inter-latin.ttf"),
-    include_bytes!("../fonts/Inter-latin-ext.ttf"),
-    include_bytes!("../fonts/Inter-cyrillic.ttf"),
-    include_bytes!("../fonts/Inter-cyrillic-ext.ttf"),
-    include_bytes!("../fonts/Inter-greek.ttf"),
-    include_bytes!("../fonts/Inter-greek-ext.ttf"),
-    include_bytes!("../fonts/Inter-vietnamese.ttf"),
-    include_bytes!("../fonts/Inter-symbols.ttf"),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontRole {
+    Primary,
+    Fallback,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BundledFont {
+    pub name: &'static str,
+    pub role: FontRole,
+    pub bytes: &'static [u8],
+}
+
+const fn inter(name: &'static str, role: FontRole, bytes: &'static [u8]) -> BundledFont {
+    BundledFont { name, role, bytes }
+}
+
+static BUNDLED: [BundledFont; 8] = [
+    inter("Inter latin", FontRole::Primary, include_bytes!("../fonts/Inter-latin.ttf")),
+    inter("Inter latin-ext", FontRole::Fallback, include_bytes!("../fonts/Inter-latin-ext.ttf")),
+    inter("Inter cyrillic", FontRole::Fallback, include_bytes!("../fonts/Inter-cyrillic.ttf")),
+    inter("Inter cyrillic-ext", FontRole::Fallback, include_bytes!("../fonts/Inter-cyrillic-ext.ttf")),
+    inter("Inter greek", FontRole::Fallback, include_bytes!("../fonts/Inter-greek.ttf")),
+    inter("Inter greek-ext", FontRole::Fallback, include_bytes!("../fonts/Inter-greek-ext.ttf")),
+    inter("Inter vietnamese", FontRole::Fallback, include_bytes!("../fonts/Inter-vietnamese.ttf")),
+    inter("Inter symbols", FontRole::Fallback, include_bytes!("../fonts/Inter-symbols.ttf")),
 ];
+
+pub fn bundled_fonts() -> &'static [BundledFont] {
+    &BUNDLED
+}
 
 const PREFERRED_FALLBACKS: &[&str] = &[
     "Segoe UI",
@@ -110,12 +131,11 @@ pub(crate) struct Fonts {
 
 impl Fonts {
     pub fn new(allow_system: bool) -> Self {
-        let faces: Vec<Face> = INTER
+        let faces: Vec<Face> = bundled_fonts()
             .iter()
-            .enumerate()
-            .map(|(i, bytes)| {
-                let data: FontData = Arc::new(*bytes);
-                Face::load(data, 0, format!("Inter #{i}")).expect("bundled Inter parses")
+            .map(|font| {
+                let data: FontData = Arc::new(font.bytes);
+                Face::load(data, 0, font.name.to_owned()).expect("bundled Inter parses")
             })
             .collect();
         Fonts {
