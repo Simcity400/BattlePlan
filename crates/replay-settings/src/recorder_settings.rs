@@ -179,12 +179,14 @@ impl RecorderSettings {
     pub fn path() -> PathBuf {
         directory().join("settings.json")
     }
-    pub fn load() -> io::Result<Self> {
-        Self::load_located(|name| std::env::var_os(name))
+    pub fn path_in(folders: &platform::Folders) -> io::Result<PathBuf> {
+        Ok(folders.data()?.join("recorder").join("settings.json"))
     }
-    fn load_located(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> io::Result<Self> {
-        platform::Layout::CURRENT.locate(platform::Folder::Data, env)?;
-        Self::load_from(&Self::path())
+    pub fn load() -> io::Result<Self> {
+        Self::load_in(platform::process())
+    }
+    pub fn load_in(folders: &platform::Folders) -> io::Result<Self> {
+        Self::load_from(&Self::path_in(folders)?)
     }
     pub fn load_from(path: &Path) -> io::Result<Self> {
         let settings: Self = match fs::read(path) {
@@ -202,7 +204,10 @@ impl RecorderSettings {
     }
 
     pub fn update<T>(change: impl FnOnce(&mut Self) -> T) -> io::Result<crate::exit::Applied<Self, T>> {
-        Self::update_at(&Self::path(), change)
+        Self::update_in(platform::process(), change)
+    }
+    pub fn update_in<T>(folders: &platform::Folders, change: impl FnOnce(&mut Self) -> T) -> io::Result<crate::exit::Applied<Self, T>> {
+        Self::update_at(&Self::path_in(folders)?, change)
     }
     pub fn update_at<T>(path: &Path, change: impl FnOnce(&mut Self) -> T) -> io::Result<crate::exit::Applied<Self, T>> {
         Self::hold_at(path, |held| held.update(change))
@@ -378,9 +383,23 @@ mod tests {
     }
 
     #[test]
+    fn settings_are_read_where_their_folder_was_located() {
+        let root = scratch("located");
+        let folder = root.join(platform::Layout::CURRENT.app_folder()).join("recorder");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("settings.json"), r#"{"autoSave":false}"#).unwrap();
+        let loaded = RecorderSettings::load_in(&platform::Folders::under(&root, &root));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(!loaded.unwrap().auto_save, "the settings in the located folder were read");
+    }
+
+    #[test]
     fn an_unplaced_data_folder_is_an_error_not_a_temporary_one() {
-        let loaded = RecorderSettings::load_located(|_| Some("relative".into()));
-        assert!(loaded.is_err(), "{loaded:?}");
+        let unplaced = platform::Folders::locate(platform::Layout::CURRENT, |_| Some("relative".into()));
+        let variable = if cfg!(windows) { "LOCALAPPDATA" } else { "HOME" };
+        let loaded = RecorderSettings::load_in(&unplaced).expect_err("a load without a data folder is refused").to_string();
+        let updated = RecorderSettings::update_in(&unplaced, |_| ()).expect_err("an update without a data folder is refused").to_string();
+        assert!(loaded.contains(variable) && updated.contains(variable), "{loaded} / {updated}");
     }
 
     #[test]

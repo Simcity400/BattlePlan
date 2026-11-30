@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+platform.workspace = true
 content-reader-defines.workspace = true
 content-reader-equipment-graphics.workspace = true
 content-reader-gui.workspace = true
@@ -121,7 +122,6 @@ viewer-native-gui = { workspace = true, features = ["test-support"] }
 viewer-runtime = { workspace = true, features = ["test-support"] }
 viewer-unit-reads = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true
-platform.workspace = true
 viewer-buildings = { workspace = true, features = ["test-support"] }
 viewer-models = { workspace = true, features = ["test-support"] }
 viewer-rail = { workspace = true, features = ["test-support"] }
