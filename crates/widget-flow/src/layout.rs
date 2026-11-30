@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use scene_marks::{Area, Color, Key, Point, Rect, ShapedText, Stamp, Tween};
+use scene_marks::{BandEdges, Color, Key, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::RadiusRole;
 use widget_core::art::unshown;
 use widget_core::ctx::baseline;
@@ -14,7 +14,7 @@ use crate::facts::{Cols, Index, Unaccounted, compose_edge, compose_node, ends_na
 use crate::family::Flow;
 use crate::model::{FlowModel, Form, Side};
 use crate::plan::{End, Entry, Geo, LinkGeo, NodeGeo, Plan, Reading, Sizes, fold, geometry, node_reads, read, slots};
-use crate::ribbon::{Curve, Ends};
+use crate::ribbon::{Curve, Ends, Hit};
 
 const AT_LEAST: &str = "\u{2265}";
 const NOT_RECORDED: &str = "Not recorded";
@@ -53,7 +53,8 @@ pub struct FlowState {
 pub enum Mark {
     Rect { rect: Tween<Rect>, radius: f32, ink: Color },
     Hatch { rect: Rect },
-    Area { area: Tween<Area>, ink: Color },
+    Band { x: (f32, f32), edges: Tween<BandEdges>, curvature: f32, ink: Color },
+    BandHatch { x: (f32, f32), edges: Tween<BandEdges>, curvature: f32 },
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
     Art { rect: Rect, art: Art, radius: f32 },
@@ -75,7 +76,7 @@ pub struct Placed {
     pub subject: Arc<str>,
     pub group: Key,
     pub marks: Vec<Mark>,
-    pub hits: Vec<Rect>,
+    pub hits: Vec<Hit>,
     pub sem: Sem,
     pub row: Option<RowKey>,
     pub edge: bool,
@@ -466,7 +467,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         target,
         subject,
         marks: pen.marks,
-        hits: vec![slot],
+        hits: vec![Hit::Rect(slot)],
         sem: Sem { rect: slot, name: name.spoken, printed: figure_text(&printed), spoken },
         row: row_key,
         edge: false,
@@ -481,8 +482,6 @@ fn curve(c: &Ctxs<'_, '_>, from: Side, to: Side) -> Curve {
         x0: c.columns.bar(from) + width_of(from, c.cx),
         x1: c.columns.bar(to),
         curvature: st.ribbon_curvature,
-        segments: st.ribbon_segment_count,
-        splits: st.ribbon_split_count,
     }
 }
 
@@ -515,25 +514,10 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let single = (link.edges.len() == 1 && !others).then(|| c.model.edges.position(&link.edges[0])).flatten();
     let facts = single.map(|e| compose_edge(c.model, c.cols, e));
     let split = facts.as_ref().filter(|f| f.split_drawn());
-    let mut hits = Vec::new();
+    let x = curve.x();
+    let k = curve.curvature;
     if g.band > 0.0 {
-        let line_max = st.ribbon_line_max;
-        let ground = cx.ink(cx.styles.frame.panel_tint).with_alpha(1.0);
-        let pieces = |n: &Ends, t: Option<&Ends>, ink: Color, marks: &mut Vec<Mark>| {
-            if n.width < line_max && t.is_none_or(|t| t.width < line_max) {
-                let ink = widget_core::ctx::mix(ground, ink.with_alpha(1.0), f32::from(ink.a()) / f32::from(u8::MAX)).with_alpha(1.0);
-                let (a, b) = (curve.centre(n), t.map_or_else(|| curve.centre(n), |t| curve.centre(t)));
-                for ((a0, a1), (b0, b1)) in a.iter().zip(a.iter().skip(1)).zip(b.iter().zip(b.iter().skip(1))) {
-                    let run = (a1.x - a0.x).max(f32::EPSILON);
-                    let width = n.width * run / run.hypot(a1.y - a0.y);
-                    marks.push(Mark::Line { ends: Tween::new((*a0, *a1), (*b0, *b1)), width, ink });
-                }
-                return;
-            }
-            for area in t.and_then(|t| curve.pieces(n, t)).unwrap_or_else(|| curve.still(n)) {
-                marks.push(Mark::Area { area, ink });
-            }
-        };
+        let mut band = |n: &Ends, t: Option<&Ends>, ink: Color| pen.marks.push(Mark::Band { x, edges: curve.tween(n, t), curvature: k, ink });
         match split {
             Some(f) => {
                 let known: f64 = f.parts.iter().filter_map(|p| p.amount.amount()).sum();
@@ -545,13 +529,13 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
                 });
                 let next_known: f64 = next_parts.as_ref().map_or(0.0, |v| v.iter().sum());
                 let (mut off_now, mut off_then) = (0.0f32, 0.0f32);
-                for (k, p) in f.parts.iter().enumerate() {
+                for (n, p) in f.parts.iter().enumerate() {
                     let share = if known > 0.0 { (p.amount.amount().unwrap_or(0.0) / known) as f32 } else { 0.0 };
                     let part_now = Ends { a: now.a + off_now, b: now.b + off_now, width: now.width * share };
                     off_now += part_now.width;
                     let part_then = match (&then, &next_parts) {
                         (Some(t), Some(v)) => {
-                            let s = if next_known > 0.0 { (v[k] / next_known) as f32 } else { 0.0 };
+                            let s = if next_known > 0.0 { (v[n] / next_known) as f32 } else { 0.0 };
                             let e = Ends { a: t.a + off_then, b: t.b + off_then, width: t.width * s };
                             off_then += e.width;
                             Some(e)
@@ -559,35 +543,23 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
                         _ => None,
                     };
                     let ink = p.paint.map_or_else(|| cx.ink(st.ribbon_mark), |pt| pt.resolve(cx.tokens));
-                    pieces(&part_now, part_then.as_ref(), alpha(ink, opacity), &mut pen.marks);
+                    band(&part_now, part_then.as_ref(), alpha(ink, opacity));
                 }
             }
-            None => {
-                let ink = band_ink(c, &link.from);
-                pieces(&now, then.as_ref(), alpha(ink, opacity), &mut pen.marks);
-            }
+            None => band(&now, then.as_ref(), alpha(band_ink(c, &link.from), opacity)),
         }
     }
+    let unread = st.missing_ribbon_height;
     if g.stub {
-        let h = st.missing_ribbon_height;
-        let len = st.missing_stub_length.min((curve.x1 - curve.x0).max(0.0) * f32::midpoint(0.0, 1.0));
-        let at_a = Rect::from_size(curve.x0, g.a + g.band, len, h);
-        let at_b = Rect::from_size(curve.x1 - len, g.b + g.band, len, h);
-        pen.hatch(at_a);
-        pen.hatch(at_b);
-        if g.band <= 0.0 {
-            let line = curve.centre(&Ends { a: g.a, b: g.b, width: h });
-            for (p0, p1) in line.iter().zip(line.iter().skip(1)) {
-                pen.marks.push(Mark::Line { ends: Tween::from((*p0, *p1)), width: st.missing_line_width, ink: cx.ink(st.missing_ink) });
-            }
-        }
+        pen.marks.push(Mark::BandHatch { x, edges: curve.tween(&now.below(unread), None), curvature: k });
     }
-    hits.extend(curve.hits(&Ends { a: g.a, b: g.b, width: g.band + if g.stub { st.missing_ribbon_height } else { 0.0 } }));
+    let whole = Ends { width: g.band + if g.stub { unread } else { 0.0 }, ..now };
+    let hits = vec![curve.hit(&whole, then.as_ref().filter(|_| !g.stub).map(|t| Ends { width: t.width, ..*t }).as_ref())];
     pen.shows("amount", shown_of(value));
     if facts.as_ref().is_some_and(|f| f.split.is_some()) {
         pen.shows("split", Shown::Withheld);
     }
-    let bounds = hits.iter().copied().reduce(|a, b| a.union(&b)).unwrap_or(Rect::new(curve.x0, g.a, curve.x1, g.b));
+    let bounds = hits.iter().map(Hit::bounds).reduce(|a, b| a.union(&b)).unwrap_or(Rect::new(curve.x0, g.a, curve.x1, g.b));
     if focused(c.state) == Some(&target) {
         pen.marks.push(Mark::Ring { rect: bounds });
     }
@@ -760,7 +732,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         stops.push(Stop { target: p.target.clone(), span: (p.sem.rect.y0, p.sem.rect.height()), name: p.sem.name.clone() });
     }
     let visible = |r: &Rect| r.y1 >= scroll && r.y0 <= scroll + viewport;
-    all_links.retain(|p| p.hits.iter().any(visible) || visible(&p.sem.rect));
+    all_links.retain(|p| p.hits.iter().map(Hit::bounds).any(|r| visible(&r)) || visible(&p.sem.rect));
     all_nodes.retain(|p| visible(&p.sem.rect));
     let prev_model = previous.as_ref().map(|p| p.model);
     let prev_layout = previous.as_ref().map(|p| &p.layout);

@@ -896,12 +896,7 @@
    "centreLabelGap",
    "ribbonMin",
    "missingRibbonHeight",
-   "missingStubLength",
-   "missingLineWidth",
    "totalMarkWidth",
-   "ribbonSegmentCount",
-   "ribbonSplitCount",
-   "ribbonLineMax",
    "ribbonOpacity",
    "ribbonHoverOpacity",
    "othersOpacity",
@@ -919,8 +914,7 @@
    "othersMark",
    "centreMark",
    "totalMark",
-   "ribbonMark",
-   "missingLine"
+   "ribbonMark"
   ],
   "card": [
    "padTop",

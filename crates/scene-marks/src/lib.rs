@@ -38,7 +38,7 @@ pub(crate) mod work {
 }
 
 pub use builder::{
-    ArtId, Area, AreaPaint, Build, ClipId, Corners, Glass, GradientStyle, GlassSource, GroupEnd, Hatch, Paint, RectStyle, SceneBuilder, Shadow,
+    ArtId, Area, AreaPaint, BAND_EASE_STEPS, BandEdges, BandHit, BandPaint, BandStyle, Build, HATCH_STEPS_PER_PX, band_ease, pack_hatch, ClipId, Corners, Glass, GradientStyle, GlassSource, GroupEnd, Hatch, Paint, RectStyle, SceneBuilder, Shadow,
     SlotId, Stamp, Stroke, RampId,
 };
 pub use fault::{Fault, FaultKind, Faults};
