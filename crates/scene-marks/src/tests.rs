@@ -574,3 +574,37 @@ proptest! {
         prop_assert_eq!(bytes(&resolved(shown.draw_list())), bytes(&expected(&build(&b))));
     }
 }
+
+#[test]
+fn a_joined_mark_draws_what_its_primitives_draw_and_grows_in_place() {
+    let draw = |join: bool, extra: bool| {
+        let mut b = SceneBuilder::new();
+        if join {
+            b.join(Key::of("joined"));
+        }
+        b.line(Key::of(1), (Point::new(1.0, 2.0), Point::new(30.0, 4.0)), 2.0, Color::hex(0x336699));
+        b.rect(Key::of(2), Rect::new(4.0, 4.0, 20.0, 9.0), &RectStyle::fill(Color::hex(0x996633)));
+        b.tiled_area(Key::of(3), Area { x0: 2.0, x1: 9.0, top0: 3.0, top1: 7.0, bottom: 12.0 }, &AreaPaint::Solid(Color::hex(0x123456)));
+        if extra {
+            b.line(Key::of(5), (Point::new(9.0, 7.0), Point::new(12.0, 1.0)), 2.0, Color::hex(0x336699));
+        }
+        if join {
+            b.end_join();
+        }
+        b.rect(Key::of(4), Rect::new(40.0, 4.0, 60.0, 9.0), &RectStyle::fill(Color::hex(0x654321)));
+        b.finish()
+    };
+    let scene = |build: Build| {
+        let mut s = Scene::new();
+        s.reconcile(build, Fades::NONE);
+        s
+    };
+    let (apart, joined) = (scene(draw(false, false)), scene(draw(true, false)));
+    assert_eq!(apart.draw_list(), joined.draw_list());
+    assert_eq!((apart.mark_count(), joined.mark_count()), (4, 2));
+    let mut grown = joined;
+    let _ = grown.patch();
+    grown.reconcile(draw(true, true), Fades::NONE);
+    assert!(!grown.last_reconcile().restructured, "a joined mark grows within its reserve");
+    assert_eq!(grown.draw_list(), scene(draw(false, true)).draw_list());
+}
