@@ -1746,7 +1746,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn can_lag(&self, layer: &dyn Layer) -> bool {
-        self.allow_lag && (!self.at_playing_end || layer.lags_at_playing_end())
+        self.allow_lag && layer.may_lag_now() && (!self.at_playing_end || layer.lags_at_playing_end())
     }
 
     pub fn playing_frame(&self) -> bool {
@@ -2055,6 +2055,11 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     fn head_products_reached(&self, head: Hour) -> bool {
         (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at]).all(|at| self.layers[at].made_at(head))
+    }
+
+    pub fn lagging_layers_answer(&self, hour: Hour) -> bool {
+        (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at] && self.layers[at].lags_while_playing())
+            .all(|at| self.layers[at].made_at(hour))
     }
 
     pub fn exact_for_request(&self, head: Hour) -> bool {

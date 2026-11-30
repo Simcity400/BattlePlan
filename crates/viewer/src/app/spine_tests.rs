@@ -802,6 +802,9 @@ fn a_playing_dashboard_request_at_the_last_hour_accepts_the_previous_hours_pictu
     assert!(viewer.presentation_ready(at(LAST), true));
     assert!(!viewer.presentation_ready(at(LAST), false));
     assert!(!viewer.map_state(&target(LAST, true)).loading);
+    viewer.dashboard_map = true;
+    viewer.clock_anchor = Some((at(LAST), false, 1.0));
+    assert_eq!(viewer.hold_seek_head(crate::playhead_host::Head::Clock), crate::playhead_host::Head::Clock, "a paused widget follows its clock and never asks a fixed hour");
 }
 
 #[test]

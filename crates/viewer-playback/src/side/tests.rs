@@ -740,3 +740,23 @@ fn a_paused_widget_on_a_shared_clock_finishes_after_another_map_seeks_and_resume
     other.anchor(8, false, 1.0, false);
     pinned.wait_window(|side| widget_planned(side, 8)).unwrap();
 }
+
+#[test]
+fn a_widgets_second_stepped_export_after_a_seek_prepares_its_own_plan() {
+    use viewer_layer_core::playhead_host::{OrdersPolicy, views::tests::hourly_steps};
+    use viewer_layers_forces::orders::Orders;
+
+    let entry = open(widget_orders_recording("widget stepped export after a seek"), hourly_steps()).unwrap();
+    entry.set_capture(replay_data::scope::CaptureMode::Full);
+    let side = MapSide::with_orders_policy(entry, vec![widget_orders()], View::default(), OrdersPolicy::Bounded).unwrap();
+    let mut side = SideThread::new(side, Arc::new(|| {})).unwrap();
+    side.anchor(0, false, 1.0, true);
+    side.ask(View::default(), Head::Stepped(6), None, None);
+    let made = side.stepped_window(6).expect("the first stepped window").side().last_frame().made;
+
+    side.entry().playhead().seek(2);
+    side.ask(View::default(), Head::Stepped(6), None, None);
+    let window = side.stepped_window(6).expect("the second stepped window");
+    assert!(window.side().last_frame().made > made, "the old preparation's plan cannot answer the new seek");
+    assert!(window.side().layer_parts().drawn::<Orders>("orders").is_some_and(|orders| viewer_layer_core::layers::Layer::made_at(orders, 6)));
+}

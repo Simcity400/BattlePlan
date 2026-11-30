@@ -73,6 +73,7 @@ impl Ready {
         whole_picture_drawn(true, Some(self.hour), hour..=hour)
             && self.view == ask.view
             && self.combat == ask.combat.as_ref().map(viewer_combat::Asking::key)
+            && side.lagging_layers_answer(hour)
             && (!side.orders_policy().may_lag()
                 || (self.epoch == Some(side.entry().playhead().epoch()) && side.exact_for_request(hour) && side.overlay_answers_request()))
             && match (&self.placed, &ask.overlay) {
@@ -1080,8 +1081,8 @@ impl Products {
         self.drawn.extend(side.names().iter().map(|name| side.draws(name)));
         self.on_screen = side.on_screen();
         let orders = drawn::<viewer_layers_forces::orders::Orders>(side, "orders");
+        self.orders_schema = orders.and_then(viewer_layers_forces::orders::Orders::schema);
         if side.orders_policy().may_lag() {
-            self.orders_schema = orders.and_then(viewer_layers_forces::orders::Orders::schema);
             let buildings = side.layer_parts().registered::<viewer_layers_infrastructure::buildings::BuildingsFed>();
             self.buildings_hour = buildings.and_then(viewer_layers_infrastructure::buildings::BuildingsFed::installed_hour);
             if let Some(buildings) = buildings {

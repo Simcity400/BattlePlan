@@ -1680,12 +1680,8 @@ impl Viewer {
 
     fn layered_orders(&self, through: replay_data::Hour) -> Option<LayeredOrders> {
         let side = live_of(&self.playhead_map)?;
-        let plan = if self.dashboard_map {
-            side.products().plan.as_deref().map(|(_, plan)| Arc::clone(plan))
-        } else {
-            (self.graphics.battle_plans && self.orders_view_matches(side.view()))
-                .then(|| side.orders_plan(through)).flatten().cloned()
-        };
+        let plan = (self.graphics.battle_plans && self.orders_view_matches(side.view()))
+            .then(|| side.orders_plan(through)).flatten().cloned();
         let routes = side.products().routes.as_deref().map(|(seq, _)| *seq);
         let raids = self.overlay_tables.as_ref().map(|tables| Arc::clone(tables.raid_arrows()));
         Some(LayeredOrders { plan, raids, routes })

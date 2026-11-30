@@ -643,7 +643,11 @@ impl Drop for Orders {
 
 impl Layer for Orders {
     fn lags_while_playing(&self) -> bool {
-        self.policy.may_lag() && (!self.lags_once_answered || self.answers_request())
+        self.policy.may_lag()
+    }
+
+    fn may_lag_now(&self) -> bool {
+        !self.lags_once_answered || self.answers_request()
     }
 
     fn retirement(&self) -> Option<Retirement> {

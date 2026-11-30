@@ -689,10 +689,17 @@ fn the_map_can_play_past_orders_but_a_stopped_picture_owes_the_exact_plan() {
     assert_eq!((end.drawn, end.layers[0].shown), (Some(11), Some(4)), "Orders cannot pull a playing dashboard back at the recording end");
 }
 
+fn allied(hour: u32, store: &mut Store) {
+    busy(hour, store);
+    for table in orders::memo_tables(true) {
+        store.status(table.index(), Status::Complete, true, Some(hour as i32), true).unwrap();
+    }
+}
+
 fn widget_side(name: &str, hours: u32) -> (viewer_layer_core::playhead_host::MapSide, Arc<Gated>) {
     use viewer_layer_core::{layers::View, playhead_host::MapSide};
 
-    let entry = open(recorded::record(name, hours, busy), hourly_steps()).unwrap();
+    let entry = open(recorded::record(name, hours, allied), hourly_steps()).unwrap();
     entry.set_capture(CaptureMode::Full);
     let plans = Arc::new(Gated::default());
     plans.set(true);
@@ -761,6 +768,28 @@ fn a_dashboard_widget_holds_each_reset_for_a_plan_of_its_own_before_orders_lag()
     assert!(side.on_screen().unwrap().layers_show_at(10, false));
     let orders = side.layer_parts().drawn::<Orders>("orders").unwrap();
     assert!(orders.made_for().is_some_and(|stands| stands >= 8), "the plan shown stands at {:?}", orders.made_for());
+}
+
+#[test]
+fn a_paused_widgets_allied_plans_change_waits_for_the_replacement_plan() {
+    use viewer_layer_core::layers::View;
+
+    let (mut side, plans) = widget_side("widget orders allied plans change", 6);
+    let _release = OpenGate(Arc::clone(&plans));
+    side.anchor(2, false, 1.0, true);
+    side.catch_up(2).unwrap();
+    assert!(side.on_screen().unwrap().layers_show_at(2, false));
+
+    plans.set(false);
+    let mut allied = View::default();
+    allied.graphics.show_allied_plans = true;
+    side.set_view(allied).unwrap();
+    side.frame_still(2).unwrap();
+    assert!(!side.on_screen().unwrap().layers_show_at(2, false), "the paused hour waits for the plan with allied plans");
+    plans.set(true);
+    side.catch_up(2).unwrap();
+    assert!(side.on_screen().unwrap().layers_show_at(2, false));
+    assert!(side.layer_parts().drawn::<Orders>("orders").is_some_and(|orders| orders.show_allied() && orders.made_at(2)));
 }
 
 #[test]

@@ -294,6 +294,10 @@ pub trait Layer: Send {
         true
     }
 
+    fn may_lag_now(&self) -> bool {
+        true
+    }
+
     fn first_picture_shown(&mut self, _view: &View) -> bool {
         false
     }
