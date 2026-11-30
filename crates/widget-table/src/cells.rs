@@ -137,6 +137,14 @@ impl CellCx<'_, '_> {
     fn missing(&mut self, field: Field, f: &Formatted, end: bool, left: f32, right: f32) -> f32 {
         self.shown(field, facts::shown(f));
         let st = &self.cx.styles.table;
+        let need = match f.look {
+            Look::NotApplicable => self.shape(&f.drawn, st.figure_font, None).width,
+            Look::Pending => self.cx.styles.frame.skeleton_figure_width,
+            _ => st.missing_chip_w,
+        };
+        if right - left < need {
+            return self.missing_in_cell(f);
+        }
         match f.look {
             Look::NotApplicable => {
                 let (role, ink) = (st.figure_font, self.ink(st.tertiary_ink));
@@ -157,6 +165,26 @@ impl CellCx<'_, '_> {
             }
             _ => self.hatch_chip(end, left, right),
         }
+    }
+
+    fn missing_in_cell(&mut self, f: &Formatted) -> f32 {
+        let st = &self.cx.styles.table;
+        let cell = Rect::new(self.cell_x0, 0.0, self.cell_x1, self.height);
+        match f.look {
+            Look::NotApplicable => {
+                let dash = self.shape(&f.drawn, st.figure_font, None);
+                let x = cell.centre().x - f32::midpoint(dash.width, 0.0);
+                let ink = self.ink(st.tertiary_ink);
+                self.text_at(x, dash, ink);
+            }
+            Look::Pending => {
+                let h = self.cx.styles.frame.skeleton_bar_height.min(self.height);
+                let r = Rect::new(cell.x0, (self.mid() - f32::midpoint(h, 0.0)).round(), cell.x1, (self.mid() + f32::midpoint(h, 0.0)).round());
+                self.marks.push(Mark::Fill { rect: Tween::from(r), colour: self.ink(st.skeleton_ground), radius: self.cx.radius(RadiusRole::Mark) });
+            }
+            _ => self.marks.push(Mark::Hatch { rect: cell }),
+        }
+        cell.x0
     }
 
     fn partial_tab(&mut self, f: &Formatted, right: f32) {

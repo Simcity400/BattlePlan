@@ -557,3 +557,44 @@ fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
         }
     }
 }
+
+#[test]
+fn a_cell_too_narrow_for_its_missing_mark_still_shows_the_state_with_area() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let v = t.figure("v", "Value", Format::Integer).width(Width::Slim).fixed().keep().id();
+    let rest = t.text("n", "Note").grow().id();
+    let ends = [("a", Value::NotRecorded(reason("Fleet unread"))), ("b", Value::Pending(reason("Fleet loading"))), ("c", Value::NotApplicable(reason("No fleet")))];
+    for (chain, end) in &ends {
+        for depth in 0..6 {
+            let key = format!("{chain}{depth}");
+            let r = t.row(&key).figure(v, Figure::of(if depth == 5 { end.clone() } else { known(1) })).label(rest, "Row");
+            let r = if depth < 5 { r.open() } else { r };
+            if depth > 0 {
+                r.parent(&format!("{chain}{}", depth - 1));
+            }
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(400.0, 900.0));
+    for (chain, end) in &ends {
+        let key = format!("{chain}5");
+        let p = placed(&d, &key);
+        let cell = cell_of(p, v.index()).rect;
+        assert!(cell.width() < kit.cx().styles.table.missing_chip_w + kit.cx().styles.table.tree_indent * 5.0, "the case needs a cell narrower than its indent and chip: {cell:?}");
+        let area = |r: Rect| r.width() > 0.0 && r.height() > 0.0;
+        let inside = |r: Rect| r.x0 >= cell.x0 - 1e-3 && r.x1 <= cell.x1 + 1e-3 && r.y0 >= cell.y0 - 1e-3 && r.y1 <= cell.y1 + 1e-3;
+        let marks = marks_of(p, v.index());
+        let state = marks.iter().filter_map(|k| match k {
+            Mark::Hatch { rect } => Some(*rect),
+            Mark::Fill { rect, .. } => Some(rect.from),
+            Mark::Text { origin, text, .. } => Some(Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent)),
+            _ => None,
+        });
+        let state: Vec<Rect> = state.collect();
+        assert!(state.iter().all(|r| area(*r)), "{key}: a state mark is emitted at zero width: {state:?}");
+        assert!(state.iter().any(|r| area(*r) && inside(*r)), "{key} ({end:?}): no mark with area inside its cell {cell:?}: {state:?}");
+        let shown = reading(&m, &d).into_iter().find(|x| *x.subject == *key && x.fact == "v").map(|x| x.shown);
+        assert_eq!(shown, Some(Shown::of(formatted(end, &Format::Integer).look)), "{key}");
+    }
+}
