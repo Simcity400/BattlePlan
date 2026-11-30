@@ -1,6 +1,6 @@
 """Refuse colour, pixel and duration literals in the code that lays out and draws widgets (Python 3.11+).
 
-usage: python tools/check-widget-literals.py [--write] [--root DIR]
+usage: python tools/check-widget-literals.py [--write | --colour-roles] [--root DIR]
 
 Widget code takes every colour, size and duration from scene-style's Tokens and FamilyStyle or
 from the data, so a restyle edits design/*.json and nothing else. The rule covers the code that
@@ -19,6 +19,11 @@ left out: files under tests/ or benches/, files named tests.rs or *_tests.rs, an
 tools/widget-literals-ratchet.json lists the files that still hold literals with their count;
 it only falls. A file above its count, or unlisted with any, fails; a file below its count fails
 until `--write` lowers the entry. `--write` never raises an entry.
+
+`--colour-roles` reports, without failing, every `ColourRole::` path in the same checked code:
+a widget draws a colour by reading its family's binding (a field such as `st.rank_ink`), so each
+path is a colour the gate does not see. It is not enforced yet; the count falls to zero as the
+widgets move to their bindings.
 """
 import argparse
 import json
@@ -195,12 +200,36 @@ def scan(root, problems=None):
     return counts, lines
 
 
+ROLE_PATH = re.compile(r"\bColourRole::[A-Za-z_]+")
+
+
+def colour_roles(root):
+    hits = []
+    for path in sorted((root / "crates").glob("widget-*/**/*.rs")):
+        relative = path.relative_to(root)
+        if not checked(relative):
+            continue
+        text = path.read_text(encoding="utf-8")
+        skip = test_spans(text)
+        for m in ROLE_PATH.finditer(text):
+            if not any(a <= m.start() < b for a, b in skip):
+                hits.append((relative.as_posix(), text.count("\n", 0, m.start()) + 1, m[0]))
+    return hits
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--write", action="store_true", help="lower the ratchet to the current counts")
+    parser.add_argument("--colour-roles", action="store_true", help="report ColourRole paths in widget code (not enforced)")
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args(argv)
     root = args.root
+    if args.colour_roles:
+        hits = colour_roles(root)
+        for name, line, path in hits:
+            print(f"{name}:{line}: {path}: read the family's binding instead")
+        print(f"colour-roles: {len(hits)} path(s) on {len({(n, l) for n, l, _ in hits})} line(s) in {len({n for n, _, _ in hits})} file(s), not enforced")
+        return 0
     ratchet_path = root / RATCHET
     listed = json.loads(ratchet_path.read_text(encoding="utf-8")) if ratchet_path.is_file() else {}
     problems = []
