@@ -39,6 +39,8 @@ pub const WATCHER: &str = "recordings folder watcher";
 pub const BAKE: &str = "background bake";
 pub const REFUSED: &str = "refused";
 pub const FLAGS: &str = "flags";
+pub const FINISH_ROUNDS: u32 = 64;
+pub const NOT_SETTLED: &str = "BattlePlan could not finish saving before it closed";
 pub type Pixels = [u32; 2];
 
 fn rebuilding(damage: &dashboard_engine::Damage) -> String {
@@ -412,6 +414,21 @@ impl Shell {
                 None => break,
             }
         }
+    }
+
+    pub fn finish(&mut self) -> Result<(), String> {
+        use app_state::snapshot::Request;
+        let mut left = Vec::new();
+        for _ in 0..FINISH_ROUNDS {
+            self.settle();
+            self.replies();
+            self.pump();
+            left = self.app.snapshot().awaiting.into_iter().filter(|awaited| matches!(awaited.request, Request::Settings | Request::Layouts | Request::Notes | Request::Files)).collect();
+            if left.is_empty() && self.pool.in_flight() == 0 && self.held.is_empty() {
+                return Ok(());
+            }
+        }
+        Err(format!("{NOT_SETTLED}: {left:?}"))
     }
 
     pub fn shutdown(&mut self) {

@@ -324,7 +324,9 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
             let _ = proxy.send_event(Back::Platform(platform));
         }
         if output.exit {
+            let finished = shell.finish();
             shell.shutdown();
+            finished?;
             return Ok(());
         }
     }
