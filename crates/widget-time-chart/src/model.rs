@@ -200,11 +200,26 @@ impl Model for TimeChartModel {
     }
 
     fn check(&self) -> Result<(), widget_core::model::Refusal> {
-        invariants(&self.looks, &self.markers, &self.gaps, &self.series, self.series.hour(), i32::MIN, &[]).map_err(|e| widget_core::model::Refusal::new(e.to_string()))
+        invariants(&self.looks, &self.markers, &self.gaps, &self.series, &self.spec().format, self.series.hour(), i32::MIN, &[]).map_err(BuildError::refusal)
     }
 
-    fn admits(&self, _: &TimeChartDelta) -> Result<(), widget_core::model::Refusal> {
-        Ok(())
+    fn admits(&self, d: &TimeChartDelta) -> Result<(), widget_core::model::Refusal> {
+        let base = i64::from(self.hour());
+        let retroactive = !d.gaps.cells.is_empty() || d.gaps.appended.iter().any(|r| r.cells.first().and_then(Cell::int).is_none_or(|h| h <= base));
+        if d.series.reset.is_some() || d.looks.reset.is_some() || d.markers.reset.is_some() || d.gaps.reset.is_some() || retroactive {
+            let mut next = self.clone();
+            next.change(d).map_err(|e| widget_core::model::Refusal::new(e.to_string()))?;
+            return next.check();
+        }
+        let looks = changed(&self.looks, &d.looks)?;
+        let markers = changed(&self.markers, &d.markers)?;
+        let gaps = changed(&self.gaps, &d.gaps)?;
+        let format = d.spec.as_ref().map_or(&self.spec().format, |s| &s.format);
+        if *format == Format::Share && self.spec().format != Format::Share {
+            shares(&self.series, &[], true).map_err(BuildError::refusal)?;
+        }
+        let pending: Vec<(RowKey, i32, Value)> = d.series.appended.iter().map(|(k, pts)| (k, pts)).chain(d.series.replaced.iter().map(|(k, _, pts)| (k, pts))).flat_map(|(k, pts)| pts.iter().filter_map(move |(h, r)| Some((k.clone(), *h, added(r)?)))).collect();
+        invariants(&looks, &markers, &gaps, &self.series, format, d.series.hour.unwrap_or(self.hour()), self.hour(), &pending).map_err(BuildError::refusal)
     }
 
     fn change(&mut self, d: &TimeChartDelta) -> Result<(), DeltaError> {
@@ -228,6 +243,7 @@ pub enum BuildError {
     MarkerOutsideStep { key: RowKey, hour: i32 },
     GapEndsBeforeStart { first: i32, last: i32 },
     GapDoesNotBreak { key: RowKey, hour: i32 },
+    OutsideShare { key: RowKey, hour: i32 },
     Schema(&'static str),
     Series(SeriesError),
     Refused(widget_core::model::Refusal),
@@ -243,6 +259,7 @@ impl fmt::Display for BuildError {
             BuildError::MarkerOutsideStep { key, hour } => write!(f, "marker {key:?} at hour {hour} is outside the hours this step covers"),
             BuildError::GapEndsBeforeStart { first, last } => write!(f, "a recording gap starting at hour {first} ends before it, at hour {last}"),
             BuildError::GapDoesNotBreak { key, hour } => write!(f, "series {key:?} has no missing reading where the gap at hour {hour} begins"),
+            BuildError::OutsideShare { key, hour } => write!(f, "series {key:?} has a reading at hour {hour} that a share cannot show: a share lies between zero and one"),
             BuildError::Schema(what) => write!(f, "the chart's {what} do not have the chart's columns"),
             BuildError::Series(e) => e.fmt(f),
             BuildError::Refused(r) => write!(f, "{r}"),
@@ -251,6 +268,69 @@ impl fmt::Display for BuildError {
 }
 
 impl std::error::Error for BuildError {}
+
+impl BuildError {
+    fn refusal(self) -> widget_core::model::Refusal {
+        if let BuildError::Refused(r) = self {
+            return r;
+        }
+        let key = match &self {
+            BuildError::DuplicateKey(k) | BuildError::ReadingInGap { key: k, .. } | BuildError::TwoReadingsAtOneHour { key: k, .. } | BuildError::MarkerOutsideStep { key: k, .. } | BuildError::GapDoesNotBreak { key: k, .. } | BuildError::OutsideShare { key: k, .. } => Some(k.clone()),
+            BuildError::BlankText | BuildError::GapEndsBeforeStart { .. } | BuildError::Schema(_) | BuildError::Series(_) | BuildError::Refused(_) => None,
+        };
+        let refusal = widget_core::model::Refusal::new(self.to_string());
+        match key {
+            Some(k) => refusal.row(k),
+            None => refusal,
+        }
+    }
+}
+
+fn changed<'a, T: Model + Clone>(now: &'a T, delta: &T::Delta) -> Result<std::borrow::Cow<'a, T>, widget_core::model::Refusal>
+where
+    T::Delta: Default + PartialEq,
+{
+    if *delta == T::Delta::default() {
+        return Ok(std::borrow::Cow::Borrowed(now));
+    }
+    let mut next = now.clone();
+    next.change(delta).map_err(|e| widget_core::model::Refusal::new(e.to_string()))?;
+    Ok(std::borrow::Cow::Owned(next))
+}
+
+fn added(r: &widget_core::model::Reading) -> Option<Value> {
+    match *r {
+        widget_core::model::Reading::Value { units, scale, .. } => Fixed::new(i128::from(units), scale).ok().map(Value::known),
+        widget_core::model::Reading::Gap { .. } => Some(Value::NotRecorded(Reason::new(GAP_READING).ok()?)),
+    }
+}
+
+const GAP_READING: &str = "The delta adds a missing reading.";
+
+fn shareable(v: &Value) -> bool {
+    v.measured().is_none_or(|m| !m.is_negative() && m <= Fixed::integer(1))
+}
+
+fn shares(series: &Series, pending: &[(RowKey, i32, Value)], whole: bool) -> Result<(), BuildError> {
+    if let Some((key, hour, _)) = pending.iter().find(|p| !shareable(&p.2)) {
+        return Err(BuildError::OutsideShare { key: key.clone(), hour: *hour });
+    }
+    for line in series.lines().iter().filter(|_| whole) {
+        let h = &line.history;
+        let all = h.range(0, series.covered(), 0);
+        if !all.has_value() || (all.drawn_min() >= 0.0 && all.drawn_max() < 1.0) {
+            continue;
+        }
+        let mut at = h.at(0).or_else(|| h.after(0));
+        while let Some(p) = at {
+            if !shareable(&series.value(&p.reading)) {
+                return Err(BuildError::OutsideShare { key: line.key.clone(), hour: series.hour_of(u64::from(p.at)) });
+            }
+            at = h.after(u64::from(p.at));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Who {
@@ -288,7 +368,8 @@ fn same_columns(have: &[Column], want: &[&str]) -> bool {
     have.len() == want.len() && have.iter().zip(want).all(|(a, b)| &*a.key == *b)
 }
 
-pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, series: &Series, hour: i32, since: i32, pending: &[(RowKey, i32, Value)]) -> Result<(), BuildError> {
+#[expect(clippy::too_many_arguments, reason = "one invariant function serves the bulk builder, the step builder and the model's check, each handing it the parts it holds")]
+pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, series: &Series, format: &Format, hour: i32, since: i32, pending: &[(RowKey, i32, Value)]) -> Result<(), BuildError> {
     if !same_columns(looks.columns(), LOOK_KEYS) || looks.rows().iter().any(|r| r.cells.len() != LOOK_KEYS.len()) {
         return Err(BuildError::Schema("looks"));
     }
@@ -297,6 +378,9 @@ pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, series: &Seri
     }
     if !same_columns(gaps.columns(), GAP_KEYS) || gaps.rows().any(|r| r.cells.len() != GAP_KEYS.len()) {
         return Err(BuildError::Schema("gaps"));
+    }
+    if *format == Format::Share {
+        shares(series, pending, since == i32::MIN)?;
     }
     let hour_of = |c: &Cell| c.int().and_then(|v| i32::try_from(v).ok());
     let mut spans: Vec<(i32, Option<i32>)> = Vec::with_capacity(gaps.len());
@@ -595,13 +679,13 @@ impl TimeChartBuilder {
             given.extend(readings.iter().map(|(h, v)| (key.clone(), *h, v.clone())));
             all.extend(readings.into_iter().map(|(h, v)| (h, li, v)));
         }
-        invariants(&self.looks, &self.markers, &gaps, &Series::new(self.origin, self.hour).map_err(BuildError::Series)?, self.hour, self.hour, &given)?;
+        invariants(&self.looks, &self.markers, &gaps, &Series::new(self.origin, self.hour).map_err(BuildError::Series)?, &self.spec.format, self.hour, self.hour, &given)?;
         all.sort_by_key(|(h, li, _)| (*h, *li));
         for (h, li, v) in &all {
             series.record(*li, *h, v).map_err(BuildError::Series)?;
         }
         series.finish();
-        invariants(&self.looks, &self.markers, &gaps, &series, self.hour, i32::MIN, &[])?;
+        invariants(&self.looks, &self.markers, &gaps, &series, &self.spec.format, self.hour, i32::MIN, &[])?;
         widget_core::model::Valid::new(TimeChartModel { spec: Spec(self.spec), looks: self.looks, series, markers: self.markers, gaps }).map_err(BuildError::Refused)
     }
 }
@@ -701,7 +785,7 @@ impl ChartStep<'_> {
         }
         self.breaks();
         let model = self.model;
-        invariants(&model.looks, self.markers.as_ref().unwrap_or(&model.markers), self.gaps.as_ref().unwrap_or(&model.gaps), &model.series, self.hour, model.hour(), &self.readings)?;
+        invariants(&model.looks, self.markers.as_ref().unwrap_or(&model.markers), self.gaps.as_ref().unwrap_or(&model.gaps), &model.series, &model.spec().format, self.hour, model.hour(), &self.readings)?;
         self.readings.sort_by_key(|p| p.1);
         for (key, hour, value) in &self.readings {
             self.series.reading(key, *hour, value).map_err(BuildError::Series)?;
@@ -774,7 +858,7 @@ impl Codec for TimeChartModel {
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        TimeChartModel { spec: Spec::decode(r)?, looks: Table::decode(r)?, series: Series::decode(r)?, markers: Log::decode(r)?, gaps: Log::decode(r)? }.checked()
+        Ok(TimeChartModel { spec: Spec::decode(r)?, looks: Table::decode(r)?, series: Series::decode(r)?, markers: Log::decode(r)?, gaps: Log::decode(r)? })
     }
 }
 
@@ -807,19 +891,14 @@ impl TimeChartModel {
         self.gaps.encode(w);
     }
 
-    pub fn decode_keyframe(r: &mut Reader<'_>, find: &dyn Fn(u64) -> Option<Arc<widget_core::model::series::Block>>) -> Result<Self, CodecError> {
-        TimeChartModel {
+    pub fn decode_keyframe(r: &mut Reader<'_>, find: &dyn Fn(u64) -> Option<Arc<widget_core::model::series::Block>>) -> Result<widget_core::model::Valid<Self>, CodecError> {
+        let model = TimeChartModel {
             spec: Spec::decode(r)?,
             looks: Table::decode(r)?,
             series: Series::decode_keyframe(r, find)?,
             markers: Log::decode(r)?,
             gaps: Log::decode(r)?,
-        }
-        .checked()
-    }
-
-    fn checked(self) -> Result<Self, CodecError> {
-        Model::check(&self).map_err(CodecError::Refused)?;
-        Ok(self)
+        };
+        widget_core::model::Valid::new(model).map_err(CodecError::Refused)
     }
 }
