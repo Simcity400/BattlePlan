@@ -1029,3 +1029,59 @@ fn a_hosted_map_has_no_head_until_it_follows_a_sample() {
     act(&mut viewer, elsewhere(4, sample(3.0, false, 1.0, 1))).unwrap();
     assert_eq!((viewer.head(), viewer.clock_refused()), (None, Some("Branch 4 is not in this recording")));
 }
+
+fn asked(viewer: &Viewer) -> crate::playhead_host::Head {
+    viewer.wanted_head(true)
+}
+
+fn worker_shows(viewer: &mut Viewer, hour: Hour) {
+    let at = asked(viewer);
+    let side = map(viewer);
+    side.ask(View::default(), at, None, None);
+    side.wait_window(|side| !side.composing() && side.last_frame().drawn == Some(hour)).unwrap();
+    side.driven(|_| ());
+}
+
+fn gated_hosted(name: &str) -> (Viewer, Arc<AtomicBool>) {
+    let (side, gate) = side(name);
+    let mut viewer = viewer(side, 2);
+    viewer.private_playhead = true;
+    viewer.extents.insert(BRANCH, Some(playback_clock::Extent { first: 0, last: LAST }));
+    (viewer, gate)
+}
+
+#[test]
+fn two_maps_given_one_sample_place_the_hour_of_that_sample() {
+    let (mut one, _) = gated_hosted("one sample, first picture");
+    let (mut two, gate) = gated_hosted("one sample, second picture");
+    let placed = |viewer: &mut Viewer| {
+        act(viewer, Do::Make).unwrap();
+        act(viewer, Do::Place).unwrap();
+        viewer.shown()
+    };
+    for viewer in [&mut one, &mut two] {
+        act(viewer, sample(3.0, false, 1.0, 1)).unwrap();
+        worker_shows(viewer, 3);
+    }
+    assert_eq!((placed(&mut one), placed(&mut two)), (Some((BRANCH, 3, false)), Some((BRANCH, 3, false))), "idle on one sample, one picture");
+    gate.store(false, Ordering::Release);
+    for viewer in [&mut one, &mut two] {
+        act(viewer, sample(6.0, true, 0.001, 1)).unwrap();
+    }
+    worker_shows(&mut one, 6);
+    let at = asked(&two);
+    map(&mut two).ask(View::default(), at, None, None);
+    assert_eq!((placed(&mut one), placed(&mut two)), (Some((BRANCH, 6, false)), Some((BRANCH, 3, false))), "the map still working names the older hour it placed");
+    gate.store(true, Ordering::Release);
+    worker_shows(&mut two, 6);
+    assert_eq!(placed(&mut two), Some((BRANCH, 6, false)));
+
+    act(&mut one, sample(6.0, true, 1_000.0, 1)).unwrap();
+    let at = asked(&one);
+    let side = map(&mut one);
+    let before = side.last_frame().made;
+    side.ask(View::default(), at, None, None);
+    side.wait_window(|side| !side.composing() && side.last_frame().made > before).unwrap();
+    side.driven(|_| ());
+    assert_eq!(placed(&mut one), Some((BRANCH, 6, false)), "a fast clock's picture is of the sample's hour, not of the reader's read-ahead");
+}

@@ -345,6 +345,7 @@ impl OrdersPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Head {
     Clock,
+    Sample(Hour, bool),
     Paced(Hour),
     Still(Hour),
     Stepped(Hour),
