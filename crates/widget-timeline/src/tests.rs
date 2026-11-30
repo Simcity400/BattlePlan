@@ -182,14 +182,14 @@ fn an_open_run_ends_at_the_displayed_hour_and_nothing_after_the_playhead_is_draw
     assert_eq!(d.layout.window.end, h + 1, "the campaign window ends at the end of the displayed hour");
     let live = &d.layout.placed(&RowKey::from("summer")).unwrap().live;
     let bar = live.iter().find_map(|mk| if let Mark::Rect { rect, .. } = mk { Some(*rect) } else { None }).unwrap();
-    assert_eq!(bar.from.x1, (h + 1 - FIRST) as f32, "the ongoing run reaches the playhead and no further");
+    assert_eq!(bar.from.x1, (h + 1 - d.layout.origin) as f32, "the ongoing run reaches the playhead and no further");
     let p = d.layout.placed(&RowKey::from("summer")).unwrap();
     assert!(p.edge_at.is_some() && !p.edges.is_empty(), "an ongoing run has its leading edge at the playhead");
     let later = wars(h + 50 * DAY);
     let d = draw_with(&kit, &kit.cx(), &m, Some(&later), &TimelineState::default(), Rect::new(0.0, 0.0, 640.0, 200.0));
     let live = &d.layout.placed(&RowKey::from("summer")).unwrap().live;
     let bar = live.iter().find_map(|mk| if let Mark::Rect { rect, .. } = mk { Some(*rect) } else { None }).unwrap();
-    assert_eq!((bar.from.x1, bar.to.x1), ((h + 1 - FIRST) as f32, (h + 50 * DAY + 1 - FIRST) as f32), "between readings it grows to the next reading's playhead");
+    assert_eq!((bar.from.x1, bar.to.x1), ((h + 1 - d.layout.origin) as f32, (h + 50 * DAY + 1 - d.layout.origin) as f32), "between readings it grows to the next reading's playhead");
     let mut other = later;
     other.spec.0.height = crate::Height::Compact;
     let d = draw_with(&kit, &kit.cx(), &m, Some(&other), &TimelineState::default(), Rect::new(0.0, 0.0, 640.0, 200.0));
@@ -436,6 +436,22 @@ fn off_window_run_has_no_drawn_reading() {
     let nodes = p.runs.iter().chain(&p.live).filter(|mk| matches!(mk, Mark::Node { .. })).count();
     assert_eq!(nodes, 1, "only the run in the window has a node");
     assert!(!d.layout.hit_rects().iter().any(|(t, _)| matches!(t, TimelineTarget::Run(_, k) if *k == run_key("l", "old"))), "nor a hit");
+}
+
+#[test]
+fn late_campaign_event_has_positive_hit_width() {
+    let kit = Kit::new();
+    let h = FIRST + 438_000;
+    let mut b = TimelineBuilder::new(h, FIRST);
+    b.trailing(1);
+    b.lane("l", text("Lane"));
+    b.event("l", "e", h);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 1024.0, 300.0);
+    let (_, r) = d.layout.hit_rects().into_iter().find(|(t, _)| matches!(t, TimelineTarget::Run(..))).expect("the event has a hit");
+    assert!(r.width() > 0.0, "the event's hit has width: {r:?}");
+    let got = d.scene.hit(r.centre()).and_then(|k| d.picture.target(k));
+    assert_eq!(got, Some(Target::Body(TimelineTarget::Run(RowKey::from("l"), run_key("l", "e")))), "a click on the event's centre finds it");
 }
 
 #[test]
@@ -1022,7 +1038,7 @@ proptest! {
         let kit = Kit::new();
         let m = model_of(&g);
         let d = draw(&kit, &m, w, 4000.0);
-        let end = (m.hour + 1 - FIRST) as f32;
+        let end = (m.hour + 1 - d.layout.origin) as f32;
         for p in &d.layout.placed {
             for mk in p.runs.iter().chain(&p.live) {
                 if let Mark::Rect { rect, .. } = mk {
@@ -1165,7 +1181,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         let l = p.layout().ok_or("no layout")?;
         let live = &l.placed(&RowKey::from("summer")).ok_or("no lane")?.live;
         let x1 = live.iter().find_map(|mk| if let Mark::Rect { rect, .. } = mk { Some(rect.from.x1) } else { None }).ok_or("no bar")?;
-        if x1 == (h + 1 - FIRST) as f32 { Ok(()) } else { Err(format!("ends at {x1}")) }
+        if x1 == (h + 1 - l.origin) as f32 { Ok(()) } else { Err(format!("ends at {x1}")) }
     };
     let gap_partial = |p: &Panel<Timeline>| match p.drawn().into_iter().find(|d| &*d.subject == "slot" && d.fact == "run a").map(|d| d.shown) {
         Some(Shown::Partial) => Ok(()),

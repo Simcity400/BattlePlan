@@ -47,7 +47,7 @@ pub fn draw(out: &mut Out<TimelineTarget>, key: Key, marks: &[Mark], cx: &Ctx<'_
 }
 
 fn data(l: &TimelineLayout, s: Span) -> (f32, f32) {
-    ((i64::from(s.start) - i64::from(l.first)) as f32, (i64::from(s.end) - i64::from(l.first)) as f32)
+    ((i64::from(s.start) - i64::from(l.origin)) as f32, (i64::from(s.end) - i64::from(l.origin)) as f32)
 }
 
 pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, cx: &Ctx<'_>, out: &mut Out<TimelineTarget>) {
