@@ -48,7 +48,7 @@ pub fn printed(value: &Value, format: &Format) -> Formatted {
 
 pub struct Fact<'a> {
     pub label: &'a str,
-    pub value: Cow<'a, Value>,
+    value: Cow<'a, Value>,
     format: &'a Format,
     text: OnceCell<Formatted>,
 }
@@ -56,6 +56,10 @@ pub struct Fact<'a> {
 impl<'a> Fact<'a> {
     pub fn new(label: &'a str, value: Cow<'a, Value>, format: &'a Format) -> Self {
         Fact { label, value, format, text: OnceCell::new() }
+    }
+
+    pub fn value(&self) -> &Value {
+        &self.value
     }
 
     pub fn format(&self) -> &'a Format {
@@ -75,7 +79,7 @@ impl<'a> Fact<'a> {
 }
 
 pub struct Share {
-    pub value: Value<Ratio>,
+    value: Value<Ratio>,
     text: OnceCell<Formatted>,
 }
 
@@ -87,6 +91,10 @@ impl Share {
 
     pub fn new(value: Value<Ratio>) -> Self {
         Share { value, text: OnceCell::new() }
+    }
+
+    pub fn value(&self) -> &Value<Ratio> {
+        &self.value
     }
 
     pub fn text(&self) -> &Formatted {

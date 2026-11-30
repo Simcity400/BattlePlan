@@ -104,7 +104,7 @@ fn exceeds(parts: &[Part<'_>], whole: &Value) -> bool {
     let Some(whole) = whole.measured() else { return false };
     let mut sum = Fixed::ZERO;
     for p in parts {
-        if let Some(m) = p.count.value.measured() {
+        if let Some(m) = p.count.value().measured() {
             match sum.checked_add(m) {
                 Ok(s) => sum = s,
                 Err(_) => return true,
@@ -124,11 +124,11 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Fact
             let value = required(cols.value, &INTEGER);
             let target = held(t, i, cols.target);
             let shortfall = target.as_ref().and_then(|n| {
-                let gap = n.value.difference(&value.value).ok()?;
+                let gap = n.value().difference(value.value()).ok()?;
                 gap.measured().is_some_and(|g| g > Fixed::ZERO).then(|| Fact::new(SHORTFALL, Cow::Owned(gap), value.format()))
             });
             let parts = parts_of(t, cols, i);
-            if exceeds(&parts, &value.value) {
+            if exceeds(&parts, value.value()) {
                 withheld = Some(fixed(PARTS_EXCEED));
             }
             Shape::Race { value, target, shortfall, parts }
@@ -136,14 +136,14 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Fact
         Form::Shares | Form::Stacked => {
             let whole = required(cols.whole, &INTEGER);
             let mut parts = parts_of(t, cols, i);
-            let negative = whole.value.measured().is_some_and(Fixed::is_negative);
-            match (spec.unsplit.is_some(), negative, exceeds(&parts, &whole.value)) {
+            let negative = whole.value().measured().is_some_and(Fixed::is_negative);
+            match (spec.unsplit.is_some(), negative, exceeds(&parts, whole.value())) {
                 (true, ..) => {}
                 (false, true, _) => withheld = Some(fixed(NEGATIVE_WHOLE)),
                 (false, false, true) => withheld = Some(fixed(PARTS_EXCEED)),
                 (false, false, false) => {
                     for p in &mut parts {
-                        p.share = Some(Share::of(&p.count.value, &whole.value));
+                        p.share = Some(Share::of(p.count.value(), whole.value()));
                     }
                 }
             }
@@ -169,7 +169,7 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Fact
 
 fn part_said(p: &Part<'_>) -> String {
     let counted = spoken_as(&p.count);
-    match p.share.as_ref().filter(|s| s.value.measured().is_some() && p.count.value.measured().is_some()) {
+    match p.share.as_ref().filter(|s| s.value().measured().is_some() && p.count.value().measured().is_some()) {
         Some(s) => format!("{counted} ({})", s.text().spoken),
         None => counted,
     }

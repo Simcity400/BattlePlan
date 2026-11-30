@@ -81,7 +81,7 @@ fn scoreboard(hour: i32, rows: &[(&str, &str, Value, Value)]) -> TableModel {
         let who = Who::named(name).paint(Paint::Series(i as u8)).art(Art::new(format!("flag:{tag}"), *tag));
         t.row(tag).who(country, who).value(factories, f.clone()).value(divisions, d.clone()).country(tag);
     }
-    t.build().unwrap()
+    t.build().unwrap().into_model()
 }
 
 fn event_feed(hour: i32, events: &[(&str, i32, &str, &str, bool)]) -> TableModel {
@@ -96,7 +96,7 @@ fn event_feed(hour: i32, events: &[(&str, i32, &str, &str, bool)]) -> TableModel
         let r = if *live { r.live() } else { r };
         r.action(open, "View");
     }
-    t.build().unwrap()
+    t.build().unwrap().into_model()
 }
 
 fn sorted_names(model: &TableModel, state: &TableState) -> Vec<String> {
@@ -220,7 +220,7 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     for c in &cols {
         r = r.value(*c, known(1));
     }
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let narrow = draw(&kit, &m, None, &TableState::default(), body(420.0, 200.0));
     let shown: Vec<usize> = narrow.layout.fit.cols.iter().map(|c| c.column).collect();
     assert!(shown.contains(&1) && shown.contains(&2), "pinned and sorted columns stay: {shown:?}");
@@ -261,7 +261,7 @@ fn tree() -> TableModel {
     t.row("arm").label(name, "Armour").value(n, known(12)).open();
     t.row("arm/a").label(name, "Panzer").value(n, known(12)).parent("arm");
     t.row("mar").label(name, "Marines").value(n, known(3));
-    t.build().unwrap()
+    t.build().unwrap().into_model()
 }
 
 #[test]
@@ -306,7 +306,7 @@ fn groups_order_by_their_declared_order_then_label_with_a_header_line_each() {
     t.row("ITA").who(name, Who::named("Italy")).value(score, known(20)).group(axis);
     t.row("ENG").who(name, Who::named("United Kingdom")).value(score, known(5)).group(allies);
     t.row("SWE").who(name, Who::named("Sweden")).value(score, known(50));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 400.0));
     let order: Vec<LineId> = d.layout.placed.iter().map(|p| p.id.clone()).collect();
     let group = |g: Option<&str>| LineId::Group { pane: 0, group: g.map(Into::into) };
@@ -357,7 +357,7 @@ fn a_bounded_log_tail_appends_and_changes_state_with_a_small_delta() {
     let bytes = d.to_bytes();
     assert!(bytes.len() < 400, "{} bytes", bytes.len());
     let mut c = a;
-    c.apply(&TableModelDelta::from_bytes(&bytes).unwrap()).unwrap();
+    c.change(&TableModelDelta::from_bytes(&bytes).unwrap()).unwrap();
     assert_eq!(c, b);
 }
 
@@ -374,7 +374,7 @@ fn panes_lay_out_side_by_side_with_their_own_totals_and_titles() {
     t.row("FRA").who(name, Who::named("France")).value(score, known(9)).pane(left);
     t.row("ally-total").who(name, Who::named("Allies")).value(score, known(14)).pane(left).total();
     t.row("GER").who(name, Who::named("German Reich")).value(score, known(12)).pane(right);
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(800.0, 400.0));
     assert_eq!(d.layout.panes.len(), 2);
     assert!(d.layout.panes[1].x > d.layout.panes[0].x + d.layout.panes[0].width);
@@ -449,7 +449,7 @@ fn a_pending_name_reads_as_loading_in_print_speech_and_tooltip() {
     let v = t.figure("v", "Value", Format::Integer).id();
     t.sort(v, Direction::Descending);
     t.row("X").who(name, Who::new(TextValue::Pending(reason("Identity loading")))).value(v, known(3));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(500.0, 200.0));
     let p = &d.layout.placed[0];
     assert!(texts(p).iter().any(|t| t.starts_with("Loading")));
@@ -519,7 +519,7 @@ fn big(n: usize, hour: i32, bump: Option<(usize, i64)>) -> TableModel {
             r = r.value(*c, known(v));
         }
     }
-    t.build().unwrap()
+    t.build().unwrap().into_model()
 }
 
 #[test]
@@ -621,7 +621,7 @@ fn every_cell_kind_draws_and_speaks() {
         .pair(pair, known(3), known(1), vec![Segment { share: Fixed::new(75, 2).unwrap(), paint: Paint::Series(1), hatched: false }, Segment { share: Fixed::new(25, 2).unwrap(), paint: Paint::Series(2), hatched: false }])
         .mark(mark, MarkCell::Glyph(Glyph::Helmet))
         .action(act, "Open");
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 200.0));
     let p = &d.layout.placed[0];
     let spoken: Vec<(usize, String)> = p.cells().map(|c| (c.column, c.spoken.clone())).collect();
@@ -687,7 +687,7 @@ fn model_of(s: &Spec) -> TableModel {
             r.group(*g);
         }
     }
-    t.build().unwrap()
+    t.build().unwrap().into_model()
 }
 
 proptest! {
@@ -847,7 +847,7 @@ proptest! {
         let before = sorted_keys(&c, &state);
         let max_before = order::scales(&c, &[2], None)[0].max;
         let was = c.clone();
-        c.apply(&a.diff(&b)).unwrap();
+        c.change(&a.diff(&b)).unwrap();
         let (bytes, records, laid_after) = step(&c);
         let after = sorted_keys(&c, &state);
         let moved = before.iter().zip(&after).filter(|(x, y)| x != y).count();
@@ -882,7 +882,7 @@ proptest! {
         let back = TableModelDelta::from_bytes(&d.to_bytes()).unwrap();
         prop_assert_eq!(&back, &d);
         let mut c = ma;
-        c.apply(&back).unwrap();
+        c.change(&back).unwrap();
         prop_assert_eq!(&c, &mb);
         prop_assert_eq!(sorted_keys(&c, &TableState::default()), sorted_keys(&mb, &TableState::default()));
         prop_assert_eq!(TableModel::from_bytes(&mb.to_bytes()).unwrap(), mb);
@@ -913,7 +913,7 @@ fn win_rate_sorts_and_ranks_by_the_exact_rate_and_withholds_it_for_incomplete_re
     t.row("open").who(name, Who::named("Open")).win_rate(rate, known(5), Value::NotRecorded(reason("Losses unread")));
     t.row("part").who(name, Who::named("Part")).win_rate(rate, Value::partial(Fixed::integer(7), reason("Some battles unread"), Bound::Partial), known(1));
     t.row("idle").who(name, Who::named("Idle")).win_rate(rate, Value::Zero, Value::Zero);
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     assert_eq!(sorted_names(&m, &TableState::default()), ["once", "busy", "idle", "open", "part"]);
     let d = draw(&Kit::new(), &m, None, &TableState::default(), body(700.0, 400.0));
     assert!(d.layout.placed.iter().all(|p| p.rank == 0), "a rate with unrecorded or partial results is an unread contender, so no row is ranked");
@@ -950,8 +950,8 @@ fn copy_carries_every_component_and_the_qualification_of_each_figure() {
         .figure(of, Figure::of(known(3)).out_of(Value::partial(Fixed::integer(20), reason("2 days unread"), Bound::AtLeast)))
         .icons(icons, vec![Icon { art: Art::new("icon:t", "T"), name: Text::new("Brave").unwrap(), count: Some(2) }])
         .pair(pair, known(3), Value::NotRecorded(reason("Losses unread")), Vec::new());
-    let m = t.build().unwrap();
-    assert_eq!(exact_text(&m, 0, of.index()), "3 / 20, partial: 2 days unread");
+    let m = t.build().unwrap().into_model();
+    assert_eq!(exact_text(&m, 0, of.index()), "3 / at least 20: 2 days unread");
     assert_eq!(exact_text(&m, 0, icons.index()), "Brave \u{d7}2");
     assert_eq!(exact_text(&m, 0, pair.index()), "3 / Not recorded: Losses unread");
 }
@@ -965,7 +965,7 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     let navy = t.figure("navy", "Navy", Format::Integer).partial(reason("Fleets in port unread")).id();
     t.sort(navy, Direction::Descending);
     t.row("A").who(name, Who::named("Arvenia")).value(army, known(42)).value(navy, known(7));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
     let p = &d.layout.placed[0];
     let reading = TableFamily::drawn(&m, &d.layout);
@@ -999,7 +999,7 @@ fn compound_cells_keep_the_state_of_every_figure() {
         .stock(net, unread)
         .stock(sum, partial)
         .pair(pair, Value::partial(Fixed::integer(3), reason("2 days unread"), Bound::AtLeast), known(1), Vec::new());
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 200.0));
     let reading = TableFamily::drawn(&m, &d.layout);
     let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "r" && x.fact == fact).map(|x| x.shown);
@@ -1016,7 +1016,7 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     let who = t.who("who", "Who").id();
     let allies = t.flags("allies", "Allies").absent(reason("Alliances unread")).id();
     t.row("r").who(who, Who::named("Arvenia"));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
     let p = &d.layout.placed[0];
     assert_eq!(cell_of(p, allies.index()).spoken, "Not recorded: Alliances unread");
@@ -1039,7 +1039,7 @@ fn a_recorded_zero_in_a_shaded_column_is_drawn() {
     let shade = t.figure_as("shade", "Shaded", Format::Integer, Kind::Shaded).id();
     t.row("a").who(who, Who::named("A")).value(shade, Value::Zero);
     t.row("b").who(who, Who::named("B")).value(shade, known(4));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 200.0));
     let a = d.layout.placed(&RowKey::from("a")).unwrap();
     assert_eq!(cell_of(a, shade.index()).printed, "0");
@@ -1053,7 +1053,7 @@ fn two_rows(hour: i32, a: Value, b: Value) -> TableModel {
     t.sort(v, Direction::Descending);
     t.row("a").who(who, Who::named("A")).value(v, a);
     t.row("b").who(who, Who::named("B")).value(v, b);
-    t.build().unwrap()
+    t.build().unwrap().into_model()
 }
 
 fn behind_bar(p: &Placed, column: usize) -> Tween<Rect> {
@@ -1091,7 +1091,7 @@ fn rows_not_yet_revealed_and_their_children_neither_show_nor_count() {
             t.row("C").label(name, "Child").value(v, known(5)).parent("P");
         }
         t.row("Y").label(name, "Shown").value(v, known(10));
-        t.build().unwrap()
+        t.build().unwrap().into_model()
     };
     let early = build(10, true);
     assert_eq!(sorted_names(&early, &TableState::default()), ["Y"], "a child of an unrevealed parent is not promoted to a root");
@@ -1121,7 +1121,7 @@ fn the_next_reading_is_matched_by_column_key_and_kind() {
             r = r.value(*id, known(100));
         }
         let _ = r;
-        t.build().unwrap()
+        t.build().unwrap().into_model()
     };
     let now = mk(1, &[("a", 50), ("b", 100)]);
     let lacking = mk(2, &[("b", 100)]);
@@ -1153,7 +1153,7 @@ fn keyboard_focus_follows_the_column_key_and_acts_only_on_what_is_navigable() {
                 r = r.value(*id, known(((k + 1) * 10 + i) as i64));
             }
         }
-        t.build().unwrap()
+        t.build().unwrap().into_model()
     };
     let wide = mk(&["a", "b"]);
     let mut st = TableState { cell: Some("b".into()), ..TableState::default() };
@@ -1181,7 +1181,7 @@ fn a_grouped_table_with_a_recording_gap_says_so_above_its_groups() {
     t.row("e1").label(name, "First").hour(90).group(g);
     t.row("e2").label(name, "Second").hour(95);
     t.gap(91, 93, reason("Collector stopped"));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 400.0));
     assert!(!d.layout.placed.iter().any(|p| p.kind == PlacedKind::Gap), "groups are not one time order, so no gap line goes among them");
     assert!(d.layout.notice.as_ref().is_some_and(|n| n.2.contains("Collector stopped")), "the table says what is missing");
@@ -1201,7 +1201,7 @@ fn the_mirror_lists_rows_and_group_headers_in_layout_order() {
     let axis = t.group("axis", TextValue::Known(Text::new("Axis").unwrap()), 0);
     t.row("GER").who(name, Who::named("German Reich")).value(score, known(10)).group(axis);
     t.row("ITA").who(name, Who::named("Italy")).value(score, known(20)).group(axis);
-    let d = draw(&kit, &t.build().unwrap(), None, &TableState::default(), body(600.0, 400.0));
+    let d = draw(&kit, &t.build().unwrap().into_model(), None, &TableState::default(), body(600.0, 400.0));
     let lines: Vec<(Role, String)> = d.scene.semantics().into_iter().filter(|n| matches!(n.role, Role::Row | Role::Group)).map(|n| (n.role, n.name)).collect();
     assert_eq!(lines, [(Role::Group, "Axis, 2 rows".to_owned()), (Role::Row, "Italy".to_owned()), (Role::Row, "German Reich".to_owned())]);
 }
@@ -1227,7 +1227,7 @@ fn a_users_expand_choice_survives_the_producer_changing_its_default() {
     t.row("arm").label(name, "Armour").value(n, known(12)).open();
     t.row("arm/a").label(name, "Panzer").value(n, known(12)).parent("arm");
     t.row("mar").label(name, "Marines").value(n, known(3));
-    let opened = t.build().unwrap();
+    let opened = t.build().unwrap().into_model();
     assert_eq!(sorted_names(&opened, &s), ["inf", "inf/a", "inf/b", "arm", "arm/a", "mar"], "the producer opening a row the user opened keeps it open");
 }
 
@@ -1240,7 +1240,7 @@ fn a_keyed_table_without_an_initial_sort_sorts_on_a_header_click() {
     let v = t.figure("v", "Value", Format::Integer).id();
     t.row("a").who(name, Who::named("A")).value(v, known(1));
     t.row("b").who(name, Who::named("B")).value(v, known(5));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     assert_eq!(sorted_names(&m, &TableState::default()), ["a", "b"], "insertion order until the first click");
     let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 300.0));
     let head = d.layout.heads.iter().find(|h| h.column == v.index()).unwrap();
@@ -1265,7 +1265,7 @@ fn clipped_cells_do_not_take_clicks() {
             row = row.value(*c, known(i64::from(r)));
         }
     }
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let mut state = TableState::default();
     state.list.scroll = 40.0;
     let d = draw(&kit, &m, None, &state, body(500.0, 400.0));
@@ -1306,7 +1306,7 @@ fn a_stored_sort_and_pointer_name_their_column_by_key_across_a_reorder() {
                 r = r.value(*id, known(if *k == "a" { a } else { b }));
             }
         }
-        t.build().unwrap()
+        t.build().unwrap().into_model()
     };
     let mut state = TableState { sort: Some(("a".into(), Direction::Descending)), ..TableState::default() };
     state.list.hover = Some(TableTarget::Cell(RowKey::from("x"), "a".into()));
@@ -1329,9 +1329,9 @@ fn every_way_in_holds_the_tables_invariants() {
     let base = 60_759_360;
     let log = event_feed(base + 5, &[("e1", base + 3, "GER", "War", false)]);
     let blank_info = rows_delta(StoreDelta::Tail(widget_core::model::LogDelta { cells: vec![(RowKey::from("e1"), 0, TableCell::Blank)], ..Default::default() }));
-    let mut m = log.clone();
+    let mut m = widget_core::model::Valid::new(log.clone()).unwrap();
     assert!(m.apply(&blank_info).is_err(), "a delta that blanks a row's information is refused");
-    assert_eq!(m, log, "and changes nothing");
+    assert_eq!(*m, log, "and changes nothing");
     assert_eq!(m.refusal(&blank_info), Some(Invalid::Info { row: RowKey::from("e1") }));
     let mut spec = log.spec().clone();
     spec.looks = spec.looks[..2].into();
@@ -1344,14 +1344,14 @@ fn every_way_in_holds_the_tables_invariants() {
     looks[2].missing = Some(reason("Factories not read"));
     spec.looks = looks.into();
     let withheld = TableModelDelta { spec: Some(spec), ..TableModelDelta::default() };
-    let mut m5 = s5.clone();
+    let mut m5 = widget_core::model::Valid::new(s5.clone()).unwrap();
     assert!(m5.apply(&withheld).is_err(), "declaring a column withheld while its cells still hold figures is refused");
     assert!(matches!(m5.refusal(&withheld), Some(Invalid::Undeclared { .. })));
     let mut blank = s5;
     if let Store::Keyed(t) = &mut blank.rows {
         t.set(0, 2, TableCell::Blank);
     }
-    assert!(TableModel::from_bytes(&blank.to_bytes()).is_err(), "decode refuses a blank reading in a numeric column");
+    assert!(widget_core::model::Valid::<TableModel>::read(&blank.to_bytes()).is_err(), "decode refuses a blank reading in a numeric column");
 }
 
 #[test]
@@ -1385,8 +1385,9 @@ fn totals_take_no_part_in_a_tree() {
     let mut info = m.rows.info(row).clone();
     info.total = true;
     let to_total = rows_delta(StoreDelta::Keyed(widget_core::model::TableDelta { cells: vec![(RowKey::from("arm"), 0, TableCell::Info(Box::new(info)))], ..Default::default() }));
-    let mut c = m.clone();
+    let mut c = widget_core::model::Valid::new(m.clone()).unwrap();
     assert!(c.apply(&to_total).is_err(), "turning an open parent into a total is refused");
+    assert_eq!(*c, m, "and changes nothing");
     assert_eq!(m.refusal(&to_total), Some(Invalid::TotalInTree(RowKey::from("arm"))));
 }
 
@@ -1423,7 +1424,7 @@ fn counts_dates_depth_and_signed_magnitudes_are_whole() {
     let s = t.figure_as("s", "Swing", Format::Integer, Kind::Shaded).id();
     t.row("a").who(who, Who::named("A")).value(s, Value::known(Fixed::new(i128::MIN, 0).unwrap()));
     t.row("b").who(who, Who::named("B")).value(s, known(1));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let max = order::scales(&m, &[2], None)[0].max.unwrap();
     assert!(max > 1e30, "the largest magnitude, not the largest positive, sets a signed scale: {max}");
     let mut t = TableBuilder::new(1);
@@ -1435,7 +1436,7 @@ fn counts_dates_depth_and_signed_magnitudes_are_whole() {
             r.parent(&format!("r{}", i - 1));
         }
     }
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let o = order::fresh(&m, None, &std::collections::BTreeMap::new());
     assert_eq!(o.lines.last().map(|l| l.level), Some(deep), "every level of a deep tree is told apart");
 }
@@ -1463,17 +1464,17 @@ fn a_log_does_not_reuse_the_order_of_a_keyed_table_with_an_equal_spec() {
         let n = t.text("n", "Event").id();
         t.row("A").label(n, "First");
         t.row("B").label(n, "Second");
-        t.build().unwrap()
+        t.build().unwrap().into_model()
     };
     let (keyed, log) = (make(false), make(true));
     assert_eq!(keyed.spec(), log.spec(), "the two specs are equal");
     let mut kept = table_panel();
-    kept.set_model(keyed, None);
+    kept.set_model(widget_core::model::Valid::new(keyed).unwrap(), None);
     kept.rebuild(&cx, Fades::NONE);
-    kept.set_model(log.clone(), None);
+    kept.set_model(widget_core::model::Valid::new(log.clone()).unwrap(), None);
     kept.rebuild(&cx, Fades::NONE);
     let mut fresh = table_panel();
-    fresh.set_model(log, None);
+    fresh.set_model(widget_core::model::Valid::new(log).unwrap(), None);
     fresh.rebuild(&cx, Fades::NONE);
     assert_eq!(line_keys(kept.layout().unwrap()), line_keys(fresh.layout().unwrap()), "a log shows its newest row first");
 }
@@ -1488,7 +1489,7 @@ fn rows_keyed_like_gaps_or_groups_are_their_own_lines() {
     t.row("group:g").label(n, "Looks like a group").hour(96).group(g);
     t.row("e").label(n, "Plain").hour(97);
     t.gap(90, 92, reason("Collector stopped"));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 600.0));
     let lines = d.scene.semantics().into_iter().filter(|n| matches!(n.role, Role::Row | Role::Group | Role::Status)).count();
     assert_eq!(lines, d.layout.placed.len() + usize::from(d.layout.notice.is_some()), "every line draws and speaks once");
@@ -1508,7 +1509,7 @@ fn ranks_move_only_between_comparable_sorts_and_a_withheld_column_never_sorts() 
                 r = r.value(*id, known(if *k == "factories" { (i as i64 + 1) * 10 } else { 30 - i as i64 * 10 }));
             }
         }
-        t.build().unwrap()
+        t.build().unwrap().into_model()
     };
     let now = mk(&["factories", "divisions"], 1);
     let next = mk(&["divisions"], 2);
@@ -1520,7 +1521,7 @@ fn ranks_move_only_between_comparable_sorts_and_a_withheld_column_never_sorts() 
     t.sort(v, Direction::Descending);
     t.row("a").who(who, Who::named("A"));
     t.row("b").who(who, Who::named("B"));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
     assert_eq!(d.layout.sort, None, "a column whose header is disabled is not the effective sort either");
 }
@@ -1530,7 +1531,7 @@ fn a_hovered_header_and_a_focused_cell_have_their_own_tooltips() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut p = table_panel();
-    p.set_model(five(), None);
+    p.set_model(widget_core::model::Valid::new(five()).unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
     let head = p.layout().unwrap().heads.iter().find(|h| h.column == 3).unwrap().rect;
     p.pointer_move(&cx, head.centre());
@@ -1552,10 +1553,10 @@ fn a_store_refuses_a_delta_of_the_other_kind() {
     let mut k = keyed.rows.clone();
     let tail = log.rows.diff(&event_feed(6, &[("e1", 3, "GER", "War", false), ("e2", 4, "ITA", "Joins", false)]).rows);
     assert!(matches!(tail, StoreDelta::Tail(_)));
-    assert!(k.apply(&tail).is_err(), "a keyed store refuses a tail delta");
+    assert!(k.change(&tail).is_err(), "a keyed store refuses a tail delta");
     let keyed_delta = keyed.rows.diff(&five().rows);
     let mut l = log.rows;
-    assert!(l.apply(&keyed_delta).is_err(), "a tail refuses a keyed delta");
+    assert!(l.change(&keyed_delta).is_err(), "a tail refuses a keyed delta");
 }
 
 #[derive(Clone, Debug)]
@@ -1758,7 +1759,7 @@ fn kept_model(s: &KSpec) -> TableModel {
             m.hour(h);
         }
     }
-    t.build().unwrap()
+    t.build().unwrap().into_model()
 }
 
 #[derive(Clone, Debug)]
@@ -1911,7 +1912,7 @@ fn kept_edit(s: &KSpec, step: &KStep, fresh: usize) -> KSpec {
 fn chained(previous: Option<&TableModel>, target: TableModel) -> TableModel {
     let Some(p) = previous else { return target };
     let mut c = p.clone();
-    c.apply(&TableModelDelta::from_bytes(&p.diff(&target).to_bytes()).unwrap()).unwrap();
+    c.change(&TableModelDelta::from_bytes(&p.diff(&target).to_bytes()).unwrap()).unwrap();
     assert_eq!(c, target, "a decoded delta reaches the model a fresh build gives");
     c
 }
@@ -1963,7 +1964,7 @@ fn kept_steps(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, siz
                 KPoke::Key(n) => Poke::Key(navs[usize::from(*n) % navs.len()]),
             })
             .collect();
-        steps.push(Step { model: model.map(|m| (m, next)), revision: *revision, size: *size, pokes });
+        steps.push(Step { model: model.map(|m| (widget_core::model::Valid::new(m).unwrap(), next.map(|n| widget_core::model::Valid::new(n).unwrap()))), revision: *revision, size: *size, pokes });
     }
     steps
 }
@@ -2089,6 +2090,7 @@ proptest! {
     #[test]
     fn kept_rows_and_groups_draw_the_same_table_as_a_full_rebuild(spec in arb_kspec(), changes in arb_ksteps(), with_next in any::<bool>(), w in 280.0f32..900.0, h in 120.0f32..640.0, seed in any::<u64>()) {
         let kit = Kit::new();
+        let refused = refused::refused();
         let view = |l: &TableLayout| laid_out(l);
         let check = widget_core::testing::KeptKit::<TableFamily> {
             cx: kit.cx(),
@@ -2098,6 +2100,7 @@ proptest! {
             layout: &view,
             targets: &|_| Vec::new(),
             acted: &|a: &TableState, b: &TableState| (a.sort != b.sort || a.open != b.open).then(|| format!("sort {:?} became {:?}, or a row opened or closed", a.sort, b.sort)),
+            refused: &refused,
             seed,
         };
         let mut track_b = spec.track_b;
@@ -2151,7 +2154,7 @@ fn a_group_header_counts_its_own_members_and_speaks_its_qualified_label() {
     t.row("e1").label(n, "First").hour(97).group(g);
     t.row("e2").label(n, "Second").hour(95).group(g);
     t.gap(98, 99, reason("Collector stopped"));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     let head = d.layout.placed.iter().find(|p| p.kind == PlacedKind::Group).unwrap();
     assert!(head.name.ends_with(", 2 rows"), "a gap after the header is not a member's end: {}", head.name);
@@ -2167,7 +2170,7 @@ fn a_group_header_counts_its_own_members_and_speaks_its_qualified_label() {
     t.row("t").who(who, Who::named("Total")).value(s, known(3)).pane(b).total();
     t.row("y").who(who, Who::named("Y")).value(s, known(2)).pane(b);
     t.row("z").who(who, Who::named("Z")).value(s, known(1)).pane(b);
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
     let head = d.layout.placed.iter().find(|p| p.kind == PlacedKind::Group).unwrap();
     assert_eq!(head.name, "Group, 1 row", "the last group of pane one does not count pane two");
@@ -2179,7 +2182,7 @@ fn a_group_header_counts_its_own_members_and_speaks_its_qualified_label() {
     t.row("x").who(who, Who::named("X")).pane(a).group(g);
     t.row("w").who(who, Who::named("W")).pane(b).group(g);
     t.row("y").who(who, Who::named("Y")).pane(b);
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
     let heads: Vec<(usize, String)> = d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Group).map(|p| (p.pane, p.name.clone())).collect();
     assert_eq!(heads, [(0, "Group, 1 row".to_owned()), (1, "Group, 1 row".to_owned()), (1, "Other, 1 row".to_owned())], "a group in two panes heads each");
@@ -2196,7 +2199,7 @@ fn top_n_keeps_the_followed_row_at_its_true_rank_and_headers_only_for_kept_membe
     for (k, v) in [("a", 6), ("b", 5), ("c", 4), ("d", 3), ("e", 2)] {
         t.row(k).who(who, Who::named(k)).value(s, known(v));
     }
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     let row = |k: &str| TableTarget::Row(RowKey::from(k));
     let o = &d.layout.order;
@@ -2215,7 +2218,7 @@ fn top_n_keeps_the_followed_row_at_its_true_rank_and_headers_only_for_kept_membe
     for (k, v, g) in [("a", 6, one), ("b", 5, two), ("c", 4, one), ("d", 3, two)] {
         t.row(k).who(who, Who::named(k)).value(s, known(v)).group(g);
     }
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     let one = TableTarget::Group { pane: 0, group: Some("one".into()) };
     assert_eq!(nav_targets(&d.layout), [one, row("a"), row("c")], "a group with no kept member has no header");
@@ -2226,11 +2229,11 @@ fn the_wheel_starts_from_the_scroll_the_layout_shows() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut p = table_panel();
-    p.set_model(big(1500, 1, None), None);
+    p.set_model(widget_core::model::Valid::new(big(1500, 1, None)).unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
     p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 1.0e7));
     p.rebuild(&cx, Fades::NONE);
-    p.set_model(big(60, 1, None), None);
+    p.set_model(widget_core::model::Valid::new(big(60, 1, None)).unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
     let shown = p.layout().unwrap().scroll;
     assert!(shown > 0.0);
@@ -2275,7 +2278,7 @@ fn dated(hour: i32, rows: &[(&str, i32, i64)], panes: bool) -> TableModel {
         }
     }
     t.gap(rows[0].1 + 1, rows[0].1 + 5, reason("Collector stopped"));
-    t.build().unwrap()
+    t.build().unwrap().into_model()
 }
 
 #[test]
@@ -2308,7 +2311,7 @@ fn gaps_stay_in_chronological_views_and_otherwise_become_a_table_notice() {
     let mut t = TableBuilder::log(100, None);
     t.text("n", "Event");
     t.gap(150, 160, reason("Collector stopped"));
-    assert!(matches!(t.build().unwrap().body(), Some(widget_core::Body::Empty { .. })), "a gap still to come is not shown at this hour");
+    assert!(matches!(t.build().unwrap().into_model().body(), Some(widget_core::Body::Empty { .. })), "a gap still to come is not shown at this hour");
 }
 
 #[test]
@@ -2405,7 +2408,7 @@ fn a_frozen_prefix_stays_in_its_own_pane_and_leaves_a_scrolling_region() {
             r = r.value(*c, known(1));
         }
     }
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let cx = kit.cx();
     let long = crate::fit::natural(&m, 1, Some(2), &cx);
     let pane = long - cx.styles.table.slim_width;
@@ -2428,7 +2431,7 @@ fn dates_and_day_ends_are_judged_within_the_pane() {
     let (a, b) = (t.pane("a", tv("A"), None), t.pane("b", tv("B"), None));
     t.row("e1").at(date, base).hour(base).label(n, "One").pane(a);
     t.row("e2").at(date, base + 1).hour(base + 1).label(n, "Two").pane(b);
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
     let row = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().cx.clone().unwrap();
     assert!(row("e1").show_date && row("e2").show_date, "pane two shows its first date");
@@ -2447,7 +2450,7 @@ fn presentation_a_strong_figure_is_drawn_as_a_totals_is_and_a_tooltip_line_keeps
         TipLine::value("Ships", known(3), Format::Integer).indent().strong(),
     ]);
     t.row("total").who(who, Who::named("Total")).value(s, known(5)).total();
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     let drawn = |k: &str| marks_of(d.layout.placed(&RowKey::from(k)).unwrap(), s.index()).into_iter().cloned().collect::<Vec<_>>();
     assert_ne!(drawn("plain"), drawn("total"), "this presentation case needs a total drawn unlike a plain figure");
