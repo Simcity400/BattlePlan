@@ -142,9 +142,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom));
     let scrolled: Vec<ClipId> = l.panes.iter().map(|p| out.b.clip(Rect::new(p.x + l.fit.pinned_w, l.rows_top, p.x + p.width, rows_bottom))).collect();
     let offset = l.rows_top - l.scroll;
-    let mut paint: Vec<&Placed> = l.placed.iter().collect();
-    paint.sort_by_key(|p| (p.pane, p.row.map_or((1, p.line), |r| (0, r))));
-    for p in paint {
+    for p in &l.placed {
         row(l, p, offset, clip, scrolled.get(p.pane).copied().unwrap_or(clip), table, cx, out);
     }
     out.b.set_clip(ClipId::WIDGET);
@@ -196,10 +194,12 @@ fn row(l: &TableLayout, p: &Placed, offset: f32, clip: ClipId, scrolled: ClipId,
         out.hit(target.clone(), *rect);
     }
     for c in &p.outs {
+        out.b.set_clip(if c.pinned { clip } else { scrolled });
         for (target, rect) in &c.hits {
             out.hit(target.clone(), *rect);
         }
     }
+    out.b.set_clip(clip);
     let rect = Rect::new(l.panes[p.pane].x, 0.0, l.panes[p.pane].x + l.panes[p.pane].width, p.height);
     let node_key = base.child("node");
     let mut node = Node::new(node_key, Role::Row, rect).parent(table).name(p.name.clone()).hour(p.hour);

@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::marker::PhantomData;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use scene_style::Density;
@@ -71,6 +72,9 @@ pub enum BuildError {
     UnknownParent { row: RowKey, parent: RowKey },
     Cycle(RowKey),
     BlankText { row: RowKey, column: Arc<str> },
+    BlankReading { row: RowKey, column: Arc<str> },
+    NotAFigure { column: Arc<str>, kind: Kind },
+    ZeroTail,
     TooManyColumns,
 }
 
@@ -85,6 +89,9 @@ impl fmt::Display for BuildError {
             BuildError::UnknownParent { row, parent } => write!(f, "row {row:?} names parent {parent:?}, which is not in the table"),
             BuildError::Cycle(k) => write!(f, "row {k:?} is its own ancestor"),
             BuildError::BlankText { row, column } => write!(f, "row {row:?} gives blank text for column {column:?}; say why it is missing instead"),
+            BuildError::BlankReading { row, column } => write!(f, "row {row:?} leaves the reading in column {column:?} blank; give it a value or say why it is missing"),
+            BuildError::NotAFigure { column, kind } => write!(f, "column {column:?} is declared as a figure of kind {kind:?}, which holds no figure"),
+            BuildError::ZeroTail => f.write_str("a log tail must hold at least one row"),
             BuildError::TooManyColumns => f.write_str("a table holds at most 65,535 columns"),
         }
     }
@@ -300,7 +307,7 @@ impl RowMut<'_> {
     }
 
     pub fn flags(self, col: Col<kind::Flags>, flags: Vec<Who>) -> Self {
-        self.put(col.index(), TableCell::Flags(flags.into()))
+        self.put(col.index(), TableCell::Flags(FlagList::Listed(flags.into())))
     }
 
     pub fn icons(self, col: Col<kind::Icons>, icons: Vec<Icon>) -> Self {
@@ -321,7 +328,7 @@ impl RowMut<'_> {
     }
 
     pub fn win_rate(self, col: Col<kind::WinRate>, won: Value, lost: Value) -> Self {
-        self.put(col.index(), TableCell::WinRate(won, lost))
+        self.put(col.index(), TableCell::WinRate(Box::new(WinRate::new(won, lost))))
     }
 
     pub fn stock(self, col: Col<kind::Stock>, stock: Stock) -> Self {
@@ -347,7 +354,14 @@ impl RowMut<'_> {
         self.put(col.index(), TableCell::Mark(mark))
     }
 
-    pub fn blank<K>(self, col: Col<K>) -> Self {
+    pub fn blank<K>(mut self, col: Col<K>) -> Self {
+        if !self.b.looks[col.index()].kind.decorative()
+            && let Some(row) = self.pending().map(|p| p.key.clone())
+        {
+            let column = self.b.columns[col.index()].key.clone();
+            self.b.fail(BuildError::BlankReading { row, column });
+            return self;
+        }
         self.put(col.index(), TableCell::Blank)
     }
 
@@ -492,8 +506,10 @@ impl TableBuilder {
     }
 
     pub fn figure_as(&mut self, key: &str, label: &str, format: Format, kind: Kind) -> ColumnMut<'_, kind::Figure> {
-        let k = if matches!(kind, Kind::OutOf | Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded | Kind::Skill) { kind } else { Kind::Figure };
-        self.column(key, label, format, k)
+        if !matches!(kind, Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded | Kind::Skill) {
+            self.fail(BuildError::NotAFigure { column: key.into(), kind });
+        }
+        self.column(key, label, format, kind)
     }
 
     pub fn text(&mut self, key: &str, label: &str) -> ColumnMut<'_, kind::Text> {
@@ -727,14 +743,11 @@ impl TableBuilder {
                         None => return Err(BuildError::MissingCell { row: p.key, column: columns[c].key.clone() }),
                     },
                 };
-                cells.push(cell);
+                cells.push(declared(&looks[c], cell));
             }
             built.push((p.key, cells));
         }
         spec.looks = looks.into();
-        if spec.sort.is_none() && spec.order == Order::Sorted {
-            spec.order = Order::Product;
-        }
         let store = match log {
             None => {
                 let mut t = Table::new(columns);
@@ -745,7 +758,7 @@ impl TableBuilder {
             }
             Some(tail) => {
                 let mut l = match tail {
-                    Some(n) => Log::bounded(columns, n),
+                    Some(n) => Log::bounded(columns, NonZeroU32::new(n).ok_or(BuildError::ZeroTail)?),
                     None => Log::new(columns),
                 }
                 .starting_at(dropped);
@@ -765,6 +778,32 @@ fn table_error(e: TableError, key: RowKey) -> BuildError {
     }
 }
 
+pub(crate) fn declared(look: &Look, cell: TableCell) -> TableCell {
+    if let Some(reason) = &look.missing {
+        return absent_cell(look.kind, Value::NotRecorded(reason.clone()));
+    }
+    let Some(reason) = &look.partial else { return cell };
+    let value = |v: Value| qualified(v, reason);
+    let text = |t: TextValue| match t {
+        TextValue::Known(text) => TextValue::Partial { text, reason: reason.clone(), bound: widget_core::Bound::Partial },
+        other => other,
+    };
+    match cell {
+        TableCell::Figure(f) => {
+            let f = *f;
+            TableCell::Figure(Box::new(Figure { value: value(f.value), of: f.of.map(value), ..f }))
+        }
+        TableCell::WinRate(w) => TableCell::WinRate(Box::new(WinRate::new(value(w.won), value(w.lost)))),
+        TableCell::Stock(s) => TableCell::Stock(Box::new(Stock { produced: value(s.produced), need: value(s.need), balance: value(s.balance), ..*s })),
+        TableCell::Pair(p) => TableCell::Pair(Box::new(PairCell { a: value(p.a), b: value(p.b), split: p.split })),
+        TableCell::Hour(v) => TableCell::Hour(value(v)),
+        TableCell::Text(t, note) => TableCell::Text(text(t), note),
+        TableCell::Who(w) => TableCell::Who(Box::new(Who { name: text(w.name), ..*w })),
+        TableCell::Status(s) => TableCell::Status(Box::new(Status { word: text(s.word), ..*s })),
+        other => other,
+    }
+}
+
 fn absent_cell(kind: Kind, v: Value) -> TableCell {
     let reason = v.reason().cloned().unwrap_or_else(|| Reason::new(NO_NAME).expect("fixed reason"));
     let text = || match &v {
@@ -775,10 +814,10 @@ fn absent_cell(kind: Kind, v: Value) -> TableCell {
     match kind {
         Kind::Text => TableCell::Text(text(), None),
         Kind::Who => TableCell::Who(Box::new(Who::new(text()))),
-        Kind::Flags => TableCell::Flags(Arc::from([])),
+        Kind::Flags => TableCell::Flags(FlagList::Absent(v)),
         Kind::Icons => TableCell::Icons(Icons::Missing(reason)),
         Kind::Date => TableCell::Hour(v),
-        Kind::WinRate => TableCell::WinRate(v.clone(), v),
+        Kind::WinRate => TableCell::WinRate(Box::new(WinRate::new(v.clone(), v))),
         Kind::Stock(_) => TableCell::Stock(Box::new(Stock { produced: v.clone(), need: v.clone(), balance: v, share: None, ai: false })),
         Kind::Status => TableCell::Status(Box::new(Status { word: text(), mark: StatusMark::Dot, tone: Tone::Muted })),
         Kind::Pair => TableCell::Pair(Box::new(PairCell { a: v.clone(), b: v, split: Arc::from([]) })),

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 
 use scene_marks::Rect;
 use widget_core::date::format_hour_span;
@@ -5,12 +6,12 @@ use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
 use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue, Tone, Tooltip};
 use widget_core::value::Direction;
-use widget_core::{Ctx, Family, Input, Intent, Nav, Out, Skeleton};
+use widget_core::{Ctx, Family, Formatted, Input, Intent, Look, Nav, Out, Rows, Skeleton};
 
 use crate::cells::{date_of, formatted, name_of, text_of};
 use crate::layout::{self, TableLayout, TableState, TableTarget};
 use crate::marks;
-use crate::model::{Kind, TableCell, TableModel, TipFigure, TipLine, TipTone};
+use crate::model::{FlagList, Kind, TableCell, TableModel, TipFigure, TipLine, TipTone};
 use crate::order;
 
 pub struct TableFamily;
@@ -59,19 +60,46 @@ pub fn sort_after_click(model: &TableModel, current: Option<(u16, Direction)>, c
     })
 }
 
+fn copied(f: &Formatted) -> String {
+    match (f.look, &f.reason) {
+        (Look::Partial, Some(r)) => format!("{} (partial: {r})", f.exact),
+        (Look::AtLeast, Some(r)) => format!("at least {} (lower bound: {r})", f.exact),
+        _ => f.exact.clone(),
+    }
+}
+
 pub fn exact_text(model: &TableModel, row: usize, column: usize) -> String {
-    let format = &model.columns()[column].format;
+    let Some(col) = model.columns().get(column) else { return String::new() };
+    let format = &col.format;
+    let value = |v: &widget_core::Value| copied(&formatted(v, format));
     match model.rows.cell(row, column) {
-        TableCell::Figure(f) => formatted(&f.value, format).exact,
-        TableCell::Text(t, _) => text_of(t).exact,
-        TableCell::Who(w) => name_of(&w.name).exact,
-        TableCell::Hour(v) => date_of(v).exact,
-        TableCell::WinRate(a, b) => format!("{}\u{2013}{}", formatted(a, format).exact, formatted(b, format).exact),
-        TableCell::Stock(s) => format!("{} \u{2212} {} = {}", formatted(&s.produced, format).exact, formatted(&s.need, format).exact, formatted(&s.balance, format).exact),
-        TableCell::Status(s) => text_of(&s.word).exact,
-        TableCell::Pair(p) => format!("{} / {}", formatted(&p.a, format).exact, formatted(&p.b, format).exact),
-        TableCell::Flags(f) => f.iter().map(|w| name_of(&w.name).exact).collect::<Vec<_>>().join(", "),
-        TableCell::Icons(crate::model::Icons::Listed(i)) => i.iter().map(|x| x.name.as_str().to_owned()).collect::<Vec<_>>().join(", "),
+        TableCell::Figure(f) => {
+            let mut text = value(&f.value);
+            if let Some(of) = &f.of {
+                text = format!("{text} / {}", value(of));
+            }
+            if let Some(note) = &f.note {
+                text = format!("{text} {}", note.as_str());
+            }
+            text
+        }
+        TableCell::Text(t, _) => copied(&text_of(t)),
+        TableCell::Who(w) => copied(&name_of(&w.name)),
+        TableCell::Hour(v) => copied(&date_of(v)),
+        TableCell::WinRate(w) => format!("{}\u{2013}{}", value(&w.won), value(&w.lost)),
+        TableCell::Stock(s) => format!("{} \u{2212} {} = {}", value(&s.produced), value(&s.need), value(&s.balance)),
+        TableCell::Status(s) => copied(&text_of(&s.word)),
+        TableCell::Pair(p) => format!("{} / {}", value(&p.a), value(&p.b)),
+        TableCell::Flags(FlagList::Listed(f)) => f.iter().map(|w| copied(&name_of(&w.name))).collect::<Vec<_>>().join(", "),
+        TableCell::Flags(FlagList::Absent(v)) => value(v),
+        TableCell::Icons(crate::model::Icons::Listed(i)) => i
+            .iter()
+            .map(|x| match x.count.filter(|c| *c > 1) {
+                Some(c) => format!("{} \u{d7}{c}", x.name.as_str()),
+                None => x.name.as_str().to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
         TableCell::Icons(crate::model::Icons::Missing(r)) => format!("Not recorded: {r}"),
         TableCell::Action(t) => t.as_str().to_owned(),
         TableCell::Info(_) | TableCell::Blank | TableCell::Mark(_) => String::new(),
@@ -82,10 +110,34 @@ fn row_of(model: &TableModel, target: &TableTarget) -> Option<usize> {
     target.row().and_then(|k| model.rows.position(k))
 }
 
-fn toggle(state: &mut TableState, key: &RowKey) {
-    if !state.toggled.remove(key) {
-        state.toggled.insert(key.clone());
+fn toggle(model: &TableModel, state: &mut TableState, key: &RowKey) {
+    let Some(row) = model.rows.position(key) else { return };
+    let open = order::is_open(&model.rows, row, &state.open);
+    state.open.insert(key.clone(), !open);
+}
+
+fn column_key(model: &TableModel, column: usize) -> Option<Arc<str>> {
+    model.columns().get(column).map(|c| c.key.clone())
+}
+
+fn navigable(l: &TableLayout, target: &Option<TableTarget>) -> bool {
+    match target {
+        Some(t @ (TableTarget::Row(_) | TableTarget::Cell(..) | TableTarget::Toggle(_))) => l.position(t).is_some(),
+        _ => true,
     }
+}
+
+fn reconciled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableState {
+    let mut s = state.clone();
+    for t in [&mut s.list.focus, &mut s.list.hover, &mut s.list.pinned] {
+        if !navigable(l, t) {
+            *t = None;
+        }
+    }
+    if s.cell.as_ref().is_some_and(|k| !l.fit.cols.iter().any(|c| model.columns()[c.column].key == *k)) {
+        s.cell = None;
+    }
+    s
 }
 
 fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &TableTarget, intents: &mut Vec<Intent>) {
@@ -94,13 +146,13 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
             let _ = l;
             s.sort = sort_after_click(model, order::effective_sort(model.spec(), s.sort), *c);
         }
-        TableTarget::Toggle(k) => toggle(s, k),
+        TableTarget::Toggle(k) => toggle(model, s, k),
         TableTarget::Row(k) | TableTarget::Cell(k, _) => {
             let Some(row) = model.rows.position(k) else { return };
             let info = model.rows.info(row);
-            let action = matches!(target, TableTarget::Cell(_, c) if model.look(usize::from(*c)).kind == Kind::Action && matches!(model.rows.cell(row, usize::from(*c)), TableCell::Action(_)));
+            let action = matches!(target, TableTarget::Cell(_, c) if model.spec().looks.get(usize::from(*c)).is_some_and(|l| l.kind == Kind::Action) && matches!(model.rows.cell(row, usize::from(*c)), TableCell::Action(_)));
             if info.branch && !action {
-                toggle(s, k);
+                toggle(model, s, k);
                 return;
             }
             if let Some(d) = &info.detail {
@@ -115,16 +167,17 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
 }
 
 pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> (TableState, Vec<Intent>) {
-    let mut s = state.clone();
+    let mut s = reconciled(model, l, state);
     let mut intents = Vec::new();
     let columns = shown_columns(l);
-    let focus_row = state.list.focus.as_ref().and_then(|t| row_of(model, t));
+    let focus_row = s.list.focus.as_ref().and_then(|t| row_of(model, t));
+    let cell_at = |s: &TableState| s.cell.as_ref().and_then(|k| columns.iter().position(|&c| model.columns()[c].key == *k));
     if let Input::Key { nav, mods, .. } = input {
         match nav {
             Nav::Char(c) if mods.ctrl && c.eq_ignore_ascii_case(&'c') => {
                 if let Some(r) = focus_row {
-                    let text = match s.cell {
-                        Some(c) => exact_text(model, r, usize::from(c)),
+                    let text = match cell_at(&s) {
+                        Some(i) => exact_text(model, r, columns[i]),
                         None => columns.iter().map(|&c| exact_text(model, r, c)).collect::<Vec<_>>().join("\t"),
                     };
                     intents.push(Intent::Copy { text });
@@ -134,12 +187,11 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
             Nav::Right => {
                 if let Some(r) = focus_row {
                     let key = model.rows.key(r).clone();
-                    if s.cell.is_none() && order::is_open(&model.rows, r, &s.toggled) == false && model.rows.info(r).branch {
-                        toggle(&mut s, &key);
+                    if s.cell.is_none() && !order::is_open(&model.rows, r, &s.open) && model.rows.info(r).branch {
+                        toggle(model, &mut s, &key);
                     } else {
-                        let at = s.cell.and_then(|c| columns.iter().position(|&x| x == usize::from(c)));
-                        let next = at.map_or(0, |i| (i + 1).min(columns.len().saturating_sub(1)));
-                        s.cell = columns.get(next).and_then(|&c| u16::try_from(c).ok());
+                        let next = cell_at(&s).map_or(0, |i| (i + 1).min(columns.len().saturating_sub(1)));
+                        s.cell = columns.get(next).and_then(|&c| column_key(model, c));
                     }
                     s.list.keyboard = true;
                 }
@@ -148,11 +200,10 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
             Nav::Left => {
                 if let Some(r) = focus_row {
                     let key = model.rows.key(r).clone();
-                    let at = s.cell.and_then(|c| columns.iter().position(|&x| x == usize::from(c)));
-                    match at {
-                        Some(i) if i > 0 => s.cell = columns.get(i - 1).and_then(|&c| u16::try_from(c).ok()),
+                    match cell_at(&s) {
+                        Some(i) if i > 0 => s.cell = columns.get(i - 1).and_then(|&c| column_key(model, c)),
                         Some(_) => s.cell = None,
-                        None if order::is_open(&model.rows, r, &s.toggled) => toggle(&mut s, &key),
+                        None if order::is_open(&model.rows, r, &s.open) => toggle(model, &mut s, &key),
                         None => {
                             if let Some(p) = &model.rows.info(r).parent {
                                 s.list.focus = Some(TableTarget::Row(p.clone()));
@@ -172,22 +223,22 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
         s.scroll_x = (s.scroll_x + delta.x).clamp(0.0, l.max_scroll_x);
     }
     let before = s.list.focus.clone();
-    let (list, events) = state.list.reduce(input, l, &ListRules::of(cx));
+    let (list, events) = s.list.reduce(input, l, &ListRules::of(cx));
     s.list = list;
     if let Some(TableTarget::Head(_)) = s.list.focus {
         s.list.focus = before.clone();
     }
     if s.list.focus != before
-        && let Some(TableTarget::Cell(k, c)) = &s.list.focus
+        && let Some(TableTarget::Cell(k, c)) = s.list.focus.clone()
     {
-        s.cell = Some(*c);
-        s.list.focus = Some(TableTarget::Row(k.clone()));
+        s.cell = column_key(model, usize::from(c));
+        s.list.focus = Some(TableTarget::Row(k));
     }
     for e in events {
         match e {
             ListEvent::Activate(target) => {
-                let target = match (&target, s.cell) {
-                    (TableTarget::Row(k), Some(c)) if matches!(input, Input::Key { .. }) => TableTarget::Cell(k.clone(), c),
+                let target = match (&target, cell_at(&s)) {
+                    (TableTarget::Row(k), Some(i)) if matches!(input, Input::Key { .. }) => TableTarget::Cell(k.clone(), u16::try_from(columns[i]).unwrap_or(u16::MAX)),
                     _ => target,
                 };
                 activate(model, l, &mut s, &target, &mut intents);
@@ -256,10 +307,6 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         if label.is_empty() && look.kind != Kind::Date {
             continue;
         }
-        if let Some(r) = &look.missing {
-            rows.push(TipRow::new(label, TipValue::NotRecorded(r.to_string())));
-            continue;
-        }
         let format = &model.columns()[column].format;
         let cell = model.rows.cell(row, column);
         let focus = matches!(target, TableTarget::Cell(_, c) if usize::from(*c) == column);
@@ -290,9 +337,9 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
                 }
             }
             TableCell::Hour(v) => rows.push(tone(TipRow::new(if label.is_empty() { "Date".to_owned() } else { label }, TipValue::of(&date_of(v))))),
-            TableCell::WinRate(a, b) => {
-                rows.push(TipRow::new("Won", TipValue::of(&formatted(a, format))));
-                rows.push(TipRow::new("Lost", TipValue::of(&formatted(b, format))));
+            TableCell::WinRate(w) => {
+                rows.push(TipRow::new("Won", TipValue::of(&formatted(&w.won, format))));
+                rows.push(TipRow::new("Lost", TipValue::of(&formatted(&w.lost, format))));
             }
             TableCell::Stock(s) => {
                 rows.push(TipRow::new("Produced", TipValue::of(&formatted(&s.produced, format))));
@@ -308,7 +355,8 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
                 rows.push(TipRow::new(format!("{label} ({la})"), TipValue::of(&formatted(&p.a, format))));
                 rows.push(TipRow::new(format!("{label} ({lb})"), TipValue::of(&formatted(&p.b, format))));
             }
-            TableCell::Flags(f) => {
+            TableCell::Flags(FlagList::Absent(v)) => rows.push(TipRow::new(label, TipValue::of(&formatted(v, format)))),
+            TableCell::Flags(FlagList::Listed(f)) => {
                 let names: Vec<String> = f.iter().map(|w| name_of(&w.name).drawn).collect();
                 rows.push(TipRow::new(label, TipValue::Text(names.join(", "))));
             }
@@ -325,5 +373,5 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
 }
 
 pub fn sorted_keys(model: &TableModel, state: &TableState) -> Vec<RowKey> {
-    order::ordered(model, state.sort, &state.toggled).lines.iter().filter(|l| l.is_row()).map(|l| l.key.clone()).collect()
+    order::ordered(model, state.sort, &state.open).lines.iter().filter(|l| l.is_row()).map(|l| l.key.clone()).collect()
 }

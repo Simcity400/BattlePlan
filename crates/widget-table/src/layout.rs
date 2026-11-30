@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scene_marks::{Color, Point, Rect, ShapedText, Tween};
@@ -42,9 +42,9 @@ impl TableTarget {
 pub struct TableState {
     pub list: ListState<TableTarget>,
     pub sort: Option<(u16, Direction)>,
-    pub toggled: BTreeSet<RowKey>,
+    pub open: BTreeMap<RowKey, bool>,
     pub top: Option<u32>,
-    pub cell: Option<u16>,
+    pub cell: Option<Arc<str>>,
     pub scroll_x: f32,
 }
 
@@ -334,7 +334,7 @@ fn cut(model: &TableModel, lines: &[Line], range: std::ops::Range<usize>, top: O
 pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>) -> TableLayout {
     let st = &cx.styles.table;
     let spec = model.spec();
-    let order = order::ordered(model, state.sort, &state.toggled);
+    let order = order::ordered(model, state.sort, &state.open);
     let sort = order.key.sort;
     let sorted = sort.map(|(c, _)| usize::from(c));
     let pane_count = spec.panes.len().max(1);
@@ -396,7 +396,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         }
     }
 
-    let next_order = next.map(|n| order::ordered(n, state.sort, &state.toggled));
+    let next_order = next.map(|n| order::ordered(n, state.sort, &state.open));
     let l = &state.list;
     let pointed = l.pinned.clone().or_else(|| l.hover.clone()).or_else(|| if l.keyboard { l.focus.clone() } else { None });
     let prints = std::cell::RefCell::new(std::mem::take(&mut model.memo().prints));
@@ -477,11 +477,12 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let sortable = look.sortable && look.kind.sortable() && look.missing.is_none() && model.spec().order != crate::model::Order::Product;
     let label = if let Some(u) = &look.unit { format!("{} {u}", col.label) } else { col.label.to_string() };
     let arrow = if sortable { st.sort_arrow_width } else { 0.0 };
-    let tab = if look.missing.is_some() { st.partial_tab_w + st.bar_gap } else { 0.0 };
+    let declared = look.missing.is_some() || look.partial.is_some();
+    let tab = if declared { st.partial_tab_w + st.bar_gap } else { 0.0 };
     let text = cx.shape(&label, st.head_font, Some((x1 - x0 - arrow - tab).max(0.0)));
     let ink = if sorted.is_some() { cx.ink(ColourRole::TextPrimary) } else { cx.ink(ColourRole::TextSecondary) };
     let x = if c.end { x1 - text.width - if sorted.is_some() { arrow } else { 0.0 } } else { x0 };
-    let hatch = look.missing.as_ref().map(|_| {
+    let hatch = declared.then(|| {
         let hx = if c.end { x - st.bar_gap - st.partial_tab_w } else { x + text.width + st.bar_gap };
         let mid = f32::midpoint(h.y0, h.y1);
         Rect::from_size(hx, (mid - f32::midpoint(st.partial_tab_h, 0.0)).round(), st.partial_tab_w, st.partial_tab_h)
@@ -515,7 +516,12 @@ pub const CELL: u16 = u16::MAX - 1;
 type Geo = (f32, f32, f32, f32, f32);
 type Flags = (bool, bool, u8, bool, bool, bool, bool, bool);
 
-fn fingerprint(g: &LineCx<'_, '_>, c: &Col, next_row: Option<usize>, geo: Geo, flags: Flags) -> u64 {
+pub fn next_column(model: &TableModel, next: &TableModel, column: usize) -> Option<usize> {
+    let kind = model.look(column).kind;
+    next.column(&model.columns()[column].key).filter(|&n| next.look(n).kind == kind)
+}
+
+fn fingerprint(g: &LineCx<'_, '_>, c: &Col, next_cell: Option<(usize, usize)>, geo: Geo, flags: Flags) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for f in [geo.0, geo.1, geo.2, geo.3, geo.4] {
@@ -525,10 +531,12 @@ fn fingerprint(g: &LineCx<'_, '_>, c: &Col, next_row: Option<usize>, geo: Geo, f
     (c.end, c.bars, c.pinned).hash(&mut h);
     let model = g.model;
     if model.look(c.column).kind.numeric() {
-        order::maximum(model, c.column).map(f64::to_bits).hash(&mut h);
-        if let (Some(n), Some(r)) = (g.next, next_row) {
-            n.rows.cell(r, c.column).hash(&mut h);
-            order::maximum(n, c.column).map(f64::to_bits).hash(&mut h);
+        let s = order::scale(model, c.column);
+        (s.max.map(f64::to_bits), s.complete).hash(&mut h);
+        if let (Some(n), Some((r, nc))) = (g.next, next_cell) {
+            n.rows.cell(r, nc).hash(&mut h);
+            let s = order::scale(n, nc);
+            (s.max.map(f64::to_bits), s.complete).hash(&mut h);
         }
     }
     let theme = (std::ptr::from_ref(g.cx.tokens) as usize, std::ptr::from_ref(g.cx.styles) as usize, std::ptr::from_ref(g.cx.text).cast::<u8>() as usize);
@@ -616,7 +624,7 @@ fn place_line(g: &LineCx<'_, '_>, line: usize, top: f32, height: f32, ghost: boo
     if let Some(h) = info.hour {
         p.hour = h;
     }
-    p.open = info.branch.then(|| order::is_open(&model.rows, row, &g.state.toggled));
+    p.open = info.branch.then(|| order::is_open(&model.rows, row, &g.state.open));
     let name = cells::name_of(&info.name);
     p.name = name.spoken;
     let band = Rect::new(x0, 0.0, x1, height);
@@ -652,7 +660,7 @@ fn place_line(g: &LineCx<'_, '_>, line: usize, top: f32, height: f32, ghost: boo
     if info.total {
         p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.head_rule }));
     }
-    if focused && g.state.cell.is_none() {
+    if focused && !g.state.cell.as_ref().is_some_and(|k| g.fit.cols.iter().any(|c| model.columns()[c.column].key == *k)) {
         p.marks.push((ROW, Mark::Focus { rect: band }));
     }
     p.hits.push((TableTarget::Row(l.key.clone()), band));
@@ -691,10 +699,11 @@ fn place_line(g: &LineCx<'_, '_>, line: usize, top: f32, height: f32, ghost: boo
         let (a, b) = c.inner(st.cell_pad_x);
         let sorted = g.sort.is_some_and(|(s, _)| usize::from(s) == c.column);
         let tree_cell = Some(ci) == tree && (l.level > 1 || info.branch);
-        let open = info.branch && order::is_open(&model.rows, row, &g.state.toggled);
+        let open = info.branch && order::is_open(&model.rows, row, &g.state.open);
         let (x0c, x1c, cx0, cx1) = (x0 + a - shift, x0 + b - shift, x0 + c.x - shift, x0 + c.x + c.width - shift);
         let cell_rect = Rect::new(cx0, 0.0, cx1, height);
-        let print = fingerprint(g, c, next_row_index, (x0c, x1c, cx0, cx1, height), (tree_cell, open, l.level, info.muted, info.total, show_date, hovered, sorted));
+        let next_cell = g.next.zip(next_row_index).and_then(|(n, r)| next_column(model, n, c.column).map(|nc| (r, nc)));
+        let print = fingerprint(g, c, next_cell, (x0c, x1c, cx0, cx1, height), (tree_cell, open, l.level, info.muted, info.total, show_date, hovered, sorted));
         let cached = g.prints.borrow().out(row, c.column, width, print);
         let out = match cached {
             Some(out) => out,
@@ -703,7 +712,7 @@ fn place_line(g: &LineCx<'_, '_>, line: usize, top: f32, height: f32, ghost: boo
                     prints: g.prints,
                     model,
                     row,
-                    next: g.next.zip(next_row_index),
+                    next: g.next.zip(next_cell).map(|(n, (r, nc))| (n, r, nc)),
                     column: c.column,
                     col: c,
                     x0: x0c,
@@ -751,7 +760,7 @@ fn place_line(g: &LineCx<'_, '_>, line: usize, top: f32, height: f32, ghost: boo
                 out
             }
         };
-        let cell_focus = focused && g.state.cell.is_some_and(|k| usize::from(k) == c.column);
+        let cell_focus = focused && g.state.cell.as_ref().is_some_and(|k| *k == model.columns()[c.column].key);
         let pointed_cell = matches!(g.pointed, Some(TableTarget::Cell(k, col)) if k == &l.key && usize::from(*col) == c.column);
         let target = if c.pinned { &mut p.marks } else { &mut p.scrolled };
         if cell_focus {
