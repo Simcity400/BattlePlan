@@ -9,11 +9,10 @@ use widget_core::model::Cell;
 use widget_core::paint::{hatch, missing_stub};
 use widget_core::{Art, Drawn, Look, Out, Shown, TextValue};
 
-use crate::facts::{Facts, Heading, fraction, name_of, shown_of, text_of};
+use crate::facts::{AT_LEAST, Facts, Heading, fraction, name_of, shown_of, text_of};
 use crate::model::{Media, MeterModel, MeterSpec};
 
 const PAIRED: &str = "\u{203a}";
-const AT_LEAST: &str = "\u{2265}";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Presence {
@@ -272,7 +271,8 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
             let sign = cx.shape(AT_LEAST, st.figure_font, None);
             let w = sign.width;
             pen.text(left - st.partial_tab_gap - w, 0.0, sign, cx.ink(st.bound_ink));
-        } else if printed.shown != Shown::Exact {
+        }
+        if printed.tab {
             pen.tab(text_x1 + st.partial_tab_gap, 0.0);
         }
         match fraction(&facts.fill) {
