@@ -965,3 +965,45 @@ fn assigned_widget_reads_its_own_campaign() {
     assert_eq!(shown["requests"], Value::Null, "it asks nothing of the shown campaign");
     assert!(find(&end, app_shell::arrange::READS).is_none(), "the control that saves a choice the app cannot honour is not offered");
 }
+
+fn alive(pid: u64) -> bool {
+    if cfg!(windows) {
+        let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    } else {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+}
+
+#[cfg(windows)]
+fn lingering_baker(run: &Run) -> PathBuf {
+    let path = run.dir.join("baker.cmd");
+    std::fs::write(&path, "@ping -n 30 127.0.0.1 >nul
+").unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn lingering_baker(run: &Run) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = run.dir.join("baker.sh");
+    std::fs::write(&path, "#!/bin/sh
+sleep 30
+").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn closing_while_a_bake_runs_leaves_no_child_alive() {
+    let run = Run::new("reap");
+    let recording = run.recording("campaign");
+    let baker = lingering_baker(&run);
+    let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), frames(1), app(json!({ "Go": "Analytics" })), frames(1), json!("settle"), frames(1), app(json!({ "Leave": "Close" }))]]);
+    let end = run.play(steps, &["--baker", baker.to_str().unwrap()]);
+    let pids: Vec<u64> = end["bakes"].as_array().unwrap().iter().filter_map(|bake| bake["bake"]["pid"].as_u64()).collect();
+    assert!(!pids.is_empty(), "the bake was started: {:#}", end["bakes"]);
+    for pid in pids {
+        assert!(!alive(pid), "the bake child {pid} does not outlive the app");
+    }
+}
