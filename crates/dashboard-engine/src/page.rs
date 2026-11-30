@@ -24,6 +24,7 @@ struct Widget {
     panel: Panel<Bars>,
     shown: Option<(Arc<State>, Option<Arc<State>>, i32)>,
     failed: Option<String>,
+    next_model: Option<BarsModel>,
     decision: Option<Decision>,
 }
 
@@ -98,33 +99,45 @@ impl Widget {
             None => {
                 self.panel.clear_model();
                 self.shown = None;
+                self.next_model = None;
                 self.failed = None;
             }
             Some(now) => {
-                let same = self.shown.as_ref().is_some_and(|(held, next, hour)| {
+                let same_states = self.shown.as_ref().is_some_and(|(held, next, _)| {
                     Arc::ptr_eq(held, now)
-                        && *hour == decision.hour
                         && match (next, &decision.next) {
                             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                             (None, None) => true,
                             _ => false,
                         }
                 });
-                if !same {
+                let same_hour = self.shown.as_ref().is_some_and(|(_, _, hour)| *hour == decision.hour);
+                if same_states && !same_hour && self.failed.is_none() {
+                    if let Some(mut model) = self.panel.model().cloned() {
+                        model.hour = decision.hour;
+                        let next = self.next_model.clone().map(|mut n| {
+                            n.hour = decision.hour;
+                            n
+                        });
+                        self.panel.set_model(model, next);
+                    }
+                } else if !same_states {
                     match model(&self.built, &self.placement.options, now, decision.hour) {
                         Ok(model) => {
                             let next = decision.next.as_ref().and_then(|n| model_of(&self.built, &self.placement.options, n, decision.hour).ok());
+                            self.next_model.clone_from(&next);
                             self.panel.set_model(model, next);
                             self.failed = None;
                             built = true;
                         }
                         Err(reason) => {
                             self.panel.clear_model();
+                            self.next_model = None;
                             self.failed = Some(reason);
                         }
                     }
-                    self.shown = Some((Arc::clone(now), decision.next.clone(), decision.hour));
                 }
+                self.shown = Some((Arc::clone(now), decision.next.clone(), decision.hour));
                 if let Some(reason) = &self.failed {
                     body = Body::NotRecorded { reason: Some(reason.clone()), span: None };
                 }
@@ -147,7 +160,7 @@ impl Page {
             let built = BuiltProgram::of(placement.view, &placement.options);
             let size = (placement.rect.width(), placement.rect.height());
             let panel = Panel::new(frame(placement.view, None), subject(placement.view), size);
-            widgets.push(Widget { placement, source, built, panel, shown: None, failed: None, decision: None });
+            widgets.push(Widget { placement, source, built, panel, shown: None, failed: None, next_model: None, decision: None });
         }
         Ok(Self { engine, widgets, seen_generation: None })
     }
