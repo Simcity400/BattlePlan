@@ -212,6 +212,14 @@ impl<F: Family> Panel<F> {
                     }
                     None => F::layout(model, self.next.as_ref(), &self.state, body, cx),
                 };
+                let settled = F::settle(model, &layout, &self.state);
+                let layout = if settled == self.state {
+                    layout
+                } else {
+                    let before = std::mem::replace(&mut self.state, settled);
+                    let previous = Previous { model, next: self.next.as_ref(), state: &before, body, layout };
+                    F::relayout(model, self.next.as_ref(), &self.state, body, cx, previous)
+                };
                 F::marks(model, &layout, &self.state, cx, &mut self.out);
                 self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });
             }
