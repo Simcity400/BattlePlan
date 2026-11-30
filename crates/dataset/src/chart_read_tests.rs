@@ -108,7 +108,8 @@ fn check(first: i32, hours: &[Hour], cuts: &[u16], a: u16, b: u16, shift: u32) -
     let keys = want.values().map(|b| b.len() as u64).max().unwrap_or(0) + 1;
     prop_assert!(read.cost.window_records <= per * keys * read.closed.len() as u64 + per * keys, "window records {} for {} buckets of {} keys", read.cost.window_records, read.closed.len(), keys);
     if to < last_hour {
-        let (gains, _) = read.edge.clone().append(&mut source, to + 1).map_err(TestCaseError::fail)?;
+        let mut edge = read.edge;
+        let (gains, _) = edge.append(&mut source, to + 1).map_err(TestCaseError::fail)?;
         prop_assert!(gains.iter().any(|g| matches!(g, Gain::Hour { hour, .. } if *hour == to + 1)), "appending an hour gains that hour");
         let closes = bucket_of(to + 1, shift) != bucket_of(to, shift);
         prop_assert_eq!(gains.iter().any(|g| matches!(g, Gain::Closed { .. })), closes, "the open bucket closes exactly when the hour starts a new one");
