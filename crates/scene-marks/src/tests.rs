@@ -1382,3 +1382,49 @@ fn a_join_key_is_one_mark_key_and_its_members_keys_are_not() {
     assert_eq!(steps[4], (colours(&[0x111111, 0x111111]), 1), "a loose mark reusing a kept group's join key");
     assert_eq!(steps[5], (colours(&[0x111111, 0x111111]), 1));
 }
+
+fn compaction_run(steps: u32, draw: impl Fn(&mut SceneBuilder, u32)) -> (usize, usize, usize) {
+    use crate::work::{COMPACTIONS, take};
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    let (mut sent, mut most) = (0, 0);
+    take(&COMPACTIONS);
+    for step in 0..steps {
+        draw(&mut b, step);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        let p = scene.patch();
+        if step > 0 {
+            sent += p.bytes();
+        }
+        shown.apply(&p);
+        assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()), "step {step}");
+        most = most.max(scene.order_len());
+    }
+    (take(&COMPACTIONS), sent, most)
+}
+
+#[test]
+fn a_label_alternating_long_and_short_compacts_once_and_then_stays_in_place() {
+    let (compactions, sent, most) = compaction_run(300, |b, step| {
+        b.text(Key::of("label"), Point::new(0.0, 0.0), &glyphs(if step % 2 == 0 { 120 } else { 1 }), Color::hex(0x123456));
+        for k in 0..10u32 {
+            b.rect(Key::of(("r", k)), Rect::new(0.0, 0.0, 1.0, 1.0), &RectStyle::fill(Color::hex(0x654321)));
+        }
+    });
+    assert!(compactions <= 1, "{compactions} compactions in 300 steps");
+    assert!(sent <= 300 * (120 * 4 + 64), "{sent} patch bytes in 300 steps");
+    assert!(most <= 2 * (152 + 10 + 11) + 64, "the order reached {most}");
+}
+
+#[test]
+fn removing_empty_labels_from_the_front_compacts_a_few_times() {
+    let (compactions, sent, most) = compaction_run(300, |b, step| {
+        for k in step..300 {
+            b.text(Key::of(("label", k)), Point::new(0.0, 0.0), &glyphs(0), Color::hex(0x123456));
+        }
+    });
+    assert!(compactions <= 3, "{compactions} compactions in 300 steps");
+    assert!(sent <= 300 * 64 + 4 * 600, "{sent} patch bytes in 300 steps");
+    assert!(most <= 600, "the order reached {most}");
+}
