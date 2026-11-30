@@ -222,6 +222,21 @@ impl Dashboard {
         }
     }
 
+    pub fn wanted_art(&self) -> Vec<std::sync::Arc<str>> {
+        let Some(page) = self.page.as_ref() else { return Vec::new() };
+        let mut out: Vec<std::sync::Arc<str>> = Vec::new();
+        for widget in self.widgets.iter().filter(|widget| !widget.hidden) {
+            let Drawn::Engine(index) = widget.drawn else { continue };
+            let wants = page.panel_of::<Bars>(index).map(|panel| panel.picture().wants.art.clone()).or_else(|| page.panel_of::<widget_table::TableFamily>(index).map(|panel| panel.picture().wants.art.clone())).unwrap_or_default();
+            for handle in wants {
+                if !out.contains(&handle) {
+                    out.push(handle);
+                }
+            }
+        }
+        out
+    }
+
     pub fn tooltips(&self) -> Vec<(usize, widget_core::tooltip::Tooltip)> {
         let Some(page) = self.page.as_ref() else { return Vec::new() };
         self.widgets

@@ -864,3 +864,19 @@ fn the_chrome_is_keyboard_operable_with_every_control_named_and_focus_visible() 
     let end = run.play(script(steps), &[]);
     assert_eq!(end["app"]["page"]["state"], "editing", "Space on the focused {EDIT} enters edit mode");
 }
+
+#[test]
+fn without_a_game_folder_every_flag_is_a_named_placeholder_the_renderer_knows() {
+    let run = Run::new("flags");
+    let recording = run.recording("campaign");
+    if !run.baked(&recording) {
+        return;
+    }
+    let end = run.play(script([opened(&recording), vec![frames(10), json!("settle"), frames(10), json!("settle"), frames(5)]]), &[]);
+    let flags = &end["flags"];
+    assert!(flags["placeholders"].as_u64().unwrap() > 0, "rows carry flags: {flags:#}");
+    assert_eq!(flags["loaded"], 0, "{flags:#}");
+    assert!(flags["reasons"].as_object().unwrap().keys().all(|reason| reason == app_shell::flags::NO_GAME_FOLDER), "{flags:#}");
+    assert!(!notices(&end).iter().any(|text| text.contains("Art")), "the renderer refused no art: {:?}", notices(&end));
+    assert!(end["dashboard"]["widgets"].as_array().unwrap().iter().all(|w| w["faults"].is_null()));
+}
