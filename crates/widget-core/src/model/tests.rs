@@ -173,6 +173,17 @@ fn a_bounded_log_keeps_its_tail_and_counts_what_fell_off() {
     w.u64(0);
     w.usize(0);
     assert!(Log::<Cell>::from_bytes(&w.bytes).is_err(), "a log bounded at zero is refused");
+    let empty = log_of(3, 0..0);
+    let far = 1_000_000_000_000_000u64;
+    let mut later = log_of(3, 0..0).starting_at(far);
+    later.append(RowKey::new("late"), vec![Cell::Int(1)]).unwrap();
+    let d = empty.diff(&later);
+    assert!(d.reset.is_some() && d.dropped == 0, "a jump past an empty window resets instead of naming every discarded row");
+    let mut c = empty.clone();
+    c.apply(&d).unwrap();
+    assert_eq!((c.total(), c.position(&RowKey::new("late"))), (far + 1, Some(0)));
+    let mut c = empty;
+    assert_eq!(c.apply(&LogDelta { dropped: far, ..LogDelta::default() }), Err(DeltaError::Position), "an empty window refuses a drop at once");
 }
 
 proptest! {
