@@ -24,6 +24,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "once_cell",
  "version_check",
  "zerocopy",
@@ -185,6 +186,12 @@ name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+
+[[package]]
+name = "as-raw-xcb-connection"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
 
 [[package]]
 name = "ash"
@@ -470,6 +477,18 @@ dependencies = [
  "rustix 1.1.4",
  "slab",
  "tracing",
+]
+
+[[package]]
+name = "calloop-wayland-source"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95a66a987056935f7efce4ab5668920b5d0dac4a7c99991a67395f13702ddd20"
+dependencies = [
+ "calloop 0.13.0",
+ "rustix 0.38.44",
+ "wayland-backend",
+ "wayland-client",
 ]
 
 [[package]]
@@ -8214,6 +8233,7 @@ dependencies = [
  "content-witness",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -8237,6 +8257,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -8278,6 +8299,7 @@ dependencies = [
  "dashboard-effects",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-executable",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -8317,6 +8339,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -13191,13 +13214,38 @@ checksum = "b9be42f50aa861c555654aa3a37f52f4b1074bacf4e48fe0ef7fa584e80f1f0f"
 
 [[package]]
 name = "smithay-client-toolkit"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3457dea1f0eb631b4034d61d4d8c32074caa6cd1ab2d59f2327bd8461e2c0016"
+dependencies = [
+ "bitflags 2.13.1",
+ "calloop 0.13.0",
+ "calloop-wayland-source 0.3.0",
+ "cursor-icon",
+ "libc",
+ "log",
+ "memmap2",
+ "rustix 0.38.44",
+ "thiserror 1.0.69",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-csd-frame",
+ "wayland-cursor",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "wayland-scanner",
+ "xkeysym",
+]
+
+[[package]]
+name = "smithay-client-toolkit"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0512da38f5e2b31201a93524adb8d3136276fa4fe4aafab4e1f727a82b534cc0"
 dependencies = [
  "bitflags 2.13.1",
  "calloop 0.14.4",
- "calloop-wayland-source",
+ "calloop-wayland-source 0.4.1",
  "cursor-icon",
  "libc",
  "log",
@@ -13223,7 +13271,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71704c03f739f7745053bde45fa203a46c58d25bc5c4efba1d9a60e9dba81226"
 dependencies = [
  "libc",
- "smithay-client-toolkit",
+ "smithay-client-toolkit 0.20.0",
  "wayland-backend",
 ]
 
@@ -14594,6 +14642,7 @@ dependencies = [
  "dashboard-wars",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -14609,7 +14658,6 @@ dependencies = [
  "playhead",
  "png 0.18.1",
  "pollster 1.0.1",
- "raw-window-handle",
  "recorder-derive",
  "replay",
  "replay-capture-spool",
@@ -14666,6 +14714,7 @@ dependencies = [
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
@@ -14692,6 +14741,7 @@ dependencies = [
  "dashboard-text",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-air-history",
  "engine-heap",
  "engine-native-land",
@@ -14725,6 +14775,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -14769,6 +14820,7 @@ dependencies = [
  "content-reader-states",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -14797,6 +14849,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -14820,6 +14873,7 @@ dependencies = [
  "content-reader-unit-path",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -14848,6 +14902,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -14879,6 +14934,7 @@ dependencies = [
  "dashboard-effects",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-characters",
  "engine-executable",
  "engine-heap",
@@ -14913,6 +14969,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -14938,6 +14995,7 @@ dependencies = [
  "dashboard-core",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -14968,6 +15026,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -14997,6 +15056,7 @@ dependencies = [
  "dashboard-effects",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-allocation",
  "engine-dlc",
  "engine-executable",
@@ -15034,6 +15094,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15061,6 +15122,7 @@ dependencies = [
  "content-reader-states",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15094,6 +15156,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15112,6 +15175,7 @@ dependencies = [
  "content-reader-script",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -15141,6 +15205,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15164,6 +15229,7 @@ dependencies = [
  "content-reader-states",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15198,6 +15264,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15213,6 +15280,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-unit-path",
  "dpi",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -15237,6 +15305,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15266,6 +15335,7 @@ dependencies = [
  "dashboard-core",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15291,6 +15361,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15315,6 +15386,7 @@ dependencies = [
  "dashboard-core",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
@@ -15343,6 +15415,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15364,6 +15437,7 @@ dependencies = [
  "dashboard-text",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15415,6 +15489,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15434,6 +15509,7 @@ dependencies = [
  "dashboard-effects",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15475,6 +15551,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15492,6 +15569,7 @@ dependencies = [
  "content-reader-weather",
  "dashboard-base",
  "dpi",
+ "egui-winit",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15534,6 +15612,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15556,6 +15635,7 @@ dependencies = [
  "dashboard-text",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -15598,6 +15678,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15621,6 +15702,7 @@ dependencies = [
  "dashboard-effects",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15663,6 +15745,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15681,6 +15764,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-script",
  "dpi",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -15711,6 +15795,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15734,6 +15819,7 @@ dependencies = [
  "dashboard-text",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15766,6 +15852,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15791,6 +15878,7 @@ dependencies = [
  "dashboard-text",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
@@ -15824,6 +15912,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15845,6 +15934,7 @@ dependencies = [
  "dashboard-text",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -15875,6 +15965,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15898,6 +15989,7 @@ dependencies = [
  "content-reader-settings",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -15927,6 +16019,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15960,6 +16053,7 @@ dependencies = [
  "dashboard-text",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -16029,6 +16123,7 @@ dependencies = [
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
@@ -16060,6 +16155,7 @@ dependencies = [
  "dashboard-text",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-executable",
  "engine-heap",
  "engine-native",
@@ -16093,6 +16189,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16117,6 +16214,7 @@ dependencies = [
  "dashboard-text",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
@@ -16147,6 +16245,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16169,6 +16268,7 @@ dependencies = [
  "dashboard-text",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -16198,6 +16298,7 @@ dependencies = [
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
@@ -16219,6 +16320,7 @@ dependencies = [
  "content-reader-script",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -16251,6 +16353,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16271,6 +16374,7 @@ dependencies = [
  "content-reader-unit-path",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -16297,6 +16401,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16313,6 +16418,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-script",
  "dpi",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -16339,6 +16445,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16364,6 +16471,7 @@ dependencies = [
  "dashboard-core",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "game-model",
@@ -16394,6 +16502,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16417,6 +16526,7 @@ dependencies = [
  "content-reader-unit-path",
  "dashboard-text",
  "dpi",
+ "egui-winit",
  "engine-executable",
  "engine-heap",
  "engine-native",
@@ -16445,6 +16555,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16467,6 +16578,7 @@ dependencies = [
  "content-reader-weather",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -16498,6 +16610,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16523,6 +16636,7 @@ dependencies = [
  "dashboard-text",
  "dpi",
  "eframe",
+ "egui-winit",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -16565,6 +16679,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16767,6 +16882,19 @@ name = "wayland-protocols-misc"
 version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e9567599ef23e09b8dad6e429e5738d4509dfc46b3b21f32841a304d16b29c8"
+dependencies = [
+ "bitflags 2.13.1",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-scanner",
+]
+
+[[package]]
+name = "wayland-protocols-plasma"
+version = "0.3.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b6d8cf1eb2c1c31ed1f5643c88a6e53538129d4af80030c8cabd1f9fa884d91"
 dependencies = [
  "bitflags 2.13.1",
  "wayland-backend",
@@ -17553,10 +17681,12 @@ version = "0.30.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d"
 dependencies = [
+ "ahash",
  "android-activity",
  "atomic-waker",
  "bitflags 2.13.1",
  "block2 0.5.1",
+ "bytemuck",
  "calloop 0.13.0",
  "cfg_aliases",
  "concurrent-queue",
@@ -17566,24 +17696,33 @@ dependencies = [
  "dpi",
  "js-sys",
  "libc",
+ "memmap2",
  "ndk",
  "objc2 0.5.2",
  "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
  "objc2-ui-kit 0.2.2",
  "orbclient",
+ "percent-encoding",
  "pin-project",
  "raw-window-handle",
  "redox_syscall 0.4.1",
  "rustix 0.38.44",
+ "smithay-client-toolkit 0.19.2",
  "smol_str",
  "tracing",
  "unicode-segmentation",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-plasma",
  "web-sys",
  "web-time",
  "windows-sys 0.52.0",
+ "x11-dl",
+ "x11rb",
  "xkbcommon-dl",
 ]
 
@@ -17704,7 +17843,11 @@ version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
 dependencies = [
+ "as-raw-xcb-connection",
  "gethostname",
+ "libc",
+ "libloading 0.8.9",
+ "once_cell",
  "rustix 1.1.4",
  "x11rb-protocol",
 ]

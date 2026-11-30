@@ -684,7 +684,7 @@ impl Viewer {
     }
 
     pub(super) fn picker_toggle(&mut self, name: &str) {
-        let hosted = self.embedded.is_some() || self.dashboard_map;
+        let hosted = self.dashboard_map;
         if let Some(setting) = toggle_request(name, self.picker_toggles(), hosted) {
             self.picker
                 .events
@@ -881,7 +881,6 @@ mod tests {
             None,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             None,
-            None,
         )
     }
 
@@ -921,94 +920,6 @@ mod tests {
                 ViewEvent::Options(_) | ViewEvent::Modes(_) | ViewEvent::Observe(_) => None,
             })
             .collect()
-    }
-
-    #[test]
-    fn toggles_flip_on_the_host_and_show_what_it_last_applied() {
-        use dashboard_core::protocol::{DashboardMapView, MapAction, MapOptions, MapSetting, MapToggle, ResolvedMapSettings, ViewBounds};
-        let mut viewer = viewer();
-        viewer.dashboard_map = true;
-        viewer.graphics.day_night = true;
-        viewer.perspective.fog = true;
-        let flip = |setting| MapToggle { setting };
-        let fog = |viewer: &Viewer| viewer.picker_toggles().fog;
-        let mut frame = eframe::Frame::_new_kittest();
-        let configure = |viewer: &mut Viewer, frame: &mut eframe::Frame, fog| {
-            viewer.host_map_action(
-                MapAction::Configure {
-                    options: MapOptions {
-                        fog,
-                        ..Default::default()
-                    },
-                },
-                &egui::Context::default(),
-                frame,
-            );
-        };
-        let dashboard = |viewer: &mut Viewer, frame: &eframe::Frame, fog| {
-            let bounds = ViewBounds {
-                x: 0,
-                y: 0,
-                width: 64,
-                height: 64,
-            };
-            let target = DashboardMapView {
-                options: MapOptions {
-                    fog,
-                    ..Default::default()
-                },
-                id: "widget".into(),
-                source_id: "source".into(),
-                path: "fixture".into(),
-                revision: "revision".into(),
-                branch_id: "1".into(),
-                playing: false,
-                hours_per_second: 1.0,
-                hour: 0,
-                fraction: 0.,
-                sequence: 1,
-                seek_sequence: None,
-                composed_at: 0.0,
-                clock_id: "page-1".into(),
-                bounds,
-                clip: bounds,
-                visible: true,
-                focus_province: None,
-                battle: None,
-            };
-            let mut output = egui::Context::default()
-                .run_ui(Default::default(), |ui| viewer.map_ui(ui, frame, &target));
-            output.textures_delta.clear();
-        };
-
-        viewer.picker_toggle("button_fog");
-        viewer.picker_toggle("button_fog");
-        assert_eq!(fog(&viewer), Some(true));
-        assert_eq!(
-            toggles(&mut viewer),
-            [flip(MapSetting::Fog), flip(MapSetting::Fog)]
-        );
-        dashboard(&mut viewer, &frame, true);
-        assert_eq!(fog(&viewer), Some(true));
-        dashboard(&mut viewer, &frame, false);
-        assert_eq!(fog(&viewer), Some(false));
-        configure(&mut viewer, &mut frame, true);
-        configure(&mut viewer, &mut frame, false);
-        assert_eq!(fog(&viewer), Some(false));
-        viewer.picker_toggle("button_fog");
-        assert_eq!(toggles(&mut viewer), [flip(MapSetting::Fog)]);
-
-        viewer.picker_toggle("day_night_toggle");
-        assert_eq!(viewer.picker_toggles().day_night, Some(true));
-        let mut settings = ResolvedMapSettings::default();
-        settings.graphics.day_night = false;
-        viewer.set_embedded_graphics(&settings);
-        assert_eq!(viewer.picker_toggles().day_night, Some(false));
-        viewer.picker_toggle("day_night_toggle");
-        assert_eq!(
-            toggles(&mut viewer),
-            [flip(MapSetting::DayNight), flip(MapSetting::DayNight)]
-        );
     }
 
     #[test]
@@ -1149,23 +1060,6 @@ mod tests {
         assert_eq!(filtered(Some(&[2])), Some(vec![]));
         viewer.picker_toggle("player_counters_toggle");
         assert_eq!(viewer.shown_counter_owners(None, 4), None);
-    }
-
-    #[test]
-    fn a_restarted_campaign_map_shows_the_choice_its_host_sends_back() {
-        let mut first = viewer();
-        first.choose_map_mode(MapMode::Stock(Stock::Diplomacy));
-        let Some(ViewEvent::Options(options)) = first.take_view_events().pop() else {
-            panic!("the choice was not reported");
-        };
-        let mut restarted = viewer();
-        let mut frame = eframe::Frame::_new_kittest();
-        restarted.host_map_action(
-            dashboard_core::protocol::MapAction::Configure { options },
-            &egui::Context::default(),
-            &mut frame,
-        );
-        assert_eq!(restarted.map_mode, MapMode::Stock(Stock::Diplomacy));
     }
 
     fn defaults() -> Vec<MapMode> {

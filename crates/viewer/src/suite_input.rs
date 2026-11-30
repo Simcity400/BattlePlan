@@ -164,11 +164,6 @@ static ENABLED: OnceLock<bool> = OnceLock::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HELD: Mutex<egui::Modifiers> = Mutex::new(egui::Modifiers::NONE);
 
-pub(crate) fn capture_clock() -> Option<f32> {
-    static CLOCK: OnceLock<Option<f32>> = OnceLock::new();
-    *CLOCK.get_or_init(|| std::env::var("BATTLEPLAN_E2E_CAPTURE_CLOCK").or_else(|_| std::env::var("HOI4_E2E_CAPTURE_CLOCK")).ok()?.parse().ok())
-}
-
 fn wake() {
     if let Some(ctx) = WAKER.lock().unwrap_or_else(|error| error.into_inner()).clone() {
         ctx.request_repaint();

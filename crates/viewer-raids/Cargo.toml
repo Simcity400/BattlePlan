@@ -92,6 +92,7 @@ replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
 unify-bitflags-2 = { workspace = true }
 unify-dpi = { workspace = true }
+unify-egui-winit = { workspace = true }
 unify-indexmap = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-tracing = { workspace = true }
@@ -100,4 +101,5 @@ unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-sys-0-52 = { workspace = true }
 unify-windows-sys-0-59 = { workspace = true }
+unify-winit = { workspace = true }
 viewer-raids = { path = ".", features = ["test-support"] }
