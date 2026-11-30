@@ -87,36 +87,31 @@ impl Geo {
             _ => st.item_height,
         };
         let mut left = x0;
-        let date = spec.date.then(|| {
+        let mut take = |on: bool, width: f32, gap: f32| {
+            let fits = on && left + width <= x1;
             let at = left;
-            left += st.date_width + st.date_gap;
-            at
-        });
-        let flag = spec.flag.then(|| {
-            let (column, inset) = if compact { (st.narrow_flag_column, st.narrow_flag_inset) } else { (st.item_flag_column, st.item_flag_inset) };
-            let at = (left, inset);
-            left += column;
-            at
-        });
-        let art = spec.art.map(|shape| {
-            let size = art_size(shape, cx);
-            let at = (left, size);
-            left += size.0 + st.gap;
-            at
-        });
-        let title_x = left;
+            if fits {
+                left += width + gap;
+            }
+            fits.then_some(at)
+        };
+        let date = take(spec.date, st.date_width, st.date_gap);
+        let (column, inset) = if compact { (st.narrow_flag_column, st.narrow_flag_inset) } else { (st.item_flag_column, st.item_flag_inset) };
+        let flag = take(spec.flag, column, 0.0).map(|at| (at, inset));
+        let size = spec.art.map(|shape| art_size(shape, cx));
+        let art = size.and_then(|size| take(true, size.0, st.gap).map(|at| (at, size)));
+        let title_x = left.min(x1);
         let mut right = x1;
-        let state = spec.state.then(|| {
-            let w = if compact { st.state_width.min(st.state_narrow) } else { st.state_width };
-            let at = (right - w, w);
-            right = at.0 - st.gap;
-            at
-        });
-        let figure = (!compact).then(|| {
-            let at = (right - st.figure_width, st.figure_width);
-            right = at.0 - st.gap;
-            at
-        });
+        let mut give = |on: bool, width: f32| {
+            let fits = on && right - width >= title_x;
+            let at = (right - width, width);
+            if fits {
+                right = at.0 - st.gap;
+            }
+            fits.then_some(at)
+        };
+        let state = give(spec.state, if compact { st.state_width.min(st.state_narrow) } else { st.state_width });
+        let figure = give(!compact, st.figure_width);
         let meter_w = if compact { 0.0 } else { st.item_meter_width.min(right - title_x - st.title_min - st.gap).max(0.0) };
         let meter = (meter_w > 0.0).then(|| {
             let at = (right - meter_w, right);
@@ -129,7 +124,7 @@ impl Geo {
             let px = title_x + title_w + st.gap;
             (px, (right - px).max(0.0))
         });
-        let gutter = (x0, x0 + st.gutter_width);
+        let gutter = (x0, (x0 + st.gutter_width).min(x1));
         let span = ((x0 + st.gutter_width + st.gutter_gap).min(x1), x1);
         Geo { compact, item_height, date, flag, art, title: (title_x, title_w), place, meter, figure, state, gutter, span, meter_figure: figures.0, item_meter_figure: figures.1 }
     }
@@ -335,7 +330,7 @@ fn widest(facts: &[(usize, RowFacts<'_>)], kind: RowKind, base: f32, cx: &Ctx<'_
 fn head_layout(model: &CardModel, body: Rect, state: &CardState, prior: Option<&Prior<'_>>, cx: &Ctx<'_>) -> Head {
     let st = &cx.styles.card;
     let spec = &model.spec.0;
-    let flag = crate::facts::flag_of(&model.head);
+    let flag = crate::facts::flag_of(&model.head).filter(|_| body.width() >= st.flag_column);
     let x0 = body.x0 + if flag.is_some() { st.flag_column } else { 0.0 };
     let n = spec.heroes.len();
     let avail = (body.x1 - x0).max(0.0);

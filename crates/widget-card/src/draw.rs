@@ -153,6 +153,16 @@ impl Pen<'_, '_> {
         let lead = sign.as_ref().map_or(0.0, |s| s.width + st.bound_gap);
         let trail = if f.look == Look::Partial { self.tab_width() } else { 0.0 };
         let shaped = self.cx.shape(&f.drawn, font, Some((width - lead - trail).max(0.0)));
+        if shaped.glyphs.is_empty() {
+            let tab = self.cx.styles.table.partial_tab_w;
+            if f.look == Look::Figure || f.look == Look::Zero || width < tab {
+                return (x, x);
+            }
+            let at = if right { x + width - tab } else { x };
+            self.tab(at, cy);
+            self.shows(field, Shown::of(f.look));
+            return (at, at + tab);
+        }
         let total = lead + shaped.width + trail;
         let x0 = if right { x + width - total } else { x };
         if let Some(s) = sign {
