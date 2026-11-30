@@ -73,25 +73,32 @@ impl Transport {
     }
 
     fn anchor(&mut self, head: Option<embed::Head>, playing: bool, now: Instant) {
-        let (branch, hour, fraction, seek) = match &self.clock {
-            Some(clock) => {
+        let (branch, hour, fraction, seek) = match (&self.clock, head) {
+            (Some(clock), Some(head)) if clock.playing && !head.playing && head.branch == clock.branch => (head.branch, head.hour, head.fraction, clock.seek),
+            (Some(clock), _) => {
                 let (hour, fraction) = Self::position(clock, now);
                 (clock.branch, hour, fraction, clock.seek)
             }
-            None => match head {
-                Some(head) => (head.branch, head.hour, head.fraction, 0),
-                None => return,
-            },
+            (None, Some(head)) => (head.branch, head.hour, head.fraction, 0),
+            (None, None) => return,
         };
         self.clock = Some(embed::Clock { branch, hour, fraction, at: now, playing, hours_per_second: self.hours_per_second, seek });
     }
 
     pub(crate) fn key(&mut self, event: &egui::Event, head: Option<embed::Head>, now: Instant) -> bool {
         let egui::Event::Key { key, pressed, modifiers, .. } = event else { return false };
-        if !modifiers.ctrl || !matches!(key, egui::Key::Space | egui::Key::PageUp | egui::Key::PageDown) {
+        if !matches!(key, egui::Key::Space | egui::Key::PageUp | egui::Key::PageDown) {
             return false;
         }
-        if fresh_press(&mut self.held, *key, *pressed) {
+        if !pressed {
+            let held = self.held.contains(key);
+            self.held.retain(|held| held != key);
+            return held || modifiers.ctrl;
+        }
+        if !modifiers.ctrl {
+            return false;
+        }
+        if fresh_press(&mut self.held, *key, true) {
             let playing = self.clock.is_some_and(|clock| clock.playing);
             match key {
                 egui::Key::Space => self.anchor(head, !playing, now),
@@ -226,6 +233,7 @@ pub(crate) fn run(
                 skipped => {
                     state.queue.submit(user.into_iter().chain([encoder.finish()]));
                     if matches!(skipped, renderer_host::Acquire::Lost) {
+                        drop(std::mem::replace(&mut surface, Released(None)));
                         surface = Released(Some(renderer_host::WindowSurface::new(window.renew_surface()?)));
                     }
                     let retry = Instant::now() + Duration::from_secs_f64(1.0 / viewer_runtime::display_refresh::rate());
@@ -315,6 +323,36 @@ mod tests {
         assert!(!fresh_press(&mut held, egui::Key::Space, true), "the key's repeat does not toggle again");
         assert!(!fresh_press(&mut held, egui::Key::Space, false));
         assert!(fresh_press(&mut held, egui::Key::Space, true), "a new press after the release acts");
+    }
+
+    fn key(key: egui::Key, pressed: bool, ctrl: bool) -> egui::Event {
+        let modifiers = if ctrl { egui::Modifiers::CTRL } else { egui::Modifiers::NONE };
+        egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn a_transport_key_released_after_its_modifier_acts_again_on_its_next_press() {
+        let now = Instant::now();
+        let head = Some(embed::Head { branch: 1, hour: 10, fraction: 0.0, playing: false });
+        let mut transport = Transport::default();
+        assert!(transport.key(&key(egui::Key::Space, true, true), head, now));
+        assert!(transport.clock().is_some_and(|clock| clock.playing));
+        transport.key(&key(egui::Key::Space, false, false), head, now);
+        assert!(transport.key(&key(egui::Key::Space, true, true), head, now));
+        assert!(transport.clock().is_some_and(|clock| !clock.playing), "the second Ctrl+Space pauses");
+    }
+
+    #[test]
+    fn a_transport_that_ran_past_the_maps_end_takes_the_maps_head() {
+        let at = Instant::now();
+        let mut transport = Transport { clock: Some(embed::Clock { branch: 1, hour: 100, fraction: 0.0, at, playing: true, hours_per_second: 24.0, seek: 1 }), ..Transport::default() };
+        let stopped = Some(embed::Head { branch: 1, hour: 110, fraction: 0.0, playing: false });
+        transport.key(&key(egui::Key::Space, true, true), stopped, at + Duration::from_secs(10));
+        assert_eq!(transport.clock().map(|clock| (clock.hour, clock.playing)), Some((110, false)), "paused where the map stopped, not at hour 340");
+        transport.key(&key(egui::Key::Space, false, true), stopped, at + Duration::from_secs(10));
+        let running = Some(embed::Head { branch: 1, hour: 110, fraction: 0.0, playing: true });
+        transport.key(&key(egui::Key::Space, true, true), running, at + Duration::from_secs(11));
+        assert_eq!(transport.clock().map(|clock| (clock.hour, clock.playing)), Some((110, true)));
     }
 
     #[test]

@@ -436,10 +436,135 @@ fn after_a_seek_the_picture_on_screen_is_reported_at_its_own_hour_and_stale() {
     let mut viewer = viewer(side, 2);
     map(&mut viewer).anchor(2, false, 0.0, true);
     shown(map(&mut viewer), 2);
+    viewer.drew_frame = true;
     assert_eq!(viewer.shown(), Some((BRANCH, 2, false)));
     gate.store(false, Ordering::Release);
     viewer.anchor_playback(at(6), false, 0.0, true, Duration::ZERO, viewer.last_step, LAST);
     assert_eq!(viewer.shown(), Some((BRANCH, 2, true)), "hour 2's picture is never reported as hour 6");
+}
+
+#[derive(Clone, Copy)]
+struct Sent {
+    branch: BranchId,
+    hour: Hour,
+    at: u64,
+    playing: bool,
+    speed: f64,
+    seek: u64,
+}
+
+fn paused(hour: Hour, seek: u64, at: u64) -> Sent {
+    Sent { branch: BRANCH, hour, at, playing: false, speed: 1.0, seek }
+}
+
+fn playing(hour: Hour, speed: f64, seek: u64, at: u64) -> Sent {
+    Sent { playing: true, speed, ..paused(hour, seek, at) }
+}
+
+fn on(branch: BranchId, sent: Sent) -> Sent {
+    Sent { branch, ..sent }
+}
+
+struct Beat {
+    sent: Sent,
+    now: u64,
+    frame: Option<Hour>,
+    head: f64,
+    reader: f64,
+    refused: Option<&'static str>,
+    shown: Option<(Hour, bool)>,
+}
+
+fn step(sent: Sent, now: u64, frame: Option<Hour>, (head, reader): (f64, f64), refused: Option<&'static str>, shown: Option<(Hour, bool)>) -> Beat {
+    Beat { sent, now, frame, head, reader, refused, shown }
+}
+
+#[test]
+fn an_embedded_map_keeps_one_clock_for_its_head_its_reader_and_its_picture() {
+    const OUTSIDE: Option<&str> = Some("Hour 20 is outside branch 1 (0..11)");
+    const NO_BRANCH: Option<&str> = Some("Branch 4 is not in this recording");
+    let cases: Vec<(&str, Vec<Beat>)> = vec![
+        ("a paused anchor of the same seek never rewinds the map", vec![
+            step(paused(8, 1, 0), 0, Some(8), (8.0, 8.0), None, Some((8, false))),
+            step(paused(6, 1, 100), 100, None, (8.0, 8.0), None, Some((8, false))),
+        ]),
+        ("a late resume places the reader where the head is", vec![
+            step(paused(2, 1, 0), 0, Some(2), (2.0, 2.0), None, Some((2, false))),
+            step(playing(2, 2.0, 1, 1_000), 3_000, None, (6.0, 6.0), None, Some((2, false))),
+        ]),
+        ("a refusal stops head and reader together and the previous anchor is installed again", vec![
+            step(playing(2, 1.0, 1, 0), 0, Some(2), (2.0, 2.0), None, Some((2, false))),
+            step(on(4, playing(2, 1.0, 2, 1_000)), 1_000, None, (3.0, 3.0), NO_BRANCH, Some((2, true))),
+            step(on(4, playing(2, 1.0, 2, 1_000)), 1_500, None, (3.0, 3.0), NO_BRANCH, Some((2, true))),
+            step(playing(2, 1.0, 1, 0), 2_000, None, (4.0, 4.0), None, Some((2, false))),
+        ]),
+        ("a seek to the hour already shown ends when its own picture is shown", vec![
+            step(paused(2, 1, 0), 0, Some(2), (2.0, 2.0), None, Some((2, false))),
+            step(paused(2, 2, 100), 100, None, (2.0, 2.0), None, Some((2, true))),
+            step(paused(2, 2, 100), 200, Some(2), (2.0, 2.0), None, Some((2, false))),
+        ]),
+        ("of two seeks outstanding only the latest one's picture ends them", vec![
+            step(paused(2, 1, 0), 0, Some(2), (2.0, 2.0), None, Some((2, false))),
+            step(paused(5, 2, 100), 100, None, (5.0, 5.0), None, Some((2, true))),
+            step(paused(8, 3, 200), 200, None, (8.0, 8.0), None, Some((2, true))),
+            step(paused(8, 3, 200), 300, Some(8), (8.0, 8.0), None, Some((8, false))),
+        ]),
+        ("an anchor of the same seek and instant is a new anchor, and resending it runs on", vec![
+            step(paused(4, 1, 0), 0, Some(4), (4.0, 4.0), None, Some((4, false))),
+            step(playing(4, 1.0, 1, 0), 1_000, None, (5.0, 5.0), None, Some((4, false))),
+            step(playing(4, 1.0, 1, 0), 2_000, None, (6.0, 6.0), None, Some((4, false))),
+        ]),
+        ("a lower seek on another branch is ignored before it is judged", vec![
+            step(paused(4, 2, 0), 0, Some(4), (4.0, 4.0), None, Some((4, false))),
+            step(on(4, paused(9, 1, 100)), 100, None, (4.0, 4.0), None, Some((4, false))),
+        ]),
+        ("the first anchor ever is a seek from its instant", vec![
+            step(playing(3, 2.0, 0, 0), 500, None, (4.0, 4.0), None, None),
+            step(playing(3, 2.0, 0, 0), 500, Some(4), (4.0, 4.0), None, Some((4, false))),
+        ]),
+        ("while refused, an older anchor is ignored and a newer one is installed", vec![
+            step(paused(4, 1, 0), 0, Some(4), (4.0, 4.0), None, Some((4, false))),
+            step(paused(20, 2, 100), 100, None, (4.0, 4.0), OUTSIDE, Some((4, true))),
+            step(paused(9, 0, 200), 200, None, (4.0, 4.0), OUTSIDE, Some((4, true))),
+            step(paused(9, 3, 300), 300, None, (9.0, 9.0), None, Some((4, true))),
+            step(paused(9, 3, 300), 400, Some(9), (9.0, 9.0), None, Some((9, false))),
+        ]),
+        ("a playing anchor projected past the branch stops at its end", vec![
+            step(playing(10, 2.0, 1, 0), 2_000, None, (11.0, 11.0), None, None),
+            step(playing(10, 2.0, 1, 0), 3_000, Some(11), (11.0, 11.0), None, Some((11, false))),
+        ]),
+    ];
+    let mut wrong = Vec::new();
+    for (name, steps) in cases {
+        let (side, _gate) = side(name);
+        let mut viewer = viewer(side, 2);
+        let start = viewer.last_step;
+        for (at, step) in steps.iter().enumerate() {
+            let Sent { branch, hour, at: sent, playing, speed, seek } = step.sent;
+            let clock = crate::embed::Clock { branch, hour, fraction: 0.0, at: start + Duration::from_millis(sent), playing, hours_per_second: speed, seek };
+            let range = Some((branch == BRANCH).then_some((0, LAST)));
+            let now = start + Duration::from_millis(step.now);
+            viewer.apply_clock(&clock, range, now);
+            if let Some(hour) = step.frame {
+                frames_at(map(&mut viewer), hour, |side| {
+                    side.on_screen().is_some_and(|on| !on.composing && on.drawn == Some(hour) && on.epoch == side.entry().playhead().epoch())
+                });
+            }
+            viewer.drew_frame = true;
+            let head = viewer.head().map(|head| f64::from(head.hour) + head.fraction);
+            let reader = map(&mut viewer).entry().playhead().clock_position_at(now).0;
+            let shown = viewer.shown().map(|(branch, hour, stale)| {
+                assert_eq!(branch, BRANCH);
+                (hour, stale)
+            });
+            let seen = (head, reader, viewer.clock_refused().map(str::to_owned), shown);
+            let wanted = (Some(step.head), step.reader, step.refused.map(str::to_owned), step.shown);
+            if seen != wanted {
+                wrong.push(format!("{name}, step {at}: (head, reader, refused, shown) {seen:?}, wanted {wanted:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -464,9 +589,14 @@ fn a_paused_campaign_picture_waits_when_orders_finish_first() {
     assert_eq!(viewer.layers_on_screen(), Some((BRANCH, 2)));
     assert!(viewer.picture_ready(), "the previous picture is still on hand");
     assert!(viewer.orders_owed(), "the paused draw cannot use hour 3's Orders with hour 2's map");
+    viewer.drew_frame = true;
+    viewer.begin_map_frame();
+    assert_eq!(viewer.shown(), None, "a frame that paints a spinner shows no map picture");
     gate.store(true, Ordering::Release);
     shown(map(&mut viewer), 3);
     assert!(!viewer.orders_owed(), "both the map and Orders now show the paused hour");
+    viewer.drew_frame = true;
+    assert_eq!(viewer.shown(), Some((BRANCH, 3, false)));
 }
 
 #[test]
