@@ -73,6 +73,7 @@ fn answer(id: String, payload: String) -> Result<(), Box<dyn std::error::Error>>
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     engine_heap::return_freed_memory_promptly();
+    shader_pipeline::cache::persist_in_user_cache();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments
         .first()

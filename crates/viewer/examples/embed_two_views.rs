@@ -357,6 +357,7 @@ impl ApplicationHandler<Request> for Demo {
 }
 
 fn main() -> std::process::ExitCode {
+    shader_pipeline::cache::persist_in_user_cache();
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut shot = None;
     if let Some(at) = args.iter().position(|arg| arg == "--screenshot") {
