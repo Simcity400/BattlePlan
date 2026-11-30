@@ -20,7 +20,8 @@ fn month_hours() -> f64 {
     f64::from(HOURS_PER_DAY * DAYS_PER_YEAR) / f64::from(months_in_year())
 }
 
-fn step_of(scale: Scale, sample: i32, cx: &Ctx<'_>) -> i32 {
+pub fn step_for(span: Span, scale: Scale, cx: &Ctx<'_>) -> i32 {
+    let sample = game_date(span.start).map_or(0, |d| d.year);
     let st = &cx.styles.timeline;
     let font = cx.ty(st.tick_font);
     let year_w = cx.text.width(&year_tick(sample), &font);
@@ -36,10 +37,10 @@ fn step_of(scale: Scale, sample: i32, cx: &Ctx<'_>) -> i32 {
     steps.last().map_or(1, |&s| (s as i32).max(1))
 }
 
-pub fn ticks(span: Span, scale: Scale, plot: (f32, f32), cx: &Ctx<'_>) -> Vec<Tick> {
+pub fn ticks(span: Span, step: i32, plot: (f32, f32), cx: &Ctx<'_>) -> Vec<Tick> {
     let st = &cx.styles.timeline;
     let Some(date) = game_date(span.start) else { return Vec::new() };
-    let step = step_of(scale, date.year, cx);
+    let step = step.max(1);
     let per_year = months_in_year();
     let mut total = date.year * per_year + i32::from(date.month) - 1;
     let rem = total.rem_euclid(step);
