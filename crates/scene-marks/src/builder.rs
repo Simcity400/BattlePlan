@@ -498,7 +498,17 @@ impl SceneBuilder {
     }
 
     fn replay_fits(&self, c: &Committed) -> bool {
-        self.build.slots.len() + (c.slots.1 - c.slots.0) as usize <= SLOT_LIMIT
+        let replay = &self.committed_declared[c.slots.0 as usize..c.slots.1 as usize];
+        if self.build.slots.len() + replay.len() <= SLOT_LIMIT {
+            return true;
+        }
+        let mut new: KeyMap<()> = KeyMap::default();
+        for (k, _) in replay {
+            if !self.slot_keys.contains_key(k) {
+                new.insert(*k, ());
+            }
+        }
+        self.build.slots.len() + new.len() <= SLOT_LIMIT
     }
 
     fn live_parent(&self, parent: Option<u32>) -> Option<u32> {
