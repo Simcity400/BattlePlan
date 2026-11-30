@@ -39,6 +39,10 @@ fn known(v: i64) -> Value {
     Value::known(Fixed::integer(i128::from(v)))
 }
 
+fn tv(s: &str) -> TextValue {
+    TextValue::from_option(Some(s), reason("no text"))
+}
+
 fn reason(r: &str) -> Reason {
     Reason::new(r).unwrap()
 }
@@ -109,7 +113,7 @@ fn a_need_draws_a_target_tick_and_the_shortfall_in_the_negative_ink() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(5, "Fuel", Format::Integer);
     b.scale_max(Fixed::integer(191)).axis(AxisChoice::Off);
-    b.row("navy", who("Navy", 4), known(31)).target(known(42)).readout(Readout { primary: "31 / 42 a day".into(), note: None, shortfall: Some("\u{2212}11".into()) });
+    b.row("navy", who("Navy", 4), known(31)).target(known(42)).readout(Readout { primary: tv("31 / 42 a day"), note: None, shortfall: Some(tv("\u{2212}11")) });
     let m = b.build().unwrap();
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 560.0, 140.0));
     let p = &d.layout.visible[0];
@@ -157,7 +161,7 @@ fn both_sides_of_a_two_sided_tooltip_keep_exact_partial_values_and_reasons() {
 fn share_model(parts_b: Value) -> Valid<BarsModel> {
     let parts = [PartSpec::new("axis", "Axis", Paint::Series(0)), PartSpec::new("comintern", "Comintern", Paint::Series(5))];
     let mut b = BarsBuilder::shares(9, "Air wings", Format::Integer, &parts);
-    b.share_row("reg:poland", who("Ostmark Gulf", 1), known(100), [(Arc::from("axis"), known(59)), (Arc::from("comintern"), parts_b)]).readout(Readout { primary: "90 air wings".into(), ..Readout::default() });
+    b.share_row("reg:poland", who("Ostmark Gulf", 1), known(100), [(Arc::from("axis"), known(59)), (Arc::from("comintern"), parts_b)]).readout(Readout::of(tv("90 air wings")));
     b.share_row("reg:atlantic", who("Kesprais Ridge", 2), Value::NotRecorded(reason("Air region unread")), []);
     b.build().unwrap()
 }
@@ -196,8 +200,8 @@ fn net_bars_show_the_in_out_pair_when_wide() {
     let signed = Format::Number(NumberFormat::new(0).signed());
     let mut b = BarsBuilder::net(9, "Net", signed, ("In", "Out"), Format::Integer);
     b.scale_max(Fixed::integer(13));
-    b.row("oil", who("Oil", 7), known(-13)).in_out(known(11), known(24)).caption("Short a day");
-    b.row("coal", who("Coal", 8), known(4)).in_out(known(20), known(16)).caption("Surplus a day");
+    b.row("oil", who("Oil", 7), known(-13)).in_out(known(11), known(24)).caption(tv("Short a day"));
+    b.row("coal", who("Coal", 8), known(4)).in_out(known(20), known(16)).caption(tv("Surplus a day"));
     b.row("tungsten", who("Tungsten", 9), Value::NotApplicable(reason("Mod has no tungsten")));
     let m = b.build().unwrap();
     let wide = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 640.0, 240.0));
@@ -454,7 +458,7 @@ fn a_readout_is_spoken_and_rows_without_one_keep_their_figure() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(5, "Fuel", Format::Integer);
     b.scale_max(Fixed::integer(191)).axis(AxisChoice::Off);
-    b.row("navy", who("Navy", 4), known(31)).target(known(42)).readout(Readout { primary: "31 / 42 a day".into(), note: None, shortfall: Some("\u{2212}11".into()) });
+    b.row("navy", who("Navy", 4), known(31)).target(known(42)).readout(Readout { primary: tv("31 / 42 a day"), note: None, shortfall: Some(tv("\u{2212}11")) });
     b.row("army", who("Army", 5), known(57));
     let m = b.build().unwrap();
     let l = layout_of(&kit, &m, None, 560.0, 140.0);
@@ -1058,7 +1062,7 @@ fn a_share_that_starts_at_zero_still_tweens_in() {
 #[test]
 fn a_readout_is_spoken_however_the_row_is_drawn() {
     let kit = Kit::new();
-    let readout = || Readout { primary: "31 / 42 a day".into(), note: None, shortfall: Some("\u{2212}11".into()) };
+    let readout = || Readout { primary: tv("31 / 42 a day"), note: None, shortfall: Some(tv("\u{2212}11")) };
     let mut b = BarsBuilder::race(5, "Fuel", Format::Integer);
     b.axis(AxisChoice::Off);
     b.row("navy", who("Navy", 4), known(31)).readout(readout());
@@ -1296,10 +1300,10 @@ fn a_one_sided_pair_row_focuses_and_explains_the_side_it_has() {
     p.set_model(m.clone(), None);
     p.rebuild(&cx, Fades::NONE);
     nav(&mut p, &cx, widget_core::Nav::Home);
-    assert!(matches!(p.state().list.focus, Some(BarTarget::Opponent(_))), "{:?}", p.state().list.focus);
+    assert!(matches!(p.state().list.focus, Some(BarTarget::Opponent(..))), "{:?}", p.state().list.focus);
     assert_eq!(p.tooltip().map(|t| t.title).as_deref(), Some("Other"));
     let l = p.layout().unwrap();
-    let tip = crate::tooltip(&m, l, &BarTarget::Opponent(RowKey::from("s"))).expect("tooltip");
+    let tip = crate::tooltip(&m, l, &BarTarget::Opponent(RowKey::from("s"), Some(RowKey::from("P")))).expect("tooltip");
     assert_eq!(tip.title, "Rival");
     assert!(tip.rows.iter().all(|r| !matches!(&r.value, TipValue::Pending(x) if x.contains("name still loading"))), "{:?}", tip.rows);
 }
@@ -1385,7 +1389,7 @@ fn every_drawn_fact_is_spoken_and_in_the_tooltip() {
     let kit = Kit::new();
     let signed = Format::Number(NumberFormat::new(0).signed());
     let mut b = BarsBuilder::net(9, "Net", signed, ("In", "Out"), Format::Integer);
-    b.row("oil", who("Oil", 7), known(-13)).in_out(known(11), known(24)).caption("Short a day");
+    b.row("oil", who("Oil", 7), known(-13)).in_out(known(11), known(24)).caption(tv("Short a day"));
     let m = b.build().unwrap();
     let p = &layout_of(&kit, &m, None, 640.0, 240.0).visible[0];
     for s in ["Short a day", "In 11", "Out 24"] {
@@ -1395,21 +1399,21 @@ fn every_drawn_fact_is_spoken_and_in_the_tooltip() {
     let p = layout_of(&kit, &m, None, 680.0, 220.0).placed(&RowKey::from("reg:poland")).cloned().unwrap();
     assert!(p.spoken.spoken.contains("90 air wings"), "a share readout is spoken: {}", p.spoken.spoken);
     let mut b = BarsBuilder::stacked(9, "Divisions", Format::Integer, &two_parts());
-    b.share_row("r", who("Supply", 0), known(100), [(Arc::from("a"), known(72)), (Arc::from("b"), known(28))]).readout(Readout { primary: "100 divisions".into(), ..Readout::default() });
+    b.share_row("r", who("Supply", 0), known(100), [(Arc::from("a"), known(72)), (Arc::from("b"), known(28))]).readout(Readout::of(tv("100 divisions")));
     let p = &layout_of(&kit, &b.build().unwrap(), None, 900.0, 120.0).visible[0];
     assert!(p.spoken.spoken.contains("100 divisions"), "a stacked readout is spoken: {}", p.spoken.spoken);
     let mut b = BarsBuilder::stacked_pair(1, "Top", "Bottom", Format::Integer);
-    b.sides_row("r", who("Region", 1), known(3), known(4)).readout(Readout { primary: "7 in all".into(), ..Readout::default() });
+    b.sides_row("r", who("Region", 1), known(3), known(4)).readout(Readout::of(tv("7 in all")));
     let p = &layout_of(&kit, &b.build().unwrap(), None, 700.0, 200.0).visible[0];
     assert!(p.spoken.spoken.contains("7 in all"), "a stacked-pair readout is spoken: {}", p.spoken.spoken);
     let mut b = BarsBuilder::butterfly(1, "Left", "Right", Format::Integer);
-    b.sides_row("r", who("Region", 1), known(3), known(4)).readout(Readout { primary: "7 in all".into(), ..Readout::default() });
+    b.sides_row("r", who("Region", 1), known(3), known(4)).readout(Readout::of(tv("7 in all")));
     let m = b.build().unwrap();
     let l = layout_of(&kit, &m, None, 900.0, 200.0);
     assert!(l.geo.show_readout);
     assert_eq!(shown_as(&m, &l, "r", "readout"), Some(Shown::Exact), "a butterfly draws the readout it makes room for");
     let mut b = BarsBuilder::race(5, "Fuel", Format::Integer);
-    b.row("navy", who("Navy", 4), known(31)).target(known(42)).readout(Readout { primary: "31 / 42".into(), note: Some("a day".into()), shortfall: Some("\u{2212}11".into()) });
+    b.row("navy", who("Navy", 4), known(31)).target(known(42)).readout(Readout { primary: tv("31 / 42"), note: Some(tv("a day")), shortfall: Some(tv("\u{2212}11")) });
     let m = b.build().unwrap();
     let tip = tip_of(&m, "navy", BarTarget::Row(RowKey::from("navy")));
     let all: String = tip.rows.iter().map(|r| format!("{:?}", r.value)).collect();
@@ -1439,7 +1443,7 @@ fn a_partial_figure_is_shown_as_partial_wherever_it_is_drawn() {
         b.scale_max(Fixed::integer(20)).axis(AxisChoice::Off);
         let row = b.row("r", who("Region", 1), v);
         if readout {
-            row.readout(Readout { primary: "17 of 20".into(), ..Readout::default() });
+            row.readout(Readout::of(tv("17 of 20")));
         }
         b.build().unwrap()
     };
@@ -1943,4 +1947,273 @@ fn clearing_the_model_cancels_a_press_made_before_it() {
     p.rebuild(&cx, Fades::NONE);
     assert_eq!(p.layout().expect("layout").row_rect(0).centre(), at, "A is back at the same place");
     assert!(p.release(&cx, at, widget_core::Button::Primary).is_empty(), "a press made before the model was cleared does not activate the new row");
+}
+
+fn at_least(v: i64) -> Value {
+    Value::partial(Fixed::integer(i128::from(v)), reason("2 days unread"), Bound::AtLeast)
+}
+
+fn split_of(whole: Value, a: Value, b: Value, unsplit: Option<&str>) -> Valid<BarsModel> {
+    let mut x = BarsBuilder::shares(1, "Total", Format::Integer, &two_parts());
+    x.share_row("r", who("Region", 1), whole, [(Arc::from("a"), a), (Arc::from("b"), b)]);
+    if let Some(why) = unsplit {
+        x.unsplit(why);
+    }
+    x.build().unwrap()
+}
+
+fn still(p: &crate::Placed) -> bool {
+    bar_rects(p).iter().all(|r| r.from == r.to)
+}
+
+#[test]
+fn b1_each_end_of_a_tween_is_composed_with_its_own_spec_and_tweens_only_when_both_support_it() {
+    let kit = Kit::new();
+    let now = split_of(known(100), known(60), known(40), None);
+    let unsplit = split_of(known(100), known(70), known(30), Some("The breakdown is not recorded at this hour."));
+    let l = layout_of(&kit, &now, Some(&unsplit), 600.0, 200.0);
+    assert!(still(&l.visible[0]), "a known split does not tween toward a reading that has none: {:?}", bar_rects(&l.visible[0]));
+    let unread = split_of(known(100), Value::NotRecorded(reason("Part a unread")), known(40), None);
+    let l = layout_of(&kit, &now, Some(&unread), 600.0, 200.0);
+    assert!(still(&l.visible[0]), "a known part does not shrink toward an unread one: {:?}", bar_rects(&l.visible[0]));
+    let later = split_of(known(100), known(70), known(30), None);
+    let l = layout_of(&kit, &now, Some(&later), 600.0, 200.0);
+    assert!(!still(&l.visible[0]), "two known splits still tween");
+    let race = |a: Value| {
+        let mut b = BarsBuilder::race_with_parts(1, "Divisions", Format::Integer, &two_parts());
+        b.row("r", who("Region", 1), known(100)).parts([(Arc::from("a"), a), (Arc::from("b"), known(40))]);
+        b.build().unwrap()
+    };
+    let l = layout_of(&kit, &race(known(60)), Some(&race(Value::NotRecorded(reason("Part a unread")))), 600.0, 200.0);
+    assert!(still(&l.visible[0]), "a race's known part does not shrink toward an unread one: {:?}", bar_rects(&l.visible[0]));
+}
+
+#[test]
+fn b2_a_kept_row_and_a_full_layout_decide_alike_whether_the_next_reading_is_the_same_form() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let shares = |stacked: bool, a: i64, b: i64| {
+        let mut x = if stacked { BarsBuilder::stacked(1, "Total", Format::Integer, &two_parts()) } else { BarsBuilder::shares(1, "Total", Format::Integer, &two_parts()) };
+        x.share_row("r", who("Region", 1), known(100), [(Arc::from("a"), known(a)), (Arc::from("b"), known(b))]);
+        x.build().unwrap()
+    };
+    let (now, next, other) = (shares(false, 20, 80), shares(false, 80, 20), shares(true, 80, 20));
+    let state = BarsState::default();
+    let body = canvas(&kit, 600.0, 200.0);
+    let first = Bars::layout(&now, Some(&next), &state, body, &cx);
+    let kept = Bars::relayout(&now, Some(&other), &state, body, &cx, widget_core::Previous { model: &now, next: Some(&next), state: &state, body, layout: first });
+    let fresh = Bars::layout(&now, Some(&other), &state, body, &cx);
+    assert_eq!(placed(&kept.visible), placed(&fresh.visible), "the kept row decides the form the way a full layout does");
+    assert!(still(&fresh.visible[0]), "a next reading of another form is not tweened toward");
+}
+
+#[test]
+fn b3_an_at_least_value_is_a_contender_and_an_unknown_order_is_said_with_or_without_numerals() {
+    let kit = Kit::new();
+    let race = |b_value: Value, ranks: bool| {
+        let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+        b.row("A", who("A", 0), known(10));
+        b.row("B", who("B", 1), b_value);
+        b.sorted(Direction::Descending).top(1);
+        if ranks {
+            b.ranked();
+        }
+        b.build().unwrap()
+    };
+    let ranking = |m: &BarsModel, l: &BarsLayout| Bars::drawn(m, l).into_iter().find(|d| d.fact == "ranking").map(|d| d.shown);
+    let m = race(at_least(9), true);
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    assert_eq!(shown_as(&m, &l, "A", "rank"), Some(Shown::Withheld), "B could be 11, so A is not drawn as rank 1");
+    assert_eq!(ranking(&m, &l), Some(Shown::Withheld));
+    let m = race(at_least(9), false);
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    assert_eq!(ranking(&m, &l), Some(Shown::Withheld), "a top one with numerals off still says its membership is not known");
+    assert!(l.caption.is_some(), "and draws the notice");
+    let m = race(at_least(12), true);
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    assert_eq!((shown_as(&m, &l, "B", "rank"), ranking(&m, &l)), (Some(Shown::Exact), None), "at least 12 is certainly above 10");
+    let column = widget_core::model::Column::new;
+    let mut t = widget_core::model::Table::new(vec![column("name", "name"), column("paint", "paint"), column("art", "art"), column("v", "Divisions")]);
+    for (k, v) in [("A", known(10)), ("B", at_least(9))] {
+        let name = widget_core::model::Cell::Text(TextValue::from_option(Some(k), reason("no name")));
+        t.push(RowKey::from(k), vec![name, widget_core::model::Cell::Paint(Paint::Series(0)), widget_core::model::Cell::Empty, widget_core::model::Cell::Value(v)]).unwrap();
+    }
+    let mut bind = crate::Bind::race("v");
+    bind.top = Some(1);
+    let m = crate::project(&bind, &t, 1).unwrap();
+    assert!(m.spec.0.unranked.is_some(), "the bound table's population is judged before the cut, numerals or not");
+}
+
+#[test]
+fn b4_row_text_keeps_its_state_in_speech_tooltip_and_reading() {
+    let kit = Kit::new();
+    let partial_text = TextValue::Partial { text: widget_core::value::Text::new("17 divisions").unwrap(), reason: reason("2 days unread"), bound: Bound::Partial };
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+    b.row("A", who("A", 0), known(17)).readout(Readout::of(partial_text));
+    b.row("B", who("B", 1), known(9)).readout(Readout::of(TextValue::NotRecorded(reason("Readout unread"))));
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    assert_eq!((shown_as(&m, &l, "A", "readout"), shown_as(&m, &l, "B", "readout")), (Some(Shown::Partial), Some(Shown::Missing)));
+    let said = |k: &str| l.placed(&RowKey::from(k)).unwrap().spoken.spoken.clone();
+    assert!(said("A").contains("2 days unread"), "{}", said("A"));
+    assert!(said("B").contains("Readout unread"), "{}", said("B"));
+    let tip = tip_of(&m, "A", BarTarget::Row(RowKey::from("A")));
+    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::Partial { reason, .. } if reason == "2 days unread")), "{:?}", tip.rows);
+    let mut b = BarsBuilder::net(1, "Net", Format::Number(NumberFormat::new(0).signed()), ("In", "Out"), Format::Integer);
+    b.row("oil", who("Oil", 7), known(-13)).in_out(known(11), known(24)).caption(TextValue::from_option(Some("Short a day"), reason("no caption")));
+    let m = b.build().unwrap();
+    let tip = tip_of(&m, "oil", BarTarget::Row(RowKey::from("oil")));
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::Text("Short a day".into())), "the net tooltip names a known row caption: {:?}", tip.rows);
+}
+
+fn row_drawing(m: &BarsModel, key: &str) -> (Vec<Mark>, Vec<Rect>) {
+    let kit = Kit::new();
+    let l = layout_of(&kit, m, None, 600.0, 200.0);
+    let p = l.placed(&RowKey::from(key)).expect("row placed");
+    let area = |r: &scene_marks::Tween<Rect>| [r.from, r.to].iter().any(|r| r.width() > 0.0 && r.height() > 0.0);
+    let drawn = |m: &&Mark| match m {
+        Mark::Shown { .. } => false,
+        Mark::Bar { rect, .. } | Mark::Outline { rect, .. } | Mark::Hatch { rect, .. } => area(rect),
+        _ => true,
+    };
+    (p.marks.iter().filter(drawn).cloned().collect(), p.labels.clone())
+}
+
+#[test]
+fn b5_every_state_bars_reports_draws_differently_from_the_exact_one() {
+    let race = |v: Value, target: Value| {
+        let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+        b.row("r", who("Region", 1), v).target(target);
+        b.build().unwrap()
+    };
+    let parts = |a: Value| {
+        let mut b = BarsBuilder::race_with_parts(1, "Divisions", Format::Integer, &two_parts());
+        b.row("r", who("Region", 1), known(100)).parts([(Arc::from("a"), a), (Arc::from("b"), known(40))]);
+        b.build().unwrap()
+    };
+    let paired = |l: Value| {
+        let mut b = BarsBuilder::butterfly(1, "Left", "Right", Format::Integer);
+        b.sides_row("r", who("Region", 1), l, known(30));
+        b.build().unwrap()
+    };
+    let stacked_pair = |r: Value| {
+        let mut b = BarsBuilder::stacked_pair(1, "Top", "Bottom", Format::Integer);
+        b.sides_row("r", who("Region", 1), known(30), r);
+        b.build().unwrap()
+    };
+    let split = |ours: Value, theirs: Value| {
+        let mut b = BarsBuilder::opponents(1, "Value", Format::Integer);
+        b.pair_row("r", Some((who("Region", 1), ours)), Some(("X", who("Rival", 2), theirs)));
+        b.build().unwrap()
+    };
+    let net = |v: Value, inflow: Value| {
+        let mut b = BarsBuilder::net(1, "Net", Format::Number(NumberFormat::new(0).signed()), ("In", "Out"), Format::Integer);
+        b.row("r", who("Region", 1), v).in_out(inflow, known(24));
+        b.build().unwrap()
+    };
+    let readout = |t: TextValue| {
+        let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+        b.row("r", who("Region", 1), known(17)).readout(Readout::of(t));
+        b.build().unwrap()
+    };
+    let named = |n: TextValue| {
+        let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+        b.row("r", Who::new(n, Paint::Series(1)), known(17));
+        b.build().unwrap()
+    };
+    let text = |s: &str| TextValue::from_option(Some(s), reason("no text"));
+    let partial_text = TextValue::Partial { text: widget_core::value::Text::new("17 divisions").unwrap(), reason: reason("2 days unread"), bound: Bound::Partial };
+    let gone = || Value::NotRecorded(reason("Not recorded"));
+    let cases: Vec<(&str, Valid<BarsModel>, Valid<BarsModel>)> = vec![
+        ("race value partial", race(known(10), known(20)), race(partial(10), known(20))),
+        ("race value at least", race(known(10), known(20)), race(at_least(10), known(20))),
+        ("race value missing", race(known(10), known(20)), race(gone(), known(20))),
+        ("race target partial", race(known(10), known(20)), race(known(10), partial(20))),
+        ("race target missing", race(known(10), known(20)), race(known(10), gone())),
+        ("race part partial", parts(known(60)), parts(partial(60))),
+        ("race part missing", parts(known(60)), parts(gone())),
+        ("shares whole partial", shares_of(known(100), known(60), known(40)), shares_of(partial(100), known(60), known(40))),
+        ("shares part partial", shares_of(known(100), known(60), known(40)), shares_of(known(100), partial(60), known(40))),
+        ("a narrow partial share", shares_of(known(1000), known(1), known(999)), shares_of(known(1000), partial(1), known(999))),
+        ("shares part missing", shares_of(known(100), known(60), known(40)), shares_of(known(100), gone(), known(40))),
+        ("paired side partial", paired(known(20)), paired(partial(20))),
+        ("paired side missing", paired(known(20)), paired(gone())),
+        ("stacked pair side partial", stacked_pair(known(20)), stacked_pair(partial(20))),
+        ("split ours partial", split(known(20), known(30)), split(partial(20), known(30))),
+        ("split theirs partial", split(known(20), known(30)), split(known(20), partial(30))),
+        ("split theirs missing", split(known(20), known(30)), split(known(20), gone())),
+        ("net value partial", net(known(-13), known(11)), net(partial(-13), known(11))),
+        ("net inflow partial", net(known(-13), known(11)), net(known(-13), partial(11))),
+        ("readout partial", readout(text("17 divisions")), readout(partial_text)),
+        ("readout missing", readout(text("17 divisions")), readout(TextValue::NotRecorded(reason("Not recorded")))),
+        ("name missing", named(text("Region")), named(TextValue::NotRecorded(reason("Not recorded")))),
+    ];
+    let same: Vec<&str> = cases.iter().filter(|(_, exact, other)| row_drawing(exact, "r") == row_drawing(other, "r")).map(|(n, ..)| *n).collect();
+    assert!(same.is_empty(), "these states draw exactly as the exact one: {same:?}");
+}
+
+#[test]
+fn b6_a_declared_breakdown_with_no_parts_is_missing_at_every_entry_point() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &[]);
+    b.share_row("r", who("Region", 1), known(12), []);
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    assert_eq!(shown_as(&m, &l, "r", "composition"), Some(Shown::Missing), "shares with no parts");
+    let mut b = BarsBuilder::race_with_parts(1, "Divisions", Format::Integer, &[]);
+    b.row("r", who("Region", 1), known(12));
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    assert_eq!(shown_as(&m, &l, "r", "composition"), Some(Shown::Missing), "a race with a declared breakdown and no parts");
+    let column = widget_core::model::Column::new;
+    let mut t = widget_core::model::Table::new(vec![column("name", "name"), column("paint", "paint"), column("art", "art"), column("v", "Divisions")]);
+    let name = widget_core::model::Cell::Text(TextValue::from_option(Some("r"), reason("no name")));
+    t.push(RowKey::from("r"), vec![name, widget_core::model::Cell::Paint(Paint::Series(0)), widget_core::model::Cell::Empty, widget_core::model::Cell::Value(known(12))]).unwrap();
+    let bind = crate::Bind::new(crate::Measure::RaceParts { value: Arc::from("v"), parts: crate::Parts::Prefix(Arc::from("part:")) });
+    let m = crate::project(&bind, &t, 1).unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    assert_eq!(shown_as(&m, &l, "r", "composition"), Some(Shown::Missing), "a bound race whose parts match no column");
+}
+
+#[test]
+fn b7_the_opponent_is_part_of_a_split_rows_identity() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let split = |opponent: &str, theirs: i64| {
+        let mut b = BarsBuilder::opponents(1, "Value", Format::Integer);
+        b.pair_row("R", Some((who("Region", 1), known(20))), Some((opponent, who(opponent, 2), known(theirs))));
+        b.build().unwrap()
+    };
+    let (x, y) = (split("X", 30), split("Y", 50));
+    let l = layout_of(&kit, &x, Some(&y), 600.0, 200.0);
+    let theirs: Vec<_> = l.visible[0].marks.iter().filter_map(|m| if let Mark::Bar { axis: 1, rect, .. } = m { Some(*rect) } else { None }).collect();
+    assert!(!theirs.is_empty() && theirs.iter().all(|r| r.from == r.to), "X's figure is not interpolated into Y's: {theirs:?}");
+    let mut p = panel(&kit, (600.0, 200.0));
+    p.set_model(x, None);
+    p.rebuild(&cx, Fades::NONE);
+    let y_mid = p.layout().unwrap().row_rect(0).centre().y;
+    let at = (0..600).map(|k| Point::new(k as f32, y_mid)).find(|&at| matches!(p.over(at), Some(Target::Body(BarTarget::Opponent(..))))).expect("the opponent under the pointer");
+    let _ = p.pointer_move(&cx, at);
+    nav(&mut p, &cx, widget_core::Nav::Pin);
+    assert!(p.tooltip().is_some_and(|t| t.title.contains('X')), "the pin explains X: {:?}", p.tooltip().map(|t| t.title));
+    p.set_model(y, None);
+    p.rebuild(&cx, Fades::NONE);
+    assert!(!p.tooltip().is_some_and(|t| t.title.contains('Y')), "a pin on X does not explain Y: {:?}", p.tooltip().map(|t| t.title));
+}
+
+#[test]
+fn b2_the_kit_offers_a_shown_model_another_next_reading() {
+    let kit = Kit::new();
+    let view = |l: &BarsLayout| placed(&l.visible).join("\n");
+    let shares = |stacked: bool, a: i64, b: i64| {
+        let mut x = if stacked { BarsBuilder::stacked(1, "Total", Format::Integer, &two_parts()) } else { BarsBuilder::shares(1, "Total", Format::Integer, &two_parts()) };
+        x.share_row("r", who("Region", 1), known(100), [(Arc::from("a"), known(a)), (Arc::from("b"), known(b))]);
+        x.build().unwrap()
+    };
+    let (a, b, c) = (shares(false, 20, 80), shares(false, 80, 20), shares(true, 80, 20));
+    let step = |m: Valid<BarsModel>, n: Option<Valid<BarsModel>>| widget_core::testing::Step { model: Some((m, n)), revision: 0, size: (600.0, 200.0), pokes: Vec::new() };
+    let steps = vec![step(a, Some(b.clone())), step(b, Some(c.clone())), step(c, None)];
+    let check = bars_kit(&kit, &view, &[], 6);
+    let result = widget_core::testing::kept_matches_full(&check, &steps);
+    assert!(result.is_ok(), "{}", result.unwrap_err());
 }

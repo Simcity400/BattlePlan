@@ -1,0 +1,663 @@
+use std::sync::Arc;
+
+use proptest::prelude::*;
+use scene_marks::{Fades, Point, Rect, Role};
+use widget_core::model::{Codec, Model, Paint, RowKey, Valid};
+use widget_core::testing::{Expected, KeptKit, Names, Poke, Refused, Step, expected_facts_hold, kept_matches_full};
+use widget_core::tooltip::TipValue;
+use widget_core::value::Reason;
+use widget_core::{Art, Family, Fixed, Format, Panel, Shown, Target, Value};
+
+use crate::matrix::layout::{CellLook, MatrixLayout, MatrixState, MatrixTarget};
+use crate::scale::{Category, Scale};
+use crate::kit_tests::{Kit, at_least, draw, known, partial, reason, records, unread};
+use crate::{Entry, HeatMatrix, Head, MatrixBuilder, MatrixModel};
+
+fn head(name: &str, i: usize) -> Head {
+    Head::named(name).art(Art::new(format!("flag:{i}"), name.chars().take(3).collect::<String>())).paint(Paint::Series((i % 20) as u8))
+}
+
+fn small() -> Valid<MatrixModel> {
+    let mut b = MatrixBuilder::new(240, Scale::diverging(Format::Integer).fixed(Fixed::integer(-100), Fixed::integer(100)));
+    b.corner("Opinion of ↓ · toward →");
+    for (k, n, g) in [("ENG", "United Kingdom", ("f1", "Allies")), ("FRA", "France", ("f1", "Allies")), ("GER", "German Reich", ("f2", "Axis"))] {
+        b.column(k, Head::named(n).group(g.0, g.1));
+    }
+    b.row("ENG", Head::named("United Kingdom").group("f1", "Allies")).cell("ENG", Entry::word("—")).cell("FRA", Entry::value(known(50))).cell("GER", Entry::value(known(-80)));
+    b.row("GER", Head::named("German Reich").group("f2", "Axis")).absent(Entry::word("No relation")).cell("FRA", Entry::value(Value::NotRecorded(reason("Opinions not recorded")))).cell("GER", Entry::word("—"));
+    b.build().unwrap()
+}
+
+fn body(w: f32, h: f32) -> Rect {
+    Rect::new(0.0, 0.0, w, h)
+}
+
+fn shown(l: &MatrixLayout, row: &str, column: &str) -> Option<Shown> {
+    HeatMatrix::drawn(&small(), l).into_iter().find(|d| &*d.subject == format!("{row}/{column}")).map(|d| d.shown)
+}
+
+#[test]
+fn a_matrix_reads_its_cells_by_key_and_says_each_state() {
+    let kit = Kit::new();
+    let m = small();
+    let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(520.0, 260.0));
+    assert_eq!(shown(&d.layout, "ENG", "FRA"), Some(Shown::Exact));
+    assert_eq!(shown(&d.layout, "GER", "FRA"), Some(Shown::Missing));
+    assert_eq!(shown(&d.layout, "GER", "ENG"), Some(Shown::Exact), "a word cell is a known state");
+    let tip = crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Cell(RowKey::from("GER"), Arc::from("FRA"))).unwrap();
+    assert_eq!(tip.rows[0].value, TipValue::NotRecorded("Opinions not recorded".into()));
+    assert_eq!(tip.title, "German Reich → France");
+    let words = crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Cell(RowKey::from("GER"), Arc::from("ENG"))).unwrap();
+    assert_eq!(words.rows[0].value, TipValue::Text("No relation".into()));
+    let labels: Vec<String> = d.layout.bands.iter().filter_map(|b| b.label.as_ref()).map(|(_, t)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()).collect();
+    assert_eq!(labels, ["Allies", "Axis"], "column groups are labelled over their span");
+    let nodes = d.scene.semantics();
+    let cell = nodes.iter().find(|n| n.role == Role::Cell && n.name == "German Reich → France").expect("the cell is a node");
+    assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some("Not recorded: Opinions not recorded"));
+}
+
+#[test]
+fn the_builder_refuses_what_a_matrix_cannot_draw_by_name() {
+    let seq = || MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    let mut b = seq();
+    b.column("A", Head::named("A"));
+    b.row("r", Head::named("R")).cell("B", Entry::value(known(1)));
+    let e = b.build().unwrap_err();
+    assert_eq!((e.rule.as_str(), e.column.as_deref()), (crate::matrix::model::UNKNOWN_COLUMN, Some("B")));
+    let mut b = seq();
+    b.column("A", Head::named("A"));
+    b.row("r", Head::named("R")).cell("A", Entry::value(known(-1)));
+    assert_eq!(b.build().unwrap_err().rule, crate::scale::NEGATIVE_SEQUENTIAL);
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(10)));
+    b.column("A", Head::named("A"));
+    b.row("r", Head::named("R")).cell("A", Entry::value(known(11)));
+    let e = b.build().unwrap_err();
+    assert_eq!((e.rule.as_str(), e.row.as_ref().map(RowKey::as_str)), (crate::scale::OUTSIDE_RANGE, Some("r")));
+    let mut b = seq();
+    b.column("A", Head::named("A"));
+    b.row("r", Head::named("R")).cell("A", Entry::category("broken"));
+    assert_eq!(b.build().unwrap_err().rule, crate::matrix::model::UNKNOWN_CATEGORY);
+    let mut b = seq();
+    b.row("r", Head::named("R"));
+    b.row("r", Head::named("R2"));
+    assert_eq!(b.build().unwrap_err().rule, crate::matrix::model::DUPLICATE_KEY);
+    let mut b = seq();
+    b.column("A", Head::named("A").paint(Paint::Role(scene_style::ColourRole::Accent)));
+    assert_eq!(b.build().unwrap_err().rule, crate::scale::ROLE_PAINT);
+    let mut b = seq();
+    b.column("A", Head::named("A"));
+    b.row("r", Head::named("R")).cell("A", Entry::value(known(1))).cell("A", Entry::value(known(2)));
+    assert_eq!(b.build().unwrap_err().rule, crate::matrix::model::UNSORTED);
+    let mut b = seq();
+    b.row("r", Head::named("R")).margin(known(3));
+    assert_eq!(b.build().unwrap_err().rule, crate::matrix::model::NO_MARGIN);
+    assert_eq!(MatrixBuilder::new(1, Scale::diverging(Format::Integer).fixed(Fixed::integer(5), Fixed::integer(5))).build().unwrap_err().rule, crate::scale::EMPTY_RANGE);
+}
+
+#[test]
+fn a_range_from_the_data_ignores_missing_cells_and_an_at_least_extreme_keeps_its_bound() {
+    let build = |cells: Vec<Value>| {
+        let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+        for i in 0..cells.len() {
+            b.column(&format!("c{i}"), Head::named("C"));
+        }
+        let mut r = b.row("r", Head::named("R"));
+        for (i, v) in cells.into_iter().enumerate() {
+            r = r.cell(&format!("c{i}"), Entry::value(v));
+        }
+        b.build().unwrap()
+    };
+    let c = crate::matrix::facts::census(&build(vec![known(10), unread(), known(40)]));
+    assert_eq!((c.span.low.clone(), c.span.high.clone()), (Value::Zero, known(40)), "an unread cell is not a zero and not an extreme");
+    assert!(c.seen.missing);
+    let c = crate::matrix::facts::census(&build(vec![known(10), at_least(70)]));
+    assert!(matches!(c.span.high, Value::Partial { bound: widget_core::value::Bound::AtLeast, .. }), "{:?}", c.span.high);
+    let c = crate::matrix::facts::census(&build(vec![unread()]));
+    assert!(!c.span.known(), "no recorded figure means no range, never a range of zero");
+}
+
+#[test]
+fn a_diverging_midpoint_sits_exactly_at_the_middle_of_the_ramp() {
+    let m = |v: Value| {
+        let mut b = MatrixBuilder::new(1, Scale::diverging(Format::Integer).around(Fixed::integer(50)));
+        b.column("a", Head::named("A")).column("b", Head::named("B"));
+        b.row("r", Head::named("R")).cell("a", Entry::value(v)).cell("b", Entry::value(known(90)));
+        b.build().unwrap()
+    };
+    let c = crate::matrix::facts::census(&m(known(50)));
+    assert_eq!(c.span.position(Fixed::integer(50)), Some(f32::midpoint(0.0, 1.0)));
+    assert_eq!((c.span.low.clone(), c.span.high.clone()), (known(10), known(90)), "the data range is symmetric about the midpoint");
+    assert_eq!(c.span.position(Fixed::integer(90)), Some(1.0));
+    assert_eq!(c.span.position(Fixed::integer(10)), Some(0.0));
+}
+
+#[test]
+fn every_state_a_cell_can_report_draws_a_different_scene_from_the_exact_one() {
+    let kit = Kit::new();
+    let one = |v: Entry| {
+        let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+        b.column("a", Head::named("A"));
+        b.row("r", Head::named("R")).cell("a", v);
+        b.build().unwrap()
+    };
+    let scene = |m: &MatrixModel| {
+        let d = draw::<HeatMatrix>(&kit, m, None, &MatrixState::default(), body(400.0, 200.0));
+        let s = HeatMatrix::drawn(m, &d.layout).into_iter().find(|d| d.fact == "cell").map(|d| d.shown);
+        (records(&d.scene), s)
+    };
+    let (exact, s) = scene(&one(Entry::value(known(40))));
+    assert_eq!(s, Some(Shown::Exact));
+    for (v, want) in [(partial(40), Shown::Partial), (at_least(40), Shown::AtLeast), (unread(), Shown::Missing), (Value::NotApplicable(reason("Outside the selected group")), Shown::Withheld)] {
+        let (other, s) = scene(&one(Entry::value(v.clone())));
+        assert_eq!(s, Some(want), "{v:?}");
+        assert_ne!(other, exact, "{want:?} draws the same scene as an exact 40");
+    }
+}
+
+#[test]
+fn a_missing_cell_is_hatch_alone_and_never_the_lowest_ramp_colour() {
+    let kit = Kit::new();
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    b.column("a", Head::named("A")).column("b", Head::named("B"));
+    b.row("r", Head::named("R")).cell("a", Entry::value(Value::Zero)).cell("b", Entry::value(unread()));
+    let m = b.build().unwrap();
+    let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(400.0, 200.0));
+    let cells = &d.layout.visible[0].cells;
+    assert!(matches!(cells[0].look, CellLook::Ramp { t, hatch: false } if t.from == 0.0), "zero is the first step, a real colour");
+    assert_eq!(cells[1].look, CellLook::Hatch);
+}
+
+fn big(n: usize) -> Valid<MatrixModel> {
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    for i in 0..n {
+        b.column(&format!("C{i:04}"), Head::named(&format!("Country {i}")));
+    }
+    for i in 0..n {
+        b.row(&format!("C{i:04}"), Head::named(&format!("Country {i}"))).absent(Entry::word("None")).cell(&format!("C{:04}", (i + 1) % n), Entry::value(known(1 + i as i64 % 7)));
+    }
+    b.build().unwrap()
+}
+
+#[test]
+fn fifteen_hundred_countries_place_only_the_cells_the_viewport_shows() {
+    let kit = Kit::new();
+    let m = big(1500);
+    let mut state = MatrixState::default();
+    state.list.scroll = 26.0 * 700.0;
+    state.scroll_x = 26.0 * 700.0;
+    let d = draw::<HeatMatrix>(&kit, &m, None, &state, body(640.0, 560.0));
+    let placed: usize = d.layout.visible.iter().map(|r| r.cells.len()).sum();
+    assert!(placed <= 32 * 32, "{placed} cells placed");
+    assert!(d.layout.visible.first().is_some_and(|r| r.index >= 690), "the window is where the scroll is");
+    let cells = d.scene.semantics().into_iter().filter(|n| n.role == Role::Cell).count();
+    assert_eq!(cells, placed, "each placed cell is one node");
+}
+
+#[test]
+fn a_delta_round_trips_through_bytes_and_rebuilds_the_next_model() {
+    let a = small();
+    let mut b = MatrixBuilder::new(241, Scale::diverging(Format::Integer).fixed(Fixed::integer(-100), Fixed::integer(100)));
+    b.column("ENG", Head::named("United Kingdom")).column("GER", Head::named("German Reich"));
+    b.row("GER", Head::named("German Reich")).cell("ENG", Entry::value(known(-20)));
+    let next = b.build().unwrap();
+    let d = a.diff(&next);
+    let bytes = d.to_bytes();
+    let back = crate::MatrixDelta::from_bytes(&bytes).unwrap();
+    assert_eq!(back, d);
+    let mut m = a;
+    m.apply(&back).unwrap();
+    assert_eq!(m, next);
+    assert_eq!(Valid::<MatrixModel>::read(&next.to_bytes()).unwrap(), next);
+}
+
+fn refused() -> Vec<Refused<MatrixModel>> {
+    let m = small();
+    let i = m.rows.position(&RowKey::from("ENG")).unwrap();
+    let c = m.rows.column(crate::matrix::model::col::CELLS).unwrap();
+    let mut bad = m.clone().into_model();
+    bad.rows.set(i, c, crate::matrix::model::MCell::Entries(Arc::from([(Arc::from("ZZZ"), Entry::value(known(1)))])));
+    let mut out_of_range = m.clone().into_model();
+    out_of_range.rows.set(i, c, crate::matrix::model::MCell::Entries(Arc::from([(Arc::from("FRA"), Entry::value(known(500)))])));
+    let delta = m.diff(&out_of_range);
+    vec![
+        Refused::Bytes { bytes: bad.to_bytes(), names: Names { row: Some("ENG"), column: Some("ZZZ"), rule: crate::matrix::model::UNKNOWN_COLUMN } },
+        Refused::Delta { from: m, delta, names: Names { row: Some("ENG"), column: Some("FRA"), rule: crate::scale::OUTSIDE_RANGE } },
+    ]
+}
+
+#[test]
+fn refused_bytes_and_deltas_are_refused_by_name() {
+    let kit = Kit::new();
+    let list = refused();
+    let check = kit_of(&kit, &summary, &list, 0);
+    let r = kept_matches_full(&check, &[Step { model: Some((small(), None)), revision: 0, size: (520.0, 260.0), pokes: Vec::new() }]);
+    assert!(r.is_ok(), "{}", r.unwrap_err());
+}
+
+#[derive(Clone, Debug)]
+struct Spec {
+    rows: Vec<(usize, Vec<(usize, Value)>)>,
+    cols: Vec<usize>,
+    diverging: bool,
+    fixed: bool,
+    wide: bool,
+    margin: bool,
+    own: bool,
+}
+
+fn arb_value() -> impl Strategy<Value = Value> {
+    prop_oneof![
+        4 => (0i64..90).prop_map(known),
+        1 => Just(Value::Zero),
+        1 => Just(unread()),
+        1 => Just(Value::NotApplicable(Reason::new("Outside the selected group").unwrap())),
+        1 => (0i64..90).prop_map(partial),
+        1 => (0i64..90).prop_map(at_least),
+    ]
+}
+
+fn arb_spec() -> impl Strategy<Value = Spec> {
+    (prop::collection::vec(prop::collection::vec((0usize..10, arb_value()), 0..8), 0..12), 0usize..10, any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(|(rows, n, diverging, fixed, wide, margin, own)| Spec {
+        rows: rows.into_iter().enumerate().collect(),
+        cols: (0..n).collect(),
+        diverging,
+        fixed,
+        wide,
+        margin,
+        own,
+    })
+}
+
+fn model_of(s: &Spec) -> Valid<MatrixModel> {
+    let scale = if s.diverging { Scale::diverging(Format::Integer) } else { Scale::sequential(Format::Integer) };
+    let scale = if s.fixed { scale.fixed(Fixed::integer(-100), Fixed::integer(100)) } else { scale };
+    let mut b = MatrixBuilder::new(5, scale);
+    b.category(Category::new("broken", "Broken", Some(Paint::Series(4))));
+    if s.wide {
+        b.wide();
+    }
+    if s.margin {
+        b.margin("Total", Format::Integer);
+    }
+    if s.own {
+        b.own("Own country");
+    }
+    for &c in &s.cols {
+        b.column(&format!("K{c}"), head(&format!("Country {c}"), c));
+    }
+    for (i, (key, cells)) in s.rows.iter().enumerate() {
+        let mut r = b.row(&format!("K{key}"), head(&format!("Country {key}"), *key)).absent(if i % 3 == 0 { Entry::word("No network") } else { Entry::value(unread()) });
+        let mut seen = std::collections::HashSet::new();
+        for (c, v) in cells {
+            if s.cols.contains(c) && seen.insert(*c) {
+                let e = if *c == 7 { Entry::category("broken") } else { Entry::value(v.clone()) };
+                r = r.cell(&format!("K{c}"), e);
+            }
+        }
+        if s.margin {
+            r = r.margin(cells.first().map_or(unread(), |(_, v)| v.clone()));
+        }
+        if i % 4 == 1 {
+            r.trailing(widget_core::TextValue::Known(widget_core::Text::new("Broken 1").unwrap()));
+        }
+    }
+    b.build().unwrap()
+}
+
+fn dedupe(s: &mut Spec) {
+    let mut seen = std::collections::HashSet::new();
+    s.rows.retain(|(k, _)| seen.insert(*k));
+    for (i, (k, _)) in s.rows.iter_mut().enumerate() {
+        *k = i;
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Change {
+    Value(usize, usize, Value),
+    Remove(usize),
+    Insert,
+    Reverse,
+    Drop,
+    Add,
+    Ramp,
+    Wide,
+    Resize(f32, f32),
+    Theme,
+}
+
+fn arb_changes() -> impl Strategy<Value = Vec<(Change, Vec<(u8, f32, f32)>)>> {
+    let change = prop_oneof![
+        6 => (any::<usize>(), 0usize..10, arb_value()).prop_map(|(r, c, v)| Change::Value(r, c, v)),
+        1 => any::<usize>().prop_map(Change::Remove),
+        1 => Just(Change::Insert),
+        1 => Just(Change::Reverse),
+        1 => Just(Change::Drop),
+        1 => Just(Change::Add),
+        1 => Just(Change::Ramp),
+        1 => Just(Change::Wide),
+        1 => (200.0f32..900.0, 120.0f32..600.0).prop_map(|(w, h)| Change::Resize(w, h)),
+        1 => Just(Change::Theme),
+    ];
+    let poke = (0u8..8, 0.0f32..1.0, 0.0f32..1.0);
+    prop::collection::vec((change, prop::collection::vec(poke, 0..3)), 1..8)
+}
+
+fn steps_of(mut spec: Spec, changes: &[(Change, Vec<(u8, f32, f32)>)], with_next: bool, size: (f32, f32)) -> Vec<Step<MatrixModel>> {
+    dedupe(&mut spec);
+    let mut plan = vec![(spec, 0u64, size, true, Vec::new())];
+    for (change, pokes) in changes {
+        let (mut s, mut revision, mut size, _, _) = plan.last().cloned().expect("a step");
+        let mut gives = true;
+        match change {
+            Change::Value(r, c, v) if !s.rows.is_empty() => {
+                let n = s.rows.len();
+                let row = &mut s.rows[r % n].1;
+                row.retain(|(k, _)| k != c);
+                row.push((*c, v.clone()));
+            }
+            Change::Value(..) => {}
+            Change::Remove(r) if !s.rows.is_empty() => {
+                let n = s.rows.len();
+                s.rows.remove(r % n);
+            }
+            Change::Remove(_) => {}
+            Change::Insert => {
+                let k = s.rows.iter().map(|(k, _)| *k).max().map_or(0, |k| k + 1);
+                s.rows.insert(0, (k, vec![(0, known(9))]));
+            }
+            Change::Reverse => s.cols.reverse(),
+            Change::Drop => {
+                s.cols.pop();
+            }
+            Change::Add => {
+                let k = (0..10).find(|k| !s.cols.contains(k));
+                s.cols.extend(k);
+            }
+            Change::Ramp => s.diverging = !s.diverging,
+            Change::Wide => s.wide = !s.wide,
+            Change::Resize(w, h) => {
+                size = (*w, *h);
+                gives = false;
+            }
+            Change::Theme => {
+                revision += 1;
+                gives = false;
+            }
+        }
+        plan.push((s, revision, size, gives, pokes.clone()));
+    }
+    let navs = [widget_core::Nav::Down, widget_core::Nav::Right, widget_core::Nav::Left, widget_core::Nav::End, widget_core::Nav::Home, widget_core::Nav::Pin];
+    (0..plan.len())
+        .map(|k| {
+            let (s, revision, size, gives, pokes) = &plan[k];
+            let next = if with_next { plan.get(k + 1).map(|p| model_of(&p.0)) } else { None };
+            let pokes = pokes
+                .iter()
+                .map(|&(kind, x, y)| match kind {
+                    0..=2 => Poke::Move(Point::new(size.0 * x, size.1 * y)),
+                    3 => Poke::Leave,
+                    4 => Poke::WheelAt(Point::new(size.0 * x, size.1 * y), Point::new(size.0 * (x - 0.5), size.1 * (y - 0.5))),
+                    _ => Poke::Key(navs[usize::from(kind) % navs.len()]),
+                })
+                .collect();
+            Step { model: gives.then(|| (model_of(s), next)), revision: *revision, size: *size, pokes }
+        })
+        .collect()
+}
+
+fn targets(l: &MatrixLayout) -> Vec<Rect> {
+    let dy = l.geo.grid.y0 - l.scroll_y;
+    l.visible.iter().filter_map(|p| p.margin.as_ref()).map(|m| Rect::new(m.rect.x0, m.rect.y0 + dy, m.rect.x1, m.rect.y1 + dy)).collect()
+}
+
+fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&MatrixLayout) -> String, refused: &'a [Refused<MatrixModel>], seed: u64) -> KeptKit<'a, HeatMatrix> {
+    KeptKit {
+        cx: kit.cx(),
+        frame: widget_core::FrameContent { title: "Diplomatic relations".into(), ..widget_core::FrameContent::default() },
+        subject: widget_core::body::Subject { subject: "relations".into(), things: "countries".into(), loading_label: None, pinned: false },
+        fractions: &[0.0, 0.5, 1.0],
+        layout: view,
+        targets: &targets,
+        acted: &widget_core::testing::acts_through_intents,
+        refused,
+        seed,
+    }
+}
+
+fn summary(l: &MatrixLayout) -> String {
+    let rows: Vec<String> = l.visible.iter().map(|p| format!("{:?} {:?}", (p.index, &p.key, p.y, p.head, &p.art, p.stripe, &p.name, p.name_tab), (p.name_shown, &p.art_unshown, p.divider, &p.cells, &p.trailing, &p.margin, &p.spoken))).collect();
+    format!("{:?}\n{}\n{:?}\n{:?}\n{:?}", l.geo, rows.join("\n"), l.columns, l.legend, (l.cols, l.rows_window, l.scroll_x, l.scroll_y))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    #[test]
+    fn a_kept_matrix_draws_what_a_fresh_one_draws(spec in arb_spec(), changes in arb_changes(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 120.0f32..600.0, seed in any::<u64>()) {
+        let kit = Kit::new();
+        let list = refused();
+        let check = kit_of(&kit, &summary, &list, seed);
+        let steps = steps_of(spec, &changes, with_next, (w, h));
+        let result = kept_matches_full(&check, &steps);
+        prop_assert!(result.is_ok(), "{}", result.unwrap_err());
+    }
+
+    #[test]
+    fn a_kept_census_equals_a_fresh_census_after_any_deltas(spec in arb_spec(), changes in arb_changes(), with_next in any::<bool>()) {
+        let kit = Kit::new();
+        let cx = kit.cx();
+        let state = MatrixState::default();
+        let body = body(700.0, 500.0);
+        let steps = steps_of(spec, &changes, with_next, (700.0, 500.0));
+        let mut held: Option<(Valid<MatrixModel>, Option<Valid<MatrixModel>>, MatrixLayout)> = None;
+        for step in steps.into_iter().filter_map(|s| s.model) {
+            let (m, n) = step;
+            let l = match held.take() {
+                Some((pm, pn, pl)) => HeatMatrix::relayout(&m, n.as_deref(), &state, body, &cx, widget_core::Previous { model: &pm, next: pn.as_deref(), state: &state, body, layout: pl }),
+                None => HeatMatrix::layout(&m, n.as_deref(), &state, body, &cx),
+            };
+            prop_assert_eq!(&l.census, &crate::matrix::facts::census(&m));
+            prop_assert_eq!(l.next_census.clone(), n.as_deref().map(crate::matrix::facts::census));
+            held = Some((m, n, l));
+        }
+    }
+
+    #[test]
+    fn any_matrix_at_any_size_draws_the_same_bytes_twice(mut spec in arb_spec(), w in 1.0f32..1600.0, h in 1.0f32..1200.0, sx in 0.0f32..2000.0, sy in 0.0f32..2000.0) {
+        dedupe(&mut spec);
+        let kit = Kit::new();
+        let m = model_of(&spec);
+        let mut state = MatrixState::default();
+        state.scroll_x = sx;
+        state.list.scroll = sy;
+        let a = draw::<HeatMatrix>(&kit, &m, None, &state, body(w, h));
+        let b = draw::<HeatMatrix>(&kit, &m, None, &state, body(w, h));
+        prop_assert_eq!(a.patch, b.patch);
+    }
+
+    #[test]
+    fn a_missing_value_is_never_drawn_as_a_figure(mut spec in arb_spec(), w in 200.0f32..1600.0) {
+        dedupe(&mut spec);
+        let kit = Kit::new();
+        let m = model_of(&spec);
+        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 900.0));
+        for p in &d.layout.visible {
+            for c in &p.cells {
+                let f = crate::matrix::facts::cell(&m, p.index, &c.column);
+                let absent = matches!(f.said, crate::matrix::facts::Said::Figure(ref x) if x.value().measured().is_none());
+                if absent {
+                    prop_assert!(matches!(c.shown, Shown::Missing | Shown::Withheld), "{:?} shown {:?}", c.column, c.shown);
+                    prop_assert!(!matches!(c.look, CellLook::Ramp { .. }), "{:?} took a ramp colour", c.column);
+                }
+                prop_assert_eq!(matches!(c.look, CellLook::Ramp { hatch: true, .. } | CellLook::Hatch), matches!(c.shown, Shown::Partial | Shown::AtLeast | Shown::Missing));
+            }
+        }
+    }
+
+    #[test]
+    fn every_cell_node_says_what_its_cell_draws(mut spec in arb_spec()) {
+        dedupe(&mut spec);
+        let kit = Kit::new();
+        let m = model_of(&spec);
+        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(900.0, 900.0));
+        let nodes = d.scene.semantics();
+        for p in &d.layout.visible {
+            for c in &p.cells {
+                let f = crate::matrix::facts::cell(&m, p.index, &c.column);
+                let n = nodes.iter().find(|n| n.role == Role::Cell && n.name == c.name);
+                prop_assert!(n.is_some(), "no node for {}", c.name);
+                let v = n.and_then(|n| n.value.clone()).expect("a value");
+                prop_assert_eq!(v.spoken, f.spoken());
+                prop_assert_eq!(v.printed, f.printed());
+            }
+        }
+    }
+
+    #[test]
+    fn hit_testing_finds_the_cell_under_the_point(mut spec in arb_spec(), fx in 0.1f32..0.9, fy in 0.1f32..0.9) {
+        dedupe(&mut spec);
+        let kit = Kit::new();
+        let m = model_of(&spec);
+        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(700.0, 600.0));
+        let g = d.layout.geo;
+        for p in &d.layout.visible {
+            for c in &p.cells {
+                let at = Point::new(g.grid.x0 + c.rect.x0 + c.rect.width() * fx, g.grid.y0 + c.rect.y0 + c.rect.height() * fy);
+                if !g.grid.contains(at) {
+                    continue;
+                }
+                match d.scene.hit(at).and_then(|k| d.picture.target(k)) {
+                    Some(Target::Body(MatrixTarget::Cell(r, col))) => prop_assert!(r == p.key && col == c.column),
+                    other => prop_assert!(false, "{other:?} at {:?}", c.name),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn any_delta_round_trips(mut a in arb_spec(), mut b in arb_spec()) {
+        dedupe(&mut a);
+        dedupe(&mut b);
+        let (ma, mb) = (model_of(&a), model_of(&b));
+        let d = ma.diff(&mb);
+        let back = crate::MatrixDelta::from_bytes(&d.to_bytes()).unwrap();
+        prop_assert_eq!(&back, &d);
+        let mut m = ma;
+        m.apply(&back).unwrap();
+        prop_assert_eq!(m, mb);
+    }
+}
+
+#[test]
+fn independent_matrix_facts_hold_on_kept_and_rebuilt_panels() {
+    let kit = Kit::new();
+    let check = kit_of(&kit, &summary, &[], 0);
+    let size = (520.0, 260.0);
+    let step = |m: Valid<MatrixModel>, pokes: Vec<Poke>| Step { model: Some((m, None)), revision: 0, size, pokes };
+    let first = small();
+    let mut probe = Panel::<HeatMatrix>::new(check.frame.clone(), check.subject.clone(), size);
+    probe.set_body(widget_core::Body::Picture);
+    probe.set_model(first.clone(), None);
+    probe.rebuild(&kit.cx(), Fades::NONE);
+    let l = probe.layout().expect("laid out");
+    let target = l.cell_rect(&first, &RowKey::from("ENG"), "FRA").unwrap().centre();
+    let reversed = {
+        let mut b = MatrixBuilder::new(240, Scale::diverging(Format::Integer).fixed(Fixed::integer(-100), Fixed::integer(100)));
+        for (k, n) in [("GER", "German Reich"), ("FRA", "France"), ("ENG", "United Kingdom")] {
+            b.column(k, Head::named(n));
+        }
+        b.row("ENG", Head::named("United Kingdom")).cell("FRA", Entry::value(known(50))).cell("GER", Entry::value(known(-80)));
+        b.build().unwrap()
+    };
+    let pinned = |p: &Panel<HeatMatrix>| {
+        let tip = p.tooltip().ok_or("no tooltip")?;
+        if tip.title == "United Kingdom → France" && tip.rows[0].value == TipValue::Exact("50".into()) { Ok(()) } else { Err(format!("{tip:?}")) }
+    };
+    let unread_not_lowest = |p: &Panel<HeatMatrix>| {
+        let l = p.layout().ok_or("no layout")?;
+        let r = l.placed(&RowKey::from("GER")).ok_or("no row")?;
+        match r.cells.iter().find(|c| &*c.column == "FRA") {
+            Some(c) if c.look == CellLook::Hatch && c.shown == Shown::Missing => Ok(()),
+            other => Err(format!("{other:?}")),
+        }
+    };
+    let midpoint = {
+        let mut b = MatrixBuilder::new(1, Scale::diverging(Format::Integer).fixed(Fixed::integer(-100), Fixed::integer(100)));
+        b.column("a", Head::named("A"));
+        b.row("r", Head::named("R")).cell("a", Entry::value(Value::Zero));
+        b.build().unwrap()
+    };
+    let neutral = |p: &Panel<HeatMatrix>| {
+        let l = p.layout().ok_or("no layout")?;
+        match l.visible.first().and_then(|r| r.cells.first()).map(|c| c.look) {
+            Some(CellLook::Ramp { t, hatch: false }) if t.from == f32::midpoint(0.0, 1.0) => Ok(()),
+            other => Err(format!("{other:?}")),
+        }
+    };
+    let facts = [
+        Expected { name: "a pinned cell still names its pair after the columns reverse", steps: vec![step(first.clone(), Vec::new()), step(first.clone(), vec![Poke::Click(target), Poke::Key(widget_core::Nav::Pin)]), step(reversed, Vec::new())], holds: &pinned },
+        Expected { name: "an unread pair is hatch alone, not the lowest colour", steps: vec![step(first, Vec::new())], holds: &unread_not_lowest },
+        Expected { name: "zero on a diverging ramp is its neutral middle", steps: vec![step(midpoint, Vec::new())], holds: &neutral },
+    ];
+    assert_eq!(expected_facts_hold(&check, &facts), Ok(()));
+}
+
+#[test]
+fn an_unchanged_step_builds_nothing_and_one_changed_cell_rebuilds_one_row() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = Panel::<HeatMatrix>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (700.0, 500.0));
+    p.set_body(widget_core::Body::Picture);
+    let mk = |v: i64| {
+        let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+        for i in 0..10 {
+            b.column(&format!("c{i}"), Head::named(&format!("C{i}")));
+        }
+        for i in 0..10 {
+            b.row(&format!("c{i}"), Head::named(&format!("C{i}"))).cell("c0", Entry::value(known(if i == 3 { v } else { 10 })));
+        }
+        b.build().unwrap()
+    };
+    p.set_model(mk(10), None);
+    p.rebuild(&cx, Fades::NONE);
+    let _ = p.patch();
+    p.set_model(mk(10), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.scene().last_reconcile().records_built, 0, "an unchanged model builds nothing");
+    p.set_model(mk(60), None);
+    p.rebuild(&cx, Fades::NONE);
+    let built = p.scene().last_reconcile().records_built;
+    assert!(built > 0 && built < 40, "one changed cell rebuilt {built} records");
+}
+
+
+#[test]
+fn the_legend_never_drops_what_explains_a_mark() {
+    use crate::legend::{Mark, Sample};
+    let kit = Kit::new();
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).unit("operatives"));
+    b.column("a", Head::named("A")).column("b", Head::named("B")).column("c", Head::named("C")).column("d", Head::named("D"));
+    b.row("r", Head::named("R")).absent(Entry::word("No network")).cell("a", Entry::value(known(4))).cell("b", Entry::value(unread())).cell("c", Entry::value(at_least(9)));
+    let m = b.build().unwrap();
+    let st = &kit.styles.heat_matrix;
+    for w in [1200.0f32, 700.0, 320.0, 200.0, 120.0] {
+        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 400.0));
+        let placed = &d.layout.legend_marks;
+        let swatches: Vec<Sample> = placed.marks.iter().filter_map(|k| if let Mark::Swatch { look, .. } = k { Some(*look) } else { None }).collect();
+        assert!(swatches.len() >= 2 && swatches[0] == Sample::Hatch && swatches[1] == Sample::Partial, "at {w}: the two state swatches come first: {swatches:?}");
+        let rows = d.layout.geo.legend.map(|r| (r.height() / st.legend_height).round() as usize);
+        let tops: std::collections::BTreeSet<u32> = placed.marks.iter().filter_map(|k| if let Mark::Swatch { rect, look: Sample::Hatch | Sample::Partial, .. } = k { Some(rect.y0.to_bits()) } else { None }).collect();
+        if w <= 200.0 {
+            assert_eq!(rows, Some(2), "at {w}: the states take a second row rather than leave");
+            assert_eq!(tops.len(), 2);
+            assert!(!placed.ramp, "at {w}: the ramp gives way first");
+            assert!(HeatMatrix::drawn(&m, &d.layout).iter().all(|x| &*x.subject != "legend"), "a ramp not drawn is not reported");
+        } else {
+            assert_eq!(rows, Some(1));
+        }
+        if w >= 1200.0 {
+            assert!(placed.ramp && swatches.len() == 3, "wide: states, ramp and the word all fit: {swatches:?}");
+        }
+    }
+}

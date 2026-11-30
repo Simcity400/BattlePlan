@@ -167,11 +167,17 @@ impl PartSpec {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Readout {
-    pub primary: String,
-    pub note: Option<String>,
-    pub shortfall: Option<String>,
+    pub primary: TextValue,
+    pub note: Option<TextValue>,
+    pub shortfall: Option<TextValue>,
+}
+
+impl Readout {
+    pub fn of(primary: TextValue) -> Self {
+        Readout { primary, note: None, shortfall: None }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,6 +215,23 @@ pub struct BarsBuilder {
     table: Table,
     error: Option<BuildError>,
     sort: Option<Direction>,
+    split: bool,
+}
+
+pub const NO_PARTS: &str = "The breakdown is not recorded: no parts are declared for it.";
+pub const LOWER_BOUND: &str = "known only as a lower bound";
+
+pub(crate) fn lower_bounds<'a>(values: impl Iterator<Item = &'a Value> + Clone) -> usize {
+    let mut top: Option<(Fixed, usize)> = None;
+    for m in values.clone().filter_map(Value::measured) {
+        top = match top {
+            Some((t, n)) if m < t => Some((t, n)),
+            Some((t, n)) if m == t => Some((t, n + 1)),
+            _ => Some((m, 1)),
+        };
+    }
+    let open = |m: Fixed| top.is_some_and(|(t, n)| m < t || n > 1);
+    values.filter(|v| v.kind() == widget_core::ValueKind::AtLeast).filter(|v| v.measured().is_some_and(open)).count()
 }
 
 pub struct RowMut<'a> {
@@ -231,14 +254,12 @@ impl RowMut<'_> {
     }
 
     pub fn readout(self, readout: Readout) -> Self {
-        let cell = |t: Option<String>| t.and_then(|n| Text::new(n).ok()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
-        let (note, short) = (readout.note.is_some(), readout.shortfall.is_some());
-        let mut me = self.set(col::READOUT, cell(Some(readout.primary)), "readout");
-        if note {
-            me = me.set(col::READOUT_NOTE, cell(readout.note), "readout note");
+        let mut me = self.set(col::READOUT, Cell::Text(readout.primary), "readout");
+        if let Some(note) = readout.note {
+            me = me.set(col::READOUT_NOTE, Cell::Text(note), "readout note");
         }
-        if short {
-            me = me.set(col::SHORTFALL, cell(readout.shortfall), "readout shortfall");
+        if let Some(short) = readout.shortfall {
+            me = me.set(col::SHORTFALL, Cell::Text(short), "readout shortfall");
         }
         me
     }
@@ -265,9 +286,8 @@ impl RowMut<'_> {
         self.set(col::IN, Cell::Value(inflow), "in_out").set(col::OUT, Cell::Value(outflow), "in_out")
     }
 
-    pub fn caption(self, caption: &str) -> Self {
-        let cell = Text::new(caption).ok().map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
-        self.set(col::CAPTION, cell, "caption")
+    pub fn caption(self, caption: TextValue) -> Self {
+        self.set(col::CAPTION, Cell::Text(caption), "caption")
     }
 }
 
@@ -396,10 +416,12 @@ impl BarsBuilder {
             table: Table::new(columns),
             error: None,
             sort: None,
+            split: false,
         }
     }
 
     fn with_parts(mut self, parts: &[PartSpec], format: &Format, at: usize) -> Self {
+        self.split = true;
         let mut columns = self.table.columns().to_vec();
         let mut seen = HashSet::with_capacity(parts.len());
         for p in parts {
@@ -635,6 +657,9 @@ impl BarsBuilder {
             return Err(e);
         }
         check(self.spec.form, &self.table)?;
+        if self.split && self.spec.unsplit.is_none() && !self.table.columns().iter().any(|c| c.key.starts_with(col::PART)) {
+            self.spec.unsplit = Some(NO_PARTS.into());
+        }
         if let (Some(direction), Some(v)) = (self.sort, self.table.column(col::VALUE)) {
             let empty = Value::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
             let section = self.table.column(col::SECTION).expect("section column");
@@ -652,8 +677,17 @@ impl BarsBuilder {
                 ga.cmp(&gb).then(hb.cmp(&ha)).then_with(|| compare_rows((va, &name(a), &a.key), (vb, &name(b), &b.key), direction))
             });
             let unread = (0..self.table.len()).filter(|&i| matches!(self.table.cell(i, section), Cell::Empty) && self.table.cell(i, v).value().is_some_and(|x| matches!(x, Value::NotRecorded(_) | Value::Pending(_)))).count();
-            if self.spec.ranks && self.spec.unranked.is_none() && unread > 0 {
+            if self.spec.unranked.is_none() && unread > 0 {
                 self.spec.unranked = Some(incomplete(unread, "not recorded").into());
+            }
+            let mut open = 0;
+            let mut start = 0;
+            for end in (0..self.table.len()).filter(|&i| !matches!(self.table.cell(i, section), Cell::Empty)).chain([self.table.len()]) {
+                open += lower_bounds((start..end).filter_map(|i| self.table.cell(i, v).value()));
+                start = end + 1;
+            }
+            if self.spec.unranked.is_none() && open > 0 {
+                self.spec.unranked = Some(incomplete(open, LOWER_BOUND).into());
             }
             if self.spec.ranks && self.spec.unranked.is_none() {
                 let rank = self.table.column(col::RANK).expect("rank column");

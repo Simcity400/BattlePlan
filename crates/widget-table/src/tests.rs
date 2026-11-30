@@ -11,6 +11,10 @@ use widget_core::{Art, Button, Clock, Ctx, Family, Fixed, Format, Input, Intent,
 
 use crate::*;
 
+mod facts;
+mod reading;
+mod refused;
+
 struct Kit {
     tokens: Tokens,
     styles: FamilyStyles,
@@ -119,8 +123,11 @@ fn sorting_puts_missing_last_breaks_ties_by_name_and_shares_ranks() {
     let state = TableState::default();
     assert_eq!(sorted_names(&m, &state), ["USA", "FRA", "GER", "LUX", "TIB"]);
     let d = draw(&kit, &m, None, &state, body(700.0, 400.0));
+    assert!(d.layout.placed.iter().all(|p| p.rank == 0), "Tibet's unread factories withhold every rank");
+    let read = scoreboard(10, &[("GER", "German Reich", known(293), known(120)), ("USA", "United States", Value::partial(Fixed::integer(300), reason("1 state unread"), Bound::Partial), known(80)), ("LUX", "Luxembourg", Value::Zero, known(1)), ("TIB", "Tibet", Value::NotApplicable(reason("No industry")), known(4)), ("FRA", "France", known(293), Value::NotApplicable(reason("No army")))]);
+    let d = draw(&kit, &read, None, &state, body(700.0, 400.0));
     let ranks: Vec<(String, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str().to_owned(), p.rank)).collect();
-    assert_eq!(ranks, [("USA".into(), 1), ("FRA".into(), 2), ("GER".into(), 2), ("LUX".into(), 4), ("TIB".into(), 0)]);
+    assert_eq!(ranks, [("USA".into(), 1), ("FRA".into(), 2), ("GER".into(), 2), ("LUX".into(), 4), ("TIB".into(), 0)], "with every contender read, ties share a rank");
     let up = TableState { sort: Some(("factories".into(), Direction::Ascending)), ..TableState::default() };
     assert_eq!(sorted_names(&m, &up), ["LUX", "FRA", "GER", "USA", "TIB"], "ascending keeps missing last too");
 }
@@ -130,12 +137,14 @@ fn a_missing_value_prints_its_state_and_never_a_digit() {
     let kit = Kit::new();
     let m = five();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let reading = TableFamily::drawn(&m, &d.layout);
+    let shown = |row: &str, fact: &str| reading.iter().find(|x| &*x.subject == row && x.fact == fact).map(|x| x.shown);
+    assert_eq!(shown("TIB", "factories"), Some(widget_core::Shown::Missing), "an unread figure is shown as missing");
     let tib = d.layout.placed(&RowKey::from("TIB")).unwrap();
-    let factories: Vec<&Mark> = tib.all_marks().filter(|(tag, _)| *tag == 2).map(|(_, m)| m).collect();
-    assert!(factories.iter().all(|m| !matches!(m, Mark::Text { text, .. } if glyphs(text).chars().any(|c| c.is_ascii_digit()))));
-    assert!(factories.iter().any(|m| matches!(m, Mark::Hatch { .. })));
+    assert!(!cell_of(tib, 2).printed.chars().any(|c| c.is_ascii_digit()), "and prints no digit");
+    assert_eq!(shown("LUX", "factories"), Some(widget_core::Shown::Exact));
     let lux = d.layout.placed(&RowKey::from("LUX")).unwrap();
-    assert!(texts(lux).contains(&"0".to_owned()), "zero prints as 0");
+    assert_eq!(cell_of(lux, 2).printed, "0", "zero prints as 0");
     let fra = d.layout.placed(&RowKey::from("FRA")).unwrap();
     let cell = fra.cells().find(|c| c.column == 3).unwrap();
     assert_eq!(cell.spoken, "Not applicable: No army");
@@ -219,10 +228,13 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     let mut hidden = narrow.layout.fit.hidden.clone();
     hidden.sort_unstable();
     assert_eq!(*hidden.last().unwrap(), 7, "the lowest priority hides first");
-    let wide = draw(&kit, &m, None, &TableState::default(), body(1400.0, 200.0));
+    let cx = kit.cx();
+    let natural: f32 = (1..m.columns().len()).map(|c| crate::fit::natural(&m, c, Some(2), &cx)).sum::<f32>() + crate::fit::rank_width(&m, &cx.styles.table).0;
+    let room = natural + natural;
+    let wide = draw(&kit, &m, None, &TableState::default(), body(room, 200.0));
     assert!(wide.layout.fit.hidden.is_empty());
     let total: f32 = wide.layout.fit.rank_w + wide.layout.fit.cols.iter().map(|c| c.width).sum::<f32>();
-    assert!((total - 1400.0).abs() < 1e-3, "spare width is given out: {total}");
+    assert!((total - room).abs() < 1e-3, "spare width is given out: {total} of {room}");
     let tip = tooltip(&m, &narrow.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Column 5"), "a hidden column's value stays in the tooltip");
 }
@@ -300,7 +312,7 @@ fn groups_order_by_their_declared_order_then_label_with_a_header_line_each() {
     let group = |g: Option<&str>| LineId::Group { pane: 0, group: g.map(Into::into) };
     let row = |k: &str| LineId::Row(RowKey::from(k));
     assert_eq!(order, [group(Some("allies")), row("ENG"), group(Some("axis")), row("ITA"), row("GER"), group(None), row("SWE")]);
-    assert!(texts(&d.layout.placed[2]).contains(&"Axis · 2".to_owned()));
+    assert_eq!(d.layout.placed[2].name, "Axis, 2 rows", "the group head says its label and counts its members");
 }
 
 #[test]
@@ -318,8 +330,9 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     let row = |k: &str| LineId::Row(RowKey::from(k));
     assert_eq!(order, [row("e4"), row("e3"), LineId::Gap { pane: 0, first: base + day }, row("e2"), row("e1")]);
     let date = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().cells().find(|c| c.column == 1).cloned().unwrap();
-    assert!(texts(d.layout.placed(&RowKey::from("e2")).unwrap()).iter().any(|t| t.contains("1936")));
-    assert!(!texts(d.layout.placed(&RowKey::from("e1")).unwrap()).iter().any(|t| t.contains("1936")), "a repeated day prints once");
+    let reading = TableFamily::drawn(&m, &d.layout);
+    let drew_date = |k: &str| reading.iter().any(|x| &*x.subject == k && x.fact == "date");
+    assert!(drew_date("e2") && !drew_date("e1"), "a repeated day prints once");
     assert_eq!(date("e1").printed, widget_core::date::format_day(base), "the cell prints the day");
     assert_eq!(date("e1").spoken, widget_core::date::format_date_time(base), "and speaks the day and hour");
     let gap = &d.layout.placed[2];
@@ -405,8 +418,10 @@ fn the_mirror_is_a_real_table_with_headers_rows_and_cells_that_speak_their_hour(
     assert_eq!(heads, ["Country", "Factories", "Divisions"]);
     let sorted = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name == "Factories").unwrap();
     assert_eq!(sorted.value.as_ref().unwrap().spoken, "sorted descending");
+    let table = nodes.iter().find(|n| n.role == Role::Table).unwrap();
+    assert!(table.value.as_ref().is_some_and(|v| v.spoken.contains("ranking is incomplete")), "Tibet's unread factories withhold the ranks, and the table says why");
     let ger = nodes.iter().find(|n| n.role == Role::Row && n.name == "German Reich").unwrap();
-    assert_eq!(ger.value.as_ref().unwrap().spoken, "rank 2");
+    assert_eq!(ger.value.as_ref().unwrap().spoken, "");
     let cells: Vec<_> = nodes.iter().filter(|n| n.role == Role::Cell && n.bounds.y0 >= ger.bounds.y0 - 1e-3 && n.bounds.y1 <= ger.bounds.y1 + 1e-3).collect();
     assert_eq!(cells.len(), 3);
     assert!(cells.iter().all(|c| c.hour == Some(10)));
@@ -690,10 +705,11 @@ proptest! {
     }
 
     #[test]
-    fn a_missing_value_never_prints_a_digit(s in arb_spec(40)) {
+    fn a_missing_value_is_never_drawn_as_a_figure(s in arb_spec(40)) {
         let kit = Kit::new();
         let m = model_of(&s);
         let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 3000.0));
+        let reading = TableFamily::drawn(&m, &d.layout);
         for p in d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Row) {
             let row = m.rows.position(&p.key).unwrap();
             for c in [2usize, 3] {
@@ -701,9 +717,9 @@ proptest! {
                 if v.measured().is_none() {
                     let cell = p.cells().find(|x| x.column == c).unwrap();
                     prop_assert!(!cell.printed.chars().any(|ch| ch.is_ascii_digit()), "{:?} printed {:?}", v, cell.printed);
-                    let col = d.layout.fit.cols.iter().find(|x| x.column == c).unwrap();
-                    let digits = p.all_marks().filter(|(tag, _)| usize::from(*tag) == c).any(|(_, mk)| matches!(mk, Mark::Text { text, .. } if glyphs(text).chars().any(|ch| ch.is_ascii_digit())));
-                    prop_assert!(!digits, "column {} at x {} drew a digit for {:?}", c, col.x, v);
+                    let key = &m.columns()[c].key;
+                    let shown = reading.iter().find(|x| x.subject == p.key.0 && x.fact == **key).map(|x| x.shown);
+                    prop_assert!(matches!(shown, Some(widget_core::Shown::Missing | widget_core::Shown::Withheld)), "column {} is reported as {:?} for {:?}", c, shown, v);
                 }
             }
         }
@@ -772,11 +788,12 @@ proptest! {
             prop_assert_eq!(rows.len(), 1, "row {:?}", p.key);
             let row = m.rows.position(&p.key).unwrap();
             for c in [2usize, 3] {
-                let v = m.rows.cell(row, c).value().unwrap();
-                let f = formatted(v, &m.columns()[c].format);
+                let f = compose(&m, row, c, None);
                 let cell = p.cells().find(|x| x.column == c).unwrap();
-                prop_assert_eq!(&cell.printed, &f.drawn);
-                prop_assert_eq!(&cell.spoken, &f.spoken);
+                let value = f.item(Field::Value).unwrap().text();
+                let drawn = if value.look == widget_core::Look::AtLeast { format!("\u{2265} {}", value.exact) } else { value.drawn.clone() };
+                prop_assert_eq!(&cell.printed, &drawn);
+                prop_assert_eq!(&cell.spoken, &f.speech());
             }
         }
     }
@@ -899,8 +916,18 @@ fn win_rate_sorts_and_ranks_by_the_exact_rate_and_withholds_it_for_incomplete_re
     let m = t.build().unwrap().into_model();
     assert_eq!(sorted_names(&m, &TableState::default()), ["once", "busy", "idle", "open", "part"]);
     let d = draw(&Kit::new(), &m, None, &TableState::default(), body(700.0, 400.0));
+    assert!(d.layout.placed.iter().all(|p| p.rank == 0), "a rate with unrecorded or partial results is an unread contender, so no row is ranked");
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Commander").id();
+    let rate = t.win_rate("rate", "Win rate").id();
+    t.sort(rate, Direction::Descending).ranked();
+    t.row("busy").who(name, Who::named("Busy")).win_rate(rate, known(9), known(9));
+    t.row("once").who(name, Who::named("Once")).win_rate(rate, known(1), Value::Zero);
+    t.row("idle").who(name, Who::named("Idle")).win_rate(rate, Value::Zero, Value::Zero);
+    let read = t.build().unwrap();
+    let d = draw(&Kit::new(), &read, None, &TableState::default(), body(700.0, 400.0));
     let ranks: Vec<(&str, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str(), p.rank)).collect();
-    assert_eq!(ranks, [("once", 1), ("busy", 2), ("idle", 0), ("open", 0), ("part", 0)], "a rate with unrecorded or partial results earns no rank");
+    assert_eq!(ranks, [("once", 1), ("busy", 2), ("idle", 0)], "a rate with no decided battles does not apply and earns no rank");
     let up = TableState { sort: Some(("rate".into(), Direction::Ascending)), ..TableState::default() };
     assert_eq!(sorted_names(&m, &up), ["busy", "once", "idle", "open", "part"], "missing rates stay last ascending too");
 }
@@ -941,18 +968,19 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
     let p = &d.layout.placed[0];
-    assert!(!texts(p).iter().any(|t| t.contains("42")), "a column declared not recorded never draws a supplied figure");
-    assert!(marks_of(p, army.index()).iter().any(|m| matches!(m, Mark::Hatch { .. })), "and draws its missing mark");
+    let reading = TableFamily::drawn(&m, &d.layout);
+    let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "A" && x.fact == fact).map(|x| x.shown);
+    assert!(!cell_of(p, army.index()).printed.contains("42"), "a column declared not recorded never draws a supplied figure");
+    assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and shows it as missing");
     assert_eq!(cell_of(p, army.index()).spoken, "Not recorded: Army not read");
     assert_eq!(exact_text(&m, 0, army.index()), "Not recorded: Army not read");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())));
     assert_eq!(cell_of(p, navy.index()).spoken, "7, partial: Fleets in port unread");
     assert_eq!(exact_text(&m, 0, navy.index()), "7, partial: Fleets in port unread");
-    assert!(marks_of(p, navy.index()).iter().any(|m| matches!(m, Mark::Hatch { .. })), "a partial column draws the partial tab");
+    assert_eq!(shown("navy"), Some(widget_core::Shown::Partial), "a partial column's figures are shown as partial");
     assert!(tip.rows.iter().any(|r| r.label == "Navy" && r.value == TipValue::Partial { exact: "7".into(), reason: "Fleets in port unread".into() }));
-    let head = d.layout.heads.iter().find(|h| h.column == navy.index()).unwrap();
-    assert!(head.hatch.is_some(), "the partial column's header shows its qualification");
+    assert!(reading.iter().any(|x| x.fact == "head navy" && x.shown == widget_core::Shown::Partial), "the partial column's header shows its qualification");
 }
 
 #[test]
@@ -973,11 +1001,12 @@ fn compound_cells_keep_the_state_of_every_figure() {
         .pair(pair, Value::partial(Fixed::integer(3), reason("2 days unread"), Bound::AtLeast), known(1), Vec::new());
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 200.0));
-    let p = &d.layout.placed[0];
-    assert!(marks_of(p, net.index()).iter().any(|m| matches!(m, Mark::Hatch { .. })), "an unrecorded balance draws its missing mark");
-    assert!(marks_of(p, sum.index()).iter().any(|m| matches!(m, Mark::Hatch { .. })), "a partial balance in a sum draws its partial tab");
-    let lead = marks_of(p, pair.index()).iter().any(|m| matches!(m, Mark::Text { text, .. } if glyphs(text).starts_with('\u{2265}')));
-    assert!(lead, "a lower-bound operand in a pair draws its lead");
+    let reading = TableFamily::drawn(&m, &d.layout);
+    let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "r" && x.fact == fact).map(|x| x.shown);
+    assert_eq!(shown("net balance"), Some(widget_core::Shown::Missing), "an unrecorded balance is shown as missing");
+    assert_eq!(shown("sum balance"), Some(widget_core::Shown::Partial), "a partial balance in a sum is shown as partial");
+    assert_eq!(shown("pair a"), Some(widget_core::Shown::AtLeast), "a lower-bound operand in a pair is shown as one");
+    let _ = (net, sum, pair);
 }
 
 #[test]
@@ -991,7 +1020,7 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
     let p = &d.layout.placed[0];
     assert_eq!(cell_of(p, allies.index()).spoken, "Not recorded: Alliances unread");
-    assert!(marks_of(p, allies.index()).iter().any(|m| matches!(m, Mark::Hatch { .. })));
+    assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
     assert_eq!(exact_text(&m, 0, allies.index()), "Not recorded: Alliances unread");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{:?}", tip.rows);
@@ -1014,7 +1043,7 @@ fn a_recorded_zero_in_a_shaded_column_is_drawn() {
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 200.0));
     let a = d.layout.placed(&RowKey::from("a")).unwrap();
     assert_eq!(cell_of(a, shade.index()).printed, "0");
-    assert!(marks_of(a, shade.index()).iter().any(|m| matches!(m, Mark::Text { text, .. } if glyphs(text).contains('0'))), "the zero is drawn");
+    assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "a" && x.fact == "shade" && x.shown == widget_core::Shown::Exact), "the zero is drawn as an exact figure");
 }
 
 fn two_rows(hour: i32, a: Value, b: Value) -> TableModel {
@@ -1300,14 +1329,14 @@ fn every_way_in_holds_the_tables_invariants() {
     let base = 60_759_360;
     let log = event_feed(base + 5, &[("e1", base + 3, "GER", "War", false)]);
     let blank_info = rows_delta(StoreDelta::Tail(widget_core::model::LogDelta { cells: vec![(RowKey::from("e1"), 0, TableCell::Blank)], ..Default::default() }));
-    let mut m = log.clone();
-    assert!(m.change(&blank_info).is_err(), "a delta that blanks a row's information is refused");
-    assert_eq!(m, log, "and changes nothing");
+    let mut m = widget_core::model::Valid::new(log.clone()).unwrap();
+    assert!(m.apply(&blank_info).is_err(), "a delta that blanks a row's information is refused");
+    assert_eq!(*m, log, "and changes nothing");
     assert_eq!(m.refusal(&blank_info), Some(Invalid::Info { row: RowKey::from("e1") }));
     let mut spec = log.spec().clone();
     spec.looks = spec.looks[..2].into();
     let short = TableModelDelta { spec: Some(spec), ..TableModelDelta::default() };
-    assert!(m.change(&short).is_err(), "a spec that drops column declarations is refused");
+    assert!(m.apply(&short).is_err(), "a spec that drops column declarations is refused");
     assert_eq!(m.refusal(&short), Some(Invalid::Columns));
     let s5 = five();
     let mut spec = s5.spec().clone();
@@ -1315,14 +1344,14 @@ fn every_way_in_holds_the_tables_invariants() {
     looks[2].missing = Some(reason("Factories not read"));
     spec.looks = looks.into();
     let withheld = TableModelDelta { spec: Some(spec), ..TableModelDelta::default() };
-    let mut m5 = s5.clone();
-    assert!(m5.change(&withheld).is_err(), "declaring a column withheld while its cells still hold figures is refused");
+    let mut m5 = widget_core::model::Valid::new(s5.clone()).unwrap();
+    assert!(m5.apply(&withheld).is_err(), "declaring a column withheld while its cells still hold figures is refused");
     assert!(matches!(m5.refusal(&withheld), Some(Invalid::Undeclared { .. })));
     let mut blank = s5;
     if let Store::Keyed(t) = &mut blank.rows {
         t.set(0, 2, TableCell::Blank);
     }
-    assert!(TableModel::from_bytes(&blank.to_bytes()).is_err(), "decode refuses a blank reading in a numeric column");
+    assert!(widget_core::model::Valid::<TableModel>::read(&blank.to_bytes()).is_err(), "decode refuses a blank reading in a numeric column");
 }
 
 #[test]
@@ -1356,8 +1385,9 @@ fn totals_take_no_part_in_a_tree() {
     let mut info = m.rows.info(row).clone();
     info.total = true;
     let to_total = rows_delta(StoreDelta::Keyed(widget_core::model::TableDelta { cells: vec![(RowKey::from("arm"), 0, TableCell::Info(Box::new(info)))], ..Default::default() }));
-    let mut c = m.clone();
-    assert!(c.change(&to_total).is_err(), "turning an open parent into a total is refused");
+    let mut c = widget_core::model::Valid::new(m.clone()).unwrap();
+    assert!(c.apply(&to_total).is_err(), "turning an open parent into a total is refused");
+    assert_eq!(*c, m, "and changes nothing");
     assert_eq!(m.refusal(&to_total), Some(Invalid::TotalInTree(RowKey::from("arm"))));
 }
 
@@ -2060,6 +2090,7 @@ proptest! {
     #[test]
     fn kept_rows_and_groups_draw_the_same_table_as_a_full_rebuild(spec in arb_kspec(), changes in arb_ksteps(), with_next in any::<bool>(), w in 280.0f32..900.0, h in 120.0f32..640.0, seed in any::<u64>()) {
         let kit = Kit::new();
+        let refused = refused::refused();
         let view = |l: &TableLayout| laid_out(l);
         let check = widget_core::testing::KeptKit::<TableFamily> {
             cx: kit.cx(),
@@ -2069,7 +2100,7 @@ proptest! {
             layout: &view,
             targets: &|_| Vec::new(),
             acted: &|a: &TableState, b: &TableState| (a.sort != b.sort || a.open != b.open).then(|| format!("sort {:?} became {:?}, or a row opened or closed", a.sort, b.sort)),
-            refused: &[],
+            refused: &refused,
             seed,
         };
         let mut track_b = spec.track_b;
@@ -2295,10 +2326,13 @@ fn keyboard_focus_is_revealed_pages_within_its_pane_and_marks_every_line() {
     for c in &cols {
         r = r.value(*c, known(1));
     }
+    let model = t.build().unwrap();
+    let content: f32 = (1..model.columns().len()).map(|c| crate::fit::natural(&model, c, Some(2), &cx)).sum();
     let mut p = table_panel();
-    p.resize((400.0, 300.0));
-    p.set_model(t.build().unwrap(), None);
+    p.resize((f32::midpoint(content, 0.0), 300.0));
+    p.set_model(model, None);
     p.rebuild(&cx, Fades::NONE);
+    assert!(p.layout().unwrap().max_scroll_x > 0.0, "the case needs columns wider than the pane");
     press(&mut p, &cx, Nav::Down, 1);
     press(&mut p, &cx, Nav::Right, 13);
     let l = p.layout().unwrap();
@@ -2375,8 +2409,12 @@ fn a_frozen_prefix_stays_in_its_own_pane_and_leaves_a_scrolling_region() {
         }
     }
     let m = t.build().unwrap().into_model();
-    let d = draw(&kit, &m, None, &TableState::default(), body(400.0, 300.0));
+    let cx = kit.cx();
+    let long = crate::fit::natural(&m, 1, Some(2), &cx);
+    let pane = long - cx.styles.table.slim_width;
+    let d = draw(&kit, &m, None, &TableState::default(), body(pane + pane + cx.styles.table.pane_gutter, 300.0));
     let l = &d.layout;
+    assert!(long > l.panes[0].width, "the case needs a frozen prefix wider than its pane: {long} in {}", l.panes[0].width);
     assert!(l.fit.pinned_w < l.panes[0].width, "a scrolling region is left: {} of {}", l.fit.pinned_w, l.panes[0].width);
     let a2 = l.placed(&RowKey::from("a2")).unwrap();
     let at = Point::new(l.panes[1].x + 4.0, l.rows_top + a2.top + f32::midpoint(a2.height, 0.0));
@@ -2401,7 +2439,7 @@ fn dates_and_day_ends_are_judged_within_the_pane() {
 }
 
 #[test]
-fn a_strong_figure_and_a_tooltip_lines_emphasis_are_kept() {
+fn presentation_a_strong_figure_is_drawn_as_a_totals_is_and_a_tooltip_line_keeps_its_emphasis() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
@@ -2415,6 +2453,7 @@ fn a_strong_figure_and_a_tooltip_lines_emphasis_are_kept() {
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     let drawn = |k: &str| marks_of(d.layout.placed(&RowKey::from(k)).unwrap(), s.index()).into_iter().cloned().collect::<Vec<_>>();
+    assert_ne!(drawn("plain"), drawn("total"), "this presentation case needs a total drawn unlike a plain figure");
     assert_eq!(drawn("strong"), drawn("total"), "a strong figure is drawn as a total's is");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("strong"))).unwrap();
     let side = tip.rows.iter().find(|r| r.label == "Side").unwrap();

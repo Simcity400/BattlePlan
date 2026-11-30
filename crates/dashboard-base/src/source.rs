@@ -12,7 +12,7 @@ use std::{
 
 use content_reader_layers::content::diagnostics::{self, Diagnostics};
 use content_reader_layers::{ResolveOptions, content::ResolvedContent};
-use replay::campaign::Replay;
+use replay::campaign::{Replay, timelines::Choices};
 
 use crate::{
     ReplayMetadata,
@@ -133,7 +133,18 @@ fn recorded(replay: &Arc<Replay>) -> Recorded {
 impl Source {
     pub fn open(key: SourceKey, path: PathBuf, cancelled: &AtomicBool) -> io::Result<Self> {
         metadata::check_cancel(cancelled)?;
-        let replay = Arc::new(Replay::open_timelines(&path).map_err(refuse_older)?);
+        let replay = Replay::open_timelines(&path);
+        Self::opened(key, path, replay, cancelled)
+    }
+
+    pub fn open_choosing(key: SourceKey, path: PathBuf, choices: &Choices, cancelled: &AtomicBool) -> io::Result<Self> {
+        metadata::check_cancel(cancelled)?;
+        let replay = Replay::open_timelines_choosing(&path, choices);
+        Self::opened(key, path, replay, cancelled)
+    }
+
+    fn opened(key: SourceKey, path: PathBuf, replay: io::Result<Replay>, cancelled: &AtomicBool) -> io::Result<Self> {
+        let replay = Arc::new(replay.map_err(refuse_older)?);
         metadata::check_cancel(cancelled)?;
         let (facts, tables) = recorded(&replay);
         engine_executable::executable_tables::scope(tables, || {
