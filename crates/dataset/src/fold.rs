@@ -151,6 +151,18 @@ impl<'a> In<'a> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn visit(rows: usize) {
+    #[cfg(test)]
+    VISITS.with(|visits| visits.set(visits.get() + rows as u64));
+    #[cfg(not(test))]
+    let _ = rows;
+}
+
 const UNKNOWN: u32 = u32::MAX;
 const NONE: u32 = u32::MAX;
 const UNKNOWN_REASONS: [&str; 3] = ["Countries was not complete at these hours", "CountryLinks was not complete at these hours", "Countries and CountryLinks were not complete at these hours"];
