@@ -11,7 +11,7 @@ use crate::out::Out;
 use crate::tooltip::Tooltip;
 
 pub trait Family {
-    type Model;
+    type Model: crate::model::Model;
     type State: Clone + Default + PartialEq + Debug;
     type Layout;
     type Target: Clone + Eq + Hash + Debug;
@@ -49,10 +49,7 @@ pub trait Family {
         state.clone()
     }
 
-    fn drawn(model: &Self::Model, layout: &Self::Layout) -> Vec<crate::fact::Drawn> {
-        let _ = (model, layout);
-        Vec::new()
-    }
+    fn drawn(model: &Self::Model, layout: &Self::Layout) -> Vec<crate::fact::Drawn>;
 
     fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target) -> Option<Tooltip>;
 }

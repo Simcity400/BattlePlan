@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use widget_core::model::Valid;
 use scene_marks::{ArtId, Fades, Patch, Point, Rect, RampId, Scene};
 use scene_render::{BackdropSpec, GlassTier, Layer, Placement};
 use scene_style::{FamilyStyles, Mode, RampKind, Scale, Theme, Tokens};
@@ -80,7 +81,7 @@ fn who(e: usize) -> Who {
     Who::named(NAMES[e], Paint::Series((e % 20) as u8)).art(Art::new(format!("flag:{e}"), TAGS[e]))
 }
 
-pub fn model(kind: Kind, hour: i32) -> Option<BarsModel> {
+pub fn model(kind: Kind, hour: i32) -> Option<Valid<BarsModel>> {
     let model = match kind {
         Kind::Race | Kind::Waiting | Kind::Gap => {
             let mut b = BarsBuilder::race(hour, "Divisions", Format::Integer);

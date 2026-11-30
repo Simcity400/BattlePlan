@@ -2,7 +2,10 @@ use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene, Stamp};
 
 use crate::body::{Body, Subject};
 use crate::ctx::Ctx;
+use std::collections::VecDeque;
+
 use crate::family::{Button, Family, Input, Intent, Mods, Nav, Previous};
+use crate::model::Valid;
 use crate::frame::{self, FrameContent, FrameControl, FrameLayout};
 use crate::out::{Out, Picture, Target};
 use crate::pose::{Clock, Pose};
@@ -19,7 +22,7 @@ struct Laid<F: Family> {
     layout: F::Layout,
     state: F::State,
     body: Rect,
-    inputs: Option<(F::Model, Option<F::Model>)>,
+    inputs: Option<(Valid<F::Model>, Option<Valid<F::Model>>)>,
 }
 
 #[derive(PartialEq)]
@@ -35,8 +38,8 @@ pub struct Panel<F: Family> {
     body: Body,
     subject: Subject,
     size: (f32, f32),
-    model: Option<F::Model>,
-    next: Option<F::Model>,
+    model: Option<Valid<F::Model>>,
+    next: Option<Valid<F::Model>>,
     state: F::State,
     scene: Scene,
     pose: Pose,
@@ -46,7 +49,7 @@ pub struct Panel<F: Family> {
     frame_stamp: Stamp,
     frame_layout: Option<FrameLayout>,
     laid: Option<Laid<F>>,
-    retired: Option<F::Model>,
+    retired: VecDeque<Valid<F::Model>>,
     hover: Option<FrameControl>,
     pressed: Option<Target<F::Target>>,
     dirty: bool,
@@ -70,14 +73,14 @@ impl<F: Family> Panel<F> {
             frame_stamp: Stamp::fresh(),
             frame_layout: None,
             laid: None,
-            retired: None,
+            retired: VecDeque::new(),
             hover: None,
             pressed: None,
             dirty: true,
         }
     }
 
-    pub fn set_model(&mut self, model: F::Model, next: Option<F::Model>) -> Option<F::Model> {
+    pub fn set_model(&mut self, model: Valid<F::Model>, next: Option<Valid<F::Model>>) -> Option<Valid<F::Model>> {
         let old = self.model.replace(model);
         let old_next = std::mem::replace(&mut self.next, next);
         self.dirty = true;
@@ -90,9 +93,9 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    fn retire(&mut self, inputs: Option<(F::Model, Option<F::Model>)>) {
+    fn retire(&mut self, inputs: Option<(Valid<F::Model>, Option<Valid<F::Model>>)>) {
         if let Some((m, _)) = inputs {
-            self.retired = Some(m);
+            self.retired.push_back(m);
         }
     }
 
@@ -119,7 +122,8 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    pub fn clear_model(&mut self) -> Option<F::Model> {
+    pub fn clear_model(&mut self) -> Option<Valid<F::Model>> {
+        self.pressed = None;
         if self.model.is_none() && self.next.is_none() {
             return None;
         }
@@ -162,7 +166,7 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    pub fn model(&self) -> Option<&F::Model> {
+    pub fn model(&self) -> Option<&Valid<F::Model>> {
         self.model.as_ref()
     }
 
@@ -219,28 +223,29 @@ impl<F: Family> Panel<F> {
         self.out.begin_body(states::opacity(state_body, cx));
         match (&self.model, shows) {
             (Some(model), true) => {
+                let model: &F::Model = model;
                 let layout = match self.laid.take() {
                     Some(Laid { layout, state, body: laid_body, inputs }) => {
                         let (m, n) = match &inputs {
-                            Some((m, n)) => (m, n.as_ref()),
-                            None => (model, self.next.as_ref()),
+                            Some((m, n)) => (&**m, n.as_deref()),
+                            None => (model, self.next.as_deref()),
                         };
                         let previous = Previous { model: m, next: n, state: &state, body: laid_body, layout };
-                        let layout = F::relayout(model, self.next.as_ref(), &self.state, body, cx, previous);
+                        let layout = F::relayout(model, self.next.as_deref(), &self.state, body, cx, previous);
                         if let Some((m, _)) = inputs {
-                            self.retired = Some(m);
+                            self.retired.push_back(m);
                         }
                         layout
                     }
-                    None => F::layout(model, self.next.as_ref(), &self.state, body, cx),
+                    None => F::layout(model, self.next.as_deref(), &self.state, body, cx),
                 };
                 let settled = F::settle(model, &layout, &self.state);
                 let layout = if settled == self.state {
                     layout
                 } else {
                     let before = std::mem::replace(&mut self.state, settled);
-                    let previous = Previous { model, next: self.next.as_ref(), state: &before, body, layout };
-                    F::relayout(model, self.next.as_ref(), &self.state, body, cx, previous)
+                    let previous = Previous { model, next: self.next.as_deref(), state: &before, body, layout };
+                    F::relayout(model, self.next.as_deref(), &self.state, body, cx, previous)
                 };
                 F::marks(model, &layout, &self.state, cx, &mut self.out);
                 self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });
@@ -275,8 +280,8 @@ impl<F: Family> Panel<F> {
         self.scene.patch_into(patch);
     }
 
-    pub fn recycle(&mut self) -> Option<F::Model> {
-        self.retired.take()
+    pub fn recycle(&mut self) -> Option<Valid<F::Model>> {
+        self.retired.pop_front()
     }
 
     pub fn semantics(&self) -> Vec<Node> {
@@ -293,7 +298,7 @@ impl<F: Family> Panel<F> {
             Some((m, _)) => m,
             None => self.model.as_ref()?,
         };
-        Some((model, &laid.layout))
+        Some((&**model, &laid.layout))
     }
 
     pub fn drawn(&self) -> Vec<crate::fact::Drawn> {

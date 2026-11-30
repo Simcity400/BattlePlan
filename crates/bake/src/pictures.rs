@@ -14,8 +14,8 @@ use widget_core::testing::MonoMeasure;
 use widget_core::body::{Choice, Subject};
 use widget_core::{Body, Ctx, FrameContent, Panel, TimeChip};
 
-use crate::verify::sample_hours;
-use crate::{Opened, evaluator};
+use crate::Opened;
+use crate::verify::{fresh, sample_hours};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pictures {
@@ -78,7 +78,7 @@ pub(crate) fn difference(shown: &Panel<Bars>, direct: &Panel<Bars>) -> Option<St
 }
 
 pub fn verify_pictures(opened: &Opened, cache: &Cache, samples: u32, seed: u64, stop: &AtomicBool) -> io::Result<Pictures> {
-    opened.source.in_scope(|| pictures_in(opened, cache, samples, seed, stop))
+    pictures_in(opened, cache, samples, seed, stop)
 }
 
 fn pictures_in(opened: &Opened, cache: &Cache, samples: u32, seed: u64, stop: &AtomicBool) -> io::Result<Pictures> {
@@ -95,16 +95,17 @@ fn pictures_in(opened: &Opened, cache: &Cache, samples: u32, seed: u64, stop: &A
             }
         }
     }
-    let evaluators: Vec<_> = instances.iter().map(|i| evaluator(opened, i).map(|e| (i.clone(), e))).collect::<io::Result<_>>()?;
+    let hours = sample_hours(opened.span.first(), opened.span.last(), samples, seed);
+    let baked: Vec<(Instance, std::collections::BTreeMap<i32, Arc<State>>)> = instances.iter().map(|i| fresh(opened, i, &hours).map(|states| (i.clone(), states))).collect::<io::Result<_>>()?;
     let mut store = Store::new(cache.clone(), opened.recording.clone(), opened.span);
     let rect = Rect::new(0.0, 0.0, 520.0, 340.0);
     let mut out = Pictures::default();
-    for (i, hour) in sample_hours(opened.span.first(), opened.span.last(), samples, seed).into_iter().enumerate() {
+    for (i, hour) in hours.into_iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
             out.stopped = true;
             break;
         }
-        let fresh: HashMap<Instance, Arc<State>> = evaluators.iter().map(|(instance, e)| (instance.clone(), e.cold(hour))).collect();
+        let fresh: HashMap<Instance, Arc<State>> = baked.iter().filter_map(|(instance, states)| Some((instance.clone(), Arc::clone(states.get(&hour)?)))).collect();
         let factories = fresh.iter().find(|(k, _)| k.name() == "world.factories").map(|(_, s)| Arc::clone(s));
         let country = factories.as_deref().and_then(leader);
         let placements = all.iter().map(|view| Ok(Placement { view, options: options(view, country.clone())?, rect })).collect::<io::Result<Vec<_>>>()?;
