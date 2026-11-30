@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
@@ -126,7 +126,7 @@ pub struct Memo {
     ties: Option<Arc<[u32]>>,
     ordered: Option<Arc<Ordered>>,
     touched: Vec<(u32, u16)>,
-    maxima: HashMap<u16, f64>,
+    maxima: HashMap<u16, Scale>,
     pub(crate) builds: u32,
     pub(crate) replaced: u32,
 }
@@ -152,16 +152,17 @@ impl Memo {
         }
     }
 
-    pub fn touch_max(&mut self, column: usize, old: Option<f64>, new: Option<f64>) {
-        let Ok(c) = u16::try_from(column) else { return };
-        let Some(m) = self.maxima.get_mut(&c) else { return };
-        let new = new.unwrap_or(0.0);
-        if new >= *m {
-            *m = new;
-        } else if old.is_some_and(|o| o >= *m) {
+    pub fn touch_max(&mut self, column: usize) {
+        if let Ok(c) = u16::try_from(column) {
             self.maxima.remove(&c);
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scale {
+    pub max: Option<f64>,
+    pub complete: bool,
 }
 
 pub fn magnitude(kind: Kind, cell: &TableCell) -> Option<f64> {
@@ -174,15 +175,56 @@ pub fn magnitude(kind: Kind, cell: &TableCell) -> Option<f64> {
 }
 
 pub fn maximum(model: &TableModel, column: usize) -> Option<f64> {
-    let Ok(c) = u16::try_from(column) else { return None };
-    let mut memo = model.memo();
-    if let Some(m) = memo.maxima.get(&c) {
-        return (*m > 0.0).then_some(*m);
+    scale(model, column).max
+}
+
+pub fn scale(model: &TableModel, column: usize) -> Scale {
+    let Ok(c) = u16::try_from(column) else { return Scale { max: None, complete: false } };
+    if let Some(s) = model.memo().maxima.get(&c) {
+        return *s;
     }
     let kind = model.look(column).kind;
-    let m = (0..model.rows.len()).filter(|&i| !model.rows.info(i).total).filter_map(|i| magnitude(kind, model.rows.cell(i, column))).fold(0.0, f64::max);
-    memo.maxima.insert(c, m);
-    (m > 0.0).then_some(m)
+    let shown = revealed(&model.rows, model.hour);
+    let (mut m, mut complete) = (0.0, true);
+    for i in (0..model.rows.len()).filter(|&i| shown[i] && !model.rows.info(i).total) {
+        let cell = model.rows.cell(i, column);
+        if cell.figure().is_some_and(|f| f.bar.is_none() && f.value.exact().is_none()) {
+            complete = false;
+        }
+        if let Some(v) = magnitude(kind, cell) {
+            m = f64::max(m, v);
+        }
+    }
+    let s = Scale { max: (m > 0.0).then_some(m), complete };
+    model.memo().maxima.insert(c, s);
+    s
+}
+
+pub fn revealed(store: &Store, hour: i32) -> Vec<bool> {
+    let n = store.len();
+    let mut out: Vec<Option<bool>> = vec![None; n];
+    let mut chain = Vec::new();
+    for start in 0..n {
+        chain.clear();
+        let mut at = start;
+        let shown = loop {
+            if let Some(v) = out[at] {
+                break v;
+            }
+            chain.push(at);
+            if store.info(at).reveal.is_some_and(|h| h > hour) {
+                break false;
+            }
+            match store.info(at).parent.as_ref().and_then(|p| store.position(p)) {
+                Some(p) if chain.len() <= n => at = p,
+                _ => break true,
+            }
+        };
+        for &c in &chain {
+            out[c] = Some(shown);
+        }
+    }
+    out.into_iter().map(|v| v.unwrap_or(true)).collect()
 }
 
 fn exact(a: widget_core::Fixed, b: widget_core::Fixed) -> Ordering {
@@ -204,12 +246,14 @@ fn value_cmp(x: &widget_core::Value, y: &widget_core::Value, direction: Directio
 fn sort_cmp(a: SortKey<'_>, b: SortKey<'_>, direction: Direction) -> Ordering {
     match (a, b) {
         (SortKey::Value(x), SortKey::Value(y)) => value_cmp(x, y, direction),
+        (SortKey::Rate(x), SortKey::Rate(y)) => x.compare(y, direction),
         (SortKey::Text(x), SortKey::Text(y)) => x.compare(y, direction),
         (SortKey::None, SortKey::None) => Ordering::Equal,
         (SortKey::None, _) => Ordering::Greater,
         (_, SortKey::None) => Ordering::Less,
-        (SortKey::Value(_), SortKey::Text(_)) => Ordering::Less,
-        (SortKey::Text(_), SortKey::Value(_)) => Ordering::Greater,
+        (SortKey::Text(_), _) => Ordering::Greater,
+        (_, SortKey::Text(_)) => Ordering::Less,
+        _ => Ordering::Equal,
     }
 }
 
@@ -219,6 +263,7 @@ pub fn same_sort(a: SortKey<'_>, b: SortKey<'_>) -> bool {
             (Some(p), Some(q)) => exact(p, q) == Ordering::Equal,
             _ => false,
         },
+        (SortKey::Rate(x), SortKey::Rate(y)) => x.measured().is_some() && x.measured() == y.measured(),
         (SortKey::Text(x), SortKey::Text(y)) => x.text().is_some() && x.text() == y.text(),
         _ => false,
     }
@@ -240,6 +285,7 @@ impl Compact {
         match key {
             SortKey::Value(v) => v.measured().map_or(Compact::Missing, |f| Compact::Num(f.scale(), f.units())),
             SortKey::Text(t) if t.text().is_some() => Compact::Slow,
+            SortKey::Rate(r) if r.measured().is_some() => Compact::Slow,
             _ => Compact::Missing,
         }
     }
@@ -333,18 +379,18 @@ pub fn effective_sort(spec: &TableSpec, state: Option<(u16, Direction)>) -> Opti
     state.or(spec.sort).filter(|(c, _)| spec.looks.get(usize::from(*c)).is_some_and(|l| l.sortable))
 }
 
-fn hash_open(open: &BTreeSet<RowKey>) -> u64 {
+fn hash_open(open: &BTreeMap<RowKey, bool>) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     open.hash(&mut h);
     h.finish()
 }
 
-pub fn is_open(store: &Store, row: usize, toggled: &BTreeSet<RowKey>) -> bool {
+pub fn is_open(store: &Store, row: usize, choices: &BTreeMap<RowKey, bool>) -> bool {
     let info = store.info(row);
-    info.branch && (info.open != toggled.contains(store.key(row)))
+    info.branch && choices.get(store.key(row)).copied().unwrap_or(info.open)
 }
 
-pub fn ordered(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeSet<RowKey>) -> Arc<Ordered> {
+pub fn ordered(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<RowKey, bool>) -> Arc<Ordered> {
     let spec = model.spec();
     let mut memo = model.memo();
     let has_reveal = *memo.reveals.get_or_insert_with(|| (0..model.rows.len()).any(|i| model.rows.info(i).reveal.is_some()));
@@ -384,12 +430,13 @@ fn line_for(store: &Store, row: usize, level: u8, pane: u16) -> Line {
     Line { kind: LineKind::Row, row: row as u32, level, rank: 0, pane, key: store.key(row).clone(), name: info.name.text().cloned() }
 }
 
-fn build(model: &TableModel, key: OrderKey, toggled: &BTreeSet<RowKey>, ties: Arc<[u32]>) -> Ordered {
+fn build(model: &TableModel, key: OrderKey, toggled: &BTreeMap<RowKey, bool>, ties: Arc<[u32]>) -> Ordered {
     let spec = model.spec();
     let store = &model.rows;
     let n = store.len();
     let sorter = Sorter::new(store, key.sort.map(|(c, d)| (usize::from(c), d)), spec.order, ties);
-    let shown = |i: usize| store.info(i).reveal.is_none_or(|h| h <= model.hour);
+    let visible = revealed(store, model.hour);
+    let shown = |i: usize| visible[i];
 
     let mut roots: Vec<usize> = Vec::with_capacity(n);
     let mut totals: Vec<usize> = Vec::new();
@@ -403,7 +450,7 @@ fn build(model: &TableModel, key: OrderKey, toggled: &BTreeSet<RowKey>, ties: Ar
             totals.push(i);
             continue;
         }
-        match info.parent.as_ref().and_then(|p| store.position(p)).filter(|&p| p != i && shown(p)) {
+        match info.parent.as_ref().and_then(|p| store.position(p)).filter(|&p| p != i) {
             Some(p) => children.entry(p).or_default().push(i),
             None => roots.push(i),
         }
@@ -480,7 +527,7 @@ fn build(model: &TableModel, key: OrderKey, toggled: &BTreeSet<RowKey>, ties: Ar
 }
 
 #[expect(clippy::too_many_arguments, reason = "a recursive emit carries the shared accumulators")]
-fn emit(store: &Store, row: usize, level: u8, pane: u16, children: &HashMap<usize, Vec<usize>>, toggled: &BTreeSet<RowKey>, lines: &mut Vec<Line>, seen: &mut HashSet<usize>) {
+fn emit(store: &Store, row: usize, level: u8, pane: u16, children: &HashMap<usize, Vec<usize>>, toggled: &BTreeMap<RowKey, bool>, lines: &mut Vec<Line>, seen: &mut HashSet<usize>) {
     if !seen.insert(row) {
         return;
     }
@@ -498,20 +545,21 @@ fn interleave_gaps(model: &TableModel, rows: Vec<Line>) -> Vec<Line> {
     let spec = model.spec();
     let mut gaps: Vec<(usize, i32, i32)> = spec.gaps.iter().enumerate().filter(|(_, g)| g.first <= model.hour).map(|(i, g)| (i, g.first, g.last.min(model.hour))).collect();
     gaps.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
-    let gap_line = |(i, first, last): (usize, i32, i32)| Line {
+    let gap_line = |(i, _, _): (usize, i32, i32)| Line {
         kind: LineKind::Gap(u16::try_from(i).unwrap_or(u16::MAX)),
         row: HIDDEN,
         level: 0,
         rank: 0,
         pane: 0,
-        key: RowKey::new(format!("gap:{first}:{last}")),
+        key: RowKey::new(format!("gap:{i}")),
         name: None,
     };
     let mut out = Vec::with_capacity(rows.len() + gaps.len());
     let mut g = gaps.into_iter().peekable();
     for line in rows {
-        let info = model.rows.info(line.row as usize);
-        if line.level == 1
+        if line.is_row()
+            && line.level == 1
+            && let info = model.rows.info(line.row as usize)
             && !info.live
             && let Some(h) = info.hour
         {
@@ -543,6 +591,7 @@ fn measured_row(sorter: &Sorter<'_>, row: usize) -> bool {
         Some((c, _)) => match sorter.store.cell(row, c).sort_key() {
             SortKey::Value(v) => v.measured().is_some(),
             SortKey::Text(t) => t.text().is_some(),
+            SortKey::Rate(r) => r.measured().is_some(),
             SortKey::None => false,
         },
         None => true,

@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use scene_style::Density;
 use widget_core::model::{Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Paint, Reader, RowKey, Spec, Table, TableDelta, Writer};
-use widget_core::value::{Direction, Reason};
-use widget_core::{Art, Fixed, Format, Text, TextValue, Value};
+use widget_core::value::{Bound, Direction, Reason};
+use widget_core::{Art, Fixed, Format, Ratio, Text, TextValue, Value};
 
 use crate::codec::*;
 use crate::order::Memo;
@@ -521,6 +521,58 @@ impl Figure {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FlagList {
+    Listed(Arc<[Who]>),
+    Absent(Value),
+}
+
+pub const NO_DECIDED: &str = "No battles with known results.";
+pub const RATE_TOO_LARGE: &str = "The battle counts are too large to give a rate.";
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct WinRate {
+    pub won: Value,
+    pub lost: Value,
+    pub rate: Value<Ratio>,
+}
+
+impl WinRate {
+    pub fn new(won: Value, lost: Value) -> Self {
+        let rate = rate_of(&won, &lost);
+        Self { won, lost, rate }
+    }
+}
+
+fn fixed_reason(text: &str) -> Reason {
+    Reason::new(text).expect("fixed reason")
+}
+
+fn rate_of(won: &Value, lost: &Value) -> Value<Ratio> {
+    match (won.reading(), lost.reading()) {
+        (Err(a), Err(b)) => return a.worse(b).into(),
+        (Err(a), _) | (_, Err(a)) => return a.into(),
+        _ => {}
+    }
+    for v in [won, lost] {
+        if let Value::Partial { reason, .. } = v {
+            return Value::NotRecorded(reason.clone());
+        }
+    }
+    let Ok(decided) = Value::sum([won, lost]) else { return Value::NotApplicable(fixed_reason(RATE_TOO_LARGE)) };
+    if decided.exact().is_some_and(Fixed::is_zero) {
+        return Value::NotApplicable(fixed_reason(NO_DECIDED));
+    }
+    won.share(&decided).unwrap_or_else(|_| Value::NotApplicable(fixed_reason(RATE_TOO_LARGE)))
+}
+
+pub fn qualified(value: Value, reason: &Reason) -> Value {
+    match value.exact() {
+        Some(v) => Value::partial(v, reason.clone(), Bound::Partial),
+        None => value,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Icon {
     pub art: Art,
     pub name: Text,
@@ -590,10 +642,10 @@ pub enum TableCell {
     Figure(Box<Figure>),
     Text(TextValue, Option<Text>),
     Who(Box<Who>),
-    Flags(Arc<[Who]>),
+    Flags(FlagList),
     Icons(Icons),
     Hour(Value),
-    WinRate(Value, Value),
+    WinRate(Box<WinRate>),
     Stock(Box<Stock>),
     Status(Box<Status>),
     Action(Text),
@@ -604,6 +656,7 @@ pub enum TableCell {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SortKey<'a> {
     Value(&'a Value),
+    Rate(&'a Value<Ratio>),
     Text(&'a TextValue),
     None,
 }
@@ -614,7 +667,8 @@ impl TableCell {
             TableCell::Figure(f) => SortKey::Value(f.sort.as_ref().unwrap_or(&f.value)),
             TableCell::Text(t, _) => SortKey::Text(t),
             TableCell::Who(w) => SortKey::Text(&w.name),
-            TableCell::Hour(v) | TableCell::WinRate(v, _) => SortKey::Value(v),
+            TableCell::Hour(v) => SortKey::Value(v),
+            TableCell::WinRate(w) => SortKey::Rate(&w.rate),
             TableCell::Stock(s) => SortKey::Value(&s.balance),
             TableCell::Status(s) => SortKey::Text(&s.word),
             TableCell::Pair(p) => SortKey::Value(&p.a),
@@ -639,7 +693,7 @@ impl TableCell {
     pub fn value(&self) -> Option<&Value> {
         match self {
             TableCell::Figure(f) => Some(&f.value),
-            TableCell::Hour(v) | TableCell::WinRate(v, _) => Some(v),
+            TableCell::Hour(v) => Some(v),
             TableCell::Stock(s) => Some(&s.balance),
             TableCell::Pair(p) => Some(&p.a),
             _ => None,
@@ -656,7 +710,7 @@ impl TableCell {
                 | (TableCell::Flags(_), Kind::Flags)
                 | (TableCell::Icons(_), Kind::Icons)
                 | (TableCell::Hour(_), Kind::Date)
-                | (TableCell::WinRate(..), Kind::WinRate)
+                | (TableCell::WinRate(_), Kind::WinRate)
                 | (TableCell::Stock(_), Kind::Stock(_))
                 | (TableCell::Status(_), Kind::Status)
                 | (TableCell::Action(_), Kind::Action)
@@ -747,7 +801,7 @@ impl Model for Store {
                 *me = s.clone();
                 Ok(())
             }
-            _ => Ok(()),
+            _ => Err(DeltaError::Kind),
         }
     }
 }
@@ -890,21 +944,11 @@ impl Model for TableModel {
             return self.commit(d);
         }
         let looks = &self.spec.0.looks;
-        let touched: Vec<(usize, usize, Option<f64>)> = rows
-            .changed()
-            .into_iter()
-            .filter_map(|(key, column)| {
-                let (i, c) = (self.rows.position(key)?, column as usize);
-                let kind = looks.get(c)?.kind;
-                let total = self.rows.info(i).total;
-                Some((i, c, if total { None } else { crate::order::magnitude(kind, self.rows.cell(i, c)) }))
-            })
-            .collect();
+        let touched: Vec<(usize, usize)> = rows.changed().into_iter().filter_map(|(key, column)| Some((self.rows.position(key)?, column as usize))).collect();
         self.rows.apply(rows)?;
-        for (i, c, old) in touched {
+        for (i, c) in touched {
             memo.touch(i, c, looks.get(c).is_some_and(|l| l.kind == Kind::Who));
-            let new = looks.get(c).filter(|_| !self.rows.info(i).total).and_then(|l| crate::order::magnitude(l.kind, self.rows.cell(i, c)));
-            memo.touch_max(c, old, new);
+            memo.touch_max(c);
         }
         self.commit(d)
     }
@@ -1304,6 +1348,7 @@ enum CellTag {
     MarkArt,
     MarkTile,
     MarkGlyph,
+    FlagsAbsent,
 }
 
 const CELL_TAGS: &[CellTag] = &[
@@ -1324,6 +1369,7 @@ const CELL_TAGS: &[CellTag] = &[
     CellTag::MarkArt,
     CellTag::MarkTile,
     CellTag::MarkGlyph,
+    CellTag::FlagsAbsent,
 ];
 
 impl Codec for TableCell {
@@ -1334,11 +1380,12 @@ impl Codec for TableCell {
             TableCell::Figure(_) => CellTag::Figure,
             TableCell::Text(..) => CellTag::Text,
             TableCell::Who(_) => CellTag::Who,
-            TableCell::Flags(_) => CellTag::Flags,
+            TableCell::Flags(FlagList::Listed(_)) => CellTag::Flags,
+            TableCell::Flags(FlagList::Absent(_)) => CellTag::FlagsAbsent,
             TableCell::Icons(Icons::Listed(_)) => CellTag::Icons,
             TableCell::Icons(Icons::Missing(_)) => CellTag::IconsMissing,
             TableCell::Hour(_) => CellTag::Hour,
-            TableCell::WinRate(..) => CellTag::WinRate,
+            TableCell::WinRate(_) => CellTag::WinRate,
             TableCell::Stock(_) => CellTag::Stock,
             TableCell::Status(_) => CellTag::Status,
             TableCell::Action(_) => CellTag::Action,
@@ -1357,13 +1404,14 @@ impl Codec for TableCell {
                 opt_text(w, n);
             }
             TableCell::Who(who) => who.encode(w),
-            TableCell::Flags(f) => list(w, f),
+            TableCell::Flags(FlagList::Listed(f)) => list(w, f),
+            TableCell::Flags(FlagList::Absent(v)) => v.encode(w),
             TableCell::Icons(Icons::Listed(i)) => list(w, i),
             TableCell::Icons(Icons::Missing(r)) => r.encode(w),
             TableCell::Hour(v) => v.encode(w),
-            TableCell::WinRate(a, b) => {
-                a.encode(w);
-                b.encode(w);
+            TableCell::WinRate(r) => {
+                r.won.encode(w);
+                r.lost.encode(w);
             }
             TableCell::Stock(s) => s.encode(w),
             TableCell::Status(s) => {
@@ -1389,11 +1437,12 @@ impl Codec for TableCell {
             CellTag::Figure => TableCell::Figure(Box::new(Figure::decode(r)?)),
             CellTag::Text => TableCell::Text(TextValue::decode(r)?, read_opt_text(r)?),
             CellTag::Who => TableCell::Who(Box::new(Who::decode(r)?)),
-            CellTag::Flags => TableCell::Flags(arc_list(r)?),
+            CellTag::Flags => TableCell::Flags(FlagList::Listed(arc_list(r)?)),
+            CellTag::FlagsAbsent => TableCell::Flags(FlagList::Absent(Value::decode(r)?)),
             CellTag::Icons => TableCell::Icons(Icons::Listed(arc_list(r)?)),
             CellTag::IconsMissing => TableCell::Icons(Icons::Missing(Reason::decode(r)?)),
             CellTag::Hour => TableCell::Hour(Value::decode(r)?),
-            CellTag::WinRate => TableCell::WinRate(Value::decode(r)?, Value::decode(r)?),
+            CellTag::WinRate => TableCell::WinRate(Box::new(WinRate::new(Value::decode(r)?, Value::decode(r)?))),
             CellTag::Stock => TableCell::Stock(Box::new(Stock::decode(r)?)),
             CellTag::Status => TableCell::Status(Box::new(Status { word: TextValue::decode(r)?, mark: read_tag(r, STATUS_MARKS)?, tone: read_tag(r, TONES)? })),
             CellTag::Action => TableCell::Action(read_text(r)?),
@@ -1471,6 +1520,11 @@ impl Codec for TableModel {
         let rows = Store::decode(r)?;
         if spec.looks.len() != rows.columns().len() {
             return Err(CodecError::BadNumber);
+        }
+        for (c, look) in spec.looks.iter().enumerate().filter(|(_, l)| l.missing.is_some() || l.partial.is_some()) {
+            if (0..rows.len()).any(|i| crate::build::declared(look, rows.cell(i, c).clone()) != *rows.cell(i, c)) {
+                return Err(CodecError::BadNumber);
+            }
         }
         Ok(TableModel::new(hour, spec, rows))
     }
