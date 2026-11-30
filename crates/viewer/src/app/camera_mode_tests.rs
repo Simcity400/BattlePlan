@@ -19,7 +19,6 @@ fn viewer() -> Viewer {
         None,
         Arc::new(Mutex::new(None)),
         None,
-        None,
     )
 }
 

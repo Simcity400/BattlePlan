@@ -3,70 +3,22 @@ use super::{
     Lost,
     window::{Input, Inputs, Window},
 };
-use crate::{app, render, renderer_host};
+use crate::{app, embed, renderer_host};
 use eframe::{App as _, egui, egui_wgpu, wgpu};
 use std::{
-    sync::{Arc, mpsc::RecvTimeoutError},
+    sync::{Arc, Mutex, mpsc::RecvTimeoutError},
     time::{Duration, Instant},
 };
 
 pub(crate) fn map_device(window: Option<&Window>) -> Result<(egui_wgpu::RenderState, Option<wgpu::Surface<'static>>), String> {
-    use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
-    let configuration = render::configuration();
-    let surface_config = configuration.surface;
-    let egui_wgpu::WgpuSetup::CreateNew(setup) = configuration.wgpu_setup else {
-        return Err("The map’s device setup isn’t its own".into());
+    let instance = embed::instance();
+    let surface = window.map(Window::take_surface).transpose()?;
+    let gpu = embed::Gpu::new(&instance, surface.as_ref())?;
+    let target_format = match &surface {
+        Some(surface) => gpu.surface_format(surface)?,
+        None => viewer_gpu::gpu_contract::OUTPUT_FORMAT,
     };
-    let lifecycle = shader_pipeline::gpu::device_lifecycle();
-    let instance = shader_pipeline::gpu::instance();
-    let surface = match window {
-        Some(window) => {
-            let handle = std::num::NonZeroIsize::new(window.hwnd() as isize).ok_or("The map’s window has no handle")?;
-            // SAFETY: the window outlives the surface: a close asks the map's thread to stop, and the
-            // window is destroyed only once that thread has dropped the surface (`Window::destroy`).
-            Some(
-                unsafe {
-                    instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                        raw_display_handle: Some(RawDisplayHandle::Windows(WindowsDisplayHandle::new())),
-                        raw_window_handle: RawWindowHandle::Win32(Win32WindowHandle::new(handle)),
-                    })
-                }
-                .map_err(|error| format!("Couldn’t draw in the map’s window: {error}"))?,
-            )
-        }
-        None => None,
-    };
-    pollster::block_on(async {
-        let available_adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
-        let adapter = match &setup.native_adapter_selector {
-            Some(select) => select(&available_adapters, surface.as_ref())?,
-            None => return Err("The map names no adapter choice".to_owned()),
-        };
-        let (device, queue) = adapter
-            .request_device(&(setup.device_descriptor)(&adapter))
-            .await
-            .map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;
-        drop(lifecycle);
-        let target_format = match &surface {
-            Some(surface) => egui_wgpu::preferred_framebuffer_format(&surface.get_capabilities(&adapter).formats)
-                .map_err(|error| format!("Couldn’t draw in the map’s window: {error}"))?,
-            None => viewer_gpu::gpu_contract::OUTPUT_FORMAT,
-        };
-        let renderer = egui_wgpu::Renderer::new(&device, target_format, Default::default());
-        Ok((
-            egui_wgpu::RenderState {
-                instance,
-                adapter,
-                available_adapters,
-                device,
-                queue,
-                target_format,
-                renderer: Arc::new(egui::mutex::RwLock::new(renderer)),
-                surface_config,
-            },
-            surface,
-        ))
-    })
+    Ok((gpu.render_state(target_format), surface))
 }
 
 struct Released<T>(Option<T>);
@@ -91,31 +43,92 @@ impl<T> Drop for Released<T> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Transport {
+    clock: Option<embed::Clock>,
+    hours_per_second: f64,
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Self { clock: None, hours_per_second: 24.0 }
+    }
+}
+
+impl Transport {
+    fn position(clock: &embed::Clock, now: Instant) -> (i32, f64) {
+        let elapsed = if clock.playing { now.saturating_duration_since(clock.at) } else { Duration::ZERO };
+        advanced(clock.hour, clock.fraction, clock.hours_per_second, elapsed)
+    }
+
+    fn anchor(&mut self, head: Option<embed::Head>, playing: bool, now: Instant) {
+        let (branch, hour, fraction, seek) = match &self.clock {
+            Some(clock) => {
+                let (hour, fraction) = Self::position(clock, now);
+                (clock.branch, hour, fraction, clock.seek)
+            }
+            None => match head {
+                Some(head) => (head.branch, head.hour, head.fraction, 0),
+                None => return,
+            },
+        };
+        self.clock = Some(embed::Clock { branch, hour, fraction, at: now, playing, hours_per_second: self.hours_per_second, seek });
+    }
+
+    pub(crate) fn key(&mut self, event: &egui::Event, head: Option<embed::Head>, now: Instant) -> bool {
+        let egui::Event::Key { key, pressed, modifiers, .. } = event else { return false };
+        if !modifiers.ctrl || !matches!(key, egui::Key::Space | egui::Key::PageUp | egui::Key::PageDown) {
+            return false;
+        }
+        if *pressed {
+            let playing = self.clock.is_some_and(|clock| clock.playing);
+            match key {
+                egui::Key::Space => self.anchor(head, !playing, now),
+                egui::Key::PageUp => {
+                    self.hours_per_second = (self.hours_per_second * 2.0).min(1440.0);
+                    self.anchor(head, playing, now);
+                }
+                _ => {
+                    self.hours_per_second = (self.hours_per_second / 2.0).max(0.25);
+                    self.anchor(head, playing, now);
+                }
+            }
+        }
+        true
+    }
+
+    pub(crate) fn clock(&self) -> Option<&embed::Clock> {
+        self.clock.as_ref()
+    }
+}
+
+fn advanced(hour: i32, fraction: f64, hours_per_second: f64, elapsed: Duration) -> (i32, f64) {
+    let at = f64::from(hour) + fraction + elapsed.as_secs_f64() * hours_per_second;
+    (at.floor() as i32, at.fract())
+}
+
 pub(crate) fn run(
     window: &Window,
     inputs: Inputs,
     lost: &Lost,
-    make: impl FnOnce(&egui::Context, &egui_wgpu::RenderState) -> Result<app::Viewer, String>,
+    setup: embed::Setup,
+    failure: Arc<Mutex<Option<String>>>,
+    transport: Option<Transport>,
 ) -> Result<(), String> {
-    let _followed = viewer_runtime::display_refresh::follow_window(window.hwnd());
+    let _followed = viewer_runtime::display_refresh::follow(window.refresh_reader());
     let (state, surface) = map_device(Some(window))?;
     let state = Released(Some(state));
     let mut surface = Released(Some(renderer_host::WindowSurface::new(surface.ok_or("The map’s window gave no surface")?)));
-    renderer_host::bind(&state);
-    let ctx = egui::Context::default();
-    let link = Arc::clone(window.link());
-    ctx.set_request_repaint_callback(move |info| link.send(Input::Repaint(info.delay)));
-    let repaint = ctx.clone();
+    let wake = window.clone();
+    let mut map = embed::Map::with_failure(state.clone(), setup, failure, move |delay| wake.repaint(delay));
+    let repaint = map.context().clone();
     lost.watch(&state.device, move || repaint.request_repaint());
-    let mut viewer = make(&ctx, &state)?;
-    let mut frame = eframe::Frame::_new_kittest();
-    frame.wgpu_render_state = Some(state.clone());
-    let started = Instant::now();
+    window.attach(map.context());
+    let mut transport = transport;
+    let mut head = None;
     let mut due = Some(Instant::now());
     let mut limited = viewer_runtime::frame_limit::Grid::default();
     let mut focused = false;
-    let mut events = Vec::new();
-    let max_texture_side = state.device.limits().max_texture_dimension_2d as usize;
     loop {
         let input = match due {
             Some(at) => match inputs.received.recv_timeout(at.saturating_duration_since(Instant::now())) {
@@ -132,12 +145,13 @@ pub(crate) fn run(
         for input in input.into_iter().chain(inputs.received.try_iter()) {
             match input {
                 Input::Event(event) => {
-                    events.push(event);
+                    if !transport.as_mut().is_some_and(|transport| transport.key(&event, head, Instant::now())) {
+                        map.input(event);
+                    }
                     due = Some(Instant::now());
                 }
                 Input::Focus(now) => {
                     focused = now;
-                    events.push(egui::Event::WindowFocused(now));
                     due = Some(Instant::now());
                 }
                 Input::Resized => due = Some(Instant::now()),
@@ -165,53 +179,40 @@ pub(crate) fn run(
         limited.take(Instant::now());
         due = None;
         let (size, pixels_per_point) = window.metrics();
-        let rect = egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(size[0] as f32, size[1] as f32) / pixels_per_point,
-        );
-        let mut raw = egui::RawInput {
-            screen_rect: Some(rect),
-            max_texture_side: Some(max_texture_side),
-            time: Some(started.elapsed().as_secs_f64()),
+        let output = map.frame(embed::View {
+            area: embed::Area { x: 0, y: 0, width: size[0], height: size[1] },
+            pixels_per_point,
             focused,
-            events: std::mem::take(&mut events),
-            ..Default::default()
-        };
-        let viewport = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
-        viewport.native_pixels_per_point = Some(pixels_per_point);
-        viewport.inner_rect = Some(rect);
-        viewport.focused = Some(focused);
-        viewer.raw_input_hook(&ctx, &mut raw);
-        let output = ctx.run_ui(raw, |ui| {
-            viewer.logic(ui.ctx(), &mut frame);
-            viewer.ui(ui, &mut frame);
+            clock: transport.as_ref().and_then(Transport::clock),
         });
-        window.cursor(output.platform_output.cursor_icon);
-        let mut close = false;
-        if let Some(root) = output.viewport_output.get(&egui::ViewportId::ROOT) {
-            for command in &root.commands {
-                match command {
-                    egui::ViewportCommand::Close => close = true,
-                    egui::ViewportCommand::CursorGrab(grab) => window.capture(*grab != egui::CursorGrab::None),
-                    _ => {}
-                }
-            }
-            if root.repaint_delay < Duration::MAX {
-                let at = Instant::now() + root.repaint_delay;
-                due = Some(due.map_or(at, |due| due.min(at)));
-            }
+        head = output.head;
+        if let Some(grab) = output.grab {
+            window.capture(grab);
         }
-        let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
-        let mut textures = output.textures_delta;
-        let config = frame.wgpu_render_state.as_ref().map_or(state.surface_config, |state| state.surface_config);
-        let clear = viewer.clear_color(&ctx.style_of(egui::Theme::Dark).visuals);
-        let painting = std::time::Instant::now();
+        window.output(output.platform);
+        if let Some(delay) = output.repaint {
+            let at = Instant::now() + delay;
+            due = Some(due.map_or(at, |due| due.min(at)));
+        }
+        let painting = Instant::now();
         let shown = window.shown() && size[0] > 0 && size[1] > 0;
-        let painted = surface.paint(&state, config, shown.then_some(size), output.pixels_per_point, clear, &primitives, &mut textures)?;
         if shown {
+            let mut encoder = state.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("map frame") });
+            let user = map.prepare(&mut encoder, size);
+            let painted = match surface.acquire(&state, state.surface_config, size)? {
+                Some(frame) => {
+                    map.render(&mut encoder, &frame.view);
+                    state.queue.submit(user.into_iter().chain([encoder.finish()]));
+                    frame.present(&state.queue)
+                }
+                None => {
+                    state.queue.submit(user.into_iter().chain([encoder.finish()]));
+                    renderer_host::Painted { acquire: 0.0, presented: false }
+                }
+            };
             crate::perf_log::frame_painted(painting.elapsed(), painted.acquire, painted.presented);
         }
-        if close {
+        if output.close {
             return Ok(());
         }
     }
@@ -277,5 +278,17 @@ pub(crate) fn run_headless(
         if viewer.video_export_idle() {
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_standalone_clock_runs_on_from_its_anchor_at_its_speed() {
+        assert_eq!(advanced(100, 0.5, 24.0, Duration::from_secs(2)), (148, 0.5), "two seconds at 24 hours a second");
+        assert_eq!(advanced(100, 0.75, 0.5, Duration::from_millis(500)), (101, 0.0));
+        assert_eq!(advanced(100, 0.25, 1440.0, Duration::ZERO), (100, 0.25), "an anchor stands where it was placed");
     }
 }
