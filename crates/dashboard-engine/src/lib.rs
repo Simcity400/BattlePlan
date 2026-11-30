@@ -9,4 +9,6 @@ pub use page::{BuiltProgram, FrameStats, Page, Placement, model};
 pub use store::{Read, Store};
 
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod tests;

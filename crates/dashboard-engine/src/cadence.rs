@@ -12,7 +12,8 @@ pub struct Clock {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cadence {
     pub stride: i32,
-    pub shown: i32,
+    pub hour: i32,
+    pub slot: i32,
     pub next: Option<i32>,
     pub fraction: f32,
 }
@@ -33,14 +34,13 @@ pub fn cadence(clock: &Clock) -> Cadence {
     let floor = clock.position.floor();
     let hour = if floor >= f64::from(i32::MAX) { i32::MAX } else if floor <= f64::from(i32::MIN) { i32::MIN } else { floor as i32 };
     if !clock.playing {
-        return Cadence { stride: 1, shown: hour, next: None, fraction: 0.0 };
+        return Cadence { stride: 1, hour, slot: hour, next: None, fraction: 0.0 };
     }
     let stride = stride(clock.speed, clock.frame_rate);
-    let shown = on_grid(hour, stride);
-    let interpolate = clock.speed < clock.frame_rate;
-    if !interpolate {
-        return Cadence { stride, shown, next: None, fraction: 0.0 };
+    let slot = on_grid(hour, stride);
+    if clock.speed >= clock.frame_rate {
+        return Cadence { stride, hour, slot, next: None, fraction: 0.0 };
     }
-    let fraction = ((clock.position - f64::from(shown)) / f64::from(stride)).clamp(0.0, 1.0) as f32;
-    Cadence { stride, shown, next: Some(shown + stride), fraction }
+    let fraction = (clock.position - f64::from(hour)).clamp(0.0, 1.0) as f32;
+    Cadence { stride, hour, slot, next: hour.checked_add(1), fraction }
 }

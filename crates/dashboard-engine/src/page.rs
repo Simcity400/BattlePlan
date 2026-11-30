@@ -23,6 +23,7 @@ struct Widget {
     built: BuiltProgram,
     panel: Panel<Bars>,
     shown: Option<(Arc<State>, Option<Arc<State>>, i32)>,
+    failed: Option<String>,
     decision: Option<Decision>,
 }
 
@@ -88,33 +89,50 @@ impl BuiltProgram {
 
 impl Widget {
     fn apply(&mut self, decision: Decision) -> bool {
-        let mut built = false;
-        if self.decision.as_ref() != Some(&decision) {
-            let changed = match (&self.shown, &decision.now) {
-                (Some((now, next, _)), Some(want)) => !Arc::ptr_eq(now, want) || match (next, &decision.next) {
-                    (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
-                    (None, None) => false,
-                    _ => true,
-                },
-                (None, Some(_)) => true,
-                (_, None) => false,
-            };
-            let mut body = decision.body.clone();
-            if changed && let Some(now) = &decision.now {
-                match model(&self.built, &self.placement.options, now, decision.hour) {
-                    Ok(model) => {
-                        let next = decision.next.as_ref().and_then(|n| model_of(&self.built, &self.placement.options, n, decision.hour).ok());
-                        self.panel.set_model(model, next);
-                        built = true;
-                    }
-                    Err(reason) => body = Body::NotRecorded { reason: Some(reason), span: None },
-                }
-                self.shown = Some((Arc::clone(now), decision.next.clone(), decision.hour));
-            }
-            self.panel.set_body(body);
-            self.panel.set_frame(frame(self.placement.view, Some(&decision)));
-            self.decision = Some(decision);
+        if self.decision.as_ref() == Some(&decision) {
+            return false;
         }
+        let mut built = false;
+        let mut body = decision.body.clone();
+        match &decision.now {
+            None => {
+                self.panel.clear_model();
+                self.shown = None;
+                self.failed = None;
+            }
+            Some(now) => {
+                let same = self.shown.as_ref().is_some_and(|(held, next, hour)| {
+                    Arc::ptr_eq(held, now)
+                        && *hour == decision.hour
+                        && match (next, &decision.next) {
+                            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                            (None, None) => true,
+                            _ => false,
+                        }
+                });
+                if !same {
+                    match model(&self.built, &self.placement.options, now, decision.hour) {
+                        Ok(model) => {
+                            let next = decision.next.as_ref().and_then(|n| model_of(&self.built, &self.placement.options, n, decision.hour).ok());
+                            self.panel.set_model(model, next);
+                            self.failed = None;
+                            built = true;
+                        }
+                        Err(reason) => {
+                            self.panel.clear_model();
+                            self.failed = Some(reason);
+                        }
+                    }
+                    self.shown = Some((Arc::clone(now), decision.next.clone(), decision.hour));
+                }
+                if let Some(reason) = &self.failed {
+                    body = Body::NotRecorded { reason: Some(reason.clone()), span: None };
+                }
+            }
+        }
+        self.panel.set_body(body);
+        self.panel.set_frame(frame(self.placement.view, Some(&decision)));
+        self.decision = Some(decision);
         built
     }
 }
@@ -129,7 +147,7 @@ impl Page {
             let built = BuiltProgram::of(placement.view, &placement.options);
             let size = (placement.rect.width(), placement.rect.height());
             let panel = Panel::new(frame(placement.view, None), subject(placement.view), size);
-            widgets.push(Widget { placement, source, built, panel, shown: None, decision: None });
+            widgets.push(Widget { placement, source, built, panel, shown: None, failed: None, decision: None });
         }
         Ok(Self { engine, widgets, seen_generation: None })
     }
@@ -191,12 +209,12 @@ impl Page {
         for (i, widget) in self.widgets.iter_mut().enumerate() {
             let decision = self.engine.decide(widget.source, clock.playing);
             let fraction = decision.fraction;
-            let t0 = platform::meter::precise_thread_ns();
+            let t0 = platform::meter::thread_cpu_ns();
             stats.models += usize::from(widget.apply(decision));
-            let t1 = platform::meter::precise_thread_ns();
+            let t1 = platform::meter::thread_cpu_ns();
             stats.rebuilt += usize::from(widget.panel.rebuild(cx, fades));
             stats.model_ns += t1.saturating_sub(t0);
-            stats.build_ns += platform::meter::precise_thread_ns().saturating_sub(t1);
+            stats.build_ns += platform::meter::thread_cpu_ns().saturating_sub(t1);
             let held = !matches!(widget.panel.body, Body::Picture);
             let pose = widget_core::Clock { dt, fraction: if held { 0.0 } else { fraction }, interval, playing: clock.playing, reduced: false, reset };
             widget.panel.pose(cx, &pose);
