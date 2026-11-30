@@ -12,10 +12,10 @@
 (* a new file); partial-day records, directory slots and records as        *)
 (* separate writes (one index entry per reading stands for them); the      *)
 (* coarse pass; more than one reader; more than N readings.                *)
-(* Also left out: a slot write torn INSIDE the 64-byte slot that still     *)
-(* passes its checksum as a third commit. A slot lies inside one 512-byte   *)
-(* sector (asserted in format.rs), which storage writes whole, and a        *)
-(* hybrid of old and new bytes passes CRC-32 with probability 2^-32.        *)
+(* The model excludes accidental matches of a slot's 224-bit BLAKE3        *)
+(* digest (a mixed body could in principle hash to a splice of the two      *)
+(* digests); that is why SlotOutcomes and a reader's view of a slot have    *)
+(* no third commit.                                                         *)
 (*                                                                         *)
 (* Reading i's payload bytes sit at file position i, so the file length is *)
 (* the highest position holding bytes and a commit's data end is its       *)
@@ -34,8 +34,8 @@
 (* Writer process crash: the page cache survives, a slot being written     *)
 (* stays damaged. System crash: every write since the last sync reaches    *)
 (* the disk or not; a changed slot may instead be damaged, and a partial   *)
-(* write over a damaged slot may restore what it remembers; all processes  *)
-(* die. Resume proceeds only when no slot is damaged and the newest valid  *)
+(* write over a damaged slot, finished or still in progress, may restore   *)
+(* what it remembers; all processes die. Resume proceeds only when no slot is damaged and the newest valid  *)
 (* slot fits and loads; it cuts the uncommitted tail or, when it cannot,   *)
 (* leaves it. Otherwise it is Corrupt and the file is rebuilt (not         *)
 (* modelled: a rebuild is a new file).                                     *)
@@ -53,13 +53,13 @@ Restore(slot) == [slot EXCEPT !.state = "valid"]
 SlotOf(seq) == IF SingleSlot THEN 0 ELSE seq % 2
 
 VARIABLES dataC, dataD, idxC, idxD, slotC, slotD,
-          wpc, wsess, wnext, wseq, wf, wslot,
+          wpc, wsess, wnext, wseq, wf, wslot, woverDamage,
           rpc, rsel, rsess, rseq, rslots, ri, rIdx, rData,
           crashes, restarted, crashedAfterRestart
 
-vars == <<dataC, dataD, idxC, idxD, slotC, slotD, wpc, wsess, wnext, wseq, wf, wslot,
+vars == <<dataC, dataD, idxC, idxD, slotC, slotD, wpc, wsess, wnext, wseq, wf, wslot, woverDamage,
           rpc, rsel, rsess, rseq, rslots, ri, rIdx, rData, crashes, restarted, crashedAfterRestart>>
-writer == <<wpc, wsess, wnext, wseq, wf, wslot>>
+writer == <<wpc, wsess, wnext, wseq, wf, wslot, woverDamage>>
 reader == <<rpc, rsel, rsess, rseq, rslots, ri, rIdx, rData>>
 budgets == <<crashes, restarted, crashedAfterRestart>>
 
@@ -77,7 +77,7 @@ TypeOK ==
     /\ idxC \in [Readings -> Sessions] /\ idxD \in [Readings -> Sessions]
     /\ slotC \in [Slots -> SlotValues] /\ slotD \in [Slots -> SlotValues]
     /\ wpc \in {"idle", "index", "sync", "slot", "slotEnd", "lateSync", "dead", "truncate"}
-    /\ wnext \in 1..(N + 1) /\ wf \in 0..N /\ wslot \in Slots
+    /\ wnext \in 1..(N + 1) /\ wf \in 0..N /\ wslot \in Slots /\ woverDamage \in BOOLEAN
     /\ rpc \in {"absent", "slot0", "slot1", "fit", "pick", "index", "data", "checked"}
     /\ rsel \in 0..N /\ rsess \in Sessions /\ rslots \in [Slots -> SlotValues] /\ ri \in Readings
     /\ crashes \in 0..MaxCrashes /\ restarted \in BOOLEAN /\ crashedAfterRestart \in BOOLEAN
@@ -87,7 +87,7 @@ Init ==
     /\ idxC = [i \in Readings |-> 0] /\ idxD = idxC
     /\ slotC = [s \in Slots |-> IF s = SlotOf(1) THEN [seq |-> 1, f |-> 0, sess |-> 1, state |-> "valid"] ELSE Pristine]
     /\ slotD = slotC
-    /\ wpc = "idle" /\ wsess = 1 /\ wnext = 1 /\ wseq = 1 /\ wf = 0 /\ wslot = SlotOf(1)
+    /\ wpc = "idle" /\ wsess = 1 /\ wnext = 1 /\ wseq = 1 /\ wf = 0 /\ wslot = SlotOf(1) /\ woverDamage = FALSE
     /\ rpc = "absent" /\ rsel = 0 /\ rsess = 0 /\ rseq = 0 /\ rslots = [s \in Slots |-> Pristine]
     /\ ri = 1 /\ rIdx = 0 /\ rData = 0
     /\ crashes = 0 /\ restarted = FALSE /\ crashedAfterRestart = FALSE
@@ -101,7 +101,7 @@ WriteData ==
     /\ wpc = "idle" /\ wnext <= N
     /\ dataC' = [dataC EXCEPT ![wnext] = wsess]
     /\ wpc' = "index"
-    /\ UNCHANGED <<dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, reader, budgets>>
+    /\ UNCHANGED <<dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, woverDamage, reader, budgets>>
 
 (* Writer::put_record and Writer::slot: the entry that points at the bytes. *)
 WriteIndex ==
@@ -109,25 +109,26 @@ WriteIndex ==
     /\ idxC' = [idxC EXCEPT ![wnext] = wsess]
     /\ wnext' = wnext + 1
     /\ wpc' = "idle"
-    /\ UNCHANGED <<dataC, dataD, idxD, slotC, slotD, wsess, wseq, wf, wslot, reader, budgets>>
+    /\ UNCHANGED <<dataC, dataD, idxD, slotC, slotD, wsess, wseq, wf, wslot, woverDamage, reader, budgets>>
 
 (* Writer::publish begins once something new was appended. *)
 StartCommit ==
     /\ wpc = "idle" /\ wnext - 1 > wf
     /\ wpc' = IF CommitBeforeSync THEN "slot" ELSE "sync"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, reader, budgets>>
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, woverDamage, reader, budgets>>
 
 (* File::sync_data: everything in the cache, slots and truncations too. *)
 Sync ==
     /\ wpc \in {"sync", "lateSync"}
     /\ dataD' = dataC /\ idxD' = idxC /\ slotD' = slotC
     /\ wpc' = IF wpc = "sync" THEN "slot" ELSE "idle"
-    /\ UNCHANGED <<dataC, idxC, slotC, wsess, wnext, wseq, wf, wslot, reader, budgets>>
+    /\ UNCHANGED <<dataC, idxC, slotC, wsess, wnext, wseq, wf, wslot, woverDamage, reader, budgets>>
 
 (* The commit slot write starts: until it ends the slot is damaged. *)
 BeginSlot ==
     /\ wpc = "slot"
     /\ wslot' = SlotOf(wseq + 1)
+    /\ woverDamage' = (slotC[SlotOf(wseq + 1)].state = "damaged")
     /\ slotC' = [slotC EXCEPT ![SlotOf(wseq + 1)] = Damage(slotC[SlotOf(wseq + 1)])]
     /\ wpc' = "slotEnd"
     /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotD, wsess, wnext, wseq, wf, reader, budgets>>
@@ -137,7 +138,7 @@ EndSlot ==
     /\ slotC' = [slotC EXCEPT ![wslot] = [seq |-> wseq + 1, f |-> wnext - 1, sess |-> wsess, state |-> "valid"]]
     /\ wseq' = wseq + 1 /\ wf' = wnext - 1
     /\ wpc' = IF CommitBeforeSync THEN "lateSync" ELSE "idle"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotD, wsess, wnext, wslot, reader, budgets>>
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotD, wsess, wnext, wslot, woverDamage, reader, budgets>>
 
 CrashCounted ==
     /\ crashes' = crashes + 1
@@ -147,12 +148,13 @@ CrashCounted ==
 WriterCrash ==
     /\ wpc /= "dead" /\ crashes < MaxCrashes
     /\ wpc' = "dead" /\ CrashCounted
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, reader>>
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, woverDamage, reader>>
 
 Persisted(cache, durable) ==
     {f \in [Readings -> Sessions] : \A i \in Readings : f[i] \in {cache[i], durable[i]}}
+Writing(s) == wpc = "slotEnd" /\ wslot = s
 SlotOutcomes(s) ==
-    IF slotC[s] = slotD[s] THEN {slotD[s]}
+    IF slotC[s] = slotD[s] /\ ~Writing(s) THEN {slotD[s]}
     ELSE {slotD[s], slotC[s], Damage(slotD[s]), Damage(slotC[s])}
          \cup (IF slotD[s].state = "damaged" /\ slotD[s].seq > 0 THEN {Restore(slotD[s])} ELSE {})
 
@@ -165,7 +167,7 @@ SystemCrash ==
            /\ slotC' = [s \in Slots |-> IF s = 0 THEN s0 ELSE s1]
     /\ wpc' = "dead" /\ CrashCounted
     /\ ReaderGone
-    /\ UNCHANGED <<wsess, wnext, wseq, wf, wslot>>
+    /\ UNCHANGED <<wsess, wnext, wseq, wf, wslot, woverDamage>>
 
 Valid(s) == slotC[s].state = "valid"
 Loads(s) == \A i \in 1..slotC[s].f : dataC[i] /= 0 /\ dataC[i] = idxC[i]
@@ -181,14 +183,14 @@ Resume ==
            /\ Loads(s)
            /\ wslot' = s /\ wf' = slotC[s].f /\ wseq' = slotC[s].seq
     /\ wpc' = "truncate"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, reader, budgets>>
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, woverDamage, reader, budgets>>
 
 (* set_len may fail on a mapped file; carry on either way. *)
 ResumeTruncate ==
     /\ wpc = "truncate"
     /\ \E cut \in BOOLEAN : dataC' = IF cut THEN Cut(dataC, wf) ELSE dataC
     /\ wsess' = wsess + 1 /\ wnext' = wf + 1 /\ wpc' = "idle" /\ restarted' = TRUE
-    /\ UNCHANGED <<dataD, idxC, idxD, slotC, slotD, wseq, wf, wslot, reader, crashes, crashedAfterRestart>>
+    /\ UNCHANGED <<dataD, idxC, idxD, slotC, slotD, wseq, wf, wslot, woverDamage, reader, crashes, crashedAfterRestart>>
 
 (* Timeline::open and dropping the cursor. *)
 Arrive ==
@@ -201,9 +203,14 @@ Leave ==
     /\ ReaderGone
     /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, budgets>>
 
-(* read_slots takes both slots in one positional read; model them apart. *)
+(* read_slots takes both slots in one positional read; model them apart.  *)
+(* While a slot write over a damaged slot is in progress, the bytes read   *)
+(* may already restore the commit the damaged slot remembers.             *)
+Readable(i) ==
+    {slotC[i]} \cup (IF Writing(i) /\ woverDamage /\ slotC[i].seq > 0 THEN {Restore(slotC[i])} ELSE {})
 ReadSlot(i, next) ==
-    /\ rslots' = [rslots EXCEPT ![i] = slotC[i]] /\ rpc' = next
+    /\ \E v \in Readable(i) : rslots' = [rslots EXCEPT ![i] = v]
+    /\ rpc' = next
     /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rsel, rsess, rseq, ri, rIdx, rData, budgets>>
 ReadSlot0 == rpc = "slot0" /\ ReadSlot(0, "slot1")
 ReadSlot1 == rpc = "slot1" /\ ReadSlot(1, "fit")

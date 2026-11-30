@@ -67,6 +67,10 @@ impl Model for BarsModel {
     }
 
     fn apply(&mut self, d: &BarsDelta) -> Result<(), DeltaError> {
+        let form = d.spec.as_ref().map_or(self.spec.0.form, |s| s.form);
+        if !fits(form, d.rows.reset.as_ref().unwrap_or(&self.rows)) {
+            return Err(DeltaError::Schema);
+        }
         self.rows.apply(&d.rows)?;
         if let Some(h) = d.hour {
             self.hour = h;
@@ -592,8 +596,7 @@ impl Codec for BarsModel {
         let spec: Spec<BarsSpec> = Spec::decode(r)?;
         let rows = Table::decode(r)?;
         if !fits(spec.0.form, &rows) {
-            let tag = FORMS.iter().position(|f| *f == spec.0.form).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX);
-            return Err(CodecError::BadTag(tag));
+            return Err(CodecError::Schema);
         }
         Ok(BarsModel { hour, spec, rows })
     }

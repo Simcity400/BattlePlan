@@ -43,6 +43,20 @@ fn a_windows_mod_path_resolves_only_to_the_same_mod_installed_here() {
         assert!(error.contains("names the Windows path") && error.contains(refused), "{refused}: {error}");
     }
     assert!(same_mod_here("C:/Steam/steamapps/workshop/content/1234/99", &user, None, None).is_err());
+    let named = |value: &str, remote: &str| same_mod_here(value, &user, Some(&workshop), Some(remote));
+    assert_eq!(named("C:/Steam/steamapps/workshop/content/1234/99", "0099").unwrap(), fs::canonicalize(workshop.join("99")).unwrap());
+    let error = named("C:/Steam/steamapps/workshop/content/1234/98/mod/local mod", "99").unwrap_err().to_string();
+    assert!(error.contains("Workshop item 98") && error.contains("99"), "{error}");
+    fs::create_dir_all(user.join("mod/numbered")).unwrap();
+    fs::write(user.join("mod/numbered/descriptor.mod"), "name=\"N\"\nremote_file_id=\"0055\"\n").unwrap();
+    assert_eq!(named("D:/Profiles/player/mod/numbered", "55").unwrap(), fs::canonicalize(user.join("mod/numbered")).unwrap());
+    fs::create_dir_all(user.join("mod/unreadable/descriptor.mod")).unwrap();
+    fs::create_dir_all(user.join("mod/unparsed")).unwrap();
+    fs::write(user.join("mod/unparsed/descriptor.mod"), "name = {").unwrap();
+    for folder in ["unreadable", "unparsed"] {
+        let error = named(&format!("D:/Profiles/player/mod/{folder}"), "55").unwrap_err().to_string();
+        assert!(error.contains(&user.join("mod").join(folder).join("descriptor.mod").display().to_string()), "{folder}: {error}");
+    }
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1292,6 +1306,21 @@ fn listed_paths_keep_case_variants_and_honour_replace_path() {
             "common/defines/00_defines.lua"
         ]
     );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_case_variant_of_the_wrong_kind_neither_stops_nor_wins_a_folded_lookup() {
+    let base = std::env::temp_dir().join(format!("folded-kinds-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(base.join("common/B.txt")).unwrap();
+    fs::write(base.join("Common"), b"a file beside the folder").unwrap();
+    fs::write(base.join("common/a.txt"), b"x").unwrap();
+    fs::write(base.join("common/b.txt"), b"x").unwrap();
+    assert_eq!(folded_path(&base, "COMMON/A.TXT").unwrap(), Some(base.join("common/a.txt")));
+    assert_eq!(folded_path(&base, "common/b.TXT").unwrap(), Some(base.join("common/b.txt")));
+    assert_eq!(folded_paths(&base, "COMMON").unwrap(), [base.join("common")]);
+    fs::remove_dir_all(base).unwrap();
 }
 
 #[test]

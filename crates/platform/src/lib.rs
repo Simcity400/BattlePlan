@@ -67,8 +67,27 @@ fn unset(name: &str) -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, format!("{name} is not set to an absolute folder"))
 }
 
+static REDIRECTED: std::sync::OnceLock<(PathBuf, PathBuf)> = std::sync::OnceLock::new();
+
 pub fn folder(folder: Folder) -> io::Result<PathBuf> {
+    if let Some((config, local)) = REDIRECTED.get() {
+        let root = if folder == Folder::Config { config } else { local };
+        return Ok(root.join(Layout::CURRENT.app_folder()));
+    }
     Layout::CURRENT.locate(folder, |name| std::env::var_os(name))
+}
+
+pub fn redirect_process(config: &Path, local: &Path) -> io::Result<()> {
+    if !config.is_absolute() || !local.is_absolute() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "a redirected folder must be absolute"));
+    }
+    let wanted = (config.to_owned(), local.to_owned());
+    let held = REDIRECTED.get_or_init(|| wanted.clone());
+    if *held == wanted {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("this process's folders are already redirected to {} and {}", held.0.display(), held.1.display())))
+    }
 }
 
 pub fn config_dir() -> io::Result<PathBuf> {

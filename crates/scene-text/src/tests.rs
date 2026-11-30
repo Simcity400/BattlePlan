@@ -168,7 +168,7 @@ fn figures_compose_from_digit_advances_exactly_as_shaping_places_them_and_skip_t
     for scale in [1.0, 1.25, 1.5] {
         for weight in [400, 500, 600] {
             let data = style(12.0 * scale, weight, true);
-            for figure in ["0", "3,177,878", "\u{2212}12.5%", "\u{00b1}0", "1,204k","(42)", "1/3 \u{2014} 7:05"] {
+            for figure in ["0", "3,177,878", "12.5%", "1,204k", "1/3", "4.2M B", "17 K"] {
                 let before = text.stats();
                 let composed = text.shape(figure, &data, None);
                 let after = text.stats();
@@ -183,3 +183,35 @@ fn figures_compose_from_digit_advances_exactly_as_shaping_places_them_and_skip_t
     let narrow = text.shape("3,177,878", &style(12.0, 500, true), Some(20.0));
     assert!(narrow.truncated);
 }
+
+#[test]
+fn composed_figures_match_shaping_the_whole_string_in_every_neighbouring_context() {
+    use harfrust::BufferFlags;
+    let text = TextSystem::bundled_only();
+    let safe: Vec<char> = crate::TABULAR_SAFE.chars().collect();
+    let edges: Vec<Option<char>> = std::iter::once(None).chain(safe.iter().copied().map(Some)).collect();
+    let mut wrong = std::collections::BTreeSet::new();
+    for data in [style(12.0, 500, true), style(18.0, 400, true)] {
+        let st = crate::Style::of(&data);
+        for &c in &safe {
+            for &l in &edges {
+                for &r in &edges {
+                    let s: String = l.into_iter().chain([c]).chain(r).collect();
+                    let before = text.stats().composed;
+                    let fast = text.shape(&s, &data, None);
+                    if text.stats().composed == before {
+                        continue;
+                    }
+                    let mut inner = text.lock();
+                    let mut laid = crate::Laid { glyphs: Vec::new(), ends: Vec::new(), pen: 0.0 };
+                    inner.shape_run(0, &s, BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT, &st, st.size, &mut laid);
+                    if fast.glyphs != laid.glyphs || fast.width != laid.pen {
+                        wrong.insert(s);
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} composed strings differ from shaping, e.g. {:?}", wrong.len(), wrong.iter().take(40).collect::<Vec<_>>());
+}
+

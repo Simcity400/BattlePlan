@@ -1,6 +1,6 @@
 use crate::Error;
 
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 pub const KEYFRAME_EVERY: u32 = 16;
 pub const SUB_BASE_MIN_BYTES: usize = 512;
 pub const SUB_BASE_RATIO: usize = 4;
@@ -9,23 +9,14 @@ pub(crate) const MAGIC: [u8; 8] = *b"BPTLINE\x01";
 pub(crate) const FIXED_HEADER: usize = 256;
 pub(crate) const SLOT_OFFSETS: [usize; 2] = [64, 128];
 pub(crate) const SLOT_LEN: usize = 64;
-const SECTOR: usize = 512;
-const _: () = {
-    let mut slot = 0;
-    while slot < SLOT_OFFSETS.len() {
-        assert!(
-            SLOT_OFFSETS[slot] / SECTOR == (SLOT_OFFSETS[slot] + SLOT_LEN - 1) / SECTOR,
-            "a commit slot lies inside one 512-byte sector, the unit storage writes whole, so a slot write is never torn"
-        );
-        slot += 1;
-    }
-};
+const SLOT_BODY: usize = 36;
 pub(crate) const DIR_SLOT: usize = 24;
 pub(crate) const DIR_ENTRY: usize = 2 * DIR_SLOT;
 pub(crate) const RECORD_HEADER: usize = 32;
 pub(crate) const ENTRY: usize = 24;
 pub(crate) const RECORD_MAGIC: u32 = u32::from_le_bytes(*b"BPTR");
 pub(crate) const MAX_ENTRIES: usize = 64;
+pub(crate) const MAX_RECORD: usize = RECORD_HEADER + MAX_ENTRIES * ENTRY;
 pub(crate) const NONE: u32 = u32::MAX;
 pub(crate) const DAY_BASE: u8 = u8::MAX;
 pub(crate) const MAX_KEY_BYTES: usize = 1 << 20;
@@ -116,8 +107,8 @@ pub(crate) struct Ref {
 }
 
 impl Ref {
-    pub(crate) fn end(self) -> u64 {
-        self.offset + u64::from(self.len)
+    pub(crate) fn end(self) -> Option<u64> {
+        self.offset.checked_add(u64::from(self.len))
     }
 }
 
@@ -216,6 +207,10 @@ impl Header {
         Ok(header)
     }
 
+    pub(crate) fn initial_end(&self) -> u64 {
+        self.initial.offset.saturating_add(u64::from(self.initial.len))
+    }
+
     pub(crate) fn dir_offset(&self, pass: Pass, day: u32) -> u64 {
         self.directory + u64::from(day) * DIR_ENTRY as u64 + pass.slot() as u64
     }
@@ -234,6 +229,12 @@ pub(crate) struct Commit {
     pub open: Option<(u64, u32)>,
 }
 
+fn slot_digest(body: &[u8]) -> [u8; SLOT_LEN - SLOT_BODY] {
+    let mut digest = [0; SLOT_LEN - SLOT_BODY];
+    digest.copy_from_slice(&blake3::hash(body).as_bytes()[..SLOT_LEN - SLOT_BODY]);
+    digest
+}
+
 impl Commit {
     pub(crate) fn encode(&self) -> [u8; SLOT_LEN] {
         let mut out = [0; SLOT_LEN];
@@ -244,13 +245,13 @@ impl Commit {
         let (offset, len) = self.open.unwrap_or((0, 0));
         put(&mut out, 24, &offset.to_le_bytes());
         put(&mut out, 32, &len.to_le_bytes());
-        let sum = crc(&[&out[..60]]);
-        put(&mut out, 60, &sum.to_le_bytes());
+        let digest = slot_digest(&out[..SLOT_BODY]);
+        put(&mut out, SLOT_BODY, &digest);
         out
     }
 
     pub(crate) fn decode(bytes: &[u8; SLOT_LEN]) -> Option<Self> {
-        if crc(&[&bytes[..60]]) != u32_at(bytes, 60) || u64_at(bytes, 0) == 0 {
+        if bytes[SLOT_BODY..] != slot_digest(&bytes[..SLOT_BODY]) || u64_at(bytes, 0) == 0 {
             return None;
         }
         let (offset, len) = (u64_at(bytes, 24), u32_at(bytes, 32));
@@ -268,7 +269,7 @@ impl Commit {
     }
 
     pub(crate) fn fits(&self, header: &Header, file_len: u64) -> bool {
-        let initial_end = header.initial.end();
+        let initial_end = header.initial_end();
         header.span.contains(self.fine_frontier)
             && self.coarse_days <= header.span.day_count()
             && self.data_end >= initial_end
@@ -393,4 +394,38 @@ pub(crate) fn decode_record(bytes: &[u8]) -> Result<(RecordHeader, &[u8]), Error
         last_hour: i32_at(bytes, 20),
     };
     Ok((header, &bytes[RECORD_HEADER..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn commit() -> impl Strategy<Value = Commit> {
+        (1u64.., any::<i32>(), any::<u32>(), any::<u64>(), proptest::option::of((any::<u64>(), 1u32..))).prop_map(
+            |(seq, fine_frontier, coarse_days, data_end, open)| Commit { seq, fine_frontier, coarse_days, data_end, open },
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        #[test]
+        fn a_slot_write_torn_at_any_set_of_bytes_decodes_only_as_the_old_or_the_new_commit(
+            old in commit(),
+            new in commit(),
+            pristine in any::<bool>(),
+            landed in any::<u64>(),
+        ) {
+            let before = if pristine { [0; SLOT_LEN] } else { old.encode() };
+            let after = new.encode();
+            let hybrid: [u8; SLOT_LEN] = std::array::from_fn(|at| if landed >> at & 1 == 1 { after[at] } else { before[at] });
+            match Commit::decode(&hybrid) {
+                None => {}
+                Some(decoded) if decoded == new => prop_assert_eq!(hybrid, after),
+                Some(decoded) if !pristine && decoded == old => prop_assert_eq!(hybrid, before),
+                Some(decoded) => prop_assert!(false, "a torn write validated as a third commit {:?}", decoded),
+            }
+        }
+    }
 }
