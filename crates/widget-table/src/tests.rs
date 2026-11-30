@@ -1542,6 +1542,9 @@ struct KRow {
     reveal: Option<i32>,
     open: bool,
     hour: Option<i32>,
+    alias: u8,
+    pane: u8,
+    bar: Option<i128>,
 }
 
 #[derive(Clone, Debug)]
@@ -1554,17 +1557,31 @@ struct KSpec {
     ranks: u8,
     top: Option<u32>,
     shape: u8,
+    paned: bool,
+    followed: Option<usize>,
+    track_b: bool,
     cols: Vec<char>,
 }
 
 const K_HOUR: i32 = 1000;
+const K_TAIL: u32 = 6;
+const K_COLUMNS: [char; 7] = ['a', 'b', 't', 'x', 'o', 'p', 'n'];
+
+fn kkey(r: &KRow) -> String {
+    match r.alias {
+        1 => format!("gap:{}", r.id),
+        2 => format!("group:g{}", r.id),
+        _ => format!("R{}", r.id),
+    }
+}
 
 fn arb_krow() -> impl Strategy<Value = KRow> {
     (
         (arb_value(), arb_value(), arb_value(), "[A-Za-z ]{0,12}", prop::option::weighted(0.15, 0usize..24), prop::option::of(0u8..4)),
         (prop::bool::weighted(0.05), prop::option::of(0i32..60), prop::bool::weighted(0.3), prop::option::of(-30i32..40)),
+        (prop_oneof![6 => Just(0u8), 1 => Just(1u8), 1 => Just(2u8)], 0u8..2, prop::option::weighted(0.15, 0i128..=100)),
     )
-        .prop_map(|((a, b, t, name, parent, group), (total, reveal, open, hour))| KRow {
+        .prop_map(|((a, b, t, name, parent, group), (total, reveal, open, hour), (alias, pane, bar))| KRow {
             id: 0,
             a,
             b,
@@ -1576,50 +1593,80 @@ fn arb_krow() -> impl Strategy<Value = KRow> {
             reveal: reveal.map(|r| K_HOUR + r),
             open,
             hour: hour.map(|h| K_HOUR + h),
+            alias,
+            pane,
+            bar,
         })
 }
 
 fn arb_kspec() -> impl Strategy<Value = KSpec> {
     (
-        prop::collection::vec(arb_krow(), 0..24),
-        prop_oneof![2 => Just(Vec::new()), 1 => prop::collection::vec((0i32..40, 0i32..30), 1..3)],
-        prop::option::weighted(0.8, any::<bool>()),
-        prop::bool::weighted(0.3),
-        0u8..3,
-        prop::option::of(1u32..12),
-        prop_oneof![5 => Just(0u8), 1 => Just(1u8), 1 => Just(2u8), 1 => Just(3u8)],
+        (
+            prop::collection::vec(arb_krow(), 0..24),
+            prop_oneof![2 => Just(Vec::new()), 1 => prop::collection::vec((0i32..40, 0i32..30), 1..3)],
+            prop::option::weighted(0.8, any::<bool>()),
+            prop::bool::weighted(0.3),
+            0u8..3,
+            prop::option::of(1u32..12),
+        ),
+        (
+            prop_oneof![4 => Just(0u8), 1 => Just(1u8), 1 => Just(3u8), 1 => Just(4u8), 1 => Just(5u8)],
+            prop::bool::weighted(0.25),
+            prop::option::weighted(0.3, 0usize..24),
+            prop::bool::weighted(0.2),
+            prop::bool::weighted(0.3),
+        ),
     )
-        .prop_map(|(mut rows, gaps, sorted, grouped, ranks, top, shape)| {
+        .prop_map(|((mut rows, gaps, sorted, grouped, ranks, top), (shape, paned, followed, track_b, more))| {
             for (i, r) in rows.iter_mut().enumerate() {
                 r.id = i;
             }
             let gaps = gaps.into_iter().map(|(s, l)| (K_HOUR + s, K_HOUR + s + l)).collect();
-            KSpec { rows, hour: K_HOUR, gaps, sorted, grouped, ranks, top, shape, cols: vec!['a', 'b', 't'] }
+            let cols = if more { K_COLUMNS.to_vec() } else { vec!['a', 'b', 't'] };
+            KSpec { rows, hour: K_HOUR, gaps, sorted, grouped, ranks, top, shape, paned, followed, track_b, cols }
         })
 }
 
 fn kept_model(s: &KSpec) -> TableModel {
-    let mut t = if s.shape == 1 { TableBuilder::log(s.hour, None) } else { TableBuilder::new(s.hour) };
-    if s.shape == 3 {
-        t.scroll_when_narrow();
+    let mut t = match s.shape {
+        1 => TableBuilder::log(s.hour, None),
+        4 => TableBuilder::log(s.hour, Some(K_TAIL)),
+        _ => TableBuilder::new(s.hour),
+    };
+    match s.shape {
+        3 => {
+            t.scroll_when_narrow();
+        }
+        5 => {
+            t.by_date(true).product_order();
+        }
+        _ => {}
     }
-    let panes: Vec<PaneId> = if s.shape == 2 { (0..2).map(|p| t.pane(&format!("p{p}"), TextValue::Known(Text::new(format!("Side {p}")).unwrap()), None)).collect() } else { Vec::new() };
+    let panes: Vec<PaneId> = if s.paned { (0..2).map(|p| t.pane(&format!("p{p}"), TextValue::Known(Text::new(format!("Side {p}")).unwrap()), None)).collect() } else { Vec::new() };
     let name = t.who("c", "Country").pinned().widest(&["United Kingdom"]).id();
-    let cols: Vec<(char, Col<kind::Figure>)> = s
+    enum KCol {
+        Figure(Col<kind::Figure>),
+        Pair(Col<kind::Pair>),
+    }
+    let cols: Vec<(char, KCol)> = s
         .cols
         .iter()
         .map(|&c| {
             let id = match c {
-                'a' => t.figure("a", "Alpha", Format::Integer).bars().id(),
-                'b' => t.figure("b", "Beta", Format::Number(NumberFormat::new(1))).id(),
-                't' => t.figure_as("t", "Track", Format::Integer, Kind::Track).id(),
-                _ => t.figure("x", "Extra", Format::Integer).bars().id(),
+                'a' => KCol::Figure(t.figure("a", "Alpha", Format::Integer).bars().id()),
+                'b' if s.track_b => KCol::Figure(t.figure_as("b", "Beta", Format::Integer, Kind::Track).id()),
+                'b' => KCol::Figure(t.figure("b", "Beta", Format::Number(NumberFormat::new(1))).id()),
+                't' => KCol::Figure(t.figure_as("t", "Track", Format::Integer, Kind::Track).id()),
+                'o' => KCol::Figure(t.figure_as("o", "Of", Format::Integer, Kind::OutOf).partial(reason("One state unread")).id()),
+                'p' => KCol::Pair(t.pair("p", "Won and lost", Format::Integer, ("Won", "Lost")).id()),
+                'n' => KCol::Figure(t.figure("n", "Unread", Format::Integer).not_recorded(reason("Not read yet")).id()),
+                _ => KCol::Figure(t.figure("x", "Extra", Format::Integer).bars().id()),
             };
             (c, id)
         })
         .collect();
-    if let (Some(descending), Some(&(_, a))) = (s.sorted, cols.iter().find(|(c, _)| *c == 'a')) {
-        t.sort(a, if descending { Direction::Descending } else { Direction::Ascending });
+    if let (Some(descending), Some((_, KCol::Figure(a)))) = (s.sorted, cols.iter().find(|(c, _)| *c == 'a')) {
+        t.sort(*a, if descending { Direction::Descending } else { Direction::Ascending });
     }
     match s.ranks {
         1 => {
@@ -1633,6 +1680,9 @@ fn kept_model(s: &KSpec) -> TableModel {
     if let Some(n) = s.top {
         t.top(n);
     }
+    if let Some(r) = s.followed.and_then(|f| s.rows.iter().find(|r| r.id == f)) {
+        t.follow(&kkey(r));
+    }
     let mut starts = std::collections::HashSet::new();
     for &(first, last) in &s.gaps {
         if starts.insert(first) {
@@ -1642,16 +1692,23 @@ fn kept_model(s: &KSpec) -> TableModel {
     let groups: Vec<GroupId> = if s.grouped { (0..3).map(|g| t.group(&format!("g{g}"), TextValue::Known(Text::new(format!("Group {g}")).unwrap()), g)).collect() } else { Vec::new() };
     for (i, r) in s.rows.iter().enumerate() {
         let who = if r.name.trim().is_empty() { Who::new(TextValue::NotRecorded(reason("Name unread"))) } else { Who::named(&r.name) };
-        let mut m = t.row(&format!("R{}", r.id)).who(name, who.paint(Paint::Series((r.id % 20) as u8)));
+        let mut m = t.row(&kkey(r)).who(name, who.paint(Paint::Series((r.id % 20) as u8)));
         for (c, id) in &cols {
-            m = m.value(*id, match c {
-                'a' | 'x' => r.a.clone(),
-                'b' => r.b.clone(),
-                _ => r.t.clone(),
-            });
+            m = match (c, id) {
+                ('a', KCol::Figure(id)) => match r.bar {
+                    Some(k) => m.figure(*id, Figure::of(r.a.clone()).bar(Value::known(Fixed::new(k, 2).unwrap()))),
+                    None => m.value(*id, r.a.clone()),
+                },
+                ('o', KCol::Figure(id)) => m.figure(*id, Figure::of(r.a.clone()).out_of(r.b.clone())),
+                ('p', KCol::Pair(id)) => m.pair(*id, r.a.clone(), r.t.clone(), Vec::new()),
+                ('b', KCol::Figure(id)) => m.value(*id, r.b.clone()),
+                (_, KCol::Figure(id)) => m.value(*id, if *c == 't' { r.t.clone() } else { r.a.clone() }),
+                (_, KCol::Pair(id)) => m.pair(*id, r.a.clone(), r.b.clone(), Vec::new()),
+            };
         }
-        if let Some(p) = r.parent.filter(|p| !r.total && s.rows[..i].iter().any(|q| q.id == *p && !q.total)) {
-            m = m.parent(&format!("R{p}"));
+        let kept = if s.shape == 4 { s.rows.len().saturating_sub(K_TAIL as usize) } else { 0 };
+        if let Some(p) = r.parent.and_then(|p| s.rows[kept.min(i)..i].iter().find(|q| q.id == p && !q.total)).filter(|_| !r.total) {
+            m = m.parent(&kkey(p));
         }
         if let Some(g) = r.group.and_then(|g| groups.get(usize::from(g))) {
             m = m.group(*g);
@@ -1665,7 +1722,7 @@ fn kept_model(s: &KSpec) -> TableModel {
         if r.open {
             m = m.open();
         }
-        if let Some(p) = panes.get(r.id % 2) {
+        if let Some(p) = panes.get(usize::from(r.pane)) {
             m = m.pane(*p);
         }
         if let Some(h) = r.hour {
@@ -1681,6 +1738,7 @@ enum KStep {
     Beta(usize, Value),
     Track(usize, Value),
     Add(usize, Value),
+    Append(u8),
     Remove(usize),
     Total(usize),
     Name(usize, String),
@@ -1688,6 +1746,15 @@ enum KStep {
     HourCells(i32, usize, Value),
     Gap(i32, i32),
     Open(usize),
+    Regroup(usize, Option<u8>),
+    Repane(usize),
+    Follow(Option<usize>),
+    Bar(usize, Option<i128>),
+    Shape(u8),
+    Flip,
+    Rekind,
+    Grow,
+    Shrink,
     Reverse,
     DropColumn,
     AddColumn,
@@ -1711,13 +1778,23 @@ fn arb_ksteps() -> impl Strategy<Value = Vec<(KStep, Vec<KPoke>)>> {
         2 => (any::<usize>(), arb_value()).prop_map(|(i, v)| KStep::Beta(i, v)),
         1 => (any::<usize>(), arb_value()).prop_map(|(i, v)| KStep::Track(i, v)),
         1 => (any::<usize>(), arb_value()).prop_map(|(i, v)| KStep::Add(i, v)),
+        1 => (1u8..4).prop_map(KStep::Append),
         1 => any::<usize>().prop_map(KStep::Remove),
         1 => any::<usize>().prop_map(KStep::Total),
         1 => (any::<usize>(), "[A-Za-z ]{0,12}").prop_map(|(i, n)| KStep::Name(i, n)),
-        2 => (1i32..30).prop_map(KStep::Hour),
+        2 => prop_oneof![3 => 1i32..30, 1 => -30i32..0].prop_map(KStep::Hour),
         2 => (1i32..30, any::<usize>(), arb_value()).prop_map(|(h, i, v)| KStep::HourCells(h, i, v)),
         1 => (0i32..20, 0i32..20).prop_map(|(s, l)| KStep::Gap(s, l)),
         1 => any::<usize>().prop_map(KStep::Open),
+        1 => (any::<usize>(), prop::option::of(0u8..4)).prop_map(|(i, g)| KStep::Regroup(i, g)),
+        1 => any::<usize>().prop_map(KStep::Repane),
+        1 => prop::option::of(any::<usize>()).prop_map(KStep::Follow),
+        1 => (any::<usize>(), prop::option::of(0i128..=100)).prop_map(|(i, b)| KStep::Bar(i, b)),
+        1 => prop_oneof![Just(0u8), Just(1u8), Just(4u8), Just(5u8)].prop_map(KStep::Shape),
+        2 => Just(KStep::Flip),
+        1 => Just(KStep::Rekind),
+        2 => Just(KStep::Grow),
+        2 => Just(KStep::Shrink),
         1 => Just(KStep::Reverse),
         1 => Just(KStep::DropColumn),
         1 => Just(KStep::AddColumn),
@@ -1730,9 +1807,14 @@ fn arb_ksteps() -> impl Strategy<Value = Vec<(KStep, Vec<KPoke>)>> {
         2 => (0.0f32..1.0, 0.0f32..1.0).prop_map(|(x, y)| KPoke::Move(x, y)),
         1 => Just(KPoke::Leave),
         1 => (-300.0f32..300.0, -300.0f32..300.0).prop_map(|(x, y)| KPoke::Wheel(x, y)),
+        1 => (prop_oneof![Just(-1.0e6f32), Just(0.0f32), Just(1.0e6f32)], prop_oneof![Just(-1.0e6f32), Just(1.0e6f32)]).prop_map(|(x, y)| KPoke::Wheel(x, y)),
         3 => (0u8..10).prop_map(KPoke::Key),
     ];
     prop::collection::vec((step, prop::collection::vec(poke, 0..3).prop_map(|p| if p.len() == 2 { Vec::new() } else { p })), 1..12)
+}
+
+fn fresh_row(id: usize, v: Value, hour: i32) -> KRow {
+    KRow { id, a: v.clone(), b: v.clone(), t: v, name: format!("Fresh {id}"), parent: None, group: None, total: false, reveal: None, open: false, hour: Some(hour), alias: 0, pane: (id % 2) as u8, bar: None }
 }
 
 fn kept_edit(s: &KSpec, step: &KStep, fresh: usize) -> KSpec {
@@ -1747,8 +1829,14 @@ fn kept_edit(s: &KSpec, step: &KStep, fresh: usize) -> KSpec {
         KStep::Beta(i, v) if n > 0 => s.rows[i % n].b = v,
         KStep::Track(i, v) if n > 0 => s.rows[i % n].t = v,
         KStep::Add(i, v) => {
-            let row = KRow { id: fresh, a: v.clone(), b: v.clone(), t: v, name: format!("Fresh {fresh}"), parent: None, group: None, total: false, reveal: None, open: false, hour: None };
+            let mut row = fresh_row(fresh, v, s.hour);
+            row.hour = None;
             s.rows.insert(i % (n + 1), row);
+        }
+        KStep::Append(k) => {
+            for j in 0..usize::from(k) {
+                s.rows.push(fresh_row(fresh * 100 + j, known(j as i64), s.hour));
+            }
         }
         KStep::Remove(i) if n > 0 => {
             s.rows.remove(i % n);
@@ -1764,12 +1852,25 @@ fn kept_edit(s: &KSpec, step: &KStep, fresh: usize) -> KSpec {
         }
         KStep::Gap(start, len) => s.gaps.push((s.hour + start, s.hour + start + len)),
         KStep::Open(i) if n > 0 => s.rows[i % n].open = !s.rows[i % n].open,
+        KStep::Regroup(i, g) if n > 0 => s.rows[i % n].group = g,
+        KStep::Repane(i) if n > 0 => s.rows[i % n].pane ^= 1,
+        KStep::Follow(f) => s.followed = f.filter(|_| n > 0).map(|i| s.rows[i % n].id),
+        KStep::Bar(i, b) if n > 0 => s.rows[i % n].bar = b,
+        KStep::Shape(shape) => s.shape = shape,
+        KStep::Flip => s.shape = if s.shape == 5 { 1 } else { 5 },
+        KStep::Rekind => s.track_b = !s.track_b,
+        KStep::Grow => {
+            for j in 0..60 {
+                s.rows.push(fresh_row(fresh * 100 + j, known(j as i64 * 7 % 23), s.hour - j as i32));
+            }
+        }
+        KStep::Shrink => s.rows.truncate(3),
         KStep::Reverse => s.cols.reverse(),
         KStep::DropColumn => {
             s.cols.pop();
         }
         KStep::AddColumn => {
-            if let Some(c) = ['a', 'b', 't', 'x'].into_iter().find(|c| !s.cols.contains(c)) {
+            if let Some(c) = K_COLUMNS.into_iter().find(|c| !s.cols.contains(c)) {
                 s.cols.push(c);
             }
         }
@@ -1801,11 +1902,18 @@ fn kept_steps(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, siz
                 size = (*w, *h);
                 gives = false;
             }
+            KStep::Shrink => size.1 = size.1.min(150.0),
             _ => {}
         }
-        plan.push((kept_edit(&s, step, 1000 + k), revision, size, gives, pokes.clone()));
+        let mut pokes = pokes.clone();
+        match step {
+            KStep::Grow => pokes.push(KPoke::Wheel(0.0, 1.0e6)),
+            KStep::Shrink => pokes.insert(0, KPoke::Wheel(0.0, -10.0)),
+            _ => {}
+        }
+        plan.push((kept_edit(&s, step, 1000 + k), revision, size, gives, pokes));
     }
-    let navs = [Nav::Down, Nav::Up, Nav::End, Nav::Home, Nav::PageDown, Nav::Right, Nav::Left, Nav::Pin, Nav::Escape, Nav::Activate];
+    let navs = [Nav::Down, Nav::Up, Nav::End, Nav::Home, Nav::PageDown, Nav::Right, Nav::Left, Nav::Pin, Nav::Escape, Nav::Activate, Nav::PageUp];
     let mut current: Option<TableModel> = None;
     let mut steps = Vec::with_capacity(plan.len());
     for k in 0..plan.len() {
@@ -1848,6 +1956,120 @@ fn laid_out(l: &TableLayout) -> String {
     out.join("\n")
 }
 
+fn shown_truly(m: &TableModel, s: &TableState, l: &TableLayout) -> Result<(), String> {
+    let o = &l.order;
+    let visible = m.spec().gaps.iter().filter(|g| g.first <= m.hour).count();
+    for (p, r) in o.panes.iter().enumerate() {
+        let lines = &o.lines[r.start as usize..r.end as usize];
+        let gaps = lines.iter().filter(|x| matches!(x.kind, LineKind::Gap(_))).count();
+        let want = if o.unplaced.is_empty() { visible } else { 0 };
+        if gaps != want {
+            return Err(format!("pane {p} places {gaps} gap lines of {visible} visible gaps, {} said by the table", o.unplaced.len()));
+        }
+        let gaps: Vec<&LineId> = lines.iter().filter(|x| matches!(x.kind, LineKind::Gap(_))).map(|x| &x.id).collect();
+        if gaps.iter().any(|id| !matches!(id, LineId::Gap { pane, .. } if usize::from(*pane) == p)) {
+            return Err(format!("pane {p} holds a gap of another pane: {gaps:?}"));
+        }
+    }
+    if !o.unplaced.is_empty() && o.unplaced.len() != visible {
+        return Err(format!("the table says {} of {visible} visible gaps", o.unplaced.len()));
+    }
+    for (i, &(pane, line)) in l.nav.iter().enumerate() {
+        if matches!(o.lines[line].kind, LineKind::Group(_)) && !l.nav.get(i + 1).is_some_and(|&(q, next)| q == pane && o.lines[next].is_row()) {
+            return Err(format!("a group header without a kept member: {:?}", o.lines[line].id));
+        }
+    }
+    let Some(n) = s.top.or(m.spec().top) else { return Ok(()) };
+    let followed = m.spec().followed.as_ref().and_then(|k| m.rows.position(k)).and_then(|r| o.line_of(r));
+    if let Some(f) = followed
+        && !l.nav.iter().any(|&(_, x)| x == f)
+    {
+        return Err(format!("the followed row {:?} is not kept under top {n}", o.lines[f].id));
+    }
+    for pane in &l.panes {
+        let roots = l.nav.iter().filter(|&&(p, x)| p == pane.index && o.lines[x].is_row() && o.lines[x].level == 1 && !m.rows.info(o.lines[x].row as usize).total).count();
+        let extra = usize::from(followed.is_some_and(|f| pane.lines.contains(&f)));
+        if roots > n as usize + extra {
+            return Err(format!("pane {} keeps {roots} rows under top {n}", pane.index));
+        }
+    }
+    Ok(())
+}
+
+fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Result<(), String> {
+    use widget_core::testing::Poke;
+    let first = steps.first().map_or((0.0, 0.0), |s| s.size);
+    let subject = widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false };
+    let mut p = widget_core::Panel::<TableFamily>::new(widget_core::FrameContent::default(), subject, first);
+    p.set_body(widget_core::Body::Picture);
+    let mut cx = kit.cx();
+    for (k, step) in steps.iter().enumerate() {
+        cx = Ctx { revision: step.revision, ..kit.cx() };
+        p.resize(step.size);
+        if let Some((m, n)) = &step.model {
+            p.set_model(m.clone(), n.clone());
+        }
+        p.rebuild(&cx, Fades::NONE);
+        for (i, poke) in step.pokes.iter().enumerate() {
+            let before = p.layout().map(|l| (l.scroll, l.extent - l.viewport, l.scroll_x, l.max_scroll_x));
+            match poke {
+                Poke::Key(nav) => {
+                    p.key(&cx, *nav, Mods::default(), (k + i) as u64);
+                }
+                Poke::Move(at) => {
+                    p.pointer_move(&cx, *at);
+                }
+                Poke::Leave => {
+                    p.pointer_leave(&cx);
+                }
+                Poke::Wheel(d) | Poke::WheelAt(_, d) => {
+                    p.wheel(&cx, Point::new(0.0, 0.0), *d);
+                }
+                Poke::Click(at) => {
+                    p.press(&cx, *at, Button::Primary);
+                    p.release(&cx, *at, Button::Primary);
+                }
+            }
+            p.rebuild(&cx, Fades::NONE);
+            if let (Poke::Wheel(d), Some((scroll, room, scroll_x, room_x)), Some(l)) = (poke, before, p.layout()) {
+                let want = (scroll + d.y).clamp(0.0, room.max(0.0));
+                if l.scroll != want {
+                    return Err(format!("step {k}: a wheel of {} from the shown {scroll} reached {} not {want}", d.y, l.scroll));
+                }
+                let want = if d.x == 0.0 { scroll_x } else { (scroll_x + d.x).clamp(0.0, room_x) };
+                if l.scroll_x != want {
+                    return Err(format!("step {k}: a wheel of {} across from the shown {scroll_x} reached {} not {want}", d.x, l.scroll_x));
+                }
+            }
+        }
+        if let (Some(m), Some(l)) = (p.model(), p.layout()) {
+            shown_truly(m, p.state(), l).map_err(|e| format!("step {k}: {e}"))?;
+        }
+    }
+    let probe = p.layout().and_then(|l| {
+        let seen: Vec<&Placed> = l.placed.iter().filter(|q| !q.ghost && q.top >= l.scroll && q.top + q.height <= l.scroll + l.viewport).collect();
+        let (a, b) = seen.windows(2).find(|w| w[0].pane == w[1].pane && w[0].id != w[1].id).map(|w| (w[0], w[1]))?;
+        let x = l.panes[a.pane].x + l.panes[a.pane].width.min(40.0);
+        let head = l.head.filter(|_| l.scroll == 0.0 && a.top == 0.0).map(|h| h.y1);
+        Some((x, l.rows_top + b.top - l.scroll, a.id.clone(), b.id.clone(), head))
+    });
+    let Some((x, edge, a, b, head)) = probe else { return Ok(()) };
+    let (sort, open) = (p.state().sort.clone(), p.state().open.clone());
+    let mut intents = p.press(&cx, Point::new(x, edge - 1.5), Button::Primary);
+    intents.extend(p.release(&cx, Point::new(x, edge + 1.5), Button::Primary));
+    if !intents.is_empty() || p.state().sort != sort || p.state().open != open {
+        return Err(format!("a press on {a:?} released on {b:?} acted: {intents:?}"));
+    }
+    if let Some(y) = head {
+        let mut intents = p.press(&cx, Point::new(x, y - 1.5), Button::Primary);
+        intents.extend(p.release(&cx, Point::new(x, y + 1.5), Button::Primary));
+        if !intents.is_empty() || p.state().sort != sort {
+            return Err(format!("a press on a header released on {a:?} acted"));
+        }
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
@@ -1863,21 +2085,25 @@ proptest! {
             fractions: &[0.0, 0.5, 1.0],
             layout: &view,
         };
+        let mut track_b = spec.track_b;
         let steps = kept_steps(spec, &changes, with_next, (w, h));
         let stats = widget_core::testing::kept_matches_full(&check, &steps);
         prop_assert!(stats.is_ok(), "{}", stats.as_ref().unwrap_err());
         let stats = stats.unwrap();
+        let truth = oracles(&kit, &steps);
+        prop_assert!(truth.is_ok(), "{}", truth.unwrap_err());
         let mut clicked = false;
         for (k, r) in stats.iter().enumerate().skip(1) {
             let (change, pokes) = &changes[k - 1];
             clicked |= pokes.iter().any(|p| matches!(p, KPoke::Click(..)));
+            track_b ^= matches!(change, KStep::Rekind);
             if !with_next && !clicked && pokes.is_empty() && steps[k].model.is_some() && steps[k].size == steps[k - 1].size && steps[k].revision == steps[k - 1].revision {
                 match change {
                     KStep::Nothing => {
                         prop_assert!(r.groups > 1, "step {}: the table draws in groups", k);
                         prop_assert_eq!(r.groups_kept, r.groups, "step {}: an unchanged step keeps every group", k);
                     }
-                    KStep::Beta(..) => prop_assert!(r.groups - r.groups_kept <= 2, "step {}: one changed cell redraws at most its row's paint and nodes: {} of {} groups drawn", k, r.groups - r.groups_kept, r.groups),
+                    KStep::Beta(..) if !track_b => prop_assert!(r.groups - r.groups_kept <= 2, "step {}: one changed cell redraws at most its row's paint and nodes: {} of {} groups drawn", k, r.groups - r.groups_kept, r.groups),
                     _ => {}
                 }
             }
@@ -2231,3 +2457,4 @@ fn reusing_placed_lines_from_a_disjoint_window_costs_linear_probes() {
     }
     assert_eq!(pool.probes, n, "a window that did not move is one probe a line");
 }
+
