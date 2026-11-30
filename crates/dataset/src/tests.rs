@@ -103,10 +103,21 @@ fn scratch(name: &str) -> Scratch {
     Scratch(path)
 }
 
+fn container(blob: &[u8]) -> Vec<u8> {
+    use replay_columnar::container::{ContainerWriter, Tags};
+    use replay_columnar::envelope::Kind;
+    let identity = replay_columnar::envelope::Identity { schema: [1; 32], campaign: b"campaign".to_vec(), content: b"content".to_vec(), capture_mode: 2 };
+    let mut writer = ContainerWriter::create(std::io::Cursor::new(Vec::new()), identity, 3, None).unwrap();
+    writer.put(Kind::Stored, Tags::default(), u64::try_from(blob.len()).unwrap(), blob).unwrap();
+    writer.commit(None, true, |_| Ok(())).unwrap();
+    writer.file_mut().get_ref().clone()
+}
+
 #[test]
 fn item_13_a_byte_changed_in_the_middle_of_a_recording_changes_its_key() {
     let dir = scratch("identity");
-    let mut bytes: Vec<u8> = (0..9u32 << 20).map(|i| (i % 251) as u8).collect();
+    let blob: Vec<u8> = (0..9u32 << 20).map(|i| (i % 251) as u8).collect();
+    let mut bytes = container(&blob);
     std::fs::write(dir.0.join("a.battleplan"), &bytes).unwrap();
     let middle = bytes.len() / 2;
     bytes[middle] ^= 0xff;
@@ -169,4 +180,24 @@ fn item_r2_10_a_manifest_with_a_bad_segment_is_skipped_alone() {
         crate::write_manifest(&cache, &bad).unwrap();
     }
     assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [manifest(1)], "reversed or out-of-span segments must not select a key");
+}
+
+#[test]
+fn item_r3_7_a_recording_is_keyed_by_its_saved_revision_not_its_physical_end() {
+    use replay_columnar::container::{ContainerWriter, Tags};
+    use replay_columnar::envelope::Kind;
+    let dir = scratch("committed");
+    let identity = replay_columnar::envelope::Identity { schema: [1; 32], campaign: b"campaign".to_vec(), content: b"content".to_vec(), capture_mode: 2 };
+    let mut writer = ContainerWriter::create(std::io::Cursor::new(Vec::new()), identity, 3, None).unwrap();
+    writer.commit(None, true, |_| Ok(())).unwrap();
+    let saved = writer.file_mut().get_ref().clone();
+    writer.put(Kind::Stored, Tags::default(), 5, b"later").unwrap();
+    writer.commit(None, false, |_| Ok(())).unwrap();
+    let mut grown = writer.file_mut().get_ref().clone();
+    grown.extend_from_slice(b"an incomplete tail the recorder never committed");
+    std::fs::write(dir.0.join("saved.battleplan"), &saved).unwrap();
+    std::fs::write(dir.0.join("grown.battleplan"), &grown).unwrap();
+    let held = crate::recording_identity(&dir.0.join("saved.battleplan")).unwrap();
+    assert_eq!(crate::recording_identity(&dir.0.join("grown.battleplan")).unwrap(), held, "an unsaved revision and an incomplete tail changed the recording's key");
+    assert_eq!(crate::committed_identity(&saved[..]).unwrap(), held, "the path and the held snapshot are keyed by one routine");
 }

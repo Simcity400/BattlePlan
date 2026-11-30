@@ -1,8 +1,9 @@
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::path::Path;
 
+use replay_columnar::container::{self, Open, ReadAt};
 use timeline::{CacheKey, Span, ViewKey};
 
 use crate::Instance;
@@ -55,9 +56,12 @@ impl Recording {
 const BLOCK: usize = 1 << 20;
 
 pub fn recording_identity(path: &Path) -> io::Result<Vec<u8>> {
-    let mut file = File::open(path)?;
-    let length = file.metadata()?.len();
-    recording_identity_with(length, |_, out| file.read_exact(out))
+    committed_identity(&File::open(path)?)
+}
+
+pub fn committed_identity(held: &(impl ReadAt + ?Sized)) -> io::Result<Vec<u8>> {
+    let (_, length) = container::locate(held, Open::Saved)?.ok_or_else(|| io::Error::other("the recording holds no saved revision yet, so it has no key"))?;
+    recording_identity_with(length, |at, out| held.read_at(at, out))
 }
 
 pub fn recording_identity_with(length: u64, mut read: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -> io::Result<Vec<u8>> {

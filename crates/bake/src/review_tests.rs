@@ -175,13 +175,22 @@ fn item_r2_1_a_lost_creation_race_never_publishes_a_default_first_hour() {
     assert!(published > 0, "no round published a timeline");
 }
 
+fn container(blob: &[u8]) -> Vec<u8> {
+    use replay_columnar::container::{ContainerWriter, Tags};
+    let identity = replay_columnar::envelope::Identity { schema: [1; 32], campaign: b"campaign".to_vec(), content: b"content".to_vec(), capture_mode: 2 };
+    let mut writer = ContainerWriter::create(std::io::Cursor::new(Vec::new()), identity, 3, None).unwrap();
+    writer.put(replay_columnar::envelope::Kind::Stored, Tags::default(), u64::try_from(blob.len()).unwrap(), blob).unwrap();
+    writer.commit(None, true, |_| Ok(())).unwrap();
+    writer.file_mut().get_ref().clone()
+}
+
 #[test]
 fn item_r2_2_the_identity_is_hashed_through_the_handle_the_bake_holds() {
     let root = dir("swap");
     std::fs::create_dir_all(&root.0).unwrap();
     let path = root.0.join("campaign.battleplan");
-    let first: Vec<u8> = (0..3u32 << 20).map(|i| (i % 241) as u8).collect();
-    let second: Vec<u8> = (0..3u32 << 20).map(|i| (i % 239) as u8).collect();
+    let first = container(&(0..3u32 << 20).map(|i| (i % 241) as u8).collect::<Vec<u8>>());
+    let second = container(&(0..3u32 << 20).map(|i| (i % 239) as u8).collect::<Vec<u8>>());
     std::fs::write(&path, &first).unwrap();
     let mut options = std::fs::OpenOptions::new();
     options.read(true);

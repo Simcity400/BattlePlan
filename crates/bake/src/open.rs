@@ -108,16 +108,11 @@ fn snapshot_identity(source: &Source) -> io::Result<Vec<u8>> {
     let revision = recording.revision();
     let held = Held { extents: recording.extents(), length: revision.length };
     replay_columnar::container::root_at(&held, revision).map_err(|_| io::Error::other("the opened recording does not hold the snapshot it names"))?;
-    snapshot_identity_of(recording.extents(), revision.length)
+    dataset::committed_identity(&held)
 }
 
-pub fn snapshot_identity_of(held: &dyn replay_columnar::unit::reader::Extents, length: u64) -> io::Result<Vec<u8>> {
-    let mut buffer = Vec::new();
-    dataset::recording_identity_with(length, |at, out| {
-        held.read_at(at, out.len(), &mut buffer)?;
-        out.copy_from_slice(&buffer);
-        Ok(())
-    })
+pub fn snapshot_identity_of(extents: &dyn replay_columnar::unit::reader::Extents, length: u64) -> io::Result<Vec<u8>> {
+    dataset::committed_identity(&Held { extents, length })
 }
 
 impl Opened {
