@@ -80,6 +80,7 @@ pub struct Chrome {
     focus: Option<egui::accesskit::NodeId>,
     painting: Option<(Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor)>,
     textures: egui::TexturesDelta,
+    pub causes: Vec<String>,
 }
 
 fn search_id() -> egui::Id {
@@ -107,6 +108,7 @@ impl Chrome {
             focus: None,
             painting: None,
             textures: Default::default(),
+            causes: Vec::new(),
         };
         chrome.restyle(tokens, styles, reduced);
         chrome
@@ -243,6 +245,7 @@ impl Chrome {
         self.textures.append(output.textures_delta);
         self.painting = Some((primitives, egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point }));
         let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
+        self.causes = self.ctx.repaint_causes().iter().map(|cause| cause.to_string()).collect();
         Out { acts, scroll, central, search_focused, repaint, platform: output.platform_output }
     }
 

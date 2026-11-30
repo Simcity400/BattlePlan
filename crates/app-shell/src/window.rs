@@ -52,6 +52,8 @@ impl Driver {
                     app.push(AppEvent::Tick(0.0));
                 }
                 Action::HoldFiles(held) => shell.hold_files(held),
+                Action::FailJobs(jobs) => shell.fail_jobs(jobs),
+                Action::Scramble(seed) => shell.scramble(seed),
                 Action::Timeout(_) => {}
                 Action::Damage(recording) => drop(shell.damage_unit(&recording)?),
                 Action::Until { label, .. } => {

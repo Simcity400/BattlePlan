@@ -39,6 +39,9 @@ pub const BAKE: &str = "background bake";
 pub const REFUSED: &str = "refused";
 pub const FLAGS: &str = "flags";
 pub const FINISH_ROUNDS: u32 = 64;
+pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
+pub const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
+pub const SCRAMBLE_SHIFT: u32 = 33;
 pub const NOT_SETTLED: &str = "BattlePlan could not finish saving before it closed";
 pub type Pixels = [u32; 2];
 
@@ -238,6 +241,7 @@ pub struct Shell {
     pub(crate) flags: crate::flags::Art,
     busy: Vec<(f64, u64, dashboard_engine::Damage)>,
     pub(crate) releases: Vec<u32>,
+    pub(crate) due_why: &'static str,
     pub(crate) held_frames: Vec<u32>,
     exit: bool,
 }
@@ -374,6 +378,7 @@ impl Shell {
             flags: crate::flags::Art::default(),
             busy: Vec::new(),
             releases: Vec::new(),
+            due_why: "",
             held_frames: Vec::new(),
             exit: false,
             gpu,
@@ -422,6 +427,22 @@ impl Shell {
                 None => break,
             }
         }
+    }
+
+    pub fn fail_jobs(&mut self, jobs: u32) {
+        self.pool.fail_next(jobs);
+    }
+
+    pub fn scramble(&mut self, seed: u64) {
+        self.settle();
+        self.held.extend(self.pool.finished());
+        let mut state = seed;
+        for at in (1..self.held.len()).rev() {
+            state = state.wrapping_mul(SCRAMBLE_MULTIPLIER).wrapping_add(SCRAMBLE_INCREMENT);
+            let other = usize::try_from((state >> SCRAMBLE_SHIFT) % (at as u64 + 1)).unwrap_or(0);
+            self.held.swap(at, other);
+        }
+        self.redraw = true;
     }
 
     pub fn finish(&mut self) -> Result<(), String> {
@@ -654,15 +675,15 @@ impl Shell {
                 self.held_frames.push(u32::try_from(held).unwrap_or(u32::MAX));
             }
             if self.dashboard.timed() {
-                self.due_in(f64::from(self.styles.frame.loading_label_delay_ms.min(self.styles.frame.held_badge_delay_ms)) / 1000.0);
+                self.due_for("widget timer", f64::from(self.styles.frame.loading_label_delay_ms.min(self.styles.frame.held_badge_delay_ms)) / 1000.0);
             }
         }
         if self.bakes.running() {
-            self.due_in(PROGRESS_SECONDS);
+            self.due_for("bake running", PROGRESS_SECONDS);
         }
         if let app_state::frame::Frames::Undoable { left, .. } = self.app.frames() {
             let to_next = left.fract();
-            self.due_in(if to_next > 0.0 { to_next } else { left.min(1.0) });
+            self.due_for("undo countdown", if to_next > 0.0 { to_next } else { left.min(1.0) });
         }
         if let Some(target) = target {
             self.draw(target, location == Location::Map, analytics);
@@ -674,7 +695,10 @@ impl Shell {
         FrameOutput { exit: self.exit, platform: Some(out) }
     }
 
-    fn due_in(&mut self, seconds: f64) {
+    fn due_for(&mut self, why: &'static str, seconds: f64) {
+        if self.time + seconds < self.deadline {
+            self.due_why = why;
+        }
         self.deadline = self.deadline.min(self.time + seconds);
     }
 
@@ -703,7 +727,7 @@ impl Shell {
         self.central = out.central;
         self.dashboard.scroll((out.scroll * self.pixels_per_point).round(), &mut self.renderer);
         if let Some(delay) = out.repaint {
-            self.due_in(delay);
+            self.due_for("chrome repaint", delay);
         }
         let mut queue = VecDeque::new();
         if out.search_focused != self.search_focused {
@@ -866,7 +890,7 @@ impl Shell {
         let map_ppp = self.window_ppp * map_zoom(self.app.settings().value());
         let (failed, repaint) = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample });
         if let Some(delay) = repaint {
-            self.due_in(delay.as_secs_f64());
+            self.due_for("map repaint", delay.as_secs_f64());
         }
         if let Some((token, why)) = failed {
             self.drain([AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why })].into());
@@ -919,7 +943,7 @@ impl Shell {
         let generation = self.dashboard.generation();
         damaged.extend(self.busy.extract_if(.., |(at, held, _)| *at <= now || *held != generation).filter(|(_, held, _)| *held == generation).map(|(_, _, damage)| damage));
         if let Some(at) = self.busy.iter().map(|(at, _, _)| *at).reduce(f64::min) {
-            self.due_in((at - now).max(0.0));
+            self.due_for("busy rebuild", (at - now).max(0.0));
         }
         if !damaged.is_empty() {
             let content = self.folders.content_cache.clone();
@@ -1454,7 +1478,7 @@ impl Shell {
                     Ok(io::Rebuilt::Busy) => {
                         self.rebakes.0 -= 1;
                         self.busy.push((self.time + PROGRESS_SECONDS, generation, damage));
-                        self.due_in(PROGRESS_SECONDS);
+                        self.due_for("busy rebuild", PROGRESS_SECONDS);
                     }
                     Err(why) => self.post(About::Fact(BAKE.into()), why, Dismissal::ByUser),
                 }

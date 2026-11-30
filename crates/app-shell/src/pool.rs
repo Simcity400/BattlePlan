@@ -36,6 +36,7 @@ pub fn off_frame() {
 type Task<D> = Box<dyn FnOnce() -> D + Send>;
 
 pub const PANICKED: &str = "a background job failed unexpectedly";
+pub const INJECTED: &str = "the script made this job fail";
 
 pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     let said = payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
@@ -48,6 +49,7 @@ pub struct Pool<D: Send + 'static> {
     threads: Vec<JoinHandle<()>>,
     sent: u64,
     received: u64,
+    failing: u32,
 }
 
 impl<D: Send + 'static> Pool<D> {
@@ -69,12 +71,15 @@ impl<D: Send + 'static> Pool<D> {
                 }
             })?);
         }
-        Ok(Self { jobs: Some(jobs), done, threads: spawned, sent: 0, received: 0 })
+        Ok(Self { jobs: Some(jobs), done, threads: spawned, sent: 0, received: 0, failing: 0 })
     }
 
     pub fn run(&mut self, task: impl FnOnce() -> D + Send + 'static, failed: impl FnOnce(String) -> D + Send + 'static) {
-        let guarded = move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)) {
-            Ok(done) => done,
+        let injected = self.failing > 0;
+        self.failing = self.failing.saturating_sub(1);
+        let guarded = move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || if injected { Err(INJECTED.to_owned()) } else { Ok(task()) })) {
+            Ok(Ok(done)) => done,
+            Ok(Err(why)) => failed(why),
             Err(payload) => failed(panic_text(payload.as_ref())),
         };
         if let Some(jobs) = &self.jobs
@@ -82,6 +87,10 @@ impl<D: Send + 'static> Pool<D> {
         {
             self.sent += 1;
         }
+    }
+
+    pub fn fail_next(&mut self, jobs: u32) {
+        self.failing = jobs;
     }
 
     pub fn finished(&mut self) -> Vec<D> {
