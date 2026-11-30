@@ -247,6 +247,7 @@ pub struct SceneBuilder {
     clip: u16,
     open: Option<Open>,
     loose: bool,
+    join: Option<(Key, bool)>,
     committed: KeyMap<(Stamp, u16, u16)>,
     pending: KeyMap<(Stamp, u16, u16)>,
     committed_clips: Vec<Rect>,
@@ -322,6 +323,15 @@ impl SceneBuilder {
         debug_assert!(previous.is_none(), "duplicate scene group {:?}", open.key);
     }
 
+    pub fn join(&mut self, key: Key) {
+        assert!(self.join.is_none(), "joined marks do not nest");
+        self.join = Some((key, false));
+    }
+
+    pub fn end_join(&mut self) {
+        self.join = None;
+    }
+
     pub fn forget(&mut self) {
         self.committed.clear();
         self.committed_clips.clear();
@@ -336,6 +346,7 @@ impl SceneBuilder {
         self.clip = 0;
         self.open = None;
         self.loose = false;
+        self.join = None;
     }
 
     pub(crate) fn build_mut(&mut self) -> &mut Build {
@@ -363,6 +374,14 @@ impl SceneBuilder {
     }
 
     fn begin_mark(&mut self, key: Key, text: bool) -> Key {
+        let (key, text) = match self.join {
+            Some((joined, true)) => return joined,
+            Some((joined, false)) => {
+                self.join = Some((joined, true));
+                (joined, true)
+            }
+            None => (key, text),
+        };
         self.item();
         let n = self.mark_keys.entry(key).or_insert(0);
         *n += 1;
@@ -545,6 +564,7 @@ impl SceneBuilder {
 
     pub fn finish(self) -> Build {
         assert!(self.open.is_none(), "a scene group is still open");
+        assert!(self.join.is_none(), "a joined mark is still open");
         self.build
     }
 }
