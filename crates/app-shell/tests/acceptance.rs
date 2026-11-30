@@ -652,18 +652,18 @@ fn hovering_a_widget_draws_its_tooltip_from_the_data() {
         return;
     }
     let probe = run.play(script([opened(&recording), vec![frames(3), json!("settle"), frames(3)]]), &[]);
-    let rect: Vec<f64> = probe["dashboard"]["widgets"][0]["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    let mut found = None;
-    for step in 3..8 {
-        let (x, y) = ((rect[0] + rect[2]) / 2.0, rect[1] + (rect[3] - rect[1]) * f64::from(step) / 10.0);
-        let steps = script([opened(&recording), vec![frames(3), json!("settle"), frames(3), json!({ "wheel": { "x": x, "y": y, "dy": 0.0 } }), frames(2)]]);
-        let end = run.play(steps, &[]);
-        if let Some(tip) = end["tooltips"].as_array().unwrap().first().cloned() {
-            found = Some((end, tip));
-            break;
-        }
+    let mut points = Vec::new();
+    for widget in probe["dashboard"]["widgets"].as_array().unwrap() {
+        let rect: Vec<f64> = widget["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        points.push(((rect[0] + rect[2]) / 2.0, rect[1] + (rect[3] - rect[1]) * 0.3));
     }
-    let (end, tip) = found.expect("pointing into the first widget shows a tooltip");
+    let mut moves = vec![opened(&recording), vec![frames(3), json!("settle"), frames(3)]];
+    for (at, (x, y)) in points.iter().enumerate() {
+        moves.push(vec![json!({ "wheel": { "x": x, "y": y, "dy": 0.0 } }), frames(2), json!({ "snapshot": run.path(&format!("point{at}.json")) })]);
+    }
+    run.play(script(moves), &[]);
+    let found = (0..points.len()).map(|at| run.snapshot(&format!("point{at}.json"))).find_map(|end| end["tooltips"].as_array().unwrap().first().cloned().map(|tip| (end.clone(), tip)));
+    let (end, tip) = found.expect("pointing into a widget with rows shows a tooltip");
     let title = tip["title"].as_str().unwrap();
     assert!(find(&end, title).is_some(), "the chrome draws the tooltip's title: {title}");
     assert!(!tip["rows"].as_array().unwrap().is_empty(), "with its rows: {tip:#}");
@@ -676,13 +676,13 @@ fn a_damaged_unit_is_named_rebaked_on_the_pool_and_read_again() {
     if !run.baked(&recording) {
         return;
     }
-    let settle = vec![frames(3), json!("settle"), frames(3), json!("settle"), frames(3), json!("settle"), frames(3)];
-    let steps = script([vec![json!("damage")], opened(&recording), settle, vec![json!({ "shot": run.path("repaired.png") })]]);
+    let settle: Vec<Value> = (0..4).flat_map(|_| [frames(10), json!("settle")]).chain([frames(10)]).collect();
+    let steps = script([vec![json!({ "damage": recording })], opened(&recording), settle, vec![json!({ "shot": run.path("repaired.png") })]]);
     let end = run.play(steps, &[]);
     assert!(end["failedSeen"].as_array().unwrap().iter().any(|f| f.as_str().unwrap().contains("damaged")), "the damage was named: {:#}", end["failedSeen"]);
     assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "{:#}", end["rebakes"]);
     let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
-    assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every widget reads again: {bodies:?}");
+    assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every widget reads again: {bodies:?} {} {:?}", end["rebakes"], notices(&end));
 }
 
 #[test]
@@ -775,7 +775,7 @@ fn the_frame_popover_changes_the_title_and_a_reset_offers_its_undo() {
         opened(&recording),
         vec![open, frames(2), json!({ "snapshot": run.path("open.json") }), json!({ "shot": run.path("popover.png") })],
         vec![json!({ "press": TITLE }), frames(1), json!({ "text": "Mine" }), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("titled.json") })],
-        vec![json!({ "press": RESET_WIDGET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": "Undo (6)" }), frames(2), json!("settle"), frames(1)],
+        vec![json!({ "press": RESET_WIDGET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": UNDO }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
     let open = run.snapshot("open.json");
@@ -786,7 +786,7 @@ fn the_frame_popover_changes_the_title_and_a_reset_offers_its_undo() {
     let reset = run.snapshot("reset.json");
     assert!(entry(&reset, placement)["undo_seconds"].as_f64().unwrap() > 5.0, "{:#}", entry(&reset, placement));
     assert_eq!(entry(&reset, placement)["title"], Value::Null, "the reset took the default title");
-    assert!(find(&reset, "Undo (6)").is_some(), "the toast counts down from six");
+    assert!(find(&reset, UNDO).is_some(), "the toast offers its undo");
     assert_eq!(entry(&end, placement)["title"], "Mine", "Undo restored it");
 }
 

@@ -1467,6 +1467,7 @@
   },
   "groupInk": "text-secondary",
   "overlayPlate": "glass-overlay-flat",
+  "overlayGround": "surface-canvas",
   "overlayLine": "glass-edge",
   "overlayInk": {
    "role": "text-primary",

@@ -32,11 +32,11 @@ pub enum Step {
     Resize([u32; 2]),
     Wheel { x: f32, y: f32, dy: f32 },
     Until { label: String, frames: u32 },
-    Damage,
+    Damage(PathBuf),
 }
 
 pub enum Action {
-    Damage,
+    Damage(PathBuf),
     Until { label: String, frames: u32 },
     App(AppEvent),
     Input(Vec<egui::Event>),
@@ -92,7 +92,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::ReleaseFiles => Action::HoldFiles(false),
         Step::Resize(size) => Action::Resize(size),
         Step::Until { label, frames } => Action::Until { label, frames },
-        Step::Damage => Action::Damage,
+        Step::Damage(recording) => Action::Damage(recording),
         Step::Wheel { x, y, dy } => Action::Input(vec![
             egui::Event::PointerMoved(egui::pos2(x, y)),
             egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE },

@@ -43,7 +43,19 @@ impl Reader {
                 }
             }
         };
-        bake::rebake(&opened, &self.cache, instance, chunk, &AtomicBool::new(false)).map(drop).map_err(|error| format!("Couldn’t rebuild a damaged part of {instance}: {error}"))
+        let failed = |why: String| format!("Couldn’t rebuild a damaged part of {instance}: {why}");
+        let mut skipped = None;
+        for _ in 0..REBAKE_TRIES {
+            match bake::rebake(&opened, &self.cache, instance, chunk, &AtomicBool::new(false)).map_err(|error| failed(error.to_string()))? {
+                bake::Done::Baked => return Ok(()),
+                bake::Done::Stopped => return Err(failed(STOPPED.into())),
+                bake::Done::Skipped(skip) => {
+                    skipped = Some(skip);
+                    self.stores.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                }
+            }
+        }
+        Err(failed(skipped.map_or(STOPPED, bake::Skip::reason).to_owned()))
     }
 
     pub fn store(&self, branch: u64) -> io::Result<Option<Arc<Mutex<Store>>>> {
@@ -59,6 +71,34 @@ impl Reader {
         stores.insert(branch, Arc::clone(&store));
         Ok(Some(store))
     }
+}
+
+pub const REBAKE_TRIES: u32 = 2;
+pub const STOPPED: &str = "the rebuild was stopped";
+pub const RECORD_MAGIC: &[u8] = b"BPTR";
+pub const BROKEN_MAGIC: &[u8] = b"BPTX";
+pub const HEADER_BYTES: usize = 256;
+
+pub fn damage(cache: &Path, recording: &Path, instance: &Instance) -> Result<PathBuf, String> {
+    let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| error.to_string())?;
+    let identity = dataset::recording_identity(recording).map_err(|error| error.to_string())?;
+    let manifest = dataset::read_manifests(&cache, &identity).map_err(|error| error.to_string())?.into_iter().next().ok_or("This recording has nothing baked to damage.")?;
+    let chunk = *dataset::chunks(manifest.span).first().ok_or("The baked branch holds no hours.")?;
+    let path = cache.path(&dataset::cache_key(&manifest.recording, instance, chunk));
+    let mut bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut at = HEADER_BYTES;
+    let mut broken = 0;
+    while let Some(found) = bytes.get(at..).and_then(|rest| rest.windows(RECORD_MAGIC.len()).position(|window| window == RECORD_MAGIC)) {
+        let start = at + found;
+        bytes[start..start + BROKEN_MAGIC.len()].copy_from_slice(BROKEN_MAGIC);
+        at = start + RECORD_MAGIC.len();
+        broken += 1;
+    }
+    if broken == 0 {
+        return Err(format!("{} holds no record to damage.", path.display()));
+    }
+    std::fs::write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(path)
 }
 
 pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {

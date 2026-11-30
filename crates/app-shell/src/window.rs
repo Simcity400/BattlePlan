@@ -23,6 +23,7 @@ struct Driver {
     actions: std::collections::VecDeque<crate::script::Action>,
     wait: f64,
     shot: Option<std::path::PathBuf>,
+    pressing: Option<(String, Option<egui::Pos2>, u32)>,
 }
 
 impl Driver {
@@ -33,11 +34,25 @@ impl Driver {
             match action {
                 Action::App(event) => app.push(event),
                 Action::Press(label) => {
-                    let at = shell.find(&label).ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
-                    events.extend(crate::script::click(at, egui::PointerButton::Primary));
+                    let now = shell.find(&label);
+                    let tries = match self.pressing.take() {
+                        Some((pressed, at, tries)) if pressed == label => {
+                            if now.is_some() && now == at || tries >= crate::headless::PRESS_FRAMES {
+                                let at = now.ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
+                                events.extend(crate::script::click(at, egui::PointerButton::Primary));
+                                continue;
+                            }
+                            tries + 1
+                        }
+                        _ => 0,
+                    };
+                    self.pressing = Some((label.clone(), now, tries));
+                    self.actions.push_front(Action::Press(label));
+                    self.wait = f64::MIN_POSITIVE;
+                    app.push(AppEvent::Tick(0.0));
                 }
                 Action::HoldFiles(held) => shell.hold_files(held),
-                Action::Damage => drop(shell.damage_unit()?),
+                Action::Damage(recording) => drop(shell.damage_unit(&recording)?),
                 Action::Until { label, .. } => {
                     if shell.find(&label).is_none() {
                         self.actions.push_front(Action::Until { label, frames: 0 });
