@@ -25,7 +25,7 @@ struct Widget {
     clip_base: u32,
     clip_count: u32,
     slot_count: u32,
-    pad0: u32,
+    overlay: u32,
     pad1: u32,
 };
 
@@ -227,6 +227,9 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     } else {
         o.c0.a = o.c0.a * opacity;
         o.c1.a = o.c1.a * opacity;
+    }
+    if (kind == 8u && w.overlay == 0u) {
+        o.g1.z = 0.0;
     }
     o.g1 = select(o.g1, vec4f(o.g1.xyz, opacity), kind == 8u);
     return o;

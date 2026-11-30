@@ -887,3 +887,71 @@ fn a_handle_from_another_renderer_is_refused() {
     assert_eq!(second.renderer.remove_widget(mine), Err(RenderError::ForeignWidget(mine)), "the first renderer's handle removed the second's widget");
     assert_eq!(second.renderer.remove_widget(theirs), Ok(()));
 }
+
+fn live_glass(t: &Tokens, source: GlassSource, slot_opacity: f32, clip: Option<Rect>) -> Build {
+    let o = t.glass(GlassTier::Full, GlassSurface::Overlay);
+    let f = t.glass(GlassTier::Flat, GlassSurface::Overlay);
+    let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source };
+    let mut b = SceneBuilder::new();
+    let slot = b.slot(Key::of("slot"), Transform { opacity: slot_opacity, ..Transform::IDENTITY });
+    b.set_slot(slot);
+    if let Some(c) = clip {
+        let c = b.clip(c);
+        b.set_clip(c);
+    }
+    b.glass(Key::of("pop"), Rect::new(0.0, 0.0, 80.0, 60.0), o.radius, &g);
+    b.finish()
+}
+
+#[test]
+fn culled_live_glass_asks_for_no_capture() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let passes = |build: Build, opacity: f32| {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let page = off.renderer.add_widget(full()).expect("a widget handle");
+        let mut s = Scene::new();
+        s.reconcile(sampler(&t, &text, 20.0, &[0, 1, 2], 0.0), Fades::NONE);
+        off.renderer.apply(page, &s.patch()).expect("the patch applies");
+        let pop = off.renderer.add_widget(Placement { rect: Rect::new(10.0, 30.0, 90.0, 90.0), layer: Layer::Overlay }).expect("a widget handle");
+        let mut o = Scene::new();
+        o.reconcile(build, Fades::NONE);
+        let mut p = o.patch();
+        p.widget = Some(scene_marks::WidgetState { fraction: 1.0, opacity });
+        off.renderer.apply(pop, &p).expect("the patch applies");
+        let _ = off.shot(&gpu);
+        let a = off.renderer.blur_stats().live.passes;
+        let _ = off.shot(&gpu);
+        off.renderer.blur_stats().live.passes - a
+    };
+    assert_eq!(passes(live_glass(&t, GlassSource::Live, 1.0, None), 1.0), 4, "visible live glass is blurred");
+    let culled = [
+        ("widget opacity 0", passes(live_glass(&t, GlassSource::Live, 1.0, None), 0.0)),
+        ("slot opacity 0", passes(live_glass(&t, GlassSource::Live, 0.0, None), 1.0)),
+        ("an empty clip", passes(live_glass(&t, GlassSource::Live, 1.0, Some(Rect::new(5.0, 5.0, 5.0, 5.0))), 1.0)),
+    ];
+    let blurred: Vec<&str> = culled.iter().filter(|c| c.1 != 0).map(|c| c.0).collect();
+    assert!(blurred.is_empty(), "culled live glass was captured and blurred under {blurred:?}");
+}
+
+#[test]
+fn live_glass_on_the_page_layer_draws_from_the_baked_backdrop() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let draw = |page_source: GlassSource| {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let page = off.renderer.add_widget(Placement { rect: Rect::new(110.0, 20.0, 200.0, 100.0), layer: Layer::Page }).expect("a widget handle");
+        let mut s = Scene::new();
+        s.reconcile(live_glass(&t, page_source, 1.0, None), Fades::NONE);
+        off.renderer.apply(page, &s.patch()).expect("the patch applies");
+        let pop = off.renderer.add_widget(Placement { rect: Rect::new(10.0, 30.0, 90.0, 90.0), layer: Layer::Overlay }).expect("a widget handle");
+        let mut o = Scene::new();
+        o.reconcile(live_glass(&t, GlassSource::Live, 1.0, None), Fades::NONE);
+        off.renderer.apply(pop, &o.patch()).expect("the patch applies");
+        let _ = off.shot(&gpu);
+        off.shot(&gpu)
+    };
+    assert!(draw(GlassSource::Live) == draw(GlassSource::Backdrop), "page-layer live glass sampled the overlay's capture");
+}

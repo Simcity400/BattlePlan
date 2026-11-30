@@ -886,7 +886,8 @@ impl Renderer {
                             clip_base: w.clips.base,
                             clip_count: w.mirror.clips.len() as u32,
                             slot_count: w.mirror.slots.len() as u32,
-                            pad: [0; 2],
+                            overlay: u32::from(w.placement.layer == Layer::Overlay),
+                            pad: 0,
                         }
                     }
                     None => WidgetGpu::default(),
@@ -1009,10 +1010,9 @@ impl Renderer {
     }
 
     fn live_glass_region(&self, size: (u32, u32), margin: f32) -> Option<[u32; 4]> {
-        let live_glass = |r: &Record| r.kind == kind::GLASS && r.f[2] > 0.5;
         let mut r: Option<Rect> = None;
         for w in self.live_widgets() {
-            if w.placement.layer != Layer::Overlay || !w.mirror.order.iter().any(|&o| o != BLANK && live_glass(&w.mirror.pool[o as usize])) {
+            if w.placement.layer != Layer::Overlay || !draws_live_glass(w) {
                 continue;
             }
             let p = w.placement.rect;
@@ -1077,6 +1077,37 @@ impl Renderer {
             self.draw_layer(&mut pass, Layer::Overlay);
         }
     }
+}
+
+fn draws_live_glass(w: &Widget) -> bool {
+    let m = &w.mirror;
+    if m.opacity <= 0.0 {
+        return false;
+    }
+    let org = w.placement.rect;
+    m.order.iter().filter(|&&o| o != BLANK).map(|&o| &m.pool[o as usize]).any(|r| {
+        if r.kind != kind::GLASS || r.f[2] <= 0.5 {
+            return false;
+        }
+        let s = m.slots.get(usize::from(r.slot)).copied().unwrap_or(SlotRecord::IDENTITY);
+        if s.opacity <= 0.0 {
+            return false;
+        }
+        let at = |x: f32, y: f32| (org.x0 + x * s.scale[0] + s.translate[0], org.y0 + y * s.scale[1] + s.translate[1]);
+        let (p, q) = (at(r.a[0], r.a[1]), at(r.a[2], r.a[3]));
+        let mut quad = Rect::new(p.0.min(q.0) - 1.0, p.1.min(q.1) - 1.0, p.0.max(q.0) + 1.0, p.1.max(q.1) + 1.0);
+        let mut clip = org;
+        match usize::from(r.clip) {
+            0 => {}
+            c if c > m.clips.len() => return false,
+            c => {
+                let k = m.clips[c - 1];
+                clip = Rect::new(clip.x0.max(org.x0 + k.x0), clip.y0.max(org.y0 + k.y0), clip.x1.min(org.x0 + k.x1), clip.y1.min(org.y0 + k.y1));
+            }
+        }
+        quad = Rect::new(quad.x0.max(clip.x0), quad.y0.max(clip.y0), quad.x1.min(clip.x1), quad.y1.min(clip.y1));
+        quad.x1 > quad.x0 && quad.y1 > quad.y0
+    })
 }
 
 fn begin<'e>(encoder: &'e mut wgpu::CommandEncoder, view: &'e wgpu::TextureView, load: Option<()>) -> wgpu::RenderPass<'e> {
