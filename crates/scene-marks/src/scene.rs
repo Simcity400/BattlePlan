@@ -84,7 +84,7 @@ struct SlotState {
     fade: f32,
     rate: f32,
     exiting: bool,
-    seen: u32,
+    seen: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -94,7 +94,7 @@ struct MarkState {
     slot: u16,
     text: bool,
     exiting: bool,
-    seen: u32,
+    seen: u64,
     at: u32,
     cap: u32,
     shown: u32,
@@ -144,7 +144,7 @@ pub struct Scene {
     clips: Vec<Rect>,
     fraction: f32,
     opacity: f32,
-    generation: u32,
+    generation: u64,
     stats: ReconcileStats,
     faults: usize,
     dirty_records: Vec<u32>,
@@ -267,7 +267,7 @@ impl Scene {
     }
 
     fn apply(&mut self, build: &mut Build, fades: Fades) {
-        self.generation = self.generation.wrapping_add(1);
+        self.generation += 1;
         let generation = self.generation;
         self.reconcile_slots(build, fades);
         self.stats = ReconcileStats {
@@ -427,7 +427,7 @@ impl Scene {
             })
     }
 
-    fn restructure(&mut self, build: &mut Build, generation: u32) {
+    fn restructure(&mut self, build: &mut Build, generation: u64) {
         let mut old_items: KeyMap<ItemState> =
             std::mem::take(&mut self.items).into_iter().filter_map(|it| it.group.map(|(k, _)| (k, it))).collect();
         let ends = build.ends();
