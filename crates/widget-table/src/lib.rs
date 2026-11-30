@@ -1,6 +1,7 @@
 mod build;
 mod cells;
 mod codec;
+mod facts;
 mod family;
 mod fit;
 mod layout;
@@ -16,6 +17,7 @@ pub use valid::Invalid;
 
 pub use build::{BuildError, Col, ColumnMut, GroupId, PaneId, RowMut, TableBuilder, kind};
 pub use cells::{date_of, formatted, name_of, text_of};
+pub use facts::{CellFacts, Field, compose};
 pub use family::{TableFamily, exact_text, sort_after_click, sorted_keys, tooltip};
 pub use fit::{Col as FitCol, Fit};
 pub use layout::{CellOut, Geometry, Head, Mark, PaneGeo, Placed, PlacedKind, RowCx, Spoken, TableLayout, TableState, TableTarget};

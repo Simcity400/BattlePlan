@@ -1,0 +1,225 @@
+use scene_marks::{Key, Rect, Stamp};
+use widget_core::model::{Cell, RowKey, Table};
+use widget_core::stamp::{At, row_stamp, unchanged};
+use widget_core::{Ctx, ListState, Previous, Rows, TextValue};
+
+use crate::facts::{Cols, Facts, compose, heading, is_heading};
+use crate::family::Meters;
+use crate::model::MeterModel;
+use crate::row::{Columns, Presence, Row, figure_width, place, place_heading};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MeterTarget {
+    Row(RowKey),
+}
+
+impl MeterTarget {
+    pub fn row(&self) -> &RowKey {
+        match self {
+            MeterTarget::Row(k) => k,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeterState {
+    pub list: ListState<MeterTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ids {
+    pub slot: Key,
+    pub group: Key,
+    pub node: Key,
+    pub marks: Key,
+}
+
+impl Ids {
+    fn of(key: &RowKey) -> Self {
+        let rk = key.as_str();
+        Ids { slot: Key::of(("meter", "row", rk)), group: Key::of(("meter", "group", rk)), node: Key::of(("meter", "node", rk)), marks: Key::of(("meter", "marks", rk)) }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub index: usize,
+    pub key: RowKey,
+    pub top: f32,
+    pub height: f32,
+    pub heading: bool,
+    pub focused: bool,
+    pub row: Row,
+    pub ids: Ids,
+    pub stamp: Stamp,
+}
+
+#[derive(Clone, Debug)]
+pub struct MeterLayout {
+    pub body: Rect,
+    pub cols: Cols,
+    pub columns: Columns,
+    pub tops: Vec<(f32, f32)>,
+    pub rows_top: f32,
+    pub viewport: f32,
+    pub extent: f32,
+    pub scroll: f32,
+    pub visible: Vec<Placed>,
+}
+
+impl MeterLayout {
+    pub fn row_rect(&self, i: usize) -> Rect {
+        let (top, h) = self.tops.get(i).copied().unwrap_or_default();
+        let y = self.rows_top + top - self.scroll;
+        Rect::new(self.body.x0, y, self.body.x1, y + h)
+    }
+
+    pub fn placed(&self, key: &RowKey) -> Option<&Placed> {
+        self.visible.iter().find(|p| &p.key == key)
+    }
+
+    pub fn rows<'a>(&'a self, model: &'a MeterModel) -> RowsOf<'a> {
+        RowsOf { model, layout: self }
+    }
+}
+
+pub struct RowsOf<'a> {
+    model: &'a MeterModel,
+    layout: &'a MeterLayout,
+}
+
+impl Rows<MeterTarget> for RowsOf<'_> {
+    fn len(&self) -> usize {
+        self.model.rows.len()
+    }
+
+    fn target(&self, index: usize) -> MeterTarget {
+        MeterTarget::Row(self.model.rows.rows()[index].key.clone())
+    }
+
+    fn position(&self, target: &MeterTarget) -> Option<usize> {
+        let i = self.model.rows.position(target.row())?;
+        (!is_heading(&self.model.rows, &self.layout.cols, i)).then_some(i)
+    }
+
+    fn is_heading(&self, index: usize) -> bool {
+        is_heading(&self.model.rows, &self.layout.cols, index)
+    }
+
+    fn span(&self, index: usize) -> (f32, f32) {
+        self.layout.tops.get(index).copied().unwrap_or_default()
+    }
+
+    fn name(&self, index: usize) -> &str {
+        crate::facts::cell(&self.model.rows, index, self.layout.cols.name).text().and_then(TextValue::text).map_or("", |t| t.as_str())
+    }
+
+    fn viewport(&self) -> f32 {
+        self.layout.viewport
+    }
+
+    fn extent(&self) -> f32 {
+        self.layout.extent
+    }
+}
+
+pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>) -> MeterLayout {
+    layout_from(model, next, state, body, cx, None)
+}
+
+pub fn relayout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Meters>) -> MeterLayout {
+    layout_from(model, next, state, body, cx, Some(previous))
+}
+
+fn at<'a>(t: &'a Table, hint: usize, key: &RowKey) -> Option<At<'a, Cell>> {
+    match t.rows().get(hint) {
+        Some(r) if r.key == *key => Some((t, hint)),
+        _ => t.position(key).map(|i| (t, i)),
+    }
+}
+
+fn later<'a>(next: Option<&'a (&'a MeterModel, Cols)>, i: usize, key: &RowKey) -> Option<Facts<'a>> {
+    let (n, nc) = next?;
+    let (_, j) = at(&n.rows, i, key)?;
+    (!is_heading(&n.rows, nc, j)).then(|| compose(&n.rows, nc, &n.spec.0, j))
+}
+
+struct Prior<'a> {
+    model: &'a MeterModel,
+    next: Option<&'a MeterModel>,
+    cols: Cols,
+    columns: Columns,
+    rows: Vec<Placed>,
+}
+
+fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Meters>>) -> MeterLayout {
+    let st = &cx.styles.meter;
+    let t = &model.rows;
+    let prior = previous
+        .filter(|p| p.body == body && p.state == state && p.model.spec == model.spec && p.model.rows.columns() == t.columns())
+        .map(|p| Prior { model: p.model, next: p.next, cols: p.layout.cols, columns: p.layout.columns, rows: p.layout.visible });
+    let cols = prior.as_ref().map_or_else(|| Cols::of(t), |p| p.cols.clone());
+    let presence = Presence::of(model);
+    let spec = &model.spec.0;
+    let width = body.width();
+    let base = Columns::fit(presence, 0.0, width, spec, cx);
+
+    let mut tops = Vec::with_capacity(t.len());
+    let mut y = 0.0;
+    for i in 0..t.len() {
+        let h = if is_heading(t, &cols, i) { st.section_height + if i > 0 { st.section_gap } else { 0.0 } } else { base.height };
+        tops.push((y, h));
+        y += h;
+    }
+    let extent = y;
+    let rows_top = body.y0 + st.pad_y;
+    let viewport = (body.height() - st.pad_y - st.pad_y).max(0.0);
+    let scroll = state.list.scroll.clamp(0.0, (extent - viewport).max(0.0));
+    let first = tops.partition_point(|(top, h)| top + h <= scroll);
+    let last = first + tops[first..].partition_point(|(top, _)| *top < scroll + viewport);
+
+    let next_rows = next.map(|n| (n, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }));
+    let mut facts: Vec<Option<Facts<'_>>> = (first..last).map(|i| (!is_heading(t, &cols, i)).then(|| compose(t, &cols, spec, i))).collect();
+    let widest = facts.iter().flatten().map(|f| figure_width(f, cx)).fold(0.0f32, f32::max);
+    let columns = Columns::fit(presence, widest, width, spec, cx);
+
+    let (mut kept, before) = match prior {
+        Some(p) if p.columns == columns => {
+            let same_next = next.map(|n| n.rows.columns()) == p.next.map(|n| n.rows.columns());
+            (p.rows, Some((p.model, p.next, same_next)))
+        }
+        _ => (Vec::new(), None),
+    };
+    let span = (body.x0, body.x1);
+    let mut visible = Vec::with_capacity(last - first);
+    for (k, i) in (first..last).enumerate() {
+        let key = &t.rows()[i].key;
+        let (top, height) = tops[i];
+        let head = facts[k].is_none();
+        let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == key);
+        let reused = before.and_then(|(pm, pn, same_next)| {
+            let j = kept.iter().position(|p| &p.key == key)?;
+            let p = &kept[j];
+            let was = at(&pm.rows, p.index, key)?;
+            let next_same = same_next && unchanged(next.and_then(|n| at(&n.rows, i, key)), pn.and_then(|n| at(&n.rows, p.index, key)), None);
+            let context = next_same && p.height == height && p.heading == head && p.focused == focused;
+            (row_stamp((t, i), Some((was, p.stamp)), None, context) == p.stamp).then_some(j)
+        });
+        if let Some(j) = reused {
+            let mut p = kept.swap_remove(j);
+            p.top = top;
+            p.index = i;
+            visible.push(p);
+            continue;
+        }
+        let row = match facts[k].as_mut() {
+            Some(f) => {
+                let n = later(next_rows.as_ref(), i, key);
+                place(f, n.as_ref(), span, &columns, spec, cx)
+            }
+            None => place_heading(&heading(t, &cols, i), span, height, cx),
+        };
+        visible.push(Placed { index: i, key: key.clone(), top, height, heading: head, focused, row, ids: Ids::of(key), stamp: Stamp::fresh() });
+    }
+    MeterLayout { body, cols, columns, tops, rows_top, viewport, extent, scroll, visible }
+}
