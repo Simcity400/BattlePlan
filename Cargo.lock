@@ -170,7 +170,10 @@ dependencies = [
  "views",
  "wgpu",
  "widget-bars",
+ "widget-breakdown",
  "widget-core",
+ "widget-heat",
+ "widget-meter",
  "widget-table",
  "widget-time-chart",
  "windows 0.62.2",
@@ -5177,12 +5180,17 @@ dependencies = [
  "dataset",
  "platform",
  "proptest",
+ "recorder-derive-framework",
+ "replay-data",
+ "replay-journal",
+ "replay-recording",
  "scene-marks",
  "scene-style",
  "timeline",
  "views",
  "widget-bars",
  "widget-core",
+ "widget-table",
 ]
 
 [[package]]
@@ -17438,6 +17446,7 @@ dependencies = [
  "linkme",
  "widget-bars",
  "widget-core",
+ "widget-table",
 ]
 
 [[package]]
@@ -18022,6 +18031,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "widget-breakdown"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
+]
+
+[[package]]
 name = "widget-core"
 version = "0.1.0"
 dependencies = [
@@ -18032,6 +18051,27 @@ dependencies = [
  "scene-marks",
  "scene-style",
  "test-unify",
+]
+
+[[package]]
+name = "widget-heat"
+version = "0.1.0"
+dependencies = [
+ "game-model",
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
+]
+
+[[package]]
+name = "widget-meter"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
 ]
 
 [[package]]

@@ -14,6 +14,7 @@ dataset.workspace = true
 linkme = "0.3.33"
 widget-bars.workspace = true
 widget-core.workspace = true
+widget-table.workspace = true
 
 [lints]
 workspace = true

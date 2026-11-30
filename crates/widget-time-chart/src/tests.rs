@@ -337,18 +337,19 @@ fn the_delta_from_one_hour_to_the_next_rebuilds_the_next_model_and_stays_small()
     let a = chart(20, H1936, H1936 + 24 * 300, 1, None);
     let d = step_to(&a, a.hour() + 1, 1);
     let bytes = d.to_bytes();
-    let mut b = a.clone();
-    b.change(&TimeChartDelta::from_bytes(&bytes).unwrap()).unwrap();
+    let mut b = widget_core::model::Valid::new(a.clone()).unwrap();
+    b.apply(&TimeChartDelta::from_bytes(&bytes).unwrap()).unwrap();
+    let b = b.into_model();
     assert_eq!(b, chart(20, H1936, H1936 + 24 * 300 + 1, 1, None));
     assert!(bytes.len() < 400, "an hour of 20 series is {} bytes", bytes.len());
-    assert_eq!(TimeChartModel::from_bytes(&b.to_bytes()).unwrap(), b);
+    assert_eq!(widget_core::model::Valid::<TimeChartModel>::read(&b.to_bytes()).unwrap().into_model(), b);
     let mut store: HashMap<u64, Arc<Block>> = HashMap::new();
     let mut w = Writer::default();
     b.encode_keyframe(&mut w, &mut |blk| {
         store.insert(blk.id(), blk.clone());
     });
     let back = TimeChartModel::decode_keyframe(&mut Reader::new(&w.bytes), &|id| store.get(&id).cloned()).unwrap();
-    assert_eq!(back, b);
+    assert_eq!(back.into_model(), b);
     assert_eq!(a.diff(&b).series.appended.len(), 20);
 }
 
@@ -410,7 +411,7 @@ fn a_domain_change_alone_is_slot_writes() {
 }
 
 #[derive(Clone, Debug)]
-enum G {
+pub(crate) enum G {
     V(i64),
     Partial(i64),
     Missing,
@@ -498,6 +499,11 @@ proptest! {
         let eps = 0.5;
         for (r, slot) in p.draw_list() {
             if !matches!(r.kind, kind::CAPSULE | kind::RECT) || slot.scale[0] == 1.0 || slot.scale[1] == 1.0 {
+                continue;
+            }
+            let (x0, x1) = (r.a[0] * slot.scale[0] + slot.translate[0], r.a[2] * slot.scale[0] + slot.translate[0]);
+            let (lo, hi) = (x0.min(x1).max(plot.x0), x0.max(x1).min(plot.x1));
+            if lo > hi || (lo == hi && x0 != x1) {
                 continue;
             }
             for (x, y) in [(r.a[0], r.a[1]), (r.a[2], r.a[3])] {
@@ -617,14 +623,14 @@ fn a_share_with_a_partial_contributor_is_drawn_as_unknown_not_normalised() {
     b.line("B", who("B", 1)).reading(H1936, Value::partial(Fixed::integer(10), reason("2 states unread"), Bound::AtLeast));
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
-    let cx = kit.cx();
-    assert!(fills_of(&d, 0, &cx).is_empty() && fills_of(&d, 1, &cx).is_empty(), "a total with a partial part is never split into shares");
-    assert!(presented(&d).iter().any(|(r, _)| r.kind == kind::HATCH), "the unknown total is drawn with the missing hatch");
+    let columns = |m: &TimeChartModel, l: &ChartLayout| TimeChart::drawn(m, l).into_iter().filter(|d| d.fact == "column").map(|d| d.shown).collect::<Vec<_>>();
+    assert_eq!(columns(&m, &d.layout), vec![widget_core::Shown::Partial], "a total with a partial part is never split into shares");
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 500, "Factories", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).reading(H1936, Value::NotRecorded(reason("Country unread")));
-    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 700.0, 300.0);
-    assert!(presented(&d).iter().any(|(r, _)| r.kind == kind::HATCH), "an unknown part of a stack is drawn with the missing hatch");
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
+    assert_eq!(columns(&m, &d.layout), vec![widget_core::Shown::Missing], "an unknown part of a stack is drawn as missing");
 }
 
 #[test]
@@ -916,12 +922,12 @@ fn a_negative_end_label_figure_uses_the_text_role() {
     for mode in [Mode::Dark, Mode::Light] {
         let kit = Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), ..Kit::new() };
         let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
-        assert_eq!(d.layout.labels[0].value_ink, kit.cx().ink(scene_style::ColourRole::TextNegative), "{mode:?}");
+        assert_eq!(d.layout.labels[0].value_ink, kit.cx().ink(kit.styles.time_chart.negative_value_ink), "{mode:?}");
     }
 }
 
 #[derive(Clone, Debug)]
-enum Edit {
+pub(crate) enum Edit {
     Step(i32, Vec<Option<G>>),
     GapBegin,
     GapEnd,
@@ -936,15 +942,22 @@ enum Edit {
     Theme,
     Resize(f32, f32),
     Input,
+    Branch(i32),
+    Truncate(u8),
+    DropMarker(usize),
+    DropGap,
+    Legend,
 }
 
 #[derive(Clone, Debug)]
-enum PokeSpec {
+pub(crate) enum PokeSpec {
     Move(f32, f32),
     Leave,
     Click(f32, f32),
     Key(u8),
     Wheel(f32, f32, bool),
+    Drag(f32, f32, f32, f32),
+    Press(f32, f32),
 }
 
 fn arb_edit() -> impl Strategy<Value = Edit> {
@@ -963,6 +976,11 @@ fn arb_edit() -> impl Strategy<Value = Edit> {
         1 => Just(Edit::Theme),
         1 => (0.6f32..1.4, 0.6f32..1.4).prop_map(|(w, h)| Edit::Resize(w, h)),
         2 => Just(Edit::Input),
+        1 => (1i32..2000).prop_map(Edit::Branch),
+        1 => (5u8..95).prop_map(Edit::Truncate),
+        1 => (0usize..4).prop_map(Edit::DropMarker),
+        1 => Just(Edit::DropGap),
+        1 => Just(Edit::Legend),
     ]
 }
 
@@ -973,11 +991,13 @@ fn arb_poke() -> impl Strategy<Value = PokeSpec> {
         2 => (0.0f32..1.0, 0.0f32..1.0).prop_map(|(x, y)| PokeSpec::Click(x, y)),
         2 => (0u8..8).prop_map(PokeSpec::Key),
         2 => (0.0f32..1.0, 0.0f32..1.0, any::<bool>()).prop_map(|(x, y, inward)| PokeSpec::Wheel(x, y, inward)),
+        2 => (0.0f32..1.0, 0.0f32..1.0, 0.0f32..1.0, 0.0f32..1.0).prop_map(|(x, y, u, v)| PokeSpec::Drag(x, y, u, v)),
+        1 => (0.0f32..1.0, 0.0f32..1.0).prop_map(|(x, y)| PokeSpec::Press(x, y)),
     ]
 }
 
 #[derive(Clone, Debug)]
-struct Script {
+pub(crate) struct Script {
     form: u8,
     step: bool,
     days: Option<u32>,
@@ -987,15 +1007,20 @@ struct Script {
     gaps: Vec<(i32, Option<i32>)>,
     markers: Vec<(String, i32)>,
     hour: i32,
+    origin: i32,
+    legend: Option<bool>,
 }
 
 impl Script {
     fn build(&self) -> TimeChartModel {
         let mut b = match self.form {
-            0 => TimeChartBuilder::lines(H1936, self.hour, "Value", Format::Integer),
-            1 => TimeChartBuilder::stacked(H1936, self.hour, "Value", Format::Integer),
-            _ => TimeChartBuilder::share(H1936, self.hour, "Value", Format::Integer),
+            0 => TimeChartBuilder::lines(self.origin, self.hour, "Value", Format::Integer),
+            1 => TimeChartBuilder::stacked(self.origin, self.hour, "Value", Format::Integer),
+            _ => TimeChartBuilder::share(self.origin, self.hour, "Value", Format::Integer),
         };
+        if let Some(on) = self.legend {
+            b.legend(on);
+        }
         if self.step {
             b.step();
         }
@@ -1026,7 +1051,7 @@ fn arb_script() -> impl Strategy<Value = Script> {
         let mut readings: Vec<(i32, String, Value)> = raw.into_iter().filter(|(h, l, _)| *h <= span && *l < lines).map(|(h, l, g)| (H1936 + h, keys[l].clone(), g.value())).collect();
         readings.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         readings.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
-        Script { form, step, days, keys, born: lines, readings, gaps: Vec::new(), markers: Vec::new(), hour }
+        Script { form, step, days, keys, born: lines, readings, gaps: Vec::new(), markers: Vec::new(), hour, origin: H1936, legend: None }
     })
 }
 
@@ -1071,6 +1096,49 @@ fn advance(script: &mut Script, model: &TimeChartModel, edit: &Edit, k: usize) -
             script.form = *f;
             return script.build();
         }
+        Edit::Branch(by) => {
+            let delta = script.hour - script.origin + by;
+            script.origin += delta;
+            script.hour += delta;
+            for r in &mut script.readings {
+                r.0 += delta;
+            }
+            for g in &mut script.gaps {
+                *g = (g.0 + delta, g.1.map(|l| l + delta));
+            }
+            for m in &mut script.markers {
+                m.1 += delta;
+            }
+            return script.build();
+        }
+        Edit::Truncate(percent) => {
+            let span = (i64::from(script.hour - script.origin) * i64::from(*percent) / 100).max(24);
+            let end = script.origin + i32::try_from(span).unwrap_or(i32::MAX);
+            if end >= script.hour {
+                return model.clone();
+            }
+            script.hour = end;
+            script.readings.retain(|r| r.0 <= end);
+            script.markers.retain(|m| m.1 <= end);
+            script.gaps.retain(|g| g.0 <= end);
+            for g in &mut script.gaps {
+                g.1 = g.1.filter(|l| *l <= end);
+            }
+            return script.build();
+        }
+        Edit::DropMarker(i) if !script.markers.is_empty() => {
+            let i = i % script.markers.len();
+            script.markers.remove(i);
+            return script.build();
+        }
+        Edit::DropGap if !script.gaps.is_empty() => {
+            script.gaps.pop();
+            return script.build();
+        }
+        Edit::Legend => {
+            script.legend = Some(!script.legend.unwrap_or(script.form != 0));
+            return script.build();
+        }
         _ => {}
     }
     let to = script.hour + match edit {
@@ -1111,21 +1179,23 @@ fn advance(script: &mut Script, model: &TimeChartModel, edit: &Edit, k: usize) -
         }
     }
     script.hour = to;
-    let mut next = model.clone();
-    next.change(&st.finish().unwrap()).unwrap();
-    next
+    let mut next = widget_core::model::Valid::new(model.clone()).unwrap();
+    next.apply(&st.finish().unwrap()).unwrap();
+    next.into_model()
 }
 
-fn poke_of(p: &PokeSpec, size: (f32, f32)) -> widget_core::testing::Poke {
+fn poke_of(p: &PokeSpec, size: (f32, f32)) -> Vec<widget_core::testing::Poke> {
     use widget_core::testing::Poke;
     let at = |x: f32, y: f32| Point::new(size.0 * x, size.1 * y);
     let navs = [Nav::Left, Nav::Right, Nav::Up, Nav::Down, Nav::Home, Nav::End, Nav::Activate, Nav::Escape];
     match *p {
-        PokeSpec::Move(x, y) => Poke::Move(at(x, y)),
-        PokeSpec::Leave => Poke::Leave,
-        PokeSpec::Click(x, y) => Poke::Click(at(x, y)),
-        PokeSpec::Key(n) => Poke::Key(navs[usize::from(n) % navs.len()]),
-        PokeSpec::Wheel(x, y, inward) => Poke::WheelAt(at(x, y), Point::new(0.0, if inward { -1.0 } else { 1.0 })),
+        PokeSpec::Move(x, y) => vec![Poke::Move(at(x, y))],
+        PokeSpec::Leave => vec![Poke::Leave],
+        PokeSpec::Click(x, y) => vec![Poke::Click(at(x, y))],
+        PokeSpec::Key(n) => vec![Poke::Key(navs[usize::from(n) % navs.len()])],
+        PokeSpec::Wheel(x, y, inward) => vec![Poke::WheelAt(at(x, y), Point::new(0.0, if inward { -1.0 } else { 1.0 }))],
+        PokeSpec::Drag(x, y, u, v) => vec![Poke::Press(at(x, y)), Poke::Move(at(u, v)), Poke::Release(at(u, v))],
+        PokeSpec::Press(x, y) => vec![Poke::Move(at(x, y)), Poke::Press(at(x, y))],
     }
 }
 
@@ -1148,12 +1218,44 @@ fn summary(l: &ChartLayout) -> String {
     static ONE: std::sync::OnceLock<scene_marks::Stamp> = std::sync::OnceLock::new();
     let one = *ONE.get_or_init(scene_marks::Stamp::fresh);
     let mut l = l.clone();
-    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one)).collect(), head: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one };
+    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one)).collect(), head: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one };
     for e in &mut l.labels {
         e.stamp = one;
         e.who = one;
     }
     format!("{l:?}")
+}
+
+pub(crate) fn script_steps(script: Script, edits: &[(Edit, Vec<PokeSpec>)], with_next: bool, (w, h): (f32, f32)) -> Vec<widget_core::testing::Step<TimeChartModel>> {
+    let mut script = script;
+    let mut models = vec![script.build()];
+    let mut sizes = vec![(w, h)];
+    let mut revisions = vec![1u64];
+    for (k, (e, _)) in edits.iter().enumerate() {
+        models.push(advance(&mut script, models.last().unwrap(), e, k));
+        let (mut size, mut revision) = (*sizes.last().unwrap(), *revisions.last().unwrap());
+        match e {
+            Edit::Theme => revision += 1,
+            Edit::Resize(a, b) => size = ((size.0 * a).clamp(200.0, 900.0), (size.1 * b).clamp(140.0, 520.0)),
+            _ => {}
+        }
+        sizes.push(size);
+        revisions.push(revision);
+    }
+    (0..models.len())
+        .map(|k| {
+            let edit = k.checked_sub(1).map(|i| &edits[i]);
+            let pokes = match edit {
+                Some((Edit::Nothing, _)) | None => Vec::new(),
+                Some((_, p)) => p.iter().flat_map(|p| poke_of(p, sizes[k])).collect(),
+            };
+            let model = match edit {
+                Some((Edit::Theme | Edit::Resize(..), _)) => None,
+                _ => Some((widget_core::model::Valid::new(models[k].clone()).unwrap(), if with_next { models.get(k + 1).cloned().map(|n| widget_core::model::Valid::new(n).unwrap()) } else { None })),
+            };
+            widget_core::testing::Step { model, revision: revisions[k], size: sizes[k], pokes }
+        })
+        .collect()
 }
 
 proptest! {
@@ -1162,35 +1264,7 @@ proptest! {
     #[test]
     fn kept_history_and_groups_draw_the_same_scene_as_a_full_rebuild(script in arb_script(), edits in prop::collection::vec((arb_edit(), prop::collection::vec(arb_poke(), 0..3)), 1..14), with_next in any::<bool>(), w in 200.0f32..900.0, h in 140.0f32..520.0, seed in any::<u64>()) {
         let kit = Kit::new();
-        let mut script = script;
-        let mut models = vec![script.build()];
-        let mut sizes = vec![(w, h)];
-        let mut revisions = vec![1u64];
-        for (k, (e, _)) in edits.iter().enumerate() {
-            models.push(advance(&mut script, models.last().unwrap(), e, k));
-            let (mut size, mut revision) = (*sizes.last().unwrap(), *revisions.last().unwrap());
-            match e {
-                Edit::Theme => revision += 1,
-                Edit::Resize(a, b) => size = ((size.0 * a).clamp(200.0, 900.0), (size.1 * b).clamp(140.0, 520.0)),
-                _ => {}
-            }
-            sizes.push(size);
-            revisions.push(revision);
-        }
-        let steps: Vec<widget_core::testing::Step<TimeChartModel>> = (0..models.len())
-            .map(|k| {
-                let edit = k.checked_sub(1).map(|i| &edits[i]);
-                let pokes = match edit {
-                    Some((Edit::Nothing, _)) | None => Vec::new(),
-                    Some((_, p)) => p.iter().map(|p| poke_of(p, sizes[k])).collect(),
-                };
-                let model = match edit {
-                    Some((Edit::Theme | Edit::Resize(..), _)) => None,
-                    _ => Some((widget_core::model::Valid::new(models[k].clone()).unwrap(), if with_next { models.get(k + 1).cloned().map(|n| widget_core::model::Valid::new(n).unwrap()) } else { None })),
-                };
-                widget_core::testing::Step { model, revision: revisions[k], size: sizes[k], pokes }
-            })
-            .collect();
+        let steps = script_steps(script, &edits, with_next, (w, h));
         let check = widget_core::testing::KeptKit::<TimeChart> {
             cx: kit.cx(),
             frame: widget_core::FrameContent { title: "Value".into(), ..widget_core::FrameContent::default() },
@@ -1199,7 +1273,7 @@ proptest! {
             layout: &summary,
             targets: &chart_targets,
             acted: &widget_core::testing::acts_through_intents,
-            refused: &[],
+            refused: &refused_set(),
             seed,
         };
         let result = widget_core::testing::kept_matches_full(&check, &steps);
@@ -1257,7 +1331,7 @@ fn interaction_targets_name_lines_and_gaps_by_key_across_a_reorder() {
     };
     let before = build(&["A", "B", "C"], &[(40, "Game not running")]);
     let gap = before.gap_spans()[0].key.clone();
-    let state = ChartState { focus: Some(RowKey::from("B")), line: Some(RowKey::from("B")), pinned: Some(H1936 + 95), over: Some(ChartTarget::Gap(gap)), ..ChartState::default() };
+    let state = ChartState { focus: Some(RowKey::from("B")), line: Some(RowKey::from("B")), pinned: Some(crate::layout::Pin { hour: H1936 + 95, gap: None }), over: Some(ChartTarget::Gap(gap)), ..ChartState::default() };
     let after = build(&["C", "B"], &[(20, "Country unread"), (40, "Game not running")]);
     let d = draw(&kit, &after, None, &state, 600.0, 240.0);
     let l = &d.layout;
@@ -1361,32 +1435,114 @@ fn a_gap_that_ends_before_it_starts_is_refused_on_both_paths() {
     assert!(matches!(st.finish(), Err(crate::BuildError::GapEndsBeforeStart { .. })));
 }
 
-#[test]
-fn decoding_refuses_a_chart_whose_own_columns_are_wrong() {
+pub(crate) fn refused_models() -> Vec<(&'static str, Option<&'static str>, TimeChartModel)> {
     let good = gappy();
-    let mut bad = good.clone();
-    bad.gaps = widget_core::model::Log::new(Vec::new());
-    bad.gaps.append(RowKey::from("g"), Vec::new()).unwrap();
-    assert!(TimeChartModel::from_bytes(&bad.to_bytes()).is_err(), "a gap log without its columns");
-    let mut bad = good.clone();
-    bad.markers = widget_core::model::Log::new(Vec::new());
-    bad.markers.append(RowKey::from("m"), Vec::new()).unwrap();
-    assert!(TimeChartModel::from_bytes(&bad.to_bytes()).is_err(), "a marker log without its columns");
-    let mut bad = good.clone();
+    let mut gaps = good.clone();
+    gaps.gaps = widget_core::model::Log::new(Vec::new());
+    gaps.gaps.append(RowKey::from("g"), Vec::new()).unwrap();
+    let mut markers = good.clone();
+    markers.markers = widget_core::model::Log::new(Vec::new());
+    markers.markers.append(RowKey::from("m"), Vec::new()).unwrap();
+    let mut looks = good.clone();
     let cols: Vec<widget_core::model::Column> = ["paint", "name", "art", "role"].into_iter().map(|k| widget_core::model::Column::new(k, k)).collect();
-    let mut looks = widget_core::model::Table::new(cols);
+    looks.looks = widget_core::model::Table::new(cols);
     for r in good.looks.rows() {
-        looks.push(r.key.clone(), vec![r.cells[1].clone(), r.cells[0].clone(), r.cells[2].clone(), r.cells[3].clone()]).unwrap();
+        looks.looks.push(r.key.clone(), vec![r.cells[1].clone(), r.cells[0].clone(), r.cells[2].clone(), r.cells[3].clone()]).unwrap();
     }
-    bad.looks = looks;
-    assert!(TimeChartModel::from_bytes(&bad.to_bytes()).is_err(), "look columns in another order");
-    let mut store: HashMap<u64, Arc<Block>> = HashMap::new();
-    let mut w = Writer::default();
-    bad.encode_keyframe(&mut w, &mut |b| {
-        store.insert(b.id(), b.clone());
+    let gap = |first: i32, last: i32| vec![widget_core::model::Cell::Int(i64::from(first)), widget_core::model::Cell::Int(i64::from(last)), widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new("Game not running").unwrap()))];
+    let mut inside = good.clone();
+    inside.gaps.append(RowKey::from("g"), gap(H1936 + 60, H1936 + 61)).unwrap();
+    let mut backwards = good;
+    backwards.gaps.append(RowKey::from("g"), gap(H1936 + 90, H1936 + 80)).unwrap();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "Stability", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(0)), (H1936 + 5, known(2))]);
+    let mut share = b.build().unwrap().into_model();
+    share.spec.0.format = Format::Share;
+    vec![
+        ("a gap log without its columns", None, gaps),
+        ("a marker log without its columns", None, markers),
+        ("look columns in another order", None, looks),
+        ("a reading inside a gap", Some("A"), inside),
+        ("a gap that ends before it starts", None, backwards),
+        ("a share format over a reading of two", Some("A"), share),
+    ]
+}
+
+fn reading_of(units: i64) -> widget_core::model::Reading {
+    widget_core::model::Reading::Value { units, scale: 0, bound: None, reason: 0 }
+}
+
+pub(crate) fn refused_deltas() -> Vec<(&'static str, &'static str, &'static str, TimeChartModel, TimeChartDelta)> {
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.gap(H1936 + 90, None, "Game not running");
+    b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 50, known(12))]);
+    let open = b.build().unwrap().into_model();
+    let mut inside = TimeChartDelta::default();
+    inside.series.hour = Some(H1936 + 101);
+    inside.series.appended = vec![(RowKey::from("A"), vec![(H1936 + 101, reading_of(5))])];
+
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 50, known(12))]);
+    let plain = b.build().unwrap().into_model();
+    let mut over = TimeChartDelta::default();
+    let reason = widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new("Game not running").unwrap()));
+    over.gaps.appended = vec![widget_core::model::Row { key: RowKey::from("gap:late"), cells: vec![widget_core::model::Cell::Int(i64::from(H1936 + 50)), widget_core::model::Cell::Int(i64::from(H1936 + 55)), reason]}];
+
+    let mut share = TimeChartDelta::default();
+    let mut spec = plain.spec().clone();
+    spec.format = Format::Share;
+    share.spec = Some(spec);
+
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Share);
+    b.line("A", who("A", 0)).readings([(H1936, Value::known(Fixed::new(5, 1).unwrap()))]);
+    let shares = b.build().unwrap().into_model();
+    let mut two = TimeChartDelta::default();
+    two.series.hour = Some(H1936 + 101);
+    two.series.appended = vec![(RowKey::from("A"), vec![(H1936 + 101, reading_of(2))])];
+    vec![
+        ("a reading inside an open gap", "A", "inside a recording gap", open, inside),
+        ("a gap over a recorded reading", "A", "inside a recording gap", plain.clone(), over),
+        ("a share format over a reading of twelve", "A", "a share cannot show", plain, share),
+        ("a share reading of two", "A", "a share cannot show", shares, two),
+    ]
+}
+
+pub(crate) fn refused_set() -> Vec<widget_core::testing::Refused<TimeChartModel>> {
+    let names = |row: &'static str, rule: &'static str| widget_core::testing::Names { row: Some(row), column: None, rule };
+    let bytes = refused_models().into_iter().filter_map(|(_, row, m)| {
+        let rule = m.check().err()?.rule;
+        Some(widget_core::testing::Refused::Bytes { bytes: m.to_bytes(), names: widget_core::testing::Names { row, column: None, rule: Box::leak(rule.into_boxed_str()) } })
     });
-    assert!(TimeChartModel::decode_keyframe(&mut Reader::new(&w.bytes), &|id| store.get(&id).cloned()).is_err(), "the keyframe path checks the same");
-    assert_eq!(TimeChartModel::from_bytes(&good.to_bytes()).unwrap(), good);
+    let deltas = refused_deltas().into_iter().map(|(_, row, rule, from, delta)| widget_core::testing::Refused::Delta { from: widget_core::model::Valid::new(from).unwrap(), delta, names: names(row, rule) });
+    bytes.chain(deltas).collect()
+}
+
+#[test]
+fn a_delta_that_would_break_the_chart_is_refused_by_name_and_changes_nothing() {
+    for (what, row, rule, from, delta) in refused_deltas() {
+        let mut m = widget_core::model::Valid::new(from.clone()).unwrap();
+        let refused = m.apply(&delta);
+        let Err(widget_core::model::DeltaError::Refused(r)) = refused else { panic!("{what}: {refused:?}") };
+        assert!(r.row.as_ref().map(RowKey::as_str) == Some(row) && r.rule.contains(rule), "{what}: {r:?}");
+        assert_eq!(*m, from, "{what}: the model is unchanged");
+    }
+}
+
+#[test]
+fn decoding_refuses_a_chart_that_breaks_its_invariants_by_name() {
+    for (what, row, bad) in refused_models() {
+        let refusal = bad.check().expect_err(what);
+        assert!(!refusal.rule.is_empty() && refusal.row.as_ref().map(RowKey::as_str) == row, "{what}: {refusal:?}");
+        assert!(widget_core::model::Valid::<TimeChartModel>::read(&bad.to_bytes()).is_err(), "{what}: decode");
+        let mut store: HashMap<u64, Arc<Block>> = HashMap::new();
+        let mut w = Writer::default();
+        bad.encode_keyframe(&mut w, &mut |b| {
+            store.insert(b.id(), b.clone());
+        });
+        assert!(TimeChartModel::decode_keyframe(&mut Reader::new(&w.bytes), &|id| store.get(&id).cloned()).is_err(), "{what}: the keyframe path checks the same");
+    }
+    let good = gappy();
+    assert_eq!(widget_core::model::Valid::<TimeChartModel>::read(&good.to_bytes()).unwrap().into_model(), good);
 }
 
 fn hatches_in_data_hours(d: &Drawn) -> Vec<(f64, f64)> {
@@ -1446,9 +1602,11 @@ fn a_partial_run_is_its_own_stroke_and_its_end_figure_is_qualified() {
     }
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 30, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 30, partial(12))]);
-    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
-    assert!(d.layout.labels[0].partial, "the end label knows its figure is partial");
-    assert!(presented(&d).iter().any(|(r, s)| r.kind == kind::HATCH && s.scale[0] == 1.0), "and draws the partial tab beside it");
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
+    let reading = TimeChart::drawn(&m, &d.layout);
+    assert!(reading.iter().any(|x| x.fact == "end label" && x.shown == widget_core::Shown::AtLeast), "the end label is drawn qualified: {reading:?}");
+    assert!(reading.iter().any(|x| x.fact == "history" && x.shown == widget_core::Shown::Partial), "and the run into it is drawn partial: {reading:?}");
 }
 
 #[test]
@@ -1580,7 +1738,7 @@ fn posed_outside(l: &ChartLayout, list: &Drawn2, fraction: f32) -> Vec<String> {
         };
         let ((x0, y0), (x1, y1)) = ((px(ends[0].0), py(ends[0].1)), (px(ends[1].0), py(ends[1].1)));
         let (lo, hi) = (x0.min(x1).max(plot.x0), x0.max(x1).min(plot.x1));
-        if lo > hi {
+        if lo > hi || (lo == hi && x0 != x1) {
             continue;
         }
         let at = |x: f32| if (x1 - x0).abs() < 1e-6 { y0.min(y1).min(y0.max(y1)) } else { y0 + (y1 - y0) * (x - x0) / (x1 - x0) };
@@ -1796,3 +1954,7 @@ fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
     assert_ne!(after, first, "the overflow entry shows the next entries");
 }
 
+
+mod interaction;
+mod said;
+mod reading;

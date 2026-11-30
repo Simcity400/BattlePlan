@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use dataset::{Instance, Recording, StateCodec};
+use dataset::{Failure, Instance, Recording, StateCodec};
 use timeline::{Cache, Cursor, Quality, Span};
 
 use crate::core::{Delivery, Found, Progress, Request};
@@ -83,7 +83,10 @@ impl Read for Store {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    found = Found::Failed(error.to_string());
+                    found = match Failure::of(&error, instance, self.chunks[at]) {
+                        Failure::Damaged { chunk, .. } => Found::Damaged(chunk),
+                        Failure::Other(why) => Found::Failed(why),
+                    };
                     break;
                 }
             }
