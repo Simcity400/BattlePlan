@@ -6,7 +6,9 @@ pub use atlas::{AtlasEntry, AtlasStats, AtlasUpload, GlyphAtlas};
 use fonts::Fonts;
 use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
 use icu_normalizer::ComposingNormalizerBorrowed;
-use unicode_bidi::BidiInfo;
+use icu_properties::props::{BidiMirroringGlyph, Script};
+use icu_properties::{CodePointMapData, PropertyNamesShortBorrowed};
+use unicode_bidi::{BidiInfo, Level};
 use unicode_segmentation::UnicodeSegmentation;
 use scene_marks::{GlyphId, PlacedGlyph, ShapedText, TextMeasure};
 use scene_style::TypeStyle;
@@ -265,11 +267,31 @@ impl Default for TextSystem {
     }
 }
 
-fn extend_run(runs: &mut Vec<(u16, usize, usize)>, first: usize, face: u16, at: usize, end: usize) {
+#[derive(Clone, Copy)]
+struct FaceRun {
+    face: u16,
+    script: Option<Script>,
+    start: usize,
+    end: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Segment {
+    pub rtl: bool,
+    pub script: Option<Script>,
+}
+
+fn extend_run(runs: &mut Vec<FaceRun>, first: usize, run: FaceRun) {
     match runs[first..].last_mut() {
-        Some(r) if r.0 == face => r.2 = end,
-        _ => runs.push((face, at, end)),
+        Some(r) if r.face == run.face && r.script == run.script => r.end = run.end,
+        _ => runs.push(run),
     }
+}
+
+fn shaper_script(script: Script) -> Option<harfrust::Script> {
+    let name = PropertyNamesShortBorrowed::<Script>::new().get(script)?;
+    let tag: [u8; 4] = name.as_bytes().try_into().ok()?;
+    harfrust::Script::from_iso15924_tag(Tag::new(&tag))
 }
 
 struct Pen<'a>(&'a mut kurbo::BezPath);
@@ -407,13 +429,16 @@ impl Inner {
         Some(key)
     }
 
-    fn shape_run(&mut self, face: u16, text: &str, flags: BufferFlags, rtl: bool, style: &Style, laid: &mut Laid) {
+    fn shape_run(&mut self, face: u16, text: &str, flags: BufferFlags, segment: Segment, style: &Style, laid: &mut Laid) {
         let size_dev = style.size;
         let mut buffer = self.buffer.take().unwrap_or_default();
         buffer.set_flags(flags);
         buffer.push_str(text);
         buffer.guess_segment_properties();
-        buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
+        buffer.set_direction(if segment.rtl { Direction::RightToLeft } else { Direction::LeftToRight });
+        if let Some(script) = segment.script.and_then(shaper_script) {
+            buffer.set_script(script);
+        }
         let features = if style.tabular { vec![Feature::new(Tag::new(b"tnum"), 1, ..)] } else { Vec::new() };
         let instance_key = self.ensure_instance(face, style.weight);
         let out = {
@@ -459,7 +484,7 @@ impl Inner {
         let mut s = [0u8; 4];
         let upem = self.fonts.primary().upem;
         let found = if self.fonts.faces[0].covers(c) {
-            self.shape_run(0, c.encode_utf8(&mut s), BufferFlags::empty(), false, &Style { size: upem, weight, tabular: true, tracking: 0.0 }, &mut probe);
+            self.shape_run(0, c.encode_utf8(&mut s), BufferFlags::empty(), Segment { rtl: false, script: None }, &Style { size: upem, weight, tabular: true, tracking: 0.0 }, &mut probe);
             (probe.glyphs.len() == 1).then(|| (self.keys[&probe.glyphs[0].id.0].glyph, probe.pen / upem))
         } else {
             None
@@ -469,10 +494,11 @@ impl Inner {
     }
 
     fn shape(&mut self, text: &str, style: &Style, max_width: Option<f32>) -> ShapedText {
-        let mut laid = self.lay(text, style);
+        let level = BidiInfo::new(text, None).paragraphs.first().map(|p| p.level);
+        let mut laid = self.lay(text, style, level);
         let truncated = max_width.is_some_and(|max| laid.pen > max + 0.01);
         if let Some(max) = max_width.filter(|_| truncated) {
-            laid = self.truncate(text, style, max);
+            laid = self.truncate(text, style, max, level);
         }
         let primary = self.fonts.primary();
         let ascent = primary.ascent * style.size / primary.upem;
@@ -480,14 +506,14 @@ impl Inner {
         ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated }
     }
 
-    fn truncate(&mut self, text: &str, style: &Style, max: f32) -> Laid {
+    fn truncate(&mut self, text: &str, style: &Style, max: f32, level: Option<Level>) -> Laid {
         let mut kept = String::with_capacity(text.len() + 3);
         let ends: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
         for &end in ends.iter().rev() {
             kept.clear();
             kept.push_str(&text[..end]);
             kept.push('\u{2026}');
-            let l = self.lay(&kept, style);
+            let l = self.lay(&kept, style, level);
             if l.pen <= max {
                 return l;
             }
@@ -495,21 +521,40 @@ impl Inner {
         Laid { glyphs: Vec::new(), pen: 0.0 }
     }
 
-    fn face_runs(&mut self, text: &str, offset: usize, runs: &mut Vec<(u16, usize, usize)>) {
+    fn face_runs(&mut self, text: &str, offset: usize, rtl: bool, runs: &mut Vec<FaceRun>) {
         let first = runs.len();
+        let scripts = CodePointMapData::<Script>::new();
+        let mirrors = CodePointMapData::<BidiMirroringGlyph>::new();
+        let clusters: Vec<(usize, &str)> = text.grapheme_indices(true).collect();
+        let mut resolved: Vec<Option<Script>> = clusters
+            .iter()
+            .map(|(_, g)| g.chars().map(|c| scripts.get(c)).find(|s| ![Script::Common, Script::Inherited, Script::Unknown].contains(s)))
+            .collect();
+        let mut last = None;
+        for s in &mut resolved {
+            *s = s.or(last);
+            last = *s;
+        }
+        let leading = resolved.iter().flatten().next().copied();
+        for s in resolved.iter_mut().take_while(|s| s.is_none()) {
+            *s = leading;
+        }
         let mut cluster: Vec<char> = Vec::new();
-        for (a, g) in text.grapheme_indices(true) {
+        for (&(a, g), script) in clusters.iter().zip(resolved) {
             let (a, b) = (offset + a, offset + a + g.len());
             cluster.clear();
             cluster.extend(g.chars());
-            let current = runs[first..].last().map(|r| r.0);
+            if rtl {
+                cluster.extend(g.chars().filter_map(|c| mirrors.get(c).mirroring_glyph));
+            }
+            let current = runs[first..].last().map(|r| r.face);
             match (cluster.len() > 1).then(|| self.fonts.face_for_cluster(&cluster, current)).flatten() {
-                Some(face) => extend_run(runs, first, face, a, b),
+                Some(face) => extend_run(runs, first, FaceRun { face, script, start: a, end: b }),
                 None => {
                     let mut at = a;
-                    for &ch in &cluster {
-                        let face = self.fonts.face_for(ch, runs[first..].last().map(|r| r.0)).unwrap_or(0);
-                        extend_run(runs, first, face, at, at + ch.len_utf8());
+                    for ch in g.chars() {
+                        let face = self.fonts.face_for(ch, runs[first..].last().map(|r| r.face)).unwrap_or(0);
+                        extend_run(runs, first, FaceRun { face, script, start: at, end: at + ch.len_utf8() });
                         at += ch.len_utf8();
                     }
                 }
@@ -517,32 +562,32 @@ impl Inner {
         }
     }
 
-    fn lay(&mut self, text: &str, style: &Style) -> Laid {
+    fn lay(&mut self, text: &str, style: &Style, level: Option<Level>) -> Laid {
         let mut laid = Laid { glyphs: Vec::new(), pen: 0.0 };
-        let bidi = BidiInfo::new(text, None);
-        let mut runs: Vec<(u16, usize, usize, bool)> = Vec::new();
-        let mut faces: Vec<(u16, usize, usize)> = Vec::new();
+        let bidi = BidiInfo::new(text, level);
+        let mut runs: Vec<(FaceRun, bool)> = Vec::new();
+        let mut faces: Vec<FaceRun> = Vec::new();
         for para in &bidi.paragraphs {
             let (levels, visual) = bidi.visual_runs(para, para.range.clone());
             for r in visual {
                 let rtl = levels[r.start].is_rtl();
                 faces.clear();
-                self.face_runs(&text[r.clone()], r.start, &mut faces);
+                self.face_runs(&text[r.clone()], r.start, rtl, &mut faces);
                 if rtl {
                     faces.reverse();
                 }
-                runs.extend(faces.iter().map(|&(f, a, b)| (f, a, b, rtl)));
+                runs.extend(faces.iter().map(|&f| (f, rtl)));
             }
         }
-        for (face, a, b, rtl) in runs {
+        for (run, rtl) in runs {
             let mut flags = BufferFlags::empty();
-            if a == 0 {
+            if run.start == 0 {
                 flags |= BufferFlags::BEGINNING_OF_TEXT;
             }
-            if b == text.len() {
+            if run.end == text.len() {
                 flags |= BufferFlags::END_OF_TEXT;
             }
-            self.shape_run(face, &text[a..b], flags, rtl, style, &mut laid);
+            self.shape_run(run.face, &text[run.start..run.end], flags, Segment { rtl, script: run.script }, style, &mut laid);
         }
         laid
     }

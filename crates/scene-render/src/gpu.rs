@@ -70,7 +70,7 @@ pub(crate) struct Grow {
 
 impl Grow {
     pub fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages, capacity: u64) -> Self {
-        let capacity = capacity.max(256);
+        let capacity = capacity.max(wgpu::COPY_BUFFER_ALIGNMENT);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: capacity,
