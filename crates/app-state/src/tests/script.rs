@@ -432,12 +432,16 @@ fn a_scripted_session_replayed_from_its_serialised_events_reaches_the_same_snaps
     send(&mut app, AppEvent::Frames(FramesEvent::Open(id, Popover::Time)));
     send(&mut app, AppEvent::Load(second.clone()));
     let opening = awaited(&app, &Request::Campaign { role: Role(1) });
-    send(&mut app, AppEvent::Campaign(Role(1), CampaignEvent::Opened { token: opening, recording: recording(&second, 3) }));
+    let mut wide = recording(&second, 3);
+    wide.branches[2].extent = Extent { first: 0, last: 250 };
+    send(&mut app, AppEvent::Campaign(Role(1), CampaignEvent::Opened { token: opening, recording: wide }));
     send(&mut app, AppEvent::Show(Role(1)));
+    send(&mut app, AppEvent::Playback(PlaybackEvent::ScrubBegin(51.248178375505404)));
     let snapshot = app.snapshot();
+    assert_eq!(snapshot.playback.position, Some(51.248178375505404), "a fractional scrub is held exactly");
     assert_eq!(snapshot.shown.as_ref().map(|shown| (&shown.recording, shown.branch)), Some((&RecordingId(format!("id-{}", second.display())), 2)));
     assert!(snapshot.maps.iter().any(|map| map.surface == MapSurface::Page && map.state == "creating" && map.recording == snapshot.shown.as_ref().map(|shown| shown.recording.clone())));
-    assert_eq!(snapshot.notices.iter().map(|notice| &notice.about).collect::<Vec<_>>(), [&About::Refusal("playback".into())]);
+    assert!(snapshot.notices.is_empty(), "the scrub, the next playback step, ended the playback refusal: {:?}", snapshot.notices);
     assert!(snapshot.page.widgets.iter().any(|widget| widget.placement == id && widget.frame == "open" && widget.popover == Some(Popover::Time)));
     let text = serde_json::to_string_pretty(&script).unwrap();
     let replayed: Vec<AppEvent> = serde_json::from_str(&text).unwrap();
