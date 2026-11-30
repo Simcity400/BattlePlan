@@ -104,6 +104,25 @@ impl Transport {
     }
 }
 
+#[derive(Debug, Default)]
+struct Pacing {
+    due: Option<Instant>,
+    occluded: bool,
+}
+
+impl Pacing {
+    fn native(&mut self, at: Instant) {
+        self.occluded = false;
+        self.due = Some(at);
+    }
+
+    fn asked(&mut self, at: Instant) {
+        if !self.occluded {
+            self.due = Some(self.due.map_or(at, |due| due.min(at)));
+        }
+    }
+}
+
 pub(crate) fn run(
     window: &Window,
     inputs: Inputs,
@@ -126,11 +145,11 @@ pub(crate) fn run(
     window.attach(map.context());
     let mut transport = transport;
     let (mut head, mut extent) = (None, None);
-    let mut due = Some(Instant::now());
+    let mut pacing = Pacing { due: Some(Instant::now()), occluded: false };
     let mut limited = viewer_runtime::frame_limit::Grid::default();
     let mut focused = false;
     loop {
-        let input = match due {
+        let input = match pacing.due {
             Some(at) => match inputs.received.recv_timeout(at.saturating_duration_since(Instant::now())) {
                 Ok(input) => Some(input),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -148,27 +167,24 @@ pub(crate) fn run(
                     if !transport.as_mut().is_some_and(|transport| transport.key(&event, Instant::now())) {
                         map.input(event);
                     }
-                    due = Some(Instant::now());
+                    pacing.native(Instant::now());
                 }
                 Input::Focus(now) => {
                     focused = now;
                     if !now && let Some(transport) = &mut transport {
                         transport.release_keys();
                     }
-                    due = Some(Instant::now());
+                    pacing.native(Instant::now());
                 }
-                Input::Resized => due = Some(Instant::now()),
-                Input::Repaint(delay) => {
-                    let at = Instant::now() + delay;
-                    due = Some(due.map_or(at, |due| due.min(at)));
-                }
+                Input::Resized | Input::Redraw => pacing.native(Instant::now()),
+                Input::Repaint(delay) => pacing.asked(Instant::now() + delay),
                 Input::Close => closed = true,
             }
         }
         if closed {
             return Ok(());
         }
-        if due.is_none_or(|at| at > Instant::now()) {
+        if pacing.due.is_none_or(|at| at > Instant::now()) {
             continue;
         }
         if lost.reason().is_some() {
@@ -176,11 +192,11 @@ pub(crate) fn run(
         }
         let waiting = limited.until(Instant::now());
         if !waiting.is_zero() {
-            due = Some(Instant::now() + waiting);
+            pacing.due = Some(Instant::now() + waiting);
             continue;
         }
         limited.take(Instant::now());
-        due = None;
+        pacing.due = None;
         let (size, pixels_per_point) = window.metrics();
         let output = map.frame(embed::View {
             area: embed::Area { x: 0, y: 0, width: size[0], height: size[1] },
@@ -197,8 +213,7 @@ pub(crate) fn run(
         }
         window.output(output.platform);
         if let Some(delay) = output.repaint {
-            let at = Instant::now() + delay;
-            due = Some(due.map_or(at, |due| due.min(at)));
+            pacing.asked(Instant::now() + delay);
         }
         let painting = Instant::now();
         let shown = window.shown() && size[0] > 0 && size[1] > 0;
@@ -217,9 +232,10 @@ pub(crate) fn run(
                         drop(std::mem::replace(&mut surface, Released(None)));
                         surface = Released(Some(renderer_host::WindowSurface::new(window.renew_surface()?)));
                     }
-                    if !matches!(skipped, renderer_host::Acquire::Occluded) {
-                        let retry = Instant::now() + Duration::from_secs_f64(1.0 / viewer_runtime::display_refresh::rate());
-                        due = Some(due.map_or(retry, |due| due.min(retry)));
+                    if matches!(skipped, renderer_host::Acquire::Occluded) {
+                        (pacing.occluded, pacing.due) = (true, None);
+                    } else {
+                        pacing.asked(Instant::now() + Duration::from_secs_f64(1.0 / viewer_runtime::display_refresh::rate()));
                     }
                     renderer_host::Painted { acquire: 0.0, presented: false }
                 }
@@ -321,6 +337,18 @@ mod tests {
         assert!(!transport.key(&key(egui::Key::Space, false, false, true), now), "and its release");
         assert!(transport.key(&key(egui::Key::Space, true, false, true), now));
         assert!(!playing(&mut transport), "the next Ctrl+Space pauses");
+    }
+
+    #[test]
+    fn an_occluded_window_waits_for_the_window_and_not_for_the_map() {
+        let now = Instant::now();
+        let mut pacing = Pacing { due: None, occluded: true };
+        pacing.asked(now);
+        assert_eq!(pacing.due, None, "a playing map's repaint waits while the window is hidden");
+        pacing.native(now + Duration::from_secs(1));
+        assert_eq!((pacing.due, pacing.occluded), (Some(now + Duration::from_secs(1)), false), "a redraw or an unocclusion draws again");
+        pacing.asked(now);
+        assert_eq!(pacing.due, Some(now), "and the map's own repaints count again");
     }
 
     #[test]
