@@ -265,6 +265,27 @@ fn apply(state: &mut State, bytes: &[u8]) -> Result<(), CodecError> {
     if inserted.last().is_some_and(|&(at, _)| at >= len) {
         return Err(CodecError::BadNumber);
     }
+    if removed.is_empty() && inserted.is_empty() {
+        let count = r.usize()?;
+        let mut cells = Vec::with_capacity(count);
+        let mut row = 0usize;
+        for _ in 0..count {
+            row = row.checked_add(r.usize()?).ok_or(CodecError::BadNumber)?;
+            let column = r.usize()?;
+            if row >= state.table.len() || column >= width {
+                return Err(CodecError::BadNumber);
+            }
+            let new = take_change(&mut r, &mut known, state.table.cell(row, column))?;
+            cells.push((row, column, new));
+        }
+        if !r.is_done() {
+            return Err(CodecError::BadNumber);
+        }
+        for (row, column, cell) in cells {
+            state.table.set(row, column, cell);
+        }
+        return Ok(());
+    }
     let order: Option<Vec<RowKey>> = (!removed.is_empty() || !inserted.is_empty()).then(|| {
         let gone: std::collections::HashSet<&RowKey> = removed.iter().collect();
         let mut kept = state.table.rows().iter().map(|row| &row.key).filter(|k| !gone.contains(k));
