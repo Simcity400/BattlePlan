@@ -643,3 +643,25 @@ fn the_seed_hour_of_the_first_hour_of_the_range_does_not_overflow() {
     assert_eq!(drive::seed_hour(10, 15, false), 14);
     assert_eq!(drive::seed_hour(10, 15, true), 10);
 }
+
+#[test]
+fn the_baker_takes_the_main_history_else_the_lowest_branch() {
+    let branch = |id: &str, last_hour: i32, main: bool| dashboard_core::dto::BranchMetadata {
+        id: id.into(),
+        session_id: "1".into(),
+        first_hour: 0,
+        last_hour,
+        main,
+        fork: None,
+        joins: Vec::new(),
+        sample_boundary: "end".into(),
+        gaps: Vec::new(),
+        event_losses: None,
+        catalogue_hour: None,
+    };
+    let branches = [branch("7", 99_999, false), branch("3", 10, true), branch("2", 50, false)];
+    assert_eq!(crate::open::chosen(&branches, None).map(|b| b.id.as_str()), Some("3"), "the main history, not the longest branch");
+    let side = [branch("7", 99_999, false), branch("12", 10, false), branch("4", 50, false)];
+    assert_eq!(crate::open::chosen(&side, None).map(|b| b.id.as_str()), Some("4"), "with no main history, the lowest id");
+    assert_eq!(crate::open::chosen(&side, Some(12)).map(|b| b.id.as_str()), Some("12"), "a named branch is that branch");
+}
