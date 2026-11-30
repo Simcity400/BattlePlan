@@ -180,7 +180,7 @@ fn run() -> io::Result<i32> {
                 return Ok(interrupted_check());
             }
             differed |= v.first_difference.is_some();
-            verified.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "notExact": v.not_exact, "firstDifference": v.first_difference }));
+            verified.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "notExact": v.not_exact, "damaged": v.damaged, "firstDifference": v.first_difference }));
         }
     }
     let mut compared = Vec::new();
@@ -192,7 +192,7 @@ fn run() -> io::Result<i32> {
                 return Ok(interrupted_check());
             }
             differed |= v.first_difference.is_some();
-            compared.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "missing": v.not_exact, "firstDifference": v.first_difference }));
+            compared.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "missing": v.not_exact, "damaged": v.damaged, "firstDifference": v.first_difference }));
         }
     }
     let mut pictures = None;

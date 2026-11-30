@@ -603,3 +603,26 @@ fn day_end_can_be_the_first_hour() {
         assert_eq!(**cursor.state().unwrap(), state_of(&["name"], hourly, hour), "hour {hour}");
     }
 }
+
+#[test]
+fn checks_distinguish_damage_from_missing() {
+    let root = dir("damage-or-missing");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let never = AtomicBool::new(false);
+    let absent = crate::verify::verify_with(&recording, span, &cache, &instance, &never, |_, _, _| Ok(false)).unwrap();
+    assert_eq!((absent.not_exact, absent.damaged, absent.first_difference.is_some()), (1, 0, false), "a unit never baked is missing, not damaged: {absent:?}");
+    let key = dataset::cache_key(&recording, &instance, span);
+    let Ok(Ok(writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+    writer.close().unwrap();
+    let path = cache.path(&key);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(6).position(|window| window == b"hour 0").expect("the initial state");
+    bytes[at] = b'H';
+    std::fs::write(&path, &bytes).unwrap();
+    let damaged = crate::verify::verify_with(&recording, span, &cache, &instance, &never, |_, _, _| Ok(false)).unwrap();
+    assert_eq!(damaged.damaged, 1, "a damaged initial payload is damage: {damaged:?}");
+    assert!(damaged.first_difference.as_ref().is_some_and(|(_, why)| why.contains("damaged")), "and it is named, so the check fails: {damaged:?}");
+}
