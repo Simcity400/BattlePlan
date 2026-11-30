@@ -220,16 +220,16 @@ fn main() {
         })
     };
     let h0 = breakdown_page::hour();
-    for (shape, name) in [(Shape::SpendingRing, "ring"), (Shape::TerritoryMosaic, "mosaic"), (Shape::CasualtyParts, "parts")] {
-        let label: &'static str = Box::leak(format!("{name}: a reading that changes every value (panel)").into_boxed_str());
-        reports.push(panel_recycling(label, [breakdown_page::model(shape, h0), breakdown_page::model(shape, h0 + 240)], false));
-        let label: &'static str = Box::leak(format!("{name}: same, with a next reading (panel, 1 clone)").into_boxed_str());
-        reports.push(panel_recycling(label, [breakdown_page::model(shape, h0), breakdown_page::model(shape, h0 + 240)], true));
-        let label: &'static str = Box::leak(format!("{name}: nothing changed (panel)").into_boxed_str());
-        reports.push(panel_recycling(label, [breakdown_page::model(shape, h0), breakdown_page::model(shape, h0)], false));
+    for (shape, labels) in [
+        (Shape::SpendingRing, ["ring: a reading that changes every value (panel)", "ring: same, with a next reading (panel, 1 clone)", "ring: nothing changed (panel)"]),
+        (Shape::TerritoryMosaic, ["mosaic: a reading that changes every value (panel)", "mosaic: same, with a next reading (panel, 1 clone)", "mosaic: nothing changed (panel)"]),
+        (Shape::CasualtyParts, ["parts: a reading that changes every value (panel)", "parts: same, with a next reading (panel, 1 clone)", "parts: nothing changed (panel)"]),
+    ] {
+        reports.push(panel_recycling(labels[0], [breakdown_page::model(shape, h0), breakdown_page::model(shape, h0 + 240)], false));
+        reports.push(panel_recycling(labels[1], [breakdown_page::model(shape, h0), breakdown_page::model(shape, h0 + 240)], true));
+        reports.push(panel_recycling(labels[2], [breakdown_page::model(shape, h0), breakdown_page::model(shape, h0)], false));
     }
-    for form in [Form::Parts, Form::Ring] {
-        let label: &'static str = Box::leak(format!("1,500 parts {form:?}: hourly step (panel)").into_boxed_str());
+    for (form, label) in [(Form::Parts, "1,500 parts, list: hourly step (panel)"), (Form::Ring, "1,500 parts, ring: hourly step (panel)")] {
         reports.push(panel_recycling(label, [many(h0, 1500, form), many(h0 + 1, 1500, form)], false));
     }
     let models: Vec<BreakdownModel> = (0..64).map(|k| breakdown_page::model(Shape::SpendingRing, h0 + 240 * k)).collect();
