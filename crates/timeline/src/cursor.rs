@@ -300,19 +300,26 @@ impl<C: Codec> Cursor<C> {
         self.timeline.refresh()?;
         let view = self.timeline.view();
         let mut checked = 0;
+        let mut fine_ends = Vec::new();
         for pass in [Pass::Fine, Pass::Coarse] {
             let mut state = self.codec.decode_full(&view.initial()?)?;
             let days = view.baked_days(pass);
             for day in 0..days {
-                let Some(record) = view.day_record(pass, day)? else { continue };
-                for entry in record.entries().filter(|entry| entry.is(READING) || entry.is(DAY)) {
-                    self.codec.apply_delta(&mut state, &view.payload(entry.payload)?)?;
-                }
-                if let Some(key) = record.find(KEY) {
-                    if self.codec.decode_full(&view.payload(key.payload)?)? != state {
-                        return Err(Error::WrongDelta { hour: view.header.span.day_end(day) });
+                if let Some(record) = view.day_record(pass, day)? {
+                    for entry in record.entries().filter(|entry| entry.is(READING) || entry.is(DAY)) {
+                        self.codec.apply_delta(&mut state, &view.payload(entry.payload)?)?;
                     }
-                    checked += 1;
+                    if let Some(key) = record.find(KEY) {
+                        if self.codec.decode_full(&view.payload(key.payload)?)? != state {
+                            return Err(Error::WrongDelta { hour: view.header.span.day_end(day) });
+                        }
+                        checked += 1;
+                    }
+                }
+                match pass {
+                    Pass::Fine => fine_ends.push(state.clone()),
+                    Pass::Coarse if fine_ends.get(day as usize).is_some_and(|fine| *fine != state) => return Err(Error::WrongDelta { hour: view.header.span.day_end(day) }),
+                    Pass::Coarse => {}
                 }
             }
             let open = pass == Pass::Fine && view.header.span.day_of(view.commit.fine_frontier) == days;
@@ -334,6 +341,27 @@ mod tests {
         testing::{Dir, Raw, key},
     };
     use std::path::PathBuf;
+
+    #[test]
+    fn a_fine_and_a_coarse_pass_that_disagree_at_a_day_end_are_named_by_the_check() {
+        let dir = Dir::new("passes-disagree");
+        let span = Span::new(0, 71).expect("span");
+        for (coarse, agree) in [(b"day one".to_vec(), true), (b"another".to_vec(), false)] {
+            let path = dir.file(if agree { "agree.bptl" } else { "disagree.bptl" });
+            let mut writer = Writer::create(&path, &key(), span, Raw, &b"start".to_vec()).expect("create");
+            writer.append_day_delta(0, Some(&coarse), || coarse.clone()).expect("coarse day 0");
+            writer.append_hour_delta(1, Some(b"day one"), || b"day one".to_vec()).expect("hour 1");
+            for hour in 2..=47 {
+                writer.append_hour_delta(hour, None, || b"day one".to_vec()).expect("quiet hour");
+            }
+            writer.close().expect("close");
+            let checked = Cursor::open(&path, &key(), span, Raw).expect("open").verify_chain();
+            assert_eq!(checked.is_ok(), agree, "{checked:?}");
+            if !agree {
+                assert!(matches!(checked, Err(Error::WrongDelta { hour: 23 })), "the first disagreeing day end is named: {checked:?}");
+            }
+        }
+    }
 
     fn salted(hour: i32, salt: u8) -> Vec<u8> {
         vec![(hour as u8) ^ salt; 256]
