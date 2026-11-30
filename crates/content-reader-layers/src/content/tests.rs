@@ -1385,6 +1385,14 @@ fn a_layer_read_folds_case_past_entries_of_the_wrong_kind_and_names_what_it_cann
     let shadowed = layers.read("common/Flag.txt").map(|bytes| bytes.to_vec());
     let refused = shadowed.expect_err("an upper layer's file that cannot be read is not the lower layer's").to_string();
     assert!(refused.contains("Flag.txt"), "{refused}");
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(lower.join("common/locked.txt"), b"lower locked").unwrap();
+    fs::write(upper.join("common/Locked.txt"), b"upper locked").unwrap();
+    fs::set_permissions(upper.join("common/Locked.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+    let locked = layers.read("common/locked.txt").map(|bytes| bytes.to_vec());
+    fs::set_permissions(upper.join("common/Locked.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+    let locked = locked.expect_err("an upper layer's candidate that cannot be opened is not the lower layer's");
+    assert!(locked.kind() != io::ErrorKind::NotFound && locked.to_string().contains("Locked.txt"), "{locked}");
     fs::remove_dir_all(base).unwrap();
 }
 

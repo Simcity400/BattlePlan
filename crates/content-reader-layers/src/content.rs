@@ -4743,7 +4743,8 @@ fn folder_file(root: &Path, relative: &str) -> io::Result<(File, PathBuf)> {
         Some(file) => (file, path),
         None => {
             let path = folded_path(root, relative)?.ok_or_else(|| not_found(relative.as_bytes()))?;
-            (File::open(&path)?, path)
+            let file = File::open(&path).map_err(|error| io::Error::other(format!("{} cannot be read: {error}", path.display())))?;
+            (file, path)
         }
     };
     if !file.metadata()?.is_file() {
