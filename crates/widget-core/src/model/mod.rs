@@ -185,6 +185,10 @@ impl Scalars {
         self.0.iter().find(|(k, _)| &**k == key).map_or(&EMPTY, |(_, c)| c)
     }
 
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &Cell)> {
+        self.0.iter().map(|(k, c)| (&**k, c))
+    }
+
     pub fn set(&mut self, key: impl Into<Arc<str>>, cell: Cell) {
         let key = key.into();
         match self.0.binary_search_by(|(k, _)| k.cmp(&key)) {

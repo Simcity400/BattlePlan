@@ -9,6 +9,9 @@ license.workspace = true
 [lib]
 doctest = false
 
+[features]
+test-support = ["dep:proptest", "dep:recorder-derive-framework", "dep:replay-journal"]
+
 [dependencies]
 blake3.workspace = true
 replay-columnar.workspace = true
@@ -18,6 +21,9 @@ scene-marks.workspace = true
 scene-style.workspace = true
 timeline.workspace = true
 widget-core.workspace = true
+proptest = { workspace = true, optional = true }
+recorder-derive-framework = { workspace = true, optional = true }
+replay-journal = { workspace = true, features = ["test-support"], optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

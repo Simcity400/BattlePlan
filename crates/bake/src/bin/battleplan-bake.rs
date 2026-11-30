@@ -93,6 +93,7 @@ fn skips(total: &bake::Cost) {
         (total.in_use, "stayed in use or under eviction by another process, never settled and were not baked"),
         (total.readers_present, "must be rebuilt but are open in a reader; close the app's view of them and bake again"),
         (total.corrupt, "were found corrupt again after a rebuild in this run and were removed"),
+        (total.damaged, "were found damaged but are open in a reader, so they were kept and this variant was not published"),
     ] {
         if count > 0 {
             eprintln!("battleplan-bake: {count} timelines {what}");
@@ -147,7 +148,6 @@ fn run() -> io::Result<i32> {
         coarse: !args.iter().any(|a| a == "--hourly-only"),
         fine: !args.iter().any(|a| a == "--daily-only"),
     };
-    bake::refuse_overwriting(&recording, &cache, &opened.recording, opened.span, &plan)?;
     let report = if args.iter().any(|a| a == "--verify-only") {
         None
     } else {
@@ -180,7 +180,7 @@ fn run() -> io::Result<i32> {
                 return Ok(interrupted_check());
             }
             differed |= v.first_difference.is_some();
-            verified.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "notExact": v.not_exact, "firstDifference": v.first_difference }));
+            verified.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "notExact": v.not_exact, "damaged": v.damaged, "firstDifference": v.first_difference }));
         }
     }
     let mut compared = Vec::new();
@@ -192,7 +192,7 @@ fn run() -> io::Result<i32> {
                 return Ok(interrupted_check());
             }
             differed |= v.first_difference.is_some();
-            compared.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "missing": v.not_exact, "firstDifference": v.first_difference }));
+            compared.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "missing": v.not_exact, "damaged": v.damaged, "firstDifference": v.first_difference }));
         }
     }
     let mut pictures = None;
@@ -208,7 +208,7 @@ fn run() -> io::Result<i32> {
     let total = report.as_ref().map(bake::Report::total).unwrap_or_default();
     let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|((name, pass), c)| json!({
         "dataset": name, "pass": pass, "hours": c.hours, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
-        "writerBusy": c.writer_busy, "inUse": c.in_use, "readersPresent": c.readers_present, "corrupt": c.corrupt, "rebuilt": c.rebuilt,
+        "writerBusy": c.writer_busy, "inUse": c.in_use, "readersPresent": c.readers_present, "corrupt": c.corrupt, "rebuilt": c.rebuilt, "damaged": c.damaged,
         "readMs": c.read_ns as f64 / 1e6, "foldMs": c.fold_ns as f64 / 1e6, "storeMs": c.store_ns as f64 / 1e6, "verifyMs": c.verify_ns as f64 / 1e6,
     })).collect();
     let out = json!({

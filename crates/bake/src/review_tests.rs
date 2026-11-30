@@ -349,7 +349,9 @@ fn item_e34_a_unit_a_reader_found_damaged_reads_again_after_it_is_rebaked() {
         dataset::Failure::of(&error, &instance, span)
     };
     assert_eq!(failure, dataset::Failure::Damaged { instance: instance.clone(), chunk: span }, "the reader's failure names the damaged unit, apart from every other failure");
-    let done = crate::rebake_with(&cache, &key, span, &AtomicBool::new(false), || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>))).unwrap();
+    let input = root.0.join("campaign.battleplan");
+    std::fs::write(&input, b"the user's recording").unwrap();
+    let done = crate::rebake_with(&input, &cache, &key, span, &AtomicBool::new(false), || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>))).unwrap();
     assert_eq!(done, Done::Baked);
     reads_every_hour(&cache, &key, span);
 }
@@ -508,4 +510,158 @@ fn item_r4_5_sampling_a_full_range_span_reaches_its_upper_half() {
     assert!(hours.iter().filter(|&&h| h == i32::MIN).count() < 4, "offsets above i32::MAX were folded onto the first hour");
     let short = crate::verify::sample_hours(i32::MAX - 2, i32::MAX, 64, 7);
     assert!(short.iter().all(|&h| h >= i32::MAX - 2) && short.contains(&i32::MAX));
+}
+
+#[test]
+fn rebake_preserves_input_recording() {
+    let root = dir("rebake-input");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("rebake-input"), 1);
+    let recording = cache.path(&key);
+    std::fs::create_dir_all(recording.parent().unwrap()).unwrap();
+    std::fs::write(&recording, b"the user's recording").unwrap();
+    let refused = crate::rebake_with(&recording, &cache, &key, span, &AtomicBool::new(false), || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>)));
+    assert!(refused.as_ref().is_err_and(|why| why.to_string().contains("input recording")), "a rebake over its own input must be refused: {refused:?}");
+    assert_eq!(std::fs::read(&recording).unwrap(), b"the user's recording", "the recording was discarded");
+}
+
+#[test]
+fn completed_resume_verifies_before_publish() {
+    let root = dir("resumed-complete");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("resumed-complete"), 1);
+    let stop = AtomicBool::new(false);
+    let mut lanes = [Lane::new(key.clone())];
+    drive::produce(&cache, span, Pass::Coarse, &mut lanes, &mut [fold()], &mut Hours { stop: None }, &stop);
+    lanes[0].writer.as_mut().expect("the pass holds its writer").commit().unwrap();
+    drop(lanes[0].writer.take());
+    let path = cache.path(&key);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(7).position(|window| window == b"hour 23").expect("the day 0 delta");
+    bytes[at] = b'H';
+    std::fs::write(&path, &bytes).unwrap();
+    assert_eq!(bake_one(&cache, &key, span, Pass::Coarse, &stop, None).unwrap(), Done::Baked);
+    let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().expect("the resumed unit opens");
+    cursor.verify_chain().expect("a resumed unit that was never verified is checked before it is reported baked");
+}
+
+#[test]
+fn held_damaged_unit_is_not_reported_rebuilt() {
+    let root = dir("held-damaged");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("held-damaged"), 1);
+    damaged_day(&cache, &key, span);
+    let reader = cache.open(&key, span, dataset::StateCodec).unwrap().expect("a reader holds the damaged timeline");
+    let input = root.0.join("campaign.battleplan");
+    std::fs::write(&input, b"the user's recording").unwrap();
+    let done = crate::rebake_with(&input, &cache, &key, span, &AtomicBool::new(false), || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>))).unwrap();
+    assert_eq!(done, Done::Skipped(Skip::ReadersPresent), "a unit that could not be removed was not rebuilt");
+    drop(reader);
+}
+
+#[test]
+fn healthy_sibling_cannot_publish_damaged_variant() {
+    let root = dir("damaged-sibling");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let variant = |content: u8| dataset::Manifest { recording: crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], Some(([content; 32], "english".into()))), span };
+    let (a, b) = (variant(1), variant(2));
+    for (manifest, instance) in [(&a, &factories), (&b, &factories)] {
+        let key = dataset::cache_key(&manifest.recording, instance, span);
+        let Ok(Ok(writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+        writer.close().unwrap();
+    }
+    crate::publish(&cache, &a, &dataset::cache_key(&a.recording, &factories, span), span, &AtomicBool::new(false), Done::Baked).unwrap();
+    let unit = |instance: usize| Unit { instance, chunk: span, pass: Pass::Fine, label: "test".into() };
+    let damaged = crate::Cost { damaged: 1, ..crate::Cost::default() };
+    let outcomes = vec![
+        (dataset::cache_key(&b.recording, &army, span), (unit(1), damaged, Ok(Done::Skipped(Skip::ReadersPresent)))),
+        (dataset::cache_key(&b.recording, &factories, span), (unit(0), crate::Cost::default(), Ok(Done::Baked))),
+    ];
+    crate::publish_job(&cache, &b, outcomes, &AtomicBool::new(false), &AtomicBool::new(false));
+    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "B's manifest would point readers at its damaged army unit");
+}
+
+#[test]
+fn day_end_can_be_the_first_hour() {
+    let root = dir("first-day-end");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(23, 47).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("first-day-end"), 1);
+    assert_eq!(bake_one(&cache, &key, span, Pass::Coarse, &AtomicBool::new(false), None).unwrap(), Done::Baked);
+    let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().expect("the daily pass is stored");
+    assert_eq!(cursor.frontier().coarse_through, Some(47), "both day ends are stored");
+    cursor.verify_chain().unwrap();
+    for hour in [23, 47] {
+        let position = cursor.seek(hour).unwrap();
+        assert_eq!(position.shows, hour, "hour {hour} shows its own day end");
+        assert_eq!(**cursor.state().unwrap(), state_of(&["name"], hourly, hour), "hour {hour}");
+    }
+}
+
+#[test]
+fn checks_distinguish_damage_from_missing() {
+    let root = dir("damage-or-missing");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let never = AtomicBool::new(false);
+    let absent = crate::verify::verify_with(&recording, span, &cache, &instance, &never, |_, _, _| Ok(false)).unwrap();
+    assert_eq!((absent.not_exact, absent.damaged, absent.first_difference.is_some()), (1, 0, false), "a unit never baked is missing, not damaged: {absent:?}");
+    let key = dataset::cache_key(&recording, &instance, span);
+    let Ok(Ok(writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+    writer.close().unwrap();
+    let path = cache.path(&key);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(6).position(|window| window == b"hour 0").expect("the initial state");
+    bytes[at] = b'H';
+    std::fs::write(&path, &bytes).unwrap();
+    let damaged = crate::verify::verify_with(&recording, span, &cache, &instance, &never, |_, _, _| Ok(false)).unwrap();
+    assert_eq!(damaged.damaged, 1, "a damaged initial payload is damage: {damaged:?}");
+    assert!(damaged.first_difference.as_ref().is_some_and(|(_, why)| why.contains("damaged")), "and it is named, so the check fails: {damaged:?}");
+}
+
+#[test]
+fn a_stop_ends_verification_when_no_chunk_is_stored() {
+    let root = dir("verify-absent-stop");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let verified = crate::verify::verify_with(&recording, Span::new(0, 47).unwrap(), &cache, &instance, &AtomicBool::new(true), |_, _, _| Ok(false)).unwrap();
+    assert!(verified.stopped, "a stop is read before an absent chunk is passed over: {verified:?}");
+}
+
+#[test]
+fn the_seed_hour_of_the_first_hour_of_the_range_does_not_overflow() {
+    assert_eq!(drive::seed_hour(i32::MIN, i32::MIN, false), i32::MIN);
+    assert_eq!(drive::seed_hour(10, 15, false), 14);
+    assert_eq!(drive::seed_hour(10, 15, true), 10);
+}
+
+#[test]
+fn the_baker_takes_the_main_history_else_the_lowest_branch() {
+    let branch = |id: &str, last_hour: i32, main: bool| dashboard_core::dto::BranchMetadata {
+        id: id.into(),
+        session_id: "1".into(),
+        first_hour: 0,
+        last_hour,
+        main,
+        fork: None,
+        joins: Vec::new(),
+        sample_boundary: "end".into(),
+        gaps: Vec::new(),
+        event_losses: None,
+        catalogue_hour: None,
+    };
+    let branches = [branch("7", 99_999, false), branch("3", 10, true), branch("2", 50, false)];
+    assert_eq!(crate::open::chosen(&branches, None).map(|b| b.id.as_str()), Some("3"), "the main history, not the longest branch");
+    let side = [branch("7", 99_999, false), branch("12", 10, false), branch("4", 50, false)];
+    assert_eq!(crate::open::chosen(&side, None).map(|b| b.id.as_str()), Some("4"), "with no main history, the lowest id");
+    assert_eq!(crate::open::chosen(&side, Some(12)).map(|b| b.id.as_str()), Some("12"), "a named branch is that branch");
 }
