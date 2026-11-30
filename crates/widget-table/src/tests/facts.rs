@@ -101,7 +101,17 @@ fn a_lower_bound_says_at_least_on_every_surface() {
     assert!(copy(&m, "a", 2).starts_with("at least 300"), "copy: {}", copy(&m, "a", 2));
     let t_a = row_tip(&m, &d, "a");
     let row = t_a.rows.iter().find(|r| r.label == "Value").expect("the value's row");
-    assert!(format!("{:?}", row.value).contains("at least") || !matches!(&row.value, TipValue::Partial { exact, .. } if exact == "300"), "the tooltip keeps the bound: {}", rows_said(&t_a));
+    assert_eq!(row.value, TipValue::AtLeast { exact: "300".into(), reason: "2 days unread".into() }, "the tooltip keeps the bound: {}", rows_said(&t_a));
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let date = t.date("d", "Date").id();
+    t.row("r").who(who, Who::named("A")).date(date, at_least(60_759_360));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    let when = widget_core::date::format_date_time(60_759_360);
+    assert_eq!(cell_of(placed(&d, "r"), date.index()).spoken, format!("at least {when}: 2 days unread"), "a lower-bound date speaks as every bound does");
+    let t_r = row_tip(&m, &d, "r");
+    assert!(has_row(&t_r, |r| r.value == TipValue::AtLeast { exact: when.clone(), reason: "2 days unread".into() }), "{}", rows_said(&t_r));
 }
 
 #[test]
