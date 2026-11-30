@@ -23,13 +23,21 @@ pub struct Eviction {
 pub struct Cache {
     dir: PathBuf,
     budget: u64,
+    old_formats: Eviction,
 }
 
 impl Cache {
     pub fn new(root: impl AsRef<Path>, budget: u64) -> io::Result<Self> {
-        let dir = std::path::absolute(root)?.join("timelines").join(format!("v{FORMAT_VERSION}"));
+        let timelines = std::path::absolute(root)?.join("timelines");
+        let current = format!("v{FORMAT_VERSION}");
+        let dir = timelines.join(&current);
         fs::create_dir_all(&dir)?;
-        Ok(Self { dir, budget })
+        let old_formats = remove_other_formats(&timelines, &current);
+        Ok(Self { dir, budget, old_formats })
+    }
+
+    pub fn old_formats(&self) -> Eviction {
+        self.old_formats
     }
 
     pub fn path(&self, key: &CacheKey) -> PathBuf {
@@ -169,6 +177,57 @@ impl Cache {
         }
         Ok(files)
     }
+}
+
+fn entries(dir: &Path) -> Vec<fs::DirEntry> {
+    fs::read_dir(dir).map(|entries| entries.filter_map(Result::ok).collect()).unwrap_or_default()
+}
+
+fn remove_other_formats(timelines: &Path, current: &str) -> Eviction {
+    let mut report = Eviction::default();
+    let format_folder = |name: &str| name.strip_prefix('v').is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
+    for format in entries(timelines) {
+        let name = format.file_name().to_string_lossy().into_owned();
+        if name == current || !format_folder(&name) || !format.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        for recording in entries(&format.path()).into_iter().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
+            let (mut kept, mut others) = (false, Vec::new());
+            for file in entries(&recording.path()) {
+                let (path, name) = (file.path(), file.file_name().to_string_lossy().into_owned());
+                if !name.ends_with(".bptl") && !name.ends_with(".tmp") {
+                    others.push(path);
+                    continue;
+                }
+                let len = fs::metadata(&path).map_or(0, |metadata| metadata.len());
+                let removal = match open_for_removal(&path) {
+                    Ok(Some(held)) => finish_removal(&path, held, None),
+                    Ok(None) => Ok(Removal::Gone),
+                    Err(error) => Err(error),
+                };
+                match removal {
+                    Ok(Removal::Removed) => {
+                        report.removed_files += 1;
+                        report.removed_bytes += len;
+                    }
+                    Ok(Removal::Gone) => report.gone_files += 1,
+                    Ok(Removal::Kept(_) | Removal::Changed(_)) | Err(_) => {
+                        kept = true;
+                        report.busy_files += 1;
+                        report.kept_bytes += len;
+                    }
+                }
+            }
+            if !kept {
+                for other in others {
+                    let _ = fs::remove_file(other);
+                }
+                let _ = fs::remove_dir(recording.path());
+            }
+        }
+        let _ = fs::remove_dir(format.path());
+    }
+    report
 }
 
 fn found<T>(path: &Path, opened: Result<T, Error>) -> Result<Option<T>, Error> {
@@ -330,6 +389,34 @@ mod tests {
             writer.append_hour(hour, Some(&vec![fill; hour as usize])).expect("append");
         }
         writer.close().expect("close");
+    }
+
+    #[test]
+    fn opening_a_cache_removes_the_folders_of_other_formats_but_not_what_someone_holds() {
+        let dir = Dir::new("old-formats");
+        let timelines = dir.0.join("timelines");
+        let (old, held_folder, free_folder) = (timelines.join("v4"), timelines.join("v4").join("held"), timelines.join("v4").join("free"));
+        for folder in [&held_folder, &free_folder, &timelines.join("v3"), &timelines.join("notes"), &timelines.join(format!("v{FORMAT_VERSION}")).join("r")] {
+            fs::create_dir_all(folder).expect("folder");
+        }
+        let (held, beside, free, current) = (held_folder.join("a.bptl"), held_folder.join("b.bptl"), free_folder.join("c.bptl"), timelines.join(format!("v{FORMAT_VERSION}")).join("r").join("d.bptl"));
+        for path in [&held, &beside, &free, &current] {
+            bake(path, 10, 1);
+        }
+        for folder in [&held_folder, &free_folder] {
+            fs::write(folder.join("branch.manifest"), b"manifest").expect("manifest");
+        }
+        fs::write(timelines.join("notes").join("keep.txt"), b"not a format folder").expect("notes");
+        let reader = crate::Cursor::open(&held, &key(), Span::new(0, 47).expect("span"), Raw).expect("a reader holds a");
+        let (held_len, removed_len) = (fs::metadata(&held).expect("a").len(), fs::metadata(&beside).expect("b").len() + fs::metadata(&free).expect("c").len());
+        let report = Cache::new(&dir.0, u64::MAX).expect("cache").old_formats();
+        assert_eq!((report.removed_files, report.removed_bytes, report.busy_files, report.kept_bytes), (2, removed_len, 1, held_len));
+        assert!(held.exists() && held_folder.join("branch.manifest").exists(), "a held file and its folder's other files stay");
+        assert!(!beside.exists() && !free_folder.exists() && !timelines.join("v3").exists());
+        assert!(current.exists() && timelines.join("notes").join("keep.txt").exists(), "the current format and other names are not touched");
+        drop(reader);
+        assert_eq!(Cache::new(&dir.0, u64::MAX).expect("cache").old_formats().removed_files, 1);
+        assert!(!old.exists());
     }
 
     #[test]
