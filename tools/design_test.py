@@ -104,6 +104,7 @@ class Design(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             self.refused(root, "family-styles.json", lambda s: s["flow"].update(edgeOpacityHover=0.5), "flow.edgeOpacityHover", "Opacity")
+            self.refused(root, "family-styles.json", lambda s: s["flow"].update(opacityHover=0.5), "flow.opacityHover", "Opacity")
 
     def test_a_size_that_must_take_up_space_is_refused_at_zero_or_below(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -113,15 +114,21 @@ class Design(unittest.TestCase):
             self.refused(root, "family-styles.json", lambda s: s["frame"].update(chevronSize=[4, 0]), "frame.chevronSize")
             self.refused(root, "tokens.json", lambda t: next(e for e in t["space"] if e["role"] == "space-md").update(value=0), "space.space-md")
             self.refused(root, "tokens.json", lambda t: t["type"][0].update(line=0), "type.type-figure-hero")
+            self.refused(root, "family-styles.json", lambda s: s["bars"].update(flagRadius=-1), "bars.flagRadius")
             self.edit(root, "tokens.json", lambda t: next(e for e in t["stroke"] if e["role"] == "stroke-axis").update(value=0))
-            self.assertEqual(run(root, "generate")[0], 0)
+            self.edit(root, "family-styles.json", lambda s: (s["bars"].update(flagRadius=0), s["frame"].update(spinnerStroke=0)))
+            code, out = run(root, "generate")
+            self.assertEqual(code, 0, out)
 
     def test_an_alpha_outside_zero_to_one_and_a_translucent_theme_input_are_refused(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             glow = lambda t: next(e for e in t["colour"] if e["role"] == "backdrop-glow-a")
             self.refused(root, "tokens.json", lambda t: glow(t).update(dark="=accent/1.6"), "colour.backdrop-glow-a.dark", "1.6")
-            self.refused(root, "tokens.json", lambda t: t["themeInputs"]["dark"].update(accent="rgba(83,148,255,0.5)"), "themeInputs.dark.accent", "opaque")
+            self.refused(root, "tokens.json", lambda t: glow(t).update(dark="=accent/1..6"), "colour.backdrop-glow-a.dark", "1..6")
+            hatch = lambda t: next(e for e in t["colour"] if e["role"] == "missing-hatch")
+            self.refused(root, "tokens.json", lambda t: hatch(t).update(dark="rgba(10,20,30,0..5)"), "colour.missing-hatch.dark", "0..5")
+            self.refused(root, "tokens.json", lambda t: t["themeInputs"]["dark"].update(accent="rgba(10,20,30,0.5)"), "themeInputs.dark.accent", "opaque")
 
 
 if __name__ == "__main__":

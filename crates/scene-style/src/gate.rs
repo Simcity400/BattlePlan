@@ -30,14 +30,23 @@ impl PanelSurfaces {
         let canvas = get(BACKDROP_CANVAS).srgb.encoded();
         let lights = BACKDROP_LIGHTS.map(&get);
         let (tint, flat_tint) = (get(spec.tint), get(spec.flat_tint));
-        let mut every = Vec::with_capacity(3 << lights.len());
-        let mut unsaturated = Vec::with_capacity(2 << lights.len());
-        for lit in 0..1usize << lights.len() {
+        let corners = 1usize << lights.len();
+        let (mut plain, mut sat, mut flat) = (Vec::with_capacity(corners + 2), Vec::with_capacity(corners + 2), Vec::with_capacity(corners + 2));
+        for lit in 0..corners {
             let backdrop = lights.iter().enumerate().filter(|(i, _)| lit >> i & 1 == 1).fold(canvas, |acc, (_, &c)| layer(c, acc));
-            let (plain, flat) = (layer(tint, backdrop), layer(flat_tint, backdrop));
-            every.extend([plain, layer(tint, saturated(backdrop)), flat]);
-            unsaturated.extend([plain, flat]);
+            plain.push(layer(tint, backdrop));
+            sat.push(layer(tint, saturated(backdrop)));
+            flat.push(layer(flat_tint, backdrop));
         }
+        for surfaces in [&mut plain, &mut sat, &mut flat] {
+            let bound = |pick: fn(f64, f64) -> f64, from: f64| {
+                surfaces.iter().fold([from; 3], |acc, s| [0, 1, 2].map(|i| pick(acc[i], s[i])))
+            };
+            let (low, high) = (bound(f64::min, f64::MAX), bound(f64::max, f64::MIN));
+            surfaces.extend([low, high]);
+        }
+        let unsaturated = [plain.as_slice(), &flat].concat();
+        let every = [plain.as_slice(), &sat, &flat].concat();
         let lit = lights.iter().fold(canvas, |acc, &c| layer(c, acc));
         Self {
             calm: layer(tint, canvas),
@@ -102,7 +111,19 @@ pub struct MarkContrast {
     pub worst: f32,
     pub worst_unsaturated: f32,
     pub calm: f32,
-    pub worst_slot: usize,
+    pub weakest: WeakestMark,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeakestMark {
+    Slot(usize),
+    Role(ColourRole),
+}
+
+impl Default for WeakestMark {
+    fn default() -> Self {
+        Self::Slot(0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -140,7 +161,7 @@ pub(crate) fn check(colours: &ColourRoles, series: &Palette, mode: Mode) -> Resu
         }
         text.push(measured);
     }
-    let mut marks = MarkContrast { worst: f32::MAX, worst_unsaturated: f32::MAX, calm: f32::MAX, worst_slot: 0 };
+    let mut marks = MarkContrast { worst: f32::MAX, worst_unsaturated: f32::MAX, calm: f32::MAX, weakest: WeakestMark::default() };
     for (slot, c) in series.colours().iter().enumerate() {
         let w = worst(*c, all);
         if f64::from(w) < GATE.marks {
@@ -148,16 +169,23 @@ pub(crate) fn check(colours: &ColourRoles, series: &Palette, mode: Mode) -> Resu
         }
         if w < marks.worst {
             marks.worst = w;
-            marks.worst_slot = slot;
+            marks.weakest = WeakestMark::Slot(slot);
         }
         marks.worst_unsaturated = marks.worst_unsaturated.min(worst(*c, plain));
         marks.calm = marks.calm.min(worst(*c, &[surfaces.calm]));
     }
     for role in GATE.mark_roles {
-        let w = worst(colours.get(role), all);
+        let ink = colours.get(role);
+        let w = worst(ink, all);
         if f64::from(w) < GATE.marks {
             return Err(ThemeError::MarkRoleBelowGate { role, ratio: w, min: GATE.marks as f32 });
         }
+        if w < marks.worst {
+            marks.worst = w;
+            marks.weakest = WeakestMark::Role(role);
+        }
+        marks.worst_unsaturated = marks.worst_unsaturated.min(worst(ink, plain));
+        marks.calm = marks.calm.min(worst(ink, &[surfaces.calm]));
     }
     let palette = check_palette(series, mode)?;
     let round = |rgb: Rgb| quantise(rgb.map(decode));
