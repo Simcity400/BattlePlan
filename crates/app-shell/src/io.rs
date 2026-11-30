@@ -22,12 +22,30 @@ pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
 
 pub struct Reader {
     pub id: RecordingId,
+    path: PathBuf,
     identity: Vec<u8>,
     cache: timeline::Cache,
     stores: Mutex<HashMap<u64, Arc<Mutex<Store>>>>,
+    opened: Mutex<Option<Arc<bake::Opened>>>,
 }
 
 impl Reader {
+    pub fn rebake(&self, branch: u64, content: Option<&bake::Content>, instance: &Instance, chunk: timeline::Span) -> Result<(), String> {
+        off_frame();
+        let opened = {
+            let mut held = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+            match held.as_ref().filter(|opened| opened.branch == branch) {
+                Some(opened) => Arc::clone(opened),
+                None => {
+                    let opened = Arc::new(bake::open(&self.path, content, Some(branch)).map_err(|error| format!("Couldn’t reopen the recording to rebuild damaged data: {error}"))?);
+                    *held = Some(Arc::clone(&opened));
+                    opened
+                }
+            }
+        };
+        bake::rebake(&opened, &self.cache, instance, chunk, &AtomicBool::new(false)).map(drop).map_err(|error| format!("Couldn’t rebuild a damaged part of {instance}: {error}"))
+    }
+
     pub fn store(&self, branch: u64) -> io::Result<Option<Arc<Mutex<Store>>>> {
         off_frame();
         let mut stores = self.stores.lock().unwrap_or_else(PoisonError::into_inner);
@@ -43,14 +61,21 @@ impl Reader {
     }
 }
 
-pub fn open(path: &Path, cache: &Path) -> Result<(Recording, Reader), String> {
+pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
     off_frame();
     if !replay_files::recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
     }
     let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let key = dashboard_base::SourceKey { source_id: "battleplan".into(), revision: id.0.clone() };
-    let source = dashboard_base::Source::open(key, path.to_owned(), &AtomicBool::new(false)).map_err(|error| format!("Couldn’t open the recording: {error}"))?;
+    let mut choices = std::collections::BTreeMap::new();
+    for (segment, parent) in joins {
+        let (Ok(segment), Ok(parent)) = (segment.parse::<u64>(), parent.parse::<u64>()) else {
+            return Err(format!("The saved history choice {segment} → {parent} names a history this recording cannot hold."));
+        };
+        choices.insert(segment, parent);
+    }
+    let source = dashboard_base::Source::open_choosing(key, path.to_owned(), &choices, &AtomicBool::new(false)).map_err(|error| format!("Couldn’t open the recording: {error}"))?;
     let metadata = source.metadata().map_err(|error| format!("Couldn’t read the recording’s histories: {error}"))?;
     drop(source);
     let mut branches = Vec::with_capacity(metadata.branches.len());
@@ -70,7 +95,7 @@ pub fn open(path: &Path, cache: &Path) -> Result<(Recording, Reader), String> {
             choices: join.choices.iter().map(|choice| JoinChoice { segment: choice.segment_id.clone(), extent: Extent { first: choice.first_hour, last: choice.last_hour } }).collect(),
         });
         let fork = branch.fork.as_ref().map(|fork| fork.hour);
-        branches.push(Branch { id, extent: Extent { first: branch.first_hour, last: branch.last_hour }, gaps, fork, joins: joins.collect() });
+        branches.push(Branch { id, extent: Extent { first: branch.first_hour, last: branch.last_hour }, gaps, fork, joins: joins.collect(), main: branch.main });
     }
     let mut notices = Vec::new();
     if let Some(partial) = &metadata.partial {
@@ -83,7 +108,7 @@ pub fn open(path: &Path, cache: &Path) -> Result<(Recording, Reader), String> {
     let identity = dataset::recording_identity(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let recording = Recording { id: id.clone(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
-    Ok((recording, Reader { id, identity, cache, stores: Mutex::default() }))
+    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default() }))
 }
 
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
@@ -167,4 +192,14 @@ impl Documents {
     pub fn under(config: &Path) -> Self {
         Self { settings: config.join("settings.json"), layouts: config.join("pages.json"), notes: config.join("campaign-notes.json") }
     }
+}
+
+pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
+    off_frame();
+    let dialog = rfd::FileDialog::new().set_title(title);
+    let dialog = match start.filter(|path| path.is_dir()) {
+        Some(start) => dialog.set_directory(start),
+        None => dialog,
+    };
+    dialog.pick_folder()
 }

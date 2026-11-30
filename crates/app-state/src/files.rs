@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
 use crate::settings::Theme;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ImageUse {
     Backdrop,
     WorkspaceBackdrop,
@@ -11,7 +13,7 @@ pub enum ImageUse {
     WidgetIcon(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Job {
     ImportTheme { from: PathBuf },
     ExportTheme { theme: Theme, to: PathBuf },
@@ -31,7 +33,7 @@ pub struct FileJobs {
     mint: Mint,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FilesEvent {
     Start(Job),
     Cancel,
@@ -85,6 +87,10 @@ impl Kind for FilesEffect {
 }
 
 pub const WAIT_FOR_FILE: &str = "Another file is still being read or written. Wait for it, or cancel it.";
+
+pub fn not_opened(theme: &str) -> String {
+    format!("The theme “{theme}” was imported but not opened, because another theme is being edited. Finish or cancel that one, then import “{theme}” again.")
+}
 
 pub fn failure(job: &Job) -> &'static str {
     match job {

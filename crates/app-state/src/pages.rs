@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::layout::{self, Catalogue, Cell, Change, Layout, LayoutId, PageId, PagesDocument, Placement, PlacementId, ViewRef, NEW_PAGE};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
@@ -9,7 +11,6 @@ pub enum Panel {
     Picker { query: String, chosen: Option<ViewRef> },
     Naming { name: String },
     Saving { name: String, document: Box<PagesDocument> },
-    NotSaved { name: String, why: String },
     ConfirmDiscard,
     ConfirmReset,
 }
@@ -29,19 +30,19 @@ pub enum PageTask {
     Deleting { page: PageId },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shift {
     Up,
     Down,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SaveAs {
     Update,
     New,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PagesEvent {
     Show(PageId),
     AddPage,
@@ -66,10 +67,13 @@ pub enum PagesEvent {
     Remove(PlacementId),
     Name(String),
     Save(SaveAs),
+    #[serde(skip)]
     Change(PlacementId, Change),
     AddBelow { source: PlacementId, view: ViewRef },
+    #[serde(skip)]
     Written,
-    NotWritten(String),
+    #[serde(skip)]
+    CommitAll,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,7 +110,7 @@ impl Kind for PagesEvent {
             PagesEvent::Change(..) => "change",
             PagesEvent::AddBelow { .. } => "add-below",
             PagesEvent::Written => "written",
-            PagesEvent::NotWritten(_) => "not-written",
+            PagesEvent::CommitAll => "commit-all",
         }
     }
 }
@@ -408,7 +412,7 @@ impl Pages {
     fn saved_as(&mut self, how: SaveAs) -> Outcome<PagesEffect> {
         let page = self.shown().clone();
         let (draft, name) = match self.edits.get(&page).cloned() {
-            Some(Edit::Editing { draft, panel: Panel::Naming { name } | Panel::NotSaved { name, .. } }) => (draft, name),
+            Some(Edit::Editing { draft, panel: Panel::Naming { name } | Panel::Saving { name, .. } }) => (draft, name),
             _ => return Outcome::Ignored(Ignored::NotNow),
         };
         let name = name.trim().to_owned();
@@ -439,6 +443,28 @@ impl Pages {
         }
         self.edits.insert(page, Edit::Editing { draft, panel: Panel::Saving { name, document: Box::new(doc.clone()) } });
         Outcome::one(PagesEffect::Save(doc))
+    }
+
+    fn commit_all(&mut self) -> Outcome<PagesEffect> {
+        let mut doc = self.doc.clone();
+        let mut edits = BTreeMap::new();
+        for (page, edit) in &self.edits {
+            match (edit, doc.page_mut(page)) {
+                (Edit::Editing { panel: Panel::Saving { .. }, .. }, _) => {
+                    edits.insert(page.clone(), edit.clone());
+                }
+                (Edit::Editing { draft, .. }, Some(entry)) => entry.layout_mut().placements = draft.clone(),
+                _ => {}
+            }
+        }
+        if doc == self.doc && edits == self.edits && self.task == PageTask::Idle {
+            return Outcome::Ignored(Ignored::Unchanged);
+        }
+        let outcome = self.edited(doc, edits);
+        if outcome.applied() {
+            self.task = PageTask::Idle;
+        }
+        outcome
     }
 
     fn changed(&mut self, id: PlacementId, change: Change) -> Outcome<PagesEffect> {
@@ -485,6 +511,9 @@ impl Machine for Pages {
         let dirty = self.dirty(&page);
         let edit = self.edit(&page).clone();
         let panel_open = matches!(&edit, Edit::Editing { panel, .. } if *panel != Panel::Closed);
+        if event == PagesEvent::CommitAll {
+            return self.commit_all();
+        }
         if self.task != PageTask::Idle {
             return self.task_event(event);
         }
@@ -515,7 +544,7 @@ impl Machine for Pages {
                 self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name } })
             }
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Done) => self.set_edit(Edit::Viewing),
-            (Edit::Editing { draft, panel: Panel::Closed | Panel::Naming { .. } | Panel::NotSaved { .. } }, PagesEvent::Discard) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmDiscard }),
+            (Edit::Editing { draft, panel: Panel::Closed | Panel::Naming { .. } | Panel::Saving { .. } }, PagesEvent::Discard) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmDiscard }),
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Discard) => self.set_edit(Edit::Viewing),
             (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Reset) => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmReset }),
             (Edit::Editing { panel: Panel::ConfirmDiscard, .. }, PagesEvent::Confirm) => self.set_edit(Edit::Viewing),
@@ -563,13 +592,12 @@ impl Machine for Pages {
                 }
                 self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name: next } })
             }
-            (Edit::Editing { panel: Panel::Naming { .. } | Panel::NotSaved { .. }, .. }, PagesEvent::Save(how)) => self.saved_as(how),
-            (Edit::Editing { draft, panel: Panel::NotSaved { .. } }, PagesEvent::Name(name)) => self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name } }),
+            (Edit::Editing { panel: Panel::Naming { .. } | Panel::Saving { .. }, .. }, PagesEvent::Save(how)) => self.saved_as(how),
+            (Edit::Editing { draft, panel: Panel::Saving { .. } }, PagesEvent::Name(name)) => self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name } }),
             (Edit::Editing { panel: Panel::Saving { document, .. }, .. }, PagesEvent::Written) => {
                 self.doc = *document;
                 self.set_edit(Edit::Viewing)
             }
-            (Edit::Editing { draft, panel: Panel::Saving { name, .. } }, PagesEvent::NotWritten(why)) => self.set_edit(Edit::Editing { draft, panel: Panel::NotSaved { name, why } }),
             _ => Outcome::Ignored(Ignored::NotNow),
         }
     }
@@ -586,7 +614,6 @@ impl Machine for Pages {
             Edit::Editing { panel: Panel::Picker { .. }, .. } => "picking",
             Edit::Editing { panel: Panel::Naming { .. }, .. } => "naming",
             Edit::Editing { panel: Panel::Saving { .. }, .. } => "saving",
-            Edit::Editing { panel: Panel::NotSaved { .. }, .. } => "not-saved",
             Edit::Editing { panel: Panel::ConfirmDiscard, .. } => "confirming-discard",
             Edit::Editing { panel: Panel::ConfirmReset, .. } => "confirming-reset",
         }
@@ -639,13 +666,26 @@ const PAGES_TABLE: &[Transition] = table! {
     "naming", "discard" => "confirming-discard";
     "naming", "name" => "naming";
     "naming", "save" => "saving" ["save"];
-    "not-saved", "save" => "saving" ["save"];
-    "not-saved", "name" => "naming";
-    "not-saved", "back" => "editing";
-    "not-saved", "discard" => "confirming-discard";
+    "saving", "save" => "saving" ["save"];
+    "saving", "name" => "naming";
+    "saving", "discard" => "confirming-discard";
     "saving", "back" => "editing";
     "saving", "written" => "viewing";
-    "saving", "not-written" => "not-saved";
+    "viewing", "commit-all" => "viewing" ["save"];
+    "viewing", "commit-all" => "viewing";
+    "editing", "commit-all" => "viewing" ["save"];
+    "editing", "commit-all" => "viewing";
+    "picking", "commit-all" => "viewing" ["save"];
+    "picking", "commit-all" => "viewing";
+    "naming", "commit-all" => "viewing" ["save"];
+    "confirming-discard", "commit-all" => "viewing" ["save"];
+    "confirming-reset", "commit-all" => "viewing" ["save"];
+    "confirming-reset", "commit-all" => "viewing";
+    "saving", "commit-all" => "saving" ["save"];
+    "renaming-page", "commit-all" => "viewing";
+    "renaming-page", "commit-all" => "viewing" ["save"];
+    "confirming-delete", "commit-all" => "viewing";
+    "confirming-delete", "commit-all" => "viewing" ["save"];
     "picking", "add" => "picking";
     "picking", "back" => "editing";
     "picking", "pick" => "picking";
