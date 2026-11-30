@@ -1367,3 +1367,91 @@ fn decoding_refuses_a_chart_whose_own_columns_are_wrong() {
     assert!(TimeChartModel::decode_keyframe(&mut Reader::new(&w.bytes), &|id| store.get(&id).cloned()).is_err(), "the keyframe path checks the same");
     assert_eq!(TimeChartModel::from_bytes(&good.to_bytes()).unwrap(), good);
 }
+
+fn hatches_in_data_hours(d: &Drawn) -> Vec<(f64, f64)> {
+    let l = &d.layout;
+    presented(d)
+        .into_iter()
+        .filter(|(r, s)| r.kind == kind::HATCH && s.scale[0] != 1.0)
+        .map(|(r, s)| (local_hour(l, &s, r.a[0]), local_hour(l, &s, r.a[2])))
+        .collect()
+}
+
+#[test]
+fn a_share_column_splits_where_a_contributor_turns_exact_or_changes_sign() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let partial = Value::partial(Fixed::integer(10), reason("2 states unread"), Bound::AtLeast);
+    let mut b = TimeChartBuilder::share(H1936, H1936 + 5000, "Factories", Format::Integer);
+    b.line("A", who("A", 0)).reading(H1936, known(10));
+    b.line("B", who("B", 1)).readings([(H1936, partial), (H1936 + 4, known(10))]);
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 700.0, 300.0);
+    assert_eq!(d.layout.shift, 3);
+    let hatched = hatches_in_data_hours(&d);
+    assert!(!hatched.is_empty() && hatched.iter().all(|h| h.1 <= 4.0 + 1e-3), "only the partial hours are unknown: {hatched:?}");
+    let a = fills_of(&d, 0, &cx);
+    assert!(a.iter().map(|f| f.0).fold(f64::INFINITY, f64::min) <= 4.0 + 1e-3, "the known 50/50 hours from 4 are painted: {a:?}");
+    let mut b = TimeChartBuilder::share(H1936, H1936 + 5000, "Factories", Format::Integer);
+    b.line("A", who("A", 0)).reading(H1936, known(10));
+    b.line("B", who("B", 1)).readings([(H1936, known(-10)), (H1936 + 4, known(10))]);
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 700.0, 300.0);
+    let first = fills_of(&d, 1, &cx).iter().map(|f| f.0).fold(f64::INFINITY, f64::min);
+    assert!(first >= 4.0 - 1e-3, "the negative hours paint no share of B: from {first}");
+}
+
+#[test]
+fn share_end_labels_follow_the_column_they_label() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::share(H1936, H1936 + 100, "Factories", Format::Integer);
+    b.end_labels(true);
+    b.line("A", who("A", 0)).reading(H1936 + 100, known(10));
+    b.line("B", who("B", 1)).reading(H1936 + 100, Value::partial(Fixed::integer(10), reason("2 states unread"), Bound::AtLeast));
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 300.0);
+    assert!(d.layout.labels.is_empty(), "a withheld column has no band to anchor on: {:?}", d.layout.labels.iter().map(|e| e.anchor).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_partial_run_is_its_own_stroke_and_its_end_figure_is_qualified() {
+    let kit = Kit::new();
+    let partial = |v| Value::partial(Fixed::integer(v), reason("2 states unread"), Bound::AtLeast);
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 30, "V", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 10, partial(10)), (H1936 + 20, known(10))]);
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
+    let l = &d.layout;
+    let colour = l.lines[0].colour.0;
+    for (r, s) in presented(&d).into_iter().filter(|(r, s)| r.kind == kind::CAPSULE && in_data(s) && r.color == colour) {
+        let (a, z) = (local_hour(l, &s, r.a[0]).min(local_hour(l, &s, r.a[2])), local_hour(l, &s, r.a[0]).max(local_hour(l, &s, r.a[2])));
+        assert!(!(a <= 18.0 && z >= 11.0), "an exact stroke from {a} to {z} runs through the partial hours");
+    }
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 30, "V", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 30, partial(12))]);
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
+    assert!(d.layout.labels[0].partial, "the end label knows its figure is partial");
+    assert!(presented(&d).iter().any(|(r, s)| r.kind == kind::HATCH && s.scale[0] == 1.0), "and draws the partial tab beside it");
+}
+
+#[test]
+fn stacked_band_edges_sum_like_the_domain() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 50, "Share", Format::Number(NumberFormat::new(1)));
+    b.min(Fixed::integer(0)).max(Fixed::integer(1));
+    for i in 0..10 {
+        b.line(&format!("L{i}"), who(&format!("L{i}"), i as u8)).reading(H1936, Value::known(Fixed::new(1, 1).unwrap()));
+    }
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
+    let top = presented(&d).into_iter().filter(|(r, s)| r.kind == kind::TRAPEZOID && in_data(s)).map(|(r, _)| r.a[2].max(r.a[3])).fold(f32::NEG_INFINITY, f32::max);
+    assert!(top <= d.layout.domain.shown_at_rest().1, "the top band edge {top} is above the domain {:?}", d.layout.domain);
+}
+
+#[test]
+fn history_heads_and_hover_convert_a_value_the_same_way() {
+    let kit = Kit::new();
+    let v = Value::known(Fixed::new(1_937_151_026_254_469_121, 25).unwrap());
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 20, "V", Format::Number(NumberFormat::new(2)));
+    b.line("A", who("A", 0)).readings([(H1936, v.clone()), (H1936 + 20, v)]);
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState { hover: Some(H1936 + 10), ..ChartState::default() }, 600.0, 240.0);
+    let drawn = presented(&d).into_iter().find(|(r, s)| r.kind == kind::CAPSULE && in_data(s)).map(|(r, _)| r.a[1]).unwrap();
+    let hover = d.layout.hover.as_ref().unwrap().dots[0].value;
+    let head = d.layout.lines[0].head.unwrap().now.y;
+    assert_eq!((hover.to_bits(), head.to_bits()), (drawn.to_bits(), drawn.to_bits()), "{drawn:e} {hover:e} {head:e}");
+}
