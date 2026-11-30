@@ -553,7 +553,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             for p in &mut panes {
                 p.title = spec.panes.get(p.index).map(|pane| {
                     let f = cells::name_of(&pane.title);
-                    let ink = if f.look.is_missing() { cx.ink(ColourRole::TextSecondary) } else { cx.ink(ColourRole::TextPrimary) };
+                    let ink = if f.look.is_missing() { cx.ink(st.secondary_ink) } else { cx.ink(st.primary_ink) };
                     (cx.shape(&f.drawn, TypeRole::BodyStrong, Some(pane_w - st.flag_w - st.flag_gap)), pane.art.clone(), ink)
                 });
             }
@@ -711,7 +711,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let declared = look.missing.is_some() || look.partial.is_some();
     let tab = if declared { st.partial_tab_w + st.bar_gap } else { 0.0 };
     let text = cx.shape(&label, st.head_font, Some((x1 - x0 - arrow - tab).max(0.0)));
-    let ink = if sorted.is_some() { cx.ink(ColourRole::TextPrimary) } else { cx.ink(ColourRole::TextSecondary) };
+    let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.secondary_ink) };
     let x = if c.end { x1 - text.width - if sorted.is_some() { arrow } else { 0.0 } } else { x0 };
     let hatch = declared.then(|| {
         let hx = if c.end { x - st.bar_gap - st.partial_tab_w } else { x + text.width + st.bar_gap };
@@ -894,7 +894,7 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             let count = l.members;
             let text = cx.shape(&format!("{label} · {count}"), st.group_font, Some(x1 - x0));
             let y = baseline(0.0, height, &text);
-            p.marks.push((ROW, Mark::Text { origin: Point::new((x0 + st.row_margin_x + st.cell_pad_x).round(), y), text, ink: cx.ink(ColourRole::TextSecondary) }));
+            p.marks.push((ROW, Mark::Text { origin: Point::new((x0 + st.row_margin_x + st.cell_pad_x).round(), y), text, ink: cx.ink(st.secondary_ink) }));
             p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
             p.name = format!("{spoken}, {count} {}", if count == 1 { "row" } else { "rows" });
         }
@@ -994,7 +994,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         p.marks.push((ROW, Mark::Band { rect: band, role: st.hover_band }));
     }
     if r.followed {
-        p.marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, x0 + st.selected_edge, height)), colour: cx.ink(ColourRole::Accent), radius: 0.0 }));
+        p.marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, x0 + st.selected_edge, height)), colour: cx.ink(st.accent_mark), radius: 0.0 }));
     }
     if r.rule && !info.total {
         p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
@@ -1021,8 +1021,8 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         if let Some(next) = r.next_rank.filter(|&n| n > 0 && n != l.rank) {
             let up = next < l.rank;
             let delta = l.rank.abs_diff(next);
-            let colour = if up { cx.ink(ColourRole::Positive) } else { cx.ink(ColourRole::Negative) };
-            let ink = if up { cx.ink(ColourRole::TextPositive) } else { cx.ink(ColourRole::TextNegative) };
+            let colour = if up { cx.ink(st.positive_mark) } else { cx.ink(st.negative_mark) };
+            let ink = if up { cx.ink(st.positive_ink) } else { cx.ink(st.negative_ink) };
             let s = st.marker_size;
             let mx = x0 + st.rank_width + f32::midpoint(s, 0.0);
             let my = f32::midpoint(height, 0.0);
@@ -1040,7 +1040,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         if r.cell_focus == Some(c.column) {
             target.push((CELL, Mark::Focus { rect: cell_rect }));
         } else if r.pointed == Some(c.column) {
-            let ring = cx.ink(ColourRole::TextPrimary).with_alpha(cx.styles.frame.held_opacity);
+            let ring = cx.ink(st.pointed_mark).with_alpha(cx.styles.frame.held_opacity);
             target.push((CELL, Mark::Ring { rect: cell_rect, colour: ring, width: cx.hairline() + f32::midpoint(cx.hairline(), 0.0), radius: cx.radius(scene_style::RadiusRole::Control) }));
         }
     }
@@ -1093,7 +1093,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
             let cxp = cc.x0 + indent + f32::midpoint(lane, 0.0);
             let my = f32::midpoint(height, 0.0);
             let s = st.chevron_size;
-            let ink = cx.ink(ColourRole::TextSecondary);
+            let ink = cx.ink(st.chevron_mark);
             let w = cx.hairline() + cx.hairline();
             let half = f32::midpoint(s, 0.0);
             let (a, b, c2) = if open {

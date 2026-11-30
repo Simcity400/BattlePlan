@@ -1,5 +1,5 @@
 use scene_marks::{ClipId, Color, Key, Node, Point, Rect, RectStyle, Role, SlotId};
-use scene_style::{ColourRole, RadiusRole, TypeRole};
+use scene_style::{RadiusRole, TypeRole};
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Moving, Out};
@@ -18,11 +18,11 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, cx: &Ctx<'_>) {
         Mark::Hatch { rect } => out.b.hatch(key, *rect, &hatch(cx, cx.radius(RadiusRole::Mark))),
         Mark::Art { rect, art: a, radius } => {
             if a.handle.is_empty() {
-                out.b.rect(key, *rect, &RectStyle::fill(cx.ink(ColourRole::FillControlHover)).radius(*radius));
+                out.b.rect(key, *rect, &RectStyle::fill(cx.ink(cx.styles.frame.art_band)).radius(*radius));
                 let label = cx.shape(&a.short, TypeRole::Micro, Some(rect.width()));
                 if !label.truncated {
                     let x = (rect.centre().x - f32::midpoint(label.width, 0.0)).round();
-                    out.b.text(key.child("short"), Point::new(x, baseline(rect.y0, rect.height(), &label)), &label, cx.ink(ColourRole::TextSecondary));
+                    out.b.text(key.child("short"), Point::new(x, baseline(rect.y0, rect.height(), &label)), &label, cx.ink(cx.styles.frame.art_label_ink));
                 }
             } else {
                 art(out, key, *rect, a, *radius, cx);
@@ -127,7 +127,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
     let spec = model.spec();
     for (i, (rect, text)) in l.warnings.iter().enumerate() {
         let key = Key::of(("table", "warning", i));
-        out.b.text(key, Point::new(rect.x0, baseline(rect.y0, rect.height(), text)), text, cx.ink(ColourRole::TextWarning));
+        out.b.text(key, Point::new(rect.x0, baseline(rect.y0, rect.height(), text)), text, cx.ink(st.warning_ink));
         let words = spec.warnings.get(i).map_or_else(String::new, ToString::to_string);
         out.b.node_in(Node::new(key, Role::Alert, *rect).name(words), table_key());
     }
@@ -177,7 +177,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
                 out.b.hatch(key.child("hatch"), r, &hatch(cx, cx.radius(RadiusRole::Mark)));
             }
             for (k, (x, t)) in head.parts.iter().enumerate() {
-                out.b.text(key.child(("part", k)), Point::new(*x, h.y1 - t.descent - cx.hairline()), t, cx.ink(ColourRole::TextTertiary));
+                out.b.text(key.child(("part", k)), Point::new(*x, h.y1 - t.descent - cx.hairline()), t, cx.ink(st.tertiary_ink));
             }
             out.hit(TableTarget::Head(model.columns()[head.column].key.clone()), head.rect);
             let look = model.look(head.column);
@@ -221,7 +221,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
 
     if let Some((r, t)) = &l.end_note {
         let key = Key::of(("table", "end-note"));
-        out.b.text(key, Point::new(r.x0, baseline(r.y0, r.height(), t)), t, cx.ink(ColourRole::TextSecondary));
+        out.b.text(key, Point::new(r.x0, baseline(r.y0, r.height(), t)), t, cx.ink(st.secondary_ink));
         out.b.node_in(Node::new(key, Role::Label, *r).name(spec.end_note.as_deref().unwrap_or_default()), table_key());
     }
 }
