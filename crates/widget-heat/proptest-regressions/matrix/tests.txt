@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 17d068f43516c20ac04bd2fe3ff7fdd901948b785a8952a6e38007fe078ec9f5 # shrinks to mut spec = Spec { rows: [(0, [])], cols: [0], diverging: false, fixed: false, wide: false, margin: false, own: false }
+cc 95cf0cef89e4ab96bf66e44d9aae528617f6e63ddd951d6cdabbf9583ae7625a # shrinks to mut spec = Spec { rows: [(0, [])], cols: [0], diverging: false, fixed: false, wide: false, margin: false, own: false }, fx = 0.1, fy = 0.1
+cc e8e19b972903a02c6c09a76f191e14bbbe1ebbd8a4e38e87c4afe5ddc083cd91 # shrinks to spec = Spec { rows: [(0, [])], cols: [], diverging: false, fixed: false, wide: false, margin: false, own: false }, changes = [(Value(0, 0, Zero), [])], with_next = false, w = 200.0, h = 120.0, seed = 0
+cc 385b3314dccd129e20ea4c9186363dce50fe929f5e5b7ee36e4c96973bfd132b # shrinks to spec = Spec { rows: [(0, []), (1, []), (2, []), (3, []), (4, []), (5, [(1, NotApplicable("Outside the selected group"))])], cols: [0], diverging: false, fixed: false, wide: false, margin: false, own: false }, changes = [(Add, []), (Value(9045741396877418447, 1, Partial { value: Fixed { units: 0, scale: 0 }, reason: "2 days unread", bound: Partial }), [])], with_next = false
