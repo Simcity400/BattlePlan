@@ -158,6 +158,117 @@ pub enum AreaPaint {
     Gradient { top: Color, bottom: Color, y_top: f32, y_bottom: f32 },
 }
 
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct BandEdges {
+    pub a0: f32,
+    pub a1: f32,
+    pub b0: f32,
+    pub b1: f32,
+}
+
+impl BandEdges {
+    pub fn lerp(self, to: BandEdges, fraction: f32) -> BandEdges {
+        let m = |a: f32, b: f32| a + (b - a) * fraction;
+        BandEdges { a0: m(self.a0, to.a0), a1: m(self.a1, to.a1), b0: m(self.b0, to.b0), b1: m(self.b1, to.b1) }
+    }
+
+    pub fn at(self, u: f32, curvature: f32) -> (f32, f32) {
+        let (e, _) = band_ease(u, curvature);
+        (self.a0 + (self.b0 - self.a0) * e, self.a1 + (self.b1 - self.a1) * e)
+    }
+
+    pub fn span(self) -> (f32, f32) {
+        (self.a0.min(self.a1).min(self.b0).min(self.b1), self.a0.max(self.a1).max(self.b0).max(self.b1))
+    }
+}
+
+pub const BAND_EASE_STEPS: u32 = 8;
+
+pub fn band_ease(u: f32, curvature: f32) -> (f32, f32) {
+    let u = u.clamp(0.0, 1.0);
+    if curvature <= 0.0 {
+        return (u, 1.0);
+    }
+    let c = curvature.min(0.99);
+    let x = |t: f32| {
+        let s = 1.0 - t;
+        3.0 * c * t * s * s + 3.0 * (1.0 - c) * t * t * s + t * t * t
+    };
+    let dx = |t: f32| {
+        let s = 1.0 - t;
+        3.0 * c * s * s - 6.0 * c * t * s + 6.0 * (1.0 - c) * t * s - 3.0 * (1.0 - c) * t * t + 3.0 * t * t
+    };
+    let mut t = u;
+    for _ in 0..BAND_EASE_STEPS {
+        let d = dx(t);
+        if d > 1e-6 {
+            t = (t - (x(t) - u) / d).clamp(0.0, 1.0);
+        }
+    }
+    let y = t * t * (3.0 - 2.0 * t);
+    let dy = 6.0 * t * (1.0 - t);
+    let d = dx(t);
+    (y, if d > 1e-6 { dy / d } else { 0.0 })
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum BandPaint {
+    Solid(Color),
+    Hatch(Hatch),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct BandStyle {
+    pub paint: BandPaint,
+    pub curvature: f32,
+    pub tiled: bool,
+}
+
+impl BandStyle {
+    pub fn solid(color: Color) -> Self {
+        Self { paint: BandPaint::Solid(color), curvature: 0.0, tiled: false }
+    }
+
+    pub fn hatch(hatch: Hatch) -> Self {
+        Self { paint: BandPaint::Hatch(hatch), curvature: 0.0, tiled: false }
+    }
+
+    pub fn curvature(self, curvature: f32) -> Self {
+        Self { curvature, ..self }
+    }
+
+    pub fn tiled(self) -> Self {
+        Self { tiled: true, ..self }
+    }
+}
+
+pub const HATCH_STEPS_PER_PX: f32 = 16.0;
+
+pub fn pack_hatch(pitch: f32, width: f32) -> f32 {
+    let q = |v: f32| (v * HATCH_STEPS_PER_PX).round().clamp(0.0, 255.0);
+    q(pitch) * 256.0 + q(width)
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct BandHit {
+    pub x: (f32, f32),
+    pub edges: Tween<BandEdges>,
+    pub curvature: f32,
+}
+
+impl BandHit {
+    pub fn contains(&self, p: Point, fraction: f32) -> bool {
+        let (x0, x1) = (self.x.0.min(self.x.1), self.x.0.max(self.x.1));
+        if !(p.x >= x0 && p.x < x1) {
+            return false;
+        }
+        let w = self.x.1 - self.x.0;
+        let u = if w.abs() < 1e-6 { 0.0 } else { (p.x - self.x.0) / w };
+        let (top, bottom) = self.edges.from.lerp(self.edges.to, fraction).at(u, self.curvature);
+        p.y >= top.min(bottom) && p.y < top.max(bottom)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Hatch {
     pub pitch: f32,
@@ -217,6 +328,7 @@ pub(crate) struct BuiltHit {
     pub slot: u16,
     pub clip: u16,
     pub rect: Rect,
+    pub band: Option<BandHit>,
 }
 
 #[derive(Clone, Debug)]
@@ -1217,6 +1329,26 @@ impl SceneBuilder {
         self.push(r);
     }
 
+    pub fn band(&mut self, key: Key, x: (f32, f32), edges: impl Into<Tween<BandEdges>>, style: &BandStyle) {
+        let t = edges.into();
+        self.begin(key);
+        let arr = |e: BandEdges| [e.a0, e.a1, e.b0, e.b1];
+        let (a, f, two) = Self::two(arr(t.to), arr(t.from));
+        let tiled = if style.tiled { flag::TILED } else { 0 };
+        let mut r = Record { a, f, kind: kind::BAND, flags: two | tiled, ..Record::default() };
+        r.b = [x.0, x.1, style.curvature.max(0.0), 0.0];
+        match style.paint {
+            BandPaint::Solid(c) => r.color = c.0,
+            BandPaint::Hatch(h) => {
+                r.color = h.line.0;
+                r.color2 = h.ground.0;
+                r.flags |= flag::HATCHED;
+                r.b[3] = pack_hatch(h.pitch, h.width);
+            }
+        }
+        self.push(r);
+    }
+
     pub fn sector(&mut self, key: Key, center: Point, radii: (f32, f32), angles: impl Into<Tween<(f32, f32)>>, gap: f32, color: Color) {
         let t = angles.into();
         self.begin(key);
@@ -1275,7 +1407,20 @@ impl SceneBuilder {
         if self.admit(None).is_none() || !self.join_member(key) {
             return;
         }
-        self.build.hits.push(BuiltHit { key, slot: self.pick.slot.id as u16, clip: self.pick.clip.id as u16, rect });
+        self.build.hits.push(BuiltHit { key, slot: self.pick.slot.id as u16, clip: self.pick.clip.id as u16, rect, band: None });
+    }
+
+    pub fn hit_band(&mut self, key: Key, x: (f32, f32), edges: impl Into<Tween<BandEdges>>, curvature: f32) {
+        self.item();
+        if self.admit(None).is_none() || !self.join_member(key) {
+            return;
+        }
+        let edges = edges.into();
+        let (lo0, hi0) = edges.from.span();
+        let (lo1, hi1) = edges.to.span();
+        let rect = Rect::new(x.0.min(x.1), lo0.min(lo1), x.0.max(x.1), hi0.max(hi1));
+        let band = Some(BandHit { x, edges, curvature });
+        self.build.hits.push(BuiltHit { key, slot: self.pick.slot.id as u16, clip: self.pick.clip.id as u16, rect, band });
     }
 
     pub fn node(&mut self, node: Node) -> NodeId {

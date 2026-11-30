@@ -1033,8 +1033,22 @@ impl Scene {
             .iter()
             .rev()
             .flat_map(|it| it.hits.iter().rev())
-            .find(|h| transform_rect(&self.slot_transform(h.slot), h.rect).contains(point) && self.clip_rect(h.clip).is_none_or(|c| c.contains(point)))
+            .find(|h| self.hit_contains(h, point) && self.clip_rect(h.clip).is_none_or(|c| c.contains(point)))
             .map(|h| h.key)
+    }
+
+    fn hit_contains(&self, h: &BuiltHit, point: Point) -> bool {
+        let t = self.slot_transform(h.slot);
+        match &h.band {
+            None => transform_rect(&t, h.rect).contains(point),
+            Some(band) => {
+                if t.scale.x == 0.0 || t.scale.y == 0.0 {
+                    return false;
+                }
+                let local = Point::new((point.x - t.translate.x) / t.scale.x, (point.y - t.translate.y) / t.scale.y);
+                band.contains(local, self.fraction)
+            }
+        }
     }
 
     pub fn hit_keys(&self) -> impl Iterator<Item = Key> + '_ {
