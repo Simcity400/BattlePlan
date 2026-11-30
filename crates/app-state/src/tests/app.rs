@@ -85,7 +85,7 @@ fn closing_the_shown_recording_stops_playback_and_ends_its_export_configuration(
     app.step(AppEvent::ExportOf(Target::Map));
     assert_eq!(app.export().kind(), "configuring");
     let closed = app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects();
-    assert!(matches!(&closed[..], [AppEffect::Campaign(_, CampaignEffect::Release { .. })]), "{closed:?}");
+    assert!(matches!(&closed[..], [AppEffect::Campaign(_, CampaignEffect::Release { .. }), AppEffect::Map(crate::map::MapSurface::Page, crate::map::MapEffect::Destroy { .. })]), "{closed:?}");
     assert_eq!((app.playback().kind(), app.export().kind()), ("closed", "idle"));
     assert_eq!(app.step(AppEvent::ExportOf(Target::Map)), Outcome::refuse(NOTHING_TO_EXPORT));
 }
@@ -229,6 +229,33 @@ fn the_header_country_is_asked_again_as_the_hour_moves_and_reset_for_a_new_recor
 }
 
 #[test]
+fn map_surfaces_follow_what_is_shown_and_one_that_fails_leaves_the_rest_running() {
+    use crate::map::{MapEffect, MapEvent, MapSurface};
+    let mut app = start();
+    let role = open(&mut app, 0);
+    assert!(matches!(app.map(MapSurface::Page).map(Machine::kind), Some("creating")));
+    let created = |effects: &[AppEffect], want: MapSurface| effects.iter().find_map(|e| match e {
+        AppEffect::Map(surface, MapEffect::Create { token, .. }) if *surface == want => Some(*token),
+        _ => None,
+    });
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Picker));
+    app.step(AppEvent::Pages(PagesEvent::Add(view("map"))));
+    let widget = MapSurface::Widget(app.pages().placements().last().unwrap().id);
+    let shown = app.step(AppEvent::Go(Location::Analytics)).effects();
+    let token = created(&shown, widget).expect("the map widget asks for its view on the analytics page");
+    app.step(AppEvent::Map(widget, MapEvent::NotCreated { token, why: "No adapter.".into() }));
+    assert_eq!(app.map(widget).map(Machine::kind), Some("failed"));
+    assert_eq!(app.map(MapSurface::Page).map(Machine::kind), Some("creating"), "the page's own map is untouched");
+    let popped = app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Open)).effects();
+    assert!(created(&popped, MapSurface::PopOut).is_some());
+    assert_eq!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Close)), Outcome::Ignored(Ignored::NotNow), "the page and widget views follow what is shown");
+    let closed = app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects();
+    assert!(closed.iter().any(|e| matches!(e, AppEffect::Map(MapSurface::Page, MapEffect::Destroy { .. }))), "{closed:?}");
+    assert_eq!(app.map(MapSurface::PopOut).map(Machine::kind), Some("creating"), "a popped-out map stays until the user closes it");
+}
+
+#[test]
 fn shortcuts_change_settings_and_never_fire_while_typing() {
     let mut app = start();
     let ctrl_b = InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: Mods { ctrl: true, ..Mods::default() }, repeat: false };
@@ -281,12 +308,12 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
     let placement = app.pages().placements().get(pick as usize % 3).map_or(crate::layout::PlacementId(9), |p| p.id);
     match choice % 20 {
         0 | 1 => AppEvent::Load(path(pick % 3)),
-        2 => AppEvent::Show(role),
+        2 => if pick % 2 == 0 { AppEvent::Show(role) } else { AppEvent::Go([Location::Map, Location::Analytics][pick as usize / 2 % 2]) },
         3 => AppEvent::Campaign(role, CampaignEvent::Opened { token: awaited(slot_token), recording: recording(&path(pick % 3), pick % 3) }),
         4 => AppEvent::Campaign(role, [CampaignEvent::Close, CampaignEvent::Retry, CampaignEvent::ChooseBranch(u64::from(pick % 2))][pick as usize / 3 % 3].clone()),
         5 => AppEvent::Playback([PlaybackEvent::Play, PlaybackEvent::Seek((pick % 200) as i32), PlaybackEvent::ScrubBegin(40.0)][pick as usize % 3]),
         6 | 7 => AppEvent::Tick([0.016, 0.5, 30.0][pick as usize % 3]),
-        8 => AppEvent::Pages([PagesEvent::Edit, PagesEvent::Done, PagesEvent::Picker, PagesEvent::Add(view("bars")), PagesEvent::Back, PagesEvent::Save(SaveAs::Update), PagesEvent::Remove(placement)][pick as usize % 7].clone()),
+        8 => AppEvent::Pages([PagesEvent::Add(view("map")), PagesEvent::Edit, PagesEvent::Done, PagesEvent::Picker, PagesEvent::Add(view("bars")), PagesEvent::Back, PagesEvent::Save(SaveAs::Update), PagesEvent::Remove(placement)][pick as usize % 8].clone()),
         9 => AppEvent::LayoutsWrite(if pick % 2 == 0 { SaveEvent::Written(awaited(app.layouts().awaiting())) } else { SaveEvent::NotWritten(awaited(app.layouts().awaiting()), "full".into()) }),
         10 => AppEvent::Frames(FramesEvent::Set(placement, [Change::Zoom(150), Change::Reads(Reads::Role(role)), Change::Title(Some("T".into()))][pick as usize / 3 % 3].clone())),
         11 => AppEvent::ResetWidget(placement),
@@ -319,6 +346,11 @@ fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_se
                 if let Exporting::Configuring { job, .. } = app.export().state() {
                     assert!(app.campaigns().roles().any(|(_, slot)| slot.shown().is_some_and(|(r, _)| r.id == job.recording)), "after {next:?}");
                 }
+                for id in app.pages().placements().iter().map(|p| p.id).chain([crate::layout::PlacementId(9)]) {
+                    let open = app.map(crate::map::MapSurface::Widget(id)).is_some_and(|map| !map.closed());
+                    assert!(!open || (app.location() == Location::Analytics && app.pages().placement(id).is_some()), "a map widget view outlived its widget after {next:?}");
+                }
+                assert_eq!(app.map(crate::map::MapSurface::Page).is_some_and(|map| !map.closed()), app.campaigns().shown().is_some(), "after {next:?}");
                 if let Some(id) = app.frames().about() {
                     assert!(app.pages().placement(id).is_some(), "a frame state names a placement that is gone after {next:?}");
                 }

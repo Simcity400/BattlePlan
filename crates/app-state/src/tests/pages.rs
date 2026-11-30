@@ -18,6 +18,7 @@ pub fn catalogue() -> Catalogue {
         size,
         options,
         times,
+        map: kind == "map",
     };
     let metric = OptionEntry { name: "metric".into(), label: "Measure".into(), kind: OptionKind::Choice { choices: vec!["men".into(), "divisions".into()], default: "men".into() }, single_country: false };
     let top = OptionEntry { name: "top".into(), label: "Countries shown".into(), kind: OptionKind::Count { min: 1, max: 50, default: Some(10) }, single_country: false };
@@ -27,6 +28,7 @@ pub fn catalogue() -> Catalogue {
             entry("bars", Size { w: 3, h: 4 }, Size { w: 6, h: 8 }, vec![metric, top], vec![TimeKind::Follow, TimeKind::Pin]),
             entry("table", Size { w: 4, h: 6 }, Size { w: 12, h: 10 }, vec![country], vec![TimeKind::Follow]),
             entry("chart", Size { w: 2, h: 2 }, Size { w: 4, h: 5 }, Vec::new(), vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range]),
+            entry("map", Size { w: 3, h: 6 }, Size { w: 6, h: 10 }, Vec::new(), vec![TimeKind::Follow]),
         ],
         pages: vec![
             DefaultPage { id: PageId("overview".into()), label: "Overview".into(), views: vec![(view("bars"), Cell { x: 0, y: 0, w: 6, h: 8 }), (view("chart"), Cell { x: 6, y: 0, w: 6, h: 8 })] },

@@ -107,6 +107,7 @@ pub struct Placement {
     pub countries: Countries,
     pub time: TimeMode,
     pub reads: Reads,
+    pub map: crate::map::MapToggles,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +157,7 @@ pub struct ViewEntry {
     pub size: Size,
     pub options: Vec<OptionEntry>,
     pub times: Vec<TimeKind>,
+    pub map: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,6 +182,7 @@ pub enum Change {
     Title(Option<String>),
     Zoom(u16),
     Reads(Reads),
+    Map(crate::map::MapToggles),
     Settings(Placement),
 }
 
@@ -241,6 +244,7 @@ impl Catalogue {
                 _ => TimeMode::Follow,
             },
             reads: Reads::Shown,
+            map: crate::map::MapToggles::default(),
         })
     }
 
@@ -336,6 +340,7 @@ impl Catalogue {
                 next.zoom = zoom;
             }
             Change::Reads(reads) => next.reads = reads,
+            Change::Map(toggles) => next.map = toggles,
             Change::Settings(settings) => next = Placement { id: placement.id, cell: placement.cell, ..settings },
         }
         Ok(next)
