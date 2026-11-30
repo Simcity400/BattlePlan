@@ -14,6 +14,9 @@ use widget_core::{Body, Clock, Ctx, Family, Fixed, Format, Out, Panel, Pose, Val
 use widget_table::{TableBuilder, TableFamily, TableModel, TableModelDelta, TableState, Who as TableWho};
 use widget_time_chart::{ChartState, TimeChart, TimeChartBuilder, TimeChartDelta, TimeChartModel, Who as ChartWho};
 
+#[path = "../meter_bench.rs"]
+mod meter_bench;
+
 const REPEATS: u32 = 5;
 
 struct Counting;
@@ -487,6 +490,7 @@ fn main() {
         println!("patch bytes per hourly step: mean {}, max {}; encoded delta mean {} bytes; full model {} bytes", t.patch_mean, t.patch_max, t.delta_mean, t.full);
     }
     chart_bench(&bench, seconds, &cx, &tokens);
+    meter_bench::run(&bench, seconds, &cx);
 }
 
 const TEN_YEARS: i32 = 24 * 365 * 10;
