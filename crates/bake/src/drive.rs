@@ -48,7 +48,7 @@ impl Folding {
 
     fn gap(&mut self, hour: i32, why: &str) {
         match self {
-            Folding::Chain(fold) => fold.gap(why),
+            Folding::Chain(fold) => fold.gap_at(hour, why),
             Folding::Stream(stream) => stream.gap(hour, why),
         }
     }

@@ -1,16 +1,22 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use dataset::level::LEVELS;
+use dataset::level::{Held, LEVELS, Population, RECORDED};
+use dataset::stream::Decoder;
+use dataset::stream_replay::{HistoryReplay, Run};
+use dataset::testing::{Campaign, Coverage, HourPlan, Op, Plan, RunPlan};
+use dataset::{Instance, Kind, Registration};
+use replay_data::rows::TableId;
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
 use dataset::{Hour, Level, Stream};
 use timeline::{Cache, CacheKey, Span, ViewKey};
 
-use crate::drive::{self, Folding, Lane};
+use crate::drive::{self, Feed, Folding, Lane, Readers};
 use crate::streams::{self, StreamLane};
 use crate::test_fold::{Hours, Scripted, text};
-use crate::{Done, Pass};
+use crate::{Cost, Done, Pass};
 
 pub(crate) struct Ramp {
     out: SeriesOut,
@@ -45,6 +51,78 @@ impl Stream for Ramp {
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Seen {
+    Series(BTreeMap<u64, Held>),
+    History(Option<Arc<str>>, BTreeSet<(u64, u64, bool)>),
+}
+
+pub(crate) enum Viewer {
+    Series(Population),
+    History(HistoryReplay),
+}
+
+impl Viewer {
+    pub(crate) fn new(registration: Registration) -> Self {
+        match registration.streams() {
+            Some(Kind::History) => Viewer::History(HistoryReplay::default()),
+            _ => Viewer::Series(Population::default()),
+        }
+    }
+
+    pub(crate) fn hour(&mut self, decoder: &mut Decoder, hour: i32, bytes: &[u8]) -> Seen {
+        let records = decoder.hour(hour, bytes).unwrap();
+        match self {
+            Viewer::Series(population) => {
+                population.hour(hour, &records);
+                Seen::Series(population.state.iter().filter(|(_, held)| **held != Held::Absent).map(|(&key, held)| (key, held.clone())).collect())
+            }
+            Viewer::History(replay) => {
+                replay.hour(hour, &records, |_, _| {});
+                Seen::History(replay.dark().map(|dark| Arc::clone(dark.reason())), replay.open().map(|run| (run.key, run.lane, !run.held_before && run.start == hour)).collect())
+            }
+        }
+    }
+
+    pub(crate) fn runs(&self) -> &[dataset::stream_replay::Run] {
+        match self {
+            Viewer::History(replay) => &replay.runs,
+            Viewer::Series(_) => &[],
+        }
+    }
+}
+
+pub(crate) fn stream_hours(campaign: &Campaign, registration: Registration, instance: &Instance, chunk: Span) -> Vec<(i32, Vec<u8>)> {
+    let mut folds = vec![Folding::open(registration, instance, &campaign.facts)];
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[registration]);
+    let mut costs = [Cost::default()];
+    let mut scratch = Vec::new();
+    (chunk.first()..=chunk.last())
+        .map(|hour| {
+            feed.hour(hour, &mut folds, &mut costs).unwrap();
+            if registration.chain() {
+                folds[0].chain().take(&mut Vec::new());
+            }
+            let mut bytes = Vec::new();
+            if hour == chunk.first() {
+                scratch.clear();
+                folds[0].stream_take(&mut scratch);
+                folds[0].stream_seed(&mut bytes);
+            } else {
+                folds[0].stream_take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect()
+}
+
+pub(crate) fn viewed(registration: Registration, hours: &[(i32, Vec<u8>)]) -> (Vec<Seen>, Viewer) {
+    let mut viewer = Viewer::new(registration);
+    let mut decoder = Decoder::default();
+    let seen = hours.iter().map(|(hour, bytes)| viewer.hour(&mut decoder, *hour, bytes)).collect();
+    (seen, viewer)
 }
 
 fn keys(name: &str, chunk: Span) -> Vec<(Level, CacheKey)> {
@@ -178,4 +256,100 @@ fn a_stream_unit_publishes_and_its_damage_takes_the_manifest_back() {
     assert_eq!(dataset::read_manifests(&cache, &[7; 8]).unwrap(), [manifest.clone()], "a baked stream unit publishes the manifest");
     publication.settle(&cache, &manifest, &[crate::Settled { key: &keys[0].1, chunk, done: Some(Done::Skipped(crate::Skip::ReadersPresent)), damaged: true, stream: true }]).unwrap();
     assert!(dataset::read_manifests(&cache, &[7; 8]).unwrap().iter().all(|m| *m != manifest), "a damaged stream unit takes its manifest back");
+}
+
+fn seen_of(plan: &dataset::testing::Plan, registration: dataset::Registration, instance: &dataset::Instance) -> (Vec<BTreeMap<u64, Held>>, Vec<Run>) {
+    let campaign = plan.write();
+    let (seen, viewer) = viewed(registration, &stream_hours(&campaign, registration, instance, campaign.span));
+    let series = seen
+        .into_iter()
+        .map(|view| match view {
+            Seen::Series(lines) => lines,
+            Seen::History(..) => BTreeMap::new(),
+        })
+        .collect();
+    (series, viewer.runs().to_vec())
+}
+
+fn defaults(registration: dataset::Registration) -> dataset::Instance {
+    let descriptor = registration.descriptor();
+    descriptor.instance(descriptor.defaults())
+}
+
+fn lit(lines: &[(u64, Held)]) -> BTreeMap<u64, Held> {
+    lines.iter().cloned().chain([(RECORDED, Held::Value(1))]).collect()
+}
+
+fn dark(why: &str) -> BTreeMap<u64, Held> {
+    [(RECORDED, Held::Missing(Arc::from(why)))].into_iter().collect()
+}
+
+fn missing(why: &str) -> Held {
+    Held::Missing(Arc::from(why))
+}
+
+#[test]
+fn the_game_score_series_says_why_a_total_is_missing_and_goes_dark_while_scores_are_not_complete() {
+    let hours = vec![
+        HourPlan::recorded(Vec::new()),
+        HourPlan::recorded(vec![Op::Score { slot: 0, total: Some(None) }, Op::Score { slot: 2, total: Some(Some(7)) }]),
+        HourPlan::recorded(vec![Op::Score { slot: 1, total: None }]),
+        HourPlan::recorded(Vec::new()).covered(TableId::CountryGameScores, Coverage::Truncated),
+        HourPlan::gap(),
+        HourPlan::recorded(Vec::new()),
+    ];
+    let registration = native_world::DATASETS[0];
+    let (seen, _) = seen_of(&Plan::new(vec![RunPlan::new(hours)]), registration, &defaults(registration));
+    let not_recorded = missing("The total score was not recorded: CountryGameScoreInputs was not complete");
+    assert_eq!(seen[0], lit(&[(100, Held::Value(20)), (101, Held::Value(21)), (102, Held::Value(22)), (103, Held::Value(23))]), "every country's total, keyed by its own id");
+    assert_eq!(seen[1], lit(&[(100, not_recorded.clone()), (101, Held::Value(21)), (102, Held::Value(7)), (103, Held::Value(23))]), "a total not recorded says why, from the row's own reason");
+    assert_eq!(seen[2], lit(&[(100, not_recorded.clone()), (102, Held::Value(7)), (103, Held::Value(23))]), "a country with no row is absent, not zero");
+    assert_eq!(seen[3], dark("Country game scores read only in part at this hour (1 rows not read)"), "a table read in part is dark for every key");
+    assert_eq!(seen[4], dark(drive::GAP), "an hour no session recorded is a gap");
+    assert_eq!(seen[5], lit(&[(100, not_recorded), (102, Held::Value(7)), (103, Held::Value(23))]), "the next recorded hour lists every key again");
+}
+
+#[test]
+fn the_subjects_history_opens_and_closes_a_run_per_pair_and_a_gap_ends_runs_unseen() {
+    let hours = vec![
+        HourPlan::recorded(Vec::new()),
+        HourPlan::recorded(vec![Op::Subject { overlord: 1, subject: 2, on: true }]),
+        HourPlan::recorded(vec![Op::Subject { overlord: 0, subject: 1, on: false }]),
+        HourPlan::gap(),
+        HourPlan::recorded(Vec::new()),
+    ];
+    let registration = native_diplomacy::DATASETS[0];
+    let (_, runs) = seen_of(&Plan::new(vec![RunPlan::new(hours)]), registration, &defaults(registration));
+    let pair = |overlord: u64, subject: u64| (overlord << 32) | subject;
+    let first = dataset::testing::FIRST_DAY * 24;
+    assert_eq!(
+        runs,
+        vec![
+            Run { key: pair(100, 101), lane: 100, start: first, held_before: true, end: Some(first + 1), unseen: false },
+            Run { key: pair(101, 102), lane: 101, start: first + 1, held_before: false, end: Some(first + 2), unseen: true },
+            Run { key: pair(101, 102), lane: 101, start: first + 4, held_before: true, end: None, unseen: false },
+        ],
+        "a pair held when first seen began then or earlier, one that appears began that hour, and a gap ends what was open unseen"
+    );
+}
+
+#[test]
+fn the_two_state_datasets_emit_their_series_from_the_same_fold() {
+    let hours = vec![
+        HourPlan::recorded(Vec::new()),
+        HourPlan::recorded(vec![Op::Total { slot: 0, battalions: Some(None) }, Op::Factories { slot: 1, military: Some(9) }]),
+        HourPlan::recorded(vec![Op::Total { slot: 1, battalions: None }]).covered(TableId::CountryFactories, Coverage::NotRecorded),
+    ];
+    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let army = dataset::Registration::Chain(&dataset::army::DATASET);
+    let (seen, _) = seen_of(&plan, army, &defaults(army));
+    assert_eq!(seen[0], lit(&[(0, Held::Value(10)), (1, Held::Value(11)), (2, Held::Value(12)), (3, Held::Value(13))]), "army size per ArmyTotals slot");
+    let no_total = missing("battalions was not recorded at this hour");
+    assert_eq!(seen[1], lit(&[(0, no_total.clone()), (1, Held::Value(11)), (2, Held::Value(12)), (3, Held::Value(13))]), "a total not recorded is missing with its reason");
+    assert_eq!(seen[2], lit(&[(0, no_total), (2, Held::Value(12)), (3, Held::Value(13))]), "a slot with no row is absent");
+    let factories = dataset::Registration::Chain(&dataset::factories::DATASET);
+    let (seen, _) = seen_of(&plan, factories, &defaults(factories));
+    assert_eq!(seen[0], lit(&[(100, Held::Value(5)), (101, Held::Value(6)), (102, Held::Value(7)), (103, Held::Value(8))]), "the top-bar factory count per country id");
+    assert_eq!(seen[1], lit(&[(100, Held::Value(5)), (101, Held::Value(9)), (102, Held::Value(7)), (103, Held::Value(8))]), "a changed count is set");
+    assert_eq!(seen[2], dark("Country factories not recorded at this hour"), "a table not recorded is dark");
 }

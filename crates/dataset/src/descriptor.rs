@@ -5,6 +5,8 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     Table,
+    Series,
+    History,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

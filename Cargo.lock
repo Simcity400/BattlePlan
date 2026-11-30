@@ -652,6 +652,8 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "libc",
+ "native-diplomacy",
+ "native-world",
  "platform",
  "proptest",
  "replay-columnar",
@@ -9408,6 +9410,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-diplomacy"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "replay-data",
+ "views",
+]
+
+[[package]]
 name = "native-tls"
 version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9422,6 +9433,15 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "tempfile",
+]
+
+[[package]]
+name = "native-world"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "replay-data",
+ "views",
 ]
 
 [[package]]

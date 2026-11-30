@@ -431,8 +431,9 @@ fn item_r4_1_a_recording_at_any_derived_destination_is_refused_before_anything_i
     let plan = crate::Plan { instances, from: None, through: None, workers: 1, coarse: true, fine: true, registered: crate::chains() };
     let manifest = dataset::manifest_path(&cache, &recording);
     let timeline = cache.path(&dataset::cache_key(&recording, &plan.instances[1], span));
-    assert_eq!(crate::outputs(&cache, &recording, span, &plan).len(), 3, "the manifest and one timeline per dataset");
-    for (name, stand_in) in [("manifest", &manifest), ("timeline", &timeline)] {
+    let stream = cache.stream_path(&dataset::stream_key(&recording, &plan.instances[1], span, dataset::Level::Hour));
+    assert_eq!(crate::outputs(&cache, &recording, span, &plan).len(), 11, "the manifest, one timeline per dataset, and its series' hour file and three level files");
+    for (name, stand_in) in [("manifest", &manifest), ("timeline", &timeline), ("series", &stream)] {
         std::fs::create_dir_all(stand_in.parent().unwrap()).unwrap();
         std::fs::write(stand_in, b"the user's recording").unwrap();
         let refused = crate::refuse_overwriting(stand_in, &cache, &recording, span, &plan).expect_err(name);

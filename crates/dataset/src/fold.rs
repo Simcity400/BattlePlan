@@ -53,6 +53,11 @@ pub trait Fold: Send {
 
     fn gap(&mut self, reason: &str);
 
+    fn gap_at(&mut self, hour: i32, reason: &str) {
+        let _ = hour;
+        self.gap(reason);
+    }
+
     fn take(&mut self, out: &mut Vec<u8>) -> bool;
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool;
