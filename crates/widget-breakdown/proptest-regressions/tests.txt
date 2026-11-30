@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c9bf4387f6ecdc79520889aaa1857c4dfa9c094110aeb49d4816ff8809970655 # shrinks to g = Gen { form: 2, whole: None, extra: 0, parts: [(0, K(1), [])] }, changes = [(Value(0, K(1)), [])], with_next = false, w = 200.0, h = 150.0, seed = 0
+cc a385549c604bdc958a46b48c8bfdba84abbd7f2f0f7c81e9828013a1afee097a # shrinks to g = Gen { form: 0, whole: None, extra: 0, parts: [(0, K(1), [(0, K(1))]), (1, K(1), [(0, K(1))])] }, changes = [(Value(0, K(1)), []), (Reverse, [])], with_next = false, w = 832.7733, h = 150.0, seed = 1232482040503023535
+cc 04c8e321a729f586f139d8b8aca3ead3246945473d147e96c25a424d33a3728d # shrinks to g = Gen { form: 2, whole: None, extra: 0, parts: [(0, K(1), [(0, K(1))])] }, changes = [(Value(0, K(1)), []), (Value(0, K(1)), []), (Value(0, K(1)), []), (Value(0, M), []), (Reverse, []), (Value(0, N(1)), []), (Whole(None), [])], with_next = false, w = 994.2736, h = 320.66183, seed = 3414459568125112014
+cc a7fa470cf3e82e97070de9e9c9ef6d93a67ff32405eb21f24946db00ffa30a0a # shrinks to g = Gen { form: 2, whole: None, extra: 0, parts: [(0, K(1), [(0, K(1)), (1, K(1)), (2, K(1))]), (1, K(1), []), (4, K(1), [(0, K(1))]), (14, K(637), [(0, K(1)), (1, K(1))]), (22, K(1), [])] }, changes = [(Mirror, []), (Mirror, [])], with_next = false, w = 200.0, h = 325.66647, seed = 0
