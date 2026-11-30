@@ -20,6 +20,7 @@ pub const OPENING: &str = "Opening the campaign";
 pub const OPENING_DETAIL: &str = "The map appears here as soon as it’s ready.";
 pub const TRY_AGAIN: &str = "Try again";
 pub const DISMISS: &str = "Dismiss";
+pub const NOTICES_MORE: &str = "more notices";
 pub const NO_LIBRARY: &str = "No recordings folder is chosen. Choose the folder your recordings are saved in.";
 pub const CHOOSE_LIBRARY: &str = "Choose recordings folder";
 pub const PREPARING: &str = "Preparing this campaign’s data in the background";
@@ -198,6 +199,7 @@ impl Chrome {
                 });
             }
             egui::Panel::top("transport").exact_size(kit.c.transport_height).show(ui, |ui| transport(ui, &kit, shown, &mut acts));
+            notices(ui, shown, &kit, &mut acts);
             let analytics = app.location() == Location::Analytics && app.campaigns().shown().is_some();
             let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.location() {
                 Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, drafts, &mut acts),
@@ -225,7 +227,6 @@ impl Chrome {
                     }
                 }
             }
-            notices(&ctx, central, shown, &kit, &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
         });
         let search_focused = self.ctx.memory(|memory| memory.has_focus(search_id()));
@@ -445,7 +446,7 @@ fn notice_text(notice: &Notice) -> String {
     }
 }
 
-fn notices(ctx: &egui::Context, central: egui::Rect, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>) {
+fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>) {
     let app = shown.app;
     let mut lines: Vec<(String, Severity, Option<(&'static str, Act)>)> = Vec::new();
     if let Some((recording, _)) = app.campaigns().shown() {
@@ -464,19 +465,37 @@ fn notices(ctx: &egui::Context, central: egui::Rect, shown: &Shown<'_>, kit: &Ki
     if let app_state::document::Save::Failed { why, .. } = app.notes().state() {
         lines.push((format!("Couldn’t save campaign notes: {why}"), Severity::Error, Some((TRY_AGAIN, Act::App(AppEvent::NotesWrite(app_state::document::SaveEvent::Retry))))));
     }
+    lines.sort_by_key(|(_, tone, _)| *tone != Severity::Error);
     if lines.is_empty() {
         return;
     }
-    let inset = egui::Vec2::splat(kit.space(SpaceRole::Lg));
-    egui::Area::new(egui::Id::new("notices")).order(egui::Order::Foreground).fixed_pos(central.min + inset).show(ctx, |ui| {
-        ui.set_max_width((central.width() - inset.x - inset.x).min(kit.c.notice_max_width));
-        for (text, tone, act) in lines {
-            let label = act.as_ref().map(|(label, _)| *label);
-            if kit_ui::notice(ui, kit, tone, &text, label)
-                && let Some((_, act)) = act
-            {
-                acts.push(act);
+    let mut lines = lines.into_iter();
+    let first = lines.next();
+    let rest: Vec<_> = lines.collect();
+    egui::Panel::top("notices").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            if let Some((text, tone, act)) = first {
+                ui.set_max_width((ui.available_width() - kit.c.menu_width).max(kit.c.menu_width).min(kit.c.notice_max_width));
+                let label = act.as_ref().map(|(label, _)| *label);
+                if kit_ui::notice(ui, kit, tone, &text, label)
+                    && let Some((_, act)) = act
+                {
+                    acts.push(act);
+                }
             }
+        });
+        if !rest.is_empty() {
+            ui.menu_button(format!("{} {NOTICES_MORE}", rest.len()), |ui| {
+                ui.set_max_width(kit.c.notice_max_width);
+                for (text, tone, act) in rest {
+                    let label = act.as_ref().map(|(label, _)| *label);
+                    if kit_ui::notice(ui, kit, tone, &text, label)
+                        && let Some((_, act)) = act
+                    {
+                        acts.push(act);
+                    }
+                }
+            });
         }
     });
 }
