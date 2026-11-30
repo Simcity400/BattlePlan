@@ -121,7 +121,7 @@ pub enum Done {
     Filed { token: Token, destination: PathBuf, why: String },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
     Progressed { generation: u64, recording: RecordingId, branch: u64, progress: Vec<(dashboard_engine::SourceId, Progress)>, baked: bool },
-    Rebaked { generation: u64, source: dashboard_engine::SourceId, result: Result<(), String> },
+    Rebaked { generation: u64, damage: dashboard_engine::Damage, result: Result<(), String> },
     BakeStarted { recording: RecordingId, branch: u64, child: Result<Child, String> },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
@@ -748,7 +748,15 @@ impl Shell {
             for damage in damaged {
                 self.rebakes.0 += 1;
                 let (reader, generation, branch, content) = (Arc::clone(&reader), self.dashboard.generation(), branch.id, content.clone());
-                self.pool.run(move || Done::Rebaked { generation, source: damage.source, result: reader.rebake(branch, content.as_ref(), &damage.instance, damage.chunk) });
+                self.pool.run(move || {
+                    let result = reader.rebake(branch, content.as_ref(), &damage.instance, damage.chunk);
+                    if result.is_ok()
+                        && let Ok(Some(store)) = reader.store(branch)
+                    {
+                        store.lock().unwrap_or_else(PoisonError::into_inner).repaired(&damage);
+                    }
+                    Done::Rebaked { generation, damage, result }
+                });
             }
         }
         let fresh = self.progressed_for != Some(self.dashboard.generation());
@@ -1197,10 +1205,10 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::Picked { path: None, .. } => {}
-            Done::Rebaked { generation, source, result } => match result {
+            Done::Rebaked { generation, damage, result } => match result {
                 Ok(()) => {
                     self.rebakes.1 += 1;
-                    self.dashboard.retry_source(generation, source);
+                    self.dashboard.repaired(generation, &damage);
                 }
                 Err(why) => self.post(About::Fact(BAKE.into()), why, Dismissal::ByUser),
             },

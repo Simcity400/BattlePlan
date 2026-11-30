@@ -32,6 +32,10 @@ fn state(hour: i32) -> Arc<State> {
     Arc::new(State::new(table))
 }
 
+fn asks(requests: &[Request]) -> Vec<(SourceId, i32, u64)> {
+    requests.iter().map(|r| (r.source, r.hour, r.generation)).collect()
+}
+
 fn exact(request: &Request) -> Delivery {
     Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, state: state(request.hour) } }
 }
@@ -80,7 +84,7 @@ fn pause_shows_the_exact_reading_of_the_clock_hour() {
     let mut engine = Engine::new();
     let source = engine.source(army());
     let requests = engine.frame(&clock(500.9, 0.0, false, 0)).requests;
-    assert_eq!(requests, [Request { source, hour: 500, generation: 0 }]);
+    assert_eq!(asks(&requests), [(source, 500, 0)]);
     assert!(engine.deliver(exact(&requests[0])).accepted());
     let decision = engine.decide(source, false);
     assert_eq!(decision.body, Body::Picture);
@@ -330,7 +334,7 @@ fn progress_computed_off_the_frame_thread_is_handed_in_for_each_source_the_page_
     assert_eq!(page.panel(0).frame().summary.as_deref(), Some("Baked 25% hourly, 100% daily"));
     assert!(page.requests(&paused).is_empty(), "nothing moved");
     page.set_progress(0, Progress { hours_baked: 2, hours: 4, days_baked: 1, days: 1 });
-    assert_eq!(page.requests(&paused), [Request { source: 0, hour: 2_000, generation: 0 }], "new coverage asks again, for that source only");
+    assert_eq!(asks(&page.requests(&paused)), [(0, 2_000, 0)], "new coverage asks again, for that source only");
 }
 
 fn hosted(rect: Rect) -> Placement {
@@ -377,7 +381,7 @@ fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_read
     let later = clock(800.0, 0.0, false, 0);
     assert_eq!(page.requests(&later).iter().map(|r| r.source).collect::<Vec<_>>(), [0], "a source no widget shows is not read");
     page.arrange(vec![hosted(small)]).unwrap();
-    assert_eq!(page.requests(&later), [Request { source: 2, hour: 800, generation: 0 }], "a source shown again reads again, as a new source");
+    assert_eq!(asks(&page.requests(&later)), [(1, 800, 0)], "a source shown again reads again, in the released slot");
 }
 
 fn find(panel: &widget_core::Panel<widget_bars::Bars>, wanted: impl Fn(&widget_core::Target<widget_bars::BarTarget>) -> bool) -> scene_marks::Point {
@@ -419,10 +423,11 @@ fn pointer_and_keys_reach_the_widget_the_host_names_and_its_state_outlives_a_new
     page.update(&kit.cx(), &failing, 0.0, Fades::NONE, |_, _| {});
     let local = find(page.panel(0), |t| matches!(t, Target::Action(widget_core::body::Action::Retry(_))));
     let at = scene_marks::Point::new(local.x + rect.x0, local.y + rect.y0);
-    assert!(page.input(0, &kit.cx(), Input::Press(at, Button::Primary)).intents.is_empty());
+    let pressed = page.input(0, &kit.cx(), Input::Press(at, Button::Primary));
+    assert!(pressed.intents.is_empty() && pressed.used, "a press the panel captures for its release is used");
     let intents = page.input(0, &kit.cx(), Input::Release(at, Button::Primary)).intents;
     assert_eq!(intents, [widget_core::Intent::State(widget_core::body::Action::Retry(widget_core::body::Retry::Local))]);
-    assert_eq!(page.requests(&failing), [Request { source: 0, hour: 900, generation: 0 }], "the retry the failure offers is done by the page");
+    assert_eq!(asks(&page.requests(&failing)), [(0, 900, 0)], "the retry the failure offers is done by the page");
 }
 
 fn army_parts(hour: i32) -> Arc<State> {
@@ -568,11 +573,12 @@ fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours_and_re
     bytes[at] = b'H';
     std::fs::write(&path, &bytes).unwrap();
     let mut store = Store::new(cache.clone(), recording, branch);
-    let request = Request { source: 0, hour: 12, generation: 0 };
+    let request = Request { source: 0, hour: 12, generation: 0, serial: 0 };
     let found = store.read(&instance, &request).found;
     assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
     assert!(cache.discard(&key).unwrap(), "the store that found the damage no longer holds the unit, so the host can discard it");
     write(&cache);
+    store.repaired(&crate::core::Damage { instance: instance.clone(), chunk });
     let again = store.read(&instance, &request).found;
     std::fs::remove_dir_all(&root).unwrap();
     assert!(matches!(&again, Found::Reading { shows: 12, quality: Quality::Exact, .. }), "the rebaked unit reads with the same store: {again:?}");
@@ -607,7 +613,7 @@ fn a_lateness_the_host_states_is_planned_for_before_any_answer_is_late() {
 }
 
 #[test]
-fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_and_a_pause() {
+fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_a_frame_rate_change_and_a_pause() {
     use crate::core::AHEAD;
     let mut engine = Engine::new();
     engine.set_extent(timeline::Span::new(0, 100_000).unwrap());
@@ -637,6 +643,14 @@ fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_and_a_pause(
         let (outstanding, readings) = held(&engine);
         assert!(outstanding <= AHEAD + 1 && readings <= 2 * AHEAD + 2, "frame {frame}: {outstanding} outstanding, {readings} readings held");
     }
+    let mut rated = Engine::new();
+    rated.set_extent(timeline::Span::new(0, 100_000).unwrap());
+    let other = rated.source(army());
+    rated.set_late(16);
+    rated.frame(&Clock { position: 100.0, speed: 60.0, frame_rate: 60.0, playing: true, generation: 0 });
+    rated.presented();
+    rated.frame(&Clock { position: 102.0, speed: 60.0, frame_rate: 30.0, playing: true, generation: 0 });
+    assert!(rated.sources[other].asked.len() <= AHEAD + 1, "a frame-rate change leaves {} requests outstanding", rated.sources[other].asked.len());
     let paused = clock(playing(319).position, 0.0, false, 0);
     engine.frame(&paused);
     let (outstanding, readings) = held(&engine);
@@ -644,7 +658,7 @@ fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_and_a_pause(
 }
 
 #[test]
-fn a_retry_re_asks_damage_found_ahead_of_the_clock_which_is_reported_at_once_and_shown_only_when_reached() {
+fn a_repair_re_asks_damage_found_ahead_of_the_clock_which_is_reported_at_once_and_shown_only_when_reached() {
     let kit = Kit::new();
     let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 10_000).unwrap()).unwrap();
     let unit = timeline::Span::new(4_320, 4_487).unwrap();
@@ -659,7 +673,8 @@ fn a_retry_re_asks_damage_found_ahead_of_the_clock_which_is_reported_at_once_and
     page.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert_eq!(frame.damaged.len(), 1, "damage found ahead is reported at once");
     assert_eq!(page.panel(0).body(), &Body::Picture, "and not shown before the clock reaches it");
-    assert!(page.retry(0), "the host's retry after its repair clears the failure, wherever the clock is");
+    assert!(!page.retry(0), "the user's retry does nothing to a damaged unit");
+    page.repaired(&frame.damaged[0]);
     let paused = clock(4_320.0, 0.0, false, 0);
     for request in page.frame(&paused).requests {
         page.deliver(exact(&request));
@@ -809,7 +824,7 @@ fn a_hidden_widget_asks_and_builds_nothing_and_shown_again_presents_what_it_kept
     assert!(patched.is_empty(), "a hidden widget patches nothing");
     assert_eq!(page_one.panel(0).model().map(|m| m.hour), Some(700), "and keeps what it had");
     page_one.show(0, true);
-    assert_eq!(page_one.requests(&later), [Request { source: 0, hour: 701, generation: 0 }], "shown again it asks for the clock's window");
+    assert_eq!(asks(&page_one.requests(&later)), [(0, 701, 0)], "shown again it asks for the clock's window");
     page_one.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |w, _| patched.push(w));
     assert_eq!((patched, page_one.panel(0).body()), (vec![0], &Body::Held { since: 700 }), "and presents what it kept until the answer comes");
 
@@ -821,4 +836,241 @@ fn a_hidden_widget_asks_and_builds_nothing_and_shown_again_presents_what_it_kept
     page.show(1, true);
     page.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert_eq!((page.panel(1).body(), page.panel(1).model().map(|m| m.hour)), (&Body::Picture, Some(701)), "shown again it presents what its source holds");
+}
+
+#[test]
+fn resume_rejects_the_abandoned_reply() {
+    let kit = Kit::new();
+    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let playing = clock(100.0, 30.0, true, 0);
+    let mut late = Vec::new();
+    for request in page.requests(&playing) {
+        if request.hour == 100 { page.deliver(exact(&request)); } else { late.push(request); }
+    }
+    page.update(&kit.cx(), &playing, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(late.iter().map(|r| r.hour).collect::<Vec<_>>(), [101]);
+    let paused = clock(100.5, 0.0, false, 0);
+    page.requests(&paused);
+    page.set_progress(0, Progress { hours_baked: 5_001, hours: 5_001, days_baked: 208, days: 208 });
+    let resumed = clock(100.75, 30.0, true, 0);
+    let again = page.requests(&resumed);
+    assert_eq!(again.iter().map(|r| r.hour).collect::<Vec<_>>(), [101], "the dropped lookahead is asked again");
+    assert!(!page.deliver(Delivery { request: late[0], found: Found::Nothing }), "the reply to the abandoned asking is not taken for the new one");
+    assert!(page.deliver(exact(&again[0])));
+    let at = clock(101.0, 0.0, false, 0);
+    page.requests(&at);
+    page.update(&kit.cx(), &at, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!((page.panel(0).body(), page.panel(0).model().map(|m| m.hour)), (&Body::Picture, Some(101)));
+}
+
+#[test]
+fn repair_covers_reads_already_in_flight() {
+    let kit = Kit::new();
+    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let unit = timeline::Span::new(0, 167).unwrap();
+    let playing = clock(100.25, 15.0, true, 0);
+    let asked = page.requests(&playing);
+    assert_eq!(asked.iter().map(|r| r.hour).collect::<Vec<_>>(), [100, 101]);
+    page.deliver(Delivery { request: asked[0], found: Found::Damaged(unit) });
+    page.update(&kit.cx(), &playing, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    let later = clock(100.5, 15.0, true, 0);
+    let frame = page.frame(&later);
+    assert_eq!(frame.damaged.len(), 1);
+    repaired(&mut page, &frame.damaged[0]);
+    for request in page.requests(&later) {
+        page.deliver(exact(&request));
+    }
+    assert!(!page.deliver(Delivery { request: asked[1], found: Found::Damaged(unit) }), "a read made before the repair does not land after it");
+    let at = clock(101.0, 0.0, false, 0);
+    for request in page.requests(&at) {
+        page.deliver(exact(&request));
+    }
+    page.update(&kit.cx(), &at, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!((page.panel(0).body(), page.panel(0).model().map(|m| m.hour)), (&Body::Picture, Some(101)), "the repaired hour is drawn");
+}
+
+fn repaired(page: &mut Page, damage: &crate::core::Damage) {
+    page.repaired(damage);
+}
+
+fn damaged_store(name: &str) -> (std::path::PathBuf, timeline::Cache, crate::store::Store, timeline::CacheKey, Instance, timeline::Span) {
+    let root = std::env::temp_dir().join(format!("engine-store-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cache = timeline::Cache::new(&root, u64::MAX).unwrap();
+    let recording = dataset::Recording { identity: format!("engine {name}").into_bytes(), branch: 0, segments: vec![(0, 0, 400)], content: None };
+    let branch = timeline::Span::new(0, 400).unwrap();
+    let chunk = dataset::chunks(branch)[0];
+    let instance = army();
+    let key = dataset::cache_key(&recording, &instance, chunk);
+    write_unit(&cache, &key, chunk);
+    let path = cache.path(&key);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(6).position(|w| w == b"hour 9").expect("the stored hour");
+    bytes[at] = b'H';
+    std::fs::write(&path, &bytes).unwrap();
+    let store = crate::store::Store::new(cache.clone(), recording, branch);
+    (root, cache, store, key, instance, chunk)
+}
+
+fn write_unit(cache: &timeline::Cache, key: &timeline::CacheKey, chunk: timeline::Span) {
+    let named = |hour: i32| {
+        let mut table = Table::new(vec![Column::new("name", "name")]);
+        table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some(format!("hour {hour}").as_str()), Reason::new("no name").unwrap()))]).unwrap();
+        State::new(table)
+    };
+    let mut writer = cache.writer(key, chunk, || dataset::StateCodec, || Arc::new(State::default())).unwrap();
+    for hour in chunk.first() + 1..chunk.first() + 24 {
+        writer.append_hour(hour, Some(&Arc::new(named(hour)))).unwrap();
+    }
+    writer.close().unwrap();
+}
+
+#[test]
+fn progress_between_damage_and_discard() {
+    let (root, cache, mut store, key, instance, chunk) = damaged_store("progress");
+    let request = Request { source: 0, hour: 12, generation: 0, serial: 0 };
+    let found = store.read(&instance, &request).found;
+    assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
+    store.progress(&instance);
+    let discarded = cache.discard(&key).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(discarded, "progress does not reopen a unit found damaged, so it can be discarded");
+}
+
+#[test]
+fn repair_after_source_replacement() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let unit = timeline::Span::new(0, 167).unwrap();
+    let paused = clock(12.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Damaged(unit) });
+    }
+    page.arrange(Vec::new()).unwrap();
+    page.arrange(vec![placement("army-size", "race", rect)]).unwrap();
+    let frame = page.frame(&paused);
+    assert_eq!(frame.damaged, [crate::core::Damage { instance: army(), chunk: unit }], "the report names the unit, not a source");
+    assert!(frame.requests.is_empty(), "nothing reads a unit known to be damaged");
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert!(matches!(page.panel(0).body(), Body::Failed { failure, .. } if failure.detail.contains("damaged")), "the restored widget shows the named failure: {:?}", page.panel(0).body());
+    assert!(!page.retry(0), "the user's retry does nothing to a damaged unit");
+    page.repaired(&frame.damaged[0]);
+    let asked = page.requests(&paused);
+    assert_eq!(asks(&asked), [(0, 12, 0)], "the repair re-asks");
+    page.deliver(exact(&asked[0]));
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.panel(0).body(), &Body::Picture);
+}
+
+#[test]
+fn the_lookahead_keeps_the_windows_nearest_where_the_clock_lands_and_reaches_the_branchs_last_hour() {
+    let mut engine = Engine::new();
+    engine.set_extent(timeline::Span::new(0, 100_000).unwrap());
+    engine.source(army());
+    engine.set_late(1);
+    let slow = Clock { position: 1_000.5, speed: 1_440.0, frame_rate: 3.0, playing: true, generation: 0 };
+    let asked: Vec<i32> = engine.frame(&slow).requests.iter().map(|r| r.hour).collect();
+    let landing = crate::cadence::on_grid(1_480, 24);
+    assert!(asked.contains(&landing), "at 3 fps the window the clock lands in after one frame ({landing}) is asked: {asked:?}");
+    assert!(asked.len() <= crate::core::AHEAD + 1);
+
+    let mut engine = Engine::new();
+    engine.set_extent(timeline::Span::new(0, 121).unwrap());
+    engine.source(army());
+    engine.set_late(1);
+    let near = clock(120.5, 240.0, true, 0);
+    let asked: Vec<i32> = engine.frame(&near).requests.iter().map(|r| r.hour).collect();
+    assert!(asked.contains(&121), "the branch's last hour, off the grid, is asked ahead when the lookahead reaches it: {asked:?}");
+}
+
+#[test]
+fn the_army_table_and_the_race_agree_that_a_chosen_country_without_a_reading_is_a_missing_contender() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
+    let chosen = || vec![("countries".to_owned(), views::OptionValue::Countries(vec![Arc::from("AAA"), Arc::from("BBB")]))];
+    let at = |key: u64, view: &str| {
+        let view = views::find("army-size", view).unwrap();
+        Placement { key, view, options: view.options(chosen()).unwrap(), rect }
+    };
+    let mut page = Page::new(vec![at(1, "race"), at(2, "table")], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry")]);
+    let value = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
+    table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some("AAA"), Reason::new("no name").unwrap())), Cell::Paint(Paint::Series(0)), Cell::Empty, value(12), value(12)]).unwrap();
+    let only_aaa = Arc::new(State::new(table));
+    let paused = clock(700.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: Arc::clone(&only_aaa) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let race = page.panel(0).model().unwrap().spec.0.unranked.clone();
+    assert!(race.is_some(), "the race withholds its ranks for BBB's missing reading");
+    let layout = page.panel_of::<widget_table::TableFamily>(1).unwrap().layout().expect("a laid out table");
+    assert!(layout.order.unranked.is_some(), "the table withholds its ranks as the race does, not ranking AAA first");
+    let rows = page.panel_of::<widget_table::TableFamily>(1).unwrap().model().unwrap().len();
+    assert_eq!(rows, 2, "the missing contender is a row saying so");
+}
+
+static PROJECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn counted(_: &views::Options, state: &State, _: &dataset::rows::Population, hour: i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String> {
+    PROJECTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut b = widget_table::TableBuilder::new(hour);
+    let value = b.figure("value", "Battalions", widget_core::Format::Integer).id();
+    let total = state.table.column("battalions").ok_or("no totals")?;
+    for (i, row) in state.table.rows().iter().enumerate() {
+        b.row(row.key.as_str()).value(value, state.table.cell(i, total).value().cloned().ok_or("no value")?);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+static COUNTED: views::View = views::View {
+    kind: "test",
+    view: "counted",
+    title: "Counted",
+    group: "Test",
+    label: "Counted",
+    family: views::Family::Table,
+    reads: &[views::Read { dataset: "land.army", params: &[("count", views::Param::Fixed("owner"))] }],
+    options: &[views::common::TOP],
+    program: views::Program::Table(counted),
+    choose: None,
+};
+
+#[test]
+fn a_hidden_widget_rearranged_with_other_options_projects_nothing_until_shown() {
+    use std::sync::atomic::Ordering;
+    let kit = Kit::new();
+    let at = |top: u32| Placement { key: 7, view: &COUNTED, options: COUNTED.options([("top".to_owned(), views::OptionValue::Count(Some(top)))]).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 360.0) };
+    let mut page = Page::new(vec![at(10)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: army_parts(700) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    page.show(0, false);
+    let before = PROJECTED.load(Ordering::Relaxed);
+    page.arrange(vec![at(5)]).unwrap();
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(PROJECTED.load(Ordering::Relaxed), before, "the hidden replacement projects nothing");
+    page.show(0, true);
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert!(PROJECTED.load(Ordering::Relaxed) > before, "shown, it projects what its source holds");
+    assert_eq!(page.hosted(0).body(), &Body::Picture);
+}
+
+#[test]
+fn a_verdict_goes_with_the_answer_it_came_from() {
+    let mut engine = Engine::new();
+    engine.set_extent(timeline::Span::new(0, 2_499).unwrap());
+    let source = engine.source(army());
+    let paused = clock(2_500.25, 0.0, false, 0);
+    for request in engine.frame(&paused).requests {
+        engine.deliver(Delivery { request, found: Found::Outside });
+    }
+    assert_eq!(engine.decide(source, false).body, Body::OutsideRecording { covers: None });
+    engine.frame(&clock(2_500.25, 15.0, true, 0));
+    let asked = engine.frame(&paused).requests;
+    assert_eq!(asks(&asked), [(source, 2_500, 0)], "the dropped answer is asked again");
+    assert!(!matches!(engine.decide(source, false).body, Body::OutsideRecording { .. }), "and its verdict was dropped with it");
 }

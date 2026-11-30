@@ -216,10 +216,10 @@ impl Dashboard {
         }
     }
 
-    pub fn retry_source(&mut self, generation: u64, source: SourceId) -> usize {
-        let Some(page) = self.page.as_mut().filter(|_| generation == self.generation) else { return 0 };
-        let widgets: Vec<usize> = (0..page.len()).filter(|index| page.hosted(*index).source() == source).collect();
-        widgets.into_iter().map(|index| usize::from(page.retry(index))).sum()
+    pub fn repaired(&mut self, generation: u64, damage: &Damage) {
+        if let Some(page) = self.page.as_mut().filter(|_| generation == self.generation) {
+            page.repaired(damage);
+        }
     }
 
     pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, renderer: &mut Renderer) -> Result<(), String> {

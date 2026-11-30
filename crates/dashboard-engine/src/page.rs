@@ -94,8 +94,9 @@ impl Page {
                 }
                 None => {
                     let source = self.engine.source(instance);
+                    let hidden = self.hidden.contains(&placement.key);
                     let mut widget = host(placement, source);
-                    if let Some(reading) = self.engine.held(source) {
+                    if let Some(reading) = self.engine.held(source).filter(|_| !hidden) {
                         widget.offer(reading);
                     }
                     widget
@@ -200,6 +201,10 @@ impl Page {
             }
             Delivered::Dropped => false,
         }
+    }
+
+    pub fn repaired(&mut self, damage: &Damage) {
+        self.engine.repaired(damage);
     }
 
     pub fn retry(&mut self, widget: usize) -> bool {
