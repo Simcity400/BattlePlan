@@ -118,6 +118,9 @@ where
         }
         let rebuilt = kept.rebuild(&kcx, Fades::NONE);
         full.rebuild(&fcx, Fades::NONE);
+        if kept.scene().faults() + full.scene().faults() != 0 {
+            return fail(&format!("a build counted {} and {} faults", kept.scene().faults(), full.scene().faults()));
+        }
         if quiet && rebuilt && step.model.is_some() {
             let r = kept.scene().last_reconcile();
             if r.groups_kept != r.groups || r.records_built != 0 {
