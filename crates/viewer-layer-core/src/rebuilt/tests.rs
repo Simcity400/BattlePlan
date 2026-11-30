@@ -1,5 +1,5 @@
 
-use super::{Build, Seen, Whole};
+use super::{Build, Rebuilt, Seen, Whole};
 use engine_executable::executable_tables::Tables;
 use crate::{layers::{Layer, Published, View}, test_support::recorded, vision, playhead_host::{MapSide, open, units::Units, views::Recording}};
 use playhead::{
@@ -227,6 +227,10 @@ fn probe_of(side: &MapSide) -> &Whole<Probe> {
     layer_of(side, 1)
 }
 
+fn in_order(side: &MapSide) -> Option<&Rebuilt<Hour>> {
+    side.parts().map(|_| layer_of::<InOrder>(side, 1).rebuilt())
+}
+
 fn vision_of(side: &MapSide) -> &vision::Vision {
     side.parts().unwrap().1[0].any().downcast_ref::<vision::Vision>().unwrap()
 }
@@ -305,8 +309,7 @@ fn a_build_that_misses_three_tables_learns_the_three_in_one_round() {
     assert_eq!(layer_of::<InOrder>(&side, 1).rebuilt().builds().discovered, 1, "one round learned the three");
     side.frame(at).unwrap();
     recorded::reads_landed(&side);
-    let target = (at + 4).min(39);
-    reach(&mut side, target);
+    recorded::frames_until_named(&mut side, |side| format!("a product built from {reads:?}, awaiting {:?}", in_order(side).map(Rebuilt::awaiting)), |side, _| in_order(side).is_some_and(|rebuilt| rebuilt.newer(None).is_some()));
     let reached = side.applied().expect("an hour applied");
     let _ = layer_of::<InOrder>(&side, 1).rebuilt().wait_settled(reached, 1).unwrap();
     let rebuilt = layer_of::<InOrder>(&side, 1).rebuilt();
