@@ -1,7 +1,13 @@
 use crate::{Key, Rect};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct NodeId(pub u32);
+pub struct NodeId(pub u32, pub(crate) u32);
+
+impl NodeId {
+    pub(crate) fn listed(index: u32) -> Self {
+        NodeId(index, u32::MAX)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Role {

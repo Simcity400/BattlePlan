@@ -138,7 +138,7 @@ pub struct Out<T> {
     pub b: SceneBuilder,
     picture: Picture<T>,
     root: Option<Key>,
-    body: Option<SlotId>,
+    body: Option<Key>,
     dim: f32,
     groups: KeyMap<Replay>,
     capture: Option<Replay>,
@@ -276,8 +276,8 @@ impl<T: Hash + Clone> Out<T> {
     pub(crate) fn begin_body(&mut self, dim: f32) {
         self.dim = dim;
         let key = Key::of("body");
-        let slot = self.moving(Moving { key, x: 0.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
-        self.body = Some(slot);
+        self.moving(Moving { key, x: 0.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
+        self.body = Some(key);
     }
 
     pub fn moving(&mut self, moving: Moving) -> SlotId {
@@ -338,7 +338,12 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn still(&mut self) {
-        self.b.set_slot(self.body.unwrap_or(SlotId::NONE));
+        match self.body {
+            Some(key) => {
+                self.b.select_slot(key);
+            }
+            None => self.b.set_slot(SlotId::NONE),
+        }
     }
 
     pub fn want_art(&mut self, handle: &Arc<str>) {

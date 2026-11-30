@@ -14,6 +14,7 @@ pub enum Error {
     Outside { hour: i32 },
     Order { expected: i64, got: i64 },
     Complete,
+    WrongDelta { hour: i32 },
     Codec(CodecError),
 }
 
@@ -31,6 +32,7 @@ impl fmt::Display for Error {
             Self::Outside { hour } => write!(f, "hour {hour} is outside the timeline's branch"),
             Self::Order { expected, got } => write!(f, "expected {expected}, got {got}"),
             Self::Complete => f.write_str("the pass already reached the end of the branch"),
+            Self::WrongDelta { hour } => write!(f, "the deltas handed through hour {hour} do not reach the state given for it"),
             Self::Codec(error) => write!(f, "payload codec failed: {error}"),
         }
     }

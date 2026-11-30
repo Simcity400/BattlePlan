@@ -63,6 +63,10 @@ impl CacheKey {
         format!("{}.bptl", hex(blake3::hash(&self.canonical()).as_bytes()))
     }
 
+    pub(crate) fn stream_file_name(&self) -> String {
+        format!("{}.bptl", hex(blake3::Hasher::new().update(&self.canonical()).update(b"stream").finalize().as_bytes()))
+    }
+
     pub fn recording_dir(&self) -> String {
         hex(blake3::hash(&self.recording).as_bytes())
     }

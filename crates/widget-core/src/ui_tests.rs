@@ -10,6 +10,8 @@ use crate::panel::Panel;
 use crate::pose::{Clock, Pose};
 use crate::testing::MonoMeasure;
 use crate::tooltip::Tooltip;
+use crate::fact::{Drawn, Shown};
+use crate::model::Valid;
 use crate::{Art, Ctx, states};
 
 struct Kit {
@@ -298,6 +300,18 @@ impl Family for Dot {
     fn tooltip(_: &(), _: &(), _: &u8) -> Option<Tooltip> {
         None
     }
+
+    fn drawn(_: &(), _: &()) -> Vec<Drawn> {
+        Vec::new()
+    }
+}
+
+fn unit() -> Valid<()> {
+    Valid::new(()).expect("the unit model holds")
+}
+
+fn one_reading(fact: &str) -> Vec<Drawn> {
+    vec![Drawn { subject: "".into(), fact: fact.into(), shown: Shown::Exact }]
 }
 
 fn point_on(panel: &Panel<Dot>, want: &Target<u8>) -> Point {
@@ -370,6 +384,10 @@ impl Family for Lit {
     fn tooltip(_: &(), _: &(), _: &u8) -> Option<Tooltip> {
         None
     }
+
+    fn drawn(_: &(), _: &()) -> Vec<Drawn> {
+        one_reading("lit")
+    }
 }
 
 #[test]
@@ -378,8 +396,8 @@ fn the_kit_clicks_both_panels_and_reports_what_each_kept_step_built() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let view = |_: &()| String::new();
-    let check = KeptKit::<Lit> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, seed: 1 };
-    let step = |pokes: Vec<Poke>| Step { model: Some(((), None)), revision: 0, size: (600.0, 400.0), pokes };
+    let check = KeptKit::<Lit> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 1 };
+    let step = |pokes: Vec<Poke>| Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes };
     let stats = kept_matches_full(&check, &[step(Vec::new()), step(Vec::new()), step(vec![Poke::Click(Point::new(300.0, 300.0))])]).expect("kept matches full");
     assert_eq!(stats.len(), 3, "one figure per step");
     assert_eq!(stats[1].stats.records_built, 0, "an unchanged step builds nothing");
@@ -397,6 +415,9 @@ enum Defect {
     Intent,
     AnyRelease,
     TrustsOver,
+    Silent,
+    Lost,
+    Upward,
 }
 
 struct Mutant<const D: u8>;
@@ -414,7 +435,7 @@ struct MutantLayout {
     stamp: scene_marks::Stamp,
 }
 
-const DEFECTS: [Defect; 8] = [Defect::None, Defect::LostRows, Defect::NarrowTarget, Defect::Tooltip, Defect::StaleSize, Defect::Intent, Defect::AnyRelease, Defect::TrustsOver];
+const DEFECTS: [Defect; 11] = [Defect::None, Defect::LostRows, Defect::NarrowTarget, Defect::Tooltip, Defect::StaleSize, Defect::Intent, Defect::AnyRelease, Defect::TrustsOver, Defect::Silent, Defect::Lost, Defect::Upward];
 
 impl<const D: u8> Mutant<D> {
     fn defect() -> Defect {
@@ -451,6 +472,9 @@ impl<const D: u8> Family for Mutant<D> {
             out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, l.width, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
         });
         out.hit(if Self::broken(l, Defect::NarrowTarget) { 2 } else { 1 }, Rect::new(7.0, 0.0, 10.0, 400.0));
+        if Self::defect() == Defect::Lost && !l.kept {
+            out.hit(4, Rect::new(20.0, 0.0, 30.0, 100.0));
+        }
         if !Self::broken(l, Defect::LostRows) {
             out.want_art(&std::sync::Arc::from("flag:mutant"));
         }
@@ -463,6 +487,7 @@ impl<const D: u8> Family for Mutant<D> {
             Input::Leave => (on(false), Vec::new()),
             Input::Press { over, .. } => (MutantState { pressed: *over, ..s.clone() }, Vec::new()),
             Input::Release { .. } if Self::broken(l, Defect::Intent) => (s.clone(), vec![Intent::Seek { hour: 1 }]),
+            Input::Release { over: None, .. } if Self::defect() == Defect::Upward && s.pressed == Some(3) => (MutantState { pressed: None, ..s.clone() }, vec![Intent::Seek { hour: 2 }]),
             Input::Release { over, .. } => {
                 let trusted = Self::defect() == Defect::TrustsOver || *over == s.pressed;
                 let acts = (over.is_some() && trusted) || Self::defect() == Defect::AnyRelease;
@@ -481,6 +506,10 @@ impl<const D: u8> Family for Mutant<D> {
         let title = if Self::broken(l, Defect::Tooltip) { "kept" } else { "fresh" };
         Some(Tooltip { title: title.into(), hour: None, rows: Vec::new(), note: None, anchor: Rect::new(0.0, 0.0, 1.0, 1.0) })
     }
+
+    fn drawn(_: &(), _: &MutantLayout) -> Vec<Drawn> {
+        if Self::defect() == Defect::Silent { Vec::new() } else { one_reading("bar") }
+    }
 }
 
 fn mutant_kept<const D: u8>(seed: u64) -> Result<(), String> {
@@ -488,9 +517,12 @@ fn mutant_kept<const D: u8>(seed: u64) -> Result<(), String> {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let view = |l: &MutantLayout| format!("{:?}", l.width);
-    let narrow = |l: &MutantLayout| vec![Rect::new(7.0, 0.0, 10.0, 400.0), Rect::new(0.0, 0.0, l.width, 200.0), Rect::new(0.0, 200.0, l.width, 400.0)];
-    let check = KeptKit::<Mutant<D>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &narrow, acted: &crate::testing::acts_through_intents, seed };
-    let step = || Step { model: Some(((), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
+    let narrow = |l: &MutantLayout| {
+        let lost = (Mutant::<D>::defect() == Defect::Lost && !l.kept).then(|| Rect::new(20.0, 0.0, 30.0, 100.0));
+        [Rect::new(7.0, 0.0, 10.0, 400.0), Rect::new(0.0, 0.0, l.width, 200.0), Rect::new(0.0, 200.0, l.width, 400.0)].into_iter().chain(lost).collect()
+    };
+    let check = KeptKit::<Mutant<D>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &narrow, acted: &crate::testing::acts_through_intents, refused: &[], seed };
+    let step = || Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
     kept_matches_full(&check, &[step(), step(), step()]).map(|_| ())
 }
 
@@ -506,6 +538,9 @@ fn the_kit_sees_each_kind_of_kept_path_defect_its_steps_never_named() {
         (Defect::StaleSize, mutant_kept::<4>(0), "Resize"),
         (Defect::Intent, mutant_kept::<5>(0), "intents"),
         (Defect::AnyRelease, mutant_kept::<6>(0), "released on"),
+        (Defect::Silent, mutant_kept::<8>(0), "and its reading is empty"),
+        (Defect::Lost, mutant_kept::<9>(0), "rebuilt Some(Body(4))"),
+        (Defect::Upward, mutant_kept::<10>(0), "a press on Some(Body(3)) released on Some(Body(0))"),
     ];
     for (defect, result, said) in caught {
         let e = result.expect_err(&format!("{defect:?} is caught"));
@@ -519,8 +554,8 @@ fn expected_facts_run_on_both_panels() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let view = |l: &MutantLayout| format!("{:?}", l.width);
-    let check = KeptKit::<Mutant<0>> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, seed: 0 };
-    let step = |pokes| Step { model: Some(((), None)), revision: 0, size: (600.0, 400.0), pokes };
+    let check = KeptKit::<Mutant<0>> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let step = |pokes| Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes };
     let steps = || vec![step(Vec::new()), step(vec![crate::testing::Poke::Move(Point::new(300.0, 200.0))])];
     let hovered = |p: &Panel<Mutant<0>>| if p.state().on { Ok(()) } else { Err("not hovered".to_owned()) };
     let never = |_: &Panel<Mutant<0>>| Err("this fact is false".to_owned());
@@ -540,7 +575,7 @@ fn a_picture_body_before_its_model_arrives_shows_loading() {
         early.set_body(body.clone());
         early.rebuild(&cx, Fades::NONE);
         assert_eq!(early.scene().draw_list(), loading.scene().draw_list(), "{body:?} without a model");
-        early.set_model((), None);
+        early.set_model(unit(), None);
         early.rebuild(&cx, Fades::NONE);
         assert_ne!(early.scene().draw_list(), loading.scene().draw_list(), "{body:?} with its model");
     }
@@ -768,7 +803,7 @@ fn a_release_names_only_the_target_it_was_pressed_on() {
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let mut p: Panel<Mutant<7>> = Panel::new(content(), subject(), (600.0, 400.0));
     p.set_body(Body::Picture);
-    p.set_model((), None);
+    p.set_model(unit(), None);
     p.rebuild(&cx, Fades::NONE);
     let (top, bottom) = (Point::new(300.0, 198.5), Point::new(300.0, 201.5));
     assert_eq!((p.over(top), p.over(bottom)), (Some(Target::Body(0)), Some(Target::Body(3))));
@@ -778,38 +813,55 @@ fn a_release_names_only_the_target_it_was_pressed_on() {
     assert_eq!(p.release(&cx, bottom, Button::Primary), vec![Intent::Seek { hour: 2 }], "a press and release on one target still acts");
 }
 
+const ABOVE: &str = "a count above 200";
+
 #[derive(Clone, Debug, PartialEq)]
-struct Count(u8, bool);
+struct Count(u8, u8);
+
+#[derive(Clone, Debug, PartialEq)]
+struct CountDelta(u8, u8);
 
 impl crate::model::Codec for Count {
     fn encode(&self, w: &mut crate::model::Writer) {
         w.u8(self.0);
-        w.bool(self.1);
+        w.u8(self.1);
     }
 
     fn decode(r: &mut crate::model::Reader<'_>) -> Result<Self, crate::model::CodecError> {
-        Ok(Count(r.u8()?, r.bool()?))
+        Ok(Count(r.u8()?, r.u8()?))
+    }
+}
+
+impl crate::model::Codec for CountDelta {
+    fn encode(&self, w: &mut crate::model::Writer) {
+        w.u8(self.0);
+        w.u8(if self.1 == 2 { 0 } else { self.1 });
+    }
+
+    fn decode(r: &mut crate::model::Reader<'_>) -> Result<Self, crate::model::CodecError> {
+        Ok(CountDelta(r.u8()?, r.u8()?))
     }
 }
 
 impl crate::model::Model for Count {
-    type Delta = Count;
+    type Delta = CountDelta;
 
-    fn diff(&self, next: &Count) -> Count {
-        next.clone()
+    fn diff(&self, next: &Count) -> CountDelta {
+        CountDelta(next.0, next.1)
     }
 
-    fn change(&mut self, to: &Count) -> Result<(), crate::model::DeltaError> {
-        self.0 = if self.1 { to.0.saturating_add(1) } else { to.0 };
+    fn change(&mut self, d: &CountDelta) -> Result<(), crate::model::DeltaError> {
+        self.0 = if self.1 == 1 { d.0.saturating_add(1) } else { d.0 };
+        self.1 = d.1;
         Ok(())
     }
 
     fn check(&self) -> Result<(), crate::model::Refusal> {
-        if self.0 > 200 { Err(crate::model::Refusal::new("a count above 200")) } else { Ok(()) }
+        if self.0 > 200 { Err(crate::model::Refusal::new(ABOVE)) } else { Ok(()) }
     }
 
-    fn admits(&self, _: &Count) -> Result<(), crate::model::Refusal> {
-        Ok(())
+    fn admits(&self, d: &CountDelta) -> Result<(), crate::model::Refusal> {
+        if d.0 > 200 && self.1 != 3 { Err(crate::model::Refusal::new(ABOVE)) } else { Ok(()) }
     }
 }
 
@@ -838,21 +890,117 @@ impl Family for Counted {
     fn tooltip(_: &Count, _: &(), _: &u8) -> Option<Tooltip> {
         None
     }
+
+    fn drawn(_: &Count, _: &()) -> Vec<Drawn> {
+        one_reading("count")
+    }
 }
 
-#[test]
-fn the_kit_checks_every_model_it_reaches_by_decode_or_by_a_delta() {
+fn counted(values: &[(u8, u8)], refused: &[crate::testing::Refused<Count>]) -> Result<(), String> {
     use crate::testing::{KeptKit, Step, kept_matches_full};
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let view = |_: &()| String::new();
-    let check = KeptKit::<Counted> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, seed: 0 };
-    let steps = |broken: bool, last: u8| vec![Step { model: Some((Count(1, broken), None)), revision: 0, size: (300.0, 200.0), pokes: Vec::new() }, Step { model: Some((Count(last, broken), None)), revision: 0, size: (300.0, 200.0), pokes: Vec::new() }];
-    assert_eq!(kept_matches_full(&check, &steps(false, 2)).map(|_| ()), Ok(()));
-    let e = kept_matches_full(&check, &steps(true, 2)).unwrap_err();
+    let check = KeptKit::<Counted> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused, seed: 0 };
+    let steps: Vec<_> = values.iter().map(|&(v, f)| Step { model: Some((Valid::new(Count(v, f)).expect("a count the check holds"), None)), revision: 0, size: (300.0, 200.0), pokes: Vec::new() }).collect();
+    kept_matches_full(&check, &steps).map(|_| ())
+}
+
+#[test]
+fn the_kit_checks_every_model_it_reaches_by_decode_or_by_a_delta() {
+    use crate::model::Codec;
+    use crate::testing::{Names, Refused};
+    let names = Names { row: None, column: None, rule: ABOVE };
+    let refused = |flaw: u8| vec![Refused::Bytes { bytes: Count(250, 0).to_bytes(), names }, Refused::Delta { from: Valid::new(Count(1, flaw)).unwrap(), delta: CountDelta(250, flaw), names }];
+    assert_eq!(counted(&[(1, 0), (2, 0)], &refused(0)), Ok(()));
+    let e = counted(&[(1, 1), (2, 1)], &[]).unwrap_err();
     assert!(e.contains("the delta reaches a different model"), "{e}");
-    let e = kept_matches_full(&check, &steps(false, 250)).unwrap_err();
-    assert!(e.contains("fails its own check") && e.contains("a count above 200"), "{e}");
+    let e = counted(&[(1, 2), (2, 2)], &[]).unwrap_err();
+    assert!(e.contains("the delta does not survive its codec"), "{e}");
+    let e = counted(&[(1, 0), (2, 0)], &refused(3)).unwrap_err();
+    assert!(e.contains("refused delta 1 is applied"), "{e}");
+    let wrong = [Refused::Bytes { bytes: Count(250, 0).to_bytes(), names: Names { row: Some("a"), ..names } }];
+    let e = counted(&[(1, 0)], &wrong).unwrap_err();
+    assert!(e.contains("refused bytes 0 is refused as"), "{e}");
+}
+
+#[test]
+fn a_model_reaches_a_panel_only_through_its_check() {
+    use crate::model::{Codec, DeltaError};
+    assert_eq!(Valid::new(Count(250, 0)).map(|_| ()), Err(crate::model::Refusal::new(ABOVE)));
+    assert_eq!(Valid::<Count>::read(&Count(250, 0).to_bytes()).map(|_| ()), Err(crate::model::CodecError::Refused(crate::model::Refusal::new(ABOVE))));
+    let mut v = Valid::new(Count(1, 0)).unwrap();
+    assert_eq!(v.apply(&CountDelta(250, 0)), Err(DeltaError::Refused(crate::model::Refusal::new(ABOVE))));
+    assert_eq!(*v, Count(1, 0), "a refused delta leaves the model as it was");
+    v.apply(&CountDelta(7, 0)).unwrap();
+    assert_eq!(v.into_model(), Count(7, 0));
+}
+
+#[test]
+fn every_retired_model_comes_back_in_the_order_it_retired() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Counted> = Panel::new(content(), subject(), (300.0, 200.0));
+    p.set_body(Body::Picture);
+    for v in [1, 2, 3] {
+        p.set_model(Valid::new(Count(v, 0)).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+    }
+    let back: Vec<u8> = std::iter::from_fn(|| p.recycle()).map(|m| m.0).collect();
+    assert_eq!(back, vec![1, 2], "a retirement nobody collected is kept, not overwritten");
+}
+
+struct Stilled;
+
+impl Family for Stilled {
+    type Model = ();
+    type State = ();
+    type Layout = ();
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &(), _: Rect, _: &Ctx<'_>) {}
+
+    fn marks(_: &(), _: &(), _: &(), cx: &Ctx<'_>, out: &mut Out<u8>) {
+        static STAMP: std::sync::OnceLock<scene_marks::Stamp> = std::sync::OnceLock::new();
+        let fill = scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent));
+        let slot = out.moving(Moving { key: scene_marks::Key::of("stilled-row"), x: 0.0, y: 10.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
+        out.b.set_slot(slot);
+        out.group(scene_marks::Key::of("stilled"), *STAMP.get_or_init(scene_marks::Stamp::fresh), |out| {
+            out.b.rect(scene_marks::Key::of("in-row"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
+            out.still();
+            out.b.rect(scene_marks::Key::of("still"), Rect::new(0.0, 10.0, 4.0, 14.0), &fill);
+        });
+    }
+
+    fn reduce(_: &(), _: &(), _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &(), _: &(), _: &()) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &(), _: &u8) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &()) -> Vec<Drawn> {
+        one_reading("still")
+    }
+}
+
+#[test]
+fn still_inside_a_kept_group_returns_to_the_body_slot_without_a_fault() {
+    use crate::testing::{KeptKit, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |_: &()| String::new();
+    let check = KeptKit::<Stilled> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let step = || Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
+    let r = kept_matches_full(&check, &[step(), step()]).expect("still() in a group is no fault");
+    assert!(r[1].stats.groups > 0 && r[1].stats.groups_kept == r[1].stats.groups, "{:?}", r[1].stats);
 }
 
 #[test]

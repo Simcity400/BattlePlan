@@ -1208,7 +1208,7 @@ fn place(
                     let ends: Option<Vec<Piece>> = next.filter(|n| n.3 && n.0.amount().is_some()).map(|n| n.2.iter().map(|p| piece(next_table, p, of(then)(p))).collect());
                     let (spans, end, unread) = spans(&pieces, len(now), ends.as_deref().map(|e| (e, len(then))));
                     let ends_at = (len(now), if ends.is_some() { len(then) } else { len(now) });
-                    let rest = (unread || value.value.reason().is_some()) && (end.0 < ends_at.0 || end.1 < ends_at.1);
+                    let rest = (unread || value.value().reason().is_some()) && (end.0 < ends_at.0 || end.1 < ends_at.1);
                     let gap = f64::from(a.data(st.segment_gap));
                     let count = spans.len();
                     for (k, s) in spans.iter().enumerate() {
@@ -1335,7 +1335,7 @@ fn place(
                     _ => None,
                 });
                 let (spans, end, unread) = spans(&pieces, 1.0, ends.as_deref().map(|e| (e, 1.0)));
-                let rest = (unread || whole.value.reason().is_some()) && (end.0 < 1.0 || end.1 < 1.0);
+                let rest = (unread || whole.value().reason().is_some()) && (end.0 < 1.0 || end.1 < 1.0);
                 let gap = f64::from(a.data(st.segment_gap));
                 let count = spans.len();
                 for (k, s) in spans.iter().enumerate() {

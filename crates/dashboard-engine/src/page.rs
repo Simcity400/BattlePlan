@@ -3,7 +3,8 @@ use std::sync::Arc;
 use dataset::State;
 use scene_marks::{Fades, Patch, Rect};
 use views::{Options, Program, View, ViewError};
-use widget_bars::{Bars, BarsModel, Bind};
+use widget_bars::{Bars, BarsDelta, BarsModel, Bind};
+use widget_core::model::Valid;
 use widget_core::body::{Choice, Subject};
 use widget_core::{Body, Ctx, FrameContent, Panel, TimeChip};
 
@@ -22,7 +23,7 @@ struct Kept {
     shows: i32,
     rank: (i32, u8),
     generation: u64,
-    model: Option<BarsModel>,
+    model: Option<Valid<BarsModel>>,
 }
 
 struct Widget {
@@ -33,7 +34,7 @@ struct Widget {
     kept: Option<Kept>,
     offered: bool,
     drawn: Option<(Arc<State>, i32, Option<Arc<State>>)>,
-    spare: Option<BarsModel>,
+    spare: Option<Valid<BarsModel>>,
     restamped: bool,
     decision: Option<Decision>,
     presented: Option<u64>,
@@ -78,7 +79,7 @@ fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeChip>) -> Fr
     }
 }
 
-pub fn model(built: &BuiltProgram, options: &Options, state: &State, hour: i32) -> Result<BarsModel, String> {
+pub fn model(built: &BuiltProgram, options: &Options, state: &State, hour: i32) -> Result<Valid<BarsModel>, String> {
     match built {
         BuiltProgram::Bind(bind) => widget_bars::project(bind, &state.table, hour).map_err(|e| e.to_string()),
         BuiltProgram::PerHour(program) => program(options, state, hour),
@@ -134,7 +135,7 @@ impl Widget {
         self.lookahead = None;
     }
 
-    fn set_model(&mut self, model: BarsModel, next: Option<BarsModel>) {
+    fn set_model(&mut self, model: Valid<BarsModel>, next: Option<Valid<BarsModel>>) {
         self.lookahead = next.as_ref().map(|m| m.hour);
         self.panel.set_model(model, next);
     }
@@ -159,7 +160,7 @@ impl Widget {
         let reused = if restamp { self.spare.take().or_else(|| self.panel.model().cloned()) } else { None };
         let built = match reused {
             Some(mut current) => {
-                current.hour = hour;
+                current.apply(&BarsDelta { hour: Some(hour), ..BarsDelta::default() }).map_err(|e| e.to_string())?;
                 self.restamped = true;
                 self.set_model(current, next_model);
                 false
