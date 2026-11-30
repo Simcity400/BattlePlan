@@ -75,7 +75,7 @@ fn parse() -> Result<Opts, String> {
             "--country" => o.country = Some(v()?),
             "--at" => o.at = Some(At::Hour(v()?.parse().map_err(|_| "--at takes an hour")?)),
             "--at-share" => o.at = Some(At::Share(share(&v()?).ok_or("--at-share takes a fraction from 0 to 1")?)),
-            "--speed" => o.speed = v()?.parse().map_err(|_| "--speed takes hours per second")?,
+            "--speed" => o.speed = speed(&v()?)?,
             "--shot" => o.shot = Some(v()?.into()),
             "--hours" => o.hours = v()?.split(',').map(|h| h.trim().parse::<f64>().map(At::Hour).map_err(|_| "--hours takes hours")).collect::<Result<_, _>>()?,
             "--shares" => o.hours = v()?.split(',').map(|h| share(h.trim()).map(At::Share).ok_or("--shares takes fractions from 0 to 1")).collect::<Result<_, _>>()?,
@@ -93,6 +93,14 @@ fn parse() -> Result<Opts, String> {
         platform::refuse_overwriting(&o.recording, output).map_err(|e| e.to_string())?;
     }
     Ok(o)
+}
+
+fn speed(text: &str) -> Result<f64, String> {
+    let speed = text.parse::<f64>().map_err(|_| "--speed takes hours per second")?;
+    if speed < 0.0 {
+        return Err(format!("--speed {text} is refused: playback only moves forward"));
+    }
+    Ok(speed)
 }
 
 fn share(text: &str) -> Option<f64> {
@@ -440,15 +448,17 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{At, hour_of, share};
+    use super::{At, hour_of, share, speed};
 
     #[test]
-    fn an_absolute_hour_and_a_fractional_position_are_different_arguments() {
+    fn the_position_arguments_differ_and_a_backward_speed_is_refused() {
         let span = timeline::Span::new(0, 4_319).unwrap();
         assert_eq!(hour_of(span, At::Hour(1.0)), 1.0, "--at 1 is hour 1, not the end of the branch");
         assert_eq!(hour_of(span, At::Hour(0.0)), 0.0);
         assert_eq!(hour_of(span, At::Share(1.0)), 4_319.0);
         assert_eq!(hour_of(span, At::Share(0.5)), 2_159.5);
         assert_eq!(share("1.5"), None, "a share outside 0 to 1 is refused");
+        assert_eq!(speed("-60"), Err("--speed -60 is refused: playback only moves forward".to_owned()), "playback is forward-only");
+        assert_eq!(speed("0"), Ok(0.0));
     }
 }
