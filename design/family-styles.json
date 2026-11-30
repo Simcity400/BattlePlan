@@ -660,7 +660,54 @@
   "ramp": "sequential",
   "missing": "hatch",
   "partial": "hatch-over-colour",
-  "columnMotion": "motion-enter"
+  "columnMotion": "motion-enter",
+  "pad": 8,
+  "wideCellMin": 34,
+  "wideCellMax": 64,
+  "wideRowMin": 16,
+  "compactBelow": 420,
+  "wideCompactBelow": 360,
+  "codeWidth": 28,
+  "flagW": 20,
+  "flagH": 13,
+  "flagGap": 6,
+  "flagRadius": 2,
+  "groupBandHeight": 18,
+  "marginWidth": 112,
+  "marginMinWidth": 520,
+  "marginBarHeight": 4,
+  "marginFigureWidth": 44,
+  "marginGap": 6,
+  "trailingGap": 16,
+  "stripeWidth": 2,
+  "hoverStroke": 1.5,
+  "ownStroke": 1,
+  "partialTabGap": 5,
+  "legendStepWidth": 8,
+  "hoverMarkOpacity": 1,
+  "hoverBand": "row-hover",
+  "selectedBand": "row-selected",
+  "nameInk": {
+   "role": "text-primary",
+   "on": ["panel", "hoverBand", "selectedBand"]
+  },
+  "mutedInk": {
+   "role": "text-secondary",
+   "on": ["panel", "hoverBand", "selectedBand"]
+  },
+  "hoverMark": {
+   "role": "text-primary",
+   "on": ["panel", "hoverBand", "selectedBand"],
+   "opacity": "hoverMarkOpacity"
+  },
+  "marginMark": {
+   "role": "data-measure",
+   "on": ["panel"]
+  },
+  "trackGround": "bar-track",
+  "ownLine": "hairline-strong",
+  "groupDivider": "hairline-strong",
+  "headRule": "hairline-strong"
  },
  "heatLanes": {
   "nameWidth": 116,
@@ -671,7 +718,43 @@
   "tileRadius": 2,
   "axisHeight": 20,
   "legendHeight": 24,
-  "ramp": "diverging"
+  "ramp": "diverging",
+  "pad": 8,
+  "rowMin": 18,
+  "rowMax": 28,
+  "trackInset": 2,
+  "plotMin": 80,
+  "flagW": 20,
+  "flagH": 13,
+  "flagGap": 6,
+  "flagRadius": 2,
+  "swatch": 10,
+  "swatchGap": 8,
+  "sectionHeight": 20,
+  "tickGap": 8,
+  "playheadWidth": 1,
+  "hoverStroke": 1.5,
+  "partialTabGap": 5,
+  "legendStepWidth": 8,
+  "hoverMarkOpacity": 1,
+  "hoverBand": "row-hover",
+  "selectedBand": "row-selected",
+  "nameInk": {
+   "role": "text-primary",
+   "on": ["panel", "hoverBand", "selectedBand"]
+  },
+  "mutedInk": {
+   "role": "text-secondary",
+   "on": ["panel", "hoverBand", "selectedBand"]
+  },
+  "hoverMark": {
+   "role": "text-primary",
+   "on": ["panel", "hoverBand", "selectedBand"],
+   "opacity": "hoverMarkOpacity"
+  },
+  "playhead": "text-secondary",
+  "trackGround": "bar-track",
+  "axisRule": "hairline"
  },
  "meter": {
   "padX": 14,

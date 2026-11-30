@@ -1,0 +1,572 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, Writer};
+use widget_core::value::Reason;
+use widget_core::{Art, Format, TextValue, Value};
+
+use crate::scale::{Category, Scale, check_categories, check_paint, pick, tag};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Entry {
+    Value(Value),
+    Word(Arc<str>),
+    Category(Arc<str>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EntryTag {
+    Value,
+    Word,
+    Category,
+}
+
+const ENTRIES: &[EntryTag] = &[EntryTag::Value, EntryTag::Word, EntryTag::Category];
+
+impl Entry {
+    pub fn value(v: Value) -> Self {
+        Entry::Value(v)
+    }
+
+    pub fn word(w: &str) -> Self {
+        Entry::Word(w.into())
+    }
+
+    pub fn category(key: &str) -> Self {
+        Entry::Category(key.into())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MCell {
+    Base(Cell),
+    Entry(Entry),
+    Entries(Arc<[(Arc<str>, Entry)]>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MCellTag {
+    Base,
+    Entry,
+    Entries,
+}
+
+const MCELLS: &[MCellTag] = &[MCellTag::Base, MCellTag::Entry, MCellTag::Entries];
+
+impl MCell {
+    pub fn base(&self) -> &Cell {
+        static EMPTY: Cell = Cell::Empty;
+        match self {
+            MCell::Base(c) => c,
+            _ => &EMPTY,
+        }
+    }
+
+    pub fn entry(&self) -> Option<&Entry> {
+        match self {
+            MCell::Entry(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn entries(&self) -> &[(Arc<str>, Entry)] {
+        match self {
+            MCell::Entries(e) => e,
+            _ => &[],
+        }
+    }
+}
+
+pub mod col {
+    pub const NAME: &str = "name";
+    pub const ART: &str = "art";
+    pub const PAINT: &str = "paint";
+    pub const SHORT: &str = "short";
+    pub const GROUP: &str = "group";
+    pub const GROUP_LABEL: &str = "group.label";
+    pub const TRAILING: &str = "trailing";
+    pub const MARGIN: &str = "margin";
+    pub const CAP: &str = "cap";
+    pub const ABSENT: &str = "absent";
+    pub const CELLS: &str = "cells";
+}
+
+const HEAD_COLUMNS: &[&str] = &[col::NAME, col::ART, col::PAINT, col::SHORT, col::GROUP, col::GROUP_LABEL];
+const ROW_COLUMNS: &[&str] = &[col::NAME, col::ART, col::PAINT, col::SHORT, col::GROUP, col::GROUP_LABEL, col::TRAILING, col::MARGIN, col::CAP, col::ABSENT, col::CELLS];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Head {
+    pub name: TextValue,
+    pub art: Option<Art>,
+    pub paint: Option<Paint>,
+    pub short: Option<Arc<str>>,
+    pub group: Option<(Arc<str>, Arc<str>)>,
+}
+
+pub const NO_NAME: &str = "The recording holds no name for this country.";
+
+impl Head {
+    pub fn new(name: TextValue) -> Self {
+        Self { name, art: None, paint: None, short: None, group: None }
+    }
+
+    pub fn named(name: &str) -> Self {
+        Self::new(TextValue::from_option(Some(name), Reason::new(NO_NAME).expect("a fixed reason")))
+    }
+
+    pub fn art(self, art: Art) -> Self {
+        Self { art: Some(art), ..self }
+    }
+
+    pub fn paint(self, paint: Paint) -> Self {
+        Self { paint: Some(paint), ..self }
+    }
+
+    pub fn short(self, short: &str) -> Self {
+        Self { short: Some(short.into()), ..self }
+    }
+
+    pub fn group(self, key: &str, label: &str) -> Self {
+        Self { group: Some((key.into(), label.into())), ..self }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Margin {
+    pub header: Arc<str>,
+    pub format: Format,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatrixSpec {
+    pub scale: Scale,
+    pub corner: Option<Arc<str>>,
+    pub wide: bool,
+    pub margin: Option<Margin>,
+    pub own: Option<Arc<str>>,
+    pub categories: Vec<Category>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatrixModel {
+    pub hour: i32,
+    pub spec: Spec<MatrixSpec>,
+    pub columns: Table<Cell>,
+    pub rows: Table<MCell>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct MatrixDelta {
+    pub hour: Option<i32>,
+    pub spec: Option<MatrixSpec>,
+    pub columns: TableDelta<Cell>,
+    pub rows: TableDelta<MCell>,
+}
+
+pub const DUPLICATE_KEY: &str = "two rows or two columns share one key";
+pub const UNKNOWN_COLUMN: &str = "a cell names a column the matrix does not have";
+pub const UNSORTED: &str = "a row's cells are not held once each in column order";
+pub const UNKNOWN_CATEGORY: &str = "a cell names a category the view does not declare";
+pub const BLANK_WORD: &str = "a cell's word is blank";
+pub const WRONG_COLUMNS: &str = "the matrix tables do not hold the columns a heat matrix needs";
+pub const WRONG_CELL: &str = "a matrix cell holds the wrong kind of content for its column";
+pub const NO_MARGIN: &str = "a row holds a margin figure but the view declares no margin column";
+
+fn refuse(rule: &'static str, row: &RowKey) -> Refusal {
+    Refusal::new(rule).row(row.clone())
+}
+
+fn check_layout<C>(t: &Table<C>, want: &[&str]) -> Result<(), Refusal> {
+    let keys: Vec<&str> = t.columns().iter().map(|c| &*c.key).collect();
+    if keys == want { Ok(()) } else { Err(Refusal::new(WRONG_COLUMNS)) }
+}
+
+fn check_entry(spec: &MatrixSpec, e: &Entry, row: &RowKey, column: &Arc<str>) -> Result<(), Refusal> {
+    let at = |rule: &'static str| Refusal::new(rule).row(row.clone()).column(column.clone());
+    match e {
+        Entry::Value(v) => spec.scale.admits(v).map_err(at),
+        Entry::Word(w) if w.trim().is_empty() => Err(at(BLANK_WORD)),
+        Entry::Word(_) => Ok(()),
+        Entry::Category(k) if spec.categories.iter().any(|c| c.key == *k) => Ok(()),
+        Entry::Category(_) => Err(at(UNKNOWN_CATEGORY)),
+    }
+}
+
+fn head_kind(name: &str, cell: &Cell) -> bool {
+    match name {
+        col::NAME => matches!(cell, Cell::Text(_)),
+        col::ART => matches!(cell, Cell::Empty | Cell::Art(_)),
+        col::PAINT => matches!(cell, Cell::Empty | Cell::Paint(_)),
+        col::GROUP => matches!(cell, Cell::Empty | Cell::Key(_)),
+        _ => matches!(cell, Cell::Empty | Cell::Text(_)),
+    }
+}
+
+fn check_head(cells: &[Cell], key: &RowKey) -> Result<(), Refusal> {
+    if !HEAD_COLUMNS.iter().zip(cells).all(|(name, cell)| head_kind(name, cell)) {
+        return Err(refuse(WRONG_CELL, key));
+    }
+    cells.iter().try_for_each(|c| check_paint(c.paint())).map_err(|rule| refuse(rule, key))
+}
+
+fn check_row(spec: &MatrixSpec, columns: &Table<Cell>, row: &Row<MCell>) -> Result<(), Refusal> {
+    let key = &row.key;
+    let base: Vec<Cell> = row.cells[..HEAD_COLUMNS.len()].iter().map(|c| c.base().clone()).collect();
+    if row.cells[..HEAD_COLUMNS.len()].iter().any(|c| !matches!(c, MCell::Base(_))) {
+        return Err(refuse(WRONG_CELL, key));
+    }
+    check_head(&base, key)?;
+    let at = |name: &str| row.cells[ROW_COLUMNS.iter().position(|k| *k == name).expect("a row column")].clone();
+    let trailing = at(col::TRAILING);
+    let margin = at(col::MARGIN);
+    let cap = at(col::CAP);
+    if !matches!(trailing, MCell::Base(Cell::Empty | Cell::Text(_))) || ![&margin, &cap].iter().all(|c| matches!(c, MCell::Base(Cell::Empty | Cell::Value(_)))) {
+        return Err(refuse(WRONG_CELL, key));
+    }
+    if spec.margin.is_none() && !matches!(margin, MCell::Base(Cell::Empty)) {
+        return Err(refuse(NO_MARGIN, key));
+    }
+    let absent = at(col::ABSENT);
+    match &absent {
+        MCell::Entry(e) => check_entry(spec, e, key, &Arc::from(col::ABSENT))?,
+        _ => return Err(refuse(WRONG_CELL, key)),
+    }
+    let cells = at(col::CELLS);
+    let MCell::Entries(list) = &cells else { return Err(refuse(WRONG_CELL, key)) };
+    if !list.is_sorted_by(|a, b| a.0 < b.0) {
+        return Err(refuse(UNSORTED, key));
+    }
+    for (column, e) in list.iter() {
+        if columns.position(&RowKey(column.clone())).is_none() {
+            return Err(Refusal::new(UNKNOWN_COLUMN).row(key.clone()).column(column.clone()));
+        }
+        check_entry(spec, e, key, column)?;
+    }
+    Ok(())
+}
+
+pub fn check(spec: &MatrixSpec, columns: &Table<Cell>, rows: &Table<MCell>) -> Result<(), Refusal> {
+    spec.scale.check()?;
+    check_categories(&spec.categories)?;
+    check_layout(columns, HEAD_COLUMNS)?;
+    check_layout(rows, ROW_COLUMNS)?;
+    for r in columns.rows() {
+        check_head(&r.cells, &r.key)?;
+    }
+    rows.rows().iter().try_for_each(|r| check_row(spec, columns, r))
+}
+
+impl Model for MatrixModel {
+    type Delta = MatrixDelta;
+
+    fn diff(&self, next: &Self) -> MatrixDelta {
+        MatrixDelta {
+            hour: (self.hour != next.hour).then_some(next.hour),
+            spec: self.spec.diff(&next.spec),
+            columns: self.columns.diff(&next.columns),
+            rows: self.rows.diff(&next.rows),
+        }
+    }
+
+    fn change(&mut self, d: &MatrixDelta) -> Result<(), DeltaError> {
+        self.columns.apply(&d.columns)?;
+        self.rows.apply(&d.rows)?;
+        if let Some(h) = d.hour {
+            self.hour = h;
+        }
+        self.spec.apply(&d.spec)
+    }
+
+    fn check(&self) -> Result<(), Refusal> {
+        check(&self.spec.0, &self.columns, &self.rows)
+    }
+
+    fn admits(&self, d: &MatrixDelta) -> Result<(), Refusal> {
+        let broad = d.spec.is_some() || !d.columns.is_empty() || d.rows.reset.is_some();
+        if broad {
+            let mut after = self.clone();
+            after.change(d).map_err(|e| Refusal::new(e.to_string()))?;
+            return after.check();
+        }
+        self.rows.check(&d.rows).map_err(|e| Refusal::new(e.to_string()))?;
+        let spec = &self.spec.0;
+        let mut changed: HashMap<&RowKey, Vec<(usize, &MCell)>> = HashMap::new();
+        for (k, c, cell) in &d.rows.cells {
+            changed.entry(k).or_default().push((*c as usize, cell));
+        }
+        let removed: HashSet<&RowKey> = d.rows.removed.iter().collect();
+        let after = |r: &Row<MCell>| {
+            let mut r = r.clone();
+            for &(c, cell) in changed.get(&r.key).into_iter().flatten() {
+                if let Some(slot) = r.cells.get_mut(c) {
+                    *slot = cell.clone();
+                }
+            }
+            r
+        };
+        for r in self.rows.rows().iter().filter(|r| !removed.contains(&r.key) && changed.contains_key(&r.key)) {
+            check_row(spec, &self.columns, &after(r))?;
+        }
+        d.rows.inserted.iter().try_for_each(|r| check_row(spec, &self.columns, &after(r)))
+    }
+}
+
+pub struct MatrixBuilder {
+    hour: i32,
+    spec: MatrixSpec,
+    columns: Table<Cell>,
+    rows: Table<MCell>,
+    pending: HashMap<RowKey, Vec<(Arc<str>, Entry)>>,
+    error: Option<Refusal>,
+}
+
+pub struct RowMut<'a> {
+    b: &'a mut MatrixBuilder,
+    row: Option<(usize, RowKey)>,
+}
+
+fn row_col(name: &str) -> usize {
+    ROW_COLUMNS.iter().position(|k| *k == name).expect("a row column")
+}
+
+impl RowMut<'_> {
+    fn set(self, name: &str, cell: MCell) -> Self {
+        if let Some((i, _)) = &self.row {
+            self.b.rows.set(*i, row_col(name), cell);
+        }
+        self
+    }
+
+    pub fn cell(self, column: &str, entry: Entry) -> Self {
+        if let Some((_, key)) = &self.row {
+            self.b.pending.entry(key.clone()).or_default().push((column.into(), entry));
+        }
+        self
+    }
+
+    pub fn absent(self, entry: Entry) -> Self {
+        self.set(col::ABSENT, MCell::Entry(entry))
+    }
+
+    pub fn margin(self, value: Value) -> Self {
+        self.set(col::MARGIN, MCell::Base(Cell::Value(value)))
+    }
+
+    pub fn cap(self, value: Value) -> Self {
+        self.set(col::CAP, MCell::Base(Cell::Value(value)))
+    }
+
+    pub fn trailing(self, text: TextValue) -> Self {
+        self.set(col::TRAILING, MCell::Base(Cell::Text(text)))
+    }
+}
+
+pub const NO_ENTRY: &str = "Not recorded for this pair.";
+
+fn head_cells(h: &Head) -> Vec<Cell> {
+    vec![
+        Cell::Text(h.name.clone()),
+        h.art.clone().map_or(Cell::Empty, Cell::Art),
+        h.paint.map_or(Cell::Empty, Cell::Paint),
+        h.short.as_deref().and_then(|s| widget_core::Text::new(s).ok()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t))),
+        h.group.as_ref().map_or(Cell::Empty, |(k, _)| Cell::Key(RowKey(k.clone()))),
+        h.group.as_ref().and_then(|(_, l)| widget_core::Text::new(l.clone()).ok()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t))),
+    ]
+}
+
+impl MatrixBuilder {
+    pub fn new(hour: i32, scale: Scale) -> Self {
+        let cols = |keys: &[&str]| keys.iter().map(|k| Column::new(*k, *k)).collect::<Vec<_>>();
+        Self {
+            hour,
+            spec: MatrixSpec { scale, corner: None, wide: false, margin: None, own: None, categories: Vec::new() },
+            columns: Table::new(cols(HEAD_COLUMNS)),
+            rows: Table::new(cols(ROW_COLUMNS)),
+            pending: HashMap::new(),
+            error: None,
+        }
+    }
+
+    fn fail(&mut self, r: Refusal) {
+        self.error.get_or_insert(r);
+    }
+
+    pub fn corner(&mut self, text: &str) -> &mut Self {
+        self.spec.corner = Some(text.into());
+        self
+    }
+
+    pub fn wide(&mut self) -> &mut Self {
+        self.spec.wide = true;
+        self
+    }
+
+    pub fn margin(&mut self, header: &str, format: Format) -> &mut Self {
+        self.spec.margin = Some(Margin { header: header.into(), format });
+        self
+    }
+
+    pub fn own(&mut self, label: &str) -> &mut Self {
+        self.spec.own = Some(label.into());
+        self
+    }
+
+    pub fn category(&mut self, category: Category) -> &mut Self {
+        self.spec.categories.push(category);
+        self
+    }
+
+    pub fn column(&mut self, key: &str, head: Head) -> &mut Self {
+        if self.columns.push(RowKey::from(key), head_cells(&head)).is_err() {
+            self.fail(Refusal::new(DUPLICATE_KEY).column(key));
+        }
+        self
+    }
+
+    pub fn row(&mut self, key: &str, head: Head) -> RowMut<'_> {
+        let mut cells: Vec<MCell> = head_cells(&head).into_iter().map(MCell::Base).collect();
+        cells.extend([MCell::Base(Cell::Empty), MCell::Base(Cell::Empty), MCell::Base(Cell::Empty)]);
+        cells.push(MCell::Entry(Entry::Value(Value::NotRecorded(Reason::new(NO_ENTRY).expect("a fixed reason")))));
+        cells.push(MCell::Entries(Arc::from([])));
+        let k = RowKey::from(key);
+        match self.rows.push(k.clone(), cells) {
+            Ok(i) => RowMut { b: self, row: Some((i, k)) },
+            Err(_) => {
+                self.fail(Refusal::new(DUPLICATE_KEY).row(k));
+                RowMut { b: self, row: None }
+            }
+        }
+    }
+
+    pub fn build(mut self) -> Result<MatrixModel, Refusal> {
+        if let Some(e) = self.error {
+            return Err(e);
+        }
+        let at = row_col(col::CELLS);
+        for (key, mut list) in std::mem::take(&mut self.pending) {
+            list.sort_by(|a, b| a.0.cmp(&b.0));
+            if let Some((a, _)) = list.iter().zip(list.iter().skip(1)).find(|(a, b)| a.0 == b.0) {
+                return Err(Refusal::new(UNSORTED).row(key).column(a.0.clone()));
+            }
+            if let Some(i) = self.rows.position(&key) {
+                self.rows.set(i, at, MCell::Entries(list.into()));
+            }
+        }
+        check(&self.spec, &self.columns, &self.rows)?;
+        Ok(MatrixModel { hour: self.hour, spec: Spec(self.spec), columns: self.columns, rows: self.rows })
+    }
+}
+
+impl Codec for Entry {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            Entry::Value(v) => {
+                w.u8(tag(ENTRIES, &EntryTag::Value));
+                v.encode(w);
+            }
+            Entry::Word(s) => {
+                w.u8(tag(ENTRIES, &EntryTag::Word));
+                w.str(s);
+            }
+            Entry::Category(k) => {
+                w.u8(tag(ENTRIES, &EntryTag::Category));
+                w.str(k);
+            }
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match pick(ENTRIES, r.u8()?)? {
+            EntryTag::Value => Entry::Value(Value::decode(r)?),
+            EntryTag::Word => Entry::Word(r.str()?),
+            EntryTag::Category => Entry::Category(r.str()?),
+        })
+    }
+}
+
+impl Codec for MCell {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            MCell::Base(c) => {
+                w.u8(tag(MCELLS, &MCellTag::Base));
+                c.encode(w);
+            }
+            MCell::Entry(e) => {
+                w.u8(tag(MCELLS, &MCellTag::Entry));
+                e.encode(w);
+            }
+            MCell::Entries(list) => {
+                w.u8(tag(MCELLS, &MCellTag::Entries));
+                w.list(list, |w, (k, e)| {
+                    w.str(k);
+                    e.encode(w);
+                });
+            }
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match pick(MCELLS, r.u8()?)? {
+            MCellTag::Base => MCell::Base(Cell::decode(r)?),
+            MCellTag::Entry => MCell::Entry(Entry::decode(r)?),
+            MCellTag::Entries => MCell::Entries(r.list(|r| Ok((r.str()?, Entry::decode(r)?)))?.into()),
+        })
+    }
+}
+
+impl Codec for MatrixSpec {
+    fn encode(&self, w: &mut Writer) {
+        self.scale.encode(w);
+        w.opt(&self.corner, |w, s| w.str(s));
+        w.bool(self.wide);
+        w.opt(&self.margin, |w, m| {
+            w.str(&m.header);
+            m.format.encode(w);
+        });
+        w.opt(&self.own, |w, s| w.str(s));
+        w.list(&self.categories, |w, c| c.encode(w));
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(MatrixSpec {
+            scale: Scale::decode(r)?,
+            corner: r.opt(Reader::str)?,
+            wide: r.bool()?,
+            margin: r.opt(|r| Ok(Margin { header: r.str()?, format: Format::decode(r)? }))?,
+            own: r.opt(Reader::str)?,
+            categories: r.list(Category::decode)?,
+        })
+    }
+}
+
+impl Codec for MatrixModel {
+    fn encode(&self, w: &mut Writer) {
+        w.i64(i64::from(self.hour));
+        self.spec.encode(w);
+        self.columns.encode(w);
+        self.rows.encode(w);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let hour = crate::scale::i32_of(r.i64()?)?;
+        let spec: Spec<MatrixSpec> = Spec::decode(r)?;
+        let columns = Table::decode(r)?;
+        let rows = Table::decode(r)?;
+        Ok(MatrixModel { hour, spec, columns, rows })
+    }
+}
+
+impl Codec for MatrixDelta {
+    fn encode(&self, w: &mut Writer) {
+        w.opt(&self.hour, |w, h| w.i64(i64::from(*h)));
+        w.opt(&self.spec, |w, s| s.encode(w));
+        self.columns.encode(w);
+        self.rows.encode(w);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let hour = r.opt(|r| crate::scale::i32_of(r.i64()?))?;
+        let spec = r.opt(MatrixSpec::decode)?;
+        Ok(MatrixDelta { hour, spec, columns: TableDelta::decode(r)?, rows: TableDelta::decode(r)? })
+    }
+}
