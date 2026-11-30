@@ -1234,3 +1234,17 @@ fn a_title_typed_in_the_popover_over_several_frames_takes() {
     let end = run.play(steps, &[]);
     assert_eq!(entry(&end, placement)["title"], "My armies", "{:#}", entry(&end, placement));
 }
+
+#[test]
+fn settings_presses_during_edit_mode_reach_the_settings_page() {
+    use app_shell::arrange::*;
+    let run = Run::new("edit-nav");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let title = probe["dashboard"]["widgets"][0]["name"].as_str().unwrap().to_owned();
+    let cancel = vec![json!({ "down-on": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(1), json!({ "move-by": { "dx": 120.0, "dy": 40.0 } }), frames(1), json!({ "move-by": { "dx": 120.0, "dy": 40.0 } }), frames(1), json!({ "key": { "name": "Escape" } }), frames(1), json!("up-here"), frames(2)];
+    let steps = script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)], cancel, vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Appearance" }), frames(2), json!({ "press": "Light" }), frames(2)]]);
+    let end = run.play(steps, &[]);
+    assert_eq!(end["app"]["location"], json!({ "Settings": "Appearance" }), "{:?}", notices(&end));
+    assert_eq!(end["app"]["settings"]["appearance"]["scheme"], "Light");
+}
