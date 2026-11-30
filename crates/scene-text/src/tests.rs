@@ -93,6 +93,7 @@ fn light_ink_rasters_carry_the_stem_darkening_and_dark_ink_rasters_do_not() {
     assert!(ink(&light) > ink(&dark) * 115 / 100, "{} vs {}", ink(&light), ink(&dark));
     assert_eq!(Ink::of_tint(scene_marks::Color::hex(0xe9edf3).0), Ink::Light);
     assert_eq!(Ink::of_tint(scene_marks::Color::hex(0x161a21).0), Ink::Dark);
+    assert_eq!(Ink::of_tint(scene_marks::Color::rgba(30, 153, 162, 255).0), Ink::Dark, "a luminance of exactly one half is not light");
     assert_eq!(InkedGlyph { id, ink: Ink::Light }.index(), id.0 * 2 + 1);
 }
 
