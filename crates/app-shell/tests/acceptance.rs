@@ -1007,3 +1007,23 @@ fn closing_while_a_bake_runs_leaves_no_child_alive() {
         assert!(!alive(pid), "the bake child {pid} does not outlive the app");
     }
 }
+
+#[test]
+fn surface_timeout_preserves_scrub_release() {
+    let run = Run::new("timeout");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let slider = probe["accessibility"].as_array().unwrap().iter().find(|n| n["role"] == "Slider" && n["label"] == app_shell::chrome::TIMELINE).expect("the timeline slider")["bounds"].clone();
+    let b: Vec<f64> = slider.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (from, to, y) = (b[0] + (b[2] - b[0]) * 0.2, b[0] + (b[2] - b[0]) * 0.6, (b[1] + b[3]) / 2.0);
+    let steps = script([opened(&recording), vec![
+        json!({ "down": { "x": from, "y": y } }), frames(1),
+        json!({ "down": { "x": to, "y": y } }), frames(1),
+        json!({ "snapshot": run.path("scrubbing.json") }),
+        json!({ "timeout": 1 }), json!({ "up": { "x": to, "y": y } }), frames(1),
+        frames(2),
+    ]]);
+    let end = run.play(steps, &[]);
+    assert_eq!(run.snapshot("scrubbing.json")["app"]["playback"]["state"], "scrubbing", "the drag scrubs");
+    assert_ne!(end["app"]["playback"]["state"], "scrubbing", "a release on a turn with no surface still ends the scrub: {:#}", end["app"]["playback"]);
+}
