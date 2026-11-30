@@ -199,7 +199,7 @@ impl StreamWriter {
 fn load(file: &File, key: &CacheKey) -> Result<(Header, Commit), Error> {
     let (header, commit) = file::resumable(file, key, Kind::Stream)?;
     let view = View { file, image: None, header: &header, commit: &commit };
-    let (_, end) = read_hours(&view, commit.fine_frontier, commit.fine_frontier)?;
+    let (_, end) = read_hours(&view, commit.fine_frontier, commit.fine_frontier, |_, _| {})?;
     if header.data_start + end != commit.data_end {
         return Err(Error::Corrupt("the newest commit does not load"));
     }
@@ -207,7 +207,7 @@ fn load(file: &File, key: &CacheKey) -> Result<(Header, Commit), Error> {
     Ok((header, commit))
 }
 
-fn read_hours<'a>(view: &View<'a>, from: i32, through: i32) -> Result<(Cow<'a, [u8]>, u64), Error> {
+fn read_hours<'a>(view: &View<'a>, from: i32, through: i32, mut each: impl FnMut(i32, &[u8])) -> Result<(Cow<'a, [u8]>, u64), Error> {
     let header = view.header;
     let lead = usize::from(from > header.span.first());
     let count = (i64::from(through) - i64::from(from)) as usize + 1 + lead;
@@ -229,6 +229,12 @@ fn read_hours<'a>(view: &View<'a>, from: i32, through: i32) -> Result<(Cow<'a, [
         if entry(header, hour, hour_end, records)[8..] != entries[index * INDEX_ENTRY + 8..(index + 1) * INDEX_ENTRY] {
             return Err(Error::Corrupt("stream hour checksum"));
         }
+        at = hour_end;
+    }
+    let mut at = start;
+    for (index, hour) in (lead..).zip(from..=through) {
+        let hour_end = end_of(index);
+        each(hour, &bytes[(at - start) as usize..(hour_end - start) as usize]);
         at = hour_end;
     }
     Ok((bytes, end))
@@ -262,11 +268,11 @@ impl StreamCursor {
         let mut from = first;
         while from <= last {
             let through = from.saturating_add(VERIFY_HOURS - 1).min(last);
-            match read_hours(&view, from, through) {
+            match read_hours(&view, from, through, |_, _| {}) {
                 Ok(_) => {}
                 Err(Error::Corrupt(_)) => {
                     for hour in from..=through {
-                        match read_hours(&view, hour, hour) {
+                        match read_hours(&view, hour, hour, |_, _| {}) {
                             Ok(_) => {}
                             Err(Error::Corrupt(_)) => return Ok(Some(hour)),
                             Err(error) => return Err(error),
@@ -300,7 +306,24 @@ impl StreamCursor {
         if from > shows {
             return Ok((position, Cow::Borrowed(&[])));
         }
-        let (bytes, _) = read_hours(&self.timeline.view(), from, shows)?;
+        let (bytes, _) = read_hours(&self.timeline.view(), from, shows, |_, _| {})?;
         Ok((position, bytes))
+    }
+
+    pub fn each_hour(&mut self, from: i32, through: i32, each: impl FnMut(i32, &[u8])) -> Result<Position, Error> {
+        let span = self.span();
+        if let Some(hour) = [from, through].into_iter().find(|&hour| !span.contains(hour)) {
+            return Err(Error::Outside { hour });
+        }
+        if from > through {
+            return Err(Error::Order { expected: i64::from(from), got: i64::from(through) });
+        }
+        self.timeline.refresh()?;
+        let shows = through.min(self.timeline.commit.fine_frontier);
+        let position = Position { hour: through, shows, quality: if shows == through { Quality::Exact } else { Quality::Beyond } };
+        if from <= shows {
+            read_hours(&self.timeline.view(), from, shows, each)?;
+        }
+        Ok(position)
     }
 }
