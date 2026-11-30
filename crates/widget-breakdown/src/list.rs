@@ -34,7 +34,7 @@ pub fn name_at(c: &Ctx2<'_, '_>, line: &Line) -> Option<TextValue> {
 pub fn group_key(piece: &Piece) -> (Key, Key) {
     let id = match piece {
         Piece::Row(k) => Key::of(("breakdown", "row", k.as_str())),
-        other => Key::of(("breakdown", "row", format!("{other:?}").as_str())),
+        other => Key::of(("breakdown", "piece", format!("{other:?}").as_str())),
     };
     (id.child("group"), id.child("slot"))
 }

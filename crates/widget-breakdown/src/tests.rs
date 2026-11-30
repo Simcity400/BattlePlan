@@ -1074,3 +1074,22 @@ fn remainder_fits_parts_scale() {
     let ratio = rest_bar.width() / part_bar.width();
     assert!((ratio - 9.0).abs() < 0.2, "90 is drawn {ratio} times as long as 10");
 }
+
+#[test]
+fn part_named_rest_keeps_remainder() {
+    let kit = Kit::new();
+    for form in FORMS {
+        for key in ["Rest", "Whole", "Ring"] {
+            let mut b = BreakdownBuilder::new(10, form, "Spent", Format::Integer);
+            b.whole(known(100));
+            b.part(key, who("Reserve", 0), known(75));
+            let m = b.build().unwrap();
+            let d = draw(&kit, &m, None, &BreakdownState::default(), WIDE);
+            assert!(d.scene.faults().is_empty(), "{form:?} {key}: {:?}", d.scene.faults());
+            let nodes = d.scene.semantics();
+            assert!(nodes.iter().any(|n| n.name == crate::facts::REST), "{form:?}: a part keyed {key} hides the remainder: {:?}", nodes.iter().map(|n| &n.name).collect::<Vec<_>>());
+            assert!(nodes.iter().any(|n| n.name == "Reserve"), "{form:?}: a part keyed {key} is itself drawn");
+            assert_eq!(shown_of(&m, &d.layout, "", "unaccounted"), Some(Shown::Missing), "{form:?} {key}");
+        }
+    }
+}
