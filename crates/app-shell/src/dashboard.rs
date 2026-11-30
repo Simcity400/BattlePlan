@@ -126,7 +126,7 @@ impl Dashboard {
             let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &placement.options)));
             let (title, drawn) = match built {
                 Some((view, Ok(options))) => {
-                    engine.push(dashboard_engine::Placement { view, options, rect });
+                    engine.push(dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect });
                     (placement.title.clone().unwrap_or_else(|| view.title.to_owned()), Drawn::Engine(engine.len() - 1))
                 }
                 Some((view, Err(why))) => (view.title.to_owned(), Drawn::Alone(Box::new(alone(view.title, why, rect)))),
@@ -330,7 +330,7 @@ impl Dashboard {
 
     pub fn input(&mut self, at: usize, cx: &Ctx<'_>, input: Input) -> Vec<Intent> {
         match (self.widgets.get(at).map(|widget| &widget.drawn), self.page.as_mut()) {
-            (Some(Drawn::Engine(index)), Some(page)) => page.input(*index, cx, input),
+            (Some(Drawn::Engine(index)), Some(page)) => page.input(*index, cx, input).intents,
             _ => Vec::new(),
         }
     }

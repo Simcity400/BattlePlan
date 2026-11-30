@@ -2,22 +2,23 @@ use std::any::Any;
 use std::sync::Arc;
 
 use dataset::State;
+use dataset::rows::Population;
 use scene_marks::{Fades, Node, Patch, Point, Rect, Scene};
 use views::{Options, Program, View};
 use widget_bars::{Bars, BarsDelta, BarsModel, Bind};
 use widget_core::body::{Choice, Subject};
 use widget_core::model::Valid;
-use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip};
+use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip};
 
 use crate::core::{Decision, Progress, Reading, SourceId};
-use crate::page::{Input, Placement};
+use crate::page::{Handled, Input, Placement};
 
 pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
 
 pub trait Projection: 'static {
     type Family: Family<Model: Clone> + 'static;
 
-    fn project(&self, options: &Options, state: &State, hour: i32) -> Result<Model<Self>, String>;
+    fn project(&self, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Model<Self>, String>;
 
     fn restamps(&self) -> bool {
         false
@@ -31,13 +32,13 @@ pub trait Projection: 'static {
 
 const NOT_RESTAMPED: &str = "This family's model is projected again for each hour";
 
-pub struct At<F: Family>(pub fn(&Options, &State, i32) -> Result<Valid<F::Model>, String>);
+pub struct At<F: Family>(pub fn(&Options, &State, &Population, i32) -> Result<Valid<F::Model>, String>);
 
 impl<F: Family<Model: Clone> + 'static> Projection for At<F> {
     type Family = F;
 
-    fn project(&self, options: &Options, state: &State, hour: i32) -> Result<Valid<F::Model>, String> {
-        (self.0)(options, state, hour)
+    fn project(&self, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<F::Model>, String> {
+        (self.0)(options, state, population, hour)
     }
 }
 
@@ -51,7 +52,7 @@ impl BuiltProgram {
         match view.program {
             Program::Bars(bind) => BuiltProgram::Bind(bind(options)),
             Program::BarsAt(program) => BuiltProgram::PerHour(program),
-            Program::Table(_) => BuiltProgram::PerHour(|_, _, _| Err(NOT_BARS.to_owned())),
+            Program::Table(_) => BuiltProgram::PerHour(|_, _, _, _| Err(NOT_BARS.to_owned())),
         }
     }
 }
@@ -59,20 +60,24 @@ impl BuiltProgram {
 const NOT_BARS: &str = "This view is not a bars view";
 
 pub fn model(built: &BuiltProgram, options: &Options, state: &State, hour: i32) -> Result<Valid<BarsModel>, String> {
+    projected(built, options, state, &dataset::rows::population(state), hour)
+}
+
+fn projected(built: &BuiltProgram, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<BarsModel>, String> {
     match built {
         BuiltProgram::Bind(bind) => {
-            let dataset::rows::Population { refused, unplaced, breakdown } = dataset::rows::population(state);
+            let Population { refused, unplaced, breakdown } = population.clone();
             widget_bars::project_population(bind, &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
         }
-        BuiltProgram::PerHour(program) => program(options, state, hour),
+        BuiltProgram::PerHour(program) => program(options, state, population, hour),
     }
 }
 
 impl Projection for BuiltProgram {
     type Family = Bars;
 
-    fn project(&self, options: &Options, state: &State, hour: i32) -> Result<Valid<BarsModel>, String> {
-        model(self, options, state, hour)
+    fn project(&self, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<BarsModel>, String> {
+        projected(self, options, state, population, hour)
     }
 
     fn restamps(&self) -> bool {
@@ -101,7 +106,7 @@ pub trait Hosted {
 
     fn patch(&mut self) -> Patch;
 
-    fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Vec<Intent>;
+    fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled;
 
     fn body(&self) -> &Body;
 
@@ -112,6 +117,8 @@ pub trait Hosted {
     fn semantics(&self) -> Vec<Node>;
 
     fn drawn(&self) -> Vec<widget_core::Drawn>;
+
+    fn tooltip(&self) -> Option<Tooltip>;
 
     fn lookahead(&self) -> Option<i32>;
 
@@ -176,7 +183,7 @@ impl<P: Projection> Widget<P> {
     }
 
     fn project(&self, state: &State, hour: i32) -> Result<Model<P>, String> {
-        self.projection.project(&self.placement.options, state, hour)
+        self.projection.project(&self.placement.options, state, &dataset::rows::population(state), hour)
     }
 
     fn clear(&mut self) {
@@ -348,10 +355,11 @@ impl<P: Projection> Hosted for Widget<P> {
         self.panel.patch()
     }
 
-    fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Vec<Intent> {
+    fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled {
         let rect = self.placement.rect;
         let local = |at: Point| Point::new(at.x - rect.x0, at.y - rect.y0);
-        match input {
+        let before = self.panel.state().clone();
+        let intents = match input {
             Input::Move(at) => self.panel.pointer_move(cx, local(at)),
             Input::Leave => self.panel.pointer_leave(cx),
             Input::Press(at, button) => self.panel.press(cx, local(at), button),
@@ -359,7 +367,9 @@ impl<P: Projection> Hosted for Widget<P> {
             Input::Wheel { at, delta } => self.panel.wheel(cx, local(at), delta),
             Input::Key { nav, mods, time_ms } => self.panel.key(cx, nav, mods, time_ms),
             Input::Focus(on) => self.panel.focus(cx, on),
-        }
+        };
+        let used = !intents.is_empty() || *self.panel.state() != before;
+        Handled { intents, used }
     }
 
     fn body(&self) -> &Body {
@@ -380,6 +390,11 @@ impl<P: Projection> Hosted for Widget<P> {
 
     fn drawn(&self) -> Vec<widget_core::Drawn> {
         self.panel.drawn()
+    }
+
+    fn tooltip(&self) -> Option<Tooltip> {
+        let rect = self.placement.rect;
+        self.panel.tooltip().map(|tip| Tooltip { anchor: Rect::new(tip.anchor.x0 + rect.x0, tip.anchor.y0 + rect.y0, tip.anchor.x1 + rect.x0, tip.anchor.y1 + rect.y0), ..tip })
     }
 
     fn lookahead(&self) -> Option<i32> {
