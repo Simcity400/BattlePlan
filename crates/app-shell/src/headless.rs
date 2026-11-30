@@ -1,0 +1,138 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::script::{self, Action};
+use crate::shell::{FrameInput, Gpu, Shell, Turn, Window};
+
+pub struct Offscreen {
+    pub texture: wgpu::Texture,
+}
+
+impl Offscreen {
+    pub fn new(gpu: &Gpu, size: [u32; 2]) -> Self {
+        let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("battleplan offscreen"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: gpu.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        Self { texture }
+    }
+
+    pub fn shot(&self, gpu: &Gpu) -> Result<app_harness::Shot, String> {
+        read(gpu, &self.texture)
+    }
+}
+
+pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<app_harness::Shot, String> {
+    {
+        let (width, height) = (texture.width(), texture.height());
+        let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("battleplan readback"),
+            size: u64::from(stride * height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan readback") });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None } },
+            texture.size(),
+        );
+        gpu.queue().submit([encoder.finish()]);
+        let (sent, mapped) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| drop(sent.send(result)));
+        gpu.device().poll(wgpu::PollType::wait_indefinitely()).map_err(|error| error.to_string())?;
+        mapped.recv().map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
+        let bgra = matches!(texture.format(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        {
+            let data = buffer.slice(..).get_mapped_range().map_err(|error| error.to_string())?;
+            for row in data.chunks(stride as usize).take(height as usize) {
+                for texel in row[..(width * 4) as usize].chunks_exact(4) {
+                    let [a, b, c, _] = [texel[0], texel[1], texel[2], texel[3]];
+                    rgba.extend_from_slice(&if bgra { [c, b, a, u8::MAX] } else { [a, b, c, u8::MAX] });
+                }
+            }
+        }
+        buffer.unmap();
+        Ok(app_harness::Shot { width, height, rgba })
+    }
+}
+
+pub struct Run<'a> {
+    pub script: &'a Path,
+    pub shot: Option<&'a Path>,
+    pub snapshot: Option<&'a Path>,
+    pub size: [u32; 2],
+    pub pixels_per_point: f32,
+}
+
+pub fn write_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(&crate::snapshot::snapshot(shell)).map_err(|error| error.to_string())?;
+    std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result<(), String> {
+    let text = std::fs::read_to_string(run.script).map_err(|error| format!("{}: {error}", run.script.display()))?;
+    let steps = script::parse(&text)?;
+    let mut target = Offscreen::new(shell.gpu(), run.size);
+    let mut window = Window { minimised: false, occluded: false, size: run.size };
+    let (mut app, mut events) = (Vec::new(), Vec::new());
+    let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<_>| -> Result<(), String> {
+        let input = FrameInput { dt, pixels_per_point: run.pixels_per_point, events: std::mem::take(events), app: std::mem::take(app), focused: true };
+        let (turned, _) = shell.turn_offscreen(input, window, &target.texture);
+        if turned == Turn::DeviceLost {
+            let gpu = Gpu::new(instance, None, Some(shell.gpu().format))?;
+            shell.replace_gpu(gpu)?;
+            *target = Offscreen::new(shell.gpu(), window.size);
+        }
+        Ok(())
+    };
+    for step in steps {
+        match script::action(step)? {
+            Action::App(event) => app.push(event),
+            Action::Input(more) => events.extend(more),
+            Action::RetryWidget(index) => {
+                shell.retry_widget(index);
+            }
+            Action::Frames { count, dt } => {
+                for _ in 0..count {
+                    turn(&mut shell, &mut target, &window, dt, &mut app, &mut events)?;
+                }
+            }
+            Action::Settle => {
+                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                shell.settle();
+                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+            }
+            Action::Visible(on) => window.minimised = !on,
+            Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
+            Action::Shot(path) => target.shot(shell.gpu())?.write_png(&path).map_err(|error| format!("{}: {error}", path.display()))?,
+            Action::Snapshot(path) => write_snapshot(&shell, &path)?,
+        }
+        if shell.exiting() {
+            break;
+        }
+    }
+    if !app.is_empty() || !events.is_empty() {
+        turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+    }
+    if let Some(path) = run.shot {
+        target.shot(shell.gpu())?.write_png(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    if let Some(path) = run.snapshot {
+        write_snapshot(&shell, path)?;
+    }
+    shell.shutdown();
+    Ok(())
+}
+
+pub fn quiet() -> Arc<dyn Fn() + Send + Sync> {
+    Arc::new(|| {})
+}
