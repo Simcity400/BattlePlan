@@ -17,6 +17,15 @@
 (* digests); that is why SlotOutcomes and a reader's view of a slot have    *)
 (* no third commit.                                                         *)
 (*                                                                         *)
+(* What the store detects, and what it does not claim. It detects an       *)
+(* incomplete write of a commit or directory slot; a commit or directory   *)
+(* slot that came from another place in the file or from another file,     *)
+(* because each is bound to its place and to the file's creation value;    *)
+(* and damaged bytes inside a record or a data block. It does not claim to *)
+(* detect a whole valid record or data block from another file arriving at *)
+(* the same offset, nor that a cache file still exists after a power loss: *)
+(* a file that exists is consistent, and a missing one is rebuilt.         *)
+(*                                                                         *)
 (* Reading i's payload bytes sit at file position i, so the file length is *)
 (* the highest position holding bytes and a commit's data end is its       *)
 (* frontier f. Each reading also has an index entry that points at its     *)
@@ -296,8 +305,10 @@ Recoverable ==
     /\ \A s \in Slots : (slotD[s].state = "valid" /\ \A t \in Slots : slotD[t].state = "valid" => slotD[t].seq <= slotD[s].seq)
                         => Fits(slotD[s], dataD)
 
-(* A writer that died with no slot damaged can resume: the slot rule never *)
-(* refuses a file that only crashed.                                       *)
+(* When both slots survive a crash intact, they still hold two consecutive *)
+(* commits, each in its own slot: a crash preserves their order. A crash   *)
+(* during a slot write leaves that slot damaged, and resume refuses the    *)
+(* file.                                                                   *)
 UndamagedInOrder == (wpc = "dead" /\ \A s \in Slots : Valid(s)) => InOrder
 
 (* A resumed writer's frontier only names readings that are present. *)
