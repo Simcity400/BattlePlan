@@ -88,7 +88,8 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     if !matches!(cell(t, i, c.section), Cell::Empty) {
         return None;
     }
-    let facts = facts::compose(t, c, model.spec.0.form, i);
+    let mut facts = facts::compose(t, c, model.spec.0.form, i);
+    facts.art = l.placed(target.row()).and_then(|p| p.art.clone());
     let anchor = l.index_of(model, target.row()).map_or(l.body, |r| l.row_rect(r));
     let readout = c.readout.map_or("", |k| &*t.columns()[k].label);
     let lit = |about: &facts::About| match (about, target) {

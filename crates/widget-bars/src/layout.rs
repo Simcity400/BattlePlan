@@ -177,6 +177,7 @@ pub enum Mark {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
     Name,
+    Art,
     Value,
     Target,
     Shortfall,
@@ -198,6 +199,7 @@ impl Field {
     pub fn name(&self) -> String {
         match self {
             Field::Name => "name".into(),
+            Field::Art => "art".into(),
             Field::Value => "value".into(),
             Field::Target => "target".into(),
             Field::Shortfall => "shortfall".into(),
@@ -258,6 +260,7 @@ pub struct Placed {
     pub axes: u32,
     pub head: usize,
     pub name_missing: bool,
+    pub art: Option<Arc<str>>,
     pub ids: Ids,
     pub head_stamp: Stamp,
     pub stamp: Stamp,
@@ -265,8 +268,8 @@ pub struct Placed {
 
 impl PartialEq for Placed {
     fn eq(&self, o: &Self) -> bool {
-        (self.index, &self.key, self.top, self.height, self.section, self.axes, self.head, self.name_missing)
-            == (o.index, &o.key, o.top, o.height, o.section, o.axes, o.head, o.name_missing)
+        (self.index, &self.key, self.top, self.height, self.section, self.axes, self.head, self.name_missing, &self.art)
+            == (o.index, &o.key, o.top, o.height, o.section, o.axes, o.head, o.name_missing, &o.art)
             && self.marks == o.marks
             && self.labels == o.labels
             && self.hits == o.hits
@@ -1107,18 +1110,18 @@ fn place(
         r.plain(g.left, text, cx.ink(ColourRole::TextSecondary));
         let ids = Ids::of(&key);
         let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
-        return Placed { index: i, key, top, height, marks: r.marks, labels: Vec::new(), hits: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh() };
+        return Placed { index: i, key, top, height, marks: r.marks, labels: Vec::new(), hits: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh() };
     }
 
     let ink = cx.ink(ColourRole::TextPrimary);
     let muted = cx.ink(ColourRole::TextSecondary);
     let paint = cell(t, i, cols.paint).paint().unwrap_or(Paint::Role(ColourRole::DataMeasure));
     let colour = paint.resolve(cx.tokens);
-    let (head_stamp, name_missing, spoken_name) = match earlier {
+    let (head_stamp, name_missing, spoken_name, art_unshown) = match earlier {
         Some(p) => {
             r.marks = p.marks;
             r.marks.truncate(p.head);
-            (p.head_stamp, p.name_missing, p.spoken.name)
+            (p.head_stamp, p.name_missing, p.spoken.name, p.art)
         }
         None => {
             let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == &key);
@@ -1141,9 +1144,14 @@ fn place(
                 let text = cx.shape(&rank.to_string(), st.rank_font, None);
                 r.plain(g.rank_x + st.rank_width - text.width, text, cx.ink(st.rank_ink));
             }
+            let mut art_unshown = None;
             if let Some(a) = cell(t, i, cols.art).art() {
                 let fr = Rect::from_size(g.media_x, (mid - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
                 r.marks.push(Mark::Art { rect: fr, art: a.clone() });
+                art_unshown = widget_core::art::unshown(a, cx);
+                if art_unshown.is_some() {
+                    r.shows_as(Field::Art, Shown::Missing);
+                }
             }
             let spoken_name = match who_name {
                 Some(f) => {
@@ -1157,7 +1165,7 @@ fn place(
                 }
                 None => String::new(),
             };
-            (Stamp::fresh(), name_missing, spoken_name)
+            (Stamp::fresh(), name_missing, spoken_name, art_unshown)
         }
     };
     let head = r.marks.len();
@@ -1171,7 +1179,8 @@ fn place(
         };
         Some(compose(nt, nc, spec.form, j))
     });
-    let facts = compose(t, cols, spec.form, i);
+    let mut facts = compose(t, cols, spec.form, i);
+    facts.art = art_unshown.clone();
     let next_table = next_rows.as_ref().map_or(t, |(nt, _)| *nt);
     let radius = cx.radius(st.bar_radius).min(bar_h * st.bar_radius_cap_ratio);
     let value_style = st.value_font;
@@ -1625,7 +1634,7 @@ fn place(
     }
     let ids = Ids::of(&key);
     let axes = axes_of(&r.marks, &r.hits);
-    Placed { index: i, key, top, height, marks: r.marks, labels: r.labels, hits: r.hits, spoken, section: false, axes, head, name_missing, ids, head_stamp, stamp: Stamp::fresh() }
+    Placed { index: i, key, top, height, marks: r.marks, labels: r.labels, hits: r.hits, spoken, section: false, axes, head, name_missing, art: art_unshown, ids, head_stamp, stamp: Stamp::fresh() }
 }
 
 #[derive(Clone, Debug)]

@@ -25,6 +25,20 @@ pub trait ArtAtlas {
     fn revision(&self) -> u64 {
         0
     }
+
+    fn placeholder(&self, sprite: ArtId) -> bool {
+        let _ = sprite;
+        false
+    }
+}
+
+pub const ART_UNSHOWN: &str = "picture not available";
+
+pub fn unshown(art: &Art, cx: &Ctx<'_>) -> Option<Arc<str>> {
+    match cx.art.sprite(&art.handle) {
+        Some(sprite) if !cx.art.placeholder(sprite) => None,
+        _ => Some(art.short.clone()),
+    }
 }
 
 pub struct NoArt;
