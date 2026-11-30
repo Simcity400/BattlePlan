@@ -27,18 +27,16 @@ pub struct Frontier {
     pub coarse_through: Option<i32>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Mode {
+pub(crate) enum Source {
     Following,
-    Settled,
+    Settled(Image),
 }
 
 pub(crate) struct Timeline {
     file: File,
-    image: Image,
     header: Header,
     commit: Commit,
-    mode: Mode,
+    source: Source,
 }
 
 pub(crate) fn read_header(file: &File) -> Result<Header, Error> {
@@ -67,17 +65,18 @@ pub(crate) fn read_slots(file: &File) -> Result<Vec<Commit>, Error> {
         .collect())
 }
 
-pub(crate) fn latest_commit(file: &File, image: &mut Image, header: &Header, current: Option<Commit>) -> Result<Option<Commit>, Error> {
+pub(crate) fn latest_commit(file: &File, header: &Header, current: Option<Commit>) -> Result<Option<Commit>, Error> {
     for _ in 0..4 {
         let newer: Vec<Commit> =
             read_slots(file)?.into_iter().filter(|commit| current.is_none_or(|current| commit.seq > current.seq)).collect();
-        if newer.iter().any(|commit| commit.data_end > image.len()) && file.metadata()?.len() > image.len() {
-            *image = Image::map(file)?;
+        if !newer.is_empty() {
+            let len = file.metadata()?.len();
+            if let Some(found) = newer.iter().filter(|commit| commit.fits(header, len)).max_by_key(|commit| commit.seq) {
+                return Ok(Some(*found));
+            }
+            break;
         }
-        if let Some(found) = newer.iter().filter(|commit| commit.fits(header, image.len())).max_by_key(|commit| commit.seq) {
-            return Ok(Some(*found));
-        }
-        if !newer.is_empty() || current.is_some() {
+        if current.is_some() {
             break;
         }
     }
@@ -97,19 +96,18 @@ impl Timeline {
         if header.span != span {
             return Err(Error::Mismatch("branch span"));
         }
-        let mut image = Image::map(&file)?;
-        let commit = latest_commit(&file, &mut image, &header, None)?.ok_or(Error::Corrupt("no valid commit"))?;
-        let mut timeline = Self { file, image, header, commit, mode: Mode::Following };
+        let commit = latest_commit(&file, &header, None)?.ok_or(Error::Corrupt("no valid commit"))?;
+        let mut timeline = Self { file, header, commit, source: Source::Following };
         timeline.settle()?;
         timeline.view().initial()?;
         Ok(timeline)
     }
 
     pub(crate) fn refresh(&mut self) -> Result<bool, Error> {
-        if self.mode == Mode::Settled {
+        if matches!(self.source, Source::Settled(_)) {
             return Ok(false);
         }
-        let found = latest_commit(&self.file, &mut self.image, &self.header, Some(self.commit))?.unwrap_or(self.commit);
+        let found = latest_commit(&self.file, &self.header, Some(self.commit))?.unwrap_or(self.commit);
         let moved = found.seq != self.commit.seq;
         self.commit = found;
         self.settle()?;
@@ -118,14 +116,17 @@ impl Timeline {
 
     fn settle(&mut self) -> Result<(), Error> {
         if self.commit.fine_frontier == self.header.span.last() {
-            self.image = Image::map(&self.file)?;
-            self.mode = Mode::Settled;
+            self.source = Source::Settled(Image::map(&self.file)?);
         }
         Ok(())
     }
 
     pub(crate) fn view(&self) -> View<'_> {
-        View { file: &self.file, image: &self.image, header: &self.header, commit: &self.commit, mode: self.mode }
+        let image = match &self.source {
+            Source::Settled(image) => Some(image),
+            Source::Following => None,
+        };
+        View { file: &self.file, image, header: &self.header, commit: &self.commit }
     }
 }
 
@@ -447,59 +448,6 @@ mod tests {
         CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("unit"), 1)
     }
 
-    fn state(hour: i32) -> Vec<u8> {
-        vec![hour as u8; 64 + 300 * hour as usize]
-    }
-
-    #[test]
-    fn a_commit_published_twice_after_the_map_is_found_by_remapping() {
-        let dir = Dir::new("remap");
-        let path = dir.0.join("t.bptl");
-        let span = Span::new(0, 99).expect("span");
-        let mut writer = Writer::create(&path, &key(), span, Raw, &state(0)).expect("create");
-        writer.append_hour(1, Some(&state(1))).expect("append");
-        writer.commit().expect("commit");
-        let file = File::open(&path).expect("open");
-        let header = read_header(&file).expect("header");
-        let mut image = Image::map(&file).expect("map");
-        let mapped = image.len();
-        for hour in 2..=3 {
-            writer.append_hour(hour, Some(&state(hour))).expect("append");
-            writer.commit().expect("commit");
-        }
-        let found = latest_commit(&file, &mut image, &header, None).expect("slots").expect("a commit");
-        assert_eq!(found.fine_frontier, 3);
-        assert!(image.len() > mapped);
-    }
-
-    #[test]
-    fn bytes_that_fail_through_the_map_are_read_again_from_the_file() {
-        let dir = Dir::new("incoherent");
-        let path = dir.0.join("t.bptl");
-        let span = Span::new(0, 99).expect("span");
-        let mut writer = Writer::create(&path, &key(), span, Raw, &state(0)).expect("create");
-        for hour in 1..=60 {
-            writer.append_hour(hour, (hour % 3 == 0).then(|| state(hour)).as_ref()).expect("append");
-        }
-        writer.close().expect("close");
-        let mut stale = std::fs::read(&path).expect("read");
-        for byte in &mut stale[SLOT_OFFSETS[0]..] {
-            *byte ^= 0xA5;
-        }
-        let stale_path = dir.0.join("stale.bptl");
-        std::fs::write(&stale_path, &stale).expect("write");
-        let file = File::open(&path).expect("open");
-        let header = read_header(&file).expect("header");
-        let mut image = Image::map(&File::open(&stale_path).expect("open stale")).expect("map");
-        let commit = latest_commit(&file, &mut image, &header, None).expect("slots").expect("a commit");
-        let timeline = Timeline { file, image, header, commit, mode: Mode::Following };
-        let mut cursor = Cursor { timeline, codec: Raw, engine: Engine::new(), position: None };
-        for hour in 0..=60 {
-            cursor.seek(hour).expect("seek");
-            assert_eq!(cursor.state(), Some(&state(hour - hour % 3)), "hour {hour}");
-        }
-    }
-
     fn salted(hour: i32, salt: u8) -> Vec<u8> {
         vec![(hour as u8) ^ salt; 256]
     }
@@ -515,37 +463,19 @@ mod tests {
     }
 
     #[test]
-    fn a_following_reader_ignores_stale_but_valid_mapped_metadata() {
-        let dir = Dir::new("stale-valid");
-        let (path, other) = (dir.0.join("t.bptl"), dir.0.join("other.bptl"));
-        bake(&path, 0, 60);
-        bake(&other, 0x5A, 60);
-        let file = File::open(&path).expect("open");
-        let header = read_header(&file).expect("header");
-        let mut image = Image::map(&File::open(&other).expect("open other")).expect("map");
-        let commit = latest_commit(&file, &mut image, &header, None).expect("slots").expect("a commit");
-        let timeline = Timeline { file, image, header, commit, mode: Mode::Following };
-        let mut cursor = Cursor { timeline, codec: Raw, engine: Engine::new(), position: None };
-        for hour in 0..=60 {
-            cursor.seek(hour).expect("seek");
-            assert_eq!(cursor.state(), Some(&salted(hour - hour % 5, 0)), "hour {hour}");
-        }
-    }
-
-    #[test]
     fn a_settled_reader_does_not_read_the_commit_slots_on_refresh() {
         let dir = Dir::new("settled");
         let path = dir.0.join("t.bptl");
         bake(&path, 0, 99);
         let mut cursor = Cursor::open(&path, &key(), Span::new(0, 99).expect("span"), Raw).expect("open");
-        assert_eq!(cursor.timeline.mode, Mode::Settled);
+        assert!(matches!(cursor.timeline.source, Source::Settled(_)));
         let held = cursor.timeline.commit;
         let planted = Commit { seq: held.seq + 5, fine_frontier: 10, ..held };
         let writer = std::fs::OpenOptions::new().write(true).open(&path).expect("open for write");
         sys::write_all_at(&writer, &planted.encode(), planted.slot() as u64).expect("plant a newer commit");
         assert_eq!(cursor.refresh().expect("refresh").fine_through, 99);
         let mut following = Timeline::open(&path, &key(), Span::new(0, 99).expect("span")).expect("open");
-        following.mode = Mode::Following;
+        following.source = Source::Following;
         following.refresh().expect("refresh");
         assert_eq!(following.commit, planted, "a following reader would have taken it");
     }
@@ -560,9 +490,8 @@ mod tests {
         sys::write_all_at(&writer, &[0x33; 2 * SLOT_LEN], SLOT_OFFSETS[0] as u64).expect("tear both slots");
         let file = File::open(&path).expect("open");
         let header = read_header(&file).expect("header");
-        let mut image = Image::map(&file).expect("map");
-        assert_eq!(latest_commit(&file, &mut image, &header, None).expect("slots"), None);
-        assert_eq!(latest_commit(&file, &mut image, &header, Some(held)).expect("slots"), Some(held));
+        assert_eq!(latest_commit(&file, &header, None).expect("slots"), None);
+        assert_eq!(latest_commit(&file, &header, Some(held)).expect("slots"), Some(held));
         assert!(matches!(Timeline::open(&path, &key(), Span::new(0, 99).expect("span")), Err(Error::Corrupt(_))));
     }
 
@@ -590,36 +519,6 @@ mod tests {
         assert!(matches!(read_header(&file), Err(Error::Io(_))));
     }
 
-
-    #[test]
-    fn a_reader_that_settles_maps_the_file_again_after_reading_the_final_commit() {
-        let dir = Dir::new("settle-remap");
-        let (path, other) = (dir.0.join("t.bptl"), dir.0.join("other.bptl"));
-        let finish = |path: &Path, salt: u8| {
-            let mut writer = Writer::resume(path, &key(), Raw).expect("resume");
-            for hour in 61..=99 {
-                writer.append_hour(hour, (hour % 5 == 0).then(|| salted(hour, salt)).as_ref()).expect("append");
-            }
-            writer.close().expect("close");
-        };
-        bake(&path, 0, 60);
-        bake(&other, 0x5A, 60);
-        finish(&other, 0x5A);
-        let file = File::open(&path).expect("open");
-        let header = read_header(&file).expect("header");
-        let mut image = Image::map(&File::open(&other).expect("open other")).expect("map");
-        let commit = latest_commit(&file, &mut image, &header, None).expect("slots").expect("a commit");
-        let timeline = Timeline { file, image, header, commit, mode: Mode::Following };
-        let mut cursor = Cursor { timeline, codec: Raw, engine: Engine::new(), position: None };
-        finish(&path, 0);
-        assert_eq!(std::fs::metadata(&path).expect("len").len(), cursor.timeline.image.len(), "same layout, no growth remap");
-        assert_eq!(cursor.refresh().expect("refresh").fine_through, 99);
-        assert_eq!(cursor.timeline.mode, Mode::Settled);
-        for hour in 61..=99 {
-            cursor.seek(hour).expect("seek");
-            assert_eq!(cursor.state(), Some(&salted(hour - hour % 5, 0)), "hour {hour}");
-        }
-    }
 
     struct Tear {
         path: PathBuf,
@@ -705,5 +604,24 @@ mod tests {
         let new = Commit::decode(&tear.new).expect("the intended commit");
         assert_eq!((new.seq, new.fine_frontier, new.data_end, new.open), (3, 283, 402_618, Some((402_562, 56))));
         check_hybrid(&tear, hybrid(&tear, |at| at < 24));
+    }
+
+    #[test]
+    fn a_following_reader_never_reads_payloads_through_a_mapping() {
+        assert_eq!(crate::format::crc(&[b"plumless"]), crate::format::crc(&[b"buckeroo"]), "the equal-CRC pair");
+        let dir = Dir::new("equal-crc");
+        let span = Span::new(0, 23).expect("span");
+        let path = dir.0.join("t.bptl");
+        let mut writer = Writer::create(&path, &key(), span, Raw, &vec![0]).expect("create");
+        writer.append_day(0, Some(&b"plumless".to_vec())).expect("coarse day 0");
+        writer.commit().expect("the coarse payload is flushed");
+        writer.append_hour(1, Some(&b"buckeroo".to_vec())).expect("fine hour 1");
+        writer.commit().expect("commit");
+        let mut cursor = Cursor::open(&path, &key(), span, Raw).expect("open");
+        assert!(matches!(cursor.timeline.source, Source::Following), "an incomplete timeline is followed");
+        let position = cursor.seek(1).expect("seek");
+        assert_eq!(position.quality, Quality::Exact);
+        assert_eq!(cursor.state(), Some(&b"buckeroo".to_vec()));
+        drop(writer);
     }
 }
