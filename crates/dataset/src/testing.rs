@@ -240,7 +240,7 @@ impl Plan {
             worlds.push(held);
         }
         let last = hour - 1;
-        let runs: Vec<(u64, i32, u32)> = firsts.iter().map(|&first| (1, first, 1)).collect();
+        let runs: Vec<(u64, i32, u32)> = firsts.iter().zip(&self.runs).map(|(&first, run)| (1, first, u32::try_from(run.hours.len().div_ceil(720).max(1)).unwrap_or(u32::MAX))).collect();
         let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
         let (bytes, _) = replay_journal::fixtures::written(writers, b"generated campaign", &runs, &[], |synthetic, run, ordinal| {
             let plan = &self.runs[run as usize];
