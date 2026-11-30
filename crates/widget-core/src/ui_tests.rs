@@ -873,3 +873,10 @@ fn one_rule_decides_whether_a_row_keeps_its_stamp() {
     assert_ne!(row_stamp((&same, 0), None, None, true), kept, "a row with no earlier picture takes a new one");
     assert!(unchanged::<Cell>(None, None, None) && !unchanged(Some((&same, 0)), None, None));
 }
+
+#[test]
+fn each_design_ramp_has_its_own_renderer_ramp() {
+    use crate::paint::ramp_id;
+    use scene_style::RampKind;
+    assert_ne!(ramp_id(RampKind::Sequential), ramp_id(RampKind::Diverging), "a sequential and a diverging paint never read the same ramp table");
+}
