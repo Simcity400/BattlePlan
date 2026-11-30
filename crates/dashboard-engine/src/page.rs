@@ -31,6 +31,12 @@ pub struct Placement {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct Handled {
+    pub intents: Vec<Intent>,
+    pub used: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageFrame {
     pub requests: Vec<Request>,
     pub damaged: Vec<Damage>,
@@ -170,12 +176,12 @@ impl Page {
         self.engine.retry(self.widgets[widget].source())
     }
 
-    pub fn input(&mut self, widget: usize, cx: &Ctx<'_>, input: Input) -> Vec<Intent> {
-        let intents = self.widgets[widget].input(cx, input);
-        if intents.contains(&Intent::State(Action::Retry(Retry::Local))) {
+    pub fn input(&mut self, widget: usize, cx: &Ctx<'_>, input: Input) -> Handled {
+        let handled = self.widgets[widget].input(cx, input);
+        if handled.intents.contains(&Intent::State(Action::Retry(Retry::Local))) {
             self.retry(widget);
         }
-        intents
+        handled
     }
 
     pub fn sources(&self) -> impl Iterator<Item = (SourceId, &dataset::Instance)> + '_ {
