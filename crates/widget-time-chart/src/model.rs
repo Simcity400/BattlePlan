@@ -268,6 +268,10 @@ fn text_cell(text: &str) -> Result<Cell, BuildError> {
     Text::new(text).map(|t| Cell::Text(TextValue::Known(t))).map_err(|_| BuildError::BlankText)
 }
 
+fn gap_key(first: i32) -> RowKey {
+    RowKey::new(format!("gap:{first}"))
+}
+
 fn role_index(role: Role) -> i64 {
     ROLES.iter().position(|r| *r == role).and_then(|i| i64::try_from(i).ok()).unwrap_or_default()
 }
@@ -481,9 +485,9 @@ impl TimeChartBuilder {
         }
         let mut series = Series::new(self.origin, self.hour).map_err(BuildError::Series)?;
         let mut gaps = Log::new(gap_columns());
-        for (i, (first, last, reason)) in self.gaps.iter().enumerate() {
+        for (first, last, reason) in &self.gaps {
             let cells = vec![Cell::Int(i64::from(*first)), last.map_or(Cell::Empty, |l| Cell::Int(i64::from(l))), Cell::Text(TextValue::Known(Text::new(reason.as_str()).map_err(|_| BuildError::BlankText)?))];
-            gaps.append(RowKey::new(format!("gap:{i}")), cells).map_err(|_| BuildError::DuplicateKey(RowKey::new(format!("gap:{i}"))))?;
+            gaps.append(gap_key(*first), cells).map_err(|_| BuildError::DuplicateKey(gap_key(*first)))?;
         }
         let in_gap = |h: i32| self.gaps.iter().any(|(f, l, _)| h >= *f && l.is_none_or(|l| h <= l));
         let mut all: Vec<(i32, usize, Value)> = Vec::new();
@@ -552,7 +556,7 @@ impl ChartStep<'_> {
             }
         }
         let log = self.gaps.get_or_insert_with(|| self.model.gaps.clone());
-        let key = RowKey::new(format!("gap:{}", log.len()));
+        let key = gap_key(hour);
         let cells = vec![Cell::Int(i64::from(hour)), Cell::Empty, Cell::Text(TextValue::Known(Text::new(r.as_str()).expect("checked reason")))];
         if log.append(key.clone(), cells).is_err() {
             self.error.get_or_insert(BuildError::DuplicateKey(key));
