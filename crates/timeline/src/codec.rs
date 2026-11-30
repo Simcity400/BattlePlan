@@ -21,16 +21,4 @@ pub trait Codec {
     fn encode_delta(&mut self, base: &Self::State, new: &Self::State, out: &mut Vec<u8>);
 
     fn apply_delta(&mut self, state: &mut Self::State, delta: &[u8]) -> Result<(), CodecError>;
-
-    fn reapply(
-        &mut self,
-        state: &mut Self::State,
-        base: &Self::State,
-        previous: Option<&[u8]>,
-        delta: &[u8],
-    ) -> Result<(), CodecError> {
-        let _ = previous;
-        state.clone_from(base);
-        self.apply_delta(state, delta)
-    }
 }
