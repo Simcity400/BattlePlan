@@ -488,8 +488,26 @@ impl App {
             }
             AppEvent::Files(FilesEvent::Start(Job::ImportTheme { .. })) if self.theme != ThemeEditor::Closed => Outcome::refuse(FINISH_THEME),
             AppEvent::Files(FilesEvent::Retry) if matches!(self.files.job(), Some(Job::ImportTheme { .. })) && self.theme != ThemeEditor::Closed => Outcome::refuse(FINISH_THEME),
+            AppEvent::Files(FilesEvent::StartUnder(..)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Files(FilesEvent::Start(job @ Job::StoreImage { .. })) => {
+                let Job::StoreImage { use_for, .. } = &job else { unreachable!("matched above") };
+                let under = self.settings.value().choice(use_for);
+                self.files.step(FilesEvent::StartUnder(job, under)).map(AppEffect::Files)
+            }
+            AppEvent::Files(FilesEvent::Retry) if matches!(self.files.state(), crate::files::Files::Failed { job: Job::StoreImage { .. }, .. }) => {
+                let Some(job) = self.files.job().cloned() else { unreachable!("matched above") };
+                let Job::StoreImage { use_for, .. } = &job else { unreachable!("matched above") };
+                let under = self.settings.value().choice(use_for);
+                self.files.step(FilesEvent::StartUnder(job, under)).map(AppEffect::Files)
+            }
             AppEvent::Files(FilesEvent::Stored { token, image }) if self.files.awaiting().contains(&token) => {
                 let Some(Job::StoreImage { use_for, .. }) = self.files.job().cloned() else { return self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files) };
+                if self.files.under().is_some_and(|under| *under != self.settings.value().choice(&use_for)) {
+                    let notice = Notice { about: crate::notice::About::Fact(format!("kept image {image}")), text: crate::files::not_chosen(&image), dismissal: crate::notice::Dismissal::ByUser };
+                    let outcome = self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files);
+                    self.notices.step(NoticeEvent::Raise(notice));
+                    return outcome;
+                }
                 let next = self.settings.value().with_image(image.clone(), &use_for);
                 if let Err(refusal) = Document::check(&next) {
                     return self.files.step(FilesEvent::NotDone { token, why: refusal.0 }).map(AppEffect::Files);

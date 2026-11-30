@@ -301,6 +301,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Notice(NoticeEvent::Applied("pages".into())),
         AppEvent::Library(LibraryEvent::SetFolder("/x".into())),
         AppEvent::Library(LibraryEvent::Clear),
+        AppEvent::Files(FilesEvent::StartUnder(Job::ImportTheme { from: "/x".into() }, crate::settings::Choice::Icon(None))),
         AppEvent::SettingsWrite(SaveEvent::Change(Settings::default())),
         AppEvent::Playback(PlaybackEvent::Open { branch: 0, extent, at: 0 }),
         AppEvent::Playback(PlaybackEvent::Close),
