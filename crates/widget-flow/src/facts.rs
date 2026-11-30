@@ -245,6 +245,14 @@ impl EdgeFacts<'_> {
     pub fn split_drawn(&self) -> bool {
         self.split.is_none() && self.parts.len() > 1 && self.amount.value().measured().is_some()
     }
+
+    pub fn unattributed(&self) -> bool {
+        let known = self.parts.iter().filter_map(|p| p.amount.value().measured()).try_fold(Fixed::ZERO, Fixed::checked_add);
+        match (self.amount.value().measured(), known) {
+            (Some(a), Ok(k)) => k < a,
+            _ => false,
+        }
+    }
 }
 
 pub fn compose_edge<'a>(m: &'a FlowModel, cols: &Cols, e: usize) -> EdgeFacts<'a> {
