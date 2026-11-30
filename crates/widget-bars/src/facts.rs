@@ -4,6 +4,7 @@ use std::sync::Arc;
 use widget_core::model::Table;
 use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue};
 use widget_core::value::Reason;
+use widget_core::art::ART_UNSHOWN;
 use widget_core::{Fact, Fixed, Format, Look, Share, TextValue, Value};
 
 use crate::layout::{Cols, Side, cell, name_of, unrecorded};
@@ -13,6 +14,7 @@ pub const PARTS_EXCEED: &str = "The parts add up to more than the whole, so no s
 pub const SHORTFALL: &str = "Shortfall";
 pub const NEGATIVE_WHOLE: &str = "The whole is below zero, so it cannot be split into its parts.";
 const SHARES: &str = "Shares";
+const PICTURE: &str = "Picture";
 
 fn fixed(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
@@ -75,6 +77,7 @@ impl Said<'_> {
 
 pub struct Facts<'a> {
     pub name: Option<&'a TextValue>,
+    pub art: Option<Arc<str>>,
     pub shape: Shape<'a>,
     pub withheld: Option<Reason>,
     pub readout: Said<'a>,
@@ -143,7 +146,7 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, form: Form, i: usize) -> Facts<'a>
         Form::Net => Shape::Net { value: required(cols.value, &INTEGER), inflow: held(t, i, cols.inflow), outflow: held(t, i, cols.outflow), caption: text_at(t, i, cols.caption) },
     };
     let readout = Said { primary: text_at(t, i, cols.readout), note: text_at(t, i, cols.note), shortfall: text_at(t, i, cols.shortfall) };
-    Facts { name: cell(t, i, cols.name).text(), shape, withheld, readout }
+    Facts { name: cell(t, i, cols.name).text(), art: None, shape, withheld, readout }
 }
 
 fn part_said(p: &Part<'_>) -> String {
@@ -210,6 +213,7 @@ impl Facts<'_> {
             said.push(r.as_str().to_owned());
         }
         said.extend(self.readout.joined());
+        said.extend(self.art.as_ref().map(|a| format!("{a} {ART_UNSHOWN}")));
         said.join(", ")
     }
 
@@ -253,6 +257,9 @@ impl Facts<'_> {
         }
         if let Some(r) = self.readout.joined() {
             rows.push((About::Row, TipRow::new(readout_label, TipValue::Text(r))));
+        }
+        if let Some(a) = &self.art {
+            rows.push((About::Row, TipRow::new(PICTURE, TipValue::NotRecorded(format!("{a} {ART_UNSHOWN}")))));
         }
         rows
     }

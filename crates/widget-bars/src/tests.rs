@@ -1784,3 +1784,38 @@ fn a_negative_whole_with_withheld_parts_is_a_signed_fact_at_every_width() {
     assert_eq!(start.apply(&start.diff(&broken)), Err(widget_core::model::DeltaError::Schema), "a delta that gives a negative whole a measured part is refused");
     assert_eq!(ok.apply(&ok.diff(&before)), Ok(()));
 }
+
+#[test]
+fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let m = race_model();
+    let l = Bars::layout(&m, None, &BarsState::default(), canvas(&kit, 540.0, 260.0), &cx);
+    let ger = l.placed(&RowKey::from("GER")).expect("GER placed");
+    assert!(ger.spoken.spoken.contains("GER picture not available"), "{}", ger.spoken.spoken);
+    assert_eq!(shown_as(&m, &l, "GER", "art"), Some(Shown::Missing));
+    let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("GER"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Picture" && matches!(&r.value, TipValue::NotRecorded(x) if x.contains("GER"))), "{:?}", tip.rows);
+    assert_eq!(shown_as(&m, &l, "USA", "art"), None, "a row without art says nothing about it");
+    struct Placeholder;
+    impl widget_core::ArtAtlas for Placeholder {
+        fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+            Some(scene_marks::ArtId(1))
+        }
+        fn placeholder(&self, sprite: scene_marks::ArtId) -> bool {
+            sprite == scene_marks::ArtId(1)
+        }
+    }
+    struct Placed;
+    impl widget_core::ArtAtlas for Placed {
+        fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+            Some(scene_marks::ArtId(2))
+        }
+    }
+    let body = canvas(&kit, 540.0, 260.0);
+    let named = Bars::layout(&m, None, &BarsState::default(), body, &kit.cx().with_art(&Placeholder));
+    assert_eq!(shown_as(&m, &named, "GER", "art"), Some(Shown::Missing), "art the renderer could only hold as a placeholder is named");
+    let placed = Bars::layout(&m, None, &BarsState::default(), body, &kit.cx().with_art(&Placed));
+    assert_eq!(shown_as(&m, &placed, "GER", "art"), None, "placed art needs no name");
+    assert!(!placed.placed(&RowKey::from("GER")).unwrap().spoken.spoken.contains("picture"));
+}
