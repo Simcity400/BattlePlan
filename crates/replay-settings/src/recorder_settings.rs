@@ -160,6 +160,13 @@ pub fn histories_folder() -> PathBuf {
     local_data().join("histories")
 }
 
+pub fn full_save_folder(folder: &Path) -> io::Result<()> {
+    if folder.is_absolute() {
+        return Ok(());
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the save folder {} is not a full path; choose the folder again", folder.display())))
+}
+
 pub fn default_save_folder() -> PathBuf {
     platform::captures_dir().unwrap_or_else(|_| unplaced().join("captures"))
 }
@@ -180,11 +187,15 @@ impl RecorderSettings {
         Self::load_from(&Self::path())
     }
     pub fn load_from(path: &Path) -> io::Result<Self> {
-        match fs::read(path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error),
+        let settings: Self = match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(error),
+        };
+        for folder in settings.save_folder.iter().chain(&settings.earlier_save_folders) {
+            full_save_folder(folder).map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
         }
+        Ok(settings)
     }
     fn write_under(&self, receipt: &crate::exit::Receipt<'_>, path: &Path) -> io::Result<crate::exit::Applied> {
         receipt.replace(path, |out| serde_json::to_writer_pretty(out, self).map_err(io::Error::from))
@@ -209,7 +220,8 @@ impl RecorderSettings {
         self.save_folder.clone().unwrap_or_else(default_save_folder)
     }
 
-    pub fn choose_save_folder(&mut self, folder: PathBuf) {
+    pub fn choose_save_folder(&mut self, folder: PathBuf) -> io::Result<()> {
+        full_save_folder(&folder)?;
         let before = self.effective_save_folder();
         if !same_path(&before, &folder)
             && !self
@@ -222,6 +234,7 @@ impl RecorderSettings {
         self.earlier_save_folders
             .retain(|earlier| !same_path(earlier, &folder));
         self.save_folder = Some(folder);
+        Ok(())
     }
 
     pub fn session_roots(&self) -> Vec<PathBuf> {
@@ -349,6 +362,22 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_save_folder_is_refused_when_loaded_and_when_chosen() {
+        let folder = scratch("relative");
+        for text in [r#"{"saveFolder":"captures"}"#, r#"{"earlierSaveFolders":["captures"]}"#] {
+            let path = folder.join("settings.json");
+            fs::write(&path, text).unwrap();
+            let refused = RecorderSettings::load_from(&path).expect_err(text).to_string();
+            assert!(refused.contains("captures") && refused.contains("full path"), "{refused}");
+        }
+        let mut settings = RecorderSettings::default();
+        let refused = settings.choose_save_folder(PathBuf::from("captures")).expect_err("a relative choice is refused").to_string();
+        assert!(refused.contains("captures") && refused.contains("full path"), "{refused}");
+        assert_eq!((&settings.save_folder, &settings.earlier_save_folders), (&None, &Vec::new()));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn an_unplaced_data_folder_is_an_error_not_a_temporary_one() {
         let loaded = RecorderSettings::load_located(|_| Some("relative".into()));
         assert!(loaded.is_err(), "{loaded:?}");
@@ -381,7 +410,7 @@ mod tests {
         let default = default_save_folder();
         let folder = |windows: &str, unix: &str| PathBuf::from(if cfg!(windows) { windows } else { unix });
         let settings = RecorderSettings::update_at(&path, |settings| {
-            settings.choose_save_folder(folder(r"C:\first", "/first"));
+            settings.choose_save_folder(folder(r"C:\first", "/first")).unwrap();
         })
         .unwrap()
         .value;
@@ -390,8 +419,8 @@ mod tests {
             [folder(r"C:\first", "/first"), default.clone()]
         );
         let settings = RecorderSettings::update_at(&path, |settings| {
-            settings.choose_save_folder(folder(r"C:\second", "/second"));
-            settings.choose_save_folder(folder(r"c:/SECOND", "/second/"));
+            settings.choose_save_folder(folder(r"C:\second", "/second")).unwrap();
+            settings.choose_save_folder(folder(r"c:/SECOND", "/second/")).unwrap();
         })
         .unwrap()
         .value;
@@ -404,7 +433,7 @@ mod tests {
             ]
         );
         let mut chosen = settings;
-        chosen.choose_save_folder(folder(r"C:\FIRST", "/first/"));
+        chosen.choose_save_folder(folder(r"C:\FIRST", "/first/")).unwrap();
         assert_eq!(
             chosen.session_roots(),
             [

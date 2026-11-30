@@ -156,6 +156,7 @@ pub async fn set_replay_folder(folder: String) -> Result<crate::recorder::Warned
         let chosen = PathBuf::from(folder);
         let applied = RecorderSettings::update(|shared| shared.choose_save_folder(chosen))
             .map_err(|error| format!("Recorder settings couldn’t be saved: {error}"))?;
+        applied.result.map_err(|error| error.to_string())?;
         Ok(crate::recorder::Warned::new(library, applied.warning))
     })
     .await
