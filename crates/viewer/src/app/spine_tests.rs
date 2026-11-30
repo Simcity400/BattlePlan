@@ -466,10 +466,12 @@ fn see(act: Do, head: Option<(f64, bool)>, refused: Option<&'static str>, shown:
     Row { act, seen: Some((head, refused, shown)) }
 }
 
+const FRAMES: usize = 10_000;
+
 fn by_its_clock(side: &mut viewer_playback::side::SideThread, wanted: Hour) {
     use viewer_layer_core::test_support::recorded::reads_landed;
     side.with_side_mut(|side| {
-        loop {
+        for _ in 0..FRAMES {
             let hour = side.entry().playhead().head(Instant::now());
             reads_landed(side);
             let before = side.entry().playhead().step_state();
@@ -484,6 +486,27 @@ fn by_its_clock(side: &mut viewer_playback::side::SideThread, wanted: Hour) {
             let more = side.wait_step_after(before, hour).unwrap();
             assert!(more, "the reader's clock stands at hour {hour} without showing hour {wanted}");
         }
+        panic!("the reader did not show hour {wanted} by its own clock in {FRAMES} frames");
+    });
+    side.driven(|_| ());
+}
+
+fn shows(side: &mut viewer_playback::side::SideThread, hour: Hour, what: &str) {
+    use viewer_layer_core::test_support::recorded::reads_landed;
+    side.with_side_mut(|side| {
+        for _ in 0..FRAMES {
+            reads_landed(side);
+            let before = side.entry().playhead().step_state();
+            let frame = if side.composing() { side.frame_waiting(hour) } else { side.frame_synced(hour) }.unwrap();
+            if !side.composing() && side.last_frame().drawn == Some(hour) {
+                return;
+            }
+            if side.composing() || frame.steps > 0 || frame.swapped.is_some() || frame.superseded || frame.exact {
+                continue;
+            }
+            assert!(side.wait_step_after(before, hour).unwrap(), "{what}: the reader has no step left and does not show hour {hour}");
+        }
+        panic!("{what}: hour {hour} was not shown in {FRAMES} frames");
     });
     side.driven(|_| ());
 }
@@ -954,7 +977,6 @@ fn overlay_continuity_matches_destination_across_lagging_layers_and_rejects_stal
 
 struct HeldCompose {
     armed: Arc<AtomicBool>,
-    entered: std::sync::mpsc::Sender<()>,
     release: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
@@ -963,7 +985,6 @@ impl Layer for HeldCompose {
     fn inputs(&mut self, _view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> { inputs.table(TableId::Countries, true) }
     fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> {
         if self.armed.load(Ordering::Acquire) {
-            let _ = self.entered.send(());
             let _ = self.release.lock().unwrap().recv();
         }
         Ok(())
@@ -981,10 +1002,10 @@ fn a_picture_composed_before_a_seek_is_stamped_with_the_generation_it_was_made_f
         store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
     });
     let armed = Arc::new(AtomicBool::new(false));
-    let ((entered, began), (release, gate)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    let (release, gate) = std::sync::mpsc::channel();
     let layers: Vec<Box<dyn Layer>> = vec![
         Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
-        Box::new(HeldCompose { armed: Arc::clone(&armed), entered, release: Mutex::new(gate) }),
+        Box::new(HeldCompose { armed: Arc::clone(&armed), release: Mutex::new(gate) }),
     ];
     let mut side = MapSide::with_products(open(units, hourly_steps()).unwrap(), layers, View::default()).unwrap();
     side.set_branch(BRANCH);
@@ -998,7 +1019,6 @@ fn a_picture_composed_before_a_seek_is_stamped_with_the_generation_it_was_made_f
     armed.store(true, Ordering::Release);
     act(&mut viewer, sample(8.0, true, 0.001, 2)).unwrap();
     frames_at(map(&mut viewer), 8, |side| side.composing());
-    began.recv().unwrap();
     act(&mut viewer, Do::Make).unwrap();
     act(&mut viewer, Do::Place).unwrap();
     let during = viewer.shown();
@@ -1030,16 +1050,10 @@ fn a_hosted_map_has_no_head_until_it_follows_a_sample() {
     assert_eq!((viewer.head(), viewer.clock_refused()), (None, Some("Branch 4 is not in this recording")));
 }
 
-fn asked(viewer: &Viewer) -> crate::playhead_host::Head {
-    viewer.wanted_head(true)
-}
-
-fn worker_shows(viewer: &mut Viewer, hour: Hour) {
-    let at = asked(viewer);
-    let side = map(viewer);
-    side.ask(View::default(), at, None, None);
-    side.wait_window(|side| !side.composing() && side.last_frame().drawn == Some(hour)).unwrap();
-    side.driven(|_| ());
+fn composed(viewer: &mut Viewer) -> Hour {
+    let at = viewer.wanted_head(true);
+    let playhead = map(viewer).entry().playhead();
+    viewer_playback::side::composed_head(at, || playhead.head(Instant::now()), |asked| playhead.head_from(asked, Duration::from_millis(100))).0
 }
 
 fn gated_hosted(name: &str) -> (Viewer, Arc<AtomicBool>) {
@@ -1059,29 +1073,28 @@ fn two_maps_given_one_sample_place_the_hour_of_that_sample() {
         act(viewer, Do::Place).unwrap();
         viewer.shown()
     };
-    for viewer in [&mut one, &mut two] {
+    for (viewer, name) in [(&mut one, "the first map"), (&mut two, "the second map")] {
         act(viewer, sample(3.0, false, 1.0, 1)).unwrap();
-        worker_shows(viewer, 3);
+        let hour = composed(viewer);
+        assert_eq!(hour, 3, "{name} composes the paused sample's hour");
+        shows(map(viewer), hour, name);
     }
     assert_eq!((placed(&mut one), placed(&mut two)), (Some((BRANCH, 3, false)), Some((BRANCH, 3, false))), "idle on one sample, one picture");
     gate.store(false, Ordering::Release);
     for viewer in [&mut one, &mut two] {
         act(viewer, sample(6.0, true, 0.001, 1)).unwrap();
     }
-    worker_shows(&mut one, 6);
-    let at = asked(&two);
-    map(&mut two).ask(View::default(), at, None, None);
+    assert_eq!((composed(&mut one), composed(&mut two)), (6, 6), "both compose the playing sample's hour");
+    shows(map(&mut one), 6, "the first map");
+    map(&mut two).with_side_mut(|side| side.frame_synced(6).map(drop)).unwrap();
+    map(&mut two).driven(|_| ());
     assert_eq!((placed(&mut one), placed(&mut two)), (Some((BRANCH, 6, false)), Some((BRANCH, 3, false))), "the map still working names the older hour it placed");
     gate.store(true, Ordering::Release);
-    worker_shows(&mut two, 6);
+    shows(map(&mut two), 6, "the second map, released");
     assert_eq!(placed(&mut two), Some((BRANCH, 6, false)));
 
-    act(&mut one, sample(6.0, true, 1_000.0, 1)).unwrap();
-    let at = asked(&one);
-    let side = map(&mut one);
-    let before = side.last_frame().made;
-    side.ask(View::default(), at, None, None);
-    side.wait_window(|side| !side.composing() && side.last_frame().made > before).unwrap();
-    side.driven(|_| ());
-    assert_eq!(placed(&mut one), Some((BRANCH, 6, false)), "a fast clock's picture is of the sample's hour, not of the reader's read-ahead");
+    act(&mut one, sample(8.0, true, 1_000.0, 1)).unwrap();
+    assert_eq!(composed(&mut one), 8, "a fast clock's map composes the sample's hour, not the reader's read-ahead");
+    shows(map(&mut one), 8, "the first map at a fast clock");
+    assert_eq!(placed(&mut one), Some((BRANCH, 8, false)));
 }
