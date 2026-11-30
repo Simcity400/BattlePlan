@@ -77,15 +77,15 @@ impl<F: FnMut(&Request) -> Found> Read for Scripted<F> {
 fn item_1_a_reading_frame_asks_for_the_clock_hour_and_frames_between_hold_it_labelled() {
     let mut engine = Engine::new();
     let source = engine.source(army());
-    let requests = engine.frame(&clock(120.5, 240.0, true, 0));
+    let requests = engine.frame(&clock(120.5, 240.0, true, 0)).requests;
     assert_eq!(requests.iter().map(|r| r.hour).collect::<Vec<_>>(), [120], "the stride decides when to read, not which hour");
     engine.deliver(exact(&requests[0]));
     let shown = engine.decide(source, true);
     assert_eq!((shown.body, shown.hour), (Body::Picture, 120));
-    assert!(engine.frame(&clock(121.5, 240.0, true, 0)).is_empty(), "a frame inside the same stride reads nothing");
+    assert!(engine.frame(&clock(121.5, 240.0, true, 0)).requests.is_empty(), "a frame inside the same stride reads nothing");
     let between = engine.decide(source, true);
     assert_eq!((between.body, between.hour), (Body::Held { since: 120 }, 120), "the last reading is held from its own hour");
-    let first = engine.frame(&clock(61_000_011.2, 240.0, true, 1));
+    let first = engine.frame(&clock(61_000_011.2, 240.0, true, 1)).requests;
     assert_eq!(first.iter().map(|r| r.hour).collect::<Vec<_>>(), [61_000_011], "never an hour before the clock, so never before the branch");
 }
 
@@ -95,7 +95,7 @@ fn item_2_a_slow_clock_reads_each_new_hour_once_and_promotes_the_next_reading() 
     engine.source(army());
     let mut requests = 0;
     for position in [100.0, 100.5, 101.0, 101.5, 102.0, 102.5] {
-        let asked = engine.frame(&clock(position, 30.0, true, 0));
+        let asked = engine.frame(&clock(position, 30.0, true, 0)).requests;
         requests += asked.len();
         for r in &asked {
             engine.deliver(exact(r));
@@ -109,19 +109,19 @@ fn item_3_a_paused_widget_reads_again_when_the_store_reports_new_coverage() {
     let mut engine = Engine::new();
     let source = engine.source(army());
     let paused = clock(500.0, 0.0, false, 0);
-    let first = engine.frame(&paused)[0];
+    let first = engine.frame(&paused).requests[0];
     engine.deliver(Delivery { request: first, found: Found::Nothing });
     engine.set_progress(source, Progress { hours_baked: 0, hours: 10, days_baked: 5, days: 10 });
-    let again = engine.frame(&paused);
+    let again = engine.frame(&paused).requests;
     assert_eq!(again.len(), 1, "a waiting widget asks again once coverage grows");
     engine.deliver(Delivery { request: again[0], found: Found::Reading { shows: 479, quality: Quality::Coarse, state: state(479) } });
     engine.set_progress(source, Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
-    let exact_now = engine.frame(&paused);
+    let exact_now = engine.frame(&paused).requests;
     assert_eq!(exact_now.len(), 1, "a coarse reading is not final either");
     engine.deliver(exact(&exact_now[0]));
     engine.set_progress(source, Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
     engine.set_progress(source, Progress { hours_baked: 9, hours: 10, days_baked: 10, days: 10 });
-    assert!(engine.frame(&paused).is_empty(), "an exact reading for the hour is final");
+    assert!(engine.frame(&paused).requests.is_empty(), "an exact reading for the hour is final");
 }
 
 #[test]
@@ -132,15 +132,15 @@ fn item_4_after_a_seek_the_old_picture_is_held_with_its_hour_never_drawn_as_curr
     let shown = clock(700.0, 0.0, false, 0);
     page.read(&mut store, &shown);
     page.update(&kit.cx(), &shown, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(page.panel(0).body, Body::Picture);
+    assert_eq!(*page.panel(0).body(), Body::Picture);
     let sought = clock(100.0, 0.0, false, 1);
     page.read(&mut store, &sought);
     page.update(&kit.cx(), &sought, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(page.panel(0).body, Body::Held { since: 700 }, "the old picture is labelled with its own hour");
+    assert_eq!(*page.panel(0).body(), Body::Held { since: 700 }, "the old picture is labelled with its own hour");
     let mut fresh = race_page();
     fresh.read(&mut store, &sought);
     fresh.update(&kit.cx(), &sought, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(fresh.panel(0).body, Body::Waiting);
+    assert_eq!(*fresh.panel(0).body(), Body::Waiting);
     assert!(fresh.panel(0).model().is_none(), "nothing to hold: waiting with no picture");
 }
 
@@ -148,7 +148,7 @@ fn item_4_after_a_seek_the_old_picture_is_held_with_its_hour_never_drawn_as_curr
 fn item_5_not_recorded_is_said_only_of_an_exact_reading_for_the_asked_hour() {
     let mut engine = Engine::new();
     let source = engine.source(army());
-    let request = engine.frame(&clock(48.0, 0.0, false, 0))[0];
+    let request = engine.frame(&clock(48.0, 0.0, false, 0)).requests[0];
     let refused = Arc::new(State { table: Table::default(), missing: Some("not recorded at hour 47".into()) });
     engine.deliver(Delivery { request, found: Found::Reading { shows: 47, quality: Quality::Coarse, state: refused } });
     let decision = engine.decide(source, false);
@@ -163,7 +163,7 @@ fn item_6_an_hour_outside_the_branch_is_outside_the_recording() {
     let mut store = Store::new(cache, recording, Span::new(1_000, 4_999).unwrap());
     let mut engine = Engine::new();
     let source = engine.source(army());
-    let request = engine.frame(&clock(5_000.0, 0.0, false, 0))[0];
+    let request = engine.frame(&clock(5_000.0, 0.0, false, 0)).requests[0];
     let delivery = store.read(engine.instance(source), &request);
     assert!(!matches!(delivery.found, Found::Nothing), "outside is not 'nothing baked yet'");
     engine.deliver(delivery);
@@ -221,11 +221,11 @@ fn item_8_a_projection_error_lasts_while_its_inputs_do_and_clears_the_picture() 
     let first = clock(10.0, 0.0, false, 0);
     page.read(&mut store, &first);
     page.update(&kit.cx(), &first, 0.0, Fades::NONE, |_, _| {});
-    assert!(matches!(page.panel(0).body, Body::NotRecorded { .. }));
+    assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }));
     let second = clock(11.0, 0.0, false, 0);
     page.read(&mut store, &second);
     page.update(&kit.cx(), &second, 0.0, Fades::NONE, |_, _| {});
-    assert!(matches!(page.panel(0).body, Body::NotRecorded { .. }), "the same failing inputs still fail: {:?}", page.panel(0).body);
+    assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }), "the same failing inputs still fail: {:?}", page.panel(0).body());
     assert!(page.panel(0).model().is_none());
 }
 
@@ -238,7 +238,7 @@ fn item_8_a_dataset_refusal_is_shown_as_itself() {
     let c = clock(10.0, 0.0, false, 0);
     page.read(&mut store, &c);
     page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
-    assert!(matches!(&page.panel(0).body, Body::NotRecorded { reason: Some(r), .. } if r.contains("Army totals")), "{:?}", page.panel(0).body);
+    assert!(matches!(&page.panel(0).body(), Body::NotRecorded { reason: Some(r), .. } if r.contains("Army totals")), "{:?}", page.panel(0).body());
 }
 
 #[test]

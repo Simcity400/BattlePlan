@@ -1,0 +1,285 @@
+use playback_clock::{Clock, Extent, Sample};
+use serde::{Deserialize, Serialize};
+
+use crate::machine::{table, Event, Ignored, Kind, Machine, Nothing, Outcome, Token, Transition};
+
+pub const SPEEDS: [f64; 8] = [0.25, 1.0, 4.0, 24.0, 60.0, 168.0, 720.0, 1440.0];
+pub const DWELL_SECONDS: f64 = 0.15;
+pub const OUTSIDE_BRANCH: &str = "This date is outside the selected history. Choose a date within its recording.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Speed(u8);
+
+impl Speed {
+    pub const DEFAULT: Speed = Speed(1);
+
+    pub fn all() -> impl Iterator<Item = Speed> {
+        (0..SPEEDS.len() as u8).map(Speed)
+    }
+
+    pub fn at(index: usize) -> Option<Speed> {
+        (index < SPEEDS.len()).then_some(Speed(index as u8))
+    }
+
+    pub fn hours_per_second(self) -> f64 {
+        SPEEDS[usize::from(self.0)]
+    }
+
+    pub fn label(self) -> String {
+        let hours = self.hours_per_second();
+        let unit = |count: f64, name: &str| format!("{count} {name}{}/s", if count == 1.0 { "" } else { "s" });
+        if hours >= 168.0 && hours % 168.0 == 0.0 {
+            unit(hours / 168.0, "week")
+        } else if hours >= 24.0 && hours % 24.0 == 0.0 {
+            unit(hours / 24.0, "day")
+        } else {
+            format!("{hours} h/s")
+        }
+    }
+
+    fn of(clock: &Clock) -> Speed {
+        Speed::all().find(|speed| speed.hours_per_second() == clock.hours_per_second()).unwrap_or(Speed::DEFAULT)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Still {
+    Moving { seconds: f64 },
+    Committed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Playback {
+    Ready(Clock),
+    Scrubbing { clock: Clock, at: f64, still: Still },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    HourBack,
+    HourOn,
+    DayBack,
+    DayOn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlaybackEvent {
+    Open { branch: u64, extent: Extent, at: i32 },
+    Close,
+    Play,
+    Pause,
+    Toggle,
+    Seek(i32),
+    Step(Step),
+    Speed(Speed),
+    ScrubBegin(f64),
+    ScrubMove(f64),
+    ScrubEnd,
+    Tick(f64),
+}
+
+impl Kind for PlaybackEvent {
+    fn kind(&self) -> &'static str {
+        match self {
+            PlaybackEvent::Open { .. } => "open",
+            PlaybackEvent::Close => "close",
+            PlaybackEvent::Play => "play",
+            PlaybackEvent::Pause => "pause",
+            PlaybackEvent::Toggle => "toggle",
+            PlaybackEvent::Seek(_) => "seek",
+            PlaybackEvent::Step(_) => "step",
+            PlaybackEvent::Speed(_) => "speed",
+            PlaybackEvent::ScrubBegin(_) => "scrub-begin",
+            PlaybackEvent::ScrubMove(_) => "scrub-move",
+            PlaybackEvent::ScrubEnd => "scrub-end",
+            PlaybackEvent::Tick(_) => "tick",
+        }
+    }
+}
+
+impl Event for PlaybackEvent {}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Playback::Ready(Clock::new(Speed::DEFAULT.hours_per_second()).expect("every listed speed plays"))
+    }
+}
+
+impl Playback {
+    pub fn sample(&self) -> Option<Sample> {
+        match self {
+            Playback::Ready(clock) => clock.sample(),
+            Playback::Scrubbing { clock, at, .. } => clock.sample().map(|sample| Sample { position: *at, playing: false, ..sample }),
+        }
+    }
+
+    pub fn extent(&self) -> Option<Extent> {
+        self.clock().extent()
+    }
+
+    pub fn speed(&self) -> Speed {
+        Speed::of(self.clock())
+    }
+
+    fn clock(&self) -> &Clock {
+        match self {
+            Playback::Ready(clock) | Playback::Scrubbing { clock, .. } => clock,
+        }
+    }
+
+    fn clamp(&self, position: f64) -> Option<f64> {
+        let extent = self.extent()?;
+        position.is_finite().then(|| position.clamp(f64::from(extent.first), f64::from(extent.last)))
+    }
+
+    fn settle(&mut self, mut clock: Clock, hour: i32) -> Outcome<Nothing> {
+        clock.pause();
+        if clock.seek(f64::from(hour)).is_err() {
+            return Outcome::refuse(OUTSIDE_BRANCH);
+        }
+        *self = Playback::Ready(clock);
+        Outcome::none()
+    }
+}
+
+impl Machine for Playback {
+    type Event = PlaybackEvent;
+    type Effect = Nothing;
+
+    const TABLE: &'static [Transition] = table! {
+        "closed", "open" => "paused";
+        "paused", "open" => "paused";
+        "playing", "open" => "paused";
+        "scrubbing", "open" => "paused";
+        "paused", "close" => "closed";
+        "playing", "close" => "closed";
+        "scrubbing", "close" => "closed";
+        "paused", "play" => "playing";
+        "playing", "pause" => "paused";
+        "paused", "toggle" => "playing";
+        "playing", "toggle" => "paused";
+        "paused", "seek" => "paused";
+        "playing", "seek" => "paused";
+        "scrubbing", "seek" => "paused";
+        "paused", "step" => "paused";
+        "playing", "step" => "paused";
+        "closed", "speed" => "closed";
+        "paused", "speed" => "paused";
+        "playing", "speed" => "playing";
+        "scrubbing", "speed" => "scrubbing";
+        "paused", "scrub-begin" => "scrubbing";
+        "playing", "scrub-begin" => "scrubbing";
+        "scrubbing", "scrub-move" => "scrubbing";
+        "scrubbing", "scrub-end" => "paused";
+        "playing", "tick" => "playing";
+        "playing", "tick" => "paused";
+        "scrubbing", "tick" => "scrubbing";
+    };
+    const RESTING: &'static [&'static str] = &["closed", "paused", "playing"];
+
+    fn step(&mut self, event: PlaybackEvent) -> Outcome<Nothing> {
+        let clock = *self.clock();
+        let opened = clock.sample().is_some();
+        let playing = clock.sample().is_some_and(|sample| sample.playing);
+        match (*self, event) {
+            (_, PlaybackEvent::Open { branch, extent, at }) => {
+                let mut next = Clock::new(clock.hours_per_second()).expect("the clock's own speed plays");
+                if let Err(refused) = next.open(branch, extent, f64::from(at)) {
+                    return Outcome::Refused(crate::Refusal(refused.0));
+                }
+                *self = Playback::Ready(next);
+                Outcome::none()
+            }
+            (_, PlaybackEvent::Close) if opened => {
+                *self = Playback::Ready(Clock::new(clock.hours_per_second()).expect("the clock's own speed plays"));
+                Outcome::none()
+            }
+            (_, PlaybackEvent::Speed(speed)) => {
+                if speed == self.speed() {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                let mut clock = clock;
+                clock.set_speed(speed.hours_per_second()).expect("every listed speed plays");
+                match self {
+                    Playback::Ready(held) | Playback::Scrubbing { clock: held, .. } => *held = clock,
+                }
+                Outcome::none()
+            }
+            (Playback::Ready(mut clock), PlaybackEvent::Play | PlaybackEvent::Toggle) if opened && !playing => {
+                clock.play();
+                if !clock.sample().is_some_and(|sample| sample.playing) {
+                    return Outcome::Ignored(Ignored::NotNow);
+                }
+                *self = Playback::Ready(clock);
+                Outcome::none()
+            }
+            (Playback::Ready(mut clock), PlaybackEvent::Pause | PlaybackEvent::Toggle) if playing => {
+                clock.pause();
+                *self = Playback::Ready(clock);
+                Outcome::none()
+            }
+            (_, PlaybackEvent::Seek(hour)) if opened => self.settle(clock, hour),
+            (Playback::Ready(clock), PlaybackEvent::Step(step)) if opened => {
+                let extent = clock.extent().expect("an opened clock has an extent");
+                let hour = clock.sample().expect("an opened clock samples").hour();
+                let by = match step {
+                    Step::HourBack => -1,
+                    Step::HourOn => 1,
+                    Step::DayBack => -24,
+                    Step::DayOn => 24,
+                };
+                self.settle(clock, hour.saturating_add(by).clamp(extent.first, extent.last))
+            }
+            (Playback::Ready(mut clock), PlaybackEvent::ScrubBegin(position)) if opened => {
+                let Some(at) = self.clamp(position) else { return Outcome::Ignored(Ignored::NotNow) };
+                clock.pause();
+                *self = Playback::Scrubbing { clock, at, still: Still::Moving { seconds: 0.0 } };
+                Outcome::none()
+            }
+            (Playback::Scrubbing { clock, at, .. }, PlaybackEvent::ScrubMove(position)) => {
+                let Some(next) = self.clamp(position) else { return Outcome::Ignored(Ignored::NotNow) };
+                if next == at {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                *self = Playback::Scrubbing { clock, at: next, still: Still::Moving { seconds: 0.0 } };
+                Outcome::none()
+            }
+            (Playback::Scrubbing { clock, at, .. }, PlaybackEvent::ScrubEnd) => self.settle(clock, at.floor() as i32),
+            (_, PlaybackEvent::Tick(seconds)) if !(seconds.is_finite() && seconds > 0.0) => Outcome::Ignored(Ignored::NotNow),
+            (Playback::Ready(mut clock), PlaybackEvent::Tick(seconds)) if playing => {
+                clock.advance(seconds);
+                *self = Playback::Ready(clock);
+                Outcome::none()
+            }
+            (Playback::Scrubbing { mut clock, at, still: Still::Moving { seconds: still } }, PlaybackEvent::Tick(seconds)) => {
+                let still = still + seconds;
+                let next = if still < DWELL_SECONDS {
+                    Still::Moving { seconds: still }
+                } else {
+                    clock.seek(at.floor()).expect("a scrub stays inside its branch");
+                    Still::Committed
+                };
+                *self = Playback::Scrubbing { clock, at, still: next };
+                Outcome::none()
+            }
+            (Playback::Scrubbing { still: Still::Committed, .. } | Playback::Ready(_), PlaybackEvent::Tick(_)) => Outcome::Ignored(Ignored::Unchanged),
+            (Playback::Ready(_), PlaybackEvent::Pause) => Outcome::Ignored(Ignored::Unchanged),
+            _ => Outcome::Ignored(Ignored::NotNow),
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Playback::Scrubbing { .. } => "scrubbing",
+            Playback::Ready(clock) => match clock.sample() {
+                None => "closed",
+                Some(sample) if sample.playing => "playing",
+                Some(_) => "paused",
+            },
+        }
+    }
+
+    fn awaiting(&self) -> Vec<Token> {
+        Vec::new()
+    }
+}

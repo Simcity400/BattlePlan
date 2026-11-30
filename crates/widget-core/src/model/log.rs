@@ -191,6 +191,14 @@ impl<C> Log<C> {
 impl<C: Clone + PartialEq + Codec> Model for Log<C> {
     type Delta = LogDelta<C>;
 
+    fn check(&self) -> Result<(), crate::model::Refusal> {
+        Ok(())
+    }
+
+    fn admits(&self, _: &LogDelta<C>) -> Result<(), crate::model::Refusal> {
+        Ok(())
+    }
+
     fn diff(&self, next: &Self) -> LogDelta<C> {
         let reset = || LogDelta { reset: Some(next.clone()), ..LogDelta::default() };
         if self.columns != next.columns || self.limit != next.limit || next.dropped < self.dropped || next.dropped - self.dropped > self.rows.len() as u64 {
@@ -215,7 +223,7 @@ impl<C: Clone + PartialEq + Codec> Model for Log<C> {
         d
     }
 
-    fn apply(&mut self, d: &LogDelta<C>) -> Result<(), DeltaError> {
+    fn change(&mut self, d: &LogDelta<C>) -> Result<(), DeltaError> {
         self.check(d)?;
         if let Some(t) = &d.reset {
             *self = t.clone();

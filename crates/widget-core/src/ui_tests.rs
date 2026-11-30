@@ -348,10 +348,14 @@ impl Family for Lit {
     fn layout(_: &(), _: Option<&()>, _: &bool, _: Rect, _: &Ctx<'_>) {}
 
     fn marks(_: &(), _: &(), on: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
-        out.hit(0, Rect::new(0.0, 0.0, 600.0, 400.0));
-        if *on {
-            out.b.rect(scene_marks::Key::of("lit"), Rect::new(0.0, 0.0, 4.0, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
-        }
+        static STAMPS: std::sync::OnceLock<[scene_marks::Stamp; 2]> = std::sync::OnceLock::new();
+        let stamps = STAMPS.get_or_init(|| [scene_marks::Stamp::fresh(), scene_marks::Stamp::fresh()]);
+        out.group(scene_marks::Key::of("lit-group"), stamps[usize::from(*on)], |out| {
+            out.hit(0, Rect::new(0.0, 0.0, 600.0, 400.0));
+            if *on {
+                out.b.rect(scene_marks::Key::of("lit"), Rect::new(0.0, 0.0, 4.0, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+            }
+        });
     }
 
     fn reduce(_: &(), _: &(), on: &bool, input: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
@@ -374,12 +378,155 @@ fn the_kit_clicks_both_panels_and_reports_what_each_kept_step_built() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let view = |_: &()| String::new();
-    let check = KeptKit::<Lit> { cx, frame: content(), subject: subject(), grid: (4, 4), fractions: &[0.0], layout: &view };
+    let check = KeptKit::<Lit> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, seed: 1 };
     let step = |pokes: Vec<Poke>| Step { model: Some(((), None)), revision: 0, size: (600.0, 400.0), pokes };
     let stats = kept_matches_full(&check, &[step(Vec::new()), step(Vec::new()), step(vec![Poke::Click(Point::new(300.0, 300.0))])]).expect("kept matches full");
     assert_eq!(stats.len(), 3, "one figure per step");
-    assert_eq!(stats[1].records_built, 0, "an unchanged step builds nothing");
-    assert_eq!(stats[2].records_built, 1, "the click reached the family on the kept panel and lit its mark");
+    assert_eq!(stats[1].stats.records_built, 0, "an unchanged step builds nothing");
+    assert!(stats[2].input.contains(&Poke::Click(Point::new(300.0, 300.0))), "the report names the input before the step");
+    assert_eq!(stats[2].stats.records_built, 1, "the click reached the family on the kept panel and lit its mark");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Defect {
+    None,
+    LostRows,
+    NarrowTarget,
+    Tooltip,
+    StaleSize,
+    Intent,
+    AnyRelease,
+    TrustsOver,
+}
+
+struct Mutant<const D: u8>;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct MutantState {
+    on: bool,
+    pressed: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct MutantLayout {
+    kept: bool,
+    width: f32,
+    stamp: scene_marks::Stamp,
+}
+
+const DEFECTS: [Defect; 8] = [Defect::None, Defect::LostRows, Defect::NarrowTarget, Defect::Tooltip, Defect::StaleSize, Defect::Intent, Defect::AnyRelease, Defect::TrustsOver];
+
+impl<const D: u8> Mutant<D> {
+    fn defect() -> Defect {
+        DEFECTS[usize::from(D)]
+    }
+
+    fn broken(l: &MutantLayout, d: Defect) -> bool {
+        l.kept && Self::defect() == d
+    }
+}
+
+impl<const D: u8> Family for Mutant<D> {
+    type Model = ();
+    type State = MutantState;
+    type Layout = MutantLayout;
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &MutantState, body: Rect, _: &Ctx<'_>) -> MutantLayout {
+        MutantLayout { kept: false, width: body.width(), stamp: scene_marks::Stamp::fresh() }
+    }
+
+    fn relayout(_: &(), _: Option<&()>, _: &MutantState, body: Rect, _: &Ctx<'_>, previous: crate::family::Previous<'_, Self>) -> MutantLayout {
+        let width = if Self::defect() == Defect::StaleSize { previous.layout.width } else { body.width() };
+        let stamp = if previous.layout.width == width { previous.layout.stamp } else { scene_marks::Stamp::fresh() };
+        MutantLayout { kept: true, width, stamp }
+    }
+
+    fn marks(_: &(), l: &MutantLayout, _: &MutantState, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        out.group(scene_marks::Key::of("mutant"), l.stamp, |out| {
+            out.hit(0, Rect::new(0.0, 0.0, l.width, 400.0));
+            out.hit(3, Rect::new(0.0, 200.0, l.width, 400.0));
+            out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, l.width, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+        });
+        out.hit(if Self::broken(l, Defect::NarrowTarget) { 2 } else { 1 }, Rect::new(7.0, 0.0, 10.0, 400.0));
+        if !Self::broken(l, Defect::LostRows) {
+            out.want_art(&std::sync::Arc::from("flag:mutant"));
+        }
+    }
+
+    fn reduce(_: &(), l: &MutantLayout, s: &MutantState, input: &Input<u8>, _: &Ctx<'_>) -> (MutantState, Vec<Intent>) {
+        let on = |on: bool| MutantState { on, ..s.clone() };
+        match input {
+            Input::Move { over, .. } => (on(over.is_some()), Vec::new()),
+            Input::Leave => (on(false), Vec::new()),
+            Input::Press { over, .. } => (MutantState { pressed: *over, ..s.clone() }, Vec::new()),
+            Input::Release { .. } if Self::broken(l, Defect::Intent) => (s.clone(), vec![Intent::Seek { hour: 1 }]),
+            Input::Release { over, .. } => {
+                let trusted = Self::defect() == Defect::TrustsOver || *over == s.pressed;
+                let acts = (over.is_some() && trusted) || Self::defect() == Defect::AnyRelease;
+                let intents = if acts { vec![Intent::Seek { hour: 2 }] } else { Vec::new() };
+                (MutantState { pressed: None, ..s.clone() }, intents)
+            }
+            _ => (s.clone(), Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), s: &MutantState, _: &MutantLayout) -> Option<u8> {
+        s.on.then_some(0)
+    }
+
+    fn tooltip(_: &(), l: &MutantLayout, _: &u8) -> Option<Tooltip> {
+        let title = if Self::broken(l, Defect::Tooltip) { "kept" } else { "fresh" };
+        Some(Tooltip { title: title.into(), hour: None, rows: Vec::new(), note: None, anchor: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+}
+
+fn mutant_kept<const D: u8>(seed: u64) -> Result<(), String> {
+    use crate::testing::{KeptKit, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |l: &MutantLayout| format!("{:?}", l.width);
+    let narrow = |l: &MutantLayout| vec![Rect::new(7.0, 0.0, 10.0, 400.0), Rect::new(0.0, 0.0, l.width, 200.0), Rect::new(0.0, 200.0, l.width, 400.0)];
+    let check = KeptKit::<Mutant<D>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &narrow, acted: &crate::testing::acts_through_intents, seed };
+    let step = || Step { model: Some(((), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
+    kept_matches_full(&check, &[step(), step(), step()]).map(|_| ())
+}
+
+#[test]
+fn the_kit_sees_each_kind_of_kept_path_defect_its_steps_never_named() {
+    for seed in 0..DEFECTS.len() as u64 {
+        assert_eq!(mutant_kept::<0>(seed), Ok(()), "a sound family passes whatever the seed");
+    }
+    let caught = [
+        (Defect::LostRows, mutant_kept::<1>(0), "wants"),
+        (Defect::NarrowTarget, mutant_kept::<2>(0), "target"),
+        (Defect::Tooltip, mutant_kept::<3>(0), "tooltips"),
+        (Defect::StaleSize, mutant_kept::<4>(0), "Resize"),
+        (Defect::Intent, mutant_kept::<5>(0), "intents"),
+        (Defect::AnyRelease, mutant_kept::<6>(0), "released on"),
+    ];
+    for (defect, result, said) in caught {
+        let e = result.expect_err(&format!("{defect:?} is caught"));
+        assert!(e.contains(said), "{defect:?}: {e}");
+    }
+}
+
+#[test]
+fn expected_facts_run_on_both_panels() {
+    use crate::testing::{Expected, KeptKit, Step, expected_facts_hold};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |l: &MutantLayout| format!("{:?}", l.width);
+    let check = KeptKit::<Mutant<0>> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, seed: 0 };
+    let step = |pokes| Step { model: Some(((), None)), revision: 0, size: (600.0, 400.0), pokes };
+    let steps = || vec![step(Vec::new()), step(vec![crate::testing::Poke::Move(Point::new(300.0, 200.0))])];
+    let hovered = |p: &Panel<Mutant<0>>| if p.state().on { Ok(()) } else { Err("not hovered".to_owned()) };
+    let never = |_: &Panel<Mutant<0>>| Err("this fact is false".to_owned());
+    assert_eq!(expected_facts_hold(&check, &[Expected { name: "the pointer hovers", steps: steps(), holds: &hovered }]), Ok(()));
+    let e = expected_facts_hold(&check, &[Expected { name: "a false fact", steps: steps(), holds: &never }]).unwrap_err();
+    assert!(e.contains("a false fact") && e.contains("kept panel"), "{e}");
 }
 
 #[test]
@@ -433,23 +580,64 @@ fn pose_glides_rows_settles_on_seek_and_never_lets_the_axis_clip() {
     assert_eq!(scene.transform(key).unwrap().translate.y, 10.0, "a seek snaps");
 }
 
-#[test]
-fn a_kept_group_brings_back_everything_declared_inside_it() {
+type Declare = fn(&mut Out<u8>);
+
+fn declarations() -> Vec<(&'static str, Declare)> {
     use crate::out::Pulse;
     use crate::project::{Domain, Projection, Stack, StackItem};
-    use scene_marks::{Key, RectStyle, Stamp, Color};
+    use scene_marks::Key;
     use std::sync::Arc;
-    let axis = AxisKey(Key::of("y"));
+    vec![
+        ("moving", |out| {
+            out.moving(Moving { key: Key::of("m"), x: 1.0, y: 2.0, offset: 0.0, glide: true, axis: Some((AxisKey(Key::of("x")), 1.0)), opacity: 1.0 });
+        }),
+        ("pulse", |out| {
+            out.pulse(Pulse { key: Key::of("p"), low: 0.4, high: 1.0, period: 1.0, only_playing: true });
+        }),
+        ("axis", |out| out.axis(Axis { key: AxisKey(Key::of("x")), span: 200.0, target: 50.0, data: Tween::new(40.0, 45.0) })),
+        ("domain", |out| out.domain(Domain { key: AxisKey(Key::of("y")), target: (0.0, 10.0), data: Tween::new((0.0, 8.0), (0.0, 9.0)) })),
+        ("project", |out| {
+            out.project(Projection { key: Key::of("series"), x: None, y: Some((AxisKey(Key::of("y")), (100.0, 0.0))), point: None, fade: None, opacity: 1.0 });
+        }),
+        ("stack", |out| {
+            out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0 }] });
+        }),
+        ("want_art", |out| out.want_art(&Arc::from("flag:1"))),
+        ("wake_after", |out| out.wake_after(250)),
+    ]
+}
+
+const NOT_DECLARING: &[&str] = &["begin", "forget", "group", "retain_targets", "node", "hit", "still"];
+
+#[test]
+fn every_declaration_through_out_survives_a_kept_group() {
+    use scene_marks::{Color, Key, RectStyle, Stamp};
+    let source = include_str!("out.rs");
+    let mut methods = Vec::new();
+    for line in source.lines() {
+        if let Some(rest) = line.trim_start().strip_prefix("pub fn ")
+            && let Some((name, args)) = rest.split_once('(')
+            && args.starts_with("&mut self")
+        {
+            methods.push(name.split('<').next().unwrap_or(name).to_owned());
+        }
+    }
+    let listed = declarations();
+    for m in &methods {
+        assert!(
+            listed.iter().any(|(n, _)| n == m) || NOT_DECLARING.contains(&m.as_str()),
+            "Out::{m} is not listed: add it to declarations() if it declares into the picture, or to NOT_DECLARING"
+        );
+    }
+    for (name, _) in &listed {
+        assert!(methods.iter().any(|m| m == name), "{name} is listed but Out has no such method");
+    }
     let draw = |out: &mut Out<u8>, stamp: Stamp| {
         out.begin();
         out.group(Key::of("g"), stamp, |out| {
-            out.moving(Moving { key: Key::of("m"), x: 1.0, y: 2.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
-            out.pulse(Pulse { key: Key::of("p"), low: 0.4, high: 1.0, period: 1.0, only_playing: true });
-            out.want_art(&Arc::from("flag:1"));
-            out.wake_after(250);
-            out.domain(Domain { key: axis, target: (0.0, 10.0), data: Tween::new((0.0, 8.0), (0.0, 9.0)) });
-            out.project(Projection { key: Key::of("series"), x: None, y: Some((axis, (100.0, 0.0))), point: None, fade: None, opacity: 1.0 });
-            out.stack(Stack { axis, px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0 }] });
+            for (_, declare) in declarations() {
+                declare(out);
+            }
             out.b.rect(Key::of("r"), Rect::new(0.0, 0.0, 5.0, 5.0), &RectStyle::fill(Color::hex(0x123456)));
         });
     };
@@ -462,20 +650,86 @@ fn a_kept_group_brings_back_everything_declared_inside_it() {
     let mut fresh: Out<u8> = Out::new();
     draw(&mut fresh, stamp);
     let (a, b) = (kept.picture(), fresh.picture());
-    assert_eq!(a.moving, b.moving);
-    assert_eq!(a.pulses, b.pulses);
-    assert_eq!(a.wants, b.wants);
-    assert_eq!(a.domains, b.domains);
-    assert_eq!(a.projections, b.projections);
-    assert_eq!(a.stacks, b.stacks);
+    assert_eq!(a.moving, b.moving, "moving");
+    assert_eq!(a.axes, b.axes, "axis");
+    assert_eq!(a.pulses, b.pulses, "pulse");
+    assert_eq!(a.domains, b.domains, "domain");
+    assert_eq!(a.projections, b.projections, "project");
+    assert_eq!(a.stacks, b.stacks, "stack");
+    assert_eq!(a.wants, b.wants, "want_art, wake_after");
     scene.reconcile_from(&mut kept.b, Fades::NONE);
     assert_eq!(scene.last_reconcile().groups_kept, 1);
     let mut full = Scene::new();
     full.reconcile_from(&mut fresh.b, Fades::NONE);
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    let (mut pk, mut pf) = (Pose::new(), Pose::new());
+    pk.apply(kept.picture(), &Clock::still(1.0), &tokens, &mut scene);
+    pf.apply(fresh.picture(), &Clock::still(1.0), &tokens, &mut full);
     for key in ["m", "p", "series", "label"] {
         assert_eq!(scene.transform(Key::of(key)), full.transform(Key::of(key)), "slot {key}");
     }
+    assert!(scene.transform(Key::of("m")).is_some_and(|t| t.scale.x > 0.0), "the axis-scaled slot keeps its scale");
     assert_eq!(scene.draw_list(), full.draw_list());
+}
+
+#[test]
+fn a_pulse_that_runs_while_paused_advances_and_takes_the_body_dimming() {
+    use crate::out::Pulse;
+    use scene_marks::Key;
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    let mut out: Out<u8> = Out::new();
+    out.begin();
+    out.begin_body(0.5);
+    out.pulse(Pulse { key: Key::of("skeleton"), low: 0.4, high: 1.0, period: 1.0, only_playing: false });
+    assert!(out.picture().pulses.iter().all(|p| p.high <= 0.5 && p.low <= 0.2), "{:?}", out.picture().pulses);
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut out.b, Fades::NONE);
+    let mut pose = Pose::new();
+    let paused = Clock { dt: 0.25, fraction: 0.0, interval: 1.0, playing: false, reduced: false, reset: false };
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        pose.apply(out.picture(), &paused, &tokens, &mut scene);
+        seen.push(scene.transform(Key::of("skeleton")).map(|t| t.opacity).unwrap_or(-1.0));
+    }
+    assert!(seen.iter().any(|o| (o - seen[0]).abs() > 0.05), "the skeleton pulse moves while paused: {seen:?}");
+    assert!(seen.iter().all(|o| *o <= 0.5 + 1e-6), "and stays inside the dimmed body: {seen:?}");
+}
+
+#[test]
+fn every_frame_hit_has_a_node_and_the_selection_and_summary_are_spoken() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut c = content();
+    c.editing = true;
+    c.title = "Army size of every country in the whole wide campaign".into();
+    let l = frame::layout(&c, 900.0, 300.0, true, &cx);
+    let mut out: Out<()> = Out::new();
+    frame::marks(&c, &l, None, &cx, &mut out);
+    let mut scene = Scene::new();
+    scene.reconcile(out.finish().0, Fades::NONE);
+    let nodes = scene.semantics();
+    for key in scene.hit_keys() {
+        assert!(nodes.iter().any(|n| n.key == key), "a hit without a node: {key:?}");
+    }
+    let spoken = |want: &str| nodes.iter().any(|n| n.name.contains(want) || n.value.as_ref().is_some_and(|v| v.spoken.contains(want)));
+    assert!(spoken("Arvenia"), "the country selection is in the tree");
+    let l = frame::layout(&content(), 900.0, 300.0, true, &cx);
+    let mut out: Out<()> = Out::new();
+    frame::marks(&content(), &l, None, &cx, &mut out);
+    let mut scene = Scene::new();
+    scene.reconcile(out.finish().0, Fades::NONE);
+    assert!(scene.semantics().iter().any(|n| n.name.contains("Ranked by divisions")), "the summary is in the tree");
+}
+
+#[test]
+fn a_compact_reading_chip_without_a_spinner_keeps_a_label() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut c = content();
+    c.time = Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false });
+    let l = frame::layout(&c, 180.0, 300.0, true, &cx);
+    let chip = l.controls.iter().find(|p| p.control == FrameControl::Time).expect("time chip");
+    assert!(matches!(&chip.look, frame::Look::Chip { text: Some(_), .. } | frame::Look::Chip { mark: Some(_), .. }), "{:?}", chip.look);
 }
 
 #[test]
@@ -504,4 +758,118 @@ fn a_lane_holds_as_many_items_as_fit_with_their_gaps() {
     assert_eq!(crate::capacity((0.0, 100.0), 17.0, 3.0), 5);
     assert_eq!(crate::capacity((0.0, 16.0), 17.0, 3.0), 0);
     assert_eq!(crate::capacity((10.0, 27.0), 17.0, 3.0), 1);
+}
+
+
+
+#[test]
+fn a_release_names_only_the_target_it_was_pressed_on() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Mutant<7>> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model((), None);
+    p.rebuild(&cx, Fades::NONE);
+    let (top, bottom) = (Point::new(300.0, 198.5), Point::new(300.0, 201.5));
+    assert_eq!((p.over(top), p.over(bottom)), (Some(Target::Body(0)), Some(Target::Body(3))));
+    p.press(&cx, top, Button::Primary);
+    assert!(p.release(&cx, bottom, Button::Primary).is_empty(), "a press on one body target released on another reaches the family over nothing");
+    p.press(&cx, bottom, Button::Primary);
+    assert_eq!(p.release(&cx, bottom, Button::Primary), vec![Intent::Seek { hour: 2 }], "a press and release on one target still acts");
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Count(u8, bool);
+
+impl crate::model::Codec for Count {
+    fn encode(&self, w: &mut crate::model::Writer) {
+        w.u8(self.0);
+        w.bool(self.1);
+    }
+
+    fn decode(r: &mut crate::model::Reader<'_>) -> Result<Self, crate::model::CodecError> {
+        Ok(Count(r.u8()?, r.bool()?))
+    }
+}
+
+impl crate::model::Model for Count {
+    type Delta = Count;
+
+    fn diff(&self, next: &Count) -> Count {
+        next.clone()
+    }
+
+    fn change(&mut self, to: &Count) -> Result<(), crate::model::DeltaError> {
+        self.0 = if self.1 { to.0.saturating_add(1) } else { to.0 };
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), crate::model::Refusal> {
+        if self.0 > 200 { Err(crate::model::Refusal::new("a count above 200")) } else { Ok(()) }
+    }
+
+    fn admits(&self, _: &Count) -> Result<(), crate::model::Refusal> {
+        Ok(())
+    }
+}
+
+struct Counted;
+
+impl Family for Counted {
+    type Model = Count;
+    type State = ();
+    type Layout = ();
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &Count, _: Option<&Count>, _: &(), _: Rect, _: &Ctx<'_>) {}
+
+    fn marks(_: &Count, _: &(), _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+    fn reduce(_: &Count, _: &(), _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &Count, _: &(), _: &()) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &Count, _: &(), _: &u8) -> Option<Tooltip> {
+        None
+    }
+}
+
+#[test]
+fn the_kit_checks_every_model_it_reaches_by_decode_or_by_a_delta() {
+    use crate::testing::{KeptKit, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |_: &()| String::new();
+    let check = KeptKit::<Counted> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, seed: 0 };
+    let steps = |broken: bool, last: u8| vec![Step { model: Some((Count(1, broken), None)), revision: 0, size: (300.0, 200.0), pokes: Vec::new() }, Step { model: Some((Count(last, broken), None)), revision: 0, size: (300.0, 200.0), pokes: Vec::new() }];
+    assert_eq!(kept_matches_full(&check, &steps(false, 2)).map(|_| ()), Ok(()));
+    let e = kept_matches_full(&check, &steps(true, 2)).unwrap_err();
+    assert!(e.contains("the delta reaches a different model"), "{e}");
+    let e = kept_matches_full(&check, &steps(false, 250)).unwrap_err();
+    assert!(e.contains("fails its own check") && e.contains("a count above 200"), "{e}");
+}
+
+#[test]
+fn one_rule_decides_whether_a_row_keeps_its_stamp() {
+    use crate::model::{Cell, Column, RowKey, Table};
+    use crate::stamp::{row_stamp, unchanged};
+    let table = |a: i64, b: i64| {
+        let mut t = Table::new(vec![Column::new("a", "A"), Column::new("b", "B")]);
+        t.push(RowKey::from("r"), vec![Cell::Int(a), Cell::Int(b)]).unwrap();
+        t
+    };
+    let kept = scene_marks::Stamp::fresh();
+    let (before, same, other) = (table(1, 2), table(1, 2), table(1, 3));
+    assert_eq!(row_stamp((&same, 0), Some(((&before, 0), kept)), None, true), kept, "an unchanged row keeps its stamp");
+    assert_ne!(row_stamp((&other, 0), Some(((&before, 0), kept)), None, true), kept, "a changed cell takes a new one");
+    assert_eq!(row_stamp((&other, 0), Some(((&before, 0), kept)), Some(&[0]), true), kept, "a change outside the columns asked about keeps it");
+    assert_ne!(row_stamp((&same, 0), Some(((&before, 0), kept)), None, false), kept, "a changed context takes a new one");
+    assert_ne!(row_stamp((&same, 0), None, None, true), kept, "a row with no earlier picture takes a new one");
+    assert!(unchanged::<Cell>(None, None, None) && !unchanged(Some((&same, 0)), None, None));
 }

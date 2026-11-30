@@ -41,11 +41,11 @@ pub fn delta_e(a: Srgb8, b: Srgb8, vision: Vision) -> f32 {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Palette {
-    slots: [Colour; SERIES_SLOTS],
+    slots: Vec<Colour>,
 }
 
 impl Palette {
-    pub(crate) fn new(slots: [Colour; SERIES_SLOTS]) -> Self {
+    pub(crate) fn new(slots: Vec<Colour>) -> Self {
         Self { slots }
     }
 

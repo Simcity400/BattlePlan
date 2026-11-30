@@ -46,6 +46,17 @@ impl fmt::Display for Invalid {
 
 impl std::error::Error for Invalid {}
 
+impl From<Invalid> for widget_core::model::Refusal {
+    fn from(e: Invalid) -> Self {
+        let said = widget_core::model::Refusal::new(e.to_string());
+        match e {
+            Invalid::Info { row } | Invalid::Cycle(row) | Invalid::TotalInTree(row) | Invalid::NotABranch(row) | Invalid::UnknownParent { row, .. } => said.row(row),
+            Invalid::Kind { row, column } | Invalid::Blank { row, column } | Invalid::Undeclared { row, column } | Invalid::NegativeCount { row, column } | Invalid::Date { row, column } => said.row(row).column(column),
+            Invalid::Columns | Invalid::Sort | Invalid::SharedGap(_) => said,
+        }
+    }
+}
+
 pub fn validate(spec: &TableSpec, store: &Store) -> Result<(), Invalid> {
     schema(spec, store.columns())?;
     for i in 0..store.len() {

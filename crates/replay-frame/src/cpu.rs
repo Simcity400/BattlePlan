@@ -232,11 +232,7 @@ pub fn block_snapshot() -> Value {
             into[1] += value[1];
         }
         if let Some(label) = block_label(acc.block, &acc.stack) {
-            totals.entry(label).or_default()[0] += acc
-                .handle
-                .cycles()
-                .unwrap_or(acc.last)
-                .saturating_sub(acc.last);
+            totals.entry(label).or_default()[0] += cycles_between(acc.last, acc.handle.cycles());
         }
     }
     let hz = *TSC_HZ.get_or_init(calibrate);
@@ -539,7 +535,7 @@ pub fn own_labels() -> Vec<OwnLabel> {
     let hz = *TSC_HZ.get_or_init(calibrate);
     let ns = |cycles: u64| (cycles as f64 / hz * 1e9).round() as u64;
     with_local(|acc| {
-        let pending = current_cycles().saturating_sub(acc.last);
+        let pending = cycles_between(acc.last, sampled_cycles());
         let open_wall = Instant::now().saturating_duration_since(acc.last_wall).as_nanos() as u64;
         let top = acc.stack.last().copied();
         acc.totals
@@ -593,8 +589,8 @@ pub fn snapshot() -> Value {
         .clone();
     for acc in registry {
         let acc = acc.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = acc.handle.cycles().unwrap_or(acc.last);
-        let pending = now.saturating_sub(acc.last);
+        let now = acc.handle.cycles();
+        let pending = cycles_between(acc.last, now);
         for (label, value) in &acc.totals {
             let entry = labels
                 .entry((acc.role.to_owned(), label.0, label.1))
@@ -626,7 +622,7 @@ pub fn snapshot() -> Value {
             }
         }
         threads.push(json!({
-            "name": acc.name, "role": acc.role, "cycleNs": ns(now),
+            "name": acc.name, "role": acc.role, "cycleNs": now.map(ns),
             "timesNs": acc.handle.times_ns(),
         }));
     }
@@ -827,7 +823,7 @@ struct ThreadAcc {
     role: &'static str,
     stack: Vec<Label>,
     reader_stack: Vec<Label>,
-    last: u64,
+    last: Option<u64>,
     totals: HashMap<Label, [u64; 2]>,
     block: Option<usize>,
     blocks: HashMap<BlockLabel, [u64; 2]>,
@@ -839,8 +835,8 @@ struct ThreadAcc {
 
 impl ThreadAcc {
     fn charge(&mut self, now: Option<u64>) {
-        let spent = now.map_or(0, |now| now.saturating_sub(self.last));
-        self.last = now.unwrap_or(self.last);
+        let spent = cycles_between(self.last, now);
+        self.last = now;
         let wall = Instant::now();
         let waited = wall.saturating_duration_since(self.last_wall).as_nanos() as u64;
         self.last_wall = wall;
@@ -977,7 +973,7 @@ fn register() -> Local {
         role,
         stack: vec![base],
         reader_stack: Vec::new(),
-        last: 0,
+        last: Some(0),
         totals,
         block: None,
         blocks: HashMap::new(),
@@ -1203,7 +1199,7 @@ mod reader_tests {
             role: "synthetic",
             stack: vec![family],
             reader_stack: Vec::new(),
-            last: 0,
+            last: Some(0),
             totals: HashMap::new(),
             block: None,
             blocks: HashMap::new(),
@@ -1229,9 +1225,15 @@ mod reader_tests {
         assert_eq!(acc.reader_phases[&apply][0], 30);
         assert_eq!(acc.totals.values().map(|value| value[0]).sum::<u64>(), 90);
         assert_eq!(acc.stack.last().unwrap().1, "observer");
-        acc.charge(None);
         acc.charge(Some(100));
-        assert_eq!(acc.totals.values().map(|value| value[0]).sum::<u64>(), 100, "a failed read keeps the baseline");
+        let entered = ("label_b", "observer");
+        acc.charge(None);
+        acc.stack.push(entered);
+        acc.charge(Some(180));
+        assert_eq!(acc.totals.get(&entered).map_or(0, |value| value[0]), 0, "a failed sample at a label change charges neither label");
+        assert_eq!(acc.totals.values().map(|value| value[0]).sum::<u64>(), 100);
+        acc.charge(Some(200));
+        assert_eq!(acc.totals[&entered][0], 20, "charging resumes at the next valid boundary");
     }
 }
 

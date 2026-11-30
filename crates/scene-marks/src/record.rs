@@ -2,7 +2,7 @@
 use bytemuck::{Pod, Zeroable};
 
 #[repr(C)]
-#[derive(Clone, Copy, PartialEq, Debug, Default, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub struct Record {
     pub a: [f32; 4],
     pub f: [f32; 4],
@@ -17,6 +17,12 @@ pub struct Record {
 }
 
 const _: () = assert!(std::mem::size_of::<Record>() == 64);
+
+impl PartialEq for Record {
+    fn eq(&self, other: &Self) -> bool {
+        bytemuck::bytes_of(self) == bytemuck::bytes_of(other)
+    }
+}
 
 pub mod kind {
     pub const RECT: u8 = 0;
@@ -43,7 +49,7 @@ pub mod flag {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, PartialEq, Debug, Default, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub struct SlotRecord {
     pub translate: [f32; 2],
     pub scale: [f32; 2],
@@ -52,6 +58,12 @@ pub struct SlotRecord {
 }
 
 const _: () = assert!(std::mem::size_of::<SlotRecord>() == 32);
+
+impl PartialEq for SlotRecord {
+    fn eq(&self, other: &Self) -> bool {
+        bytemuck::bytes_of(self) == bytemuck::bytes_of(other)
+    }
+}
 
 impl SlotRecord {
     pub const IDENTITY: SlotRecord =

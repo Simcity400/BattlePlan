@@ -366,7 +366,9 @@ fn item_r3_6_the_picture_check_sees_a_wrong_time_chip_or_progress_label() {
     let broken: [fn(&mut widget_core::FrameContent); 2] = [|f| f.time = Some(TimeChip::Held { hour: 5 }), |f| f.summary = Some("Baked 50% hourly, 0% daily".into())];
     for (case, break_it) in broken.into_iter().enumerate() {
         let mut shown = crate::pictures::reference(view, rect);
-        break_it(&mut shown.frame);
+        let mut frame = shown.frame().clone();
+        break_it(&mut frame);
+        shown.set_frame(frame);
         let mut direct = crate::pictures::reference(view, rect);
         for panel in [&mut shown, &mut direct] {
             panel.set_body(Body::NotRecorded { reason: Some("not recorded".into()), span: None });
@@ -495,7 +497,7 @@ fn item_r4_4_the_picture_check_expects_the_choose_body_when_no_country_is_chosen
     missing.missing = Some("the hour is not recorded".into());
     for state in [State::default(), missing] {
         crate::pictures::expect(&mut direct, view, &options, &state, 0);
-        assert_eq!(direct.body, Body::Choose { choice: Choice::Country { prompt: Some("Choose a country to see its factories".into()) } }, "missing {:?}", state.missing);
+        assert_eq!(*direct.body(), Body::Choose { choice: Choice::Country { prompt: Some("Choose a country to see its factories".into()) } }, "missing {:?}", state.missing);
     }
 }
 

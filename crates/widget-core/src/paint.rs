@@ -14,8 +14,8 @@ pub fn hatch(cx: &Ctx<'_>, radius: f32) -> Hatch {
         pitch: cx.styles.frame.hatch_pitch,
         width: cx.stroke(StrokeRole::Hatch),
         radius,
-        line: cx.ink(ColourRole::MissingHatch),
-        ground: cx.ink(ColourRole::MissingFill),
+        line: cx.ink(cx.styles.missing.hatch_line),
+        ground: cx.ink(cx.styles.missing.hatch_ground),
     }
 }
 
@@ -28,7 +28,7 @@ pub fn focus_ring<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &
     out.b.rect(
         key,
         rect,
-        &RectStyle::fill(Color::TRANSPARENT).radius(cx.radius(RadiusRole::Control)).stroke(ring.width, cx.ink(ColourRole::FocusRing)),
+        &RectStyle::fill(Color::TRANSPARENT).radius(cx.radius(RadiusRole::Control)).stroke(ring.width, cx.ink(ring.colour)),
     );
 }
 
