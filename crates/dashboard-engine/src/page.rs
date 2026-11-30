@@ -24,7 +24,8 @@ struct Widget {
     panel: Panel<Bars>,
     shown: Option<(Arc<State>, Option<Arc<State>>, i32)>,
     failed: Option<String>,
-    next_model: Option<BarsModel>,
+    spare: Option<BarsModel>,
+    restamped: bool,
     decision: Option<Decision>,
 }
 
@@ -35,6 +36,7 @@ pub struct FrameStats {
     pub models: usize,
     pub rebuilt: usize,
     pub patch_bytes: usize,
+    pub restamps: usize,
     pub model_ns: u64,
     pub build_ns: u64,
 }
@@ -99,7 +101,7 @@ impl Widget {
             None => {
                 self.panel.clear_model();
                 self.shown = None;
-                self.next_model = None;
+                self.spare = None;
                 self.failed = None;
             }
             Some(now) => {
@@ -113,26 +115,23 @@ impl Widget {
                 });
                 let same_hour = self.shown.as_ref().is_some_and(|(_, _, hour)| *hour == decision.hour);
                 if same_states && !same_hour && self.failed.is_none() {
-                    if let Some(mut model) = self.panel.model().cloned() {
+                    if let Some(mut model) = self.spare.take().or_else(|| self.panel.model().cloned()) {
                         model.hour = decision.hour;
-                        let next = self.next_model.clone().map(|mut n| {
-                            n.hour = decision.hour;
-                            n
-                        });
+                        let next = decision.next.as_ref().and_then(|n| model_of(&self.built, &self.placement.options, n, decision.hour).ok());
                         self.panel.set_model(model, next);
+                        self.restamped = true;
                     }
                 } else if !same_states {
+                    self.spare = None;
                     match model(&self.built, &self.placement.options, now, decision.hour) {
                         Ok(model) => {
                             let next = decision.next.as_ref().and_then(|n| model_of(&self.built, &self.placement.options, n, decision.hour).ok());
-                            self.next_model.clone_from(&next);
                             self.panel.set_model(model, next);
                             self.failed = None;
                             built = true;
                         }
                         Err(reason) => {
                             self.panel.clear_model();
-                            self.next_model = None;
                             self.failed = Some(reason);
                         }
                     }
@@ -150,6 +149,10 @@ impl Widget {
     }
 }
 
+fn now() -> u64 {
+    if platform::meter::calibrated() { platform::meter::precise_thread_ns() } else { platform::meter::thread_cpu_ns() }
+}
+
 impl Page {
     pub fn new(placements: Vec<Placement>) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
@@ -160,7 +163,7 @@ impl Page {
             let built = BuiltProgram::of(placement.view, &placement.options);
             let size = (placement.rect.width(), placement.rect.height());
             let panel = Panel::new(frame(placement.view, None), subject(placement.view), size);
-            widgets.push(Widget { placement, source, built, panel, shown: None, failed: None, next_model: None, decision: None });
+            widgets.push(Widget { placement, source, built, panel, shown: None, failed: None, spare: None, restamped: false, decision: None });
         }
         Ok(Self { engine, widgets, seen_generation: None })
     }
@@ -222,12 +225,17 @@ impl Page {
         for (i, widget) in self.widgets.iter_mut().enumerate() {
             let decision = self.engine.decide(widget.source, clock.playing);
             let fraction = decision.fraction;
-            let t0 = platform::meter::thread_cpu_ns();
+            let t0 = now();
             stats.models += usize::from(widget.apply(decision));
-            let t1 = platform::meter::thread_cpu_ns();
+            let t1 = now();
             stats.rebuilt += usize::from(widget.panel.rebuild(cx, fades));
             stats.model_ns += t1.saturating_sub(t0);
-            stats.build_ns += platform::meter::thread_cpu_ns().saturating_sub(t1);
+            stats.build_ns += now().saturating_sub(t1);
+            let displaced = widget.panel.recycle();
+            if std::mem::take(&mut widget.restamped) {
+                stats.restamps += 1;
+                widget.spare = displaced;
+            }
             let held = !matches!(widget.panel.body, Body::Picture);
             let pose = widget_core::Clock { dt, fraction: if held { 0.0 } else { fraction }, interval, playing: clock.playing, reduced: false, reset };
             widget.panel.pose(cx, &pose);
