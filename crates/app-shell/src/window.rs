@@ -47,6 +47,7 @@ impl Driver {
                 Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
                 Action::Shot(path) => {
                     self.shot = Some(path);
+                    self.wait = f64::MIN_POSITIVE;
                     app.push(AppEvent::Tick(0.0));
                 }
                 Action::Snapshot(path) => crate::headless::write_snapshot(shell, &path)?,

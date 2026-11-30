@@ -14,6 +14,7 @@ pub const GLASS: RangeInclusive<f32> = 40.0..=100.0;
 pub const RADIUS: RangeInclusive<f32> = 0.0..=18.0;
 pub const SCALES: RangeInclusive<u16> = 50..=300;
 pub const CHOOSE: &str = "Choose…";
+pub const BACK: &str = "Back to the campaign";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Folder {
@@ -57,7 +58,7 @@ impl Folder {
 pub const SECTIONS: [(Section, &str); 3] = [(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Graphics, "Map")];
 
 pub fn nav(ui: &mut egui::Ui, app: &App, acts: &mut Vec<Act>) {
-    if ui.button("← Back to the campaign").clicked() {
+    if ui.button(BACK).clicked() {
         acts.push(Act::App(AppEvent::Go(Location::Map)));
     }
     ui.separator();
