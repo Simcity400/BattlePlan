@@ -3,12 +3,13 @@ use std::sync::Arc;
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::Cell;
-use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue, Tone, Tooltip};
-use widget_core::{Ctx, Family, Input, Intent, Look, Out, Previous, Skeleton, TextValue};
+use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Skeleton, TextValue};
 
-use crate::layout::{self, BarTarget, BarsLayout, BarsState, Side, cell, formatted, name_of, share_text, unrecorded, value_at};
+use crate::facts;
+use crate::layout::{self, BarTarget, BarsLayout, BarsState, Mark, cell, name_of};
 use crate::marks;
-use crate::model::{BarsModel, Form};
+use crate::model::BarsModel;
 
 pub struct Bars;
 
@@ -57,8 +58,33 @@ impl Family for Bars {
         state.list.pointed(&layout.rows(model))
     }
 
+    fn settle(model: &BarsModel, layout: &BarsLayout, state: &BarsState) -> BarsState {
+        BarsState { list: state.list.settled(&layout.rows(model)) }
+    }
+
     fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
         tooltip(model, layout, target)
+    }
+
+    fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
+        let spec = &model.spec.0;
+    let chrome_caption = layout.caption.is_some() && !matches!(spec.form, crate::model::Form::Paired | crate::model::Form::StackedPair);
+    let list = (layout.caption.is_some() && spec.ranks && spec.unranked.is_some())
+        .then(|| Drawn { subject: std::sync::Arc::from(""), fact: "ranking".into(), shown: widget_core::Shown::Withheld })
+        .into_iter()
+        .chain(spec.caption.as_ref().filter(|_| chrome_caption).map(|c| Drawn { subject: std::sync::Arc::from(""), fact: "caption".into(), shown: widget_core::Shown::of(name_of(c).look) }));
+        layout
+            .visible
+            .iter()
+            .filter(|p| !p.section)
+            .flat_map(|p| {
+                p.marks.iter().filter_map(move |m| match m {
+                    Mark::Shown { field, shown } => Some(Drawn { subject: p.key.0.clone(), fact: field.name(), shown: *shown }),
+                    _ => None,
+                })
+            })
+            .chain(list)
+            .collect()
     }
 }
 
@@ -69,91 +95,37 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     if !matches!(cell(t, i, c.section), Cell::Empty) {
         return None;
     }
-    let label = |col: Option<usize>| col.map_or(String::new(), |k| t.columns()[k].label.to_string());
-    let fmt = |col: Option<usize>| col.map(|k| t.columns()[k].format.clone()).unwrap_or_default();
-    let mut rows = Vec::new();
-    let mut title = cell(t, i, c.name).text().map(name_of).map(|f| f.drawn).unwrap_or_default();
+    let mut facts = facts::compose(t, c, &model.spec.0, i);
+    facts.art = l.placed(target.row()).and_then(|p| p.art.clone());
     let anchor = l.index_of(model, target.row()).map_or(l.body, |r| l.row_rect(r));
-    let figure = |col: Option<usize>| value_at(t, i, col).map(|v| formatted(v, &fmt(col)));
-    let required = |col: Option<usize>| col.map(|_| formatted(&value_at(t, i, col).cloned().unwrap_or_else(unrecorded), &fmt(col)));
-    match (model.spec.0.form, target) {
-        (Form::Split, BarTarget::Opponent(_)) => {
-            title = cell(t, i, c.opp_name).text().map(name_of).map(|f| f.drawn).unwrap_or_default();
-            if let Some(f) = figure(c.opp_value) {
-                rows.push(TipRow::new(label(c.opp_value), TipValue::of(&f)));
-            }
-        }
-        (Form::Race | Form::Net | Form::Split, _) => {
-            let value = if model.spec.0.form == Form::Split { figure(c.value) } else { required(c.value) };
-            if let Some(f) = value {
-                if matches!(f.look, Look::Figure | Look::Zero) && f.exact != f.drawn {
-                    rows.push(TipRow::new(EXACT_VALUE, TipValue::Exact(f.exact.clone())));
-                }
-                rows.push(TipRow::new(label(c.value), TipValue::of(&f)));
-            }
-            if let Some(f) = figure(c.target) {
-                rows.push(TipRow::new(label(c.target), TipValue::of(&f)));
-            }
-            for col in [c.inflow, c.outflow] {
-                if let Some(f) = figure(col) {
-                    rows.push(TipRow::new(label(col), TipValue::of(&f)));
-                }
-            }
-            for &p in &c.parts {
-                if let Some(v) = t.cell(i, p).value() {
-                    let column = &t.columns()[p];
-                    let f = formatted(v, &column.format);
-                    let mut row = TipRow::new(column.label.to_string(), TipValue::of(&f));
-                    if let Some(paint) = column.paint {
-                        row = row.swatch(paint);
-                    }
-                    rows.push(row);
-                }
-            }
-        }
-        (Form::Shares | Form::Stacked, _) => {
-            let whole = value_at(t, i, c.whole).cloned();
-            if let Some(f) = required(c.whole) {
-                rows.push(TipRow::new(label(c.whole), TipValue::of(&f)));
-            }
-            for &p in &c.parts {
-                let Some(v) = t.cell(i, p).value() else { continue };
-                let column = &t.columns()[p];
-                let f = formatted(v, &column.format);
-                let value = match (TipValue::of(&f), whole.as_ref().and_then(|w| share_text(v, w))) {
-                    (TipValue::Exact(e), Some(s)) if matches!(s.look, Look::Figure | Look::Zero) => TipValue::Exact(format!("{e} ({})", s.exact)),
-                    (TipValue::Exact(e), Some(s)) => {
-                        TipValue::Partial { exact: format!("{e} ({})", s.exact), reason: s.reason.as_ref().map(|r| r.as_str().to_owned()).unwrap_or_default() }
-                    }
-                    (other, _) => other,
-                };
-                let mut row = TipRow::new(column.label.to_string(), value);
-                if let Some(paint) = column.paint {
-                    row = row.swatch(paint);
-                }
-                if matches!(target, BarTarget::Part(_, k) if usize::from(*k) == p) {
-                    row = row.tone(Tone::Positive);
-                }
-                rows.push(row);
-            }
-        }
-        (Form::Paired | Form::StackedPair, _) => {
-            for (col, side) in [(c.left, Side::Left), (c.right, Side::Right)] {
-                if let Some(f) = required(col) {
-                    let mut row = TipRow::new(label(col), TipValue::of(&f));
-                    if matches!(target, BarTarget::Side(_, s) if *s == side) {
-                        row = row.tone(Tone::Positive);
-                    }
-                    rows.push(row);
-                }
-            }
-        }
-    }
-    if let Some(r) = cell(t, i, c.readout).text().and_then(TextValue::text) {
-        rows.push(TipRow::new(label(c.readout), TipValue::Text(r.as_str().to_owned())));
-    }
-    if let Some(TextValue::Pending(reason)) = cell(t, i, c.name).text() {
+    let readout = c.readout.map_or("", |k| &*t.columns()[k].label);
+    let lit = |about: &facts::About| match (about, target) {
+        (facts::About::Part(k), BarTarget::Part(_, p)) => k == p,
+        (facts::About::Side(s), BarTarget::Side(_, side)) => s == side,
+        _ => false,
+    };
+    let mut rows: Vec<TipRow> = facts
+        .tip_rows(matches!(target, BarTarget::Opponent(_)), readout)
+        .into_iter()
+        .map(|(about, row)| {
+            let row = match &about {
+                facts::About::Part(k) => match t.column(k).and_then(|c| t.columns()[c].paint) {
+                    Some(paint) => row.swatch(paint),
+                    None => row,
+                },
+                _ => row,
+            };
+            if lit(&about) { row.tone(Tone::Positive) } else { row }
+        })
+        .collect();
+    let name = match (&facts.shape, target) {
+        (facts::Shape::Split { theirs: Some((name, _)), .. }, BarTarget::Opponent(_)) => *name,
+        _ => facts.name,
+    };
+    if let Some(TextValue::Pending(reason)) = name {
         rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.as_str().to_owned())));
     }
-    Some(Tooltip { title, hour: Some(model.hour), rows, note: None, anchor })
+    let title = name.map(name_of).map(|f| f.drawn).unwrap_or_default();
+    let note = model.spec.0.caption.as_ref().map(|c| name_of(c).spoken);
+    Some(Tooltip { title, hour: Some(model.hour), rows, note, anchor })
 }

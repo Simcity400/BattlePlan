@@ -1,6 +1,6 @@
 use app_harness::{FORMAT, Gpu, Look, Offscreen, Shot, golden};
 use scene_marks::{
-    Area, AreaPaint, ArtId, Build, Color, Corners, Fades, Glass, GlassSource, Hatch, Key, Paint, Point, RampId, Rect,
+    Area, AreaPaint, ArtId, Build, Color, Corners, Fades, Glass, GlassSource, GradientStyle, Hatch, Key, Paint, Point, RampId, Rect,
     RectStyle, Scene, SceneBuilder, Shadow, SlotId, TextMeasure, Transform, Tween,
 };
 use scene_render::{ArtError, BackdropSpec, Buffer, GlassTier, Layer, OptionsError, PatchError, Placement, QueueWrites, RenderError, Renderer, RendererOptions};
@@ -57,7 +57,7 @@ fn sampler(t: &Tokens, text: &TextSystem, value: f32, order: &[u32], slot_y: f32
     }
     let row = b.slot(Key::of("row"), Transform::translate(0.0, slot_y));
     b.set_slot(row);
-    b.rect(Key::of("grad"), Rect::new(120.0, 36.0, 206.0, 48.0), &RectStyle::paint(Paint::Gradient { from: ink(ColourRole::Accent), to: ink(ColourRole::Positive), horizontal: true }).radius(6.0));
+    b.gradient(Key::of("grad"), Rect::new(120.0, 36.0, 206.0, 48.0), &GradientStyle::new(ink(ColourRole::Accent), ink(ColourRole::Positive), true).radius(6.0));
     b.set_slot(SlotId::NONE);
     for i in 0..6 {
         let x = 120.0 + i as f32 * 14.0;

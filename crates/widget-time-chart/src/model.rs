@@ -199,7 +199,15 @@ impl Model for TimeChartModel {
         }
     }
 
-    fn apply(&mut self, d: &TimeChartDelta) -> Result<(), DeltaError> {
+    fn check(&self) -> Result<(), widget_core::model::Refusal> {
+        invariants(&self.looks, &self.markers, &self.gaps, &self.series, self.series.hour(), i32::MIN, &[]).map_err(|e| widget_core::model::Refusal::new(e.to_string()))
+    }
+
+    fn admits(&self, _: &TimeChartDelta) -> Result<(), widget_core::model::Refusal> {
+        Ok(())
+    }
+
+    fn change(&mut self, d: &TimeChartDelta) -> Result<(), DeltaError> {
         self.looks.check(&d.looks)?;
         self.markers.check(&d.markers)?;
         self.gaps.check(&d.gaps)?;
@@ -809,7 +817,7 @@ impl TimeChartModel {
     }
 
     fn checked(self) -> Result<Self, CodecError> {
-        invariants(&self.looks, &self.markers, &self.gaps, &self.series, self.series.hour(), i32::MIN, &[]).map_err(|_| CodecError::BadNumber)?;
+        Model::check(&self).map_err(CodecError::Refused)?;
         Ok(self)
     }
 }

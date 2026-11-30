@@ -264,14 +264,14 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
     page.read(&mut store, &paused);
     page.update(&cx, &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(store.reads, 1);
-    assert_eq!(page.panel(0).body, Body::Picture);
+    assert_eq!(*page.panel(0).body(), Body::Picture);
 
     let bind = match race.program {
         views::Program::Bars(f) => f(&race.options(Vec::new()).unwrap()),
         views::Program::BarsAt(_) => unreachable!(),
     };
     let direct_model = widget_bars::project(&bind, &state(700).table, 700).unwrap();
-    let mut direct = widget_core::Panel::<widget_bars::Bars>::new(page.panel(0).frame.clone(), page.panel(0).subject.clone(), (480.0, 300.0));
+    let mut direct = widget_core::Panel::<widget_bars::Bars>::new(page.panel(0).frame().clone(), page.panel(0).subject().clone(), (480.0, 300.0));
     direct.set_model(direct_model, None);
     direct.set_body(Body::Picture);
     direct.rebuild(&cx, Fades::NONE);
@@ -286,5 +286,5 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
         page.update(&cx, &playing, 1.0 / 60.0, Fades::NONE, |_, _| {});
     }
     assert_eq!(store.reads, 1 + 47, "the first playing frame is the paused hour, already read exactly");
-    assert_eq!(page.panel(1).body, Body::Held { since: 1_000 });
+    assert_eq!(*page.panel(1).body(), Body::Held { since: 1_000 });
 }
