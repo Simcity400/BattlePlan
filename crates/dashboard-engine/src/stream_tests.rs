@@ -300,7 +300,7 @@ fn a_series_is_answered_as_a_window_read_from_its_levels_and_an_hour_ahead_is_on
     let root = Root::new("window", branch);
     root.write(&scores(), &hours, branch.last(), true);
     let mut store = root.store();
-    let scope = Scope { trailing: None, px: 512 };
+    let scope = Scope { trailing: None, px: 512, zoom: None };
     let at = branch.last() - 100;
     let found = ask(&mut store, &scores(), at, scope);
     let (slice, shows, quality) = window(&found);
@@ -336,7 +336,7 @@ fn a_window_over_a_partly_baked_chunk_shows_what_is_stored_and_a_damaged_level_n
     let frontier = 4_320 + 700;
     root.write(&scores(), &hours, frontier, true);
     let mut store = root.store();
-    let scope = Scope { trailing: None, px: 256 };
+    let scope = Scope { trailing: None, px: 256, zoom: None };
     let found = ask(&mut store, &scores(), 4_320 + 900, scope);
     let (slice, shows, quality) = window(&found);
     assert_eq!((shows, quality), (frontier, Quality::Beyond), "the window shows the stored hours and says it is short of the hour asked");
@@ -349,9 +349,9 @@ fn a_window_over_a_partly_baked_chunk_shows_what_is_stored_and_a_damaged_level_n
     bytes[at] ^= 0x5a;
     std::fs::write(&path, &bytes).unwrap();
     let mut fresh = root.store();
-    let damaged = ask(&mut fresh, &scores(), 4_000, Scope { trailing: None, px: 16 });
+    let damaged = ask(&mut fresh, &scores(), 4_000, Scope { trailing: None, px: 16, zoom: None });
     assert!(matches!(damaged, Found::Damaged(c) if c == chunk), "a damaged level file names its unit: {damaged:?}");
-    let again = ask(&mut fresh, &scores(), 4_100, Scope { trailing: None, px: 16 });
+    let again = ask(&mut fresh, &scores(), 4_100, Scope { trailing: None, px: 16, zoom: None });
     assert!(matches!(again, Found::Damaged(c) if c == chunk), "and is not opened again until it is repaired: {again:?}");
     let progress = root.store().progress(&scores());
     assert_eq!(progress.hours_baked, u64::try_from(frontier + 1).unwrap());
@@ -708,4 +708,50 @@ fn the_game_score_chart_and_the_subjects_timeline_play_from_stored_streams_with_
 
 fn native_world_chart(shown: &Content, hour: i32) -> Valid<TimeChartModel> {
     views::series::chart(&native_world::game_score::LOOK, shown.slice().unwrap(), hour).unwrap()
+}
+
+#[test]
+fn a_ten_year_chart_draws_at_once_from_the_coarsest_level_its_pixels_need_and_zooming_in_is_a_finer_read() {
+    let branch = Span::new(100_000, 100_000 + 10 * YEAR).unwrap();
+    let root = Root::new("coarse", branch);
+    root.write(&scores(), &series(branch, 12, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 500.0, 300.0);
+    let mut page = page(&[(&CHART, rect)], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    drive(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "the first answer is the picture");
+    let (content, _) = page.hosted(0).shows().unwrap();
+    let shift = content.slice().unwrap().window.shift();
+    assert_eq!(shift, LEVELS[1], "ten years at 512 px are read at the 256-hour level, whole");
+    let first = store.cost();
+    assert!(first.level_entries > 0 && first.hour_entries <= 2 * 256, "the window came from one level and the open bucket's hours: {first:?}");
+    for _ in 0..10 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    assert_eq!(page.hosted(0).work().projected, 1, "nothing refines it");
+    assert_eq!(store.cost(), first, "and nothing more is read");
+    let panel = page.panel_of::<TimeChart>(0).unwrap();
+    let drawn = panel.layout().unwrap().shift;
+    assert!(panel.model().unwrap().series.shift() <= drawn, "never coarser than what the chart draws");
+    assert_eq!(chart_read::level_for(drawn), chart_read::level_for(shift), "the stored level read is the one the drawn resolution needs: drawn at {drawn}, read at {shift}");
+    let centre = panel.layout().unwrap().plot.centre();
+    let at = scene_marks::Point::new(centre.x + rect.x0, centre.y + rect.y0);
+    for _ in 0..22 {
+        page.input(0, &kit.cx(), crate::page::Input::Wheel { at, delta: scene_marks::Point::new(0.0, -1.0) });
+    }
+    let (a, z) = page.hosted(0).zoom().expect("the chart is zoomed in");
+    assert!(z - a <= 24 * 40, "zoomed to about a month: {a}..{z}");
+    drive(&mut page, &mut store, &kit, &clock);
+    drive(&mut page, &mut store, &kit, &clock);
+    let (content, _) = page.hosted(0).shows().unwrap();
+    let fine = content.slice().unwrap().window.shift();
+    assert!(fine <= 2, "a month at 512 px is a new read at a finer level: shift {fine}");
+    assert_eq!(page.hosted(0).work().projected, 2, "zooming in is one new read and one projection");
+    let zoomed = page.panel_of::<TimeChart>(0).unwrap().model().unwrap();
+    assert!(zoomed.series.origin() <= a && zoomed.hour() <= z.max(a) && zoomed.hour() >= a, "the zoomed model covers the zoomed hours: {}..{} for {a}..{z}", zoomed.series.origin(), zoomed.hour());
+    let spent = store.cost();
+    assert!(spent.hour_entries - first.hour_entries <= u64::try_from(dataset::CHUNK_HOURS).unwrap() + 2 * 256, "and reads no more than the zoomed hours' chunk: {spent:?}");
+    assert!(spent.level_entries - first.level_entries <= u64::try_from(dataset::CHUNK_HOURS).unwrap(), "and no level beyond it: {spent:?}");
 }

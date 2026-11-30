@@ -12,7 +12,7 @@ use widget_flow::Flow;
 use widget_heat::{HeatLanes, HeatMatrix};
 use widget_meter::Meters;
 use widget_table::TableFamily;
-use widget_time_chart::TimeChart;
+use widget_time_chart::{ChartState, TimeChart, Zoom};
 use widget_timeline::Timeline;
 
 use crate::cadence::Clock;
@@ -78,9 +78,16 @@ fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         Program::Card(program) => Widget::boxed(At::<Card>(program), placement, source),
         Program::Flow(program) => Widget::boxed(At::<Flow>(program), placement, source),
         Program::HeatMatrix(program) => Widget::boxed(At::<HeatMatrix>(program), placement, source),
-        Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart>(program), placement, source),
-        Program::Timeline(program) => Widget::boxed(Steps::<Timeline>(program), placement, source),
-        Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>(program), placement, source),
+        Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart>::zoomed(program, chart_zoom), placement, source),
+        Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source),
+        Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source),
+    }
+}
+
+fn chart_zoom(state: &ChartState) -> Option<(i32, i32)> {
+    match state.zoom {
+        Some(Zoom::Window(a, z)) => Some((a, z)),
+        Some(Zoom::Whole) | None => None,
     }
 }
 
@@ -90,7 +97,7 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
         Shape::Series => (rect.width().max(1.0).ceil() as u32).next_power_of_two(),
         Shape::Table | Shape::History => 0,
     };
-    Some(Scope { trailing, px })
+    Some(Scope { trailing, px, zoom: None })
 }
 
 fn source_of(placement: &Placement) -> Result<(Instance, Option<Scope>), ViewError> {
@@ -120,7 +127,8 @@ impl Page {
             let kept = same.filter(|w| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options);
             let widget = match kept {
                 Some(mut widget) => {
-                    let source = self.engine.source(instance, scope);
+                    let zoom = widget.zoom();
+                    let source = self.engine.source(instance, scope.map(|s| Scope { zoom, ..s }));
                     let moved = source != widget.source();
                     widget.place(placement.rect, source);
                     if let Some(reading) = self.engine.held(source).filter(|_| moved && !self.hidden.contains(&placement.key)) {
@@ -158,7 +166,13 @@ impl Page {
     pub fn place(&mut self, widget: usize, rect: Rect) {
         let source = self.widgets[widget].source();
         let placement = self.widgets[widget].placement();
-        let scope = scope(placement.view, &placement.options, self.engine.instance(source), rect);
+        let zoom = self.widgets[widget].zoom();
+        let scope = scope(placement.view, &placement.options, self.engine.instance(source), rect).map(|s| Scope { zoom, ..s });
+        self.resource(widget, rect, scope);
+    }
+
+    fn resource(&mut self, widget: usize, rect: Rect, scope: Option<Scope>) {
+        let source = self.widgets[widget].source();
         if scope == self.engine.scope(source) {
             self.widgets[widget].place(rect, source);
             return;
@@ -269,6 +283,12 @@ impl Page {
         let handled = self.widgets[widget].input(cx, input);
         if handled.intents.contains(&Intent::State(Action::Retry(Retry::Local))) {
             self.retry(widget);
+        }
+        let source = self.widgets[widget].source();
+        let zoom = self.widgets[widget].zoom();
+        if let Some(scope) = self.engine.scope(source).filter(|s| s.zoom != zoom && s.px > 0) {
+            let rect = self.widgets[widget].placement().rect;
+            self.resource(widget, rect, Some(Scope { zoom, ..scope }));
         }
         handled
     }

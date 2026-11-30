@@ -7,6 +7,7 @@ use dataset::stream::Record;
 pub struct Scope {
     pub trailing: Option<u32>,
     pub px: u32,
+    pub zoom: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Debug)]
