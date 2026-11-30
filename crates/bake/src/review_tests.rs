@@ -742,3 +742,21 @@ fn damage_found_after_publication_takes_the_variant_back() {
 fn publish_one(cache: &Cache, manifest: &dataset::Manifest, key: &CacheKey, span: Span, publication: &crate::Publication, done: Done) {
     publication.settle(cache, manifest, &[crate::Settled { key, chunk: span, done: Some(done), damaged: false }]).unwrap();
 }
+
+#[test]
+fn a_unit_is_counted_rebuilt_when_it_has_been_rebuilt() {
+    let root = dir("rebuilt-count");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("rebuilt-count"), 1);
+    damaged_day(&cache, &key, span);
+    let stop = AtomicBool::new(false);
+    let mut lanes = [Lane::new(key.clone())];
+    drive::produce(&cache, span, Pass::Fine, &mut lanes, &mut [fold()], &mut Hours { stop: None }, &stop);
+    assert!(matches!(drive::finish(&cache, span, &mut lanes[0]), Finished::Rebuild), "verification found the damage and removed the file");
+    stop.store(true, Ordering::Relaxed);
+    let (cost, done) = drive::rebuild(&cache, &key, span, &drive::passes(Pass::Fine, true), &stop, || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>)));
+    assert_eq!(done.unwrap(), Done::Stopped);
+    assert!(!cache.path(&key).exists(), "nothing was rebuilt");
+    assert_eq!(cost.rebuilt, 0, "a stopped rebuild is not counted as one");
+}

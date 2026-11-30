@@ -335,7 +335,7 @@ pub(crate) fn passes(pass: Pass, coarse: bool) -> Vec<Pass> {
 }
 
 pub(crate) fn rebuild<'a>(cache: &Cache, key: &CacheKey, chunk: Span, passes: &[Pass], stop: &AtomicBool, mut make: impl FnMut() -> io::Result<(Box<dyn Fold>, Box<dyn Feed + 'a>)>) -> (Cost, io::Result<Done>) {
-    let mut cost = Cost { rebuilt: 1, ..Cost::default() };
+    let mut cost = Cost::default();
     let mut done = Ok(Done::Baked);
     for &pass in passes {
         let (mut fold, mut feed) = match make() {
@@ -354,6 +354,7 @@ pub(crate) fn rebuild<'a>(cache: &Cache, key: &CacheKey, chunk: Span, passes: &[
             break;
         }
     }
+    cost.rebuilt += u64::from(matches!(done, Ok(Done::Baked)));
     (cost, done)
 }
 
