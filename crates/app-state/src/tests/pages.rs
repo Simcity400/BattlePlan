@@ -290,6 +290,21 @@ fn a_failed_layout_write_keeps_the_draft_on_screen_with_the_failure() {
 }
 
 #[test]
+fn a_narrow_window_stacks_the_one_stored_arrangement_at_full_width_in_reading_order() {
+    let catalogue = catalogue();
+    let cell = |x, y, w, h| Cell { x, y, w, h };
+    let place = |id, c| Placement { cell: c, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
+    let grid = vec![place(1, cell(6, 0, 6, 5)), place(2, cell(0, 0, 6, 8)), place(3, cell(0, 8, 12, 4))];
+    assert_eq!(layout::arranged(&grid, 1300).cells, grid.iter().map(|p| (p.id, p.cell)).collect::<Vec<_>>(), "wide windows draw what is stored");
+    assert_eq!(layout::arranged(&grid, 900).columns, 12);
+    let six = layout::arranged(&grid, 700);
+    assert_eq!(six.columns, 6);
+    assert_eq!(six.cells, vec![(PlacementId(2), cell(0, 0, 6, 8)), (PlacementId(1), cell(0, 8, 6, 5)), (PlacementId(3), cell(0, 13, 6, 4))]);
+    assert_eq!(layout::arranged(&grid, 300).cells[2], (PlacementId(3), cell(0, 13, 2, 4)));
+    assert!(layout::narrow(519) && layout::narrow(849) && !layout::narrow(850));
+}
+
+#[test]
 fn add_below_opens_the_new_widget_under_its_source_and_pushes_the_rest_down() {
     let catalogue = catalogue();
     let cell = |x, y, w, h| Cell { x, y, w, h };

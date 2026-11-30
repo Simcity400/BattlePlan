@@ -164,6 +164,20 @@ fn leaving_the_save_choice_unsaved_cancels_the_close() {
 }
 
 #[test]
+fn a_narrow_window_refuses_editing_by_name_and_draws_the_stacked_arrangement() {
+    let mut app = start();
+    app.step(AppEvent::Width(700));
+    assert_eq!(app.arrangement().columns, 6);
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
+    app.step(AppEvent::Width(1400));
+    assert!(app.step(AppEvent::Pages(PagesEvent::Edit)).applied());
+    app.step(AppEvent::Width(500));
+    let id = app.pages().placements()[0].id;
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Move(id, 3, 0))), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
+    assert!(app.step(AppEvent::Pages(PagesEvent::Done)).applied(), "a narrowed window can still finish the edit");
+}
+
+#[test]
 fn shortcuts_change_settings_and_never_fire_while_typing() {
     let mut app = start();
     let ctrl_b = InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: Mods { ctrl: true, ..Mods::default() }, repeat: false };
