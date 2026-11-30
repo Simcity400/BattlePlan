@@ -209,10 +209,11 @@ impl Fold for Factories {
                 touched.extend(self.holding.slots_of_id(id));
             }
         }
-        if !table.complete() {
-            if !self.refused || table.moved {
+        let why = self.holding.refused().map(str::to_owned).or_else(|| (!table.complete()).then(|| format!("Factories are not known at this hour: {}", table.refusal(TableId::CountryFactories))));
+        if let Some(why) = why {
+            if !self.refused || table.moved || holders.moved {
                 self.shown.clear();
-                self.shown.refuse(Some(Arc::from(format!("Factories are not known at this hour: {}", table.refusal(TableId::CountryFactories)))));
+                self.shown.refuse(Some(Arc::from(why)));
                 self.refused = true;
             }
             return;

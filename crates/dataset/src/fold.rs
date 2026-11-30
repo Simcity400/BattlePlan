@@ -197,6 +197,7 @@ pub struct Holding {
     rows: HashMap<u128, Held>,
     tags: HashMap<u32, Arc<str>>,
     literals: HashMap<u32, Arc<str>>,
+    refused: Option<String>,
     slot_tags: BTreeMap<u32, BTreeMap<u32, u32>>,
     tag_slots: HashMap<u32, BTreeMap<u32, u32>>,
     id_slots: HashMap<u32, BTreeMap<u32, u32>>,
@@ -244,13 +245,14 @@ impl Holding {
         let tag = column(TableId::TagHolders, "tag");
         let name = column(TableId::TagNames, "tag");
         let mut changed = BTreeSet::new();
+        self.refused = (!holders.complete()).then(|| format!("Who holds each tag is not known at this hour: {}", holders.refusal(TableId::TagHolders)));
         if holders.quiet() {
             return changed;
         }
         let decode = |key: u128| Held { number: (key >> 96) as u32, slot: (key >> 32) as u32, id: key as u32 };
         if holders.whole {
             changed.extend(self.slot_tags.keys().copied());
-            let mut fresh = Holding { version: self.version + 1, ..Holding::default() };
+            let mut fresh = Holding { version: self.version + 1, refused: self.refused.take(), ..Holding::default() };
             for (slot, key) in holders.rows() {
                 let held = decode(key);
                 fresh.name(held.number, holders.text(tag, slot), names, name);
@@ -314,6 +316,10 @@ impl Holding {
         let literal: Arc<str> = Arc::from(std::str::from_utf8(tokens.text(column, tokens.find(u128::from(token))?)?).ok()?);
         self.literals.insert(token, Arc::clone(&literal));
         Some(literal)
+    }
+
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.as_deref()
     }
 
     pub fn version(&self) -> u64 {
