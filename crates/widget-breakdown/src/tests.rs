@@ -996,3 +996,29 @@ fn a_note_the_hole_cannot_hold_is_not_drawn_cut_and_the_reading_still_carries_th
         assert!(whole.1.spoken.contains(crate::AT_LEAST), "{}", whole.1.spoken);
     }
 }
+
+fn fills(l: &BreakdownLayout) -> Vec<(scene_marks::Key, Rect)> {
+    l.picture.iter().filter_map(|m| if let Mark::Fill { key, rect, .. } = m { Some((*key, rect.from)) } else { None }).collect()
+}
+
+#[test]
+fn pending_part_preserves_mosaic_scale() {
+    let kit = Kit::new();
+    let mut b = BreakdownBuilder::mosaic(10, "Spent", Format::Integer);
+    b.whole(known(100));
+    b.part("A", who("Arvenia", 0), known(25));
+    b.part("B", who("Belmar", 1), Value::Pending(reason("Loading hour 12")));
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 640.0, 300.0));
+    let tiles = fills(&d.layout);
+    let area = |r: &Rect| r.width() * r.height();
+    let a_key = scene_marks::Key::of(("breakdown", "tile", format!("{:?}", Piece::Row(RowKey::from("A"))).as_str()));
+    let a = tiles.iter().find(|(k, _)| *k == a_key).map(|(_, r)| area(r)).expect("A has a tile");
+    let all = tiles.iter().fold(None::<Rect>, |u, (_, r)| Some(u.map_or(*r, |u| Rect::new(u.x0.min(r.x0), u.y0.min(r.y0), u.x1.max(r.x1), u.y1.max(r.y1))))).unwrap();
+    let ratio = a / area(&all);
+    assert!((0.2..0.3).contains(&ratio), "A is 25 of a whole of 100 and covers {ratio} of the mosaic");
+    let it = crate::facts::item(&m.rows, &crate::facts::Cols::of(&m.rows), &crate::facts::Tree::of(&m.rows, &crate::facts::Cols::of(&m.rows)), &m.spec.0, &crate::facts::whole(&m.rows, &crate::facts::Cols::of(&m.rows), &crate::facts::Tree::of(&m.rows, &crate::facts::Cols::of(&m.rows)), &m.spec.0), 0);
+    assert_eq!(it.share.as_ref().map(|s| s.text().drawn.clone()), Some("25%".to_owned()));
+    let unknown = reading(&m, &d.layout).into_iter().filter(|(s, _, shown)| s.is_empty() && *shown == Shown::Missing).count();
+    assert!(unknown > 0, "the rest of the whole is drawn and read as not known yet: {:?}", reading(&m, &d.layout));
+}
