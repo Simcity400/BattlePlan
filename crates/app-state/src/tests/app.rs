@@ -554,3 +554,30 @@ fn no_folder_that_is_not_a_full_path_here_is_ever_stored_or_listed_under_either_
         });
     }
 }
+
+fn writes(effects: &[AppEffect]) -> Vec<Token> {
+    effects.iter().filter_map(|e| match e {
+        AppEffect::Layouts(SaveEffect::Write { token, .. }) => Some(*token),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn failed_layout_retry_writes_the_current_draft() {
+    let mut app = start();
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The disk is full.".into())));
+    assert_eq!(app.pages().kind(), "not-saved");
+    let again = app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))).effects();
+    assert_eq!(writes(&again).len(), 1, "saving again after a failure writes again: {again:?}");
+    assert_eq!(app.pages().kind(), "saving");
+    app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(writes(&again)[0], "The disk is full.".into())));
+    app.step(AppEvent::Pages(PagesEvent::Discard));
+    app.step(AppEvent::Pages(PagesEvent::Confirm));
+    assert_eq!((app.pages().kind(), app.layouts().kind()), ("viewing", "saved"), "the discarded draft is no longer what a retry would write");
+    assert_eq!(app.layouts().value(), app.pages().document());
+    assert_eq!(app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)), Outcome::Ignored(Ignored::NotNow), "nothing failed is left to retry");
+}
