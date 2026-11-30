@@ -295,7 +295,7 @@ impl Live {
                     panel.set_frame(frame(self.kind, k, playing));
                 }
                 panel.rebuild(cx, fades);
-                let held = matches!(panel.body, Body::Held { .. });
+                let held = matches!(panel.body(), Body::Held { .. });
                 let clock = Clock { fraction: if held { 0.0 } else { clock.fraction }, ..*clock };
                 panel.pose(cx, &clock);
                 panel.patch()

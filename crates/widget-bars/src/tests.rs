@@ -1088,3 +1088,50 @@ fn a_delta_that_breaks_the_forms_schema_is_refused() {
     assert_eq!(m, share_model(known(41)), "a refused delta changes nothing");
     assert_eq!(BarsModel::from_bytes(&race.to_bytes()), Err(widget_core::model::CodecError::Schema));
 }
+
+
+#[test]
+fn a_displaced_model_is_retired_on_every_path() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel(&kit, (400.0, 200.0));
+    p.set_model(race_model(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(share_model(known(41)), None);
+    p.set_body(widget_core::Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false });
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.recycle(), Some(race_model()), "switching to a state body retires the displayed model");
+    let mut p = panel(&kit, (400.0, 200.0));
+    p.set_model(race_model(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(share_model(known(41)), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.resize((300.0, 200.0));
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.recycle(), Some(race_model()), "a layout-only rebuild keeps what is retired");
+    assert_eq!(p.set_model(share_model(known(1)), None), None, "the displayed model is not handed back yet");
+    assert_eq!(p.set_model(share_model(known(2)), None), Some(share_model(known(1))), "a superseded pending model comes back");
+}
+
+#[test]
+fn drawing_inputs_change_only_through_setters_that_invalidate() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel(&kit, (400.0, 200.0));
+    p.set_model(race_model(), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert!(!p.needs_rebuild(&cx));
+    p.resize((300.0, 200.0));
+    assert!(p.needs_rebuild(&cx) && p.size() == (300.0, 200.0));
+    p.rebuild(&cx, Fades::NONE);
+    let mut subject = p.subject().clone();
+    subject.things = "brigades".into();
+    p.set_subject(subject);
+    assert!(p.needs_rebuild(&cx), "a new subject redraws");
+    p.rebuild(&cx, Fades::NONE);
+    let mut frame = p.frame().clone();
+    frame.title = "Air size".into();
+    p.set_frame(frame);
+    assert!(p.needs_rebuild(&cx), "a new title redraws");
+    assert!(matches!(p.body(), widget_core::Body::Picture));
+}
