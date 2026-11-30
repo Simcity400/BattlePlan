@@ -23,17 +23,24 @@ impl State {
 const MISSING: u8 = 1;
 const RESET: u8 = 2;
 
-fn put_cell(w: &mut Writer, cell: &Cell) {
+type Seen = HashMap<Cell, usize>;
+
+fn put_cell(w: &mut Writer, seen: &mut Seen, cell: &Cell) {
     match cell {
         Cell::Value(Value::Zero) => w.u64(0),
         Cell::Value(Value::Known(n)) if n.get().scale() == 0 && i64::try_from(n.get().units()).is_ok() => {
             let units = i64::try_from(n.get().units()).unwrap_or(0);
             w.uv((u128::from(zigzag(units)) << 2) | 1);
         }
-        other => {
-            w.u64(2);
-            other.encode(w);
-        }
+        other => match seen.get(other) {
+            Some(&at) => w.uv((u128::try_from(at + 1).unwrap_or(u128::MAX) << 2) | 2),
+            None => {
+                w.u64(2);
+                other.encode(w);
+                let next = seen.len();
+                seen.insert(other.clone(), next);
+            }
+        },
     }
 }
 
@@ -53,32 +60,37 @@ fn unzigzag(z: u64) -> i64 {
     ((z >> 1) as i64) ^ -((z & 1) as i64)
 }
 
-fn put_change(w: &mut Writer, old: &Cell, new: &Cell) {
+fn put_change(w: &mut Writer, seen: &mut Seen, old: &Cell, new: &Cell) {
     match (integer(old), integer(new)) {
         (Some(a), Some(b)) if b.checked_sub(a).is_some() => w.uv((u128::from(zigzag(b - a)) << 2) | 3),
-        _ => put_cell(w, new),
+        _ => put_cell(w, seen, new),
     }
 }
 
-fn take_change(r: &mut Reader<'_>, old: &Cell) -> Result<Cell, CodecError> {
+fn take_change(r: &mut Reader<'_>, known: &mut Vec<Cell>, old: &Cell) -> Result<Cell, CodecError> {
     let v = r.uv()?;
     if v & 3 != 3 {
-        return cell_from(v, r);
+        return cell_from(v, r, known);
     }
     let step = unzigzag(u64::try_from(v >> 2).map_err(|_| CodecError::BadNumber)?);
     let base = integer(old).ok_or(CodecError::BadNumber)?;
     Ok(Cell::Value(Value::known(Fixed::from(base.checked_add(step).ok_or(CodecError::BadNumber)?))))
 }
 
-fn take_cell(r: &mut Reader<'_>) -> Result<Cell, CodecError> {
+fn take_cell(r: &mut Reader<'_>, known: &mut Vec<Cell>) -> Result<Cell, CodecError> {
     let v = r.uv()?;
-    cell_from(v, r)
+    cell_from(v, r, known)
 }
 
-fn cell_from(v: u128, r: &mut Reader<'_>) -> Result<Cell, CodecError> {
+fn cell_from(v: u128, r: &mut Reader<'_>, known: &mut Vec<Cell>) -> Result<Cell, CodecError> {
     match v {
         0 => Ok(Cell::Value(Value::Zero)),
-        2 => Cell::decode(r),
+        2 => {
+            let cell = Cell::decode(r)?;
+            known.push(cell.clone());
+            Ok(cell)
+        }
+        v if v & 3 == 2 => usize::try_from((v >> 2) - 1).ok().and_then(|at| known.get(at)).cloned().ok_or(CodecError::BadNumber),
         v if v & 3 == 1 => {
             let units = unzigzag(u64::try_from(v >> 2).map_err(|_| CodecError::BadNumber)?);
             Ok(Cell::Value(Value::known(Fixed::integer(i128::from(units)))))
@@ -87,24 +99,25 @@ fn cell_from(v: u128, r: &mut Reader<'_>) -> Result<Cell, CodecError> {
     }
 }
 
-fn put_row(w: &mut Writer, key: &RowKey, cells: &[Cell]) {
+fn put_row(w: &mut Writer, seen: &mut Seen, key: &RowKey, cells: &[Cell]) {
     w.str(key.as_str());
     for cell in cells {
-        put_cell(w, cell);
+        put_cell(w, seen, cell);
     }
 }
 
-fn take_row(r: &mut Reader<'_>, width: usize) -> Result<Row, CodecError> {
+fn take_row(r: &mut Reader<'_>, known: &mut Vec<Cell>, width: usize) -> Result<Row, CodecError> {
     let key = RowKey::new(r.str()?);
-    let cells = (0..width).map(|_| take_cell(r)).collect::<Result<_, _>>()?;
+    let cells = (0..width).map(|_| take_cell(r, known)).collect::<Result<_, _>>()?;
     Ok(Row { key, cells })
 }
 
 fn put_full(w: &mut Writer, state: &State) {
+    let mut seen = Seen::new();
     w.list(state.table.columns(), |w, c| c.encode(w));
     w.usize(state.table.len());
     for row in state.table.rows() {
-        put_row(w, &row.key, &row.cells);
+        put_row(w, &mut seen, &row.key, &row.cells);
     }
     w.opt(&state.missing, |w, m| w.str(m));
 }
@@ -113,8 +126,9 @@ fn take_full(r: &mut Reader<'_>) -> Result<State, CodecError> {
     let columns = r.list(Column::decode)?;
     let width = columns.len();
     let mut table = Table::new(columns);
+    let mut known = Vec::new();
     for _ in 0..r.usize()? {
-        let row = take_row(r, width)?;
+        let row = take_row(r, &mut known, width)?;
         table.push(row.key, row.cells).map_err(|_| CodecError::BadNumber)?;
     }
     Ok(State { table, missing: r.opt(Reader::str)? })
@@ -133,6 +147,7 @@ impl Delta<'_> {
     }
 
     fn encode(&self, w: &mut Writer) {
+        let mut seen = Seen::new();
         w.u8(if self.missing.is_some() { MISSING } else { 0 });
         if let Some(missing) = self.missing {
             w.opt(&missing, |w, m| w.str(m));
@@ -145,7 +160,7 @@ impl Delta<'_> {
         }
         w.usize(self.inserted.len());
         for (key, cells) in &self.inserted {
-            put_row(w, key, cells);
+            put_row(w, &mut seen, key, cells);
         }
         w.usize(self.cells.len());
         let mut last = 0;
@@ -153,7 +168,7 @@ impl Delta<'_> {
             w.usize(row - last);
             last = row;
             w.usize(column);
-            put_change(w, old, new);
+            put_change(w, &mut seen, old, new);
         }
     }
 }
@@ -208,7 +223,8 @@ fn apply(state: &mut State, bytes: &[u8]) -> Result<(), CodecError> {
         at = at.checked_add(r.usize()?).ok_or(CodecError::BadNumber)?;
         removed.push(state.table.rows().get(at).ok_or(CodecError::BadNumber)?.key.clone());
     }
-    let inserted = (0..r.usize()?).map(|_| take_row(&mut r, width)).collect::<Result<Vec<_>, _>>()?;
+    let mut known = Vec::new();
+    let inserted = (0..r.usize()?).map(|_| take_row(&mut r, &mut known, width)).collect::<Result<Vec<_>, _>>()?;
     let count = r.usize()?;
     let order: Option<Vec<RowKey>> = (!removed.is_empty() || !inserted.is_empty()).then(|| {
         let gone: std::collections::HashSet<&RowKey> = removed.iter().collect();
@@ -225,7 +241,7 @@ fn apply(state: &mut State, bytes: &[u8]) -> Result<(), CodecError> {
         }
         .ok_or(CodecError::BadNumber)?;
         let old = state.table.position(&key).map_or(&Cell::Empty, |at| state.table.cell(at, column as usize));
-        let new = take_change(&mut r, old)?;
+        let new = take_change(&mut r, &mut known, old)?;
         cells.push((key, column, new));
     }
     if !r.is_done() {
