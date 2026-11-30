@@ -247,7 +247,7 @@ fn apply(state: &mut State, bytes: &[u8]) -> Result<(), CodecError> {
     if !r.is_done() {
         return Err(CodecError::BadNumber);
     }
-    state.table.apply(&TableDelta { reset: None, removed, inserted, cells, moves: Vec::new() }).map_err(|_| CodecError::BadNumber)
+    state.table.change(&TableDelta { reset: None, removed, inserted, cells, moves: Vec::new() }).map_err(|_| CodecError::BadNumber)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -404,7 +404,7 @@ impl<K: Ord + std::hash::Hash + Copy> Shown<K> {
         if let Some(missing) = missing {
             self.state.missing = missing;
         }
-        let applied = self.state.table.apply(&TableDelta { reset: None, removed: removed_keys, inserted: inserted_rows, cells, moves: Vec::new() });
+        let applied = self.state.table.change(&TableDelta { reset: None, removed: removed_keys, inserted: inserted_rows, cells, moves: Vec::new() });
         debug_assert!(applied.is_ok(), "a fold's own delta applies to its shown state");
         true
     }
