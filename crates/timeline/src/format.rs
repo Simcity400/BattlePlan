@@ -1,12 +1,13 @@
 use crate::Error;
 
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 pub const KEYFRAME_EVERY: u32 = 16;
 pub const SUB_BASE_MIN_BYTES: usize = 512;
 pub const SUB_BASE_RATIO: usize = 4;
 
 pub(crate) const MAGIC: [u8; 8] = *b"BPTLINE\x01";
 pub(crate) const FIXED_HEADER: usize = 256;
+pub(crate) const CREATION_AT: u64 = 228;
 pub(crate) const SLOT_OFFSETS: [usize; 2] = [64, 128];
 pub(crate) const SLOT_LEN: usize = 64;
 const SLOT_BODY: usize = 36;
@@ -144,15 +145,16 @@ pub(crate) struct Header {
     pub data_start: u64,
     pub initial: Ref,
     pub key: Vec<u8>,
+    pub creation: u64,
 }
 
 impl Header {
-    pub(crate) fn new(span: Span, key: Vec<u8>) -> Self {
+    pub(crate) fn new(span: Span, key: Vec<u8>, creation: u64) -> Self {
         let header_len = round8(FIXED_HEADER as u64 + key.len() as u64);
         let directory = header_len;
         let data_start = round8(directory + u64::from(span.day_count()) * DIR_ENTRY as u64);
         let initial = Ref { offset: data_start, len: 0, crc: 0 };
-        Self { span, header_len, directory, data_start, initial, key }
+        Self { span, header_len, directory, data_start, initial, key, creation }
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {
@@ -171,6 +173,7 @@ impl Header {
         put(&mut out, 60, &self.initial.crc.to_le_bytes());
         put(&mut out, 192, &(self.key.len() as u32).to_le_bytes());
         put(&mut out, 196, blake3::hash(&self.key).as_bytes());
+        put(&mut out, CREATION_AT as usize, &self.creation.to_le_bytes());
         put(&mut out, FIXED_HEADER, &self.key);
         let sum = crc(&[&out[..64], &out[192..252], &self.key]);
         put(&mut out, 252, &sum.to_le_bytes());
@@ -193,7 +196,7 @@ impl Header {
             return Err(Error::Corrupt("header checksum"));
         }
         let span = Span::new(i32_at(fixed, 16), i32_at(fixed, 20)).ok_or(Error::Corrupt("header span"))?;
-        let mut header = Self::new(span, key);
+        let mut header = Self::new(span, key, u64_at(fixed, CREATION_AT as usize));
         header.initial = Ref { offset: u64_at(fixed, 48), len: u32_at(fixed, 56), crc: u32_at(fixed, 60) };
         let consistent = u64::from(u32_at(fixed, 12)) == header.header_len
             && u32_at(fixed, 24) == span.day_count()
@@ -229,14 +232,14 @@ pub(crate) struct Commit {
     pub open: Option<(u64, u32)>,
 }
 
-fn slot_digest(body: &[u8]) -> [u8; SLOT_LEN - SLOT_BODY] {
+fn slot_digest(creation: u64, body: &[u8]) -> [u8; SLOT_LEN - SLOT_BODY] {
     let mut digest = [0; SLOT_LEN - SLOT_BODY];
-    digest.copy_from_slice(&blake3::hash(body).as_bytes()[..SLOT_LEN - SLOT_BODY]);
+    digest.copy_from_slice(&blake3::Hasher::new().update(&creation.to_le_bytes()).update(body).finalize().as_bytes()[..SLOT_LEN - SLOT_BODY]);
     digest
 }
 
 impl Commit {
-    pub(crate) fn encode(&self) -> [u8; SLOT_LEN] {
+    pub(crate) fn encode(&self, creation: u64) -> [u8; SLOT_LEN] {
         let mut out = [0; SLOT_LEN];
         put(&mut out, 0, &self.seq.to_le_bytes());
         put(&mut out, 8, &self.fine_frontier.to_le_bytes());
@@ -245,13 +248,13 @@ impl Commit {
         let (offset, len) = self.open.unwrap_or((0, 0));
         put(&mut out, 24, &offset.to_le_bytes());
         put(&mut out, 32, &len.to_le_bytes());
-        let digest = slot_digest(&out[..SLOT_BODY]);
+        let digest = slot_digest(creation, &out[..SLOT_BODY]);
         put(&mut out, SLOT_BODY, &digest);
         out
     }
 
-    pub(crate) fn decode(bytes: &[u8; SLOT_LEN]) -> Option<Self> {
-        if bytes[SLOT_BODY..] != slot_digest(&bytes[..SLOT_BODY]) {
+    pub(crate) fn decode(bytes: &[u8; SLOT_LEN], creation: u64) -> Option<Self> {
+        if bytes[SLOT_BODY..] != slot_digest(creation, &bytes[..SLOT_BODY]) {
             return None;
         }
         let (offset, len) = (u64_at(bytes, 24), u32_at(bytes, 32));
@@ -287,23 +290,23 @@ pub(crate) struct DirSlot {
 }
 
 impl DirSlot {
-    fn sum(bytes: &[u8], pass: Pass, day: u32) -> u32 {
-        crc(&[&[pass.code()], &day.to_le_bytes(), &bytes[..20]])
+    fn sum(bytes: &[u8], pass: Pass, day: u32, creation: u64) -> u32 {
+        crc(&[&creation.to_le_bytes(), &[pass.code()], &day.to_le_bytes(), &bytes[..20]])
     }
 
-    pub(crate) fn encode(&self, pass: Pass, day: u32) -> [u8; DIR_SLOT] {
+    pub(crate) fn encode(&self, pass: Pass, day: u32, creation: u64) -> [u8; DIR_SLOT] {
         let mut out = [0; DIR_SLOT];
         let (offset, len) = self.record.unwrap_or((0, 0));
         put(&mut out, 0, &offset.to_le_bytes());
         put(&mut out, 8, &len.to_le_bytes());
         put(&mut out, 12, &self.last_change.to_le_bytes());
-        let sum = Self::sum(&out, pass, day);
+        let sum = Self::sum(&out, pass, day, creation);
         put(&mut out, 20, &sum.to_le_bytes());
         out
     }
 
-    pub(crate) fn decode(bytes: &[u8], pass: Pass, day: u32) -> Option<Self> {
-        if bytes.len() != DIR_SLOT || Self::sum(bytes, pass, day) != u32_at(bytes, 20) {
+    pub(crate) fn decode(bytes: &[u8], pass: Pass, day: u32, creation: u64) -> Option<Self> {
+        if bytes.len() != DIR_SLOT || Self::sum(bytes, pass, day, creation) != u32_at(bytes, 20) {
             return None;
         }
         let (offset, len) = (u64_at(bytes, 0), u32_at(bytes, 8));
@@ -372,7 +375,7 @@ pub(crate) fn encode_record(header: &RecordHeader, entries: &[Entry], out: &mut 
     out[crc_at..crc_at + 4].copy_from_slice(&sum.to_le_bytes());
 }
 
-pub(crate) fn decode_record(bytes: &[u8]) -> Result<(RecordHeader, &[u8]), Error> {
+pub(crate) fn decode_record(bytes: &[u8]) -> Result<RecordHeader, Error> {
     if bytes.len() < RECORD_HEADER || u32_at(bytes, 0) != RECORD_MAGIC {
         return Err(Error::Corrupt("record magic"));
     }
@@ -388,7 +391,7 @@ pub(crate) fn decode_record(bytes: &[u8]) -> Result<(RecordHeader, &[u8]), Error
         2 => Pass::Fine,
         _ => return Err(Error::Corrupt("record pass")),
     };
-    let header = RecordHeader {
+    Ok(RecordHeader {
         pass,
         partial: bytes[5] == 1,
         count,
@@ -396,8 +399,7 @@ pub(crate) fn decode_record(bytes: &[u8]) -> Result<(RecordHeader, &[u8]), Error
         prev: u32_at(bytes, 12),
         key: u32_at(bytes, 16),
         last_hour: i32_at(bytes, 20),
-    };
-    Ok((header, &bytes[RECORD_HEADER..]))
+    })
 }
 
 #[cfg(test)]
@@ -419,11 +421,12 @@ mod tests {
             old in commit(),
             new in commit(),
             landed in any::<u64>(),
+            creation in any::<u64>(),
         ) {
-            let before = old.encode();
-            let after = new.encode();
+            let before = old.encode(creation);
+            let after = new.encode(creation);
             let hybrid: [u8; SLOT_LEN] = std::array::from_fn(|at| if landed >> at & 1 == 1 { after[at] } else { before[at] });
-            match Commit::decode(&hybrid) {
+            match Commit::decode(&hybrid, creation) {
                 None => {}
                 Some(decoded) if decoded == new => prop_assert_eq!(hybrid, after),
                 Some(decoded) if decoded == old => prop_assert_eq!(hybrid, before),

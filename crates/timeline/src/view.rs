@@ -62,7 +62,7 @@ impl<'a> View<'a> {
             return Err(Error::Corrupt("directory slot past the frontier"));
         }
         let bytes = self.bytes(self.header.dir_offset(pass, day), DIR_SLOT, "directory slot")?;
-        let slot = DirSlot::decode(&bytes, pass, day).ok_or(Error::Corrupt("directory slot checksum"))?;
+        let slot = DirSlot::decode(&bytes, pass, day, self.header.creation).ok_or(Error::Corrupt("directory slot checksum"))?;
         if slot.last_change != NONE && slot.last_change > day {
             return Err(Error::Corrupt("directory slot names a later day"));
         }
@@ -143,7 +143,7 @@ impl<'a> View<'a> {
             return Err(Error::Corrupt("record outside committed data"));
         }
         let bytes = self.bytes(offset, len as usize, "record")?;
-        let (header, _) = decode_record(&bytes)?;
+        let header = decode_record(&bytes)?;
         let record = Record { header, bytes };
         check_record(&record, self, pass, day, partial)?;
         Ok(record)
