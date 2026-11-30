@@ -229,3 +229,19 @@ fn readded_row_has_one_day_end_order() {
 fn keys_in_order(state: &State) -> Vec<String> {
     state.table.rows().iter().map(|r| r.key.as_str().to_owned()).collect()
 }
+
+#[test]
+fn missing_operands_stay_missing() {
+    let mut reading: crate::factories::Reading = [Some(0); 17];
+    reading[0] = Some(10 * 100_000);
+    reading[1] = None;
+    let counts = crate::factories::counts(&reading);
+    assert_eq!((counts[0], counts[12]), (Ok(10), Ok(10)), "built needs no damage, so it stays known");
+    for (at, figure) in [(1, "military.available"), (2, "military.top-bar"), (3, "military.damaged"), (13, "all.available"), (14, "all.top-bar")] {
+        assert_eq!(counts[at], Err(crate::factories::Missing::NotRecorded), "{figure} is made from the damage, which was not recorded");
+    }
+    assert_eq!(counts[4], Ok(0), "naval needs nothing that is missing");
+    let (parts, why) = crate::army::split(Some(6), &[(0, None), (1, Some(2))], 2);
+    assert_eq!(parts, [None, Some(2)], "a part whose battalions were not recorded is not recorded; the others stay known");
+    assert!(why.is_some(), "and the row's composition says why");
+}
