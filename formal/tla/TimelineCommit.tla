@@ -12,10 +12,9 @@
 (* a new file); partial-day records, directory slots and records as        *)
 (* separate writes (one index entry per reading stands for them); the      *)
 (* coarse pass; more than one reader; more than N readings.                *)
-(* Also left out: a slot write torn INSIDE the 64-byte slot that still     *)
-(* passes its checksum as a third commit. A slot lies inside one 512-byte   *)
-(* sector (asserted in format.rs), which storage writes whole, and a        *)
-(* hybrid of old and new bytes passes CRC-32 with probability 2^-32.        *)
+(* A slot's BLAKE3 digest makes a valid hybrid of old and new bytes       *)
+(* impossible short of a digest collision, which is why SlotOutcomes has    *)
+(* no third commit.                                                         *)
 (*                                                                         *)
 (* Reading i's payload bytes sit at file position i, so the file length is *)
 (* the highest position holding bytes and a commit's data end is its       *)
@@ -34,8 +33,8 @@
 (* Writer process crash: the page cache survives, a slot being written     *)
 (* stays damaged. System crash: every write since the last sync reaches    *)
 (* the disk or not; a changed slot may instead be damaged, and a partial   *)
-(* write over a damaged slot may restore what it remembers; all processes  *)
-(* die. Resume proceeds only when no slot is damaged and the newest valid  *)
+(* write over a damaged slot, finished or still in progress, may restore   *)
+(* what it remembers; all processes die. Resume proceeds only when no slot is damaged and the newest valid  *)
 (* slot fits and loads; it cuts the uncommitted tail or, when it cannot,   *)
 (* leaves it. Otherwise it is Corrupt and the file is rebuilt (not         *)
 (* modelled: a rebuild is a new file).                                     *)
@@ -151,8 +150,9 @@ WriterCrash ==
 
 Persisted(cache, durable) ==
     {f \in [Readings -> Sessions] : \A i \in Readings : f[i] \in {cache[i], durable[i]}}
+Writing(s) == wpc = "slotEnd" /\ wslot = s
 SlotOutcomes(s) ==
-    IF slotC[s] = slotD[s] THEN {slotD[s]}
+    IF slotC[s] = slotD[s] /\ ~Writing(s) THEN {slotD[s]}
     ELSE {slotD[s], slotC[s], Damage(slotD[s]), Damage(slotC[s])}
          \cup (IF slotD[s].state = "damaged" /\ slotD[s].seq > 0 THEN {Restore(slotD[s])} ELSE {})
 
