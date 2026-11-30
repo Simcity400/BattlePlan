@@ -1,13 +1,35 @@
-use scene_marks::{Fades, Node, Patch, Point, Rect, Scene};
+use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene, Stamp};
+use scene_style::{FamilyStyles, Tokens};
 
 use crate::body::{Body, Subject};
 use crate::ctx::Ctx;
-use crate::family::{Button, Family, Input, Intent, Mods, Nav};
+use crate::family::{Button, Family, Input, Intent, Mods, Nav, Previous};
 use crate::frame::{self, FrameContent, FrameControl, FrameLayout};
 use crate::out::{Out, Picture, Target};
 use crate::pose::{Clock, Pose};
 use crate::states;
 use crate::tooltip::Tooltip;
+
+struct Env {
+    tokens: Tokens,
+    styles: FamilyStyles,
+    art: u64,
+}
+
+struct Laid<F: Family> {
+    layout: F::Layout,
+    state: F::State,
+    body: Rect,
+    inputs: Option<(F::Model, Option<F::Model>)>,
+}
+
+#[derive(PartialEq)]
+struct FrameInputs {
+    content: FrameContent,
+    size: (f32, f32),
+    shows: bool,
+    hover: Option<FrameControl>,
+}
 
 pub struct Panel<F: Family> {
     pub frame: FrameContent,
@@ -19,9 +41,13 @@ pub struct Panel<F: Family> {
     state: F::State,
     scene: Scene,
     pose: Pose,
-    picture: Picture<F::Target>,
+    out: Out<F::Target>,
+    env: Option<Env>,
+    frame_inputs: Option<FrameInputs>,
+    frame_stamp: Stamp,
     frame_layout: Option<FrameLayout>,
-    layout: Option<F::Layout>,
+    laid: Option<Laid<F>>,
+    retired: Option<F::Model>,
     hover: Option<FrameControl>,
     pressed: Option<Target<F::Target>>,
     dirty: bool,
@@ -39,9 +65,13 @@ impl<F: Family> Panel<F> {
             state: F::State::default(),
             scene: Scene::new(),
             pose: Pose::new(),
-            picture: Picture::default(),
+            out: Out::new(),
+            env: None,
+            frame_inputs: None,
+            frame_stamp: Stamp::fresh(),
             frame_layout: None,
-            layout: None,
+            laid: None,
+            retired: None,
             hover: None,
             pressed: None,
             dirty: true,
@@ -49,8 +79,13 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn set_model(&mut self, model: F::Model, next: Option<F::Model>) {
-        self.model = Some(model);
-        self.next = next;
+        let old = self.model.replace(model);
+        let old_next = std::mem::replace(&mut self.next, next);
+        if let (Some(laid), Some(old)) = (&mut self.laid, old)
+            && laid.inputs.is_none()
+        {
+            laid.inputs = Some((old, old_next));
+        }
         self.dirty = true;
     }
 
@@ -84,11 +119,11 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn layout(&self) -> Option<&F::Layout> {
-        self.layout.as_ref()
+        self.laid.as_ref().map(|l| &l.layout)
     }
 
     pub fn picture(&self) -> &Picture<F::Target> {
-        &self.picture
+        self.out.picture()
     }
 
     pub fn scene(&self) -> &Scene {
@@ -104,37 +139,77 @@ impl<F: Family> Panel<F> {
             return false;
         }
         self.dirty = false;
-        let mut out: Out<F::Target> = Out::new();
+        let art = cx.art.revision();
+        let same_env = self.env.as_ref().is_some_and(|e| e.art == art && e.tokens == *cx.tokens && e.styles == *cx.styles);
+        if !same_env {
+            self.env = Some(Env { tokens: cx.tokens.clone(), styles: *cx.styles, art });
+            self.out.forget();
+            self.laid = None;
+            self.frame_inputs = None;
+        }
+        self.out.begin();
         let shows = self.body.shows_picture() && self.model.is_some();
-        let fl = frame::layout(&self.frame, self.size.0, self.size.1, shows, cx);
-        frame::marks(&self.frame, &fl, self.hover, cx, &mut out);
-        out.begin_body(states::opacity(&self.body, cx));
+        let unchanged = self.frame_inputs.as_ref().is_some_and(|f| {
+            f.content == self.frame && f.size == self.size && f.shows == shows && f.hover == self.hover
+        });
+        if !unchanged || self.frame_layout.is_none() {
+            self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, shows, cx));
+            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows, hover: self.hover });
+            self.frame_stamp = Stamp::fresh();
+        }
+        let fl = self.frame_layout.as_ref().expect("frame layout");
+        let (content, hover) = (&self.frame, self.hover);
+        self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, cx, out));
+        let body = fl.body;
+        self.out.begin_body(states::opacity(&self.body, cx));
         match (&self.model, shows) {
             (Some(model), true) => {
-                let layout = F::layout(model, self.next.as_ref(), &self.state, fl.body, cx);
-                F::marks(model, &layout, &self.state, cx, &mut out);
-                self.layout = Some(layout);
+                let layout = match self.laid.take() {
+                    Some(Laid { layout, state, body: laid_body, inputs }) => {
+                        let (m, n) = match &inputs {
+                            Some((m, n)) => (m, n.as_ref()),
+                            None => (model, self.next.as_ref()),
+                        };
+                        let previous = Previous { model: m, next: n, state: &state, body: laid_body, layout };
+                        let layout = F::relayout(model, self.next.as_ref(), &self.state, body, cx, previous);
+                        self.retired = inputs.map(|(m, _)| m);
+                        layout
+                    }
+                    None => F::layout(model, self.next.as_ref(), &self.state, body, cx),
+                };
+                F::marks(model, &layout, &self.state, cx, &mut self.out);
+                self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });
             }
             _ => {
                 let text = self.body.text(&self.subject);
-                states::marks(&self.body, &text, F::SKELETON, fl.body, cx, &mut out);
-                self.layout = None;
+                states::marks(&self.body, &text, F::SKELETON, body, cx, &mut self.out);
+                self.laid = None;
             }
         }
-        self.frame_layout = Some(fl);
-        let (build, picture) = out.finish();
-        self.scene.reconcile(build, fades);
-        self.picture = picture;
+        self.scene.reconcile_from(&mut self.out.b, fades);
+        let (targets, live) = (self.out.target_count(), self.scene.hit_keys().count());
+        if targets > live + live {
+            let live: std::collections::HashSet<Key> = self.scene.hit_keys().collect();
+            self.out.retain_targets(|k| live.contains(k));
+        }
         true
     }
 
     pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) {
         self.scene.advance(clock.dt);
-        self.pose.apply(&self.picture, clock, cx.tokens, &mut self.scene);
+        self.pose.apply(self.out.picture(), clock, cx.tokens, &mut self.scene);
     }
 
     pub fn patch(&mut self) -> Patch {
         self.scene.patch()
+    }
+
+    pub fn patch_into(&mut self, patch: &mut Patch) {
+        self.scene.patch_into(patch);
+    }
+
+    pub fn recycle(&mut self) -> Option<F::Model> {
+        self.retired.take()
     }
 
     pub fn semantics(&self) -> Vec<Node> {
@@ -142,16 +217,16 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn over(&self, at: Point) -> Option<Target<F::Target>> {
-        self.scene.hit(at).and_then(|k| self.picture.target(k))
+        self.scene.hit(at).and_then(|k| self.out.picture().target(k))
     }
 
     pub fn tooltip(&self) -> Option<Tooltip> {
-        let (model, layout) = (self.model.as_ref()?, self.layout.as_ref()?);
+        let (model, layout) = (self.model.as_ref()?, self.layout()?);
         F::tooltip(model, layout, &F::pointed(&self.state)?)
     }
 
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
-        let (Some(model), Some(layout)) = (self.model.as_ref(), self.layout.as_ref()) else { return Vec::new() };
+        let (Some(model), Some(layout)) = (self.model.as_ref(), self.laid.as_ref().map(|l| &l.layout)) else { return Vec::new() };
         let (state, intents) = F::reduce(model, layout, &self.state, &input, cx);
         if state != self.state {
             self.state = state;

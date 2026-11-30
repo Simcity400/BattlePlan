@@ -20,6 +20,18 @@ pub trait Family {
 
     fn layout(model: &Self::Model, next: Option<&Self::Model>, state: &Self::State, body: Rect, cx: &Ctx<'_>) -> Self::Layout;
 
+    fn relayout(
+        model: &Self::Model,
+        next: Option<&Self::Model>,
+        state: &Self::State,
+        body: Rect,
+        cx: &Ctx<'_>,
+        previous: Previous<'_, Self>,
+    ) -> Self::Layout {
+        let _ = previous;
+        Self::layout(model, next, state, body, cx)
+    }
+
     fn marks(model: &Self::Model, layout: &Self::Layout, state: &Self::State, cx: &Ctx<'_>, out: &mut Out<Self::Target>);
 
     fn reduce(
@@ -33,6 +45,14 @@ pub trait Family {
     fn pointed(state: &Self::State) -> Option<Self::Target>;
 
     fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target) -> Option<Tooltip>;
+}
+
+pub struct Previous<'a, F: Family + ?Sized> {
+    pub model: &'a F::Model,
+    pub next: Option<&'a F::Model>,
+    pub state: &'a F::State,
+    pub body: Rect,
+    pub layout: F::Layout,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -84,8 +84,23 @@ pub const STEM_DARKENING: [f32; 2] = [0.0, 0.46];
 const SHAPE_CACHE_ENTRIES: usize = 16_384;
 const TABULAR_SAFE: &str = "0123456789,.%+-\u{2212}\u{00b1}: /()kMBK\u{2265}\u{2014}";
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct TextStats {
+    pub calls: u64,
+    pub composed: u64,
+    pub cached: u64,
+    pub shaped: u64,
+}
+
+struct Numerals {
+    ascii: [Option<Option<(GlyphId, f32)>>; 128],
+    other: Vec<(char, Option<(GlyphId, f32)>)>,
+}
+
 struct Inner {
     fonts: Fonts,
+    numerals: HashMap<(u32, u16), Box<Numerals>>,
+    stats: TextStats,
     glyphs: HashMap<GlyphKey, GlyphId>,
     keys: Vec<GlyphKey>,
     instances: HashMap<(u16, u16), ShaperInstance>,
@@ -113,6 +128,8 @@ impl TextSystem {
         TextSystem {
             inner: Mutex::new(Inner {
                 fonts: Fonts::new(allow_system),
+                numerals: HashMap::new(),
+                stats: TextStats::default(),
                 glyphs: HashMap::new(),
                 keys: Vec::new(),
                 instances: HashMap::new(),
@@ -131,6 +148,10 @@ impl TextSystem {
 
     pub fn glyph_count(&self) -> usize {
         self.lock().keys.len()
+    }
+
+    pub fn stats(&self) -> TextStats {
+        self.lock().stats
     }
 
     pub fn face_names(&self) -> Vec<String> {
@@ -178,34 +199,22 @@ impl TextSystem {
 
     fn shape_style(&self, text: &str, style: &Style, max_width: Option<f32>) -> ShapedText {
         let mut inner = self.lock();
-        let bits = [style.size.to_bits(), style.weight.to_bits(), style.tracking.to_bits(), max_width.unwrap_or(f32::INFINITY).to_bits()];
-        let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ u64::from(style.tabular);
-        for &b in text.as_bytes() {
-            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        inner.stats.calls += 1;
+        if let Some(composed) = inner.compose(text, style, max_width) {
+            inner.stats.composed += 1;
+            return composed;
         }
-        for v in bits {
-            hash = (hash ^ u64::from(v)).wrapping_mul(0x0100_0000_01b3);
+        inner.cached(text, style, max_width, ShapedText::clone)
+    }
+
+    fn width_style(&self, text: &str, style: &Style) -> f32 {
+        let mut inner = self.lock();
+        inner.stats.calls += 1;
+        if let Some(w) = inner.numeral_width(text, style) {
+            inner.stats.composed += 1;
+            return w;
         }
-        inner.tick += 1;
-        let tick = inner.tick;
-        if let Some((key, shaped, used)) = inner.cache.get_mut(&hash)
-            && key.text == text
-            && [key.size, key.weight, key.tracking, key.max_width] == bits
-            && key.tabular == style.tabular
-        {
-            *used = tick;
-            return shaped.clone();
-        }
-        let shaped = inner.shape(text, style, max_width);
-        if inner.cache.len() >= SHAPE_CACHE_ENTRIES {
-            let mut ages: Vec<u64> = inner.cache.values().map(|(_, _, t)| *t).collect();
-            ages.sort_unstable();
-            let cut = ages[ages.len() / 2];
-            inner.cache.retain(|_, (_, _, t)| *t > cut);
-        }
-        let key = CacheKey { text: text.to_owned(), size: bits[0], weight: bits[1], tracking: bits[2], tabular: style.tabular, max_width: bits[3] };
-        inner.cache.insert(hash, (key, shaped.clone(), tick));
-        shaped
+        inner.cached(text, style, None, |s| s.width)
     }
 }
 
@@ -242,6 +251,91 @@ struct Laid {
 }
 
 impl Inner {
+    fn cached<R>(&mut self, text: &str, style: &Style, max_width: Option<f32>, read: impl FnOnce(&ShapedText) -> R) -> R {
+        let bits = [style.size.to_bits(), style.weight.to_bits(), style.tracking.to_bits(), max_width.unwrap_or(f32::INFINITY).to_bits()];
+        let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ u64::from(style.tabular);
+        for &b in text.as_bytes() {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        for v in bits {
+            hash = (hash ^ u64::from(v)).wrapping_mul(0x0100_0000_01b3);
+        }
+        self.tick += 1;
+        let tick = self.tick;
+        if let Some((key, shaped, used)) = self.cache.get_mut(&hash)
+            && key.text == text
+            && [key.size, key.weight, key.tracking, key.max_width] == bits
+            && key.tabular == style.tabular
+        {
+            *used = tick;
+            self.stats.cached += 1;
+            return read(shaped);
+        }
+        self.stats.shaped += 1;
+        let shaped = self.shape(text, style, max_width);
+        let out = read(&shaped);
+        if self.cache.len() >= SHAPE_CACHE_ENTRIES {
+            let mut ages: Vec<u64> = self.cache.values().map(|(_, _, t)| *t).collect();
+            ages.sort_unstable();
+            let cut = ages[ages.len() / 2];
+            self.cache.retain(|_, (_, _, t)| *t > cut);
+        }
+        let key = CacheKey { text: text.to_owned(), size: bits[0], weight: bits[1], tracking: bits[2], tabular: style.tabular, max_width: bits[3] };
+        self.cache.insert(hash, (key, shaped, tick));
+        out
+    }
+
+    fn numeral(&mut self, c: char, style: &Style) -> Option<(GlyphId, f32)> {
+        let key = (style.size.to_bits(), style.weight.round() as u16);
+        if let Some(table) = self.numerals.get(&key) {
+            let hit = match c {
+                c if c.is_ascii() => table.ascii[c as usize],
+                c => table.other.iter().find(|(o, _)| *o == c).map(|(_, v)| *v),
+            };
+            if let Some(hit) = hit {
+                return hit;
+            }
+        }
+        let found = self.tabular_glyph(c, style.weight).map(|(gid, adv)| (self.intern(0, gid, style.size, style.weight), adv));
+        let table = self.numerals.entry(key).or_insert_with(|| Box::new(Numerals { ascii: [None; 128], other: Vec::new() }));
+        if c.is_ascii() {
+            table.ascii[c as usize] = Some(found);
+        } else {
+            table.other.push((c, found));
+        }
+        found
+    }
+
+    fn numeral_width(&mut self, text: &str, style: &Style) -> Option<f32> {
+        if !(style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c))) {
+            return None;
+        }
+        let mut pen = 0.0f32;
+        for c in text.chars() {
+            let (_, adv) = self.numeral(c, style)?;
+            pen += adv * style.size;
+        }
+        Some(pen)
+    }
+
+    fn compose(&mut self, text: &str, style: &Style, max_width: Option<f32>) -> Option<ShapedText> {
+        let width = self.numeral_width(text, style)?;
+        if max_width.is_some_and(|m| width > m + 0.01) {
+            return None;
+        }
+        let mut glyphs = Vec::with_capacity(text.len());
+        let mut pen = 0.0f32;
+        for c in text.chars() {
+            let (id, adv) = self.numeral(c, style)?;
+            glyphs.push(PlacedGlyph { id, x: pen.round() as i32, y: 0 });
+            pen += adv * style.size;
+        }
+        let primary = self.fonts.primary();
+        let ascent = primary.ascent * style.size / primary.upem;
+        let descent = primary.descent * style.size / primary.upem;
+        Some(ShapedText { glyphs, width: pen, ascent, descent, truncated: false })
+    }
+
     fn intern(&mut self, face: u16, glyph: u32, size_dev: f32, weight: f32) -> GlyphId {
         let key = GlyphKey { face, glyph, size_q: (size_dev * 64.0).round() as u32, weight_q: weight.round() as u16 };
         if let Some(&id) = self.glyphs.get(&key) {
@@ -392,6 +486,10 @@ impl Inner {
 impl TextMeasure for TextSystem {
     fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText {
         self.shape_style(text, &Style::of(style), max_width)
+    }
+
+    fn width(&self, text: &str, style: &TypeStyle) -> f32 {
+        self.width_style(text, &Style::of(style))
     }
 }
 

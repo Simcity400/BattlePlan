@@ -21,6 +21,10 @@ impl Art {
 
 pub trait ArtAtlas {
     fn sprite(&self, handle: &str) -> Option<ArtId>;
+
+    fn revision(&self) -> u64 {
+        0
+    }
 }
 
 pub struct NoArt;

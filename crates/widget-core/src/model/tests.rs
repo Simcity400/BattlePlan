@@ -125,6 +125,25 @@ proptest! {
     }
 }
 
+proptest! {
+    #[test]
+    fn same_storage_is_never_wrong_and_holds_for_a_shared_copy(a in cell(), b in cell()) {
+        prop_assert!(a.same_storage(&a.clone()));
+        if a.same_storage(&b) {
+            prop_assert_eq!(&a, &b);
+        }
+    }
+}
+
+#[test]
+fn an_equal_text_built_again_is_equal_but_not_the_same_storage() {
+    let a = Cell::Text(TextValue::Known(Text::new("Kesprais Union").unwrap()));
+    let b = Cell::Text(TextValue::Known(Text::new("Kesprais Union").unwrap()));
+    assert_eq!(a, b);
+    assert!(!a.same_storage(&b));
+    assert!(Cell::Int(3).same_storage(&Cell::Int(3)));
+}
+
 #[test]
 fn a_rank_swap_moves_one_row_not_all() {
     let mut a = Table::new(columns());
