@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::LazyLock;
 
 use crate::colour::{Colour, Oklch, Srgb8};
-use crate::gate::{self, Against, Gate, GateReport, Panel, PanelSurfaces};
+use crate::gate::{self, Against, Gate, GateReport, PairingInk, Panel, PanelSurfaces};
 use crate::generated::{
     COLOUR_SOURCES, CONTRAST_RANGE, ColourRole, ColourRoles, DARK_INPUTS, DIVERGING, GATE, LIGHT_INPUTS,
     NEUTRAL_CHROMA_MIN, RESOLVE_ORDER, SEQUENTIAL, SEQUENTIAL_KEEP, SERIES,
@@ -300,16 +300,10 @@ impl Derivation {
             self.resolved[role as usize] = Some(colour);
         }
         let mut colours = self.resolved.map(|c| c.expect("every role resolves in order"));
-        self.fade(&mut colours)?;
+        self.fade(order, &mut colours)?;
         for role in ColourRole::ALL {
             if let Source::Literal { rule: Rule { floor: Some(Floor { on: FloorOn::Role(on), .. }), .. }, .. } = self.sources[role as usize] {
                 opaque_target(role, on, colours[on as usize])?;
-            }
-        }
-        for &role in order {
-            if let Source::Role { role: from, alpha } = self.sources[role as usize] {
-                let c = colours[from as usize];
-                colours[role as usize] = alpha.map_or(c, |a| c.with_alpha(a));
             }
         }
         let mode = self.inputs.mode.index();
@@ -413,31 +407,64 @@ impl Derivation {
         })
     }
 
-    fn fade(&self, colours: &mut [Colour; ColourRole::COUNT]) -> Result<(), ThemeError> {
+    fn fade(&self, order: &[ColourRole], colours: &mut [Colour; ColourRole::COUNT]) -> Result<(), ThemeError> {
         let amount = f64::from(self.inputs.contrast) / 100.0;
         if amount >= 1.0 {
             return Ok(());
         }
-        let canvas = self.inputs.canvas.oklab();
-        let surfaces = PanelSurfaces::over(&Panel::of(&GATE, |role| colours[role as usize]))?;
-        let lighter = self.inputs.mode == Mode::Dark;
-        for role in ColourRole::ALL {
-            let Source::Literal { rule, .. } = self.sources[role as usize] else { continue };
-            if !rule.fade {
-                continue;
+        let realias = |colours: &mut [Colour; ColourRole::COUNT]| {
+            for &role in order {
+                if let Source::Role { role: from, alpha } = self.sources[role as usize] {
+                    let c = colours[from as usize];
+                    colours[role as usize] = alpha.map_or(c, |a| c.with_alpha(a));
+                }
             }
+        };
+        for &role in order {
+            if let Source::Literal { rule: Rule { fade: true, floor: None, .. }, .. } = self.sources[role as usize] {
+                let c = colours[role as usize];
+                colours[role as usize] = c.with_alpha(c.alpha * amount as f32);
+            }
+        }
+        realias(colours);
+        let canvas = self.inputs.canvas.oklab();
+        for &role in order {
+            let Source::Literal { rule: Rule { fade: true, floor: Some(floor), .. }, .. } = self.sources[role as usize] else { continue };
             let c = colours[role as usize];
-            colours[role as usize] = if rule.floor.is_some() {
-                let mixed = Colour::from_oklab(canvas.mix(c.srgb.oklab(), amount), c.alpha).srgb;
-                let floored = solve_lightness(mixed, c.alpha, surfaces.all(), GATE.text, lighter).ok_or(
-                    ThemeError::FloorUnreachable { role, ratio: GATE.text as f32, on: FloorTarget::EveryPanel },
-                )?;
-                Colour::new(floored, c.alpha)
-            } else {
-                c.with_alpha(c.alpha * amount as f32)
-            };
+            let mixed = Colour::from_oklab(canvas.mix(c.srgb.oklab(), amount), c.alpha).srgb;
+            colours[role as usize] = Colour::new(self.refloor(role, mixed, c.alpha, floor, colours)?, c.alpha);
+            realias(colours);
         }
         Ok(())
+    }
+
+    fn refloor(&self, role: ColourRole, start: Srgb8, alpha: f32, floor: Floor, colours: &[Colour; ColourRole::COUNT]) -> Result<Srgb8, ThemeError> {
+        if let FloorOn::Role(on) = floor.on {
+            let target = colours[on as usize];
+            opaque_target(role, on, target)?;
+            let point = [[target.srgb.encoded(); 2]];
+            let lighter = target.srgb.oklch().l < start.oklch().l;
+            return solve_lightness(start, alpha, Against::new(&point), floor.ratio, lighter).ok_or(ThemeError::FloorUnreachable {
+                role,
+                ratio: floor.ratio as f32,
+                on: FloorTarget::Role(on),
+            });
+        }
+        let surfaces = PanelSurfaces::over(&Panel::of(&GATE, |r| colours[r as usize]))?;
+        let mut measured: Vec<(f32, Vec<Colour>)> = vec![(1.0, Vec::new())];
+        for p in GATE.pairings.iter().filter(|p| p.text && p.ink == PairingInk::Role(role)) {
+            for bands in p.on {
+                let bands = bands.iter().map(|&(r, o)| colours[r as usize].with_alpha(colours[r as usize].alpha * o)).collect();
+                measured.push((p.opacity, bands));
+            }
+        }
+        let layered: Vec<(f32, gate::Layered)> = measured.iter().map(|(opacity, bands)| (*opacity, surfaces.under(bands))).collect();
+        let worst = |c: Srgb8| layered.iter().map(|(opacity, l)| l.all().worst(Colour::new(c, alpha * opacity))).fold(f64::MAX, f64::min);
+        solve_by(start, worst, GATE.text, self.inputs.mode == Mode::Dark).ok_or(ThemeError::FloorUnreachable {
+            role,
+            ratio: GATE.text as f32,
+            on: FloorTarget::EveryPanel,
+        })
     }
 }
 
@@ -446,7 +473,10 @@ fn opaque_target(role: ColourRole, on: ColourRole, target: Colour) -> Result<(),
 }
 
 pub(crate) fn solve_lightness(start: Srgb8, alpha: f32, against: Against, ratio: f64, lighter: bool) -> Option<Srgb8> {
-    let worst = |c: Srgb8| against.worst(Colour::new(c, alpha));
+    solve_by(start, |c: Srgb8| against.worst(Colour::new(c, alpha)), ratio, lighter)
+}
+
+fn solve_by(start: Srgb8, worst: impl Fn(Srgb8) -> f64, ratio: f64, lighter: bool) -> Option<Srgb8> {
     if worst(start) >= ratio {
         return Some(start);
     }

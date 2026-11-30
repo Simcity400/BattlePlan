@@ -64,7 +64,7 @@ impl Panel {
         let dot = |c: Rgb| row[0] * c[0] + row[1] * c[1] + row[2] * c[2];
         let start = dot(self.canvas.srgb.encoded());
         self.lights.iter().fold([start, start], |[low, high], light| {
-            let (a, z) = (f64::from(light.alpha), dot(light.srgb.encoded()));
+            let (a, z) = (colour::packed_alpha(light.alpha), dot(light.srgb.encoded()));
             [low.min((1.0 - a) * low + a * z), high.max((1.0 - a) * high + a * z)]
         })
     }
@@ -72,7 +72,7 @@ impl Panel {
     pub fn drawn(&self, cover: impl Fn(usize) -> f64) -> [Rgb; 3] {
         let backdrop = self.lights.iter().enumerate().fold(self.canvas.srgb.encoded(), |acc, (i, light)| {
             let c = cover(i);
-            if c > 0.0 { compose(light.srgb.encoded(), f64::from(light.alpha) * c, acc) } else { acc }
+            if c > 0.0 { compose(light.srgb.encoded(), colour::packed_alpha(light.alpha) * c, acc) } else { acc }
         });
         let saturated = colour::saturate(backdrop, f64::from(self.saturation));
         [layer(self.tint, backdrop), layer(self.tint, saturated), layer(self.flat_tint, backdrop)]
@@ -80,7 +80,7 @@ impl Panel {
 }
 
 fn layer(c: Colour, bottom: Rgb) -> Rgb {
-    compose(c.srgb.encoded(), f64::from(c.alpha), bottom)
+    compose(c.srgb.encoded(), colour::packed_alpha(c.alpha), bottom)
 }
 
 pub(crate) fn calm(design: &GateDesign, get: impl Fn(ColourRole) -> Colour) -> Rgb {
@@ -98,7 +98,7 @@ impl<'s> Against<'s> {
     }
 
     pub fn worst(self, ink: Colour) -> f64 {
-        let (top, alpha) = (ink.srgb.encoded(), f64::from(ink.alpha));
+        let (top, alpha) = (ink.srgb.encoded(), colour::packed_alpha(ink.alpha));
         let worst = |&[low, high]: &Span| {
             let (panel_low, panel_high) = (luminance_encoded(low), luminance_encoded(high));
             let ink_low = luminance_encoded(compose(top, alpha, low));
@@ -166,17 +166,23 @@ impl PanelSurfaces {
         &self.every
     }
 
-    fn under(&self, bands: &[Colour]) -> Layered {
+    pub(crate) fn under(&self, bands: &[Colour]) -> Layered {
         let lay = |c: Rgb| bands.iter().fold(c, |acc, &band| layer(band, acc));
         let span = |[low, high]: Span| [lay(low), lay(high)];
         Layered { every: self.every.map(span), unsaturated: self.unsaturated.map(span), calm: self.calm_only.map(span) }
     }
 }
 
-struct Layered {
+pub(crate) struct Layered {
     every: [Span; 3],
     unsaturated: [Span; 2],
     calm: [Span; 1],
+}
+
+impl Layered {
+    pub(crate) fn all(&self) -> Against<'_> {
+        Against::new(&self.every)
+    }
 }
 
 fn measure(surfaces: &PanelSurfaces, ink: &Ink) -> [f64; 3] {
