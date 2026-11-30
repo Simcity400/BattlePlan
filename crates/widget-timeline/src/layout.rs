@@ -109,6 +109,7 @@ pub struct Placed {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveBasis {
+    pub first: i32,
     pub hour: i32,
     pub next_hour: Option<i32>,
     pub bucket: i32,
@@ -815,6 +816,7 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
         }
     }
     let live_basis = LiveBasis {
+        first: m.spec.0.first,
         hour: m.hour,
         next_hour: c.next.map(|n| n.hour),
         bucket: scale.bucket,
