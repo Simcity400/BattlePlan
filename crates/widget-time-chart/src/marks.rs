@@ -4,7 +4,8 @@ use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::model::series::Summary;
 use widget_core::paint::{hatch, legend};
-use widget_core::{Fade, Out, Projection, Stack, StackItem, Window};
+use widget_core::model::series::History;
+use widget_core::{Drawn, Fade, Out, Projection, Shown, Stack, StackItem, Window};
 
 use crate::layout::{ChartLayout, ChartTarget, EndLabel, LinePlace, Raw, axis_key, chunk_origin, split, uneven};
 use crate::model::{Form, TimeChartModel};
@@ -378,24 +379,23 @@ struct Scratch {
     pieces: Vec<crate::layout::Piece>,
 }
 
-#[expect(clippy::too_many_arguments, reason = "a chunk line is drawn from the layout, its line, its chunk, the origin its records are relative to and the step's scratch buffers")]
-fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: u64, o: f32, scratch: &mut Scratch, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
-    let Some(series) = model.series.line(&line.key) else { return };
-    let h = &series.history;
+fn piece_shown(sum: &Summary) -> Option<Shown> {
+    match (sum.has_value(), sum.is_partial()) {
+        (false, _) => None,
+        (true, true) => Some(Shown::Partial),
+        (true, false) => Some(Shown::Exact),
+    }
+}
+
+fn line_pieces(h: &History, l: &ChartLayout, chunk: u64, o: f32, scratch: &mut Scratch) -> Option<(Option<Point>, bool)> {
     let (s, c) = (l.shift, l.chunk);
     let head = l.covered.saturating_sub(1);
     let last = head >> s;
     let lo = chunk * c;
     if lo > last {
-        return;
+        return None;
     }
-    let step = l.step;
-    let area = line.area.then(|| line.colour.with_alpha(cx.styles.time_chart.focus_area_top_opacity * f32::from(line.colour.a()) / f32::from(u8::MAX)));
-    let end = (chunk + 1) * c;
-    let hi = (end - 1).min(last);
-    let gk = line_key(line).child(("chunk", chunk));
-    out.b.join(gk);
-    let mut n = 0u32;
+    let hi = ((chunk + 1) * c - 1).min(last);
     let from = lo.saturating_sub(1);
     let ahead = (hi + 1).min(last);
     let Scratch { buf, pieces } = scratch;
@@ -419,6 +419,19 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
         let nb = buf[usize::try_from(ahead - from).unwrap_or_default()];
         nb.has_value() && !nb.breaks_before()
     };
+    Some((prev, onward))
+}
+
+#[expect(clippy::too_many_arguments, reason = "a chunk line is drawn from the layout, its line, its chunk, the origin its records are relative to and the step's scratch buffers")]
+fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: u64, o: f32, scratch: &mut Scratch, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    let Some(series) = model.series.line(&line.key) else { return };
+    let Some((mut prev, onward)) = line_pieces(&series.history, l, chunk, o, scratch) else { return };
+    let step = l.step;
+    let area = line.area.then(|| line.colour.with_alpha(cx.styles.time_chart.focus_area_top_opacity * f32::from(line.colour.a()) / f32::from(u8::MAX)));
+    let gk = line_key(line).child(("chunk", chunk));
+    out.b.join(gk);
+    let mut n = 0u32;
+    let pieces = &scratch.pieces;
     let partial = line.colour.with_alpha(cx.styles.time_chart.secondary_opacity * f32::from(line.colour.a()) / f32::from(u8::MAX));
     let mut run: Option<(Point, f32, Color)> = None;
     let mut lone: Option<(Point, Color)> = None;
@@ -430,7 +443,7 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
             prev = None;
             continue;
         }
-        let ink = if sum.is_partial() { partial } else { line.colour };
+        let ink = if piece_shown(&sum) == Some(Shown::Partial) { partial } else { line.colour };
         let (lo, hi) = (sum.drawn_min(), sum.drawn_max());
         let flat = lo == hi;
         match prev.filter(|_| !sum.breaks_before()) {
@@ -517,22 +530,30 @@ fn columns(raws: &mut [Raw<'_>], shift: u32, b: u64, sums: &[Summary], share: bo
     columns(raws, k, (b << 1) + 1, &right, share, out, cols);
 }
 
-fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Option<Key>, o: f32, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
-    let st = &cx.styles.time_chart;
+fn column_shown(col: &[Summary], share: bool) -> Option<Shown> {
+    if col.iter().any(Summary::is_partial) {
+        return Some(Shown::Partial);
+    }
+    if col.iter().any(Summary::is_missing) {
+        return Some(Shown::Missing);
+    }
+    if share && col.iter().any(|v| v.has_value() && v.last < 0.0) {
+        return Some(Shown::Withheld);
+    }
+    let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
+    (col.iter().any(Summary::has_value) && total > 0.0).then_some(Shown::Exact)
+}
+
+fn stack_columns(model: &TimeChartModel, l: &ChartLayout, chunk: u64) -> Option<(Vec<(u64, u64)>, Vec<Summary>)> {
     let (s, c) = (l.shift, l.chunk);
-    let head = l.covered.saturating_sub(1);
-    let last = head >> s;
-    let key = Key::of(("tc", "stack"));
+    let last = l.covered.saturating_sub(1) >> s;
     let lines = model.series.lines();
     let share = l.form == Form::Share;
     let lo = chunk * c;
     if lo > last {
-        return;
+        return None;
     }
     let hi = ((chunk + 1) * c - 1).min(last);
-    let gk = key.child(("chunk", chunk));
-    out.b.join(gk);
-    let mut keys = 0u32;
     let n = usize::try_from(hi - lo + 1).unwrap_or_default();
     let mut sums: Vec<Vec<Summary>> = vec![Vec::new(); lines.len()];
     for (line, col) in lines.iter().zip(sums.iter_mut()) {
@@ -547,7 +568,17 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Option
         at.extend(sums.iter().map(|col| col[k]));
         columns(&mut raws, s, lo + k as u64, &at, share, &mut spans, &mut cols);
     }
-    let width = lines.len();
+    Some((spans, cols))
+}
+
+fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Option<Key>, o: f32, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    let st = &cx.styles.time_chart;
+    let share = l.form == Form::Share;
+    let Some((spans, cols)) = stack_columns(model, l, chunk) else { return };
+    let gk = Key::of(("tc", "stack")).child(("chunk", chunk));
+    out.b.join(gk);
+    let mut keys = 0u32;
+    let width = model.series.lines().len();
     let mut runs: Vec<Option<(f32, f32, f64, f64)>> = vec![None; width];
     let mut edges: Vec<(Point, Point, Color)> = Vec::new();
     let mut unknown: Vec<(f32, f32)> = Vec::new();
@@ -562,15 +593,14 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Option
         let col = &cols[p * width..(p + 1) * width];
         let x0 = a as f32 - o;
         let x1 = z.min(l.covered) as f32 - o;
-        let negative_share = share && col.iter().any(|v| v.has_value() && v.last < 0.0);
-        let partial = col.iter().any(|v| v.is_missing() || v.is_partial());
-        if partial {
+        let shown = column_shown(col, share);
+        if matches!(shown, Some(Shown::Partial | Shown::Missing)) {
             match unknown.last_mut() {
                 Some(u) if u.1 == x0 => u.1 = x1,
                 _ => unknown.push((x0, x1)),
             }
         }
-        let gap = negative_share || partial;
+        let gap = shown != Some(Shown::Exact);
         let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
         let (mut up, mut down) = (0.0f64, 0.0f64);
         for (i, sum) in col.iter().enumerate() {
@@ -610,6 +640,56 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Option
         }
         out.b.end_join();
     }
+}
+
+pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
+    let mut out: Vec<Drawn> = Vec::new();
+    let mut add = |subject: &str, fact: &str, shown: Shown| {
+        let d = Drawn { subject: subject.into(), fact: fact.into(), shown };
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    };
+    let mut scratch = Scratch::default();
+    for &(c, _, _) in &l.stamps.chunks {
+        match l.form {
+            Form::Lines => {
+                for line in &l.lines {
+                    let Some(series) = model.series.line(&line.key) else { continue };
+                    if line_pieces(&series.history, l, c, 0.0, &mut scratch).is_some() {
+                        for shown in scratch.pieces.iter().filter_map(|p| piece_shown(&p.sum)) {
+                            add(line.key.as_str(), "history", shown);
+                        }
+                    }
+                }
+            }
+            Form::Stacked | Form::Share => {
+                let width = model.series.lines().len().max(1);
+                if let Some((_, cols)) = stack_columns(model, l, c) {
+                    for col in cols.chunks(width) {
+                        if let Some(shown) = column_shown(col, l.form == Form::Share) {
+                            add("stack", "column", shown);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for line in &l.lines {
+        if let Some(h) = line.head {
+            add(line.key.as_str(), "head", h.shown);
+        }
+    }
+    for e in &l.labels {
+        add(e.key.as_str(), "end label", e.shown);
+    }
+    for g in &l.gaps {
+        add(g.key.as_str(), "gap", Shown::Missing);
+    }
+    for d in l.hover.iter().flat_map(|h| &h.dots) {
+        add(d.key.as_str(), "point", d.shown);
+    }
+    out
 }
 
 fn semantics(model: &TimeChartModel, l: &ChartLayout, out: &mut Out<ChartTarget>) {
