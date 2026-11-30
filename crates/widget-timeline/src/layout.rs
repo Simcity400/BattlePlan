@@ -633,7 +633,25 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     let (name_mid, sub_mid) = if two { (mid - st.name_rise, mid + st.sub_drop) } else { (mid, mid) };
     let (font, ink) = if heading { (st.heading_font, cx.ink(st.heading_ink)) } else { (st.name_font, cx.ink(st.name_ink)) };
     let room = (right - x).max(0.0);
-    let name_room = if lane.pair.is_some() { f32::midpoint(0.0, room) } else { room };
+    let sep_font = cx.ty(st.sub_font);
+    let sep_w = cx.text.width("\u{2013}", &sep_font);
+    let flag2 = if lane.pair_flag.is_some() { st.flag_w + st.media_gap } else { 0.0 };
+    let fixed = st.pair_gap + sep_w + st.pair_gap + flag2;
+    let (name_room, pair_named) = match lane.pair {
+        Some(p) => {
+            let pf = said(p, facts::NAME);
+            let a = cx.text.width(&said(lane.name, facts::NAME).drawn, &cx.ty(font));
+            let b = cx.text.width(&pf.drawn, &cx.ty(font));
+            if pf.look != Look::Figure {
+                (f32::midpoint(0.0, room), true)
+            } else if a + fixed + b <= room {
+                (room - fixed - b, true)
+            } else {
+                ((room - fixed).max(0.0), false)
+            }
+        }
+        None => (room, false),
+    };
     let (end, shown) = words(&mut m, (x, name_room, name_mid), lane.name, facts::NAME, font, ink, c);
     shows(&mut m, "name", shown);
     if let Some(p) = lane.pair {
@@ -647,10 +665,10 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
             if let Some(a) = lane.pair_flag {
                 picture(&mut m, &mut px, a, (st.flag_w, st.flag_h), st.flag_radius, "pair art", &mut names);
             }
-            let (_, shown) = words(&mut m, (px, (right - px).max(0.0), name_mid), p, facts::NAME, font, ink, c);
-            shows(&mut m, "pair", shown);
-        } else {
-            shows(&mut m, "pair", Shown::Withheld);
+            if pair_named {
+                let (_, shown) = words(&mut m, (px, (right - px).max(0.0), name_mid), p, facts::NAME, font, ink, c);
+                shows(&mut m, "pair", shown);
+            }
         }
     }
     if two && let Some(s) = lane.sub {
@@ -728,7 +746,13 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
     };
     let items = items(&facts_list, scale, m_end(c));
     let (done, live): (Vec<&Item<'_>>, Vec<&Item<'_>>) = items.iter().partition(|it| !it.open);
-    let fits: Vec<bool> = items.iter().enumerate().map(|(k, it)| fits(c, scale, &items, k, it, &caches)).collect();
+    let mut reach = i32::MIN;
+    let mut before_end = Vec::with_capacity(items.len());
+    for it in &items {
+        before_end.push(reach);
+        reach = reach.max(it.end);
+    }
+    let fits: Vec<bool> = items.iter().enumerate().map(|(k, _)| fits(c, scale, &items, k, before_end[k], &caches)).collect();
     let basis = Basis { bucket: scale.bucket, first: m.spec.0.first, height: line.height, kind: lane.kind, fits: items.iter().zip(&fits).filter(|(it, _)| !it.open).map(|(_, f)| *f).collect() };
     let same_runs = before.as_ref().is_some_and(|b| b.runs_basis == basis && b.cache.len() == caches.len() && b.cache.iter().zip(&caches).all(|(a, b)| a.key == b.key));
     let run_marks = |list: &[&Item<'_>]| {
@@ -796,13 +820,15 @@ fn label_of<'a>(it: &Item<'_>, caches: &'a [RunCache]) -> Option<&'a (ShapedText
     it.caches.last().and_then(|&k| caches.get(k)).and_then(|rc| rc.label.as_ref())
 }
 
-fn fits(c: &Context<'_, '_>, scale: Scale, items: &[Item<'_>], k: usize, it: &Item<'_>, caches: &[RunCache]) -> bool {
+fn fits(c: &Context<'_, '_>, scale: Scale, items: &[Item<'_>], k: usize, covered: i32, caches: &[RunCache]) -> bool {
     let st = &c.cx.styles.timeline;
+    let it = &items[k];
     let Some((text, _)) = label_of(it, caches) else { return false };
-    let end = if it.open { c.model.hour.saturating_add(1) } else { it.end };
-    let next_start = items[k + 1..].iter().filter(|o| o.start >= end).map(|o| o.start).min().unwrap_or(c.window.end).min(c.window.end);
+    let end = it.end;
+    let next = items.get(k + 1).map_or(c.window.end, |o| o.start.max(end)).min(c.window.end);
+    let room = if covered > end { 0 } else { next - end };
     let needed = f64::from(st.run_label_gap + text.width + st.run_label_gap) * scale.coarse();
-    end >= c.window.start && f64::from(next_start - end) >= needed && !text.truncated
+    end >= c.window.start && f64::from(room) >= needed && !text.truncated
 }
 
 fn ink_of(paint: Option<Paint>, cx: &Ctx<'_>) -> Color {
