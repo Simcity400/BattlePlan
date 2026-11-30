@@ -20,6 +20,13 @@ pub fn name_of(t: Option<&TextValue>) -> Formatted {
 }
 
 pub const PICTURE: &str = "Picture";
+pub const HIDDEN: &str = "more";
+
+pub fn hidden(count: usize) -> Formatted {
+    let format = widget_core::Format::Number(widget_core::NumberFormat::new(0).signed().unit(HIDDEN));
+    let count = Value::known(widget_core::Fixed::integer(i128::try_from(count).unwrap_or(i128::MAX)));
+    Fact::new(HIDDEN, Cow::Owned(count), &format).text().clone()
+}
 
 pub fn unshown_row(short: &str) -> TipRow {
     TipRow::new(PICTURE, TipValue::NotRecorded(unshown_said(short)))
