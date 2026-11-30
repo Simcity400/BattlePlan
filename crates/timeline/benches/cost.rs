@@ -3,7 +3,7 @@ mod support;
 
 use std::{cell::Cell, collections::BTreeMap};
 use support::{Composed, Keyed, Rng, Scratch, Table, key};
-use timeline::{Codec, CodecError, Cursor, KEYFRAME_EVERY, Span, Writer, WriterStats};
+use timeline::{Codec, CodecError, Cursor, Span, Writer, WriterStats};
 
 const EPOCH: i32 = 43_800_000;
 const YEAR: usize = 24 * 365;
@@ -225,139 +225,11 @@ fn bake(path: &std::path::Path, span: Span, source: Source, seed: u64, deltas: b
     Baked { writer, walk, store, looped: clock::cycles() - start }
 }
 
-#[derive(Default)]
-struct DayChain {
-    compose: u64,
-    ask: u64,
-    seek_days: u64,
-    seek_hours: u64,
-    applied_days: u64,
-    applied_hours: u64,
-    bytes_days: u64,
-    bytes_hours: u64,
-    seeks: u64,
-}
-
-struct Day {
-    hours: Vec<(i32, Vec<u8>)>,
-    composed: Vec<u8>,
-    key_days: Option<Vec<u8>>,
-    key_hours: Option<Vec<u8>>,
-}
-
-struct Since {
-    days: u32,
-    bytes: u64,
-    key: u64,
-}
-
-impl Since {
-    fn due(&mut self, bytes: u64) -> bool {
-        self.days += 1;
-        self.bytes += bytes;
-        self.days >= KEYFRAME_EVERY || self.bytes >= self.key
-    }
-}
-
-fn day_chain(source: Source, seed: u64, span: Span) -> DayChain {
-    let mut walk = Walk::new(source, seed);
-    let mut keyed = Keyed;
-    let mut out = DayChain::default();
-    let mut initial = Vec::new();
-    keyed.encode_full(&walk.table, &mut initial);
-    let mut previous_end = walk.table.clone();
-    let mut days: Vec<Day> = Vec::new();
-    let mut today: Vec<(i32, Vec<u8>)> = Vec::new();
-    let mut since_days = Since { days: 0, bytes: 0, key: initial.len() as u64 };
-    let mut since_hours = Since { days: 0, bytes: 0, key: initial.len() as u64 };
-    let mut delta = Vec::new();
-    for hour in span.first() + 1..=span.last() {
-        if walk.step(&mut delta) {
-            today.push((hour, delta.clone()));
-        }
-        if hour != span.day_end(span.day_of(hour)) {
-            continue;
-        }
-        let start = clock::cycles();
-        let mut composed = Vec::new();
-        let parts: Vec<&[u8]> = today.iter().map(|(_, bytes)| bytes.as_slice()).collect();
-        if parts.len() > 1 {
-            keyed.compose(&parts, &mut composed).expect("compose");
-        } else if let Some(only) = parts.first() {
-            composed.extend_from_slice(only);
-        }
-        out.compose += clock::cycles() - start;
-        let start = clock::cycles();
-        let asked = walk.table.clone();
-        let mut diffed = Vec::new();
-        if !today.is_empty() {
-            keyed.encode_delta(&previous_end, &asked, &mut diffed);
-        }
-        previous_end = asked;
-        out.ask += clock::cycles() - start;
-        let hourly: u64 = today.iter().map(|(_, bytes)| bytes.len() as u64).sum();
-        let mut full = Vec::new();
-        let changed = !today.is_empty();
-        let mut key = |since: &mut Since, bytes: u64| {
-            (changed && since.due(bytes)).then(|| {
-                if full.is_empty() {
-                    keyed.encode_full(&walk.table, &mut full);
-                }
-                (since.days, since.bytes, since.key) = (0, 0, full.len() as u64);
-                full.clone()
-            })
-        };
-        let key_days = key(&mut since_days, composed.len() as u64);
-        let key_hours = key(&mut since_hours, hourly);
-        out.bytes_days += hourly + if today.len() > 1 { composed.len() as u64 } else { 0 } + key_days.as_ref().map_or(0, |key| key.len() as u64);
-        out.bytes_hours += hourly + key_hours.as_ref().map_or(0, |key| key.len() as u64);
-        days.push(Day { hours: std::mem::take(&mut today), composed, key_days, key_hours });
-    }
-    let mut rng = Rng(seed ^ 77);
-    for _ in 0..300 {
-        let hour = span.first() + 1 + rng.below((span.last() - span.first()) as u64) as i32;
-        let day = span.day_of(hour) as usize;
-        for by_days in [true, false] {
-            let start = clock::cycles();
-            let key_of = |at: usize| if by_days { days[at].key_days.as_ref() } else { days[at].key_hours.as_ref() };
-            let key = (0..day).rev().find(|&at| key_of(at).is_some());
-            let mut state = keyed.decode_full(key.map_or(&initial, |at| key_of(at).expect("a keyframe"))).expect("decode");
-            let mut applied = 0;
-            for earlier in &days[key.map_or(0, |at| at + 1)..day] {
-                if by_days {
-                    if !earlier.composed.is_empty() {
-                        keyed.apply_delta(&mut state, &earlier.composed).expect("apply");
-                        applied += 1;
-                    }
-                } else {
-                    for (_, bytes) in &earlier.hours {
-                        keyed.apply_delta(&mut state, bytes).expect("apply");
-                        applied += 1;
-                    }
-                }
-            }
-            for (_, bytes) in days[day].hours.iter().filter(|(at, _)| *at <= hour) {
-                keyed.apply_delta(&mut state, bytes).expect("apply");
-                applied += 1;
-            }
-            let spent = clock::cycles() - start;
-            if by_days {
-                (out.seek_days, out.applied_days) = (out.seek_days + spent, out.applied_days + applied);
-            } else {
-                (out.seek_hours, out.applied_hours) = (out.seek_hours + spent, out.applied_hours + applied);
-            }
-        }
-        out.seeks += 1;
-    }
-    out
-}
-
 struct Row {
     name: &'static str,
     paths: [(&'static str, u64, WriterStats, u64, u64); 2],
     state_bytes: usize,
     samples: Vec<(&'static str, &'static str, Sample)>,
-    chain: DayChain,
 }
 
 fn main() {
@@ -427,7 +299,6 @@ fn main() {
             paths: [("states", states_bytes, states_stats, states.store, states.looped), ("deltas", bytes, stats, baked.store, baked.looped)],
             state_bytes: baked.walk.table.heap_bytes(),
             samples: following.into_iter().chain(settled).collect(),
-            chain: day_chain(*source, seed, span),
         });
     }
     let ns_per_cycle = (clock::thread_ns() - ns_start) as f64 / (clock::cycles() - cycles_start) as f64;
@@ -447,22 +318,6 @@ fn main() {
                 seconds(looped),
             );
         }
-        let chain = &row.chain;
-        let per_seek = |cycles: u64| ns(cycles) / 1e3 / chain.seeks as f64;
-        println!(
-            "  day chain: composing each day's deltas {:.4} CPU-s per game year, asking a state each day and diffing it {:.4}",
-            seconds(chain.compose),
-            seconds(chain.ask)
-        );
-        println!(
-            "  seek with day deltas {:.1} us applying {:.1} payloads, {:.2} MB per game year; with hour deltas only {:.1} us applying {:.1}, {:.2} MB",
-            per_seek(chain.seek_days),
-            chain.applied_days as f64 / chain.seeks as f64,
-            chain.bytes_days as f64 / 1e6,
-            per_seek(chain.seek_hours),
-            chain.applied_hours as f64 / chain.seeks as f64,
-            chain.bytes_hours as f64 / 1e6,
-        );
         for (state, what, sample) in row.samples {
             let mut sorted = sample.total.clone();
             sorted.sort_unstable();
