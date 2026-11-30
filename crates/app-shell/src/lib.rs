@@ -7,6 +7,7 @@ pub mod dashboard;
 pub mod headless;
 pub mod input;
 pub mod io;
+pub mod lane;
 pub mod map;
 pub mod pool;
 pub mod script;

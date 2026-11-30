@@ -35,7 +35,7 @@ scene-render.workspace = true
 scene-style.workspace = true
 scene-text.workspace = true
 serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 shader-pipeline = { path = "../shader-pipeline" }
 timeline.workspace = true
 viewer = { path = "../viewer" }

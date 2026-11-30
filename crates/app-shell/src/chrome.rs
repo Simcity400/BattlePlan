@@ -4,7 +4,6 @@ use app_state::library::{LibraryEvent, Listing};
 use app_state::pages::PagesEvent;
 use app_state::playback::{PlaybackEvent, Speed, Step};
 use app_state::session::{Campaign, CampaignEvent, Notice, Role};
-use dashboard_engine::Progress;
 use egui::{Align, Layout, RichText};
 use scene_style::{ColourRole, FamilyStyles, Tokens};
 
@@ -25,15 +24,11 @@ pub enum Act {
     App(AppEvent),
     RetryMap,
     PickFolder(crate::settings_page::Folder),
-    Dismiss(usize),
 }
 
 pub struct Shown<'a> {
     pub app: &'a App,
-    pub notices: &'a [String],
     pub map: Option<&'a app_state::map::MapView>,
-    pub bake: Option<&'a crate::bake::State>,
-    pub progress: Option<Progress>,
     pub map_refused: Option<&'a str>,
     pub grid_height: f32,
     pub semantics: &'a [crate::access::Frame],
@@ -409,7 +404,8 @@ fn notices(ctx: &egui::Context, central: egui::Rect, shown: &Shown<'_>, tokens: 
         lines.extend(recording.notices.iter().map(|notice| (notice_text(notice), None)));
     }
     for notice in app.notices().shown() {
-        lines.push((notice.text(), Some(Act::App(AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.document))))));
+        let dismiss = (notice.dismissal != app_state::notice::Dismissal::BySender).then(|| Act::App(AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.about.clone()))));
+        lines.push((notice.text.clone(), dismiss));
     }
     for (name, why) in [("settings", failed_write(app.settings().state())), ("pages", failed_write(app.layouts().state()))] {
         if let Some(why) = why {
@@ -418,20 +414,6 @@ fn notices(ctx: &egui::Context, central: egui::Rect, shown: &Shown<'_>, tokens: 
     }
     if let app_state::document::Save::Failed { why, .. } = app.notes().state() {
         lines.push((format!("Couldn’t save campaign notes: {why}"), None));
-    }
-    if app.location() == Location::Analytics {
-        match (shown.bake, shown.progress) {
-            (Some(crate::bake::State::Refused { why }), _) => lines.push((why.clone(), None)),
-            (Some(crate::bake::State::Running { .. } | crate::bake::State::Starting), Some(progress)) => {
-                lines.push((format!("{PREPARING}: {:.0}% hourly, {:.0}% daily", progress.hourly() * hundred(), progress.daily() * hundred()), None));
-            }
-            (Some(crate::bake::State::Running { .. } | crate::bake::State::Starting), None) => lines.push((PREPARING.to_owned(), None)),
-            (Some(crate::bake::State::Ended { code: Some(code), .. }), _) if *code != 0 => lines.push((format!("The background bake stopped with status {code}; the widgets show what was prepared."), None)),
-            _ => {}
-        }
-    }
-    for (at, notice) in shown.notices.iter().enumerate() {
-        lines.push((notice.clone(), Some(Act::Dismiss(at))));
     }
     if lines.is_empty() {
         return;
@@ -450,10 +432,6 @@ fn notices(ctx: &egui::Context, central: egui::Rect, shown: &Shown<'_>, tokens: 
             });
         });
     });
-}
-
-fn hundred() -> f64 {
-    100.0
 }
 
 fn failed_write<T>(state: &app_state::document::Save<T>) -> Option<&str> {

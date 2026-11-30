@@ -7,7 +7,6 @@ use app_state::map::{Camera, CameraMode, MapSurface};
 use app_state::session::RecordingId;
 use viewer::embed;
 
-pub const NO_CAMPAIGN: &str = "No campaign is shown, so the map has nothing to open.";
 pub const NOT_BUILT: &str = "Map widgets and the pop-out map aren’t built in the native app yet.";
 pub const STOPPED: &str = "The map stopped";
 pub const COULD_NOT_OPEN: &str = "The map couldn’t open this campaign";
@@ -30,7 +29,6 @@ struct Held {
 
 pub struct MapView {
     page: Option<Held>,
-    retiring: Vec<Held>,
     wake: Arc<dyn Fn(Duration) + Send + Sync>,
     pub refused: Option<String>,
     pub opened: u64,
@@ -55,14 +53,13 @@ fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, folders: &
 
 impl MapView {
     pub fn new(wake: Arc<dyn Fn(Duration) + Send + Sync>) -> Self {
-        Self { page: None, retiring: Vec::new(), wake, refused: None, opened: 0, destroyed: 0 }
+        Self { page: None, wake, refused: None, opened: 0, destroyed: 0 }
     }
 
-    pub fn create(&mut self, surface: MapSurface, token: Token, camera: Camera, shown: Option<(&RecordingId, &Path)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, folders: &Folders) -> Result<(), String> {
+    pub fn create(&mut self, surface: MapSurface, token: Token, camera: Camera, (recording, path): (&RecordingId, &Path), gpu: &embed::Gpu, format: wgpu::TextureFormat, folders: &Folders) -> Result<(), String> {
         if surface != MapSurface::Page {
             return Err(NOT_BUILT.into());
         }
-        let (recording, path) = shown.ok_or(NO_CAMPAIGN)?;
         self.drop_page();
         let mut map = opened(gpu, format, path, folders, &self.wake)?;
         apply(&mut map, &camera);
@@ -96,25 +93,6 @@ impl MapView {
         token
     }
 
-    pub fn follow(&mut self, shown: Option<(&RecordingId, &Path)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, folders: &Folders) -> Option<(Token, String)> {
-        let held = self.page.as_ref()?;
-        let (recording, path) = shown?;
-        if held.recording == *recording {
-            return None;
-        }
-        let (token, camera) = (held.token, held.camera.clone());
-        self.drop_page();
-        match opened(gpu, format, path, folders, &self.wake) {
-            Ok(mut map) => {
-                apply(&mut map, &camera);
-                self.opened += 1;
-                self.page = Some(Held { token, recording: recording.clone(), map: Box::new(map), camera, shown: None, followed: false, fog: None });
-                None
-            }
-            Err(why) => Some((token, why)),
-        }
-    }
-
     pub fn showing(&self) -> Option<Showing> {
         self.page.as_ref().map(|held| Showing { recording: held.recording.clone(), shown: held.shown.map(|shown| (shown.branch, shown.hour, shown.stale)) })
     }
@@ -136,21 +114,12 @@ impl MapView {
         self.refused = output.clock_refused.clone();
         let Some(why) = held.map.failure() else { return (None, repaint) };
         let (token, ever) = (held.token, held.shown.is_some());
-        if let Some(held) = self.page.take() {
-            self.retiring.push(held);
-            self.destroyed += 1;
-        }
+        self.drop_page();
         (Some((token, if ever { format!("{STOPPED}: {why}") } else { why })), repaint)
     }
 
     pub fn prepare(&mut self, encoder: &mut wgpu::CommandEncoder, size: [u32; 2]) -> Vec<wgpu::CommandBuffer> {
-        let mut buffers: Vec<wgpu::CommandBuffer> = self.retiring.iter_mut().flat_map(|held| held.map.prepare(encoder, size)).collect();
-        buffers.extend(self.page.as_mut().map(|held| held.map.prepare(encoder, size)).unwrap_or_default());
-        buffers
-    }
-
-    pub fn retired(&mut self) {
-        self.retiring.clear();
+        self.page.as_mut().map(|held| held.map.prepare(encoder, size)).unwrap_or_default()
     }
 
     pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
