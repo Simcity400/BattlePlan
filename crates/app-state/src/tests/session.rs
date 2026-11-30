@@ -126,3 +126,15 @@ fn campaign_notes_keep_names_flags_and_faction_styles_and_forget_empty_entries()
     assert_eq!(notes, CampaignNotes::default());
     assert_eq!(notes.name(&recording), recording.name);
 }
+
+#[test]
+fn f10_opening_and_failing_are_one_state_so_a_spinner_and_an_error_never_show_together() {
+    let mut slot = Slot::default();
+    slot.step(CampaignEvent::Open(path(0)));
+    let Campaign::Opening { token, .. } = slot.state().clone() else { panic!() };
+    slot.step(CampaignEvent::NotOpened { token, why: "gone".into() });
+    assert!(matches!(slot.state(), Campaign::Failed { .. }) && slot.awaiting().is_empty());
+    slot.step(CampaignEvent::Retry);
+    assert!(matches!(slot.state(), Campaign::Opening { .. }), "retrying replaces the error; the old failure cannot linger beside the spinner");
+    assert_eq!(slot.step(CampaignEvent::NotOpened { token, why: "late".into() }), Outcome::Ignored(Ignored::Stale));
+}

@@ -104,7 +104,7 @@ impl Unsaved {
 pub enum Leaving {
     Staying,
     Asking { kind: Leave, unsaved: Unsaved },
-    SavingFirst { kind: Leave },
+    SavingFirst { kind: Leave, unsaved: Unsaved },
     Going { kind: Leave },
 }
 
@@ -222,12 +222,13 @@ impl Machine for Leaving {
             (Leaving::Asking { kind, unsaved }, LeavingEvent::Discard) => self.go(kind, unsaved.exporting),
             (Leaving::Asking { kind, unsaved }, LeavingEvent::Save) => match unsaved.first_save() {
                 Some(target) => {
-                    *self = Leaving::SavingFirst { kind };
+                    *self = Leaving::SavingFirst { kind, unsaved };
                     Outcome::one(LeavingEffect::Save(target))
                 }
                 None => Outcome::Ignored(Ignored::NotNow),
             },
-            (Leaving::Asking { kind, .. } | Leaving::SavingFirst { kind }, LeavingEvent::Unsaved(unsaved)) => self.ask(kind, unsaved),
+            (Leaving::SavingFirst { unsaved: asked, .. }, LeavingEvent::Unsaved(unsaved)) if asked == unsaved => Outcome::Ignored(Ignored::Unchanged),
+            (Leaving::Asking { kind, .. } | Leaving::SavingFirst { kind, .. }, LeavingEvent::Unsaved(unsaved)) => self.ask(kind, unsaved),
             (Leaving::Going { kind: Leave::Restart }, LeavingEvent::RestartFailed) => {
                 *self = Leaving::Staying;
                 Outcome::none()

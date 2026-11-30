@@ -61,7 +61,7 @@ fn settings_of(placement: &Placement) -> Placement {
 }
 
 impl Frames {
-    fn about(&self) -> Option<PlacementId> {
+    pub fn about(&self) -> Option<PlacementId> {
         match self {
             Frames::Resting => None,
             Frames::Open { placement, .. } | Frames::Undoable { placement, .. } => Some(*placement),
