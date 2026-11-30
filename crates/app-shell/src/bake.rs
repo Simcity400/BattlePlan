@@ -154,3 +154,18 @@ pub fn beside(exe: &Path) -> PathBuf {
     let name = if cfg!(windows) { "battleplan-bake.exe" } else { "battleplan-bake" };
     exe.with_file_name(name)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bake_is_asked_for_the_shown_branch_into_the_app_s_own_cache() {
+        let root = std::env::temp_dir();
+        let (exe, recording, cache, game, user, content) = (root.join("bake.exe"), root.join("r.battleplan"), root.join("data"), root.join("game"), root.join("user"), root.join("viewer"));
+        let order = order(&exe, &recording, 7, &cache, Some(Content { game: &game, user: &user, cache: &content }));
+        let args: Vec<OsString> = [recording.as_os_str(), "--cache".as_ref(), cache.as_os_str(), "--branch".as_ref(), "7".as_ref(), "--game".as_ref(), game.as_os_str(), "--user".as_ref(), user.as_os_str(), "--content-cache".as_ref(), content.as_os_str()].into_iter().map(OsString::from).collect();
+        assert_eq!(order, Order { program: exe.clone(), args });
+        assert_eq!(start(&order).err().as_deref(), Some(NO_BAKER), "a missing baker is named, never silent");
+    }
+}
