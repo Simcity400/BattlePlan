@@ -1,0 +1,19 @@
+[package]
+name = "views"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+dataset.workspace = true
+linkme = "0.3.33"
+widget-bars.workspace = true
+widget-core.workspace = true
+
+[lints]
+workspace = true

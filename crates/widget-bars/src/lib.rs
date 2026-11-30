@@ -1,11 +1,15 @@
+mod bind;
 mod family;
 mod layout;
 mod marks;
 mod model;
 
 #[cfg(test)]
+mod bind_tests;
+#[cfg(test)]
 mod tests;
 
+pub use bind::{Bind, BindError, Measure, Parts, project};
 pub use family::{Bars, tooltip};
 pub use layout::{AxisPlace, BarTarget, BarsLayout, BarsState, Cols, Geo, Mark, Placed, Side, Spoken};
 pub use marks::axis_key;
