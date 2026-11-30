@@ -1203,6 +1203,11 @@
     "use?": "text",
     "*": "number"
    }
-  ]
+  ],
+  "appearance": {
+   "glass": {"reference": "number", "min": "number", "max": "number", "blurOffset": "number", "surfaces": ["text"], "use?": "text"},
+   "chromeGlass": {"reference": "number", "min": "number", "max": "number", "blurOffset": "number", "surfaces": ["text"], "use?": "text"},
+   "radius": {"reference": "number", "min": "number", "max": "number", "kept": ["text"], "use?": "text"}
+  }
  }
 }

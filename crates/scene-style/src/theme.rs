@@ -1,6 +1,7 @@
 use std::fmt;
 use std::sync::LazyLock;
 
+use crate::appearance::{Appearance, glaze};
 use crate::colour::{Colour, Oklch, Srgb8};
 use crate::gate::{self, Against, Gate, GateDesign, GateReport, PairingInk, Panel, PanelSurfaces};
 use crate::generated::{
@@ -195,6 +196,7 @@ pub struct Theme {
     report: GateReport,
     panel: Panel,
     mark_floor: f64,
+    appearance: Appearance,
 }
 
 pub(crate) struct ModeDesign<'a> {
@@ -316,6 +318,29 @@ impl Theme {
         &self.report
     }
 
+    pub fn appearance(&self) -> &Appearance {
+        &self.appearance
+    }
+
+    pub fn with_appearance(&self, appearance: &Appearance) -> Theme {
+        let wanted = appearance.within();
+        let mut theme = Theme { appearance: wanted, ..self.clone() };
+        if wanted.same_glass(&self.appearance) {
+            theme.appearance = Appearance { glass: self.appearance.glass, chrome_glass: self.appearance.chrome_glass, ..wanted };
+            return theme;
+        }
+        match glaze(&self.colour, &self.series, self.mode(), &wanted) {
+            Some(glazed) => {
+                theme.panel = Panel::of(&GATE, |role| glazed.colour.get(role));
+                theme.colour = glazed.colour;
+                theme.report = glazed.report;
+                theme.appearance = glazed.appearance;
+            }
+            None => theme.appearance = Appearance { glass: self.appearance.glass, chrome_glass: self.appearance.chrome_glass, ..wanted },
+        }
+        theme
+    }
+
     pub fn mark_contrast(&self, fill: Colour) -> Result<f32, ThemeError> {
         gate::fill_contrast(&self.panel, self.mark_floor, fill)
     }
@@ -357,6 +382,7 @@ impl<'a> Derivation<'a> {
             report: GateReport::default(),
             panel: Panel::of(self.design.gate, |role| colours[role as usize]),
             mark_floor: self.design.gate.marks,
+            appearance: Appearance::REFERENCE,
         })
     }
 
