@@ -168,6 +168,7 @@ pub struct Stamps {
     pub markers: Stamp,
     pub legend: Stamp,
     pub hover: Stamp,
+    pub unread: Stamp,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -241,6 +242,7 @@ pub struct ChartLayout {
     pub label_x: f32,
     pub label_lane: (f32, f32),
     pub gaps: Vec<GapPlace>,
+    pub unread: Option<ShapedText>,
     pub markers: Vec<MarkerPlace>,
     pub marker_lane: Rect,
     pub hover: Option<HoverPlace>,
@@ -648,7 +650,12 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let label = ((z - a) * px_per_hour >= words.width + st.gap_label_gap).then(|| words.clone());
             Some(GapPlace { key: g.key, x0: a, x1: z, reason: g.reason, label, words })
         })
-        .collect();
+        .collect::<Vec<GapPlace>>();
+    let (lo, hi) = ((window.0.max(0.0).floor() as u64).min(s.covered()), ((window.1.max(0.0).ceil() as u64) + 1).min(s.covered()));
+    let unread = (gaps.is_empty() && !s.lines().iter().any(|l| l.history.range(lo, hi, 0).has_value())).then(|| {
+        let reason = widget_core::value::Reason::new(crate::facts::UNREAD).expect("a fixed reason");
+        prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(&formatted(&Value::NotRecorded(reason), model).drawn, TypeRole::Micro, None))
+    });
 
     let marker_lane = Rect::new(plot.x0, plot.y1, plot.x1, plot.y1 + lane_h);
     let mt = &model.markers;
@@ -720,7 +727,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let visible = (first_bucket / chunk, last_bucket / chunk);
     let step = spec.interpolation == Interpolation::Step;
     let fresh = Stamp::fresh;
-    let mut stamps = Stamps { chunks: Vec::new(), head: fresh(), ticks: fresh(), time: fresh(), tlabels: fresh(), markers: fresh(), legend: fresh(), hover: fresh() };
+    let mut stamps = Stamps { chunks: Vec::new(), head: fresh(), ticks: fresh(), time: fresh(), tlabels: fresh(), markers: fresh(), legend: fresh(), hover: fresh(), unread: fresh() };
     if let Some(p) = &prior {
         let b = &p.layout;
         let styled = |x: &LinePlace, y: &LinePlace| x.key == y.key && x.lineage == y.lineage && x.colour == y.colour && x.width == y.width && x.opacity == y.opacity && x.area == y.area;
@@ -749,6 +756,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
         if legend_kept {
             stamps.legend = b.stamps.legend;
+        }
+        if b.unread == unread && b.plot == plot {
+            stamps.unread = b.stamps.unread;
         }
     } else {
         for c in visible.0..=visible.1 {
@@ -789,6 +799,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         gaps,
         markers,
         marker_lane,
+        unread,
         hover: None,
         stamps,
     };
@@ -815,7 +826,7 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Option<
             break;
         }
         let Some(said) = said_at(model, &line.key, hour) else { continue };
-        let Some(m) = said.value.value.measured() else { continue };
+        let Some(m) = said.value.value().measured() else { continue };
         dots.push(Dot { key: line.key.clone(), value: m.plotted(), colour: line.colour, shown: said.shown() });
     }
     let nearest = state.line.clone().or_else(|| {

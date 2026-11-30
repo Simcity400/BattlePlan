@@ -211,11 +211,11 @@ impl Model for TimeChartModel {
         self.looks.check(&d.looks)?;
         self.markers.check(&d.markers)?;
         self.gaps.check(&d.gaps)?;
-        self.series.apply(&d.series)?;
-        self.spec.apply(&d.spec)?;
-        self.looks.apply(&d.looks)?;
-        self.markers.apply(&d.markers)?;
-        self.gaps.apply(&d.gaps)
+        self.series.change(&d.series)?;
+        self.spec.change(&d.spec)?;
+        self.looks.change(&d.looks)?;
+        self.markers.change(&d.markers)?;
+        self.gaps.change(&d.gaps)
     }
 }
 
@@ -231,6 +231,7 @@ pub enum BuildError {
     OutsideShare { key: RowKey, hour: i32 },
     Schema(&'static str),
     Series(SeriesError),
+    Refused(widget_core::model::Refusal),
 }
 
 impl fmt::Display for BuildError {
@@ -246,6 +247,7 @@ impl fmt::Display for BuildError {
             BuildError::OutsideShare { key, hour } => write!(f, "series {key:?} has a reading at hour {hour} that a share cannot show: a share lies between zero and one"),
             BuildError::Schema(what) => write!(f, "the chart's {what} do not have the chart's columns"),
             BuildError::Series(e) => e.fmt(f),
+            BuildError::Refused(r) => write!(f, "{r}"),
         }
     }
 }
@@ -254,9 +256,12 @@ impl std::error::Error for BuildError {}
 
 impl BuildError {
     fn refusal(self) -> widget_core::model::Refusal {
+        if let BuildError::Refused(r) = self {
+            return r;
+        }
         let key = match &self {
             BuildError::DuplicateKey(k) | BuildError::ReadingInGap { key: k, .. } | BuildError::TwoReadingsAtOneHour { key: k, .. } | BuildError::MarkerOutsideStep { key: k, .. } | BuildError::GapDoesNotBreak { key: k, .. } | BuildError::OutsideShare { key: k, .. } => Some(k.clone()),
-            BuildError::BlankText | BuildError::GapEndsBeforeStart { .. } | BuildError::Schema(_) | BuildError::Series(_) => None,
+            BuildError::BlankText | BuildError::GapEndsBeforeStart { .. } | BuildError::Schema(_) | BuildError::Series(_) | BuildError::Refused(_) => None,
         };
         let refusal = widget_core::model::Refusal::new(self.to_string());
         match key {
@@ -611,7 +616,7 @@ impl TimeChartBuilder {
         MarkerMut { b: self, row }
     }
 
-    pub fn build(self) -> Result<TimeChartModel, BuildError> {
+    pub fn build(self) -> Result<widget_core::model::Valid<TimeChartModel>, BuildError> {
         if let Some(e) = self.error {
             return Err(e);
         }
@@ -645,7 +650,7 @@ impl TimeChartBuilder {
         }
         series.finish();
         invariants(&self.looks, &self.markers, &gaps, &series, &self.spec.format, self.hour, i32::MIN, &[])?;
-        Ok(TimeChartModel { spec: Spec(self.spec), looks: self.looks, series, markers: self.markers, gaps })
+        widget_core::model::Valid::new(TimeChartModel { spec: Spec(self.spec), looks: self.looks, series, markers: self.markers, gaps }).map_err(BuildError::Refused)
     }
 }
 
@@ -817,7 +822,7 @@ impl Codec for TimeChartModel {
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        TimeChartModel { spec: Spec::decode(r)?, looks: Table::decode(r)?, series: Series::decode(r)?, markers: Log::decode(r)?, gaps: Log::decode(r)? }.checked()
+        Ok(TimeChartModel { spec: Spec::decode(r)?, looks: Table::decode(r)?, series: Series::decode(r)?, markers: Log::decode(r)?, gaps: Log::decode(r)? })
     }
 }
 
@@ -850,19 +855,14 @@ impl TimeChartModel {
         self.gaps.encode(w);
     }
 
-    pub fn decode_keyframe(r: &mut Reader<'_>, find: &dyn Fn(u64) -> Option<Arc<widget_core::model::series::Block>>) -> Result<Self, CodecError> {
-        TimeChartModel {
+    pub fn decode_keyframe(r: &mut Reader<'_>, find: &dyn Fn(u64) -> Option<Arc<widget_core::model::series::Block>>) -> Result<widget_core::model::Valid<Self>, CodecError> {
+        let model = TimeChartModel {
             spec: Spec::decode(r)?,
             looks: Table::decode(r)?,
             series: Series::decode_keyframe(r, find)?,
             markers: Log::decode(r)?,
             gaps: Log::decode(r)?,
-        }
-        .checked()
-    }
-
-    fn checked(self) -> Result<Self, CodecError> {
-        Model::check(&self).map_err(CodecError::Refused)?;
-        Ok(self)
+        };
+        widget_core::model::Valid::new(model).map_err(CodecError::Refused)
     }
 }

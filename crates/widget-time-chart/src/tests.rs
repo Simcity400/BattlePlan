@@ -75,7 +75,7 @@ fn power(head: i32) -> TimeChartModel {
     let start = H1936 + 12;
     let mut b = TimeChartBuilder::lines(start, head, "Political power", Format::Number(NumberFormat::new(1)));
     b.line("GER", who("German Reich", 0)).readings([(start, known(0)), (start + 100 * 24, known(-10)), (start + 500 * 24, known(220)), (head, known(22))]);
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 fn y_ticks(l: &ChartLayout) -> Vec<f64> {
@@ -101,7 +101,7 @@ fn a_whole_number_axis_keeps_whole_ticks_and_a_decimal_one_keeps_fractions() {
         let mut b = TimeChartBuilder::lines(H1936, H1936 + 200 * 24, "Nuclear arsenal", format);
         b.step();
         b.line("USA", who("United States", 0)).readings([(H1936, known(0)), (H1936 + 200 * 24, known(top))]);
-        b.build().unwrap()
+        b.build().unwrap().into_model()
     };
     for (top, want) in [(2, vec![0.0, 1.0, 2.0]), (1, vec![0.0, 1.0]), (0, vec![0.0, 1.0]), (10, vec![0.0, 5.0, 10.0])] {
         assert_eq!(y_ticks(&draw(&kit, &model(top, Format::Integer), None, &ChartState::default(), 722.0, 378.0).layout), want, "top {top}");
@@ -121,7 +121,7 @@ fn percent(v: i64, min: Option<i64>, max: Option<i64>) -> TimeChartModel {
         b.max(Fixed::integer(i128::from(m)));
     }
     b.line("army", who("Army", 0)).reading(base + 50, known(v));
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn crowded() -> TimeChartModel {
     b.marker("m1", h0 + 50 * 24, "Early").art(Art::new("icon:1", "E"));
     b.marker("m2", h0 + 52 * 24, "Crowded").art(Art::new("icon:2", "C"));
     b.gap(h0 + 200 * 24, Some(h0 + 210 * 24), "Game not running");
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn a_single_unread_hour_keeps_a_visible_hittable_band() {
     let mut b = TimeChartBuilder::lines(H1936, end, "Factories", Format::Integer);
     b.gap(H1936 + 5000, Some(H1936 + 5000), "Game not running");
     b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 5001, known(6))]);
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
     let g = &d.layout.gaps[0];
     assert!((g.x1 - g.x0) * d.layout.px_per_hour >= kit.styles.time_chart.min_gap_width - 1e-3);
 }
@@ -202,7 +202,7 @@ fn gappy() -> TimeChartModel {
         (H1936 + 60, known(50)),
     ]);
     b.line("B", who("Belmar", 1)).readings([(H1936, known(80)), (H1936 + 70, known(90))]);
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn hover_reads_exact_recorded_values_and_names_a_missing_reading_by_its_reason()
     let state = ChartState { hover: Some(H1936 + 30), ..ChartState::default() };
     let d = draw(&kit, &m, None, &state, 600.0, 240.0);
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 30)).unwrap();
-    assert_eq!(tip.rows[0].value, TipValue::Partial { exact: "30".into(), reason: "2 days not recorded".into() });
+    assert_eq!(tip.rows[0].value, TipValue::AtLeast { exact: "30".into(), reason: "2 days not recorded".into() });
     assert_eq!(tip.rows[1].value, TipValue::Exact("80".into()), "a held reading is the recorded one, never an interpolation towards 90");
     let gap = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 45)).unwrap();
     assert_eq!(gap.rows[0].value, TipValue::NotRecorded("Country unread".into()));
@@ -314,7 +314,7 @@ fn chart(n: usize, start: i32, end: i32, every: i32, trailing: Option<u32>) -> T
             h += every;
         }
     }
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 fn step_to(m: &TimeChartModel, to: i32, every: i32) -> TimeChartDelta {
@@ -337,18 +337,19 @@ fn the_delta_from_one_hour_to_the_next_rebuilds_the_next_model_and_stays_small()
     let a = chart(20, H1936, H1936 + 24 * 300, 1, None);
     let d = step_to(&a, a.hour() + 1, 1);
     let bytes = d.to_bytes();
-    let mut b = a.clone();
+    let mut b = widget_core::model::Valid::new(a.clone()).unwrap();
     b.apply(&TimeChartDelta::from_bytes(&bytes).unwrap()).unwrap();
+    let b = b.into_model();
     assert_eq!(b, chart(20, H1936, H1936 + 24 * 300 + 1, 1, None));
     assert!(bytes.len() < 400, "an hour of 20 series is {} bytes", bytes.len());
-    assert_eq!(TimeChartModel::from_bytes(&b.to_bytes()).unwrap(), b);
+    assert_eq!(widget_core::model::Valid::<TimeChartModel>::read(&b.to_bytes()).unwrap().into_model(), b);
     let mut store: HashMap<u64, Arc<Block>> = HashMap::new();
     let mut w = Writer::default();
     b.encode_keyframe(&mut w, &mut |blk| {
         store.insert(blk.id(), blk.clone());
     });
     let back = TimeChartModel::decode_keyframe(&mut Reader::new(&w.bytes), &|id| store.get(&id).cloned()).unwrap();
-    assert_eq!(back, b);
+    assert_eq!(back.into_model(), b);
     assert_eq!(a.diff(&b).series.appended.len(), 20);
 }
 
@@ -379,7 +380,7 @@ fn a_top_speed_step_patches_new_history_and_slots_only() {
     for _ in 0..40 {
         let last = models.last().unwrap();
         let mut next = last.clone();
-        next.apply(&step_to(last, last.hour() + 24, 24)).unwrap();
+        next.change(&step_to(last, last.hour() + 24, 24)).unwrap();
         models.push(next);
     }
     let mut max = 0usize;
@@ -463,7 +464,7 @@ fn arb_chart() -> impl Strategy<Value = (TimeChartModel, Vec<Vec<(i32, G)>>)> {
             b.line(&format!("L{i}"), who(&format!("Line {i}"), i as u8)).readings(pts.iter().map(|(h, g)| (*h, g.value())));
             kept.push(pts);
         }
-        (b.build().unwrap(), kept)
+        (b.build().unwrap().into_model(), kept)
     })
 }
 
@@ -564,7 +565,7 @@ fn a_line_never_joins_across_a_missing_hour_inside_a_compressed_bucket() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 2000, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 101, Value::NotRecorded(reason("Country unread"))), (H1936 + 102, known(5))]);
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 640.0, 240.0);
     assert_eq!(d.layout.shift, 2, "a bucket holds four hours at this size");
     let bad = crossings(&d, &m.series.lines()[0].history);
@@ -577,7 +578,7 @@ fn a_lone_recorded_reading_is_drawn_as_a_point() {
     for (end, at) in [(100, 50), (20_000, 5_000)] {
         let mut b = TimeChartBuilder::lines(H1936, H1936 + end, "V", Format::Integer);
         b.line("A", who("A", 0)).readings([(H1936, Value::NotRecorded(reason("Country unread"))), (H1936 + at, known(7)), (H1936 + at + 1, Value::NotRecorded(reason("Country unread")))]);
-        let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
+        let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
         let found = points_at(&d);
         assert!(found.iter().any(|(h, v)| (*h - f64::from(at)).abs() < 1.0 && *v == 7.0), "end {end}: {found:?}");
     }
@@ -600,7 +601,7 @@ fn a_share_paints_a_contributor_only_from_its_first_reading() {
     let mut b = TimeChartBuilder::share(H1936, H1936 + 5000, "Factories", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).reading(H1936 + 12, known(10));
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
     assert_eq!(d.layout.shift, 3, "hours 8 to 15 share one bucket");
     let first = fills_of(&d, 1, &kit.cx()).iter().map(|f| f.0).fold(f64::INFINITY, f64::min);
@@ -615,14 +616,14 @@ fn a_share_with_a_partial_contributor_is_drawn_as_unknown_not_normalised() {
     let mut b = TimeChartBuilder::share(H1936, H1936 + 500, "Factories", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).reading(H1936, Value::partial(Fixed::integer(10), reason("2 states unread"), Bound::AtLeast));
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
     let columns = |m: &TimeChartModel, l: &ChartLayout| TimeChart::drawn(m, l).into_iter().filter(|d| d.fact == "column").map(|d| d.shown).collect::<Vec<_>>();
     assert_eq!(columns(&m, &d.layout), vec![widget_core::Shown::Partial], "a total with a partial part is never split into shares");
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 500, "Factories", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).reading(H1936, Value::NotRecorded(reason("Country unread")));
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
     assert_eq!(columns(&m, &d.layout), vec![widget_core::Shown::Missing], "an unknown part of a stack is drawn as missing");
 }
@@ -641,7 +642,7 @@ fn a_step_refuses_a_reading_inside_a_gap_it_or_the_model_declares() {
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "V", Format::Integer);
     b.gap(H1936 + 5, None, "Game not running");
     b.line("A", who("A", 0)).reading(H1936, known(1));
-    let open = b.build().unwrap();
+    let open = b.build().unwrap().into_model();
     let mut st = open.step(H1936 + 12).unwrap();
     st.reading_at("A", H1936 + 11, &known(2));
     assert!(matches!(st.finish(), Err(crate::BuildError::ReadingInGap { .. })), "a gap the model holds open refuses the reading too");
@@ -656,7 +657,7 @@ fn configured_bounds_are_a_target_and_never_clip_a_recorded_value() {
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 50, "V", Format::Integer);
     b.min(Fixed::integer(100_000_000)).max(Fixed::integer(100_000_001));
     b.line("A", who("A", 0)).reading(H1936, known(100_000_000));
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 220.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 220.0);
     let (lo, hi) = d.layout.domain.shown_at_rest();
     assert!(hi > lo && d.layout.domain.target.1 > d.layout.domain.target.0, "{:?}", d.layout.domain);
 }
@@ -672,7 +673,7 @@ fn the_automatic_domain_measures_what_is_drawn_in_the_window() {
             pts.extend([(H1936 + s, known(1000)), (H1936 + s + 1, known(10))]);
         }
         b.line("A", who("A", 0)).readings(pts);
-        b.build().unwrap()
+        b.build().unwrap().into_model()
     };
     let mut seen = false;
     for end in 40_000..40_064 {
@@ -691,7 +692,7 @@ fn the_automatic_domain_measures_what_is_drawn_in_the_window() {
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 5000, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 4000, known(100_000)), (H1936 + 4001, known(10))]);
     let state = ChartState { zoom: Some(crate::Zoom::Window(H1936 + 100, H1936 + 400)), ..ChartState::default() };
-    let d = draw(&kit, &b.build().unwrap(), None, &state, 600.0, 240.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &state, 600.0, 240.0);
     assert!(d.layout.domain.shown_at_rest().1 < 1000.0, "a spike after a zoomed window does not flatten it: {:?}", d.layout.domain);
 }
 
@@ -701,11 +702,11 @@ fn a_step_series_holds_its_value_until_the_change_hour() {
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
     b.step();
     b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 100, known(10))]);
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let mut n = m.clone();
     let mut st = m.step(H1936 + 101).unwrap();
     st.reading("A", &known(20));
-    n.apply(&st.finish().unwrap()).unwrap();
+    n.change(&st.finish().unwrap()).unwrap();
     let d = draw(&kit, &m, Some(&n), &ChartState::default(), 600.0, 240.0);
     let h = d.layout.lines[0].head.unwrap();
     assert_eq!(h.next.y, h.now.y, "the dot holds 10 until hour 101 arrives");
@@ -738,7 +739,7 @@ fn a_marker_found_in_a_long_step_keeps_its_own_hour() {
     let mut st = m.step(H1936 + 502).unwrap();
     st.marker("war", H1936 + 500, "War declared");
     let mut n = m.clone();
-    n.apply(&st.finish().unwrap()).unwrap();
+    n.change(&st.finish().unwrap()).unwrap();
     assert_eq!(n.marker_hours().iter().map(|k| k.hour).collect::<Vec<_>>(), vec![H1936 + 500]);
     let mut st = m.step(H1936 + 502).unwrap();
     st.marker("late", H1936 + 503, "After the step");
@@ -752,7 +753,7 @@ fn a_hovered_gap_band_names_its_reason_and_never_a_neighbour_s_number() {
     let mut b = TimeChartBuilder::lines(H1936, end, "Factories", Format::Integer);
     b.gap(H1936 + 5000, Some(H1936 + 5000), "Game not running");
     b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 5001, known(6))]);
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
     let g = &d.layout.gaps[0];
     let mid = Point::new(d.layout.to_px(f32::midpoint(g.x0, g.x1)), d.layout.plot.centre().y);
@@ -775,7 +776,7 @@ fn an_inspected_missing_reading_stays_in_the_accessibility_tree() {
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).reading(H1936, known(5));
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState { hover: Some(H1936 + 50), ..ChartState::default() }, 600.0, 240.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState { hover: Some(H1936 + 50), ..ChartState::default() }, 600.0, 240.0);
     assert!(d.scene.semantics().iter().any(|n| n.role == Role::Point), "a stacked chart speaks its inspected reading");
 }
 
@@ -810,11 +811,11 @@ fn a_marker_hit_follows_the_window_the_screen_shows() {
     b.trailing_days(14);
     b.line("A", who("A", 0)).readings((0..=60).map(|d| (H1936 + 24 * d, known(i64::from(d)))));
     b.marker("m", H1936 + 24 * 52, "War declared");
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let mut n = m.clone();
     let mut st = m.step(m.hour() + 72).unwrap();
     st.reading("A", &known(7));
-    n.apply(&st.finish().unwrap()).unwrap();
+    n.change(&st.finish().unwrap()).unwrap();
     let mut d = draw(&kit, &m, Some(&n), &ChartState::default(), 600.0, 240.0);
     d.pose.apply(&d.picture, &Clock::still(1.0), &kit.tokens, &mut d.scene);
     let l = &d.layout;
@@ -832,7 +833,7 @@ fn end_labels_that_do_not_fit_the_lane_give_way_and_every_series_stays_reachable
     for e in 0..12 {
         b.line(&format!("C{e:02}"), who(&format!("Country {e}"), e as u8)).readings([(H1936, known(100)), (H1936 + 500, known(100 + e))]);
     }
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 190.0);
     let l = &d.layout;
     let st = &kit.styles.time_chart;
@@ -854,7 +855,7 @@ fn stacked_end_labels_anchor_on_the_signed_bands_drawn() {
     b.line("N", who("Negative", 1)).reading(H1936 + 100, known(-10));
     b.line("P", who("Positive", 2)).reading(H1936 + 100, known(10));
     b.end_labels(true);
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 300.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 300.0);
     let anchor = |k: &str| d.layout.labels.iter().find(|e| e.key == RowKey::from(k)).map(|e| e.anchor.from);
     assert_eq!(anchor("N"), Some(-5.0), "a negative band anchors at its own middle");
     assert_eq!(anchor("P"), Some(15.0), "a hidden band below still lifts the band above it");
@@ -869,7 +870,7 @@ fn legend_hit_rows_are_the_painted_rows_when_a_unit_note_wraps_them() {
     for e in 0..4 {
         b.line(&format!("C{e}"), who(&format!("Country number {e}"), e as u8)).reading(H1936, known(10));
     }
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 420.0, 300.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 420.0, 300.0);
     let (rect, entries, hits) = d.layout.legend.as_ref().unwrap();
     let rows = widget_core::paint::legend_rows(entries, rect.width(), Some("civilian and military factories, all states"), &cx);
     assert!(rows.len() > 1, "the note wraps the legend");
@@ -890,7 +891,7 @@ fn far_from_the_first_hour_every_hour_lands_on_its_pixel() {
         let mut b = TimeChartBuilder::lines(H1936, H1936 + end, "V", Format::Integer);
         b.trailing_days(1);
         b.line("A", who("A", 0)).readings((end - 40..=end).map(|h| (H1936 + h, known(i64::from(h % 7)))));
-        let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
+        let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
         let l = &d.layout;
         assert_eq!(l.shift, 0);
         let per = f64::from(l.plot.width()) / f64::from(l.window.1 - l.window.0);
@@ -912,7 +913,7 @@ fn far_from_the_first_hour_every_hour_lands_on_its_pixel() {
 fn a_negative_end_label_figure_uses_the_text_role() {
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 50, "V", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936 + 50, known(-4));
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     for mode in [Mode::Dark, Mode::Light] {
         let kit = Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), ..Kit::new() };
         let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
@@ -1030,7 +1031,7 @@ impl Script {
         for (k, h) in &self.markers {
             b.marker(k, *h, "Event");
         }
-        b.build().unwrap()
+        b.build().unwrap().into_model()
     }
 
     fn open(&self) -> bool {
@@ -1173,9 +1174,9 @@ fn advance(script: &mut Script, model: &TimeChartModel, edit: &Edit, k: usize) -
         }
     }
     script.hour = to;
-    let mut next = model.clone();
+    let mut next = widget_core::model::Valid::new(model.clone()).unwrap();
     next.apply(&st.finish().unwrap()).unwrap();
-    next
+    next.into_model()
 }
 
 fn poke_of(p: &PokeSpec, size: (f32, f32)) -> Vec<widget_core::testing::Poke> {
@@ -1212,7 +1213,7 @@ fn summary(l: &ChartLayout) -> String {
     static ONE: std::sync::OnceLock<scene_marks::Stamp> = std::sync::OnceLock::new();
     let one = *ONE.get_or_init(scene_marks::Stamp::fresh);
     let mut l = l.clone();
-    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one)).collect(), head: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one };
+    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one)).collect(), head: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one };
     for e in &mut l.labels {
         e.stamp = one;
         e.who = one;
@@ -1245,7 +1246,7 @@ pub(crate) fn script_steps(script: Script, edits: &[(Edit, Vec<PokeSpec>)], with
             };
             let model = match edit {
                 Some((Edit::Theme | Edit::Resize(..), _)) => None,
-                _ => Some((models[k].clone(), if with_next { models.get(k + 1).cloned() } else { None })),
+                _ => Some((widget_core::model::Valid::new(models[k].clone()).unwrap(), if with_next { models.get(k + 1).cloned().map(|n| widget_core::model::Valid::new(n).unwrap()) } else { None })),
             };
             widget_core::testing::Step { model, revision: revisions[k], size: sizes[k], pokes }
         })
@@ -1267,6 +1268,7 @@ proptest! {
             layout: &summary,
             targets: &chart_targets,
             acted: &widget_core::testing::acts_through_intents,
+            refused: &[],
             seed,
         };
         let result = widget_core::testing::kept_matches_full(&check, &steps);
@@ -1284,18 +1286,18 @@ fn an_unchanged_panel_step_keeps_every_group_and_a_step_keeps_sealed_history() {
     panel.set_body(widget_core::Body::Picture);
     let a = chart(6, H1936, H1936 + 24 * 400, 1, None);
     let mut b = a.clone();
-    b.apply(&step_to(&a, a.hour() + 1, 1)).unwrap();
-    panel.set_model(a.clone(), None);
+    b.change(&step_to(&a, a.hour() + 1, 1)).unwrap();
+    panel.set_model(widget_core::model::Valid::new(a.clone()).unwrap(), None);
     panel.rebuild(&cx, Fades::NONE);
     let _ = panel.patch();
-    panel.set_model(a, None);
+    panel.set_model(widget_core::model::Valid::new(a).unwrap(), None);
     panel.rebuild(&cx, Fades::NONE);
     let r = panel.scene().last_reconcile();
     assert_eq!((r.groups_kept, r.records_built), (r.groups, 0), "{r:?}");
     let _ = panel.patch();
     let stamps = |p: &widget_core::Panel<TimeChart>| p.layout().unwrap().stamps.chunks.iter().map(|c| c.2).collect::<Vec<_>>();
     let before = stamps(&panel);
-    panel.set_model(b, None);
+    panel.set_model(widget_core::model::Valid::new(b).unwrap(), None);
     panel.rebuild(&cx, Fades::NONE);
     let after = stamps(&panel);
     let kept = after.iter().filter(|s| before.contains(s)).count();
@@ -1303,7 +1305,7 @@ fn an_unchanged_panel_step_keeps_every_group_and_a_step_keeps_sealed_history() {
     let _ = panel.patch();
     let mut other = chart(6, H1936 + 1, H1936 + 24 * 400 + 1, 1, None);
     other.spec = panel.model().unwrap().spec.clone();
-    panel.set_model(other, None);
+    panel.set_model(widget_core::model::Valid::new(other).unwrap(), None);
     panel.rebuild(&cx, Fades::NONE);
     assert!(stamps(&panel).iter().all(|s| !after.contains(s)), "a replaced history keeps no history chunk");
 }
@@ -1320,7 +1322,7 @@ fn interaction_targets_name_lines_and_gaps_by_key_across_a_reorder() {
         for (i, k) in order.iter().enumerate() {
             b.line(k, who(&format!("Line {k}"), i as u8)).readings([(H1936, known(10 + i as i64)), (H1936 + 90, known(20 + i as i64))]);
         }
-        b.build().unwrap()
+        b.build().unwrap().into_model()
     };
     let before = build(&["A", "B", "C"], &[(40, "Game not running")]);
     let gap = before.gap_spans()[0].key.clone();
@@ -1343,12 +1345,12 @@ fn the_hovered_hour_is_the_hour_the_screen_shows_under_the_pointer_during_a_glid
     let cx = kit.cx();
     let a = chart(2, H1936, H1936 + 24 * 60, 1, Some(14));
     let mut b = a.clone();
-    b.apply(&step_to(&a, a.hour() + 72, 1)).unwrap();
+    b.change(&step_to(&a, a.hour() + 72, 1)).unwrap();
     let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "D".into(), ..widget_core::FrameContent::default() };
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (720.0, 420.0));
     panel.set_body(widget_core::Body::Picture);
-    panel.set_model(a, Some(b));
+    panel.set_model(widget_core::model::Valid::new(a).unwrap(), Some(widget_core::model::Valid::new(b).unwrap()));
     panel.rebuild(&cx, Fades::NONE);
     panel.pose(&cx, &Clock::still(1.0));
     let l = panel.layout().unwrap().clone();
@@ -1366,7 +1368,7 @@ fn a_linear_stacked_band_slopes_at_both_edges() {
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 40, "Factories", Format::Integer);
     b.line("A", who("A", 0)).readings((0..=40).map(|h| (H1936 + h, known(10 + i64::from(h)))));
     b.line("B", who("B", 1)).readings((0..=40).map(|h| (H1936 + h, known(5 + i64::from(h % 3)))));
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 700.0, 300.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 700.0, 300.0);
     let l = &d.layout;
     let fill = l.lines[1].colour.with_alpha(kit.styles.time_chart.stack_fill_opacity * l.lines[1].opacity);
     let tops: Vec<(f32, f32)> = presented(&d).into_iter().filter(|(r, s)| r.kind == kind::TRAPEZOID && in_data(s) && r.color == fill.0).map(|(r, _)| (r.a[2], r.a[3])).collect();
@@ -1386,7 +1388,7 @@ fn a_reason_changed_in_place_is_spoken_anew() {
     let with = |why: &str| {
         let mut b = TimeChartBuilder::lines(H1936, H1936 + 20, "V", Format::Integer);
         b.line("A", who("A", 0)).readings([(H1936, known(3)), (H1936 + 10, Value::NotRecorded(reason(why)))]);
-        b.build().unwrap()
+        b.build().unwrap().into_model()
     };
     let l = relaid(&kit, &with("old reason"), &with("new reason"), &ChartState::default(), 600.0, 240.0);
     assert!(l.lines[0].spoken.spoken.contains("new reason"), "{:?}", l.lines[0].spoken);
@@ -1398,21 +1400,21 @@ fn a_step_across_a_declared_gap_breaks_every_line_that_exists_like_a_bulk_build(
         let mut b = TimeChartBuilder::lines(H1936, hour, "V", Format::Integer);
         b.gap(H1936 + 12, Some(H1936 + 13), "Game not running");
         b.line("A", who("A", 0)).reading(H1936, known(5));
-        b.build().unwrap()
+        b.build().unwrap().into_model()
     };
     let at10 = base(H1936 + 10);
     let mut stepped = at10.clone();
-    stepped.apply(&at10.step(H1936 + 14).unwrap().finish().unwrap()).unwrap();
+    stepped.change(&at10.step(H1936 + 14).unwrap().finish().unwrap()).unwrap();
     assert!(matches!(stepped.series.value_at(&RowKey::from("A"), H1936 + 12), Some((_, Value::NotRecorded(_)))), "the gap breaks A when the step crosses it");
     assert_eq!(stepped, base(H1936 + 14), "a step across a declared gap equals building at the later hour");
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "V", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(5));
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let mut st = m.step(H1936 + 14).unwrap();
     st.reading_at("B", H1936 + 11, &known(1));
     st.gap_begins(H1936 + 12, "Game not running");
     let mut n = m.clone();
-    n.apply(&st.finish().unwrap()).unwrap();
+    n.change(&st.finish().unwrap()).unwrap();
     assert!(matches!(n.series.value_at(&RowKey::from("B"), H1936 + 12), Some((_, Value::NotRecorded(_)))), "a line born earlier in the same step is broken too");
 }
 
@@ -1445,11 +1447,11 @@ pub(crate) fn refused_models() -> Vec<(&'static str, Option<&'static str>, TimeC
     let gap = |first: i32, last: i32| vec![widget_core::model::Cell::Int(i64::from(first)), widget_core::model::Cell::Int(i64::from(last)), widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new("Game not running").unwrap()))];
     let mut inside = good.clone();
     inside.gaps.append(RowKey::from("g"), gap(H1936 + 60, H1936 + 61)).unwrap();
-    let mut backwards = good.clone();
+    let mut backwards = good;
     backwards.gaps.append(RowKey::from("g"), gap(H1936 + 90, H1936 + 80)).unwrap();
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "Stability", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(0)), (H1936 + 5, known(2))]);
-    let mut share = b.build().unwrap();
+    let mut share = b.build().unwrap().into_model();
     share.spec.0.format = Format::Share;
     vec![
         ("a gap log without its columns", None, gaps),
@@ -1466,7 +1468,7 @@ fn decoding_refuses_a_chart_that_breaks_its_invariants_by_name() {
     for (what, row, bad) in refused_models() {
         let refusal = bad.check().expect_err(what);
         assert!(!refusal.rule.is_empty() && refusal.row.as_ref().map(RowKey::as_str) == row, "{what}: {refusal:?}");
-        assert!(TimeChartModel::read(&bad.to_bytes()).is_err() && TimeChartModel::from_bytes(&bad.to_bytes()).is_err(), "{what}: decode");
+        assert!(widget_core::model::Valid::<TimeChartModel>::read(&bad.to_bytes()).is_err(), "{what}: decode");
         let mut store: HashMap<u64, Arc<Block>> = HashMap::new();
         let mut w = Writer::default();
         bad.encode_keyframe(&mut w, &mut |b| {
@@ -1475,7 +1477,7 @@ fn decoding_refuses_a_chart_that_breaks_its_invariants_by_name() {
         assert!(TimeChartModel::decode_keyframe(&mut Reader::new(&w.bytes), &|id| store.get(&id).cloned()).is_err(), "{what}: the keyframe path checks the same");
     }
     let good = gappy();
-    assert_eq!(TimeChartModel::read(&good.to_bytes()).unwrap(), good);
+    assert_eq!(widget_core::model::Valid::<TimeChartModel>::read(&good.to_bytes()).unwrap().into_model(), good);
 }
 
 fn hatches_in_data_hours(d: &Drawn) -> Vec<(f64, f64)> {
@@ -1495,7 +1497,7 @@ fn a_share_column_splits_where_a_contributor_turns_exact_or_changes_sign() {
     let mut b = TimeChartBuilder::share(H1936, H1936 + 5000, "Factories", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).readings([(H1936, partial), (H1936 + 4, known(10))]);
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 700.0, 300.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 700.0, 300.0);
     assert_eq!(d.layout.shift, 3);
     let hatched = hatches_in_data_hours(&d);
     assert!(!hatched.is_empty() && hatched.iter().all(|h| h.1 <= 4.0 + 1e-3), "only the partial hours are unknown: {hatched:?}");
@@ -1504,7 +1506,7 @@ fn a_share_column_splits_where_a_contributor_turns_exact_or_changes_sign() {
     let mut b = TimeChartBuilder::share(H1936, H1936 + 5000, "Factories", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).readings([(H1936, known(-10)), (H1936 + 4, known(10))]);
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 700.0, 300.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 700.0, 300.0);
     let first = fills_of(&d, 1, &cx).iter().map(|f| f.0).fold(f64::INFINITY, f64::min);
     assert!(first >= 4.0 - 1e-3, "the negative hours paint no share of B: from {first}");
 }
@@ -1516,7 +1518,7 @@ fn share_end_labels_follow_the_column_they_label() {
     b.end_labels(true);
     b.line("A", who("A", 0)).reading(H1936 + 100, known(10));
     b.line("B", who("B", 1)).reading(H1936 + 100, Value::partial(Fixed::integer(10), reason("2 states unread"), Bound::AtLeast));
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 300.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 300.0);
     assert!(d.layout.labels.is_empty(), "a withheld column has no band to anchor on: {:?}", d.layout.labels.iter().map(|e| e.anchor).collect::<Vec<_>>());
 }
 
@@ -1526,7 +1528,7 @@ fn a_partial_run_is_its_own_stroke_and_its_end_figure_is_qualified() {
     let partial = |v| Value::partial(Fixed::integer(v), reason("2 states unread"), Bound::AtLeast);
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 30, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 10, partial(10)), (H1936 + 20, known(10))]);
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
     let l = &d.layout;
     let colour = l.lines[0].colour.0;
     for (r, s) in presented(&d).into_iter().filter(|(r, s)| r.kind == kind::CAPSULE && in_data(s) && r.color == colour) {
@@ -1535,7 +1537,7 @@ fn a_partial_run_is_its_own_stroke_and_its_end_figure_is_qualified() {
     }
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 30, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 30, partial(12))]);
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
     let reading = TimeChart::drawn(&m, &d.layout);
     assert!(reading.iter().any(|x| x.fact == "end label" && x.shown == widget_core::Shown::AtLeast), "the end label is drawn qualified: {reading:?}");
@@ -1550,7 +1552,7 @@ fn stacked_band_edges_sum_like_the_domain() {
     for i in 0..10 {
         b.line(&format!("L{i}"), who(&format!("L{i}"), i as u8)).reading(H1936, Value::known(Fixed::new(1, 1).unwrap()));
     }
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
     let top = presented(&d).into_iter().filter(|(r, s)| r.kind == kind::TRAPEZOID && in_data(s)).map(|(r, _)| r.a[2].max(r.a[3])).fold(f32::NEG_INFINITY, f32::max);
     assert!(top <= d.layout.domain.shown_at_rest().1, "the top band edge {top} is above the domain {:?}", d.layout.domain);
 }
@@ -1561,7 +1563,7 @@ fn history_heads_and_hover_convert_a_value_the_same_way() {
     let v = Value::known(Fixed::new(1_937_151_026_254_469_121, 25).unwrap());
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 20, "V", Format::Number(NumberFormat::new(2)));
     b.line("A", who("A", 0)).readings([(H1936, v.clone()), (H1936 + 20, v)]);
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState { hover: Some(H1936 + 10), ..ChartState::default() }, 600.0, 240.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState { hover: Some(H1936 + 10), ..ChartState::default() }, 600.0, 240.0);
     let drawn = presented(&d).into_iter().find(|(r, s)| r.kind == kind::CAPSULE && in_data(s)).map(|(r, _)| r.a[1]).unwrap();
     let hover = d.layout.hover.as_ref().unwrap().dots[0].value;
     let head = d.layout.lines[0].head.unwrap().now.y;
@@ -1592,7 +1594,7 @@ fn stepped_by(m: &TimeChartModel, (k, values, gap): &(i32, Vec<Option<G>>, u8)) 
         }
     }
     let mut n = m.clone();
-    n.apply(&st.finish().unwrap()).unwrap();
+    n.change(&st.finish().unwrap()).unwrap();
     n
 }
 
@@ -1725,19 +1727,19 @@ fn the_lead_never_glides_through_hours_the_next_reading_skips() {
             b.step();
         }
         b.line("A", who("A", 0)).reading(H1936 + 10, known(10));
-        let m = b.build().unwrap();
+        let m = b.build().unwrap().into_model();
         let mut st = m.step(H1936 + 13).unwrap();
         st.gap_begins(H1936 + 11, "Game not running").gap_ends(H1936 + 12);
         st.reading("A", &known(20));
         let mut n = m.clone();
-        n.apply(&st.finish().unwrap()).unwrap();
+        n.change(&st.finish().unwrap()).unwrap();
         let (l, list) = draw_posed(&kit, &m, Some(&n), 600.0, 240.0, 1.0);
         let bad = posed_crossings(&l, &list, &n, 1.0);
         assert!(bad.is_empty(), "step {step}: {bad:?}");
         let mut st = m.step(H1936 + 13).unwrap();
         st.reading_at("A", H1936 + 11, &known(15)).reading("A", &known(20));
         let mut n = m.clone();
-        n.apply(&st.finish().unwrap()).unwrap();
+        n.change(&st.finish().unwrap()).unwrap();
         let l = TimeChart::layout(&m, Some(&n), &ChartState::default(), Rect::new(0.0, 0.0, 600.0, 240.0), &kit.cx());
         let h = l.lines[0].head.unwrap();
         assert_eq!(h.next, h.now, "step {step}: an exact change in between holds the head");
@@ -1751,16 +1753,16 @@ fn the_axis_holds_a_spike_until_the_glide_has_left_it() {
     b.min(Fixed::integer(0)).max(Fixed::integer(10));
     b.window(crate::Span::Trailing { hours: 100 });
     b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 80, known(1000)), (H1936 + 81, known(5))]);
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let mut n = m.clone();
-    n.apply(&step_to(&m, H1936 + 200, 1000)).unwrap();
+    n.change(&step_to(&m, H1936 + 200, 1000)).unwrap();
     let (l, list) = draw_posed(&kit, &m, Some(&n), 600.0, 240.0, 0.5);
     let bad = posed_outside(&l, &list, 0.5);
     assert!(bad.is_empty(), "{bad:?}");
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
     b.step();
     b.line("A", who("A", 0)).readings([(H1936, known(1000)), (H1936 + 32, known(10))]);
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let state = ChartState { zoom: Some(crate::Zoom::Window(H1936 + 32, H1936 + 56)), ..ChartState::default() };
     let d = draw(&kit, &m, None, &state, 600.0, 240.0);
     assert!(d.layout.domain.shown_at_rest().1 >= 1000.0, "the step at the window's first hour is drawn from 1000: {:?}", d.layout.domain);
@@ -1772,11 +1774,11 @@ fn a_head_dot_far_from_the_first_hour_keeps_to_its_lead() {
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 437_999, "V", Format::Integer);
     b.trailing_days(1);
     b.line("A", who("A", 0)).readings((437_990..=437_999).map(|h| (H1936 + h, known(i64::from(h % 5)))));
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let mut n = m.clone();
     let mut st = m.step(m.hour() + 1).unwrap();
     st.reading("A", &known(9));
-    n.apply(&st.finish().unwrap()).unwrap();
+    n.change(&st.finish().unwrap()).unwrap();
     let fraction = 1.0 / 64.0;
     let cx = kit.cx();
     let layout = TimeChart::layout(&m, Some(&n), &ChartState::default(), Rect::new(0.0, 0.0, 600.0, 240.0), &cx);
@@ -1801,9 +1803,9 @@ fn a_marker_gliding_out_of_the_plot_stays_in_its_lane() {
     b.trailing_days(14);
     b.line("A", who("A", 0)).readings((0..=30).map(|d| (H1936 + 24 * d, known(i64::from(d)))));
     b.marker("m", H1936 + 24 * 30 - 24 * 14 + 2, "War declared");
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let mut n = m.clone();
-    n.apply(&m.step(m.hour() + 24).unwrap().finish().unwrap()).unwrap();
+    n.change(&m.step(m.hour() + 24).unwrap().finish().unwrap()).unwrap();
     let (l, list) = draw_posed(&kit, &m, Some(&n), 600.0, 240.0, 1.0);
     let colour = l.markers[0].colour.0;
     let lane_clips: Vec<u32> = list.iter().filter(|(r, s)| r.kind == kind::CAPSULE && r.color == colour && s.scale[0] != 1.0 && s.scale[1] == 1.0).map(|(r, _)| u32::from(r.clip)).collect();
@@ -1823,7 +1825,7 @@ fn zooming_to_the_first_day_of_a_long_wide_campaign_declares_slots_for_what_is_v
     for e in 0..1500 {
         b.line(&format!("C{e:04}"), who(&format!("Country {e}"), (e % 20) as u8)).readings([(H1936, known(e)), (H1936 + 438_000, known(e + 1))]);
     }
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let state = ChartState { zoom: Some(crate::Zoom::Window(H1936, H1936 + 24)), ..ChartState::default() };
     let cx = kit.cx();
     let l = TimeChart::layout(&m, None, &state, Rect::new(0.0, 0.0, 700.0, 400.0), &cx);
@@ -1848,7 +1850,7 @@ fn an_unflagged_end_label_measures_the_swatch_it_paints() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 50, "V", Format::Integer);
     b.line("A", who("A country with a long name", 0)).reading(H1936 + 50, known(123_456));
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
     let e = &d.layout.labels[0];
     let lg = &kit.styles.legend;
     let painted = lg.swatch + lg.swatch_gap + e.name.as_ref().map_or(0.0, |n| n.width + kit.styles.time_chart.end_label_inner_gap) + e.value.width;
@@ -1862,7 +1864,7 @@ fn icon_markers_get_their_space_in_time_order_whatever_order_they_arrive_in() {
     b.line("A", who("A", 0)).reading(H1936, known(1));
     b.marker("late", H1936 + 900, "Late").art(Art::new("icon:1", "L"));
     b.marker("early", H1936 + 100, "Early").art(Art::new("icon:2", "E"));
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 800.0, 260.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 260.0);
     assert!(d.layout.markers.iter().all(|m| m.icon.is_some()), "{:?}", d.layout.markers.iter().map(|m| (&m.key, m.icon.is_some())).collect::<Vec<_>>());
 }
 #[test]
@@ -1872,7 +1874,7 @@ fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
     for e in 0..40 {
         b.line(&format!("C{e:02}"), who(&format!("A country with a long name, number {e}"), (e % 20) as u8)).reading(H1936, known(10));
     }
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let body = Rect::new(0.0, 0.0, 420.0, 300.0);
     let d = draw(&kit, &m, None, &ChartState::default(), body.width(), body.height());
     let l = &d.layout;

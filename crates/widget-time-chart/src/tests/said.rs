@@ -16,16 +16,16 @@ fn a_share_format_refuses_a_reading_it_cannot_show_by_name() {
 
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "Stability", Format::Share);
     b.line("A", who("A", 0)).reading(H1936, Value::known(Fixed::new(5, 1).unwrap()));
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let mut st = m.step(H1936 + 11).unwrap();
     st.reading("A", &two);
     assert!(st.finish().is_err(), "a step refuses it too");
 
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "Stability", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(0)), (H1936 + 5, two)]);
-    let mut bad = b.build().unwrap();
+    let mut bad = b.build().unwrap().into_model();
     bad.spec.0.format = Format::Share;
-    assert!(bad.check().is_err() && TimeChartModel::read(&bad.to_bytes()).is_err(), "decoding refuses it");
+    assert!(bad.check().is_err() && widget_core::model::Valid::<TimeChartModel>::read(&bad.to_bytes()).is_err(), "decoding refuses it");
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn built(form: u8, format: u8, lines: &[Vec<(i32, Said)>]) -> Option<TimeChartMo
         }
         b.line(&format!("L{i}"), who(&format!("Line {i}"), i as u8)).readings(pts);
     }
-    b.build().ok()
+    b.build().ok().map(widget_core::model::Valid::into_model)
 }
 
 fn expected(m: &TimeChartModel, v: &Value) -> Formatted {

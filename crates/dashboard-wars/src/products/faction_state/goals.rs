@@ -5,7 +5,8 @@ use dashboard_text::{metadata, scripted_text::ScriptedText};
 use dashboard_text::faction_names;
 use content_reader_politics::faction_goals::{Catalog, Definition};
 use replay_data::rows::tables;
-use replay_frame::frame::DecodedFrame;
+use replay_data::rows::{CountryLinkRow, CountryRow, LocalPlayerRow, mask};
+use replay_frame::frame::{DecodedFrame, HourFrame};
 use serde::Serialize;
 use std::{cell::OnceCell, collections::BTreeMap};
 use replay_data::rows::TableId;
@@ -51,28 +52,37 @@ pub(super) struct Texts<'a> {
     viewer_text: OnceCell<Result<ScriptedText<'a>, String>>,
 }
 
+const SLOT: u64 = mask::<CountryRow>(&["canonical_slot"]);
+const TAGGED: u64 = mask::<CountryRow>(&["canonical_slot", "tag"]);
+const PLAYER: u64 = mask::<LocalPlayerRow>(&["country", "observer_country"]);
+const LINK: u64 = mask::<CountryLinkRow>(&["canonical_slot"]);
+
 pub(super) fn viewer(frame: &DecodedFrame, viewpoint: Option<&dashboard_base::products::Country>) -> Result<u32, String> {
+    let frame = HourFrame::from(frame);
     if let Some(dashboard_base::products::Country::Slot(slot)) = viewpoint {
-        let countries = frame.complete::<tables::Countries>().map_err(|why| why.to_string())?;
-        return countries.iter().any(|country| country.canonical_slot == *slot).then_some(*slot).ok_or_else(|| "Faction text's selected country has no country at this hour".to_owned());
+        let countries = frame.complete::<tables::Countries>(SLOT).map_err(|why| why.to_string())?;
+        return countries.iter().flatten().any(|country| country.canonical_slot == *slot).then_some(*slot).ok_or_else(|| "Faction text's selected country has no country at this hour".to_owned());
     }
     if let Some(dashboard_base::products::Country::Tag(tag)) = viewpoint {
-        let countries = frame.complete::<tables::Countries>().map_err(|why| why.to_string())?;
+        let countries = frame.complete::<tables::Countries>(TAGGED).map_err(|why| why.to_string())?;
         return countries
             .iter()
+            .flatten()
             .filter(|country| country.tag.eq_ignore_ascii_case(tag.as_bytes()))
             .map(|country| country.canonical_slot)
             .min()
             .ok_or_else(|| format!("Faction text's selected country {tag} has no country at this hour"));
     }
     let raw = frame
-        .complete::<tables::LocalPlayer>()
+        .complete::<tables::LocalPlayer>(PLAYER)
         .map_err(|why| why.to_string())?
-        .first()
+        .iter()
+        .flatten()
+        .next()
         .and_then(|row| row.viewing_country())
         .ok_or("Faction text needs the selected country")?;
-    let links = frame.complete::<tables::CountryLinks>().map_err(|why| why.to_string())?;
-    metadata::link_slot(links, raw).ok_or_else(|| "Faction text's selected country has no link".to_owned())
+    let links = frame.complete::<tables::CountryLinks>(LINK).map_err(|why| why.to_string())?;
+    metadata::link_slot_in(&links, raw).ok_or_else(|| "Faction text's selected country has no link".to_owned())
 }
 
 impl<'a> Texts<'a> {

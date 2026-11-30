@@ -21,7 +21,7 @@ fn lines_with_a_gap() -> TimeChartModel {
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Manpower", Format::Integer);
     b.gap(H1936 + 70, Some(H1936 + 72), "Game not running");
     b.line("A", who("Arvenia", 0)).readings([(H1936, known(10)), (H1936 + 20, at_least(30)), (H1936 + 40, Value::NotRecorded(reason("Country unread"))), (H1936 + 60, known(50)), (H1936 + 90, known(52))]);
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 #[test]
@@ -37,27 +37,27 @@ fn the_reading_says_what_each_line_point_column_gap_and_end_label_shows() {
 
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 30, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 30, at_least(12))]);
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let r = read(&m, &draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0).layout);
     assert!(has(&r, "A", "end label", Shown::AtLeast) && has(&r, "A", "head", Shown::AtLeast), "{r:?}");
 
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 200, "Factories", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 100, known(12))]);
     b.line("B", who("B", 1)).readings([(H1936, known(5)), (H1936 + 100, at_least(10))]);
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let r = read(&m, &draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0).layout);
     assert!(has(&r, "stack", "column", Shown::Exact) && has(&r, "stack", "column", Shown::Partial), "{r:?}");
 
     let mut b = TimeChartBuilder::share(H1936, H1936 + 200, "Factories", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 100, known(-3))]);
     b.line("B", who("B", 1)).readings([(H1936, known(5)), (H1936 + 100, Value::NotRecorded(reason("Country unread")))]);
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let r = read(&m, &draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0).layout);
     assert!(has(&r, "stack", "column", Shown::Exact) && has(&r, "stack", "column", Shown::Missing), "{r:?}");
     let mut b = TimeChartBuilder::share(H1936, H1936 + 200, "Factories", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 100, known(-3))]);
     b.line("B", who("B", 1)).readings([(H1936, known(5))]);
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let r = read(&m, &draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0).layout);
     assert!(has(&r, "stack", "column", Shown::Withheld), "a negative share is withheld: {r:?}");
 }
@@ -72,7 +72,7 @@ fn every_state_the_reading_reports_changes_the_scene() {
     let head = |v: Value| {
         let mut b = TimeChartBuilder::lines(H1936, H1936 + 30, "V", Format::Integer);
         b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 30, v)]);
-        b.build().unwrap()
+        b.build().unwrap().into_model()
     };
     let hover = ChartState { hover: Some(H1936 + 30), ..ChartState::default() };
     let exact = head(known(12));
@@ -93,7 +93,7 @@ fn every_state_the_reading_reports_changes_the_scene() {
             b.gap(H1936 + 40, Some(H1936 + 45), "Game not running");
         }
         b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 60, known(12))]);
-        b.build().unwrap()
+        b.build().unwrap().into_model()
     };
     let (m, plain) = (gapped(true), gapped(false));
     let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
@@ -104,7 +104,7 @@ fn every_state_the_reading_reports_changes_the_scene() {
         let mut b = TimeChartBuilder::share(H1936, H1936 + 100, "F", Format::Integer);
         b.line("A", who("A", 0)).readings([(H1936, known(10))]);
         b.line("B", who("B", 1)).readings([(H1936, known(b_value))]);
-        b.build().unwrap()
+        b.build().unwrap().into_model()
     };
     let (m, plain) = (share(-4), share(4));
     let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
@@ -121,12 +121,13 @@ fn kit_of(kit: &Kit) -> widget_core::testing::KeptKit<'_, TimeChart> {
         layout: &summary,
         targets: &chart_targets,
         acted: &widget_core::testing::acts_through_intents,
+        refused: &[],
         seed: 0,
     }
 }
 
 fn step(m: TimeChartModel) -> widget_core::testing::Step<TimeChartModel> {
-    widget_core::testing::Step { model: Some((m, None)), revision: 1, size: (700.0, 300.0), pokes: Vec::new() }
+    widget_core::testing::Step { model: Some((widget_core::model::Valid::new(m).unwrap(), None)), revision: 1, size: (700.0, 300.0), pokes: Vec::new() }
 }
 
 #[test]
@@ -135,13 +136,13 @@ fn the_kit_holds_facts_two_identical_panels_could_both_get_wrong() {
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 100, known(12))]);
     b.line("B", who("B", 1)).readings([(H1936, known(20)), (H1936 + 100, known(22))]);
-    let m0 = b.build().unwrap();
+    let m0 = b.build().unwrap().into_model();
     let after = |f: &dyn Fn(&mut crate::ChartStep<'_>)| {
         let mut st = m0.step(H1936 + 101).unwrap();
         f(&mut st);
-        let mut m = m0.clone();
+        let mut m = widget_core::model::Valid::new(m0.clone()).unwrap();
         m.apply(&st.finish().unwrap()).unwrap();
-        m
+        m.into_model()
     };
     let partial = after(&|st| {
         st.reading("A", &at_least(13));
@@ -151,7 +152,7 @@ fn the_kit_holds_facts_two_identical_panels_could_both_get_wrong() {
     });
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 100, known(12))]);
-    let without_b = b.build().unwrap();
+    let without_b = b.build().unwrap().into_model();
     let drawn = |p: &widget_core::Panel<TimeChart>| p.drawn().into_iter().map(|d| (d.subject.to_string(), d.fact, d.shown)).collect::<Vec<_>>();
     let partial_head = |p: &widget_core::Panel<TimeChart>| if has(&drawn(p), "A", "end label", Shown::AtLeast) { Ok(()) } else { Err(format!("{:?}", drawn(p))) };
     let gap_missing = |p: &widget_core::Panel<TimeChart>| if drawn(p).iter().any(|x| x.1 == "gap" && x.2 == Shown::Missing) { Ok(()) } else { Err(format!("{:?}", drawn(p))) };
@@ -226,7 +227,7 @@ fn the_overflow_legend_entry_counts_the_series_it_hides_as_a_fact() {
     for e in 0..40 {
         b.line(&format!("C{e:02}"), who(&format!("A country with a long name, number {e}"), (e % 20) as u8)).reading(H1936, known(10));
     }
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 420.0, 300.0);
     let (_, entries, hits) = d.layout.legend.clone().unwrap();
     let shown = hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count();

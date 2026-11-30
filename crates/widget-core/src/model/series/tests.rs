@@ -118,7 +118,7 @@ fn stepped(s: &Spec, stride: u32) -> Series {
         let bytes = delta.to_bytes();
         let back = SeriesDelta::from_bytes(&bytes).unwrap();
         assert_eq!(back, delta);
-        series.apply(&back).unwrap();
+        series.change(&back).unwrap();
         hour = next;
     }
     series
@@ -273,12 +273,12 @@ proptest! {
         if drop && b.lines().len() > 1 {
             let mut step = b.step(b.hour()).unwrap();
             step.remove(&key(0));
-            b.apply(&step.finish()).unwrap();
+            b.change(&step.finish()).unwrap();
         }
         let d = a.diff(&b);
         prop_assert!(d.reset.is_none() && d.replaced.is_empty(), "an append is never a rewrite: {:?}", d.replaced.len());
         let back = SeriesDelta::from_bytes(&d.to_bytes()).unwrap();
-        a.apply(&back).unwrap();
+        a.change(&back).unwrap();
         prop_assert_eq!(&a, &b);
         prop_assert!(a.diff(&a).is_empty());
     }
@@ -291,7 +291,7 @@ proptest! {
         let b = built(&other);
         let d = a.diff(&b);
         let mut c = a;
-        c.apply(&SeriesDelta::from_bytes(&d.to_bytes()).unwrap()).unwrap();
+        c.change(&SeriesDelta::from_bytes(&d.to_bytes()).unwrap()).unwrap();
         prop_assert_eq!(&c, &b);
     }
 
@@ -411,7 +411,7 @@ fn a_matching_fingerprint_never_stands_in_for_comparing_the_readings() {
     let mut z = x.clone();
     let mut step = z.step(z.hour() + 2).unwrap();
     step.reading(&key(0), z.hour() + 2, &Value::known(Fixed::integer(7))).unwrap();
-    z.apply(&step.finish()).unwrap();
+    z.change(&step.finish()).unwrap();
     assert!(z.lines()[0].history.extends(&x.lines()[0].history));
 }
 
@@ -527,11 +527,11 @@ fn a_delta_with_a_reading_a_line_cannot_take_is_refused_and_leaves_the_series_un
     ];
     for d in bad {
         let mut c = s.clone();
-        assert_eq!(c.apply(&d), Err(DeltaError::Reading), "{d:?}");
+        assert_eq!(c.change(&d), Err(DeltaError::Reading), "{d:?}");
         assert_eq!(c, s, "{d:?}");
         assert_eq!((c.position(&key(0)), c.position(&key(1))), (Some(0), None), "{d:?}");
     }
     let mut c = s.clone();
-    c.apply(&SeriesDelta { removed: vec![key(0)], ..step(vec![(key(1), to(&[11])), (key(0), to(&[2, 12]))]) }).unwrap();
+    c.change(&SeriesDelta { removed: vec![key(0)], ..step(vec![(key(1), to(&[11])), (key(0), to(&[2, 12]))]) }).unwrap();
     assert_eq!((c.hour(), c.value_at(&key(0), ORIGIN + 2).map(|(h, _)| h)), (ORIGIN + 12, Some(ORIGIN + 2)), "a removed line may come back with any history");
 }

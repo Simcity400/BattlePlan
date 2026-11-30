@@ -53,6 +53,12 @@ impl<C: PartialEq> PartialEq for Table<C> {
     }
 }
 
+pub const UNKNOWN_ROW: &str = "the change names a row the table does not hold";
+pub const UNKNOWN_COLUMN: &str = "the change names a column the table does not have";
+pub const DUPLICATE_KEY: &str = "two rows share one key";
+pub const TWICE: &str = "the change names one row twice";
+pub const WRONG_WIDTH: &str = "a row holds the wrong number of cells";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableError {
     DuplicateKey,
@@ -128,31 +134,32 @@ impl<C> Table<C> {
     pub fn check(&self, d: &TableDelta<C>) -> Result<(), DeltaError> {
         let base = d.reset.as_ref().unwrap_or(self);
         let width = base.columns.len();
+        let named = |rule: &'static str, k: &RowKey| DeltaError::Refused(crate::model::Refusal::new(rule).row(k.clone()));
         let mut gone: HashSet<&RowKey> = HashSet::with_capacity(d.removed.len());
         for k in &d.removed {
             if !base.index.contains_key(k) {
-                return Err(DeltaError::UnknownKey);
+                return Err(named(UNKNOWN_ROW, k));
             }
             if !gone.insert(k) {
-                return Err(DeltaError::DuplicateKey);
+                return Err(named(TWICE, k));
             }
         }
         let mut added: HashSet<&RowKey> = HashSet::with_capacity(d.inserted.len());
         for r in &d.inserted {
             if r.cells.len() != width {
-                return Err(DeltaError::Width);
+                return Err(named(WRONG_WIDTH, &r.key));
             }
             if (base.index.contains_key(&r.key) && !gone.contains(&r.key)) || !added.insert(&r.key) {
-                return Err(DeltaError::DuplicateKey);
+                return Err(named(DUPLICATE_KEY, &r.key));
             }
         }
         let held = |k: &RowKey| (base.index.contains_key(k) && !gone.contains(k)) || added.contains(k);
         for (k, column, _) in &d.cells {
             if !held(k) {
-                return Err(DeltaError::UnknownKey);
+                return Err(named(UNKNOWN_ROW, k));
             }
             if *column as usize >= width {
-                return Err(DeltaError::Column);
+                return Err(named(UNKNOWN_COLUMN, k));
             }
         }
         let len = base.rows.len() - gone.len() + added.len();
@@ -160,10 +167,10 @@ impl<C> Table<C> {
         let mut to: HashSet<u32> = HashSet::with_capacity(d.moves.len());
         for (k, at) in &d.moves {
             if !held(k) {
-                return Err(DeltaError::UnknownKey);
+                return Err(named(UNKNOWN_ROW, k));
             }
             if !moved.insert(k) {
-                return Err(DeltaError::DuplicateKey);
+                return Err(named(TWICE, k));
             }
             if *at as usize >= len || !to.insert(*at) {
                 return Err(DeltaError::Position);
@@ -360,7 +367,14 @@ impl<C: Codec> Codec for Table<C> {
         let rows = r.list(Row::<C>::decode)?;
         let mut t = Table::new(columns);
         for row in rows {
-            t.push(row.key, row.cells).map_err(|_| CodecError::BadNumber)?;
+            let key = row.key.clone();
+            t.push(row.key, row.cells).map_err(|e| {
+                let rule = match e {
+                    TableError::DuplicateKey => DUPLICATE_KEY,
+                    TableError::Width => WRONG_WIDTH,
+                };
+                CodecError::Refused(crate::model::Refusal::new(rule).row(key))
+            })?;
         }
         Ok(t)
     }

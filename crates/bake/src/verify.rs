@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -5,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use dataset::{Instance, Recording, State, StateCodec};
 use timeline::{Cache, Quality, Span};
 
-use crate::{Opened, evaluator};
+use crate::drive::{Feed, Readers};
+use crate::{Cost, Opened, fold_of};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Verified {
@@ -49,15 +51,88 @@ fn describe(baked: &State, fresh: &State) -> String {
     format!("rows: baked {}, fresh {} (order or extra rows)", baked.table.len(), fresh.table.len())
 }
 
-pub fn verify(opened: &Opened, cache: &Cache, instance: &Instance, samples: u32, seed: u64, stop: &AtomicBool) -> io::Result<Verified> {
+fn error(error: timeline::Error) -> io::Error {
+    io::Error::other(error.to_string())
+}
+
+pub fn fresh(opened: &Opened, instance: &Instance, hours: &[i32]) -> io::Result<BTreeMap<i32, Arc<State>>> {
+    let dataset = fold_of(instance)?;
+    let mut wanted: Vec<i32> = hours.to_vec();
+    wanted.sort_unstable();
+    wanted.dedup();
+    let mut out = BTreeMap::new();
     opened.source.in_scope(|| {
-        let evaluator = evaluator(opened, instance)?;
-        let hours = sample_hours(opened.span.first(), opened.span.last(), samples, seed);
-        sampled(&opened.recording, opened.span, cache, instance, hours, |hour| evaluator.cold(hour), stop)
+        for chunk in dataset::chunks(opened.span) {
+            let inside: Vec<i32> = wanted.iter().copied().filter(|&h| chunk.contains(h)).collect();
+            let Some(&last) = inside.last() else { continue };
+            let mut folds = vec![(dataset.open)(instance, &opened.facts)];
+            let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset]);
+            let mut costs = [Cost::default()];
+            let mut scratch = Vec::new();
+            for hour in chunk.first()..=last {
+                feed.hour(hour, &mut folds, &mut costs)?;
+                folds[0].take(&mut scratch);
+                scratch.clear();
+                if inside.binary_search(&hour).is_ok() {
+                    out.insert(hour, folds[0].state());
+                }
+            }
+        }
+        Ok(out)
     })
 }
 
-pub(crate) fn sampled(recording: &Recording, span: Span, cache: &Cache, instance: &Instance, mut hours: Vec<i32>, cold: impl Fn(i32) -> Arc<State>, stop: &AtomicBool) -> io::Result<Verified> {
+pub fn verify(opened: &Opened, cache: &Cache, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
+    let dataset = fold_of(instance)?;
+    let mut out = Verified::default();
+    opened.source.in_scope(|| {
+        for chunk in dataset::chunks(opened.span) {
+            let key = dataset::cache_key(&opened.recording, instance, chunk);
+            let Some(mut cursor) = cache.open(&key, chunk, StateCodec).map_err(error)? else {
+                out.not_exact += 1;
+                continue;
+            };
+            if let Err(why) = cursor.verify_chain() {
+                out.first_difference.get_or_insert((chunk.first(), format!("the stored chain does not check: {why}")));
+                continue;
+            }
+            let mut folds = vec![(dataset.open)(instance, &opened.facts)];
+            let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset]);
+            let mut costs = [Cost::default()];
+            let mut scratch = Vec::new();
+            let frontier = cursor.frontier();
+            let through = frontier.fine_through.max(frontier.coarse_through.unwrap_or(chunk.first()));
+            for hour in chunk.first()..=through {
+                if stop.load(Ordering::Relaxed) {
+                    out.stopped = true;
+                    return Ok(out);
+                }
+                feed.hour(hour, &mut folds, &mut costs)?;
+                scratch.clear();
+                let changed = folds[0].take(&mut scratch);
+                let position = if hour == chunk.first() { cursor.seek(hour) } else { cursor.step_to(hour) }.map_err(error)?;
+                let day_end = chunk.day_end(chunk.day_of(hour)) == hour;
+                if !(changed || position.shows == hour || day_end || hour == chunk.first()) {
+                    continue;
+                }
+                if position.quality != Quality::Exact && !(day_end && position.shows == hour) {
+                    out.not_exact += 1;
+                    continue;
+                }
+                let Some(baked) = cursor.state() else { continue };
+                out.compared += 1;
+                if **baked == *folds[0].shown() {
+                    out.equal += 1;
+                } else if out.first_difference.is_none() {
+                    out.first_difference = Some((hour, describe(baked, folds[0].shown())));
+                }
+            }
+        }
+        Ok(out)
+    })
+}
+
+pub fn sampled(recording: &Recording, span: Span, cache: &Cache, instance: &Instance, mut hours: Vec<i32>, cold: impl Fn(i32) -> Arc<State>, stop: &AtomicBool) -> io::Result<Verified> {
     let chunks = dataset::chunks(span);
     let mut out = Verified::default();
     hours.sort_unstable();
@@ -102,6 +177,11 @@ pub(crate) fn compare_in(recording: &Recording, span: Span, cache: &Cache, other
             out.not_exact += 1;
             continue;
         };
+        for (side, cursor) in [("this cache", &mut a), ("the other cache", &mut b)] {
+            if let Err(why) = cursor.verify_chain() {
+                out.first_difference.get_or_insert((chunk.first(), format!("the chain in {side} does not check: {why}")));
+            }
+        }
         for hour in chunk.first()..=chunk.last() {
             if stop.load(Ordering::Relaxed) {
                 out.stopped = true;

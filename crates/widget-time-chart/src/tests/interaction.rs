@@ -5,13 +5,13 @@ pub(super) fn shown_panel(kit: &Kit, m: TimeChartModel, size: (f32, f32)) -> wid
     let frame = widget_core::FrameContent { title: "V".into(), ..widget_core::FrameContent::default() };
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, size);
     panel.set_body(widget_core::Body::Picture);
-    panel.set_model(m, None);
+    panel.set_model(widget_core::model::Valid::new(m).unwrap(), None);
     panel.rebuild(&kit.cx(), Fades::NONE);
     panel
 }
 
 fn shown(kit: &Kit, panel: &mut widget_core::Panel<TimeChart>, m: TimeChartModel) {
-    panel.set_model(m, None);
+    panel.set_model(widget_core::model::Valid::new(m).unwrap(), None);
     panel.rebuild(&kit.cx(), Fades::NONE);
 }
 
@@ -41,7 +41,7 @@ fn a_click_pins_what_the_hover_showed() {
     let mut b = TimeChartBuilder::lines(H1936, end, "Factories", Format::Integer);
     b.gap(H1936 + 5000, Some(H1936 + 5000), "Game not running");
     b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 5001, known(6))]);
-    let mut panel = shown_panel(&kit, b.build().unwrap(), (600.0, 300.0));
+    let mut panel = shown_panel(&kit, b.build().unwrap().into_model(), (600.0, 300.0));
     let l = panel.layout().unwrap().clone();
     let g = &l.gaps[0];
     let mid = Point::new(l.to_px(f32::midpoint(g.x0, g.x1)), l.plot.centre().y);
@@ -56,7 +56,7 @@ fn branch(origin: i32, hour: i32) -> TimeChartModel {
     let mut b = TimeChartBuilder::lines(origin, hour, "V", Format::Integer);
     b.line("A", who("A", 0)).readings((origin..=hour).step_by(6).map(|h| (h, known(i64::from(h % 50)))));
     b.marker("m", origin + (hour - origin) / 2, "Event");
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn three(keys: &[&str]) -> TimeChartModel {
     for (i, k) in keys.iter().enumerate() {
         b.line(k, who(&format!("Line {k}"), i as u8)).readings([(H1936, known(10 * (i as i64 + 1))), (H1936 + 50, known(5)), (H1936 + 90, known(20 + i as i64))]);
     }
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn a_pointer_target_that_is_no_longer_drawn_has_no_tooltip() {
     for e in 0..12 {
         b.line(&format!("C{e:02}"), who(&format!("Country {e}"), e as u8)).readings([(H1936, known(10)), (H1936 + 100, known(i64::from(e) * 7))]);
     }
-    let mut panel = shown_panel(&kit, b.build().unwrap(), (700.0, 200.0));
+    let mut panel = shown_panel(&kit, b.build().unwrap().into_model(), (700.0, 200.0));
     let (_, _, hits) = panel.layout().unwrap().legend.clone().expect("labels that do not fit bring the legend");
     let (target, rect) = hits.iter().find(|(t, _)| matches!(t, ChartTarget::Legend(_))).cloned().unwrap();
     moved(&kit, &mut panel, rect.centre());
@@ -288,7 +288,7 @@ fn legend_of(keys: &[String]) -> TimeChartModel {
     for (i, k) in keys.iter().enumerate() {
         b.line(k, who(&format!("A country with a long name, number {k}"), (i % 20) as u8)).reading(H1936, known(10));
     }
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 fn first_entry(panel: &widget_core::Panel<TimeChart>) -> Option<RowKey> {
@@ -303,7 +303,7 @@ fn the_legend_pages_by_key_across_a_reorder() {
     let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(widget_core::FrameContent::default(), subject, (420.0, 300.0));
     panel.set_body(widget_core::Body::Picture);
-    panel.set_model(legend_of(&keys), None);
+    panel.set_model(widget_core::model::Valid::new(legend_of(&keys)).unwrap(), None);
     panel.rebuild(&cx, Fades::NONE);
     let more = panel.layout().unwrap().legend.as_ref().unwrap().2.iter().find_map(|(t, r)| matches!(t, ChartTarget::LegendMore).then_some(*r)).unwrap();
     let _ = panel.press(&cx, more.centre(), widget_core::Button::Primary);
@@ -312,7 +312,7 @@ fn the_legend_pages_by_key_across_a_reorder() {
     let paged = first_entry(&panel).unwrap();
     assert_ne!(paged, RowKey::from("C00"));
     keys.rotate_left(3);
-    panel.set_model(legend_of(&keys), None);
+    panel.set_model(widget_core::model::Valid::new(legend_of(&keys)).unwrap(), None);
     panel.rebuild(&cx, Fades::NONE);
     assert_eq!(first_entry(&panel), Some(paged), "the page starts at the same series after the lines reorder");
 }
