@@ -1022,3 +1022,31 @@ fn pending_part_preserves_mosaic_scale() {
     let unknown = reading(&m, &d.layout).into_iter().filter(|(s, _, shown)| s.is_empty() && *shown == Shown::Missing).count();
     assert!(unknown > 0, "the rest of the whole is drawn and read as not known yet: {:?}", reading(&m, &d.layout));
 }
+
+#[test]
+fn sibling_edit_invalidates_spoken_share() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let with = |b_value: i64| {
+        let mut b = BreakdownBuilder::parts(10, "Spent", Format::Integer);
+        b.whole(known(200));
+        b.part("P", who("Plans", 0), known(100));
+        b.child("P", "A", kid("Alpha"), Tint::Of(0), known(40));
+        b.child("P", "B", kid("Beta"), Tint::Of(1), known(b_value));
+        b.part("Q", who("Quarters", 1), known(20));
+        b.build().unwrap()
+    };
+    let (before, after) = (with(60), with(70));
+    let body = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let mut state = BreakdownState::default();
+    state.toggled = vec![(RowKey::from("P"), true)];
+    let first = Breakdown::layout(&before, None, &state, body, &cx);
+    let kept = Breakdown::relayout(&after, None, &state, body, &cx, widget_core::Previous { model: &before, next: None, state: &state, body, layout: first });
+    let fresh = Breakdown::layout(&after, None, &state, body, &cx);
+    let a = Piece::Row(RowKey::from(child_key("P", "A").as_str()));
+    let said = |l: &BreakdownLayout| l.list_row(&a).expect("A is listed").spoken.spoken.clone();
+    assert!(!said(&fresh).contains("of Plans"), "the children now exceed P, so no share within it is given: {}", said(&fresh));
+    assert_eq!(said(&kept), said(&fresh), "the kept row of A says what a fresh one says");
+    let tip = crate::tooltip(&after, &fresh, &a).unwrap();
+    assert!(!tip.rows.iter().any(|r| r.label.contains("of Plans")), "{:?}", tip.rows);
+}

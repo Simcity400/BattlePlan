@@ -39,10 +39,6 @@ pub fn group_key(piece: &Piece) -> (Key, Key) {
     (id.child("group"), id.child("slot"))
 }
 
-fn same_row(c: &Ctx2<'_, '_>, pm: &BreakdownModel, i: usize) -> bool {
-    let key = &c.model.rows.rows()[i].key;
-    pm.rows.position(key).is_some_and(|j| unchanged(Some((&c.model.rows, i)), Some((&pm.rows, j)), None))
-}
 
 fn descendants(t: &widget_core::Table, parent: usize, at: usize) -> usize {
     let mut held: Vec<&RowKey> = vec![&t.rows()[at].key];
@@ -58,17 +54,14 @@ fn descendants(t: &widget_core::Table, parent: usize, at: usize) -> usize {
 }
 
 pub fn steady(c: &Ctx2<'_, '_>, pm: &BreakdownModel, i: usize) -> bool {
-    let mut up = c.tree.parent[i];
-    while let Some(p) = up {
-        if !same_row(c, pm, p) {
-            return false;
-        }
-        up = c.tree.parent[p];
+    let mut top = i;
+    while let Some(p) = c.tree.parent[top] {
+        top = p;
     }
     let t = &c.model.rows;
-    let Some(j) = pm.rows.position(&t.rows()[i].key) else { return false };
-    let n = descendants(t, c.cols.parent, i);
-    n == descendants(&pm.rows, c.cols.parent, j) && (1..=n).all(|m| unchanged(Some((t, i + m)), Some((&pm.rows, j + m)), None))
+    let Some(j) = pm.rows.position(&t.rows()[top].key) else { return false };
+    let n = descendants(t, c.cols.parent, top);
+    n == descendants(&pm.rows, c.cols.parent, j) && (0..=n).all(|m| unchanged(Some((t, top + m)), Some((&pm.rows, j + m)), None))
 }
 
 pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], prior: Option<&mut Prior<'_>>, steady_too: impl Fn(&BreakdownModel) -> bool, mut place: impl FnMut(&Line) -> (Vec<Mark>, Vec<(Piece, Rect)>, Spoken)) -> (ListArea, Vec<Entry>) {
