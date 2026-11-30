@@ -36,7 +36,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         });
     }
     let mut node = Node::new(list_key(), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom)).hour(model.hour);
-    let named: Vec<String> = spec.caption.iter().map(|c| crate::layout::name_of(c).spoken).chain(spec.unranked.iter().filter(|_| spec.ranks).map(|w| w.to_string())).collect();
+    let named: Vec<String> = spec.caption.iter().map(|c| crate::layout::name_of(c).spoken).chain(spec.unranked.iter().map(|w| w.to_string())).collect();
     if !named.is_empty() {
         node = node.name(named.join(", "));
     }
@@ -107,7 +107,7 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
                         widget_core::paint::partial_tab(out, Key::of(("bars", "caption-tab")), x, f32::midpoint(row.0, row.0 + row.1), cx);
                     }
                 }
-                if let (true, Some(_)) = (spec.ranks, &spec.unranked) {
+                if spec.unranked.is_some() {
                     let t = cx.shape(UNRANKED, TypeRole::Label, None);
                     out.b.text(Key::of(("bars", "unranked")), Point::new((c.x1 - t.width).round(), baseline(row.0, row.1, &t)), &t, muted);
                 } else if let Some(text) = &spec.caption_right {

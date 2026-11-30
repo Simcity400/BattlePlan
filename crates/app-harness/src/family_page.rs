@@ -9,7 +9,7 @@ use widget_bars::{AxisChoice, Bars, BarsBuilder, BarsModel, PartSpec, Readout, W
 use widget_core::body::{Choice, EmptyReason, Failure, LoadingLabel, Refusal, Retry, Span, Subject};
 use widget_core::model::Paint;
 use widget_core::value::{Direction, Reason};
-use widget_core::{Art, ArtAtlas, Body, Clock, CountryChip, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, TimeChip, Value, ViewSwitch};
+use widget_core::{Art, ArtAtlas, Body, Clock, CountryChip, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, TextValue, TimeChip, Value, ViewSwitch};
 use widget_time_chart::TimeChart;
 
 pub use crate::family_charts::{CHARTS, Chart, Feed};
@@ -73,6 +73,10 @@ fn known(v: i64) -> Value {
     Value::known(Fixed::integer(i128::from(v)))
 }
 
+fn text(t: &str) -> TextValue {
+    TextValue::from_option(Some(t), reason("no text"))
+}
+
 fn reason(r: &str) -> Reason {
     Reason::new(r).expect("reason")
 }
@@ -103,9 +107,9 @@ pub fn model(kind: Kind, hour: i32) -> Option<Valid<BarsModel>> {
                 let need = wave(i + 7, hour, 34.0);
                 let short = (need - have).max(0);
                 let readout = Readout {
-                    primary: format!("{have} / {need} a day"),
+                    primary: text(&format!("{have} / {need} a day")),
                     note: None,
-                    shortfall: (short > 0).then(|| format!("\u{2212}{short}")),
+                    shortfall: (short > 0).then(|| text(&format!("\u{2212}{short}"))),
                 };
                 b.row(branch, Who::named(branch, Paint::Series((i + 3) as u8)), known(have)).target(known(need)).readout(readout);
             }
@@ -124,7 +128,7 @@ pub fn model(kind: Kind, hour: i32) -> Option<Valid<BarsModel>> {
                 let whole = if kind == Kind::Shares && i == 3 { Value::NotRecorded(reason("Air region unread")) } else { known(p.iter().sum()) };
                 let row = b.share_row(&format!("r{i}"), Who::named(region, Paint::Series(0)), whole, ["axis", "allies", "comintern"].into_iter().zip(&p).map(|(k, v)| (Arc::from(k), known(*v))));
                 if kind == Kind::Shares {
-                    row.readout(Readout { primary: format!("{} air wings", p.iter().sum::<i64>()), ..Readout::default() });
+                    row.readout(Readout::of(text(&format!("{} air wings", p.iter().sum::<i64>()))));
                 }
             }
             b.build()
@@ -154,7 +158,7 @@ pub fn model(kind: Kind, hour: i32) -> Option<Valid<BarsModel>> {
                 let (inflow, outflow) = (wave(i, hour, 20.0), wave(i + 5, hour, 20.0));
                 let net = inflow - outflow;
                 let caption = if net < 0 { "Short a day" } else if net > 0 { "Surplus a day" } else { "Balanced" };
-                b.row(res, Who::named(res, Paint::Series((i * 4 % 20) as u8)), known(net)).in_out(known(inflow), known(outflow)).caption(caption);
+                b.row(res, Who::named(res, Paint::Series((i * 4 % 20) as u8)), known(net)).in_out(known(inflow), known(outflow)).caption(text(caption));
             }
             b.build()
         }
