@@ -1027,3 +1027,16 @@ fn surface_timeout_preserves_scrub_release() {
     assert_eq!(run.snapshot("scrubbing.json")["app"]["playback"]["state"], "scrubbing", "the drag scrubs");
     assert_ne!(end["app"]["playback"]["state"], "scrubbing", "a release on a turn with no surface still ends the scrub: {:#}", end["app"]["playback"]);
 }
+
+#[test]
+fn reopening_an_incomplete_campaign_restarts_its_bake() {
+    let run = Run::new("rebake-reopen");
+    let recording = run.recording("campaign");
+    let baker = lingering_baker(&run);
+    let open = vec![app(json!({ "Load": recording })), json!("settle"), frames(1), app(json!({ "Go": "Analytics" })), frames(1), json!("settle"), frames(2), json!("settle"), frames(2)];
+    let steps = script([open.clone(), vec![json!({ "snapshot": run.path("first.json") }), app(json!({ "Campaign": [0, "Close"] })), frames(1), json!("settle"), frames(1)], open]);
+    let end = run.play(steps, &["--baker", baker.to_str().unwrap()]);
+    let running = |snapshot: &Value| snapshot["bakes"].as_array().unwrap().iter().filter(|bake| bake["bake"]["state"] == "running").count();
+    assert_eq!(running(&run.snapshot("first.json")), 1, "the first open bakes: {:#}", run.snapshot("first.json")["bakes"]);
+    assert_eq!(running(&end), 1, "reopening the incomplete campaign bakes again: {:#}", end["bakes"]);
+}

@@ -139,13 +139,8 @@ impl Bakes {
     }
 
     pub fn stop(&mut self, recording: &RecordingId) {
-        for bake in self.bakes.iter_mut().filter(|bake| bake.recording == *recording) {
-            match bake.state {
-                State::Running { pid } => bake.state = State::Stopped { pid },
-                State::Starting => bake.state = State::Refused { why: "The recording closed before its bake started.".into() },
-                _ => {}
-            }
-        }
+        self.bakes.retain(|bake| bake.recording != *recording);
+        self.changed = true;
         let recording = recording.clone();
         let mut held = lock(&self.registry);
         for (_, _, child) in held.held.iter_mut().filter(|(owner, _, _)| *owner == recording) {
