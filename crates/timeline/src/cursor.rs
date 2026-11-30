@@ -56,19 +56,22 @@ pub(crate) fn read_header(file: &File) -> Result<Header, Error> {
     })
 }
 
-pub(crate) fn read_slots(file: &File) -> Result<Vec<Commit>, Error> {
+pub(crate) fn read_slots(file: &File, header: &Header) -> Result<Vec<Commit>, Error> {
     let mut bytes = [0u8; 2 * SLOT_LEN];
     sys::read_exact_at(file, &mut bytes, SLOT_OFFSETS[0] as u64)?;
-    Ok(bytes
-        .chunks_exact(SLOT_LEN)
-        .filter_map(|slot| Commit::decode(slot.try_into().expect("a slot is SLOT_LEN bytes")))
+    Ok(SLOT_OFFSETS
+        .into_iter()
+        .zip(bytes.chunks_exact(SLOT_LEN))
+        .filter_map(|(at, slot)| {
+            Commit::decode(slot.try_into().expect("a slot is SLOT_LEN bytes"), header.creation).filter(|commit| commit.slot() == at)
+        })
         .collect())
 }
 
 pub(crate) fn latest_commit(file: &File, header: &Header, current: Option<Commit>) -> Result<Option<Commit>, Error> {
     for _ in 0..4 {
         let newer: Vec<Commit> =
-            read_slots(file)?.into_iter().filter(|commit| current.is_none_or(|current| commit.seq > current.seq)).collect();
+            read_slots(file, header)?.into_iter().filter(|commit| current.is_none_or(|current| commit.seq > current.seq)).collect();
         if !newer.is_empty() {
             let len = file.metadata()?.len();
             if let Some(found) = newer.iter().filter(|commit| commit.fits(header, len)).max_by_key(|commit| commit.seq) {
@@ -114,15 +117,12 @@ impl Timeline {
         Ok(timeline)
     }
 
-    pub(crate) fn refresh(&mut self) -> Result<bool, Error> {
+    pub(crate) fn refresh(&mut self) -> Result<(), Error> {
         if matches!(self.source, Source::Settled(_)) {
-            return Ok(false);
+            return Ok(());
         }
-        let found = latest_commit(&self.file, &self.header, Some(self.commit))?.unwrap_or(self.commit);
-        let moved = found.seq != self.commit.seq;
-        self.commit = found;
-        self.settle()?;
-        Ok(moved)
+        self.commit = latest_commit(&self.file, &self.header, Some(self.commit))?.unwrap_or(self.commit);
+        self.settle()
     }
 
     fn settle(&mut self) -> Result<(), Error> {
@@ -441,7 +441,7 @@ mod tests {
         let held = cursor.timeline.commit;
         let planted = Commit { seq: held.seq + 5, fine_frontier: 10, ..held };
         let writer = std::fs::OpenOptions::new().write(true).open(&path).expect("open for write");
-        sys::write_all_at(&writer, &planted.encode(), planted.slot() as u64).expect("plant a newer commit");
+        sys::write_all_at(&writer, &planted.encode(cursor.timeline.header.creation), planted.slot() as u64).expect("plant a newer commit");
         assert_eq!(cursor.refresh().expect("refresh").fine_through, 99);
         let mut following = Timeline::open(&path, &key(), Span::new(0, 99).expect("span")).expect("open");
         following.source = Source::Following;
@@ -494,6 +494,7 @@ mod tests {
         old: [u8; SLOT_LEN],
         new: [u8; SLOT_LEN],
         quiet: Commit,
+        creation: u64,
         change: Vec<u8>,
         hour: i32,
         span: Span,
@@ -501,7 +502,7 @@ mod tests {
 
     fn reviewer_file(dir: &Dir, name: &str, span: Span, initial_end: u64, change_hour: i32, change_len: usize) -> Tear {
         let path = dir.0.join(name);
-        let data_start = Header::new(span, key().canonical()).data_start;
+        let data_start = Header::new(span, key().canonical(), 0).data_start;
         let initial = vec![0u8; (initial_end - data_start) as usize];
         let change = vec![1u8; change_len];
         let mut writer = Writer::create(&path, &key(), span, Raw, &initial).expect("create");
@@ -520,9 +521,10 @@ mod tests {
         let old = read_slot(&file);
         writer.commit().expect("sequence 3 over sequence 1");
         let new = read_slot(&file);
-        let quiet = read_slots(&file).expect("slots").into_iter().find(|commit| commit.seq == 2).expect("sequence 2");
+        let header = read_header(&file).expect("header");
+        let quiet = read_slots(&file, &header).expect("slots").into_iter().find(|commit| commit.seq == 2).expect("sequence 2");
         drop(writer);
-        Tear { path, old, new, quiet, change, hour: change_hour, span }
+        Tear { path, old, new, quiet, creation: header.creation, change, hour: change_hour, span }
     }
 
     fn hybrid(tear: &Tear, landed: impl Fn(usize) -> bool) -> [u8; SLOT_LEN] {
@@ -536,7 +538,7 @@ mod tests {
 
     fn check_hybrid(tear: &Tear, hybrid: [u8; SLOT_LEN]) {
         plant(tear, &hybrid);
-        if let Some(commit) = Commit::decode(&hybrid) {
+        if let Some(commit) = Commit::decode(&hybrid, tear.creation) {
             let mut cursor = Cursor::open(&tear.path, &key(), tear.span, Raw).expect("open");
             let position = cursor.seek(tear.hour).expect("seek");
             let right = cursor.state() == Some(&tear.change);
@@ -561,7 +563,7 @@ mod tests {
     fn a_tear_landing_slot_bytes_0_to_24_and_62_does_not_validate() {
         let dir = Dir::new("tear-62");
         let tear = reviewer_file(&dir, "t.bptl", Span::new(0, 23).expect("span"), 591, 9, 90_925);
-        let new = Commit::decode(&tear.new).expect("the intended commit");
+        let new = Commit::decode(&tear.new, tear.creation).expect("the intended commit");
         assert_eq!((new.seq, new.fine_frontier, new.data_end, new.open), (3, 9, 91_572, Some((91_516, 56))));
         check_hybrid(&tear, hybrid(&tear, |at| at < 24 || at == 62));
     }
@@ -570,7 +572,7 @@ mod tests {
     fn a_contiguous_tear_of_the_first_24_bytes_does_not_validate() {
         let dir = Dir::new("tear-24");
         let tear = reviewer_file(&dir, "t.bptl", Span::new(0, 24 * 12 - 1).expect("span"), 10_000, 283, 392_562);
-        let new = Commit::decode(&tear.new).expect("the intended commit");
+        let new = Commit::decode(&tear.new, tear.creation).expect("the intended commit");
         assert_eq!((new.seq, new.fine_frontier, new.data_end, new.open), (3, 283, 402_618, Some((402_562, 56))));
         check_hybrid(&tear, hybrid(&tear, |at| at < 24));
     }
@@ -686,5 +688,82 @@ mod tests {
         })));
         let cursor = Cursor::open(&path, &key(), Span::new(0, 99).expect("span"), Raw).expect("open");
         assert_eq!(cursor.frontier().fine_through, 3, "the replacement, not the unlinked file");
+    }
+
+    #[test]
+    fn a_commit_slot_from_another_file_does_not_verify() {
+        let dir = Dir::new("foreign-slot");
+        let span = Span::new(0, 47).expect("span");
+        let (a, b, fresh) = (dir.file("a.bptl"), dir.file("b.bptl"), dir.file("fresh.bptl"));
+        let mut writer = Writer::create(&a, &key(), span, Raw, &salted(0, 0)).expect("create a");
+        writer.append_hour(1, Some(&salted(1, 0))).expect("a changes at hour 1");
+        writer.close().expect("a's sequence 2");
+        let mut writer = Writer::create(&b, &key(), span, Raw, &salted(0, 0)).expect("create b");
+        writer.append_hour(1, None).expect("quiet hour");
+        writer.append_hour(2, None).expect("quiet hour");
+        writer.close().expect("b's sequence 2");
+        drop(Writer::create(&fresh, &key(), span, Raw, &salted(0, 0)).expect("create a fresh file"));
+        let foreign = std::fs::read(&b).expect("read b")[SLOT_OFFSETS[0]..SLOT_OFFSETS[0] + SLOT_LEN].to_vec();
+        for target in [&a, &fresh] {
+            let file = std::fs::OpenOptions::new().write(true).open(target).expect("open for write");
+            sys::write_all_at(&file, &foreign, SLOT_OFFSETS[0] as u64).expect("plant b's sequence 2");
+            drop(file);
+            let cursor = Cursor::open(target, &key(), span, Raw).expect("open");
+            assert_eq!(cursor.frontier().fine_through, 0, "{}: the planted commit is never selected", target.display());
+            drop(cursor);
+            let resumed = Writer::resume(target, &key(), Raw).map(|writer| writer.frontier());
+            assert!(matches!(resumed, Err(Error::Corrupt(_))), "{}: {resumed:?}", target.display());
+        }
+    }
+
+    #[test]
+    fn a_reader_takes_a_commit_only_from_the_slot_its_sequence_names() {
+        let dir = Dir::new("misplaced-slot");
+        let span = Span::new(0, 47).expect("span");
+        let path = dir.file("t.bptl");
+        let even = |path: &std::path::Path| std::fs::read(path).expect("read")[SLOT_OFFSETS[0]..SLOT_OFFSETS[0] + SLOT_LEN].to_vec();
+        let mut writer = Writer::create(&path, &key(), span, Raw, &salted(0, 0)).expect("create");
+        writer.append_hour(1, Some(&salted(1, 0))).expect("hour 1");
+        writer.close().expect("sequence 2");
+        let second = even(&path);
+        for hour in [2, 3] {
+            let mut writer = Writer::resume(&path, &key(), Raw).expect("resume");
+            writer.append_hour(hour, Some(&salted(hour, 0))).expect("append");
+            writer.close().expect("close");
+        }
+        let fourth = even(&path);
+        assert_ne!(second, fourth, "the even slot was written again by sequence 4");
+        let cursor = Cursor::open(&path, &key(), span, Raw).expect("open");
+        assert_eq!(cursor.frontier().fine_through, 3, "the file is at hour 3 before anything is misplaced");
+        drop(cursor);
+        let file = std::fs::OpenOptions::new().write(true).open(&path).expect("open for write");
+        sys::write_all_at(&file, &fourth, SLOT_OFFSETS[1] as u64).expect("sequence 4 lands in the odd slot");
+        sys::write_all_at(&file, &second, SLOT_OFFSETS[0] as u64).expect("the even slot keeps sequence 2");
+        drop(file);
+        let cursor = Cursor::open(&path, &key(), span, Raw).expect("open");
+        assert_eq!(cursor.frontier().fine_through, 1, "a commit in the slot of the other parity is not selected");
+    }
+
+    #[test]
+    fn a_directory_slot_from_another_file_does_not_verify() {
+        let dir = Dir::new("foreign-dir-slot");
+        let span = Span::new(0, 71).expect("span");
+        let (a, b) = (dir.file("a.bptl"), dir.file("b.bptl"));
+        for (path, change) in [(&a, Some(5)), (&b, None)] {
+            let mut writer = Writer::create(path, &key(), span, Raw, &salted(0, 0)).expect("create");
+            for hour in 1..=23 {
+                writer.append_hour(hour, (Some(hour) == change).then(|| salted(hour, 0)).as_ref()).expect("append");
+            }
+            writer.close().expect("close");
+        }
+        let header = read_header(&File::open(&a).expect("open")).expect("header");
+        let at = header.dir_offset(Pass::Fine, 0) as usize;
+        let quiet = std::fs::read(&b).expect("read b")[at..at + crate::format::DIR_SLOT].to_vec();
+        let file = std::fs::OpenOptions::new().write(true).open(&a).expect("open for write");
+        sys::write_all_at(&file, &quiet, at as u64).expect("plant b's quiet day 0");
+        drop(file);
+        let mut cursor = Cursor::open(&a, &key(), span, Raw).expect("open");
+        let result = cursor.seek(23).map(|_| cursor.state().cloned());
+        assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
     }
 }

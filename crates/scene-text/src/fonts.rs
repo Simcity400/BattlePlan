@@ -122,12 +122,22 @@ impl Fonts {
         if let Some(&hit) = self.coverage.get(&c) {
             return hit;
         }
-        let found = (0..self.bundled).find(|&i| self.faces[i].covers(c)).map(|i| i as u16).or_else(|| self.system_face_for(c));
+        let found = (0..self.bundled).find(|&i| self.faces[i].covers(c)).map(|i| i as u16).or_else(|| self.system_face_for(&[c]));
         self.coverage.insert(c, found);
         found
     }
 
-    fn system_face_for(&mut self, c: char) -> Option<u16> {
+    pub fn face_for_cluster(&mut self, cluster: &[char], current: Option<u16>) -> Option<u16> {
+        let all = |f: &Face| cluster.iter().all(|&c| f.covers(c));
+        if let Some(cur) = current
+            && all(&self.faces[usize::from(cur)])
+        {
+            return Some(cur);
+        }
+        (0..self.bundled).find(|&i| all(&self.faces[i])).map(|i| i as u16).or_else(|| self.system_face_for(cluster))
+    }
+
+    fn system_face_for(&mut self, cluster: &[char]) -> Option<u16> {
         if !self.allow_system {
             return None;
         }
@@ -153,10 +163,13 @@ impl Fonts {
         }
         let db = self.system.as_ref()?;
         let id = self.system_order.iter().copied().find(|id| match self.loaded.get(id) {
-            Some(&i) => self.faces[usize::from(i)].covers(c),
+            Some(&i) => cluster.iter().all(|&c| self.faces[usize::from(i)].covers(c)),
             None => db
                 .with_face_data(*id, |data, index| {
-                    FontRef::from_index(data, index).is_ok_and(|f| f.charmap().map(c).is_some_and(|g| g.to_u32() != 0))
+                    FontRef::from_index(data, index).is_ok_and(|f| {
+                        let map = f.charmap();
+                        cluster.iter().all(|&c| map.map(c).is_some_and(|g| g.to_u32() != 0))
+                    })
                 })
                 .unwrap_or(false),
         })?;

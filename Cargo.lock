@@ -13448,6 +13448,7 @@ dependencies = [
  "fontdb",
  "harfrust",
  "hashbrown 0.17.1",
+ "icu_normalizer",
  "log",
  "num-traits",
  "once_cell",

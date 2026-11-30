@@ -1,6 +1,7 @@
 use crate::{
     CacheKey, Codec, Cursor, Error, FORMAT_VERSION, Span, Writer,
-    sys::{self, Lock, Stat},
+    format::CREATION_AT,
+    sys::{self, Lock},
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -26,7 +27,7 @@ pub struct Cache {
 
 impl Cache {
     pub fn new(root: impl AsRef<Path>, budget: u64) -> io::Result<Self> {
-        let dir = root.as_ref().join("timelines").join(format!("v{FORMAT_VERSION}"));
+        let dir = std::path::absolute(root)?.join("timelines").join(format!("v{FORMAT_VERSION}"));
         fs::create_dir_all(&dir)?;
         Ok(Self { dir, budget })
     }
@@ -69,8 +70,8 @@ impl Cache {
             if let Some(file) = diagnosed {
                 match remove_locked(&path, file, None)? {
                     Removal::Removed => {}
-                    Removal::Gone => continue,
                     Removal::Kept(busy) => return Err(busy),
+                    Removal::Gone | Removal::Changed(_) => continue,
                 }
             }
             fs::create_dir_all(path.parent().ok_or(Error::Mismatch("cache path"))?)?;
@@ -88,35 +89,50 @@ impl Cache {
     }
 
     pub fn usage(&self) -> io::Result<u64> {
-        Ok(self.files()?.iter().map(|file| file.stat.len).sum())
+        Ok(self.files()?.iter().map(|file| file.listed.len).sum())
     }
 
     pub fn evict(&self) -> io::Result<Eviction> {
         let mut files = self.files()?;
-        files.sort_by_key(|file| (!file.temporary, file.stat.modified));
-        let mut total: u64 = files.iter().map(|file| file.stat.len).sum();
+        files.sort_by_key(|file| (!file.temporary, file.listed.modified));
+        let mut total: u64 = files.iter().map(|file| file.listed.len).sum();
         let mut report = Eviction::default();
+        let published: Vec<u64> = files.iter().filter(|file| !file.temporary).filter_map(|file| file.listed.creation).collect();
         for file in &files {
             if !file.temporary && total <= self.budget {
                 break;
             }
+            if file.temporary && file.listed.creation.is_some_and(|creation| published.contains(&creation)) {
+                let _ = fs::remove_file(&file.path);
+                total -= file.listed.len;
+                continue;
+            }
             #[cfg(test)]
             sys::pause(&file.path);
             let removal = match open_for_removal(&file.path)? {
-                Some(held) => finish_removal(&file.path, held, Some(&file.stat))?,
+                Some(held) => finish_removal(&file.path, held, Some(&file.listed))?,
                 None => Removal::Gone,
             };
             match removal {
                 Removal::Removed => {
-                    total -= file.stat.len;
+                    total -= file.listed.len;
                     report.removed_files += 1;
-                    report.removed_bytes += file.stat.len;
+                    report.removed_bytes += file.listed.len;
                 }
                 Removal::Gone => {
-                    total -= file.stat.len;
+                    total -= file.listed.len;
                     report.gone_files += 1;
                 }
-                Removal::Kept(_) => report.busy_files += 1,
+                Removal::Changed(len) => {
+                    total = total - file.listed.len + len;
+                    report.busy_files += 1;
+                }
+                Removal::Kept(_) => {
+                    if let Ok(now) = fs::metadata(&file.path) {
+                        total = total - file.listed.len + now.len();
+                    }
+                    report.busy_files += 1;
+                }
             }
         }
         report.kept_bytes = total;
@@ -144,12 +160,12 @@ impl Cache {
                 if !temporary && !name.ends_with(".bptl") {
                     continue;
                 }
-                let stat = match sys::stat_path(&path) {
-                    Ok(stat) => stat,
+                let listed = match File::open(&path).and_then(|file| Listed::of(&file)) {
+                    Ok(listed) => listed,
                     Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                     Err(error) => return Err(error),
                 };
-                files.push(CachedFile { path, stat, temporary });
+                files.push(CachedFile { path, listed, temporary });
             }
         }
         Ok(files)
@@ -158,8 +174,28 @@ impl Cache {
 
 struct CachedFile {
     path: PathBuf,
-    stat: Stat,
+    listed: Listed,
     temporary: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Listed {
+    creation: Option<u64>,
+    len: u64,
+    modified: SystemTime,
+}
+
+impl Listed {
+    fn of(file: &File) -> io::Result<Self> {
+        let metadata = file.metadata()?;
+        let mut creation = [0; 8];
+        let creation = match sys::read_exact_at(file, &mut creation, CREATION_AT) {
+            Ok(()) => Some(u64::from_le_bytes(creation)),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Self { creation, len: metadata.len(), modified: metadata.modified()? })
+    }
 }
 
 fn touch(path: &Path) {
@@ -172,6 +208,7 @@ fn touch(path: &Path) {
 pub(crate) enum Removal {
     Removed,
     Gone,
+    Changed(u64),
     Kept(Error),
 }
 
@@ -194,14 +231,14 @@ fn open_for_removal(path: &Path) -> io::Result<Option<File>> {
     }
 }
 
-fn finish_removal(path: &Path, file: File, listed: Option<&Stat>) -> io::Result<Removal> {
+fn finish_removal(path: &Path, file: File, listed: Option<&Listed>) -> io::Result<Removal> {
     if !sys::try_lock(&file, Lock::Writer, true)? {
         return Ok(Removal::Kept(Error::WriterBusy));
     }
     remove_locked(path, file, listed)
 }
 
-pub(crate) fn remove_locked(path: &Path, file: File, listed: Option<&Stat>) -> io::Result<Removal> {
+pub(crate) fn remove_locked(path: &Path, file: File, listed: Option<&Listed>) -> io::Result<Removal> {
     if !sys::try_lock(&file, Lock::Presence, true)? {
         return Ok(Removal::Kept(Error::ReadersPresent));
     }
@@ -212,21 +249,23 @@ pub(crate) fn remove_locked(path: &Path, file: File, listed: Option<&Stat>) -> i
         Err(busy) => return Ok(Removal::Kept(busy)),
     }
     if let Some(listed) = listed {
-        let held = sys::stat(&file)?;
-        if held.identity != listed.identity {
+        let held = Listed::of(&file)?;
+        if held.creation != listed.creation && listed.creation.is_some() {
             return Ok(Removal::Gone);
         }
         if held != *listed {
-            return Ok(Removal::Kept(Error::InUse));
+            return Ok(Removal::Changed(held.len));
         }
     }
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+    #[cfg(test)]
+    sys::pause(path);
+    let removal = match fs::remove_file(path) {
+        Ok(()) => Removal::Removed,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Removal::Gone,
         Err(error) => return Err(error),
-    }
+    };
     drop::<File>(file);
-    Ok(Removal::Removed)
+    Ok(removal)
 }
 
 #[cfg(test)]
@@ -324,5 +363,117 @@ mod tests {
         writer.remove_file().expect("the writer removes its own file");
         let mut writer = cache.writer(&key(), span, || Raw, || vec![0; 4]).expect("rebuild");
         writer.append_hour(1, Some(&b"first day state".to_vec())).expect("a rebuilt file takes the hour");
+    }
+
+    #[test]
+    fn eviction_tells_a_replacement_from_the_listed_file_by_its_creation() {
+        let dir = Dir::new("evict-lookalike");
+        let cache = Cache::new(&dir.0, 0).expect("cache");
+        let path = cache.path(&key());
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        bake(&path, 20, 1);
+        let replace = path.clone();
+        sys::REUSED_IDENTITY.set(true);
+        sys::PAUSE.set(Some(Box::new(move |_| {
+            let listed = fs::metadata(&replace).expect("metadata").modified().expect("time");
+            fs::remove_file(&replace).expect("remove the listed file");
+            bake(&replace, 20, 2);
+            OpenOptions::new().write(true).open(&replace).expect("open").set_modified(listed).expect("the listed time");
+        })));
+        let report = cache.evict().expect("evict");
+        sys::REUSED_IDENTITY.set(false);
+        assert_eq!((report.removed_files, report.gone_files), (0, 1), "the replacement is another file");
+        assert_eq!(Writer::resume(&path, &key(), Raw).expect("the replacement survives").frontier().fine_through, 20);
+    }
+
+    #[test]
+    fn eviction_counts_a_file_that_shrank_since_listing_at_its_new_size() {
+        let dir = Dir::new("evict-shrunk");
+        let folder = Cache::new(&dir.0, 0).expect("cache").path(&key()).parent().expect("parent").to_owned();
+        fs::create_dir_all(&folder).expect("dir");
+        let (a, b) = (folder.join("a.bptl"), folder.join("b.bptl"));
+        bake(&a, 10, 1);
+        bake(&b, 10, 2);
+        let (a_len, b_len) = (fs::metadata(&a).expect("a").len(), fs::metadata(&b).expect("b").len());
+        let file = OpenOptions::new().write(true).open(&a).expect("open a");
+        file.set_len(a_len + 65_536).expect("an uncommitted tail");
+        file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).expect("a is older");
+        drop(file);
+        sys::PAUSE.set(Some(Box::new(move |_| {
+            Writer::resume(&a,&key(), Raw).expect("a baker resumes a and cuts its tail").close().expect("close");
+        })));
+        let report = Cache::new(&dir.0, a_len + b_len).expect("cache").evict().expect("evict");
+        assert!(b.exists(), "b fits the budget once a shrank");
+        assert_eq!((report.removed_files, report.busy_files, report.kept_bytes), (0, 1, a_len + b_len));
+    }
+
+    #[test]
+    fn eviction_counts_a_busy_file_at_the_size_it_has_now() {
+        let dir = Dir::new("evict-busy-shrunk");
+        let folder = Cache::new(&dir.0, 0).expect("cache").path(&key()).parent().expect("parent").to_owned();
+        fs::create_dir_all(&folder).expect("dir");
+        let (a, b) = (folder.join("a.bptl"), folder.join("b.bptl"));
+        bake(&a, 10, 1);
+        bake(&b, 10, 2);
+        let (a_len, b_len) = (fs::metadata(&a).expect("a").len(), fs::metadata(&b).expect("b").len());
+        let file = OpenOptions::new().write(true).open(&a).expect("open a");
+        file.set_len(a_len + 65_536).expect("an uncommitted tail");
+        file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).expect("a is older");
+        drop(file);
+        let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let keep = held.clone();
+        sys::PAUSE.set(Some(Box::new(move |_| {
+            *keep.borrow_mut() = Some(Writer::resume(&a, &key(), Raw).expect("a baker resumes a, cuts its tail and stays"));
+        })));
+        let report = Cache::new(&dir.0, a_len + b_len).expect("cache").evict().expect("evict");
+        assert!(b.exists(), "b fits the budget at the size a has now");
+        assert_eq!((report.removed_files, report.busy_files, report.kept_bytes), (0, 1, a_len + b_len));
+        drop(held.borrow_mut().take());
+    }
+
+    #[test]
+    fn a_temporary_file_that_gains_its_header_since_listing_is_still_there() {
+        let dir = Dir::new("evict-growing-temporary");
+        let folder = Cache::new(&dir.0, 0).expect("cache").path(&key()).parent().expect("parent").to_owned();
+        fs::create_dir_all(&folder).expect("dir");
+        let temporary = folder.join("a.bptl.1.tmp");
+        fs::write(&temporary, []).expect("a temporary file its creator has only opened");
+        let grows = temporary.clone();
+        sys::PAUSE.set(Some(Box::new(move |_| fs::write(&grows, vec![7u8; 4096]).expect("the creator writes on"))));
+        let report = Cache::new(&dir.0, 0).expect("cache").evict().expect("evict");
+        assert!(temporary.exists());
+        assert_eq!((report.removed_files, report.gone_files, report.busy_files, report.kept_bytes), (0, 0, 1, 4096));
+    }
+
+    #[test]
+    fn a_temporary_name_left_on_a_published_file_is_dropped_and_its_bytes_count_once() {
+        let dir = Dir::new("evict-left-temporary");
+        let folder = Cache::new(&dir.0, 0).expect("cache").path(&key()).parent().expect("parent").to_owned();
+        fs::create_dir_all(&folder).expect("dir");
+        let (a, b, left) = (folder.join("a.bptl"), folder.join("b.bptl"), folder.join("a.bptl.7.tmp"));
+        bake(&a, 10, 1);
+        bake(&b, 10, 2);
+        fs::hard_link(&a, &left).expect("the creator stopped between its link and its unlink");
+        let file = OpenOptions::new().write(true).open(&b).expect("open b");
+        file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).expect("b is the oldest");
+        drop(file);
+        let (a_len, b_len) = (fs::metadata(&a).expect("a").len(), fs::metadata(&b).expect("b").len());
+        let reader = crate::Cursor::open(&a, &key(), Span::new(0, 47).expect("span"), Raw).expect("a reader holds a");
+        let report = Cache::new(&dir.0, a_len + b_len).expect("cache").evict().expect("evict");
+        drop(reader);
+        assert!(b.exists(), "both files fit the budget: the unused one stays");
+        assert!(a.exists() && !left.exists(), "the left-over name goes, the file stays under its own name");
+        assert_eq!((report.removed_files, report.kept_bytes), (0, a_len + b_len));
+    }
+
+    #[test]
+    fn a_file_unlinked_under_a_remover_is_gone_not_removed() {
+        let dir = Dir::new("unlinked-under");
+        let path = dir.file("t.bptl");
+        bake(&path, 5, 1);
+        let file = open_for_removal(&path).expect("open").expect("the file");
+        let unlink = path.clone();
+        sys::PAUSE.set(Some(Box::new(move |_| fs::remove_file(&unlink).expect("another creator's cleanup"))));
+        assert!(matches!(finish_removal(&path, file, None).expect("finish"), Removal::Gone));
     }
 }

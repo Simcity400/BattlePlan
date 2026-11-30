@@ -5,6 +5,8 @@ pub use atlas::{AtlasEntry, AtlasStats, AtlasUpload, GlyphAtlas};
 
 use fonts::Fonts;
 use harfrust::{BufferFlags, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
+use icu_normalizer::ComposingNormalizerBorrowed;
+use icu_normalizer::properties::CanonicalCombiningClassMapBorrowed;
 use scene_marks::{GlyphId, PlacedGlyph, ShapedText, TextMeasure};
 use scene_style::TypeStyle;
 use skrifa::instance::Size;
@@ -44,8 +46,8 @@ pub enum Ink {
 
 impl Ink {
     pub fn of_tint(rgba: u32) -> Ink {
-        let [r, g, b, _] = rgba.to_le_bytes().map(|v| f32::from(v) / 255.0);
-        if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 { Ink::Light } else { Ink::Dark }
+        let [r, g, b, _] = rgba.to_le_bytes().map(u32::from);
+        if 2126 * r + 7152 * g + 722 * b > 1_275_000 { Ink::Light } else { Ink::Dark }
     }
 }
 
@@ -224,6 +226,13 @@ impl Default for TextSystem {
     }
 }
 
+fn extend_run(runs: &mut Vec<(u16, usize, usize)>, face: u16, at: usize, end: usize) {
+    match runs.last_mut() {
+        Some(r) if r.0 == face => r.2 = end,
+        _ => runs.push((face, at, end)),
+    }
+}
+
 struct Pen<'a>(&'a mut kurbo::BezPath);
 
 impl OutlinePen for Pen<'_> {
@@ -246,7 +255,6 @@ impl OutlinePen for Pen<'_> {
 
 struct Laid {
     glyphs: Vec<PlacedGlyph>,
-    ends: Vec<(usize, f32)>,
     pen: f32,
 }
 
@@ -386,7 +394,6 @@ impl Inner {
         for (gid, cluster, x_off, y_off, adv) in infos {
             if last_cluster != Some(cluster) {
                 if last_cluster.is_some() || !laid.glyphs.is_empty() {
-                    laid.ends.push((laid.glyphs.len(), laid.pen));
                     laid.pen += tracking;
                 }
                 last_cluster = Some(cluster);
@@ -406,7 +413,7 @@ impl Inner {
         if let Some(&hit) = self.tabular.get(&(c, wq)) {
             return hit;
         }
-        let mut probe = Laid { glyphs: Vec::new(), ends: Vec::new(), pen: 0.0 };
+        let mut probe = Laid { glyphs: Vec::new(), pen: 0.0 };
         let mut s = [0u8; 4];
         let upem = self.fonts.primary().upem;
         let found = if self.fonts.faces[0].covers(c) {
@@ -420,71 +427,84 @@ impl Inner {
     }
 
     fn shape(&mut self, text: &str, style: &Style, max_width: Option<f32>) -> ShapedText {
-        let size_dev = style.size;
-        let mut laid = Laid { glyphs: Vec::new(), ends: Vec::new(), pen: 0.0 };
-        let simple = style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c));
-        let mut done = false;
-        if simple {
-            let parts: Option<Vec<(u32, f32)>> = text.chars().map(|c| self.tabular_glyph(c, style.weight)).collect();
-            if let Some(parts) = parts {
-                for (gid, adv) in parts {
-                    if !laid.glyphs.is_empty() {
-                        laid.ends.push((laid.glyphs.len(), laid.pen));
-                    }
-                    let id = self.intern(0, gid, size_dev, style.weight);
-                    laid.glyphs.push(PlacedGlyph { id, x: laid.pen.round() as i32, y: 0 });
-                    laid.pen += adv * size_dev;
-                }
-                done = true;
-            }
-        }
-        if !done {
-            let mut runs: Vec<(u16, usize, usize)> = Vec::new();
-            let mut current = None;
-            for (i, c) in text.char_indices() {
-                let face = self.fonts.face_for(c, current).unwrap_or(0);
-                match runs.last_mut() {
-                    Some(r) if r.0 == face => r.2 = i + c.len_utf8(),
-                    _ => runs.push((face, i, i + c.len_utf8())),
-                }
-                current = Some(face);
-            }
-            let n = runs.len();
-            for (k, (face, a, b)) in runs.into_iter().enumerate() {
-                let mut flags = BufferFlags::empty();
-                if k == 0 {
-                    flags |= BufferFlags::BEGINNING_OF_TEXT;
-                }
-                if k + 1 == n {
-                    flags |= BufferFlags::END_OF_TEXT;
-                }
-                self.shape_run(face, &text[a..b], flags, style, size_dev, &mut laid);
-            }
+        let text = &*ComposingNormalizerBorrowed::new_nfc().normalize(text);
+        let mut laid = self.lay(text, style);
+        let truncated = max_width.is_some_and(|max| laid.pen > max + 0.01);
+        if let Some(max) = max_width.filter(|_| truncated) {
+            laid = self.truncate(text, style, max);
         }
         let primary = self.fonts.primary();
         let ascent = primary.ascent * style.size / primary.upem;
         let descent = primary.descent * style.size / primary.upem;
-        let mut truncated = false;
-        if let Some(max) = max_width {
-            let max_dev = max;
-            if laid.pen > max_dev + 0.01 {
-                truncated = true;
-                let mut ell = Laid { glyphs: Vec::new(), ends: Vec::new(), pen: 0.0 };
-                self.shape_run(0, "\u{2026}", BufferFlags::empty(), &Style { tracking: 0.0, ..*style }, size_dev, &mut ell);
-                if ell.pen > max_dev {
-                    laid.glyphs.clear();
-                    laid.pen = 0.0;
-                } else {
-                    let keep = laid.ends.iter().rev().find(|(_, end)| end + ell.pen <= max_dev).copied().unwrap_or((0, 0.0));
-                    laid.glyphs.truncate(keep.0);
-                    for g in ell.glyphs {
-                        laid.glyphs.push(PlacedGlyph { x: g.x + keep.1.round() as i32, ..g });
+        ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated }
+    }
+
+    fn truncate(&mut self, text: &str, style: &Style, max: f32) -> Laid {
+        let ccc = CanonicalCombiningClassMapBorrowed::new();
+        let ends: Vec<usize> = text.char_indices().skip(1).filter(|&(_, c)| ccc.get_u8(c) == 0).map(|(i, _)| i).collect();
+        let mut best = self.lay("\u{2026}", style);
+        if best.pen > max {
+            return Laid { glyphs: Vec::new(), pen: 0.0 };
+        }
+        let (mut lo, mut hi) = (0, ends.len());
+        let mut kept = String::with_capacity(text.len() + 3);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            kept.clear();
+            kept.push_str(&text[..ends[mid]]);
+            kept.push('\u{2026}');
+            let l = self.lay(&kept, style);
+            if l.pen <= max {
+                best = l;
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        best
+    }
+
+    fn lay(&mut self, text: &str, style: &Style) -> Laid {
+        let size_dev = style.size;
+        let mut laid = Laid { glyphs: Vec::new(), pen: 0.0 };
+        let mut runs: Vec<(u16, usize, usize)> = Vec::new();
+        let ccc = CanonicalCombiningClassMapBorrowed::new();
+        let mut cluster: Vec<char> = Vec::new();
+        let mut chars = text.char_indices().peekable();
+        while let Some((a, c)) = chars.next() {
+            cluster.clear();
+            cluster.push(c);
+            let mut b = a + c.len_utf8();
+            while let Some(&(j, m)) = chars.peek().filter(|&&(_, m)| ccc.get_u8(m) != 0) {
+                cluster.push(m);
+                b = j + m.len_utf8();
+                chars.next();
+            }
+            let current = runs.last().map(|r| r.0);
+            match (cluster.len() > 1).then(|| self.fonts.face_for_cluster(&cluster, current)).flatten() {
+                Some(face) => extend_run(&mut runs, face, a, b),
+                None => {
+                    let mut at = a;
+                    for &ch in &cluster {
+                        let face = self.fonts.face_for(ch, runs.last().map(|r| r.0)).unwrap_or(0);
+                        extend_run(&mut runs, face, at, at + ch.len_utf8());
+                        at += ch.len_utf8();
                     }
-                    laid.pen = keep.1 + ell.pen;
                 }
             }
         }
-        ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated }
+        let n = runs.len();
+        for (k, (face, a, b)) in runs.into_iter().enumerate() {
+            let mut flags = BufferFlags::empty();
+            if k == 0 {
+                flags |= BufferFlags::BEGINNING_OF_TEXT;
+            }
+            if k + 1 == n {
+                flags |= BufferFlags::END_OF_TEXT;
+            }
+            self.shape_run(face, &text[a..b], flags, style, size_dev, &mut laid);
+        }
+        laid
     }
 }
 
