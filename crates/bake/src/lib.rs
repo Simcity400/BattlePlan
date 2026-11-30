@@ -3,6 +3,7 @@ mod meter;
 mod open;
 mod pictures;
 mod plan;
+mod streams;
 mod verify;
 
 use std::io;
@@ -19,7 +20,8 @@ use timeline::{Cache, Span};
 pub use meter::{Cost, Report};
 pub use open::{Content, Inputs, Opened, cli_inputs, facts_key, open, open_with};
 pub use pictures::{Pictures, verify_pictures};
-pub use plan::{Pass, Plan, Unit, units, units_of};
+pub use plan::{Pass, Plan, Unit, chains, units, units_of};
+pub use streams::{discard as discard_stream, stream_frontier, stream_keys};
 pub use verify::{ReadOnly, Verified, compare, fresh, other_cache_root, read_only, sample_hours, sampled, verify};
 
 pub(crate) const COMMIT_HOURS: i32 = dataset::CHUNK_HOURS / 4;
@@ -38,6 +40,9 @@ mod fold_property;
 
 #[cfg(test)]
 mod facts_tests;
+
+#[cfg(test)]
+mod stream_tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
@@ -210,74 +215,171 @@ fn io(error: timeline::Error) -> io::Error {
     io::Error::other(error.to_string())
 }
 
+pub(crate) fn registration_of(registered: &[dataset::Registration], instance: &Instance) -> io::Result<dataset::Registration> {
+    registered.iter().copied().find(|r| r.name() == instance.name()).ok_or_else(|| io::Error::other(format!("no fold is registered for {}", instance.name())))
+}
+
 fn fold_of(instance: &Instance) -> io::Result<&'static dataset::Dataset> {
     dataset::dataset(instance.name()).ok_or_else(|| io::Error::other(format!("no fold is registered for {}", instance.name())))
 }
 
-fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, trusted: bool, stop: &AtomicBool) -> Vec<Outcome> {
-    let made: io::Result<Vec<&'static dataset::Dataset>> = job.units.iter().map(|u| fold_of(&plan.instances[u.instance])).collect();
-    let datasets = match made {
-        Ok(datasets) => datasets,
-        Err(error) => return job.units.iter().map(|u| (u.clone(), Cost::default(), Err(io::Error::other(error.to_string())))).collect(),
+pub(crate) fn combine(a: io::Result<Done>, b: io::Result<Done>) -> io::Result<Done> {
+    let rank = |d: &io::Result<Done>| match d {
+        Err(_) => 3,
+        Ok(Done::Skipped(_)) => 2,
+        Ok(Done::Stopped) => 1,
+        Ok(Done::Baked) => 0,
     };
-    let mut folds: Vec<Box<dyn dataset::Fold>> = job.units.iter().zip(&datasets).map(|(u, d)| (d.open)(&plan.instances[u.instance], &opened.facts)).collect();
-    let recording = opened.source.replay_ref().recording();
-    let mut feed = drive::Readers::new(recording, &opened.recording.segments, &datasets);
-    let mut lanes: Vec<drive::Lane> = job
-        .units
-        .iter()
-        .map(|u| {
-            let mut lane = drive::Lane::new(dataset::cache_key(&opened.recording, &plan.instances[u.instance], job.chunk));
-            lane.trusted = trusted;
+    if rank(&a) >= rank(&b) { a } else { b }
+}
+
+pub(crate) struct UnitLanes {
+    pub chain: Option<drive::Lane>,
+    pub stream: Option<streams::StreamLane>,
+}
+
+pub(crate) fn unit_lanes(recording: &Recording, registration: dataset::Registration, instance: &Instance, chunk: Span, fold: usize, plan: Option<&Plan>, trusted: bool) -> UnitLanes {
+    let chain = registration.chain().then(|| {
+        let mut lane = drive::Lane::new(dataset::cache_key(recording, instance, chunk));
+        lane.fold = Some(fold);
+        lane.trusted = trusted;
+        if let Some(plan) = plan {
             lane.days = plan.coarse;
             lane.hours = plan.fine;
-            lane
-        })
-        .collect();
-    drive::produce(cache, job.chunk, &mut lanes, &mut folds, &mut feed, stop);
+        }
+        lane
+    });
+    let stream = registration.streams().map(|_| {
+        let mut lane = streams::StreamLane::new(fold, streams::stream_keys(recording, instance, chunk), chunk);
+        lane.trusted = trusted;
+        lane
+    });
+    UnitLanes { chain, stream }
+}
+
+pub(crate) enum Settles {
+    Done(Cost, io::Result<Done>),
+    Rebuild(Cost),
+}
+
+pub(crate) fn finish_unit(cache: &Cache, chunk: Span, lanes: &mut UnitLanes) -> Settles {
+    let mut cost = Cost::default();
+    let mut done: io::Result<Done> = Ok(Done::Baked);
+    let mut rebuild = false;
+    if let Some(lane) = lanes.chain.as_mut() {
+        match drive::finish(cache, chunk, lane) {
+            drive::Finished::Done(d) => done = combine(done, d),
+            drive::Finished::Rebuild => rebuild = true,
+        }
+        drive::add(&mut cost, &lane.cost);
+    }
+    if let Some(lane) = lanes.stream.as_mut() {
+        match streams::finish(cache, chunk, lane) {
+            streams::Finished::Done(d) => done = combine(done, d),
+            streams::Finished::Rebuild => rebuild = true,
+        }
+        drive::add(&mut cost, &lane.cost);
+    }
+    if rebuild && done.as_ref().is_ok_and(|d| *d == Done::Baked) { Settles::Rebuild(cost) } else { Settles::Done(cost, done) }
+}
+
+fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, trusted: bool, stop: &AtomicBool) -> Vec<Outcome> {
+    let made: io::Result<Vec<dataset::Registration>> = job.units.iter().map(|u| registration_of(&plan.registered, &plan.instances[u.instance])).collect();
+    let registered = match made {
+        Ok(registered) => registered,
+        Err(error) => return job.units.iter().map(|u| (u.clone(), Cost::default(), Err(io::Error::other(error.to_string())))).collect(),
+    };
+    let mut folds: Vec<drive::Folding> = job.units.iter().zip(&registered).map(|(u, r)| drive::Folding::open(*r, &plan.instances[u.instance], &opened.facts)).collect();
+    let recording = opened.source.replay_ref().recording();
+    let mut feed = drive::Readers::new(recording, &opened.recording.segments, &registered);
+    let mut units: Vec<UnitLanes> = job.units.iter().zip(&registered).enumerate().map(|(i, (u, r))| unit_lanes(&opened.recording, *r, &plan.instances[u.instance], job.chunk, i, Some(plan), trusted)).collect();
+    let mut lanes: Vec<drive::Lane> = units.iter_mut().filter_map(|u| u.chain.take()).collect();
+    let mut stream_lanes: Vec<streams::StreamLane> = units.iter_mut().filter_map(|u| u.stream.take()).collect();
+    drive::produce(cache, job.chunk, &mut lanes, &mut stream_lanes, &mut folds, &mut feed, stop);
+    let mut lanes = lanes.into_iter().peekable();
+    let mut stream_lanes = stream_lanes.into_iter().peekable();
     job.units
         .iter()
-        .zip(lanes.iter_mut())
-        .map(|(unit, lane)| match drive::finish(cache, job.chunk, lane) {
-            drive::Finished::Done(done) => (unit.clone(), lane.cost, done),
-            drive::Finished::Rebuild => {
-                let (mut cost, done) = rebuild_unit(opened, cache, &plan.instances[unit.instance], job.chunk, stop);
-                drive::add(&mut cost, &lane.cost);
-                (unit.clone(), cost, done)
+        .zip(&registered)
+        .enumerate()
+        .map(|(i, (unit, registration))| {
+            let mut held = UnitLanes { chain: lanes.next_if(|l| l.fold == Some(i)), stream: stream_lanes.next_if(|l| l.fold == i) };
+            match finish_unit(cache, job.chunk, &mut held) {
+                Settles::Done(cost, done) => (unit.clone(), cost, done),
+                Settles::Rebuild(spent) => {
+                    let (mut cost, done) = rebuild_unit(opened, cache, *registration, &plan.instances[unit.instance], job.chunk, stop);
+                    drive::add(&mut cost, &spent);
+                    (unit.clone(), cost, done)
+                }
             }
         })
         .collect()
 }
 
-fn rebuild_unit(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, stop: &AtomicBool) -> (Cost, io::Result<Done>) {
-    let key = dataset::cache_key(&opened.recording, instance, chunk);
-    let dataset = match fold_of(instance) {
-        Ok(dataset) => dataset,
-        Err(error) => return (Cost::default(), Err(error)),
-    };
+#[expect(clippy::too_many_arguments, reason = "one unit is folded from its recording, its registration, its instance and chunk, the stop flag, a fresh fold and its feed")]
+pub(crate) fn fold_unit<'a>(cache: &Cache, recording: &Recording, registration: dataset::Registration, instance: &Instance, chunk: Span, stop: &AtomicBool, fold: drive::Folding, feed: &mut (dyn drive::Feed + 'a)) -> (Cost, io::Result<Done>) {
+    let mut lanes = unit_lanes(recording, registration, instance, chunk, 0, None, false);
+    let mut folds = [fold];
+    let mut chain: Vec<drive::Lane> = lanes.chain.take().into_iter().collect();
+    let mut stream: Vec<streams::StreamLane> = lanes.stream.take().into_iter().collect();
+    drive::produce(cache, chunk, &mut chain, &mut stream, &mut folds, feed, stop);
+    let mut held = UnitLanes { chain: chain.pop(), stream: stream.pop() };
+    match finish_unit(cache, chunk, &mut held) {
+        Settles::Done(mut cost, done) => {
+            cost.rebuilt += u64::from(matches!(done, Ok(Done::Baked)));
+            (cost, done)
+        }
+        Settles::Rebuild(cost) => (cost, Ok(Done::Skipped(Skip::Corrupt))),
+    }
+}
+
+fn rebuild_unit(opened: &Opened, cache: &Cache, registration: dataset::Registration, instance: &Instance, chunk: Span, stop: &AtomicBool) -> (Cost, io::Result<Done>) {
     let recording = opened.source.replay_ref().recording();
-    drive::rebuild(cache, &key, chunk, stop, || {
-        let feed: Box<dyn drive::Feed> = Box::new(drive::Readers::new(recording, &opened.recording.segments, &[dataset]));
-        Ok(((dataset.open)(instance, &opened.facts), feed))
-    })
+    let mut feed = drive::Readers::new(recording, &opened.recording.segments, &[registration]);
+    fold_unit(cache, &opened.recording, registration, instance, chunk, stop, drive::Folding::open(registration, instance, &opened.facts), &mut feed)
 }
 
 pub fn rebake(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, stop: &AtomicBool) -> io::Result<Done> {
-    let dataset = fold_of(instance)?;
-    let recording = opened.source.replay_ref().recording();
-    let key = dataset::cache_key(&opened.recording, instance, chunk);
-    let done = opened.source.in_scope(|| {
-        rebake_with(&opened.path, cache, &key, chunk, stop, || {
-            let feed: Box<dyn drive::Feed> = Box::new(drive::Readers::new(recording, &opened.recording.segments, &[dataset]));
-            Ok(((dataset.open)(instance, &opened.facts), feed))
-        })
+    rebake_unit(opened, cache, dataset::Registration::Chain(fold_of(instance)?), instance, chunk, stop)
+}
+
+pub fn rebake_unit(opened: &Opened, cache: &Cache, registration: dataset::Registration, instance: &Instance, chunk: Span, stop: &AtomicBool) -> io::Result<Done> {
+    let keys = registration.streams().map(|_| streams::stream_keys(&opened.recording, instance, chunk));
+    let key = match (&keys, registration.chain()) {
+        (_, true) => dataset::cache_key(&opened.recording, instance, chunk),
+        (Some(keys), false) => keys[0].1.clone(),
+        (None, false) => return Err(io::Error::other(format!("{instance} stores nothing"))),
+    };
+    let done = opened.source.in_scope(|| -> io::Result<Done> {
+        if registration.chain() {
+            platform::refuse_overwriting(&opened.path, &cache.path(&key))?;
+            timeline_unit(cache, &key, chunk)?;
+        }
+        if let Some(keys) = &keys {
+            for (_, k) in keys {
+                platform::refuse_overwriting(&opened.path, &cache.stream_path(k))?;
+            }
+            if !registration.chain() && streams::rebuild_levels(cache, keys, chunk)? {
+                return Ok(Done::Baked);
+            }
+        }
+        if registration.chain() && !cache.discard(&key)? {
+            return Ok(Done::Skipped(Skip::ReadersPresent));
+        }
+        if let Some(keys) = &keys
+            && !streams::discard(cache, keys)?
+        {
+            return Ok(Done::Skipped(Skip::ReadersPresent));
+        }
+        rebuild_unit(opened, cache, registration, instance, chunk, stop).1
     })?;
     let manifest = dataset::Manifest { recording: opened.recording.clone(), span: opened.span };
     let held = done == Done::Skipped(Skip::ReadersPresent);
-    Publication::default().settle(cache, &manifest, &[Settled { key: &key, chunk, done: Some(done), damaged: held }])?;
+    Publication::default().settle(cache, &manifest, &[Settled { key: &key, chunk, done: Some(done), damaged: held, stream: !registration.chain() }])?;
     Ok(done)
 }
 
+#[cfg(test)]
 pub(crate) fn rebake_with<'a>(input: &Path, cache: &Cache, key: &timeline::CacheKey, chunk: Span, stop: &AtomicBool, make: impl FnMut() -> io::Result<(Box<dyn dataset::Fold>, Box<dyn drive::Feed + 'a>)>) -> io::Result<Done> {
     platform::refuse_overwriting(input, &cache.path(key))?;
     timeline_unit(cache, key, chunk)?;
@@ -303,6 +405,7 @@ pub(crate) struct Settled<'a> {
     pub chunk: Span,
     pub done: Option<Done>,
     pub damaged: bool,
+    pub stream: bool,
 }
 
 #[derive(Default)]
@@ -328,7 +431,8 @@ impl Publication {
             return Ok(());
         }
         for unit in units.iter().filter(|unit| unit.done == Some(Done::Baked)) {
-            if cache.open(unit.key, unit.chunk, StateCodec).map_err(io)?.is_some() {
+            let held = if unit.stream { cache.open_stream(unit.key, unit.chunk).map_err(io)?.is_some() } else { cache.open(unit.key, unit.chunk, StateCodec).map_err(io)?.is_some() };
+            if held {
                 dataset::displace_manifest(cache, manifest)?;
                 dataset::write_manifest(cache, manifest)?;
                 variant.written = true;
@@ -349,15 +453,15 @@ impl Publication {
     }
 }
 
-pub(crate) fn settled(outcomes: &[(timeline::CacheKey, Outcome)]) -> Vec<Settled<'_>> {
-    outcomes.iter().map(|(key, (unit, cost, done))| Settled { key, chunk: unit.chunk, done: done.as_ref().ok().copied(), damaged: cost.damaged > 0 }).collect()
+pub(crate) fn settled(outcomes: &[(timeline::CacheKey, bool, Outcome)]) -> Vec<Settled<'_>> {
+    outcomes.iter().map(|(key, stream, (unit, cost, done))| Settled { key, chunk: unit.chunk, done: done.as_ref().ok().copied(), damaged: cost.damaged > 0, stream: *stream }).collect()
 }
 
-pub(crate) fn publish_job(cache: &Cache, manifest: &dataset::Manifest, outcomes: Vec<(timeline::CacheKey, Outcome)>, publication: &Publication) -> Vec<Outcome> {
+pub(crate) fn publish_job(cache: &Cache, manifest: &dataset::Manifest, outcomes: Vec<(timeline::CacheKey, bool, Outcome)>, publication: &Publication) -> Vec<Outcome> {
     let refused = publication.settle(cache, manifest, &settled(&outcomes)).err().map(|error| error.to_string());
     outcomes
         .into_iter()
-        .map(|(_, (unit, cost, done))| {
+        .map(|(_, _, (unit, cost, done))| {
             let done = match (&refused, done) {
                 (Some(why), Ok(Done::Baked)) => Err(io::Error::other(why.clone())),
                 (_, done) => done,
@@ -367,8 +471,25 @@ pub(crate) fn publish_job(cache: &Cache, manifest: &dataset::Manifest, outcomes:
         .collect()
 }
 
+pub(crate) fn unit_key(recording: &Recording, plan: &Plan, instance: &Instance, chunk: Span) -> (timeline::CacheKey, bool) {
+    match registration_of(&plan.registered, instance) {
+        Ok(r) if !r.chain() => (dataset::stream_key(recording, instance, chunk, dataset::Level::Hour), true),
+        _ => (dataset::cache_key(recording, instance, chunk), false),
+    }
+}
+
 pub fn outputs(cache: &Cache, recording: &Recording, span: Span, plan: &Plan) -> Vec<PathBuf> {
-    let mut timelines: Vec<PathBuf> = units_of(span, plan).iter().map(|u| cache.path(&dataset::cache_key(recording, &plan.instances[u.instance], u.chunk))).collect();
+    let mut timelines: Vec<PathBuf> = Vec::new();
+    for u in units_of(span, plan) {
+        let instance = &plan.instances[u.instance];
+        let registration = registration_of(&plan.registered, instance).ok();
+        if registration.is_none_or(|r| r.chain()) {
+            timelines.push(cache.path(&dataset::cache_key(recording, instance, u.chunk)));
+        }
+        if registration.and_then(|r| r.streams()).is_some() {
+            timelines.extend(streams::stream_keys(recording, instance, u.chunk).iter().map(|(_, k)| cache.stream_path(k)));
+        }
+    }
     timelines.sort_unstable();
     timelines.dedup();
     let mut out = vec![dataset::manifest_path(cache, recording)];
@@ -390,7 +511,13 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     let jobs = jobs(&units(opened, plan));
     let run = |job: &Job, _: &mut ()| {
         let outcomes = opened.source.in_scope(|| run_job(opened, cache, plan, job, trusted, stop));
-        let keyed = outcomes.into_iter().map(|outcome| (dataset::cache_key(&opened.recording, &plan.instances[outcome.0.instance], outcome.0.chunk), outcome)).collect();
+        let keyed = outcomes
+            .into_iter()
+            .map(|outcome| {
+                let (key, stream) = unit_key(&opened.recording, plan, &plan.instances[outcome.0.instance], outcome.0.chunk);
+                (key, stream, outcome)
+            })
+            .collect();
         publish_job(cache, &manifest, keyed, &publication)
     };
     let through = |unit: &Unit| frontier(cache, opened, &plan.instances[unit.instance], unit.chunk, unit.pass);
@@ -404,7 +531,9 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
 
 pub fn frontier(cache: &Cache, opened: &Opened, instance: &Instance, chunk: Span, pass: Pass) -> Option<i32> {
     let key = dataset::cache_key(&opened.recording, instance, chunk);
-    let cursor = cache.open(&key, chunk, StateCodec).ok()??;
+    let Some(cursor) = cache.open(&key, chunk, StateCodec).ok().flatten() else {
+        return streams::stream_frontier(cache, &streams::stream_keys(&opened.recording, instance, chunk), chunk);
+    };
     let frontier = cursor.frontier();
     match pass {
         Pass::Coarse => frontier.coarse_through,

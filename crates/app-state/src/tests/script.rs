@@ -462,7 +462,7 @@ fn the_snapshot_names_are_a_contract() {
     assert_eq!(keys(&value), names(&["location", "shown", "campaigns", "library", "playback", "header_countries", "page", "pages", "maps", "notices", "settings", "unsaved", "writes", "export", "update", "leaving", "theme_editor", "files", "input", "awaiting"]));
     assert_eq!(keys(&value["page"]), names(&["id", "label", "state", "layout", "unsaved", "columns", "height", "widgets"]));
     assert_eq!(keys(&value["page"]["widgets"][0]), names(&["placement", "kind", "view", "title", "cell", "rect", "frame", "popover", "undo_seconds"]));
-    assert_eq!(keys(&value["settings"]), names(&["folders", "appearance", "map"]));
+    assert_eq!(keys(&value["settings"]), names(&["folders", "session", "appearance", "map"]));
     assert_eq!(value["settings"]["appearance"]["contrast"], serde_json::json!(100.0));
     assert_eq!(keys(&value["playback"]), names(&["state", "branch", "position", "hour", "playing", "hours_per_second", "speed", "first", "last"]));
     let awaited = serde_json::to_value(Awaited { request: Request::Map { surface: MapSurface::Widget(PlacementId(4)) }, token: Token::raw(9) }).unwrap();

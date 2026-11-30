@@ -43,6 +43,7 @@ pub struct Snapshot {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SettingsView {
     pub folders: crate::settings::Folders,
+    pub session: crate::settings::Folders,
     pub appearance: crate::settings::Appearance,
     pub map: crate::settings::MapSettings,
 }
@@ -372,7 +373,7 @@ impl App {
             pages: page_list,
             maps,
             notices: self.notices().shown().to_vec(),
-            settings: SettingsView { folders: self.settings().value().folders.clone(), appearance: self.settings().value().appearance.clone(), map: self.settings().value().map },
+            settings: SettingsView { folders: self.settings().value().folders.clone(), session: self.session().clone(), appearance: self.settings().value().appearance.clone(), map: self.settings().value().map },
             unsaved,
             writes: Writes { settings: write(self.settings()), layouts: write(self.layouts()), notes: write(self.notes()) },
             export,

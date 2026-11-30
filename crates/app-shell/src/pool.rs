@@ -35,12 +35,21 @@ pub fn off_frame() {
 
 type Task<D> = Box<dyn FnOnce() -> D + Send>;
 
+pub const PANICKED: &str = "a background job failed unexpectedly";
+pub const INJECTED: &str = "the script made this job fail";
+
+pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    let said = payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
+    format!("{PANICKED}: {said}")
+}
+
 pub struct Pool<D: Send + 'static> {
     jobs: Option<Sender<Task<D>>>,
     done: Receiver<D>,
     threads: Vec<JoinHandle<()>>,
     sent: u64,
     received: u64,
+    failing: u32,
 }
 
 impl<D: Send + 'static> Pool<D> {
@@ -62,15 +71,26 @@ impl<D: Send + 'static> Pool<D> {
                 }
             })?);
         }
-        Ok(Self { jobs: Some(jobs), done, threads: spawned, sent: 0, received: 0 })
+        Ok(Self { jobs: Some(jobs), done, threads: spawned, sent: 0, received: 0, failing: 0 })
     }
 
-    pub fn run(&mut self, task: impl FnOnce() -> D + Send + 'static) {
+    pub fn run(&mut self, task: impl FnOnce() -> D + Send + 'static, failed: impl FnOnce(String) -> D + Send + 'static) {
+        let injected = self.failing > 0;
+        self.failing = self.failing.saturating_sub(1);
+        let guarded = move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || if injected { Err(INJECTED.to_owned()) } else { Ok(task()) })) {
+            Ok(Ok(done)) => done,
+            Ok(Err(why)) => failed(why),
+            Err(payload) => failed(panic_text(payload.as_ref())),
+        };
         if let Some(jobs) = &self.jobs
-            && jobs.send(Box::new(task)).is_ok()
+            && jobs.send(Box::new(guarded)).is_ok()
         {
             self.sent += 1;
         }
+    }
+
+    pub fn fail_next(&mut self, jobs: u32) {
+        self.failing = jobs;
     }
 
     pub fn finished(&mut self) -> Vec<D> {
@@ -102,6 +122,17 @@ impl<D: Send + 'static> Drop for Pool<D> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn panicking_write_replies_and_releases_the_lane() {
+        let mut pool: super::Pool<Result<(), String>> = super::Pool::new(1, std::sync::Arc::new(|| {})).unwrap();
+        pool.run(|| panic!("the disk vanished"), Err);
+        let reply = pool.wait_one();
+        assert!(matches!(&reply, Some(Err(why)) if why.contains("the disk vanished")), "the panicking job answers with its named failure: {reply:?}");
+        assert_eq!(pool.in_flight(), 0, "and nothing is left waiting");
+        pool.run(|| Ok(()), Err);
+        assert_eq!(pool.wait_one(), Some(Ok(())), "the pool still works");
+    }
+
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "touched on the frame thread")]

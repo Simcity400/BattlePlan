@@ -104,6 +104,10 @@ impl Cache {
         Ok(!matches!(remove_unused(&self.path(key))?, Removal::Kept(_)))
     }
 
+    pub fn discard_stream(&self, key: &CacheKey) -> io::Result<bool> {
+        Ok(!matches!(remove_unused(&self.stream_path(key))?, Removal::Kept(_)))
+    }
+
     pub fn usage(&self) -> io::Result<u64> {
         let files = self.files()?;
         Ok(files.iter().filter(|file| !left_over(file, &files)).map(|file| file.listed.len).sum())

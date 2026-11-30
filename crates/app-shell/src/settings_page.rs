@@ -84,7 +84,7 @@ pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, drafts: &
                 acts.push(Act::App(AppEvent::SettingsWrite(SaveEvent::Retry)));
             }
             match section {
-                Section::Folders => folders(ui, kit, settings, drafts, acts),
+                Section::Folders => folders(ui, kit, settings, app.session(), drafts, acts),
                 Section::Appearance => appearance(ui, kit, settings, acts),
                 Section::Graphics => map(ui, kit, settings, acts),
                 Section::Updates | Section::Diagnostics => {
@@ -95,7 +95,11 @@ pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, drafts: &
     });
 }
 
-fn folders(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
+pub fn for_this_session(path: &std::path::Path) -> String {
+    format!("This session uses “{}”, given when BattlePlan was started. The folder saved here is used the next time.", path.display())
+}
+
+fn folders(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, session: &app_state::settings::Folders, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     kit_ui::heading(ui, kit, "Folders");
     for &folder in Folder::ALL {
         kit_ui::group(ui, kit, folder.label());
@@ -113,6 +117,14 @@ fn folders(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, drafts: &mut BTree
         }
         if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, CHOOSE).on_hover_text(format!("Choose the {}", folder.label().to_lowercase())).clicked() {
             acts.push(Act::PickFolder(folder));
+        }
+        let given = match folder {
+            Folder::Game => session.game.as_ref(),
+            Folder::User => session.user.as_ref(),
+            Folder::Recordings => session.recordings.as_ref(),
+        };
+        if let Some(path) = given {
+            ui.label(kit.text(&for_this_session(path), TypeRole::Body, kit.c.quiet_ink));
         }
     }
 }
