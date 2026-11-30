@@ -146,7 +146,9 @@ impl Widget {
                             built = true;
                         }
                         Err(reason) => {
-                            self.panel.clear_model();
+                            if let Some(pending) = self.panel.clear_model() {
+                                self.spare = Some(pending);
+                            }
                             self.failed = Some(reason);
                         }
                     }
