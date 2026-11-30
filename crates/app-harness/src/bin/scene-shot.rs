@@ -99,9 +99,8 @@ fn main() {
         off.renderer.set_ramp(id, r);
     }
     for (id, w, h, px) in page.flags() {
-        if let Err(e) = off.renderer.set_art(&gpu.queue, id, w, h, &px) {
-            eprintln!("art {} ({w}x{h}) was not uploaded: {e}", id.0);
-            std::process::exit(1);
+        if let Err(e) = off.renderer.set_art(&gpu.queue, id, &format!("art {}", id.0), w, h, &px) {
+            eprintln!("warning: art {} ({w}x{h}) shows the placeholder: {e}", id.0);
         }
     }
     let ids: Vec<_> = page.placements().into_iter().map(|p| off.renderer.add_widget(p).expect("a widget handle")).collect();

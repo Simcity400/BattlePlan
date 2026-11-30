@@ -1,18 +1,22 @@
 mod apply;
+mod art;
 mod backdrop;
 mod gpu;
 
 pub use apply::{Buffer, PatchError};
+pub use art::ArtError;
 pub use backdrop::{BackdropSpec, Light, PassStats};
 pub use scene_style::GlassTier;
 
 use apply::{BLANK, Known, grown};
 use backdrop::{Backdrop, LiveBlur};
+use art::ArtAtlas;
 use gpu::{ArtGpu, GlyphGpu, Grow, UniformGpu, WidgetGpu};
 use scene_marks::record::{kind, Record, SlotRecord};
 use scene_marks::{ArtId, GlyphId, Patch, Presented, RampId, Rect};
 use scene_text::{AtlasEntry, GlyphAtlas, Ink, InkedGlyph, TextSystem};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layer {
@@ -28,15 +32,20 @@ pub struct Placement {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct WidgetId {
+    renderer: u32,
     index: u32,
     generation: u32,
 }
+
+static NEXT_RENDERER: AtomicU32 = AtomicU32::new(0);
+const SIZES: [u64; 4] = [64, 4, 32, 16];
 
 pub const MAX_WIDGETS: usize = 1 << 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RenderError {
     StaleWidget(WidgetId),
+    ForeignWidget(WidgetId),
     TooManyWidgets { limit: usize },
     Patch(PatchError),
 }
@@ -56,20 +65,23 @@ impl std::fmt::Display for RenderError {
 impl std::error::Error for RenderError {}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ArtError {
-    EmptyImage { width: u32, height: u32 },
-    PixelBytes { expected: u64, got: usize },
-    LargerThanPage { width: u32, height: u32, page: u32 },
-    AtlasFull,
+pub enum OptionsError {
+    GlyphPage { page: u32, max: u32 },
+    ArtPage { page: u32, min: u32, max: u32 },
 }
 
-impl std::fmt::Display for ArtError {
+impl std::fmt::Display for OptionsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Debug::fmt(self, f)
     }
 }
 
-impl std::error::Error for ArtError {}
+impl std::error::Error for OptionsError {}
+
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    binding: u64,
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct RendererOptions {
@@ -202,32 +214,17 @@ struct Widget {
     held: Vec<Option<InkedGlyph>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ArtPlace {
-    width: u32,
-    height: u32,
-    x: u32,
-    y: u32,
-    layer: u32,
-}
-
-struct ArtAtlas {
-    page: u32,
-    layers: u32,
-    shelf: (u32, u32, u32, u32),
-    table: Vec<ArtGpu>,
-    places: Vec<Option<ArtPlace>>,
-    known: Vec<bool>,
-    texture: wgpu::Texture,
-    dirty: bool,
-}
-
 struct Entry {
     generation: u32,
+    retired: bool,
     widget: Option<Widget>,
 }
 
 pub struct Renderer {
+    id: u32,
+    limits: Limits,
+    lens: [u64; 4],
+    glyph_layers: u32,
     format: wgpu::TextureFormat,
     marks: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -255,7 +252,6 @@ pub struct Renderer {
     touched: Vec<u32>,
     outgoing: Vec<InkedGlyph>,
     incoming: Vec<InkedGlyph>,
-    next: [u32; 4],
     compact: bool,
     table_dirty: bool,
     bind: Option<wgpu::BindGroup>,
@@ -334,7 +330,7 @@ fn texture_entry(binding: u32, dimension: wgpu::TextureViewDimension, filterable
 fn array_texture(device: &wgpu::Device, label: &str, size: u32, layers: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers.max(2) },
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -357,8 +353,21 @@ fn merge(mut runs: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
 }
 
 impl Renderer {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, options: RendererOptions, text: Arc<TextSystem>) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, options: RendererOptions, text: Arc<TextSystem>) -> Result<Self, OptionsError> {
         assert!(!format.is_srgb(), "the presenter composites sRGB-encoded values and draws to a non-sRGB target");
+        let dl = device.limits();
+        let (max_side, max_layers) = (dl.max_texture_dimension_2d.min(u32::from(u16::MAX)), dl.max_texture_array_layers.max(1));
+        if options.glyph_page == 0 || options.glyph_page > max_side {
+            return Err(OptionsError::GlyphPage { page: options.glyph_page, max: max_side });
+        }
+        if options.art_page < 3 || options.art_page > max_side {
+            return Err(OptionsError::ArtPage { page: options.art_page, min: 3, max: max_side });
+        }
+        let limits = Limits { binding: u64::from(dl.max_storage_buffer_binding_size).min(dl.max_buffer_size) };
+        let layers = |budget: usize, page_bytes: u64| (budget as u64 / page_bytes).clamp(1, u64::from(max_layers)) as u32;
+        let glyph_page_bytes = u64::from(options.glyph_page) * u64::from(options.glyph_page);
+        let glyph_layers = layers(options.glyph_budget, glyph_page_bytes);
+        let art_layers = layers(options.art_budget, u64::from(options.art_page) * u64::from(options.art_page) * 4);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene marks"),
             source: wgpu::ShaderSource::Wgsl(include_str!("marks.wgsl").into()),
@@ -449,23 +458,17 @@ impl Renderer {
             usage: storage | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let atlas = GlyphAtlas::new(options.glyph_page, options.glyph_budget);
-        let glyph_texture =
-            array_texture(device, "scene glyph atlas", options.glyph_page, atlas.max_pages() as u32, wgpu::TextureFormat::R8Unorm);
-        let art_layers = (options.art_budget / (options.art_page as usize * options.art_page as usize * 4)).max(1) as u32;
-        let art = ArtAtlas {
-            page: options.art_page,
-            layers: art_layers,
-            shelf: (0, 0, 0, 0),
-            table: Vec::new(),
-            places: Vec::new(),
-            known: Vec::new(),
-            texture: array_texture(device, "scene art atlas", options.art_page, art_layers, wgpu::TextureFormat::Rgba8Unorm),
-            dirty: true,
-        };
+        let atlas = GlyphAtlas::new(options.glyph_page, (u64::from(glyph_layers) * glyph_page_bytes) as usize);
+        let glyph_texture = array_texture(device, "scene glyph atlas", options.glyph_page, glyph_layers, wgpu::TextureFormat::R8Unorm);
+        let art_texture = array_texture(device, "scene art atlas", options.art_page, art_layers, wgpu::TextureFormat::Rgba8Unorm);
+        let art = ArtAtlas::new(art_texture, options.art_page, art_layers);
         let backdrop = Backdrop::new(device, format);
         let live = backdrop.live();
-        Renderer {
+        Ok(Renderer {
+            id: NEXT_RENDERER.fetch_add(1, Ordering::Relaxed),
+            limits,
+            lens: [0; 4],
+            glyph_layers,
             format,
             records: Grow::new(device, "scene records", storage, 64 << 10),
             order: Grow::new(device, "scene order", storage, 16 << 10),
@@ -495,7 +498,6 @@ impl Renderer {
             touched: Vec::new(),
             outgoing: Vec::new(),
             incoming: Vec::new(),
-            next: [0; 4],
             compact: false,
             table_dirty: true,
             bind: None,
@@ -504,7 +506,7 @@ impl Renderer {
             writes: QueueWrites::default(),
             shadow: Shadow::default(),
             sent_uniforms: None,
-        }
+        })
     }
 
     pub fn format(&self) -> wgpu::TextureFormat {
@@ -527,10 +529,10 @@ impl Renderer {
             drawn: Vec::new(),
             held: Vec::new(),
         };
-        let index = match self.widgets.iter().position(|e| e.widget.is_none()) {
+        let index = match self.widgets.iter().position(|e| e.widget.is_none() && !e.retired) {
             Some(i) => i,
             None if self.widgets.len() < MAX_WIDGETS => {
-                self.widgets.push(Entry { generation: 0, widget: None });
+                self.widgets.push(Entry { generation: 0, retired: false, widget: None });
                 self.widgets.len() - 1
             }
             None => return Err(RenderError::TooManyWidgets { limit: MAX_WIDGETS }),
@@ -538,10 +540,13 @@ impl Renderer {
         self.widgets[index].widget = Some(w);
         self.table_dirty = true;
         self.paint.push(index as u32);
-        Ok(WidgetId { index: index as u32, generation: self.widgets[index].generation })
+        Ok(WidgetId { renderer: self.id, index: index as u32, generation: self.widgets[index].generation })
     }
 
     fn live(&self, id: WidgetId) -> Result<usize, RenderError> {
+        if id.renderer != self.id {
+            return Err(RenderError::ForeignWidget(id));
+        }
         match self.widgets.get(id.index as usize) {
             Some(e) if e.generation == id.generation && e.widget.is_some() => Ok(id.index as usize),
             _ => Err(RenderError::StaleWidget(id)),
@@ -571,7 +576,13 @@ impl Renderer {
         let i = self.live(id)?;
         let e = &mut self.widgets[i];
         let w = e.widget.take().expect("live widget");
-        e.generation = e.generation.wrapping_add(1);
+        match e.generation.checked_add(1) {
+            Some(g) => e.generation = g,
+            None => e.retired = true,
+        }
+        for (total, n) in self.lens.iter_mut().zip([w.mirror.pool.len(), w.mirror.order.len(), w.mirror.slots.len(), w.mirror.clips.len()]) {
+            *total -= n as u64;
+        }
         for g in w.held.into_iter().flatten() {
             self.atlas.release(g);
         }
@@ -606,89 +617,47 @@ impl Renderer {
         self.ramps_known[usize::from(id.0)] = true;
     }
 
-    pub fn set_art(&mut self, queue: &wgpu::Queue, id: ArtId, width: u32, height: u32, rgba: &[u8]) -> Result<(), ArtError> {
-        if width == 0 || height == 0 {
-            return Err(ArtError::EmptyImage { width, height });
+    pub fn set_art(&mut self, queue: &wgpu::Queue, id: ArtId, name: &str, width: u32, height: u32, rgba: &[u8]) -> Result<(), ArtError> {
+        if (u64::from(id.0) + 1) * size_of::<ArtGpu>() as u64 > self.limits.binding {
+            return Err(ArtError::IdBeyondTable { id: id.0, limit: self.limits.binding });
         }
-        let expected = u64::from(width) * u64::from(height) * 4;
-        if expected != rgba.len() as u64 {
-            return Err(ArtError::PixelBytes { expected, got: rgba.len() });
-        }
-        let a = &mut self.art;
-        if width > a.page.saturating_sub(2) || height > a.page.saturating_sub(2) {
-            return Err(ArtError::LargerThanPage { width, height, page: a.page });
-        }
-        let (pw, ph) = (width + 2, height + 2);
-        let i = id.0 as usize;
-        let reuse = a.places.get(i).copied().flatten().filter(|p| p.width == width && p.height == height);
-        let place = match reuse {
-            Some(p) => p,
-            None => {
-                let (mut x, mut y, mut row, mut layer) = a.shelf;
-                if x + pw > a.page {
-                    x = 0;
-                    y += row;
-                    row = 0;
-                }
-                if y + ph > a.page {
-                    x = 0;
-                    y = 0;
-                    row = 0;
-                    layer += 1;
-                }
-                if layer >= a.layers {
-                    return Err(ArtError::AtlasFull);
-                }
-                a.shelf = (x + pw, y, row.max(ph), layer);
-                ArtPlace { width, height, x, y, layer }
-            }
-        };
-        let mut padded = vec![0u8; (pw * ph * 4) as usize];
-        for py in 0..ph {
-            let sy = py.saturating_sub(1).min(height - 1);
-            for px in 0..pw {
-                let sx = px.saturating_sub(1).min(width - 1);
-                let s = ((sy * width + sx) * 4) as usize;
-                let d = ((py * pw + px) * 4) as usize;
-                padded[d..d + 4].copy_from_slice(&rgba[s..s + 4]);
-            }
-        }
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &a.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x: place.x, y: place.y, z: place.layer },
-                aspect: wgpu::TextureAspect::All,
-            },
-            &padded,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pw * 4), rows_per_image: None },
-            wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
-        );
-        self.writes.count(padded.len() as u64);
-        if a.table.len() <= i {
-            a.table.resize(i + 1, ArtGpu::default());
-            a.places.resize(i + 1, None);
-            a.known.resize(i + 1, false);
-        }
-        let (x, y) = (place.x, place.y);
-        a.table[i] = ArtGpu {
-            rect: [(x + 1) as f32, (y + 1) as f32, (x + 1 + width) as f32, (y + 1 + height) as f32],
-            layer: place.layer,
-            pad: [0; 3],
-        };
-        a.places[i] = Some(place);
-        a.known[i] = true;
-        a.dirty = true;
-        Ok(())
+        self.art.set(queue, &mut self.writes, id.0, name, width, height, rgba)
+    }
+
+    pub fn art_name(&self, id: ArtId) -> Option<&str> {
+        self.art.name(id.0)
+    }
+
+    pub fn art_is_placeholder(&self, id: ArtId) -> bool {
+        self.art.is_placeholder(id.0)
     }
 
     pub fn apply(&mut self, id: WidgetId, patch: &Patch) -> Result<(), RenderError> {
         let i = self.live(id)?;
         let w = self.widgets[i].widget.as_mut().expect("live widget");
+        let m = &w.mirror;
+        let before = [m.pool.len(), m.order.len(), m.slots.len(), m.clips.len()].map(|n| n as u64);
+        let after = [
+            patch.pool_len.map_or(before[0], u64::from),
+            patch.order_len.map_or(before[1], u64::from),
+            patch.slot_len.map_or(before[2], u64::from),
+            patch.clips.as_ref().map_or(before[3], |c| c.len() as u64),
+        ];
+        let buffers = [Buffer::Records, Buffer::Order, Buffer::Slots, Buffer::Clips];
+        for k in 0..4 {
+            let required = (self.lens[k] - before[k] + after[k]).saturating_mul(SIZES[k]);
+            if required > self.limits.binding {
+                return Err(PatchError::BeyondDevice { buffer: buffers[k], required, limit: self.limits.binding }.into());
+            }
+        }
         {
             let glyphs = self.text.glyphs();
-            let known = Known { glyphs: &glyphs, art: &self.art.known, ramps: &self.ramps_known };
+            let art = &self.art;
+            let known = Known { glyphs: &glyphs, glyph_limit: self.limits.binding / size_of::<GlyphGpu>() as u64 / 2, art: &|a| art.known(a), ramps: &self.ramps_known };
             apply::validate(&w.mirror, patch, &known)?;
+        }
+        for k in 0..4 {
+            self.lens[k] = self.lens[k] - before[k] + after[k];
         }
         let (touched, outgoing, incoming) = (&mut self.touched, &mut self.outgoing, &mut self.incoming);
         let lens = apply::commit(&mut w.mirror, &mut w.drawn, touched, patch);
@@ -770,8 +739,8 @@ impl Renderer {
                 art_table: self.art_table.capacity,
                 ramps: self.ramps.size(),
                 uniforms: self.uniforms.size(),
-                glyph_atlas: (s.max_pages.max(2) * s.page_bytes) as u64,
-                art_atlas: u64::from(self.art.page) * u64::from(self.art.page) * 4 * u64::from(self.art.layers.max(2)),
+                glyph_atlas: u64::from(self.glyph_layers) * s.page_bytes as u64,
+                art_atlas: u64::from(self.art.page) * u64::from(self.art.page) * 4 * u64::from(self.art.layers),
                 backdrop: self.backdrop.bytes(),
                 live_blur: self.live.bytes(),
             },
@@ -792,7 +761,7 @@ impl Renderer {
                     + bytes(sh.slots.capacity(), size_of::<SlotRecord>())
                     + bytes(sh.clips.capacity(), 16)
                     + bytes(self.glyph_cpu.capacity(), size_of::<GlyphGpu>())
-                    + bytes(self.art.table.capacity(), size_of::<ArtGpu>())
+                    + self.art.cpu_bytes()
                     + bytes(self.ramp_data.capacity(), 16),
             },
         }
@@ -807,37 +776,40 @@ impl Renderer {
     }
 
     fn compact(&mut self, device: &wgpu::Device) {
-        let grow = |len: usize, cap: u32| {
-            if len as u32 <= cap { cap } else { ((len as u32 * 5 / 4).max(64)).next_power_of_two() }
-        };
-        let mut next = [0u32; 4];
+        let lens = |w: &Widget| [w.mirror.pool.len(), w.mirror.order.len(), w.mirror.slots.len(), w.mirror.clips.len()].map(|n| n as u64);
+        let headroom = |len: u64, cap: u32, floor: u64| if len <= u64::from(cap) { u64::from(cap) } else { (len.saturating_mul(5) / 4).max(floor).next_power_of_two() };
+        let floors = [64u64, 64, 64, 4];
+        let mut roomy = [0u64; 4];
+        for w in self.widgets.iter().filter_map(|e| e.widget.as_ref()) {
+            let (l, caps) = (lens(w), [w.records.cap, w.order.cap, w.slots.cap, w.clips.cap]);
+            for k in 0..4 {
+                roomy[k] = roomy[k].saturating_add(headroom(l[k], caps[k], floors[k]));
+            }
+        }
+        let exact: [bool; 4] = std::array::from_fn(|k| roomy[k].saturating_mul(SIZES[k]) > self.limits.binding);
+        let mut next = [0u64; 4];
         for w in self.widgets.iter_mut().filter_map(|e| e.widget.as_mut()) {
-            let caps = [
-                grow(w.mirror.pool.len(), w.records.cap),
-                grow(w.mirror.order.len(), w.order.cap),
-                grow(w.mirror.slots.len(), w.slots.cap),
-                grow(w.mirror.clips.len(), w.clips.cap.max(4)),
-            ];
+            let l = lens(w);
             let ranges = [&mut w.records, &mut w.order, &mut w.slots, &mut w.clips];
-            for (i, r) in ranges.into_iter().enumerate() {
-                *r = Range { base: next[i], cap: caps[i] };
-                next[i] += caps[i];
+            for (k, r) in ranges.into_iter().enumerate() {
+                let cap = if exact[k] { l[k] } else { headroom(l[k], r.cap, floors[k]) };
+                *r = Range { base: next[k] as u32, cap: cap as u32 };
+                next[k] += cap;
             }
             w.dirty = Dirty { full: true, ..Dirty::default() };
         }
-        let sizes = [64u64, 4, 32, 16];
+        let binding = self.limits.binding;
         let bufs = [&mut self.records, &mut self.order, &mut self.slots, &mut self.clips];
-        for (i, b) in bufs.into_iter().enumerate() {
-            let need = u64::from(next[i]) * sizes[i];
+        for (k, b) in bufs.into_iter().enumerate() {
+            let need = next[k] * SIZES[k];
             if need > b.capacity {
-                b.ensure(device, need * 3 / 2);
+                b.ensure(device, need, binding);
             }
         }
         self.shadow.records.resize((self.records.capacity / 64) as usize, Record::default());
         self.shadow.order.resize((self.order.capacity / 4) as usize, 0);
         self.shadow.slots.resize((self.slots.capacity / 32) as usize, SlotRecord::IDENTITY);
         self.shadow.clips.resize((self.clips.capacity / 16) as usize, [0.0; 4]);
-        self.next = next;
         self.compact = false;
         self.table_dirty = true;
         self.bind = None;
@@ -920,7 +892,7 @@ impl Renderer {
                     None => WidgetGpu::default(),
                 })
                 .collect();
-            if self.widget_table.ensure(device, (table.len() * size_of::<WidgetGpu>()) as u64) {
+            if self.widget_table.ensure(device, (table.len() * size_of::<WidgetGpu>()) as u64, self.limits.binding) {
                 self.bind = None;
             }
             let buf = self.widget_table.buffer.clone();
@@ -951,7 +923,7 @@ impl Renderer {
             self.glyph_dirty.push(id.index());
         }
         if !self.glyph_dirty.is_empty() {
-            if self.glyph_table.ensure(device, (self.glyph_cpu.len() * 16) as u64) {
+            if self.glyph_table.ensure(device, (self.glyph_cpu.len() * 16) as u64, self.limits.binding) {
                 self.bind = None;
                 self.glyph_dirty = vec![0];
                 let all = std::mem::take(&mut self.glyph_cpu);
@@ -972,7 +944,7 @@ impl Renderer {
             self.glyph_dirty.clear();
         }
         if self.art.dirty {
-            if self.art_table.ensure(device, (self.art.table.len().max(1) * 32) as u64) {
+            if self.art_table.ensure(device, (self.art.table.len().max(1) * 32) as u64, self.limits.binding) {
                 self.bind = None;
             }
             let data = self.art.table.clone();

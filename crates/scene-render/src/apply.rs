@@ -8,6 +8,8 @@ pub enum Buffer {
     Records,
     Order,
     Slots,
+    Clips,
+    GlyphTable,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -20,11 +22,13 @@ pub enum PatchError {
     UnknownGlyph { record: u32, glyph: u32 },
     UnknownArt { record: u32, art: u32 },
     UnknownRamp { record: u32, ramp: u8 },
+    BeyondDevice { buffer: Buffer, required: u64, limit: u64 },
 }
 
 pub(crate) struct Known<'a> {
     pub glyphs: &'a scene_text::GlyphIds<'a>,
-    pub art: &'a [bool],
+    pub glyph_limit: u64,
+    pub art: &'a dyn Fn(u32) -> bool,
     pub ramps: &'a [bool; 256],
 }
 
@@ -68,7 +72,10 @@ fn check_record(i: u32, r: &Record, slots: usize, known: &Known<'_>) -> Result<(
     }
     match r.kind {
         kind::GLYPH if !known.glyphs.contains(scene_marks::GlyphId(r.color2)) => Err(PatchError::UnknownGlyph { record: i, glyph: r.color2 }),
-        kind::ART if !known.art.get(r.color2 as usize).copied().unwrap_or(false) => Err(PatchError::UnknownArt { record: i, art: r.color2 }),
+        kind::GLYPH if u64::from(r.color2) >= known.glyph_limit => {
+            Err(PatchError::BeyondDevice { buffer: Buffer::GlyphTable, required: (u64::from(r.color2) + 1) * 32, limit: known.glyph_limit * 32 })
+        }
+        kind::ART if !(known.art)(r.color2) => Err(PatchError::UnknownArt { record: i, art: r.color2 }),
         kind::RECT if r.flags & flag::RAMP != 0 && !known.ramps[(r.color & 0xff) as usize] => {
             Err(PatchError::UnknownRamp { record: i, ramp: (r.color & 0xff) as u8 })
         }
