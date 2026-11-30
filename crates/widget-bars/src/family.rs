@@ -4,7 +4,7 @@ use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::Cell;
 use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue, Tone, Tooltip};
-use widget_core::{Ctx, Family, Input, Intent, Out, Skeleton, TextValue};
+use widget_core::{Ctx, Family, Input, Intent, Look, Out, Previous, Skeleton, TextValue};
 
 use crate::layout::{self, BarTarget, BarsLayout, BarsState, Side, cell, formatted, name_of, share_text, value_at};
 use crate::marks;
@@ -24,12 +24,16 @@ impl Family for Bars {
         layout::layout(model, next, state, body, cx)
     }
 
+    fn relayout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Bars>) -> BarsLayout {
+        layout::relayout(model, next, state, body, cx, previous)
+    }
+
     fn marks(model: &BarsModel, layout: &BarsLayout, state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
         marks::marks(model, layout, state, cx, out);
     }
 
     fn reduce(model: &BarsModel, layout: &BarsLayout, state: &BarsState, input: &Input<BarTarget>, cx: &Ctx<'_>) -> (BarsState, Vec<Intent>) {
-        let (list, events) = state.list.reduce(input, layout, &ListRules::of(cx));
+        let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
         let mut intents = Vec::new();
         for e in events {
             match e {
@@ -49,8 +53,8 @@ impl Family for Bars {
         (BarsState { list }, intents)
     }
 
-    fn pointed(state: &BarsState, layout: &BarsLayout) -> Option<BarTarget> {
-        state.list.pointed(layout)
+    fn pointed(model: &BarsModel, state: &BarsState, layout: &BarsLayout) -> Option<BarTarget> {
+        state.list.pointed(&layout.rows(model))
     }
 
     fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
@@ -69,7 +73,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     let fmt = |col: Option<usize>| col.map(|k| t.columns()[k].format.clone()).unwrap_or_default();
     let mut rows = Vec::new();
     let mut title = cell(t, i, c.name).text().map(name_of).map(|f| f.drawn).unwrap_or_default();
-    let anchor = l.index_of(target.row()).map_or(l.body, |r| l.row_rect(r));
+    let anchor = l.index_of(model, target.row()).map_or(l.body, |r| l.row_rect(r));
     let figure = |col: Option<usize>| value_at(t, i, col).map(|v| formatted(v, &fmt(col)));
     match (model.spec.0.form, target) {
         (Form::Split, BarTarget::Opponent(_)) => {
@@ -80,7 +84,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         }
         (Form::Race | Form::Net | Form::Split, _) => {
             if let Some(f) = figure(c.value) {
-                if !f.look.is_missing() && f.exact != f.drawn {
+                if matches!(f.look, Look::Figure | Look::Zero) && f.exact != f.drawn {
                     rows.push(TipRow::new(EXACT_VALUE, TipValue::Exact(f.exact.clone())));
                 }
                 rows.push(TipRow::new(label(c.value), TipValue::of(&f)));
@@ -115,7 +119,10 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
                 let column = &t.columns()[p];
                 let f = formatted(v, &column.format);
                 let value = match (TipValue::of(&f), whole.as_ref().and_then(|w| share_text(v, w))) {
-                    (TipValue::Exact(e), Some(s)) => TipValue::Exact(format!("{e} ({})", s.drawn)),
+                    (TipValue::Exact(e), Some(s)) if matches!(s.look, Look::Figure | Look::Zero) => TipValue::Exact(format!("{e} ({})", s.drawn)),
+                    (TipValue::Exact(e), Some(s)) => {
+                        TipValue::Partial { exact: format!("{e} ({})", s.drawn), reason: s.reason.as_ref().map(|r| r.as_str().to_owned()).unwrap_or_default() }
+                    }
                     (other, _) => other,
                 };
                 let mut row = TipRow::new(column.label.to_string(), value);

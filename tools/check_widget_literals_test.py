@@ -94,6 +94,27 @@ class Ratchet(unittest.TestCase):
             self.assertEqual(json.loads((root / "tools" / "widget-literals-ratchet.json").read_text()), {"crates/widget-demo/src/lib.rs": 7})
             self.assertEqual(self.run_in(root)[0], 0)
 
+    def test_a_non_visual_module_is_left_out_until_it_draws_or_disappears(self):
+        name = "crates/widget-core/src/format.rs"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "crates" / "widget-core" / "src"
+            source.mkdir(parents=True)
+            (root / "tools").mkdir()
+            (root / "tools" / "widget-literals-ratchet.json").write_text("{}", encoding="utf-8")
+            for listed in wl.NON_VISUAL:
+                (root / listed).write_text("pub fn digits() -> u32 { 3 }\n", encoding="utf-8")
+            self.assertEqual(self.run_in(root)[0], 0)
+            (root / name).write_text("pub fn digits(r: Rect) -> f32 { r.x0 + 3.0 }\n", encoding="utf-8")
+            code, out = self.run_in(root)
+            self.assertEqual(code, 1)
+            self.assertIn(f"{name}:1: names Rect, so it draws and is checked", out)
+            self.assertIn(f"{name}: 1 literal(s), the ratchet allows 0", out)
+            (root / name).unlink()
+            code, out = self.run_in(root)
+            self.assertEqual(code, 1)
+            self.assertIn(f"{name}: listed in NON_VISUAL but missing", out)
+
     def test_the_repository_passes(self):
         self.assertEqual(self.run_in(Path(ROOT))[0], 0)
 

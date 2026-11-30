@@ -1,13 +1,16 @@
-
 use scene_marks::motion::{Decimal, nice_ceiling, ticks};
-use scene_marks::{Color, Corners, Point, Rect, ShapedText, Tween};
+use scene_marks::{Color, Corners, Key, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{BarsStyle, ColourRole, Density, TypeRole};
 use widget_core::ctx::{Ctx, baseline, mix, readable_on};
 use widget_core::format::{FormatOptions, format_share_value, format_text};
-use widget_core::model::{Cell, Paint, RowKey, Table};
-use widget_core::paint::{LegendEntry, legend_rows, tick_label};
+use widget_core::model::{Cell, Paint, Row as TableRow, RowKey, Table};
+use widget_core::paint::{LegendEntry, legend_height, missing_stub, tick_label};
 use widget_core::Ratio;
-use widget_core::{Art, Format, Formatted, ListState, Look, Rows, Text, TextValue, Value, format_value};
+use widget_core::format::NOT_APPLICABLE_LABEL;
+use widget_core::value::Reason;
+use widget_core::{Art, Format, Formatted, ListState, Look, Previous, Rows, TextValue, Value, format_value};
+
+use crate::family::Bars;
 
 use crate::model::{AxisChoice, BarsModel, Form, col};
 
@@ -109,10 +112,22 @@ pub fn magnitude(v: Option<&Value>) -> Option<f32> {
     v.and_then(Value::measured).map(|f| f.approx_f64() as f32)
 }
 
+pub const NO_CELL: &str = "This reading holds no value for this row.";
+
+pub fn unrecorded() -> Value {
+    Value::NotRecorded(Reason::new(NO_CELL).expect("fixed reason"))
+}
+
 pub fn formatted(v: &Value, format: &Format) -> Formatted {
-    format_value(v, format, &FormatOptions::default()).unwrap_or_else(|_| {
-        let text = v.measured().map_or_else(String::new, |f| f.to_string());
-        Formatted { look: Look::Figure, drawn: text.clone(), exact: text.clone(), spoken: text, reason: None }
+    format_value(v, format, &FormatOptions::default()).unwrap_or_else(|e| {
+        let reason = Reason::new(format!("This figure cannot be printed: {e}.")).expect("a non-empty reason");
+        format_value(&Value::NotApplicable(reason.clone()), format, &FormatOptions::default()).unwrap_or_else(|_| Formatted {
+            look: Look::NotApplicable,
+            drawn: NOT_APPLICABLE_LABEL.to_owned(),
+            exact: NOT_APPLICABLE_LABEL.to_owned(),
+            spoken: reason.as_str().to_owned(),
+            reason: Some(reason),
+        })
     })
 }
 
@@ -170,7 +185,27 @@ pub struct Spoken {
     pub spoken: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ids {
+    pub slot: Key,
+    pub bar: Key,
+    pub head: Key,
+    pub group: Key,
+}
+
+impl Ids {
+    fn of(key: &RowKey) -> Self {
+        let rk = key.as_str();
+        Ids {
+            slot: Key::of(("bars", "row", rk)),
+            bar: Key::of(("bars", "bar", rk)),
+            head: Key::of(("bars", "head", rk)),
+            group: Key::of(("bars", "group", rk)),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Placed {
     pub index: usize,
     pub key: RowKey,
@@ -181,6 +216,42 @@ pub struct Placed {
     pub hits: Vec<(BarTarget, Option<usize>, Rect)>,
     pub spoken: Spoken,
     pub section: bool,
+    pub axes: u32,
+    pub head: usize,
+    pub name_missing: bool,
+    pub ids: Ids,
+    pub head_stamp: Stamp,
+    pub stamp: Stamp,
+}
+
+impl PartialEq for Placed {
+    fn eq(&self, o: &Self) -> bool {
+        (self.index, &self.key, self.top, self.height, self.section, self.axes, self.head, self.name_missing)
+            == (o.index, &o.key, o.top, o.height, o.section, o.axes, o.head, o.name_missing)
+            && self.marks == o.marks
+            && self.labels == o.labels
+            && self.hits == o.hits
+            && self.spoken == o.spoken
+            && self.ids == o.ids
+    }
+}
+
+fn axes_of(marks: &[Mark], hits: &[(BarTarget, Option<usize>, Rect)]) -> u32 {
+    let mut used = 0u32;
+    for m in marks {
+        match m {
+            Mark::Bar { axis, .. } | Mark::Outline { axis, .. } | Mark::Tick { axis, .. } | Mark::Text { axis: Some(axis), .. } | Mark::Hatch { axis: Some(axis), .. } => {
+                used |= 1 << axis;
+            }
+            _ => {}
+        }
+    }
+    for (_, axis, _) in hits {
+        if let Some(a) = axis {
+            used |= 1 << a;
+        }
+    }
+    used
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -236,8 +307,9 @@ pub struct BarsLayout {
     pub caption: Option<Rect>,
     pub legend: Option<(Rect, Vec<LegendEntry>)>,
     pub visible: Vec<Placed>,
-    pub names: Vec<Option<Text>>,
-    pub keys: Vec<RowKey>,
+    pub chrome: Stamp,
+    spare: Vec<Placed>,
+    name_widths: Vec<(TextValue, f32)>,
 }
 
 impl BarsLayout {
@@ -247,42 +319,51 @@ impl BarsLayout {
         Rect::new(self.body.x0, y, self.body.x1, y + h)
     }
 
-    pub fn index_of(&self, key: &RowKey) -> Option<usize> {
-        self.keys.iter().position(|k| k == key)
+    pub fn index_of(&self, model: &BarsModel, key: &RowKey) -> Option<usize> {
+        model.rows.position(key).filter(|&i| i < self.shown)
     }
 
     pub fn placed(&self, key: &RowKey) -> Option<&Placed> {
         self.visible.iter().find(|p| &p.key == key)
     }
+
+    pub fn rows<'a>(&'a self, model: &'a BarsModel) -> RowsOf<'a> {
+        RowsOf { model, layout: self }
+    }
 }
 
-impl Rows<BarTarget> for BarsLayout {
+pub struct RowsOf<'a> {
+    model: &'a BarsModel,
+    layout: &'a BarsLayout,
+}
+
+impl Rows<BarTarget> for RowsOf<'_> {
     fn len(&self) -> usize {
-        self.shown
+        self.layout.shown
     }
 
     fn target(&self, index: usize) -> BarTarget {
-        BarTarget::Row(self.keys[index].clone())
+        BarTarget::Row(self.model.rows.rows()[index].key.clone())
     }
 
     fn position(&self, target: &BarTarget) -> Option<usize> {
-        self.index_of(target.row())
+        self.layout.index_of(self.model, target.row())
     }
 
     fn span(&self, index: usize) -> (f32, f32) {
-        self.tops.get(index).copied().unwrap_or_default()
+        self.layout.tops.get(index).copied().unwrap_or_default()
     }
 
     fn name(&self, index: usize) -> &str {
-        self.names.get(index).and_then(Option::as_ref).map_or("", Text::as_str)
+        cell(&self.model.rows, index, self.layout.cols.name).text().and_then(TextValue::text).map_or("", |t| t.as_str())
     }
 
     fn viewport(&self) -> f32 {
-        self.viewport
+        self.layout.viewport
     }
 
     fn extent(&self) -> f32 {
-        self.extent
+        self.layout.extent
     }
 }
 
@@ -295,10 +376,139 @@ fn is_section(t: &Table, cols: &Cols, row: usize) -> bool {
 }
 
 pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>) -> BarsLayout {
+    layout_from(model, next, state, body, cx, None)
+}
+
+pub fn relayout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Bars>) -> BarsLayout {
+    layout_from(model, next, state, body, cx, Some(previous))
+}
+
+fn same_row(a: Option<&TableRow>, b: Option<&TableRow>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.cells == b.cells,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn row_at<'a>(t: &'a Table, hint: usize, key: &RowKey) -> Option<&'a TableRow> {
+    match t.rows().get(hint) {
+        Some(r) if r.key == *key => Some(r),
+        _ => t.row(key),
+    }
+}
+
+struct Reuse<'a> {
+    model: &'a BarsModel,
+    next: Option<&'a BarsModel>,
+    rows: Vec<Placed>,
+}
+
+enum Taken {
+    Whole(Placed),
+    Head(Placed),
+    Nothing,
+}
+
+impl Reuse<'_> {
+    fn take(&mut self, t: &Table, cols: &Cols, next: Option<&BarsModel>, i: usize, (top, height): (f32, f32)) -> Taken {
+        let key = &t.rows()[i].key;
+        let j = match self.rows.last() {
+            Some(p) if p.key == *key => self.rows.len() - 1,
+            _ => match self.rows.iter().rposition(|p| p.key == *key) {
+                Some(j) => j,
+                None => return Taken::Nothing,
+            },
+        };
+        let p = &self.rows[j];
+        let Some(before) = row_at(&self.model.rows, p.index, key) else { return Taken::Nothing };
+        let now = &t.rows()[i];
+        let head = p.height == height
+            && (p.index + 1 < self.model.rows.len()) == (i + 1 < t.len())
+            && [cols.rank, cols.art, cols.name, cols.section].iter().flatten().all(|&c| before.cells.get(c) == now.cells.get(c));
+        if !head {
+            return Taken::Nothing;
+        }
+        let whole = same_row(Some(before), Some(now)) && same_row(next.and_then(|n| row_at(&n.rows, i, key)), self.next.and_then(|n| row_at(&n.rows, p.index, key)));
+        let mut p = if j + 1 == self.rows.len() { self.rows.pop().expect("reused row") } else { self.rows.remove(j) };
+        if !whole {
+            return Taken::Head(p);
+        }
+        p.index = i;
+        p.top = top;
+        Taken::Whole(p)
+    }
+}
+
+struct Prior<'a> {
+    rows: Reuse<'a>,
+    cols: Cols,
+    geo: Geo,
+    axes: Vec<AxisPlace>,
+    ticks: Option<AxisTicks>,
+    caption: Option<Rect>,
+    legend: Option<(Rect, Vec<LegendEntry>)>,
+    chrome: Stamp,
+    row_height: f32,
+    bar_height: f32,
+    rows_top: f32,
+    viewport: f32,
+    shown: usize,
+    name_widths: Vec<(TextValue, f32)>,
+}
+
+fn same_geometry_inputs(pm: &Table, t: &Table, cols: &Cols, shown: usize) -> bool {
+    let picks = [cols.name, cols.art, cols.opp_art, cols.readout, cols.note, cols.shortfall, cols.inflow];
+    let same = |a: Option<&Cell>, b: Option<&Cell>| match (a, b) {
+        (Some(a), Some(b)) => a.same_storage(b),
+        (None, None) => true,
+        _ => false,
+    };
+    pm.len() >= shown
+        && t.rows()[..shown].iter().zip(pm.rows()).all(|(a, b)| {
+            std::sync::Arc::ptr_eq(&a.key.0, &b.key.0) && picks.iter().flatten().all(|&c| same(a.cells.get(c), b.cells.get(c)))
+        })
+}
+
+fn scale_of(a: &AxisPlace) -> (f32, f32, f32, f32) {
+    (a.origin, a.sign, a.target, a.scale())
+}
+
+fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Bars>>) -> BarsLayout {
+    let (mut tops, mut visible, mut prior) = match previous {
+        Some(Previous { model: pm, next: pn, state: ps, body: pb, layout: pl }) => {
+            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, legend, chrome, row_height, bar_height, cols, rows_top, viewport, shown, name_widths, .. } = pl;
+            tops.clear();
+            fresh.clear();
+            old.reverse();
+            let same = pb == body && ps == state && pm.spec == model.spec && pm.rows.columns() == model.rows.columns();
+            let prior = same.then_some(Prior {
+                rows: Reuse { model: pm, next: pn, rows: old },
+                cols,
+                geo,
+                axes,
+                ticks,
+                caption,
+                legend,
+                chrome,
+                row_height,
+                bar_height,
+                rows_top,
+                viewport,
+                shown,
+                name_widths,
+            });
+            (tops, fresh, prior)
+        }
+        None => (Vec::new(), Vec::new(), None),
+    };
     let st = &cx.styles.bars;
     let spec = &model.spec.0;
     let t = &model.rows;
-    let cols = Cols::of(t);
+    let cols = match &mut prior {
+        Some(p) => std::mem::take(&mut p.cols),
+        None => Cols::of(t),
+    };
     let form = spec.form;
     let pad2 = st.pad_x + st.pad_x;
     let w = body.width() + pad2;
@@ -335,14 +545,11 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     } else {
         Vec::new()
     };
-    let legend_lines = if legend_entries.is_empty() && spec.unit.is_none() || !matches!(form, Form::Shares | Form::Stacked) {
-        0
-    } else if h >= st.legend_wrap_min_height {
-        legend_rows(&legend_entries, body.width(), spec.unit.as_deref(), cx).len().max(1)
+    let legend_h = if legend_entries.is_empty() && spec.unit.is_none() || !matches!(form, Form::Shares | Form::Stacked) {
+        0.0
     } else {
-        1
+        legend_height(&legend_entries, body.width(), h, spec.unit.as_deref(), cx)
     };
-    let legend_h = legend_lines as f32 * st.legend_row_height;
     let want_axis = match spec.axis {
         AxisChoice::On => true,
         AxisChoice::Off => false,
@@ -376,7 +583,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
         }
     };
 
-    let mut tops = Vec::with_capacity(shown);
+    tops.reserve(shown);
     let mut y = 0.0;
     for i in 0..shown {
         let rh = if is_section(t, &cols, i) { st.section_height } else { row_h };
@@ -385,24 +592,36 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     }
     let extent = y;
 
-    let any = |c: Option<usize>| c.is_some_and(|c| (0..shown).any(|i| !matches!(t.cell(i, c), Cell::Empty)));
-    let has_media = any(cols.art) || any(cols.opp_art);
-    let geo = geometry(model, &cols, shown, body, w, has_media, cx);
+    let mut name_widths = prior.as_mut().map(|p| std::mem::take(&mut p.name_widths)).unwrap_or_default();
+    let geo = match &mut prior {
+        Some(p) if p.shown == shown && same_geometry_inputs(&p.rows.model.rows, t, &cols, shown) => p.geo.clone(),
+        _ => {
+            let any = |c: Option<usize>| c.is_some_and(|c| (0..shown).any(|i| !matches!(t.cell(i, c), Cell::Empty)));
+            let has_media = any(cols.art) || any(cols.opp_art);
+            geometry(model, &cols, shown, body, w, has_media, cx, &mut name_widths)
+        }
+    };
 
-    let next_rows = next.map(|n| (&n.rows, Cols::of(&n.rows)));
-    let next_value = |key: &RowKey, pick: fn(&Cols) -> Option<usize>| -> Option<f32> {
+    let next_rows = next.map(|n| (&n.rows, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }));
+    let next_value = |i: usize, key: &RowKey, pick: fn(&Cols) -> Option<usize>| -> Option<f32> {
         let (nt, nc) = next_rows.as_ref()?;
-        let i = nt.position(key)?;
-        magnitude(value_at(nt, i, pick(nc)))
+        let j = match nt.rows().get(i) {
+            Some(r) if r.key == *key => i,
+            _ => nt.position(key)?,
+        };
+        magnitude(value_at(nt, j, pick(nc)))
     };
 
     let mut axes = Vec::new();
     let span_max = |pick: fn(&Cols) -> Option<usize>, abs: bool| -> Tween<f32> {
+        if pick(&cols).is_none() && next_rows.as_ref().is_none_or(|(_, nc)| pick(nc).is_none()) {
+            return Tween::new(0.0, 0.0);
+        }
         let mut from: f32 = 0.0;
         let mut to: f32 = 0.0;
         for i in 0..shown {
             let now = magnitude(value_at(t, i, pick(&cols)));
-            let later = next_value(&t.rows()[i].key, pick).or(now);
+            let later = next_value(i, &t.rows()[i].key, pick).or(now);
             let f = |v: Option<f32>| v.map_or(0.0, |v| if abs { v.abs() } else { v.max(0.0) });
             from = from.max(f(now));
             to = to.max(f(later));
@@ -428,7 +647,8 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
             let l = span_max(|c| c.left, false);
             let r = span_max(|c| c.right, false);
             let data = Tween::new(l.from.max(r.from), l.to.max(r.to));
-            let hi = fixed.unwrap_or(data.from).max(f32::MIN_POSITIVE);
+            let hi = fixed.unwrap_or(data.from);
+            let hi = if hi > 0.0 { hi } else { 1.0 };
             let d = if fixed.is_some() { Tween::from(hi) } else { data };
             axes.push(AxisPlace { origin: geo.centre, sign: -1.0, span: geo.centre - geo.plot_left - geo.gutter_left, target: hi, data: d });
             axes.push(AxisPlace { origin: geo.centre, sign: 1.0, span: geo.plot_right - geo.centre - geo.gutter_right, target: hi, data: d });
@@ -437,21 +657,24 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
             let l = span_max(|c| c.left, false);
             let r = span_max(|c| c.right, false);
             let data = Tween::new(l.from.max(r.from), l.to.max(r.to));
-            let hi = fixed.unwrap_or(data.from).max(f32::MIN_POSITIVE);
+            let hi = fixed.unwrap_or(data.from);
+            let hi = if hi > 0.0 { hi } else { 1.0 };
             axes.push(AxisPlace { origin: geo.plot_left, sign: 1.0, span: geo.plot_right - geo.plot_left, target: hi, data: if fixed.is_some() { Tween::from(hi) } else { data } });
         }
         Form::Split => {
             let l = span_max(|c| c.value, false);
             let r = span_max(|c| c.opp_value, false);
             let data = Tween::new(l.from.max(r.from), l.to.max(r.to));
-            let hi = fixed.unwrap_or(data.from).max(f32::MIN_POSITIVE);
+            let hi = fixed.unwrap_or(data.from);
+            let hi = if hi > 0.0 { hi } else { 1.0 };
             let d = if fixed.is_some() { Tween::from(hi) } else { data };
             axes.push(AxisPlace { origin: geo.plot_right, sign: -1.0, span: geo.plot_right - geo.plot_left, target: hi, data: d });
             axes.push(AxisPlace { origin: geo.right_plot_left, sign: 1.0, span: geo.right_plot_right - geo.right_plot_left, target: hi, data: d });
         }
         Form::Net => {
             let data = span_max(|c| c.value, true);
-            let hi = fixed.unwrap_or(data.from).max(f32::MIN_POSITIVE);
+            let hi = fixed.unwrap_or(data.from);
+            let hi = if hi > 0.0 { hi } else { 1.0 };
             let span = f32::midpoint(geo.plot_right - geo.plot_left, 0.0);
             axes.push(AxisPlace { origin: geo.centre, sign: 1.0, span, target: hi, data: if fixed.is_some() { Tween::from(hi) } else { data } });
         }
@@ -460,30 +683,64 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     for a in &mut axes {
         a.span = a.span.max(0.0);
     }
+    let mut ticks_kept = false;
     let ticks = (want_axis && form == Form::Race).then(|| {
         let a = axes[0];
-        let list = ticks(0.0, f64::from(a.target), tick_count, whole)
-            .into_iter()
-            .map(|d| (d, cx.shape(&tick_label(d, &spec.axis_format), TypeRole::Label, None)))
-            .collect();
-        AxisTicks { top: rows_bottom, height: axis_h, ticks: list }
+        let earlier = prior.as_mut().and_then(|p| {
+            let same = p.axes.first().is_some_and(|b| b.target == a.target);
+            p.ticks.take_if(|t| same && t.top == rows_bottom && t.height == axis_h)
+        });
+        ticks_kept = earlier.is_some();
+        earlier.unwrap_or_else(|| {
+            let list = ticks(0.0, f64::from(a.target), tick_count, whole)
+                .into_iter()
+                .map(|d| (d, cx.shape(&tick_label(d, &spec.axis_format), TypeRole::Label, None)))
+                .collect();
+            AxisTicks { top: rows_bottom, height: axis_h, ticks: list }
+        })
     });
+    let caption = has_caption.then(|| Rect::new(body.x0, caption_top, body.x1, rows_top));
+    let legend = (legend_h > 0.0).then(|| (Rect::new(body.x0, rows_bottom + axis_h, body.x1, rows_bottom + axis_h + legend_h), legend_entries));
+    let chrome = prior
+        .as_ref()
+        .filter(|p| {
+            p.caption == caption
+                && p.legend == legend
+                && p.geo == geo
+                && p.rows_top == rows_top
+                && p.viewport == viewport
+                && p.axes.len() == axes.len()
+                && p.axes.iter().zip(&axes).all(|(a, b)| scale_of(a) == scale_of(b))
+                && match (&p.ticks, &ticks) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a == b,
+                    (None, Some(_)) => ticks_kept,
+                    (Some(_), None) => false,
+                }
+        })
+        .map_or_else(Stamp::fresh, |p| p.chrome);
 
     let scroll = {
         let max = (extent - viewport).max(0.0);
         state.list.scroll.clamp(0.0, max)
     };
-    let mut visible = Vec::new();
+    let placing = |a: &AxisPlace| (a.origin, a.sign, a.scale());
+    let same_axes = |p: &Prior<'_>| p.axes.len() == axes.len() && p.axes.iter().zip(&axes).all(|(a, b)| placing(a) == placing(b));
+    let mut reuse = prior.and_then(|p| (p.geo == geo && same_axes(&p) && p.row_height == row_h && p.bar_height == bar_h).then_some(p.rows));
     let first = tops.partition_point(|(top, rh)| top + rh <= scroll);
     let mut i = first;
     while i < shown && tops[i].0 < scroll + viewport {
-        visible.push(place(model, &cols, &next_rows, i, tops[i], &geo, &axes, bar_h, state, cx));
+        let taken = reuse.as_mut().map_or(Taken::Nothing, |r| r.take(t, &cols, next, i, tops[i]));
+        visible.push(match taken {
+            Taken::Whole(p) => p,
+            Taken::Head(p) => place(model, &cols, &next_rows, i, tops[i], &geo, &axes, bar_h, state, cx, Some(p)),
+            Taken::Nothing => place(model, &cols, &next_rows, i, tops[i], &geo, &axes, bar_h, state, cx, None),
+        });
         i += 1;
     }
+    let mut spare = reuse.map(|r| r.rows).unwrap_or_default();
+    spare.clear();
 
-    let names: Vec<Option<Text>> = (0..shown).map(|i| cell(t, i, cols.name).text().and_then(TextValue::text).cloned()).collect();
-    let keys: Vec<RowKey> = t.rows()[..shown].iter().map(|r| r.key.clone()).collect();
-    let legend = (legend_h > 0.0).then(|| (Rect::new(body.x0, rows_bottom + axis_h, body.x1, rows_bottom + axis_h + legend_h), legend_entries));
     BarsLayout {
         body,
         form,
@@ -499,11 +756,12 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
         scroll,
         axes,
         ticks,
-        caption: has_caption.then(|| Rect::new(body.x0, caption_top, body.x1, rows_top)),
+        caption,
         legend,
         visible,
-        names,
-        keys,
+        chrome,
+        spare,
+        name_widths,
     }
 }
 
@@ -526,7 +784,8 @@ fn readout_width(t: &Table, cols: &Cols, shown: usize, cx: &Ctx<'_>) -> f32 {
     widest
 }
 
-fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, media: bool, cx: &Ctx<'_>) -> Geo {
+#[expect(clippy::too_many_arguments, reason = "geometry reads every part of the body once and keeps the measured names")]
+fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, media: bool, cx: &Ctx<'_>, name_widths: &mut Vec<(TextValue, f32)>) -> Geo {
     let st: &BarsStyle = &cx.styles.bars;
     let spec = &model.spec.0;
     let t = &model.rows;
@@ -631,9 +890,12 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
                 if sample < longest.len() {
                     longest.select_nth_unstable_by(sample, |a, b| b.cmp(a));
                 }
+                let earlier = std::mem::take(name_widths);
                 for &(_, i) in &longest[..sample] {
                     if let Some(text) = t.cell(i, c).text() {
-                        widest = widest.max(cx.text.width(&name_of(text).drawn, &name_style));
+                        let width = earlier.iter().find(|(t, _)| t == text).map_or_else(|| cx.text.width(&name_of(text).drawn, &name_style), |(_, w)| *w);
+                        name_widths.push((text.clone(), width));
+                        widest = widest.max(width);
                     }
                 }
             }
@@ -664,7 +926,6 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
 
 struct Row<'a, 'b> {
     cx: &'a Ctx<'b>,
-    top: f32,
     height: f32,
     mid: f32,
     marks: Vec<Mark>,
@@ -679,7 +940,7 @@ impl Row<'_, '_> {
 
     fn label(&mut self, axis: Option<usize>, x: Tween<f32>, dy: f32, text: ShapedText, ink: Color, settled: (f32, f32)) {
         let y = baseline(0.0, self.height, &text) + dy;
-        self.labels.push(Rect::new(settled.0, self.top + y - text.ascent, settled.1, self.top + y + text.descent));
+        self.labels.push(Rect::new(settled.0, y - text.ascent, settled.1, y + text.descent));
         self.marks.push(Mark::Text { axis, origin: Tween::new(Point::new(x.from, y), Point::new(x.to, y)), text, ink });
     }
 
@@ -698,24 +959,12 @@ impl Row<'_, '_> {
     }
 
     fn missing(&mut self, slot: Rect, label: &Formatted, right: bool) {
-        let cx = self.cx;
-        if label.look == Look::NotApplicable {
-            let t = cx.shape(&label.drawn, TypeRole::Data, Some(slot.width().max(0.0)));
-            let x = if right { slot.x1 - t.width } else { slot.x0 };
-            self.plain(x, t, cx.ink(ColourRole::TextTertiary));
-            return;
+        let stub = missing_stub(slot, label, right, self.cx);
+        if let Some(rect) = stub.hatch {
+            self.marks.push(Mark::Hatch { axis: None, rect });
         }
-        let st = &cx.styles.bars;
-        let stub = st.value_slot.min(slot.width().max(0.0));
-        let hh = cx.styles.table.partial_tab_h;
-        let x0 = if right { slot.x1 - stub } else { slot.x0 };
-        let r = Rect::from_size(x0, (self.mid - f32::midpoint(hh, 0.0)).round(), stub, hh);
-        self.marks.push(Mark::Hatch { axis: None, rect: r });
-        let gap = st.value_gap;
-        let words = cx.shape(&label.drawn, TypeRole::Label, None);
-        if slot.width() - stub - gap >= words.width {
-            let x = if right { x0 - gap - words.width } else { r.x1 + gap };
-            self.plain(x, words, cx.ink(ColourRole::Missing));
+        if let Some((x, text, ink)) = stub.words {
+            self.plain(x, text, ink);
         }
     }
 }
@@ -732,66 +981,85 @@ fn place(
     bar_h: f32,
     state: &BarsState,
     cx: &Ctx<'_>,
+    earlier: Option<Placed>,
 ) -> Placed {
     let st = &cx.styles.bars;
     let spec = &model.spec.0;
     let t = &model.rows;
     let key = t.rows()[i].key.clone();
     let mid = f32::midpoint(height, 0.0);
-    let mut r = Row { cx, top, height, mid, marks: Vec::new(), labels: Vec::new(), hits: Vec::new() };
+    let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), hits: Vec::new() };
     let band = Rect::new(g.left, 0.0, g.right, height);
 
     if is_section(t, cols, i) {
         let label = cell(t, i, cols.section).text().map(name_of).map(|f| f.drawn).unwrap_or_default();
         let text = cx.shape(&label, TypeRole::Label, Some(g.right - g.name_x));
         r.plain(g.left, text, cx.ink(ColourRole::TextSecondary));
-        return Placed { index: i, key, top, height, marks: r.marks, labels: Vec::new(), hits: Vec::new(), spoken: Spoken { name: label, printed: String::new(), spoken: String::new() }, section: true };
-    }
-
-    let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == &key);
-    let followed = spec.followed.as_ref() == Some(&key);
-    let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == &key);
-    if followed {
-        r.marks.push(Mark::Band { rect: band, role: ColourRole::RowSelected });
-    } else if hovered {
-        r.marks.push(Mark::Band { rect: band, role: ColourRole::RowHover });
-    }
-    if focused {
-        r.marks.push(Mark::Focus { rect: band });
-    }
-    if spec.form == Form::Net && i + 1 < t.len() {
-        r.marks.push(Mark::Rule { rect: Rect::new(g.left, height - cx.hairline(), g.right, height), role: ColourRole::Hairline });
+        let ids = Ids::of(&key);
+        let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
+        return Placed { index: i, key, top, height, marks: r.marks, labels: Vec::new(), hits: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh() };
     }
 
     let ink = cx.ink(ColourRole::TextPrimary);
     let muted = cx.ink(ColourRole::TextSecondary);
-    let who_name = cell(t, i, cols.name).text().map(name_of);
     let paint = cell(t, i, cols.paint).paint().unwrap_or(Paint::Role(ColourRole::DataMeasure));
     let colour = paint.resolve(cx.tokens);
-    let name_missing = who_name.as_ref().is_some_and(|n| n.look.is_missing());
+    let (head_stamp, name_missing, spoken_name) = match earlier {
+        Some(p) => {
+            r.marks = p.marks;
+            r.marks.truncate(p.head);
+            (p.head_stamp, p.name_missing, p.spoken.name)
+        }
+        None => {
+            let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == &key);
+            let followed = spec.followed.as_ref() == Some(&key);
+            let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == &key);
+            if followed {
+                r.marks.push(Mark::Band { rect: band, role: ColourRole::RowSelected });
+            } else if hovered {
+                r.marks.push(Mark::Band { rect: band, role: ColourRole::RowHover });
+            }
+            if focused {
+                r.marks.push(Mark::Focus { rect: band });
+            }
+            if spec.form == Form::Net && i + 1 < t.len() {
+                r.marks.push(Mark::Rule { rect: Rect::new(g.left, height - cx.hairline(), g.right, height), role: ColourRole::Hairline });
+            }
+            let who_name = cell(t, i, cols.name).text().map(name_of);
+            let name_missing = who_name.as_ref().is_some_and(|n| n.look.is_missing());
+            if let Some(rank) = cell(t, i, cols.rank).int() {
+                let text = cx.shape(&rank.to_string(), st.rank_font, None);
+                r.plain(g.rank_x + st.rank_width - text.width, text, cx.ink(st.rank_ink));
+            }
+            if let Some(a) = cell(t, i, cols.art).art() {
+                let fr = Rect::from_size(g.media_x, (mid - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
+                r.marks.push(Mark::Art { rect: fr, art: a.clone() });
+            }
+            let spoken_name = match who_name {
+                Some(f) => {
+                    if g.name_w > 0.0 {
+                        let whole = cx.shape(&f.drawn, st.name_font, None);
+                        let shaped = if whole.width <= g.name_w { whole } else { cx.shape(&f.drawn, st.name_font, Some(g.name_w)) };
+                        r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
+                    }
+                    f.spoken
+                }
+                None => String::new(),
+            };
+            (Stamp::fresh(), name_missing, spoken_name)
+        }
+    };
+    let head = r.marks.len();
     let bar_colour = if name_missing { cx.ink(ColourRole::Missing) } else { colour };
-
-    if let Some(rank) = cell(t, i, cols.rank).int() {
-        let text = cx.shape(&rank.to_string(), st.rank_font, None);
-        r.plain(g.rank_x + st.rank_width - text.width, text, cx.ink(st.rank_ink));
-    }
-    if let Some(a) = cell(t, i, cols.art).art() {
-        let fr = Rect::from_size(g.media_x, (mid - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
-        r.marks.push(Mark::Art { rect: fr, art: a.clone() });
-    }
-    let name_text = who_name.as_ref().map(|f| f.drawn.clone()).unwrap_or_default();
-    if g.name_w > 0.0 && who_name.is_some() {
-        let whole = cx.shape(&name_text, st.name_font, None);
-        let shaped = if whole.width <= g.name_w { whole } else { cx.shape(&name_text, st.name_font, Some(g.name_w)) };
-        r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
-    }
-    let spoken_name = who_name.as_ref().map(|f| f.spoken.clone()).unwrap_or_default();
     let mut spoken = Spoken { name: spoken_name, printed: String::new(), spoken: String::new() };
 
     let fmt_of = |c: Option<usize>| c.map_or(Format::Integer, |c| t.columns()[c].format.clone());
     let next_of = |c: fn(&Cols) -> Option<usize>| -> Option<f32> {
         let (nt, nc) = next_rows.as_ref()?;
-        let j = nt.position(&key)?;
+        let j = match nt.rows().get(i) {
+            Some(r) if r.key == key => i,
+            _ => nt.position(&key)?,
+        };
         magnitude(value_at(nt, j, c(nc)))
     };
     let radius = cx.radius(st.bar_radius).min(bar_h * st.bar_radius_cap_ratio);
@@ -800,7 +1068,7 @@ fn place(
     match spec.form {
         Form::Race => {
             let a = axes[0];
-            let v = value_at(t, i, cols.value).cloned().unwrap_or(Value::Zero);
+            let v = value_at(t, i, cols.value).cloned().unwrap_or_else(unrecorded);
             let f = formatted(&v, &fmt_of(cols.value));
             spoken.printed = f.drawn.clone();
             spoken.spoken = f.spoken.clone();
@@ -814,20 +1082,29 @@ fn place(
                 let by = r.bar_y(bar_h);
                 let need = magnitude(value_at(t, i, cols.target)).filter(|n| *n > 0.0);
                 let parts: Vec<(usize, f32)> = cols.parts.iter().filter_map(|&c| magnitude(value_at(t, i, Some(c))).map(|m| (c, m.max(0.0)))).collect();
-                let total: f32 = parts.iter().map(|(_, m)| m).sum();
-                if !parts.is_empty() && total > 0.0 && need.is_none() {
+                let unread = parts.len() < cols.parts.iter().filter(|&&c| value_at(t, i, Some(c)).is_some()).count();
+                let next_part = |c: usize| -> Option<f32> {
+                    let (nt, _) = next_rows.as_ref()?;
+                    let j = nt.position(&key)?;
+                    magnitude(nt.cell(j, nt.column(&t.columns()[c].key)?).value()).map(|m| m.max(0.0))
+                };
+                if !parts.is_empty() && now > 0.0 && need.is_none() {
                     let gap = a.data(st.segment_gap);
+                    let scale = Tween::new(len(now) / now, if later > 0.0 { len(later) / later } else { 0.0 });
                     let mut at = Tween::from(0.0);
                     let count = parts.len();
                     for (k, (c, m)) in parts.iter().enumerate() {
-                        let share = m / total;
-                        let end = Tween::new(at.from + share * len(now), at.to + share * len(later));
+                        let m_later = next_part(*c).unwrap_or(*m);
+                        let end = Tween::new(at.from + m * scale.from, at.to + m_later * scale.to);
                         let last = k + 1 == count;
                         let x1 = |e: f32| if last { e } else { (e - gap).max(0.0) };
                         let seg = Tween::new(Rect::new(at.from, by, x1(end.from), by + bar_h), Rect::new(at.to, by, x1(end.to), by + bar_h));
                         let pc = t.columns()[*c].paint.map_or(colour, |p| p.resolve(cx.tokens));
                         r.marks.push(Mark::Bar { axis: 0, rect: seg, colour: pc, corners: if last { Corners::ROUND_RIGHT } else { Corners::SQUARE }, radius });
                         at = end;
+                    }
+                    if (unread || v.reason().is_some()) && at.from < len(now) {
+                        r.marks.push(Mark::Hatch { axis: Some(0), rect: Rect::new(at.from, by, len(now), by + bar_h) });
                     }
                 } else {
                     let rect = Tween::new(Rect::new(0.0, by, len(now), by + bar_h), Rect::new(0.0, by, len(later), by + bar_h));
@@ -850,8 +1127,15 @@ fn place(
                     });
                     end = Tween::new(end.from.max(n), end.to.max(n_later));
                 }
-                if g.show_readout {
+                let readout_text = [cols.readout, cols.note, cols.shortfall]
+                    .iter()
+                    .filter_map(|&c| cell(t, i, c).text().and_then(TextValue::text).map(|x| x.as_str().to_owned()))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if g.show_readout && !readout_text.is_empty() {
                     readout(&mut r, t, cols, i, g, cx);
+                    spoken.spoken = format!("{}, {readout_text}", spoken.spoken);
+                    spoken.printed = readout_text;
                 } else {
                     let text = cx.shape(&f.drawn, value_style, None);
                     let label_w = text.width;
@@ -879,17 +1163,19 @@ fn place(
             r.hits.push((BarTarget::Row(key.clone()), None, band));
         }
         Form::Shares | Form::Stacked => {
-            let whole = value_at(t, i, cols.whole).cloned().unwrap_or(Value::Zero);
+            let whole = value_at(t, i, cols.whole).cloned().unwrap_or_else(unrecorded);
             let wf = formatted(&whole, &fmt_of(cols.whole));
             let by = r.bar_y(bar_h);
             let plot = Rect::new(g.plot_left, by, g.plot_right, by + bar_h);
             let mut printed = Vec::new();
+            let mut said = Vec::new();
             r.hits.push((BarTarget::Row(key.clone()), None, band));
             if wf.look.is_missing() || whole.measured().is_none_or(|w| w.is_zero()) {
                 if wf.look.is_missing() {
                     r.marks.push(Mark::Hatch { axis: None, rect: plot });
                     let words = cx.shape(&wf.drawn, TypeRole::Label, Some(plot.width()));
                     r.plain(plot.centre().x - f32::midpoint(words.width, 0.0), words, cx.ink(ColourRole::Missing));
+                    said.push(wf.spoken);
                     printed.push(wf.drawn);
                 } else {
                     r.marks.push(Mark::Bar { axis: 0, rect: Tween::from(Rect::new(0.0, by, 1.0, by + bar_h)), colour: cx.ink(ColourRole::BarTrack), corners: Corners::ROUND, radius });
@@ -907,12 +1193,13 @@ fn place(
                     let Some(pv) = value_at(t, i, Some(c)) else { continue };
                     let pf = formatted(pv, &column.format);
                     if pf.look.is_missing() {
+                        said.push(format!("{} {}", column.label, pf.spoken));
                         any_missing = true;
                         continue;
                     }
                     let Some(m) = magnitude(Some(pv)).filter(|m| *m > 0.0) else { continue };
                     let share_now = (m / wn).clamp(0.0, 1.0);
-                    let nm = next_rows.as_ref().and_then(|(nt, _)| nt.position(&key).and_then(|j| magnitude(nt.cell(j, c).value()))).unwrap_or(m);
+                    let nm = next_rows.as_ref().and_then(|(nt, _)| magnitude(nt.cell(nt.position(&key)?, nt.column(&column.key)?).value())).unwrap_or(m);
                     let share_later = if next_whole > 0.0 { (nm / next_whole).clamp(0.0, 1.0) } else { share_now };
                     let end = Tween::new((at.from + share_now).min(1.0), (at.to + share_later).min(1.0));
                     let last = active.last() == Some(&c) && !any_missing;
@@ -928,8 +1215,10 @@ fn place(
                     };
                     r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius });
                     let px = a.px(end.from) - a.px(at.from);
-                    let share = share_text(pv, &whole).map(|s| s.drawn).unwrap_or_default();
+                    let shared = share_text(pv, &whole);
+                    let share = shared.as_ref().map(|s| s.drawn.clone()).unwrap_or_default();
                     let full = format!("{} {share}", column.label);
+                    said.push(format!("{} {}", column.label, shared.map(|s| s.spoken).unwrap_or_default()));
                     printed.push(full.clone());
                     if px >= st.segment_label_min {
                         let label_ink = readable_on(pc, cx.ink(ColourRole::TextOnAccent), ink);
@@ -964,11 +1253,11 @@ fn place(
                 r.plain(g.readout_x + g.readout_w - shaped.width, shaped, muted);
             }
             spoken.printed = printed.join(", ");
-            spoken.spoken = spoken.printed.clone();
+            spoken.spoken = said.join(", ");
         }
         Form::Paired | Form::StackedPair => {
-            let lv = value_at(t, i, cols.left).cloned().unwrap_or(Value::Zero);
-            let rv = value_at(t, i, cols.right).cloned().unwrap_or(Value::Zero);
+            let lv = value_at(t, i, cols.left).cloned().unwrap_or_else(unrecorded);
+            let rv = value_at(t, i, cols.right).cloned().unwrap_or_else(unrecorded);
             let lf = formatted(&lv, &fmt_of(cols.left));
             let rf = formatted(&rv, &fmt_of(cols.right));
             let lname = cols.left.map(|c| t.columns()[c].label.to_string()).unwrap_or_default();
@@ -1101,7 +1390,7 @@ fn place(
         }
         Form::Net => {
             let a = axes[0];
-            let v = value_at(t, i, cols.value).cloned().unwrap_or(Value::Zero);
+            let v = value_at(t, i, cols.value).cloned().unwrap_or_else(unrecorded);
             let f = formatted(&v, &fmt_of(cols.value));
             spoken.printed = f.drawn.clone();
             spoken.spoken = f.spoken.clone();
@@ -1160,7 +1449,9 @@ fn place(
             r.hits.push((BarTarget::Row(key.clone()), None, band));
         }
     }
-    Placed { index: i, key, top, height, marks: r.marks, labels: r.labels, hits: r.hits, spoken, section: false }
+    let ids = Ids::of(&key);
+    let axes = axes_of(&r.marks, &r.hits);
+    Placed { index: i, key, top, height, marks: r.marks, labels: r.labels, hits: r.hits, spoken, section: false, axes, head, name_missing, ids, head_stamp, stamp: Stamp::fresh() }
 }
 
 fn readout(r: &mut Row<'_, '_>, t: &Table, cols: &Cols, i: usize, g: &Geo, cx: &Ctx<'_>) {

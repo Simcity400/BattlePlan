@@ -161,3 +161,25 @@ fn the_fallback_face_for_a_character_does_not_depend_on_what_was_shaped_before()
     let _ = after_cjk.shape("\u{4e2d}\u{6587}", &body, None);
     assert_eq!(arrow(&after_cjk), alone, "faces loaded {:?} vs {:?}", after_cjk.face_names(), fresh.face_names());
 }
+
+#[test]
+fn figures_compose_from_digit_advances_exactly_as_shaping_places_them_and_skip_the_cache() {
+    let text = TextSystem::bundled_only();
+    for scale in [1.0, 1.25, 1.5] {
+        for weight in [400, 500, 600] {
+            let data = style(12.0 * scale, weight, true);
+            for figure in ["0", "3,177,878", "\u{2212}12.5%", "\u{00b1}0", "1,204k","(42)", "1/3 \u{2014} 7:05"] {
+                let before = text.stats();
+                let composed = text.shape(figure, &data, None);
+                let after = text.stats();
+                assert_eq!(after.composed, before.composed + 1, "{figure} was composed");
+                assert_eq!(after.shaped, before.shaped, "{figure} was not shaped");
+                let shaped = text.lock().shape(figure, &crate::Style::of(&data), None);
+                assert_eq!(composed, shaped, "{figure} at {scale} weight {weight}");
+                assert_eq!(text.width(figure, &data), shaped.width);
+            }
+        }
+    }
+    let narrow = text.shape("3,177,878", &style(12.0, 500, true), Some(20.0));
+    assert!(narrow.truncated);
+}
