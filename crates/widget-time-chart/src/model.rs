@@ -203,8 +203,23 @@ impl Model for TimeChartModel {
         invariants(&self.looks, &self.markers, &self.gaps, &self.series, &self.spec().format, self.series.hour(), i32::MIN, &[]).map_err(BuildError::refusal)
     }
 
-    fn admits(&self, _: &TimeChartDelta) -> Result<(), widget_core::model::Refusal> {
-        Ok(())
+    fn admits(&self, d: &TimeChartDelta) -> Result<(), widget_core::model::Refusal> {
+        let base = i64::from(self.hour());
+        let retroactive = !d.gaps.cells.is_empty() || d.gaps.appended.iter().any(|r| r.cells.first().and_then(Cell::int).is_none_or(|h| h <= base));
+        if d.series.reset.is_some() || d.looks.reset.is_some() || d.markers.reset.is_some() || d.gaps.reset.is_some() || retroactive {
+            let mut next = self.clone();
+            next.change(d).map_err(|e| widget_core::model::Refusal::new(e.to_string()))?;
+            return next.check();
+        }
+        let looks = changed(&self.looks, &d.looks)?;
+        let markers = changed(&self.markers, &d.markers)?;
+        let gaps = changed(&self.gaps, &d.gaps)?;
+        let format = d.spec.as_ref().map_or(&self.spec().format, |s| &s.format);
+        if *format == Format::Share && self.spec().format != Format::Share {
+            shares(&self.series, &[], true).map_err(BuildError::refusal)?;
+        }
+        let pending: Vec<(RowKey, i32, Value)> = d.series.appended.iter().map(|(k, pts)| (k, pts)).chain(d.series.replaced.iter().map(|(k, _, pts)| (k, pts))).flat_map(|(k, pts)| pts.iter().filter_map(move |(h, r)| Some((k.clone(), *h, added(r)?)))).collect();
+        invariants(&looks, &markers, &gaps, &self.series, format, d.series.hour.unwrap_or(self.hour()), self.hour(), &pending).map_err(BuildError::refusal)
     }
 
     fn change(&mut self, d: &TimeChartDelta) -> Result<(), DeltaError> {
@@ -270,6 +285,27 @@ impl BuildError {
         }
     }
 }
+
+fn changed<'a, T: Model + Clone>(now: &'a T, delta: &T::Delta) -> Result<std::borrow::Cow<'a, T>, widget_core::model::Refusal>
+where
+    T::Delta: Default + PartialEq,
+{
+    if *delta == T::Delta::default() {
+        return Ok(std::borrow::Cow::Borrowed(now));
+    }
+    let mut next = now.clone();
+    next.change(delta).map_err(|e| widget_core::model::Refusal::new(e.to_string()))?;
+    Ok(std::borrow::Cow::Owned(next))
+}
+
+fn added(r: &widget_core::model::Reading) -> Option<Value> {
+    match *r {
+        widget_core::model::Reading::Value { units, scale, .. } => Fixed::new(i128::from(units), scale).ok().map(Value::known),
+        widget_core::model::Reading::Gap { .. } => Some(Value::NotRecorded(Reason::new(GAP_READING).ok()?)),
+    }
+}
+
+const GAP_READING: &str = "The delta adds a missing reading.";
 
 fn shareable(v: &Value) -> bool {
     v.measured().is_none_or(|m| !m.is_negative() && m <= Fixed::integer(1))
