@@ -48,7 +48,7 @@ impl Applied {
     }
 
     pub fn unconfirmed(error: &io::Error) -> Self {
-        Self { value: (), result: (), warning: Some(format!("the change was made, but Windows didn’t confirm it reached the disk: {error}")) }
+        Self { value: (), result: (), warning: Some(unconfirmed(error)) }
     }
 }
 
@@ -290,22 +290,11 @@ impl Receipt<'_> {
                 };
                 preferred.with_file_name(name)
             };
-            #[cfg(windows)]
-            let moved = crate::publication::rename_new(staged, &candidate);
-            #[cfg(not(windows))]
-            let moved = if candidate.exists() {
-                Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination exists"))
-            } else {
-                fs::rename(staged, &candidate)
-            };
-            match moved {
-                Ok(()) => {
+            match crate::publication::rename_new(staged, &candidate) {
+                Ok(unsynced) => {
                     #[cfg(windows)]
-                    let warning = crate::publication::sync_file(&candidate).err().map(|error| {
-                        format!("the change was made, but Windows didn’t confirm it reached the disk: {error}")
-                    });
-                    #[cfg(not(windows))]
-                    let warning = None;
+                    let unsynced = unsynced.or_else(|| crate::publication::sync_file(&candidate).err());
+                    let warning = unsynced.map(|error| unconfirmed(&error));
                     return Ok(Applied { value: candidate, result: (), warning });
                 }
                 Err(error)
@@ -339,8 +328,19 @@ fn replace_staged_inner(staged: &Path, path: &Path) -> io::Result<Applied> {
         Err(crate::publication::ReplaceError::Unflushed(error)) => Ok(Applied::unconfirmed(&error)),
     };
     #[cfg(not(windows))]
-    let replaced = fs::rename(staged, path).map(|()| Applied::confirmed());
+    let replaced = fs::rename(staged, path).map(|()| {
+        let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        match File::open(folder).and_then(|folder| folder.sync_all()) {
+            Ok(()) => Applied::confirmed(),
+            Err(error) => Applied::unconfirmed(&error),
+        }
+    });
     replaced
+}
+
+fn unconfirmed(error: &io::Error) -> String {
+    let system = if cfg!(windows) { "Windows" } else { "the system" };
+    format!("the change was made, but {system} didn’t confirm it reached the disk: {error}")
 }
 
 pub static EXIT: Exit = Exit::new();
@@ -487,6 +487,28 @@ mod tests {
         let _ = receipt.replace_staged(&complete, &dest).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"finished clip");
         assert!(!complete.exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let linked = folder.join("linked.mp4");
+            std::os::unix::fs::symlink(folder.join("nowhere"), &linked).unwrap();
+            let clip = stage_path(&linked).unwrap();
+            fs::write(&clip, b"clip").unwrap();
+            let published = receipt.publish_distinct(&clip, &linked).unwrap();
+            assert_ne!(published.value, linked, "a dangling link at the name is a taken name, not one to replace");
+            assert!(fs::symlink_metadata(&linked).unwrap().file_type().is_symlink());
+
+            let sealed = folder.join("unlisted");
+            fs::create_dir(&sealed).unwrap();
+            let settings = sealed.join("settings.json");
+            fs::set_permissions(&sealed, fs::Permissions::from_mode(0o300)).unwrap();
+            let replaced = receipt.replace(&settings, |out| out.write_all(b"{}"));
+            fs::set_permissions(&sealed, fs::Permissions::from_mode(0o755)).unwrap();
+            let replaced = replaced.unwrap();
+            assert!(replaced.warning.is_some(), "a folder whose sync failed is not confirmed");
+            assert_eq!(fs::read(&settings).unwrap(), b"{}");
+        }
         drop(receipt);
         fs::remove_dir_all(folder).unwrap();
     }

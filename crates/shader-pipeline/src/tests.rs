@@ -26,8 +26,20 @@ fn the_compiler_is_the_named_library_and_nothing_else() {
             Some(format!("{} has no DxcCreateInstance", dxc::LIBRARY).as_str())
         );
     }
+    let staged = std::env::current_exe().unwrap().with_file_name(dxc::LIBRARY);
+    let loaded = || {
+        #[cfg(windows)]
+        let held = libloading::os::windows::Library::open_already_loaded(&staged).is_ok();
+        #[cfg(unix)]
+        // SAFETY: RTLD_NOLOAD only looks the library up; it runs no initialiser.
+        let held = unsafe { libloading::os::unix::Library::open(Some(&staged), libc::RTLD_NOLOAD | libc::RTLD_LAZY) }.is_ok();
+        held
+    };
+    let unloaded_before = !loaded();
     if let Ok(compiler) = Compiler::discover() {
         assert_eq!(compiler.library.version().unwrap(), DXC_VERSION);
+        drop(compiler);
+        assert!(!unloaded_before || !loaded(), "a compiler library nothing holds is unloaded");
     }
 }
 

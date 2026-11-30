@@ -133,15 +133,17 @@ fn local(user_dir: &Path, workshop: Option<&Path>, path: PathBuf) -> Candidate {
     match read_document(&path) {
         Ok(document) => describe(&mut candidate, document, |document| {
             let declared = |key: &[u8]| scalar(document, key);
+            let remote = declared(b"remote_file_id")?.filter(|id| !id.is_empty());
+            let remote = remote.as_deref();
             match (declared(b"path")?, declared(b"archive")?) {
                 (Some(folder), None) => {
-                    source_path(user_dir, folder.trim_end_matches(['/', '\\']), true, workshop)
+                    source_path(user_dir, folder.trim_end_matches(['/', '\\']), true, workshop, remote)
                         .map(LayerSource::Folder)
                         .map_err(|error| {
                             invalid(format!("its folder {folder} cannot be read: {error}"))
                         })
                 }
-                (None, Some(archive)) => source_path(user_dir, &archive, true, workshop)
+                (None, Some(archive)) => source_path(user_dir, &archive, true, workshop, remote)
                     .map(LayerSource::Archive)
                     .map_err(|error| {
                         invalid(format!("its archive {archive} cannot be read: {error}"))
@@ -178,7 +180,7 @@ fn workshop(folder: PathBuf, item: String) -> Candidate {
         Ok(document) => describe(&mut candidate, document, |document| {
             match scalar(document, b"archive")? {
                 Some(archive) => {
-                    let name = Path::new(&archive).file_name().ok_or_else(|| {
+                    let name = windows_parts(&archive).last().copied().filter(|name| *name != "..").ok_or_else(|| {
                         invalid(format!("its archive {archive} has no file name"))
                     })?;
                     fs::canonicalize(folder.join(name))
