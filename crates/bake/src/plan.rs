@@ -17,6 +17,11 @@ pub struct Plan {
     pub workers: usize,
     pub coarse: bool,
     pub fine: bool,
+    pub registered: Vec<dataset::Registration>,
+}
+
+pub fn chains() -> Vec<dataset::Registration> {
+    dataset::datasets().map(dataset::Registration::Chain).collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -58,6 +58,7 @@ pub static DATASET: Dataset = Dataset {
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::CountryFactories, columns: &FIELDS, keyed: false }],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
+    series: false,
     open: |_, facts| Box::new(Factories::new(facts.clone())),
 };
 

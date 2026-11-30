@@ -31,7 +31,7 @@ fn open(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> 
 }
 
 pub(crate) fn hourly(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
-    let mut folds = vec![open(campaign, dataset, instance)];
+    let mut folds = vec![drive::Folding::Chain(open(campaign, dataset, instance))];
     let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
     let mut costs = [Cost::default()];
     let mut bytes = Vec::new();
@@ -40,18 +40,18 @@ pub(crate) fn hourly(campaign: &Campaign, dataset: &'static Dataset, instance: &
         .map(|hour| {
             feed.hour(hour, &mut folds, &mut costs).unwrap();
             bytes.clear();
-            folds[0].take(&mut bytes);
-            folds[0].shown().clone()
+            folds[0].chain().take(&mut bytes);
+            folds[0].chain().shown().clone()
         })
         .collect()
 }
 
 pub(crate) fn seeded(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance, hour: i32) -> State {
-    let mut folds = vec![open(campaign, dataset, instance)];
+    let mut folds = vec![drive::Folding::Chain(open(campaign, dataset, instance))];
     let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
     feed.hour(hour, &mut folds, &mut [Cost::default()]).unwrap();
-    folds[0].take(&mut Vec::new());
-    folds[0].shown().clone()
+    folds[0].chain().take(&mut Vec::new());
+    folds[0].chain().shown().clone()
 }
 
 fn day_end(span: Span, hour: i32) -> bool {
@@ -59,7 +59,7 @@ fn day_end(span: Span, hour: i32) -> bool {
 }
 
 fn daily(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<(i32, State)> {
-    let mut folds = vec![open(campaign, dataset, instance)];
+    let mut folds = vec![drive::Folding::Chain(open(campaign, dataset, instance))];
     let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
     let mut costs = [Cost::default()];
     let mut out = Vec::new();
@@ -67,12 +67,12 @@ fn daily(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) ->
     let mut bytes = Vec::new();
     for hour in campaign.hours() {
         feed.hour(hour, &mut folds, &mut costs).unwrap();
-        folds[0].take(&mut Vec::new());
+        folds[0].chain().take(&mut Vec::new());
         let first = hour == campaign.span.first();
         if first || day_end(campaign.span, hour) {
             bytes.clear();
-            let changed = folds[0].take_day(&mut bytes);
-            let state = held.get_or_insert_with(|| folds[0].state());
+            let changed = folds[0].chain().take_day(&mut bytes);
+            let state = held.get_or_insert_with(|| folds[0].chain().state());
             if changed && !first {
                 timeline::Codec::apply_delta(&mut StateCodec, state, &bytes).unwrap();
             }
@@ -110,7 +110,7 @@ struct Killing<'a> {
 }
 
 impl Feed for Killing<'_> {
-    fn hour(&mut self, hour: i32, folds: &mut [Box<dyn Fold>], costs: &mut [Cost]) -> io::Result<()> {
+    fn hour(&mut self, hour: i32, folds: &mut [drive::Folding], costs: &mut [Cost]) -> io::Result<()> {
         self.feed.hour(hour, folds, costs)?;
         if let Some((stop, at)) = self.stop
             && hour >= at
@@ -150,7 +150,7 @@ fn job(cache: &Cache, campaign: &Campaign, chunk: Span, kill: Option<i32>, commi
         .collect();
     let stop = AtomicBool::new(false);
     let mut feed = Killing { feed: Readers::new(&campaign.recording, &campaign.stretches, &datasets), stop: kill.map(|at| (&stop, at)) };
-    drive::produce(cache, chunk, &mut lanes, &mut folds, &mut feed, &stop);
+    drive::produce_chains(cache, chunk, &mut lanes, &mut folds, &mut feed, &stop);
     if kill.is_some() {
         for lane in &mut lanes {
             drop(lane.writer.take());

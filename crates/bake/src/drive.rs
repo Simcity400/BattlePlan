@@ -1,7 +1,7 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dataset::{Dataset, Fold, Hour, Seed, StateCodec};
+use dataset::{Fold, Hour, Registration, Seed, StateCodec, Stream};
 use replay_columnar::manifest::Status;
 use replay_data::rows::TableId;
 use replay_recording::cells::TableReader;
@@ -14,8 +14,90 @@ use crate::{COMMIT_HOURS, Cost, Done, Skip};
 pub(crate) const COMMIT_BYTES: u64 = 1 << 20;
 pub(crate) const GAP: &str = "No session of this branch was recorded at this hour";
 
+pub(crate) enum Folding {
+    Chain(Box<dyn Fold>),
+    Stream(Box<dyn Stream>),
+}
+
+impl From<Box<dyn Fold>> for Folding {
+    fn from(fold: Box<dyn Fold>) -> Self {
+        Folding::Chain(fold)
+    }
+}
+
+impl From<Box<dyn Stream>> for Folding {
+    fn from(stream: Box<dyn Stream>) -> Self {
+        Folding::Stream(stream)
+    }
+}
+
+impl Folding {
+    pub(crate) fn open(registration: Registration, instance: &dataset::Instance, facts: &dataset::Facts) -> Self {
+        match registration {
+            Registration::Chain(d) => Folding::Chain((d.open)(instance, facts)),
+            Registration::Stream(d) => Folding::Stream((d.open)(instance, facts)),
+        }
+    }
+
+    pub(crate) fn hour(&mut self, at: &Hour<'_>) {
+        match self {
+            Folding::Chain(fold) => fold.hour(at),
+            Folding::Stream(stream) => stream.hour(at),
+        }
+    }
+
+    fn gap(&mut self, hour: i32, why: &str) {
+        match self {
+            Folding::Chain(fold) => fold.gap(why),
+            Folding::Stream(stream) => stream.gap(hour, why),
+        }
+    }
+
+    fn drain(&mut self, scratch: &mut Vec<u8>) {
+        match self {
+            Folding::Chain(fold) => {
+                fold.take(scratch);
+                scratch.clear();
+                if let Some(series) = fold.series() {
+                    series.take(scratch);
+                    scratch.clear();
+                }
+            }
+            Folding::Stream(stream) => {
+                stream.take(scratch);
+                scratch.clear();
+            }
+        }
+    }
+
+    pub(crate) fn chain(&mut self) -> &mut dyn Fold {
+        match self {
+            Folding::Chain(fold) => fold.as_mut(),
+            Folding::Stream(_) => panic!("a stream has no chain output"),
+        }
+    }
+
+    pub(crate) fn stream_take(&mut self, out: &mut Vec<u8>) -> bool {
+        match self {
+            Folding::Chain(fold) => fold.series().is_some_and(|s| s.take(out)),
+            Folding::Stream(stream) => stream.take(out),
+        }
+    }
+
+    pub(crate) fn stream_seed(&mut self, out: &mut Vec<u8>) {
+        match self {
+            Folding::Chain(fold) => {
+                if let Some(series) = fold.series() {
+                    series.seed(out);
+                }
+            }
+            Folding::Stream(stream) => stream.seed(out),
+        }
+    }
+}
+
 pub(crate) trait Feed {
-    fn hour(&mut self, hour: i32, folds: &mut [Box<dyn Fold>], costs: &mut [Cost]) -> io::Result<()>;
+    fn hour(&mut self, hour: i32, folds: &mut [Folding], costs: &mut [Cost]) -> io::Result<()>;
 }
 
 struct Held {
@@ -35,9 +117,10 @@ pub(crate) struct Readers<'a> {
 }
 
 impl<'a> Readers<'a> {
-    pub(crate) fn new(recording: &'a Recording, stretches: &'a [(u32, i32, i32)], datasets: &[&'static Dataset]) -> Self {
+    pub(crate) fn new<R: Into<Registration> + Copy>(recording: &'a Recording, stretches: &'a [(u32, i32, i32)], registered: &[R]) -> Self {
+        let datasets: Vec<Registration> = registered.iter().map(|&r| r.into()).collect();
         let mut tables: Vec<(TableId, Vec<usize>, bool)> = Vec::new();
-        for input in datasets.iter().flat_map(|d| d.inputs) {
+        for input in datasets.iter().flat_map(|d| d.inputs()) {
             let columns = input.columns.iter().map(|name| dataset::fold::column(input.table, name));
             match tables.iter_mut().find(|(table, ..)| *table == input.table) {
                 Some((_, held, keyed)) => {
@@ -51,8 +134,8 @@ impl<'a> Readers<'a> {
             columns.sort_unstable();
             columns.dedup();
         }
-        let maps = datasets.iter().map(|d| d.inputs.iter().map(|input| tables.iter().position(|(table, ..)| *table == input.table).unwrap_or(0)).collect()).collect();
-        let from_start = datasets.iter().any(|d| d.seed == Seed::RunStart);
+        let maps = datasets.iter().map(|d| d.inputs().iter().map(|input| tables.iter().position(|(table, ..)| *table == input.table).unwrap_or(0)).collect()).collect();
+        let from_start = datasets.iter().any(|d| d.seed() == Seed::RunStart);
         Self { recording, stretches, tables, maps, from_start, held: None }
     }
 
@@ -75,7 +158,7 @@ impl<'a> Readers<'a> {
             .collect()
     }
 
-    fn fold(&self, held: &Held, fresh: bool, folds: &mut [Box<dyn Fold>], costs: &mut [Cost]) {
+    fn fold(&self, held: &Held, fresh: bool, folds: &mut [Folding], costs: &mut [Cost]) {
         for ((fold, map), cost) in folds.iter_mut().zip(&self.maps).zip(costs.iter_mut()) {
             let ((), spent) = timed(|| fold.hour(&Hour::new(held.hour, fresh, &held.readers, map, &held.before)));
             cost.fold_ns += spent;
@@ -101,12 +184,12 @@ impl<'a> Readers<'a> {
 }
 
 impl Feed for Readers<'_> {
-    fn hour(&mut self, hour: i32, folds: &mut [Box<dyn Fold>], costs: &mut [Cost]) -> io::Result<()> {
+    fn hour(&mut self, hour: i32, folds: &mut [Folding], costs: &mut [Cost]) -> io::Result<()> {
         let at = self.stretches.partition_point(|&(_, _, last)| last < hour);
         let Some(&(run, first, _)) = self.stretches.get(at).filter(|&&(_, first, _)| first <= hour) else {
             self.held = None;
             for fold in folds.iter_mut() {
-                fold.gap(GAP);
+                fold.gap(hour, GAP);
             }
             return Ok(());
         };
@@ -130,8 +213,7 @@ impl Feed for Readers<'_> {
                 while held.hour < hour {
                     let mut scratch = Vec::new();
                     for fold in folds.iter_mut() {
-                        fold.take(&mut scratch);
-                        scratch.clear();
+                        fold.drain(&mut scratch);
                     }
                     Self::settle(&mut held);
                     let (stepped, spent) = timed(|| self.step(&mut held));
@@ -153,6 +235,7 @@ pub(crate) fn seed_hour(first: i32, hour: i32, from_start: bool) -> i32 {
 }
 
 pub(crate) struct Lane {
+    pub fold: Option<usize>,
     pub key: CacheKey,
     pub writer: Option<Writer<StateCodec>>,
     pub cost: Cost,
@@ -169,7 +252,7 @@ pub(crate) struct Lane {
 
 impl Lane {
     pub(crate) fn new(key: CacheKey) -> Self {
-        Self { key, writer: None, cost: Cost::default(), done: None, since: 0, commit: COMMIT_HOURS, days: true, hours: true, wrote: false, trusted: false, bytes: Vec::new(), day_bytes: Vec::new() }
+        Self { fold: None, key, writer: None, cost: Cost::default(), done: None, since: 0, commit: COMMIT_HOURS, days: true, hours: true, wrote: false, trusted: false, bytes: Vec::new(), day_bytes: Vec::new() }
     }
 
     #[cfg(test)]
@@ -221,25 +304,30 @@ pub(crate) fn acquire(cache: &Cache, key: &CacheKey, chunk: Span, initial: impl 
     }
 }
 
-pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], folds: &mut [Box<dyn Fold>], feed: &mut dyn Feed, stop: &AtomicBool) {
-    let mut costs = vec![Cost::default(); lanes.len()];
+pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &mut [crate::streams::StreamLane], folds: &mut [Folding], feed: &mut dyn Feed, stop: &AtomicBool) {
+    let mut costs = vec![Cost::default(); folds.len()];
     for hour in chunk.first()..=chunk.last() {
-        if stop.load(Ordering::Relaxed) || lanes.iter().all(|lane| lane.done.is_some() || lane.complete()) && hour > chunk.first() {
+        let settled = lanes.iter().all(|lane| lane.done.is_some() || lane.complete()) && streams.iter().all(|lane| lane.done.is_some() || lane.complete());
+        if stop.load(Ordering::Relaxed) || settled && hour > chunk.first() {
             break;
         }
         if let Err(error) = feed.hour(hour, folds, &mut costs) {
             for lane in lanes.iter_mut().filter(|lane| lane.done.is_none()) {
                 lane.done = Some(Err(io::Error::other(error.to_string())));
             }
+            for lane in streams.iter_mut().filter(|lane| lane.done.is_none()) {
+                lane.done = Some(Err(io::Error::other(error.to_string())));
+            }
             break;
         }
-        for (lane, fold) in lanes.iter_mut().zip(folds.iter_mut()) {
+        for (at, lane) in lanes.iter_mut().enumerate() {
             if lane.done.is_some() {
                 continue;
             }
+            let fold = folds[lane.fold.unwrap_or(at)].chain();
             let (result, spent) = timed(|| {
                 if hour != chunk.first() {
-                    return lane.emit(chunk, hour, fold.as_mut());
+                    return lane.emit(chunk, hour, fold);
                 }
                 fold.take(&mut lane.bytes);
                 fold.take_day(&mut lane.day_bytes);
@@ -265,11 +353,37 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], folds: &mu
                 Err(error) => lane.done = Some(Err(io(error))),
             }
         }
+        for lane in streams.iter_mut() {
+            if lane.done.is_some() {
+                continue;
+            }
+            let (result, spent) = timed(|| lane.emit(cache, chunk, hour, &mut folds[lane.fold]));
+            lane.cost.store_ns += spent;
+            match result {
+                Ok(()) => {}
+                Err(Error::Corrupt(_) | Error::WrongDelta { .. } | Error::Codec(_)) => lane.done = Some(Ok(Done::Skipped(Skip::Corrupt))),
+                Err(error) => lane.done = Some(Err(io(error))),
+            }
+        }
     }
-    for (lane, cost) in lanes.iter_mut().zip(costs) {
-        lane.cost.read_ns += cost.read_ns;
-        lane.cost.fold_ns += cost.fold_ns;
-        lane.cost.hours += cost.hours;
+    let stopped = stop.load(Ordering::Relaxed);
+    let mut charged = vec![false; folds.len()];
+    for lane in streams.iter_mut() {
+        if let Some(cost) = costs.get(lane.fold) {
+            lane.cost.read_ns += cost.read_ns;
+            lane.cost.fold_ns += cost.fold_ns;
+            lane.cost.hours += cost.hours;
+            charged[lane.fold] = true;
+        }
+        lane.settle_outcome(stopped);
+    }
+    for (at, lane) in lanes.iter_mut().enumerate() {
+        let index = lane.fold.unwrap_or(at);
+        if let Some(cost) = costs.get(index).filter(|_| !charged[index]) {
+            lane.cost.read_ns += cost.read_ns;
+            lane.cost.fold_ns += cost.fold_ns;
+            lane.cost.hours += cost.hours;
+        }
         if lane.done.is_none() {
             lane.done = Some(match (lane.complete(), stop.load(Ordering::Relaxed)) {
                 (true, _) => Ok(Done::Baked),
@@ -320,14 +434,26 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut Lane) -> Finished {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn produce_chains(cache: &Cache, chunk: Span, lanes: &mut [Lane], folds: &mut Vec<Box<dyn Fold>>, feed: &mut dyn Feed, stop: &AtomicBool) {
+    let mut wrapped: Vec<Folding> = folds.drain(..).map(Folding::Chain).collect();
+    produce(cache, chunk, lanes, &mut [], &mut wrapped, feed, stop);
+    folds.extend(wrapped.into_iter().map(|f| match f {
+        Folding::Chain(fold) => fold,
+        Folding::Stream(_) => unreachable!("only chains were wrapped"),
+    }));
+}
+
+#[cfg(test)]
 pub(crate) fn rebuild<'a>(cache: &Cache, key: &CacheKey, chunk: Span, stop: &AtomicBool, mut make: impl FnMut() -> io::Result<(Box<dyn Fold>, Box<dyn Feed + 'a>)>) -> (Cost, io::Result<Done>) {
     let mut cost = Cost::default();
-    let (mut fold, mut feed) = match make() {
+    let (fold, mut feed) = match make() {
         Ok(made) => made,
         Err(error) => return (cost, Err(error)),
     };
+    let mut folds = [Folding::Chain(fold)];
     let mut lanes = [Lane::new(key.clone())];
-    produce(cache, chunk, &mut lanes, std::slice::from_mut(&mut fold), feed.as_mut(), stop);
+    produce(cache, chunk, &mut lanes, &mut [], &mut folds, feed.as_mut(), stop);
     let [mut lane] = lanes;
     let done = match finish(cache, chunk, &mut lane) {
         Finished::Done(done) => done,

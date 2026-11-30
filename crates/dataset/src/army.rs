@@ -50,6 +50,7 @@ pub static DATASET: Dataset = Dataset {
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
+    series: false,
     open: |instance, facts| Box::new(Army::new(facts.clone(), instance.params.get("count") == Some("host"))),
 };
 

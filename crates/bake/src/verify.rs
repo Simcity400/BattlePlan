@@ -107,16 +107,16 @@ pub fn fresh(opened: &Opened, instance: &Instance, hours: &[i32]) -> io::Result<
         for chunk in dataset::chunks(opened.span) {
             let inside: Vec<i32> = wanted.iter().copied().filter(|&h| chunk.contains(h)).collect();
             let Some(&last) = inside.last() else { continue };
-            let mut folds = vec![(dataset.open)(instance, &opened.facts)];
+            let mut folds = vec![crate::drive::Folding::Chain((dataset.open)(instance, &opened.facts))];
             let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset]);
             let mut costs = [Cost::default()];
             let mut scratch = Vec::new();
             for hour in chunk.first()..=last {
                 feed.hour(hour, &mut folds, &mut costs)?;
-                folds[0].take(&mut scratch);
+                folds[0].chain().take(&mut scratch);
                 scratch.clear();
                 if inside.binary_search(&hour).is_ok() {
-                    out.insert(hour, folds[0].state());
+                    out.insert(hour, folds[0].chain().state());
                 }
             }
         }
@@ -151,7 +151,7 @@ pub(crate) fn verify_with(recording: &Recording, span: Span, cache: &Cache, inst
 }
 
 fn against_fresh(opened: &Opened, dataset: &'static dataset::Dataset, instance: &Instance, chunk: Span, cursor: &mut Cursor<StateCodec>, stop: &AtomicBool, out: &mut Verified) -> io::Result<bool> {
-    let mut folds = vec![(dataset.open)(instance, &opened.facts)];
+    let mut folds = vec![crate::drive::Folding::Chain((dataset.open)(instance, &opened.facts))];
     let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset]);
     let mut costs = [Cost::default()];
     let mut scratch = Vec::new();
@@ -163,7 +163,7 @@ fn against_fresh(opened: &Opened, dataset: &'static dataset::Dataset, instance: 
         }
         feed.hour(hour, &mut folds, &mut costs)?;
         scratch.clear();
-        let changed = folds[0].take(&mut scratch);
+        let changed = folds[0].chain().take(&mut scratch);
         let position = if hour == chunk.first() { cursor.seek(hour) } else { cursor.step_to(hour) }.map_err(error)?;
         let day_end = chunk.day_end(chunk.day_of(hour)) == hour;
         if !(changed || position.shows == hour || day_end || hour == chunk.first()) {
@@ -175,10 +175,10 @@ fn against_fresh(opened: &Opened, dataset: &'static dataset::Dataset, instance: 
         }
         let Some(baked) = cursor.state() else { continue };
         out.compared += 1;
-        if **baked == *folds[0].shown() {
+        if **baked == *folds[0].chain().shown() {
             out.equal += 1;
         } else if out.first_difference.is_none() {
-            out.first_difference = Some((hour, describe(baked, folds[0].shown())));
+            out.first_difference = Some((hour, describe(baked, folds[0].chain().shown())));
         }
     }
     Ok(false)
