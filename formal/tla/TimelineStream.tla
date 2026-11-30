@@ -29,6 +29,15 @@
 (* append here); several hours per commit beyond N; the mapping (a        *)
 (* settled reader maps only what a commit that completes the stream       *)
 (* covers, which is never written again); more than one reader.           *)
+(*                                                                         *)
+(* What the model abstracts, and so cannot show. Each hour is one payload  *)
+(* token and one index token, where the code has empty hours, hours of any *)
+(* length and index entries batched until publish. No transition damages a *)
+(* byte already synced, so neither the integrity of the committed prefix   *)
+(* nor the strength of the per-hour check is examined here; the crate's    *)
+(* tests examine both. ResumeSafe speaks only of bytes after the frontier  *)
+(* a resume continues from. Payload integrity is a CRC-32: accidental      *)
+(* damage, not chosen bytes.                                               *)
 (***************************************************************************)
 EXTENDS Naturals
 

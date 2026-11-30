@@ -1,6 +1,6 @@
 use crate::{
     CacheKey, Codec, Cursor, Error, FORMAT_VERSION, Span, StreamCursor, StreamWriter, Writer,
-    format::CREATION_AT,
+    format::{CREATION_AT, MAGIC},
     sys::{self, Lock},
 };
 use std::{
@@ -19,24 +19,33 @@ pub struct Eviction {
     pub gone_files: u32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OldFormats {
+    pub removed_files: u32,
+    pub removed_bytes: u64,
+    pub held_files: u32,
+    pub in_flight_files: u32,
+    pub foreign_files: u32,
+    pub kept_bytes: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Cache {
     dir: PathBuf,
     budget: u64,
-    old_formats: Eviction,
+    old_formats: OldFormats,
 }
 
 impl Cache {
     pub fn new(root: impl AsRef<Path>, budget: u64) -> io::Result<Self> {
         let timelines = std::path::absolute(root)?.join("timelines");
-        let current = format!("v{FORMAT_VERSION}");
-        let dir = timelines.join(&current);
+        let dir = timelines.join(format!("v{FORMAT_VERSION}"));
         fs::create_dir_all(&dir)?;
-        let old_formats = remove_other_formats(&timelines, &current);
+        let old_formats = remove_older_formats(&timelines);
         Ok(Self { dir, budget, old_formats })
     }
 
-    pub fn old_formats(&self) -> Eviction {
+    pub fn old_formats(&self) -> OldFormats {
         self.old_formats
     }
 
@@ -183,47 +192,105 @@ fn entries(dir: &Path) -> Vec<fs::DirEntry> {
     fs::read_dir(dir).map(|entries| entries.filter_map(Result::ok).collect()).unwrap_or_default()
 }
 
-fn remove_other_formats(timelines: &Path, current: &str) -> Eviction {
-    let mut report = Eviction::default();
-    let format_folder = |name: &str| name.strip_prefix('v').is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Found {
+    Timeline,
+    Manifest,
+    InFlight,
+    Foreign,
+}
+
+fn digits(text: &str, hex: bool) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| if hex { byte.is_ascii_hexdigit() } else { byte.is_ascii_digit() })
+}
+
+fn creation_stamp(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    matches!(parts[..], [pid, stamp, count] if digits(pid, false) && digits(stamp, true) && digits(count, false))
+}
+
+fn reads_as_timeline(path: &Path, version: u32) -> bool {
+    let mut head = [0u8; 12];
+    File::open(path).and_then(|file| sys::read_exact_at(&file, &mut head, 0)).is_ok()
+        && head[..8] == MAGIC
+        && u32::from_le_bytes([head[8], head[9], head[10], head[11]]) == version
+}
+
+fn classify(path: &Path, name: &str, version: u32) -> Found {
+    if let Some(stem) = name.strip_suffix(".tmp") {
+        let created = stem.rsplit_once('.').is_some_and(|(base, stamp)| base.ends_with(".bptl") && creation_stamp(stamp));
+        return match (created, created && reads_as_timeline(path, version)) {
+            (true, true) => Found::Timeline,
+            (true, false) => Found::InFlight,
+            _ => Found::Foreign,
+        };
+    }
+    if name.ends_with(".bptl") {
+        return if reads_as_timeline(path, version) { Found::Timeline } else { Found::Foreign };
+    }
+    let manifest = |name: &str| name.strip_prefix("branch-").is_some_and(|branch| digits(branch, false));
+    if let Some(stem) = name.strip_suffix(".manifest-tmp") {
+        let published = stem.rsplit_once('.').is_some_and(|(branch, stamp)| manifest(branch) && creation_stamp(stamp));
+        return if published { Found::InFlight } else { Found::Foreign };
+    }
+    let text = name.strip_suffix(".manifest").is_some_and(manifest) && fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"identity="));
+    if text { Found::Manifest } else { Found::Foreign }
+}
+
+fn remove_older_formats(timelines: &Path) -> OldFormats {
+    let mut report = OldFormats::default();
     for format in entries(timelines) {
         let name = format.file_name().to_string_lossy().into_owned();
-        if name == current || !format_folder(&name) || !format.file_type().is_ok_and(|kind| kind.is_dir()) {
+        let Some(version) = name.strip_prefix('v').filter(|number| digits(number, false)).and_then(|number| number.parse::<u32>().ok()) else {
+            continue;
+        };
+        if format!("v{version}") != name || version >= FORMAT_VERSION || !format.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
-        for recording in entries(&format.path()).into_iter().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
-            let (mut kept, mut others) = (false, Vec::new());
+        for recording in entries(&format.path()) {
+            if !recording.file_type().is_ok_and(|kind| kind.is_dir()) {
+                report.foreign_files += 1;
+                continue;
+            }
+            let (mut held, mut in_flight, mut manifests) = (false, false, Vec::new());
             for file in entries(&recording.path()) {
                 let (path, name) = (file.path(), file.file_name().to_string_lossy().into_owned());
-                if !name.ends_with(".bptl") && !name.ends_with(".tmp") {
-                    others.push(path);
-                    continue;
-                }
                 let len = fs::metadata(&path).map_or(0, |metadata| metadata.len());
-                let removal = match open_for_removal(&path) {
-                    Ok(Some(held)) => finish_removal(&path, held, None),
-                    Ok(None) => Ok(Removal::Gone),
-                    Err(error) => Err(error),
-                };
-                match removal {
-                    Ok(Removal::Removed) => {
-                        report.removed_files += 1;
-                        report.removed_bytes += len;
+                let found = if file.file_type().is_ok_and(|kind| kind.is_file()) { classify(&path, &name, version) } else { Found::Foreign };
+                match found {
+                    Found::Timeline => {
+                        let removal = match open_for_removal(&path) {
+                            Ok(Some(open)) => finish_removal(&path, open, None),
+                            Ok(None) => Ok(Removal::Gone),
+                            Err(error) => Err(error),
+                        };
+                        match removal {
+                            Ok(Removal::Removed) => (report.removed_files, report.removed_bytes) = (report.removed_files + 1, report.removed_bytes + len),
+                            Ok(Removal::Gone) => {}
+                            Ok(Removal::Kept(_) | Removal::Changed(_)) | Err(_) => {
+                                held = true;
+                                (report.held_files, report.kept_bytes) = (report.held_files + 1, report.kept_bytes + len);
+                            }
+                        }
                     }
-                    Ok(Removal::Gone) => report.gone_files += 1,
-                    Ok(Removal::Kept(_) | Removal::Changed(_)) | Err(_) => {
-                        kept = true;
-                        report.busy_files += 1;
-                        report.kept_bytes += len;
+                    Found::Manifest => manifests.push((path, len)),
+                    Found::InFlight => {
+                        in_flight = true;
+                        (report.in_flight_files, report.kept_bytes) = (report.in_flight_files + 1, report.kept_bytes + len);
                     }
+                    Found::Foreign => (report.foreign_files, report.kept_bytes) = (report.foreign_files + 1, report.kept_bytes + len),
                 }
             }
-            if !kept {
-                for other in others {
-                    let _ = fs::remove_file(other);
+            for (path, len) in manifests {
+                if !held && !in_flight && fs::remove_file(&path).is_ok() {
+                    (report.removed_files, report.removed_bytes) = (report.removed_files + 1, report.removed_bytes + len);
+                } else if in_flight {
+                    (report.in_flight_files, report.kept_bytes) = (report.in_flight_files + 1, report.kept_bytes + len);
+                } else {
+                    (report.held_files, report.kept_bytes) = (report.held_files + 1, report.kept_bytes + len);
                 }
-                let _ = fs::remove_dir(recording.path());
             }
+            let _ = fs::remove_dir(recording.path());
         }
         let _ = fs::remove_dir(format.path());
     }
@@ -391,32 +458,51 @@ mod tests {
         writer.close().expect("close");
     }
 
+    fn old_timeline(path: &Path, version: u32) {
+        bake(path, 10, 1);
+        let file = OpenOptions::new().write(true).open(path).expect("open");
+        sys::write_all_at(&file, &version.to_le_bytes(), 8).expect("an older format's version");
+    }
+
     #[test]
-    fn opening_a_cache_removes_the_folders_of_other_formats_but_not_what_someone_holds() {
+    fn opening_a_cache_removes_only_what_older_formats_provably_left() {
         let dir = Dir::new("old-formats");
         let timelines = dir.0.join("timelines");
-        let (old, held_folder, free_folder) = (timelines.join("v4"), timelines.join("v4").join("held"), timelines.join("v4").join("free"));
-        for folder in [&held_folder, &free_folder, &timelines.join("v3"), &timelines.join("notes"), &timelines.join(format!("v{FORMAT_VERSION}")).join("r")] {
+        let old = timelines.join("v4");
+        let (held, flight, free, foreign) = (old.join("held"), old.join("flight"), old.join("free"), old.join("foreign"));
+        let (newer, current) = (timelines.join(format!("v{}", FORMAT_VERSION + 1)).join("r"), timelines.join(format!("v{FORMAT_VERSION}")).join("r"));
+        for folder in [&held, &flight, &free, &foreign, &newer, &current, &timelines.join("v3"), &timelines.join("notes")] {
             fs::create_dir_all(folder).expect("folder");
         }
-        let (held, beside, free, current) = (held_folder.join("a.bptl"), held_folder.join("b.bptl"), free_folder.join("c.bptl"), timelines.join(format!("v{FORMAT_VERSION}")).join("r").join("d.bptl"));
-        for path in [&held, &beside, &free, &current] {
-            bake(path, 10, 1);
+        for (folder, name) in [(&held, "a.bptl"), (&held, "b.bptl"), (&flight, "c.bptl"), (&free, "d.bptl"), (&free, "d.bptl.77-1f-0.tmp"), (&foreign, "e.bptl")] {
+            old_timeline(&folder.join(name), 4);
         }
-        for folder in [&held_folder, &free_folder] {
-            fs::write(folder.join("branch.manifest"), b"manifest").expect("manifest");
+        bake(&newer.join("f.bptl"), 10, 1);
+        bake(&current.join("g.bptl"), 10, 1);
+        for folder in [&held, &flight, &free] {
+            fs::write(folder.join("branch-1.manifest"), b"identity=00\nbranch=1\n").expect("manifest");
         }
+        fs::write(flight.join("branch-2.9-ab-0.manifest-tmp"), b"identity=00\n").expect("a manifest being published");
+        fs::write(foreign.join("notes.txt"), b"the user's").expect("a file that is not ours");
+        fs::write(foreign.join("photo.bptl"), b"not a timeline at all").expect("a .bptl that is not ours");
         fs::write(timelines.join("notes").join("keep.txt"), b"not a format folder").expect("notes");
-        let reader = crate::Cursor::open(&held, &key(), Span::new(0, 47).expect("span"), Raw).expect("a reader holds a");
-        let (held_len, removed_len) = (fs::metadata(&held).expect("a").len(), fs::metadata(&beside).expect("b").len() + fs::metadata(&free).expect("c").len());
+        let holder = File::open(held.join("a.bptl")).expect("open");
+        assert!(sys::try_lock(&holder, Lock::Presence, false).expect("lock"), "a reader holds a.bptl");
+        let held_len = fs::metadata(held.join("a.bptl")).expect("a").len();
         let report = Cache::new(&dir.0, u64::MAX).expect("cache").old_formats();
-        assert_eq!((report.removed_files, report.removed_bytes, report.busy_files, report.kept_bytes), (2, removed_len, 1, held_len));
-        assert!(held.exists() && held_folder.join("branch.manifest").exists(), "a held file and its folder's other files stay");
-        assert!(!beside.exists() && !free_folder.exists() && !timelines.join("v3").exists());
-        assert!(current.exists() && timelines.join("notes").join("keep.txt").exists(), "the current format and other names are not touched");
-        drop(reader);
-        assert_eq!(Cache::new(&dir.0, u64::MAX).expect("cache").old_formats().removed_files, 1);
-        assert!(!old.exists());
+        assert_eq!((report.held_files, report.in_flight_files, report.foreign_files), (2, 2, 2), "{report:?}");
+        assert_eq!(report.removed_files, 6, "b, c, d, its temporary, e and the free folder's manifest: {report:?}");
+        assert!(report.kept_bytes >= held_len);
+        assert!(held.join("a.bptl").exists() && held.join("branch-1.manifest").exists() && !held.join("b.bptl").exists());
+        assert!(!flight.join("c.bptl").exists() && flight.join("branch-1.manifest").exists() && flight.join("branch-2.9-ab-0.manifest-tmp").exists());
+        assert!(!free.exists() && !timelines.join("v3").exists());
+        assert!(foreign.join("notes.txt").exists() && foreign.join("photo.bptl").exists() && !foreign.join("e.bptl").exists());
+        assert!(newer.join("f.bptl").exists() && current.join("g.bptl").exists() && timelines.join("notes").join("keep.txt").exists());
+        drop(holder);
+        fs::remove_file(flight.join("branch-2.9-ab-0.manifest-tmp")).expect("the publication finished");
+        let report = Cache::new(&dir.0, u64::MAX).expect("cache").old_formats();
+        assert_eq!((report.removed_files, report.held_files, report.in_flight_files, report.foreign_files), (3, 0, 0, 2), "{report:?}");
+        assert!(!held.exists() && !flight.exists() && foreign.join("notes.txt").exists());
     }
 
     #[test]
