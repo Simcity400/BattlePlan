@@ -826,3 +826,21 @@ fn stay_cannot_undo_a_discarded_restart_whose_install_is_running() {
     app.step(AppEvent::Leaving(LeavingEvent::Stay));
     assert_eq!(app.leaving().kind(), "going", "once the install is asked for, only its own failure returns the app to rest");
 }
+
+#[test]
+fn an_undo_made_on_one_layout_cannot_write_into_the_layout_saved_from_it() {
+    let mut app = start();
+    let id = app.pages().placements()[0].id;
+    let token = layout_write(&app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Zoom(150)))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::ResetWidget(id));
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    app.step(AppEvent::Pages(PagesEvent::Name("Copy".into())));
+    let token = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    assert_eq!(app.pages().document().shown().layout().name, "Copy");
+    assert_eq!(app.frames().kind(), "resting", "the undo belonged to the first layout");
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
+    assert_eq!(app.pages().placements()[0].zoom, 100, "the new layout keeps its own settings");
+}

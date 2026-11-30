@@ -375,14 +375,22 @@ impl App {
             Ok(effects) => effects,
             Err(outcome) => return outcome,
         };
-        self.follow_shown(shown, &mut effects);
-        self.follow_header(at, &mut effects);
-        self.follow_maps(&mut effects);
-        self.follow_settings(&settings, &mut effects);
-        self.follow_frames();
-        self.follow_layout_save(&mut effects);
-        self.follow_leaving(&mut effects);
+        self.settle(shown, at, &settings, &mut effects);
         Outcome::Applied(effects)
+    }
+
+    fn settle(&mut self, shown: Shown, at: Option<(u64, i32)>, settings: &Settings, effects: &mut Vec<AppEffect>) {
+        self.follow_settings(settings, effects);
+        self.follow_shown(shown, effects);
+        loop {
+            self.follow_layout_save(effects);
+            self.follow_frames();
+            if !self.follow_leaving(effects) {
+                break;
+            }
+        }
+        self.follow_header(at, effects);
+        self.follow_maps(effects);
     }
 
     fn route(&mut self, event: AppEvent) -> Outcome<AppEffect> {
@@ -904,12 +912,13 @@ impl App {
         }
     }
 
-    fn follow_leaving(&mut self, effects: &mut Vec<AppEffect>) {
-        if matches!(self.leaving, Leaving::Asking { .. } | Leaving::Finishing { .. }) {
-            let unsaved = self.unsaved();
-            if let Outcome::Applied(leaving) = self.leaving.step(LeavingEvent::Unsaved(unsaved)) {
-                effects.extend(self.carry_out(leaving));
-            }
+    fn follow_leaving(&mut self, effects: &mut Vec<AppEffect>) -> bool {
+        if !matches!(self.leaving, Leaving::Asking { .. } | Leaving::Finishing { .. }) {
+            return false;
         }
+        let unsaved = self.unsaved();
+        let Outcome::Applied(leaving) = self.leaving.step(LeavingEvent::Unsaved(unsaved)) else { return false };
+        effects.extend(self.carry_out(leaving));
+        true
     }
 }
