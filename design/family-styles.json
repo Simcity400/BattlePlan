@@ -1052,15 +1052,99 @@
   "leadingEdgeLine": "text-primary"
  },
  "flow": {
-  "pad": 12,
-  "labelWidth": 44,
+  "labelWidthRatio": 0.22,
+  "labelWidthMin": 70,
+  "labelWidthMax": 210,
   "nodeBarWidth": 6,
+  "centreBarWidth": 8,
   "nodeGap": 10,
   "labelMin": 14,
+  "labelGap": 6,
+  "flagW": 20,
+  "flagH": 13,
+  "flagRadius": 2,
+  "flagGap": 6,
+  "headerHeight": 16,
+  "bodyGap": 4,
+  "centreLabelHeight": 16,
+  "centreLabelGap": 3,
+  "ribbonMin": 2,
+  "missingRibbonHeight": 6,
+  "missingStubLength": 16,
+  "missingLineWidth": 1,
+  "totalMarkWidth": 1,
+  "ribbonSegmentCount": 16,
+  "ribbonSplitCount": 5,
+  "ribbonLineMax": 3,
   "ribbonOpacity": 0.34,
   "ribbonHoverOpacity": 0.7,
   "othersOpacity": 0.45,
-  "ribbonCurvature": 0.5
+  "ribbonCurvature": 0.5,
+  "nameFont": "type-label",
+  "figureFont": "type-data",
+  "headerFont": "type-label",
+  "noneFont": "type-body",
+  "nameInk": {
+   "role": "text-primary",
+   "on": [
+    "panel"
+   ]
+  },
+  "mutedInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "figureInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "headerInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "missingInk": {
+   "role": "missing",
+   "on": [
+    "panel"
+   ]
+  },
+  "nodeMark": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "othersMark": {
+   "role": "text-tertiary",
+   "on": [
+    "panel"
+   ]
+  },
+  "centreMark": {
+   "role": "text-primary",
+   "on": [
+    "panel"
+   ]
+  },
+  "totalMark": {
+   "role": "text-primary",
+   "on": [
+    "panel"
+   ]
+  },
+  "ribbonMark": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "missingLine": "missing"
  },
  "card": {
   "padTop": 4,

@@ -277,6 +277,7 @@ dependencies = [
  "widget-breakdown",
  "widget-card",
  "widget-core",
+ "widget-flow",
  "widget-heat",
  "widget-meter",
  "widget-table",
@@ -18473,6 +18474,16 @@ dependencies = [
  "scene-marks",
  "scene-style",
  "test-unify",
+]
+
+[[package]]
+name = "widget-flow"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
 ]
 
 [[package]]
