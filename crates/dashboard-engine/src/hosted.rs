@@ -4,14 +4,15 @@ use std::sync::Arc;
 use dataset::State;
 use scene_marks::{Fades, Node, Patch, Point, Rect, Scene};
 use views::{Options, Program, View};
-use widget_bars::{Bars, BarsModel, Bind};
+use widget_bars::{Bars, BarsDelta, BarsModel, Bind};
 use widget_core::body::{Choice, Subject};
+use widget_core::model::Valid;
 use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip};
 
 use crate::core::{Decision, Progress, Reading, SourceId};
 use crate::page::{Input, Placement};
 
-pub type Model<P> = <<P as Projection>::Family as Family>::Model;
+pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
 
 pub trait Projection: 'static {
     type Family: Family<Model: Clone> + 'static;
@@ -22,17 +23,20 @@ pub trait Projection: 'static {
         false
     }
 
-    fn stamp(&self, model: &mut Model<Self>, hour: i32) {
+    fn stamp(&self, model: &mut Model<Self>, hour: i32) -> Result<(), String> {
         let _ = (model, hour);
+        Err(NOT_RESTAMPED.to_owned())
     }
 }
 
-pub struct At<F: Family>(pub fn(&Options, &State, i32) -> Result<F::Model, String>);
+const NOT_RESTAMPED: &str = "This family's model is projected again for each hour";
+
+pub struct At<F: Family>(pub fn(&Options, &State, i32) -> Result<Valid<F::Model>, String>);
 
 impl<F: Family<Model: Clone> + 'static> Projection for At<F> {
     type Family = F;
 
-    fn project(&self, options: &Options, state: &State, hour: i32) -> Result<F::Model, String> {
+    fn project(&self, options: &Options, state: &State, hour: i32) -> Result<Valid<F::Model>, String> {
         (self.0)(options, state, hour)
     }
 }
@@ -54,7 +58,7 @@ impl BuiltProgram {
 
 const NOT_BARS: &str = "This view is not a bars view";
 
-pub fn model(built: &BuiltProgram, options: &Options, state: &State, hour: i32) -> Result<BarsModel, String> {
+pub fn model(built: &BuiltProgram, options: &Options, state: &State, hour: i32) -> Result<Valid<BarsModel>, String> {
     match built {
         BuiltProgram::Bind(bind) => widget_bars::project(bind, &state.table, hour).map_err(|e| e.to_string()),
         BuiltProgram::PerHour(program) => program(options, state, hour),
@@ -64,7 +68,7 @@ pub fn model(built: &BuiltProgram, options: &Options, state: &State, hour: i32) 
 impl Projection for BuiltProgram {
     type Family = Bars;
 
-    fn project(&self, options: &Options, state: &State, hour: i32) -> Result<BarsModel, String> {
+    fn project(&self, options: &Options, state: &State, hour: i32) -> Result<Valid<BarsModel>, String> {
         model(self, options, state, hour)
     }
 
@@ -72,8 +76,8 @@ impl Projection for BuiltProgram {
         matches!(self, BuiltProgram::Bind(_))
     }
 
-    fn stamp(&self, model: &mut BarsModel, hour: i32) {
-        model.hour = hour;
+    fn stamp(&self, model: &mut Valid<BarsModel>, hour: i32) -> Result<(), String> {
+        model.apply(&BarsDelta { hour: Some(hour), ..BarsDelta::default() }).map_err(|e| e.to_string())
     }
 }
 
@@ -204,7 +208,9 @@ impl<P: Projection> Widget<P> {
         let reused = if restamp { self.spare.take().or_else(|| self.panel.model().cloned()) } else { None };
         let built = match reused {
             Some(mut current) => {
-                self.projection.stamp(&mut current, hour);
+                if self.projection.restamps() {
+                    self.projection.stamp(&mut current, hour)?;
+                }
                 self.restamped = true;
                 self.set_model(current, next_model);
                 false
