@@ -782,3 +782,66 @@ proptest! {
         prop_assert!(bytes <= 1024, "one changed value patched {} bytes", bytes);
     }
 }
+
+struct Sprites {
+    published: std::cell::Cell<bool>,
+}
+
+impl widget_core::ArtAtlas for Sprites {
+    fn sprite(&self, handle: &str) -> Option<scene_marks::ArtId> {
+        (self.published.get() && handle == "flag:GER").then_some(scene_marks::ArtId(1))
+    }
+
+    fn revision(&self) -> u64 {
+        u64::from(self.published.get())
+    }
+}
+
+#[test]
+fn a_clean_panel_rebuilds_when_its_art_or_theme_changes() {
+    let kit = Kit::new();
+    let sprites = Sprites { published: std::cell::Cell::new(false) };
+    let cx = kit.cx().with_art(&sprites);
+    let mut p = panel(&kit, (400.0, 200.0));
+    p.set_model(race_model(), None);
+    assert!(p.rebuild(&cx, Fades::NONE));
+    assert_eq!(p.picture().wants.art, vec![Arc::<str>::from("flag:GER")]);
+    sprites.published.set(true);
+    assert!(p.needs_rebuild(&cx), "a published sprite makes the panel dirty");
+    assert!(p.rebuild(&cx, Fades::NONE), "the same model under new art rebuilds");
+    assert!(p.picture().wants.art.is_empty(), "{:?}", p.picture().wants.art);
+    let themed = Ctx { revision: 7, ..cx };
+    assert!(p.rebuild(&themed, Fades::NONE), "a theme change alone rebuilds");
+    assert!(!p.rebuild(&themed, Fades::NONE));
+}
+
+#[test]
+fn input_between_a_new_model_and_its_rebuild_reads_the_model_on_screen() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let two = race_model();
+    let mut b = BarsBuilder::race(100, "Factories", Format::Integer);
+    b.row("GER", who("German Reich", 0), known(293));
+    let one = b.build().unwrap();
+    let mut p = panel(&kit, (400.0, 200.0));
+    p.set_model(two, None);
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(one, None);
+    let _ = p.key(&cx, widget_core::Nav::End, widget_core::Mods::default(), 0);
+    let _ = p.tooltip();
+    assert!(p.rebuild(&cx, Fades::NONE));
+    let _ = p.key(&cx, widget_core::Nav::End, widget_core::Mods::default(), 1);
+    assert_eq!(p.state().list.focus.as_ref().map(|t| t.row().as_str()), Some("GER"));
+}
+
+#[test]
+fn an_environment_change_still_hands_back_the_displaced_model() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel(&kit, (400.0, 200.0));
+    p.set_model(race_model(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(share_model(known(41)), None);
+    p.rebuild(&Ctx { revision: 3, ..cx }, Fades::NONE);
+    assert_eq!(p.recycle(), Some(race_model()));
+}
