@@ -235,7 +235,8 @@ struct Shown {
     chip: Option<TimeChip>,
     hour: Option<i32>,
     drawn: Option<Drawn>,
-    lookahead: Option<(i32, f32)>,
+    lookahead: Option<i32>,
+    fraction: f32,
 }
 
 struct Run {
@@ -295,7 +296,7 @@ impl Run {
         let panel = self.page.panel(widget);
         let model = panel.model();
         let value = model.and_then(|m| m.rows.column(widget_bars::col::VALUE).filter(|_| m.rows.len() > 0).and_then(|c| m.rows.cell(0, c).value()).and_then(Value::measured));
-        Shown { body: panel.body.clone(), chip: panel.frame.time, hour: model.map(|m| m.hour), drawn: value.and_then(Drawn::decode), lookahead: self.page.lookahead(widget) }
+        Shown { body: panel.body.clone(), chip: panel.frame.time, hour: model.map(|m| m.hour), drawn: value.and_then(Drawn::decode), lookahead: self.page.lookahead(widget), fraction: self.page.fraction(widget) }
     }
 
     fn report(&mut self) {
@@ -376,19 +377,18 @@ impl Run {
     fn cut_is_clean(&self, widget: usize, at: &Expected) -> Result<(), String> {
         let panel = self.page.panel(widget);
         let Some(model) = panel.model() else { return Ok(()) };
-        let next = self.page.lookahead(widget).and_then(|(n, _)| self.told(n).and_then(|t| t.exact(n)).and_then(|s| self.project(widget, s, n).ok()));
+        let next = self.page.lookahead(widget).and_then(|n| self.told(n).and_then(|t| t.exact(n)).and_then(|s| self.project(widget, s, n).ok()));
         let cx = Ctx::new(&self.kit.tokens, &self.kit.styles, &self.kit.text, 0);
         let mut fresh = Panel::<Bars>::new(panel.frame.clone(), panel.subject.clone(), panel.size);
         fresh.set_model(model.clone(), next);
         fresh.set_body(panel.body.clone());
         fresh.rebuild(&cx, Fades::NONE);
-        let fraction = self.page.lookahead(widget).map_or(0.0, |(_, f)| f);
+        let fraction = self.page.fraction(widget);
         fresh.pose(&cx, &widget_core::Clock { dt: DT, fraction, interval: at.interval, playing: self.clock.playing, reduced: false, reset: true });
         let top = panel.body_rect().map_or(0.0, |r| r.y0);
-        let body = |p: &Panel<Bars>| p.scene().draw_list().into_iter().filter(|(r, _)| r.a[1] >= top).map(|(r, s)| (Record { slot: 0, clip: 0, ..r }, s.translate, s.scale)).collect::<Vec<_>>();
+        let body = |p: &Panel<Bars>| p.scene().draw_list().into_iter().filter(|(r, _)| r.a[1] >= top).map(|(r, s)| (Record { slot: 0, clip: 0, ..r }, s)).collect::<Vec<_>>();
         let (shown, clean) = (body(panel), body(&fresh));
-        let mut shown_in_order = shown.iter();
-        if !clean.iter().all(|c| shown_in_order.any(|s| s == c)) {
+        if shown != clean {
             return Err(format!("the first drawable reading of generation {} is not presented with a cut ({} body records against {} fresh)", at.generation, shown.len(), clean.len()));
         }
         Ok(())
@@ -399,8 +399,8 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
     let (hour, g) = (at.hour, at.generation);
     let told = run.told(hour);
     let playing = run.clock.playing;
-    if !matches!(s.body, Body::Picture) && s.lookahead.is_some() {
-        return Err(format!("{:?} carries a lookahead {:?}", s.body, s.lookahead));
+    if !matches!(s.body, Body::Picture) && (s.lookahead.is_some() || s.fraction != 0.0) {
+        return Err(format!("{:?} carries a lookahead {:?} posed at {}", s.body, s.lookahead, s.fraction));
     }
     let undrawn = s.hour.is_none() && s.drawn.is_none();
     match &s.body {
@@ -413,9 +413,9 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
             }
             let ready = at.next.filter(|&n| run.told(n).is_some_and(|t| t.drawable_exact(widget, n)));
             match (s.lookahead, ready) {
-                (Some((n, f)), Some(r)) if n == r && (f - at.fraction).abs() < 1e-6 => {}
-                (None, None) => {}
-                (shown, ready) => return Err(format!("the page's lookahead is {shown:?} where {ready:?} is ready at fraction {}", at.fraction)),
+                (Some(n), Some(r)) if n == r && (s.fraction - at.fraction).abs() < 1e-6 => {}
+                (None, None) if s.fraction == 0.0 => {}
+                (shown, ready) => return Err(format!("the page's lookahead is {shown:?} posed at {} where {ready:?} is ready at fraction {}", s.fraction, at.fraction)),
             }
         }
         Body::Held { since } => {
@@ -478,26 +478,29 @@ fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expecte
             _ => None,
         };
         match instead {
-            Some(true) => return Ok(()),
+            Some(true) => {
+                run.best[widget].take_if(|(generation, _)| *generation < g);
+                return Ok(());
+            }
             Some(false) => return Err(format!("the answer {:?} for the clock hour {hour} is not presented; presented {:?}", t.found, s.body)),
             None => {}
         }
     }
-    let presented = s.drawn.filter(|d| d.generation == g).map(Drawn::rank);
-    if let Some((generation, best)) = run.best[widget]
-        && generation == g
-        && presented.is_none_or(|p| p < best)
+    let drawn = s.drawn.map(|d| (d.generation, d.rank()));
+    if let Some(best) = run.best[widget]
+        && drawn.is_none_or(|d| d < best)
     {
-        return Err(format!("the picture got worse within generation {g}: {best:?} then {:?} drawing {:?}", s.body, s.drawn));
+        return Err(format!("the picture got worse: generation and rank {best:?} then {:?} drawing {:?}", s.body, s.drawn));
     }
+    let presented = drawn.filter(|(generation, _)| *generation == g).map(|(_, rank)| rank);
     let due = run.delivered.iter().filter(|d| d.generation == g && d.shows <= hour && drawable(widget, d.shows)).map(|d| d.rank()).max();
     if let Some(due) = due
         && presented.is_none_or(|p| p < due)
     {
         return Err(format!("a completed reading {due:?} this widget can draw at or before hour {hour} is not shown; presented {:?} drawing {:?}", s.body, s.drawn));
     }
-    if let Some(rank) = presented {
-        run.best[widget] = Some((g, rank));
+    if drawn.is_some() {
+        run.best[widget] = drawn;
     }
     Ok(())
 }
@@ -653,10 +656,32 @@ fn a_failed_read_belongs_to_its_generation_and_is_asked_again_by_its_retry() {
 }
 
 #[test]
+fn a_widget_without_a_next_model_is_posed_at_its_own_hour() {
+    assert_eq!(play(&quiet(1_003, 1_010, 1_010), &[Op::Play { advance: 0.5, speed: 1, playing: true }, Op::DeliverAll]), Ok(()));
+}
+
+#[test]
 fn a_tentative_reading_one_widget_cannot_draw_does_not_hide_a_lower_one_it_can() {
     let ops = [Op::Deliver { pick: 0 }, Op::Seek { to: 1_003, playing: false }, Op::Play { advance: 2.0, speed: 1, playing: true }, Op::Deliver { pick: 2 }, Op::Deliver { pick: 0 }];
     assert_eq!(play(&quiet(1_001, 1_004, 1_004), &ops), Ok(()), "one at a time");
     assert_eq!(play(&quiet(1_001, 1_004, 1_004), &[&ops[..3], &[Op::DeliverAll]].concat()), Ok(()), "in one frame");
+    assert_eq!(play(&quiet(1_001, 1_004, 1_004), &[&[Op::Fail { pick: 0 }], &ops[..]].concat()), Ok(()), "after a failure, with nothing held");
+}
+
+#[test]
+fn a_cut_settles_what_an_earlier_transition_left_moving() {
+    let ops = [
+        Op::Fail { pick: 0 },
+        Op::Play { advance: 26.75, speed: 0, playing: false },
+        Op::Play { advance: 0.0, speed: 1, playing: true },
+        Op::Fail { pick: 1 },
+        Op::Report,
+        Op::Play { advance: 0.0, speed: 3, playing: false },
+        Op::DeliverAll,
+        Op::Seek { to: 1_000, playing: false },
+        Op::Deliver { pick: 0 },
+    ];
+    assert_eq!(play(&quiet(1_092, 1_130, 950), &ops), Ok(()));
 }
 
 #[test]

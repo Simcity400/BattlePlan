@@ -84,13 +84,13 @@ fn item_3_coverage_that_grows_while_a_read_is_outstanding_retries_it_once() {
     let mut engine = Engine::new();
     let source = engine.source(army());
     let paused = clock(500.0, 0.0, false, 0);
-    let first = engine.frame(&paused)[0];
+    let first = engine.frame(&paused).requests[0];
     engine.set_progress(source, Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
     engine.deliver(Delivery { request: first, found: Found::Nothing });
-    let again = engine.frame(&paused);
+    let again = engine.frame(&paused).requests;
     assert_eq!(again.len(), 1, "the answer predates the final coverage, so it is asked once more");
     engine.deliver(Delivery { request: again[0], found: Found::Nothing });
-    assert!(engine.frame(&paused).is_empty(), "the retry is once, not for ever");
+    assert!(engine.frame(&paused).requests.is_empty(), "the retry is once, not for ever");
 }
 
 fn factories(tags: &[&str]) -> Arc<State> {
@@ -149,13 +149,13 @@ fn item_7_the_last_hour_of_a_branch_is_read_and_shown_as_current() {
     let mut engine = Engine::new();
     let source = engine.source(army());
     engine.set_extent(Span::new(0, 121).unwrap());
-    let first = engine.frame(&clock(120.0, 240.0, true, 0));
+    let first = engine.frame(&clock(120.0, 240.0, true, 0)).requests;
     assert_eq!(first.iter().map(|r| r.hour).collect::<Vec<_>>(), [120]);
     engine.deliver(exact(&first[0]));
-    let last = engine.frame(&clock(121.0, 240.0, true, 0));
+    let last = engine.frame(&clock(121.0, 240.0, true, 0)).requests;
     assert_eq!(last.iter().map(|r| r.hour).collect::<Vec<_>>(), [121], "a clock clamped at the end is stopped, so its hour is read");
     engine.deliver(exact(&last[0]));
-    assert!(engine.frame(&clock(121.0, 240.0, true, 0)).is_empty());
+    assert!(engine.frame(&clock(121.0, 240.0, true, 0)).requests.is_empty());
     let shown = engine.decide(source, true);
     assert_eq!((shown.body, shown.hour), (Body::Picture, 121));
 }
@@ -180,23 +180,23 @@ fn item_7_a_page_opened_on_a_branch_reads_its_last_hour_and_shows_it_as_current(
 fn item_8_outside_the_recording_stays_final_beside_an_older_held_reading() {
     let mut engine = Engine::new();
     let source = engine.source(army());
-    let first = engine.frame(&clock(700.0, 0.0, false, 0))[0];
+    let first = engine.frame(&clock(700.0, 0.0, false, 0)).requests[0];
     engine.deliver(exact(&first));
-    let outside = engine.frame(&clock(9_000.0, 0.0, false, 1))[0];
+    let outside = engine.frame(&clock(9_000.0, 0.0, false, 1)).requests[0];
     engine.deliver(Delivery { request: outside, found: Found::Outside });
     engine.set_progress(source, Progress { hours_baked: 5, hours: 10, days_baked: 10, days: 10 });
-    assert!(engine.frame(&clock(9_000.0, 0.0, false, 1)).is_empty(), "a delivered outside is final");
+    assert!(engine.frame(&clock(9_000.0, 0.0, false, 1)).requests.is_empty(), "a delivered outside is final");
 }
 
 #[test]
 fn item_9_a_coarse_next_reading_is_promoted_with_its_quality_not_fetched_again() {
     let mut engine = Engine::new();
     let source = engine.source(army());
-    let asked = engine.frame(&clock(100.0, 30.0, true, 0));
+    let asked = engine.frame(&clock(100.0, 30.0, true, 0)).requests;
     for r in &asked {
         if r.hour == 100 { engine.deliver(exact(r)); } else { engine.deliver(coarse(r, 95)); }
     }
-    let at_101 = engine.frame(&clock(101.0, 30.0, true, 0));
+    let at_101 = engine.frame(&clock(101.0, 30.0, true, 0)).requests;
     assert!(at_101.iter().all(|r| r.hour == 102), "{at_101:?}");
     assert_eq!(engine.decide(source, true).body, Body::Held { since: 100 }, "an older lookahead never jumps the widget back (R3-7)");
 }
@@ -205,10 +205,10 @@ fn item_9_a_coarse_next_reading_is_promoted_with_its_quality_not_fetched_again()
 fn item_9_a_pause_keeps_the_prefetched_next_reading() {
     let mut engine = Engine::new();
     engine.source(army());
-    for r in engine.frame(&clock(100.0, 30.0, true, 0)) {
+    for r in engine.frame(&clock(100.0, 30.0, true, 0)).requests {
         engine.deliver(exact(&r));
     }
-    assert!(engine.frame(&clock(100.5, 0.0, false, 0)).is_empty());
-    let resumed = engine.frame(&clock(101.0, 30.0, true, 0));
+    assert!(engine.frame(&clock(100.5, 0.0, false, 0)).requests.is_empty());
+    let resumed = engine.frame(&clock(101.0, 30.0, true, 0)).requests;
     assert!(resumed.iter().all(|r| r.hour == 102), "{resumed:?}");
 }
