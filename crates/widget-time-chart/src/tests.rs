@@ -1126,6 +1126,21 @@ fn poke_of(p: &PokeSpec, size: (f32, f32)) -> widget_core::testing::Poke {
     }
 }
 
+fn chart_targets(l: &ChartLayout) -> Vec<Rect> {
+    let mut out = vec![l.plot];
+    if let Some((_, _, hits)) = &l.legend {
+        out.extend(hits.iter().map(|(_, r)| *r));
+    }
+    out.extend(l.gaps.iter().map(|g| Rect::new(l.to_px(g.x0), l.plot.y0, l.to_px(g.x1), l.plot.y1)));
+    out.extend(l.markers.iter().map(|m| {
+        let x = l.to_px(m.at);
+        let half = f32::midpoint(m.hit.width(), 0.0);
+        Rect::new(x - half, l.marker_lane.y0, x + half, l.marker_lane.y1)
+    }));
+    out.extend(l.labels.iter().map(|e| Rect::new(l.label_x, l.label_lane.0, l.label_x + e.width, l.label_lane.1)));
+    out
+}
+
 fn summary(l: &ChartLayout) -> String {
     static ONE: std::sync::OnceLock<scene_marks::Stamp> = std::sync::OnceLock::new();
     let one = *ONE.get_or_init(scene_marks::Stamp::fresh);
@@ -1142,7 +1157,7 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 96, ..ProptestConfig::default() })]
 
     #[test]
-    fn kept_history_and_groups_draw_the_same_scene_as_a_full_rebuild(script in arb_script(), edits in prop::collection::vec((arb_edit(), prop::collection::vec(arb_poke(), 0..3)), 1..14), with_next in any::<bool>(), w in 200.0f32..900.0, h in 140.0f32..520.0) {
+    fn kept_history_and_groups_draw_the_same_scene_as_a_full_rebuild(script in arb_script(), edits in prop::collection::vec((arb_edit(), prop::collection::vec(arb_poke(), 0..3)), 1..14), with_next in any::<bool>(), w in 200.0f32..900.0, h in 140.0f32..520.0, seed in any::<u64>()) {
         let kit = Kit::new();
         let mut script = script;
         let mut models = vec![script.build()];
@@ -1177,9 +1192,10 @@ proptest! {
             cx: kit.cx(),
             frame: widget_core::FrameContent { title: "Value".into(), ..widget_core::FrameContent::default() },
             subject: widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false },
-            grid: (8, 8),
             fractions: &[0.0, 0.5, 1.0],
             layout: &summary,
+            targets: &chart_targets,
+            seed,
         };
         let result = widget_core::testing::kept_matches_full(&check, &steps);
         prop_assert!(result.is_ok(), "{:?}", result);
