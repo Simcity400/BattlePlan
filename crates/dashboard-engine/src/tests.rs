@@ -982,3 +982,30 @@ fn the_lookahead_keeps_the_windows_nearest_where_the_clock_lands_and_reaches_the
     let asked: Vec<i32> = engine.frame(&near).requests.iter().map(|r| r.hour).collect();
     assert!(asked.contains(&121), "the branch's last hour, off the grid, is asked ahead when the lookahead reaches it: {asked:?}");
 }
+
+#[test]
+fn the_army_table_and_the_race_agree_that_a_chosen_country_without_a_reading_is_a_missing_contender() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
+    let chosen = || vec![("countries".to_owned(), views::OptionValue::Countries(vec![Arc::from("AAA"), Arc::from("BBB")]))];
+    let at = |key: u64, view: &str| {
+        let view = views::find("army-size", view).unwrap();
+        Placement { key, view, options: view.options(chosen()).unwrap(), rect }
+    };
+    let mut page = Page::new(vec![at(1, "race"), at(2, "table")], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry")]);
+    let value = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
+    table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some("AAA"), Reason::new("no name").unwrap())), Cell::Paint(Paint::Series(0)), Cell::Empty, value(12), value(12)]).unwrap();
+    let only_aaa = Arc::new(State::new(table));
+    let paused = clock(700.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: Arc::clone(&only_aaa) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let race = page.panel(0).model().unwrap().spec.0.unranked.clone();
+    assert!(race.is_some(), "the race withholds its ranks for BBB's missing reading");
+    let layout = page.panel_of::<widget_table::TableFamily>(1).unwrap().layout().expect("a laid out table");
+    assert!(layout.order.unranked.is_some(), "the table withholds its ranks as the race does, not ranking AAA first");
+    let rows = page.panel_of::<widget_table::TableFamily>(1).unwrap().model().unwrap().len();
+    assert_eq!(rows, 2, "the missing contender is a row saying so");
+}
