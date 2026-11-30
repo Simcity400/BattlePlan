@@ -1354,7 +1354,7 @@ impl<'a> World<'a> {
     }
 
     pub fn states(&self) -> &ReferencedRows<State> {
-        super::inputs::table(self.frame, replay_data::rows::TableId::States);
+        super::inputs::masked(self.frame, replay_data::rows::TableId::States, STATE);
         self.state_map()
     }
 
@@ -1426,7 +1426,7 @@ impl<'a> World<'a> {
     }
 
     pub fn links(&self) -> &BTreeMap<u32, u32> {
-        super::inputs::table(self.frame, replay_data::rows::TableId::CountryLinks);
+        super::inputs::masked(self.frame, replay_data::rows::TableId::CountryLinks, LINK);
         self.links.get_or_init(|| {
             let _cpu = replay_frame::cpu::scope_phase("triggers:index");
             let mut links = BTreeMap::new();
@@ -1468,12 +1468,12 @@ impl<'a> World<'a> {
     }
 
     pub fn provinces(&self) -> &ReferencedRows<Province> {
-        super::inputs::table(self.frame, replay_data::rows::TableId::Provinces);
+        super::inputs::masked(self.frame, replay_data::rows::TableId::Provinces, PROVINCE);
         self.province_map()
     }
 
     pub(super) fn controller_area_sizes(&self) -> Result<&BTreeMap<u32, i32>, Failure> {
-        super::inputs::table(self.frame, tables::Provinces::ID);
+        super::inputs::masked(self.frame, tables::Provinces::ID, PROVINCE);
         get(&self.controller_area_sizes, || {
             let mut counts = BTreeMap::<u32, i32>::new();
             for province in province_values(self.frame)? {
@@ -2041,7 +2041,7 @@ impl<'a> World<'a> {
     fn token_of_unrecorded(&self, name: &[u8]) -> Result<Option<u32>, Failure> {
         super::inputs::table(self.frame, tables::LexicalTokens::ID);
         let (view, rows) = get(&self.names, || {
-            let Rowset::Decoded(rows) = lexical(self.frame)?;
+            let rows = lexical(self.frame)?.as_slice();
             Ok((self.frame.identity(tables::LexicalTokens::ID), rows))
         })?;
         with_index(
@@ -3293,7 +3293,6 @@ impl<'a> World<'a> {
             "leader_applies",
             "days_term",
         ]);
-        super::inputs::table(self.frame, replay_data::rows::TableId::InvasionPreparations);
         let rows = table::<tables::InvasionPreparations>(self.frame, PREPARATION)?;
         let row = keyed::<tables::InvasionPreparations>(
             &rows,
@@ -3430,9 +3429,9 @@ impl<'a> World<'a> {
 
     fn variable_id(&self, key: &[u8]) -> Result<Option<u32>, Failure> {
         const NAME: u64 = mask::<ScriptVariableNameRow>(&["name"]);
-        super::inputs::table(self.frame, tables::ScriptVariableNames::ID);
+        super::inputs::masked(self.frame, tables::ScriptVariableNames::ID, NAME);
         let (view, rows) = get(&self.variable_names, || {
-            let Rowset::Decoded(rows) = table::<tables::ScriptVariableNames>(self.frame, NAME)?;
+            let rows = table::<tables::ScriptVariableNames>(self.frame, NAME)?.as_slice();
             Ok((self.frame.identity(tables::ScriptVariableNames::ID), rows))
         })?;
         Ok(with_index(
