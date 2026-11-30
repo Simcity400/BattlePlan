@@ -1,7 +1,7 @@
 
 use scene_marks::Rect;
 use widget_core::date::format_hour_span;
-use widget_core::list::{ListEvent, ListRules, clamp_scroll};
+use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
 use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue, Tone, Tooltip};
 use widget_core::value::Direction;
@@ -95,7 +95,6 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
             s.sort = sort_after_click(model, order::effective_sort(model.spec(), s.sort), *c);
         }
         TableTarget::Toggle(k) => toggle(s, k),
-        TableTarget::Loading(_) => {}
         TableTarget::Row(k) | TableTarget::Cell(k, _) => {
             let Some(row) = model.rows.position(k) else { return };
             let info = model.rows.info(row);
@@ -199,20 +198,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
             }
         }
     }
-    if let Some(w) = l.window
-        && s.list.scroll != state.list.scroll
-    {
-        let base = l.panes.first().map_or(1.0, |p| p.geo.base).max(1.0);
-        let scroll = clamp_scroll(s.list.scroll, l);
-        let first = (scroll / base).floor() as u32;
-        let count = (l.viewport / base).ceil() as u32 + 1;
-        let held = l.order.lines.len() as u32;
-        let overscan = cx.styles.table.overscan_rows_count;
-        if first < w.offset || first + count > w.offset + held {
-            let from = first.saturating_sub(overscan);
-            intents.push(Intent::Rows { first: from, count: (count + overscan + overscan).min(w.total.saturating_sub(from)) });
-        }
-    }
+
     (s, intents)
 }
 

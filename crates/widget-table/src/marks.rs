@@ -154,10 +154,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         out.b.text(Key::of(("table", "end-note")), Point::new(r.x0, baseline(r.y0, r.height(), t)), t, cx.ink(ColourRole::TextSecondary));
     }
     if let (Some(first), Some(last)) = (l.placed.iter().map(|p| p.line).min(), l.placed.iter().map(|p| p.line).max()) {
-        let ordinal = |line: usize| match l.window {
-            Some(_) => line,
-            None => line - l.panes.iter().find(|pg| pg.lines.contains(&line)).map_or(0, |pg| pg.lines.start),
-        };
+        let ordinal = |line: usize| line - l.panes.iter().find(|pg| pg.lines.contains(&line)).map_or(0, |pg| pg.lines.start);
         let (a, b) = (ordinal(first), ordinal(last));
         let (a, b) = (a.min(b), a.max(b));
         let first = u32::try_from(a).unwrap_or(u32::MAX);
@@ -225,7 +222,6 @@ fn row(l: &TableLayout, p: &Placed, offset: f32, clip: ClipId, scrolled: ClipId,
         }
         PlacedKind::Group => node = Node { role: Role::Group, ..node },
         PlacedKind::Gap => node = Node { role: Role::Status, ..node },
-        PlacedKind::Loading => node = Node { role: Role::Status, ..node },
     }
     let id = out.node(node);
     for c in p.cells() {

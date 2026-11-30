@@ -327,7 +327,7 @@ pub fn tie_order(store: &Store) -> Arc<[u32]> {
 }
 
 pub fn effective_sort(spec: &TableSpec, state: Option<(u16, Direction)>) -> Option<(u16, Direction)> {
-    if spec.order == Order::Product || spec.window.is_some() {
+    if spec.order == Order::Product {
         return None;
     }
     state.or(spec.sort).filter(|(c, _)| spec.looks.get(usize::from(*c)).is_some_and(|l| l.sortable))

@@ -246,11 +246,6 @@ pub struct Gap {
     pub reason: Reason,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Window {
-    pub offset: u32,
-    pub total: u32,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LogLook {
@@ -280,7 +275,6 @@ pub struct TableSpec {
     pub panes: Arc<[Pane]>,
     pub log: Option<LogLook>,
     pub gaps: Arc<[Gap]>,
-    pub window: Option<Window>,
     pub followed: Option<RowKey>,
     pub warnings: Arc<[Arc<str>]>,
     pub empty: Option<Empty>,
@@ -306,7 +300,6 @@ impl Default for TableSpec {
             panes: Arc::from([]),
             log: None,
             gaps: Arc::from([]),
-            window: None,
             followed: None,
             warnings: Arc::from([]),
             empty: None,
@@ -850,7 +843,7 @@ impl TableModel {
             let refusal = Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() };
             return Some(widget_core::Body::Refused { refusal });
         }
-        if !self.is_empty() || spec.window.is_some_and(|w| w.total > 0) || !spec.gaps.is_empty() {
+        if !self.is_empty() || !spec.gaps.is_empty() {
             return None;
         }
         let empty = spec.empty.as_ref();
@@ -1088,10 +1081,6 @@ impl Codec for TableSpec {
         list(w, &self.panes);
         w.opt(&self.log, |w, l| w.bool(l.by_date));
         list(w, &self.gaps);
-        w.opt(&self.window, |w, win| {
-            put_u32(w, win.offset);
-            put_u32(w, win.total);
-        });
         w.opt(&self.followed, |w, k| k.encode(w));
         w.list(&self.warnings, |w, s| w.str(s));
         w.opt(&self.empty, |w, e| e.encode(w));
@@ -1116,7 +1105,6 @@ impl Codec for TableSpec {
             panes: arc_list(r)?,
             log: r.opt(|r| Ok(LogLook { by_date: r.bool()? }))?,
             gaps: arc_list(r)?,
-            window: r.opt(|r| Ok(Window { offset: u32_of(r)?, total: u32_of(r)? }))?,
             followed: r.opt(RowKey::decode)?,
             warnings: r.list(Reader::str)?.into(),
             empty: r.opt(Empty::decode)?,
