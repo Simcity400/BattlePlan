@@ -728,7 +728,7 @@
    "on": ["panel"]
   },
   "boundInk": {
-   "role": "text-secondary",
+   "role": "text-tertiary",
    "on": ["panel"]
   },
   "noteInk": {
