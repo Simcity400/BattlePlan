@@ -161,7 +161,7 @@ fn run() -> io::Result<i32> {
         let p = bake::verify_pictures(&opened, &cache, samples, parse::<u64>(&args, "--seed")?.unwrap_or(0x5eed))?;
         pictures = Some(json!({ "compared": p.compared, "equal": p.equal, "firstDifference": p.first_difference }));
     }
-    let hours = opened.span.last() - opened.span.first() + 1;
+    let hours = dataset::hours(opened.span);
     let total = report.as_ref().map(bake::Report::total).unwrap_or_default();
     let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|((name, pass), c)| json!({
         "dataset": name, "pass": pass, "steps": c.steps, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,

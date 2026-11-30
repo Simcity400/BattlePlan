@@ -165,7 +165,7 @@ fn drive(opened: &Opened, pieces: &[Piece], first: i32, shared: &Arc<Mutex<Share
     let pages = Arc::clone(&opened.pages);
     let timeline = Timeline::new(&*pages, pieces.to_vec())?;
     let head = Playhead::new(pages as Arc<dyn playhead::pages::Pages>, timeline, settings, Some(hook))?;
-    head.lead(Lead { seconds: f64::from(last - first + 1) / SPEED + 10.0, bytes: usize::MAX / 4 });
+    head.lead(Lead { seconds: (f64::from(last) - f64::from(first) + 1.0) / SPEED + 10.0, bytes: usize::MAX / 4 });
     let declared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).declared.values().cloned().collect();
     let reader = head.declare(declared, None)?;
     let mut seat = head.consumer(reader);
