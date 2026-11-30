@@ -1093,3 +1093,25 @@ fn part_named_rest_keeps_remainder() {
         }
     }
 }
+
+#[test]
+fn reset_validates_following_edits() {
+    let mut b = BreakdownBuilder::parts(10, "Spent", Format::Integer);
+    b.whole(known(100));
+    b.part("P", who("Plans", 0), known(100));
+    b.child("P", "C", kid("Coast"), Tint::Of(0), known(30));
+    let start = b.build().unwrap();
+    let delta = crate::BreakdownDelta { rows: widget_core::model::TableDelta { reset: Some(start.rows.clone()), removed: vec![RowKey::from("P")], ..widget_core::model::TableDelta::default() }, ..crate::BreakdownDelta::default() };
+    let mut after = start.clone().into_model();
+    after.change(&delta).unwrap();
+    assert!(after.check().is_err(), "the delta's result leaves C under an absent parent");
+    let mut held = start.clone();
+    match held.apply(&delta) {
+        Err(widget_core::model::DeltaError::Refused(r)) => {
+            assert_eq!(r.row.as_ref().map(RowKey::as_str), Some(child_key("P", "C").as_str()), "{r}");
+            assert_eq!(r.column.as_deref(), Some(crate::col::PARENT), "{r}");
+        }
+        other => panic!("a delta whose result breaks check is admitted: {other:?}"),
+    }
+    assert_eq!(*held, *start, "a refused delta changes nothing");
+}
