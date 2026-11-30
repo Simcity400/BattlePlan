@@ -287,7 +287,7 @@ impl Run {
         self.told.get(&(hour, self.clock.generation)).filter(|t| !t.retried)
     }
 
-    fn project(&self, widget: usize, state: &State, hour: i32) -> Result<widget_bars::BarsModel, String> {
+    fn project(&self, widget: usize, state: &State, hour: i32) -> Result<widget_core::model::Valid<widget_bars::BarsModel>, String> {
         let (view, options) = &self.views[widget];
         model(&BuiltProgram::of(view, options), options, state, hour)
     }

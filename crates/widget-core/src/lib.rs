@@ -30,7 +30,7 @@ pub use format::{
     Format, FormatError, FormatOptions, Formatted, Look, NumberFormat, Percent, format_value,
 };
 pub use frame::{CountryChip, FrameContent, FrameControl, TimeChip, ViewSwitch};
-pub use model::{Cell, Codec, Column, Model, Paint, Refusal, RowKey, Scalars, Spec, Table};
+pub use model::{Cell, Codec, Column, Model, Paint, Refusal, RowKey, Scalars, Spec, Table, Valid};
 pub use list::{ListEvent, ListRules, ListState, Rows};
 pub use out::{Axis, AxisKey, Moving, Out, Picture, Pulse, Target, Wants};
 pub use panel::Panel;
