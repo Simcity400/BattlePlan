@@ -208,6 +208,53 @@ fn parse_manifest(text: &str) -> Option<Manifest> {
     Some(Manifest { recording: Recording { identity, branch, segments, content }, span })
 }
 
+fn displaced_path(cache: &timeline::Cache, recording: &Recording) -> std::path::PathBuf {
+    manifest_dir(cache, &recording.identity).join(format!("branch-{}.displaced", recording.branch))
+}
+
+fn held_manifest(path: &Path) -> io::Result<Option<(String, Option<Manifest>)>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let parsed = parse_manifest(&text);
+            Ok(Some((text, parsed)))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn absent_ok(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+pub fn displace_manifest(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<()> {
+    let Some((text, held)) = held_manifest(&manifest_path(cache, &manifest.recording))? else { return Ok(()) };
+    match held {
+        Some(held) if held != *manifest && held.recording.identity == manifest.recording.identity => std::fs::write(displaced_path(cache, &manifest.recording), text),
+        _ => Ok(()),
+    }
+}
+
+pub fn take_back_manifest(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<()> {
+    let path = manifest_path(cache, &manifest.recording);
+    if held_manifest(&path)?.is_some_and(|(_, held)| held.as_ref() == Some(manifest)) {
+        absent_ok(std::fs::remove_file(&path))?;
+    }
+    let displaced = displaced_path(cache, &manifest.recording);
+    match held_manifest(&displaced)? {
+        Some((_, Some(_))) => std::fs::rename(&displaced, &path),
+        Some((_, None)) => absent_ok(std::fs::remove_file(&displaced)),
+        None => Ok(()),
+    }
+}
+
+pub fn settle_manifest(cache: &timeline::Cache, recording: &Recording) -> io::Result<()> {
+    absent_ok(std::fs::remove_file(displaced_path(cache, recording)))
+}
+
 pub fn read_manifests(cache: &timeline::Cache, identity: &[u8]) -> io::Result<Vec<Manifest>> {
     let dir = manifest_dir(cache, identity);
     let mut out = Vec::new();

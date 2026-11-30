@@ -320,22 +320,28 @@ impl Publication {
         if units.iter().any(|unit| unit.damaged && unit.done != Some(Done::Baked)) {
             variant.bad = true;
             variant.written = false;
-            if dataset::read_manifests(cache, &manifest.recording.identity)?.contains(manifest) {
-                match std::fs::remove_file(dataset::manifest_path(cache, &manifest.recording)) {
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                    _ => {}
-                }
-            }
+            dataset::take_back_manifest(cache, manifest)?;
         }
         if variant.bad || variant.written {
             return Ok(());
         }
         for unit in units.iter().filter(|unit| unit.done == Some(Done::Baked)) {
             if cache.open(unit.key, unit.chunk, StateCodec).map_err(io)?.is_some() {
+                dataset::displace_manifest(cache, manifest)?;
                 dataset::write_manifest(cache, manifest)?;
                 variant.written = true;
                 break;
             }
+        }
+        Ok(())
+    }
+}
+
+impl Publication {
+    pub(crate) fn finish(&self, cache: &Cache, manifest: &dataset::Manifest, ended: &Ended) -> io::Result<()> {
+        let variant = self.variant.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(ended, Ended::Complete) && variant.written && !variant.bad {
+            dataset::settle_manifest(cache, &manifest.recording)?;
         }
         Ok(())
     }
@@ -386,7 +392,10 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
         publish_job(cache, &manifest, keyed, &publication)
     };
     let through = |unit: &Unit| frontier(cache, opened, &plan.instances[unit.instance], unit.chunk, unit.pass);
-    let (mut report, ended) = run_units(&jobs, plan.workers, stop, progress, run, through);
+    let (mut report, mut ended) = run_units(&jobs, plan.workers, stop, progress, run, through);
+    if let Err(error) = publication.finish(cache, &manifest, &ended) {
+        ended = Ended::Failed(error);
+    }
     report.finish(cache, opened, plan);
     Baked { report, ended }
 }

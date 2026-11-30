@@ -816,3 +816,24 @@ fn a_stop_ends_a_comparison_when_no_chunk_is_stored() {
     let compared = crate::verify::compare_in(&recording, Span::new(0, 47).unwrap(), &cache, &crate::verify::other_cache_root(&root.0.join("theirs")), &instance, &AtomicBool::new(true)).unwrap();
     assert!(compared.stopped, "a stop is read before an absent chunk is passed over: {compared:?}");
 }
+
+#[test]
+fn a_displaced_manifest_comes_back_when_its_successor_is_taken_back() {
+    let root = dir("displaced");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let (a, b) = variants(span);
+    published_a(&cache, &a, span);
+    let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let healthy = dataset::cache_key(&b.recording, &factories, span);
+    let Ok(Ok(writer)) = acquire(&cache, &healthy, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+    writer.close().unwrap();
+    let unit = |instance: usize| Unit { instance, chunk: span, pass: Pass::Fine, label: "test".into() };
+    let publication = crate::Publication::default();
+    crate::publish_job(&cache, &b, vec![(healthy, (unit(0), crate::Cost::default(), Ok(Done::Baked)))], &publication);
+    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [b.clone()], "B displaced A while it bakes");
+    let held = crate::Cost { damaged: 1, ..crate::Cost::default() };
+    crate::publish_job(&cache, &b, vec![(dataset::cache_key(&b.recording, &army, span), (unit(1), held, Ok(Done::Skipped(Skip::ReadersPresent))))], &publication);
+    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "readers are never left with nothing while A's files exist");
+}
