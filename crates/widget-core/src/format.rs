@@ -799,7 +799,10 @@ fn figure(look: Look, drawn: String, exact: String, reason: Option<(&Reason, Bou
                 Bound::AtLeast => Look::AtLeast,
             },
             drawn,
-            spoken: format!("{exact}, partial: {reason}"),
+            spoken: match bound {
+                Bound::Partial => format!("{exact}, partial: {reason}"),
+                Bound::AtLeast => format!("at least {exact}: {reason}"),
+            },
             exact,
             reason: Some(reason.clone()),
         },

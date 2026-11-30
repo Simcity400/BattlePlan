@@ -94,8 +94,9 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
             at_least.exact.as_str(),
             at_least.spoken.as_str()
         ),
-        ("15", "15", "15, partial: Gaps")
+        ("15", "15", "at least 15: Gaps")
     );
+    assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::AtLeast { exact: "15".into(), reason: "Gaps".into() });
 }
 
 #[test]

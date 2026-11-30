@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Paint, RowKey, Table};
+use widget_core::model::{Cell, Paint, RowKey, Table, Valid};
 use widget_core::value::{Direction, Reason, compare_rows};
 use widget_core::{Fixed, Format, TextValue, Value};
 
@@ -281,7 +281,7 @@ pub struct Population {
 
 const NO_PARTS: &str = "The breakdown is not recorded: the dataset holds no part columns for it.";
 
-pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindError> {
+pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<Valid<BarsModel>, BindError> {
     project_population(bind, table, &Population::default(), hour)
 }
 
@@ -295,7 +295,7 @@ fn unread(table: &Table, measure: usize, picks: &[Pick]) -> usize {
         .count()
 }
 
-pub fn project_population(bind: &Bind, table: &Table, population: &Population, hour: i32) -> Result<BarsModel, BindError> {
+pub fn project_population(bind: &Bind, table: &Table, population: &Population, hour: i32) -> Result<Valid<BarsModel>, BindError> {
     let column = |key: &Arc<str>| table.column(key).ok_or_else(|| BindError::Column(key.clone()));
     let (name, paint, art) = (table.column(&bind.name), table.column(&bind.paint), table.column(&bind.art));
     let mut followed_rank: Option<(RowKey, i64)> = None;
@@ -404,7 +404,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     if let Some(followed) = &follow {
         builder.follow(followed.as_str());
     }
-    let mut model = builder.build().map_err(BindError::Build)?;
+    let mut model = builder.finish().map_err(BindError::Build)?;
     if let (Some((key, rank)), Some(column)) = (followed_rank, model.rows.column(crate::model::col::RANK)) {
         let at = model.rows.position(&key);
         let known = at.is_some_and(|i| model.rows.cell(i, model.rows.column(crate::model::col::VALUE).unwrap_or(0)).value().and_then(Value::measured).is_some());
@@ -412,5 +412,5 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             model.rows.set(i, column, Cell::Int(rank));
         }
     }
-    Ok(model)
+    Valid::new(model).map_err(|r| BindError::Build(BuildError::Refused(r)))
 }
