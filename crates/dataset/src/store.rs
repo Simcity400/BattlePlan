@@ -158,7 +158,8 @@ fn parse_manifest(text: &str) -> Option<Manifest> {
     for line in text.lines().filter_map(|l| l.strip_prefix("segment=")) {
         let mut parts = line.split(',');
         let segment: (u32, i32, i32) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
-        if parts.next().is_some() || segment.1 > segment.2 || !span.contains(segment.1) || !span.contains(segment.2) {
+        let after = segments.last().is_none_or(|&(_, _, last): &(u32, i32, i32)| segment.1 > last);
+        if parts.next().is_some() || segment.1 > segment.2 || !span.contains(segment.1) || !span.contains(segment.2) || !after {
             return None;
         }
         segments.push(segment);

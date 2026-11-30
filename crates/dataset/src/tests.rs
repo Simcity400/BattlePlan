@@ -174,12 +174,19 @@ fn item_r2_10_a_manifest_with_a_bad_segment_is_skipped_alone() {
     let dir = scratch("manifest-segments");
     let cache = timeline::Cache::new(&dir.0, u64::MAX).unwrap();
     crate::write_manifest(&cache, &manifest(1)).unwrap();
-    for (branch, segment) in [(2, (1, 90, 50)), (3, (1, 5, 50)), (4, (1, 50, 120))] {
+    let bad: [(u64, Vec<(u32, i32, i32)>); 5] = [
+        (2, vec![(1, 90, 50)]),
+        (3, vec![(1, 5, 50)]),
+        (4, vec![(1, 50, 120)]),
+        (5, vec![(1, 10, 50), (2, 40, 99)]),
+        (6, vec![(2, 60, 99), (1, 10, 50)]),
+    ];
+    for (branch, segments) in bad {
         let mut bad = manifest(branch);
-        bad.recording.segments = vec![segment];
+        bad.recording.segments = segments;
         crate::write_manifest(&cache, &bad).unwrap();
     }
-    assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [manifest(1)], "reversed or out-of-span segments must not select a key");
+    assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [manifest(1)], "reversed, out-of-span, overlapping or reordered segments must not select a key");
 }
 
 #[test]
