@@ -2106,3 +2106,24 @@ fn a_held_window_never_draws_a_line_through_a_missing_hour_it_cannot_place() {
     }
     assert!(presented(&part).len() <= presented(&whole).len(), "a bucket it cannot place is drawn whole and alone, never as finer pieces it does not hold");
 }
+
+#[test]
+fn a_held_window_steps_in_place_by_what_its_edge_gained() {
+    let end = H1936 + 3 * 8_760;
+    let full = chart(20, H1936, end, 24, None);
+    let shift = 7;
+    let edge = end - 200;
+    let mut held = widget_core::model::Valid::new(windowed(&full, shift, edge)).unwrap();
+    let window = Arc::clone(held.series.lines()[0].history.prefix().unwrap());
+    for _ in 0..30 {
+        let to = held.hour() + 1;
+        let delta = step_to(&held, to, 24);
+        assert!(delta.series.reset.is_none(), "a step past the edge sends only what the edge gained");
+        assert!(delta.to_bytes().len() < 2_048, "and that is small: {} bytes", delta.to_bytes().len());
+        held.apply(&delta).unwrap();
+    }
+    let after = held.series.lines()[0].history.prefix().unwrap();
+    assert!(Arc::ptr_eq(&window, after), "the window is stepped in place, never copied");
+    let rebuilt = windowed(&chart(20, H1936, end + 30, 24, None), shift, edge);
+    assert_eq!(*held, rebuilt, "kept equals rebuilt");
+}
