@@ -545,14 +545,12 @@ fn model_of(spec: &ModelSpec) -> BarsModel {
             let key = format!("R{i}");
             let person = Who::named(&name, Paint::Series((i % 20) as u8)).art(Art::new(format!("flag:{i}"), "XX"));
             let amount = |k: &str, v: &Value, w: &Value| if (k == "b") != spec.mirrored { w.clone() } else { v.clone() };
-            match form {
+            let row = match form {
                 0 => {
                     let split: Vec<(Arc<str>, Value)> = spec.parts.iter().map(|k| (Arc::from(*k), amount(k, &v, &w))).collect();
-                    b.row(&key, person, v).parts(split);
+                    b.row(&key, person, v).parts(split)
                 }
-                2 => {
-                    b.row(&key, person, v);
-                }
+                2 => b.row(&key, person, v),
                 1 | 5 => {
                     let total = match (v.measured(), w.measured()) {
                         (Some(x), Some(y)) if !x.is_negative() && !y.is_negative() => Value::known(x.checked_add(y).unwrap()),
@@ -560,14 +558,13 @@ fn model_of(spec: &ModelSpec) -> BarsModel {
                     };
                     let clean = |v: Value| if v.measured().is_some_and(Fixed::is_negative) { Value::Zero } else { v };
                     let split: Vec<(Arc<str>, Value)> = spec.parts.iter().map(|k| (Arc::from(*k), clean(amount(k, &v, &w)))).collect();
-                    b.share_row(&key, person, total, split);
+                    b.share_row(&key, person, total, split)
                 }
-                3 | 6 => {
-                    b.sides_row(&key, person, v, w);
-                }
-                _ => {
-                    b.pair_row(&key, Some((person, v)), Some((&format!("O{i}"), Who::named("Other", Paint::Series(3)), w)));
-                }
+                3 | 6 => b.sides_row(&key, person, v, w),
+                _ => b.pair_row(&key, Some((person, v)), Some((&format!("O{i}"), Who::named("Other", Paint::Series(3)), w))),
+            };
+            if i % 3 == 0 {
+                row.detail("Open the row");
             }
             if i % 9 == 4 {
                 b.section(&format!("S{i}"), "Group");
@@ -750,6 +747,7 @@ fn bars_kit<'a>(kit: &'a Kit, view: &'a dyn Fn(&BarsLayout) -> String, seed: u64
         fractions: &[0.0, 0.5, 1.0],
         layout: view,
         targets: &target_rects,
+        acted: &widget_core::testing::acts_through_intents,
         seed,
     }
 }
