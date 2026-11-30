@@ -466,3 +466,10 @@ fn the_snapshot_names_are_a_contract() {
     let awaited = serde_json::to_value(Awaited { request: Request::Map { surface: MapSurface::Widget(PlacementId(4)) }, token: Token::raw(9) }).unwrap();
     assert_eq!(awaited, serde_json::json!({ "for": "Map", "surface": { "Widget": 4 }, "token": 9 }));
 }
+
+#[test]
+fn fractional_scrubs_replay_exactly() {
+    let event = AppEvent::Playback(PlaybackEvent::ScrubBegin(51.248178375505404));
+    let back: AppEvent = serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap();
+    assert_eq!(back, event, "a scrub position reads back to the same bits");
+}
