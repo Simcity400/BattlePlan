@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Srgb8 {
@@ -38,7 +39,8 @@ impl Srgb8 {
     }
 
     pub fn linear(self) -> [f32; 3] {
-        self.linear64().map(|v| v as f32)
+        static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| std::array::from_fn(|v| decode(v as f64 / 255.0) as f32));
+        [self.r, self.g, self.b].map(|v| LINEAR[usize::from(v)])
     }
 
     pub(crate) fn encoded(self) -> Rgb {
@@ -62,12 +64,15 @@ impl Srgb8 {
 pub struct Colour {
     pub srgb: Srgb8,
     pub alpha: f32,
-    pub linear: [f32; 3],
 }
 
 impl Colour {
     pub fn new(srgb: Srgb8, alpha: f32) -> Self {
-        Self { srgb, alpha, linear: srgb.linear() }
+        Self { srgb, alpha }
+    }
+
+    pub fn linear(&self) -> [f32; 3] {
+        self.srgb.linear()
     }
 
     pub fn opaque(srgb: Srgb8) -> Self {
@@ -79,18 +84,17 @@ impl Colour {
     }
 
     pub fn premultiplied_linear(&self) -> [f32; 4] {
-        let [r, g, b] = self.linear;
+        let [r, g, b] = self.linear();
         [r * self.alpha, g * self.alpha, b * self.alpha, self.alpha]
     }
 
     pub fn oklab(&self) -> [f32; 3] {
-        let lab = Oklab::from_linear(self.linear.map(f64::from));
+        let lab = Oklab::from_linear(self.linear().map(f64::from));
         [lab.l as f32, lab.a as f32, lab.b as f32]
     }
 
     pub(crate) fn from_oklab(lab: Oklab, alpha: f32) -> Self {
-        let linear = lab.linear().map(|v| v.clamp(0.0, 1.0));
-        Self { srgb: quantise(linear), alpha, linear: linear.map(|v| v as f32) }
+        Self::new(quantise(lab.linear().map(|v| v.clamp(0.0, 1.0))), alpha)
     }
 }
 

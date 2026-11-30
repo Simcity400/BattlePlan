@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::model::{DeltaError, Model};
@@ -56,8 +57,8 @@ impl<C> Log<C> {
         Self { columns: columns.into(), ..Self::default() }
     }
 
-    pub fn bounded(columns: Vec<Column>, limit: u32) -> Self {
-        Self { limit: Some(limit), ..Self::new(columns) }
+    pub fn bounded(columns: Vec<Column>, limit: NonZeroU32) -> Self {
+        Self { limit: Some(limit.get()), ..Self::new(columns) }
     }
 
     pub fn starting_at(self, dropped: u64) -> Self {
@@ -145,6 +146,9 @@ impl<C> Log<C> {
     pub fn check(&self, d: &LogDelta<C>) -> Result<(), DeltaError> {
         let base = d.reset.as_ref().unwrap_or(self);
         let width = base.columns.len();
+        if d.dropped > base.rows.len() as u64 {
+            return Err(DeltaError::Position);
+        }
         let skip = usize::try_from(d.dropped).unwrap_or(usize::MAX).min(base.rows.len());
         let kept = |k: &RowKey| base.position(k).is_some_and(|i| i >= skip);
         let mut added: HashSet<&RowKey> = HashSet::with_capacity(d.appended.len());
@@ -176,7 +180,7 @@ impl<C: Clone + PartialEq + Codec> Model for Log<C> {
 
     fn diff(&self, next: &Self) -> LogDelta<C> {
         let reset = || LogDelta { reset: Some(next.clone()), ..LogDelta::default() };
-        if self.columns != next.columns || self.limit != next.limit || next.dropped < self.dropped {
+        if self.columns != next.columns || self.limit != next.limit || next.dropped < self.dropped || next.dropped - self.dropped > self.rows.len() as u64 {
             return reset();
         }
         let dropped = next.dropped - self.dropped;
@@ -204,11 +208,7 @@ impl<C: Clone + PartialEq + Codec> Model for Log<C> {
             *self = t.clone();
         }
         for _ in 0..d.dropped {
-            if self.rows.is_empty() {
-                self.dropped += 1;
-            } else {
-                self.drop_front();
-            }
+            self.drop_front();
         }
         for r in &d.appended {
             self.index.insert(r.key.clone(), self.total());
@@ -234,7 +234,7 @@ impl<C: Codec> Codec for Log<C> {
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let columns = r.list(Column::decode)?;
-        let limit = r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?;
+        let limit = r.opt(|r| u32::try_from(r.u64()?).ok().and_then(NonZeroU32::new).map(NonZeroU32::get).ok_or(CodecError::BadNumber))?;
         let dropped = r.u64()?;
         let rows = r.list(Row::<C>::decode)?;
         let mut log = Log { columns: columns.into(), limit: None, dropped, ..Log::default() };

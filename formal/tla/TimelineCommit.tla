@@ -26,19 +26,21 @@
 (* torn. A slot can be selected only when it is valid and fits the file.   *)
 (* A value names the writer session that wrote it.                         *)
 (*                                                                         *)
-(* A slot is pristine (never written), valid, or damaged; a damaged slot    *)
-(* remembers the commit its bytes still mostly hold, so a later partial    *)
-(* write over it can restore that commit, checksum and all. A slot names   *)
-(* the session that published it.                                          *)
+(* A slot is valid or damaged. Creation writes both slots before the file  *)
+(* has its name: the initial commit and a copy of it at sequence 0. A      *)
+(* damaged slot remembers the commit its bytes still mostly hold, so a     *)
+(* later partial write over it can restore that commit, checksum and all.  *)
+(* A slot names the session that published it.                             *)
 (*                                                                         *)
 (* Writer process crash: the page cache survives, a slot being written     *)
 (* stays damaged. System crash: every write since the last sync reaches    *)
 (* the disk or not; a changed slot may instead be damaged, and a partial   *)
 (* write over a damaged slot, finished or still in progress, may restore   *)
-(* what it remembers; all processes die. Resume proceeds only when no slot is damaged and the newest valid  *)
-(* slot fits and loads; it cuts the uncommitted tail or, when it cannot,   *)
-(* leaves it. Otherwise it is Corrupt and the file is rebuilt (not         *)
-(* modelled: a rebuild is a new file).                                     *)
+(* what it remembers; all processes die. Resume proceeds only when the    *)
+(* slots hold two consecutive valid commits, each in the slot its parity   *)
+(* names, and the newer one fits and loads; it cuts the uncommitted tail   *)
+(* or, when it cannot, leaves it. Otherwise it is Corrupt and the file is  *)
+(* rebuilt (not modelled: a rebuild is a new file).                        *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -47,7 +49,7 @@ CONSTANTS N, MaxCrashes, CommitBeforeSync, ReaderTrustsIndex, SingleSlot, FallBa
 Slots == {0, 1}
 Readings == 1..N
 Sessions == 0..(MaxCrashes + 1)
-Pristine == [seq |-> 0, f |-> 0, sess |-> 0, state |-> "pristine"]
+Older == [seq |-> 0, f |-> 0, sess |-> 1, state |-> "valid"]
 Damage(slot) == [slot EXCEPT !.state = "damaged"]
 Restore(slot) == [slot EXCEPT !.state = "valid"]
 SlotOf(seq) == IF SingleSlot THEN 0 ELSE seq % 2
@@ -70,7 +72,7 @@ Fits(slot, data) == slot.state = "valid" /\ slot.f <= FileLen(data)
 Cut(data, k) == [i \in Readings |-> IF i > k THEN 0 ELSE data[i]]
 
 SlotValues == [seq : 0..((MaxCrashes + 1) * (N + 1) + 1), f : 0..N, sess : Sessions,
-               state : {"pristine", "valid", "damaged"}]
+               state : {"valid", "damaged"}]
 
 TypeOK ==
     /\ dataC \in [Readings -> Sessions] /\ dataD \in [Readings -> Sessions]
@@ -85,15 +87,15 @@ TypeOK ==
 Init ==
     /\ dataC = [i \in Readings |-> 0] /\ dataD = dataC
     /\ idxC = [i \in Readings |-> 0] /\ idxD = idxC
-    /\ slotC = [s \in Slots |-> IF s = SlotOf(1) THEN [seq |-> 1, f |-> 0, sess |-> 1, state |-> "valid"] ELSE Pristine]
+    /\ slotC = [s \in Slots |-> IF s = SlotOf(1) THEN [seq |-> 1, f |-> 0, sess |-> 1, state |-> "valid"] ELSE Older]
     /\ slotD = slotC
     /\ wpc = "idle" /\ wsess = 1 /\ wnext = 1 /\ wseq = 1 /\ wf = 0 /\ wslot = SlotOf(1) /\ woverDamage = FALSE
-    /\ rpc = "absent" /\ rsel = 0 /\ rsess = 0 /\ rseq = 0 /\ rslots = [s \in Slots |-> Pristine]
+    /\ rpc = "absent" /\ rsel = 0 /\ rsess = 0 /\ rseq = 0 /\ rslots = [s \in Slots |-> Older]
     /\ ri = 1 /\ rIdx = 0 /\ rData = 0
     /\ crashes = 0 /\ restarted = FALSE /\ crashedAfterRestart = FALSE
 
 ReaderGone ==
-    /\ rpc' = "absent" /\ rsel' = 0 /\ rsess' = 0 /\ rseq' = 0 /\ rslots' = [s \in Slots |-> Pristine]
+    /\ rpc' = "absent" /\ rsel' = 0 /\ rsess' = 0 /\ rseq' = 0 /\ rslots' = [s \in Slots |-> Older]
     /\ ri' = 1 /\ rIdx' = 0 /\ rData' = 0
 
 (* Writer::put: payload bytes appended at the file's end. *)
@@ -156,7 +158,7 @@ Writing(s) == wpc = "slotEnd" /\ wslot = s
 SlotOutcomes(s) ==
     IF slotC[s] = slotD[s] /\ ~Writing(s) THEN {slotD[s]}
     ELSE {slotD[s], slotC[s], Damage(slotD[s]), Damage(slotC[s])}
-         \cup (IF slotD[s].state = "damaged" /\ slotD[s].seq > 0 THEN {Restore(slotD[s])} ELSE {})
+         \cup (IF slotD[s].state = "damaged" THEN {Restore(slotD[s])} ELSE {})
 
 SystemCrash ==
     /\ crashes < MaxCrashes
@@ -173,11 +175,16 @@ Valid(s) == slotC[s].state = "valid"
 Loads(s) == \A i \in 1..slotC[s].f : dataC[i] /= 0 /\ dataC[i] = idxC[i]
 NewestValid == CHOOSE s \in Slots : Valid(s) /\ \A t \in Slots : Valid(t) => slotC[t].seq <= slotC[s].seq
 
-(* Writer::resume: no slot damaged, and the newest valid slot fits and loads. *)
-(* FallBack may take any fitting slot; ResumeOverDamage ignores damage.      *)
+(* Writer::resume: two consecutive commits in their own slots, and the     *)
+(* newest fits and loads. FallBack may take any fitting slot;              *)
+(* ResumeOverDamage ignores the slot rule.                                 *)
+InOrder ==
+    /\ \A s \in Slots : Valid(s) /\ slotC[s].seq % 2 = s
+    /\ (slotC[0].seq + 1 = slotC[1].seq \/ slotC[1].seq + 1 = slotC[0].seq)
+
 Resume ==
     /\ wpc = "dead" /\ \E s \in Slots : Valid(s)
-    /\ ResumeOverDamage \/ \A s \in Slots : slotC[s].state /= "damaged"
+    /\ ResumeOverDamage \/ InOrder
     /\ \E s \in Slots :
            /\ IF FallBack THEN Fits(slotC[s], dataC) ELSE s = NewestValid /\ Fits(slotC[s], dataC)
            /\ Loads(s)
@@ -207,7 +214,7 @@ Leave ==
 (* While a slot write over a damaged slot is in progress, the bytes read   *)
 (* may already restore the commit the damaged slot remembers.             *)
 Readable(i) ==
-    {slotC[i]} \cup (IF Writing(i) /\ woverDamage /\ slotC[i].seq > 0 THEN {Restore(slotC[i])} ELSE {})
+    {slotC[i]} \cup (IF Writing(i) /\ woverDamage THEN {Restore(slotC[i])} ELSE {})
 ReadSlot(i, next) ==
     /\ \E v \in Readable(i) : rslots' = [rslots EXCEPT ![i] = v]
     /\ rpc' = next
@@ -282,11 +289,16 @@ SelectableDurable ==
 DurableCommit ==
     \A s \in Slots : Fits(slotD[s], dataD) => \A i \in 1..slotD[s].f : dataD[i] /= 0 /\ dataD[i] = idxD[i]
 
-(* After any crash the disk still holds a valid commit, and the newest one fits. *)
+(* After any crash the disk still holds a valid commit no older than the  *)
+(* one before the writer's last, and the newest valid one fits.            *)
 Recoverable ==
-    /\ \E s \in Slots : slotD[s].state = "valid"
+    /\ \E s \in Slots : slotD[s].state = "valid" /\ slotD[s].seq + 1 >= wseq
     /\ \A s \in Slots : (slotD[s].state = "valid" /\ \A t \in Slots : slotD[t].state = "valid" => slotD[t].seq <= slotD[s].seq)
                         => Fits(slotD[s], dataD)
+
+(* A writer that died with no slot damaged can resume: the slot rule never *)
+(* refuses a file that only crashed.                                       *)
+UndamagedInOrder == (wpc = "dead" /\ \A s \in Slots : Valid(s)) => InOrder
 
 (* A resumed writer's frontier only names readings that are present. *)
 ResumedFrontier == wpc = "idle" => \A i \in 1..wf : dataC[i] /= 0 /\ dataC[i] = idxC[i]

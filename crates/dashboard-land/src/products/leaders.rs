@@ -1294,6 +1294,11 @@ impl AtHour for UnitLeaders {
         at.context.ranking.lock().unwrap_or_else(std::sync::PoisonError::into_inner).board_step(frame, params, at, edits, live, data)
     }
 
+    fn advance_reply(frame: &DecodedFrame, params: &Self::Params, at: &At<'_, Self::Context>, edits: &dashboard_base::products::at_hour::Edits, live: &dashboard_follow::live::Live, reply: &mut Self::Reply, finish: &dashboard_base::products::Finish) -> io::Result<bool> {
+        if live.is_empty() && params.follow_battles == Some(true) && edits.tables.contains_key(&TableId::LeaderBattleTotals) { return Ok(false); }
+        at.context.ranking.lock().unwrap_or_else(std::sync::PoisonError::into_inner).board_step_typed(frame, params, at, edits, live, reply, finish)
+    }
+
     fn playback_reply(frame: &DecodedFrame, params: &Self::Params, at: &At<'_, Self::Context>) -> io::Result<Self::Reply> {
         let mut notes = ranking::Notes::default();
         let mut evaluated = Self::evaluate_keys(frame, params, at, None, Some(&mut notes))?;

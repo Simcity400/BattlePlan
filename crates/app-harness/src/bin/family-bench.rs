@@ -88,6 +88,10 @@ impl TextMeasure for Counted<'_> {
 }
 
 fn table(hour: i32, n: usize) -> TableModel {
+    table_with(hour, n, None)
+}
+
+fn table_with(hour: i32, n: usize, set: Option<(usize, i64)>) -> TableModel {
     let mut t = TableBuilder::new(hour);
     let name = t.who("country", "Country").pinned().id();
     let cols: Vec<_> = ["Factories", "Divisions", "Ships", "Planes", "Manpower"].iter().enumerate().map(|(k, l)| t.figure(&format!("c{k}"), l, Format::Integer).bars().id()).collect();
@@ -100,6 +104,10 @@ fn table(hour: i32, n: usize) -> TableModel {
             let quiet = (e + k) % 3 != 0;
             let hh = if quiet { (h / 24.0).floor() * 24.0 } else { h };
             let v = (120.0 * (1.0 + 0.4 * (s % 1.3)) * (1.0 + 0.3 * (hh * 0.0011 + s).sin())).round() as i64;
+            let v = match set {
+                Some((row, value)) if row == e && k == 1 => value,
+                _ => v,
+            };
             r = r.value(*c, Value::known(Fixed::integer(i128::from(v))));
         }
     }
@@ -108,6 +116,7 @@ fn table(hour: i32, n: usize) -> TableModel {
 
 struct TableBench {
     label: &'static str,
+    panels: Vec<Report>,
     step: Report,
     apply: Report,
     apply_only: Report,
@@ -120,7 +129,34 @@ struct TableBench {
     full: usize,
 }
 
+fn table_panel(bench: &Bench<'_>, seconds: f64, label: &'static str, pair: [TableModel; 2], cx: &Ctx<'_>) -> Report {
+    let subject = Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false };
+    let mut panel: Panel<TableFamily> = Panel::new(frame(Kind::Race, JAN_1936 + 2000, true), subject, (780.0, 1110.0));
+    panel.set_body(Body::Picture);
+    let mut patch = scene_marks::Patch::default();
+    let mut pool = pair.map(Some);
+    bench.measure(label, seconds, |i, c| {
+        let k = i as usize % 2;
+        let m = pool[k].take().expect("a recycled model");
+        panel.set_model(m, None);
+        panel.rebuild(cx, Fades::NONE);
+        panel.patch_into(&mut patch);
+        note(c, panel.scene(), &patch);
+        if let Some(m) = panel.recycle() {
+            pool[1 - k] = Some(m);
+        }
+    })
+}
+
 fn bench_table(bench: &Bench<'_>, seconds: f64, label: &'static str, n: usize, body: Rect, cx: &Ctx<'_>) -> TableBench {
+    let h0 = JAN_1936 + 2000;
+    let tenth = widget_table::sorted_keys(&table(h0, n), &TableState::default())[10.min(n - 1)].clone();
+    let one = tenth.as_str()[1..].parse::<usize>().expect("row index");
+    let panels = vec![
+        table_panel(bench, seconds, "table: hourly step (panel)", [table(h0, n), table(h0 + 1, n)], cx),
+        table_panel(bench, seconds, "table: one value changed (panel)", [table_with(h0, n, Some((one, 101))), table_with(h0, n, Some((one, 102)))], cx),
+        table_panel(bench, seconds, "table: nothing changed (panel)", [table(h0, n), table(h0, n)], cx),
+    ];
     let hours: Vec<i32> = (0..64).map(|k| JAN_1936 + 2000 + k).collect();
     let models: Vec<TableModel> = hours.iter().map(|&h| table(h, n)).collect();
     let deltas: Vec<TableModelDelta> = models.windows(2).map(|w| w[0].diff(&w[1])).collect();
@@ -185,6 +221,7 @@ fn bench_table(bench: &Bench<'_>, seconds: f64, label: &'static str, n: usize, b
     });
     TableBench {
         label,
+        panels,
         step,
         apply,
         apply_only,
@@ -444,7 +481,7 @@ fn main() {
     let table_body = Rect::new(12.0, 38.0, 768.0, 1100.0);
     for t in [bench_table(&bench, seconds, "28 rows x 6 columns", 28, table_body, &cx), bench_table(&bench, seconds, "1,500 rows x 6 columns (visible window)", 1500, table_body, &cx)] {
         println!("-- table, {} --", t.label);
-        for r in [&t.apply, &t.apply_only, &t.order, &t.layout, &t.marks, &t.step] {
+        for r in [&t.apply, &t.apply_only, &t.order, &t.layout, &t.marks, &t.step].into_iter().chain(&t.panels) {
             r.print();
         }
         println!("patch bytes per hourly step: mean {}, max {}; encoded delta mean {} bytes; full model {} bytes", t.patch_mean, t.patch_max, t.delta_mean, t.full);
@@ -493,10 +530,15 @@ fn chart_deltas(base: &TimeChartModel, n: usize, stride: i32) -> Vec<Vec<u8>> {
 
 fn chart_bench(bench: &Bench<'_>, seconds: f64, cx: &Ctx<'_>, tokens: &Tokens) {
     let body = Rect::new(12.0, 38.0, 708.0, 420.0);
+    let size = (720.0, 432.0);
     let state = ChartState::default();
+    let content = frame(Kind::Chart(app_harness::family_charts::Chart::Lines), JAN_1936, true);
+    let subject = Subject { subject: "armies".into(), things: "divisions".into(), loading_label: None, pinned: false };
+    let clock = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 60.0, playing: true, reduced: false, reset: false };
     for (label, trailing, stride) in [("10 years drawn in, hourly step", None, 1), ("10 years drawn in, top speed (24 h a step)", None, 24), ("14-day window, top speed (24 h a step)", Some(14), 24)] {
         let base = ten_year_chart(trailing);
         let deltas = chart_deltas(&base, 256, stride);
+        let decoded: Vec<TimeChartDelta> = deltas.iter().map(|d| TimeChartDelta::from_bytes(d).expect("delta")).collect();
         let mut w = Writer::default();
         let mut block_bytes = 0usize;
         let mut blocks = 0usize;
@@ -518,53 +560,98 @@ fn chart_bench(bench: &Bench<'_>, seconds: f64, cx: &Ctx<'_>, tokens: &Tokens) {
             k += 1;
         });
         let mut model = base.clone();
-        let mut scene = Scene::new();
-        let mut pose = Pose::new();
         let mut k = 0usize;
-        let mut bytes = (0usize, 0usize, 0usize);
-        let clock = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 60.0, playing: true, reduced: false, reset: false };
-        let full = bench.measure("chart: apply + layout + marks + reconcile + pose + patch", seconds, |_, c| {
-            if k == deltas.len() {
+        let applied = bench.measure("chart: apply one decoded delta (twice per panel step below)", seconds, |_, _| {
+            if k == decoded.len() {
                 model = base.clone();
                 k = 0;
             }
-            model.apply(&TimeChartDelta::from_bytes(&deltas[k]).expect("delta")).expect("delta applies");
+            model.apply(&decoded[k]).expect("delta applies");
             k += 1;
-            let layout = TimeChart::layout(&model, None, &state, body, cx);
-            let mut out = Out::new();
-            TimeChart::marks(&model, &layout, &state, cx, &mut out);
-            let (build, picture) = out.finish();
-            scene.reconcile(build, Fades::NONE);
-            pose.apply(&picture, &clock, tokens, &mut scene);
-            let patch = scene.patch();
-            note(c, &scene, &patch);
-            let p = patch.bytes();
-            if k > 1 {
-                bytes = (bytes.0 + p, bytes.1.max(p), bytes.2 + 1);
+        });
+        let mut panel: Panel<TimeChart> = Panel::new(content.clone(), subject.clone(), size);
+        panel.set_body(Body::Picture);
+        let mut patch = scene_marks::Patch::default();
+        let mut spare: Option<TimeChartModel> = None;
+        let mut k = 0usize;
+        let mut bytes = (0usize, 0usize, 0usize);
+        let step = bench.measure("chart: panel step (2 delta applies + relayout + marks + reconcile + pose + patch)", seconds, |_, c| {
+            if k + 1 >= decoded.len() || spare.is_none() {
+                let mut a = base.clone();
+                panel.set_model(a.clone(), None);
+                panel.rebuild(cx, Fades::NONE);
+                panel.pose(cx, &clock);
+                panel.patch_into(&mut patch);
+                a.apply(&decoded[0]).expect("delta applies");
+                panel.set_model(a, None);
+                panel.rebuild(cx, Fades::NONE);
+                panel.pose(cx, &clock);
+                panel.patch_into(&mut patch);
+                spare = panel.recycle();
+                let mut b = spare.take().expect("a retired model");
+                b.apply(&decoded[0]).expect("delta applies");
+                spare = Some(b);
+                k = 1;
             }
+            let mut m = spare.take().expect("a retired model");
+            m.apply(&decoded[k]).expect("delta applies");
+            panel.set_model(m, None);
+            panel.rebuild(cx, Fades::NONE);
+            panel.pose(cx, &clock);
+            panel.patch_into(&mut patch);
+            note(c, panel.scene(), &patch);
+            let p = patch.bytes();
+            bytes = (bytes.0 + p, bytes.1.max(p), bytes.2 + 1);
+            let mut r = panel.recycle().expect("a retired model");
+            r.apply(&decoded[k]).expect("delta applies");
+            spare = Some(r);
+            k += 1;
         });
         let fixed = model.clone();
+        let mut still: Panel<TimeChart> = Panel::new(content.clone(), subject.clone(), size);
+        still.set_body(Body::Picture);
+        let mut pool = [Some(fixed.clone()), Some(fixed.clone())];
+        let mut i = 0usize;
+        let nothing = bench.measure("chart: panel step, nothing changed", seconds, |_, c| {
+            let m = pool[i % 2].take().expect("a recycled model");
+            still.set_model(m, None);
+            still.rebuild(cx, Fades::NONE);
+            still.pose(cx, &clock);
+            still.patch_into(&mut patch);
+            note(c, still.scene(), &patch);
+            if let Some(m) = still.recycle() {
+                pool[(i + 1) % 2] = Some(m);
+            }
+            i += 1;
+        });
         let layout_only = bench.measure("chart: layout only", seconds, |_, _| {
             std::hint::black_box(TimeChart::layout(&fixed, None, &state, body, cx));
         });
-        let marks_only = bench.measure("chart: layout + marks (history re-emitted)", seconds, |_, _| {
+        let mut scene = Scene::new();
+        let mut pose = Pose::new();
+        let rebuild = bench.measure("chart: full rebuild (fresh Out, no keeping)", seconds, |_, c| {
             let layout = TimeChart::layout(&fixed, None, &state, body, cx);
             let mut out = Out::new();
             TimeChart::marks(&fixed, &layout, &state, cx, &mut out);
-            std::hint::black_box(out.finish());
+            let (build, picture) = out.finish();
+            scene.reconcile(build, Fades::NONE);
+            pose.apply(&picture, &clock, tokens, &mut scene);
+            let p = scene.patch();
+            note(c, &scene, &p);
         });
-        let cold = bench.measure("chart: first picture (fresh scene)", seconds, |_, c| {
-            let layout = TimeChart::layout(&fixed, None, &state, body, cx);
-            let mut out = Out::new();
-            TimeChart::marks(&fixed, &layout, &state, cx, &mut out);
-            let mut s = Scene::new();
-            s.reconcile(out.finish().0, Fades::NONE);
-            let p = s.patch();
-            note(c, &s, &p);
+        let cold = bench.measure("chart: first picture (fresh panel)", seconds, |_, c| {
+            let mut p: Panel<TimeChart> = Panel::new(content.clone(), subject.clone(), size);
+            p.set_body(Body::Picture);
+            p.set_model(fixed.clone(), None);
+            p.rebuild(cx, Fades::NONE);
+            p.pose(cx, &clock);
+            let out = p.patch();
+            note(c, p.scene(), &out);
         });
-        for r in [&decode, &layout_only, &marks_only, &full, &cold] {
+        for r in [&decode, &applied, &layout_only, &rebuild, &step, &nothing, &cold] {
             r.print();
         }
-        println!("patch bytes per step: mean {}, max {}; scene holds {} marks, {} records", bytes.0 / bytes.2.max(1), bytes.1, scene.mark_count(), scene.record_count());
+        let s = panel.scene();
+        println!("panel step patch bytes: mean {}, max {}; scene holds {} marks, {} records, order {}", bytes.0 / bytes.2.max(1), bytes.1, s.mark_count(), s.record_count(), s.order_len());
     }
 }

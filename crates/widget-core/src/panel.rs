@@ -88,6 +88,17 @@ impl<F: Family> Panel<F> {
         self.dirty = true;
     }
 
+    pub fn clear_model(&mut self) {
+        if self.model.is_some() || self.next.is_some() {
+            let shown = self.laid.take().and_then(|l| l.inputs).map(|(m, _)| m);
+            self.retired = shown.or(self.model.take()).or(self.retired.take());
+            self.model = None;
+            self.next = None;
+            self.out.forget();
+            self.dirty = true;
+        }
+    }
+
     pub fn set_body(&mut self, body: Body) {
         if self.body != body {
             self.body = body;

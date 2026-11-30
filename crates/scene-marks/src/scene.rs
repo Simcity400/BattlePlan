@@ -537,7 +537,8 @@ impl Scene {
             }
         }
         let total: u32 = preferred.iter().sum();
-        let limit = total.max(self.order.len() as u32);
+        let inserted: u32 = starts.iter().zip(&preferred).filter(|(s, _)| **s == UNPLACED).map(|(_, p)| *p).sum();
+        let limit = total.max(self.order.len() as u32 + inserted);
         let mut tail = total;
         let mut last = None;
         for (i, k) in self.seq.iter().enumerate() {

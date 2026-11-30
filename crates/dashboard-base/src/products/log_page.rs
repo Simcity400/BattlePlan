@@ -465,7 +465,7 @@ where
             let guard = held.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(prev) = guard.as_ref() {
                 if hour == prev.hour {
-                    return ProductRead { value: Arc::clone(&prev.value), rows: prev.rows, fresh: false, pending: false, live: None, lanes: Vec::new(), from: prev.from };
+                    return ProductRead { typed: None, value: Arc::clone(&prev.value), rows: prev.rows, fresh: false, pending: false, live: None, lanes: Vec::new(), from: prev.from };
                 }
                 if hour > prev.hour {
                     let prev_hour = prev.hour;
@@ -484,7 +484,7 @@ where
                                 {
                                     slot.hour = hour;
                                 }
-                                return ProductRead { value: prev_value, rows: prev_rows, fresh: false, pending: false, live: None, lanes: Vec::new(), from: prev_from };
+                                return ProductRead { typed: None, value: prev_value, rows: prev_rows, fresh: false, pending: false, live: None, lanes: Vec::new(), from: prev_from };
                             }
                             let mut next_reply = prev_reply;
                             next_reply.set_missing(gaps);
@@ -496,11 +496,11 @@ where
                                 value: Arc::clone(&value),
                                 rows: prev_rows,
                             });
-                            return ProductRead { value, rows: prev_rows, fresh: true, pending: false, live: None, lanes: Vec::new(), from: hour };
+                            return ProductRead { typed: None, value, rows: prev_rows, fresh: true, pending: false, live: None, lanes: Vec::new(), from: hour };
                         }
                         Ok(None) => {}
                         Err(error) => {
-                            return ProductRead { value: Arc::new(Err(super::Finish::refusal(&error))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: hour };
+                            return ProductRead { typed: None, value: Arc::new(Err(super::Finish::refusal(&error))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: hour };
                         }
                     }
                 }
@@ -518,7 +518,7 @@ where
             }
             Err(error) => (0, Arc::new(Err(error.to_string())), hour),
         };
-        ProductRead { value, rows, fresh: true, pending: false, live: None, lanes: Vec::new(), from }
+        ProductRead { typed: None, value, rows, fresh: true, pending: false, live: None, lanes: Vec::new(), from }
     });
     let cold: ExactReader = Arc::new(move |hour, cancelled| {
         let reply = engine_executable::executable_tables::scope(executable, || read(hour, cancelled)).map_err(|error| error.to_string())?;
