@@ -27,11 +27,19 @@ impl State {
 impl Model for State {
     type Delta = StateDelta;
 
+    fn check(&self) -> Result<(), widget_core::model::Refusal> {
+        Ok(())
+    }
+
+    fn admits(&self, _: &StateDelta) -> Result<(), widget_core::model::Refusal> {
+        Ok(())
+    }
+
     fn diff(&self, next: &Self) -> StateDelta {
         StateDelta { table: self.table.diff(&next.table), missing: (self.missing != next.missing).then(|| next.missing.clone()) }
     }
 
-    fn apply(&mut self, delta: &StateDelta) -> Result<(), DeltaError> {
+    fn change(&mut self, delta: &StateDelta) -> Result<(), DeltaError> {
         self.table.apply(&delta.table)?;
         if let Some(missing) = &delta.missing {
             self.missing.clone_from(missing);

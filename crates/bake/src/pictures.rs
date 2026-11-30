@@ -64,14 +64,14 @@ pub(crate) fn expect(direct: &mut Panel<Bars>, view: &View, options: &Options, s
 }
 
 pub(crate) fn difference(shown: &Panel<Bars>, direct: &Panel<Bars>) -> Option<String> {
-    if shown.frame != direct.frame {
-        return Some(format!("frame {:?} against {:?}", shown.frame, direct.frame));
+    if shown.frame() != direct.frame() {
+        return Some(format!("frame {:?} against {:?}", shown.frame(), direct.frame()));
     }
-    if shown.subject != direct.subject {
-        return Some(format!("subject {:?} against {:?}", shown.subject, direct.subject));
+    if shown.subject() != direct.subject() {
+        return Some(format!("subject {:?} against {:?}", shown.subject(), direct.subject()));
     }
-    if shown.body != direct.body {
-        return Some(format!("body {:?} against {:?}", shown.body, direct.body));
+    if shown.body() != direct.body() {
+        return Some(format!("body {:?} against {:?}", shown.body(), direct.body()));
     }
     let same = shown.model() == direct.model() && shown.scene().semantics() == direct.scene().semantics() && shown.scene().draw_list() == direct.scene().draw_list();
     (!same).then(|| "marks differ".to_owned())

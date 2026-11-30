@@ -1,4 +1,5 @@
-use crate::builder::{Build, BuiltHit, BuiltItem, BuiltNode, ItemRanges, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
+use crate::fault::{Fault, FaultKind, Faults};
+use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, ItemRanges, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
@@ -90,7 +91,6 @@ struct SlotState {
 #[derive(Clone, Debug)]
 struct MarkState {
     pool: Vec<u32>,
-    owner: Option<Key>,
     slot: u16,
     text: bool,
     exiting: bool,
@@ -140,6 +140,7 @@ pub struct Scene {
     present: usize,
     need: usize,
     slots: Vec<Option<SlotState>>,
+    moving: Vec<u16>,
     active_slots: usize,
     slot_index: KeyMap<u16>,
     slot_free: Vec<u16>,
@@ -149,8 +150,8 @@ pub struct Scene {
     opacity: f32,
     generation: u64,
     stats: ReconcileStats,
-    faults: usize,
-    semantic_faults: std::cell::Cell<usize>,
+    faults: Vec<Fault>,
+    resolved: std::cell::OnceCell<Resolved>,
     dirty_records: Vec<u32>,
     dirty_order: Vec<u32>,
     dirty_slots: Vec<u32>,
@@ -218,6 +219,7 @@ impl Scene {
             present: 0,
             need: 0,
             slots: vec![None],
+            moving: Vec::new(),
             active_slots: 0,
             slot_index: KeyMap::default(),
             slot_free: Vec::new(),
@@ -227,8 +229,8 @@ impl Scene {
             opacity: 1.0,
             generation: 0,
             stats: ReconcileStats::default(),
-            faults: 0,
-            semantic_faults: std::cell::Cell::new(0),
+            faults: Vec::new(),
+            resolved: std::cell::OnceCell::new(),
             dirty_records: vec![BLANK],
             dirty_order: Vec::new(),
             dirty_slots: vec![0],
@@ -260,8 +262,23 @@ impl Scene {
         self.stats
     }
 
-    pub fn faults(&self) -> usize {
-        self.faults + self.semantic_faults.get()
+    pub fn faults(&self) -> Faults {
+        Faults(self.resolved().faults.clone())
+    }
+
+    fn resolved(&self) -> &Resolved {
+        self.resolved.get_or_init(|| {
+            let nodes: Vec<&BuiltNode> = self.items.iter().flat_map(|it| &it.nodes).collect();
+            let mut index: KeyMap<u32> = KeyMap::default();
+            for (i, n) in nodes.iter().enumerate() {
+                index.entry(n.node.key).or_insert(i as u32);
+            }
+            let mut parents: Vec<Option<u32>> = nodes.iter().map(|n| n.parent.and_then(|k| index.get(&k).copied())).collect();
+            let mut faults = self.faults.clone();
+            faults.extend(cut_cycles(&mut parents).into_iter().map(|i| Fault { kind: FaultKind::ParentCycle, key: nodes[i].node.key, dropped: None }));
+            let hours = inherited_hours(&nodes, &parents);
+            Resolved { parents, hours, faults }
+        })
     }
 
     pub fn reconcile(&mut self, build: Build, fades: Fades) {
@@ -281,45 +298,26 @@ impl Scene {
         self.stats = ReconcileStats {
             marks_built: build.marks.len(),
             records_built: build.records.len(),
-            groups: build.items.iter().filter(|i| i.group.is_some()).count(),
+            groups: build.groups as usize,
             groups_kept: build.kept_groups(),
             restructured: false,
         };
 
         let mut in_place = true;
         let ends = build.ends();
-        self.faults = build.faults;
-        self.semantic_faults.set(0);
-        let kept = self.stats.groups_kept;
-        let mut kept_at: Option<KeyMap<usize>> = None;
-        let Build { marks: built, records, items: built_items, spoiled, .. } = &mut *build;
-        for (ii, it) in built_items.iter().enumerate() {
-            if it.kept {
-                continue;
-            }
-            let owner = it.group.map(|g| g.0);
-            for m in &mut built[ranges(built_items, ends, ii).marks] {
+        self.faults.clone_from(&build.faults);
+        self.resolved = std::cell::OnceCell::new();
+        let Build { marks: built, records, items: built_items, fresh, .. } = &*build;
+        for &ii in fresh {
+            let ii = ii as usize;
+            for m in &built[ranges(built_items, ends, ii).marks] {
             let slot = self.slot_map[usize::from(m.slot)];
             let recs = &records[m.start as usize..(m.start + m.len) as usize];
             let text = m.text;
-            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), owner, slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false });
-            if let Some(rival) = st.owner.filter(|g| kept > 0 && Some(*g) != owner) {
-                let at = kept_at.get_or_insert_with(|| kept_items(built_items)).get(&rival).copied();
-                if let Some(at) = at {
-                    self.faults += 1;
-                    in_place = false;
-                    if at < ii {
-                        m.dropped = true;
-                        spoiled.extend(owner);
-                        continue;
-                    }
-                    spoiled.push(rival);
-                }
-            }
+            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false });
             let kept_len = st.pool.len().min(recs.len()) as u32;
             let placed = st.at != UNPLACED;
             let before = if placed { st.need() as usize } else { 0 };
-            st.owner = owner;
             while st.pool.len() > recs.len() {
                 let i = st.pool.pop().expect("pool index");
                 self.free.push(i);
@@ -371,13 +369,12 @@ impl Scene {
         let same = in_place && !revived && self.same_items(build);
         if same {
             let ends = build.ends();
-            let Build { hits, nodes, items, .. } = build;
+            let Build { hits, nodes, items, fresh, .. } = build;
             let mut nodes = nodes.drain(..);
-            for (i, it) in items.iter().enumerate() {
+            for &i in fresh.iter() {
+                let i = i as usize;
+                let it = &items[i];
                 let r = ranges(items, ends, i);
-                if it.kept {
-                    continue;
-                }
                 let item = &mut self.items[i];
                 item.group = it.group;
                 fill(item, hits, &mut nodes, &r, &self.slot_map);
@@ -393,6 +390,9 @@ impl Scene {
         if !clips_hold && (build.clips != self.clips || fading) {
             let mut clips = build.clips.clone();
             if fading {
+                let mut index: Option<crate::builder::ClipMap> = None;
+                let mut moved = vec![0u16; self.clips.len() + 1];
+                let mut retire = Vec::new();
                 for key in &self.seq {
                     let st = &self.marks[key];
                     if !st.exiting {
@@ -400,20 +400,38 @@ impl Scene {
                     }
                     for &i in &st.pool {
                         let r = &mut self.pool[i as usize];
-                        if r.clip == 0 {
+                        let old = usize::from(r.clip);
+                        if old == 0 {
                             continue;
                         }
-                        let rect = self.clips[usize::from(r.clip) - 1];
-                        let at = clips.iter().position(|c| *c == rect).unwrap_or_else(|| {
-                            clips.push(rect);
-                            clips.len() - 1
-                        });
-                        let index = u16::try_from(at + 1).expect("more than 65535 clips in one widget");
-                        if r.clip != index {
-                            r.clip = index;
+                        if moved[old] == 0 {
+                            #[cfg(test)]
+                            crate::work::add(&crate::work::CLIP_REMAP, 1);
+                            let rect = self.clips[old - 1];
+                            let map = index.get_or_insert_with(|| clips.iter().enumerate().map(|(at, c)| (clip_bits(*c), (at + 1) as u16)).collect());
+                            moved[old] = match map.get(&clip_bits(rect)) {
+                                Some(&id) => id,
+                                None if clips.len() < CLIP_LIMIT => {
+                                    clips.push(rect);
+                                    let id = clips.len() as u16;
+                                    map.insert(clip_bits(rect), id);
+                                    id
+                                }
+                                None => u16::MAX,
+                            };
+                        }
+                        if moved[old] == u16::MAX {
+                            retire.push(*key);
+                            break;
+                        }
+                        if r.clip != moved[old] {
+                            r.clip = moved[old];
                             self.dirty_records.push(i);
                         }
                     }
+                }
+                for key in retire {
+                    self.retire(key);
                 }
             }
             if clips != self.clips {
@@ -428,6 +446,8 @@ impl Scene {
     }
 
     fn same_items(&self, build: &Build) -> bool {
+        #[cfg(test)]
+        crate::work::add(&crate::work::ITEM_VISITS, build.items.len());
         let ends = build.ends();
         build.items.len() == self.items.len()
             && build.items.iter().zip(&self.items).enumerate().all(|(i, (it, old))| {
@@ -455,23 +475,19 @@ impl Scene {
             let r = ranges(built_items, ends, i);
             if it.kept {
                 let (key, _) = it.group.expect("a kept item is a group");
-                let mut old = old_items.remove(&key).filter(|o| o.group == it.group).expect("a kept group must be the one this scene received last");
-                old.marks.retain(|k| {
+                let old = old_items.remove(&key).filter(|o| o.group == it.group).expect("a kept group must be the one this scene received last");
+                for k in &old.marks {
                     let st = self.marks.get_mut(k).expect("kept mark");
-                    if st.owner != Some(key) {
-                        return false;
-                    }
                     st.seen = generation;
                     st.exiting = false;
-                    true
-                });
+                }
                 present.extend_from_slice(&old.marks);
                 items.push(old);
             } else {
                 let mut item = it.group.and_then(|(k, _)| old_items.remove(&k)).unwrap_or_default();
                 item.group = it.group;
                 item.marks.clear();
-                item.marks.extend(built[r.marks.clone()].iter().filter(|m| !m.dropped).map(|m| m.key));
+                item.marks.extend(built[r.marks.clone()].iter().map(|m| m.key));
                 present.extend_from_slice(&item.marks);
                 fill(&mut item, hits, &mut nodes, &r, &self.slot_map);
                 items.push(item);
@@ -493,17 +509,13 @@ impl Scene {
             let slot_exiting = self.slots[usize::from(st.slot)].as_ref().is_some_and(|s| s.exiting);
             if st.slot != 0 && slot_exiting {
                 st.exiting = true;
-                st.owner = None;
                 match last_present {
                     Some(p) => anchors.entry(p).or_default().push(key),
                     None => head.push(key),
                 }
             } else {
                 let st = self.marks.remove(&key).expect("retained mark");
-                if st.at != UNPLACED {
-                    self.need -= st.need() as usize;
-                }
-                self.free.extend(st.pool);
+                self.give_back(st);
             }
         }
         if head.is_empty() && anchors.is_empty() {
@@ -572,7 +584,7 @@ impl Scene {
             crate::work::add(&crate::work::COMPACTIONS, 1);
             keep.iter_mut().for_each(|k| *k = false);
             for st in self.marks.values_mut() {
-                st.shrunk = st.cap > st.need();
+                st.shrunk |= st.cap > st.need();
                 st.at = UNPLACED;
             }
             for (p, k) in preferred.iter_mut().zip(&self.seq) {
@@ -592,24 +604,34 @@ impl Scene {
                 sum += lens[i];
             }
         }
+        if !bloated {
+            for (i, k) in self.seq.iter().enumerate() {
+                let st = &self.marks[k];
+                if !keep[i] && st.at != UNPLACED {
+                    let end = (st.at + st.shown).min(self.order.len() as u32);
+                    for p in st.at..end {
+                        put(&mut self.order, &mut self.dirty_order, p, BLANK);
+                    }
+                }
+            }
+        }
         let mut cursor = 0u32;
         for (i, k) in self.seq.iter().enumerate() {
             let st = self.marks.get_mut(k).expect("placed mark");
             let len = lens[i];
             if keep[i] && st.at >= cursor {
-                for p in cursor..st.at {
-                    put(&mut self.order, &mut self.dirty_order, p, BLANK);
-                }
-            } else {
-                let room = until[i].saturating_sub(cursor).saturating_sub(rest[i]);
-                let cap = if until[i] == UNPLACED { preferred[i] } else { preferred[i].min(room).max(len) };
-                st.at = cursor;
-                st.cap = cap;
+                cursor = st.at + st.cap;
+                continue;
             }
+            let room = until[i].saturating_sub(cursor).saturating_sub(rest[i]);
+            let cap = if until[i] == UNPLACED { preferred[i] } else { preferred[i].min(room).max(len) };
+            st.at = cursor;
+            st.cap = cap;
             for (j, &p) in st.pool.iter().enumerate() {
                 put(&mut self.order, &mut self.dirty_order, st.at + j as u32, p);
             }
-            for p in st.at + len..st.at + st.cap {
+            let blank_from = if bloated { st.at + len } else { (st.at + len).max(self.order.len() as u32) };
+            for p in blank_from..st.at + st.cap {
                 put(&mut self.order, &mut self.dirty_order, p, BLANK);
             }
             st.shown = len;
@@ -641,6 +663,7 @@ impl Scene {
                 st.exiting = false;
                 if fades.enter > 0.0 {
                     st.rate = 1.0 / fades.enter;
+                    self.moving.push(idx);
                 } else {
                     st.fade = 1.0;
                     st.rate = 0.0;
@@ -672,6 +695,7 @@ impl Scene {
             self.dirty_slots.push(i as u32);
             if fades.exit > 0.0 {
                 st.rate = -1.0 / fades.exit;
+                self.moving.push(i as u16);
             } else {
                 st.rate = 0.0;
                 st.fade = 0.0;
@@ -711,6 +735,9 @@ impl Scene {
             self.slot_index.insert(*key, idx);
             self.dirty_slots.push(u32::from(idx));
             self.slot_map[at + 1] = idx;
+            if rate != 0.0 {
+                self.moving.push(idx);
+            }
         }
         revived
     }
@@ -727,6 +754,7 @@ impl Scene {
             let st = self.slots[i].take().expect("dead slot");
             self.slot_index.remove(&st.key);
             self.slot_free.push(i as u16);
+            self.dirty_slots.push(i as u32);
             released = true;
         }
         if !released {
@@ -757,20 +785,45 @@ impl Scene {
         });
     }
 
+    fn give_back(&mut self, st: MarkState) {
+        if st.at != UNPLACED {
+            self.need -= st.need() as usize;
+            let end = (st.at + st.shown).min(self.order.len() as u32);
+            for p in st.at..end {
+                put(&mut self.order, &mut self.dirty_order, p, BLANK);
+            }
+        }
+        self.free.extend(st.pool);
+    }
+
+    fn retire(&mut self, key: Key) {
+        if let Some(st) = self.marks.remove(&key) {
+            self.seq.retain(|k| *k != key);
+            self.give_back(st);
+        }
+    }
+
     pub fn advance(&mut self, dt: f32) {
         let mut any_dead = false;
-        for (i, s) in self.slots.iter_mut().enumerate().skip(1) {
-            let Some(st) = s else { continue };
+        let mut moving = std::mem::take(&mut self.moving);
+        moving.sort_unstable();
+        moving.dedup();
+        moving.retain(|&i| {
+            #[cfg(test)]
+            crate::work::add(&crate::work::MOTION_VISITS, 1);
+            let Some(st) = self.slots[usize::from(i)].as_mut() else { return false };
             if st.rate == 0.0 {
-                continue;
+                return false;
             }
             st.fade = (st.fade + st.rate * dt).clamp(0.0, 1.0);
             if (st.rate > 0.0 && st.fade >= 1.0) || (st.rate < 0.0 && st.fade <= 0.0) {
                 st.rate = 0.0;
             }
             any_dead |= st.exiting && st.fade <= 0.0;
-            self.dirty_slots.push(i as u32);
-        }
+            self.dirty_slots.push(u32::from(i));
+            st.rate != 0.0
+        });
+        self.moving = moving;
         if any_dead {
             self.release_dead_slots();
             let end = self.seq.iter().map(|k| &self.marks[k]).filter(|st| st.at != UNPLACED).map(|st| st.at + st.cap).max().unwrap_or(0);
@@ -815,10 +868,14 @@ impl Scene {
     }
 
     pub fn is_settled(&self) -> bool {
-        self.slots.iter().flatten().all(|s| s.rate == 0.0)
+        self.moving.iter().all(|&i| {
+            #[cfg(test)]
+            crate::work::add(&crate::work::MOTION_VISITS, 1);
+            self.slots[usize::from(i)].as_ref().is_none_or(|s| s.rate == 0.0)
+        })
     }
 
-    fn slot_record(&self, i: usize) -> SlotRecord {
+    pub(crate) fn slot_record(&self, i: usize) -> SlotRecord {
         match self.slots.get(i).and_then(Option::as_ref) {
             Some(st) => SlotRecord {
                 translate: [st.base.translate.x, st.base.translate.y],
@@ -922,17 +979,9 @@ impl Scene {
     }
 
     pub fn semantics(&self) -> Vec<Node> {
-        let nodes: Vec<&BuiltNode> = self.items.iter().flat_map(|it| &it.nodes).collect();
-        let mut index: KeyMap<u32> = KeyMap::default();
-        for (i, n) in nodes.iter().enumerate() {
-            index.entry(n.node.key).or_insert(i as u32);
-        }
-        let mut parents: Vec<Option<u32>> = nodes.iter().map(|n| n.parent.and_then(|k| index.get(&k).copied())).collect();
-        let cycles = cut_cycles(&mut parents);
-        self.semantic_faults.set(cycles);
-        let hours = inherited_hours(&nodes, &parents);
+        let resolved = self.resolved();
+        let nodes = self.items.iter().flat_map(|it| &it.nodes);
         nodes
-            .iter()
             .enumerate()
             .map(|(i, n)| {
                 let mut bounds = transform_rect(&self.slot_transform(n.slot), n.node.bounds);
@@ -940,7 +989,7 @@ impl Scene {
                     let (x0, y0) = (bounds.x0.max(c.x0), bounds.y0.max(c.y0));
                     bounds = Rect::new(x0, y0, bounds.x1.min(c.x1).max(x0), bounds.y1.min(c.y1).max(y0));
                 }
-                Node { bounds, parent: parents[i].map(NodeId), hour: hours[i], ..n.node.clone() }
+                Node { bounds, parent: resolved.parents[i].map(NodeId), hour: resolved.hours[i], ..n.node.clone() }
             })
             .collect()
     }
@@ -957,13 +1006,13 @@ pub(crate) fn compaction_threshold(need: usize, marks: usize) -> usize {
     2 * (need + marks) + 64
 }
 
-fn cut_cycles(parents: &mut [Option<u32>]) -> usize {
+fn cut_cycles(parents: &mut [Option<u32>]) -> Vec<usize> {
     const NEW: u8 = 0;
     const WALKING: u8 = 1;
     const DONE: u8 = 2;
     let mut state = vec![NEW; parents.len()];
     let mut path = Vec::new();
-    let mut cycles = 0;
+    let mut cycles = Vec::new();
     for start in 0..parents.len() {
         if state[start] != NEW {
             continue;
@@ -981,7 +1030,7 @@ fn cut_cycles(parents: &mut [Option<u32>]) -> usize {
                     let from = path.iter().rposition(|&q| q == p).expect("a walking node is on the path");
                     let cut = path[from..].iter().copied().max().expect("a cycle has a node");
                     parents[cut] = None;
-                    cycles += 1;
+                    cycles.push(cut);
                     break;
                 }
                 _ => break,
@@ -1022,10 +1071,11 @@ fn inherited_hours(nodes: &[&BuiltNode], parents: &[Option<u32>]) -> Vec<Option<
     hours.into_iter().map(Option::flatten).collect()
 }
 
-fn kept_items(items: &[BuiltItem]) -> KeyMap<usize> {
-    #[cfg(test)]
-    crate::work::add(&crate::work::OWNER_VISITS, items.len());
-    items.iter().enumerate().filter(|(_, it)| it.kept).filter_map(|(i, it)| it.group.map(|g| (g.0, i))).collect()
+#[derive(Clone, Debug)]
+struct Resolved {
+    parents: Vec<Option<u32>>,
+    hours: Vec<Option<i32>>,
+    faults: Vec<Fault>,
 }
 
 fn fill(item: &mut ItemState, hits: &[BuiltHit], nodes: &mut impl Iterator<Item = BuiltNode>, r: &ItemRanges, map: &[u16]) {

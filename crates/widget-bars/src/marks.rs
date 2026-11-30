@@ -1,12 +1,18 @@
-use scene_marks::{ClipId, Key, Node, NodeId, Point, Rect, RectStyle, Role, SlotId, Tween};
-use scene_style::{ColourRole, TypeRole};
+use scene_marks::{ClipId, Key, Node, Point, Rect, RectStyle, Role, Tween};
+use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline, shifted};
-use widget_core::out::{Axis, AxisKey, Moving, Out, RowWindow};
+use widget_core::out::{Axis, AxisKey, Moving, Out};
 use widget_core::paint::{band, focus_ring, hatch, legend};
 
-use crate::layout::{BarTarget, BarsLayout, BarsState, Mark, Placed};
+use crate::layout::{BarTarget, BarsLayout, BarsState, Mark, Placed, Sign};
 use crate::model::{BarsModel, Form};
+
+const UNRANKED: &str = "Ranking incomplete";
+
+fn list_key() -> Key {
+    Key::of(("bars", "list"))
+}
 
 pub fn axis_key(i: usize) -> AxisKey {
     AxisKey(Key::of(("bars-axis", i)))
@@ -23,27 +29,34 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom));
     out.b.set_clip(clip);
     if matches!(spec.form, Form::Net | Form::Paired) {
-        let role = if spec.form == Form::Net { ColourRole::Axis } else { ColourRole::HairlineStrong };
+        let role = if spec.form == Form::Net { cx.styles.bars.net_baseline } else { cx.styles.bars.paired_divider };
         let x = l.geo.centre;
         out.group(Key::of(("bars", "centre-group")), l.chrome, |out| {
             out.b.rect(Key::of(("bars", "centre")), Rect::new(x, l.rows_top, x + cx.hairline(), rows_bottom), &RectStyle::fill(cx.ink(role)));
         });
     }
-    let list = out.node(Node::new(Key::of(("bars", "list")), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom)).hour(model.hour));
+    let mut node = Node::new(list_key(), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom)).hour(model.hour);
+    let named: Vec<String> = spec.caption.iter().map(|c| crate::layout::name_of(c).spoken).chain(spec.unranked.iter().filter(|_| spec.ranks).map(|w| w.to_string())).collect();
+    if !named.is_empty() {
+        node = node.name(named.join(", "));
+    }
+    out.node(node);
     let offset = l.rows_top - l.scroll;
     for p in &l.visible {
         let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
-        let mut bars = [SlotId::NONE, SlotId::NONE];
+        let mut bars = [None::<Key>, None];
         for (ai, a) in l.axes.iter().enumerate().take(bars.len()) {
             if p.axes & (1 << ai) != 0 {
-                bars[ai] = out.moving(Moving { key: p.ids.bar.child(ai), x: a.origin, y: p.top, offset, glide: true, axis: Some((axis_key(ai), a.sign)), opacity: 1.0 });
+                let key = p.ids.bar.child(ai);
+                out.moving(Moving { key, x: a.origin, y: p.top, offset, glide: true, axis: Some((axis_key(ai), a.sign)), opacity: 1.0 });
+                bars[ai] = Some(key);
             }
         }
         out.b.set_slot(row_slot);
         if p.head > 0 {
             out.group(p.ids.head, p.head_stamp, |out| head(p, cx, out));
         }
-        out.group(p.ids.group, p.stamp, |out| row(l, p, list, &bars, cx, out));
+        out.group(p.ids.group, p.stamp, |out| row(l, p, &bars, cx, out));
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
@@ -51,18 +64,13 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     if let Some((rect, entries)) = &l.legend {
         out.group(Key::of(("bars", "legend-group")), l.chrome, |out| legend(out, Key::of(("bars", "legend")), *rect, entries, spec.unit.as_deref(), cx));
     }
-    if let (Some(first), Some(last)) = (l.visible.first(), l.visible.last()) {
-        let first = u32::try_from(first.index).unwrap_or(u32::MAX);
-        let last = u32::try_from(last.index).unwrap_or(u32::MAX);
-        out.want_rows(RowWindow { first, count: last - first + 1 });
-    }
 }
 
 fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let st = &cx.styles.bars;
     let spec = &model.spec.0;
-    let ink = cx.ink(ColourRole::TextPrimary);
-    let muted = cx.ink(ColourRole::TextSecondary);
+    let ink = cx.ink(st.primary_ink);
+    let muted = cx.ink(st.secondary_ink);
     let rows_bottom = l.rows_top + l.viewport;
     if let Some(c) = l.caption {
         let row = (c.y0, c.height());
@@ -91,10 +99,18 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
             }
             _ => {
                 if let Some(text) = &spec.caption {
-                    let t = cx.shape(text, TypeRole::Data, Some(c.width()));
-                    out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(row.0, row.1, &t)), &t, ink);
+                    let f = crate::layout::name_of(text);
+                    let t = cx.shape(&f.drawn, TypeRole::Data, Some(c.width()));
+                    out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(row.0, row.1, &t)), &t, if f.look.is_missing() { muted } else { ink });
+                    if matches!(f.look, widget_core::Look::Partial | widget_core::Look::AtLeast) {
+                        let x = c.x0 + t.width + cx.styles.bars.partial_tab_gap;
+                        widget_core::paint::partial_tab(out, Key::of(("bars", "caption-tab")), x, f32::midpoint(row.0, row.0 + row.1), cx);
+                    }
                 }
-                if let Some(text) = &spec.caption_right {
+                if let (true, Some(_)) = (spec.ranks, &spec.unranked) {
+                    let t = cx.shape(UNRANKED, TypeRole::Label, None);
+                    out.b.text(Key::of(("bars", "unranked")), Point::new((c.x1 - t.width).round(), baseline(row.0, row.1, &t)), &t, muted);
+                } else if let Some(text) = &spec.caption_right {
                     let t = cx.shape(text, TypeRole::Label, None);
                     out.b.text(Key::of(("bars", "caption-right")), Point::new((c.x1 - t.width).round(), baseline(row.0, row.1, &t)), &t, muted);
                 }
@@ -118,7 +134,7 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
                 continue;
             }
             let key = Key::of(("bars", "tick", d.units, d.scale));
-            out.b.line(key, (Point::new(x, l.rows_top), Point::new(x, rows_bottom)), cx.hairline(), cx.ink(ColourRole::Grid));
+            out.b.line(key, (Point::new(x, l.rows_top), Point::new(x, rows_bottom)), cx.hairline(), cx.ink(st.grid));
             let dx = if k == 0 {
                 0.0
             } else if k + 1 == n {
@@ -160,7 +176,7 @@ fn head(p: &Placed, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     }
 }
 
-fn row(l: &BarsLayout, p: &Placed, list: NodeId, bars: &[SlotId], cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let rk = p.key.as_str();
     let mut n = p.head as u32;
     for m in &p.marks[p.head..] {
@@ -177,21 +193,35 @@ fn row(l: &BarsLayout, p: &Placed, list: NodeId, bars: &[SlotId], cx: &Ctx<'_>, 
     }
     let rect = Rect::new(l.body.x0, 0.0, l.body.x1, p.height);
     let role = if p.section { Role::Label } else { Role::ListItem };
-    let mut node = Node::new(Key::of(("bars", "node", rk)), role, rect).parent(list).name(p.spoken.name.clone());
+    let mut node = Node::new(Key::of(("bars", "node", rk)), role, rect).name(p.spoken.name.clone());
     if !p.section {
         node = node.value(p.spoken.printed.clone(), p.spoken.spoken.clone());
     }
-    out.node(node);
+    out.b.node_in(node, list_key());
+    let rows = Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport);
 
-    for (ai, &slot) in bars.iter().enumerate().take(l.axes.len()) {
-        if p.axes & (1 << ai) == 0 {
-            continue;
-        }
+    for (ai, key) in bars.iter().enumerate().take(l.axes.len()) {
+        let Some(key) = *key else { continue };
+        let slot = out.b.select_slot(key);
         out.b.set_slot(slot);
         for m in &p.marks {
             match m {
-                Mark::Bar { axis, rect, colour, corners, radius } if *axis == ai => {
+                Mark::Bar { axis, rect, colour, corners, radius, sign } if *axis == ai => {
+                    let a = l.axes[ai];
+                    let half = match (*sign, a.sign > 0.0) {
+                        (Sign::Any, _) => None,
+                        (Sign::Positive, true) | (Sign::Negative, false) => Some(Rect::new(a.origin, l.rows_top, l.body.x1, l.rows_top + l.viewport)),
+                        (Sign::Positive, false) | (Sign::Negative, true) => Some(Rect::new(l.body.x0, l.rows_top, a.origin, l.rows_top + l.viewport)),
+                    };
+                    if let Some(h) = half {
+                        let c = out.b.clip(h);
+                        out.b.set_clip(c);
+                    }
                     out.b.rect(next_key("bar"), *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
+                    if half.is_some() {
+                        let c = out.b.clip(rows);
+                        out.b.set_clip(c);
+                    }
                 }
                 Mark::Outline { axis, rect, colour, width, radius } if *axis == ai => {
                     out.b.rect(next_key("outline"), *rect, &RectStyle::fill(scene_marks::Color::TRANSPARENT).radius(*radius).stroke(*width, *colour));

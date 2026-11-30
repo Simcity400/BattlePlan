@@ -1,14 +1,14 @@
 use std::fmt;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CodecError {
     Truncated,
     BadTag(u8),
     BadText,
     BadNumber,
     MissingBlock(u64),
-    Schema,
+    Refused(super::Refusal),
 }
 
 impl fmt::Display for CodecError {
@@ -19,7 +19,7 @@ impl fmt::Display for CodecError {
             CodecError::BadText => f.write_str("text in the encoded model is not UTF-8 or is blank"),
             CodecError::BadNumber => f.write_str("a number in the encoded model is out of range"),
             CodecError::MissingBlock(id) => write!(f, "the encoded model names history block {id:016x}, which the store does not hold"),
-            CodecError::Schema => f.write_str("the encoded table's columns do not fit the model's form"),
+            CodecError::Refused(r) => write!(f, "the encoded model is refused: {r}"),
         }
     }
 }

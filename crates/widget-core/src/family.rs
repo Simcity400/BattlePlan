@@ -44,6 +44,16 @@ pub trait Family {
 
     fn pointed(model: &Self::Model, state: &Self::State, layout: &Self::Layout) -> Option<Self::Target>;
 
+    fn settle(model: &Self::Model, layout: &Self::Layout, state: &Self::State) -> Self::State {
+        let _ = (model, layout);
+        state.clone()
+    }
+
+    fn drawn(model: &Self::Model, layout: &Self::Layout) -> Vec<crate::fact::Drawn> {
+        let _ = (model, layout);
+        Vec::new()
+    }
+
     fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target) -> Option<Tooltip>;
 }
 
