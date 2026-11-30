@@ -970,7 +970,6 @@
   "ribbonCurvature": 0.5
  },
  "card": {
-  "padX": 12,
   "padTop": 4,
   "padBottom": 8,
   "heroHeight": 94,
@@ -979,10 +978,218 @@
   "flagColumn": 70,
   "flagW": 46,
   "flagH": 30,
+  "flagTop": 8,
+  "flagRadius": 3,
+  "heroMinWidth": 120,
+  "heroGap": 12,
+  "heroLabelY": 14,
+  "heroFigureY": 44,
+  "heroDeltaY": 72,
+  "triangleWidth": 7,
+  "triangleHeight": 6,
+  "triangleGap": 5,
+  "changeGap": 6,
+  "boundGap": 4,
+  "tabGap": 5,
+  "tallyGap": 7,
+  "ruleGap": 8,
+  "itemHeight": 36,
+  "itemShortHeight": 26,
+  "itemTallHeight": 48,
+  "dateWidth": 50,
+  "dateGap": 12,
+  "itemFlagColumn": 70,
+  "itemFlagInset": 10,
+  "narrowFlagColumn": 46,
+  "narrowFlagInset": 6,
+  "itemFlagW": 20,
+  "itemFlagH": 13,
+  "artIcon": 18,
+  "artSquare": 30,
+  "artWideW": 46,
+  "artWideH": 28,
+  "artPortraitW": 30,
+  "artPortraitH": 38,
+  "artRadius": 3,
+  "gap": 14,
+  "titleMin": 120,
+  "titleRatio": 0.4,
+  "titleUp": 7,
+  "subDown": 9,
+  "subFlagW": 16,
+  "subFlagH": 10,
+  "subFlagGap": 6,
+  "itemMeterWidth": 120,
+  "itemMeterFigure": 44,
+  "figureWidth": 150,
+  "stateWidth": 107,
+  "stateNarrow": 104,
+  "stateDot": 7,
+  "stateGap": 8,
+  "stateRing": 1.5,
+  "compactBelow": 520,
+  "gutterWidth": 58,
+  "gutterGap": 12,
   "meterName": 150,
+  "meterNameRatio": 0.4,
   "meterFigure": 96,
-  "trackHeight": 6,
   "heroFont": "type-figure-hero",
-  "labelFont": "type-label"
+  "labelFont": "type-label",
+  "titleFont": "type-body",
+  "titleStrongFont": "type-body-strong",
+  "subFont": "type-label",
+  "placeFont": "type-body",
+  "figureFont": "type-data",
+  "stateFont": "type-body",
+  "gutterFont": "type-body",
+  "listFont": "type-body",
+  "tallyFont": "type-label",
+  "dateFont": "type-label",
+  "labelInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "heroInk": {
+   "role": "text-primary",
+   "on": [
+    "panel"
+   ]
+  },
+  "boundInk": {
+   "role": "text-tertiary",
+   "on": [
+    "panel"
+   ]
+  },
+  "deltaInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "changeInk": {
+   "role": "text-tertiary",
+   "on": [
+    "panel"
+   ]
+  },
+  "sectionInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "tallyInk": {
+   "role": "text-tertiary",
+   "on": [
+    "panel"
+   ]
+  },
+  "titleInk": {
+   "role": "text-primary",
+   "on": [
+    "panel"
+   ]
+  },
+  "mutedInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "subInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "placeInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "figureInk": {
+   "role": "text-primary",
+   "on": [
+    "panel"
+   ]
+  },
+  "stateInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "gutterInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "listInk": {
+   "role": "text-primary",
+   "on": [
+    "panel"
+   ]
+  },
+  "noneInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "dateInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel"
+   ]
+  },
+  "missingInk": {
+   "role": "missing",
+   "on": [
+    "panel"
+   ]
+  },
+  "gainMark": {
+   "role": "text-positive",
+   "on": [
+    "panel"
+   ]
+  },
+  "lossMark": {
+   "role": "text-negative",
+   "on": [
+    "panel"
+   ]
+  },
+  "runningMark": {
+   "role": "accent",
+   "on": [
+    "panel"
+   ]
+  },
+  "waitingMark": {
+   "role": "accent",
+   "on": [
+    "panel"
+   ]
+  },
+  "doneMark": {
+   "role": "positive",
+   "on": [
+    "panel"
+   ]
+  },
+  "endedMark": {
+   "role": "text-tertiary",
+   "on": [
+    "panel"
+   ]
+  },
+  "sectionRule": "hairline",
+  "itemDivider": "hairline"
  }
 }
