@@ -62,11 +62,7 @@ pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::
     engine_executable::executable_tables::enter(source.tables());
     let load = load(content);
     let metadata = source.metadata().map_err(|e| io::Error::other(e.to_string()))?;
-    let chosen = match branch {
-        Some(id) => metadata.branches.iter().find(|b| b.id.parse::<u64>().ok() == Some(id)),
-        None => metadata.branches.iter().max_by_key(|b| i64::from(b.last_hour) - i64::from(b.first_hour)),
-    }
-    .ok_or_else(|| io::Error::other("the recording holds no such branch"))?;
+    let chosen = chosen(&metadata.branches, branch).ok_or_else(|| io::Error::other("the recording holds no such branch"))?;
     let branch: u64 = chosen.id.parse().map_err(io::Error::other)?;
     let query = dashboard_base::queries::query(&source, branch)?;
     let stretches: Vec<(u32, i32, i32)> = query.timeline.stretches.iter().map(|s| (s.run, s.first, s.last)).collect();
@@ -77,6 +73,14 @@ pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::
     let content = content_key(&load, |options| resolved_key(&source, options, &facts))?;
     let recording = recording(identity, branch, &stretches, content);
     Ok(Opened { path: path.to_path_buf(), source, load, branch, span, recording, facts })
+}
+
+pub(crate) fn chosen(branches: &[dashboard_core::dto::BranchMetadata], branch: Option<u64>) -> Option<&dashboard_core::dto::BranchMetadata> {
+    let id = |b: &dashboard_core::dto::BranchMetadata| b.id.parse::<u64>().ok();
+    match branch {
+        Some(wanted) => branches.iter().find(|b| id(b) == Some(wanted)),
+        None => branches.iter().min_by_key(|b| (!b.main, id(b).is_none(), id(b))),
+    }
 }
 
 pub fn extent(first_hour: i32, last_hour: i32, stretches: &[(u32, i32, i32)]) -> Option<(Span, Vec<Span>)> {
