@@ -1167,7 +1167,9 @@ function Invoke-FullSmoke {
         $compiler=Copy-ShaderCompiler $binarySource $bin
         $pinned=[regex]::Match([IO.File]::ReadAllText((Join-Path $repo 'crates\shader-pipeline\src\lib.rs')),'pub const DXC_VERSION: &str = "([^"]+)";').Groups[1].Value
         if (-not $pinned) { throw 'DXC_VERSION not found in crates/shader-pipeline/src/lib.rs.' }
-        if ((Get-Item -LiteralPath $compiler).VersionInfo.ProductVersion -cne $pinned) { throw "The shader compiler is not the pinned DXC $pinned." }
+        $pinnedRelease, $pinnedCommit = $pinned -split ' ', 2
+        $product = (Get-Item -LiteralPath $compiler).VersionInfo.ProductVersion
+        if (-not ($product.StartsWith("$pinnedRelease.") -and $product.Contains("($pinnedCommit"))) { throw "The shader compiler is $product, not the pinned DXC $pinned." }
         $report.shader_compiler=@{path=$compiler;sha256=(Get-FileHash -LiteralPath $compiler -Algorithm SHA256).Hash}
         if ($null -ne $selection) { [IO.File]::WriteAllBytes((Join-Path $output 'continue-before.json'),$selection) }
         [IO.File]::WriteAllBytes((Join-Path $output 'settings-before.txt'),$settingsBytes)
