@@ -211,7 +211,7 @@ fn fold_of(instance: &Instance) -> io::Result<&'static dataset::Dataset> {
     dataset::dataset(instance.name()).ok_or_else(|| io::Error::other(format!("no fold is registered for {}", instance.name())))
 }
 
-fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, stop: &AtomicBool) -> Vec<Outcome> {
+fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, trusted: bool, stop: &AtomicBool) -> Vec<Outcome> {
     let made: io::Result<Vec<&'static dataset::Dataset>> = job.units.iter().map(|u| fold_of(&plan.instances[u.instance])).collect();
     let datasets = match made {
         Ok(datasets) => datasets,
@@ -220,7 +220,15 @@ fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, stop: &Atomic
     let mut folds: Vec<Box<dyn dataset::Fold>> = job.units.iter().zip(&datasets).map(|(u, d)| (d.open)(&plan.instances[u.instance], &opened.facts)).collect();
     let recording = opened.source.replay_ref().recording();
     let mut feed = drive::Readers::new(recording, &opened.recording.segments, &datasets);
-    let mut lanes: Vec<drive::Lane> = job.units.iter().map(|u| drive::Lane::new(dataset::cache_key(&opened.recording, &plan.instances[u.instance], job.chunk))).collect();
+    let mut lanes: Vec<drive::Lane> = job
+        .units
+        .iter()
+        .map(|u| {
+            let mut lane = drive::Lane::new(dataset::cache_key(&opened.recording, &plan.instances[u.instance], job.chunk));
+            lane.trusted = trusted;
+            lane
+        })
+        .collect();
     drive::produce(cache, job.chunk, job.pass, &mut lanes, &mut folds, &mut feed, stop);
     job.units
         .iter()
@@ -292,9 +300,10 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     }
     let manifest = dataset::Manifest { recording: opened.recording.clone(), span: opened.span };
     let published = AtomicBool::new(false);
+    let trusted = dataset::read_manifests(cache, &opened.recording.identity).is_ok_and(|held| held.contains(&manifest));
     let jobs = jobs(&units(opened, plan));
     let run = |job: &Job, _: &mut ()| {
-        let outcomes = opened.source.in_scope(|| run_job(opened, cache, plan, job, stop));
+        let outcomes = opened.source.in_scope(|| run_job(opened, cache, plan, job, trusted, stop));
         outcomes
             .into_iter()
             .map(|(unit, cost, done)| {
