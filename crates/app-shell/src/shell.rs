@@ -37,6 +37,14 @@ pub const DEVICE: &str = "graphics device";
 pub const DASHBOARD: &str = "dashboard";
 pub const WATCHER: &str = "recordings folder watcher";
 pub const BAKE: &str = "background bake";
+pub const REFUSED: &str = "refused";
+pub const FLAGS: &str = "flags";
+pub type Pixels = [u32; 2];
+
+fn rebuilding(damage: &dashboard_engine::Damage) -> String {
+    format!("rebuild {} {}..{}", damage.instance, damage.chunk.first(), damage.chunk.last())
+}
+pub const THEME: &str = "theme";
 pub const PROGRESS_FRAMES: u64 = 30;
 pub const PROGRESS_SECONDS: f64 = 1.0;
 
@@ -120,11 +128,12 @@ pub enum Done {
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<(), String> },
     Filed { token: Token, destination: PathBuf, why: String },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
-    Progressed { generation: u64, recording: RecordingId, branch: u64, progress: Vec<(dashboard_engine::SourceId, Progress)>, baked: bool },
+    Progressed { generation: u64, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool },
     Rebaked { generation: u64, damage: dashboard_engine::Damage, result: Result<(), String> },
     BakeStarted { recording: RecordingId, branch: u64, child: Result<Child, String> },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
+    Flags(crate::flags::Done),
 }
 
 pub struct FrameInput {
@@ -176,8 +185,11 @@ pub struct Shell {
     text: Arc<TextSystem>,
     pub(crate) tokens: Tokens,
     styles: FamilyStyles,
-    look: (Mode, u32),
+    look: crate::style::Look,
     revision: u64,
+    grid: app_state::layout::GridMetrics,
+    unavailable: BTreeMap<app_state::layout::ViewRef, String>,
+    window_ppp: f32,
     renderer: Renderer,
     pub(crate) chrome: Chrome,
     pub(crate) map: crate::map::MapView,
@@ -217,6 +229,7 @@ pub struct Shell {
     baking: Option<String>,
     pub(crate) rebakes: (u64, u64),
     pub(crate) intents: Vec<String>,
+    pub(crate) flags: crate::flags::Art,
     pub(crate) held_frames: Vec<u32>,
     exit: bool,
 }
@@ -241,6 +254,14 @@ fn overridden(settings: Restored<app_state::settings::Settings>, overrides: &Ove
     folders.user = overrides.user.clone().or(folders.user.take());
     folders.recordings = overrides.library.clone().or(folders.recordings.take());
     Restored::Read(value)
+}
+
+pub fn zoom(settings: &app_state::settings::Settings) -> f32 {
+    f32::from(settings.map.interface_scale) / 100.0
+}
+
+pub fn map_zoom(settings: &app_state::settings::Settings) -> f32 {
+    f32::from(settings.map.map_scale) / 100.0
 }
 
 fn frame_rate(settings: &app_state::settings::Settings) -> f64 {
@@ -274,13 +295,20 @@ impl Shell {
                 app_state::layout::GridMetrics { row: unit.grid.row, gap: unit.grid.gap }
             },
         };
+        let grid = start.grid;
         let (app, effects) = App::new(start);
-        let mode = crate::style::theme_mode(app.settings().value(), true);
-        let scale = Scale::new(pixels_per_point).map_err(|_| "The window reports no usable scale.")?;
-        let tokens = Tokens::resolve(Theme::built_in(mode), scale);
-        let styles = FamilyStyles::at(scale);
-        let logical = Tokens::resolve(Theme::built_in(mode), Scale::new(1.0).map_err(|_| "no unit scale")?);
-        let chrome = Chrome::new(gpu.device(), gpu.format, &logical, &FamilyStyles::at(Scale::new(1.0).map_err(|_| "no unit scale")?));
+        let settings = app.settings().value();
+        let look = crate::style::Look::of(settings, true, pixels_per_point);
+        let ppp = pixels_per_point * zoom(settings);
+        let mut refused = None;
+        let theme = crate::style::theme(settings, look.mode).unwrap_or_else(|why| {
+            refused = Some(why);
+            Theme::built_in(look.mode).clone()
+        });
+        let styled = crate::style::styled(&theme, ppp)?;
+        let reduced = crate::style::reduced(settings);
+        let chrome = Chrome::new(gpu.device(), gpu.format, &styled.logical, &styled.logical_styles, reduced);
+        let (tokens, styles, mode) = (styled.tokens, styled.styles, look.mode);
         let text = Arc::new(TextSystem::new());
         let renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).map_err(|error| error.to_string())?;
         let map_wake = Arc::clone(&wake);
@@ -289,8 +317,11 @@ impl Shell {
         let mut shell = Self {
             app,
             text,
-            revision: app_harness::ctx_revision(mode, scale.factor()),
-            look: (mode, pixels_per_point.to_bits()),
+            revision: app_harness::ctx_revision(mode, ppp),
+            look,
+            grid,
+            unavailable: crate::catalogue::unavailable(),
+            window_ppp: pixels_per_point,
             tokens,
             styles,
             renderer,
@@ -305,7 +336,7 @@ impl Shell {
             counts: Counts::default(),
             routing: Routing::default(),
             central: egui::Rect::NOTHING,
-            pixels_per_point,
+            pixels_per_point: ppp,
             size,
             progress: None,
             progressing: false,
@@ -332,11 +363,15 @@ impl Shell {
             baking: None,
             rebakes: (0, 0),
             intents: Vec::new(),
+            flags: crate::flags::Art::default(),
             held_frames: Vec::new(),
             exit: false,
             gpu,
         };
         shell.dress();
+        if let Some(why) = refused {
+            shell.post(About::Fact(THEME.into()), why, Dismissal::ByUser);
+        }
         let mut queue = VecDeque::new();
         for effect in effects {
             shell.execute(effect, &mut queue);
@@ -346,7 +381,10 @@ impl Shell {
     }
 
     fn dress(&mut self) {
-        let look = app_harness::family_page::look(&self.tokens);
+        let mut look = app_harness::family_page::look(&self.tokens);
+        if self.app.settings().value().appearance.backdrop.kind == app_state::settings::BackdropKind::Solid {
+            look.backdrop.lights.clear();
+        }
         self.renderer.set_backdrop(look.backdrop);
         self.renderer.set_tier(look.tier);
         self.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
@@ -431,7 +469,6 @@ impl Shell {
         self.held.extend(self.pool.finished());
         self.bakes.poll();
         let playing = self.app.sample().is_some_and(|sample| sample.playing) || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
-        let timing = matches!(self.app.frames(), app_state::frame::Frames::Undoable { .. });
         if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
             self.refreshes += 1;
         }
@@ -444,7 +481,6 @@ impl Shell {
             (!self.held.is_empty(), "pool reply"),
             (self.dashboard.waiting(), "readings waiting"),
             (playing, "clock playing"),
-            (timing, "timer running"),
             (self.time + input.dt >= self.deadline, "deadline"),
             (self.bakes.changed(), "bake changed"),
         ];
@@ -514,28 +550,38 @@ impl Shell {
 
     pub fn replace_gpu(&mut self, gpu: Gpu) -> Result<(), String> {
         let scale = Scale::new(1.0).map_err(|_| "no unit scale")?;
-        let mode = self.tokens.mode;
-        self.chrome = Chrome::new(gpu.device(), gpu.format, &Tokens::resolve(Theme::built_in(mode), scale), &FamilyStyles::at(scale));
+        let kit = self.chrome.kit().clone();
+        self.chrome = Chrome::new(gpu.device(), gpu.format, &kit.tokens, &FamilyStyles::at(scale), kit.reduced);
         self.renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&self.text)).map_err(|error| error.to_string())?;
         self.gpu = gpu;
         self.dress();
         Ok(())
     }
 
-    fn restyle(&mut self, pixels_per_point: f32) {
-        let mode = crate::style::theme_mode(self.app.settings().value(), self.system_dark);
-        if self.look == (mode, pixels_per_point.to_bits()) {
+    fn restyle(&mut self, window_ppp: f32) {
+        let settings = self.app.settings().value().clone();
+        let look = crate::style::Look::of(&settings, self.system_dark, window_ppp);
+        if self.look == look {
             return;
         }
-        let Ok(scale) = Scale::new(pixels_per_point) else { return };
-        self.look = (mode, pixels_per_point.to_bits());
-        self.tokens = Tokens::resolve(Theme::built_in(mode), scale);
-        self.styles = FamilyStyles::at(scale);
-        self.revision = app_harness::ctx_revision(mode, scale.factor());
-        if let Ok(unit) = Scale::new(1.0) {
-            self.chrome.restyle(&Tokens::resolve(Theme::built_in(mode), unit), &FamilyStyles::at(unit));
-        }
+        let theme = match crate::style::theme(&settings, look.mode) {
+            Ok(theme) => {
+                self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(THEME.into())))].into());
+                theme
+            }
+            Err(why) => {
+                self.post(About::Fact(THEME.into()), why, Dismissal::ByUser);
+                Theme::built_in(look.mode).clone()
+            }
+        };
+        let Ok(styled) = crate::style::styled(&theme, self.pixels_per_point) else { return };
+        self.look = look;
+        self.tokens = styled.tokens;
+        self.styles = styled.styles;
+        self.revision = self.revision.wrapping_add(1);
+        self.chrome.restyle(&styled.logical, &styled.logical_styles, crate::style::reduced(&settings));
         self.dress();
+        self.redraw = true;
     }
 
     fn frame(&mut self, input: FrameInput, target: &wgpu::Texture) -> FrameOutput {
@@ -546,7 +592,8 @@ impl Shell {
         self.time += input.dt;
         self.redraw = false;
         self.deadline = f64::INFINITY;
-        self.pixels_per_point = input.pixels_per_point;
+        self.window_ppp = input.pixels_per_point;
+        self.pixels_per_point = input.pixels_per_point * zoom(self.app.settings().value());
         self.restyle(input.pixels_per_point);
         if !self.visible {
             self.visible = true;
@@ -585,6 +632,10 @@ impl Shell {
         if self.bakes.running() {
             self.due_in(PROGRESS_SECONDS);
         }
+        if let app_state::frame::Frames::Undoable { left, .. } = self.app.frames() {
+            let to_next = left.fract();
+            self.due_in(if to_next > 0.0 { to_next } else { left.min(1.0) });
+        }
         self.draw(target, location == Location::Map, analytics);
         self.frame_cpu_ns = cpu_now().saturating_sub(cpu);
         let mode = format!("{}/{}", if location == Location::Map { "map" } else { "dashboard" }, if sample.is_some_and(|sample| sample.playing) { "playing" } else { "paused" });
@@ -600,10 +651,25 @@ impl Shell {
     fn chrome_pass(&mut self, dt: f64, focused: bool) -> egui::PlatformOutput {
         let events = std::mem::take(&mut self.routing.chrome);
         let map = self.app.map(MapSurface::Page).map(|map| map.state().clone());
-        let grid_height = self.app.arrangement().height;
+        let arrangement = self.app.arrangement();
+        let grid_height = arrangement.height;
         let semantics = self.semantics();
-        let shown = crate::chrome::Shown { grid_height, semantics: &semantics, app: &self.app, map: map.as_ref(), map_refused: self.map.refused.as_deref() };
-        let out = self.chrome.run(&shown, events, self.size, self.pixels_per_point, dt, focused);
+        let spots = self.spots();
+        let tooltips = self.tooltips();
+        let columns = self.columns(&arrangement);
+        let shown = crate::chrome::Shown {
+            grid_height,
+            semantics: &semantics,
+            app: &self.app,
+            map: map.as_ref(),
+            map_refused: self.map.refused.as_deref(),
+            spots: &spots,
+            tooltips: &tooltips,
+            columns: &columns,
+            unavailable: &self.unavailable,
+        };
+        let zoom = zoom(self.app.settings().value());
+        let out = self.chrome.run(&shown, events, self.size, self.window_ppp, zoom, dt, focused);
         self.central = out.central;
         self.dashboard.scroll((out.scroll * self.pixels_per_point).round(), &mut self.renderer);
         if let Some(delay) = out.repaint {
@@ -620,8 +686,8 @@ impl Shell {
         }
         for act in out.acts {
             match act {
-                Act::App(event) => queue.push_back(event),
-                Act::RetryMap => queue.push_back(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
+                Act::App(event) => self.act(event),
+                Act::RetryMap => self.act(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
                 Act::PickFolder(folder) => {
                     let start = folder.get(self.app.settings().value()).cloned();
                     self.pool.run(move || Done::Picked { folder, path: crate::io::pick_folder(folder.label(), start.as_deref()) });
@@ -632,6 +698,79 @@ impl Shell {
         queue.push_back(AppEvent::Width(width));
         self.drain(queue);
         out.platform
+    }
+
+    fn flag_pass(&mut self, reader: &Arc<Reader>) {
+        let folders = &self.app.settings().value().folders;
+        let set = crate::flags::Set { recording: reader.path().to_owned(), game: folders.game.clone(), user: folders.user.clone() };
+        if let Some(set) = self.flags.show(Some(set)) {
+            let (token, choices, cache) = (self.flags.token(), reader.choices.clone(), self.folders.content_cache.clone());
+            self.pool.run(move || {
+                let started = platform::meter::thread_cpu_ns();
+                let result = match (&set.game, &set.user) {
+                    (Some(game), Some(user)) => crate::flags::read(&set.recording, &choices, game, user, &cache),
+                    _ => Err(crate::flags::NO_GAME_FOLDER.to_owned()),
+                };
+                Done::Flags(crate::flags::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
+            });
+        }
+        let wanted = self.flags.wanted(self.dashboard.wanted_art());
+        let queue = self.gpu.queue().clone();
+        self.flags.register(&mut self.renderer, &queue);
+        if let Some(flags) = self.flags.flags() {
+            let token = self.flags.token();
+            for handle in wanted {
+                let flags = Arc::clone(&flags);
+                self.pool.run(move || {
+                    let started = platform::meter::thread_cpu_ns();
+                    let result = flags.load(&handle, crate::flags::FLAG_EDGE);
+                    Done::Flags(crate::flags::Done::Loaded { token, handle, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
+                });
+            }
+        }
+    }
+
+    fn act(&mut self, event: AppEvent) {
+        let mut queue = VecDeque::new();
+        match self.app.step(event) {
+            Outcome::Applied(effects) => {
+                for effect in effects {
+                    self.execute(effect, &mut queue);
+                }
+            }
+            Outcome::Refused(refusal) => self.post(About::Fact(REFUSED.into()), refusal.0, Dismissal::ByUser),
+            Outcome::Ignored(_) => {}
+        }
+        self.drain(queue);
+    }
+
+    fn points(&self, rect: scene_marks::Rect) -> egui::Rect {
+        let ppp = self.pixels_per_point;
+        egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp))
+    }
+
+    fn spots(&self) -> Vec<crate::arrange::Spot> {
+        self.dashboard.widgets().iter().map(|widget| crate::arrange::Spot { placement: widget.placement, title: widget.name.clone(), rect: self.points(self.dashboard.shown_rect(widget)) }).collect()
+    }
+
+    fn tooltips(&self) -> Vec<(widget_core::Tooltip, egui::Rect)> {
+        self.dashboard.tooltips().into_iter().map(|(_, tip)| {
+            let anchor = self.points(self.dashboard.scrolled(tip.anchor));
+            (tip, anchor)
+        }).collect()
+    }
+
+    fn columns(&self, arrangement: &app_state::layout::Arrangement) -> Vec<(f32, f32)> {
+        if crate::arrange::editing(&self.app).is_none() {
+            return Vec::new();
+        }
+        let width = self.central.width();
+        (0..arrangement.columns)
+            .map(|x| {
+                let r = app_state::layout::cell_rect(app_state::layout::Cell { x, y: 0, w: 1, h: 1 }, arrangement.columns, width, self.grid);
+                (r.x, r.x + r.w)
+            })
+            .collect()
     }
 
     fn semantics(&self) -> Vec<crate::access::Frame> {
@@ -691,7 +830,8 @@ impl Shell {
         let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
         let focused = matches!(self.app.input().focus(), Surface::Map(_));
         self.map.fog(self.app.map_toggles(MapSurface::Page).fog);
-        let (failed, repaint) = self.map.frame(embed::View { area, pixels_per_point: self.pixels_per_point, focused, sample });
+        let map_ppp = self.window_ppp * map_zoom(self.app.settings().value());
+        let (failed, repaint) = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample });
         if let Some(delay) = repaint {
             self.due_in(delay.as_secs_f64());
         }
@@ -722,7 +862,7 @@ impl Shell {
             extent: branch.extent,
             revision: self.revision,
         };
-        if let Err(why) = self.dashboard.show(content, &rects, arrangement.height * ppp, &mut self.renderer) {
+        if let Err(why) = self.dashboard.show(content, &rects, area, arrangement.height * ppp, &mut self.renderer) {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
             return;
         }
@@ -738,18 +878,16 @@ impl Shell {
                 Done::Delivered { generation: asks.generation, deliveries }
             });
         }
+        self.flag_pass(&reader);
         let damaged = self.dashboard.take_damaged();
         if !damaged.is_empty() {
-            let folders = &self.app.settings().value().folders;
-            let content = match (&folders.game, &folders.user) {
-                (Some(game), Some(user)) => Some(bake::Content { game: game.clone(), user: user.clone(), cache: self.folders.content_cache.clone() }),
-                _ => None,
-            };
+            let content = self.folders.content_cache.clone();
             for damage in damaged {
                 self.rebakes.0 += 1;
+                self.post(About::Fact(rebuilding(&damage)), format!("Rebuilding a damaged part of {}: hours {} to {}.", damage.instance, damage.chunk.first(), damage.chunk.last()), Dismissal::BySender);
                 let (reader, generation, branch, content) = (Arc::clone(&reader), self.dashboard.generation(), branch.id, content.clone());
                 self.pool.run(move || {
-                    let result = reader.rebake(branch, content.as_ref(), &damage.instance, damage.chunk);
+                    let result = reader.rebake(branch, &content, &damage.instance, damage.chunk);
                     if result.is_ok()
                         && let Ok(Some(store)) = reader.store(branch)
                     {
@@ -770,14 +908,14 @@ impl Shell {
                     Ok(Some(store)) => (io::progress(&store, &instances), true),
                     _ => (instances.iter().map(|_| Progress::default()).collect(), false),
                 };
-                let progress = sources.iter().map(|(source, _)| *source).zip(progress).collect();
+                let progress = instances.into_iter().zip(progress).collect();
                 Done::Progressed { generation, recording, branch, progress, baked }
             });
         }
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let reduced = self.app.settings().value().appearance.motion == app_state::settings::Motion::Reduced;
         let fades = if dt > 0.0 && !reduced { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.flags);
         if let Err(why) = self.dashboard.update(&cx, &clock, dt as f32, fades, &mut self.renderer) {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
         }
@@ -850,6 +988,7 @@ impl Shell {
         }
         match self.app.location() {
             Location::Map if self.map.is_open() => Surface::Map(0),
+            Location::Analytics if crate::arrange::editing(&self.app).is_some() => Surface::Chrome,
             Location::Analytics if self.app.campaigns().shown().is_some() => {
                 let px = [at.x * self.pixels_per_point, at.y * self.pixels_per_point];
                 self.dashboard.widget_at(px).and_then(|index| self.dashboard.widgets().get(index)).map_or(Surface::Dashboard, |widget| Surface::Widget(widget.placement))
@@ -872,14 +1011,6 @@ impl Shell {
             Surface::Chrome | Surface::Text(_) => self.routing.chrome.push(event),
             Surface::Map(_) => self.map.input(event),
             Surface::Dashboard | Surface::Widget(_) => {
-                if let egui::Event::MouseWheel { unit, delta, .. } = event {
-                    let per = match unit {
-                        egui::MouseWheelUnit::Point => 1.0,
-                        egui::MouseWheelUnit::Line => self.tokens.space.get(scene_style::SpaceRole::Xxl) / self.pixels_per_point,
-                        egui::MouseWheelUnit::Page => self.central.height(),
-                    };
-                    self.chrome.scroll_by(-delta.y * per);
-                }
                 self.widget_input(to, &event);
             }
         }
@@ -895,13 +1026,16 @@ impl Shell {
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
         let mut intents = Vec::new();
         let mut scroll = None;
+        let mut used_wheel = false;
+        let mut from = focused;
         match event {
             egui::Event::PointerMoved(at) => {
                 let over = self.dashboard.widget_at(px(*at));
+                from = over;
                 intents.extend(self.dashboard.hover(over, &cx));
                 if let Some(over) = over {
                     let point = self.dashboard.page_point(px(*at));
-                    intents.extend(self.dashboard.input(over, &cx, dashboard_engine::Input::Move(point)));
+                    intents.extend(self.dashboard.input(over, &cx, dashboard_engine::Input::Move(point)).intents);
                 }
             }
             egui::Event::PointerGone => intents.extend(self.dashboard.hover(None, &cx)),
@@ -911,9 +1045,10 @@ impl Shell {
                     _ => widget_core::Button::Primary,
                 };
                 if let Some(over) = self.dashboard.widget_at(px(*pos)) {
+                    from = Some(over);
                     let point = self.dashboard.page_point(px(*pos));
                     let input = if *pressed { dashboard_engine::Input::Press(point, button) } else { dashboard_engine::Input::Release(point, button) };
-                    intents.extend(self.dashboard.input(over, &cx, input));
+                    intents.extend(self.dashboard.input(over, &cx, input).intents);
                 }
             }
             egui::Event::MouseWheel { delta, .. } => {
@@ -921,14 +1056,22 @@ impl Shell {
                     && let Some(over) = self.dashboard.widget_at(px(at))
                 {
                     let input = dashboard_engine::Input::Wheel { at: self.dashboard.page_point(px(at)), delta: scene_marks::Point::new(delta.x, delta.y) };
-                    intents.extend(self.dashboard.input(over, &cx, input));
+                    let handled = self.dashboard.input(over, &cx, input);
+                    used_wheel = handled.used;
+                    intents.extend(handled.intents);
+                }
+            }
+            egui::Event::Key { key: egui::Key::F10, pressed: true, modifiers, .. } if modifiers.shift => {
+                if let Some(widget) = focused.and_then(|at| self.dashboard.widgets().get(at)) {
+                    let open = AppEvent::Frames(app_state::frame::FramesEvent::Open(widget.placement, app_state::frame::Popover::Settings));
+                    self.act(open);
                 }
             }
             egui::Event::Key { key, pressed: true, modifiers, .. } => match (focused, nav(*key)) {
                 (Some(widget), Some(nav)) => {
                     let mods = widget_core::Mods { shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt };
                     let input = dashboard_engine::Input::Key { nav, mods, time_ms: (self.time * 1000.0) as u64 };
-                    intents.extend(self.dashboard.input(widget, &cx, input));
+                    intents.extend(self.dashboard.input(widget, &cx, input).intents);
                 }
                 _ => scroll = Some(*key),
             },
@@ -937,8 +1080,18 @@ impl Shell {
         if let Some(key) = scroll {
             self.scroll_key(key);
         }
+        if let egui::Event::MouseWheel { unit, delta, .. } = event
+            && !used_wheel
+        {
+            let per = match unit {
+                egui::MouseWheelUnit::Point => 1.0,
+                egui::MouseWheelUnit::Line => self.tokens.space.get(scene_style::SpaceRole::Xxl) / self.pixels_per_point,
+                egui::MouseWheelUnit::Page => self.central.height(),
+            };
+            self.chrome.scroll_by(-delta.y * per);
+        }
         self.redraw = true;
-        self.intents(intents);
+        self.intents(from, intents);
     }
 
     fn scroll_key(&mut self, key: egui::Key) {
@@ -958,15 +1111,26 @@ impl Shell {
         }
     }
 
-    fn intents(&mut self, intents: Vec<widget_core::Intent>) {
-        let mut queue = VecDeque::new();
+    fn intents(&mut self, from: Option<usize>, intents: Vec<widget_core::Intent>) {
+        use app_state::frame::{FramesEvent, Popover};
+        use widget_core::{FrameControl, Intent};
+        let placement = from.and_then(|at| self.dashboard.widgets().get(at)).map(|widget| widget.placement);
         for intent in intents {
             self.intents.push(format!("{intent:?}"));
-            if let widget_core::Intent::Seek { hour } = intent {
-                queue.push_back(AppEvent::Playback(app_state::playback::PlaybackEvent::Seek(hour)));
+            let popover = match &intent {
+                Intent::Control(FrameControl::Menu) | Intent::Menu { .. } => Some(Popover::Settings),
+                Intent::Control(FrameControl::Country) => Some(Popover::Countries),
+                Intent::Control(FrameControl::Time) => Some(Popover::Time),
+                Intent::Control(FrameControl::ViewMenu) => Some(Popover::View),
+                _ => None,
+            };
+            match (intent, popover, placement) {
+                (Intent::Seek { hour }, ..) => self.act(AppEvent::Playback(app_state::playback::PlaybackEvent::Seek(hour))),
+                (Intent::Copy { text }, ..) => self.chrome.context().copy_text(text),
+                (_, Some(popover), Some(placement)) => self.act(AppEvent::Frames(FramesEvent::Open(placement, popover))),
+                _ => {}
             }
         }
-        self.drain(queue);
     }
 
     fn lists_run(&mut self, token: Token, folder: PathBuf) {
@@ -979,11 +1143,20 @@ impl Shell {
     }
 
     pub fn visible_widgets(&self) -> usize {
-        self.dashboard.visible(pixels(self.central, self.pixels_per_point))
+        self.dashboard.visible()
     }
 
     pub fn find(&self, label: &str) -> Option<egui::Pos2> {
         self.chrome.find(label)
+    }
+
+    pub fn damage_unit(&self, recording: &Path) -> Result<PathBuf, String> {
+        let catalogue = self.app.pages().catalogue();
+        let first = catalogue.pages.first().and_then(|page| page.views.first()).ok_or("The catalogue has no default widget.")?;
+        let view = crate::catalogue::find(&first.0).ok_or("The first default widget has no view.")?;
+        let options = crate::catalogue::options(view, &BTreeMap::new())?;
+        let instance = view.sources(&options).map_err(|error| error.to_string())?.into_iter().next().ok_or("The first default widget reads nothing.")?;
+        io::damage(&self.folders.data, recording, &instance)
     }
 
     pub fn retry_widget(&mut self, index: usize) -> bool {
@@ -1205,13 +1378,23 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::Picked { path: None, .. } => {}
-            Done::Rebaked { generation, damage, result } => match result {
-                Ok(()) => {
-                    self.rebakes.1 += 1;
-                    self.dashboard.repaired(generation, &damage);
+            Done::Flags(done) => {
+                let queue = self.gpu.queue().clone();
+                if let Some(why) = self.flags.reply(done, &mut self.renderer, &queue) {
+                    self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
                 }
-                Err(why) => self.post(About::Fact(BAKE.into()), why, Dismissal::ByUser),
-            },
+                self.redraw = true;
+            }
+            Done::Rebaked { generation, damage, result } => {
+                self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(rebuilding(&damage))))].into());
+                match result {
+                    Ok(()) => {
+                        self.rebakes.1 += 1;
+                        self.dashboard.repaired(generation, &damage);
+                    }
+                    Err(why) => self.post(About::Fact(BAKE.into()), why, Dismissal::ByUser),
+                }
+            }
             Done::Watching { folder, result } => match result {
                 Ok(watcher) if self.watching.as_ref() == Some(&folder) => self.watcher = Some(watcher),
                 Ok(_) => {}
@@ -1232,13 +1415,8 @@ impl Shell {
         }) else {
             return;
         };
-        let folders = &self.app.settings().value().folders;
-        let content = match (&folders.game, &folders.user) {
-            (Some(game), Some(user)) => Some((game.clone(), user.clone())),
-            _ => None,
-        };
-        let (cache, content_cache) = (self.folders.data.clone(), self.folders.content_cache.clone());
-        let order = crate::bake::order(&self.folders.baker, &path, branch, &cache, content.as_ref().map(|(game, user)| crate::bake::Content { game, user, cache: &content_cache }));
+        let joins = self.readers.values().find(|reader| reader.id == recording).map(|reader| reader.choices.clone()).unwrap_or_default();
+        let order = crate::bake::order(&self.folders.baker, &path, branch, &self.folders.data, &self.folders.content_cache, &joins);
         self.bakes.starting(recording.clone(), branch);
         self.pool.run(move || Done::BakeStarted { recording, branch, child: crate::bake::start(&order) });
     }

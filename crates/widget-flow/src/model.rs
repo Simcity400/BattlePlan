@@ -471,8 +471,30 @@ pub struct FlowBuilder {
     edges: Vec<PendingEdge>,
 }
 
+pub const JOIN: char = '>';
+const ESCAPE: char = '\\';
+
+pub fn escaped(key: &str) -> String {
+    let mut out = String::with_capacity(key.len());
+    for c in key.chars() {
+        if c == ESCAPE || c == JOIN {
+            out.push(ESCAPE);
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn generated(name: &str) -> String {
+    format!("{ESCAPE}{name}")
+}
+
+pub fn joined(from: &str, to: &str) -> String {
+    format!("{from}{JOIN}{to}")
+}
+
 pub fn edge_key(from: &str, to: &str) -> RowKey {
-    RowKey::new(format!("{from}>{to}"))
+    RowKey::new(joined(&escaped(from), &escaped(to)))
 }
 
 impl FlowBuilder {

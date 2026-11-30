@@ -11,6 +11,11 @@ body-state decision table: NON_VISUAL names each with its reason. Such a module 
 drawing type (Out, SceneBuilder, Ctx, Rect, RectStyle); once it does, it is checked again, and a
 listed path that no longer exists fails until it is removed from the list.
 
+The rule also covers the native app shell's chrome: the crates/app-shell modules CHROME names,
+which draw the title bar, sidebar, transport, notices, menus, popovers, modals and tooltips with
+egui and take every size, colour, radius and font from scene-style (the `chrome` family). The
+shell's other modules draw nothing: they run the frame loop, files, the pool and the engine.
+
 In the checked Rust sources, outside tests, a numeric literal other than 0 or 1 and a colour written
 in a string (`#rrggbb`, `rgb(`, `rgba(`, `hsl(`, `oklch(`...) are counted per file. Test code is
 left out: files under tests/ or benches/, files named tests.rs or *_tests.rs, and items behind
@@ -44,6 +49,13 @@ CHAR = re.compile(r"'(?:\\u\{[0-9a-fA-F]+\}|\\.|[^\\'\n])'")
 RAW = re.compile(r'b?r(#*)"')
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 DRAWS = re.compile(r"\b(?:Out|SceneBuilder|Ctx|Rect|RectStyle)\b")
+CHROME = (
+    "crates/app-shell/src/arrange.rs",
+    "crates/app-shell/src/chrome.rs",
+    "crates/app-shell/src/components.rs",
+    "crates/app-shell/src/settings_page.rs",
+    "crates/app-shell/src/style.rs",
+)
 NON_VISUAL = {
     "crates/widget-core/src/body.rs": "the body-state decision table and its sentences; drawing them is states.rs",
     "crates/widget-core/src/date.rs": "calendar arithmetic and date text",
@@ -157,6 +169,8 @@ def findings(text):
 
 
 def checked(relative):
+    if relative.as_posix() in CHROME:
+        return True
     parts = relative.parts
     if len(parts) < 3 or parts[0] != "crates" or not parts[1].startswith("widget-") or relative.suffix != ".rs":
         return False
@@ -185,7 +199,11 @@ def scan(root, problems=None):
         crate = root / Path(name).parents[1]
         if crate.is_dir() and not (root / name).is_file():
             problems.append(f"{name}: listed in NON_VISUAL but missing; remove it from the list")
-    for path in sorted(crates.glob("widget-*/**/*.rs")) if crates.is_dir() else []:
+    for name in CHROME:
+        if (root / Path(name).parents[1]).is_dir() and not (root / name).is_file():
+            problems.append(f"{name}: listed in CHROME but missing; remove it from the list")
+    paths = sorted(crates.glob("widget-*/**/*.rs")) + [root / name for name in CHROME if (root / name).is_file()] if crates.is_dir() else []
+    for path in paths:
         relative = path.relative_to(root)
         if not checked(relative):
             continue

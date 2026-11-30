@@ -915,3 +915,135 @@ fn a_research_reading_keeps_its_value_and_sign_in_the_figure() {
         assert_eq!(f.value.text().exact, exact, "a live reading of {live} is exact in the tooltip");
     }
 }
+
+fn texts(row: &crate::row::Row) -> Vec<String> {
+    row.marks.iter().filter_map(|m| if let crate::row::Mark::Text { text, .. } = m { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect()
+}
+
+#[test]
+fn of_max_keeps_both_bounds() {
+    let kit = Kit::new();
+    let figure = |max: Value| {
+        let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
+        b.figure(Figure::OfMax);
+        b.meter("r", Who::named("Rail lines"), at_least(20), max);
+        let m = b.build().unwrap().into_model();
+        let d = draw(&kit, &m, 640.0, 300.0);
+        let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
+        (texts(&placed(&d.layout, "r").row).concat(), tip)
+    };
+    let (known_max, _) = figure(known(100));
+    let (bound_max, tip) = figure(at_least(100));
+    assert!(tip.rows.iter().filter(|r| matches!(r.value, TipValue::AtLeast { .. })).count() == 2, "the tooltip qualifies both: {:?}", tip.rows);
+    assert_ne!(bound_max, known_max, "a lower-bound maximum is not drawn as a known one");
+    assert_eq!(bound_max.matches('\u{2265}').count(), 2, "both bounds are drawn: {bound_max}");
+    assert!(bound_max.contains("\u{2265}100"), "the maximum carries its own sign: {bound_max}");
+}
+
+#[test]
+fn tick_inherits_extent_state() {
+    let kit = Kit::new();
+    let with = |max: Value| {
+        let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
+        b.meter("r", Who::named("Rail lines"), known(40), max).threshold(known(50), Some(text("Half")));
+        b.build().unwrap().into_model()
+    };
+    let (exact, partly) = (with(known(100)), with(partial(100)));
+    let (de, dp) = (draw(&kit, &exact, 640.0, 300.0), draw(&kit, &partly, 640.0, 300.0));
+    assert_eq!(shown_as(&exact, &de.layout, "r", "threshold 0"), Some(Shown::Exact));
+    assert_eq!(shown_as(&partly, &dp.layout, "r", "threshold 0"), Some(Shown::Partial), "a tick placed over a partial maximum is placed partly");
+    let hatches = |d: &Drawn| placed(&d.layout, "r").row.marks.iter().filter(|m| matches!(m, crate::row::Mark::Hatch { .. })).count();
+    assert!(hatches(&dp) > hatches(&de) + 1, "the tick is qualified as well as the figure");
+}
+
+#[test]
+fn reached_tick_tracks_fill() {
+    let kit = Kit::new();
+    let with = |max: i64| {
+        let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
+        b.meter("r", Who::named("Rail lines"), known(50), known(max)).threshold(known(50), Some(text("Half")));
+        b.build().unwrap().into_model()
+    };
+    let (now, next) = (with(100), with(200));
+    let d = draw_with(&kit, &kit.cx(), &now, Some(&next), &MeterState::default(), Rect::new(0.0, 0.0, 640.0, 300.0));
+    let row = &placed(&d.layout, "r").row;
+    let fill = row.marks.iter().find_map(|m| if let crate::row::Mark::Fill { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+    let track = row.marks.iter().find_map(|m| if let crate::row::Mark::Track { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+    let tick = row.marks.iter().find_map(|m| if let crate::row::Mark::Line { ends, .. } = m { Some(*ends) } else { None }).unwrap();
+    let half = |a: f32, b: f32| f32::midpoint(a, b);
+    let fill_end = (half(fill.from.x1, fill.to.x1) - track.x0) / track.width();
+    let tick_at = (half(tick.from.0.x, tick.to.0.x) - track.x0) / track.width();
+    assert!((fill_end - 0.375).abs() < 0.01, "the fill ends at {fill_end} halfway");
+    assert!(row.spoken.spoken.contains("Half at 50, reached"), "{}", row.spoken.spoken);
+    assert!((tick_at - fill_end).abs() * track.width() <= 1.0, "a reached tick halfway is at {tick_at}, the fill ends at {fill_end}");
+}
+
+#[test]
+fn bound_tween_keeps_uncertain_remainder() {
+    let kit = Kit::new();
+    let (now, next) = (one(at_least(100), known(100)), one(at_least(20), known(100)));
+    let d = draw_with(&kit, &kit.cx(), &now, Some(&next), &MeterState::default(), Rect::new(0.0, 0.0, 640.0, 300.0));
+    let row = &placed(&d.layout, "r").row;
+    let half = |r: scene_marks::Tween<Rect>| Rect::new(f32::midpoint(r.from.x0, r.to.x0), r.from.y0, f32::midpoint(r.from.x1, r.to.x1), r.from.y1);
+    let fill = row.marks.iter().find_map(|m| if let crate::row::Mark::Fill { rect, .. } = m { Some(half(*rect)) } else { None }).unwrap();
+    let track = row.marks.iter().find_map(|m| if let crate::row::Mark::Track { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+    if fill.x1 < track.x1 - 0.5 {
+        let covered = row.marks.iter().any(|m| matches!(m, crate::row::Mark::Hatch { rect, .. } if half(*rect).x0 <= fill.x1 + 0.5 && half(*rect).x1 >= track.x1 - 0.5));
+        assert!(covered, "halfway the fill ends at {} of a track ending at {}, and the unknown rest is not marked", fill.x1, track.x1);
+        assert_ne!(shown_as(&now, &d.layout, "r", "fill"), Some(Shown::Exact), "a track that is not full is not exact for a lower bound");
+    } else {
+        assert_eq!(shown_as(&now, &d.layout, "r", "fill"), Some(Shown::Exact), "a full track is all the picture claims");
+    }
+}
+
+#[test]
+fn pending_extent_stays_pending() {
+    let kit = Kit::new();
+    let loading = Value::Pending(reason("Loading hour 12"));
+    let m = one(known(25), loading.clone());
+    let f = compose(&m.rows, &Cols::of(&m.rows), &m.spec.0, 0);
+    assert_eq!(f.fill, Value::Pending(reason("Loading hour 12")), "a fill over a pending maximum is pending, with its reason");
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let said = &placed(&d.layout, "r").row.spoken.spoken;
+    assert!(said.contains("Loading hour 12") && !said.contains("not recorded"), "{said}");
+    let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Fill" && r.value == TipValue::Pending("Loading hour 12".into())), "{:?}", tip.rows);
+    assert!(!tip.rows.iter().any(|r| matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
+    use widget_core::value::ValueKind as K;
+    let cases = [
+        (known(25), loading.clone(), K::Pending),
+        (loading.clone(), known(100), K::Pending),
+        (known(25), unread(), K::NotRecorded),
+        (known(25), Value::NotApplicable(reason("No track")), K::NotApplicable),
+        (known(25), partial(0), K::NotRecorded),
+        (known(25), Value::Zero, K::NotApplicable),
+        (at_least(25), partial(100), K::Partial),
+        (at_least(25), at_least(100), K::Partial),
+        (partial(25), known(100), K::Partial),
+        (at_least(25), known(100), K::AtLeast),
+    ];
+    for (value, max, want) in cases {
+        let m = one(value.clone(), max.clone());
+        let f = compose(&m.rows, &Cols::of(&m.rows), &m.spec.0, 0);
+        assert_eq!(f.fill.kind(), want, "{value:?} over {max:?} gave {:?}", f.fill);
+    }
+}
+
+#[test]
+fn zero_width_track_has_no_reading() {
+    let kit = Kit::new();
+    for value in [unread(), known(40), at_least(40), partial(40)] {
+        for max in [known(100), unread()] {
+            let m = one(value.clone(), max.clone());
+            let d = draw(&kit, &m, 1.0, 120.0);
+            let row = &placed(&d.layout, "r").row;
+            let flat = |r: &scene_marks::Tween<Rect>| r.from.width() <= 0.0 && r.to.width() <= 0.0;
+            let empty = row.marks.iter().filter(|m| matches!(m, crate::row::Mark::Hatch { rect, .. } | crate::row::Mark::Fill { rect, .. } if flat(rect))).count();
+            assert_eq!(empty, 0, "{value:?} over {max:?}: a state mark without area is emitted: {:?}", row.marks);
+            let track = row.marks.iter().any(|m| matches!(m, crate::row::Mark::Track { rect, .. } if rect.width() > 0.0));
+            if !track {
+                assert_eq!(shown_as(&m, &d.layout, "r", "fill"), None, "{value:?} over {max:?}: a track with no width reports no fill");
+            }
+        }
+    }
+}

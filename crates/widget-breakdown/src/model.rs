@@ -224,9 +224,6 @@ fn table_refusal(e: DeltaError) -> Refusal {
 }
 
 fn admits(t: &Table, d: &TableDelta) -> Result<(), Refusal> {
-    if let Some(reset) = &d.reset {
-        return check(reset).map_err(Refusal::from);
-    }
     t.check(d).map_err(table_refusal)?;
     let parent = t.column(col::PARENT);
     let structural = d.reorders() || d.cells.iter().any(|(_, c, _)| usize::try_from(*c).ok() == parent);

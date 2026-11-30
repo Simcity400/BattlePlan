@@ -9,11 +9,10 @@ use widget_core::model::Cell;
 use widget_core::paint::{hatch, missing_stub};
 use widget_core::{Art, Drawn, Look, Out, Shown, TextValue};
 
-use crate::facts::{Facts, Heading, fraction, name_of, shown_of, text_of};
+use crate::facts::{AT_LEAST, Facts, Heading, fill_shown, fraction, name_of, shown_of, text_of};
 use crate::model::{Media, MeterModel, MeterSpec};
 
 const PAIRED: &str = "\u{203a}";
-const AT_LEAST: &str = "\u{2265}";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Presence {
@@ -119,7 +118,7 @@ pub enum Mark {
     Track { rect: Rect, radius: f32, ink: Color },
     Fill { rect: Tween<Rect>, radius: f32, ink: Color },
     Hatch { rect: Tween<Rect>, radius: f32 },
-    Line { x: f32, y0: f32, y1: f32, width: f32, ink: Color },
+    Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
     Art { rect: Rect, art: Art, radius: f32 },
     Shown { field: Field, shown: Shown },
@@ -175,10 +174,20 @@ impl Pen<'_, '_> {
     }
 
     fn tab(&mut self, x: f32, dy: f32) {
+        self.tab_moving(Tween::from(x), dy);
+    }
+
+    fn tab_moving(&mut self, x: Tween<f32>, dy: f32) {
         let tab = &self.cx.styles.table;
         let y = (f32::midpoint(self.height, -tab.partial_tab_h) + dy).round();
         let radius = self.cx.radius(scene_style::RadiusRole::Mark).min(tab.partial_tab_w);
-        self.marks.push(Mark::Hatch { rect: Tween::from(Rect::from_size(x, y, tab.partial_tab_w, tab.partial_tab_h)), radius });
+        let at = |x: f32| Rect::from_size(x, y, tab.partial_tab_w, tab.partial_tab_h);
+        self.marks.push(Mark::Hatch { rect: Tween::new(at(x.from), at(x.to)), radius });
+    }
+
+    fn rule(&mut self, x: Tween<f32>, (y0, y1): (f32, f32), width: f32, ink: Color) {
+        let at = |x: f32| (Point::new(x, y0), Point::new(x, y1));
+        self.marks.push(Mark::Line { ends: Tween::new(at(x.from), at(x.to)), width, ink });
     }
 
     fn words(&mut self, (x, width, dy): (f32, f32, f32), t: &TextValue, label: &str, (font, ink): (TypeRole, Color), field: Field) -> f32 {
@@ -260,7 +269,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         if let Some((sx, text, ink)) = stub.words {
             pen.text(sx, 0.0, text, ink);
         }
-        if value_look != Look::NotApplicable {
+        if value_look != Look::NotApplicable && width > 0.0 {
             pen.marks.push(Mark::Hatch { rect: Tween::from(track), radius });
             pen.shows(Field::Fill, Shown::Missing);
         }
@@ -272,16 +281,16 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
             let sign = cx.shape(AT_LEAST, st.figure_font, None);
             let w = sign.width;
             pen.text(left - st.partial_tab_gap - w, 0.0, sign, cx.ink(st.bound_ink));
-        } else if printed.shown != Shown::Exact {
+        }
+        if printed.tab {
             pen.tab(text_x1 + st.partial_tab_gap, 0.0);
         }
         match fraction(&facts.fill) {
+            _ if width <= 0.0 => {}
             Some(now) => {
-                let mut shown = shown_of(&facts.fill);
-                if shown == Shown::AtLeast && facts.fill.measured().is_some_and(|r| r.numerator() >= r.denominator()) {
-                    shown = Shown::Exact;
-                }
-                let then = next.filter(|n| shown_of(&n.fill) == shown_of(&facts.fill)).and_then(|n| fraction(&n.fill)).unwrap_or(now);
+                let shown = fill_shown(&facts.fill);
+                let moving = next.filter(|n| fill_shown(&n.fill) == shown);
+                let then = moving.and_then(|n| fraction(&n.fill)).unwrap_or(now);
                 let bar = |f: f64| Rect::new(track_x0, ty, along(f), ty + st.track_height);
                 let fill = Tween::new(bar(now), bar(then));
                 pen.marks.push(Mark::Track { rect: track, radius, ink: cx.ink(st.track) });
@@ -304,11 +313,12 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
                     if p <= 0.0 || p >= 1.0 {
                         continue;
                     }
-                    let tx = along(p).round();
-                    pen.marks.push(Mark::Line { x: tx, y0: t0, y1: t1, width: st.threshold_tick_width, ink: cx.ink(st.threshold_tick) });
-                    let at = shown_of(tick.at.value());
+                    let at = shown_of(&tick.place);
+                    let later = moving.and_then(|n| n.ticks.iter().find(|t| t.k == tick.k)).filter(|t| shown_of(&t.place) == at).and_then(|t| fraction(&t.place)).unwrap_or(p);
+                    let tx = Tween::new(along(p).round(), along(later).round());
+                    pen.rule(tx, (t0, t1), st.threshold_tick_width, cx.ink(st.threshold_tick));
                     if at != Shown::Exact {
-                        pen.tab(tx - f32::midpoint(tab.partial_tab_w, 0.0), 0.0);
+                        pen.tab_moving(tx.map(|x| x - f32::midpoint(tab.partial_tab_w, 0.0)), 0.0);
                     }
                     pen.shows(Field::Tick(k), at);
                 }
@@ -320,7 +330,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         }
         if spec.ends {
             for at in [track_x0, track_x1] {
-                pen.marks.push(Mark::Line { x: at.round(), y0: ty - st.end_overhang, y1: ty + st.track_height + st.end_overhang, width: st.threshold_tick_width, ink: cx.ink(st.end_rule) });
+                pen.rule(Tween::from(at.round()), (ty - st.end_overhang, ty + st.track_height + st.end_overhang), st.threshold_tick_width, cx.ink(st.end_rule));
             }
         }
     }
@@ -380,7 +390,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, cx: &Ctx<'_>
             Mark::Track { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius)),
             Mark::Fill { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius)),
             Mark::Hatch { rect, radius } => out.b.hatch(k, *rect, &hatch(cx, *radius)),
-            Mark::Line { x, y0, y1, width, ink } => out.b.line(k, (Point::new(*x, *y0), Point::new(*x, *y1)), *width, *ink),
+            Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
             Mark::Shown { .. } => {}

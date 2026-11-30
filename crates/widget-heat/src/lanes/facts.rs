@@ -20,6 +20,10 @@ pub fn unread() -> Value {
     Value::NotRecorded(Reason::new(UNCOVERED).expect("a fixed reason"))
 }
 
+pub fn unread_at(m: &LanesModel, hour: i32) -> Value {
+    gap_at(m, hour).map_or_else(unread, |r| Value::NotRecorded(r.clone()))
+}
+
 pub struct Part<'a> {
     pub category: Option<&'a Category>,
     pub label: &'a str,
@@ -70,7 +74,7 @@ impl TileFacts<'_> {
         match &self.said {
             Said::Figure(f) => f.text().drawn.clone(),
             Said::Category(_, label) => category_label(self, label),
-            Said::Parts(parts, _) => parts.iter().max_by(|a, b| a.share.value().compare(b.share.value(), widget_core::Direction::Ascending).reverse()).map(|p| format!("{} {}", p.label, p.share.text().drawn)).unwrap_or_default(),
+            Said::Parts(parts, _) => parts.iter().max_by_key(|p| p.share.value().measured()).map(|p| format!("{} {}", p.label, p.share.text().drawn)).unwrap_or_default(),
         }
     }
 
@@ -171,39 +175,72 @@ impl Index {
     }
 }
 
-pub fn uncovered<'a>(m: &'a LanesModel, runs: &[&Run]) -> Vec<(i32, i32, Option<&'a Reason>)> {
-    let spec = &m.spec.0;
+type Hole<'a> = (i32, i32, Option<&'a Reason>);
+
+fn split<'a>(m: &'a LanesModel, (a, b): (i32, i32), covered: bool, out: &mut Vec<Hole<'a>>) {
+    let mut x = a;
+    for g in m.spec.0.gaps.iter().filter(|g| g.last >= a && g.first <= b) {
+        if g.first > x && !covered {
+            out.push((x, g.first - 1, None));
+        }
+        let (ga, gb) = (g.first.max(x), g.last.min(b));
+        if ga <= gb {
+            out.push((ga, gb, Some(&g.reason)));
+        }
+        x = x.max(g.last + 1);
+    }
+    if x <= b && !covered {
+        out.push((x, b, None));
+    }
+}
+
+pub fn uncovered<'a>(m: &'a LanesModel, runs: &[&Run]) -> Vec<Hole<'a>> {
     let mut out = Vec::new();
-    let mut from = spec.start;
-    let mut push = |a: i32, b: i32| {
-        let mut x = a;
-        for g in spec.gaps.iter().filter(|g| g.last >= a && g.first <= b) {
-            if g.first > x {
-                out.push((x, g.first - 1, None));
-            }
-            let (ga, gb) = (g.first.max(x), g.last.min(b));
-            if ga <= gb {
-                out.push((ga, gb, Some(&g.reason)));
-            }
-            x = x.max(g.last + 1);
-        }
-        if x <= b {
-            out.push((x, b, None));
-        }
-    };
+    let mut from = m.spec.0.start;
     for r in runs {
         if r.start > from {
-            push(from, r.start - 1);
+            split(m, (from, r.start - 1), false, &mut out);
         }
-        from = from.max(r.last(m.hour) + 1);
+        let last = r.last(m.hour);
+        if last >= from.max(r.start) {
+            split(m, (from.max(r.start), last), true, &mut out);
+        }
+        from = from.max(last + 1);
     }
     if from <= m.hour {
-        push(from, m.hour);
+        split(m, (from, m.hour), false, &mut out);
     }
     out
 }
 
-pub fn at_hour<'a>(runs: &[&'a Run], hour: i32) -> Option<&'a Run> {
+pub fn pieces(m: &LanesModel, run: &Run) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let mut x = run.start;
+    let last = run.last(m.hour);
+    for g in m.spec.0.gaps.iter().filter(|g| g.last >= run.start && g.first <= last) {
+        if g.first > x {
+            out.push((x, g.first - 1));
+        }
+        x = x.max(g.last + 1);
+    }
+    if x <= last {
+        out.push((x, last));
+    }
+    out
+}
+
+pub fn gap_at(m: &LanesModel, hour: i32) -> Option<&Reason> {
+    m.spec.0.gaps.iter().find(|g| g.first <= hour && hour <= g.last).map(|g| &g.reason)
+}
+
+pub fn missing_at(m: &LanesModel, hour: i32) -> &str {
+    gap_at(m, hour).map_or(UNCOVERED, Reason::as_str)
+}
+
+pub fn at_hour<'a>(m: &LanesModel, runs: &[&'a Run], hour: i32) -> Option<&'a Run> {
+    if gap_at(m, hour).is_some() {
+        return None;
+    }
     runs.iter().rev().find(|r| r.start <= hour && r.last(hour) >= hour).copied()
 }
 

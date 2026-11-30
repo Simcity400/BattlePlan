@@ -14,6 +14,7 @@ pub enum FaultKind {
     OutsideSelection,
     JoinOffSlot,
     MovingBaseline,
+    CrossedBand,
     ParentCycle,
 }
 
@@ -29,6 +30,7 @@ impl FaultKind {
             FaultKind::OutsideSelection => "a group body used a handle from outside it",
             FaultKind::JoinOffSlot => "a join member off its join's slot",
             FaultKind::MovingBaseline => "an area tween whose baseline moves",
+            FaultKind::CrossedBand => "a band whose two edges cross between its ends",
             FaultKind::ParentCycle => "a parent cycle, cut at the named node, which keeps everything but its parent",
         }
     }

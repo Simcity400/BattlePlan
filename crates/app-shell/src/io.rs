@@ -27,23 +27,34 @@ pub struct Reader {
     cache: timeline::Cache,
     stores: Mutex<HashMap<u64, Arc<Mutex<Store>>>>,
     opened: Mutex<Option<Arc<bake::Opened>>>,
+    pub choices: std::collections::BTreeMap<u64, u64>,
 }
 
 impl Reader {
-    pub fn rebake(&self, branch: u64, content: Option<&bake::Content>, instance: &Instance, chunk: timeline::Span) -> Result<(), String> {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn rebake(&self, branch: u64, content_cache: &Path, instance: &Instance, chunk: timeline::Span) -> Result<(), String> {
         off_frame();
         let opened = {
             let mut held = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
             match held.as_ref().filter(|opened| opened.branch == branch) {
                 Some(opened) => Arc::clone(opened),
                 None => {
-                    let opened = Arc::new(bake::open(&self.path, content, Some(branch)).map_err(|error| format!("Couldn’t reopen the recording to rebuild damaged data: {error}"))?);
+                    let inputs = bake::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
+                    let opened = Arc::new(bake::open_with(&self.path, &inputs).map_err(|error| format!("Couldn’t reopen the recording to rebuild damaged data: {error}"))?);
                     *held = Some(Arc::clone(&opened));
                     opened
                 }
             }
         };
-        bake::rebake(&opened, &self.cache, instance, chunk, &AtomicBool::new(false)).map(drop).map_err(|error| format!("Couldn’t rebuild a damaged part of {instance}: {error}"))
+        let failed = |why: &str| format!("Couldn’t rebuild a damaged part of {instance}: {why}");
+        match bake::rebake(&opened, &self.cache, instance, chunk, &AtomicBool::new(false)).map_err(|error| failed(&error.to_string()))? {
+            bake::Done::Baked => Ok(()),
+            bake::Done::Stopped => Err(failed(STOPPED)),
+            bake::Done::Skipped(skip) => Err(failed(skip.reason())),
+        }
     }
 
     pub fn store(&self, branch: u64) -> io::Result<Option<Arc<Mutex<Store>>>> {
@@ -59,6 +70,33 @@ impl Reader {
         stores.insert(branch, Arc::clone(&store));
         Ok(Some(store))
     }
+}
+
+pub const STOPPED: &str = "the rebuild was stopped";
+pub const RECORD_MAGIC: &[u8] = b"BPTR";
+pub const BROKEN_MAGIC: &[u8] = b"BPTX";
+pub const HEADER_BYTES: usize = 256;
+
+pub fn damage(cache: &Path, recording: &Path, instance: &Instance) -> Result<PathBuf, String> {
+    let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| error.to_string())?;
+    let identity = dataset::recording_identity(recording).map_err(|error| error.to_string())?;
+    let manifest = dataset::read_manifests(&cache, &identity).map_err(|error| error.to_string())?.into_iter().next().ok_or("This recording has nothing baked to damage.")?;
+    let chunk = *dataset::chunks(manifest.span).first().ok_or("The baked branch holds no hours.")?;
+    let path = cache.path(&dataset::cache_key(&manifest.recording, instance, chunk));
+    let mut bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut at = HEADER_BYTES;
+    let mut broken = 0;
+    while let Some(found) = bytes.get(at..).and_then(|rest| rest.windows(RECORD_MAGIC.len()).position(|window| window == RECORD_MAGIC)) {
+        let start = at + found;
+        bytes[start..start + BROKEN_MAGIC.len()].copy_from_slice(BROKEN_MAGIC);
+        at = start + RECORD_MAGIC.len();
+        broken += 1;
+    }
+    if broken == 0 {
+        return Err(format!("{} holds no record to damage.", path.display()));
+    }
+    std::fs::write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(path)
 }
 
 pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
@@ -108,7 +146,7 @@ pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Res
     let identity = dataset::recording_identity(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let recording = Recording { id: id.clone(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
-    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default() }))
+    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices }))
 }
 
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {

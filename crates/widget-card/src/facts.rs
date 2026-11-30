@@ -369,7 +369,7 @@ impl ItemFacts<'_> {
         said.extend(self.place.map(|p| text_of(p, "Place").spoken));
         if let Some(m) = &self.meter {
             said.push(m.printed().spoken);
-            said.extend(m.fill_reason().map(|r| r.as_str().to_owned()));
+            said.extend(m.fill_text().map(|f| f.spoken));
         }
         said.extend(self.figure_text().map(|f| f.spoken));
         said.extend(self.state_text().map(|s| s.spoken));
@@ -445,7 +445,14 @@ impl ListFacts<'_> {
     }
 
     pub fn tip_rows(&self) -> Vec<TipRow> {
-        let mut rows: Vec<TipRow> = self.items.iter().map(|t| TipRow::new(text_of(t, "Item").drawn, TipValue::Text(String::new()))).collect();
+        let mut rows: Vec<TipRow> = self
+            .items
+            .iter()
+            .map(|t| match t {
+                TextValue::Known(known) => TipRow::new(known.as_str(), TipValue::Text(String::new())),
+                _ => TipRow::new(self.label(), TipValue::of(&text_of(t, "Item"))),
+            })
+            .collect();
         match self.missing() {
             Some(m) => rows.push(TipRow::new(self.label(), TipValue::of(&m))),
             None if self.items.is_empty() => rows.push(TipRow::new(self.label(), shown_text(self.none, "None"))),

@@ -1,18 +1,14 @@
 use std::collections::BTreeMap;
-use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use app_state::app::{App, AppEvent, Location, Section};
 use app_state::document::{Save, SaveEvent};
 use app_state::settings::{ChartMotion, CountryColours, FrameRate, HeaderFlag, Motion, Scheme, Settings};
-use egui::RichText;
+use scene_style::TypeRole;
 
 use crate::chrome::Act;
+use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
 
-pub const CONTRAST: RangeInclusive<f32> = 50.0..=100.0;
-pub const GLASS: RangeInclusive<f32> = 40.0..=100.0;
-pub const RADIUS: RangeInclusive<f32> = 0.0..=18.0;
-pub const SCALES: RangeInclusive<u16> = 50..=300;
 pub const CHOOSE: &str = "Choose…";
 pub const BACK: &str = "Back to the campaign";
 
@@ -24,7 +20,7 @@ pub enum Folder {
 }
 
 impl Folder {
-    pub const ALL: [Folder; 3] = [Folder::Game, Folder::User, Folder::Recordings];
+    pub const ALL: &[Folder] = &[Folder::Game, Folder::User, Folder::Recordings];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -55,16 +51,17 @@ impl Folder {
     }
 }
 
-pub const SECTIONS: [(Section, &str); 3] = [(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Graphics, "Map")];
+pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Graphics, "Map")];
 
-pub fn nav(ui: &mut egui::Ui, app: &App, acts: &mut Vec<Act>) {
-    if ui.button(BACK).clicked() {
+pub fn nav(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
+    ui.add_space(kit.space(scene_style::SpaceRole::Sm));
+    if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, BACK).clicked() {
         acts.push(Act::App(AppEvent::Go(Location::Map)));
     }
     ui.separator();
-    ui.label(RichText::new("Settings").small().weak());
-    for (section, label) in SECTIONS {
-        if ui.selectable_label(app.location() == Location::Settings(section), label).clicked() {
+    kit_ui::group(ui, kit, "Settings");
+    for &(section, label) in SECTIONS {
+        if kit_ui::row(ui, kit, app.location() == Location::Settings(section), label).clicked() {
             acts.push(Act::App(AppEvent::Go(Location::Settings(section))));
         }
     }
@@ -74,32 +71,34 @@ fn change(acts: &mut Vec<Act>, next: Settings) {
     acts.push(Act::App(AppEvent::Settings(next)));
 }
 
-pub fn page(ui: &mut egui::Ui, app: &App, section: Section, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
+pub const NOT_BUILT: &str = "This section isn’t built in the native app yet.";
+
+pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     let settings = app.settings().value();
     egui::ScrollArea::vertical().id_salt("settings").show(ui, |ui| {
-        if let Save::Failed { why, .. } = app.settings().state() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("Couldn’t save your settings: {why}")).color(ui.visuals().warn_fg_color));
-                if ui.button(crate::chrome::TRY_AGAIN).clicked() {
-                    acts.push(Act::App(AppEvent::SettingsWrite(SaveEvent::Retry)));
-                }
-            });
-        }
-        match section {
-            Section::Folders => folders(ui, settings, drafts, acts),
-            Section::Appearance => appearance(ui, settings, acts),
-            Section::Graphics => map(ui, settings, acts),
-            Section::Updates | Section::Diagnostics => {
-                ui.label("This section isn’t built in the native app yet.");
+        egui::Frame::new().inner_margin(kit.c.modal_pad_x as i8).show(ui, |ui| {
+            ui.set_max_width(kit.c.page_width);
+            if let Save::Failed { why, .. } = app.settings().state()
+                && kit_ui::notice(ui, kit, Severity::Error, &format!("Couldn’t save your settings: {why}"), Some(crate::chrome::TRY_AGAIN))
+            {
+                acts.push(Act::App(AppEvent::SettingsWrite(SaveEvent::Retry)));
             }
-        }
+            match section {
+                Section::Folders => folders(ui, kit, settings, drafts, acts),
+                Section::Appearance => appearance(ui, kit, settings, acts),
+                Section::Graphics => map(ui, kit, settings, acts),
+                Section::Updates | Section::Diagnostics => {
+                    ui.label(kit.text(NOT_BUILT, TypeRole::Body, kit.c.quiet_ink));
+                }
+            }
+        });
     });
 }
 
-fn folders(ui: &mut egui::Ui, settings: &Settings, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
-    ui.heading("Folders");
-    for folder in Folder::ALL {
-        ui.label(folder.label());
+fn folders(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
+    kit_ui::heading(ui, kit, "Folders");
+    for &folder in Folder::ALL {
+        kit_ui::group(ui, kit, folder.label());
         let saved = folder.get(settings).map(|path| path.display().to_string()).unwrap_or_default();
         let id = egui::Id::new(("folder", folder));
         let focused = ui.memory(|memory| memory.has_focus(id));
@@ -107,34 +106,30 @@ fn folders(ui: &mut egui::Ui, settings: &Settings, drafts: &mut BTreeMap<Folder,
         if !focused && *draft != saved {
             *draft = saved.clone();
         }
-        ui.horizontal(|ui| {
-            let response = ui.add(egui::TextEdit::singleline(draft).id(id).hint_text("Not chosen"));
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, folder.label()));
-            let committed = response.lost_focus();
-            if committed && draft.trim() != saved {
-                let typed = draft.trim();
-                change(acts, folder.with(settings, (!typed.is_empty()).then(|| PathBuf::from(typed))));
-            }
-            if ui.button(CHOOSE).on_hover_text(format!("Choose the {}", folder.label().to_lowercase())).clicked() {
-                acts.push(Act::PickFolder(folder));
-            }
-        });
+        let response = kit_ui::field(ui, kit, draft, folder.label(), id);
+        if response.lost_focus() && draft.trim() != saved {
+            let typed = draft.trim();
+            change(acts, folder.with(settings, (!typed.is_empty()).then(|| PathBuf::from(typed))));
+        }
+        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, CHOOSE).on_hover_text(format!("Choose the {}", folder.label().to_lowercase())).clicked() {
+            acts.push(Act::PickFolder(folder));
+        }
     }
 }
 
-fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, current: T, options: &[(T, &str)], mut set: impl FnMut(T)) {
-    ui.label(label);
-    ui.horizontal(|ui| {
+fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, kit: &Kit, label: &str, current: T, options: &[(T, &str)], mut set: impl FnMut(T)) {
+    kit_ui::group(ui, kit, label);
+    kit_ui::tabs(ui, kit, |ui| {
         for (value, name) in options {
-            if ui.selectable_label(current == *value, *name).clicked() && current != *value {
+            if kit_ui::tab(ui, kit, current == *value, name).clicked() && current != *value {
                 set(*value);
             }
         }
     });
 }
 
-fn appearance(ui: &mut egui::Ui, settings: &Settings, acts: &mut Vec<Act>) {
-    ui.heading("Appearance");
+fn appearance(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
+    kit_ui::heading(ui, kit, "Appearance");
     let look = &settings.appearance;
     let with = |edit: &dyn Fn(&mut Settings)| {
         let mut next = settings.clone();
@@ -142,17 +137,17 @@ fn appearance(ui: &mut egui::Ui, settings: &Settings, acts: &mut Vec<Act>) {
         next
     };
     let mut out = Vec::new();
-    choice(ui, "Colour scheme", look.scheme, &[(Scheme::System, "System"), (Scheme::Light, "Light"), (Scheme::Dark, "Dark")], |scheme| out.push(with(&|s| s.appearance.scheme = scheme)));
-    choice(ui, "Motion", look.motion, &[(Motion::System, "System"), (Motion::Full, "Full"), (Motion::Reduced, "Reduced")], |motion| out.push(with(&|s| s.appearance.motion = motion)));
-    choice(ui, "Chart motion", look.chart_motion, &[(ChartMotion::Snappy, "Snappy"), (ChartMotion::Smooth, "Smooth"), (ChartMotion::Cinematic, "Cinematic")], |motion| out.push(with(&|s| s.appearance.chart_motion = motion)));
-    choice(ui, "Playback frame rate", look.frame_rate, &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120"), (FrameRate::Uncapped, "Uncapped")], |rate| out.push(with(&|s| s.appearance.frame_rate = rate)));
-    choice(ui, "Header flag", look.header_flag, &[(HeaderFlag::Native, "Native"), (HeaderFlag::Large, "Large")], |flag| out.push(with(&|s| s.appearance.header_flag = flag)));
-    choice(ui, "Country colours", look.country_colours, &[(CountryColours::Raw, "As recorded"), (CountryColours::Fixed, "Fixed")], |colours| out.push(with(&|s| s.appearance.country_colours = colours)));
+    choice(ui, kit, "Colour scheme", look.scheme, &[(Scheme::System, "System"), (Scheme::Light, "Light"), (Scheme::Dark, "Dark")], |scheme| out.push(with(&|s| s.appearance.scheme = scheme)));
+    choice(ui, kit, "Motion", look.motion, &[(Motion::System, "System"), (Motion::Full, "Full"), (Motion::Reduced, "Reduced")], |motion| out.push(with(&|s| s.appearance.motion = motion)));
+    choice(ui, kit, "Chart motion", look.chart_motion, &[(ChartMotion::Snappy, "Snappy"), (ChartMotion::Smooth, "Smooth"), (ChartMotion::Cinematic, "Cinematic")], |motion| out.push(with(&|s| s.appearance.chart_motion = motion)));
+    choice(ui, kit, "Playback frame rate", look.frame_rate, &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120"), (FrameRate::Uncapped, "Uncapped")], |rate| out.push(with(&|s| s.appearance.frame_rate = rate)));
+    choice(ui, kit, "Header flag", look.header_flag, &[(HeaderFlag::Native, "Native"), (HeaderFlag::Large, "Large")], |flag| out.push(with(&|s| s.appearance.header_flag = flag)));
+    choice(ui, kit, "Country colours", look.country_colours, &[(CountryColours::Raw, "As recorded"), (CountryColours::Fixed, "Fixed")], |colours| out.push(with(&|s| s.appearance.country_colours = colours)));
     for (label, value, range, set) in [
-        ("Contrast", look.contrast, CONTRAST, (|s: &mut Settings, v: f32| s.appearance.contrast = v) as fn(&mut Settings, f32)),
-        ("Glass", look.glass, GLASS, |s, v| s.appearance.glass = v),
-        ("Chrome glass", look.chrome_glass, GLASS, |s, v| s.appearance.chrome_glass = v),
-        ("Corner radius", look.radius, RADIUS, |s, v| s.appearance.radius = v),
+        ("Contrast", look.contrast, app_state::settings::CONTRAST, (|s: &mut Settings, v: f32| s.appearance.contrast = v) as fn(&mut Settings, f32)),
+        ("Glass", look.glass, app_state::settings::GLASS, |s, v| s.appearance.glass = v),
+        ("Chrome glass", look.chrome_glass, app_state::settings::CHROME_GLASS, |s, v| s.appearance.chrome_glass = v),
+        ("Corner radius", look.radius, app_state::settings::RADIUS, |s, v| s.appearance.radius = v),
     ] {
         let mut shown = value;
         if ui.add(egui::Slider::new(&mut shown, range).text(label)).changed() && shown != value {
@@ -164,8 +159,8 @@ fn appearance(ui: &mut egui::Ui, settings: &Settings, acts: &mut Vec<Act>) {
     }
 }
 
-fn map(ui: &mut egui::Ui, settings: &Settings, acts: &mut Vec<Act>) {
-    ui.heading("Map");
+fn map(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
+    kit_ui::heading(ui, kit, "Map");
     let map = &settings.map;
     let mut out = Vec::new();
     for (label, value, set) in [
@@ -183,14 +178,14 @@ fn map(ui: &mut egui::Ui, settings: &Settings, acts: &mut Vec<Act>) {
             out.push(next);
         }
     }
-    for (label, value, set) in [
-        ("Interface scale %", map.interface_scale, (|s: &mut Settings, v: u16| s.map.interface_scale = v) as fn(&mut Settings, u16)),
-        ("Map interface scale %", map.map_scale, |s, v| s.map.map_scale = v),
+    for (label, value, range, set) in [
+        ("Interface scale %", map.interface_scale, app_state::settings::INTERFACE_SCALE, (|s: &mut Settings, v: u16| s.map.interface_scale = v) as fn(&mut Settings, u16)),
+        ("Map interface scale %", map.map_scale, app_state::settings::MAP_SCALE, |s, v| s.map.map_scale = v),
     ] {
-        let mut shown = value;
-        if ui.add(egui::Slider::new(&mut shown, SCALES).text(label)).changed() && shown != value {
+        let mut shown = f32::from(value);
+        if ui.add(egui::Slider::new(&mut shown, range).integer().text(label)).changed() && shown.round() as u16 != value {
             let mut next = settings.clone();
-            set(&mut next, shown);
+            set(&mut next, shown.round() as u16);
             out.push(next);
         }
     }
@@ -199,21 +194,21 @@ fn map(ui: &mut egui::Ui, settings: &Settings, acts: &mut Vec<Act>) {
     }
 }
 
-pub fn prompt(ctx: &egui::Context, app: &App, acts: &mut Vec<Act>) {
+pub fn prompt(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     match app.leaving() {
         app_state::leaving::Leaving::Asking { .. } => {
             let Some(prompt) = app.prompt() else { return };
-            egui::Modal::new(egui::Id::new("leave prompt")).show(ctx, |ui| {
-                ui.heading(prompt.title);
-                ui.label(&prompt.detail);
-                ui.horizontal(|ui| {
-                    if prompt.save && ui.button("Save").clicked() {
+            kit_ui::modal(ctx, kit, "leave prompt", |ui| {
+                kit_ui::heading(ui, kit, prompt.title);
+                ui.label(kit.text(&prompt.detail, TypeRole::Body, kit.c.overlay_quiet_ink));
+                ui.horizontal_wrapped(|ui| {
+                    if prompt.save && kit_ui::button(ui, kit, Kind::Primary, Size::Regular, "Save").clicked() {
                         acts.push(Act::App(AppEvent::Leaving(app_state::leaving::LeavingEvent::Save)));
                     }
-                    if ui.button(prompt.discard).clicked() {
+                    if kit_ui::button(ui, kit, Kind::Danger, Size::Regular, prompt.discard).clicked() {
                         acts.push(Act::App(AppEvent::Leaving(app_state::leaving::LeavingEvent::Discard)));
                     }
-                    if ui.button(prompt.keep).clicked() {
+                    if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, prompt.keep).clicked() {
                         acts.push(Act::App(AppEvent::Leaving(app_state::leaving::LeavingEvent::Stay)));
                     }
                 });
@@ -221,10 +216,10 @@ pub fn prompt(ctx: &egui::Context, app: &App, acts: &mut Vec<Act>) {
         }
         app_state::leaving::Leaving::Finishing { .. } => {
             let Some(prompt) = app.prompt() else { return };
-            egui::Modal::new(egui::Id::new("leave finishing")).show(ctx, |ui| {
-                ui.heading(prompt.title);
-                ui.label(&prompt.detail);
-                if ui.button(prompt.keep).clicked() {
+            kit_ui::modal(ctx, kit, "leave finishing", |ui| {
+                kit_ui::heading(ui, kit, prompt.title);
+                ui.label(kit.text(&prompt.detail, TypeRole::Body, kit.c.overlay_quiet_ink));
+                if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, prompt.keep).clicked() {
                     acts.push(Act::App(AppEvent::Leaving(app_state::leaving::LeavingEvent::Stay)));
                 }
             });

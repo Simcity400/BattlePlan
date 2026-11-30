@@ -310,6 +310,40 @@ fn a_cell_is_placed_in_pixels_by_the_old_grid_rule_and_the_arrangement_draws_exa
 }
 
 #[test]
+fn a_point_finds_the_cell_drawn_there_and_a_size_finds_the_span_drawn_that_size() {
+    use layout::{cell_at, cell_rect, span_at, GridMetrics};
+    let metrics = GridMetrics { row: 26.0, gap: 6.0 };
+    for (columns, width) in [(12u16, 1400.0f32), (12, 1200.0), (12, 907.0), (6, 700.0), (2, 400.0), (1, 300.0)] {
+        for x in 0..columns {
+            for y in [0u16, 1, 7, 40] {
+                let one = cell_rect(Cell { x, y, w: 1, h: 1 }, columns, width, metrics);
+                for (px, py) in [(one.x, one.y), (one.x + one.w - 0.5, one.y + one.h - 0.5), (one.x + one.w * 0.5, one.y + one.h * 0.5)] {
+                    assert_eq!(cell_at((px, py), columns, width, metrics), (x, y), "the point ({px}, {py}) at {columns} columns and {width} px");
+                }
+                if x + 1 < columns {
+                    assert_eq!(cell_at((one.x + one.w + metrics.gap * 0.5, one.y), columns, width, metrics).0, x, "the gap after a cell belongs to it");
+                }
+                for w in 1..=columns - x {
+                    for h in [1u16, 2, 5, 12] {
+                        let rect = cell_rect(Cell { x, y, w, h }, columns, width, metrics);
+                        assert_eq!(span_at((rect.w, rect.h), columns, width, metrics), (w, h), "the size ({}, {}) at {columns} columns and {width} px", rect.w, rect.h);
+                    }
+                }
+            }
+        }
+        assert_eq!(cell_at((-5.0, -5.0), columns, width, metrics), (0, 0), "a point before the grid is its first cell");
+        assert_eq!(cell_at((width * 4.0, 0.0), columns, width, metrics).0, columns - 1, "a point past the grid is its last column");
+        assert_eq!(span_at((0.0, 0.0), columns, width, metrics), (1, 1), "a widget is never less than one cell");
+        assert_eq!(span_at((width * 4.0, 26.0), columns, width, metrics).0, columns, "a widget is never wider than the grid");
+    }
+    for bad in [f32::NAN, f32::INFINITY, 0.0, -100.0] {
+        assert_eq!(cell_at((10.0, 10.0), 12, bad, metrics), (0, 0), "a width of {bad} has one answer");
+        assert_eq!(span_at((10.0, 10.0), 12, bad, metrics), (1, 1), "a width of {bad} has one answer");
+    }
+    assert_eq!(cell_at((f32::NAN, f32::NAN), 12, 1200.0, metrics), (0, 0));
+}
+
+#[test]
 fn a_narrow_window_stacks_the_one_stored_arrangement_at_full_width_in_reading_order() {
     let catalogue = catalogue();
     let cell = |x, y, w, h| Cell { x, y, w, h };
