@@ -28,7 +28,7 @@ pub struct Snapshot {
     pub pages: Vec<PageEntry>,
     pub maps: Vec<MapState>,
     pub notices: Vec<Notice>,
-    pub unsaved: Unsaved,
+    pub unsaved: Vec<crate::leaving::Item>,
     pub writes: Writes,
     pub export: Export,
     pub update: Update,
@@ -139,14 +139,6 @@ pub struct MapState {
     pub branch: Option<u64>,
     pub camera: CameraMode,
     pub why: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Unsaved {
-    pub pages: Vec<PageId>,
-    pub theme: Option<String>,
-    pub writes: &'static str,
-    pub exporting: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -331,17 +323,7 @@ impl App {
                 },
             })
             .collect();
-        let held = self.unsaved();
-        let unsaved = Unsaved {
-            pages: unsaved_pages,
-            theme: held.theme,
-            writes: match held.writes {
-                crate::document::WriteStatus::Saved => "saved",
-                crate::document::WriteStatus::Saving => "saving",
-                crate::document::WriteStatus::Failed => "failed",
-            },
-            exporting: held.exporting,
-        };
+        let unsaved = self.unsaved().items.into_iter().collect();
         let export = match self.export().state() {
             Exporting::Idle => Export { state: self.export().kind(), recording: None, why: None },
             Exporting::Failed { job, why, .. } => Export { state: self.export().kind(), recording: Some(job.recording.clone()), why: Some(why.clone()) },

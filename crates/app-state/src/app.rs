@@ -337,16 +337,28 @@ impl App {
     }
 
     pub fn unsaved(&self) -> Unsaved {
-        let statuses = [self.settings.status(), self.layouts.status(), self.notes.status()];
-        let writes = if statuses.contains(&WriteStatus::Saving) {
-            WriteStatus::Saving
-        } else if statuses.contains(&WriteStatus::Failed) {
-            WriteStatus::Failed
-        } else {
-            WriteStatus::Saved
+        use crate::leaving::{Item, Pending};
+        let pending = |status: WriteStatus| match status {
+            WriteStatus::Saved => None,
+            WriteStatus::Saving => Some(Pending::InFlight),
+            WriteStatus::Failed => Some(Pending::Failed),
         };
-        let filing = matches!(self.files.state(), crate::files::Files::Busy { .. });
-        Unsaved { pages: self.pages.unsaved(), theme: self.theme.unsaved().map(str::to_owned), writes, exporting: self.export.running(), filing }
+        let mut items: std::collections::BTreeSet<Item> = self.pages.unsaved().into_iter().map(|(page, label)| Item::Page { page, label }).collect();
+        items.extend(self.theme.unsaved().map(|name| Item::Theme { name: name.to_owned() }));
+        let writes = [(Settings::NAME, self.settings.status()), (PagesDocument::NAME, self.layouts.status()), (CampaignNotes::NAME, self.notes.status())];
+        items.extend(writes.into_iter().filter_map(|(document, status)| pending(status).map(|state| Item::Write { document, state })));
+        let file = match self.files.state() {
+            crate::files::Files::Busy { job, .. } => Some((job, Pending::InFlight)),
+            crate::files::Files::Failed { job, .. } => Some((job, Pending::Failed)),
+            crate::files::Files::Idle => None,
+        };
+        items.extend(file.map(|(job, state)| Item::File { job: crate::files::job_name(job), state }));
+        items.extend(match self.export.state() {
+            Exporting::Running { .. } => Some(Item::Export { failed: false }),
+            Exporting::Failed { .. } => Some(Item::Export { failed: true }),
+            _ => None,
+        });
+        Unsaved { items }
     }
 
     pub fn prompt(&self) -> Option<Prompt> {

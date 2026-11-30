@@ -1,6 +1,7 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
-use crate::document::WriteStatus;
 use crate::layout::PageId;
 use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Token, Transition};
 
@@ -10,13 +11,24 @@ pub enum Leave {
     Restart,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum Pending {
+    InFlight,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum Item {
+    Page { page: PageId, label: String },
+    Theme { name: String },
+    Write { document: &'static str, state: Pending },
+    File { job: &'static str, state: Pending },
+    Export { failed: bool },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsaved {
-    pub pages: Vec<(PageId, String)>,
-    pub theme: Option<String>,
-    pub writes: WriteStatus,
-    pub exporting: bool,
-    pub filing: bool,
+    pub items: BTreeSet<Item>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,39 +49,42 @@ fn listed(names: &[&str]) -> String {
 }
 
 impl Unsaved {
-    pub const NONE: Unsaved = Unsaved { pages: Vec::new(), theme: None, writes: WriteStatus::Saved, exporting: false, filing: false };
+    pub const NONE: Unsaved = Unsaved { items: BTreeSet::new() };
 
     pub fn is_empty(&self) -> bool {
-        *self == Unsaved::NONE
+        self.items.is_empty()
     }
 
     fn in_flight(&self) -> bool {
-        self.writes == WriteStatus::Saving || self.filing
+        self.items.iter().any(|item| matches!(item, Item::Write { state: Pending::InFlight, .. } | Item::File { state: Pending::InFlight, .. }))
     }
 
-    fn beyond(&self, accepted: &Unsaved) -> bool {
-        let pages = self.pages.iter().any(|page| !accepted.pages.contains(page));
-        let theme = self.theme.is_some() && self.theme != accepted.theme;
-        let writes = self.writes == WriteStatus::Failed && accepted.writes != WriteStatus::Failed;
-        pages || theme || writes || (self.exporting && !accepted.exporting)
+    fn within(&self, accepted: &Unsaved) -> bool {
+        self.items.is_subset(&accepted.items)
+    }
+
+    fn settled_within(&self, accepted: &Unsaved) -> bool {
+        self.items.iter().all(|item| accepted.items.contains(item) || matches!(item, Item::Write { state: Pending::InFlight, .. } | Item::File { state: Pending::InFlight, .. }))
     }
 
     pub fn savable(&self) -> bool {
-        !self.pages.is_empty() || self.theme.is_some() || self.writes == WriteStatus::Failed
+        self.items.iter().any(|item| matches!(item, Item::Page { .. } | Item::Theme { .. } | Item::Write { state: Pending::Failed, .. }))
     }
 
-    fn export_only(&self) -> bool {
-        self.exporting && !self.savable()
+    fn exporting(&self) -> bool {
+        self.items.contains(&Item::Export { failed: false })
     }
 
     pub fn detail(&self) -> String {
-        let labels: Vec<&str> = self.pages.iter().map(|(_, label)| label.as_str()).collect();
+        let labels: Vec<&str> = self.items.iter().filter_map(|item| if let Item::Page { label, .. } = item { Some(label.as_str()) } else { None }).collect();
         let mut parts = Vec::new();
         if !labels.is_empty() {
             parts.push(format!("layout changes on {}", listed(&labels)));
         }
-        if let Some(theme) = &self.theme {
-            parts.push(if theme.is_empty() { "your new theme".to_owned() } else { format!("the theme “{theme}”") });
+        for item in &self.items {
+            if let Item::Theme { name } = item {
+                parts.push(if name.is_empty() { "your new theme".to_owned() } else { format!("the theme “{name}”") });
+            }
         }
         let mut sentences = Vec::new();
         if !parts.is_empty() {
@@ -79,23 +94,24 @@ impl Unsaved {
             let first = chars.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
             sentences.push(format!("{first}{} {verb} saved.", chars.as_str()));
         }
-        match self.writes {
-            WriteStatus::Saving => sentences.push("A settings change is still being saved.".into()),
-            WriteStatus::Failed => sentences.push("A settings change isn’t saved.".into()),
-            WriteStatus::Saved => {}
-        }
-        if self.filing {
-            sentences.push("A file is still being imported or written.".into());
-        }
-        if self.exporting {
-            sentences.push("A video export is still running and will be cancelled if BattlePlan closes.".into());
+        for item in &self.items {
+            sentences.push(match item {
+                Item::Page { .. } | Item::Theme { .. } => continue,
+                Item::Write { document, state: Pending::InFlight } => format!("Your {document} are still being saved."),
+                Item::Write { document, state: Pending::Failed } => format!("Your {document} couldn’t be saved."),
+                Item::File { job, state: Pending::InFlight } => format!("The {job} is still running."),
+                Item::File { job, state: Pending::Failed } => format!("The {job} failed."),
+                Item::Export { failed: false } => "A video export is still running and will be cancelled if BattlePlan closes.".into(),
+                Item::Export { failed: true } => "A video export failed; its partial file and its retry are lost if BattlePlan closes.".into(),
+            });
         }
         sentences.join(" ")
     }
 
     pub fn prompt(&self, kind: Leave) -> Prompt {
         let detail = self.detail();
-        match (kind, self.export_only()) {
+        let export_only = self.items.iter().all(|item| *item == Item::Export { failed: false }) && self.exporting();
+        match (kind, export_only) {
             (Leave::Close, true) => Prompt { title: "Cancel video export and close?", detail, discard: "Cancel export and close", keep: "Keep exporting", save: false },
             (Leave::Restart, true) => Prompt { title: "Cancel video export and restart?", detail, discard: "Cancel export and restart", keep: "Keep exporting", save: false },
             (Leave::Close, false) => Prompt { title: "Close BattlePlan without saving?", detail, discard: "Discard and close", keep: "Cancel", save: self.savable() },
@@ -173,10 +189,10 @@ pub const RESTARTING: &str = "Restarting BattlePlan to update…";
 
 impl Leaving {
     fn decide(&mut self, kind: Leave, now: Unsaved, accepted: Unsaved, mut effects: Vec<LeavingEffect>) -> Outcome<LeavingEffect> {
-        let next = if now.beyond(&accepted) {
-            Leaving::Asking { kind, unsaved: now }
-        } else if now.in_flight() {
+        let next = if now.in_flight() {
             Leaving::Finishing { kind, accepted, now }
+        } else if !now.within(&accepted) {
+            Leaving::Asking { kind, unsaved: now }
         } else {
             effects.push(match kind {
                 Leave::Close => LeavingEffect::Exit,
@@ -209,9 +225,6 @@ impl Machine for Leaving {
         "staying", "request" => "going" ["exit"];
         "staying", "request" => "going" ["restart"];
         "asking", "request" => "asking";
-        "asking", "request" => "finishing";
-        "asking", "request" => "going" ["exit"];
-        "asking", "request" => "going" ["restart"];
         "finishing", "request" => "asking";
         "finishing", "request" => "finishing";
         "finishing", "request" => "going" ["exit"];
@@ -226,9 +239,6 @@ impl Machine for Leaving {
         "asking", "discard" => "going" ["cancel-export", "restart"];
         "asking", "save" => "finishing" ["save-all"];
         "asking", "unsaved" => "asking";
-        "asking", "unsaved" => "finishing";
-        "asking", "unsaved" => "going" ["exit"];
-        "asking", "unsaved" => "going" ["restart"];
         "finishing", "unsaved" => "asking";
         "finishing", "unsaved" => "finishing";
         "finishing", "unsaved" => "going" ["exit"];
@@ -240,6 +250,18 @@ impl Machine for Leaving {
     fn step(&mut self, event: LeavingEvent) -> Outcome<LeavingEffect> {
         match (self.clone(), event) {
             (Leaving::Going { .. }, LeavingEvent::Request { .. }) => Outcome::Ignored(Ignored::Unchanged),
+            (Leaving::Asking { .. }, LeavingEvent::Request { kind, unsaved }) | (Leaving::Asking { kind, .. }, LeavingEvent::Unsaved(unsaved)) => {
+                let next = Leaving::Asking { kind, unsaved };
+                if *self == next {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                *self = next;
+                Outcome::none()
+            }
+            (_, LeavingEvent::Request { kind, unsaved }) if !unsaved.settled_within(&self.accepted()) => {
+                *self = Leaving::Asking { kind, unsaved };
+                Outcome::none()
+            }
             (_, LeavingEvent::Request { kind, unsaved }) => {
                 let accepted = self.accepted();
                 self.decide(kind, unsaved, accepted, Vec::new())
@@ -249,15 +271,16 @@ impl Machine for Leaving {
                 Outcome::none()
             }
             (Leaving::Asking { kind, unsaved }, LeavingEvent::Discard) => {
-                let cancel = if unsaved.exporting { vec![LeavingEffect::CancelExport] } else { Vec::new() };
-                let now = Unsaved { exporting: false, ..unsaved.clone() };
+                let cancel = if unsaved.exporting() { vec![LeavingEffect::CancelExport] } else { Vec::new() };
+                let mut now = unsaved.clone();
+                now.items.remove(&Item::Export { failed: false });
                 self.decide(kind, now, unsaved, cancel)
             }
             (Leaving::Asking { kind, unsaved }, LeavingEvent::Save) if unsaved.savable() => {
                 *self = Leaving::Finishing { kind, accepted: Unsaved::NONE, now: unsaved };
                 Outcome::one(LeavingEffect::SaveAll)
             }
-            (Leaving::Asking { kind, .. } | Leaving::Finishing { kind, .. }, LeavingEvent::Unsaved(unsaved)) => {
+            (Leaving::Finishing { kind, .. }, LeavingEvent::Unsaved(unsaved)) => {
                 let accepted = self.accepted();
                 self.decide(kind, unsaved, accepted, Vec::new())
             }
