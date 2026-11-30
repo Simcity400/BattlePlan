@@ -1,4 +1,4 @@
-use widget_core::format::{FormatOptions, Formatted, Look, format_value};
+use widget_core::format::{FormatOptions, Formatted, format_value};
 
 use super::*;
 
@@ -110,8 +110,8 @@ fn expected(m: &TimeChartModel, v: &Value) -> Formatted {
     format_value(v, &m.spec().format, &FormatOptions::default()).expect("a model holds only readings its format can show")
 }
 
-fn qualified(f: &Formatted) -> bool {
-    matches!(f.look, Look::Partial | Look::AtLeast)
+fn reported(m: &TimeChartModel, l: &ChartLayout, key: &RowKey, fact: &str) -> Option<widget_core::Shown> {
+    TimeChart::drawn(m, l).into_iter().find(|d| &*d.subject == key.as_str() && d.fact == fact).map(|d| d.shown)
 }
 
 fn printed(t: &scene_marks::ShapedText) -> String {
@@ -131,10 +131,10 @@ fn said_as_drawn(kit: &Kit, m: &TimeChartModel, hour: i32) -> Result<(), String>
         let d = draw(kit, m, None, &state, 700.0, 320.0);
         let l = &d.layout;
         let at = s.value_at(key, hour).map(|(_, v)| expected(m, &v));
-        if let Some(dot) = l.hover.as_ref().and_then(|h| h.dots.iter().find(|x| &x.key == key)) {
-            let want = at.as_ref().ok_or("a halo where no reading is")?;
-            if crate::facts::qualified(dot.shown) != qualified(want) {
-                return Err(format!("{key:?} at {hour}: the halo is {} but the reading is {:?}", if crate::facts::qualified(dot.shown) { "hollow" } else { "solid" }, want.look));
+        if let Some(shown) = reported(m, l, key, "point") {
+            let want = at.as_ref().ok_or("a point drawn where no reading is")?;
+            if shown != widget_core::Shown::of(want.look) {
+                return Err(format!("{key:?} at {hour}: the point is drawn {shown:?} but the reading is {:?}", want.look));
             }
             let tip = TimeChart::tooltip(m, l, &ChartTarget::Hour(hour)).ok_or("no tooltip at the hovered hour")?;
             let row = row_for(&tip, name).ok_or_else(|| format!("{key:?} drawn at {hour} but not in the tooltip"))?;
@@ -153,16 +153,17 @@ fn said_as_drawn(kit: &Kit, m: &TimeChartModel, hour: i32) -> Result<(), String>
             }
         }
         let last = s.line(key).and_then(|x| x.history.last()).map(|p| expected(m, &s.value(&p.reading)));
-        if let Some(e) = l.labels.iter().find(|e| &e.key == key) {
+        if let Some(shown) = reported(m, l, key, "end label") {
             let want = last.as_ref().ok_or("an end label with no reading")?;
-            if crate::facts::qualified(e.shown) != qualified(want) || printed(&e.value) != want.drawn {
-                return Err(format!("{key:?}: end label {:?} (qualified {:?}), reading {want:?}", printed(&e.value), e.shown));
+            let e = l.labels.iter().find(|e| &e.key == key).ok_or("an end label reported but not placed")?;
+            if shown != widget_core::Shown::of(want.look) || printed(&e.value) != want.drawn {
+                return Err(format!("{key:?}: end label {:?} drawn {shown:?}, reading {want:?}", printed(&e.value)));
             }
         }
-        if let Some(h) = l.line(key).and_then(|x| x.head) {
+        if let Some(shown) = reported(m, l, key, "head") {
             let want = last.as_ref().ok_or("a head dot with no reading")?;
-            if crate::facts::qualified(h.shown) != qualified(want) {
-                return Err(format!("{key:?}: head dot {:?}, reading {want:?}", h.shown));
+            if shown != widget_core::Shown::of(want.look) {
+                return Err(format!("{key:?}: head dot drawn {shown:?}, reading {want:?}"));
             }
         }
         if l.legend.as_ref().is_some_and(|(_, _, hits)| hits.iter().any(|(t, _)| *t == ChartTarget::Legend(key.clone())))

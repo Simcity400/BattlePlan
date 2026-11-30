@@ -48,6 +48,10 @@ impl Family for TimeChart {
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
+
+    fn drawn(model: &TimeChartModel, layout: &ChartLayout) -> Vec<widget_core::Drawn> {
+        marks::drawn(model, layout)
+    }
 }
 
 fn hours(model: &TimeChartModel, l: &ChartLayout) -> (i32, i32) {

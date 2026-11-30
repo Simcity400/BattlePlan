@@ -617,14 +617,14 @@ fn a_share_with_a_partial_contributor_is_drawn_as_unknown_not_normalised() {
     b.line("B", who("B", 1)).reading(H1936, Value::partial(Fixed::integer(10), reason("2 states unread"), Bound::AtLeast));
     let m = b.build().unwrap();
     let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
-    let cx = kit.cx();
-    assert!(fills_of(&d, 0, &cx).is_empty() && fills_of(&d, 1, &cx).is_empty(), "a total with a partial part is never split into shares");
-    assert!(presented(&d).iter().any(|(r, _)| r.kind == kind::HATCH), "the unknown total is drawn with the missing hatch");
+    let columns = |m: &TimeChartModel, l: &ChartLayout| TimeChart::drawn(m, l).into_iter().filter(|d| d.fact == "column").map(|d| d.shown).collect::<Vec<_>>();
+    assert_eq!(columns(&m, &d.layout), vec![widget_core::Shown::Partial], "a total with a partial part is never split into shares");
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 500, "Factories", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).reading(H1936, Value::NotRecorded(reason("Country unread")));
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 700.0, 300.0);
-    assert!(presented(&d).iter().any(|(r, _)| r.kind == kind::HATCH), "an unknown part of a stack is drawn with the missing hatch");
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
+    assert_eq!(columns(&m, &d.layout), vec![widget_core::Shown::Missing], "an unknown part of a stack is drawn as missing");
 }
 
 #[test]
@@ -1513,9 +1513,11 @@ fn a_partial_run_is_its_own_stroke_and_its_end_figure_is_qualified() {
     }
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 30, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 30, partial(12))]);
-    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
-    assert!(crate::facts::qualified(d.layout.labels[0].shown), "the end label knows its figure is partial");
-    assert!(presented(&d).iter().any(|(r, s)| r.kind == kind::HATCH && s.scale[0] == 1.0), "and draws the partial tab beside it");
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
+    let reading = TimeChart::drawn(&m, &d.layout);
+    assert!(reading.iter().any(|x| x.fact == "end label" && x.shown == widget_core::Shown::AtLeast), "the end label is drawn qualified: {reading:?}");
+    assert!(reading.iter().any(|x| x.fact == "history" && x.shown == widget_core::Shown::Partial), "and the run into it is drawn partial: {reading:?}");
 }
 
 #[test]
@@ -1866,3 +1868,4 @@ fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
 
 mod interaction;
 mod said;
+mod reading;
