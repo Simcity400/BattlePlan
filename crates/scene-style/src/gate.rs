@@ -262,15 +262,20 @@ fn check_palette(series: &Palette, mode: Mode) -> Result<PaletteReport, ThemeErr
     let n = series.len();
     let adjacent: Vec<(usize, usize)> = (1..n).map(|i| (i - 1, i)).collect();
     let (cvd, cvd_pair, cvd_vision) = worst_pair(series, &adjacent, &[Vision::Protan, Vision::Deutan]);
-    if f64::from(cvd) < GATE.cvd_target {
-        return Err(ThemeError::SeriesTooClose { slots: cvd_pair, vision: cvd_vision, delta_e: cvd, min: GATE.cvd_target as f32 });
+    if cvd < GATE.cvd_target {
+        return Err(ThemeError::SeriesTooClose {
+            slots: cvd_pair,
+            vision: cvd_vision,
+            delta_e: cvd as f32,
+            min: GATE.cvd_target as f32,
+        });
     }
     let (normal, normal_pair, _) = worst_pair(series, &adjacent, &[Vision::Normal]);
-    if f64::from(normal) < GATE.normal_floor {
+    if normal < GATE.normal_floor {
         return Err(ThemeError::SeriesTooClose {
             slots: normal_pair,
             vision: Vision::Normal,
-            delta_e: normal,
+            delta_e: normal as f32,
             min: GATE.normal_floor as f32,
         });
     }
@@ -278,14 +283,20 @@ fn check_palette(series: &Palette, mode: Mode) -> Result<PaletteReport, ThemeErr
     let pairs: Vec<(usize, usize)> = (0..touching_safe).flat_map(|i| (i + 1..touching_safe).map(move |j| (i, j))).collect();
     let (touching_cvd, _, _) = worst_pair(series, &pairs, &[Vision::Protan, Vision::Deutan]);
     let (touching_normal, _, _) = worst_pair(series, &pairs, &[Vision::Normal]);
-    Ok(PaletteReport { adjacent_cvd: cvd, adjacent_normal: normal, touching_safe, touching_cvd, touching_normal })
+    Ok(PaletteReport {
+        adjacent_cvd: cvd as f32,
+        adjacent_normal: normal as f32,
+        touching_safe,
+        touching_cvd: touching_cvd as f32,
+        touching_normal: touching_normal as f32,
+    })
 }
 
-fn worst_pair(series: &Palette, pairs: &[(usize, usize)], visions: &[Vision]) -> (f32, (usize, usize), Vision) {
-    let mut out = (f32::MAX, (0, 0), Vision::Normal);
+fn worst_pair(series: &Palette, pairs: &[(usize, usize)], visions: &[Vision]) -> (f64, (usize, usize), Vision) {
+    let mut out = (f64::MAX, (0, 0), Vision::Normal);
     for &vision in visions {
         for &(i, j) in pairs {
-            let d = series.delta_e(i, j, vision);
+            let d = series.distance(i, j, vision);
             if d < out.0 {
                 out = (d, (i, j), vision);
             }
@@ -297,8 +308,8 @@ fn worst_pair(series: &Palette, pairs: &[(usize, usize)], visions: &[Vision]) ->
 pub(crate) fn passes_together(series: &Palette, count: usize) -> bool {
     (0..count).all(|i| {
         (i + 1..count).all(|j| {
-            [Vision::Protan, Vision::Deutan].iter().all(|&v| f64::from(series.delta_e(i, j, v)) >= GATE.cvd_target)
-                && f64::from(series.delta_e(i, j, Vision::Normal)) >= GATE.normal_floor
+            [Vision::Protan, Vision::Deutan].iter().all(|&v| series.distance(i, j, v) >= GATE.cvd_target)
+                && series.distance(i, j, Vision::Normal) >= GATE.normal_floor
         })
     })
 }
