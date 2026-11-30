@@ -21,6 +21,7 @@ pub fn recording(at: &PathBuf, branches: u32) -> Recording {
                 extent: Extent { first: id as i32 * 100, last: id as i32 * 100 + 50 },
                 gaps: Vec::new(),
                 fork: None,
+                main: id + 1 == u64::from(branches),
                 joins: vec![Join {
                     segment: format!("s{id}"),
                     at: id as i32 * 100 + 20,
@@ -85,7 +86,7 @@ fn switching_recordings_while_one_opens_drops_the_first_reply() {
 }
 
 #[test]
-fn a_recording_without_hours_fails_by_name_and_opens_on_the_latest_branch_otherwise() {
+fn a_recording_without_hours_fails_by_name_and_opens_on_the_default_branch_otherwise() {
     let mut slot = Slot::default();
     slot.step(CampaignEvent::Open(path(0)));
     let Campaign::Opening { token, .. } = slot.state().clone() else { panic!() };
@@ -94,6 +95,26 @@ fn a_recording_without_hours_fails_by_name_and_opens_on_the_latest_branch_otherw
     slot.step(CampaignEvent::Retry);
     opened(&mut slot, &path(0));
     assert!(matches!(slot.state(), Campaign::Open { branch: 1, .. }));
+}
+
+#[test]
+fn the_default_branch_is_the_main_history_and_else_the_lowest_id_never_the_latest_or_the_longest() {
+    let at = path(0);
+    let mut held = recording(&at, 3);
+    let spans = [(0, 40, false), (10, 900, false), (500, 950, false)];
+    for (branch, (first, last, main)) in held.branches.iter_mut().zip(spans) {
+        (branch.extent, branch.main) = (Extent { first, last }, main);
+    }
+    held.branches.reverse();
+    assert_eq!(crate::session::default_branch(&held.branches).map(|branch| branch.id), Some(0), "without a main history the lowest id wins, wherever it is listed");
+    held.branches[0].main = true;
+    let main = held.branches[0].id;
+    assert_eq!(main, 2);
+    let mut slot = Slot::default();
+    slot.step(CampaignEvent::Open(at));
+    let Campaign::Opening { token, .. } = slot.state().clone() else { panic!() };
+    slot.step(CampaignEvent::Opened { token, recording: held });
+    assert!(matches!(slot.state(), Campaign::Open { branch, .. } if *branch == main), "{:?}", slot.state());
 }
 
 #[test]

@@ -45,6 +45,11 @@ pub struct Branch {
     pub gaps: Vec<Extent>,
     pub fork: Option<i32>,
     pub joins: Vec<Join>,
+    pub main: bool,
+}
+
+pub fn default_branch(branches: &[Branch]) -> Option<&Branch> {
+    branches.iter().find(|branch| branch.main).or_else(|| branches.iter().min_by_key(|branch| branch.id))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,8 +79,8 @@ impl Recording {
         self.branches.iter().flat_map(|branch| &branch.joins).find(|join| join.segment == segment)
     }
 
-    fn latest(&self) -> Option<&Branch> {
-        self.branches.iter().rev().max_by_key(|branch| branch.extent.last)
+    pub fn default_branch(&self) -> Option<&Branch> {
+        default_branch(&self.branches)
     }
 }
 
@@ -254,7 +259,7 @@ impl Machine for Slot {
                 Outcome::none()
             }
             (Campaign::Opening { path, joins, branch: back, .. }, CampaignEvent::Opened { recording, .. }) => {
-                let branch = back.filter(|id| recording.branch(*id).is_some()).or_else(|| recording.latest().map(|branch| branch.id));
+                let branch = back.filter(|id| recording.branch(*id).is_some()).or_else(|| recording.default_branch().map(|branch| branch.id));
                 let joins = joins.clone();
                 self.state = match branch {
                     Some(branch) => Campaign::Open { recording, branch, joins },
