@@ -240,6 +240,16 @@ proptest! {
     }
 
     #[test]
+    fn a_range_with_unaligned_ends_summarises_exactly_the_hours_asked_for(s in spec(21_000), shift in 0u32..15, from in any::<u32>(), len in 1u32..40_000) {
+        let series = built(&s);
+        let line = &series.lines()[0].history;
+        let hs = hours(&s, 0);
+        let lo = u64::from(from % s.covered);
+        let hi = lo + u64::from(len);
+        prop_assert_eq!(line.range(lo, hi, shift), reference(&hs, lo, hi), "{}..{} at shift {}", lo, hi, shift);
+    }
+
+    #[test]
     fn appending_hour_by_hour_builds_the_same_series_as_building_it_at_once(s in spec(9_000), stride in 1u32..60) {
         let once = built(&s);
         let walked = stepped(&s, stride);
@@ -365,6 +375,17 @@ fn a_missing_value_is_never_a_zero_point() {
     let pair = h.bucket(1, 1);
     assert!(pair.has_value() && pair.breaks_after(), "a bucket holding the last reading and the gap breaks after it");
     assert_eq!(s.value_at(&key(0), ORIGIN + 5).map(|(h, v)| (h, v.is_absent())), Some((ORIGIN + 3, true)));
+}
+
+#[test]
+fn a_range_inside_one_bucket_reads_only_its_own_hours() {
+    let mut s = Series::new(ORIGIN, ORIGIN + 15).unwrap();
+    let l = s.add_line(key(0)).unwrap();
+    s.record(l, ORIGIN, &Value::known(Fixed::integer(100))).unwrap();
+    s.record(l, ORIGIN + 1, &Value::known(Fixed::integer(1))).unwrap();
+    s.finish();
+    let r = s.lines()[0].history.range(1, 2, BASE_SHIFT);
+    assert_eq!((r.min, r.max, r.first, r.last), (1.0, 1.0, 1.0, 1.0), "{r:?}");
 }
 
 #[test]
