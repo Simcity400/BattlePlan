@@ -782,3 +782,30 @@ proptest! {
         prop_assert!(bytes <= 1024, "one changed value patched {} bytes", bytes);
     }
 }
+
+#[test]
+fn a_cleared_model_is_never_drawn_for_the_model_set_after_it() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let size = (480.0, 300.0);
+    let other = || {
+        let mut b = BarsBuilder::race(100, "Factories", Format::Integer);
+        b.unit("Factories").axis(AxisChoice::On).scale_max(Fixed::integer(293));
+        b.row("GER", who("German Reich", 0).art(Art::new("flag:GER", "GER")), known(17));
+        b.row("USA", who("United States of America Long Name", 1), known(250));
+        b.row("LUX", who("Luxembourg", 2), known(3));
+        b.row("TIB", who("Tibet", 3), known(41));
+        b.build().unwrap()
+    };
+    let mut kept = panel(&kit, size);
+    kept.set_model(race_model(), None);
+    kept.rebuild(&cx, Fades::NONE);
+    kept.clear_model();
+    kept.set_model(other(), None);
+    kept.rebuild(&cx, Fades::NONE);
+    let mut full = panel(&kit, size);
+    full.set_model(other(), None);
+    full.rebuild(&cx, Fades::NONE);
+    assert_eq!(scene_bytes(kept.scene()), scene_bytes(full.scene()), "the picture of the cleared model was reused");
+    assert_eq!(kept.semantics(), full.semantics());
+}

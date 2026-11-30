@@ -90,8 +90,10 @@ impl<F: Family> Panel<F> {
 
     pub fn clear_model(&mut self) {
         if self.model.is_some() || self.next.is_some() {
-            self.model = None;
+            self.retired = self.model.take().or(self.retired.take());
             self.next = None;
+            self.laid = None;
+            self.out.forget();
             self.dirty = true;
         }
     }
