@@ -499,3 +499,50 @@ proptest! {
         }
     }
 }
+
+struct Atlas {
+    placeholder: bool,
+}
+
+impl widget_core::art::ArtAtlas for Atlas {
+    fn sprite(&self, handle: &str) -> Option<scene_marks::ArtId> {
+        handle.starts_with("flag:").then_some(scene_marks::ArtId(1))
+    }
+
+    fn placeholder(&self, _: scene_marks::ArtId) -> bool {
+        self.placeholder
+    }
+}
+
+#[test]
+fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let allies = t.flags("f", "Allies").id();
+    let traits = t.icons("i", "Traits").id();
+    t.scroll_when_narrow();
+    let brave = Icon { art: Art::new("icon:brave", "BRV"), name: Text::new("Brave").unwrap(), count: None };
+    t.row("GER").who(who, Who::named("German Reich").art(Art::new("flag:GER", "GER"))).flags(allies, vec![Who::named("Italy").art(Art::new("flag:ITA", "ITA"))]).icons(traits, vec![brave]);
+    let m = t.build().unwrap();
+    for (atlas, flags_shown) in [(Atlas { placeholder: false }, true), (Atlas { placeholder: true }, false)] {
+        let cx = kit.cx().with_art(&atlas);
+        let state = TableState::default();
+        let layout = TableFamily::layout(&m, None, &state, body(1400.0, 300.0), &cx);
+        let p = layout.placed(&RowKey::from("GER")).unwrap();
+        let read = TableFamily::drawn(&m, &layout);
+        let art = |fact: &str| read.iter().find(|x| &*x.subject == "GER" && x.fact == fact).map(|x| x.shown);
+        let tip = tooltip(&m, &layout, &TableTarget::Row(RowKey::from("GER"))).unwrap();
+        let named = |short: &str| tip.rows.iter().any(|r| r.label == "Picture" && r.value == TipValue::NotRecorded(format!("{short} picture not available")));
+        assert_eq!(art("i art 0"), Some(Shown::Missing), "an icon with no picture is shown as missing art");
+        assert!(cell_of(p, traits.index()).spoken.contains("BRV picture not available") && named("BRV"), "and named in speech and tooltip");
+        let flag = (art("c art 0"), art("f art 0"));
+        if flags_shown {
+            assert_eq!(flag, (None, None), "a flag the atlas holds is not missing");
+            assert!(!cell_of(p, who.index()).spoken.contains("picture not available") && !named("GER"));
+        } else {
+            assert_eq!(flag, (Some(Shown::Missing), Some(Shown::Missing)), "a placeholder flag is shown as missing art");
+            assert!(cell_of(p, who.index()).spoken.contains("GER picture not available") && named("GER") && named("ITA"), "and named: {}", rows_said(&tip));
+        }
+    }
+}
