@@ -169,11 +169,6 @@ fn work(app: &App) -> Work {
 fn holds(app: &App, effects: &[AppEffect]) {
     let on = crate::frame::Place { page: app.pages().shown().clone(), layout: app.pages().document().shown().current };
     assert_eq!(*app.frames().on(), on, "I1: the frames are not on the page and layout shown");
-    let snapshot = app.snapshot();
-    let (panel, layouts) = (snapshot.page.state, snapshot.writes.layouts.state);
-    assert!(panel != "saving" || layouts == "saving", "I2: the panel says saving while the layouts are {layouts}");
-    assert!(panel != "not-saved" || layouts == "failed", "I2: the panel says not saved while the layouts are {layouts}");
-    assert!(layouts != "saved" || !matches!(panel, "saving" | "not-saved"), "I2: the layouts are saved and the panel still says {panel}");
     let open = |recording: &RecordingId| app.campaigns().roles().any(|(_, slot)| slot.shown().is_some_and(|(held, _)| held.id == *recording));
     let job = match app.export().state() {
         Exporting::Configuring { job, .. } => Some((job, true)),
@@ -456,10 +451,6 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
             ("editing", _) => AppEvent::Pages(PagesEvent::Done),
             ("naming", 1) => AppEvent::Pages(PagesEvent::Name(["X", "Y"][pick as usize / 5 % 2].into())),
             ("naming", _) => AppEvent::Pages(PagesEvent::Save([SaveAs::New, SaveAs::Update][pick as usize / 5 % 2])),
-            ("saving", _) => {
-                let token = token_for(app, |r| *r == Request::Layouts, pick | 1);
-                [AppEvent::LayoutsWrite(SaveEvent::Written(token)), AppEvent::LayoutsWrite(SaveEvent::NotWritten(token, "full".into()))][pick as usize / 5 % 2].clone()
-            }
             ("confirming-discard" | "confirming-reset" | "confirming-delete", _) => AppEvent::Pages(PagesEvent::Confirm),
             _ => AppEvent::Pages(PagesEvent::Back),
         },

@@ -308,7 +308,7 @@ impl App {
         let page = Page {
             id: pages.shown().clone(),
             label: current.map(|page| page.label.clone()).unwrap_or_default(),
-            state: self.page_state(),
+            state: pages.kind(),
             layout: current.and_then(|page| page.layouts.iter().find(|layout| layout.id == page.current)).map(|layout| layout.name.clone()).unwrap_or_default(),
             unsaved: unsaved_pages.contains(pages.shown()),
             columns: arrangement.columns,
