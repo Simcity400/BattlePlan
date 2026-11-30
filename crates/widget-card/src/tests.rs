@@ -1148,3 +1148,74 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     assert_eq!(expected_facts_hold(&check, &facts), Ok(()));
 }
 
+
+fn mark_bounds(mark: &crate::Mark) -> Vec<Rect> {
+    let union = |a: Rect, b: Rect| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1));
+    match mark {
+        crate::Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => vec![Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent)],
+        crate::Mark::Hatch { rect, .. } | crate::Mark::Fill { rect, .. } | crate::Mark::Ring { rect, .. } | crate::Mark::Art { rect, .. } => vec![*rect],
+        crate::Mark::Line { from, to, .. } => vec![Rect::new(from.x.min(to.x), from.y.min(to.y), from.x.max(to.x), from.y.max(to.y))],
+        crate::Mark::Wedge { area, .. } => vec![Rect::new(area.x0, area.top0.min(area.top1).min(area.bottom), area.x1, area.top0.max(area.top1).max(area.bottom))],
+        crate::Mark::Meter(row) => row
+            .marks
+            .iter()
+            .filter_map(|m| match m {
+                widget_meter::row::Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => Some(Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent)),
+                widget_meter::row::Mark::Track { rect, .. } | widget_meter::row::Mark::Art { rect, .. } => Some(*rect),
+                widget_meter::row::Mark::Fill { rect, .. } | widget_meter::row::Mark::Hatch { rect, .. } => Some(union(rect.from, rect.to)),
+                widget_meter::row::Mark::Line { ends, .. } => {
+                    let (a, b) = (ends.from, ends.to);
+                    Some(Rect::new(a.0.x.min(a.1.x).min(b.0.x).min(b.1.x), a.0.y.min(a.1.y).min(b.0.y).min(b.1.y), a.0.x.max(a.1.x).max(b.0.x).max(b.1.x), a.0.y.max(a.1.y).max(b.0.y).max(b.1.y)))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn outside_target(l: &CardLayout) -> Vec<String> {
+    let inside = |r: &Rect, hit: &Rect| r.x0 >= hit.x0 - 0.5 && r.x1 <= hit.x1 + 0.5 && r.y0 >= hit.y0 - 0.5 && r.y1 <= hit.y1 + 0.5;
+    let mut out = Vec::new();
+    for h in &l.head.heroes {
+        for (n, m) in h.drawn.marks.iter().enumerate() {
+            for r in mark_bounds(m).iter().filter(|r| !inside(r, &h.rect)) {
+                out.push(format!("hero {} mark {n} at {r:?} outside {:?}", h.key, h.rect));
+            }
+        }
+    }
+    for p in l.visible.iter().filter(|p| p.kind != RowKind::Section) {
+        let band = Rect::new(l.body.x0, 0.0, l.body.x1, p.height);
+        for (n, m) in p.marks.iter().enumerate() {
+            for r in mark_bounds(m).iter().filter(|r| !inside(r, &band)) {
+                out.push(format!("row {:?} mark {n} at {r:?} outside {band:?}", p.key));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn wrapped_hero_paints_in_its_hit_rect() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Level", percent());
+    b.hero("a", "Divisions", Format::Integer, known(412));
+    b.hero("b", "Factories", Format::Integer, known(96));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 180.0, 300.0);
+    let (a, bh) = (hero_of(&d.layout, "a"), hero_of(&d.layout, "b"));
+    assert!(bh.rect.y0 >= a.rect.y1, "at 180 wide the second hero wraps: {:?} {:?}", a.rect, bh.rect);
+    assert_eq!(outside_target(&d.layout), Vec::<String>::new());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(160))]
+
+    #[test]
+    fn every_mark_of_a_target_lies_inside_its_hit_rect(m in arb_model(), w in 120.0f32..1600.0) {
+        let kit = Kit::new();
+        let d = draw(&kit, &m, w, 4000.0);
+        let outside = outside_target(&d.layout);
+        prop_assert!(outside.is_empty(), "{}", outside.join("\n"));
+    }
+}
