@@ -88,6 +88,25 @@ impl fmt::Display for BindError {
 impl std::error::Error for BindError {}
 
 const NOT_A_VALUE: &str = "The dataset holds no value for this row.";
+const NO_ROW: &str = "The recording holds no reading for this country at this hour.";
+
+fn no_row() -> Value {
+    Value::NotRecorded(Reason::new(NO_ROW).expect("fixed reason"))
+}
+
+fn absent<'a>(bind: &'a Bind, table: &Table) -> Vec<&'a RowKey> {
+    let mut out: Vec<&RowKey> = Vec::new();
+    for key in bind.only.iter().flatten() {
+        if table.position(key).is_none() && !out.contains(&key) {
+            out.push(key);
+        }
+    }
+    out
+}
+
+fn absent_who(key: &RowKey) -> Who {
+    Who::new(TextValue::from_option(Some(key.as_str()), Reason::new(NO_ROW).expect("fixed reason")), Paint::Role(ColourRole::Missing))
+}
 
 fn value_of(cell: &Cell) -> Value {
     cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(Reason::new(NOT_A_VALUE).expect("fixed reason")))
@@ -151,6 +170,9 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
                 let row = &table.rows()[i];
                 b.row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[v]));
             }
+            for key in absent(bind, table) {
+                b.row(key.as_str(), absent_who(key), no_row());
+            }
             b
         }
         Measure::Shares { whole, parts } | Measure::Stacked { whole, parts } => {
@@ -178,6 +200,9 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
                 let parts = columns.iter().zip(&declared).map(|(&c, p)| (p.key.clone(), value_of(&row.cells[c])));
                 b.share_row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[w]), parts);
             }
+            for key in absent(bind, table) {
+                b.share_row(key.as_str(), absent_who(key), no_row(), declared.iter().map(|p| (p.key.clone(), no_row())));
+            }
             b
         }
     };
@@ -190,9 +215,6 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
     }
     if let Some(unit) = &bind.unit {
         builder.unit(unit);
-    }
-    if let Some(top) = bind.top {
-        builder.top(top);
     }
     if let Some(followed) = &bind.followed {
         builder.follow(followed.as_str());

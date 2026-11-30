@@ -72,7 +72,7 @@ fn top_keeps_the_leaders_and_a_followed_country_beyond_them() {
     bind.followed = Some(RowKey::from("ITA"));
     let model = project(&bind, &army(), 0).unwrap();
     assert_eq!(keys(&model), ["GER", "FRA", "ITA"]);
-    assert_eq!(model.spec.0.top, Some(2));
+    assert_eq!(model.spec.0.top, None, "the binding applies the top cut itself, so the layout must not cut again");
     assert_eq!(model.spec.0.followed, Some(RowKey::from("ITA")));
     bind.followed = Some(RowKey::from("SOV"));
     bind.ranks = true;
@@ -83,10 +83,35 @@ fn top_keeps_the_leaders_and_a_followed_country_beyond_them() {
 }
 
 #[test]
-fn chosen_countries_filter_the_rows_at_read_time() {
+fn chosen_countries_filter_the_rows_at_read_time_and_keep_each_requested_tag() {
     let mut bind = Bind::race("battalions");
     bind.only = Some(vec![RowKey::from("SOV"), RowKey::from("ITA"), RowKey::from("JAP")]);
-    assert_eq!(keys(&project(&bind, &army(), 0).unwrap()), ["SOV", "ITA"]);
+    let model = project(&bind, &army(), 0).unwrap();
+    assert_eq!(keys(&model), ["SOV", "ITA", "JAP"], "a requested country with no row at this hour stays, as not recorded");
+    assert_eq!(kind(&model, "JAP", col::VALUE), ValueKind::NotRecorded);
+    bind.only = Some(vec![RowKey::from("JAP")]);
+    let alone = project(&bind, &army(), 0).unwrap();
+    assert_eq!(keys(&alone), ["JAP"], "a selection with no reading is not an empty live picture");
+    assert_eq!(kind(&alone, "JAP", col::VALUE), ValueKind::NotRecorded);
+    let shares = Bind { only: Some(vec![RowKey::from("GER"), RowKey::from("JAP")]), ..Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))) };
+    let mix = project(&shares, &army(), 0).unwrap();
+    assert_eq!(keys(&mix), ["GER", "JAP"]);
+    assert_eq!(kind(&mix, "JAP", col::WHOLE), ValueKind::NotRecorded);
+}
+
+#[test]
+fn an_always_shown_country_beyond_the_top_is_laid_out() {
+    let mut bind = Bind::race("battalions");
+    bind.top = Some(2);
+    bind.followed = Some(RowKey::from("SOV"));
+    let model = project(&bind, &army(), 0).unwrap();
+    let tokens = scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
+    let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
+    let text = widget_core::testing::MonoMeasure { em: 0.55 };
+    let cx = widget_core::Ctx::new(&tokens, &styles, &text, 0);
+    let layout = <crate::Bars as widget_core::Family>::layout(&model, None, &crate::BarsState::default(), scene_marks::Rect::new(0.0, 0.0, 480.0, 300.0), &cx);
+    let shown: Vec<&str> = layout.visible.iter().map(|p| p.key.as_str()).collect();
+    assert_eq!(shown, ["GER", "FRA", "SOV"], "the followed row the binding kept must be drawn");
 }
 
 #[test]
