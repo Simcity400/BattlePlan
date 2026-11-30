@@ -288,3 +288,17 @@ fn a_session_longer_than_one_unit_is_written_whole() {
     assert_eq!(campaign.span.last() - campaign.span.first(), 729);
     assert!(campaign.recording.run(0).unwrap().ordinals >= 730, "a 730-hour session is written whole, not cut at one unit");
 }
+
+#[test]
+fn a_damaged_cell_delta_changes_nothing() {
+    let base = Arc::new(table(&[(1, 10), (2, 20), (3, 30)]));
+    let next = Arc::new(table(&[(1, 11), (2, 20), (3, 33)]));
+    let mut bytes = Vec::new();
+    timeline::Codec::encode_delta(&mut StateCodec, &base, &next, &mut bytes);
+    let mut held = Arc::clone(&base);
+    timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes).unwrap();
+    assert_eq!(held, next);
+    let mut held = Arc::clone(&base);
+    assert!(timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes[..bytes.len() - 1]).is_err(), "a cut delta is refused");
+    assert_eq!(held, base, "and changes nothing");
+}
