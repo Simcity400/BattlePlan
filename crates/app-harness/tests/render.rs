@@ -3,7 +3,7 @@ use scene_marks::{
     Area, AreaPaint, ArtId, Build, Color, Corners, Fades, Glass, GlassSource, Hatch, Key, Paint, Point, RampId, Rect,
     RectStyle, Scene, SceneBuilder, Shadow, SlotId, TextMeasure, Transform, Tween,
 };
-use scene_render::{ArtError, BackdropSpec, Buffer, GlassTier, Layer, PatchError, Placement, RenderError, RendererOptions};
+use scene_render::{ArtError, BackdropSpec, Buffer, GlassTier, Layer, PatchError, Placement, QueueWrites, RenderError, RendererOptions};
 use scene_style::{ColourRole, GlassSurface, Mode, RampKind, Scale, Theme, Tokens, TypeRole};
 use scene_text::TextSystem;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -369,10 +369,10 @@ fn the_flat_tier_bakes_no_blur_until_the_full_tier_needs_it() {
     off.renderer.add_widget(full()).expect("a widget handle");
     let _ = off.shot(&gpu);
     let sharp = u64::from(SIZE.0 / 2) * u64::from(SIZE.1 / 2) * 4;
-    assert_eq!(off.renderer.memory().backdrop, sharp);
+    assert_eq!(off.renderer.memory().gpu.backdrop, sharp);
     off.renderer.set_tier(GlassTier::Full);
     let _ = off.shot(&gpu);
-    assert!(off.renderer.memory().backdrop > sharp);
+    assert!(off.renderer.memory().gpu.backdrop > sharp);
 }
 
 mod hand {
@@ -658,4 +658,65 @@ fn art_is_validated_before_it_is_placed_and_a_same_size_replacement_reuses_its_e
     assert_eq!(off.renderer.set_art(q, ArtId(0), 1, 1, &[1, 2, 3, 255]), Ok(()));
     assert_eq!(off.renderer.set_art(q, ArtId(0), 1, 1, &[4, 5, 6, 255]), Ok(()), "replacing an image with one of the same size exhausted the atlas");
     assert_eq!(off.renderer.set_art(q, ArtId(1), 1, 1, &[4, 5, 6, 255]), Err(ArtError::AtlasFull));
+}
+
+#[test]
+fn every_queue_write_is_counted_and_a_frame_with_nothing_new_makes_none() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut scene = Scene::new();
+    scene.reconcile(sampler(&t, &text, 20.0, &[0, 1, 2], 0.0), Fades::NONE);
+    off.renderer.apply(id, &scene.patch()).expect("the patch applies");
+    let _ = off.shot(&gpu);
+    let _ = off.renderer.take_queue_writes();
+    let _ = off.shot(&gpu);
+    assert_eq!(off.renderer.take_queue_writes(), QueueWrites::default(), "a frame with nothing new wrote to the queue");
+    off.renderer.set_text_gamma(1.3, 1.0);
+    let _ = off.shot(&gpu);
+    assert_eq!(off.renderer.take_queue_writes(), QueueWrites { calls: 1, bytes: 48 }, "the new text gamma is one uniform write");
+    let m = off.renderer.memory();
+    assert_eq!((m.gpu.ramps, m.gpu.uniforms), (256 * 17 * 16, 48));
+    assert!(m.gpu.widget_table > 0 && m.gpu.art_table > 0 && m.cpu.mirrors > 0 && m.cpu.shadows > 0, "{m:?}");
+}
+
+fn overlay(glass: bool, t: &Tokens) -> Build {
+    let mut b = SceneBuilder::new();
+    if glass {
+        let o = t.glass(GlassTier::Full, GlassSurface::Overlay);
+        let f = t.glass(GlassTier::Flat, GlassSurface::Overlay);
+        let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source: GlassSource::Live };
+        b.glass(Key::of("pop"), Rect::new(0.0, 0.0, 80.0, 60.0), o.radius, &g);
+    } else {
+        b.rect(Key::of("pop"), Rect::new(0.0, 0.0, 80.0, 60.0), &RectStyle::fill(Color::hex(0x2a2f3a)));
+    }
+    b.finish()
+}
+
+#[test]
+fn only_live_glass_captures_and_an_unchanged_live_blur_allocates_nothing() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let per_frame = |glass: bool| {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let page = off.renderer.add_widget(full()).expect("a widget handle");
+        let mut s = Scene::new();
+        s.reconcile(sampler(&t, &text, 20.0, &[0, 1, 2], 0.0), Fades::NONE);
+        off.renderer.apply(page, &s.patch()).expect("the patch applies");
+        let pop = off.renderer.add_widget(Placement { rect: Rect::new(10.0, 30.0, 90.0, 90.0), layer: Layer::Overlay }).expect("a widget handle");
+        let mut o = Scene::new();
+        o.reconcile(overlay(glass, &t), Fades::NONE);
+        off.renderer.apply(pop, &o.patch()).expect("the patch applies");
+        let _ = off.shot(&gpu);
+        let _ = off.shot(&gpu);
+        let a = off.renderer.blur_stats().live;
+        let _ = off.shot(&gpu);
+        let b = off.renderer.blur_stats().live;
+        (b.passes - a.passes, b.allocations - a.allocations)
+    };
+    assert_eq!(per_frame(false), (0, 0), "an overlay without live glass ran the live blur");
+    assert_eq!(per_frame(true), (4, 0), "an unchanged live blur allocated its passes again");
 }
