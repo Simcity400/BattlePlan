@@ -137,4 +137,3 @@ impl Dataset for FactoriesByCountry {
     }
 }
 
-dashboard_base::dataset!(FactoriesByCountry);
