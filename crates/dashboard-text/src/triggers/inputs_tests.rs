@@ -316,9 +316,11 @@ fn has_war_records_clock_only_when_scanning_relations() {
             "hour {hour}, relation scan {scans}"
         );
         assert_eq!(
-            inputs
-                .keys()
-                .any(|key| matches!(key, Key::Table(TableId::WarRelations))),
+            inputs.keys().any(|key| match key {
+                Key::Table(table) | Key::Fields(table, _) => *table == TableId::WarRelations,
+                Key::Rows(read) => read.table == TableId::WarRelations,
+                _ => false,
+            }),
             scans,
             "hour {hour}, relation scan {scans}"
         );
