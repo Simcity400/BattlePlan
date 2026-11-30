@@ -319,21 +319,26 @@ fn item_r3_4_each_skip_is_reported_with_its_reason_and_survives_a_later_failure(
     assert_eq!((total.writer_busy, total.in_use), (0, 1), "a unit the store found in use is not counted as held by another writer");
 }
 
+fn damaged_day(cache: &Cache, key: &CacheKey, span: Span) -> PathBuf {
+    let Ok(Ok(mut writer)) = acquire(cache, key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+    writer.append_day(0, Some(&named("first day state"))).unwrap();
+    writer.append_day(1, Some(&named("second day state"))).unwrap();
+    writer.close().unwrap();
+    let path = cache.path(key);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(15).position(|window| window == b"first day state").expect("the day 0 delta");
+    bytes[at] = b'F';
+    std::fs::write(&path, &bytes).unwrap();
+    path
+}
+
 #[test]
 fn item_r3_5_corruption_found_after_a_resume_removes_the_file_and_the_next_run_rebuilds() {
     let root = dir("corrupt");
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let span = Span::new(0, 47).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("corrupt"), 1);
-    let Ok(Ok(mut writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
-    writer.append_day(0, Some(&named("first day state"))).unwrap();
-    writer.append_day(1, Some(&named("second day state"))).unwrap();
-    writer.close().unwrap();
-    let path = cache.path(&key);
-    let mut bytes = std::fs::read(&path).unwrap();
-    let at = bytes.windows(15).position(|window| window == b"first day state").expect("the day 0 delta");
-    bytes[at] = b'F';
-    std::fs::write(&path, &bytes).unwrap();
+    let path = damaged_day(&cache, &key, span);
     for run in 0..2 {
         let Ok(Ok(writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("run {run}: the damaged timeline resumes") };
         if run == 1 {
@@ -397,14 +402,107 @@ fn item_r3_10_a_variant_without_a_readable_timeline_never_hides_a_finished_one()
     let key_a = dataset::cache_key(&a.recording, &instance, span);
     let Ok(Ok(writer)) = acquire(&cache, &key_a, span, || named("hour 0")) else { panic!("variant A gets a writer") };
     writer.close().unwrap();
-    crate::publish(&cache, &a, &key_a, span, &AtomicBool::new(false)).unwrap();
+    crate::publish(&cache, &a, &key_a, span, &AtomicBool::new(false), crate::Done::Baked).unwrap();
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a.clone()]);
     let key_b = dataset::cache_key(&b.recording, &instance, span);
     let published = AtomicBool::new(false);
-    crate::publish(&cache, &b, &key_b, span, &published).unwrap();
+    crate::publish(&cache, &b, &key_b, span, &published, crate::Done::Baked).unwrap();
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "variant B has no readable timeline yet, so A stays discoverable");
     let Ok(Ok(writer)) = acquire(&cache, &key_b, span, || named("hour 0")) else { panic!("variant B gets a writer") };
-    crate::publish(&cache, &b, &key_b, span, &published).unwrap();
+    crate::publish(&cache, &b, &key_b, span, &published, crate::Done::Baked).unwrap();
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [b], "once B's timeline is readable it replaces A");
     drop(writer);
+}
+
+#[test]
+fn item_r4_1_a_recording_at_any_derived_destination_is_refused_before_anything_is_written() {
+    let root = dir("destinations");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instances = vec![dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults()), dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults())];
+    let plan = crate::Plan { instances, from: None, through: None, workers: 1, coarse: true, fine: true };
+    let manifest = dataset::manifest_path(&cache, &recording);
+    let timeline = cache.path(&dataset::cache_key(&recording, &plan.instances[1], span));
+    assert_eq!(crate::outputs(&cache, &recording, span, &plan).len(), 3, "the manifest and one timeline per dataset");
+    for (name, stand_in) in [("manifest", &manifest), ("timeline", &timeline)] {
+        std::fs::create_dir_all(stand_in.parent().unwrap()).unwrap();
+        std::fs::write(stand_in, b"the user's recording").unwrap();
+        let refused = crate::refuse_overwriting(stand_in, &cache, &recording, span, &plan).expect_err(name);
+        assert!(refused.to_string().contains("input recording"), "{name}: {refused}");
+        assert_eq!(std::fs::read(stand_in).unwrap(), b"the user's recording", "{name}");
+        std::fs::remove_file(stand_in).unwrap();
+    }
+    let elsewhere = root.0.join("campaign.battleplan");
+    std::fs::write(&elsewhere, b"the user's recording").unwrap();
+    std::fs::write(&manifest, b"an older manifest").unwrap();
+    crate::refuse_overwriting(&elsewhere, &cache, &recording, span, &plan).unwrap();
+}
+
+#[test]
+fn item_r4_2_a_variant_skipped_for_corruption_never_displaces_a_good_manifest() {
+    let root = dir("corrupt-variant");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let variant = |content: u8| dataset::Manifest { recording: crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], Some(([content; 32], "english".into()))), span };
+    let (a, b) = (variant(1), variant(2));
+    let key_a = dataset::cache_key(&a.recording, &instance, span);
+    let Ok(Ok(writer)) = acquire(&cache, &key_a, span, || named("hour 0")) else { panic!("variant A gets a writer") };
+    writer.close().unwrap();
+    crate::publish(&cache, &a, &key_a, span, &AtomicBool::new(false), crate::Done::Baked).unwrap();
+    let key_b = dataset::cache_key(&b.recording, &instance, span);
+    damaged_day(&cache, &key_b, span);
+    let reader = cache.open(&key_b, span, dataset::StateCodec).unwrap().expect("a reader holds the damaged timeline");
+    let Ok(Ok(writer)) = acquire(&cache, &key_b, span, || named("hour 0")) else { panic!("the damaged timeline resumes") };
+    let (_, _, done) = crate::fine::produce(crate::fine::Shared::new(Box::new(Fake(Some("first day state"))), writer, 47), &[], &AtomicBool::new(false), |_, _, _| Ok(()));
+    let done = done.unwrap();
+    assert_eq!(done, crate::Done::Skipped(Skip::ReadersPresent));
+    crate::publish(&cache, &b, &key_b, span, &AtomicBool::new(false), done).unwrap();
+    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "a variant known to be corrupt replaced the good one");
+    drop(reader);
+}
+
+#[test]
+fn item_r4_3_a_stop_ends_verification_and_comparison_and_says_so() {
+    let root = dir("verify-stop");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let key = dataset::cache_key(&recording, &instance, span);
+    let Ok(Ok(writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+    writer.close().unwrap();
+    let other = crate::verify::other_cache_root(&root.0);
+    for (stop, expect_stopped) in [(false, false), (true, true)] {
+        let stop = AtomicBool::new(stop);
+        let compared = crate::verify::compare_in(&recording, span, &cache, &other, &instance, &stop).unwrap();
+        assert_eq!((compared.stopped, compared.compared == 0), (expect_stopped, expect_stopped), "comparison: {compared:?}");
+        let verified = crate::verify::sampled(&recording, span, &cache, &instance, vec![0, 0, 0], |_| named("hour 0"), &stop).unwrap();
+        assert_eq!((verified.stopped, verified.compared == 0), (expect_stopped, expect_stopped), "verification: {verified:?}");
+    }
+}
+
+#[test]
+fn item_r4_4_the_picture_check_expects_the_choose_body_when_no_country_is_chosen() {
+    use widget_core::Body;
+    use widget_core::body::Choice;
+    let view = views::find("factories", "country").unwrap();
+    let options = view.options([("country".to_owned(), views::OptionValue::Country(None))]).unwrap();
+    let mut direct = crate::pictures::reference(view, scene_marks::Rect::new(0.0, 0.0, 520.0, 340.0));
+    let mut missing = State::default();
+    missing.missing = Some("the hour is not recorded".into());
+    for state in [State::default(), missing] {
+        crate::pictures::expect(&mut direct, view, &options, &state, 0);
+        assert_eq!(direct.body, Body::Choose { choice: Choice::Country { prompt: Some("Choose a country to see its factories".into()) } }, "missing {:?}", state.missing);
+    }
+}
+
+#[test]
+fn item_r4_5_sampling_a_full_range_span_reaches_its_upper_half() {
+    let hours = crate::verify::sample_hours(i32::MIN, i32::MAX, 256, 0x5eed);
+    assert!(hours.iter().any(|&h| h > 0), "no sample fell in the upper half of the range");
+    assert!(hours.iter().filter(|&&h| h == i32::MIN).count() < 4, "offsets above i32::MAX were folded onto the first hour");
+    let short = crate::verify::sample_hours(i32::MAX - 2, i32::MAX, 64, 7);
+    assert!(short.iter().all(|&h| h >= i32::MAX - 2) && short.contains(&i32::MAX));
 }

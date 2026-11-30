@@ -7,6 +7,7 @@ mod verify;
 
 use std::collections::HashMap;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[cfg(test)]
@@ -16,13 +17,13 @@ use std::sync::{Arc, Mutex};
 use dashboard_base::datasets::{Context, Evaluate};
 use dashboard_land as _;
 use dashboard_world as _;
-use dataset::{Instance, State, StateCodec};
+use dataset::{Instance, Recording, State, StateCodec};
 use timeline::{Cache, Error, Span, Writer};
 
 pub use meter::{Cost, Report};
 pub use open::{Content, Opened, open};
 pub use pictures::{Pictures, verify_pictures};
-pub use plan::{Pass, Plan, Unit, units};
+pub use plan::{Pass, Plan, Unit, units, units_of};
 pub use verify::{ReadOnly, Verified, compare, other_cache_root, read_only, verify};
 
 pub(crate) const COMMIT_HOURS: i32 = 168;
@@ -287,11 +288,24 @@ fn coarse(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, eval
     Ok(if complete { Done::Baked } else { Done::Stopped })
 }
 
-pub(crate) fn publish(cache: &Cache, manifest: &dataset::Manifest, key: &timeline::CacheKey, chunk: Span, published: &AtomicBool) -> io::Result<()> {
-    if published.load(Ordering::Acquire) || cache.open(key, chunk, StateCodec).map_err(io)?.is_none() || published.swap(true, Ordering::AcqRel) {
+pub(crate) fn publish(cache: &Cache, manifest: &dataset::Manifest, key: &timeline::CacheKey, chunk: Span, published: &AtomicBool, done: Done) -> io::Result<()> {
+    if done != Done::Baked || published.load(Ordering::Acquire) || cache.open(key, chunk, StateCodec).map_err(io)?.is_none() || published.swap(true, Ordering::AcqRel) {
         return Ok(());
     }
     dataset::write_manifest(cache, manifest).inspect_err(|_| published.store(false, Ordering::Release))
+}
+
+pub fn outputs(cache: &Cache, recording: &Recording, span: Span, plan: &Plan) -> Vec<PathBuf> {
+    let mut timelines: Vec<PathBuf> = units_of(span, plan).iter().map(|u| cache.path(&dataset::cache_key(recording, &plan.instances[u.instance], u.chunk))).collect();
+    timelines.sort_unstable();
+    timelines.dedup();
+    let mut out = vec![dataset::manifest_path(cache, recording)];
+    out.extend(timelines);
+    out
+}
+
+pub fn refuse_overwriting(input: &Path, cache: &Cache, recording: &Recording, span: Span, plan: &Plan) -> io::Result<()> {
+    outputs(cache, recording, span, plan).iter().try_for_each(|output| platform::refuse_overwriting(input, output))
 }
 
 pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Progress) + Sync), stop: &AtomicBool) -> Baked {
@@ -322,7 +336,7 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
             })
         });
         let key = dataset::cache_key(&opened.recording, instance, unit.chunk);
-        (cost, done.and_then(|done| publish(cache, &manifest, &key, unit.chunk, &published).map(|()| done)))
+        (cost, done.and_then(|done| publish(cache, &manifest, &key, unit.chunk, &published, done).map(|()| done)))
     };
     let through = |unit: &Unit| frontier(cache, opened, &plan.instances[unit.instance], unit.chunk, unit.pass);
     let (mut report, ended) = run_units(&units, plan.workers, stop, progress, run, through);

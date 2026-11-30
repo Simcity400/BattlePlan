@@ -46,7 +46,11 @@ pub fn outward(count: usize, start: usize) -> Vec<usize> {
 }
 
 pub fn units(opened: &Opened, plan: &Plan) -> Vec<Unit> {
-    let chunks: Vec<Span> = dataset::chunks(opened.span).into_iter().filter(|c| plan.through.is_none_or(|t| c.first() <= t)).collect();
+    units_of(opened.span, plan)
+}
+
+pub fn units_of(span: Span, plan: &Plan) -> Vec<Unit> {
+    let chunks: Vec<Span> = dataset::chunks(span).into_iter().filter(|c| plan.through.is_none_or(|t| c.first() <= t)).collect();
     let start = plan.from.and_then(|hour| dataset::chunk_of(&chunks, hour)).unwrap_or(0);
     let order = outward(chunks.len(), start);
     let mut out = Vec::new();

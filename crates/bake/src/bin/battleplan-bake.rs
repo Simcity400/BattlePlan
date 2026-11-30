@@ -10,7 +10,9 @@ use serde_json::json;
 static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--game DIR --user DIR --content-cache DIR] [--dataset NAME[?k=v&...]]... \
-[--from HOUR] [--through HOUR] [--workers N] [--daily-only | --hourly-only] [--verify SAMPLES] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]";
+[--from HOUR] [--through HOUR] [--workers N] [--daily-only | --hourly-only] [--verify SAMPLES] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]
+
+exit status: 0 done; 1 failed; 3 some timelines were skipped; 4 interrupted; 5 a check (--verify, --compare or --verify-pictures) found a difference, which wins over 3";
 
 fn value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -33,6 +35,17 @@ fn instance(text: &str) -> io::Result<Instance> {
 
 const SKIPPED: i32 = 3;
 const INTERRUPTED: i32 = 4;
+const DIFFERED: i32 = 5;
+
+fn status(skips: u64, differed: bool) -> i32 {
+    if differed {
+        DIFFERED
+    } else if skips > 0 {
+        SKIPPED
+    } else {
+        0
+    }
+}
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -73,6 +86,11 @@ fn skips(total: &bake::Cost) {
             eprintln!("battleplan-bake: {count} timelines {what}");
         }
     }
+}
+
+fn interrupted_check() -> i32 {
+    eprintln!("battleplan-bake: interrupted during verification; nothing was concluded");
+    INTERRUPTED
 }
 
 fn run() -> io::Result<i32> {
@@ -117,6 +135,7 @@ fn run() -> io::Result<i32> {
         coarse: !args.iter().any(|a| a == "--hourly-only"),
         fine: !args.iter().any(|a| a == "--daily-only"),
     };
+    bake::refuse_overwriting(&recording, &cache, &opened.recording, opened.span, &plan)?;
     let report = if args.iter().any(|a| a == "--verify-only") {
         None
     } else {
@@ -140,11 +159,16 @@ fn run() -> io::Result<i32> {
             }
         }
     };
+    let mut differed = false;
     let mut verified = Vec::new();
     if let Some(samples) = parse::<u32>(&args, "--verify")? {
         let seed = parse::<u64>(&args, "--seed")?.unwrap_or(0x5eed);
         for instance in &plan.instances {
-            let v = bake::verify(&opened, &cache, instance, samples, seed)?;
+            let v = bake::verify(&opened, &cache, instance, samples, seed, &STOP)?;
+            if v.stopped {
+                return Ok(interrupted_check());
+            }
+            differed |= v.first_difference.is_some();
             verified.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "notExact": v.not_exact, "firstDifference": v.first_difference }));
         }
     }
@@ -152,13 +176,21 @@ fn run() -> io::Result<i32> {
     if let Some(other) = value(&args, "--compare") {
         let other = bake::other_cache_root(&PathBuf::from(other));
         for instance in &plan.instances {
-            let v = bake::compare(&opened, &cache, &other, instance)?;
+            let v = bake::compare(&opened, &cache, &other, instance, &STOP)?;
+            if v.stopped {
+                return Ok(interrupted_check());
+            }
+            differed |= v.first_difference.is_some();
             compared.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "missing": v.not_exact, "firstDifference": v.first_difference }));
         }
     }
     let mut pictures = None;
     if let Some(samples) = parse::<u32>(&args, "--verify-pictures")? {
-        let p = bake::verify_pictures(&opened, &cache, samples, parse::<u64>(&args, "--seed")?.unwrap_or(0x5eed))?;
+        let p = bake::verify_pictures(&opened, &cache, samples, parse::<u64>(&args, "--seed")?.unwrap_or(0x5eed), &STOP)?;
+        if p.stopped {
+            return Ok(interrupted_check());
+        }
+        differed |= p.first_difference.is_some();
         pictures = Some(json!({ "compared": p.compared, "equal": p.equal, "firstDifference": p.first_difference }));
     }
     let hours = dataset::hours(opened.span);
@@ -187,5 +219,16 @@ fn run() -> io::Result<i32> {
         "corrupt": total.corrupt,
     });
     println!("{}", serde_json::to_string_pretty(&out).map_err(io::Error::other)?);
-    Ok(if total.skips() > 0 { SKIPPED } else { 0 })
+    Ok(status(total.skips(), differed))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_check_that_found_a_difference_exits_with_its_own_status() {
+        assert_eq!(super::status(0, false), 0);
+        assert_eq!(super::status(2, false), super::SKIPPED);
+        assert_eq!(super::status(0, true), super::DIFFERED);
+        assert_eq!(super::status(2, true), super::DIFFERED);
+    }
 }
