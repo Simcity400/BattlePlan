@@ -2,6 +2,7 @@ mod cache;
 mod codec;
 mod cursor;
 mod error;
+mod file;
 mod format;
 mod image;
 mod key;

@@ -1,20 +1,22 @@
 use crate::{
     CacheKey, Codec, CodecError, Error, Frontier, Span,
     cache::{Removal, remove_locked},
-    cursor::{Engine, Target, frontier, read_header},
+    cursor::{Engine, Target, frontier},
+    file::{self, creation_value},
     format::{
-        Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, Entry, Header, KEY, KEYFRAME_EVERY, MAX_KEY_BYTES, NONE, Pass, READING, RecordHeader,
-        Ref, SLOT_LEN, SLOT_OFFSETS, crc, encode_record,
+        Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, Entry, Header, KEY, KEYFRAME_EVERY, Kind, MAX_KEY_BYTES, NONE, Pass, READING,
+        RecordHeader, Ref, crc, encode_record,
     },
-    sys::{self, Lock},
+    sys,
     view::View,
 };
+#[cfg(test)]
+use crate::file::read_header;
+#[cfg(test)]
+use std::fs::OpenOptions;
 use std::{
-    fs::{self, File, OpenOptions},
-    hash::{BuildHasher, RandomState},
-    io,
+    fs::File,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 const FLUSH_BYTES: usize = 8 << 20;
@@ -102,56 +104,12 @@ pub struct Writer<C: Codec> {
     poisoned: bool,
 }
 
-fn creation_value() -> u64 {
-    RandomState::new().hash_one((std::process::id(), std::time::SystemTime::now()))
-}
-
-fn temp_name(path: &Path) -> Result<std::path::PathBuf, Error> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let name = path.file_name().and_then(|name| name.to_str()).ok_or(Error::Mismatch("timeline path"))?;
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos());
-    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
-    Ok(path.with_file_name(format!("{name}.{}-{stamp:x}-{count}.tmp", std::process::id())))
-}
-
 impl<C: Codec> Writer<C> {
     pub fn create(path: &Path, key: &CacheKey, span: Span, codec: C, initial: &C::State) -> Result<Self, Error> {
         if key.canonical().len() > MAX_KEY_BYTES {
             return Err(Error::Mismatch("cache key is too long"));
         }
-        let path = &std::path::absolute(path)?;
-        for _ in 0..4 {
-            let temp = temp_name(path)?;
-            let file = OpenOptions::new().read(true).write(true).create_new(true).open(&temp)?;
-            #[cfg(test)]
-            sys::pause(&temp);
-            let file = match Self::claim(&temp, file) {
-                Ok(Some(file)) => file,
-                Ok(None) | Err(Error::WriterBusy | Error::InUse) => continue,
-                Err(error) => {
-                    let _ = fs::remove_file(&temp);
-                    return Err(error);
-                }
-            };
-            let result = Self::create_in(path, file, key, span, codec, initial).and_then(|writer| {
-                match fs::hard_link(&temp, path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(Error::Exists),
-                    Err(error) => return Err(error.into()),
-                }
-                match fs::remove_file(&temp) {
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-                    _ => {}
-                }
-                sys::sync_directory(path)?;
-                Ok(writer)
-            });
-            if result.is_err() {
-                let _ = fs::remove_file(&temp);
-            }
-            return result;
-        }
-        Err(Error::InUse)
+        file::create(path, |path, file| Self::create_in(path, file, key, span, codec, initial))
     }
 
     fn create_in(path: &Path, file: File, key: &CacheKey, span: Span, mut codec: C, initial: &C::State) -> Result<Self, Error> {
@@ -216,27 +174,16 @@ impl<C: Codec> Writer<C> {
     }
 
     pub(crate) fn resume_held(path: &Path, key: &CacheKey, mut codec: C) -> Result<Self, (Error, Option<File>)> {
-        let path = &std::path::absolute(path).map_err(|error| (error.into(), None))?;
-        let mut claimed = None;
-        for _ in 0..4 {
-            let file = OpenOptions::new().read(true).write(true).open(path).map_err(|error| (error.into(), None))?;
-            claimed = Self::claim(path, file).map_err(|error| (error, None))?;
-            if claimed.is_some() {
-                break;
-            }
-        }
-        let file = claimed.ok_or((Error::InUse, None))?;
+        let (path, file) = file::claim_existing(path)?;
         match read_claimed(&file, key, &mut codec) {
-            Ok(loaded) => Ok(Self::assemble(path, file, codec, loaded)),
+            Ok(loaded) => Ok(Self::assemble(&path, file, codec, loaded)),
             Err(error) => Err((error, Some(file))),
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn claim(path: &Path, file: File) -> Result<Option<File>, Error> {
-        if !sys::try_lock(&file, Lock::Writer, true)? {
-            return Err(Error::WriterBusy);
-        }
-        Ok(sys::named(path, &file)?.then_some(file))
+        file::claim(path, file)
     }
 
     pub(crate) fn into_file(self) -> File {
@@ -604,28 +551,12 @@ impl<C: Codec> Writer<C> {
 type Loaded<S> = (Header, Commit, Fine, Coarse, States<S>);
 
 fn read_claimed<C: Codec>(file: &File, key: &CacheKey, codec: &mut C) -> Result<Loaded<C::State>, Error> {
-    let header = read_header(file)?;
-    if header.key != key.canonical() {
-        return Err(Error::ForeignKey);
-    }
-    let mut slots = [0u8; 2 * SLOT_LEN];
-    sys::read_exact_at(file, &mut slots, SLOT_OFFSETS[0] as u64)?;
-    let newest = match [0, SLOT_LEN].map(|at| Commit::decode(slots[at..at + SLOT_LEN].try_into().expect("a slot is SLOT_LEN bytes"), header.creation)) {
-        [Some(even), Some(odd)] if even.seq % 2 == 0 && even.seq.abs_diff(odd.seq) == 1 => {
-            if even.seq > odd.seq { even } else { odd }
-        }
-        _ => return Err(Error::Corrupt("the commit slots are not two consecutive commits in their own slots")),
-    };
-    if !newest.fits(&header, file.metadata()?.len()) {
-        return Err(Error::Corrupt("the newest commit does not fit the file"));
-    }
+    let (header, newest) = file::resumable(file, key, Kind::Chain)?;
     let (fine, coarse, states) = match load(file, &header, codec, &newest) {
         Err(Error::Codec(_)) => return Err(Error::Corrupt("the newest commit does not load")),
         loaded => loaded?,
     };
-    if file.metadata()?.len() > newest.data_end {
-        let _ = file.set_len(newest.data_end);
-    }
+    file::cut_tail(file, newest.data_end)?;
     Ok((header, newest, fine, coarse, states))
 }
 

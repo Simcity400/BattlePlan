@@ -59,29 +59,16 @@ impl Cache {
         let path = self.path(key);
         let mut initial = Some(initial);
         let mut state = None;
-        for _ in 0..4 {
-            let diagnosed = match Writer::resume_held(&path, key, codec()) {
-                Ok(writer) if writer.span() == span => return Ok(writer),
-                Ok(writer) => Some(writer.into_file()),
-                Err((Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_), held)) => held,
-                Err((Error::Io(error), _)) if error.kind() == io::ErrorKind::NotFound => None,
-                Err((error, _)) => return Err(error),
-            };
-            if let Some(file) = diagnosed {
-                match remove_locked(&path, file, None)? {
-                    Removal::Removed => {}
-                    Removal::Kept(busy) => return Err(busy),
-                    Removal::Gone | Removal::Changed(_) => continue,
-                }
-            }
-            fs::create_dir_all(path.parent().ok_or(Error::Mismatch("cache path"))?)?;
-            let state = state.get_or_insert_with(|| (initial.take().expect("the initial state is made once"))());
-            match Writer::create(&path, key, span, codec(), state) {
-                Err(Error::Exists) => {}
-                created => return created,
-            }
-        }
-        Err(Error::InUse)
+        acquire(
+            &path,
+            span,
+            || Writer::resume_held(&path, key, codec()).map(|writer| (writer.span(), writer)),
+            Writer::into_file,
+            || {
+                let state = state.get_or_insert_with(|| (initial.take().expect("the initial state is made once"))());
+                Writer::create(&path, key, span, codec(), state)
+            },
+        )
     }
 
     pub fn discard(&self, key: &CacheKey) -> io::Result<bool> {
@@ -170,6 +157,37 @@ impl Cache {
         }
         Ok(files)
     }
+}
+
+fn acquire<W>(
+    path: &Path,
+    span: Span,
+    mut resume: impl FnMut() -> Result<(Span, W), (Error, Option<File>)>,
+    into_file: impl Fn(W) -> File,
+    mut create: impl FnMut() -> Result<W, Error>,
+) -> Result<W, Error> {
+    for _ in 0..4 {
+        let diagnosed = match resume() {
+            Ok((held, writer)) if held == span => return Ok(writer),
+            Ok((_, writer)) => Some(into_file(writer)),
+            Err((Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_), held)) => held,
+            Err((Error::Io(error), _)) if error.kind() == io::ErrorKind::NotFound => None,
+            Err((error, _)) => return Err(error),
+        };
+        if let Some(file) = diagnosed {
+            match remove_locked(path, file, None)? {
+                Removal::Removed => {}
+                Removal::Kept(busy) => return Err(busy),
+                Removal::Gone | Removal::Changed(_) => continue,
+            }
+        }
+        fs::create_dir_all(path.parent().ok_or(Error::Mismatch("cache path"))?)?;
+        match create() {
+            Err(Error::Exists) => {}
+            created => return created,
+        }
+    }
+    Err(Error::InUse)
 }
 
 struct CachedFile {
