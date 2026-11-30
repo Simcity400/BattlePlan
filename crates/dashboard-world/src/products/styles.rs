@@ -183,9 +183,13 @@ pub struct RunLooks {
     pub tags: HashMap<u32, Arc<str>>,
 }
 
+fn run_end(first_hour: i32, ordinals: u32) -> io::Result<i32> {
+    i32::try_from(i64::from(first_hour) + i64::from(ordinals) - 1).map_err(|_| io::Error::other(format!("a run of {ordinals} hours from hour {first_hour} ends outside the hour range")))
+}
+
 pub fn run_looks(recording: &Recording, run: u32) -> io::Result<RunLooks> {
     let held = recording.run(run)?;
-    let end = held.first_hour + held.ordinals as i32 - 1;
+    let end = run_end(held.first_hour, held.ordinals)?;
     let (mut looks, mut raw_looks, mut tags) = (HashMap::new(), HashMap::new(), HashMap::new());
     let mut failed = None;
     let held = read::at(recording, run, &[read::Read::all(TableId::LookFacts), read::Read::all(TableId::TagNames)], end)?;
@@ -947,6 +951,15 @@ impl BranchLooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_ending_at_the_last_hour_of_the_range_ends_there() {
+        assert_eq!(run_end(i32::MAX, 1).unwrap(), i32::MAX);
+        assert_eq!(run_end(i32::MAX - 9, 10).unwrap(), i32::MAX);
+        assert_eq!(run_end(100, 24).unwrap(), 123);
+        assert!(run_end(i32::MAX, 2).is_err(), "a run past the last hour is refused, not wrapped");
+        assert!(run_end(i32::MIN, 0).is_err(), "a run with no hour before the first is refused, not wrapped");
+    }
 
     #[test]
     fn a_style_request_naming_1500_countries_is_valid() {
