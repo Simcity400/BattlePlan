@@ -18,7 +18,7 @@ use crate::notice::{restore, Notice, NoticeEvent, Notices, Restored};
 use crate::pages::{Pages, PagesEffect, PagesEvent};
 use crate::playback::{Playback, PlaybackEvent};
 use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Campaigns, NoteEdit, RecordingId, Role, Slot};
-use crate::settings::{Settings, ThemeEditor, ThemeEffect, ThemeEvent};
+use crate::settings::{PathSyntax, Settings, ThemeEditor, ThemeEffect, ThemeEvent};
 use crate::update::{Update, UpdateEffect, UpdateEvent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +46,7 @@ pub struct Start {
     pub content_ready: bool,
     pub launch: Option<PathBuf>,
     pub built_in_themes: Vec<String>,
+    pub paths: PathSyntax,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +149,7 @@ pub struct App {
     notices: Notices,
     files: FileJobs,
     built_in_themes: Vec<String>,
+    paths: PathSyntax,
 }
 
 type Shown = Option<(RecordingId, u64)>;
@@ -156,7 +158,12 @@ impl App {
     pub fn new(start: Start) -> (App, Vec<AppEffect>) {
         let mut notices = Vec::new();
         let pages = Pages::new(start.catalogue, restore(start.pages, &mut notices));
-        let settings = restore(start.settings, &mut notices).unwrap_or_default();
+        let mut settings: Settings = restore(start.settings, &mut notices).unwrap_or_default();
+        let (folders, dropped) = settings.folders.kept(start.paths);
+        settings.folders = folders;
+        if !dropped.is_empty() {
+            notices.push(Notice::refusal("settings", dropped.join(" ")));
+        }
         let notes = restore(start.notes, &mut notices).unwrap_or_default();
         let mut app = App {
             location: if start.content_ready { Location::Map } else { Location::Settings(Section::Folders) },
@@ -179,6 +186,7 @@ impl App {
             notices: Notices::new(notices),
             files: FileJobs::default(),
             built_in_themes: start.built_in_themes,
+            paths: start.paths,
         };
         let mut effects = Vec::new();
         if let Some(folder) = app.settings.value().folders.recordings.clone() {
@@ -488,6 +496,9 @@ impl App {
             AppEvent::Leaving(event @ (LeavingEvent::Stay | LeavingEvent::Discard | LeavingEvent::Save)) => self.leave(event),
             AppEvent::Leaving(_) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Settings(next) => {
+                if let Err(refusal) = next.folders.check(self.paths) {
+                    return Outcome::Refused(refusal);
+                }
                 if next.channel != self.settings.value().channel {
                     if let Some(locked) = self.update.channel_locked() {
                         return Outcome::refuse(locked);
