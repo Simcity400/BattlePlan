@@ -691,6 +691,11 @@ fn a_spring_settles_as_the_boards_do() {
     assert!(hover.progress(0.0).abs() < 1e-6 && (hover.progress(hover.seconds()) - 1.0).abs() < 1e-6);
     assert!(hover.progress(hover.seconds() / 2.0) > 0.5);
     assert_eq!(Motion { duration_ms: 0, easing: Easing::None }.progress(0.0), 1.0);
+    let late = Motion { duration_ms: 90, easing: Easing::CubicBezier(CubicBezier { x1: 1.0, y1: 0.0, x2: 1.0, y2: 0.0 }) };
+    assert_eq!((late.progress(0.0), late.progress(late.seconds())), (0.0, 1.0));
+    assert_eq!(axis.progress(f32::MAX), 1.0);
+    let refused = ThemeError::ContrastOutOfRange { contrast: 50.0, min: 50.00000001, max: 100.0 };
+    assert!(refused.to_string().contains("outside 50.00000001 to 100"), "{refused}");
 }
 
 #[test]

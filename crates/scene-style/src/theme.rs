@@ -111,7 +111,7 @@ pub enum FloorTarget {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ThemeError {
-    ContrastOutOfRange { contrast: f32, min: f32, max: f32 },
+    ContrastOutOfRange { contrast: f32, min: f64, max: f64 },
     FloorUnreachable { role: ColourRole, ratio: f32, on: FloorTarget },
     TextBelowGate { role: ColourRole, ratio: f32, min: f32 },
     MarkBelowGate { slot: usize, ratio: f32, min: f32 },
@@ -215,7 +215,7 @@ impl Theme {
         let (min, max) = CONTRAST_RANGE;
         let contrast = f64::from(inputs.contrast);
         if !(contrast >= min && contrast <= max) {
-            return Err(ThemeError::ContrastOutOfRange { contrast: inputs.contrast, min: min as f32, max: max as f32 });
+            return Err(ThemeError::ContrastOutOfRange { contrast: inputs.contrast, min, max });
         }
         let derived = Derivation::new(inputs).run(&RESOLVE_ORDER[inputs.mode.index()])?;
         let report = gate::check(&Gate::of(&GATE, &derived.colour, derived.series.colours(), inputs.mode))?;

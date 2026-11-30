@@ -10,7 +10,13 @@ pub struct CubicBezier {
 
 impl CubicBezier {
     pub fn at(self, t: f32) -> f32 {
-        let t = f64::from(t.clamp(0.0, 1.0));
+        if !(t > 0.0) {
+            return 0.0;
+        }
+        if t >= 1.0 {
+            return 1.0;
+        }
+        let t = f64::from(t);
         let curve = |a: f64, b: f64, u: f64| 3.0 * a * u * (1.0 - u).powi(2) + 3.0 * b * u * u * (1.0 - u) + u.powi(3);
         let (x1, x2) = (f64::from(self.x1), f64::from(self.x2));
         let (mut lo, mut hi) = (0.0, 1.0);
@@ -48,11 +54,14 @@ impl Motion {
         if self.duration_ms == 0 {
             return 1.0;
         }
-        let t = (elapsed_seconds / self.seconds()).max(0.0);
+        let t = (f64::from(elapsed_seconds) / f64::from(self.seconds())).max(0.0);
         match self.easing {
             Easing::None => 1.0,
-            Easing::CubicBezier(curve) => curve.at(t.min(1.0)),
-            Easing::Spring => 1.0 - Spring::settling_in(self.seconds()).displacement(t * self.seconds()),
+            Easing::CubicBezier(curve) => curve.at(t.min(1.0) as f32),
+            Easing::Spring => {
+                let x = f64::from(SPRING_OMEGA_SETTLE) * t;
+                (1.0 - (1.0 + x) * (-x).exp()) as f32
+            }
         }
     }
 
@@ -78,11 +87,6 @@ pub struct Follower {
 impl Spring {
     pub fn settling_in(seconds: f32) -> Self {
         Self { omega: SPRING_OMEGA_SETTLE / seconds }
-    }
-
-    fn displacement(self, seconds: f32) -> f32 {
-        let x = self.omega * seconds;
-        (1.0 + x) * (-x).exp()
     }
 
     pub fn step(self, follower: Follower, target: f32, dt: f32) -> Follower {
