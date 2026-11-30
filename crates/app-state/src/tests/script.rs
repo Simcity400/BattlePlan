@@ -300,6 +300,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Notice(NoticeEvent::Raise(crate::notice::Notice::refusal("pages", "x"))),
         AppEvent::Notice(NoticeEvent::Applied("pages".into())),
         AppEvent::Library(LibraryEvent::SetFolder("/x".into())),
+        AppEvent::Library(LibraryEvent::Clear),
         AppEvent::SettingsWrite(SaveEvent::Change(Settings::default())),
         AppEvent::Playback(PlaybackEvent::Open { branch: 0, extent, at: 0 }),
         AppEvent::Playback(PlaybackEvent::Close),
@@ -319,7 +320,7 @@ fn internal_events() -> Vec<AppEvent> {
 const INTERNAL: [(&str, &[&str]); 16] = [
     ("campaign", &["choose-join", "rejoin"]),
     ("header country", &["at", "reset"]),
-    ("library", &["set-folder"]),
+    ("library", &["set-folder", "clear"]),
     ("persisted document", &["change"]),
     ("playback", &["open", "close"]),
     ("pages", &["change", "written", "not-written"]),

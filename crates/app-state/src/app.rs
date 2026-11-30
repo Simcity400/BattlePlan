@@ -470,7 +470,7 @@ impl App {
             }
             AppEvent::Notice(NoticeEvent::Raise(_) | NoticeEvent::Applied(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Notice(event) => self.notices.step(event).map(|never| match never {}),
-            AppEvent::Library(LibraryEvent::SetFolder(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Library(LibraryEvent::SetFolder(_) | LibraryEvent::Clear) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Library(event) => {
                 let outcome = self.library.step(event).map(AppEffect::Library);
                 if outcome.applied() {
@@ -800,9 +800,8 @@ impl App {
     fn follow_settings(&mut self, before: &Settings, effects: &mut Vec<AppEffect>) {
         let now = self.settings.value().clone();
         if now.folders.recordings != before.folders.recordings {
-            if let Some(folder) = now.folders.recordings.clone() {
-                effects.extend(self.library.step(LibraryEvent::SetFolder(folder)).effects().into_iter().map(AppEffect::Library));
-            }
+            let event = now.folders.recordings.clone().map_or(LibraryEvent::Clear, LibraryEvent::SetFolder);
+            effects.extend(self.library.step(event).effects().into_iter().map(AppEffect::Library));
         }
         if now.channel != before.channel {
             effects.extend(self.update.step(UpdateEvent::ChannelChanged).effects().into_iter().map(AppEffect::Update));
