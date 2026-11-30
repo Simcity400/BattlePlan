@@ -235,3 +235,21 @@ fn the_overflow_legend_entry_counts_the_series_it_hides_as_a_fact() {
     assert_eq!(more.label, format!("+{} more", 40 - shown), "the entry counts exactly the series this page does not show");
     assert!(has(&read(&m, &d.layout), "legend", "more", Shown::Exact), "{:?}", read(&m, &d.layout));
 }
+
+#[test]
+fn a_withheld_share_column_is_marked_not_left_blank() {
+    let kit = Kit::new();
+    let share = |a: Value| {
+        let mut b = TimeChartBuilder::share(H1936, H1936 + 100, "F", Format::Integer);
+        b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 50, a)]);
+        b.line("B", who("B", 1)).readings([(H1936, known(5)), (H1936 + 50, Value::NotApplicable(reason("No navy")))]);
+        b.build().unwrap().into_model()
+    };
+    let (withheld, empty) = (share(known(-3)), share(Value::NotApplicable(reason("No navy"))));
+    let d = draw(&kit, &withheld, None, &ChartState::default(), 700.0, 300.0);
+    assert!(has(&read(&withheld, &d.layout), "stack", "column", Shown::Withheld));
+    let covers = |d: &Drawn| hatches_in_data_hours(d).iter().any(|(a, z)| *a <= 70.0 && *z >= 80.0);
+    let blank = draw(&kit, &empty, None, &ChartState::default(), 700.0, 300.0);
+    assert!(!covers(&blank), "the twin draws nothing over hours 70 to 80");
+    assert!(covers(&d), "a withheld column carries the mark for a value known to be withheld: {:?}", hatches_in_data_hours(&d));
+}
