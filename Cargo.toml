@@ -87,6 +87,7 @@ scene-marks = { path = "crates/scene-marks" }
 scene-style = { path = "crates/scene-style" }
 scene-text = { path = "crates/scene-text" }
 scene-render = { path = "crates/scene-render" }
+timeline = { path = "crates/timeline" }
 app-harness = { path = "crates/app-harness" }
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 dashboard-base = { path = "crates/dashboard-base" }
