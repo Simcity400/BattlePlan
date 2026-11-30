@@ -175,6 +175,15 @@ pub fn gaps_over(spec: &TimelineSpec, hour: i32, from: i32, to: i32) -> impl Ite
     spec.gaps.iter().map(move |g| gap(g, hour)).filter(move |g| g.first <= to && g.last >= from)
 }
 
+pub fn tweens(m: &TimelineModel, next: &TimelineModel) -> bool {
+    let (a, b) = (&m.spec.0, &next.spec.0);
+    next.hour >= m.hour && a.first == b.first && a.scope == b.scope && a.height == b.height
+}
+
+pub fn same_run(now: &RunFacts<'_>, then: &RunFacts<'_>) -> bool {
+    now.key == then.key && now.start == then.start && now.shape == then.shape && now.paint == then.paint && now.since == then.since && now.lane == then.lane
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunFacts<'a> {
     pub key: &'a RowKey,
