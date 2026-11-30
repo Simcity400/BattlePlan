@@ -113,7 +113,7 @@ fn tile_marks(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, l: &LanesLayo
 
 fn tile_key(t: &PlacedTile) -> Key {
     match &t.target {
-        LaneTarget::Run(k, s) => Key::of(("heat-lanes", "run", k.as_str(), *s)),
+        LaneTarget::Run(k, s) => Key::of(("heat-lanes", "run", k.as_str(), *s, t.part)),
         LaneTarget::Hole(k, s) => Key::of(("heat-lanes", "hole", k.as_str(), *s)),
         LaneTarget::Lane(k) | LaneTarget::Readout(k) => Key::of(("heat-lanes", "tile", k.as_str())),
     }
@@ -233,10 +233,9 @@ fn over(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, o
     select(out, lanes_slot(), Some(plot_clip(l)));
     for (n, t) in [valid(&state.list.pinned), valid(&state.list.hover)].iter().enumerate() {
         let Some(t @ (LaneTarget::Run(..) | LaneTarget::Hole(..))) = t else { continue };
-        let tile = l.placed(t.lane()).and_then(|p| p.done.iter().chain(&p.live).find(|x| &x.target == t));
-        if let Some(tile) = tile {
-            let ink = cx.ink(st.hover_mark).with_alpha(st.hover_mark_opacity);
-            out.b.rect(Key::of(("heat-lanes", "outline", n)), tile.rect.from, &RectStyle::fill(Color::TRANSPARENT).stroke(st.hover_stroke, ink));
+        let ink = cx.ink(st.hover_mark).with_alpha(st.hover_mark_opacity);
+        for tile in l.placed(t.lane()).into_iter().flat_map(|p| p.done.iter().chain(&p.live)).filter(|x| &x.target == t) {
+            out.b.rect(Key::of(("heat-lanes", "outline", n, tile.part)), tile.rect.from, &RectStyle::fill(Color::TRANSPARENT).stroke(st.hover_stroke, ink));
         }
     }
     if state.list.keyboard

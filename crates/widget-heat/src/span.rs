@@ -40,10 +40,20 @@ fn negated(v: &Value) -> Value {
     }
 }
 
-fn magnitude(v: &Value, midpoint: Fixed) -> Option<Value> {
+enum Reach {
+    Bounds(Value),
+    Unbounded(Reason),
+}
+
+fn magnitude(v: &Value, midpoint: Fixed) -> Option<Reach> {
     let d = v.difference(&Value::known(midpoint)).ok()?;
-    let m = d.measured()?;
-    Some(if m.is_negative() { negated(&d) } else { d })
+    if !d.measured()?.is_negative() {
+        return Some(Reach::Bounds(d));
+    }
+    Some(match d {
+        Value::Partial { reason, .. } => Reach::Unbounded(reason),
+        exact => Reach::Bounds(negated(&exact)),
+    })
 }
 
 fn lower_bound(v: Value) -> Value {
@@ -70,10 +80,22 @@ impl Span {
                 }
             }
             Ramp::Diverging => {
-                let list: Vec<Value> = measured.filter_map(|v| magnitude(v, scale.midpoint)).collect();
+                let mut unbounded = None;
+                let list: Vec<Value> = measured
+                    .filter_map(|v| match magnitude(v, scale.midpoint)? {
+                        Reach::Bounds(m) => Some(m),
+                        Reach::Unbounded(r) => {
+                            unbounded.get_or_insert(r);
+                            None
+                        }
+                    })
+                    .collect();
                 match Value::max_of(&list) {
                     Some(m) => {
-                        let m = lower_bound(m);
+                        let m = match (unbounded, m.measured()) {
+                            (Some(r), Some(x)) => Value::partial(x, r, Bound::Partial),
+                            _ => lower_bound(m),
+                        };
                         let mid = Value::known(scale.midpoint);
                         let low = mid.difference(&m).unwrap_or_else(|_| unknown());
                         let high = Value::sum([&mid, &m]).unwrap_or_else(|_| unknown());
