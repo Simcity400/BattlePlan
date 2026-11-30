@@ -172,6 +172,7 @@ dependencies = [
  "widget-bars",
  "widget-breakdown",
  "widget-core",
+ "widget-heat",
  "widget-meter",
  "widget-table",
  "widget-time-chart",
@@ -18044,6 +18045,17 @@ dependencies = [
  "scene-marks",
  "scene-style",
  "test-unify",
+]
+
+[[package]]
+name = "widget-heat"
+version = "0.1.0"
+dependencies = [
+ "game-model",
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
 ]
 
 [[package]]
