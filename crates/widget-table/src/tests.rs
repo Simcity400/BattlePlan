@@ -1634,26 +1634,28 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
     #[test]
-    fn kept_rows_and_groups_draw_the_same_table_as_a_full_rebuild(spec in arb_kspec(), changes in arb_ksteps(), with_next in any::<bool>(), w in 280.0f32..900.0, h in 120.0f32..640.0) {
+    fn kept_rows_and_groups_draw_the_same_table_as_a_full_rebuild(spec in arb_kspec(), changes in arb_ksteps(), with_next in any::<bool>(), w in 280.0f32..900.0, h in 120.0f32..640.0, seed in any::<u64>()) {
         let kit = Kit::new();
         let view = |l: &TableLayout| laid_out(l);
         let check = widget_core::testing::KeptKit::<TableFamily> {
             cx: kit.cx(),
             frame: widget_core::FrameContent { title: "Scoreboard".into(), ..widget_core::FrameContent::default() },
             subject: widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false },
-            grid: (7, 10),
             fractions: &[0.0, 0.5, 1.0],
             layout: &view,
+            targets: &|_| Vec::new(),
+            seed,
         };
         let steps = kept_steps(spec, &changes, with_next, (w, h));
         let stats = widget_core::testing::kept_matches_full(&check, &steps);
         prop_assert!(stats.is_ok(), "{}", stats.as_ref().unwrap_err());
         let stats = stats.unwrap();
         let mut clicked = false;
-        for (k, r) in stats.iter().enumerate().skip(1) {
-            let (change, pokes) = &changes[k - 1];
-            clicked |= pokes.iter().any(|p| matches!(p, KPoke::Click(..)));
-            if !with_next && !clicked && pokes.is_empty() && steps[k].model.is_some() && steps[k].size == steps[k - 1].size && steps[k].revision == steps[k - 1].revision {
+        for (k, report) in stats.iter().enumerate().skip(1) {
+            let (change, _) = &changes[k - 1];
+            let r = &report.stats;
+            clicked |= report.input.iter().any(|p| matches!(p, widget_core::testing::Poke::Click(..)));
+            if !with_next && !clicked && !report.cleared && report.input.is_empty() && steps[k].model.is_some() && steps[k].size == steps[k - 1].size && steps[k].revision == steps[k - 1].revision {
                 match change {
                     KStep::Nothing => {
                         prop_assert!(r.groups > 1, "step {}: the table draws in groups", k);

@@ -509,7 +509,7 @@ struct ModelSpec {
 }
 
 fn arb_spec() -> impl Strategy<Value = ModelSpec> {
-    (0usize..5, prop::collection::vec((arb_value(), arb_value(), "[A-Za-zÀ-ÿ ]{0,24}"), 0..40), any::<bool>(), any::<bool>()).prop_map(|(form, rows, ranked, sorted)| {
+    (0usize..FORMS, prop::collection::vec((arb_value(), arb_value(), "[A-Za-zÀ-ÿ ]{0,24}"), 0..40), any::<bool>(), any::<bool>()).prop_map(|(form, rows, ranked, sorted)| {
         let rows = rows.into_iter().enumerate().map(|(i, (v, w, name))| (i, v, w, name)).collect();
         ModelSpec { form, rows, ranked, sorted, parts: vec!["a", "b"], mirrored: false }
     })
@@ -518,6 +518,8 @@ fn arb_spec() -> impl Strategy<Value = ModelSpec> {
 fn arb_model() -> impl Strategy<Value = BarsModel> {
     arb_spec().prop_map(|s| model_of(&s))
 }
+
+const FORMS: usize = 7;
 
 fn model_of(spec: &ModelSpec) -> BarsModel {
     let ModelSpec { form, ranked, sorted, .. } = *spec;
@@ -530,6 +532,8 @@ fn model_of(spec: &ModelSpec) -> BarsModel {
             1 => BarsBuilder::shares(3, "Total", Format::Integer, &parts),
             2 => BarsBuilder::net(3, "Net", Format::Number(NumberFormat::new(0).signed()), ("In", "Out"), Format::Integer),
             3 => BarsBuilder::butterfly(3, "Left", "Right", Format::Integer),
+            5 => BarsBuilder::stacked(3, "Total", Format::Integer, &parts),
+            6 => BarsBuilder::stacked_pair(3, "Top", "Bottom", Format::Integer),
             _ => BarsBuilder::opponents(3, "Value", Format::Integer),
         };
         let signed = |v: Value| match v.measured() {
@@ -549,7 +553,7 @@ fn model_of(spec: &ModelSpec) -> BarsModel {
                 2 => {
                     b.row(&key, person, v);
                 }
-                1 => {
+                1 | 5 => {
                     let total = match (v.measured(), w.measured()) {
                         (Some(x), Some(y)) if !x.is_negative() && !y.is_negative() => Value::known(x.checked_add(y).unwrap()),
                         _ => Value::NotRecorded(Reason::new("whole unread").unwrap()),
@@ -558,7 +562,7 @@ fn model_of(spec: &ModelSpec) -> BarsModel {
                     let split: Vec<(Arc<str>, Value)> = spec.parts.iter().map(|k| (Arc::from(*k), clean(amount(k, &v, &w)))).collect();
                     b.share_row(&key, person, total, split);
                 }
-                3 => {
+                3 | 6 => {
                     b.sides_row(&key, person, v, w);
                 }
                 _ => {
@@ -627,6 +631,7 @@ enum Change {
     Mirror,
     DropPart,
     AddPart,
+    Form(usize),
     Theme,
     Resize(f32, f32),
 }
@@ -649,6 +654,7 @@ fn arb_changes() -> impl Strategy<Value = Vec<(Change, Vec<PokeSpec>)>> {
         1 => Just(Change::AddPart),
         1 => Just(Change::Theme),
         1 => (200.0f32..900.0, 90.0f32..700.0).prop_map(|(w, h)| Change::Resize(w, h)),
+        1 => (0usize..FORMS).prop_map(Change::Form),
     ];
     let poke = prop_oneof![
         2 => (0u8..5).prop_map(PokeSpec::Key),
@@ -684,6 +690,7 @@ fn steps_of(spec: ModelSpec, changes: &[(Change, Vec<PokeSpec>)], with_next: boo
                 revision += 1;
                 gives = false;
             }
+            Change::Form(f) => s.form = *f,
             Change::Resize(w, h) => {
                 size = (*w, *h);
                 gives = false;
@@ -720,6 +727,33 @@ fn panel(kit: &Kit, size: (f32, f32)) -> widget_core::Panel<Bars> {
 }
 
 
+fn target_rects(l: &BarsLayout) -> Vec<Rect> {
+    let mut out = Vec::new();
+    for p in &l.visible {
+        let dy = l.rows_top + p.top - l.scroll;
+        for (_, axis, r) in &p.hits {
+            let (x0, x1) = match axis.and_then(|a| l.axes.get(a)) {
+                Some(a) => (a.px(r.x0).min(a.px(r.x1)), a.px(r.x0).max(a.px(r.x1))),
+                None => (r.x0, r.x1),
+            };
+            out.push(Rect::new(x0, r.y0 + dy, x1, r.y1 + dy));
+        }
+    }
+    out
+}
+
+fn bars_kit<'a>(kit: &'a Kit, view: &'a dyn Fn(&BarsLayout) -> String, seed: u64) -> widget_core::testing::KeptKit<'a, Bars> {
+    widget_core::testing::KeptKit {
+        cx: kit.cx(),
+        frame: widget_core::FrameContent { title: "Army size".into(), ..widget_core::FrameContent::default() },
+        subject: widget_core::body::Subject { subject: "armies".into(), things: "divisions".into(), loading_label: None, pinned: false },
+        fractions: &[0.0, 0.5, 1.0],
+        layout: view,
+        targets: &target_rects,
+        seed,
+    }
+}
+
 fn placed(visible: &[crate::Placed]) -> Vec<String> {
     visible.iter().map(|p| format!("{:?} {:?}", (p.index, &p.key, p.top, p.height, &p.marks, &p.labels), (&p.hits, &p.spoken, p.section, p.axes, p.head, p.name_missing, p.ids))).collect()
 }
@@ -729,17 +763,10 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(160))]
 
     #[test]
-    fn kept_rows_and_groups_draw_the_same_scene_as_a_full_rebuild(spec in arb_spec(), changes in arb_changes(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 90.0f32..700.0) {
+    fn kept_rows_and_groups_draw_the_same_scene_as_a_full_rebuild(spec in arb_spec(), changes in arb_changes(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 90.0f32..700.0, seed in any::<u64>()) {
         let kit = Kit::new();
         let view = |l: &BarsLayout| placed(&l.visible).join("\n");
-        let check = widget_core::testing::KeptKit::<Bars> {
-            cx: kit.cx(),
-            frame: widget_core::FrameContent { title: "Army size".into(), ..widget_core::FrameContent::default() },
-            subject: widget_core::body::Subject { subject: "armies".into(), things: "divisions".into(), loading_label: None, pinned: false },
-            grid: (6, 8),
-            fractions: &[0.0, 0.5, 1.0],
-            layout: &view,
-        };
+        let check = bars_kit(&kit, &view, seed);
         let steps = steps_of(spec, &changes, with_next, (w, h));
         let result = widget_core::testing::kept_matches_full(&check, &steps);
         prop_assert!(result.is_ok(), "{}", result.unwrap_err());
@@ -852,7 +879,7 @@ proptest! {
 }
 
 #[test]
-fn a_cleared_model_is_never_drawn_for_the_model_set_after_it() {
+fn a_cleared_model_hands_back_what_was_shown_and_answers_no_input() {
     let kit = Kit::new();
     let cx = kit.cx();
     let size = (480.0, 300.0);
@@ -873,13 +900,6 @@ fn a_cleared_model_is_never_drawn_for_the_model_set_after_it() {
     assert!(kept.tooltip().is_none(), "nothing the cleared model was laid out from is kept for input");
     assert!(kept.key(&cx, widget_core::Nav::End, widget_core::Mods::default(), 0).is_empty());
     assert_eq!(kept.recycle(), Some(race_model()), "the model the screen was built from is handed back");
-    kept.set_model(other(), None);
-    kept.rebuild(&cx, Fades::NONE);
-    let mut full = panel(&kit, size);
-    full.set_model(other(), None);
-    full.rebuild(&cx, Fades::NONE);
-    assert_eq!(kept.scene().draw_list(), full.scene().draw_list(), "the picture of the cleared model was reused");
-    assert_eq!(kept.semantics(), full.semantics());
 }
 
 struct Sprites {
@@ -1581,3 +1601,61 @@ fn geometry_that_is_not_finite_never_leaves_layout() {
     assert!(!crate::layout::drawable(&[at(f32::NAN)], &[], &[]));
     assert!(!crate::layout::drawable(&[], &[Rect::new(0.0, 0.0, f32::INFINITY, 1.0)], &[]));
 }
+
+#[test]
+fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
+    use widget_core::testing::{Expected, Poke, Step, expected_facts_hold};
+    let kit = Kit::new();
+    let view = |l: &BarsLayout| placed(&l.visible).join("\n");
+    let check = bars_kit(&kit, &view, 0);
+    let size = (600.0, 200.0);
+    let step = |m: BarsModel, next: Option<BarsModel>, pokes: Vec<Poke>| Step { model: Some((m, next)), revision: 0, size, pokes };
+    let parts = |order: [&str; 2]| order.map(|k| PartSpec::new(k, if k == "a" { "Alpha" } else { "Beta" }, Paint::Series(0)));
+    let split = |order: [&str; 2]| {
+        let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts(order));
+        b.share_row("r", who("Region", 1), known(100), [(Arc::from("a"), known(30)), (Arc::from("b"), known(70))]);
+        b.build().unwrap()
+    };
+    use widget_core::Panel;
+    let first = split(["a", "b"]);
+    let mut probe = Panel::<Bars>::new(check.frame.clone(), check.subject.clone(), size);
+    probe.set_body(widget_core::Body::Picture);
+    probe.set_model(first.clone(), None);
+    probe.rebuild(&kit.cx(), Fades::NONE);
+    let l = probe.layout().expect("laid out");
+    let alpha = target_rects(l).into_iter().zip(l.visible[0].hits.iter()).find(|(_, (t, ..))| matches!(t, BarTarget::Part(_, k) if &**k == "part:a")).map(|(r, _)| r.centre()).expect("Alpha's segment");
+    let row = |p: &Panel<Bars>| p.layout().and_then(|l| l.placed(&RowKey::from("r")).cloned()).ok_or_else(|| "no row".to_owned());
+    let lit = |p: &Panel<Bars>| {
+        let tip = p.tooltip().ok_or("no tooltip")?;
+        let on: Vec<String> = tip.rows.into_iter().filter(|r| r.tone == widget_core::Tone::Positive).map(|r| r.label).collect();
+        if on == ["Alpha"] { Ok(()) } else { Err(format!("lit {on:?}")) }
+    };
+    let eighth = |p: &Panel<Bars>| {
+        let r = row(p)?;
+        if r.spoken.spoken.contains("1 (12.5%)") { Ok(()) } else { Err(r.spoken.spoken) }
+    };
+    let withheld = |p: &Panel<Bars>| {
+        let r = row(p)?;
+        if bar_rects(&r).is_empty() && r.spoken.spoken.contains("more than the whole") { Ok(()) } else { Err(format!("{:?}", r.spoken)) }
+    };
+    let net = |v: i64| {
+        let mut b = BarsBuilder::net(9, "Net", Format::Integer, ("In", "Out"), Format::Integer);
+        b.scale_max(Fixed::integer(10));
+        b.row("r", who("Oil", 7), known(v));
+        b.build().unwrap()
+    };
+    let negative = kit.cx().ink(ColourRole::Negative);
+    let crossing = move |p: &Panel<Bars>| {
+        let r = row(p)?;
+        if r.marks.iter().any(|m| matches!(m, Mark::Bar { colour, sign: crate::layout::Sign::Negative, .. } if *colour == negative)) { Ok(()) } else { Err(format!("{:?}", r.marks)) }
+    };
+    let facts = [
+        Expected { name: "pinning Alpha still highlights Alpha after the columns reverse", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Click(alpha), Poke::Key(widget_core::Nav::Pin)]), step(split(["b", "a"]), None, Vec::new())], holds: &lit },
+        Expected { name: "a known 1 of 8 shows an exact 12.5%", steps: vec![step(shares_of(known(8), known(1), known(7)), None, Vec::new())], holds: &eighth },
+        Expected { name: "parts over their whole withhold the shares and keep the counts", steps: vec![step(shares_of(known(100), known(80), known(80)), None, Vec::new())], holds: &withheld },
+        Expected { name: "a net bar crossing zero ends in the negative fill", steps: vec![step(net(10), Some(net(-10)), Vec::new())], holds: &crossing },
+    ];
+    let result = expected_facts_hold(&check, &facts);
+    assert_eq!(result, Ok(()));
+}
+

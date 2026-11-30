@@ -348,10 +348,14 @@ impl Family for Lit {
     fn layout(_: &(), _: Option<&()>, _: &bool, _: Rect, _: &Ctx<'_>) {}
 
     fn marks(_: &(), _: &(), on: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
-        out.hit(0, Rect::new(0.0, 0.0, 600.0, 400.0));
-        if *on {
-            out.b.rect(scene_marks::Key::of("lit"), Rect::new(0.0, 0.0, 4.0, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
-        }
+        static STAMPS: std::sync::OnceLock<[scene_marks::Stamp; 2]> = std::sync::OnceLock::new();
+        let stamps = STAMPS.get_or_init(|| [scene_marks::Stamp::fresh(), scene_marks::Stamp::fresh()]);
+        out.group(scene_marks::Key::of("lit-group"), stamps[usize::from(*on)], |out| {
+            out.hit(0, Rect::new(0.0, 0.0, 600.0, 400.0));
+            if *on {
+                out.b.rect(scene_marks::Key::of("lit"), Rect::new(0.0, 0.0, 4.0, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+            }
+        });
     }
 
     fn reduce(_: &(), _: &(), on: &bool, input: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
@@ -374,12 +378,137 @@ fn the_kit_clicks_both_panels_and_reports_what_each_kept_step_built() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let view = |_: &()| String::new();
-    let check = KeptKit::<Lit> { cx, frame: content(), subject: subject(), grid: (4, 4), fractions: &[0.0], layout: &view };
+    let check = KeptKit::<Lit> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), seed: 1 };
     let step = |pokes: Vec<Poke>| Step { model: Some(((), None)), revision: 0, size: (600.0, 400.0), pokes };
     let stats = kept_matches_full(&check, &[step(Vec::new()), step(Vec::new()), step(vec![Poke::Click(Point::new(300.0, 300.0))])]).expect("kept matches full");
     assert_eq!(stats.len(), 3, "one figure per step");
-    assert_eq!(stats[1].records_built, 0, "an unchanged step builds nothing");
-    assert_eq!(stats[2].records_built, 1, "the click reached the family on the kept panel and lit its mark");
+    assert_eq!(stats[1].stats.records_built, 0, "an unchanged step builds nothing");
+    assert!(stats[2].input.contains(&Poke::Click(Point::new(300.0, 300.0))), "the report names the input before the step");
+    assert_eq!(stats[2].stats.records_built, 1, "the click reached the family on the kept panel and lit its mark");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Defect {
+    None,
+    LostRows,
+    NarrowTarget,
+    Tooltip,
+    StaleSize,
+    Intent,
+}
+
+struct Mutant<const D: u8>;
+
+#[derive(Clone, Debug, PartialEq)]
+struct MutantLayout {
+    kept: bool,
+    width: f32,
+    stamp: scene_marks::Stamp,
+}
+
+const DEFECTS: [Defect; 6] = [Defect::None, Defect::LostRows, Defect::NarrowTarget, Defect::Tooltip, Defect::StaleSize, Defect::Intent];
+
+impl<const D: u8> Mutant<D> {
+    fn defect() -> Defect {
+        DEFECTS[usize::from(D)]
+    }
+
+    fn broken(l: &MutantLayout, d: Defect) -> bool {
+        l.kept && Self::defect() == d
+    }
+}
+
+impl<const D: u8> Family for Mutant<D> {
+    type Model = ();
+    type State = bool;
+    type Layout = MutantLayout;
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &bool, body: Rect, _: &Ctx<'_>) -> MutantLayout {
+        MutantLayout { kept: false, width: body.width(), stamp: scene_marks::Stamp::fresh() }
+    }
+
+    fn relayout(_: &(), _: Option<&()>, _: &bool, body: Rect, _: &Ctx<'_>, previous: crate::family::Previous<'_, Self>) -> MutantLayout {
+        let width = if Self::defect() == Defect::StaleSize { previous.layout.width } else { body.width() };
+        let stamp = if previous.layout.width == width { previous.layout.stamp } else { scene_marks::Stamp::fresh() };
+        MutantLayout { kept: true, width, stamp }
+    }
+
+    fn marks(_: &(), l: &MutantLayout, _: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        out.group(scene_marks::Key::of("mutant"), l.stamp, |out| {
+            out.hit(0, Rect::new(0.0, 0.0, l.width, 400.0));
+            out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, l.width, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+        });
+        out.hit(if Self::broken(l, Defect::NarrowTarget) { 2 } else { 1 }, Rect::new(7.0, 0.0, 10.0, 400.0));
+        if !Self::broken(l, Defect::LostRows) {
+            out.want_rows(crate::out::RowWindow { first: 0, count: 1 });
+        }
+    }
+
+    fn reduce(_: &(), l: &MutantLayout, on: &bool, input: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
+        match input {
+            Input::Move { over, .. } => (over.is_some(), Vec::new()),
+            Input::Leave => (false, Vec::new()),
+            Input::Release { .. } if Self::broken(l, Defect::Intent) => (*on, vec![Intent::Seek { hour: 1 }]),
+            _ => (*on, Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), on: &bool, _: &MutantLayout) -> Option<u8> {
+        on.then_some(0)
+    }
+
+    fn tooltip(_: &(), l: &MutantLayout, _: &u8) -> Option<Tooltip> {
+        let title = if Self::broken(l, Defect::Tooltip) { "kept" } else { "fresh" };
+        Some(Tooltip { title: title.into(), hour: None, rows: Vec::new(), note: None, anchor: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+}
+
+fn mutant_kept<const D: u8>(seed: u64) -> Result<(), String> {
+    use crate::testing::{KeptKit, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |l: &MutantLayout| format!("{:?}", l.width);
+    let narrow = |_: &MutantLayout| vec![Rect::new(7.0, 0.0, 10.0, 400.0)];
+    let check = KeptKit::<Mutant<D>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &narrow, seed };
+    let step = || Step { model: Some(((), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
+    kept_matches_full(&check, &[step(), step(), step()]).map(|_| ())
+}
+
+#[test]
+fn the_kit_sees_each_kind_of_kept_path_defect_its_steps_never_named() {
+    for seed in 0..DEFECTS.len() as u64 {
+        assert_eq!(mutant_kept::<0>(seed), Ok(()), "a sound family passes whatever the seed");
+    }
+    let caught = [
+        (Defect::LostRows, mutant_kept::<1>(0), "wants"),
+        (Defect::NarrowTarget, mutant_kept::<2>(0), "target"),
+        (Defect::Tooltip, mutant_kept::<3>(0), "tooltips"),
+        (Defect::StaleSize, mutant_kept::<4>(0), "Resize"),
+        (Defect::Intent, mutant_kept::<5>(0), "intents"),
+    ];
+    for (defect, result, said) in caught {
+        let e = result.expect_err(&format!("{defect:?} is caught"));
+        assert!(e.contains(said), "{defect:?}: {e}");
+    }
+}
+
+#[test]
+fn expected_facts_run_on_both_panels() {
+    use crate::testing::{Expected, KeptKit, Step, expected_facts_hold};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |l: &MutantLayout| format!("{:?}", l.width);
+    let check = KeptKit::<Mutant<0>> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), seed: 0 };
+    let step = |pokes| Step { model: Some(((), None)), revision: 0, size: (600.0, 400.0), pokes };
+    let steps = || vec![step(Vec::new()), step(vec![crate::testing::Poke::Move(Point::new(300.0, 200.0))])];
+    let hovered = |p: &Panel<Mutant<0>>| if *p.state() { Ok(()) } else { Err("not hovered".to_owned()) };
+    let never = |_: &Panel<Mutant<0>>| Err("this fact is false".to_owned());
+    assert_eq!(expected_facts_hold(&check, &[Expected { name: "the pointer hovers", steps: steps(), holds: &hovered }]), Ok(()));
+    let e = expected_facts_hold(&check, &[Expected { name: "a false fact", steps: steps(), holds: &never }]).unwrap_err();
+    assert!(e.contains("a false fact") && e.contains("kept panel"), "{e}");
 }
 
 #[test]
@@ -612,3 +741,4 @@ fn a_lane_holds_as_many_items_as_fit_with_their_gaps() {
     assert_eq!(crate::capacity((0.0, 16.0), 17.0, 3.0), 0);
     assert_eq!(crate::capacity((10.0, 27.0), 17.0, 3.0), 1);
 }
+
