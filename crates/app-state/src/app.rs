@@ -13,6 +13,7 @@ use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, SaveTa
 use crate::library::{Library, LibraryEffect, LibraryEvent};
 use crate::machine::{Ignored, Machine, Outcome, Refusal};
 use crate::map::{Map, MapEffect, MapEvent, MapSurface};
+use crate::notice::{restore, NoticeEvent, Notices, Restored};
 use crate::pages::{Pages, PagesEffect, PagesEvent};
 use crate::playback::{Playback, PlaybackEvent};
 use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Campaigns, NoteEdit, RecordingId, Role, Slot};
@@ -37,9 +38,9 @@ pub enum Location {
 
 pub struct Start {
     pub catalogue: Catalogue,
-    pub pages: Option<PagesDocument>,
-    pub settings: Option<Settings>,
-    pub notes: Option<CampaignNotes>,
+    pub pages: Restored<PagesDocument>,
+    pub settings: Restored<Settings>,
+    pub notes: Restored<CampaignNotes>,
     pub updates_off: Option<String>,
     pub content_ready: bool,
     pub launch: Option<PathBuf>,
@@ -54,6 +55,7 @@ pub enum AppEvent {
     ChooseJoin { role: Role, segment: String, parent: Option<String> },
     Header(Role, HeaderEvent),
     Map(MapSurface, MapEvent),
+    Notice(NoticeEvent),
     Library(LibraryEvent),
     Note(NoteEdit),
     NotesWrite(SaveEvent<CampaignNotes>),
@@ -112,18 +114,22 @@ pub struct App {
     width: u32,
     headers: BTreeMap<Role, (Option<RecordingId>, Header)>,
     maps: BTreeMap<MapSurface, Map>,
+    notices: Notices,
 }
 
 type Shown = Option<(RecordingId, u64)>;
 
 impl App {
     pub fn new(start: Start) -> (App, Vec<AppEffect>) {
-        let pages = Pages::new(start.catalogue, start.pages);
+        let mut notices = Vec::new();
+        let pages = Pages::new(start.catalogue, restore(start.pages, &mut notices));
+        let settings = restore(start.settings, &mut notices).unwrap_or_default();
+        let notes = restore(start.notes, &mut notices).unwrap_or_default();
         let mut app = App {
             location: if start.content_ready { Location::Map } else { Location::Settings(Section::Folders) },
             campaigns: Campaigns::default(),
             library: Library::default(),
-            notes: Persisted::loaded(start.notes.unwrap_or_default()),
+            notes: Persisted::loaded(notes),
             playback: Playback::default(),
             layouts: Persisted::loaded(pages.document().clone()),
             pages,
@@ -131,12 +137,13 @@ impl App {
             export: Export::default(),
             update: Update::new(start.updates_off),
             leaving: Leaving::Staying,
-            settings: Persisted::loaded(start.settings.filter(|s| crate::document::Document::check(s).is_ok()).unwrap_or_default()),
+            settings: Persisted::loaded(settings),
             theme: ThemeEditor::Closed,
             input: Input::default(),
             width: crate::layout::BREAKPOINTS[0].0,
             headers: BTreeMap::new(),
             maps: BTreeMap::new(),
+            notices: Notices::new(notices),
         };
         let mut effects = Vec::new();
         if let Some(folder) = app.settings.value().folders.recordings.clone() {
@@ -214,6 +221,10 @@ impl App {
 
     pub fn followed(&self, role: Role) -> Followed<'_> {
         self.header(role).map_or(Followed::Player, Header::followed)
+    }
+
+    pub fn notices(&self) -> &Notices {
+        &self.notices
     }
 
     pub fn map(&self, surface: MapSurface) -> Option<&Map> {
@@ -337,6 +348,7 @@ impl App {
                     (outcome, _) => outcome,
                 }
             }
+            AppEvent::Notice(event) => self.notices.step(event).map(|never| match never {}),
             AppEvent::Library(LibraryEvent::SetFolder(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Library(event) => {
                 let outcome = self.library.step(event).map(AppEffect::Library);

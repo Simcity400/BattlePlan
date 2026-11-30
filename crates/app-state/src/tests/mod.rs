@@ -8,6 +8,7 @@ mod export;
 mod update;
 mod leaving;
 mod map;
+mod notice;
 mod settings;
 mod input;
 mod app;
