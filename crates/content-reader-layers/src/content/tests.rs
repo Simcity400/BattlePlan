@@ -15,7 +15,7 @@ fn a_windows_mod_path_resolves_only_to_the_same_mod_installed_here() {
     fs::create_dir_all(user.join("mod/local mod")).unwrap();
     fs::create_dir_all(workshop.join("99")).unwrap();
     fs::write(workshop.join("99/pack.zip"), b"synthetic").unwrap();
-    let here = |value: &str| same_mod_here(value, &user, Some(&workshop));
+    let here = |value: &str| same_mod_here(value, &user, Some(&workshop), None);
     assert!(windows_absolute("C:/Program Files (x86)/Steam/steamapps/workshop/content/1234/99"));
     assert!(windows_absolute(r"D:\mods") && windows_absolute(r"\\server\share") && !windows_absolute("mod/a"));
     assert_eq!(
@@ -35,12 +35,40 @@ fn a_windows_mod_path_resolves_only_to_the_same_mod_installed_here() {
         "C:/Steam/steamapps/workshop/content/4321/99",
         "D:/Profiles/player/Paradox Interactive/Game/mod/missing",
         "D:/Profiles/player/mod/local mod/../../user",
+        "D:/Profiles/player/mod/..",
+        "C:/Steam/steamapps/workshop/content/1234/../1234/99",
         "C:/Games/elsewhere",
     ] {
         let error = here(refused).unwrap_err().to_string();
         assert!(error.contains("names the Windows path") && error.contains(refused), "{refused}: {error}");
     }
-    assert!(same_mod_here("C:/Steam/steamapps/workshop/content/1234/99", &user, None).is_err());
+    assert!(same_mod_here("C:/Steam/steamapps/workshop/content/1234/99", &user, None, None).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(not(windows))]
+fn a_relocated_mod_is_the_installation_its_descriptor_names() {
+    let root = std::env::temp_dir().join(format!("windows-mod-identity-{}", std::process::id()));
+    let user = root.join("user");
+    let workshop = root.join("steamapps/workshop/content/1234");
+    fs::create_dir_all(workshop.join("99")).unwrap();
+    fs::create_dir_all(user.join("mod/local mod")).unwrap();
+    fs::write(user.join("mod/local mod/descriptor.mod"), "name=\"Local\"\nremote_file_id=\"55\"\n").unwrap();
+    let layer = |name: &str, text: &str| {
+        let descriptor = user.join("mod").join(name);
+        fs::write(&descriptor, text).unwrap();
+        descriptor_layer(name.into(), descriptor, &user, true, Some(&workshop), CoveragePolicy::default())
+    };
+    assert!(layer("same.mod", "name=\"W\"\nremote_file_id=\"99\"\npath=\"C:/Steam/steamapps/workshop/content/1234/99\"\n").is_ok());
+    for (name, text) in [
+        ("other.mod", "name=\"W\"\nremote_file_id=\"98\"\npath=\"C:/Steam/steamapps/workshop/content/1234/99\"\n"),
+        ("local.mod", "name=\"L\"\nremote_file_id=\"56\"\npath=\"D:/Profiles/player/mod/local mod\"\n"),
+    ] {
+        let error = layer(name, text).err().expect("a folder holding another mod is refused").to_string();
+        assert!(error.contains("names the Windows path"), "{name}: {error}");
+    }
+    assert!(layer("local-same.mod", "name=\"L\"\nremote_file_id=\"55\"\npath=\"D:/Profiles/player/mod/local mod\"\n").is_ok());
     fs::remove_dir_all(root).unwrap();
 }
 

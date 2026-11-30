@@ -197,15 +197,19 @@ pub fn unsaved_recording(folder: &Path, campaign: &[u8]) -> io::Result<Option<Pa
         .map_err(io::Error::other)
 }
 
-pub fn utf16_len(text: &str) -> usize {
-    text.chars().map(char::len_utf16).sum()
+fn units(character: char) -> usize {
+    if cfg!(windows) { character.len_utf16() } else { character.len_utf8() }
 }
 
-pub fn truncate(text: &str, units: usize) -> &str {
+pub fn name_units(text: &str) -> usize {
+    text.chars().map(units).sum()
+}
+
+pub fn truncate(text: &str, limit: usize) -> &str {
     let mut used = 0;
     for (at, character) in text.char_indices() {
-        used += character.len_utf16();
-        if used > units {
+        used += units(character);
+        if used > limit {
             return &text[..at];
         }
     }
@@ -301,9 +305,16 @@ pub fn rename(from: &Path, stem: &str) -> io::Result<PathBuf> {
         }
         match replay_settings::publication::rename_new(from, &to) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            result => return result.map(|()| to),
+            result => return result.map(|unsynced| moved(to, unsynced)),
         }
     }
+}
+
+fn moved(to: PathBuf, unsynced: Option<io::Error>) -> PathBuf {
+    if let Some(error) = unsynced {
+        eprintln!("{}: moved, but the system didn’t confirm it reached the disk: {error}", to.display());
+    }
+    to
 }
 
 pub fn place_new(source: &Path, folder: &Path, stem: &str) -> io::Result<PathBuf> {
@@ -311,7 +322,7 @@ pub fn place_new(source: &Path, folder: &Path, stem: &str) -> io::Result<PathBuf
         let target = numbered(folder, stem, number);
         match replay_settings::publication::rename_new(source, &target) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            result => return result.map(|()| target),
+            result => return result.map(|unsynced| moved(target, unsynced)),
         }
     }
     Err(io::Error::other("no free recording name"))
@@ -323,16 +334,17 @@ pub fn publish_new(
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<PathBuf> {
     let temporary = folder.join(format!("{stem}.{EXTENSION}.{}.tmp", std::process::id()));
-    let placed = OpenOptions::new()
+    let mut file = OpenOptions::new()
         .read(true)
         .write(true)
         .create_new(true)
-        .open(&temporary)
-        .and_then(|mut file| {
-            write(&mut file)?;
-            file.sync_all()
-        })
-        .and_then(|()| place_new(&temporary, folder, stem));
+        .open(&temporary)?;
+    let placed = write(&mut file)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            drop(file);
+            place_new(&temporary, folder, stem)
+        });
     if placed.is_err() {
         let _ = fs::remove_file(&temporary);
     }
@@ -456,11 +468,16 @@ mod tests {
         }
         let long = "Ж".repeat(400) + "😀";
         let stem = file_stem(&long).unwrap();
-        assert_eq!(utf16_len(&stem), MAX_STEM);
+        assert!((MAX_STEM - 1..=MAX_STEM).contains(&name_units(&stem)), "cut at a character boundary");
         let name = format!("{stem} (18446744073709551615).{EXTENSION}");
-        assert!(utf16_len(&name) <= MAX_COMPONENT);
-        assert_eq!(truncate("a😀b", 2), "a");
-        assert_eq!(truncate("a😀b", 3), "a😀");
+        assert!(name_units(&name) <= MAX_COMPONENT);
+        let folder = scratch("longest");
+        fs::write(folder.join(&name), b"").expect("the longest name a recording can get is one the folder takes");
+        fs::write(folder.join(file_stem(&"大".repeat(100)).unwrap() + &format!(" (2).{EXTENSION}")), b"").unwrap();
+        fs::remove_dir_all(folder).unwrap();
+        let emoji = if cfg!(windows) { 2 } else { 4 };
+        assert_eq!(truncate("a😀b", emoji), "a");
+        assert_eq!(truncate("a😀b", emoji + 1), "a😀");
     }
 
     #[test]
@@ -539,6 +556,10 @@ mod tests {
         );
         let left: Vec<_> = fs::read_dir(&folder).unwrap().collect();
         assert_eq!(left.len(), 2, "no temporary file is left");
+        let theirs = folder.join(format!("Italy 1943.{EXTENSION}.{}.tmp", std::process::id()));
+        fs::write(&theirs, b"another writer's").unwrap();
+        assert!(publish_new(&folder, "Italy 1943", |_| Ok(())).is_err());
+        assert_eq!(fs::read(&theirs).unwrap(), b"another writer's", "a temporary file this call did not make is not removed");
         fs::remove_dir_all(folder).unwrap();
     }
 

@@ -158,7 +158,7 @@ impl GameExecutable {
             return Some(Self::Windows(windows));
         }
         let native = game_dir.join(NATIVE_EXECUTABLE);
-        native.is_file().then_some(Self::Native(native))
+        (!cfg!(windows) && native.is_file()).then_some(Self::Native(native))
     }
 }
 
@@ -1151,9 +1151,9 @@ fn required(document: &Document, key: &[u8]) -> io::Result<String> {
         .ok_or_else(|| crate::content_error(format!("descriptor lacks {}", String::from_utf8_lossy(key))))
 }
 
-fn source_path(base: &Path, value: &str, absolute_allowed: bool, workshop: Option<&Path>) -> io::Result<PathBuf> {
+fn source_path(base: &Path, value: &str, absolute_allowed: bool, workshop: Option<&Path>, remote: Option<&str>) -> io::Result<PathBuf> {
     if absolute_allowed && !cfg!(windows) && windows_absolute(value) {
-        return same_mod_here(value, base, workshop);
+        return same_mod_here(value, base, workshop, remote);
     }
     let path = Path::new(value);
     if path.is_absolute() {
@@ -1172,11 +1172,19 @@ fn windows_absolute(value: &str) -> bool {
     drive || value.starts_with("\\\\") || value.starts_with("//")
 }
 
-fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>) -> io::Result<PathBuf> {
-    let parts: Vec<&str> = value.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".").collect();
+pub(super) fn windows_parts(value: &str) -> Vec<&str> {
+    value.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".").collect()
+}
+
+fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>, remote: Option<&str>) -> io::Result<PathBuf> {
+    let parts = windows_parts(value);
     let same = |part: &str, name: &str| part.eq_ignore_ascii_case(name);
-    let under = |folder: PathBuf, rest: &[&str]| {
-        (!rest.contains(&"..")).then(|| rest.iter().fold(folder, |path, part| path.join(part)))
+    let under = |folder: &Path, rest: &[&str]| {
+        (!rest.is_empty() && !rest.contains(&"..")).then(|| rest.iter().fold(folder.to_path_buf(), |path, part| path.join(part)))
+    };
+    let installed_id = |folder: &Path| -> Option<String> {
+        let document = parser::parse(&fs::read(folder.join("descriptor.mod")).ok()?).ok()?;
+        scalar(&document, b"remote_file_id").ok().flatten().filter(|id| !id.is_empty())
     };
     let in_workshop = parts
         .windows(4)
@@ -1184,12 +1192,16 @@ fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>) -> io::R
         .and_then(|at| {
             let root = workshop?;
             let app = root.file_name()?.to_str()?;
-            same(parts[at + 2], app).then(|| under(root.join(parts[at + 3]), &parts[at + 4..])).flatten()
+            let item = parts[at + 3];
+            (same(parts[at + 2], app) && remote.is_none_or(|remote| remote == item)).then(|| under(root, &parts[at + 3..])).flatten()
         });
     let in_mods = || {
         let at = parts.iter().rposition(|part| same(part, "mod"))?;
-        let name = parts.get(at + 1)?;
-        under(user_dir.join("mod").join(name), &parts[at + 2..])
+        let mods = user_dir.join("mod");
+        let path = under(&mods, &parts[at + 1..])?;
+        let folder = mods.join(parts[at + 1]);
+        let mismatched = remote.zip(installed_id(&folder)).is_some_and(|(remote, installed)| remote != installed);
+        (!mismatched).then_some(path)
     };
     in_workshop
         .or_else(in_mods)
@@ -1214,14 +1226,17 @@ fn descriptor_layer(
     let descriptor_hash = descriptor_bytes.digest();
     let folder = scalar(&document, b"path")?;
     let archive = scalar(&document, b"archive")?;
+    let remote = scalar(&document, b"remote_file_id")?.filter(|id| !id.is_empty());
+    let remote = remote.as_deref();
     let source = match (folder, archive) {
         (Some(folder), None) => LayerSource::Folder(source_path(
             base,
             folder.trim_end_matches(['/', '\\']),
             is_mod,
             workshop,
+            remote,
         )?),
-        (None, Some(archive)) => LayerSource::Archive(source_path(base, &archive, is_mod, workshop)?),
+        (None, Some(archive)) => LayerSource::Archive(source_path(base, &archive, is_mod, workshop, remote)?),
         _ => {
             return Err(invalid(format!(
                 "{} must declare exactly one of path or archive",
@@ -5438,6 +5453,9 @@ pub fn playback(
             ))
         });
     let mut notes = Vec::new();
+    if let Some(GameExecutable::Native(_)) = game_dir.as_deref().and_then(GameExecutable::find) {
+        notes.push(NATIVE_EXECUTABLE_UNPROVEN.to_owned());
+    }
     let mut unshown = Vec::new();
     let mut layers = ResolvedLayers {
         coverage,

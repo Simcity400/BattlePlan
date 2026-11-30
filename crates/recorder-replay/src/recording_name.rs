@@ -31,7 +31,7 @@ impl RecordingName {
             .as_deref()
             .and_then(recording_files::file_stem)
             .unwrap_or_else(|| "Campaign".into());
-        let room = recording_files::MAX_STEM - recording_files::utf16_len(&tail);
+        let room = recording_files::MAX_STEM - recording_files::name_units(&tail);
         let head = recording_files::truncate(&head, room).trim_end();
         recording_files::file_stem(&format!("{head}{tail}"))
             .expect("a recording name is never empty")

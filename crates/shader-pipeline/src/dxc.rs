@@ -182,17 +182,18 @@ fn open(path: &Path) -> Result<libloading::Library, libloading::Error> {
 
 pub(crate) struct Library {
     create: CreateInstance,
+    _loaded: libloading::Library,
 }
 
 impl Library {
     pub(crate) fn load(path: &Path) -> Result<Self, String> {
         let library = open(path).map_err(|error| format!("{LIBRARY} did not load: {error}"))?;
-        // SAFETY: DxcCreateInstance has this signature in every DXC build.
+        // SAFETY: DxcCreateInstance has this signature in every DXC build; the library it points
+        // into lives in `_loaded` as long as `create` does.
         let create = unsafe { library.get::<CreateInstance>(b"DxcCreateInstance\0") }
             .map(|symbol| *symbol)
             .map_err(|_| format!("{LIBRARY} has no DxcCreateInstance"))?;
-        std::mem::forget(library);
-        Ok(Self { create })
+        Ok(Self { create, _loaded: library })
     }
 
     fn compiler(&self) -> Result<Com<Compiler3Vtbl>, String> {

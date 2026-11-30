@@ -116,7 +116,7 @@ fn path_key(path: &Path) -> String {
 }
 
 pub fn same_path(first: &Path, second: &Path) -> bool {
-    path_key(first) == path_key(second)
+    if cfg!(windows) { path_key(first) == path_key(second) } else { first == second }
 }
 
 impl Default for RecorderSettings {
@@ -173,6 +173,7 @@ impl RecorderSettings {
         directory().join("settings.json")
     }
     pub fn load() -> io::Result<Self> {
+        platform::data_dir()?;
         Self::load_from(&Self::path())
     }
     pub fn load_from(path: &Path) -> io::Result<Self> {
@@ -332,6 +333,38 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_unix_folder_is_its_own_path_with_its_own_case() {
+        assert!(same_path(Path::new("/data/r"), Path::new("/data/r/")));
+        assert!(!same_path(Path::new("/data/R"), Path::new("/data/r")));
+        assert!(!same_path(Path::new("/data/a\\b"), Path::new("/data/a/b")));
+        let campaign = "00000000-0000-4000-8000-000000000000";
+        let mut settings = RecorderSettings::default();
+        assert!(settings.choose_name(Path::new("/data/r"), campaign, true));
+        assert!(settings.name_chosen(Path::new("/data/r"), campaign.to_uppercase().as_bytes()));
+        assert!(!settings.name_chosen(Path::new("/data/R"), campaign.as_bytes()));
+    }
+
+    #[test]
+    fn an_unplaced_data_folder_is_an_error_not_a_temporary_one() {
+        let redirected = platform::redirect(Path::new("relative"), Path::new("relative"));
+        let names: Vec<&str> = redirected.iter().map(|(name, _)| *name).chain(["HOME"]).collect();
+        let previous: Vec<_> = names.iter().map(|name| (*name, std::env::var_os(name))).collect();
+        for name in &names {
+            unsafe { std::env::set_var(name, "relative") };
+        }
+        let loaded = RecorderSettings::load();
+        for (name, value) in previous {
+            match value {
+                Some(value) => unsafe { std::env::set_var(name, value) },
+                None => unsafe { std::env::remove_var(name) },
+            }
+        }
+        assert!(loaded.is_err(), "{loaded:?}");
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn a_chosen_name_belongs_to_a_recording_by_folder_and_campaign() {
         let campaign = "00000000-0000-4000-8000-000000000000";
         let mut settings = RecorderSettings::default();
@@ -355,54 +388,55 @@ mod tests {
         let root = scratch("save-folders");
         let path = root.join("settings.json");
         let default = default_save_folder();
+        let folder = |windows: &str, unix: &str| PathBuf::from(if cfg!(windows) { windows } else { unix });
         let settings = RecorderSettings::update_at(&path, |settings| {
-            settings.choose_save_folder(PathBuf::from(r"C:\first"));
+            settings.choose_save_folder(folder(r"C:\first", "/first"));
         })
         .unwrap()
         .value;
         assert_eq!(
             settings.session_roots(),
-            [PathBuf::from(r"C:\first"), default.clone()]
+            [folder(r"C:\first", "/first"), default.clone()]
         );
         let settings = RecorderSettings::update_at(&path, |settings| {
-            settings.choose_save_folder(PathBuf::from(r"C:\second"));
-            settings.choose_save_folder(PathBuf::from(r"c:/SECOND"));
+            settings.choose_save_folder(folder(r"C:\second", "/second"));
+            settings.choose_save_folder(folder(r"c:/SECOND", "/second/"));
         })
         .unwrap()
         .value;
         assert_eq!(
             settings.session_roots(),
             [
-                PathBuf::from("c:/SECOND"),
+                folder("c:/SECOND", "/second/"),
                 default.clone(),
-                PathBuf::from(r"C:\first")
+                folder(r"C:\first", "/first")
             ]
         );
         let mut chosen = settings;
-        chosen.choose_save_folder(PathBuf::from(r"C:\FIRST"));
+        chosen.choose_save_folder(folder(r"C:\FIRST", "/first/"));
         assert_eq!(
             chosen.session_roots(),
             [
-                PathBuf::from(r"C:\FIRST"),
+                folder(r"C:\FIRST", "/first/"),
                 default.clone(),
-                PathBuf::from("c:/SECOND")
+                folder("c:/SECOND", "/second/")
             ]
         );
         let settings = RecorderSettings::update_at(&path, |settings| {
-            settings.forget_save_folder(Path::new(r"c:\First"));
+            settings.forget_save_folder(&folder(r"c:\First", "/first"));
             settings.forget_save_folder(&default);
         })
         .unwrap()
         .value;
-        assert_eq!(settings.session_roots(), [PathBuf::from("c:/SECOND")]);
+        assert_eq!(settings.session_roots(), [folder("c:/SECOND", "/second/")]);
         assert_eq!(RecorderSettings::load_from(&path).unwrap(), settings);
         let mut kept = settings;
-        assert!(!kept.keep_session_root(PathBuf::from(r"\\?\C:\Second")));
-        assert!(kept.keep_session_root(PathBuf::from(r"C:\first")));
-        assert!(!kept.keep_session_root(PathBuf::from("c:/first")));
+        assert!(!kept.keep_session_root(folder(r"\\?\C:\Second", "/second")));
+        assert!(kept.keep_session_root(folder(r"C:\first", "/first")));
+        assert!(!kept.keep_session_root(folder("c:/first", "/first/")));
         assert_eq!(
             kept.session_roots(),
-            [PathBuf::from("c:/SECOND"), PathBuf::from(r"C:\first")]
+            [folder("c:/SECOND", "/second/"), folder(r"C:\first", "/first")]
         );
         fs::remove_dir_all(root).unwrap();
     }

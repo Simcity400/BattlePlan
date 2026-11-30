@@ -15,6 +15,12 @@ pub struct Config {
     pub older_game_dirs: Vec<PathBuf>,
 }
 
+const MISSING_GAME: &str = if cfg!(windows) {
+    "Choose the game folder that contains hoi4.exe."
+} else {
+    "Choose the game folder that contains hoi4.exe or hoi4."
+};
+
 impl Config {
     pub fn path() -> io::Result<PathBuf> {
         Ok(platform::config_dir()?.join("content.json"))
@@ -49,7 +55,7 @@ impl Config {
 
     pub fn resolve_options(&self) -> io::Result<ResolveOptions> {
         if content_reader_layers::GameExecutable::find(&self.game_dir).is_none() {
-            return Err(invalid("Choose the game folder that contains hoi4.exe or hoi4."));
+            return Err(invalid(MISSING_GAME));
         }
         if !self.user_dir.is_dir() {
             return Err(invalid("This Paradox user folder doesn’t exist."));
@@ -66,7 +72,10 @@ impl Config {
     }
 
     pub fn recording_library() -> io::Result<PathBuf> {
-        let library = replay_settings::recorder_settings::RecorderSettings::load()?.effective_save_folder();
+        let library = match replay_settings::recorder_settings::RecorderSettings::load()?.save_folder {
+            Some(folder) => folder,
+            None => platform::captures_dir()?,
+        };
         library.canonicalize()
     }
 }
@@ -142,7 +151,7 @@ mod tests {
         };
         assert_eq!(
             refusal(&folder, &folder),
-            "Choose the game folder that contains hoi4.exe or hoi4."
+            super::MISSING_GAME
         );
         std::fs::write(game.join("hoi4.exe"), b"").unwrap();
         assert_eq!(
