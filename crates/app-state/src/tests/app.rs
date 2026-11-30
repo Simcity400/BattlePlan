@@ -2,10 +2,8 @@ use std::path::PathBuf;
 
 use proptest::collection::vec;
 use proptest::prelude::any;
-use proptest::test_runner::TestRunner;
 
 use crate::app::{App, AppEffect, AppEvent, Location, Start, NOTHING_TO_EXPORT};
-use crate::check::config;
 use crate::document::{SaveEffect, SaveEvent};
 use crate::export::{ExportEffect, Exporting, Target};
 use crate::frame::FramesEvent;
@@ -240,9 +238,7 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
 
 #[test]
 fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_sequence() {
-    let mut runner = TestRunner::new(config(256, 0xa995_7a7e));
-    runner
-        .run(&vec((any::<u8>(), any::<u32>()), 0..64), |ops| {
+    crate::check::run(256, 0xa995_7a7e, vec((any::<u8>(), any::<u32>()), 0..64), |ops| {
             let mut app = start();
             for (choice, pick) in ops {
                 let next = event(&app, choice, pick);
@@ -263,6 +259,5 @@ fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_se
                 }
             }
             Ok(())
-        })
-        .unwrap();
+        });
 }
