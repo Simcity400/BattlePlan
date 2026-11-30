@@ -219,29 +219,33 @@ pub fn sync_file(destination: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub fn rename_new(source: &Path, target: &Path) -> io::Result<()> {
+pub fn rename_new(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
     let (from, to) = (wide(source)?, wide(target)?);
     // SAFETY: both paths are NUL-terminated.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
         Err(io::Error::last_os_error())
     } else {
-        Ok(())
+        Ok(None)
     }
 }
 
 #[cfg(target_os = "linux")]
-pub fn rename_new(source: &Path, target: &Path) -> io::Result<()> {
+pub fn rename_new(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let text = |path: &Path| {
         CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))
     };
     let (from, to) = (text(source)?, text(target)?);
+    let folder = |path: &Path| path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_owned();
+    let (from_folder, to_folder) = (folder(source), folder(target));
+    let to_directory = std::fs::File::open(&to_folder)?;
+    let from_directory = if from_folder == to_folder { None } else { Some(std::fs::File::open(&from_folder)?) };
     // SAFETY: both paths are NUL-terminated and relative ones resolve against the working folder.
     if unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let folder = target.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    std::fs::File::open(folder)?.sync_all()
+    let synced = to_directory.sync_all().and_then(|()| from_directory.map_or(Ok(()), |directory| directory.sync_all()));
+    Ok(synced.err())
 }
 
 #[cfg(windows)]
@@ -344,5 +348,27 @@ mod tests {
             wide(Path::new(&invalid)).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_rename_reports_where_the_file_is_when_its_folder_cannot_be_synced() {
+        let folder = std::env::temp_dir().join(format!("battleplan-rename-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (from, to) = (folder.join("staged.tmp"), folder.join("published.battleplan"));
+        std::fs::write(&from, b"recording").unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let renamed = rename_new(&from, &to);
+        let (moved, left) = (to.exists(), from.exists());
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(renamed.is_ok(), moved, "{renamed:?}");
+        assert_eq!(renamed.is_err(), left, "{renamed:?}");
     }
 }

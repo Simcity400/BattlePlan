@@ -182,17 +182,18 @@ fn open(path: &Path) -> Result<libloading::Library, libloading::Error> {
 
 pub(crate) struct Library {
     create: CreateInstance,
+    _loaded: libloading::Library,
 }
 
 impl Library {
     pub(crate) fn load(path: &Path) -> Result<Self, String> {
         let library = open(path).map_err(|error| format!("{LIBRARY} did not load: {error}"))?;
-        // SAFETY: DxcCreateInstance has this signature in every DXC build.
+        // SAFETY: DxcCreateInstance has this signature in every DXC build; the library it points
+        // into lives in `_loaded` as long as `create` does.
         let create = unsafe { library.get::<CreateInstance>(b"DxcCreateInstance\0") }
             .map(|symbol| *symbol)
             .map_err(|_| format!("{LIBRARY} has no DxcCreateInstance"))?;
-        std::mem::forget(library);
-        Ok(Self { create })
+        Ok(Self { create, _loaded: library })
     }
 
     fn compiler(&self) -> Result<Com<Compiler3Vtbl>, String> {
@@ -209,18 +210,18 @@ impl Library {
     pub(crate) fn version(&self) -> Result<String, String> {
         const MISSING: &str = "DXC reports no version";
         let info = self.compiler()?.query::<VersionInfo2Vtbl>(&IID_VERSION_INFO2).ok_or(MISSING)?;
-        let (mut major, mut minor, mut commits, mut hash) = (0, 0, 0, ptr::null_mut());
+        let (mut major, mut minor, mut _commits, mut hash) = (0, 0, 0, ptr::null_mut());
         // SAFETY: the out pointers are valid; a returned hash is a NUL-terminated task-allocated string.
         unsafe {
             if (info.vtbl().version)(info.this(), &raw mut major, &raw mut minor) < 0
-                || (info.vtbl().commit)(info.this(), &raw mut commits, &raw mut hash) < 0
+                || (info.vtbl().commit)(info.this(), &raw mut _commits, &raw mut hash) < 0
                 || hash.is_null()
             {
                 return Err(MISSING.into());
             }
             let text = std::ffi::CStr::from_ptr(hash).to_string_lossy().into_owned();
             free_task_memory(hash);
-            Ok(format!("{major}.{minor} {commits} {text}"))
+            Ok(format!("{major}.{minor} {text}"))
         }
     }
 

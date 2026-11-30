@@ -74,6 +74,15 @@ impl Output {
                 }
             }
         }
+        #[cfg(unix)]
+        if !owned.is_empty() {
+            let named: Vec<String> = owned.iter().map(|(relative, _)| root.join(relative).display().to_string()).collect();
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} are from an earlier run; mod-corpus does not delete files on this system, so remove them or choose another --out", named.join(", ")),
+            ));
+        }
+        #[cfg(windows)]
         for (relative, file) in owned {
             delete_held(&file, &root.join(relative))?;
         }
@@ -97,8 +106,18 @@ impl Output {
         } else if !unlinked(root).unwrap_or(false) {
             return Ok(());
         }
-        let _ = fs::write(root.join(OWNED), format!("{NONE_COLLECTED}\n"));
-        Ok(())
+        #[cfg(unix)]
+        {
+            let mut manifest = sole_writer(&root.join(OWNED))?;
+            manifest.set_len(0)?;
+            writeln!(manifest, "{NONE_COLLECTED}")?;
+            manifest.sync_all()
+        }
+        #[cfg(windows)]
+        {
+            let _ = fs::write(root.join(OWNED), format!("{NONE_COLLECTED}\n"));
+            Ok(())
+        }
     }
 
     pub fn take_error(&self) -> Option<io::Error> {
@@ -140,6 +159,7 @@ impl Output {
             .and_then(|()| owned.manifest.flush());
         if let Err(error) = claimed {
             drop(file);
+            #[cfg(windows)]
             let _ = fs::remove_file(path);
             return Err(error);
         }
@@ -173,7 +193,8 @@ fn sole_writer(path: &Path) -> io::Result<fs::File> {
 
 #[cfg(unix)]
 fn sole_writer(path: &Path) -> io::Result<fs::File> {
-    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).custom_flags(libc::O_NOFOLLOW).open(path)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(fs::TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
@@ -224,19 +245,6 @@ fn open_owned(path: &Path) -> io::Result<Option<fs::File>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-#[cfg(unix)]
-fn delete_held(file: &fs::File, path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let (held, named) = (file.metadata()?, fs::symlink_metadata(path)?);
-    if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("{} changed while mod-corpus was confirming it; remove it or choose another --out", path.display()),
-        ));
-    }
-    fs::remove_file(path)
 }
 
 #[cfg(windows)]
@@ -929,6 +937,14 @@ mod tests {
         drop(output);
 
         fs::write(root.join("stack/mine.txt"), "kept")?;
+        #[cfg(unix)]
+        {
+            let stale = Output::prepare(&root).err().expect("on Unix an earlier run's values are named, never deleted");
+            assert!(stale.to_string().contains("reader.txt"), "{stale}");
+            assert_eq!(fs::read_to_string(root.join("stack/reader.txt"))?, "1\n2\n");
+            fs::remove_file(root.join("stack/reader.txt"))?;
+            fs::remove_file(root.join("other.sha256"))?;
+        }
         let output = Output::prepare(&root)?;
         assert!(!root.join("stack/reader.txt").exists());
         assert!(!root.join("other.sha256").exists());
@@ -955,6 +971,14 @@ mod tests {
         fs::write(root.join(OWNED), "someone else's\n")?;
         assert!(Output::prepare(&root).is_err());
         assert_eq!(fs::read_to_string(root.join("notes.md"))?, "kept");
+        #[cfg(unix)]
+        {
+            let linked = dir.join("linked");
+            fs::create_dir_all(&linked)?;
+            std::os::unix::fs::symlink(dir.join("outside"), linked.join(OWNED))?;
+            assert!(Output::clear(&linked).is_err(), "a manifest that is a link is refused, not followed");
+            assert!(!dir.join("outside").exists());
+        }
         fs::remove_dir_all(dir)
     }
 

@@ -1057,3 +1057,23 @@ fn a_selection_that_shows_nothing_records_its_revision() {
         revision(&machine.options, &selected, &[], &never()).unwrap()
     );
 }
+
+#[test]
+fn a_workshop_archive_named_by_a_windows_path_is_the_archive_in_its_item_folder() {
+    let folder = std::env::temp_dir().join(format!("visual-windows-archive-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("pack.zip"), b"synthetic").unwrap();
+    fs::write(
+        folder.join("descriptor.mod"),
+        r#"name="Packed"
+archive="C:\Steam\steamapps\workshop\content\394360\123\pack.zip"
+"#,
+    )
+    .unwrap();
+    let candidate = workshop(folder.clone(), "123".into());
+    assert_eq!(candidate.item.problem, None);
+    let packed = fs::canonicalize(folder.join("pack.zip")).unwrap();
+    assert!(matches!(&candidate.source, Some(LayerSource::Archive(path)) if *path == packed), "{:?}", candidate.source);
+    fs::remove_dir_all(folder).unwrap();
+}
