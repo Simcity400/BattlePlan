@@ -10,20 +10,20 @@ use widget_core::model::series::flag;
 use crate::level::{self, Bucket, Held, LEVELS, LevelReader, Sum, bucket_of, level_span};
 use crate::stream::{Dark, Decoder, Reading};
 use crate::stream_out::SeriesOut;
-use crate::stream_replay::{SeriesEvent, SeriesReplay};
+use crate::stream_replay::SeriesReplay;
 
-const ABSENT: &str = "Scores holds no row for this country at this hour";
+pub(crate) const ABSENT: &str = "Scores holds no row for this country at this hour";
 const WHY: [&str; 2] = ["the total was not recorded", "the inputs were not complete"];
 
 #[derive(Clone, Copy, Debug)]
-enum Op {
+pub(crate) enum Op {
     Set(u8, u8),
     Missing(u8, u8),
     Gone(u8),
 }
 
 #[derive(Clone, Debug)]
-enum Hour {
+pub(crate) enum Hour {
     Lit { fresh: bool, ops: Vec<Op> },
     Blind(u8),
     Gap,
@@ -38,11 +38,11 @@ fn hour() -> impl Strategy<Value = Hour> {
     ]
 }
 
-fn plan() -> impl Strategy<Value = (i32, Vec<Hour>)> {
+pub(crate) fn plan() -> impl Strategy<Value = (i32, Vec<Hour>)> {
     (0..9_000i32, proptest::collection::vec(hour(), 1..1_400))
 }
 
-fn write(first: i32, hours: &[Hour], seeds: &[i32]) -> Vec<(i32, Vec<u8>)> {
+pub(crate) fn write(first: i32, hours: &[Hour], seeds: &[i32]) -> Vec<(i32, Vec<u8>)> {
     let mut out = SeriesOut::new(ABSENT);
     let mut held: BTreeMap<u8, ()> = BTreeMap::new();
     let mut stream = Vec::new();
@@ -112,10 +112,29 @@ fn read(levels: &[[Vec<(i32, Vec<u8>)>; LEVELS.len()]]) -> Result<Read, TestCase
     Ok(out)
 }
 
+pub(crate) fn oracle(replay: &SeriesReplay) -> BTreeMap<u64, Held> {
+    let mut state: BTreeMap<u64, Held> = BTreeMap::new();
+    if replay.dark().is_none() {
+        for (&key, (reading, _)) in &replay.lines {
+            let held = match reading {
+                Reading::Missing(why) if replay.absent() == Some(why) => Held::Absent,
+                reading => Held::of(reading),
+            };
+            if held != Held::Absent {
+                state.insert(key, held);
+            }
+        }
+    }
+    state.insert(level::RECORDED, match replay.dark() {
+        Some(dark) => Held::Missing(Arc::clone(dark.reason())),
+        None => Held::Value(1),
+    });
+    state
+}
+
 fn direct(stream: &[(i32, Vec<u8>)]) -> BTreeMap<(usize, i64), BTreeMap<u64, Sum>> {
     let mut decoder = Decoder::default();
     let mut replay = SeriesReplay::default();
-    let mut state: BTreeMap<u64, Held> = BTreeMap::new();
     let mut out: BTreeMap<(usize, i64), BTreeMap<u64, Sum>> = BTreeMap::new();
     let all: Vec<u64> = {
         let mut d = Decoder::default();
@@ -123,27 +142,15 @@ fn direct(stream: &[(i32, Vec<u8>)]) -> BTreeMap<(usize, i64), BTreeMap<u64, Sum
             crate::stream::Record::Set { key, .. } => Some(key),
             _ => None,
         }).collect();
+        keys.push(level::RECORDED);
         keys.sort_unstable();
         keys.dedup();
         keys
     };
     for (hour, bytes) in stream {
         let records = decoder.hour(*hour, bytes).unwrap();
-        let mut gap = None;
-        let mut changes = Vec::new();
-        replay.hour(*hour, &records, |e| match e {
-            SeriesEvent::Reading { key, reading, .. } => changes.push((key, Held::of(reading))),
-            SeriesEvent::GapBegins { reason, .. } => gap = Some(Arc::clone(reason)),
-            SeriesEvent::GapEnds { .. } => {}
-        });
-        if let Some(why) = gap {
-            for held in state.values_mut() {
-                *held = Held::Missing(Arc::clone(&why));
-            }
-        }
-        for (key, held) in changes {
-            state.insert(key, held);
-        }
+        replay.hour(*hour, &records, |_| {});
+        let state = oracle(&replay);
         for (l, &shift) in LEVELS.iter().enumerate() {
             let at = out.entry((l, bucket_of(*hour, shift))).or_default();
             for &key in &all {
@@ -206,6 +213,14 @@ fn check(first: i32, hours: &[Hour], cuts: &[u16]) -> Result<(), TestCaseError> 
         built.push(levels);
     }
     let expected = direct(&whole);
+    let states: BTreeMap<i32, BTreeMap<u64, Held>> = {
+        let mut d = Decoder::default();
+        let mut replay = SeriesReplay::default();
+        whole.iter().map(|(h, b)| {
+            replay.hour(*h, &d.hour(*h, b).unwrap(), |_| {});
+            (*h, oracle(&replay))
+        }).collect()
+    };
     let from_one = read(std::slice::from_ref(&one))?;
     let from_chunks = read(&built)?;
     for (l, &shift) in LEVELS.iter().enumerate() {
@@ -213,13 +228,16 @@ fn check(first: i32, hours: &[Hour], cuts: &[u16]) -> Result<(), TestCaseError> 
             let want = expected.get(&(l, bucket)).cloned().unwrap_or_default();
             for (name, got) in [("one piece", &from_one), ("in chunks", &from_chunks)] {
                 let got = got.get(&(l, bucket)).cloned().unwrap_or_default();
-                let sums: BTreeMap<u64, Sum> = got.iter().map(|(k, b)| (*k, b.sum)).collect();
+                let sums: BTreeMap<u64, Sum> = got.iter().filter(|(_, b)| b.sum.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0).map(|(k, b)| (*k, b.sum)).collect();
                 prop_assert_eq!(&sums, &want, "level {} bucket {} built {} against the hour stream (cuts {:?})", shift, bucket, name, starts);
             }
-            let a = from_one.get(&(l, bucket)).cloned().unwrap_or_default();
-            let b = from_chunks.get(&(l, bucket)).cloned().unwrap_or_default();
-            for (key, x) in &a {
-                prop_assert!(b.get(key).is_some_and(|y| y.end.same_kind(&x.end)), "level {} bucket {} key {}: the end state agrees", shift, bucket, key);
+            let end = i32::try_from(level::bucket_start(bucket + 1, shift) - 1).unwrap_or(last).min(last);
+            let truth = &states[&end];
+            for (name, got) in [("one piece", &from_one), ("in chunks", &from_chunks)] {
+                for (key, b) in got.get(&(l, bucket)).into_iter().flatten() {
+                    let want = truth.get(key).cloned().unwrap_or_default();
+                    prop_assert_eq!(&b.end, &want, "level {} bucket {} key {} built {}: the end state is the state at the bucket's last hour", shift, bucket, key, name);
+                }
             }
         }
     }
@@ -237,7 +255,9 @@ proptest! {
 #[test]
 fn a_bucket_that_is_partly_missing_is_never_an_exact_segment() {
     let mut hours = vec![Hour::Lit { fresh: false, ops: vec![Op::Set(1, 3)] }];
-    hours.extend((0..5).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }));
+    hours.extend((0..3).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }));
+    hours.push(Hour::Lit { fresh: false, ops: vec![Op::Missing(1, 1)] });
+    hours.push(Hour::Lit { fresh: false, ops: vec![Op::Set(1, 4)] });
     hours.push(Hour::Blind(0));
     hours.extend((0..9).map(|_| Hour::Lit { fresh: false, ops: vec![Op::Set(1, 4)] }));
     let stream = write(0, &hours, &[]);
@@ -246,8 +266,10 @@ fn a_bucket_that_is_partly_missing_is_never_an_exact_segment() {
     let bucket = &got[&(0, 0)][&1];
     assert!(bucket.sum.flags & flag::MISSING != 0 && bucket.sum.flags & flag::EXACT != 0, "exact for part, missing for part: {:?}", bucket.sum);
     assert_eq!((bucket.sum.first, bucket.sum.last, bucket.sum.min, bucket.sum.max), (3, 4, 3, 4));
-    assert_eq!(bucket.reason.as_deref(), Some(WHY[0]), "the bucket keeps the first missing reason for its tooltip");
-    let drawn = bucket.sum.summary();
-    assert!(!drawn.whole(), "the chart's summary of it is not a whole exact segment, so it is drawn broken where the hours were missing");
+    assert_eq!(bucket.reason.as_deref(), Some(WHY[1]), "the bucket keeps the first missing reason for its tooltip");
+    assert!(bucket.sum.flags & flag::ABSENT != 0, "the hour the table was not complete holds no line: nothing then says who is there");
+    assert!(!bucket.sum.summary().whole(), "the chart's summary of it is not a whole exact segment, so it is drawn broken where the hours were missing");
+    let light = &got[&(0, 0)][&level::RECORDED];
+    assert!(light.sum.flags & flag::MISSING != 0 && light.reason.as_deref() == Some(WHY[0]), "the recorded key marks the dark hour with its reason, for the chart's gap: {light:?}");
     check(0, &hours, &[7]).unwrap();
 }

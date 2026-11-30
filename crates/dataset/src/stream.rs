@@ -34,7 +34,7 @@ pub enum Reading {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Record {
-    Seed,
+    Seed { absent: Arc<str> },
     Sight { absent: Arc<str> },
     Dark(Dark),
     Set { key: u64, reading: Reading },
@@ -76,9 +76,11 @@ impl Encoder {
 
     pub fn encode(&mut self, w: &mut Writer, record: &Record) {
         match record {
-            Record::Seed => {
+            Record::Seed { absent } => {
                 self.reset();
                 w.u8(SEED);
+                w.str(absent);
+                self.ids.insert(Arc::clone(absent), 0);
             }
             Record::Sight { absent } => {
                 let id = self.reason(w, absent);
@@ -150,7 +152,9 @@ impl Decoder {
                 }
                 SEED => {
                     self.reset();
-                    Record::Seed
+                    let absent = r.str()?;
+                    self.table.push(Arc::clone(&absent));
+                    Record::Seed { absent }
                 }
                 SIGHT => Record::Sight { absent: self.reason(&mut r)? },
                 GAP => Record::Dark(Dark::Gap(self.reason(&mut r)?)),
