@@ -91,8 +91,8 @@ impl Projection {
         let opacity = self.opacity * fade;
         match self.point {
             Some(pt) => {
-                let q = Point::new(lerp(pt.from.x, pt.to.x, fraction), lerp(pt.from.y, pt.to.y, fraction));
-                let x = if self.x.is_some() { (q.x - origin) * sx + tx } else { q.x };
+                let q = Point::new(lerp(pt.from.x - origin, pt.to.x - origin, fraction) + origin, lerp(pt.from.y, pt.to.y, fraction));
+                let x = if self.x.is_some() { lerp(pt.from.x - origin, pt.to.x - origin, fraction) * sx + tx } else { q.x };
                 let y = if self.y.is_some() { q.y * sy + ty } else { q.y };
                 Transform { translate: Point::new(x, y), scale: Point::new(1.0, 1.0), opacity }
             }

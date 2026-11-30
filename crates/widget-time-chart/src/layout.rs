@@ -270,7 +270,7 @@ fn edge(h: &History, shift: u32, b: u64, at: f32, head: f32, step: bool) -> Opti
     let a = end_piece(h, shift, b, head, true)?;
     let z = end_piece(h, shift, b + 1, head, false)?;
     let joined = a.sum.has_value() && !a.sum.breaks_after() && z.sum.has_value() && !z.sum.breaks_before();
-    (joined && a.x < at && at < z.x).then(|| if step { a.sum.last } else { a.sum.last + (z.sum.first - a.sum.last) * (at - a.x) / (z.x - a.x) })
+    (joined && a.x < at && at <= z.x).then(|| if step { a.sum.last } else { a.sum.last + (z.sum.first - a.sum.last) * (at - a.x) / (z.x - a.x) })
 }
 
 fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
@@ -430,6 +430,20 @@ fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken 
     }
 }
 
+fn glides(model: &TimeChartModel, next: &TimeChartModel, key: &RowKey) -> bool {
+    let (Some(a), Some(b)) = (model.series.line(key), next.series.line(key)) else { return false };
+    let (Some(at), Some(na)) = (model.series.covered().checked_sub(1), next.series.covered().checked_sub(1)) else { return false };
+    let Some(here) = a.history.at(at) else { return false };
+    let Some(v) = here.reading.drawn() else { return false };
+    if na <= at || next.series.origin() != model.series.origin() {
+        return false;
+    }
+    let span = b.history.range(at, na + 1, 0);
+    let between = b.history.range(at + 1, na, 0);
+    let partial = matches!(here.reading, widget_core::model::Reading::Value { bound: Some(_), .. });
+    span.whole() && (na == at + 1 || (between.whole() && between.drawn_min() == v && between.drawn_max() == v && between.is_partial() == partial))
+}
+
 fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, shift: u32) -> Option<Head> {
     let s = &model.series;
     let line = s.line(key)?;
@@ -442,6 +456,7 @@ fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, 
     let now = Point::new(head, v);
     let step = model.spec().interpolation == Interpolation::Step;
     let next = next
+        .filter(|n| glides(model, n, key))
         .and_then(|n| {
             let nl = n.series.line(key)?;
             let na = n.series.covered().checked_sub(1)?;
@@ -593,7 +608,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 }
             };
             let gliding = spec.form == Form::Lines && spec.interpolation == Interpolation::Linear;
-            let next_v = next.and_then(|n| n.series.line(k)?.history.last()?.reading.drawn()).filter(|_| gliding).unwrap_or(anchor_now);
+            let next_v = next.filter(|n| gliding && glides(model, n, k)).and_then(|n| n.series.line(k)?.history.last()?.reading.drawn()).unwrap_or(anchor_now);
             let before = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.labels.iter().find(|e| &e.key == k));
             let (value, value_ink) = match before.filter(|e| e.reading == p) {
                 Some(e) => (e.value.clone(), e.value_ink),
@@ -653,7 +668,15 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let span = window.1 - window.0;
     let shift_at = |left: f32| shift_for(span / ((body.x1 - column).max(left + 1.0) - left).max(f32::MIN_POSITIVE));
     let guess = shift_at(body.x0 + st.y_axis_min_width.ceil());
-    let measure = |shift: u32| (data_extent(model, window, shift), next.and_then(|n| data_extent(n, window_next, shift)));
+    let glide = (window.0.min(window_next.0), window.1.max(window_next.1));
+    let measure = |shift: u32| {
+        let both = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| match (a, b) {
+            (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+            (a, b) => a.or(b),
+        };
+        let all = both(data_extent(model, glide, shift), next.and_then(|n| data_extent(n, window_next, shift)));
+        (all, all)
+    };
     let (data, data_next) = measure(guess);
     let axis = value_axis(data, &spec.axis, &spec.format, small, st);
     let tick_format = if spec.form == Form::Share { widget_core::Format::Share } else { spec.format.clone() };
