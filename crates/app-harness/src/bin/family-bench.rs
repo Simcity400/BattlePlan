@@ -590,6 +590,7 @@ fn chart_bench(bench: &Bench<'_>, seconds: f64, cx: &Ctx<'_>, tokens: &Tokens) {
                 panel.rebuild(cx, Fades::NONE);
                 panel.pose(cx, &clock);
                 panel.patch_into(&mut patch);
+                while panel.recycle().is_some() {}
                 a.apply(&decoded[0]).expect("delta applies");
                 panel.set_model(a, None);
                 panel.rebuild(cx, Fades::NONE);
