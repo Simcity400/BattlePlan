@@ -104,7 +104,7 @@ struct State {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Renderer,
-    text: TextSystem,
+    text: Arc<TextSystem>,
     page: Box<dyn Page>,
     ids: Vec<WidgetId>,
     phase: Phase,
@@ -157,9 +157,9 @@ impl ApplicationHandler for App {
             color_space: Default::default(),
         };
         surface.configure(&device, &config);
-        let text = TextSystem::new();
+        let text = Arc::new(TextSystem::new());
         let page = app_harness::open_page(self.opts.page);
-        let mut renderer = Renderer::new(&device, format, RendererOptions::default());
+        let mut renderer = Renderer::new(&device, format, RendererOptions::default(), text.clone());
         let look = page.look();
         renderer.set_backdrop(look.backdrop);
         renderer.set_tier(self.opts.tier);
@@ -167,9 +167,13 @@ impl ApplicationHandler for App {
             renderer.set_ramp(id, r);
         }
         for (id, fw, fh, px) in page.flags() {
-            renderer.set_art(&queue, id, fw, fh, &px);
+            if let Err(e) = renderer.set_art(&queue, id, fw, fh, &px) {
+                say(format!("FAILED art {} ({fw}x{fh}) was not uploaded: {e}", id.0));
+                el.exit();
+                return;
+            }
         }
-        let ids = page.placements().into_iter().map(|p| renderer.add_widget(p)).collect();
+        let ids = page.placements().into_iter().map(|p| renderer.add_widget(p).expect("a widget handle")).collect();
         self.state = Some(State {
             window,
             surface,
@@ -222,7 +226,7 @@ fn advance(st: &mut State, dt: f64) -> (usize, usize) {
     let mut bytes = Vec::with_capacity(ids.len());
     let s = st.page.step(dt, text, &mut |i, _, p| {
         bytes.push(p.bytes() as f64);
-        renderer.apply(ids[i], &p, text);
+        renderer.apply(ids[i], &p).expect("a widget patch applies");
     });
     st.stats.step_ms.push(t.elapsed().as_secs_f64() * 1000.0);
     st.stats.widget_patch_bytes.extend(bytes);

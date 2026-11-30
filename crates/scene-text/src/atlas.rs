@@ -57,6 +57,8 @@ pub struct GlyphAtlas {
     table: Vec<(InkedGlyph, AtlasEntry)>,
     evictions: u64,
     refused: u64,
+    waiting: Vec<InkedGlyph>,
+    room: bool,
 }
 
 const MIN_CLASS: u32 = 8;
@@ -74,6 +76,8 @@ impl GlyphAtlas {
             table: Vec::new(),
             evictions: 0,
             refused: 0,
+            waiting: Vec::new(),
+            room: false,
         }
     }
 
@@ -112,12 +116,15 @@ impl GlyphAtlas {
         if let Some((page, c)) = cell {
             self.pages[usize::from(page)].owners[c as usize] = Some(id);
         }
+        let refs = self.slots.get(&id).map_or(1, |s| s.refs);
         if placed {
             self.table.push((id, entry));
         } else {
             self.refused += 1;
+            if refs == 1 {
+                self.waiting.push(id);
+            }
         }
-        let refs = self.slots.get(&id).map_or(1, |s| s.refs);
         self.slots.insert(id, Slot { entry, cell, refs, last: self.tick, placed });
         entry
     }
@@ -127,8 +134,36 @@ impl GlyphAtlas {
             s.refs = s.refs.saturating_sub(1);
             self.tick += 1;
             s.last = self.tick;
-            if s.refs == 0 && !s.placed {
+            if s.refs > 0 {
+                return;
+            }
+            if s.placed {
+                self.room = true;
+            } else {
                 self.slots.remove(&id);
+                self.waiting.retain(|w| *w != id);
+            }
+        }
+    }
+
+    pub fn retry(&mut self, text: &TextSystem) {
+        if !std::mem::take(&mut self.room) || self.waiting.is_empty() {
+            return;
+        }
+        let waiting = std::mem::take(&mut self.waiting);
+        for id in waiting {
+            if !self.slots.get(&id).is_some_and(|s| s.refs > 0 && !s.placed) {
+                continue;
+            }
+            let (entry, cell) = self.place(&text.raster(id.id, id.ink));
+            let Some((page, c)) = cell else {
+                self.waiting.push(id);
+                continue;
+            };
+            self.pages[usize::from(page)].owners[c as usize] = Some(id);
+            self.table.push((id, entry));
+            if let Some(s) = self.slots.get_mut(&id) {
+                *s = Slot { entry, cell, placed: true, ..*s };
             }
         }
     }

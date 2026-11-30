@@ -7,6 +7,7 @@ use scene_render::{GlassTier, RendererOptions};
 use scene_style::Mode;
 use scene_text::TextSystem;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 fn main() {
     let mut cfg = PageConfig::default();
@@ -58,7 +59,7 @@ fn main() {
     }
     let gpu = Gpu::new().expect("GPU");
     let (dd, dl) = darken.unwrap_or(app_harness::page::STEM_DARKENING);
-    let text = TextSystem::new().with_stem_darkening(dd, dl);
+    let text = Arc::new(TextSystem::new().with_stem_darkening(dd, dl));
     if let Some(sample) = sample {
         text_sample(&gpu, &text, sample, cfg.scale, gamma.unwrap_or(app_harness::page::text_gamma()), &out);
         return;
@@ -88,7 +89,7 @@ fn main() {
         println!("best step ms/frame {:.3} (layout+build {:.3}, reconcile {:.3}, pose {:.3}, advance+patch {:.3})", ms[0], ms[1], ms[2], ms[3], ms[4]);
         return;
     }
-    let mut off = Offscreen::new(&gpu, cfg.size, RendererOptions::default());
+    let mut off = Offscreen::new(&gpu, cfg.size, RendererOptions::default(), text.clone());
     let look = page.look();
     off.renderer.set_backdrop(look.backdrop);
     off.renderer.set_tier(tier);
@@ -98,12 +99,15 @@ fn main() {
         off.renderer.set_ramp(id, r);
     }
     for (id, w, h, px) in page.flags() {
-        off.renderer.set_art(&gpu.queue, id, w, h, &px);
+        if let Err(e) = off.renderer.set_art(&gpu.queue, id, w, h, &px) {
+            eprintln!("art {} ({w}x{h}) was not uploaded: {e}", id.0);
+            std::process::exit(1);
+        }
     }
-    let ids: Vec<_> = page.placements().into_iter().map(|p| off.renderer.add_widget(p)).collect();
+    let ids: Vec<_> = page.placements().into_iter().map(|p| off.renderer.add_widget(p).expect("a widget handle")).collect();
     let frames = (seconds * 60.0).round().max(1.0) as usize;
     for f in 0..frames {
-        page.step(1.0 / 60.0, &text, &mut |i, _, p| off.renderer.apply(ids[i], &p, &text));
+        page.step(1.0 / 60.0, &text, &mut |i, _, p| off.renderer.apply(ids[i], &p).expect("a widget patch applies"));
         if let Some(n) = every.filter(|n| *n > 0 && (f + 1) % n == 0) {
             let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");
             let path = out.with_file_name(format!("{stem}-{:05}.png", (f + 1) / n));
@@ -125,7 +129,7 @@ fn main() {
     println!("wrote {} ({}x{}) on {}; instances {}; atlas {:?}; memory {:?}", out.display(), shot.width, shot.height, gpu.adapter.name, off.renderer.instance_count(), off.renderer.atlas_stats(), m);
 }
 
-fn text_sample(gpu: &Gpu, text: &TextSystem, mode: Mode, scale: f32, gamma: (f32, f32), out: &std::path::Path) {
+fn text_sample(gpu: &Gpu, text: &Arc<TextSystem>, mode: Mode, scale: f32, gamma: (f32, f32), out: &std::path::Path) {
     let (bg, zebra, ink) = match mode {
         Mode::Dark => (Color::hex(0x171a21), Color::hex(0x1d212a), Color::hex(0xe6e8ee)),
         Mode::Light => (Color::hex(0xffffff), Color::hex(0xf3f4f7), Color::hex(0x161a21)),

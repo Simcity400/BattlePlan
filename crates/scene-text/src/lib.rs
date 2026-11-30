@@ -44,8 +44,8 @@ pub enum Ink {
 
 impl Ink {
     pub fn of_tint(rgba: u32) -> Ink {
-        let [r, g, b, _] = rgba.to_le_bytes().map(|v| f32::from(v) / 255.0);
-        if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 { Ink::Light } else { Ink::Dark }
+        let [r, g, b, _] = rgba.to_le_bytes().map(u32::from);
+        if 2126 * r + 7152 * g + 722 * b > 1_275_000 { Ink::Light } else { Ink::Dark }
     }
 }
 

@@ -24,9 +24,9 @@ struct Widget {
     slot_base: u32,
     clip_base: u32,
     clip_count: u32,
+    slot_count: u32,
     pad0: u32,
     pad1: u32,
-    pad2: u32,
 };
 
 struct Slot {
@@ -100,13 +100,21 @@ fn sort_rect(a: vec2f, b: vec2f) -> vec4f {
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     var o: VOut;
-    let r = recs[order[ii]];
+    let oi = order[ii];
+    if (oi == 0xffffffffu) {
+        o.pos = vec4f(-2.0, -2.0, 0.0, 1.0);
+        return o;
+    }
+    let r = recs[oi];
     let kind = r.info_a & 0xffu;
     let flags = (r.info_a >> 8u) & 0xffu;
     let slot_i = r.info_a >> 16u;
     let clip_i = r.info_b & 0xffffu;
     let w = widgets[r.info_b >> 16u];
-    let s = slots[w.slot_base + slot_i];
+    var s = Slot(vec2f(0.0), vec2f(1.0), 1.0, 0.0, 0.0, 0.0);
+    if (slot_i < w.slot_count) {
+        s = slots[w.slot_base + slot_i];
+    }
     let org = w.rect.xy;
     var a = r.a;
     if ((flags & 1u) != 0u) {
@@ -129,12 +137,11 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     let opacity = s.opacity * w.opacity;
     switch kind {
         case 1u: {
-            let tint = unpack4x8unorm(r.color).rgb;
-            let light_ink = dot(tint, vec3f(0.2126, 0.7152, 0.0722)) > 0.5;
-            let glyph_i = r.color2 * 2u + select(0u, 1u, light_ink);
+            let c = r.color;
+            let light_ink = 2126u * (c & 0xffu) + 7152u * ((c >> 8u) & 0xffu) + 722u * ((c >> 16u) & 0xffu) > 1275000u;
             var g = Glyph();
-            if (glyph_i < arrayLength(&glyphs)) {
-                g = glyphs[glyph_i];
+            if (r.color2 < arrayLength(&glyphs) / 2u) {
+                g = glyphs[r.color2 * 2u + select(0u, 1u, light_ink)];
             }
             let anchor = round(org + xf(s, a.xy));
             let lt = vec2f(f32(i32(g.lt << 16u) >> 16u), f32(i32(g.lt) >> 16u));
@@ -263,19 +270,19 @@ fn oklab_to_linear(lab: vec3f) -> vec3f {
     ), vec3f(0.0), vec3f(1.0));
 }
 
-fn ramp(id: u32, t: f32) -> vec3f {
+fn ramp(id: u32, t: f32) -> vec4f {
     let base = id * 17u;
     let n = u32(ramps[base].x);
     if (n == 0u) {
-        return vec3f(0.0);
+        return vec4f(0.0);
     }
     if (n == 1u) {
-        return linear_to_srgb(oklab_to_linear(ramps[base + 1u].xyz));
+        return vec4f(linear_to_srgb(oklab_to_linear(ramps[base + 1u].xyz)), 1.0);
     }
     let x = clamp(t, 0.0, 1.0) * f32(n - 1u);
     let i = min(u32(floor(x)), n - 2u);
     let f = x - f32(i);
-    return linear_to_srgb(oklab_to_linear(mix(ramps[base + 1u + i].xyz, ramps[base + 2u + i].xyz, f)));
+    return vec4f(linear_to_srgb(oklab_to_linear(mix(ramps[base + 1u + i].xyz, ramps[base + 2u + i].xyz, f))), 1.0);
 }
 
 fn erf_approx(x: f32) -> f32 {
@@ -296,7 +303,8 @@ fn fs(i: VOut) -> @location(0) vec4f {
             let cov = clamp(0.5 - d, 0.0, 1.0);
             var fill = i.c0;
             if ((flags & 8u) != 0u) {
-                fill = vec4f(ramp(i.info.z & 0xffu, i.g2.z), i.c0.a);
+                let rp = ramp(i.info.z & 0xffu, i.g2.z);
+                fill = vec4f(rp.rgb, i.c0.a * rp.a);
             }
             if ((flags & 2u) != 0u) {
                 let along = select((i.px.y - i.g0.y) / max(i.g0.w - i.g0.y, 1e-3), (i.px.x - i.g0.x) / max(i.g0.z - i.g0.x, 1e-3), (flags & 4u) != 0u);
