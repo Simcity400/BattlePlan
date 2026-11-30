@@ -680,13 +680,13 @@ impl SceneBuilder {
                 self.fault(FaultKind::OutsideSelection, self.slot_key(p.slot));
                 return None;
             }
-            raw |= !body_slot && slot != Handle::None && p.raw & RAW_SLOT != 0;
+            raw |= !body_slot && !(slot == Handle::None && o.entry.slot.id == 0) && p.raw & RAW_SLOT != 0;
             let body_clip = matches!(clip, Handle::Live(i) if self.clip_body[i] == o.body);
             if !(matches!(clip, Handle::None | Handle::Refused(_)) || body_clip || p.clip == o.entry.clip) {
                 self.fault(FaultKind::OutsideSelection, Key::of(self.clip_key(p.clip)));
                 return None;
             }
-            raw |= !body_clip && clip != Handle::None && p.raw & RAW_CLIP != 0;
+            raw |= !body_clip && !(clip == Handle::None && o.entry.clip.id == 0) && p.raw & RAW_CLIP != 0;
             if let Some((n, explicit, NodeUse::Live(_) | NodeUse::Alias(_))) = node
                 && !matches!(self.node_handle(n), NodeUse::Live(i) if i >= o.at.nodes as usize)
             {
@@ -696,6 +696,7 @@ impl SceneBuilder {
                 }
                 raw |= explicit;
             }
+            raw |= matches!(node, Some((_, true, NodeUse::Absent))) && o.entry.parent.is_some();
         }
         let contained = self.contained();
         match slot {
@@ -1278,7 +1279,8 @@ impl SceneBuilder {
     fn push_node(&mut self, node: Node, parent: Parent) -> NodeId {
         self.item();
         let handle = match parent {
-            Parent::Active => self.pick.parent.map(|p| (p, self.pick.raw & RAW_PARENT != 0)),
+            Parent::Active if self.pick.raw & RAW_PARENT != 0 => Some((self.pick.parent.unwrap_or(NodeId(NO_NODE, self.epoch)), true)),
+            Parent::Active => self.pick.parent.map(|p| (p, false)),
             Parent::Index(p) => Some((p, true)),
             Parent::Key(_) => None,
         };
