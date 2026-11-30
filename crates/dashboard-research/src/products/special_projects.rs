@@ -122,7 +122,7 @@ pub struct ProjectStatus {
     pub scientist_read: Option<i32>,
     #[doc = " The program read that last named `lastScientist`."]
     pub last_scientist_read: Option<i32>,
-    #[doc = " The first hour of the attempt a running or paused status belongs to. A gap, another state, a drop in progress, or an attempt the history proves between the two statuses' Projects reads starts a new one. None for any other state."]
+    #[doc = " The first hour of the attempt a running or paused status belongs to. A gap, another state, a drop in progress, a history not read through the later status's Projects read, or a completion or attempt the history records between the two reads starts a new one. None for any other state."]
     pub attempt_from: Option<i32>,
 }
 
@@ -1203,16 +1203,34 @@ fn active(run: &facts::Run) -> bool {
     matches!(run.state, ProjectState::Running | ProjectState::Paused)
 }
 
-fn same_attempt(before: &facts::Run, run: &facts::Run, proven: &[facts::Attempt]) -> bool {
-    active(before) && before.last.checked_add(1) == Some(run.first) && run.progress >= before.progress && !proven.iter().any(|attempt| before.read < attempt.read && attempt.read <= run.read)
+pub(crate) struct AttemptProof<'e> {
+    pub proven: &'e [facts::Attempt],
+    pub completed: Vec<i32>,
+    pub through: Option<i32>,
 }
 
-pub(crate) fn attempts_from(runs: &[facts::Run], proven: &[facts::Attempt]) -> Vec<Option<i32>> {
+impl<'e> AttemptProof<'e> {
+    pub(crate) fn of(evidence: &'e facts::Evidence) -> Self {
+        Self { proven: &evidence.attempts, completed: evidence.entries.iter().filter(|kept| kept.entry.completion()).map(|kept| kept.entry.date).collect(), through: evidence.read_through() }
+    }
+}
+
+fn same_attempt(before: &facts::Run, run: &facts::Run, proof: &AttemptProof<'_>) -> bool {
+    let between = |hour: i32| before.read < hour && hour <= run.read;
+    active(before)
+        && before.last.checked_add(1) == Some(run.first)
+        && run.progress >= before.progress
+        && proof.through.is_some_and(|through| through >= run.read)
+        && !proof.completed.iter().copied().any(between)
+        && !proof.proven.iter().any(|attempt| between(attempt.read))
+}
+
+pub(crate) fn attempts_from(runs: &[facts::Run], proof: &AttemptProof<'_>) -> Vec<Option<i32>> {
     let mut from = None;
     runs.iter()
         .enumerate()
         .map(|(at, run)| {
-            from = match (active(run), at.checked_sub(1).is_some_and(|before| same_attempt(&runs[before], run, proven))) {
+            from = match (active(run), at.checked_sub(1).is_some_and(|before| same_attempt(&runs[before], run, proof))) {
                 (false, _) => None,
                 (true, true) => from,
                 (true, false) => Some(run.first),
@@ -1222,12 +1240,12 @@ pub(crate) fn attempts_from(runs: &[facts::Run], proven: &[facts::Attempt]) -> V
         .collect()
 }
 
-pub(crate) fn attempt_from(runs: &[facts::Run], at: usize, proven: &[facts::Attempt]) -> Option<i32> {
+pub(crate) fn attempt_from(runs: &[facts::Run], at: usize, proof: &AttemptProof<'_>) -> Option<i32> {
     if !active(&runs[at]) {
         return None;
     }
     let mut first = at;
-    while first > 0 && same_attempt(&runs[first - 1], &runs[first], proven) {
+    while first > 0 && same_attempt(&runs[first - 1], &runs[first], proof) {
         first -= 1;
     }
     Some(runs[first].first)
@@ -1416,14 +1434,14 @@ fn present(query: &Query<'_>, params: &SpecialProjectsParams, content: &ProjectC
         for pick in &chosen {
             let project = pick.project;
             let runs: Vec<facts::Run> = pick.runs.iter().map(|&run| run.clone()).collect();
-            let proven = &facts.evidence_of(project).unwrap_or(&none).attempts;
-            let from: Vec<Option<i32>> = runs.iter().map(|run| attempt_from(&project.runs, project.runs.partition_point(|held| held.first < run.first), proven)).collect();
+            let proof = AttemptProof::of(facts.evidence_of(project).unwrap_or(&none));
+            let from: Vec<Option<i32>> = runs.iter().map(|run| attempt_from(&project.runs, project.runs.partition_point(|held| held.first < run.first), &proof)).collect();
             projects.push(record(project.country, project.owner, project.local, project.first, &runs, &from, &pick.marker.into_iter().collect::<Vec<_>>(), &[], &mut naming));
         }
     } else {
         for project in &facts.projects {
             let evidence = facts.evidence_of(project).unwrap_or(&none);
-            let from = attempts_from(&project.runs, &evidence.attempts);
+            let from = attempts_from(&project.runs, &AttemptProof::of(evidence));
             projects.push(record(project.country, project.owner, project.local, project.first, &project.runs, &from, &evidence.entries.iter().collect::<Vec<_>>(), &evidence.attempts, &mut naming));
         }
         for (&(slot, id, owner, local), evidence) in facts.unlisted() {

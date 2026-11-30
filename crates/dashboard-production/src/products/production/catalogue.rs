@@ -4,7 +4,7 @@ use dashboard_base::products::{Country, validate_country, flows::{CountryFlowRep
 use dashboard_base::{Source, products::{LoadContext, check_reply_budget, at_hour::{At, AtHour, Edits, Held, Owner, Read, ReadsAt, before, field_columns}}};
 use dashboard_follow::live::Source as Cell;
 use dashboard_query::{identity::Holders, series::ranked::GroupSelection};
-use dashboard_world::products::group_members::GroupsAt;
+use dashboard_world::products::group_members::{GroupsAt, unresolved_tags};
 use dashboard_query::coverage::{Witness, witnessed, witnessed_rows};
 use dashboard_text::{metadata::link_slot, variant_names::Texts};
 use replay_data::rows::{IndustrialOrganisationDetailsRow, IndustrialOrganisationRow, RowCodec, TableId, VariantDefinitionRow, column, tables};
@@ -358,7 +358,8 @@ impl AtHour for ProductionLicences {
             FlowEnd::Raw(raw) => FlowEndpoint::unidentified(end, licences.unlinked.get(&raw).cloned().unwrap_or_else(|| LICENCE_UNLINKED.to_owned())),
             FlowEnd::Slot(_) | FlowEnd::Collective => FlowEndpoint::at(at.holders, end, at.hour, LICENCE_UNLINKED),
         };
-        let reply = build_flows(&licences.edges, &licences.gaps, licence_parts(), 0, &shape, &describe);
+        let mut reply = build_flows(&licences.edges, &licences.gaps, licence_parts(), 0, &shape, &describe);
+        reply.unresolved_chosen(&unresolved_tags(params.group.as_ref(), &params.countries, at.holders, at.hour));
         check_reply_budget(&reply)?;
         Ok(reply)
     }

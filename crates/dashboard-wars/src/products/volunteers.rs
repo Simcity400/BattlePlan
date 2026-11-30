@@ -7,7 +7,7 @@ use dashboard_base::products::{
 use dashboard_base::Source;
 use dashboard_query::coverage::witnessed_rows;
 use dashboard_query::series::ranked::GroupSelection;
-use dashboard_world::products::group_members::GroupsAt;
+use dashboard_world::products::group_members::{GroupsAt, unresolved_tags};
 use replay_data::rows::{MilitaryAidRow, Recorded, TableId, TagHolderRow, tables};
 use replay_frame::frame::DecodedFrame;
 use serde::{Deserialize, Serialize};
@@ -170,7 +170,9 @@ impl AtHour for VolunteerFlow {
             unlinked: UNLINKED,
             holder: &|slot| dated_holder(at.holders, slot, at.hour),
         };
-        Ok(build_flows(&edges, &gaps, parts(), 0, &shape, &|end| FlowEndpoint::at(at.holders, end, at.hour, UNLINKED)))
+        let mut reply = build_flows(&edges, &gaps, parts(), 0, &shape, &|end| FlowEndpoint::at(at.holders, end, at.hour, UNLINKED));
+        reply.unresolved_chosen(&unresolved_tags(params.group.as_ref(), &params.countries, at.holders, at.hour));
+        Ok(reply)
     }
 }
 

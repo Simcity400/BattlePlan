@@ -336,16 +336,7 @@ impl AtHour for TerritoryShare {
 fn unresolved_at<'p>(holders: &Holders, params: &'p TerritoryShareParams, hour: i32) -> (bool, Vec<&'p str>) {
     let unlinked = holders.unlinked();
     let untagged = holders.unknown_reason(hour).is_some() || unlinked.get(unlinked.partition_point(|&(_, last)| last < hour)).is_some_and(|&(first, _)| first <= hour);
-    let chosen = params
-        .countries
-        .iter()
-        .filter(|_| params.group.is_none())
-        .filter_map(|country| match country {
-            Country::Tag(tag) if matches!(holders.at(country, hour).map(|run| run.holder), Some(Holder::Unresolved)) => Some(tag.as_str()),
-            _ => None,
-        })
-        .collect();
-    (untagged, chosen)
+    (untagged, super::group_members::unresolved_tags(params.group.as_ref(), &params.countries, holders, hour))
 }
 
 fn unknown_through(spans: impl IntoIterator<Item = (i32, i32)>, hour: i32) -> i32 {

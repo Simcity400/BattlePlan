@@ -10,7 +10,7 @@ use dashboard_follow::live::Live;
 use dashboard_query::coverage::{Witness, witnessed, witnessed_rows};
 use dashboard_query::identity::Holders;
 use dashboard_query::series::ranked::GroupSelection;
-use dashboard_world::products::group_members::GroupsAt;
+use dashboard_world::products::group_members::{GroupsAt, unresolved_tags};
 use replay_data::rows::{Recorded, ResourceDefinitionRow, RowCodec, TableId, TableRows, TagHolderRow, TradeFlowRow, tables};
 use replay_frame::frame::{DecodedFrame, TableView};
 use serde::{Deserialize, Serialize};
@@ -377,6 +377,7 @@ impl AtHour for TradeFlow {
         };
         let mut reply = build_flows(&edges, &gaps, parts, RESOURCE_DECIMALS, &shape, &|end| FlowEndpoint::at(at.holders, end, at.hour, UNLINKED));
         reply.warnings.append(&mut warnings);
+        reply.unresolved_chosen(&unresolved_tags(params.group.as_ref(), &params.countries, at.holders, at.hour));
         Ok(reply)
     }
 }

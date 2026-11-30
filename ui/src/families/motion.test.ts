@@ -4156,7 +4156,7 @@ function matrixTrade(value: number) {
     endpoints: matrixCountries.map(({ tag, id }) => ({ key: String(id), slot: id, tag, collective: false, unknown: null })),
     links: [link(0, 1, value), link(1, 0, 10)], senders: side([link(0, null, value), link(1, null, 10)]),
     receivers: side([link(null, 0, 10), link(null, 1, value)]), table: [], subject: null, decimals: 0, parts: [],
-    incoming: side([]), outgoing: side([]), largest: '20', largestLink: '10', missing: null, warnings: [],
+    incoming: side([]), outgoing: side([]), unresolved: [], largest: '20', largestLink: '10', missing: null, warnings: [],
   };
 }
 
@@ -6026,6 +6026,9 @@ describe('Flow playback', () => {
     };
     assert.equal(held(world(30, 100, 9), world(90, 101, 9)), 'moved', 'a ribbon into a proven fold that carries the same partner moves');
     assert.equal(held(world(30, 100, 9), world(90, 101, 10)), 'membership', 'a sender that switches folded partners holds though the fold is the same');
+    const chosen = (value: number, hour: number, unresolved: string[]) => projectFlow(value, hour, { ...flowReply(value), unresolved });
+    assert.equal(held(chosen(30, 100, []), chosen(90, 101, [])), 'moved');
+    assert.equal(held(chosen(30, 100, []), chosen(90, 101, ['ITA'])), 'reading', 'a chosen tag whose holder is unknown leaves the picture unproven');
   });
 
   it('moves a proven single-part flow when only its tooltip name is missing', () => {

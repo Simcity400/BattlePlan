@@ -156,7 +156,11 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
   };
   let notRecordedKey = false;
 
-  const membership = (link: FlowLink) => (link.folded ? { membership: link.folded.map(([receiver, slot, holder]) => `${receiver ? 'r' : 's'}${slot}:${holder}`).join(',') } : {});
+  const membership = (link: FlowLink, pair = false) => {
+    if (!link.folded || (pair && link.from === null && link.to === null && !link.pairs)) return {};
+    const partners = link.folded.map(([receiver, slot, holder]) => `${receiver ? 'r' : 's'}${slot}:${holder}`).join(',');
+    return { membership: link.pairs ? `${partners}|${link.pairs.map(pair => pair.join(':')).join(',')}` : partners };
+  };
 
   const node = (index: number | null, side: FlowSide, link: FlowLink, others?: number): FlowNode => {
     if (link.total === null) notRecordedKey = true;
@@ -214,7 +218,7 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
       to: to.key,
       bands: bands(link),
       ...(link.total === null ? { missing: true } : {}),
-      ...(from.others !== undefined || to.others !== undefined ? { others: true, ...membership(link) } : {}),
+      ...(from.others !== undefined || to.others !== undefined ? { others: true, ...membership(link, true) } : {}),
       numeric: value(link.total),
       audit: `${detail(link)}${identityAudit(from, to)}`,
       tooltip: {
@@ -276,7 +280,7 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
       rightHeader: text.rightHeader,
       ...(text.unitNote ? { unitNote: text.unitNote } : {}),
       notRecordedKey,
-      incomplete: Boolean(incoming.missing || outgoing.missing || incoming.unranked || outgoing.unranked),
+      incomplete: Boolean(incoming.missing || outgoing.missing || incoming.unranked || outgoing.unranked || reply.unresolved.length),
       ...notes(incoming, outgoing),
       warnings: reply.warnings,
     };
@@ -308,7 +312,7 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
     rightHeader: text.groupRightHeader,
     ...(text.unitNote ? { unitNote: text.unitNote } : {}),
     notRecordedKey,
-    incomplete: Boolean(senders.missing || receivers.missing || senders.unranked || receivers.unranked),
+    incomplete: Boolean(senders.missing || receivers.missing || senders.unranked || receivers.unranked || reply.unresolved.length),
     ...notes(senders, receivers),
     warnings: reply.warnings,
   };

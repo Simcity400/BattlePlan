@@ -193,14 +193,14 @@ const flowHour = 60_810_000;
 const amount = (value: number) => String(value * 100_000);
 const sideOf = (links: FlowLink[], total: string | null) => ({ links, total, missing: null, unranked: null });
 const link = (from: number, to: number, parts: [number, number][]): FlowLink => ({
-  from, to, others: null, amounts: parts.map(([at, value]) => ({ part: at, amount: amount(value) })), total: amount(parts.reduce((sum, [, value]) => sum + value, 0)), missing: null, folded: null,
+  from, to, others: null, amounts: parts.map(([at, value]) => ({ part: at, amount: amount(value) })), total: amount(parts.reduce((sum, [, value]) => sum + value, 0)), missing: null, folded: null, pairs: null,
 });
 const endpoint = (slot: number, tag: string) => ({ key: `s${slot}`, slot, tag, collective: false, unknown: null });
 const flowReply: CountryFlowReply = {
   endpoints: [endpoint(1, 'USA'), endpoint(2, 'HOL'), endpoint(3, 'RAJ'), endpoint(6, 'ENG')], subject: 0, decimals: 5,
   parts: [{ key: 'oil', name: 'Oil', nameMissing: null, ordinal: 0, icon: null }, { key: 'steel', name: 'Steel', nameMissing: null, ordinal: 1, icon: null }],
   incoming: sideOf([link(1, 0, [[0, 20], [1, 6]]), link(2, 0, [[1, 11]])], amount(37)), outgoing: sideOf([link(0, 3, [[0, 74]])], amount(74)),
-  links: [], senders: sideOf([], '0'), receivers: sideOf([], '0'), table: [], largest: amount(74), largestLink: amount(74), missing: null, warnings: [],
+  links: [], senders: sideOf([], '0'), receivers: sideOf([], '0'), table: [], unresolved: [], largest: amount(74), largestLink: amount(74), missing: null, warnings: [],
 };
 
 const masteryHour = 61_320_100;

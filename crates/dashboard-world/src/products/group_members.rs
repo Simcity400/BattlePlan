@@ -319,6 +319,17 @@ impl GroupsAt {
     }
 }
 
+pub fn unresolved_tags<'c>(group: Option<&GroupSelection>, countries: &'c [Country], holders: &Holders, hour: i32) -> Vec<&'c str> {
+    countries
+        .iter()
+        .filter(|_| group.is_none())
+        .filter_map(|country| match country {
+            Country::Tag(tag) if matches!(holders.at(country, hour).map(|run| run.holder), Some(Holder::Unresolved)) => Some(tag.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn ever_slots(members: &[MembershipRun], holders: &Holders, hour: i32) -> Result<HashSet<u32>, String> {
     let mut slots = HashSet::new();
     for run in members.iter().filter(|run| run.first_hour <= hour) {

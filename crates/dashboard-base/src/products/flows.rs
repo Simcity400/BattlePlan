@@ -105,6 +105,8 @@ pub struct FlowLink {
     pub missing: Option<String>,
     #[doc = " A folded link's partners: whether each is a receiver, its slot and its dated holder, in that order. Two readings that list the same partners fold the same partners. Null on an unfolded link, or where a folded partner's holder is not known at the hour."]
     pub folded: Option<Vec<(bool, u32, u32)>>,
+    #[doc = " A link folded at both ends: each sender and receiver pair it carries, by sender slot and holder then receiver slot and holder. Null on any other link, or where a holder is not known at the hour."]
+    pub pairs: Option<Vec<(u32, u32, u32, u32)>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -154,6 +156,8 @@ pub struct CountryFlowReply {
     #[doc = " The largest single link, for a colour scale."]
     pub largest_link: String,
     pub missing: Option<String>,
+    #[doc = " Chosen tags whose holder is not known at the hour: their flows are not shown, so the picture is not proven complete."]
+    pub unresolved: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -239,6 +243,26 @@ pub struct FlowShape<'a> {
     pub not_recorded: &'a str,
     pub unlinked: &'a str,
     pub holder: &'a dyn Fn(u32) -> Option<u32>,
+}
+
+impl CountryFlowReply {
+    pub fn unresolved_chosen(&mut self, tags: &[&str]) {
+        if tags.is_empty() {
+            return;
+        }
+        self.warnings.push(format!("Who holds {} is not known at this hour; their flows are not shown.", tags.join(", ")));
+        self.unresolved = tags.iter().map(|&tag| tag.to_owned()).collect();
+    }
+}
+
+fn dated_pairs(pairs: &[(Key, Key)], holder: &dyn Fn(u32) -> Option<u32>) -> Option<Vec<(u32, u32, u32, u32)>> {
+    let dated = |key: Key| key.slot().and_then(|slot| holder(slot).map(|id| (slot, id)));
+    let mut out = pairs.iter().map(|&(from, to)| Some({
+        let (a, b) = (dated(from)?, dated(to)?);
+        (a.0, a.1, b.0, b.1)
+    })).collect::<Option<Vec<_>>>()?;
+    out.sort_unstable();
+    Some(out)
 }
 
 fn dated_partners(partners: impl IntoIterator<Item = (bool, Key)>, holder: &dyn Fn(u32) -> Option<u32>) -> Option<Vec<(bool, u32, u32)>> {
@@ -362,7 +386,7 @@ fn link(from: Option<u32>, to: Option<u32>, others: Option<u32>, grouped: &Group
         .map(|(part, _)| FlowAmount { part: part as u32, amount: grouped.sums[part].map(|sum| sum.to_string()) })
         .collect();
     let total = grouped.total();
-    FlowLink { from, to, others, amounts, total: total.map(|sum| sum.to_string()), missing: total.is_none().then(|| grouped.missing.clone().unwrap_or_else(|| not_recorded.to_owned())), folded: None }
+    FlowLink { from, to, others, amounts, total: total.map(|sum| sum.to_string()), missing: total.is_none().then(|| grouped.missing.clone().unwrap_or_else(|| not_recorded.to_owned())), folded: None, pairs: None }
 }
 
 struct Ranked {
@@ -544,7 +568,7 @@ pub fn build_flows(edges: &[FlowEdge], gaps: &[FlowGap], parts: Vec<FlowPart>, d
         let missing = reaching.first().map(|gap| gap.reason.as_str()).or(maybe.then_some(shape.unlinked));
         let senders = rank(sent, count, shape, missing, &mut names, false, |node| (node, None));
         let receivers = rank(received, count, shape, missing, &mut names, true, |node| (None, node));
-        let mut folded: BTreeMap<(Option<u32>, Option<u32>), (Grouped, HashSet<(bool, Key)>)> = BTreeMap::new();
+        let mut folded: BTreeMap<(Option<u32>, Option<u32>), (Grouped, HashSet<(bool, Key)>, Vec<(Key, Key)>)> = BTreeMap::new();
         for ((from, to), grouped) in &pairs {
             let a = senders.kept.contains(from).then(|| names.of(*from));
             let b = receivers.kept.contains(to).then(|| names.of(*to));
@@ -552,8 +576,11 @@ pub fn build_flows(edges: &[FlowEdge], gaps: &[FlowGap], parts: Vec<FlowPart>, d
                 reply.links.push(link(a, b, None, grouped, shape.not_recorded));
                 continue;
             }
-            let held = folded.entry((a, b)).or_insert_with(|| (Grouped::new(count), HashSet::new()));
+            let held = folded.entry((a, b)).or_insert_with(|| (Grouped::new(count), HashSet::new(), Vec::new()));
             held.0.absorb(grouped);
+            if a.is_none() && b.is_none() {
+                held.2.push((*from, *to));
+            }
             if a.is_none() {
                 held.1.insert((false, *from));
             }
@@ -561,9 +588,10 @@ pub fn build_flows(edges: &[FlowEdge], gaps: &[FlowGap], parts: Vec<FlowPart>, d
                 held.1.insert((true, *to));
             }
         }
-        for ((a, b), (grouped, partners)) in folded {
+        for ((a, b), (grouped, partners, pairs)) in folded {
             let mut fold = link(a, b, Some(partners.len() as u32), &grouped, shape.not_recorded);
             fold.folded = dated_partners(partners, shape.holder);
+            fold.pairs = (a.is_none() && b.is_none()).then(|| dated_pairs(&pairs, shape.holder)).flatten();
             reply.links.push(fold);
         }
         reply.senders = senders.side;
@@ -687,6 +715,19 @@ mod tests {
         let after = ribbons(&[edge(ITA, SPR, 0, Some(20)), edge(ITA, POR, 0, Some(1)), edge(SOV, GER, 0, Some(1)), edge(SOV, SPR, 0, Some(9))]);
         assert_eq!(before[0], (Some(Some(ITA)), Some(vec![(true, GER, GER * 10)])), "a pair ribbon into the fold names the folded partner it carries");
         assert_ne!(before, after, "senders that swap folded partners keep the same fold but not the same ribbons");
+        let both = |edges: &[FlowEdge]| {
+            let reply = build(edges, 1, &shape(None, Some(1), false));
+            reply.links.iter().find(|link| link.from.is_none() && link.to.is_none()).map(|link| (link.folded.clone(), link.pairs.clone()))
+        };
+        let straight = both(&[edge(ITA, SPR, 0, Some(100)), edge(GER, TUR, 0, Some(1)), edge(POR, IRN, 0, Some(2))]).unwrap();
+        let crossed = both(&[edge(ITA, SPR, 0, Some(100)), edge(GER, IRN, 0, Some(1)), edge(POR, TUR, 0, Some(2))]).unwrap();
+        assert_eq!(straight.1, Some(vec![(GER, GER * 10, TUR, TUR * 10), (POR, POR * 10, IRN, IRN * 10)]), "a link folded at both ends names each pair it carries");
+        assert_eq!(straight.0, crossed.0, "the same partners on each side");
+        assert_ne!(straight.1, crossed.1, "but crossed pairs are a different ribbon");
+        let mut unresolved = build(&[edge(ITA, SPR, 0, Some(1))], 1, &shape(None, None, false));
+        unresolved.unresolved_chosen(&["ENG"]);
+        assert_eq!(unresolved.unresolved, ["ENG"]);
+        assert!(unresolved.warnings.iter().any(|warning| warning.contains("ENG")), "an unresolved chosen tag is named");
     }
 
     #[test]

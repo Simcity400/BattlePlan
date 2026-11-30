@@ -194,6 +194,10 @@ impl Evidence {
         changed.is_some()
     }
 
+    pub fn read_through(&self) -> Option<i32> {
+        self.latest.as_ref().map(|(stamp, _)| *stamp)
+    }
+
     fn iterations(&self) -> Option<i32> {
         let (_, entries) = self.latest.as_ref()?;
         (entries.len() >= self.most).then(|| choices_after_last_marker(entries))

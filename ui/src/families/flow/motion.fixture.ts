@@ -3,7 +3,7 @@ import type { IdentitySnapshot } from '../identity/types.ts';
 
 const tags = ['ENG', 'GER', 'FRA'];
 const link = (from: number | null, to: number | null, oil: number, steel = 0): FlowLink => ({
-  from, to, total: String(oil + steel), others: null, missing: null, folded: null,
+  from, to, total: String(oil + steel), others: null, missing: null, folded: null, pairs: null,
   amounts: [{ part: 0, amount: String(oil) }, { part: 1, amount: String(steel) }],
 });
 const side = (...links: FlowLink[]): FlowSide => ({
@@ -23,7 +23,7 @@ export function flowReply(value: number, bipartite = false): CountryFlowReply {
     links: bipartite ? [first, second, third] : [],
     senders: bipartite ? side(link(1, null, 112, 98), link(2, null, value)) : side(),
     receivers: bipartite ? side(link(null, 0, value + 100, 50), link(null, 2, 12, 48)) : side(),
-    table: [], largest: String(bipartite ? 210 : 150 + value), largestLink: '150', missing: null, warnings: [],
+    table: [], unresolved: [], largest: String(bipartite ? 210 : 150 + value), largestLink: '150', missing: null, warnings: [],
   };
 }
 

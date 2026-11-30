@@ -5597,7 +5597,7 @@ scientistRead: number | null,
  */
 lastScientistRead: number | null,
 /**
- * The first hour of the attempt a running or paused status belongs to. A gap, another state, a drop in progress, or an attempt the history proves between the two statuses' Projects reads starts a new one. None for any other state.
+ * The first hour of the attempt a running or paused status belongs to. A gap, another state, a drop in progress, a history not read through the later status's Projects read, or a completion or attempt the history records between the two reads starts a new one. None for any other state.
  */
 attemptFrom: number | null, };
 export type OwnerRead = {
@@ -6026,7 +6026,11 @@ missing: string | null,
 /**
  * A folded link's partners: whether each is a receiver, its slot and its dated holder, in that order. Two readings that list the same partners fold the same partners. Null on an unfolded link, or where a folded partner's holder is not known at the hour.
  */
-folded: Array<[boolean, number, number]> | null, };
+folded: Array<[boolean, number, number]> | null,
+/**
+ * A link folded at both ends: each sender and receiver pair it carries, by sender slot and holder then receiver slot and holder. Null on any other link, or where a holder is not known at the hour.
+ */
+pairs: Array<[number, number, number, number]> | null, };
 export type FlowSide = {
 /**
  * Known amounts largest first, ties by slot, the rest of them folded into one link; then every link whose amount or partner is unknown.
@@ -6073,7 +6077,11 @@ largest: string,
 /**
  * The largest single link, for a colour scale.
  */
-largestLink: string, missing: string | null, warnings: Array<string>, };
+largestLink: string, missing: string | null,
+/**
+ * Chosen tags whose holder is not known at the hour: their flows are not shown, so the picture is not proven complete.
+ */
+unresolved: Array<string>, warnings: Array<string>, };
 export type TradeFlowParamsAtHour = TradeFlowParams & { hour: number };
 export type TrainingQueueParams = { branchId: string, country: CountryRef, };
 export type TrainingQueueReply = { tag: string,
