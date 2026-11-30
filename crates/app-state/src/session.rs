@@ -13,11 +13,38 @@ pub struct RecordingId(pub String);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Role(pub u16);
 
+pub type Joins = BTreeMap<String, String>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Evidence {
+    Confirmed,
+    Unconfirmed,
+    Unrecorded,
+    Chosen,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinChoice {
+    pub segment: String,
+    pub extent: Extent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Join {
+    pub segment: String,
+    pub at: i32,
+    pub evidence: Evidence,
+    pub parent: String,
+    pub choices: Vec<JoinChoice>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Branch {
     pub id: u64,
     pub extent: Extent,
     pub gaps: Vec<Extent>,
+    pub fork: Option<i32>,
+    pub joins: Vec<Join>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +70,10 @@ impl Recording {
         self.branches.iter().find(|branch| branch.id == id)
     }
 
+    pub fn join(&self, segment: &str) -> Option<&Join> {
+        self.branches.iter().flat_map(|branch| &branch.joins).find(|join| join.segment == segment)
+    }
+
     fn latest(&self) -> Option<&Branch> {
         self.branches.iter().rev().max_by_key(|branch| branch.extent.last)
     }
@@ -51,9 +82,9 @@ impl Recording {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Campaign {
     Empty,
-    Opening { path: PathBuf, token: Token },
-    Open { recording: Recording, branch: u64 },
-    Failed { path: PathBuf, why: String },
+    Opening { path: PathBuf, joins: Joins, token: Token, branch: Option<u64> },
+    Open { recording: Recording, branch: u64, joins: Joins },
+    Failed { path: PathBuf, joins: Joins, why: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +99,8 @@ pub enum CampaignEvent {
     Retry,
     Close,
     ChooseBranch(u64),
+    ChooseJoin { segment: String, parent: Option<String> },
+    Rejoin(Joins),
     Moved(PathBuf),
     Opened { token: Token, recording: Recording },
     NotOpened { token: Token, why: String },
@@ -75,7 +108,7 @@ pub enum CampaignEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CampaignEffect {
-    Open { token: Token, path: PathBuf },
+    Open { token: Token, path: PathBuf, joins: Joins },
     Release { recording: RecordingId },
     Repoint { recording: RecordingId, path: PathBuf },
 }
@@ -87,6 +120,8 @@ impl Kind for CampaignEvent {
             CampaignEvent::Retry => "retry",
             CampaignEvent::Close => "close",
             CampaignEvent::ChooseBranch(_) => "choose-branch",
+            CampaignEvent::ChooseJoin { .. } => "choose-join",
+            CampaignEvent::Rejoin(_) => "rejoin",
             CampaignEvent::Moved(_) => "moved",
             CampaignEvent::Opened { .. } => "opened",
             CampaignEvent::NotOpened { .. } => "not-opened",
@@ -114,6 +149,8 @@ impl Kind for CampaignEffect {
 }
 
 pub const NO_HOURS: &str = "This recording holds no recorded hours yet.";
+pub const NO_HISTORY: &str = "That history isn’t in this recording. Choose one the recording lists.";
+pub const NO_JOIN: &str = "That play can’t go on from there. Choose one of the plays the recording lists.";
 
 impl Default for Slot {
     fn default() -> Self {
@@ -134,18 +171,34 @@ impl Slot {
         }
     }
 
+    pub fn joins(&self) -> Option<&Joins> {
+        match &self.state {
+            Campaign::Empty => None,
+            Campaign::Opening { joins, .. } | Campaign::Failed { joins, .. } | Campaign::Open { joins, .. } => Some(joins),
+        }
+    }
+
     pub fn shown(&self) -> Option<(&Recording, &Branch)> {
         match &self.state {
-            Campaign::Open { recording, branch } => recording.branch(*branch).map(|b| (recording, b)),
+            Campaign::Open { recording, branch, .. } => recording.branch(*branch).map(|b| (recording, b)),
             _ => None,
         }
     }
 
-    fn open(&mut self, path: PathBuf, mut effects: Vec<CampaignEffect>) -> Outcome<CampaignEffect> {
+    fn open(&mut self, path: PathBuf, joins: Joins, branch: Option<u64>, mut effects: Vec<CampaignEffect>) -> Outcome<CampaignEffect> {
         let token = self.mint.next();
-        effects.push(CampaignEffect::Open { token, path: path.clone() });
-        self.state = Campaign::Opening { path, token };
+        effects.push(CampaignEffect::Open { token, path: path.clone(), joins: joins.clone() });
+        self.state = Campaign::Opening { path, joins, token, branch };
         Outcome::Applied(effects)
+    }
+
+    fn reopen(&mut self, joins: Joins) -> Outcome<CampaignEffect> {
+        let Campaign::Open { recording, branch, joins: held } = &self.state else { return Outcome::Ignored(Ignored::NotNow) };
+        if *held == joins {
+            return Outcome::Ignored(Ignored::Unchanged);
+        }
+        let (path, branch, release) = (recording.path.clone(), *branch, CampaignEffect::Release { recording: recording.id.clone() });
+        self.open(path, joins, Some(branch), vec![release])
     }
 }
 
@@ -166,6 +219,8 @@ impl Machine for Slot {
         "opening", "opened" => "failed";
         "opening", "not-opened" => "failed";
         "open", "choose-branch" => "open";
+        "open", "choose-join" => "opening" ["release", "open"];
+        "open", "rejoin" => "opening" ["release", "open"];
         "open", "moved" => "open" ["repoint"];
         "failed", "moved" => "failed";
     };
@@ -181,12 +236,12 @@ impl Machine for Slot {
             (_, CampaignEvent::Open(path)) if self.path() == Some(&path) && !matches!(self.state, Campaign::Failed { .. }) => Outcome::Ignored(Ignored::Unchanged),
             (Campaign::Open { recording, .. }, CampaignEvent::Open(path)) => {
                 let release = CampaignEffect::Release { recording: recording.id.clone() };
-                self.open(path, vec![release])
+                self.open(path, Joins::new(), None, vec![release])
             }
-            (_, CampaignEvent::Open(path)) => self.open(path, Vec::new()),
-            (Campaign::Failed { path, .. }, CampaignEvent::Retry) => {
-                let path = path.clone();
-                self.open(path, Vec::new())
+            (_, CampaignEvent::Open(path)) => self.open(path, Joins::new(), None, Vec::new()),
+            (Campaign::Failed { path, joins, .. }, CampaignEvent::Retry) => {
+                let (path, joins) = (path.clone(), joins.clone());
+                self.open(path, joins, None, Vec::new())
             }
             (Campaign::Empty, CampaignEvent::Close) => Outcome::Ignored(Ignored::NotNow),
             (Campaign::Open { recording, .. }, CampaignEvent::Close) => {
@@ -198,44 +253,57 @@ impl Machine for Slot {
                 self.state = Campaign::Empty;
                 Outcome::none()
             }
-            (Campaign::Opening { path, .. }, CampaignEvent::Opened { recording, .. }) => {
-                self.state = match recording.latest().map(|branch| branch.id) {
-                    Some(branch) => Campaign::Open { recording, branch },
-                    None => Campaign::Failed { path: path.clone(), why: NO_HOURS.into() },
+            (Campaign::Opening { path, joins, branch: back, .. }, CampaignEvent::Opened { recording, .. }) => {
+                let branch = back.filter(|id| recording.branch(*id).is_some()).or_else(|| recording.latest().map(|branch| branch.id));
+                let joins = joins.clone();
+                self.state = match branch {
+                    Some(branch) => Campaign::Open { recording, branch, joins },
+                    None => Campaign::Failed { path: path.clone(), joins, why: NO_HOURS.into() },
                 };
                 Outcome::none()
             }
-            (Campaign::Opening { path, .. }, CampaignEvent::NotOpened { why, .. }) => {
-                self.state = Campaign::Failed { path: path.clone(), why };
+            (Campaign::Opening { path, joins, .. }, CampaignEvent::NotOpened { why, .. }) => {
+                self.state = Campaign::Failed { path: path.clone(), joins: joins.clone(), why };
                 Outcome::none()
             }
-            (Campaign::Open { recording, branch }, CampaignEvent::ChooseBranch(chosen)) => {
+            (Campaign::Open { recording, branch, joins }, CampaignEvent::ChooseBranch(chosen)) => {
                 if *branch == chosen {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 if recording.branch(chosen).is_none() {
-                    return Outcome::refuse("That history isn’t in this recording. Choose one the recording lists.");
+                    return Outcome::refuse(NO_HISTORY);
                 }
-                let recording = recording.clone();
-                self.state = Campaign::Open { recording, branch: chosen };
+                let (recording, joins) = (recording.clone(), joins.clone());
+                self.state = Campaign::Open { recording, branch: chosen, joins };
                 Outcome::none()
             }
-            (Campaign::Open { recording, branch }, CampaignEvent::Moved(path)) => {
+            (Campaign::Open { recording, joins, .. }, CampaignEvent::ChooseJoin { segment, parent }) => {
+                let Some(join) = recording.join(&segment) else { return Outcome::refuse(NO_JOIN) };
+                let mut next = joins.clone();
+                match parent {
+                    Some(parent) if join.choices.iter().any(|choice| choice.segment == parent) => next.insert(segment, parent),
+                    Some(_) => return Outcome::refuse(NO_JOIN),
+                    None => next.remove(&segment),
+                };
+                self.reopen(next)
+            }
+            (Campaign::Open { .. }, CampaignEvent::Rejoin(joins)) => self.reopen(joins),
+            (Campaign::Open { recording, branch, joins }, CampaignEvent::Moved(path)) => {
                 if recording.path == path {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                let (mut recording, branch) = (recording.clone(), *branch);
+                let (mut recording, branch, joins) = (recording.clone(), *branch, joins.clone());
                 recording.path = path.clone();
                 let repoint = CampaignEffect::Repoint { recording: recording.id.clone(), path };
-                self.state = Campaign::Open { recording, branch };
+                self.state = Campaign::Open { recording, branch, joins };
                 Outcome::one(repoint)
             }
-            (Campaign::Failed { path: old, why }, CampaignEvent::Moved(path)) => {
+            (Campaign::Failed { path: old, joins, why }, CampaignEvent::Moved(path)) => {
                 if *old == path {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                let why = why.clone();
-                self.state = Campaign::Failed { path, why };
+                let (joins, why) = (joins.clone(), why.clone());
+                self.state = Campaign::Failed { path, joins, why };
                 Outcome::none()
             }
             _ => Outcome::Ignored(Ignored::NotNow),
@@ -354,6 +422,7 @@ pub struct Notes {
     pub flag: Option<String>,
     pub factions: BTreeMap<String, Faction>,
     pub counter_countries: BTreeMap<String, Vec<String>>,
+    pub joins: Joins,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,6 +452,7 @@ pub enum NoteEdit {
     Flag(RecordingId, Option<String>),
     Faction(RecordingId, String, Faction),
     Counter(RecordingId, String, Vec<String>),
+    Join(RecordingId, String, Option<String>),
     Shared(String, Option<Rgb>),
     ColourSet(ColourSet),
     DropColourSet(String),
@@ -448,6 +518,14 @@ impl CampaignNotes {
                     notes.counter_countries.remove(&scope);
                 } else {
                     notes.counter_countries.insert(scope, tags);
+                }
+            }),
+            NoteEdit::Join(id, segment, parent) => next.campaign(id, |notes| match parent {
+                Some(parent) => {
+                    notes.joins.insert(segment, parent);
+                }
+                None => {
+                    notes.joins.remove(&segment);
                 }
             }),
             NoteEdit::Shared(identity, Some(colour)) => {

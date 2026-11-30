@@ -196,6 +196,20 @@ fn a_single_country_widget_closes_its_countries_popover_on_choose() {
 }
 
 #[test]
+fn a_join_choice_is_kept_in_the_campaign_notes_and_restored_on_the_next_open() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    let effects = app.step(AppEvent::ChooseJoin { role, segment: "s1".into(), parent: Some("p1".into()) }).effects();
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Notes(SaveEffect::Write { .. }))), "{effects:?}");
+    let (_, token) = opening(&effects);
+    app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) }));
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    let (again, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    let reopened = app.step(AppEvent::Campaign(again, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
+    assert!(reopened.iter().any(|e| matches!(e, AppEffect::Campaign(_, CampaignEffect::Open { joins, .. }) if joins.get("s1").map(String::as_str) == Some("p1"))), "{reopened:?}");
+}
+
+#[test]
 fn shortcuts_change_settings_and_never_fire_while_typing() {
     let mut app = start();
     let ctrl_b = InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: Mods { ctrl: true, ..Mods::default() }, repeat: false };
