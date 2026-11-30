@@ -136,6 +136,10 @@ fn refused_models() -> Vec<(&'static str, TimelineModel, Option<&'static str>, O
         ("runs out of start order", rebuilt(&base, |m| set_run(m, &s, R::Start, Cell::Int(i64::from(FIRST + 10 * DAY)))), Some("summer\u{1f}s"), Some(col::START), "start order"),
         ("a run starting before the recording", rebuilt(&base, |m| set_run(m, &w, R::Start, Cell::Int(i64::from(FIRST - 1)))), Some("winter\u{1f}w"), Some(col::START), "before the recording"),
         ("a lane whose name is a picture", rebuilt(&base, |m| m.lanes.set(0, crate::L::Name.at(), Cell::Art(Art::new("x", "x")))), Some("winter"), Some(col::NAME), "wrong kind"),
+        ("a lane key holding the run-key separator", rebuilt(&base, |m| {
+            let cells = m.lanes.rows()[1].cells.clone();
+            m.lanes.push(RowKey::from("autumn\u{1f}x"), cells).unwrap();
+        }), Some("autumn\u{1f}x"), None, "separator"),
     ]
 }
 
@@ -342,6 +346,49 @@ fn live_run_rebases_when_first_hour_changes() {
     };
     assert_eq!(bar(kept), bar(fresh), "the kept run starts where a fresh build starts it");
     assert_eq!(summary(kept), summary(fresh));
+}
+
+#[test]
+fn reset_reindexes_lane_even_when_run_key_matches() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = TimelineBuilder::new(FIRST + 9, FIRST);
+    b.lane("A", text("A"));
+    b.lane("A\u{1f}B", text("AB"));
+    let r = b.build().unwrap_err();
+    assert_eq!(r.row.as_ref().map(RowKey::as_str), Some("A\u{1f}B"), "a lane key holding the run-key separator is refused by name: {r}");
+    assert!(r.rule.contains("separator"), "{r}");
+    let unchecked = |lane: &str, id: &str| {
+        let mut lanes = widget_core::model::Table::new(crate::LANES.iter().map(|k| widget_core::model::Column::new(*k, *k)).collect());
+        for (key, name) in [("A", "A"), ("A\u{1f}B", "AB")] {
+            let mut cells = vec![Cell::Empty; crate::LANES.len()];
+            cells[crate::L::Name.at()] = Cell::Text(text(name));
+            cells[crate::L::Kind.at()] = Cell::Int(0);
+            lanes.push(RowKey::from(key), cells).unwrap();
+        }
+        let mut runs = widget_core::model::Log::new(crate::RUNS.iter().map(|k| widget_core::model::Column::new(*k, *k)).collect());
+        let mut cells = vec![Cell::Int(0); crate::RUNS.len()];
+        cells[R::Lane.at()] = Cell::Key(RowKey::from(lane));
+        cells[R::Start.at()] = Cell::Int(i64::from(FIRST + 3));
+        cells[R::End.at()] = Cell::Empty;
+        cells[R::Label.at()] = Cell::Empty;
+        cells[R::Paint.at()] = Cell::Empty;
+        runs.append(run_key(lane, id), cells).unwrap();
+        let mut m = TimelineBuilder::new(FIRST + 9, FIRST).build().unwrap().into_model();
+        m.lanes = lanes;
+        m.runs = runs;
+        m
+    };
+    let (before, after) = (unchecked("A", "B\u{1f}r"), unchecked("A\u{1f}B", "r"));
+    assert_eq!(before.runs.rows().next().unwrap().key, after.runs.rows().next().unwrap().key, "the two runs share one key");
+    assert!(before.diff(&after).runs.reset.is_some(), "moving a run's lane is a reset");
+    let body = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let state = TimelineState::default();
+    let first = Timeline::layout(&before, None, &state, body, &cx);
+    let kept = Timeline::relayout(&after, None, &state, body, &cx, widget_core::Previous { model: &before, next: None, state: &state, body, layout: first });
+    let fresh = Timeline::layout(&after, None, &state, body, &cx);
+    assert_eq!(reading(&kept, "A\u{1f}B"), reading(&fresh, "A\u{1f}B"), "a reset rebuilds the lane index");
+    assert_eq!(summary(&kept), summary(&fresh));
 }
 
 #[test]
