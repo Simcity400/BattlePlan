@@ -1,26 +1,26 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scene_marks::{Color, Point, Rect, ShapedText, Tween};
+use scene_marks::{Color, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{ColourRole, Density, TableStyle, TypeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::date::format_date_range;
-use widget_core::model::RowKey;
+use widget_core::model::{Paint, RowKey};
 use widget_core::value::Direction;
-use widget_core::{Art, ListState, Rows, Text};
+use widget_core::{Art, ListState, Previous, Rows, Text};
 
 use crate::cells::{self, CellCx};
+use crate::family::TableFamily;
 use crate::fit::{self, Col, Fit};
-use crate::model::{Kind, TableModel};
-use crate::order::{self, Line, LineKind, Ordered};
+use crate::model::{INFO, Kind, TableCell, TableModel};
+use crate::order::{self, Line, LineKind, Ordered, Scale};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TableTarget {
     Row(RowKey),
-    Cell(RowKey, u16),
+    Cell(RowKey, Arc<str>),
     Toggle(RowKey),
-    Head(u16),
-    Loading(u32),
+    Head(Arc<str>),
 }
 
 impl TableTarget {
@@ -31,9 +31,9 @@ impl TableTarget {
         }
     }
 
-    pub fn column(&self) -> Option<usize> {
+    pub fn column(&self) -> Option<&Arc<str>> {
         match self {
-            TableTarget::Cell(_, c) | TableTarget::Head(c) => Some(usize::from(*c)),
+            TableTarget::Cell(_, c) | TableTarget::Head(c) => Some(c),
             _ => None,
         }
     }
@@ -42,10 +42,10 @@ impl TableTarget {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TableState {
     pub list: ListState<TableTarget>,
-    pub sort: Option<(u16, Direction)>,
-    pub toggled: BTreeSet<RowKey>,
+    pub sort: Option<(Arc<str>, Direction)>,
+    pub open: BTreeMap<RowKey, bool>,
     pub top: Option<u32>,
-    pub cell: Option<u16>,
+    pub cell: Option<Arc<str>>,
     pub scroll_x: f32,
 }
 
@@ -91,7 +91,6 @@ pub enum PlacedKind {
     Row,
     Group,
     Gap,
-    Loading,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,12 +106,36 @@ pub struct Placed {
     pub marks: Vec<(u16, Mark)>,
     pub scrolled: Vec<(u16, Mark)>,
     pub hits: Vec<(TableTarget, Rect)>,
-    pub outs: Vec<Arc<CellOut>>,
+    pub outs: Vec<CellOut>,
     pub name: String,
     pub rank: u32,
     pub level: u8,
     pub open: Option<bool>,
-    pub hour: i32,
+    pub hour: Option<i32>,
+    pub cx: Option<RowCx>,
+    pub stamp: Stamp,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowCx {
+    pub x: f32,
+    pub width: f32,
+    pub height: f32,
+    pub ghost: bool,
+    pub rank: u32,
+    pub digits: usize,
+    pub next_rank: Option<u32>,
+    pub level: u8,
+    pub open: Option<bool>,
+    pub followed: bool,
+    pub hovered: bool,
+    pub pinned: bool,
+    pub focused: bool,
+    pub cell_focus: Option<usize>,
+    pub pointed: Option<usize>,
+    pub show_date: bool,
+    pub rule: bool,
+    pub paint: Option<Paint>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -189,7 +212,10 @@ pub struct PaneGeo {
 pub struct TableLayout {
     pub body: Rect,
     pub hour: i32,
-    pub order: Arc<Ordered>,
+    pub order: Ordered,
+    pub next_order: Option<Ordered>,
+    pub scales: Vec<Option<Scale>>,
+    pub next_scales: Vec<Option<Scale>>,
     pub fit: Fit,
     pub panes: Vec<PaneGeo>,
     pub head: Option<Rect>,
@@ -201,12 +227,12 @@ pub struct TableLayout {
     pub scroll: f32,
     pub scroll_x: f32,
     pub max_scroll_x: f32,
-    pub window: Option<crate::model::Window>,
     pub placed: Vec<Placed>,
     pub sort: Option<(u16, Direction)>,
     pub nav: Vec<(usize, usize)>,
     pub end_note: Option<(Rect, ShapedText)>,
     pub density: Density,
+    pub chrome: Stamp,
 }
 
 impl Placed {
@@ -231,74 +257,33 @@ impl TableLayout {
         Rect::new(self.body.x0, y, self.body.x1, y + h)
     }
 
-    fn nav_line(&self, i: usize) -> Option<(usize, usize)> {
-        if self.window.is_some() {
-            return Some((0, i));
-        }
-        self.nav.get(i).copied()
-    }
-
-    fn line_key(&self, line: usize) -> TableTarget {
-        match self.window {
-            Some(w) => {
-                let held = line.checked_sub(w.offset as usize).filter(|&h| h < self.order.lines.len());
-                held.map_or(TableTarget::Loading(line as u32), |h| TableTarget::Row(self.order.lines[h].key.clone()))
-            }
-            None => {
-                let l = &self.order.lines[line];
-                match l.kind {
-                    LineKind::Row => TableTarget::Row(l.key.clone()),
-                    _ => TableTarget::Row(l.key.clone()),
-                }
-            }
-        }
-    }
 }
 
 impl Rows<TableTarget> for TableLayout {
     fn len(&self) -> usize {
-        match self.window {
-            Some(w) => w.total as usize,
-            None => self.nav.len(),
-        }
+        self.nav.len()
     }
 
     fn target(&self, index: usize) -> TableTarget {
-        let line = self.nav_line(index).map_or(0, |(_, l)| l);
-        self.line_key(line)
+        let line = self.nav.get(index).map_or(0, |&(_, l)| l);
+        TableTarget::Row(self.order.lines[line].key.clone())
     }
 
     fn position(&self, target: &TableTarget) -> Option<usize> {
-        let key = match target {
-            TableTarget::Loading(i) => return self.window.map(|_| *i as usize),
-            other => other.row()?,
-        };
-        let line = match self.order.lines.iter().position(|l| &l.key == key) {
-            Some(l) => l,
-            None => return None,
-        };
-        match self.window {
-            Some(w) => Some(line + w.offset as usize),
-            None => self.nav.iter().position(|&(_, l)| l == line),
-        }
+        let key = target.row()?;
+        let line = self.order.lines.iter().position(|l| &l.key == key)?;
+        self.nav.iter().position(|&(_, l)| l == line)
     }
 
     fn span(&self, index: usize) -> (f32, f32) {
-        let Some((pane, line)) = self.nav_line(index) else { return (0.0, 0.0) };
+        let Some(&(pane, line)) = self.nav.get(index) else { return (0.0, 0.0) };
         let p = &self.panes[pane];
         let local = line - p.lines.start;
         (p.geo.top(local), p.geo.height(local))
     }
 
     fn name(&self, index: usize) -> &str {
-        let Some((_, line)) = self.nav_line(index) else { return "" };
-        let line = match self.window {
-            Some(w) => match line.checked_sub(w.offset as usize) {
-                Some(h) => h,
-                None => return "",
-            },
-            None => line,
-        };
+        let Some(&(_, line)) = self.nav.get(index) else { return "" };
         self.order.lines.get(line).and_then(|l| l.name.as_ref()).map_or("", Text::as_str)
     }
 
@@ -376,27 +361,85 @@ fn cut(model: &TableModel, lines: &[Line], range: std::ops::Range<usize>, top: O
 }
 
 pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>) -> TableLayout {
+    build(model, next, state, body, cx, None)
+}
+
+pub fn relayout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, TableFamily>) -> TableLayout {
+    build(model, next, state, body, cx, Some(previous))
+}
+
+fn same_frame(a: &TableModel, b: &TableModel) -> bool {
+    std::ptr::eq(a, b) || (a.spec == b.spec && a.columns() == b.columns())
+}
+
+struct Before<'a> {
+    model: &'a TableModel,
+    next: Option<&'a TableModel>,
+    state: &'a TableState,
+    body: Rect,
+}
+
+struct Was<'a> {
+    model: &'a TableModel,
+    next: Option<&'a TableModel>,
+    scales: Vec<Option<Scale>>,
+    next_scales: Vec<Option<Scale>>,
+    placed: Vec<Option<Placed>>,
+    cursor: usize,
+}
+
+impl Was<'_> {
+    fn take(&mut self, pane: usize, key: &RowKey, kind: PlacedKind) -> Option<Placed> {
+        let n = self.placed.len();
+        for k in 0..n {
+            let i = (self.cursor + k) % n;
+            if self.placed[i].as_ref().is_some_and(|p| p.pane == pane && p.kind == kind && &p.key == key) {
+                self.cursor = i + 1;
+                return self.placed[i].take();
+            }
+        }
+        None
+    }
+}
+
+fn scaled(model: &TableModel, c: &Col) -> bool {
+    c.bars || matches!(model.look(c.column).kind, Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded)
+}
+
+fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TableFamily>>) -> TableLayout {
     let st = &cx.styles.table;
     let spec = model.spec();
-    let order = order::ordered(model, state.sort, &state.toggled);
-    let sort = order.key.sort;
+    let (before, mut old) = match previous {
+        Some(Previous { model: pm, next: pn, state: ps, body: pb, layout }) if same_frame(pm, model) => (Some(Before { model: pm, next: pn, state: ps, body: pb }), Some(layout)),
+        _ => (None, None),
+    };
+    let order = match (&before, old.as_mut()) {
+        (Some(b), Some(o)) => order::kept(model, order::wanted(model, &state.sort), &state.open, b.model, &b.state.open, std::mem::take(&mut o.order)),
+        _ => order::fresh(model, order::wanted(model, &state.sort), &state.open),
+    };
+    let sort = order.sort;
     let sorted = sort.map(|(c, _)| usize::from(c));
     let pane_count = spec.panes.len().max(1);
     let gutter = if pane_count > 1 { st.pane_gutter } else { 0.0 };
     let pane_w = ((body.width() - gutter * (pane_count - 1) as f32) / pane_count as f32).floor().max(1.0);
-    let fit = fit::fit(model, pane_w, sorted, cx);
+    let fit_kept = matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c));
+    let fit = match old.as_mut() {
+        Some(o) if fit_kept => std::mem::take(&mut o.fit),
+        _ => fit::fit(model, pane_w, sorted, cx),
+    };
     let max_scroll_x = (fit.content - pane_w).max(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
+    let same_place = |o: &TableLayout| o.scroll_x == scroll_x && o.sort.map(|(c, _)| c) == sorted.and_then(|c| u16::try_from(c).ok());
+    let chrome_kept = fit_kept && matches!((&before, &old), (Some(b), Some(o)) if b.body == body && o.sort == sort && same_place(o));
+    let carry = fit_kept && old.as_ref().is_some_and(|o| same_place(o));
 
     let mut y = body.y0;
-    let mut warnings = Vec::new();
-    for w in spec.warnings.iter() {
-        let t = cx.shape(w, TypeRole::Label, Some(body.width()));
-        warnings.push((Rect::new(body.x0, y, body.x1, y + st.warning_height), t));
+    let mut warning_rects = Vec::with_capacity(spec.warnings.len());
+    for _ in spec.warnings.iter() {
+        warning_rects.push(Rect::new(body.x0, y, body.x1, y + st.warning_height));
         y += st.warning_height;
     }
-    let titled = !spec.panes.is_empty();
-    if titled {
+    if !spec.panes.is_empty() {
         y += st.pane_title_height;
     }
     let head = spec.head.then(|| {
@@ -410,53 +453,121 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     let base = row_height(model, st);
     let top_n = state.top.or(spec.top);
 
+    let kept_chrome = match old.as_mut() {
+        Some(o) if chrome_kept => {
+            let titles: Vec<_> = o.panes.iter_mut().map(|p| p.title.take()).collect();
+            Some((std::mem::take(&mut o.heads), std::mem::take(&mut o.warnings), o.end_note.take(), titles, o.chrome))
+        }
+        _ => None,
+    };
     let mut panes = Vec::with_capacity(pane_count);
     for p in 0..pane_count {
         let range = order.panes.get(p).map_or(0..0, |r| r.start as usize..r.end as usize);
-        let (count, ghost) = match spec.window {
-            Some(w) => (w.total as usize, None),
-            None => cut(model, &order.lines, range.clone(), top_n),
-        };
-        let geo = if spec.window.is_some() { Geometry { base, specials: Vec::new(), count } } else { geometry(model, &order.lines, &order.specials, range.clone(), count, st, base) };
+        let (count, ghost) = cut(model, &order.lines, range.clone(), top_n);
+        let geo = geometry(model, &order.lines, &order.specials, range.clone(), count, st, base);
         let x = body.x0 + p as f32 * (pane_w + gutter);
-        let title = spec.panes.get(p).map(|pane| {
-            let f = cells::name_of(&pane.title);
-            let ink = if f.look.is_missing() { cx.ink(ColourRole::TextSecondary) } else { cx.ink(ColourRole::TextPrimary) };
-            (cx.shape(&f.drawn, TypeRole::BodyStrong, Some(pane_w - st.flag_w - st.flag_gap)), pane.art.clone(), ink)
-        });
-        panes.push(PaneGeo { index: p, x, width: pane_w, lines: range.start..range.start + count.min(range.len()), geo, ghost, title });
+        panes.push(PaneGeo { index: p, x, width: pane_w, lines: range.start..range.start + count.min(range.len()), geo, ghost, title: None });
     }
+    let (heads, warnings, end_note, chrome) = match kept_chrome {
+        Some((heads, warnings, end_note, titles, chrome)) => {
+            for (p, t) in panes.iter_mut().zip(titles) {
+                p.title = t;
+            }
+            (heads, warnings, end_note, chrome)
+        }
+        None => {
+            for p in &mut panes {
+                p.title = spec.panes.get(p.index).map(|pane| {
+                    let f = cells::name_of(&pane.title);
+                    let ink = if f.look.is_missing() { cx.ink(ColourRole::TextSecondary) } else { cx.ink(ColourRole::TextPrimary) };
+                    (cx.shape(&f.drawn, TypeRole::BodyStrong, Some(pane_w - st.flag_w - st.flag_gap)), pane.art.clone(), ink)
+                });
+            }
+            let warnings = spec.warnings.iter().zip(&warning_rects).map(|(w, r)| (*r, cx.shape(w, TypeRole::Label, Some(body.width())))).collect();
+            let mut heads = Vec::new();
+            if let Some(h) = head {
+                for p in &panes {
+                    for c in &fit.cols {
+                        heads.push(head_cell(model, c, p.x, h, sort, scroll_x, cx));
+                    }
+                }
+            }
+            let end_note = spec.end_note.as_ref().map(|n| (Rect::new(body.x0, body.y1 - end_note_h, body.x1, body.y1), cx.shape(n, TypeRole::Label, Some(body.width()))));
+            (heads, warnings, end_note, Stamp::fresh())
+        }
+    };
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
     let scroll = state.list.scroll.clamp(0.0, (extent - viewport).max(0.0));
-
-    let mut nav = Vec::new();
-    if spec.window.is_none() {
-        for p in &panes {
-            nav.extend(p.lines.clone().map(|l| (p.index, l)));
-        }
+    let mut nav = old.as_mut().map(|o| std::mem::take(&mut o.nav)).unwrap_or_default();
+    nav.clear();
+    for p in &panes {
+        nav.extend(p.lines.clone().map(|l| (p.index, l)));
     }
 
-    let mut heads = Vec::new();
-    if let Some(h) = head {
-        for p in &panes {
-            for c in &fit.cols {
-                heads.push(head_cell(model, c, p.x, h, sort, scroll_x, fit.pinned_w, cx));
+    let next_order = match next.filter(|_| fit.markers) {
+        Some(n) => Some(match (&before, old.as_mut().and_then(|o| o.next_order.take())) {
+            (Some(Before { next: Some(pn), state: ps, .. }), Some(no)) if same_frame(pn, n) => order::kept(n, order::wanted(n, &state.sort), &state.open, pn, &ps.open, no),
+            _ => order::fresh(n, order::wanted(n, &state.sort), &state.open),
+        }),
+        None => None,
+    };
+    let wanted: Vec<usize> = fit.cols.iter().filter(|c| scaled(model, c)).map(|c| c.column).collect();
+    let unchanged = |a: Option<&TableModel>, b: Option<&TableModel>| match (a, b) {
+        (Some(a), Some(b)) => std::ptr::eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    let same_inputs = fit_kept && before.as_ref().is_some_and(|b| std::ptr::eq(b.model, model) && unchanged(b.next, next));
+    let (scales, next_scales) = match old.as_ref() {
+        Some(o) if same_inputs => (o.scales.clone(), o.next_scales.clone()),
+        _ => {
+            let mut scales = vec![None; model.columns().len()];
+            let mut next_scales = vec![None; model.columns().len()];
+            let shown = order.revealing.then(|| order::revealed(&model.rows, model.hour));
+            for (&c, s) in wanted.iter().zip(order::scales(model, &wanted, shown.as_deref())) {
+                scales[c] = Some(s);
             }
+            if let Some(n) = next {
+                let mapped: Vec<(usize, usize)> = wanted.iter().filter_map(|&c| next_column(model, n, c).map(|nc| (c, nc))).collect();
+                let columns: Vec<usize> = mapped.iter().map(|&(_, nc)| nc).collect();
+                let shown = order::shown_rows(&n.rows, n.hour);
+                for (&(c, _), s) in mapped.iter().zip(order::scales(n, &columns, shown.as_deref())) {
+                    next_scales[c] = Some(s);
+                }
+            }
+            (scales, next_scales)
         }
-    }
+    };
 
-    let next_order = next.map(|n| order::ordered(n, state.sort, &state.toggled));
+    let mut was = match (before, old) {
+        (Some(b), Some(o)) if carry => Some(Was { model: b.model, next: b.next, scales: o.scales, next_scales: o.next_scales, placed: o.placed.into_iter().map(Some).collect(), cursor: 0 }),
+        _ => None,
+    };
     let l = &state.list;
     let pointed = l.pinned.clone().or_else(|| l.hover.clone()).or_else(|| if l.keyboard { l.focus.clone() } else { None });
-    let prints = std::cell::RefCell::new(std::mem::take(&mut model.memo().prints));
+    let g = Step {
+        model,
+        next,
+        next_order: next_order.as_ref(),
+        order: &order,
+        fit: &fit,
+        state,
+        pointed: pointed.as_ref(),
+        sorted,
+        scroll_x,
+        scales: &scales,
+        next_scales: &next_scales,
+        digits: order.lines.len().max(1).to_string().len(),
+        tree: fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark),
+        cx,
+    };
     let mut placed = Vec::new();
     let overscan = st.overscan_rows_count as usize;
     for p in &panes {
         let first = p.geo.first_below(scroll).saturating_sub(overscan);
         let mut i = first;
-        let limit = p.geo.count;
         let mut after = 0usize;
-        while i < limit {
+        while i < p.geo.count {
             let top = p.geo.top(i);
             if top >= scroll + viewport {
                 after += 1;
@@ -464,32 +575,27 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
                     break;
                 }
             }
-            let g = LineCx { prints: &prints, model, next, next_order: next_order.as_deref(), order: &order, fit: &fit, pane: p, state, pointed: pointed.as_ref(), sort, scroll_x, cx };
-            placed.push(place_line(&g, p.lines.start + i, i, top, p.geo.height(i), false));
+            placed.push(place_line(&g, was.as_mut(), p, p.lines.start + i, top, p.geo.height(i), false));
             i += 1;
         }
         if let Some(gl) = p.ghost
             && gl < p.lines.len() + 1
             && p.lines.start + gl < order.lines.len()
         {
-            let g = LineCx { prints: &prints, model, next, next_order: next_order.as_deref(), order: &order, fit: &fit, pane: p, state, pointed: pointed.as_ref(), sort, scroll_x, cx };
             let top = p.geo.top(gl);
             if top < scroll + viewport + base {
-                placed.push(place_line(&g, p.lines.start + gl, gl, top, base, true));
+                placed.push(place_line(&g, was.as_mut(), p, p.lines.start + gl, top, base, true));
             }
         }
     }
-
-    model.memo().prints = prints.into_inner();
-    let end_note = spec.end_note.as_ref().map(|n| {
-        let r = Rect::new(body.x0, body.y1 - end_note_h, body.x1, body.y1);
-        (r, cx.shape(n, TypeRole::Label, Some(body.width())))
-    });
 
     TableLayout {
         body,
         hour: model.hour,
         order,
+        next_order,
+        scales,
+        next_scales,
         fit,
         panes,
         head,
@@ -501,12 +607,12 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         scroll,
         scroll_x,
         max_scroll_x,
-        window: spec.window,
         placed,
         sort,
         nav,
         end_note,
         density: spec.density,
+        chrome,
     }
 }
 
@@ -515,8 +621,7 @@ pub fn titles_top(l: &TableLayout) -> f32 {
     l.rows_top - st_h
 }
 
-#[expect(clippy::too_many_arguments, reason = "a header cell reads the column, the pane and the scroll once")]
-fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u16, Direction)>, scroll_x: f32, pinned_w: f32, cx: &Ctx<'_>) -> Head {
+fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u16, Direction)>, scroll_x: f32, cx: &Ctx<'_>) -> Head {
     let st = &cx.styles.table;
     let look = model.look(c.column);
     let col = &model.columns()[c.column];
@@ -524,14 +629,15 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let (x0, x1) = c.inner(st.cell_pad_x);
     let (x0, x1) = (pane_x + x0 - shift, pane_x + x1 - shift);
     let sorted = sort.filter(|(s, _)| usize::from(*s) == c.column).map(|(_, d)| d);
-    let sortable = look.sortable && look.kind.sortable() && look.missing.is_none() && model.spec().window.is_none() && model.spec().order != crate::model::Order::Product;
+    let sortable = look.sortable && look.kind.sortable() && look.missing.is_none() && model.spec().order != crate::model::Order::Product;
     let label = if let Some(u) = &look.unit { format!("{} {u}", col.label) } else { col.label.to_string() };
     let arrow = if sortable { st.sort_arrow_width } else { 0.0 };
-    let tab = if look.missing.is_some() { st.partial_tab_w + st.bar_gap } else { 0.0 };
+    let declared = look.missing.is_some() || look.partial.is_some();
+    let tab = if declared { st.partial_tab_w + st.bar_gap } else { 0.0 };
     let text = cx.shape(&label, st.head_font, Some((x1 - x0 - arrow - tab).max(0.0)));
     let ink = if sorted.is_some() { cx.ink(ColourRole::TextPrimary) } else { cx.ink(ColourRole::TextSecondary) };
     let x = if c.end { x1 - text.width - if sorted.is_some() { arrow } else { 0.0 } } else { x0 };
-    let hatch = look.missing.as_ref().map(|_| {
+    let hatch = declared.then(|| {
         let hx = if c.end { x - st.bar_gap - st.partial_tab_w } else { x + text.width + st.bar_gap };
         let mid = f32::midpoint(h.y0, h.y1);
         Rect::from_size(hx, (mid - f32::midpoint(st.partial_tab_h, 0.0)).round(), st.partial_tab_w, st.partial_tab_h)
@@ -555,63 +661,55 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         }
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
-    let _ = pinned_w;
     Head { column: c.column, rect, text, x: x.round(), ink, sorted, sortable, parts, hatch, scrolled: !c.pinned }
 }
 
 pub const ROW: u16 = u16::MAX;
 pub const CELL: u16 = u16::MAX - 1;
 
-type Geo = (f32, f32, f32, f32, f32);
-type Flags = (bool, bool, u8, bool, bool, bool, bool, bool);
-
-fn fingerprint(g: &LineCx<'_, '_>, c: &Col, next_row: Option<usize>, geo: Geo, flags: Flags) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for f in [geo.0, geo.1, geo.2, geo.3, geo.4] {
-        f.to_bits().hash(&mut h);
-    }
-    flags.hash(&mut h);
-    (c.end, c.bars, c.pinned).hash(&mut h);
-    let model = g.model;
-    if model.look(c.column).kind.numeric() {
-        order::maximum(model, c.column).map(f64::to_bits).hash(&mut h);
-        if let (Some(n), Some(r)) = (g.next, next_row) {
-            n.rows.cell(r, c.column).hash(&mut h);
-            order::maximum(n, c.column).map(f64::to_bits).hash(&mut h);
-        }
-    }
-    let theme = (std::ptr::from_ref(g.cx.tokens) as usize, std::ptr::from_ref(g.cx.styles) as usize, std::ptr::from_ref(g.cx.text).cast::<u8>() as usize);
-    (theme, g.cx.ink(ColourRole::TextPrimary).0, model.spec().density as u8).hash(&mut h);
-    h.finish()
+pub fn next_column(model: &TableModel, next: &TableModel, column: usize) -> Option<usize> {
+    let kind = model.look(column).kind;
+    next.column(&model.columns()[column].key).filter(|&n| next.look(n).kind == kind)
 }
 
-pub struct LineCx<'a, 'b> {
-    pub prints: &'a std::cell::RefCell<order::Prints>,
-    pub model: &'a TableModel,
-    pub next: Option<&'a TableModel>,
-    pub next_order: Option<&'a Ordered>,
-    pub order: &'a Ordered,
-    pub fit: &'a Fit,
-    pub pane: &'a PaneGeo,
-    pub state: &'a TableState,
-    pub pointed: Option<&'a TableTarget>,
-    pub sort: Option<(u16, Direction)>,
-    pub scroll_x: f32,
-    pub cx: &'a Ctx<'b>,
+struct Step<'a, 'b> {
+    model: &'a TableModel,
+    next: Option<&'a TableModel>,
+    next_order: Option<&'a Ordered>,
+    order: &'a Ordered,
+    fit: &'a Fit,
+    state: &'a TableState,
+    pointed: Option<&'a TableTarget>,
+    sorted: Option<usize>,
+    scroll_x: f32,
+    scales: &'a [Option<Scale>],
+    next_scales: &'a [Option<Scale>],
+    digits: usize,
+    tree: Option<usize>,
+    cx: &'a Ctx<'b>,
 }
 
-fn place_line(g: &LineCx<'_, '_>, line: usize, local: usize, top: f32, height: f32, ghost: bool) -> Placed {
-    let cx = g.cx;
-    let st = &cx.styles.table;
-    let model = g.model;
-    let x0 = g.pane.x;
-    let x1 = g.pane.x + g.pane.width;
+fn same_drawing(a: &Placed, b: &Placed) -> bool {
+    a.height == b.height && a.ghost == b.ghost && a.marks == b.marks && a.scrolled == b.scrolled && a.hits == b.hits && a.name == b.name && a.hour == b.hour && a.level == b.level
+}
+
+fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line: usize, top: f32, height: f32, ghost: bool) -> Placed {
+    let l = &g.order.lines[line];
+    let kind = match l.kind {
+        LineKind::Row => PlacedKind::Row,
+        LineKind::Group(_) => PlacedKind::Group,
+        LineKind::Gap(_) => PlacedKind::Gap,
+    };
+    let mut prior = None;
+    let mut was = was;
+    if let Some(w) = was.as_deref_mut() {
+        prior = w.take(pane.index, &l.key, kind);
+    }
     let mut p = Placed {
         line,
-        pane: g.pane.index,
-        kind: PlacedKind::Row,
-        key: RowKey::new(""),
+        pane: pane.index,
+        kind,
+        key: l.key.clone(),
         row: None,
         top,
         height,
@@ -622,43 +720,99 @@ fn place_line(g: &LineCx<'_, '_>, line: usize, local: usize, top: f32, height: f
         outs: Vec::new(),
         name: String::new(),
         rank: 0,
-        level: 1,
+        level: l.level,
         open: None,
-        hour: model.hour,
+        hour: None,
+        cx: None,
+        stamp: Stamp::fresh(),
     };
-    let held = match model.spec().window {
-        Some(w) => local.checked_sub(w.offset as usize).filter(|&h| h < g.order.lines.len()),
-        None => Some(line),
-    };
-    let Some(held) = held else {
-        p.kind = PlacedKind::Loading;
-        p.key = RowKey::new(format!("loading:{local}"));
-        p.name = "Loading".to_owned();
-        let bar_h = cx.styles.frame.skeleton_bar_height;
-        let mid = f32::midpoint(height, 0.0);
-        let w = (x1 - x0) * cx.styles.frame.skeleton_name_ratio;
-        p.marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::from_size(x0 + st.row_margin_x + st.cell_pad_x, (mid - f32::midpoint(bar_h, 0.0)).round(), w, bar_h)), colour: cx.ink(ColourRole::FillControlHover), radius: cx.radius(scene_style::RadiusRole::Mark) }));
-        p.hits.push((TableTarget::Loading(local as u32), Rect::new(x0, 0.0, x1, height)));
+    if kind != PlacedKind::Row {
+        divider_line(g, pane, line, &mut p);
+        if let Some(prior) = prior.filter(|q| same_drawing(q, &p)) {
+            p.stamp = prior.stamp;
+        }
+        return p;
+    }
+    let model = g.model;
+    let row = l.row as usize;
+    let rcx = row_cx(g, pane, line, height, ghost);
+    p.row = Some(row);
+    let prior = prior.zip(was).filter(|(q, _)| q.cx.as_ref() == Some(&rcx));
+    let Some((mut q, w)) = prior else {
+        row_own(g, &rcx, line, &mut p);
+        for (ci, c) in g.fit.cols.iter().enumerate() {
+            p.outs.push(cell_out(g, &rcx, line, ci, c));
+        }
+        p.cx = Some(rcx);
         return p;
     };
-    let l = &g.order.lines[held];
-    p.key = l.key.clone();
-    p.level = l.level;
+    let prow = q.row.unwrap_or(row);
+    let same_model = std::ptr::eq(w.model, model);
+    let info_same = same_model || w.model.rows.cell(prow, INFO) == model.rows.cell(row, INFO);
+    if !info_same {
+        row_own(g, &rcx, line, &mut p);
+        for (ci, c) in g.fit.cols.iter().enumerate() {
+            p.outs.push(cell_out(g, &rcx, line, ci, c));
+        }
+        p.cx = Some(rcx);
+        return p;
+    }
+    if q.outs.len() != g.fit.cols.len() || q.outs.iter().zip(&g.fit.cols).any(|(o, c)| o.column != c.column) {
+        q.outs.clear();
+        q.outs.extend(g.fit.cols.iter().enumerate().map(|(ci, c)| cell_out(g, &rcx, line, ci, c)));
+        q.stamp = Stamp::fresh();
+    } else {
+        let next_row = g.next.and_then(|n| n.rows.position(&l.key));
+        let was_next_row = w.next.and_then(|n| n.rows.position(&l.key));
+        let (now, then) = (model.rows.cells(row), w.model.rows.cells(prow));
+        let mut whole = true;
+        for (ci, c) in g.fit.cols.iter().enumerate() {
+            let column = c.column;
+            let same = same_model || now.get(column) == then.get(column);
+            let same = same
+                && (g.scales[column].is_none()
+                    || (g.scales[column] == w.scales[column]
+                        && g.next_scales[column] == w.next_scales[column]
+                        && next_cell(model, g.next, next_row, column) == next_cell(w.model, w.next, was_next_row, column)));
+            if !same {
+                whole = false;
+                q.outs[ci] = cell_out(g, &rcx, line, ci, c);
+            }
+        }
+        if !whole {
+            q.stamp = Stamp::fresh();
+        }
+    }
+    q.line = line;
+    q.top = top;
+    q.row = Some(row);
+    q
+}
+
+fn next_cell<'a>(model: &TableModel, next: Option<&'a TableModel>, next_row: Option<usize>, column: usize) -> Option<&'a TableCell> {
+    let (n, r) = next.zip(next_row)?;
+    next_column(model, n, column).map(|nc| n.rows.cell(r, nc))
+}
+
+fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
+    let cx = g.cx;
+    let st = &cx.styles.table;
+    let model = g.model;
+    let (x0, x1) = (pane.x, pane.x + pane.width);
+    let height = p.height;
+    let l = &g.order.lines[line];
     match l.kind {
         LineKind::Group(gi) => {
-            p.kind = PlacedKind::Group;
             let group = model.spec().groups.get(usize::from(gi));
             let label = group.map_or_else(|| "Other".to_owned(), |gr| cells::name_of(&gr.label).drawn);
-            let count = g.order.lines[held + 1..].iter().take_while(|x| x.is_row()).filter(|x| x.level == 1).count();
+            let count = g.order.lines[line + 1..].iter().take_while(|x| x.is_row()).filter(|x| x.level == 1).count();
             let text = cx.shape(&format!("{label} · {count}"), st.group_font, Some(x1 - x0));
             let y = baseline(0.0, height, &text);
             p.marks.push((ROW, Mark::Text { origin: Point::new((x0 + st.row_margin_x + st.cell_pad_x).round(), y), text, ink: cx.ink(ColourRole::TextSecondary) }));
             p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
             p.name = format!("{label}, {count} rows");
-            return p;
         }
         LineKind::Gap(gi) => {
-            p.kind = PlacedKind::Gap;
             let gap = &model.spec().gaps[usize::from(gi)];
             let last = gap.last.min(model.hour);
             let words = format!("Not recorded · {} · {}", format_date_range(gap.first, last), gap.reason);
@@ -669,33 +823,20 @@ fn place_line(g: &LineCx<'_, '_>, line: usize, local: usize, top: f32, height: f
             p.marks.push((ROW, Mark::Text { origin: Point::new((band.x0 + st.cell_pad_x).round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.missing_ink) }));
             p.hits.push((TableTarget::Row(l.key.clone()), Rect::new(x0, 0.0, x1, height)));
             p.name = words;
-            return p;
         }
         LineKind::Row => {}
     }
+}
+
+fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: bool) -> RowCx {
+    let model = g.model;
+    let l = &g.order.lines[line];
     let row = l.row as usize;
-    p.row = Some(row);
-    p.rank = l.rank;
     let info = model.rows.info(row);
-    if let Some(h) = info.hour {
-        p.hour = h;
-    }
-    p.open = info.branch.then(|| order::is_open(&model.rows, row, &g.state.toggled));
-    let name = cells::name_of(&info.name);
-    p.name = name.spoken;
-    let band = Rect::new(x0, 0.0, x1, height);
-    let followed = model.spec().followed.as_ref() == Some(&l.key);
-    let hovered = g.state.list.hover.as_ref().and_then(TableTarget::row) == Some(&l.key);
-    let pinned = g.state.list.pinned.as_ref().and_then(TableTarget::row) == Some(&l.key);
-    let focused = g.state.list.keyboard && g.state.list.focus.as_ref().and_then(TableTarget::row) == Some(&l.key);
-    if followed || pinned {
-        p.marks.push((ROW, Mark::Band { rect: band, role: st.selected_fill }));
-    } else if hovered {
-        p.marks.push((ROW, Mark::Band { rect: band, role: st.hover_fill }));
-    }
-    if followed {
-        p.marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, x0 + st.selected_edge, height)), colour: cx.ink(ColourRole::Accent), radius: 0.0 }));
-    }
+    let key = &l.key;
+    let list = &g.state.list;
+    let hovered = list.hover.as_ref().and_then(TableTarget::row) == Some(key);
+    let focused = list.keyboard && list.focus.as_ref().and_then(TableTarget::row) == Some(key);
     let by_date = model.spec().log.is_some_and(|lg| lg.by_date);
     let day = |li: usize| -> Option<(i32, bool)> {
         let ln = g.order.lines.get(li)?;
@@ -705,35 +846,82 @@ fn place_line(g: &LineCx<'_, '_>, line: usize, local: usize, top: f32, height: f
         let i = model.rows.info(ln.row as usize);
         i.hour.map(|h| (h.div_euclid(cells::hours_per_day()), i.live))
     };
-    let me_day = day(held);
-    let show_date = !(by_date && l.level == 1 && held > 0 && me_day.is_some() && day(held - 1) == me_day);
-    let next_row = g.order.lines[held + 1..].iter().position(|x| x.level <= 1).map(|k| held + 1 + k);
-    let day_end = me_day.is_some() && next_row.is_none_or(|n| day(n) != me_day);
+    let me_day = day(line);
+    let show_date = !(by_date && l.level == 1 && line > 0 && me_day.is_some() && day(line - 1) == me_day);
+    let after = g.order.lines[line + 1..].iter().position(|x| x.level <= 1).map(|k| line + 1 + k);
+    let day_end = me_day.is_some() && after.is_none_or(|n| day(n) != me_day);
     let rule = if by_date { day_end || info.live } else { true };
-    if rule && !info.total {
+    let next_rank = match (g.fit.markers, g.next_order, g.next) {
+        (true, Some(no), Some(n)) => n.rows.position(key).and_then(|r| no.line_of(r)).map(|nl| no.lines[nl].rank),
+        _ => None,
+    };
+    let shown = |k: &Arc<str>| g.fit.cols.iter().find(|c| model.columns()[c.column].key == *k).map(|c| c.column);
+    let cell_focus = if focused { g.state.cell.as_ref().and_then(shown) } else { None };
+    let pointed = match g.pointed {
+        Some(TableTarget::Cell(k, col)) if hovered && k == key => model.column(col),
+        _ => None,
+    };
+    RowCx {
+        x: pane.x,
+        width: pane.width,
+        height,
+        ghost,
+        rank: l.rank,
+        digits: g.digits,
+        next_rank,
+        level: l.level,
+        open: info.branch.then(|| order::is_open(&model.rows, row, &g.state.open)),
+        followed: model.spec().followed.as_ref() == Some(key),
+        hovered,
+        pinned: list.pinned.as_ref().and_then(TableTarget::row) == Some(key),
+        focused,
+        cell_focus,
+        pointed,
+        show_date,
+        rule,
+        paint: cells::row_paint(model, row),
+    }
+}
+
+fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
+    let cx = g.cx;
+    let st = &cx.styles.table;
+    let model = g.model;
+    let l = &g.order.lines[line];
+    let row = l.row as usize;
+    let info = model.rows.info(row);
+    let (x0, x1, height) = (r.x, r.x + r.width, r.height);
+    p.rank = l.rank;
+    p.hour = info.hour;
+    p.open = r.open;
+    p.name = cells::name_of(&info.name).spoken;
+    let band = Rect::new(x0, 0.0, x1, height);
+    if r.followed || r.pinned {
+        p.marks.push((ROW, Mark::Band { rect: band, role: st.selected_band }));
+    } else if r.hovered {
+        p.marks.push((ROW, Mark::Band { rect: band, role: st.hover_band }));
+    }
+    if r.followed {
+        p.marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, x0 + st.selected_edge, height)), colour: cx.ink(ColourRole::Accent), radius: 0.0 }));
+    }
+    if r.rule && !info.total {
         p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
     }
     if info.total {
         p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.head_rule }));
     }
-    if focused && g.state.cell.is_none() {
+    if r.focused && r.cell_focus.is_none() {
         p.marks.push((ROW, Mark::Focus { rect: band }));
     }
     p.hits.push((TableTarget::Row(l.key.clone()), band));
-
     if g.fit.rank_w > 0.0 && l.rank > 0 {
-        let digits = g.order.lines.len().max(1).to_string().len();
+        let digits = r.digits;
         let text = cx.shape(&format!("{:\u{2007}>digits$}", l.rank), st.rank_font, None);
         let x = x0 + st.rank_width - f32::midpoint(st.cell_pad_x, 0.0) - text.width;
         p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
-        if g.fit.markers
-            && let Some(next) = g.next_order
-            && let Some(nl) = g.next.and_then(|n| n.rows.position(&l.key)).and_then(|r| next.line_of(r))
-            && next.lines[nl].rank > 0
-            && next.lines[nl].rank != l.rank
-        {
-            let up = next.lines[nl].rank < l.rank;
-            let delta = l.rank.abs_diff(next.lines[nl].rank);
+        if let Some(next) = r.next_rank.filter(|&n| n > 0 && n != l.rank) {
+            let up = next < l.rank;
+            let delta = l.rank.abs_diff(next);
             let colour = if up { cx.ink(ColourRole::Positive) } else { cx.ink(ColourRole::Negative) };
             let ink = if up { cx.ink(ColourRole::TextPositive) } else { cx.ink(ColourRole::TextNegative) };
             let s = st.marker_size;
@@ -746,85 +934,83 @@ fn place_line(g: &LineCx<'_, '_>, line: usize, local: usize, top: f32, height: f
             p.marks.push((ROW, Mark::Text { origin: Point::new((mx + s).round(), baseline(0.0, height, &t)), text: t, ink }));
         }
     }
-
-    let tree = g.fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark);
-    let next_row_index = g.next.and_then(|n| n.rows.position(&l.key));
-    let width = model.columns().len();
-    for (ci, c) in g.fit.cols.iter().enumerate() {
+    for c in &g.fit.cols {
         let shift = if c.pinned { 0.0 } else { g.scroll_x };
-        let (a, b) = c.inner(st.cell_pad_x);
-        let sorted = g.sort.is_some_and(|(s, _)| usize::from(s) == c.column);
-        let tree_cell = Some(ci) == tree && (l.level > 1 || info.branch);
-        let open = info.branch && order::is_open(&model.rows, row, &g.state.toggled);
-        let (x0c, x1c, cx0, cx1) = (x0 + a - shift, x0 + b - shift, x0 + c.x - shift, x0 + c.x + c.width - shift);
-        let cell_rect = Rect::new(cx0, 0.0, cx1, height);
-        let print = fingerprint(g, c, next_row_index, (x0c, x1c, cx0, cx1, height), (tree_cell, open, l.level, info.muted, info.total, show_date, hovered, sorted));
-        let cached = g.prints.borrow().out(row, c.column, width, print);
-        let out = match cached {
-            Some(out) => out,
-            None => {
-                let mut cc = CellCx {
-                    prints: g.prints,
-                    model,
-                    row,
-                    next: g.next.zip(next_row_index),
-                    column: c.column,
-                    col: c,
-                    x0: x0c,
-                    x1: x1c,
-                    cell_x0: cx0,
-                    cell_x1: cx1,
-                    height,
-                    indent: 0.0,
-                    muted: info.muted,
-                    strong: info.total,
-                    show_date,
-                    hover: hovered,
-                    sorted,
-                    cx,
-                    marks: Vec::new(),
-                    hits: Vec::new(),
-                };
-                if tree_cell {
-                    let lane = st.tree_indent;
-                    let indent = lane * f32::from(l.level.saturating_sub(1));
-                    if info.branch {
-                        let cxp = cc.x0 + indent + f32::midpoint(lane, 0.0);
-                        let my = f32::midpoint(height, 0.0);
-                        let s = st.chevron_size;
-                        let ink = cx.ink(ColourRole::TextSecondary);
-                        let w = cx.hairline() + cx.hairline();
-                        let half = f32::midpoint(s, 0.0);
-                        let (a, b, c2) = if open {
-                            (Point::new(cxp - s, my - half), Point::new(cxp, my + half), Point::new(cxp + s, my - half))
-                        } else {
-                            (Point::new(cxp - half, my - s), Point::new(cxp + half, my), Point::new(cxp - half, my + s))
-                        };
-                        cc.marks.push(Mark::Line { from: a, to: b, width: w, colour: ink });
-                        cc.marks.push(Mark::Line { from: b, to: c2, width: w, colour: ink });
-                        cc.hits.push((TableTarget::Toggle(l.key.clone()), Rect::new(cc.x0 + indent - f32::midpoint(st.cell_pad_x, 0.0), 0.0, cc.x0 + indent + lane, height)));
-                    }
-                    cc.indent = indent + lane;
-                }
-                let spoken = cells::place(&mut cc);
-                let CellCx { marks, mut hits, .. } = cc;
-                hits.insert(0, (TableTarget::Cell(l.key.clone(), u16::try_from(c.column).unwrap_or(u16::MAX)), cell_rect));
-                let spoken = spoken.map(|s| Spoken { rect: cell_rect, ..s });
-                let out = Arc::new(CellOut { column: c.column, pinned: c.pinned, marks, hits, spoken });
-                g.prints.borrow_mut().keep(row, c.column, width, print, out.clone());
-                out
-            }
-        };
-        let cell_focus = focused && g.state.cell.is_some_and(|k| usize::from(k) == c.column);
-        let pointed_cell = matches!(g.pointed, Some(TableTarget::Cell(k, col)) if k == &l.key && usize::from(*col) == c.column);
+        let cell_rect = Rect::new(x0 + c.x - shift, 0.0, x0 + c.x + c.width - shift, height);
         let target = if c.pinned { &mut p.marks } else { &mut p.scrolled };
-        if cell_focus {
+        if r.cell_focus == Some(c.column) {
             target.push((CELL, Mark::Focus { rect: cell_rect }));
-        } else if pointed_cell && hovered {
+        } else if r.pointed == Some(c.column) {
             let ring = cx.ink(ColourRole::TextPrimary).with_alpha(cx.styles.frame.held_opacity);
             target.push((CELL, Mark::Ring { rect: cell_rect, colour: ring, width: cx.hairline() + f32::midpoint(cx.hairline(), 0.0), radius: cx.radius(scene_style::RadiusRole::Control) }));
         }
-        p.outs.push(out);
     }
-    p
+}
+
+fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> CellOut {
+    let cx = g.cx;
+    let st = &cx.styles.table;
+    let model = g.model;
+    let l = &g.order.lines[line];
+    let row = l.row as usize;
+    let info = model.rows.info(row);
+    let x0 = r.x;
+    let height = r.height;
+    let shift = if c.pinned { 0.0 } else { g.scroll_x };
+    let (a, b) = c.inner(st.cell_pad_x);
+    let tree_cell = Some(ci) == g.tree && (l.level > 1 || info.branch);
+    let open = r.open == Some(true);
+    let (x0c, x1c, cx0, cx1) = (x0 + a - shift, x0 + b - shift, x0 + c.x - shift, x0 + c.x + c.width - shift);
+    let cell_rect = Rect::new(cx0, 0.0, cx1, height);
+    let next_row = g.next.and_then(|n| n.rows.position(&l.key));
+    let next = g.next.zip(next_row).and_then(|(n, nr)| next_column(model, n, c.column).map(|nc| (n, nr, nc, g.next_scales[c.column])));
+    let mut cc = CellCx {
+        model,
+        row,
+        next,
+        scale: g.scales[c.column],
+        column: c.column,
+        col: c,
+        x0: x0c,
+        x1: x1c,
+        cell_x0: cx0,
+        cell_x1: cx1,
+        height,
+        indent: 0.0,
+        muted: info.muted,
+        strong: info.total,
+        show_date: r.show_date,
+        hover: r.hovered,
+        sorted: g.sorted == Some(c.column),
+        paint: r.paint,
+        cx,
+        marks: Vec::new(),
+        hits: Vec::new(),
+    };
+    if tree_cell {
+        let lane = st.tree_indent;
+        let indent = lane * f32::from(l.level.saturating_sub(1));
+        if info.branch {
+            let cxp = cc.x0 + indent + f32::midpoint(lane, 0.0);
+            let my = f32::midpoint(height, 0.0);
+            let s = st.chevron_size;
+            let ink = cx.ink(ColourRole::TextSecondary);
+            let w = cx.hairline() + cx.hairline();
+            let half = f32::midpoint(s, 0.0);
+            let (a, b, c2) = if open {
+                (Point::new(cxp - s, my - half), Point::new(cxp, my + half), Point::new(cxp + s, my - half))
+            } else {
+                (Point::new(cxp - half, my - s), Point::new(cxp + half, my), Point::new(cxp - half, my + s))
+            };
+            cc.marks.push(Mark::Line { from: a, to: b, width: w, colour: ink });
+            cc.marks.push(Mark::Line { from: b, to: c2, width: w, colour: ink });
+            cc.hits.push((TableTarget::Toggle(l.key.clone()), Rect::new(cc.x0 + indent - f32::midpoint(st.cell_pad_x, 0.0), 0.0, cc.x0 + indent + lane, height)));
+        }
+        cc.indent = indent + lane;
+    }
+    let spoken = cells::place(&mut cc);
+    let CellCx { marks, mut hits, .. } = cc;
+    hits.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));
+    let spoken = spoken.map(|s| Spoken { rect: cell_rect, ..s });
+    CellOut { column: c.column, pinned: c.pinned, marks, hits, spoken }
 }

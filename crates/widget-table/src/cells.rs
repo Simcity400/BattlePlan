@@ -8,7 +8,7 @@ use widget_core::{Art, Format, Formatted, Look, TextValue, Value, format_value};
 
 use crate::fit::Col;
 use crate::layout::{Mark, Spoken};
-use crate::model::{Figure, Icons, Kind, Mark as MarkCell, StockForm, StatusMark, TableCell, TableModel, Tone};
+use crate::model::{Figure, FlagList, Icons, Kind, Mark as MarkCell, StockForm, StatusMark, TableCell, TableModel, Tone};
 use crate::order;
 
 pub fn hours_per_day() -> i32 {
@@ -52,16 +52,15 @@ pub fn day_of(v: &Value) -> Option<String> {
 pub fn signed(f: &Formatted, v: &Value) -> String {
     match v.measured() {
         Some(m) if !m.is_negative() && !m.is_zero() && !f.drawn.starts_with('+') => format!("+{}", f.drawn),
-        Some(m) if m.is_zero() => format!("\u{b1}{}", f.drawn),
         _ => f.drawn.clone(),
     }
 }
 
 pub struct CellCx<'a, 'b> {
-    pub prints: &'a std::cell::RefCell<order::Prints>,
     pub model: &'a TableModel,
     pub row: usize,
-    pub next: Option<(&'a TableModel, usize)>,
+    pub next: Option<(&'a TableModel, usize, usize, Option<order::Scale>)>,
+    pub scale: Option<order::Scale>,
     pub column: usize,
     pub col: &'a Col,
     pub x0: f32,
@@ -75,15 +74,13 @@ pub struct CellCx<'a, 'b> {
     pub show_date: bool,
     pub hover: bool,
     pub sorted: bool,
+    pub paint: Option<Paint>,
     pub cx: &'a Ctx<'b>,
     pub marks: Vec<Mark>,
     pub hits: Vec<(crate::layout::TableTarget, Rect)>,
 }
 
 impl CellCx<'_, '_> {
-    fn print(&self, make: impl FnOnce() -> Formatted) -> std::sync::Arc<Formatted> {
-        self.prints.borrow_mut().get(self.row, self.column, self.model.columns().len(), make)
-    }
 
     fn mid(&self) -> f32 {
         f32::midpoint(self.height, 0.0)
@@ -175,9 +172,12 @@ impl CellCx<'_, '_> {
     }
 
     fn figure(&mut self, f: &Formatted, text: &str, right: f32, room: f32) -> f32 {
+        let (role, ink) = (self.figure_font(), self.primary());
+        self.figure_in(f, text, right, room, role, ink)
+    }
+
+    fn figure_in(&mut self, f: &Formatted, text: &str, right: f32, room: f32, role: TypeRole, ink: Color) -> f32 {
         let lead = if f.look == Look::AtLeast { "\u{2265} " } else { "" };
-        let role = self.figure_font();
-        let ink = self.primary();
         let x = self.right_text(right, text, role, ink, room);
         if !lead.is_empty() {
             let ink = self.ink(ColourRole::TextTertiary);
@@ -191,18 +191,29 @@ impl CellCx<'_, '_> {
         x
     }
 
-    fn next_cell(&self) -> Option<&TableCell> {
-        self.next.map(|(m, r)| m.rows.cell(r, self.column))
-    }
-
-    fn fraction(&self, f: &Figure, cell: Option<&TableCell>, model: &TableModel) -> Option<f32> {
+    fn fraction(f: &Figure, cell: &TableCell, kind: Kind, scale: Option<order::Scale>) -> Option<f32> {
         if let Some(b) = &f.bar {
             return b.measured().map(|x| (x.approx_f64() as f32).clamp(0.0, 1.0));
         }
-        let kind = model.look(self.column).kind;
-        let v = order::magnitude(kind, cell?)?;
-        let max = order::maximum(model, self.column)?;
+        let v = order::magnitude(kind, cell)?;
+        let max = scale?.max?;
         Some((v / max) as f32).map(|x| x.clamp(0.0, 1.0))
+    }
+
+    fn now(&self, f: &Figure, cell: &TableCell) -> Option<f32> {
+        Self::fraction(f, cell, self.model.look(self.column).kind, self.scale)
+    }
+
+    fn later(&self, f: &Figure, now: Option<f32>) -> Option<f32> {
+        let Some((nm, nr, nc, scale)) = self.next else { return now };
+        let cell = nm.rows.cell(nr, nc);
+        let Some(nf) = cell.figure() else { return now };
+        let explicit = f.bar.is_some() && nf.bar.is_some();
+        let complete = |s: Option<order::Scale>| s.is_some_and(|s| s.complete);
+        if !explicit && !(complete(self.scale) && complete(scale)) {
+            return now;
+        }
+        Self::fraction(nf, cell, nm.look(nc).kind, scale).or(now)
     }
 
     fn tone(&self, tone: Tone) -> Color {
@@ -273,20 +284,17 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
     let cell = model.rows.cell(cc.row, cc.column);
     let st = &cc.cx.styles.table;
     let (left, right) = (cc.x0 + cc.indent, cc.x1);
-    if look.missing.is_some() {
-        return spoken(cc, String::new(), look.missing.as_ref().map_or_else(String::new, |r| format!("Not recorded: {r}")));
-    }
     match (&cell, look.kind) {
         (TableCell::Blank, _) => spoken(cc, String::new(), String::new()),
         (TableCell::Figure(fig), kind) => {
-            let f = cc.print(|| formatted(&fig.value, &format));
+            let f = formatted(&fig.value, &format);
             let room = cc.room();
             if f.look.is_missing() {
                 cc.missing(&f, cc.col.end, left, right);
                 return spoken(cc, f.drawn.clone(), f.spoken.clone());
             }
             let sign = matches!(kind, Kind::TwoWay | Kind::Shaded);
-            let mut text = if sign { signed(&f, &fig.value) } else { f.drawn.clone() };
+            let text = if sign { signed(&f, &fig.value) } else { f.drawn.clone() };
             let mut printed = text.clone();
             let mut right_edge = right;
             if let Some(of) = &fig.of {
@@ -309,8 +317,8 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
             }
             match kind {
                 Kind::Track | Kind::Share => {
-                    let now = cc.fraction(fig, Some(&cell), model);
-                    let later = cc.next_cell().and_then(|n| n.figure()).zip(cc.next).and_then(|(nf, (nm, _))| cc.fraction(nf, cc.next_cell(), nm)).or(now);
+                    let now = cc.now(fig, cell);
+                    let later = cc.later(fig, now);
                     let show_track = kind == Kind::Track || (cc.sorted && room >= st.share_figure_slot + st.share_track_width + st.bar_gap);
                     if show_track && let Some(n) = now {
                         let colour = match kind {
@@ -323,7 +331,7 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
                 }
                 Kind::TwoWay => {
                     if room >= st.two_way_slot + st.bar_gap {
-                        let f_now = cc.fraction(fig, Some(&cell), model).unwrap_or(0.0) * fig.value.measured().map_or(0.0, |m| if m.is_negative() { -1.0 } else { 1.0 });
+                        let f_now = cc.now(fig, cell).unwrap_or(0.0) * fig.value.measured().map_or(0.0, |m| if m.is_negative() { -1.0 } else { 1.0 });
                         let half = f32::midpoint(st.two_way_slot, 0.0);
                         let centre = left + half;
                         let h = st.two_way_bar_height;
@@ -336,16 +344,13 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
                     }
                 }
                 Kind::Shaded => {
-                    if let Some(fr) = cc.fraction(fig, Some(&cell), model).filter(|x| *x > 0.0) {
+                    if let Some(fr) = cc.now(fig, cell).filter(|x| *x > 0.0) {
                         let alpha = st.shaded_min_opacity + st.shaded_span_opacity * fr;
                         let positive = fig.value.measured().is_some_and(|m| !m.is_negative());
                         let colour = if positive { cc.ink(ColourRole::Accent) } else { cc.ink(ColourRole::Negative) };
                         let h = st.shaded_height.min(cc.height);
                         let r = Rect::new(cc.cell_x0 + f32::midpoint(st.cell_pad_x, 0.0), (cc.mid() - f32::midpoint(h, 0.0)).round(), cc.cell_x1 - f32::midpoint(st.cell_pad_x, 0.0), (cc.mid() + f32::midpoint(h, 0.0)).round());
                         cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: colour.with_alpha(alpha), radius: cc.cx.radius(RadiusRole::Mark) });
-                    }
-                    if f.look == Look::Zero {
-                        text.clear();
                     }
                 }
                 Kind::Skill => {
@@ -372,10 +377,10 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
             {
                 let behind = st.behind_bar_height.get(cc.model.spec().density);
                 if behind <= cc.height && !m.is_zero() {
-                    let now = cc.fraction(fig, Some(&cell), model).unwrap_or(0.0);
-                    let later = cc.next_cell().and_then(|n| n.figure()).zip(cc.next).and_then(|(nf, (nm, _))| cc.fraction(nf, cc.next_cell(), nm)).unwrap_or(now);
+                    let now = cc.now(fig, cell).unwrap_or(0.0);
+                    let later = cc.later(fig, Some(now)).unwrap_or(now);
                     let y = (cc.mid() - f32::midpoint(behind, 0.0)).round();
-                    let colour = fig.paint.or_else(|| row_paint(model, cc.row)).map_or(cc.ink(ColourRole::DataMeasure), |p| p.resolve(cc.cx.tokens)).with_alpha(st.behind_bar_opacity);
+                    let colour = fig.paint.or(cc.paint).map_or(cc.ink(ColourRole::DataMeasure), |p| p.resolve(cc.cx.tokens)).with_alpha(st.behind_bar_opacity);
                     let anchor = right + f32::midpoint(st.cell_pad_x, 0.0);
                     let span = st.behind_bar_max_width.min((anchor - cc.cell_x0).max(0.0));
                     let r = |f: f32| Rect::new(anchor - span * f, y, anchor, y + behind);
@@ -393,7 +398,7 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
             spoken(cc, printed, spoken_text)
         }
         (TableCell::Text(t, note), _) => {
-            let f = cc.print(|| text_of(t));
+            let f = text_of(t);
             if f.look.is_missing() {
                 cc.missing(&f, false, left, right);
             } else {
@@ -412,7 +417,7 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
             spoken(cc, f.drawn.clone(), f.spoken.clone())
         }
         (TableCell::Who(w), _) => {
-            let f = cc.print(|| name_of(&w.name));
+            let f = name_of(&w.name);
             let mut x = left;
             if let Some(a) = &w.art {
                 x += cc.art(x, st.flag_w, st.flag_h, a) + st.flag_gap;
@@ -432,7 +437,12 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
             }
             spoken(cc, f.drawn.clone(), f.spoken.clone())
         }
-        (TableCell::Flags(list), _) => {
+        (TableCell::Flags(FlagList::Absent(v)), _) => {
+            let f = formatted(v, &format);
+            cc.missing(&f, false, left, right);
+            spoken(cc, f.drawn.clone(), f.spoken.clone())
+        }
+        (TableCell::Flags(FlagList::Listed(list)), _) => {
             let step = st.flag_w + st.flags_gap;
             let fits = |k: usize| k as f32 * step - st.flags_gap <= right - left;
             let more = |k: usize| cc.shape(&format!("+{}", list.len() - k), st.note_font, None).width + st.flags_gap;
@@ -498,7 +508,8 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
             let printed = if f.look.is_missing() { f.drawn } else { day_of(v).unwrap_or(f.drawn) };
             spoken(cc, printed, f.spoken)
         }
-        (TableCell::WinRate(won, lost), _) => {
+        (TableCell::WinRate(rate), _) => {
+            let (won, lost) = (&rate.won, &rate.lost);
             let (fw, fl) = (formatted(won, &format), formatted(lost, &format));
             if fw.look.is_missing() || fl.look.is_missing() || fw.reason.is_some() || fl.reason.is_some() {
                 let f = if fw.look.is_missing() || fw.reason.is_some() { &fw } else { &fl };
@@ -528,7 +539,9 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
             let spoken_text = format!("produced {}, needed {}, balance {}", p.spoken, n.spoken, b.spoken);
             match form {
                 StockForm::Net => {
-                    if !s.ai && let Some(share) = s.share {
+                    if b.look.is_missing() {
+                        cc.missing(&b, true, left, right);
+                    } else if !s.ai && let Some(share) = s.share {
                         let half = f32::midpoint(right - left, 0.0);
                         let centre = left + half;
                         let f = (share.approx_f64() as f32).clamp(-1.0, 1.0);
@@ -556,7 +569,7 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
                             cc.hatch_chip(true, r - slot + st.operator_slot, r);
                         } else {
                             let role = cc.figure_font();
-                            cc.right_text(r, &f.drawn, role, ink, slot - st.operator_slot);
+                            cc.figure_in(f, &f.drawn, r, slot - st.operator_slot, role, ink);
                         }
                         let op = match k {
                             0 => Some("\u{2212}"),
@@ -574,15 +587,15 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
                     }
                 }
                 StockForm::Balance => {
-                    let text = if s.ai {
-                        if p.look.is_missing() { "Production not recorded".to_owned() } else { format!("{} produced a day", p.drawn) }
+                    let (shown, text) = if s.ai {
+                        (&p, if p.look.is_missing() { "Production not recorded".to_owned() } else { format!("{} produced a day", p.drawn) })
                     } else if b.look.is_missing() {
-                        "Balance not recorded".to_owned()
+                        (&b, "Balance not recorded".to_owned())
                     } else {
-                        format!("{} a day", b.drawn)
+                        (&b, format!("{} a day", b.drawn))
                     };
                     let ink = if short { cc.ink(ColourRole::TextNegative) } else { cc.primary() };
-                    cc.right_text(right, &text, TypeRole::BodyStrong, ink, right - left);
+                    cc.figure_in(shown, &text, right, right - left, TypeRole::BodyStrong, ink);
                 }
             }
             spoken(cc, printed, spoken_text)
@@ -626,9 +639,7 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
                 if f.look.is_missing() {
                     cc.missing(f, true, l, r);
                 } else {
-                    let role = cc.figure_font();
-                    let ink = cc.primary();
-                    cc.right_text(r, &f.drawn, role, ink, r - l);
+                    cc.figure(f, &f.drawn, r, r - l);
                 }
             }
             if block {

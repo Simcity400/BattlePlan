@@ -111,7 +111,6 @@ pub enum Intent {
     OpenDetail { detail: Arc<str>, subject: Arc<str> },
     Seek { hour: i32 },
     ShowCountry { tag: Arc<str> },
-    Rows { first: u32, count: u32 },
     Copy { text: String },
     Menu { at: Option<(i32, i32)>, subject: Option<Arc<str>> },
     Announce(String),

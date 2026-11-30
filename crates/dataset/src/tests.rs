@@ -1,0 +1,172 @@
+use std::sync::Arc;
+
+use proptest::prelude::*;
+use timeline::{Codec as _, Span};
+use widget_core::model::{Cell, Column, Model, Paint, RowKey, Table};
+use widget_core::{Fixed, Reason, TextValue, Value};
+
+use crate::{ParamError, State, StateCodec, catalogue, chunk_of, chunks, find};
+
+#[test]
+fn registration_enumerates_every_declared_dataset() {
+    let names: Vec<&str> = crate::all().map(|d| d.name).collect();
+    assert_eq!(names, ["land.army", "world.factories"]);
+    for descriptor in crate::all() {
+        assert!(std::ptr::eq(find(descriptor.name).unwrap(), descriptor));
+        assert!(descriptor.column("name").is_some() && descriptor.column("paint").is_some());
+    }
+}
+
+#[test]
+fn params_take_defaults_and_refuse_by_name() {
+    let army = &catalogue::ARMY;
+    assert_eq!(army.defaults().get("count"), Some("owner"));
+    assert_eq!(army.params([("count", "host")]).unwrap().get("count"), Some("host"));
+    assert!(matches!(army.params([("count", "both")]), Err(ParamError::Choice { name: "count", .. })));
+    assert!(matches!(army.params([("country", "X")]), Err(ParamError::Unknown { .. })));
+    assert_eq!(army.instance(army.defaults()).to_string(), "land.army?count=owner");
+    assert_eq!(catalogue::FACTORIES.instance(catalogue::FACTORIES.defaults()).to_string(), "world.factories");
+}
+
+#[test]
+fn a_part_column_matches_its_family_only() {
+    let army = &catalogue::ARMY;
+    assert!(army.column("part:infantry").is_some());
+    assert!(army.column("part:").is_none());
+    assert!(army.column("parts").is_none());
+}
+
+#[test]
+fn chunks_cut_the_branch_at_fixed_absolute_hours() {
+    let branch = Span::new(60_759_371, 60_846_733).unwrap();
+    let cut = chunks(branch);
+    assert_eq!(cut.first().unwrap().first(), branch.first());
+    assert_eq!(cut.last().unwrap().last(), branch.last());
+    for pair in cut.windows(2) {
+        assert_eq!(pair[0].last() + 1, pair[1].first());
+        assert_eq!(pair[1].first().rem_euclid(crate::CHUNK_HOURS), 0);
+    }
+    assert_eq!(chunk_of(&cut, branch.first()), Some(0));
+    assert_eq!(chunk_of(&cut, cut[1].first()), Some(1));
+    assert_eq!(chunk_of(&cut, branch.last() + 1), None);
+}
+
+fn table(rows: &[(String, Option<i64>, u8)]) -> Table {
+    let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("battalions", "Battalions")]);
+    for (key, value, paint) in rows {
+        let value = value.map_or_else(|| Value::NotRecorded(Reason::new("not recorded").unwrap()), |v| Value::known(Fixed::integer(i128::from(v))));
+        let name = TextValue::from_option(Some(key.as_str()), Reason::new("no name").unwrap());
+        let _ = t.push(RowKey::from(key.as_str()), vec![Cell::Text(name), Cell::Paint(Paint::Series(*paint)), Cell::Value(value)]);
+    }
+    t
+}
+
+fn rows() -> impl Strategy<Value = Vec<(String, Option<i64>, u8)>> {
+    proptest::collection::btree_map("[A-Z]{3}", (proptest::option::of(-5i64..5_000), 0u8..8), 0..40)
+        .prop_map(|rows| rows.into_iter().map(|(k, (v, p))| (k, v, p)).collect())
+}
+
+proptest! {
+    #[test]
+    fn a_state_delta_rebuilds_the_next_state(a in rows(), b in rows(), refused in any::<bool>()) {
+        let base = Arc::new(State::new(table(&a)));
+        let mut next = State::new(table(&b));
+        if refused { next.missing = Some(Arc::from("refused")); }
+        let next = Arc::new(next);
+        let mut codec = StateCodec;
+        let mut bytes = Vec::new();
+        codec.encode_delta(&base, &next, &mut bytes);
+        let mut state = Arc::clone(&base);
+        codec.apply_delta(&mut state, &bytes).unwrap();
+        prop_assert_eq!(&state, &next);
+        let mut full = Vec::new();
+        codec.encode_full(&next, &mut full);
+        prop_assert_eq!(codec.decode_full(&full).unwrap(), next.clone());
+        let mut direct = (*base).clone();
+        direct.apply(&base.diff(&next)).unwrap();
+        prop_assert_eq!(&direct, &*next);
+    }
+}
+
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(name: &str) -> Scratch {
+    let path = std::env::temp_dir().join(format!("dataset-review-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    Scratch(path)
+}
+
+#[test]
+fn item_13_a_byte_changed_in_the_middle_of_a_recording_changes_its_key() {
+    let dir = scratch("identity");
+    let mut bytes: Vec<u8> = (0..9u32 << 20).map(|i| (i % 251) as u8).collect();
+    std::fs::write(dir.0.join("a.battleplan"), &bytes).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(dir.0.join("b.battleplan"), &bytes).unwrap();
+    let a = crate::recording_identity(&dir.0.join("a.battleplan")).unwrap();
+    let b = crate::recording_identity(&dir.0.join("b.battleplan")).unwrap();
+    assert_ne!(a, b);
+}
+
+fn manifest(branch: u64) -> crate::Manifest {
+    crate::Manifest { recording: crate::Recording { identity: vec![7; 16], branch, segments: vec![(1, 10, 50), (2, 60, 99)], content: Some(([3; 32], "english".into())) }, span: Span::new(10, 99).unwrap() }
+}
+
+#[test]
+fn item_12_concurrent_publications_of_one_manifest_never_fail() {
+    let dir = scratch("manifest-race");
+    let cache = timeline::Cache::new(&dir.0, u64::MAX).unwrap();
+    let failures = std::sync::atomic::AtomicU32::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..50 {
+                    if crate::write_manifest(&cache, &manifest(1)).is_err() {
+                        failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(failures.into_inner(), 0);
+    assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [manifest(1)]);
+}
+
+#[test]
+fn item_12_a_manifest_with_content_but_no_language_is_skipped_alone() {
+    let dir = scratch("manifest-malformed");
+    let cache = timeline::Cache::new(&dir.0, u64::MAX).unwrap();
+    crate::write_manifest(&cache, &manifest(1)).unwrap();
+    crate::write_manifest(&cache, &manifest(2)).unwrap();
+    let folder = std::fs::read_dir(cache.path(&timeline::CacheKey::new(vec![7; 16], 0, timeline::ViewKey::new("manifest"), 0)).parent().unwrap()).unwrap();
+    for entry in folder {
+        let path = entry.unwrap().path();
+        if path.file_name().and_then(|n| n.to_str()) == Some("branch-2.manifest") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let cut: String = text.lines().filter(|l| !l.starts_with("language=")).map(|l| format!("{l}\n")).collect();
+            std::fs::write(&path, cut).unwrap();
+        }
+    }
+    assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [manifest(1)], "a half-written content key must not read as content-free");
+}
+
+#[test]
+fn item_r2_10_a_manifest_with_a_bad_segment_is_skipped_alone() {
+    let dir = scratch("manifest-segments");
+    let cache = timeline::Cache::new(&dir.0, u64::MAX).unwrap();
+    crate::write_manifest(&cache, &manifest(1)).unwrap();
+    for (branch, segment) in [(2, (1, 90, 50)), (3, (1, 5, 50)), (4, (1, 50, 120))] {
+        let mut bad = manifest(branch);
+        bad.recording.segments = vec![segment];
+        crate::write_manifest(&cache, &bad).unwrap();
+    }
+    assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [manifest(1)], "reversed or out-of-span segments must not select a key");
+}

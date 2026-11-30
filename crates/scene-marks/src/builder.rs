@@ -289,6 +289,7 @@ pub struct SceneBuilder {
     clip: u16,
     open: Option<Open>,
     loose: bool,
+    join: Option<(Key, bool)>,
     committed: KeyMap<Committed>,
     pending: KeyMap<Committed>,
     committed_clips: Vec<Rect>,
@@ -390,6 +391,7 @@ impl SceneBuilder {
 
     pub fn group(&mut self, key: Key, stamp: Stamp) -> bool {
         assert!(self.open.is_none(), "scene groups do not nest");
+        assert!(self.join.is_none(), "a joined mark does not cross a group boundary");
         self.loose = false;
         if self.pending.contains_key(&key) {
             self.build.faults += 1;
@@ -440,6 +442,7 @@ impl SceneBuilder {
     }
 
     pub fn end_group(&mut self) {
+        assert!(self.join.is_none(), "a joined mark does not cross a group boundary");
         let open = self.open.take().expect("end_group without an open group");
         self.slot = open.slot;
         self.refused = open.refused;
@@ -454,6 +457,15 @@ impl SceneBuilder {
             keepable: self.build.faults == open.faults,
         };
         self.pending.insert(open.key, record);
+    }
+
+    pub fn join(&mut self, key: Key) {
+        assert!(self.join.is_none(), "joined marks do not nest");
+        self.join = Some((key, false));
+    }
+
+    pub fn end_join(&mut self) {
+        self.join = None;
     }
 
     pub fn forget(&mut self) {
@@ -477,12 +489,14 @@ impl SceneBuilder {
         self.open = None;
         self.loose = false;
         self.skipping = false;
+        self.join = None;
         self.verified = 0;
         self.broken = false;
     }
 
     pub(crate) fn build_mut(&mut self) -> &mut Build {
         assert!(self.open.is_none(), "a scene group is still open");
+        assert!(self.join.is_none(), "a joined mark is still open");
         &mut self.build
     }
 
@@ -513,6 +527,14 @@ impl SceneBuilder {
     }
 
     fn begin_mark(&mut self, key: Key, text: bool) {
+        let (key, text) = match self.join {
+            Some((_, true)) => return,
+            Some((joined, false)) => {
+                self.join = Some((joined, true));
+                (joined, true)
+            }
+            None => (key, text),
+        };
         self.item();
         if self.refused {
             self.skipping = true;
@@ -527,7 +549,7 @@ impl SceneBuilder {
     }
 
     fn push(&mut self, mut r: Record) {
-        if self.skipping {
+        if self.skipping || self.refused {
             return;
         }
         r.slot = self.slot;
@@ -712,6 +734,7 @@ impl SceneBuilder {
 
     pub fn finish(self) -> Build {
         assert!(self.open.is_none(), "a scene group is still open");
+        assert!(self.join.is_none(), "a joined mark is still open");
         self.build
     }
 }

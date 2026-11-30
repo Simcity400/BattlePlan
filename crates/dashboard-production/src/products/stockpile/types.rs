@@ -471,7 +471,7 @@ pub fn panel(source: &Arc<Source>, context: &LoadContext, asked: &serde_json::Va
     let unavailable = Arc::new(Err(COUNTRY_UNAVAILABLE.to_owned()));
     let advance: dashboard_follow::panel::ProductReader = Arc::new(move |hour, values, cancelled, step| {
         let mut answer = read(hour, values, cancelled, step);
-        if recorded.at(hour).is_none() { answer.value = Arc::clone(&unavailable); }
+        if recorded.at(hour).is_none() { answer.value = Arc::clone(&unavailable); answer.typed = None; }
         answer
     });
     let read = Arc::clone(&exact.cold);

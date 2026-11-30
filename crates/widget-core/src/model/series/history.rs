@@ -82,7 +82,8 @@ pub mod flag {
     pub const ABSENT: u8 = MISSING << 1;
     pub const BREAK_BEFORE: u8 = ABSENT << 1;
     pub const BREAK_AFTER: u8 = BREAK_BEFORE << 1;
-    pub const CONTENT: u8 = VALUE | PARTIAL | MISSING | ABSENT;
+    pub const EXACT: u8 = BREAK_AFTER << 1;
+    pub const CONTENT: u8 = VALUE | PARTIAL | MISSING | ABSENT | EXACT;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -91,11 +92,22 @@ pub struct Summary {
     pub last: f32,
     pub min: f32,
     pub max: f32,
+    pub partial_min: f32,
+    pub partial_max: f32,
     pub flags: u8,
 }
 
+fn extent(a: (bool, f32, f32), b: (bool, f32, f32)) -> (f32, f32) {
+    match (a.0, b.0) {
+        (true, true) => (a.1.min(b.1), a.2.max(b.2)),
+        (true, false) => (a.1, a.2),
+        (false, true) => (b.1, b.2),
+        (false, false) => (0.0, 0.0),
+    }
+}
+
 impl Summary {
-    pub const EMPTY: Summary = Summary { first: 0.0, last: 0.0, min: 0.0, max: 0.0, flags: 0 };
+    pub const EMPTY: Summary = Summary { first: 0.0, last: 0.0, min: 0.0, max: 0.0, partial_min: 0.0, partial_max: 0.0, flags: 0 };
 
     pub fn held(state: Option<&Reading>) -> Summary {
         let gap = flag::BREAK_BEFORE | flag::BREAK_AFTER;
@@ -103,12 +115,27 @@ impl Summary {
             None => Summary { flags: flag::ABSENT | gap, ..Summary::EMPTY },
             Some(Reading::Gap { kind: GapKind::NotApplicable, .. }) => Summary { flags: flag::ABSENT | gap, ..Summary::EMPTY },
             Some(Reading::Gap { .. }) => Summary { flags: flag::MISSING | gap, ..Summary::EMPTY },
-            Some(r @ Reading::Value { bound, .. }) => {
+            Some(r @ Reading::Value { bound: None, .. }) => {
                 let v = r.drawn().unwrap_or_default();
-                let flags = flag::VALUE | if bound.is_some() { flag::PARTIAL } else { 0 };
-                Summary { first: v, last: v, min: v, max: v, flags }
+                Summary { first: v, last: v, min: v, max: v, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY }
+            }
+            Some(r @ Reading::Value { .. }) => {
+                let v = r.drawn().unwrap_or_default();
+                Summary { first: v, last: v, partial_min: v, partial_max: v, flags: flag::VALUE | flag::PARTIAL, ..Summary::EMPTY }
             }
         }
+    }
+
+    pub fn is_exact(&self) -> bool {
+        self.flags & flag::EXACT != 0
+    }
+
+    pub fn drawn_min(&self) -> f32 {
+        extent((self.is_exact(), self.min, self.max), (self.is_partial(), self.partial_min, self.partial_max)).0
+    }
+
+    pub fn drawn_max(&self) -> f32 {
+        extent((self.is_exact(), self.min, self.max), (self.is_partial(), self.partial_min, self.partial_max)).1
     }
 
     pub fn is_empty(&self) -> bool {
@@ -158,13 +185,15 @@ impl Summary {
         if !bv || b.breaks_after() {
             flags |= flag::BREAK_AFTER;
         }
-        let (first, last, min, max) = match (av, bv) {
-            (true, true) => (self.first, b.last, self.min.min(b.min), self.max.max(b.max)),
-            (true, false) => (self.first, self.last, self.min, self.max),
-            (false, true) => (b.first, b.last, b.min, b.max),
-            (false, false) => (0.0, 0.0, 0.0, 0.0),
+        let (first, last) = match (av, bv) {
+            (true, true) => (self.first, b.last),
+            (true, false) => (self.first, self.last),
+            (false, true) => (b.first, b.last),
+            (false, false) => (0.0, 0.0),
         };
-        Summary { first, last, min, max, flags }
+        let (min, max) = extent((self.is_exact(), self.min, self.max), (b.is_exact(), b.min, b.max));
+        let (partial_min, partial_max) = extent((self.is_partial(), self.partial_min, self.partial_max), (b.is_partial(), b.partial_min, b.partial_max));
+        Summary { first, last, min, max, partial_min, partial_max, flags }
     }
 }
 
@@ -224,7 +253,7 @@ pub(crate) fn read_reading(r: &mut Reader<'_>, prev: &mut i64, reasons: u32) -> 
             if scale > MAX_SCALE {
                 return Err(CodecError::BadNumber);
             }
-            let units = i64::try_from(i128::from(*prev) + r.i128()?).map_err(|_| CodecError::BadNumber)?;
+            let units = i128::from(*prev).checked_add(r.i128()?).and_then(|u| i64::try_from(u).ok()).ok_or(CodecError::BadNumber)?;
             *prev = units;
             let bound = match tag {
                 Tag::Partial => Some(Bound::Partial),
@@ -259,8 +288,11 @@ pub(crate) fn write_points(w: &mut Writer, start: u32, points: &[Point]) {
     }
 }
 
-pub(crate) fn read_points(r: &mut Reader<'_>, start: u32, reasons: u32) -> Result<Vec<Point>, CodecError> {
+pub(crate) fn read_points(r: &mut Reader<'_>, start: u32, reasons: u32, limit: u64) -> Result<Vec<Point>, CodecError> {
     let n = r.usize()?;
+    if u64::try_from(n).map_or(true, |n| n > limit) {
+        return Err(CodecError::BadNumber);
+    }
     let mut out = Vec::with_capacity(n.min(BLOCK_HOURS as usize));
     let mut at = start;
     let mut units = 0i64;
@@ -282,7 +314,7 @@ fn write_enter(w: &mut Writer, enter: Option<&Point>) {
 
 fn read_enter(r: &mut Reader<'_>, reasons: u32) -> Result<Option<Point>, CodecError> {
     r.opt(|r| {
-        let p = read_points(r, 0, reasons)?;
+        let p = read_points(r, 0, reasons, 1)?;
         match p.as_slice() {
             [one] => Ok(*one),
             _ => Err(CodecError::BadNumber),
@@ -334,7 +366,7 @@ impl Block {
     }
 
     pub fn points(&self) -> Vec<Point> {
-        read_points(&mut Reader::new(&self.bytes), self.index << BLOCK_SHIFT, u32::MAX).unwrap_or_default()
+        read_points(&mut Reader::new(&self.bytes), self.index << BLOCK_SHIFT, u32::MAX, u64::from(BLOCK_HOURS)).unwrap_or_default()
     }
 
     fn summary(&self, level: usize, local: usize) -> Summary {
@@ -360,7 +392,7 @@ impl Block {
         let mut r = Reader::new(bytes);
         let index = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
         let enter = read_enter(&mut r, reasons)?;
-        let points = read_points(&mut r, index.checked_shl(BLOCK_SHIFT).ok_or(CodecError::BadNumber)?, reasons)?;
+        let points = read_points(&mut r, index.checked_shl(BLOCK_SHIFT).ok_or(CodecError::BadNumber)?, reasons, u64::from(BLOCK_HOURS))?;
         if !r.is_done() {
             return Err(CodecError::BadNumber);
         }
@@ -375,6 +407,7 @@ struct Open {
     index: u32,
     enter: Option<Point>,
     points: Vec<Point>,
+    chain: Vec<u64>,
     filled: u32,
     done: [Vec<Summary>; LEVELS],
     acc: [Summary; LEVELS],
@@ -382,7 +415,7 @@ struct Open {
 
 impl Open {
     fn new(index: u32, enter: Option<Point>) -> Open {
-        Open { index, enter, points: Vec::new(), filled: 0, done: Default::default(), acc: [Summary::EMPTY; LEVELS] }
+        Open { index, enter, points: Vec::new(), chain: Vec::new(), filled: 0, done: Default::default(), acc: [Summary::EMPTY; LEVELS] }
     }
 
     fn start(&self) -> u64 {
@@ -508,7 +541,7 @@ impl History {
     }
 
     pub fn memory(&self) -> usize {
-        let open = self.open.points.capacity() * size_of::<Point>() + self.open.done.iter().map(|d| d.capacity() * size_of::<Summary>()).sum::<usize>();
+        let open = self.open.points.capacity() * size_of::<Point>() + self.open.chain.capacity() * size_of::<u64>() + self.open.done.iter().map(|d| d.capacity() * size_of::<Summary>()).sum::<usize>();
         let top = self.top.iter().map(|t| t.capacity() * size_of::<Summary>()).sum::<usize>();
         size_of::<History>() + self.sealed.iter().map(|b| b.memory()).sum::<usize>() + open + top
     }
@@ -521,9 +554,37 @@ impl History {
             return Err(PushError::Past);
         }
         self.fill(u64::from(p.at));
+        let before = self.open.chain.last().copied().unwrap_or_default();
+        self.open.chain.push(Key::of((before, p)).0);
         self.open.points.push(p);
         self.count += 1;
         Ok(())
+    }
+
+    pub fn extends(&self, earlier: &History) -> bool {
+        if self.count < earlier.count || self.filled() < earlier.filled() || self.sealed.len() < earlier.sealed.len() {
+            return false;
+        }
+        if !self.sealed.iter().zip(&earlier.sealed).all(|(a, b)| Arc::ptr_eq(a, b) || a.id == b.id) {
+            return false;
+        }
+        let n = earlier.open.points.len();
+        let next = match self.sealed.get(earlier.sealed.len()) {
+            Some(b) => {
+                let pts = b.points();
+                if b.enter != earlier.open.enter || pts.get(..n) != Some(&earlier.open.points[..]) {
+                    return false;
+                }
+                pts.get(n).copied()
+            }
+            None => {
+                if self.open.enter != earlier.open.enter || self.open.points.len() < n || (n > 0 && self.open.chain[n - 1] != earlier.open.chain[n - 1]) {
+                    return false;
+                }
+                self.open.points.get(n).copied()
+            }
+        };
+        next.is_none_or(|p| u64::from(p.at) >= earlier.filled())
     }
 
     pub fn fill(&mut self, to: u64) {
@@ -784,14 +845,27 @@ impl History {
         });
     }
 
+    fn held_over(&self, lo: u64, hi: u64) -> Summary {
+        let mut s = Summary::EMPTY;
+        self.runs(lo, hi, |_, _, r| s = s.then(Summary::held(r)));
+        s
+    }
+
     pub fn range(&self, lo: u64, hi: u64, shift: u32) -> Summary {
         let shift = shift.min(MAX_SHIFT);
         let hi = hi.min(self.filled());
         if lo >= hi {
             return Summary::EMPTY;
         }
-        let (mut b, last) = (lo >> shift, (hi - 1) >> shift);
-        let mut s = Summary::EMPTY;
+        let unit = 1u64 << shift;
+        let (start, end) = (lo.div_ceil(unit), hi / unit);
+        if start >= end {
+            return self.held_over(lo, hi);
+        }
+        let head = if lo < start << shift { self.held_over(lo, start << shift) } else { Summary::EMPTY };
+        let tail = if end << shift < hi { self.held_over(end << shift, hi) } else { Summary::EMPTY };
+        let (mut b, last) = (start, end - 1);
+        let mut s = head;
         while b <= last {
             let mut j = 0u32;
             while shift + j < MAX_SHIFT && b.is_multiple_of(1u64 << (j + 1)) && b + (1u64 << (j + 1)) - 1 <= last {
@@ -800,7 +874,7 @@ impl History {
             s = s.then(self.bucket(shift + j, b >> j));
             b += 1u64 << j;
         }
-        s
+        s.then(tail)
     }
 }
 

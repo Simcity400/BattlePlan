@@ -1,18 +1,18 @@
 use crate::{
     CacheKey, Codec, Error, Frontier, Span,
+    cache::{Removal, remove_locked},
     cursor::{Engine, Target, frontier, read_header},
     format::{
-        Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, Entry, Header, KEY, KEYFRAME_EVERY, MAX_ENTRIES, NONE, Pass,
-        MAX_KEY_BYTES, MAX_RECORD, READING, RecordHeader, Ref, SLOT_LEN, SLOT_OFFSETS, SUB, SUB_BASE_MIN_BYTES, SUB_BASE_RATIO, crc, decode_record,
-        encode_record,
+        Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, Entry, Header, KEY, KEYFRAME_EVERY, MAX_ENTRIES, NONE, Pass, MAX_KEY_BYTES, READING,
+        RecordHeader, Ref, SLOT_LEN, SLOT_OFFSETS, SUB, SUB_BASE_MIN_BYTES, SUB_BASE_RATIO, crc, encode_record,
     },
-    sys::{self, Identity, Lock},
+    sys::{self, Lock},
     view::View,
 };
 use std::{
     fs::{self, File, OpenOptions},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -83,6 +83,7 @@ struct CoarseRefs {
 }
 
 pub struct Writer<C: Codec> {
+    path: PathBuf,
     file: File,
     codec: C,
     header: Header,
@@ -114,28 +115,38 @@ impl<C: Codec> Writer<C> {
         if key.canonical().len() > MAX_KEY_BYTES {
             return Err(Error::Mismatch("cache key is too long"));
         }
-        let temp = temp_name(path)?;
-        let file = OpenOptions::new().read(true).write(true).create_new(true).open(&temp)?;
-        let result = Self::create_in(file, key, span, codec, initial).and_then(|writer| {
-            match fs::hard_link(&temp, path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(Error::Exists),
-                Err(error) => return Err(error.into()),
+        for _ in 0..4 {
+            let temp = temp_name(path)?;
+            let file = OpenOptions::new().read(true).write(true).create_new(true).open(&temp)?;
+            #[cfg(test)]
+            sys::pause(&temp);
+            let file = match Self::claim(&temp, file) {
+                Ok(Some(file)) => file,
+                Ok(None) | Err(Error::WriterBusy | Error::InUse) => continue,
+                Err(error) => {
+                    let _ = fs::remove_file(&temp);
+                    return Err(error);
+                }
+            };
+            let result = Self::create_in(path, file, key, span, codec, initial).and_then(|writer| {
+                match fs::hard_link(&temp, path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(Error::Exists),
+                    Err(error) => return Err(error.into()),
+                }
+                fs::remove_file(&temp)?;
+                sys::sync_directory(path)?;
+                Ok(writer)
+            });
+            if result.is_err() {
+                let _ = fs::remove_file(&temp);
             }
-            fs::remove_file(&temp)?;
-            sys::sync_directory(path)?;
-            Ok(writer)
-        });
-        if result.is_err() {
-            let _ = fs::remove_file(&temp);
+            return result;
         }
-        result
+        Err(Error::InUse)
     }
 
-    fn create_in(file: File, key: &CacheKey, span: Span, mut codec: C, initial: &C::State) -> Result<Self, Error> {
-        if !sys::try_lock(&file, Lock::Writer, true)? {
-            return Err(Error::InUse);
-        }
+    fn create_in(path: &Path, file: File, key: &CacheKey, span: Span, mut codec: C, initial: &C::State) -> Result<Self, Error> {
         let mut header = Header::new(span, key.canonical());
         let mut state = Vec::new();
         codec.encode_full(initial, &mut state);
@@ -159,19 +170,22 @@ impl<C: Codec> Writer<C> {
             open_dirty: false,
         };
         let coarse = Coarse { days: 0, end: initial.clone(), chain: Chain::new(u64::from(len)) };
-        let mut writer = Self::assemble(file, codec, header, commit, fine, coarse);
+        let mut writer = Self::assemble(path, file, codec, header, commit, fine, coarse);
         if span.first() == span.day_end(0) {
             writer.finish_fine_day()?;
         }
         writer.dirty = true;
         writer.commit()?;
+        let older = Commit { seq: writer.commit.seq - 1, ..writer.commit };
+        sys::write_all_at(&writer.file, &older.encode(), older.slot() as u64)?;
         writer.file.sync_data()?;
         Ok(writer)
     }
 
-    fn assemble(file: File, codec: C, header: Header, commit: Commit, fine: Fine<C::State>, coarse: Coarse<C::State>) -> Self {
+    fn assemble(path: &Path, file: File, codec: C, header: Header, commit: Commit, fine: Fine<C::State>, coarse: Coarse<C::State>) -> Self {
         let days = header.span.day_count() as usize;
         Self {
+            path: path.to_owned(),
             file,
             codec,
             header,
@@ -192,10 +206,10 @@ impl<C: Codec> Writer<C> {
     }
 
     pub fn resume(path: &Path, key: &CacheKey, codec: C) -> Result<Self, Error> {
-        Self::resume_identified(path, key, codec).map_err(|(error, _)| error)
+        Self::resume_held(path, key, codec).map_err(|(error, _)| error)
     }
 
-    pub(crate) fn resume_identified(path: &Path, key: &CacheKey, codec: C) -> Result<Self, (Error, Option<Identity>)> {
+    pub(crate) fn resume_held(path: &Path, key: &CacheKey, mut codec: C) -> Result<Self, (Error, Option<File>)> {
         let mut claimed = None;
         for _ in 0..4 {
             let file = OpenOptions::new().read(true).write(true).open(path).map_err(|error| (error.into(), None))?;
@@ -204,56 +218,29 @@ impl<C: Codec> Writer<C> {
                 break;
             }
         }
-        let (file, identity) = claimed.ok_or((Error::InUse, None))?;
-        Self::resume_claimed(file, key, codec).map_err(|error| (error, Some(identity)))
+        let file = claimed.ok_or((Error::InUse, None))?;
+        match read_claimed(&file, key, &mut codec) {
+            Ok((header, commit, fine, coarse)) => Ok(Self::assemble(path, file, codec, header, commit, fine, coarse)),
+            Err(error) => Err((error, Some(file))),
+        }
     }
 
-    pub(crate) fn claim(path: &Path, file: File) -> Result<Option<(File, Identity)>, Error> {
+    pub(crate) fn claim(path: &Path, file: File) -> Result<Option<File>, Error> {
         if !sys::try_lock(&file, Lock::Writer, true)? {
             return Err(Error::WriterBusy);
         }
-        if !sys::named(path, &file)? {
-            return Ok(None);
-        }
-        let identity = sys::identity(&file)?;
-        Ok(Some((file, identity)))
+        Ok(sys::named(path, &file)?.then_some(file))
     }
 
-    pub(crate) fn identity(&self) -> io::Result<Identity> {
-        sys::identity(&self.file)
+    pub(crate) fn into_file(self) -> File {
+        self.file
     }
 
-    fn resume_claimed(file: File, key: &CacheKey, mut codec: C) -> Result<Self, Error> {
-        let header = read_header(&file)?;
-        if header.key != key.canonical() {
-            return Err(Error::ForeignKey);
+    pub fn remove_file(self) -> Result<(), Error> {
+        match remove_locked(&self.path, self.file, None)? {
+            Removal::Kept(busy) => Err(busy),
+            Removal::Removed | Removal::Gone => Ok(()),
         }
-        let mut slots = [0u8; 2 * SLOT_LEN];
-        sys::read_exact_at(&file, &mut slots, SLOT_OFFSETS[0] as u64)?;
-        let mut valid = Vec::new();
-        let mut unused = false;
-        for (at, slot) in SLOT_OFFSETS.into_iter().zip(slots.chunks_exact(SLOT_LEN)) {
-            match Commit::decode(slot.try_into().expect("a slot is SLOT_LEN bytes")) {
-                Some(commit) => valid.push((at, commit)),
-                None if slot.iter().all(|&byte| byte == 0) => unused = true,
-                None => return Err(Error::Corrupt("a commit slot is damaged")),
-            }
-        }
-        if unused && !matches!(valid[..], [(at, commit)] if commit.seq == 1 && commit.slot() == at) {
-            return Err(Error::Corrupt("an empty commit slot outside the initial layout"));
-        }
-        let newest = valid.into_iter().map(|(_, commit)| commit).max_by_key(|commit| commit.seq).ok_or(Error::Corrupt("no valid commit"))?;
-        if !newest.fits(&header, file.metadata()?.len()) {
-            return Err(Error::Corrupt("the newest commit does not fit the file"));
-        }
-        let (commit, fine, coarse) = match load(&file, &header, &mut codec, newest) {
-            Err(Error::Codec(_)) => return Err(Error::Corrupt("the newest commit does not load")),
-            loaded => loaded?,
-        };
-        if file.metadata()?.len() > commit.data_end {
-            let _ = file.set_len(commit.data_end);
-        }
-        Ok(Self::assemble(file, codec, header, commit, fine, coarse))
     }
 
     pub fn span(&self) -> Span {
@@ -549,30 +536,11 @@ impl<C: Codec> Writer<C> {
         if let Some(refs) = self.coarse_refs[day as usize] {
             return Ok(refs);
         }
-        let mut slot = [0u8; DIR_SLOT];
-        sys::read_exact_at(&self.file, &mut slot, self.header.dir_offset(Pass::Coarse, day))?;
-        let slot = DirSlot::decode(&slot).ok_or(Error::Corrupt("coarse directory slot"))?;
-        let mut refs = CoarseRefs::default();
-        if let Some((offset, len)) = slot.record {
-            if len as usize > MAX_RECORD {
-                return Err(Error::Corrupt("record longer than the format allows"));
-            }
-            let mut bytes = vec![0; len as usize];
-            self.read_at(offset, &mut bytes)?;
-            let (header, entries) = decode_record(&bytes)?;
-            if header.pass != Pass::Coarse || header.day != day {
-                return Err(Error::Corrupt("coarse record does not belong here"));
-            }
-            for index in 0..header.count {
-                let entry = Entry::decode(&entries[index * crate::format::ENTRY..]);
-                if entry.is(DAY) {
-                    refs.day = Some(entry.payload);
-                }
-                if entry.is(KEY) {
-                    refs.key = Some(entry.payload);
-                }
-            }
-        }
+        let view = View { file: &self.file, image: None, header: &self.header, commit: &self.commit };
+        let refs = view.day_record(Pass::Coarse, day)?.map_or_else(CoarseRefs::default, |record| CoarseRefs {
+            day: record.find(DAY).map(|entry| entry.payload),
+            key: record.find(KEY).map(|entry| entry.payload),
+        });
         self.coarse_refs[day as usize] = Some(refs);
         Ok(refs)
     }
@@ -617,7 +585,7 @@ impl<C: Codec> Writer<C> {
     }
 
     fn slot(&mut self, pass: Pass, day: u32, slot: DirSlot) {
-        self.directory.push((self.header.dir_offset(pass, day), slot.encode()));
+        self.directory.push((self.header.dir_offset(pass, day), slot.encode(pass, day)));
     }
 
     fn flush(&mut self) -> Result<(), Error> {
@@ -669,6 +637,32 @@ impl<C: Codec> Writer<C> {
 }
 
 type Loaded<S> = (Commit, Fine<S>, Coarse<S>);
+
+fn read_claimed<C: Codec>(file: &File, key: &CacheKey, codec: &mut C) -> Result<(Header, Commit, Fine<C::State>, Coarse<C::State>), Error> {
+    let header = read_header(file)?;
+    if header.key != key.canonical() {
+        return Err(Error::ForeignKey);
+    }
+    let mut slots = [0u8; 2 * SLOT_LEN];
+    sys::read_exact_at(file, &mut slots, SLOT_OFFSETS[0] as u64)?;
+    let newest = match [0, SLOT_LEN].map(|at| Commit::decode(slots[at..at + SLOT_LEN].try_into().expect("a slot is SLOT_LEN bytes"))) {
+        [Some(even), Some(odd)] if even.seq % 2 == 0 && even.seq.abs_diff(odd.seq) == 1 => {
+            if even.seq > odd.seq { even } else { odd }
+        }
+        _ => return Err(Error::Corrupt("the commit slots are not two consecutive commits in their own slots")),
+    };
+    if !newest.fits(&header, file.metadata()?.len()) {
+        return Err(Error::Corrupt("the newest commit does not fit the file"));
+    }
+    let (commit, fine, coarse) = match load(file, &header, codec, newest) {
+        Err(Error::Codec(_)) => return Err(Error::Corrupt("the newest commit does not load")),
+        loaded => loaded?,
+    };
+    if file.metadata()?.len() > commit.data_end {
+        let _ = file.set_len(commit.data_end);
+    }
+    Ok((header, commit, fine, coarse))
+}
 
 fn load<C: Codec>(file: &File, header: &Header, codec: &mut C, commit: Commit) -> Result<Loaded<C::State>, Error> {
     let view = View { file, image: None, header, commit: &commit };
@@ -762,14 +756,14 @@ mod tests {
     use super::*;
     use crate::{
         Cursor,
-        format::{ENTRY, RECORD_HEADER},
+        format::{ENTRY, RECORD_HEADER, decode_record},
         testing::{Dir, Raw, key},
     };
 
     fn record_at(file: &File, header: &Header, pass: Pass, day: u32) -> (u64, Vec<u8>) {
         let mut slot = [0u8; DIR_SLOT];
         sys::read_exact_at(file, &mut slot, header.dir_offset(pass, day)).expect("slot");
-        let (offset, len) = DirSlot::decode(&slot).expect("slot").record.expect("a record");
+        let (offset, len) = DirSlot::decode(&slot, pass, day).expect("slot").record.expect("a record");
         let mut bytes = vec![0; len as usize];
         sys::read_exact_at(file, &mut bytes, offset).expect("record");
         (offset, bytes)
@@ -836,19 +830,59 @@ mod tests {
         let (offset, _) = record_at(&file, &header, Pass::Coarse, 0);
         drop(file);
         let absurd = DirSlot { record: Some((offset, 64 << 20)), last_change: 0 };
-        write_at(&path, header.dir_offset(Pass::Coarse, 0), &absurd.encode());
+        write_at(&path, header.dir_offset(Pass::Coarse, 0), &absurd.encode(Pass::Coarse, 0));
         let mut writer = Writer::resume(&path, &key(), Raw).expect("resume does not read day 0's record");
         let result = writer.append_hour(1, Some(&b"first day state".to_vec()));
         assert!(matches!(result, Err(Error::Corrupt("record longer than the format allows"))), "{result:?}");
         drop(writer);
         let overflowing = DirSlot { record: Some((u64::MAX - 8, 64)), last_change: 0 };
-        write_at(&path, header.dir_offset(Pass::Coarse, 0), &overflowing.encode());
+        write_at(&path, header.dir_offset(Pass::Coarse, 0), &overflowing.encode(Pass::Coarse, 0));
         let mut writer = Writer::resume(&path, &key(), Raw).expect("resume");
         assert!(matches!(writer.append_hour(1, Some(&b"first day state".to_vec())), Err(Error::Corrupt(_))));
         drop(writer);
         let mut cursor = Cursor::open(&path, &key(), span, Raw).expect("open");
-        write_at(&path, header.dir_offset(Pass::Coarse, 0), &absurd.encode());
+        write_at(&path, header.dir_offset(Pass::Coarse, 0), &absurd.encode(Pass::Coarse, 0));
         let result = cursor.seek(23);
         assert!(matches!(result, Err(Error::Corrupt("record longer than the format allows"))), "{result:?}");
+    }
+
+    #[test]
+    fn a_creator_whose_temporary_file_is_evicted_starts_again() {
+        let dir = Dir::new("temp-race");
+        let path = dir.file("t.bptl");
+        sys::PAUSE.set(Some(Box::new(|temp: &Path| std::fs::remove_file(temp).expect("evict the temporary file"))));
+        let created = Writer::create(&path, &key(), Span::new(0, 47).expect("span"), Raw, &vec![0; 4]).map(|writer| writer.frontier());
+        assert!(created.is_ok(), "{created:?}");
+        Writer::resume(&path, &key(), Raw).expect("the created file resumes");
+    }
+
+    #[test]
+    fn a_shared_payload_is_checked_as_the_reader_checks_it() {
+        let dir = Dir::new("shared-header");
+        let path = dir.file("t.bptl");
+        let span = Span::new(0, 47).expect("span");
+        let magic = b"BPTLINE\x01".to_vec();
+        let mut writer = Writer::create(&path, &key(), span, Raw, &vec![0; 4]).expect("create");
+        writer.append_day(0, Some(&magic)).expect("day 0");
+        writer.append_day(1, Some(&b"second day state".to_vec())).expect("day 1");
+        writer.close().expect("close");
+        assert_eq!(std::fs::read(&path).expect("read")[..8], magic[..], "the file starts with these bytes");
+        let file = File::open(&path).expect("open");
+        let header = read_header(&file).expect("header");
+        let (offset, bytes) = record_at(&file, &header, Pass::Coarse, 0);
+        drop(file);
+        let (record, _) = decode_record(&bytes).expect("record");
+        let mut entries: Vec<Entry> = (0..record.count).map(|index| Entry::decode(&bytes[RECORD_HEADER + index * ENTRY..])).collect();
+        for entry in &mut entries {
+            entry.payload = Ref { offset: 0, len: magic.len() as u32, crc: crc(&[&magic]) };
+        }
+        let mut rewritten = Vec::new();
+        encode_record(&record, &entries, &mut rewritten);
+        write_at(&path, offset, &rewritten);
+        let mut writer = Writer::resume(&path, &key(), Raw).expect("resume does not read day 0's record");
+        let result = (1..=23)
+            .try_for_each(|hour| writer.append_hour(hour, (hour == 1).then_some(&magic)))
+            .and_then(|()| writer.commit().map(drop));
+        assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
     }
 }

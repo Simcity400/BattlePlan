@@ -38,7 +38,7 @@ fn ranges_spans_chips_ticks_and_the_transport_date() {
     assert_eq!(format_transport_date(start), "12 March 1941");
     assert_eq!(
         format_chip(Chip::Held, hour(1940, 10, 5, 1)),
-        "Held · 5 Oct 1940"
+        "Held · 5 Oct 1940 · 01:00"
     );
     assert_eq!(format_chip(Chip::Reading, start), "Reading · 12 Mar 1941");
     assert_eq!(format_date_range(start, start + 3), "12 Mar 1941");
