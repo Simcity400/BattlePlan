@@ -297,6 +297,9 @@ impl Fold for Army {
         if let Some(why) = why {
             if !self.refused || totals.moved || holders.moved {
                 self.shown.clear();
+                self.shown.reset(columns(&ARMY));
+                self.parts.clear();
+                self.index.clear();
                 self.shown.refuse(Some(Arc::from(why)));
                 self.refused = true;
             }
