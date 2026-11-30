@@ -27,21 +27,22 @@ export function flowReply(value: number, bipartite = false): CountryFlowReply {
   };
 }
 
-export function flowIdentitySnapshot(sourceId: string, { replace = false, unresolved = false } = {}): IdentitySnapshot {
+export function flowIdentitySnapshot(sourceId: string, { replace = false, unresolved = false, bounds = [100, 110] as [number, number], replaceAt = 101, replaced = 2 } = {}): IdentitySnapshot {
+  const [first, last] = bounds;
   return {
     scope: { sourceId, revision: 'fixture', branchId: '1', content: 1 },
-    branchBounds: [100, 110],
+    branchBounds: [first, last],
     facts: {
-      branchId: '1', known: [[100, 110]], names: ['United Kingdom', 'Germany', 'France'], reasons: [], flags: [], warnings: [],
-      countries: tags.map((tag, slot) => ({ tag, runs: [[100, slot, -1, -1, -1]] })),
+      branchId: '1', known: [[first, last]], names: ['United Kingdom', 'Germany', 'France'], reasons: [], flags: [], warnings: [],
+      countries: tags.map((tag, slot) => ({ tag, runs: [[first, slot, -1, -1, -1]] })),
     },
     identities: {
-      branchId: '1', known: [{ firstHour: 100, lastHour: 110 }], unknown: [], warnings: [],
+      branchId: '1', known: [{ firstHour: first, lastHour: last }], unknown: [], warnings: [],
       countries: tags.map((tag, slot) => ({
         tag, unresolved: [],
-        identities: slot === 2 && unresolved ? [] : slot === 2 && replace
-          ? [{ slot, countryId: 3, firstHour: 100, lastHour: 100 }, { slot, countryId: 4, firstHour: 101, lastHour: 110 }]
-          : [{ slot, countryId: slot + 1, firstHour: 100, lastHour: 110 }],
+        identities: slot === replaced && unresolved ? [] : slot === replaced && replace
+          ? [{ slot, countryId: 3, firstHour: first, lastHour: replaceAt - 1 }, { slot, countryId: 4, firstHour: replaceAt, lastHour: last }]
+          : [{ slot, countryId: slot + 1, firstHour: first, lastHour: last }],
       })),
     },
   };
