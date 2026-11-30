@@ -453,3 +453,74 @@ fn the_army_table_is_hosted_beside_the_bars_on_one_source_and_a_header_press_sor
     assert_eq!(table.state().sort.as_ref().map(|(key, _)| &**key), Some("part:infantry"), "a header press sorts by that column");
     assert!(page.hosted(1).scene().faults().is_empty());
 }
+
+fn folded(dataset: &str, hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32)) -> Vec<State> {
+    use dataset::fold::{self, Facts};
+    use replay_recording::cells::TableReader;
+    use replay_recording::columnar_frames::Recording;
+    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+    let (bytes, _) = replay_journal::fixtures::written(writers, b"engine tests", &[(1, 0, hours)], &[], |synthetic, _, ordinal| write(synthetic, ordinal));
+    let recording = Recording::open(bytes).unwrap();
+    let dataset = dataset::dataset(dataset).unwrap();
+    let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
+    let mut fold = (dataset.open)(&instance, &Facts::default());
+    let mut readers: Vec<TableReader> = dataset
+        .inputs
+        .iter()
+        .map(|input| {
+            let columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
+            let mut reader = TableReader::new(&recording, 0, input.table, Some(&columns)).unwrap();
+            if input.keyed {
+                reader.index_keys();
+            }
+            reader.seek(&recording, 0).unwrap();
+            reader
+        })
+        .collect();
+    let map: Vec<usize> = (0..readers.len()).collect();
+    let mut before = vec![None; readers.len()];
+    let mut out = Vec::new();
+    for hour in 0..hours {
+        if hour > 0 {
+            for reader in &mut readers {
+                assert!(reader.step(&recording).unwrap());
+            }
+        }
+        fold.hour(&fold::Hour::new(i32::try_from(hour).unwrap(), hour == 0, &readers, &map, &before));
+        fold.take(&mut Vec::new());
+        out.push(fold.shown().clone());
+        for (b, r) in before.iter_mut().zip(&readers) {
+            *b = Some(r.status());
+        }
+    }
+    out
+}
+
+#[test]
+fn readings_the_fold_could_not_place_withhold_the_ranks_by_name_through_the_engine() {
+    use replay_data::rows::{ArmyTotalRow, Recorded, TableId, TagHolderRow};
+    use replay_journal::synthetic::{Input, Sample};
+    let states = folded("land.army", 2, |synthetic, hour| {
+        let mut holders = vec![TagHolderRow { number: 1, epoch: 0, slot: 7, id: 70, tag: b"AAA".to_vec() }];
+        if hour == 1 {
+            holders.push(TagHolderRow { number: u32::MAX, epoch: 0, slot: 0, id: 0, tag: Vec::new() });
+        }
+        synthetic.table(TableId::TagHolders, Input::Snapshot { rows: &holders, partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
+        let totals = |slot: u32| ArmyTotalRow { slot, owner_battalions: Recorded::Value(5), ..Default::default() };
+        synthetic.table(TableId::ArmyTotals, Input::Snapshot { rows: &[totals(7), totals(8), totals(9)], partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
+    });
+    let kit = Kit::new();
+    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 1).unwrap()).unwrap();
+    for (hour, state) in states.into_iter().enumerate() {
+        let at = clock(hour as f64, 0.0, false, 0);
+        let state = Arc::new(state);
+        for request in page.requests(&at) {
+            page.deliver(Delivery { request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, state: Arc::clone(&state) } });
+        }
+        page.update(&kit.cx(), &at, 0.0, Fades::NONE, |_, _| {});
+        let model = page.panel(0).model().expect("a picture of the placed country");
+        let unranked = model.spec.0.unranked.as_deref().unwrap_or_default();
+        let why = if hour == 0 { "2 contenders are not placed" } else { "who holds a tag is not known" };
+        assert!(unranked.contains(why), "hour {hour}: the ranks are withheld saying {why:?}, not {unranked:?}");
+    }
+}

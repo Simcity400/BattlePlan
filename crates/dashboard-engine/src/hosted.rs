@@ -60,7 +60,10 @@ const NOT_BARS: &str = "This view is not a bars view";
 
 pub fn model(built: &BuiltProgram, options: &Options, state: &State, hour: i32) -> Result<Valid<BarsModel>, String> {
     match built {
-        BuiltProgram::Bind(bind) => widget_bars::project(bind, &state.table, hour).map_err(|e| e.to_string()),
+        BuiltProgram::Bind(bind) => {
+            let dataset::rows::Population { refused, unplaced, breakdown } = dataset::rows::population(state);
+            widget_bars::project_population(bind, &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
+        }
         BuiltProgram::PerHour(program) => program(options, state, hour),
     }
 }
