@@ -1289,3 +1289,116 @@ fn list_tooltip_preserves_item_bound() {
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("l"))).unwrap();
     assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::AtLeast { exact, reason } if exact == "12 divisions" && reason == "Western front unread")), "the tooltip keeps the bound and its reason: {:?}", tip.rows);
 }
+
+fn standalone_meter(kit: &Kit, cx: &Ctx<'_>, row: &MeterRowGen, w: f32) -> (widget_meter::MeterModel, widget_meter::MeterLayout) {
+    let mut b = widget_meter::MeterBuilder::new(HOUR, "Progress", Format::Integer);
+    let r = b.meter("m", row.who(), row.value.clone(), row.max.clone());
+    let _ = row.extras(r);
+    let m = b.build().unwrap().into_model();
+    let _ = kit;
+    let l = widget_meter::Meters::layout(&m, None, &widget_meter::MeterState::default(), Rect::new(0.0, 0.0, w, 300.0), cx);
+    (m, l)
+}
+
+fn card_meter(cx: &Ctx<'_>, row: &MeterRowGen, w: f32) -> (CardModel, CardLayout) {
+    let mut b = CardBuilder::new(HOUR, "Progress", Format::Integer);
+    let r = b.meter("m", None, row.who(), row.value.clone(), row.max.clone());
+    let _ = row.extras(r);
+    let m = b.build().unwrap().into_model();
+    let l = Card::layout(&m, None, &CardState::default(), Rect::new(0.0, 0.0, w, 300.0), cx);
+    (m, l)
+}
+
+#[derive(Clone, Debug)]
+struct MeterRowGen {
+    name: TextValue,
+    art: Option<&'static str>,
+    value: Value,
+    max: Value,
+    ticks: Vec<Value>,
+    note: Option<TextValue>,
+    sub: Option<TextValue>,
+}
+
+impl MeterRowGen {
+    fn who(&self) -> Who {
+        let w = Who::new(self.name.clone());
+        match self.art {
+            Some(tag) => w.art(flag(tag)),
+            None => w,
+        }
+    }
+
+    fn extras<'a>(&self, mut r: widget_meter::MeterMut<'a>) -> widget_meter::MeterMut<'a> {
+        for t in &self.ticks {
+            r = r.threshold(t.clone(), Some(text("Mark")));
+        }
+        if let Some(n) = &self.note {
+            r = r.note(n.clone());
+        }
+        if let Some(s) = &self.sub {
+            r = r.sub(s.clone());
+        }
+        r
+    }
+}
+
+const CARD_DRAWS_ITSELF: &[&str] = &["sub"];
+
+fn seam(cx: &Ctx<'_>, kit: &Kit, row: &MeterRowGen, w: f32) -> Result<(), String> {
+    let (mm, ml) = standalone_meter(kit, cx, row, w);
+    let (cm, cl) = card_meter(cx, row, w);
+    let mp = ml.placed(&RowKey::from("m")).ok_or("the standalone row is placed")?;
+    let cp = cl.placed(&RowKey::from("m")).ok_or("the card row is placed")?;
+    if mp.row.spoken.printed != cp.spoken.printed {
+        return Err(format!("printed {:?} against {:?}", mp.row.spoken.printed, cp.spoken.printed));
+    }
+    if mp.row.spoken.spoken != cp.spoken.spoken {
+        return Err(format!("spoken {:?} against {:?}", mp.row.spoken.spoken, cp.spoken.spoken));
+    }
+    let mt = widget_meter::tooltip(&mm, &ml, &widget_meter::MeterTarget::Row(RowKey::from("m"))).ok_or("a standalone tooltip")?;
+    let ct = crate::tooltip(&cm, &cl, &CardTarget::Row(RowKey::from("m"))).ok_or("a card tooltip")?;
+    if mt.rows != ct.rows {
+        return Err(format!("tooltip {:?} against {:?}", mt.rows, ct.rows));
+    }
+    let keep = |d: &widget_core::Drawn| &*d.subject == "m" && !CARD_DRAWS_ITSELF.contains(&d.fact.as_str());
+    let mut a: Vec<(String, Shown)> = widget_meter::Meters::drawn(&mm, &ml).into_iter().filter(keep).map(|d| (d.fact, d.shown)).collect();
+    let mut b: Vec<(String, Shown)> = Card::drawn(&cm, &cl).into_iter().filter(keep).map(|d| (d.fact, d.shown)).collect();
+    a.sort();
+    b.sort();
+    if a != b {
+        return Err(format!("reading {a:?} against {b:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn embedded_meter_preserves_missing_art() {
+    let kit = Kit::new();
+    let cx = kit.cx().with_art(&NoSprites);
+    let row = MeterRowGen { name: text("Arvenia"), art: Some("ARV"), value: known(40), max: known(100), ticks: Vec::new(), note: None, sub: None };
+    let (cm, cl) = card_meter(&cx, &row, 640.0);
+    let cp = placed(&cl, "m");
+    assert_eq!(shown_as(&cm, &cl, "m", "art"), Some(Shown::Missing), "the card reports the missing flag");
+    assert!(cp.spoken.spoken.contains("ARV picture not available"), "{}", cp.spoken.spoken);
+    assert!(cp.marks.iter().any(|mk| matches!(mk, crate::Mark::Meter(r) if r.marks.iter().any(|m| matches!(m, widget_meter::row::Mark::Art { .. })))), "the card draws the named placeholder");
+    assert_eq!(seam(&cx, &kit, &row, 640.0), Ok(()));
+}
+
+fn arb_meter_row() -> impl Strategy<Value = MeterRowGen> {
+    let max = prop_oneof![6 => (1i64..300).prop_map(known), 1 => Just(unread()), 1 => Just(Value::Zero), 1 => (1i64..300).prop_map(partial), 1 => (1i64..300).prop_map(at_least)];
+    (arb_text(), prop::option::of(prop_oneof![Just("ARV"), Just("BEL")]), arb_value(), max, prop::collection::vec(arb_value(), 0..3), prop::option::of(arb_text()), prop::option::of(arb_text()))
+        .prop_map(|(name, art, value, max, ticks, note, sub)| MeterRowGen { name, art, value, max, ticks, note, sub })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    #[test]
+    fn an_embedded_meter_row_says_what_the_standalone_row_says(row in arb_meter_row(), w in 400.0f32..1000.0, sprites in any::<bool>()) {
+        let kit = Kit::new();
+        let cx = if sprites { kit.cx().with_art(&AllSprites) } else { kit.cx().with_art(&NoSprites) };
+        let seamed = seam(&cx, &kit, &row, w);
+        prop_assert!(seamed.is_ok(), "{}", seamed.unwrap_err());
+    }
+}
