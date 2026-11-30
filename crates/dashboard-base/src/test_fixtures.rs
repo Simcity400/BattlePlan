@@ -136,6 +136,44 @@ fn write_with_facts_tables(
     .unwrap();
 }
 
+pub fn game_folder(
+    root: &std::path::Path,
+    files: &[(&str, &str)],
+) -> (
+    crate::products::ContentOptions,
+    replay_data::identity::Identity,
+) {
+    std::fs::create_dir_all(root.join("user")).unwrap();
+    for (path, text) in [
+        ("hoi4.exe", "test"),
+        ("user/settings.txt", "language=l_english force_pow2_textures=no"),
+        ("user/dlc_load.json", r#"{"enabled_mods":[],"disabled_dlcs":[]}"#),
+    ]
+    .iter()
+    .chain(files)
+    {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    content_identity(root)
+}
+
+pub fn recording_with_facts(
+    root: &std::path::Path,
+    files: &[(&str, &str)],
+) -> (std::path::PathBuf, crate::products::ContentOptions) {
+    let (options, identity) = game_folder(root, files);
+    let mut input = records(1, vec![source(1, 100, Some(1))]);
+    let Record::SessionStart(session) = &mut input[0] else {
+        unreachable!("a recording starts with its session")
+    };
+    session.identity = identity.clone();
+    let path = root.join("campaign.battleplan");
+    write_with_facts(&path, &options, &identity, input);
+    (path, options)
+}
+
 pub fn with_facts(
     options: &crate::products::ContentOptions,
     identity: &replay_data::identity::Identity,
