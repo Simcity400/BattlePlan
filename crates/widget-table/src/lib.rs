@@ -7,9 +7,12 @@ mod layout;
 mod marks;
 mod model;
 mod order;
+mod valid;
 
 #[cfg(test)]
 mod tests;
+
+pub use valid::Invalid;
 
 pub use build::{BuildError, Col, ColumnMut, GroupId, PaneId, RowMut, TableBuilder, kind};
 pub use cells::{date_of, formatted, name_of, text_of};
@@ -20,4 +23,4 @@ pub use model::{
     BarsMode, Detail, Empty, Figure, FlagList, Glyph, Group, HeadGroup, Icon, Icons, Kind, Look, Mark as MarkCell, Narrow, NarrowMode, Order, Pane, Part, Ranks, RowInfo, Segment, Status,
     StatusMark, Stock, StockForm, Store, StoreDelta, TableCell, TableModel, TableModelDelta, TableSpec, TipFigure, TipLine, TipTone, Tone, Who, Width, WinRate,
 };
-pub use order::{Line, LineKind, Ordered, Scale};
+pub use order::{Line, LineId, LineKind, Ordered, Scale};

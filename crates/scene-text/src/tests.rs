@@ -168,7 +168,7 @@ fn whole_string(text: &TextSystem, s: &str, data: &TypeStyle) -> (Vec<scene_mark
     let st = crate::Style::of(data);
     let mut inner = text.lock();
     let mut laid = crate::Laid { glyphs: Vec::new(), pen: 0.0 };
-    inner.shape_run(0, s, BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT, &st, st.size, &mut laid);
+    inner.shape_run(0, s, BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT, false, &st, &mut laid);
     (laid.glyphs, laid.pen)
 }
 
@@ -246,7 +246,7 @@ fn a_combining_cluster_that_needs_a_fallback_face_stays_in_one_face() {
     let text = TextSystem::new();
     let shaped = text.shape("q\u{306}",&style(12.5, 400, false), None);
     let inner = text.lock();
-    let faces: Vec<u16> = shaped.glyphs.iter().map(|g| inner.keys[g.id.0 as usize].face).collect();
+    let faces: Vec<u16> = shaped.glyphs.iter().map(|g| inner.keys[&g.id.0].face).collect();
     assert!(!faces.is_empty() && faces.iter().all(|&f| f == faces[0]), "the cluster was split across faces {faces:?}");
 }
 
@@ -265,4 +265,59 @@ fn truncation_keeps_a_logical_prefix_and_shapes_it_with_the_ellipsis() {
     let cut = text.shape("ABCDE", &tracked, Some(a.width));
     let ltr = (&cut.glyphs, cut.width) == (&a.glyphs, a.width);
     assert!(rtl && ltr, "the right-to-left name kept its logical prefix: {rtl}; the tracking before the ellipsis was kept: {ltr}");
+}
+
+#[test]
+fn digits_inside_a_right_to_left_name_read_left_to_right() {
+    let text = TextSystem::bundled_only();
+    let body = style(12.5, 400, false);
+    let one = text.shape("1", &body, None).glyphs[0].id;
+    let two = text.shape("2", &body, None).glyphs[0].id;
+    let s = text.shape("\u{5d0}\u{5d1}12\u{5d2}\u{5d3}", &body, None);
+    let x = |id| s.glyphs.iter().find(|g| g.id == id).map(|g| g.x).expect("the digit is drawn");
+    assert!(x(one) < x(two), "12 inside a Hebrew name was painted as 21: {:?}", s.glyphs);
+}
+
+#[test]
+fn truncation_keeps_extended_grapheme_clusters_whole() {
+    let text = TextSystem::new();
+    let body = style(12.5, 400, false);
+    let ka = text.shape("\u{915}\u{2026}", &body, None);
+    let ell = text.shape("\u{2026}", &body, None);
+    let cut = text.shape("\u{915}\u{93e}ZZZZ", &body, Some(ka.width + 0.01));
+    assert_eq!((cut.glyphs, cut.width), (ell.glyphs, ell.width), "a vowel sign was cut from its consonant");
+}
+
+#[test]
+fn truncation_picks_the_longest_candidate_that_fits_when_width_does_not_grow_with_length() {
+    let text = TextSystem::bundled_only();
+    let tight = TypeStyle { tracking: -8.0, ..style(16.0, 400, false) };
+    let wii = text.shape("Wii\u{2026}", &tight, None);
+    let cut = text.shape("WiiW", &tight, Some(15.0));
+    assert_eq!((&cut.glyphs, cut.width), (&wii.glyphs, wii.width), "the longer prefix that fits was discarded");
+    let i = text.shape("i\u{2026}", &tight, None);
+    let cut = text.shape("iWWW", &tight, Some(10.0));
+    assert_eq!((&cut.glyphs, cut.width), (&i.glyphs, i.width), "a prefix narrower than the ellipsis alone was not tried");
+}
+
+#[test]
+fn canonically_equal_strings_share_one_cache_entry() {
+    let text = TextSystem::bundled_only();
+    let body = style(12.5, 400, false);
+    let _ = text.shape("\u{1eaf}", &body, None);
+    let before = text.stats();
+    let _ = text.shape("a\u{306}\u{301}", &body, None);
+    let after = text.stats();
+    assert_eq!((after.shaped, after.cached), (before.shaped, before.cached + 1), "the decomposed spelling was shaped again");
+}
+
+#[test]
+fn the_bundled_faces_cover_every_symbol_the_widgets_print() {
+    let fonts = crate::fonts::Fonts::new(false);
+    let symbols = ['\u{b7}', '\u{d7}', '\u{2007}', '\u{2013}', '\u{2014}', '\u{2019}', '\u{2026}', '\u{2212}', '\u{2265}'];
+    let missing: Vec<String> = symbols.iter().filter(|&&c| !fonts.faces.iter().any(|f| f.covers(c))).map(|c| format!("U+{:04X}", u32::from(*c))).collect();
+    assert!(missing.is_empty(), "no bundled face holds {missing:?}");
+    let text = TextSystem::bundled_only();
+    let at_least = text.shape("\u{2265}", &style(12.5, 400, false), None);
+    assert!(text.raster(at_least.glyphs[0].id, Ink::Dark).width > 0, "the at-least sign rasterised blank");
 }

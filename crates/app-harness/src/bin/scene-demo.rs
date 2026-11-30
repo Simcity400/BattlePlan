@@ -1,5 +1,5 @@
 use app_harness::page::PageConfig;
-use app_harness::present::{Acquired, Pace, Pacer, SurfaceAction, SurfaceState};
+use app_harness::present::{Acquired, Pace, Pacer, SurfaceAction, SurfaceState, present_mode};
 use app_harness::Page;
 use scene_render::{GlassTier, Renderer, RendererOptions, Target, WidgetId};
 use scene_style::Mode;
@@ -66,6 +66,7 @@ struct Stats {
     presented: u64,
     failed_acquisitions: u64,
     reconfigured: u64,
+    resize_reconfigured: u64,
     recreated: u64,
     skipped_vsync_frames: u64,
     late_attempts: u64,
@@ -124,6 +125,8 @@ struct State {
 struct App {
     opts: Opts,
     state: Option<State>,
+    outcome: Option<Result<(), String>>,
+    stats_file: Option<std::fs::File>,
 }
 
 impl ApplicationHandler for App {
@@ -135,6 +138,7 @@ impl ApplicationHandler for App {
         let attrs = Window::default_attributes()
             .with_title("scene-demo")
             .with_decorations(false)
+            .with_resizable(false)
             .with_position(winit::dpi::PhysicalPosition::new(0, 0))
             .with_inner_size(winit::dpi::PhysicalSize::new(w, h));
         let window = Arc::new(el.create_window(attrs).expect("window"));
@@ -150,6 +154,14 @@ impl ApplicationHandler for App {
         say(format!("ADAPTER {} {:?}", adapter.get_info().name, adapter.get_info().backend));
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
         let caps = surface.get_capabilities(&adapter);
+        let present = match present_mode(self.opts.fifo, &caps.present_modes) {
+            Ok(m) => m,
+            Err(e) => {
+                self.outcome = Some(Err(e));
+                el.exit();
+                return;
+            }
+        };
         let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).expect("a non-sRGB surface format");
         let surface_copy = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
         let usage = if surface_copy { wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::RENDER_ATTACHMENT };
@@ -158,7 +170,7 @@ impl ApplicationHandler for App {
             format,
             width: w,
             height: h,
-            present_mode: if self.opts.fifo { wgpu::PresentMode::Fifo } else { wgpu::PresentMode::Immediate },
+            present_mode: present,
             desired_maximum_frame_latency: 2,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![],
@@ -167,7 +179,7 @@ impl ApplicationHandler for App {
         surface.configure(&device, &config);
         let text = Arc::new(TextSystem::new());
         let page = app_harness::open_page(self.opts.page);
-        let mut renderer = Renderer::new(&device, format, RendererOptions::default(), text.clone());
+        let mut renderer = Renderer::new(&device, format, RendererOptions::default(), text.clone()).expect("default renderer options suit the device");
         let look = page.look();
         renderer.set_backdrop(look.backdrop);
         renderer.set_tier(self.opts.tier);
@@ -175,10 +187,8 @@ impl ApplicationHandler for App {
             renderer.set_ramp(id, r);
         }
         for (id, fw, fh, px) in page.flags() {
-            if let Err(e) = renderer.set_art(&queue, id, fw, fh, &px) {
-                say(format!("FAILED art {} ({fw}x{fh}) was not uploaded: {e}", id.0));
-                el.exit();
-                return;
+            if let Err(e) = renderer.set_art(&queue, id, &format!("art {}", id.0), fw, fh, &px) {
+                say(format!("WARNING art {} ({fw}x{fh}) shows the placeholder: {e}", id.0));
             }
         }
         let ids = page.placements().into_iter().map(|p| renderer.add_widget(p).expect("a widget handle")).collect();
@@ -214,10 +224,12 @@ impl ApplicationHandler for App {
                 st.config.width = size.width;
                 st.config.height = size.height;
                 st.surface.configure(&st.device, &st.config);
+                st.stats.resize_reconfigured += 1;
                 st.size = (size.width, size.height);
             }
             WindowEvent::RedrawRequested => {
-                if redraw(st, &self.opts) {
+                if let Some(outcome) = redraw(st, &self.opts, self.stats_file.as_mut()) {
+                    self.outcome = Some(outcome);
                     el.exit();
                     return;
                 }
@@ -256,7 +268,7 @@ fn advance(st: &mut State, dt: f64) {
     }
 }
 
-fn render(st: &mut State) -> Result<bool, &'static str> {
+fn render(st: &mut State) -> Result<Option<Instant>, &'static str> {
     let got = st.surface.get_current_texture();
     let action = st.surface_state.after(Acquired::of(&got));
     let frame = match got {
@@ -276,7 +288,7 @@ fn render(st: &mut State) -> Result<bool, &'static str> {
                 SurfaceAction::End(name) => return Err(name),
                 SurfaceAction::Draw | SurfaceAction::DrawThenReconfigure | SurfaceAction::Skip => {}
             }
-            return Ok(false);
+            return Ok(None);
         }
     };
     st.renderer.prepare(&st.device, &st.queue);
@@ -287,14 +299,15 @@ fn render(st: &mut State) -> Result<bool, &'static str> {
     st.queue.submit([encoder.finish()]);
     st.window.pre_present_notify();
     st.queue.present(frame);
+    let presented = Instant::now();
     if action == SurfaceAction::DrawThenReconfigure {
         st.surface.configure(&st.device, &st.config);
         st.stats.reconfigured += 1;
     }
-    Ok(true)
+    Ok(Some(presented))
 }
 
-fn redraw(st: &mut State, opts: &Opts) -> bool {
+fn redraw(st: &mut State, opts: &Opts, stats_file: Option<&mut std::fs::File>) -> Option<Result<(), String>> {
     match st.phase {
         Phase::First { stepped } => {
             if !stepped {
@@ -302,18 +315,15 @@ fn redraw(st: &mut State, opts: &Opts) -> bool {
                 st.phase = Phase::First { stepped: true };
             }
             match render(st) {
-                Ok(true) => {
+                Ok(Some(_)) => {
                     let _ = st.device.poll(wgpu::PollType::wait_indefinitely());
                     let _ = st.renderer.take_queue_writes();
                     say(format!("FIRST {:.1}", unix_ms()));
                     st.phase = Phase::Hold(Instant::now());
-                    false
+                    None
                 }
-                Ok(false) => false,
-                Err(name) => {
-                    say(format!("FAILED {name} before the first picture"));
-                    true
-                }
+                Ok(None) => None,
+                Err(name) => Some(Err(format!("{name} before the first picture"))),
             }
         }
         Phase::Hold(t) => {
@@ -326,18 +336,17 @@ fn redraw(st: &mut State, opts: &Opts) -> bool {
                 st.pacer = Pacer::new(opts.fifo);
                 let _ = st.renderer.take_queue_writes();
             }
-            false
+            None
         }
         Phase::Play(t0) => {
             let el = t0.elapsed().as_secs_f64();
             if el >= opts.seconds {
-                finish(st, opts, el);
-                return true;
+                return Some(finish(st, opts, el, stats_file));
             }
             let (dt, skipped) = match st.pacer.pace(el) {
                 Pace::Wait(wait) => {
                     std::thread::sleep(Duration::from_secs_f64(wait.max(0.0)));
-                    return false;
+                    return None;
                 }
                 Pace::Step { dt, skipped } => (dt, skipped),
             };
@@ -347,17 +356,13 @@ fn redraw(st: &mut State, opts: &Opts) -> bool {
             advance(st, dt);
             let shown = match render(st) {
                 Ok(shown) => shown,
-                Err(name) => {
-                    say(format!("FAILED {name} after {} presented pictures", st.stats.presented));
-                    return true;
-                }
+                Err(name) => return Some(Err(format!("{name} after {} presented pictures", st.stats.presented))),
             };
             st.stats.work_ms.push(tw.elapsed().as_secs_f64() * 1000.0);
             let q = st.renderer.take_queue_writes();
             st.stats.queue_bytes.push(q.bytes as f64);
             st.stats.queue_calls.push(q.calls as f64);
-            if shown {
-                let now = Instant::now();
+            if let Some(now) = shown {
                 if let Some(l) = st.stats.last {
                     st.stats.intervals.push((now - l).as_secs_f64() * 1000.0);
                 }
@@ -367,12 +372,12 @@ fn redraw(st: &mut State, opts: &Opts) -> bool {
             if opts.fifo && (t0.elapsed().as_secs_f64() - (st.pacer.shown() - 1) as f64 / 60.0) * 1000.0 > 12.0 {
                 st.stats.late_attempts += 1;
             }
-            false
+            None
         }
     }
 }
 
-fn finish(st: &mut State, opts: &Opts, el: f64) {
+fn finish(st: &mut State, opts: &Opts, el: f64, stats_file: Option<&mut std::fs::File>) -> Result<(), String> {
     let s = &mut st.stats;
     let widgets = st.ids.len();
     let mem = st.renderer.memory();
@@ -391,7 +396,7 @@ fn finish(st: &mut State, opts: &Opts, el: f64) {
     let g = mem.gpu;
     let json = format!(
         concat!(
-            "{{\"presenter\":\"scene-demo\",\"page\":\"{}\",\"size\":\"{}x{}\",\"scale\":{},\"theme\":\"{:?}\",\"present\":\"{}\",",
+            "{{\"presenter\":\"scene-demo\",\"page\":\"{}\",\"workload_size\":\"{}x{}\",\"surface_size\":\"{}x{}\",\"resize_reconfigured\":{},\"scale\":{},\"theme\":\"{:?}\",\"present\":\"{}\",",
             "\"figures_every_frame\":{},\"widgets\":{},\"play_seconds\":{:.3},",
             "\"playback\":{{\"requested_h_per_s\":{},\"played_seconds\":{:.3},\"achieved_h_per_s\":{:.1}}},",
             "\"attempts\":{},\"presented\":{},\"presented_per_second\":{:.2},\"failed_acquisitions\":{},\"reconfigured\":{},\"recreated\":{},",
@@ -405,11 +410,14 @@ fn finish(st: &mut State, opts: &Opts, el: f64) {
             "\"patch_bytes_by_family\":{{\"table\":{:.0},\"chart\":{:.0},\"bars\":{:.0},\"heat\":{:.0},\"ring\":{:.0},\"overlay\":{:.0}}},",
             "\"gpu_bytes_tracked\":{{\"records\":{},\"order\":{},\"slots\":{},\"clips\":{},\"widget_table\":{},\"glyph_table\":{},\"art_table\":{},\"ramps\":{},\"uniforms\":{},",
             "\"glyph_atlas\":{},\"art_atlas\":{},\"backdrop\":{},\"live_blur\":{},\"tracked_total_partial\":{}}},",
-            "\"cpu_bytes\":{{\"mirrors\":{},\"shadows\":{},\"total\":{}}}}}"
+            "\"cpu_bytes_tracked\":{{\"mirrors\":{},\"shadows\":{},\"tracked_total_partial\":{}}}}}"
         ),
         if opts.page.family { "family" } else { "demo" },
+        opts.page.size.0,
+        opts.page.size.1,
         st.size.0,
         st.size.1,
+        s.resize_reconfigured,
         opts.page.scale,
         opts.page.mode,
         if opts.fifo { "fifo" } else { "immediate" },
@@ -475,17 +483,32 @@ fn finish(st: &mut State, opts: &Opts, el: f64) {
         g.tracked_total(),
         mem.cpu.mirrors,
         mem.cpu.shadows,
-        mem.cpu.total(),
+        mem.cpu.tracked_total(),
     );
-    if let Some(p) = &opts.stats {
-        let _ = std::fs::write(p, &json);
+    if let Some(f) = stats_file {
+        let path = opts.stats.as_deref().unwrap_or_default();
+        f.write_all(json.as_bytes()).and_then(|()| f.flush()).map_err(|e| format!("the stats could not be written to {path}: {e}"))?;
     }
     say(format!("DONE {json}"));
+    Ok(())
+}
+
+fn fail(e: &str) -> ! {
+    say(format!("FAILED {e}"));
+    std::process::exit(1)
 }
 
 fn main() {
     let opts = parse();
-    let el = EventLoop::new().expect("event loop");
-    let mut app = App { opts, state: None };
-    el.run_app(&mut app).expect("run");
+    let stats_file = opts.stats.as_deref().map(|p| std::fs::File::create(p).unwrap_or_else(|e| fail(&format!("the stats file {p} cannot be written: {e}"))));
+    let el = EventLoop::new().unwrap_or_else(|e| fail(&format!("no event loop: {e}")));
+    let mut app = App { opts, state: None, outcome: None, stats_file };
+    if let Err(e) = el.run_app(&mut app) {
+        fail(&format!("the event loop stopped: {e}"));
+    }
+    match app.outcome {
+        Some(Ok(())) => {}
+        Some(Err(e)) => fail(&e),
+        None => fail("the window closed before the run finished"),
+    }
 }

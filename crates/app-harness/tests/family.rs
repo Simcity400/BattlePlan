@@ -47,7 +47,7 @@ fn render(gpu: &Gpu, text: &Arc<TextSystem>, base: (f32, f32), mode: Mode, scale
     off.renderer.set_tier(l.tier);
     off.renderer.set_text_gamma(l.text_gamma.0, l.text_gamma.1);
     for (id, w, h, px) in flags(&styles, &tokens) {
-        off.renderer.set_art(&gpu.queue, id, w, h, &px).expect("the flag uploads");
+        off.renderer.set_art(&gpu.queue, id, &format!("flag {}", id.0), w, h, &px).expect("the flag uploads");
     }
     let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, size.0, size.1), layer: Layer::Page }).expect("a widget handle");
     let patch = patch(size);
