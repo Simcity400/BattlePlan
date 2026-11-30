@@ -1017,3 +1017,55 @@ fn undo_cannot_restore_a_discarded_draft_into_a_saved_layout() {
     assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
     assert_eq!(app.pages().placements()[1], chart, "the saved chart is untouched");
 }
+
+#[test]
+fn reset_pages_invalidates_widget_undo() {
+    let mut app = start();
+    let chart = app.pages().placements()[1].id;
+    let token = layout_write(&app.step(AppEvent::Frames(FramesEvent::Set(chart, Change::View(view("map"))))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    let token = layout_write(&app.step(AppEvent::Frames(FramesEvent::Set(chart, Change::Zoom(150)))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    let token = layout_write(&app.step(AppEvent::ResetWidget(chart)).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    if let Some(token) = writes(&app.step(AppEvent::Pages(PagesEvent::ResetPages)).effects()).first() {
+        app.step(AppEvent::LayoutsWrite(SaveEvent::Written(*token)));
+    }
+    let rebuilt = app.pages().placements().to_vec();
+    assert_eq!(app.frames().kind(), "resting", "rebuilding the pages ends an older undo");
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
+    assert_eq!(app.pages().placements(), rebuilt, "the default chart stays");
+}
+
+#[test]
+fn late_image_copy_preserves_newer_backdrop_choice() {
+    use crate::files::{FilesEffect, FilesEvent, ImageUse, Job};
+    use crate::settings::BackdropKind;
+    let mut app = start();
+    assert_eq!(app.settings().value().appearance.backdrop.kind, BackdropKind::Solid);
+    let [AppEffect::Files(FilesEffect::Store { token: file, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
+    let mut next = app.settings().value().clone();
+    next.appearance.backdrop.kind = BackdropKind::Ambient;
+    let [AppEffect::Settings(SaveEffect::Write { token, .. })] = app.step(AppEvent::Settings(next)).effects()[..] else { panic!() };
+    app.step(AppEvent::SettingsWrite(SaveEvent::Written(token)));
+    let stored = app.step(AppEvent::Files(FilesEvent::Stored { token: file, image: "sky".into() }));
+    assert!(stored.applied(), "{stored:?}");
+    assert_eq!(app.settings().value().appearance.backdrop.kind, BackdropKind::Ambient, "the backdrop chosen after asking for the copy wins");
+    assert!(app.notices().shown().iter().any(|notice| notice.text.contains("“sky”")), "the stored image is named: {:?}", app.notices());
+}
+
+#[test]
+fn toggling_overlays_preserves_saved_aircraft() {
+    use crate::map::{MapEvent, MapSurface};
+    use crate::session::NoteEdit;
+    let mut app = start();
+    let role = open(&mut app, 0);
+    let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
+    let effects = app.step(AppEvent::Note(NoteEdit::Aircraft(recording.id.clone(), Some("P".into())))).effects();
+    let Some(token) = effects.iter().find_map(|e| match e { AppEffect::Notes(SaveEffect::Write { token, .. }) => Some(*token), _ => None }) else { panic!("{effects:?}") };
+    app.step(AppEvent::NotesWrite(SaveEvent::Written(token)));
+    let camera = app.map(MapSurface::Page).unwrap().camera().clone();
+    assert_eq!(camera.aircraft.as_deref(), Some("P"), "the camera reads the saved aircraft");
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(crate::map::Camera { overlays: !camera.overlays, ..camera })));
+    assert_eq!(app.notes().value().of(&recording.id).and_then(|notes| notes.aircraft.as_deref()), Some("P"), "toggling overlays keeps the saved aircraft");
+}
