@@ -302,7 +302,8 @@ impl<C: Codec> Cursor<C> {
         let mut checked = 0;
         for pass in [Pass::Fine, Pass::Coarse] {
             let mut state = self.codec.decode_full(&view.initial()?)?;
-            for day in 0..view.baked_days(pass) {
+            let days = view.baked_days(pass);
+            for day in 0..days {
                 let Some(record) = view.day_record(pass, day)? else { continue };
                 for entry in record.entries().filter(|entry| entry.is(READING) || entry.is(DAY)) {
                     self.codec.apply_delta(&mut state, &view.payload(entry.payload)?)?;
@@ -312,6 +313,12 @@ impl<C: Codec> Cursor<C> {
                         return Err(Error::WrongDelta { hour: view.header.span.day_end(day) });
                     }
                     checked += 1;
+                }
+            }
+            let open = pass == Pass::Fine && view.header.span.day_of(view.commit.fine_frontier) == days;
+            if let Some(record) = if open { view.fine_record(days)? } else { None } {
+                for entry in record.entries().filter(|entry| entry.is(READING)) {
+                    self.codec.apply_delta(&mut state, &view.payload(entry.payload)?)?;
                 }
             }
         }
@@ -412,6 +419,27 @@ mod tests {
         assert!(checked > 0);
         let result = Cursor::open(&lossy, &key(), span, Lossy).expect("open").verify_chain();
         assert!(matches!(result, Err(Error::WrongDelta { hour: 23 })), "{result:?}");
+    }
+
+    #[test]
+    fn the_chain_check_covers_the_open_day() {
+        let dir = Dir::new("verify-open-day");
+        let path = dir.file("t.bptl");
+        let span = Span::new(0, 47).expect("span");
+        let mut writer = Writer::create(&path, &key(), span, Raw, &salted(0, 0)).expect("create");
+        for hour in 1..=5 {
+            writer.append_hour(hour, Some(&salted(hour, 0))).expect("append");
+        }
+        writer.commit().expect("commit mid-day");
+        let mut bytes = std::fs::read(&path).expect("read");
+        let at = bytes.windows(256).position(|window| window.iter().all(|&byte| byte == 3)).expect("hour 3's reading");
+        bytes[at + 100] ^= 0x40;
+        std::fs::write(&path, &bytes).expect("damage hour 3's reading");
+        let mut cursor = Cursor::open(&path, &key(), span, Raw).expect("open");
+        assert!(matches!(cursor.seek(3), Err(Error::Corrupt(_))), "a reader finds the damage");
+        let result = cursor.verify_chain();
+        assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+        drop(writer);
     }
 
     #[test]
