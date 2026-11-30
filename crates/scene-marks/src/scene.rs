@@ -1,5 +1,7 @@
-use crate::builder::{Build, BuiltHit};
-use crate::key::KeyMap;
+use std::sync::Arc;
+
+use crate::builder::{Build, BuiltHit, Held, Keeping};
+use crate::key::{KeyMap, KeySet};
 use crate::record::{Record, SlotRecord};
 use crate::semantics::Node;
 use crate::{Key, Point, Rect, Transform};
@@ -79,6 +81,8 @@ struct SlotState {
 struct MarkState {
     pool: Vec<u32>,
     slot: u16,
+    clip: u16,
+    retain: bool,
     exiting: bool,
     seen: u32,
 }
@@ -107,6 +111,7 @@ pub struct Scene {
     widget_dirty: bool,
     sent_pool_len: u32,
     sent_slot_len: u32,
+    held: Arc<KeySet>,
 }
 
 impl Default for Scene {
@@ -140,6 +145,17 @@ impl Scene {
             widget_dirty: true,
             sent_pool_len: u32::MAX,
             sent_slot_len: u32::MAX,
+            held: Arc::default(),
+        }
+    }
+
+    pub fn held(&self) -> Held {
+        Held(self.held.clone())
+    }
+
+    fn forget(held: &mut Arc<KeySet>, key: &Key, st: &MarkState) {
+        if st.retain {
+            Arc::make_mut(held).remove(key);
         }
     }
 
@@ -165,11 +181,39 @@ impl Scene {
         fresh_order.clear();
         for m in &build.marks {
             let slot = map[usize::from(m.slot)];
-            let recs = &build.records[m.start as usize..(m.start + m.len) as usize];
+            if m.keeping == Keeping::Kept {
+                let Some(st) = self.marks.get_mut(&m.key) else { continue };
+                if st.slot != slot || st.clip != m.clip {
+                    for &i in &st.pool {
+                        let r = &mut self.pool[i as usize];
+                        r.slot = slot;
+                        r.clip = m.clip;
+                        self.dirty_records.push(i);
+                    }
+                    st.slot = slot;
+                    st.clip = m.clip;
+                }
+                st.exiting = false;
+                st.seen = generation;
+                fresh_order.extend_from_slice(&st.pool);
+                new_seq.push(m.key);
+                continue;
+            }
+            let retain = m.keeping == Keeping::Retain;
             let st = match self.marks.get_mut(&m.key) {
                 Some(st) => st,
-                None => self.marks.entry(m.key).or_insert(MarkState { pool: Vec::new(), slot, exiting: false, seen: 0 }),
+                None => self.marks.entry(m.key).or_insert(MarkState { pool: Vec::new(), slot, clip: m.clip, retain: false, exiting: false, seen: 0 }),
             };
+            if st.retain != retain {
+                st.retain = retain;
+                let held = Arc::make_mut(&mut self.held);
+                if retain {
+                    held.insert(m.key);
+                } else {
+                    held.remove(&m.key);
+                }
+            }
+            let recs = &build.records[m.start as usize..(m.start + m.len) as usize];
             while st.pool.len() > recs.len() {
                 let i = st.pool.pop().expect("pool index");
                 self.free.push(i);
@@ -194,6 +238,7 @@ impl Scene {
                 }
             }
             st.slot = slot;
+            st.clip = m.clip;
             st.exiting = false;
             st.seen = generation;
             fresh_order.extend_from_slice(&st.pool);
@@ -218,6 +263,7 @@ impl Scene {
                 }
             } else {
                 let st = self.marks.remove(&key).expect("retained mark");
+                Self::forget(&mut self.held, &key, &st);
                 self.free.extend(st.pool);
             }
         }
@@ -330,11 +376,13 @@ impl Scene {
         let slots = &self.slots;
         let marks = &mut self.marks;
         let free = &mut self.free;
+        let held = &mut self.held;
         self.seq.retain(|key| {
             let st = &marks[key];
             let alive = st.slot == 0 || slots[usize::from(st.slot)].is_some();
             if !alive {
                 let st = marks.remove(key).expect("retained mark");
+                Self::forget(held, key, &st);
                 free.extend(st.pool);
             }
             alive

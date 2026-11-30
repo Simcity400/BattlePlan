@@ -1,0 +1,819 @@
+use std::sync::Arc;
+
+use scene_marks::Key;
+
+use crate::fixed::MAX_SCALE;
+use crate::model::codec::{CodecError, Reader, Writer};
+use crate::value::Bound;
+
+pub const BASE_SHIFT: u32 = u8::BITS >> 1;
+pub const FAN_SHIFT: u32 = 1 << 1;
+pub const BLOCK_SHIFT: u32 = u8::BITS + BASE_SHIFT;
+pub const BLOCK_HOURS: u32 = 1 << BLOCK_SHIFT;
+pub const MAX_SHIFT: u32 = u32::BITS - 1;
+const FAN: usize = 1 << FAN_SHIFT;
+const LEVELS: usize = ((BLOCK_SHIFT - BASE_SHIFT) / FAN_SHIFT + 1) as usize;
+
+const fn level_shift(level: usize) -> u32 {
+    BASE_SHIFT + level as u32 * FAN_SHIFT
+}
+
+const fn level_len(level: usize) -> usize {
+    1 << (BLOCK_SHIFT - level_shift(level))
+}
+
+const fn level_offset(level: usize) -> usize {
+    let mut at = 0;
+    let mut i = 0;
+    while i < level {
+        at += level_len(i);
+        i += 1;
+    }
+    at
+}
+
+pub const BLOCK_SUMMARIES: usize = level_offset(LEVELS);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GapKind {
+    NotRecorded,
+    NotApplicable,
+    Pending,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reading {
+    Value { units: i64, scale: u8, bound: Option<Bound>, reason: u32 },
+    Gap { kind: GapKind, reason: u32 },
+}
+
+impl Reading {
+    pub fn drawn(&self) -> Option<f32> {
+        match *self {
+            Reading::Value { units, scale, .. } => Some((units as f64 / ten_to(scale)) as f32),
+            Reading::Gap { .. } => None,
+        }
+    }
+
+    pub fn is_value(&self) -> bool {
+        matches!(self, Reading::Value { .. })
+    }
+}
+
+fn ten_to(scale: u8) -> f64 {
+    let ten = f64::from(u8::BITS + 1 + 1);
+    let mut v = 1.0;
+    for _ in 0..scale {
+        v *= ten;
+    }
+    v
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Point {
+    pub at: u32,
+    pub reading: Reading,
+}
+
+pub mod flag {
+    pub const VALUE: u8 = 1;
+    pub const PARTIAL: u8 = VALUE << 1;
+    pub const MISSING: u8 = PARTIAL << 1;
+    pub const ABSENT: u8 = MISSING << 1;
+    pub const BREAK_BEFORE: u8 = ABSENT << 1;
+    pub const BREAK_AFTER: u8 = BREAK_BEFORE << 1;
+    pub const CONTENT: u8 = VALUE | PARTIAL | MISSING | ABSENT;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Summary {
+    pub first: f32,
+    pub last: f32,
+    pub min: f32,
+    pub max: f32,
+    pub flags: u8,
+}
+
+impl Summary {
+    pub const EMPTY: Summary = Summary { first: 0.0, last: 0.0, min: 0.0, max: 0.0, flags: 0 };
+
+    pub fn held(state: Option<&Reading>) -> Summary {
+        let gap = flag::BREAK_BEFORE | flag::BREAK_AFTER;
+        match state {
+            None => Summary { flags: flag::ABSENT | gap, ..Summary::EMPTY },
+            Some(Reading::Gap { kind: GapKind::NotApplicable, .. }) => Summary { flags: flag::ABSENT | gap, ..Summary::EMPTY },
+            Some(Reading::Gap { .. }) => Summary { flags: flag::MISSING | gap, ..Summary::EMPTY },
+            Some(r @ Reading::Value { bound, .. }) => {
+                let v = r.drawn().unwrap_or_default();
+                let flags = flag::VALUE | if bound.is_some() { flag::PARTIAL } else { 0 };
+                Summary { first: v, last: v, min: v, max: v, flags }
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.flags == 0
+    }
+
+    pub fn has_value(&self) -> bool {
+        self.flags & flag::VALUE != 0
+    }
+
+    pub fn is_partial(&self) -> bool {
+        self.flags & flag::PARTIAL != 0
+    }
+
+    pub fn is_missing(&self) -> bool {
+        self.flags & flag::MISSING != 0
+    }
+
+    pub fn is_absent(&self) -> bool {
+        self.flags & flag::ABSENT != 0
+    }
+
+    pub fn breaks_before(&self) -> bool {
+        self.flags & flag::BREAK_BEFORE != 0
+    }
+
+    pub fn breaks_after(&self) -> bool {
+        self.flags & flag::BREAK_AFTER != 0
+    }
+
+    pub fn whole(&self) -> bool {
+        self.has_value() && !self.breaks_before() && !self.breaks_after() && self.flags & (flag::MISSING | flag::ABSENT) == 0
+    }
+
+    pub fn then(self, b: Summary) -> Summary {
+        if self.is_empty() {
+            return b;
+        }
+        if b.is_empty() {
+            return self;
+        }
+        let (av, bv) = (self.has_value(), b.has_value());
+        let mut flags = (self.flags | b.flags) & flag::CONTENT;
+        if !av || self.breaks_before() {
+            flags |= flag::BREAK_BEFORE;
+        }
+        if !bv || b.breaks_after() {
+            flags |= flag::BREAK_AFTER;
+        }
+        let (first, last, min, max) = match (av, bv) {
+            (true, true) => (self.first, b.last, self.min.min(b.min), self.max.max(b.max)),
+            (true, false) => (self.first, self.last, self.min, self.max),
+            (false, true) => (b.first, b.last, b.min, b.max),
+            (false, false) => (0.0, 0.0, 0.0, 0.0),
+        };
+        Summary { first, last, min, max, flags }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Tag {
+    Exact,
+    Partial,
+    AtLeast,
+    NotRecorded,
+    NotApplicable,
+    Pending,
+}
+
+const TAGS: &[Tag] = &[Tag::Exact, Tag::Partial, Tag::AtLeast, Tag::NotRecorded, Tag::NotApplicable, Tag::Pending];
+const SCALE_BITS: u32 = u8::BITS - MAX_SCALE.leading_zeros();
+const TAG_BITS: u32 = u8::BITS - SCALE_BITS;
+const TAG_MASK: u8 = (1 << TAG_BITS) - 1;
+
+pub(crate) fn write_reading(w: &mut Writer, reading: &Reading, prev: &mut i64) {
+    match *reading {
+        Reading::Value { units, scale, bound, reason } => {
+            let tag = match bound {
+                None => Tag::Exact,
+                Some(Bound::Partial) => Tag::Partial,
+                Some(Bound::AtLeast) => Tag::AtLeast,
+            };
+            w.u8(tag as u8 | (scale << TAG_BITS));
+            w.i128(i128::from(units) - i128::from(*prev));
+            *prev = units;
+            if bound.is_some() {
+                w.u64(u64::from(reason));
+            }
+        }
+        Reading::Gap { kind, reason } => {
+            let tag = match kind {
+                GapKind::NotRecorded => Tag::NotRecorded,
+                GapKind::NotApplicable => Tag::NotApplicable,
+                GapKind::Pending => Tag::Pending,
+            };
+            w.u8(tag as u8);
+            w.u64(u64::from(reason));
+        }
+    }
+}
+
+pub(crate) fn read_reading(r: &mut Reader<'_>, prev: &mut i64, reasons: u32) -> Result<Reading, CodecError> {
+    let byte = r.u8()?;
+    let tag = *TAGS.get(usize::from(byte & TAG_MASK)).ok_or(CodecError::BadTag(byte))?;
+    let reason = |r: &mut Reader<'_>| -> Result<u32, CodecError> {
+        let k = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+        if k < reasons { Ok(k) } else { Err(CodecError::BadNumber) }
+    };
+    Ok(match tag {
+        Tag::Exact | Tag::Partial | Tag::AtLeast => {
+            let scale = byte >> TAG_BITS;
+            if scale > MAX_SCALE {
+                return Err(CodecError::BadNumber);
+            }
+            let units = i64::try_from(i128::from(*prev) + r.i128()?).map_err(|_| CodecError::BadNumber)?;
+            *prev = units;
+            let bound = match tag {
+                Tag::Partial => Some(Bound::Partial),
+                Tag::AtLeast => Some(Bound::AtLeast),
+                _ => None,
+            };
+            let reason = if bound.is_some() { reason(r)? } else { 0 };
+            Reading::Value { units, scale, bound, reason }
+        }
+        Tag::NotRecorded | Tag::NotApplicable | Tag::Pending => {
+            if byte & !TAG_MASK != 0 {
+                return Err(CodecError::BadTag(byte));
+            }
+            let kind = match tag {
+                Tag::NotRecorded => GapKind::NotRecorded,
+                Tag::NotApplicable => GapKind::NotApplicable,
+                _ => GapKind::Pending,
+            };
+            Reading::Gap { kind, reason: reason(r)? }
+        }
+    })
+}
+
+pub(crate) fn write_points(w: &mut Writer, start: u32, points: &[Point]) {
+    w.usize(points.len());
+    let mut at = start;
+    let mut units = 0i64;
+    for p in points {
+        w.u64(u64::from(p.at.wrapping_sub(at)));
+        at = p.at;
+        write_reading(w, &p.reading, &mut units);
+    }
+}
+
+pub(crate) fn read_points(r: &mut Reader<'_>, start: u32, reasons: u32) -> Result<Vec<Point>, CodecError> {
+    let n = r.usize()?;
+    let mut out = Vec::with_capacity(n.min(BLOCK_HOURS as usize));
+    let mut at = start;
+    let mut units = 0i64;
+    for i in 0..n {
+        let step = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+        if i > 0 && step == 0 {
+            return Err(CodecError::BadNumber);
+        }
+        at = at.checked_add(step).ok_or(CodecError::BadNumber)?;
+        let reading = read_reading(r, &mut units, reasons)?;
+        out.push(Point { at, reading });
+    }
+    Ok(out)
+}
+
+fn write_enter(w: &mut Writer, enter: Option<&Point>) {
+    w.opt(&enter.copied(), |w, p| write_points(w, 0, std::slice::from_ref(p)));
+}
+
+fn read_enter(r: &mut Reader<'_>, reasons: u32) -> Result<Option<Point>, CodecError> {
+    r.opt(|r| {
+        let p = read_points(r, 0, reasons)?;
+        match p.as_slice() {
+            [one] => Ok(*one),
+            _ => Err(CodecError::BadNumber),
+        }
+    })
+}
+
+#[derive(Debug)]
+pub struct Block {
+    index: u32,
+    enter: Option<Point>,
+    last: Option<Point>,
+    count: u32,
+    bytes: Box<[u8]>,
+    summaries: Option<Box<[Summary]>>,
+    id: u64,
+}
+
+impl Block {
+    fn new(index: u32, enter: Option<Point>, points: &[Point], summaries: Option<Box<[Summary]>>) -> Block {
+        let mut w = Writer::default();
+        write_points(&mut w, index << BLOCK_SHIFT, points);
+        let bytes = w.bytes.into_boxed_slice();
+        let mut e = Writer::default();
+        write_enter(&mut e, enter.as_ref());
+        let id = Key::of(("history-block", index, &e.bytes[..], &bytes[..])).0;
+        let last = points.last().copied().or(enter);
+        Block { index, enter, last, count: u32::try_from(points.len()).unwrap_or(u32::MAX), bytes, summaries: summaries.filter(|_| !points.is_empty()), id }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    pub fn encoded_len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn memory(&self) -> usize {
+        size_of::<Block>() + self.bytes.len() + self.summaries.as_ref().map_or(0, |s| s.len() * size_of::<Summary>())
+    }
+
+    pub fn points(&self) -> Vec<Point> {
+        read_points(&mut Reader::new(&self.bytes), self.index << BLOCK_SHIFT, u32::MAX).unwrap_or_default()
+    }
+
+    fn summary(&self, level: usize, local: usize) -> Summary {
+        match &self.summaries {
+            Some(s) => s.get(level_offset(level) + local).copied().unwrap_or(Summary::EMPTY),
+            None => Summary::held(self.enter.as_ref().map(|p| &p.reading)),
+        }
+    }
+
+    fn total(&self) -> Summary {
+        self.summary(LEVELS - 1, 0)
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.u64(u64::from(self.index));
+        write_enter(&mut w, self.enter.as_ref());
+        w.bytes.extend_from_slice(&self.bytes);
+        w.bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8], reasons: u32) -> Result<Block, CodecError> {
+        let mut r = Reader::new(bytes);
+        let index = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+        let enter = read_enter(&mut r, reasons)?;
+        let points = read_points(&mut r, index.checked_shl(BLOCK_SHIFT).ok_or(CodecError::BadNumber)?, reasons)?;
+        if !r.is_done() {
+            return Err(CodecError::BadNumber);
+        }
+        let mut open = Open::new(index, enter);
+        open.load(&points)?;
+        Ok(open.seal())
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Open {
+    index: u32,
+    enter: Option<Point>,
+    points: Vec<Point>,
+    filled: u32,
+    done: [Vec<Summary>; LEVELS],
+    acc: [Summary; LEVELS],
+}
+
+impl Open {
+    fn new(index: u32, enter: Option<Point>) -> Open {
+        Open { index, enter, points: Vec::new(), filled: 0, done: Default::default(), acc: [Summary::EMPTY; LEVELS] }
+    }
+
+    fn start(&self) -> u64 {
+        u64::from(self.index) << BLOCK_SHIFT
+    }
+
+    fn state(&self) -> Option<&Reading> {
+        self.points.last().or(self.enter.as_ref()).map(|p| &p.reading)
+    }
+
+    fn extend(&mut self, hours: u32) {
+        let s = Summary::held(self.state());
+        let base = 1u32 << BASE_SHIFT;
+        let mut left = hours.min(BLOCK_HOURS - self.filled);
+        while left > 0 {
+            let into = self.filled & (base - 1);
+            let k = left.min(base - into);
+            self.acc[0] = self.acc[0].then(s);
+            self.filled += k;
+            left -= k;
+            if self.filled & (base - 1) == 0 {
+                self.close(0);
+            }
+        }
+    }
+
+    fn close(&mut self, level: usize) {
+        let b = std::mem::replace(&mut self.acc[level], Summary::EMPTY);
+        self.done[level].push(b);
+        if level + 1 < LEVELS {
+            self.acc[level + 1] = self.acc[level + 1].then(b);
+            if self.done[level].len().is_multiple_of(FAN) {
+                self.close(level + 1);
+            }
+        }
+    }
+
+    fn load(&mut self, points: &[Point]) -> Result<(), CodecError> {
+        let start = self.start();
+        for p in points {
+            let at = u64::from(p.at);
+            if at < start + u64::from(self.filled) || at >= start + u64::from(BLOCK_HOURS) {
+                return Err(CodecError::BadNumber);
+            }
+            self.extend(u32::try_from(at - start).map_err(|_| CodecError::BadNumber)? - self.filled);
+            self.points.push(*p);
+        }
+        self.extend(BLOCK_HOURS - self.filled);
+        Ok(())
+    }
+
+    fn summary(&self, level: usize, local: usize) -> Summary {
+        let done = &self.done[level];
+        if local < done.len() {
+            return done[local];
+        }
+        if local > done.len() {
+            return Summary::EMPTY;
+        }
+        let mut s = Summary::EMPTY;
+        for l in (0..=level).rev() {
+            s = s.then(self.acc[l]);
+        }
+        s
+    }
+
+    fn seal(self) -> Block {
+        let mut flat = Vec::with_capacity(BLOCK_SUMMARIES);
+        for level in &self.done {
+            flat.extend_from_slice(level);
+        }
+        Block::new(self.index, self.enter, &self.points, Some(flat.into_boxed_slice()))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushError {
+    OutOfOrder,
+    Past,
+    Future,
+}
+
+#[derive(Clone, Debug)]
+pub struct History {
+    sealed: Vec<Arc<Block>>,
+    open: Open,
+    top: Vec<Vec<Summary>>,
+    count: u64,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        History { sealed: Vec::new(), open: Open::new(0, None), top: Vec::new(), count: 0 }
+    }
+}
+
+impl PartialEq for History {
+    fn eq(&self, other: &Self) -> bool {
+        self.count == other.count
+            && self.filled() == other.filled()
+            && self.sealed.len() == other.sealed.len()
+            && self.sealed.iter().zip(&other.sealed).all(|(a, b)| a.id == b.id)
+            && self.open.enter == other.open.enter
+            && self.open.points == other.open.points
+    }
+}
+
+impl History {
+    pub fn filled(&self) -> u64 {
+        self.open.start() + u64::from(self.open.filled)
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    pub fn blocks(&self) -> &[Arc<Block>] {
+        &self.sealed
+    }
+
+    pub fn last(&self) -> Option<Point> {
+        self.open.points.last().copied().or(self.open.enter)
+    }
+
+    pub fn memory(&self) -> usize {
+        let open = self.open.points.capacity() * size_of::<Point>() + self.open.done.iter().map(|d| d.capacity() * size_of::<Summary>()).sum::<usize>();
+        let top = self.top.iter().map(|t| t.capacity() * size_of::<Summary>()).sum::<usize>();
+        size_of::<History>() + self.sealed.iter().map(|b| b.memory()).sum::<usize>() + open + top
+    }
+
+    pub fn push(&mut self, p: Point) -> Result<(), PushError> {
+        if self.last().is_some_and(|l| p.at <= l.at) {
+            return Err(PushError::OutOfOrder);
+        }
+        if u64::from(p.at) < self.filled() {
+            return Err(PushError::Past);
+        }
+        self.fill(u64::from(p.at));
+        self.open.points.push(p);
+        self.count += 1;
+        Ok(())
+    }
+
+    pub fn fill(&mut self, to: u64) {
+        let end = u64::from(u32::MAX).min(to);
+        while self.filled() < end {
+            let room = u64::from(BLOCK_HOURS - self.open.filled);
+            let k = room.min(end - self.filled());
+            self.open.extend(u32::try_from(k).unwrap_or(BLOCK_HOURS));
+            if self.open.filled == BLOCK_HOURS {
+                self.seal();
+            }
+        }
+    }
+
+    fn seal(&mut self) {
+        let next = Open::new(self.open.index + 1, None);
+        let open = std::mem::replace(&mut self.open, next);
+        let block = open.seal();
+        self.open.enter = block.last;
+        self.adopt(Arc::new(block));
+    }
+
+    fn adopt(&mut self, block: Arc<Block>) {
+        self.sealed.push(block);
+        let mut level = 0;
+        let mut n = self.sealed.len();
+        while n.is_multiple_of(FAN) {
+            let node = if level == 0 {
+                self.sealed[n - FAN..].iter().fold(Summary::EMPTY, |s, b| s.then(b.total()))
+            } else {
+                self.top[level - 1][n - FAN..].iter().fold(Summary::EMPTY, |s, b| s.then(*b))
+            };
+            if self.top.len() <= level {
+                self.top.push(Vec::new());
+            }
+            self.top[level].push(node);
+            n = self.top[level].len();
+            level += 1;
+        }
+    }
+
+    pub fn from_blocks(blocks: Vec<Arc<Block>>, enter: Option<Point>, points: &[Point], filled: u64) -> Result<History, PushError> {
+        let mut h = History::default();
+        for (i, b) in blocks.into_iter().enumerate() {
+            if b.index as usize != i || b.enter != h.open.enter {
+                return Err(PushError::OutOfOrder);
+            }
+            h.count += u64::from(b.count);
+            h.open = Open::new(b.index + 1, b.last);
+            h.adopt(b);
+        }
+        if enter != h.open.enter {
+            return Err(PushError::OutOfOrder);
+        }
+        for p in points {
+            if u64::from(p.at) >> BLOCK_SHIFT != u64::from(h.open.index) {
+                return Err(PushError::OutOfOrder);
+            }
+            h.push(*p)?;
+        }
+        if filled < h.filled() || filled > h.open.start() + u64::from(BLOCK_HOURS) {
+            return Err(PushError::Future);
+        }
+        h.fill(filled);
+        Ok(h)
+    }
+
+    pub fn open_points(&self) -> (Option<Point>, &[Point]) {
+        (self.open.enter, &self.open.points)
+    }
+
+    pub fn points(&self) -> Vec<Point> {
+        let mut out = Vec::with_capacity(usize::try_from(self.count).unwrap_or_default());
+        for b in &self.sealed {
+            out.extend(b.points());
+        }
+        out.extend_from_slice(&self.open.points);
+        out
+    }
+
+    pub fn points_after(&self, skip: u64) -> Vec<Point> {
+        let mut out = Vec::new();
+        let mut seen = 0u64;
+        for b in &self.sealed {
+            let n = u64::from(b.count);
+            if seen + n > skip {
+                let from = usize::try_from(skip.saturating_sub(seen)).unwrap_or_default();
+                out.extend(b.points().into_iter().skip(from));
+            }
+            seen += n;
+        }
+        let from = usize::try_from(skip.saturating_sub(seen)).unwrap_or(usize::MAX);
+        out.extend(self.open.points.iter().skip(from).copied());
+        out
+    }
+
+    pub fn starts(&self, other: &History) -> bool {
+        if other.count < self.count || other.filled() < self.filled() || other.sealed.len() < self.sealed.len() {
+            return false;
+        }
+        if !self.sealed.iter().zip(&other.sealed).all(|(a, b)| a.id == b.id) {
+            return false;
+        }
+        let k = self.sealed.len();
+        let (enter, theirs) = match other.sealed.get(k) {
+            Some(b) => (b.enter, b.points()),
+            None => (other.open.enter, other.open.points.clone()),
+        };
+        enter == self.open.enter && theirs.starts_with(&self.open.points)
+    }
+
+    fn block_points(&self, index: usize) -> (Option<Point>, BlockPoints<'_>) {
+        match self.sealed.get(index) {
+            Some(b) => (b.enter, BlockPoints::Owned(b.points())),
+            None if index == self.sealed.len() => (self.open.enter, BlockPoints::Open(&self.open.points)),
+            None => (None, BlockPoints::Owned(Vec::new())),
+        }
+    }
+
+    pub fn at(&self, hour: u64) -> Option<Point> {
+        if hour >= self.filled() {
+            return None;
+        }
+        let index = usize::try_from(hour >> BLOCK_SHIFT).ok()?;
+        if let Some(b) = self.sealed.get(index)
+            && b.count == 0
+        {
+            return b.enter;
+        }
+        let (enter, pts) = self.block_points(index);
+        let pts = pts.slice();
+        let i = pts.partition_point(|p| u64::from(p.at) <= hour);
+        if i == 0 { enter } else { Some(pts[i - 1]) }
+    }
+
+    pub fn after(&self, hour: u64) -> Option<Point> {
+        let first = usize::try_from(hour >> BLOCK_SHIFT).unwrap_or(usize::MAX);
+        for index in first..=self.sealed.len() {
+            if self.sealed.get(index).is_some_and(|b| b.count == 0) {
+                continue;
+            }
+            let (_, pts) = self.block_points(index);
+            if let Some(p) = pts.slice().iter().find(|p| u64::from(p.at) > hour) {
+                return Some(*p);
+            }
+        }
+        None
+    }
+
+    pub fn before(&self, hour: u64) -> Option<Point> {
+        let first = usize::try_from(hour >> BLOCK_SHIFT).unwrap_or(usize::MAX).min(self.sealed.len());
+        for index in (0..=first).rev() {
+            if self.sealed.get(index).is_some_and(|b| b.count == 0) {
+                continue;
+            }
+            let (_, pts) = self.block_points(index);
+            if let Some(p) = pts.slice().iter().rev().find(|p| u64::from(p.at) < hour) {
+                return Some(*p);
+            }
+        }
+        None
+    }
+
+    pub fn runs(&self, lo: u64, hi: u64, mut f: impl FnMut(u64, u64, Option<&Reading>)) {
+        let hi = hi.min(self.filled());
+        if lo >= hi {
+            return;
+        }
+        let mut index = usize::try_from(lo >> BLOCK_SHIFT).unwrap_or(usize::MAX);
+        let mut at = lo;
+        while at < hi && index <= self.sealed.len() {
+            let block_end = ((index as u64) + 1) << BLOCK_SHIFT;
+            let end = block_end.min(hi);
+            if let Some(b) = self.sealed.get(index)
+                && b.count == 0
+            {
+                f(at, end, b.enter.as_ref().map(|p| &p.reading));
+            } else {
+                let (enter, pts) = self.block_points(index);
+                let pts = pts.slice();
+                let i = pts.partition_point(|p| u64::from(p.at) <= at);
+                let mut state = if i == 0 { enter.map(|p| p.reading) } else { Some(pts[i - 1].reading) };
+                for p in &pts[i..] {
+                    let pa = u64::from(p.at);
+                    if pa >= end {
+                        break;
+                    }
+                    f(at, pa, state.as_ref());
+                    at = pa;
+                    state = Some(p.reading);
+                }
+                f(at, end, state.as_ref());
+            }
+            at = end;
+            index += 1;
+        }
+    }
+
+    pub fn bucket(&self, shift: u32, b: u64) -> Summary {
+        let shift = shift.min(MAX_SHIFT);
+        let Some(lo) = u64::try_from(u128::from(b) << shift).ok() else { return Summary::EMPTY };
+        if lo >= self.filled() {
+            return Summary::EMPTY;
+        }
+        if shift < BASE_SHIFT {
+            let mut s = Summary::EMPTY;
+            self.runs(lo, lo + (1u64 << shift), |_, _, r| s = s.then(Summary::held(r)));
+            return s;
+        }
+        let split = |me: &History| me.bucket(shift - 1, b << 1).then(me.bucket(shift - 1, (b << 1) + 1));
+        if shift <= BLOCK_SHIFT {
+            let rel = shift - BASE_SHIFT;
+            if !rel.is_multiple_of(FAN_SHIFT) {
+                return split(self);
+            }
+            let level = (rel / FAN_SHIFT) as usize;
+            let per = BLOCK_SHIFT - shift;
+            let Ok(block) = usize::try_from(b >> per) else { return Summary::EMPTY };
+            let local = usize::try_from(b & ((1u64 << per) - 1)).unwrap_or_default();
+            return match self.sealed.get(block) {
+                Some(bl) => bl.summary(level, local),
+                None if block == self.sealed.len() => self.open.summary(level, local),
+                None => Summary::EMPTY,
+            };
+        }
+        let rel = shift - BLOCK_SHIFT;
+        if !rel.is_multiple_of(FAN_SHIFT) {
+            return split(self);
+        }
+        let level = (rel / FAN_SHIFT) as usize;
+        if let Some(node) = self.top.get(level - 1).and_then(|t| t.get(usize::try_from(b).ok()?).copied()) {
+            return node;
+        }
+        let mut s = Summary::EMPTY;
+        for i in 0..FAN as u64 {
+            s = s.then(self.bucket(shift - FAN_SHIFT, (b << FAN_SHIFT) + i));
+        }
+        s
+    }
+
+    pub fn buckets(&self, shift: u32, first: u64, count: usize, out: &mut Vec<Summary>) {
+        out.clear();
+        if shift >= BASE_SHIFT {
+            out.extend((0..count as u64).map(|i| self.bucket(shift, first + i)));
+            return;
+        }
+        out.resize(count, Summary::EMPTY);
+        let lo = first << shift;
+        let hi = lo + ((count as u64) << shift);
+        self.runs(lo, hi, |a, z, r| {
+            let s = Summary::held(r);
+            let (i0, i1) = ((a - lo) >> shift, (z - 1 - lo) >> shift);
+            for i in i0..=i1 {
+                if let Some(slot) = out.get_mut(usize::try_from(i).unwrap_or(usize::MAX)) {
+                    *slot = slot.then(s);
+                }
+            }
+        });
+    }
+
+    pub fn range(&self, lo: u64, hi: u64, shift: u32) -> Summary {
+        let shift = shift.min(MAX_SHIFT);
+        let hi = hi.min(self.filled());
+        if lo >= hi {
+            return Summary::EMPTY;
+        }
+        let (mut b, last) = (lo >> shift, (hi - 1) >> shift);
+        let mut s = Summary::EMPTY;
+        while b <= last {
+            let mut j = 0u32;
+            while shift + j < MAX_SHIFT && b.is_multiple_of(1u64 << (j + 1)) && b + (1u64 << (j + 1)) - 1 <= last {
+                j += 1;
+            }
+            s = s.then(self.bucket(shift + j, b >> j));
+            b += 1u64 << j;
+        }
+        s
+    }
+}
+
+enum BlockPoints<'a> {
+    Owned(Vec<Point>),
+    Open(&'a [Point]),
+}
+
+impl BlockPoints<'_> {
+    fn slice(&self) -> &[Point] {
+        match self {
+            BlockPoints::Owned(v) => v,
+            BlockPoints::Open(s) => s,
+        }
+    }
+}

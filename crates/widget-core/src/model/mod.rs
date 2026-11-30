@@ -9,7 +9,7 @@ use std::sync::Arc;
 pub use cell::{Cell, Paint, RowKey};
 pub use codec::{Codec, CodecError, Reader, Writer};
 pub use log::{Log, LogDelta};
-pub use series::{Series, SeriesDelta};
+pub use series::{Line, Reading, Series, SeriesDelta, SeriesError, SeriesStep, Summary};
 pub use table::{Column, Row, Table, TableDelta, TableError};
 
 pub trait Model: Sized {

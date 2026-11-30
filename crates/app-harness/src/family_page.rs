@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use scene_marks::{ArtId, Fades, Patch, Rect, RampId};
+use scene_marks::{ArtId, Fades, Patch, Point, Rect, RampId, Scene};
 use scene_render::{BackdropSpec, GlassTier, Layer, Placement};
 use scene_style::{FamilyStyles, Mode, RampKind, Scale, Theme, Tokens};
 use scene_text::TextSystem;
@@ -9,7 +9,9 @@ use widget_core::body::{Choice, EmptyReason, Failure, LoadingLabel, Refusal, Ret
 use widget_core::model::Paint;
 use widget_core::value::{Direction, Reason};
 use widget_core::{Art, ArtAtlas, Body, Clock, CountryChip, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, TimeChip, Value, ViewSwitch};
+use widget_time_chart::TimeChart;
 
+pub use crate::family_charts::{CHARTS, Chart, Feed};
 use crate::Look;
 use crate::table_page::{TABLES, TableLive};
 use crate::page::{PageConfig, StepStats, flag_pixels, text_gamma};
@@ -34,6 +36,7 @@ pub enum Kind {
     Gap,
     Waiting,
     State(StateKind),
+    Chart(Chart),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,7 +164,7 @@ pub fn model(kind: Kind, hour: i32) -> Option<BarsModel> {
             }
             b.build()
         }
-        Kind::State(_) => return None,
+        Kind::State(_) | Kind::Chart(_) => return None,
     };
     Some(model.expect("scripted models build"))
 }
@@ -178,6 +181,7 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
         Kind::Pair => ("Air kills & losses", "Planes"),
         Kind::Gap => ("Naval losses", "Ships"),
         Kind::Waiting => ("Army size", "Reading"),
+        Kind::Chart(c) => c.title(),
         Kind::State(s) => match s {
             StateKind::Loading => ("Naval losses", ""),
             StateKind::Outside => ("Factories", ""),
@@ -246,35 +250,80 @@ impl ArtAtlas for Flags {
     }
 }
 
+pub enum Panels {
+    Bars(Box<Panel<Bars>>),
+    Chart(Box<Panel<TimeChart>>, Box<Feed>),
+}
+
 pub struct Live {
     pub kind: Kind,
-    pub panel: Panel<Bars>,
+    pub panel: Panels,
     reading: i32,
+    zoomed: bool,
 }
 
 impl Live {
     pub fn new(kind: Kind, size: (f32, f32)) -> Self {
-        Self { kind, panel: Panel::new(frame(kind, 0, true), subject(kind), size), reading: i32::MIN }
+        let panel = match kind {
+            Kind::Chart(c) => Panels::Chart(Box::new(Panel::new(frame(kind, 0, true), subject(kind), size)), Box::new(Feed::new(c))),
+            _ => Panels::Bars(Box::new(Panel::new(frame(kind, 0, true), subject(kind), size))),
+        };
+        Self { kind, panel, reading: i32::MIN, zoomed: false }
+    }
+
+    pub fn scene(&self) -> &Scene {
+        match &self.panel {
+            Panels::Bars(p) => p.scene(),
+            Panels::Chart(p, _) => p.scene(),
+        }
     }
 
     pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> Patch {
         let k = hour.floor() as i32;
-        if k != self.reading {
-            self.reading = k;
-            let held = matches!(self.kind, Kind::Gap) && (GAP.0..GAP.1).contains(&k);
-            let at = if held { GAP.0 - 1 } else { k };
-            if let Some(now) = model(self.kind, at) {
-                let next = (!held && clock.interval.is_finite() && clock.interval * 60.0 >= 1.0).then(|| model(self.kind, at + 1)).flatten();
-                self.panel.set_model(now, next);
+        let slow = clock.interval.is_finite() && clock.interval * 60.0 >= 1.0;
+        match &mut self.panel {
+            Panels::Bars(panel) => {
+                if k != self.reading {
+                    self.reading = k;
+                    let held = matches!(self.kind, Kind::Gap) && (GAP.0..GAP.1).contains(&k);
+                    let at = if held { GAP.0 - 1 } else { k };
+                    if let Some(now) = model(self.kind, at) {
+                        let next = (!held && slow).then(|| model(self.kind, at + 1)).flatten();
+                        panel.set_model(now, next);
+                    }
+                    panel.set_body(body(self.kind, k));
+                    panel.set_frame(frame(self.kind, k, playing));
+                }
+                panel.rebuild(cx, fades);
+                let held = matches!(panel.body, Body::Held { .. });
+                let clock = Clock { fraction: if held { 0.0 } else { clock.fraction }, ..*clock };
+                panel.pose(cx, &clock);
+                panel.patch()
             }
-            self.panel.set_body(body(self.kind, k));
-            self.panel.set_frame(frame(self.kind, k, playing));
+            Panels::Chart(panel, feed) => {
+                if k != self.reading {
+                    self.reading = k;
+                    let now = feed.at(k).clone();
+                    let next = slow.then(|| feed.chart.step(&now, k + 1));
+                    panel.set_model(now, next);
+                    panel.set_body(Body::Picture);
+                    panel.set_frame(frame(self.kind, k, playing));
+                }
+                panel.rebuild(cx, fades);
+                if feed.chart == Chart::Zoom && !self.zoomed
+                    && let Some(b) = panel.body_rect()
+                {
+                    self.zoomed = true;
+                    let at = Point::new(b.x0 + b.width() * 0.4, b.centre().y);
+                    for _ in 0..6 {
+                        panel.wheel(cx, at, Point::new(0.0, -1.0));
+                    }
+                    panel.rebuild(cx, fades);
+                }
+                panel.pose(cx, clock);
+                panel.patch()
+            }
         }
-        self.panel.rebuild(cx, fades);
-        let held = matches!(self.panel.body, Body::Held { .. });
-        let clock = Clock { fraction: if held { 0.0 } else { clock.fraction }, ..*clock };
-        self.panel.pose(cx, &clock);
-        self.panel.patch()
     }
 }
 
@@ -293,7 +342,7 @@ impl Widget {
 
     pub fn scene(&self) -> &scene_marks::Scene {
         match self {
-            Widget::Bars(l) => l.panel.scene(),
+            Widget::Bars(l) => l.scene(),
             Widget::Table(t) => t.panel.scene(),
         }
     }
@@ -312,6 +361,7 @@ pub fn kinds() -> Vec<Kind> {
     let mut all: Vec<Kind> = FORMS.to_vec();
     all.push(Kind::Waiting);
     all.extend(STATES.iter().map(|&s| Kind::State(s)));
+    all.extend(CHARTS.iter().map(|&c| Kind::Chart(c)));
     all
 }
 

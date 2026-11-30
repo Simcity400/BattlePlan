@@ -151,6 +151,9 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
             let gy0 = org.y + (r.b.y * s.s.y + s.t.y);
             let gy1 = org.y + (r.b.z * s.s.y + s.t.y);
             quad = vec4f(min(x0, x1), min(min(t0, t1), bot) - 1.0, max(x0, x1), max(max(t0, t1), bot) + 1.0);
+            if ((flags & 16u) != 0u) {
+                quad = quad + vec4f(-1.0, 0.0, 1.0, 0.0);
+            }
             o.g0 = vec4f(x0, x1, t0, t1);
             o.g1 = vec4f(bot, gy0, gy1, 0.0);
         }
@@ -326,7 +329,11 @@ fn fs(i: VOut) -> @location(0) vec4f {
             let dir = select(-1.0, 1.0, bot >= yt);
             let d_top = dir * (yt - i.px.y) / sqrt(1.0 + sl * sl);
             let d_bot = dir * (i.px.y - bot);
-            let cov = clamp(0.5 - max(d_top, d_bot), 0.0, 1.0) * clamp(i.px.x - min(x0, x1) + 0.5, 0.0, 1.0) * clamp(max(x0, x1) - i.px.x + 0.5, 0.0, 1.0);
+            var cx = clamp(i.px.x - min(x0, x1) + 0.5, 0.0, 1.0) * clamp(max(x0, x1) - i.px.x + 0.5, 0.0, 1.0);
+            if ((flags & 16u) != 0u) {
+                cx = select(0.0, 1.0, i.pos.x >= min(x0, x1) && i.pos.x < max(x0, x1));
+            }
+            let cov = clamp(0.5 - max(d_top, d_bot), 0.0, 1.0) * cx;
             var col = premul(i.c0);
             if ((flags & 2u) != 0u) {
                 let g = clamp((i.px.y - i.g1.y) / select(i.g1.z - i.g1.y, 1e-3, abs(i.g1.z - i.g1.y) < 1e-3), 0.0, 1.0);

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use scene_marks::motion::{AxisFollower, AxisRules};
+use scene_marks::motion::{AxisFollower, AxisRules, DomainFollower};
 use scene_marks::{Key, Point, Scene, Transform};
 use scene_style::{Easing, Follower, Motion, Spring, Tokens};
 
@@ -26,6 +26,7 @@ impl Clock {
 pub struct Pose {
     glides: HashMap<Key, Follower>,
     axes: HashMap<AxisKey, AxisFollower>,
+    domains: HashMap<AxisKey, DomainFollower>,
     time: f32,
 }
 
@@ -36,6 +37,10 @@ impl Pose {
 
     pub fn shown(&self, axis: AxisKey) -> Option<f32> {
         self.axes.get(&axis).map(AxisFollower::value)
+    }
+
+    pub fn domain(&self, axis: AxisKey) -> Option<(f32, f32)> {
+        self.domains.get(&axis).map(DomainFollower::value)
     }
 
     pub fn apply<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, scene: &mut Scene) {
@@ -67,6 +72,30 @@ impl Pose {
             shown.insert(axis.key, follower.value());
         }
         self.axes.retain(|k, _| shown.contains_key(k));
+
+        let mut domains: HashMap<AxisKey, (f32, f32)> = HashMap::with_capacity(picture.domains.len());
+        for d in &picture.domains {
+            let data = d.data_at(clock.fraction);
+            let target = (d.target.0.min(data.0), d.target.1.max(data.1));
+            let follower = self.domains.entry(d.key).or_insert_with(|| DomainFollower::at(target.0, target.1));
+            if snap {
+                *follower = DomainFollower::at(target.0, target.1);
+            } else {
+                follower.step(target, data, &rules, clock.dt);
+            }
+            domains.insert(d.key, follower.value());
+        }
+        self.domains.retain(|k, _| domains.contains_key(k));
+        for p in &picture.projections {
+            let domain = p.y.and_then(|(k, _)| domains.get(&k).copied());
+            scene.set_transform(p.key, p.transform(clock.fraction, domain));
+        }
+        for s in &picture.stacks {
+            let Some(&domain) = domains.get(&s.axis) else { continue };
+            for (item, y) in s.items.iter().zip(s.place(clock.fraction, domain)) {
+                scene.set_transform(item.key, Transform { translate: Point::new(item.x, y), scale: Point::new(1.0, 1.0), opacity: s.opacity });
+            }
+        }
 
         let mut seen = HashSet::with_capacity(picture.moving.len());
         for m in &picture.moving {

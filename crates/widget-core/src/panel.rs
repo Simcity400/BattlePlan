@@ -104,7 +104,7 @@ impl<F: Family> Panel<F> {
             return false;
         }
         self.dirty = false;
-        let mut out: Out<F::Target> = Out::new();
+        let mut out: Out<F::Target> = Out::new().holding(self.scene.held());
         let shows = self.body.shows_picture() && self.model.is_some();
         let fl = frame::layout(&self.frame, self.size.0, self.size.1, shows, cx);
         frame::marks(&self.frame, &fl, self.hover, cx, &mut out);
