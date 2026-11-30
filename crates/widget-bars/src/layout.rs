@@ -1128,7 +1128,7 @@ fn place(
             let right_edge = g.readout_x + g.readout_w;
             if !f.look.is_missing() {
                 let tone = match magnitude(Some(&v)) {
-                    Some(n) if n < 0.0 => cx.ink(ColourRole::Negative),
+                    Some(n) if n < 0.0 => cx.ink(ColourRole::TextNegative),
                     Some(n) if n == 0.0 => muted,
                     _ => ink,
                 };
@@ -1170,7 +1170,7 @@ fn readout(r: &mut Row<'_, '_>, t: &Table, cols: &Cols, i: usize, g: &Geo, cx: &
     if let Some(s) = text(cols.shortfall) {
         let shaped = cx.shape(&s, TypeRole::BodyStrong, None);
         x -= shaped.width;
-        r.plain(x, shaped, cx.ink(ColourRole::Negative));
+        r.plain(x, shaped, cx.ink(ColourRole::TextNegative));
         x -= st.readout_shortfall_gap;
     }
     if let Some(n) = text(cols.note) {

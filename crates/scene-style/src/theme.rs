@@ -115,6 +115,7 @@ pub enum ThemeError {
     FloorUnreachable { role: ColourRole, ratio: f32, on: FloorTarget },
     TextBelowGate { role: ColourRole, ratio: f32, min: f32 },
     MarkBelowGate { slot: usize, ratio: f32, min: f32 },
+    MarkRoleBelowGate { role: ColourRole, ratio: f32, min: f32 },
     SeriesOutsideBand { slot: usize, lightness: f32 },
     SeriesBelowChroma { slot: usize, chroma: f32 },
     SeriesTooClose { slots: (usize, usize), vision: Vision, delta_e: f32, min: f32 },
@@ -139,6 +140,9 @@ impl fmt::Display for ThemeError {
             }
             Self::MarkBelowGate { slot, ratio, min } => {
                 write!(f, "series slot {} is {ratio:.2}:1 at its worst on glass, below {min}:1", slot + 1)
+            }
+            Self::MarkRoleBelowGate { role, ratio, min } => {
+                write!(f, "{} is {ratio:.2}:1 at its worst on glass, below {min}:1 for a mark", role.name())
             }
             Self::SeriesOutsideBand { slot, lightness } => {
                 write!(f, "series slot {} has lightness {lightness:.3}, outside the band", slot + 1)
@@ -193,7 +197,7 @@ impl Theme {
         if !(inputs.contrast >= min && inputs.contrast <= max) {
             return Err(ThemeError::ContrastOutOfRange { contrast: inputs.contrast, min, max });
         }
-        let derived = Derivation::new(inputs).run()?;
+        let derived = Derivation::new(inputs).run(&RESOLVE_ORDER)?;
         let report = gate::check(&derived.colour, &derived.series, inputs.mode)?;
         Ok(Theme { inputs, report, ..derived })
     }
@@ -234,7 +238,7 @@ impl Theme {
     }
 }
 
-struct Derivation {
+pub(crate) struct Derivation {
     inputs: ThemeInputs,
     reference: ThemeInputs,
     sources: &'static [Source; ColourRole::COUNT],
@@ -243,7 +247,7 @@ struct Derivation {
 }
 
 impl Derivation {
-    fn new(inputs: ThemeInputs) -> Self {
+    pub(crate) fn new(inputs: ThemeInputs) -> Self {
         let mode = inputs.mode.index();
         let reference = ThemeInputs::reference(inputs.mode);
         let mut this = Self {
@@ -258,13 +262,19 @@ impl Derivation {
         this
     }
 
-    fn run(mut self) -> Result<Theme, ThemeError> {
-        for role in RESOLVE_ORDER {
+    pub(crate) fn run(mut self, order: &[ColourRole]) -> Result<Theme, ThemeError> {
+        for &role in order {
             let colour = self.resolve(role)?;
             self.resolved[role as usize] = Some(colour);
         }
         let mut colours = self.resolved.map(|c| c.expect("every role resolves in order"));
         self.fade(&mut colours)?;
+        for &role in order {
+            if let Source::Role { role: from, alpha } = self.sources[role as usize] {
+                let c = colours[from as usize];
+                colours[role as usize] = alpha.map_or(c, |a| c.with_alpha(a));
+            }
+        }
         let mode = self.inputs.mode.index();
         Ok(Theme {
             inputs: self.inputs,
@@ -294,7 +304,7 @@ impl Derivation {
             Source::Literal { srgb, alpha, rule } => {
                 let kept = self.keep(srgb, rule.keep);
                 let solved = match rule.floor {
-                    Some(floor) => self.solve(role, kept, floor)?,
+                    Some(floor) => self.solve(role, kept, alpha, floor)?,
                     None => kept,
                 };
                 Colour::new(solved, alpha)
@@ -337,21 +347,17 @@ impl Derivation {
         }
     }
 
-    fn surfaces(&self) -> PanelSurfaces {
-        PanelSurfaces::of(|role| self.get(role))
-    }
-
-    fn solve(&self, role: ColourRole, start: Srgb8, floor: Floor) -> Result<Srgb8, ThemeError> {
+    fn solve(&self, role: ColourRole, start: Srgb8, alpha: f32, floor: Floor) -> Result<Srgb8, ThemeError> {
         let (against, target): (Vec<_>, _) = match floor.on {
-            FloorOn::Calm => (vec![self.surfaces().calm], FloorTarget::CalmPanel),
-            FloorOn::Panels => (self.surfaces().all().to_vec(), FloorTarget::EveryPanel),
+            FloorOn::Calm => (vec![gate::calm(|role| self.get(role))], FloorTarget::CalmPanel),
+            FloorOn::Panels => (PanelSurfaces::of(|role| self.get(role)).all().to_vec(), FloorTarget::EveryPanel),
             FloorOn::Role(on) => (vec![self.get(on).srgb.encoded()], FloorTarget::Role(on)),
         };
         let lighter = match floor.on {
             FloorOn::Role(on) => self.get(on).srgb.oklch().l < start.oklch().l,
             _ => self.inputs.mode == Mode::Dark,
         };
-        solve_lightness(start, &against, floor.ratio, lighter).ok_or(ThemeError::FloorUnreachable {
+        solve_lightness(start, alpha, &against, floor.ratio, lighter).ok_or(ThemeError::FloorUnreachable {
             role,
             ratio: floor.ratio as f32,
             on: target,
@@ -364,7 +370,7 @@ impl Derivation {
             return Ok(());
         }
         let canvas = self.inputs.canvas.oklab();
-        let surfaces = PanelSurfaces::of(|role| colours[role as usize]).all();
+        let surfaces = PanelSurfaces::of(|role| colours[role as usize]);
         let lighter = self.inputs.mode == Mode::Dark;
         for role in ColourRole::ALL {
             let Source::Literal { rule, .. } = self.sources[role as usize] else { continue };
@@ -374,7 +380,7 @@ impl Derivation {
             let c = colours[role as usize];
             colours[role as usize] = if rule.floor.is_some() {
                 let mixed = Colour::from_oklab(canvas.mix(c.srgb.oklab(), amount), c.alpha).srgb;
-                let floored = solve_lightness(mixed, &surfaces, GATE.text, lighter).ok_or(
+                let floored = solve_lightness(mixed, c.alpha, surfaces.all(), GATE.text, lighter).ok_or(
                     ThemeError::FloorUnreachable { role, ratio: GATE.text as f32, on: FloorTarget::EveryPanel },
                 )?;
                 Colour::new(floored, c.alpha)
@@ -386,26 +392,28 @@ impl Derivation {
     }
 }
 
-fn solve_lightness(start: Srgb8, against: &[[f64; 3]], ratio: f64, lighter: bool) -> Option<Srgb8> {
-    let worst = |c: Srgb8| against.iter().map(|s| crate::colour::ratio_encoded(c.encoded(), *s)).fold(f64::MAX, f64::min);
+pub(crate) fn solve_lightness(start: Srgb8, alpha: f32, against: &[[f64; 3]], ratio: f64, lighter: bool) -> Option<Srgb8> {
+    let worst = |c: Srgb8| gate::ink_worst(c, alpha, against);
     if worst(start) >= ratio {
         return Some(start);
     }
     let lch = start.oklch();
     let at = |l: f64| Oklch { l, ..lch }.srgb();
-    let (mut fail, mut pass) = (lch.l, if lighter { 1.0 } else { 0.0 });
-    if worst(at(pass)) < ratio {
-        return None;
-    }
-    for _ in 0..48 {
-        let mid = (fail + pass) / 2.0;
-        if worst(at(mid)) >= ratio {
-            pass = mid;
-        } else {
-            fail = mid;
+    [lighter, !lighter].into_iter().find_map(|up| {
+        let (mut fail, mut pass) = (lch.l, if up { 1.0 } else { 0.0 });
+        if worst(at(pass)) < ratio {
+            return None;
         }
-    }
-    Some(at(pass))
+        for _ in 0..48 {
+            let mid = (fail + pass) / 2.0;
+            if worst(at(mid)) >= ratio {
+                pass = mid;
+            } else {
+                fail = mid;
+            }
+        }
+        Some(at(pass))
+    })
 }
 
 pub(crate) fn reference_value(role: ColourRole, inputs: &ThemeInputs) -> Colour {
