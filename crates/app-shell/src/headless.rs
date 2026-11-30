@@ -102,6 +102,17 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 events.extend(script::click(at, egui::PointerButton::Primary));
             }
             Action::HoldFiles(held) => shell.hold_files(held),
+            Action::Until { label, frames } => {
+                let mut left = frames;
+                while shell.find(&label).is_none() {
+                    if left == 0 {
+                        return Err(format!("“{label}” did not appear within {frames} frames."));
+                    }
+                    left -= 1;
+                    app.push(app_state::app::AppEvent::Tick(0.0));
+                    turn(&mut shell, &mut target, &window, 1.0 / 60.0, &mut app, &mut events)?;
+                }
+            }
             Action::Resize(size) => {
                 window.size = size;
                 target = Offscreen::new(shell.gpu(), size);

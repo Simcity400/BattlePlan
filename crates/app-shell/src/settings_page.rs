@@ -219,10 +219,12 @@ pub fn prompt(ctx: &egui::Context, app: &App, acts: &mut Vec<Act>) {
                 });
             });
         }
-        app_state::leaving::Leaving::SavingFirst { .. } => {
-            egui::Modal::new(egui::Id::new("leave saving")).show(ctx, |ui| {
-                ui.label("Saving before BattlePlan closes…");
-                if ui.button("Stay").clicked() {
+        app_state::leaving::Leaving::Finishing { .. } => {
+            let Some(prompt) = app.prompt() else { return };
+            egui::Modal::new(egui::Id::new("leave finishing")).show(ctx, |ui| {
+                ui.heading(prompt.title);
+                ui.label(&prompt.detail);
+                if ui.button(prompt.keep).clicked() {
                     acts.push(Act::App(AppEvent::Leaving(app_state::leaving::LeavingEvent::Stay)));
                 }
             });

@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 app-harness.workspace = true
 app-state.workspace = true
+bake.workspace = true
 dashboard-base.workspace = true
 dashboard-core.workspace = true
 dashboard-engine.workspace = true

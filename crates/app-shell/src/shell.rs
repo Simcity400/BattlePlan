@@ -23,7 +23,8 @@ use scene_text::TextSystem;
 use viewer::embed;
 
 use crate::chrome::{Act, Chrome};
-use crate::dashboard::{Dashboard, Key};
+use crate::dashboard::{Content, Dashboard};
+use dataset::Instance;
 use crate::input::Routed;
 use crate::io::{self, Documents, Reader};
 use crate::pool::{InFrame, Pool};
@@ -119,7 +120,8 @@ pub enum Done {
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<(), String> },
     Filed { token: Token, destination: PathBuf, why: String },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
-    Progressed { generation: u64, recording: RecordingId, branch: u64, progress: Vec<Progress>, baked: bool },
+    Progressed { generation: u64, recording: RecordingId, branch: u64, progress: Vec<(dashboard_engine::SourceId, Progress)>, baked: bool },
+    Rebaked { generation: u64, source: dashboard_engine::SourceId, result: Result<(), String> },
     BakeStarted { recording: RecordingId, branch: u64, child: Result<Child, String> },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
@@ -213,6 +215,9 @@ pub struct Shell {
     wake: Arc<dyn Fn() + Send + Sync>,
     lane: crate::lane::Lane<Done>,
     baking: Option<String>,
+    pub(crate) rebakes: (u64, u64),
+    pub(crate) intents: Vec<String>,
+    pub(crate) held_frames: Vec<u32>,
     exit: bool,
 }
 
@@ -325,6 +330,9 @@ impl Shell {
             wake: Arc::clone(&wake),
             lane: crate::lane::Lane::default(),
             baking: None,
+            rebakes: (0, 0),
+            intents: Vec::new(),
+            held_frames: Vec::new(),
             exit: false,
             gpu,
         };
@@ -342,8 +350,8 @@ impl Shell {
         self.renderer.set_backdrop(look.backdrop);
         self.renderer.set_tier(look.tier);
         self.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
-        for (id, kind) in [(app_harness::page::SEQUENTIAL, scene_style::RampKind::Sequential), (app_harness::page::DIVERGING, scene_style::RampKind::Diverging)] {
-            self.renderer.set_ramp(id, self.tokens.ramp(kind));
+        for kind in [scene_style::RampKind::Sequential, scene_style::RampKind::Diverging] {
+            self.renderer.set_ramp(widget_core::paint::ramp_id(kind), self.tokens.ramp(kind));
         }
     }
 
@@ -566,6 +574,10 @@ impl Shell {
         if analytics && let Some(sample) = sample {
             self.dashboard_pass(&sample, dt);
             self.redraw |= self.dashboard.patched;
+            if sample.playing {
+                let held = (0..self.dashboard.widgets().len()).filter(|at| matches!(self.dashboard.body(*at), Some(widget_core::Body::Held { .. }))).count();
+                self.held_frames.push(u32::try_from(held).unwrap_or(u32::MAX));
+            }
             if self.dashboard.timed() {
                 self.due_in(f64::from(self.styles.frame.loading_label_delay_ms.min(self.styles.frame.held_badge_delay_ms)) / 1000.0);
             }
@@ -693,18 +705,24 @@ impl Shell {
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let area = pixels(self.central, self.pixels_per_point);
         let arrangement = self.app.arrangement();
-        let key = Key {
+        let ppp = self.pixels_per_point;
+        let rects: BTreeMap<_, _> = arrangement
+            .widgets
+            .iter()
+            .map(|arranged| {
+                let r = arranged.rect;
+                (arranged.id, scene_marks::Rect::new((area.x0 + r.x * ppp).round(), (area.y0 + r.y * ppp).round(), (area.x0 + (r.x + r.w) * ppp).round(), (area.y0 + (r.y + r.h) * ppp).round()))
+            })
+            .collect();
+        let content = Content {
             page: self.app.pages().shown().clone(),
             placements: self.app.pages().placements().to_vec(),
-            arrangement,
             recording: recording.clone(),
             branch: branch.id,
             extent: branch.extent,
-            area: [area.x0 as u32, area.y0 as u32, area.width() as u32, area.height() as u32],
-            scale: self.pixels_per_point.to_bits(),
             revision: self.revision,
         };
-        if let Err(why) = self.dashboard.show(key, area, self.pixels_per_point, &mut self.renderer) {
+        if let Err(why) = self.dashboard.show(content, &rects, arrangement.height * ppp, &mut self.renderer) {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
             return;
         }
@@ -720,16 +738,31 @@ impl Shell {
                 Done::Delivered { generation: asks.generation, deliveries }
             });
         }
+        let damaged = self.dashboard.take_damaged();
+        if !damaged.is_empty() {
+            let folders = &self.app.settings().value().folders;
+            let content = match (&folders.game, &folders.user) {
+                (Some(game), Some(user)) => Some(bake::Content { game: game.clone(), user: user.clone(), cache: self.folders.content_cache.clone() }),
+                _ => None,
+            };
+            for damage in damaged {
+                self.rebakes.0 += 1;
+                let (reader, generation, branch, content) = (Arc::clone(&reader), self.dashboard.generation(), branch.id, content.clone());
+                self.pool.run(move || Done::Rebaked { generation, source: damage.source, result: reader.rebake(branch, content.as_ref(), &damage.instance, damage.chunk) });
+            }
+        }
         let fresh = self.progressed_for != Some(self.dashboard.generation());
         if !self.progressing && (fresh || self.counts.frames % PROGRESS_FRAMES == 0) {
             self.progressed_for = Some(self.dashboard.generation());
             self.progressing = true;
-            let (instances, generation, branch, recording) = (self.dashboard.instances(), self.dashboard.generation(), branch.id, recording.clone());
+            let (sources, generation, branch, recording) = (self.dashboard.sources(), self.dashboard.generation(), branch.id, recording.clone());
             self.pool.run(move || {
+                let instances: Vec<Instance> = sources.iter().map(|(_, instance)| instance.clone()).collect();
                 let (progress, baked) = match reader.store(branch) {
                     Ok(Some(store)) => (io::progress(&store, &instances), true),
                     _ => (instances.iter().map(|_| Progress::default()).collect(), false),
                 };
+                let progress = sources.iter().map(|(source, _)| *source).zip(progress).collect();
                 Done::Progressed { generation, recording, branch, progress, baked }
             });
         }
@@ -831,38 +864,101 @@ impl Shell {
             Surface::Chrome | Surface::Text(_) => self.routing.chrome.push(event),
             Surface::Map(_) => self.map.input(event),
             Surface::Dashboard | Surface::Widget(_) => {
-                if let egui::Event::MouseWheel { .. } = event {
-                    self.routing.chrome.push(event.clone());
-                }
-                if let egui::Event::Key { key, pressed: true, .. } = event {
-                    let page = self.central.height();
-                    let step = self.tokens.space.get(scene_style::SpaceRole::Xxl) / self.pixels_per_point;
-                    let by = match key {
-                        egui::Key::PageDown => page,
-                        egui::Key::PageUp => -page,
-                        egui::Key::ArrowDown => step,
-                        egui::Key::ArrowUp => -step,
-                        egui::Key::End => self.dashboard.bottom,
-                        egui::Key::Home => -self.dashboard.bottom,
-                        _ => 0.0,
+                if let egui::Event::MouseWheel { unit, delta, .. } = event {
+                    let per = match unit {
+                        egui::MouseWheelUnit::Point => 1.0,
+                        egui::MouseWheelUnit::Line => self.tokens.space.get(scene_style::SpaceRole::Xxl) / self.pixels_per_point,
+                        egui::MouseWheelUnit::Page => self.central.height(),
                     };
-                    if by != 0.0 {
-                        self.chrome.scroll_by(by);
-                        self.redraw = true;
-                    }
+                    self.chrome.scroll_by(-delta.y * per);
                 }
-                if let egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } = event {
-                    let px = [pos.x * self.pixels_per_point, pos.y * self.pixels_per_point];
-                    if let Some(index) = self.dashboard.widget_at(px) {
-                        if pressed {
-                            self.dashboard.press(index, px);
-                        } else {
-                            self.dashboard.release(index, px);
-                        }
-                    }
-                }
+                self.widget_input(to, &event);
             }
         }
+    }
+
+    fn widget_input(&mut self, to: Surface, event: &egui::Event) {
+        let ppp = self.pixels_per_point;
+        let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
+        let focused = match to {
+            Surface::Widget(placement) => self.dashboard.widgets().iter().position(|widget| widget.placement == placement),
+            _ => None,
+        };
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+        let mut intents = Vec::new();
+        let mut scroll = None;
+        match event {
+            egui::Event::PointerMoved(at) => {
+                let over = self.dashboard.widget_at(px(*at));
+                intents.extend(self.dashboard.hover(over, &cx));
+                if let Some(over) = over {
+                    let point = self.dashboard.page_point(px(*at));
+                    intents.extend(self.dashboard.input(over, &cx, dashboard_engine::Input::Move(point)));
+                }
+            }
+            egui::Event::PointerGone => intents.extend(self.dashboard.hover(None, &cx)),
+            egui::Event::PointerButton { pos, button, pressed, .. } => {
+                let button = match button {
+                    egui::PointerButton::Secondary => widget_core::Button::Secondary,
+                    _ => widget_core::Button::Primary,
+                };
+                if let Some(over) = self.dashboard.widget_at(px(*pos)) {
+                    let point = self.dashboard.page_point(px(*pos));
+                    let input = if *pressed { dashboard_engine::Input::Press(point, button) } else { dashboard_engine::Input::Release(point, button) };
+                    intents.extend(self.dashboard.input(over, &cx, input));
+                }
+            }
+            egui::Event::MouseWheel { delta, .. } => {
+                if let Some(at) = self.routing.pointer
+                    && let Some(over) = self.dashboard.widget_at(px(at))
+                {
+                    let input = dashboard_engine::Input::Wheel { at: self.dashboard.page_point(px(at)), delta: scene_marks::Point::new(delta.x, delta.y) };
+                    intents.extend(self.dashboard.input(over, &cx, input));
+                }
+            }
+            egui::Event::Key { key, pressed: true, modifiers, .. } => match (focused, nav(*key)) {
+                (Some(widget), Some(nav)) => {
+                    let mods = widget_core::Mods { shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt };
+                    let input = dashboard_engine::Input::Key { nav, mods, time_ms: (self.time * 1000.0) as u64 };
+                    intents.extend(self.dashboard.input(widget, &cx, input));
+                }
+                _ => scroll = Some(*key),
+            },
+            _ => {}
+        }
+        if let Some(key) = scroll {
+            self.scroll_key(key);
+        }
+        self.redraw = true;
+        self.intents(intents);
+    }
+
+    fn scroll_key(&mut self, key: egui::Key) {
+        let page = self.central.height();
+        let step = self.tokens.space.get(scene_style::SpaceRole::Xxl) / self.pixels_per_point;
+        let by = match key {
+            egui::Key::PageDown => page,
+            egui::Key::PageUp => -page,
+            egui::Key::ArrowDown => step,
+            egui::Key::ArrowUp => -step,
+            egui::Key::End => self.dashboard.bottom,
+            egui::Key::Home => -self.dashboard.bottom,
+            _ => 0.0,
+        };
+        if by != 0.0 {
+            self.chrome.scroll_by(by);
+        }
+    }
+
+    fn intents(&mut self, intents: Vec<widget_core::Intent>) {
+        let mut queue = VecDeque::new();
+        for intent in intents {
+            self.intents.push(format!("{intent:?}"));
+            if let widget_core::Intent::Seek { hour } = intent {
+                queue.push_back(AppEvent::Playback(app_state::playback::PlaybackEvent::Seek(hour)));
+            }
+        }
+        self.drain(queue);
     }
 
     fn lists_run(&mut self, token: Token, folder: PathBuf) {
@@ -1086,7 +1182,7 @@ impl Shell {
             Done::Delivered { generation, deliveries } => self.dashboard.arrived(generation, deliveries),
             Done::Progressed { generation, recording, branch, progress, baked } => {
                 self.progressing = false;
-                let whole = progress.iter().fold(Progress::default(), |sum, p| Progress { hours_baked: sum.hours_baked + p.hours_baked, hours: sum.hours + p.hours, days_baked: sum.days_baked + p.days_baked, days: sum.days + p.days });
+                let whole = progress.iter().map(|(_, p)| p).fold(Progress::default(), |sum, p| Progress { hours_baked: sum.hours_baked + p.hours_baked, hours: sum.hours + p.hours, days_baked: sum.days_baked + p.days_baked, days: sum.days + p.days });
                 let incomplete = !baked || whole.hours_baked < whole.hours || whole.days_baked < whole.days;
                 self.dashboard.progressed(generation, progress);
                 if generation == self.dashboard.generation() {
@@ -1101,6 +1197,13 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::Picked { path: None, .. } => {}
+            Done::Rebaked { generation, source, result } => match result {
+                Ok(()) => {
+                    self.rebakes.1 += 1;
+                    self.dashboard.retry_source(generation, source);
+                }
+                Err(why) => self.post(About::Fact(BAKE.into()), why, Dismissal::ByUser),
+            },
             Done::Watching { folder, result } => match result {
                 Ok(watcher) if self.watching.as_ref() == Some(&folder) => self.watcher = Some(watcher),
                 Ok(_) => {}
@@ -1180,4 +1283,21 @@ fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, colour: s
         occlusion_query_set: None,
         multiview_mask: None,
     }));
+}
+
+fn nav(key: egui::Key) -> Option<widget_core::Nav> {
+    use widget_core::Nav;
+    Some(match key {
+        egui::Key::ArrowUp => Nav::Up,
+        egui::Key::ArrowDown => Nav::Down,
+        egui::Key::ArrowLeft => Nav::Left,
+        egui::Key::ArrowRight => Nav::Right,
+        egui::Key::Home => Nav::Home,
+        egui::Key::End => Nav::End,
+        egui::Key::PageUp => Nav::PageUp,
+        egui::Key::PageDown => Nav::PageDown,
+        egui::Key::Enter | egui::Key::Space => Nav::Activate,
+        egui::Key::Escape => Nav::Escape,
+        _ => return None,
+    })
 }
