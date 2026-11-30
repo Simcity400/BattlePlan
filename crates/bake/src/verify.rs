@@ -123,6 +123,10 @@ pub fn verify(opened: &Opened, cache: &Cache, instance: &Instance, stop: &Atomic
 pub(crate) fn verify_with(recording: &Recording, span: Span, cache: &Cache, instance: &Instance, stop: &AtomicBool, mut fresh: impl FnMut(Span, &mut Cursor<StateCodec>, &mut Verified) -> io::Result<bool>) -> io::Result<Verified> {
     let mut out = Verified::default();
     for chunk in dataset::chunks(span) {
+        if stop.load(Ordering::Relaxed) {
+            out.stopped = true;
+            return Ok(out);
+        }
         let key = dataset::cache_key(recording, instance, chunk);
         let Some(mut cursor) = held(cache, &key, chunk, &mut out)? else { continue };
         if let Err(why) = cursor.verify_chain() {
