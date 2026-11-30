@@ -6,6 +6,8 @@ use widget_core::format::{FormatOptions, format_share_value, format_text};
 use widget_core::model::{Cell, Paint, Row as TableRow, RowKey, Table};
 use widget_core::paint::{LegendEntry, legend_height, missing_stub, tick_label};
 use widget_core::Ratio;
+use widget_core::format::NOT_APPLICABLE_LABEL;
+use widget_core::value::Reason;
 use widget_core::{Art, Format, Formatted, ListState, Look, Previous, Rows, TextValue, Value, format_value};
 
 use crate::family::Bars;
@@ -110,10 +112,22 @@ pub fn magnitude(v: Option<&Value>) -> Option<f32> {
     v.and_then(Value::measured).map(|f| f.approx_f64() as f32)
 }
 
+pub const NO_CELL: &str = "This reading holds no value for this row.";
+
+pub fn unrecorded() -> Value {
+    Value::NotRecorded(Reason::new(NO_CELL).expect("fixed reason"))
+}
+
 pub fn formatted(v: &Value, format: &Format) -> Formatted {
-    format_value(v, format, &FormatOptions::default()).unwrap_or_else(|_| {
-        let text = v.measured().map_or_else(String::new, |f| f.to_string());
-        Formatted { look: Look::Figure, drawn: text.clone(), exact: text.clone(), spoken: text, reason: None }
+    format_value(v, format, &FormatOptions::default()).unwrap_or_else(|e| {
+        let reason = Reason::new(format!("This figure cannot be printed: {e}.")).expect("a non-empty reason");
+        format_value(&Value::NotApplicable(reason.clone()), format, &FormatOptions::default()).unwrap_or_else(|_| Formatted {
+            look: Look::NotApplicable,
+            drawn: NOT_APPLICABLE_LABEL.to_owned(),
+            exact: NOT_APPLICABLE_LABEL.to_owned(),
+            spoken: reason.as_str().to_owned(),
+            reason: Some(reason),
+        })
     })
 }
 
@@ -633,7 +647,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             let l = span_max(|c| c.left, false);
             let r = span_max(|c| c.right, false);
             let data = Tween::new(l.from.max(r.from), l.to.max(r.to));
-            let hi = fixed.unwrap_or(data.from).max(f32::MIN_POSITIVE);
+            let hi = fixed.unwrap_or(data.from);
+            let hi = if hi > 0.0 { hi } else { 1.0 };
             let d = if fixed.is_some() { Tween::from(hi) } else { data };
             axes.push(AxisPlace { origin: geo.centre, sign: -1.0, span: geo.centre - geo.plot_left - geo.gutter_left, target: hi, data: d });
             axes.push(AxisPlace { origin: geo.centre, sign: 1.0, span: geo.plot_right - geo.centre - geo.gutter_right, target: hi, data: d });
@@ -642,21 +657,24 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             let l = span_max(|c| c.left, false);
             let r = span_max(|c| c.right, false);
             let data = Tween::new(l.from.max(r.from), l.to.max(r.to));
-            let hi = fixed.unwrap_or(data.from).max(f32::MIN_POSITIVE);
+            let hi = fixed.unwrap_or(data.from);
+            let hi = if hi > 0.0 { hi } else { 1.0 };
             axes.push(AxisPlace { origin: geo.plot_left, sign: 1.0, span: geo.plot_right - geo.plot_left, target: hi, data: if fixed.is_some() { Tween::from(hi) } else { data } });
         }
         Form::Split => {
             let l = span_max(|c| c.value, false);
             let r = span_max(|c| c.opp_value, false);
             let data = Tween::new(l.from.max(r.from), l.to.max(r.to));
-            let hi = fixed.unwrap_or(data.from).max(f32::MIN_POSITIVE);
+            let hi = fixed.unwrap_or(data.from);
+            let hi = if hi > 0.0 { hi } else { 1.0 };
             let d = if fixed.is_some() { Tween::from(hi) } else { data };
             axes.push(AxisPlace { origin: geo.plot_right, sign: -1.0, span: geo.plot_right - geo.plot_left, target: hi, data: d });
             axes.push(AxisPlace { origin: geo.right_plot_left, sign: 1.0, span: geo.right_plot_right - geo.right_plot_left, target: hi, data: d });
         }
         Form::Net => {
             let data = span_max(|c| c.value, true);
-            let hi = fixed.unwrap_or(data.from).max(f32::MIN_POSITIVE);
+            let hi = fixed.unwrap_or(data.from);
+            let hi = if hi > 0.0 { hi } else { 1.0 };
             let span = f32::midpoint(geo.plot_right - geo.plot_left, 0.0);
             axes.push(AxisPlace { origin: geo.centre, sign: 1.0, span, target: hi, data: if fixed.is_some() { Tween::from(hi) } else { data } });
         }
@@ -1050,7 +1068,7 @@ fn place(
     match spec.form {
         Form::Race => {
             let a = axes[0];
-            let v = value_at(t, i, cols.value).cloned().unwrap_or(Value::Zero);
+            let v = value_at(t, i, cols.value).cloned().unwrap_or_else(unrecorded);
             let f = formatted(&v, &fmt_of(cols.value));
             spoken.printed = f.drawn.clone();
             spoken.spoken = f.spoken.clone();
@@ -1064,20 +1082,29 @@ fn place(
                 let by = r.bar_y(bar_h);
                 let need = magnitude(value_at(t, i, cols.target)).filter(|n| *n > 0.0);
                 let parts: Vec<(usize, f32)> = cols.parts.iter().filter_map(|&c| magnitude(value_at(t, i, Some(c))).map(|m| (c, m.max(0.0)))).collect();
-                let total: f32 = parts.iter().map(|(_, m)| m).sum();
-                if !parts.is_empty() && total > 0.0 && need.is_none() {
+                let unread = parts.len() < cols.parts.iter().filter(|&&c| value_at(t, i, Some(c)).is_some()).count();
+                let next_part = |c: usize| -> Option<f32> {
+                    let (nt, _) = next_rows.as_ref()?;
+                    let j = nt.position(&key)?;
+                    magnitude(nt.cell(j, nt.column(&t.columns()[c].key)?).value()).map(|m| m.max(0.0))
+                };
+                if !parts.is_empty() && now > 0.0 && need.is_none() {
                     let gap = a.data(st.segment_gap);
+                    let scale = Tween::new(len(now) / now, if later > 0.0 { len(later) / later } else { 0.0 });
                     let mut at = Tween::from(0.0);
                     let count = parts.len();
                     for (k, (c, m)) in parts.iter().enumerate() {
-                        let share = m / total;
-                        let end = Tween::new(at.from + share * len(now), at.to + share * len(later));
+                        let m_later = next_part(*c).unwrap_or(*m);
+                        let end = Tween::new(at.from + m * scale.from, at.to + m_later * scale.to);
                         let last = k + 1 == count;
                         let x1 = |e: f32| if last { e } else { (e - gap).max(0.0) };
                         let seg = Tween::new(Rect::new(at.from, by, x1(end.from), by + bar_h), Rect::new(at.to, by, x1(end.to), by + bar_h));
                         let pc = t.columns()[*c].paint.map_or(colour, |p| p.resolve(cx.tokens));
                         r.marks.push(Mark::Bar { axis: 0, rect: seg, colour: pc, corners: if last { Corners::ROUND_RIGHT } else { Corners::SQUARE }, radius });
                         at = end;
+                    }
+                    if (unread || v.reason().is_some()) && at.from < len(now) {
+                        r.marks.push(Mark::Hatch { axis: Some(0), rect: Rect::new(at.from, by, len(now), by + bar_h) });
                     }
                 } else {
                     let rect = Tween::new(Rect::new(0.0, by, len(now), by + bar_h), Rect::new(0.0, by, len(later), by + bar_h));
@@ -1100,8 +1127,15 @@ fn place(
                     });
                     end = Tween::new(end.from.max(n), end.to.max(n_later));
                 }
-                if g.show_readout {
+                let readout_text = [cols.readout, cols.note, cols.shortfall]
+                    .iter()
+                    .filter_map(|&c| cell(t, i, c).text().and_then(TextValue::text).map(|x| x.as_str().to_owned()))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if g.show_readout && !readout_text.is_empty() {
                     readout(&mut r, t, cols, i, g, cx);
+                    spoken.spoken = format!("{}, {readout_text}", spoken.spoken);
+                    spoken.printed = readout_text;
                 } else {
                     let text = cx.shape(&f.drawn, value_style, None);
                     let label_w = text.width;
@@ -1129,17 +1163,19 @@ fn place(
             r.hits.push((BarTarget::Row(key.clone()), None, band));
         }
         Form::Shares | Form::Stacked => {
-            let whole = value_at(t, i, cols.whole).cloned().unwrap_or(Value::Zero);
+            let whole = value_at(t, i, cols.whole).cloned().unwrap_or_else(unrecorded);
             let wf = formatted(&whole, &fmt_of(cols.whole));
             let by = r.bar_y(bar_h);
             let plot = Rect::new(g.plot_left, by, g.plot_right, by + bar_h);
             let mut printed = Vec::new();
+            let mut said = Vec::new();
             r.hits.push((BarTarget::Row(key.clone()), None, band));
             if wf.look.is_missing() || whole.measured().is_none_or(|w| w.is_zero()) {
                 if wf.look.is_missing() {
                     r.marks.push(Mark::Hatch { axis: None, rect: plot });
                     let words = cx.shape(&wf.drawn, TypeRole::Label, Some(plot.width()));
                     r.plain(plot.centre().x - f32::midpoint(words.width, 0.0), words, cx.ink(ColourRole::Missing));
+                    said.push(wf.spoken);
                     printed.push(wf.drawn);
                 } else {
                     r.marks.push(Mark::Bar { axis: 0, rect: Tween::from(Rect::new(0.0, by, 1.0, by + bar_h)), colour: cx.ink(ColourRole::BarTrack), corners: Corners::ROUND, radius });
@@ -1157,12 +1193,13 @@ fn place(
                     let Some(pv) = value_at(t, i, Some(c)) else { continue };
                     let pf = formatted(pv, &column.format);
                     if pf.look.is_missing() {
+                        said.push(format!("{} {}", column.label, pf.spoken));
                         any_missing = true;
                         continue;
                     }
                     let Some(m) = magnitude(Some(pv)).filter(|m| *m > 0.0) else { continue };
                     let share_now = (m / wn).clamp(0.0, 1.0);
-                    let nm = next_rows.as_ref().and_then(|(nt, _)| nt.position(&key).and_then(|j| magnitude(nt.cell(j, c).value()))).unwrap_or(m);
+                    let nm = next_rows.as_ref().and_then(|(nt, _)| magnitude(nt.cell(nt.position(&key)?, nt.column(&column.key)?).value())).unwrap_or(m);
                     let share_later = if next_whole > 0.0 { (nm / next_whole).clamp(0.0, 1.0) } else { share_now };
                     let end = Tween::new((at.from + share_now).min(1.0), (at.to + share_later).min(1.0));
                     let last = active.last() == Some(&c) && !any_missing;
@@ -1178,8 +1215,10 @@ fn place(
                     };
                     r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius });
                     let px = a.px(end.from) - a.px(at.from);
-                    let share = share_text(pv, &whole).map(|s| s.drawn).unwrap_or_default();
+                    let shared = share_text(pv, &whole);
+                    let share = shared.as_ref().map(|s| s.drawn.clone()).unwrap_or_default();
                     let full = format!("{} {share}", column.label);
+                    said.push(format!("{} {}", column.label, shared.map(|s| s.spoken).unwrap_or_default()));
                     printed.push(full.clone());
                     if px >= st.segment_label_min {
                         let label_ink = readable_on(pc, cx.ink(ColourRole::TextOnAccent), ink);
@@ -1214,11 +1253,11 @@ fn place(
                 r.plain(g.readout_x + g.readout_w - shaped.width, shaped, muted);
             }
             spoken.printed = printed.join(", ");
-            spoken.spoken = spoken.printed.clone();
+            spoken.spoken = said.join(", ");
         }
         Form::Paired | Form::StackedPair => {
-            let lv = value_at(t, i, cols.left).cloned().unwrap_or(Value::Zero);
-            let rv = value_at(t, i, cols.right).cloned().unwrap_or(Value::Zero);
+            let lv = value_at(t, i, cols.left).cloned().unwrap_or_else(unrecorded);
+            let rv = value_at(t, i, cols.right).cloned().unwrap_or_else(unrecorded);
             let lf = formatted(&lv, &fmt_of(cols.left));
             let rf = formatted(&rv, &fmt_of(cols.right));
             let lname = cols.left.map(|c| t.columns()[c].label.to_string()).unwrap_or_default();
@@ -1351,7 +1390,7 @@ fn place(
         }
         Form::Net => {
             let a = axes[0];
-            let v = value_at(t, i, cols.value).cloned().unwrap_or(Value::Zero);
+            let v = value_at(t, i, cols.value).cloned().unwrap_or_else(unrecorded);
             let f = formatted(&v, &fmt_of(cols.value));
             spoken.printed = f.drawn.clone();
             spoken.spoken = f.spoken.clone();

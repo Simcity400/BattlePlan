@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -233,6 +234,18 @@ impl RowMut<'_> {
         let cell = Text::new(caption).ok().map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
         self.set(col::CAPTION, cell, "caption")
     }
+}
+
+fn fits(form: Form, t: &Table) -> bool {
+    let own: &[&str] = match form {
+        Form::Race => &[col::VALUE, col::TARGET, col::READOUT, col::READOUT_NOTE, col::SHORTFALL],
+        Form::Shares | Form::Stacked => &[col::WHOLE, col::READOUT],
+        Form::Paired | Form::StackedPair => &[col::LEFT, col::RIGHT, col::READOUT],
+        Form::Split => &[col::VALUE, col::OPP, col::OPP_NAME, col::OPP_ART, col::OPP_PAINT, col::OPP_VALUE],
+        Form::Net => &[col::VALUE, col::IN, col::OUT, col::CAPTION],
+    };
+    let base = [col::NAME, col::ART, col::PAINT, col::SECTION, col::ACTION, col::RANK];
+    base.iter().chain(own).all(|k| t.column(k).is_some())
 }
 
 fn base_columns() -> Vec<Column> {
@@ -491,24 +504,42 @@ impl BarsBuilder {
         }
         if let (Some(direction), Some(v)) = (self.sort, self.table.column(col::VALUE)) {
             let empty = Value::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
+            let section = self.table.column(col::SECTION).expect("section column");
+            let mut groups: HashMap<RowKey, (usize, bool)> = HashMap::with_capacity(self.table.len());
+            let mut group = 0usize;
+            for r in self.table.rows() {
+                let heading = !matches!(r.cells[section], Cell::Empty);
+                group += usize::from(heading);
+                groups.insert(r.key.clone(), (group, heading));
+            }
             self.table.sort_by(|a, b| {
                 let name = |r: &widget_core::model::Row| r.cells.first().and_then(Cell::text).and_then(TextValue::text).map_or(String::new(), |t| t.as_str().to_owned());
+                let ((ga, ha), (gb, hb)) = (groups[&a.key], groups[&b.key]);
                 let (va, vb) = (a.cells[v].value().unwrap_or(&empty), b.cells[v].value().unwrap_or(&empty));
-                compare_rows((va, &name(a), &a.key), (vb, &name(b), &b.key), direction)
+                ga.cmp(&gb).then(hb.cmp(&ha)).then_with(|| compare_rows((va, &name(a), &a.key), (vb, &name(b), &b.key), direction))
             });
-            let rank = self.table.column(col::RANK).expect("rank column");
-            let mut last: Option<(Option<Fixed>, i64)> = None;
-            for i in 0..self.table.len() {
-                let measured = self.table.cell(i, v).value().and_then(Value::measured);
-                let shown = match (last, measured) {
-                    (_, None) => None,
-                    (Some((Some(prev), r)), Some(m)) if prev == m => Some(r),
-                    (_, Some(_)) => Some(i64::try_from(i).unwrap_or(i64::MAX) + 1),
-                };
-                if let Some(r) = shown {
-                    self.table.set(i, rank, Cell::Int(r));
+            if self.spec.ranks {
+                let rank = self.table.column(col::RANK).expect("rank column");
+                let mut last: Option<(Option<Fixed>, i64)> = None;
+                let mut place = 0i64;
+                for i in 0..self.table.len() {
+                    if !matches!(self.table.cell(i, section), Cell::Empty) {
+                        last = None;
+                        place = 0;
+                        continue;
+                    }
+                    place += 1;
+                    let measured = self.table.cell(i, v).value().and_then(Value::measured);
+                    let shown = match (last, measured) {
+                        (_, None) => None,
+                        (Some((Some(prev), r)), Some(m)) if prev == m => Some(r),
+                        (_, Some(_)) => Some(place),
+                    };
+                    if let Some(r) = shown {
+                        self.table.set(i, rank, Cell::Int(r));
+                    }
+                    last = shown.map(|r| (measured, r));
                 }
-                last = shown.map(|r| (measured, r));
             }
         }
         Ok(BarsModel { hour: self.hour, spec: Spec(self.spec), rows: self.table })
@@ -558,8 +589,13 @@ impl Codec for BarsModel {
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let hour = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
-        let spec = Spec::decode(r)?;
-        Ok(BarsModel { hour, spec, rows: Table::decode(r)? })
+        let spec: Spec<BarsSpec> = Spec::decode(r)?;
+        let rows = Table::decode(r)?;
+        if !fits(spec.0.form, &rows) {
+            let tag = FORMS.iter().position(|f| *f == spec.0.form).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX);
+            return Err(CodecError::BadTag(tag));
+        }
+        Ok(BarsModel { hour, spec, rows })
     }
 }
 

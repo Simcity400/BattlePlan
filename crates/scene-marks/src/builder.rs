@@ -154,6 +154,7 @@ pub(crate) struct BuiltMark {
 pub(crate) struct BuiltHit {
     pub key: Key,
     pub slot: u16,
+    pub clip: u16,
     pub rect: Rect,
 }
 
@@ -161,6 +162,7 @@ pub(crate) struct BuiltHit {
 pub(crate) struct BuiltNode {
     pub node: Node,
     pub slot: u16,
+    pub clip: u16,
     pub parent: Option<Key>,
 }
 
@@ -445,6 +447,7 @@ impl SceneBuilder {
 
     pub fn area(&mut self, key: Key, area: impl Into<Tween<Area>>, paint: &AreaPaint) {
         let t = area.into();
+        assert!(t.from.bottom == t.to.bottom, "an area tween has a fixed baseline: tween its tops, not its bottom");
         self.begin(key);
         let arr = |a: Area| [a.x0, a.x1, a.top0, a.top1];
         let (a, f, two) = Self::two(arr(t.to), arr(t.from));
@@ -515,7 +518,7 @@ impl SceneBuilder {
 
     pub fn hit(&mut self, key: Key, rect: Rect) {
         self.item();
-        self.build.hits.push(BuiltHit { key, slot: self.slot, rect });
+        self.build.hits.push(BuiltHit { key, slot: self.slot, clip: self.clip, rect });
     }
 
     pub fn node(&mut self, node: Node) -> NodeId {
@@ -529,7 +532,7 @@ impl SceneBuilder {
 
     fn push_node(&mut self, node: Node, parent: Option<Key>) -> NodeId {
         self.item();
-        self.build.nodes.push(BuiltNode { node: Node { parent: None, ..node }, slot: self.slot, parent });
+        self.build.nodes.push(BuiltNode { node: Node { parent: None, ..node }, slot: self.slot, clip: self.clip, parent });
         NodeId(self.build.nodes.len() as u32 - 1)
     }
 
