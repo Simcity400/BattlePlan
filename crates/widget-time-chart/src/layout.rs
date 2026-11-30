@@ -234,6 +234,7 @@ pub struct ChartLayout {
     pub axis_band: Rect,
     pub legend: Option<(Rect, Vec<LegendEntry>, Vec<(ChartTarget, Rect)>)>,
     pub legend_next: Option<RowKey>,
+    pub legend_hidden: Option<Shown>,
     pub lines: Vec<LinePlace>,
     pub stack_key: u64,
     pub labels: Vec<EndLabel>,
@@ -477,11 +478,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
     }
     let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
-    let legend_for = |keys: &[RowKey]| -> (Vec<ChartTarget>, Vec<LegendEntry>, f32, Option<RowKey>) {
+    let legend_for = |keys: &[RowKey]| -> (Vec<ChartTarget>, Vec<LegendEntry>, f32, Option<RowKey>, Option<Shown>) {
         let all: Vec<&RowKey> = keys.iter().filter(|k| model.role(k) != Role::Tail).collect();
         let n = all.len();
         if n == 0 {
-            return (Vec::new(), Vec::new(), 0.0, None);
+            return (Vec::new(), Vec::new(), 0.0, None, None);
         }
         let from = state.legend_from.as_ref().and_then(|k| all.iter().position(|x| *x == k)).unwrap_or(0);
         let order: Vec<&RowKey> = all[from..].iter().chain(&all[..from]).copied().collect();
@@ -490,11 +491,15 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let rows = |e: &[LegendEntry]| legend_rows(e, body.width(), spec.unit.as_deref(), cx).len();
         let most = ((f32::midpoint(body.height(), 0.0) / st.legend_height).floor() as usize).max(1);
         let mut next = None;
+        let mut hidden = None;
         if rows(&entries) > most {
-            let more = |hidden: usize| LegendEntry { label: format!("+{hidden} more"), colour: Color::TRANSPARENT, hatched: true };
+            let more = |count: usize| {
+                let said = crate::facts::hidden(count);
+                (LegendEntry { label: said.drawn, colour: Color::TRANSPARENT, hatched: true }, Shown::of(said.look))
+            };
             let fits = |shown: usize| {
                 let mut e = entries[..shown].to_vec();
-                e.push(more(n - shown));
+                e.push(more(n - shown).0);
                 rows(&e) <= most
             };
             let (mut lo, mut hi) = (1usize, n - 1);
@@ -503,17 +508,19 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 if fits(mid) { lo = mid } else { hi = mid - 1 }
             }
             entries.truncate(lo);
-            entries.push(more(n - lo));
+            let (entry, shown) = more(n - lo);
+            entries.push(entry);
+            hidden = Some(shown);
             targets.truncate(lo);
             targets.push(ChartTarget::LegendMore);
             next = Some(all[(from + lo) % n].clone());
         }
         let h = rows(&entries).min(most) as f32 * st.legend_height;
-        (targets, entries, h, next)
+        (targets, entries, h, next, hidden)
     };
-    let (mut legend_keys, mut entries, mut legend_h, mut legend_next) = if spec.legend { legend_for(&keys) } else { (Vec::new(), Vec::new(), 0.0, None) };
+    let (mut legend_keys, mut entries, mut legend_h, mut legend_next, mut legend_hidden) = if spec.legend { legend_for(&keys) } else { (Vec::new(), Vec::new(), 0.0, None, None) };
     if labels.len() > fit(body.y0 + legend_h + st.plot_pad_top) && !spec.legend {
-        (legend_keys, entries, legend_h, legend_next) = legend_for(&keys);
+        (legend_keys, entries, legend_h, legend_next, legend_hidden) = legend_for(&keys);
     }
     let top = body.y0 + legend_h + st.plot_pad_top;
     let room = fit(top);
@@ -773,6 +780,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         axis_band,
         legend,
         legend_next,
+        legend_hidden,
         lines,
         stack_key,
         labels,

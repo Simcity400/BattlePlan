@@ -689,6 +689,9 @@ pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
     for d in l.hover.iter().flat_map(|h| &h.dots) {
         add(d.key.as_str(), "point", d.shown);
     }
+    if let Some(shown) = l.legend_hidden.filter(|_| l.legend.is_some()) {
+        add("legend", "more", shown);
+    }
     for e in l.labels.iter().filter(|e| e.unshown.is_some()) {
         add(e.key.as_str(), "flag", Shown::Missing);
     }

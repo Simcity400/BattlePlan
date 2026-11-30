@@ -218,3 +218,19 @@ fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
     assert_eq!(named(&kit.cx().with_art(&Placeholder)), (true, true, true, true, true), "art held only as a placeholder is named");
     assert_eq!(named(&kit.cx().with_art(&Placed)), (false, false, false, false, false), "placed art needs no name");
 }
+
+#[test]
+fn the_overflow_legend_entry_counts_the_series_it_hides_as_a_fact() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
+    for e in 0..40 {
+        b.line(&format!("C{e:02}"), who(&format!("A country with a long name, number {e}"), (e % 20) as u8)).reading(H1936, known(10));
+    }
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &ChartState::default(), 420.0, 300.0);
+    let (_, entries, hits) = d.layout.legend.clone().unwrap();
+    let shown = hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count();
+    let more = entries.last().unwrap();
+    assert_eq!(more.label, format!("+{} more", 40 - shown), "the entry counts exactly the series this page does not show");
+    assert!(has(&read(&m, &d.layout), "legend", "more", Shown::Exact), "{:?}", read(&m, &d.layout));
+}
