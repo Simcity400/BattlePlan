@@ -497,3 +497,12 @@ fn item_r4_4_the_picture_check_expects_the_choose_body_when_no_country_is_chosen
         assert_eq!(direct.body, Body::Choose { choice: Choice::Country { prompt: Some("Choose a country to see its factories".into()) } }, "missing {:?}", state.missing);
     }
 }
+
+#[test]
+fn item_r4_5_sampling_a_full_range_span_reaches_its_upper_half() {
+    let hours = crate::verify::sample_hours(i32::MIN, i32::MAX, 256, 0x5eed);
+    assert!(hours.iter().any(|&h| h > 0), "no sample fell in the upper half of the range");
+    assert!(hours.iter().filter(|&&h| h == i32::MIN).count() < 4, "offsets above i32::MAX were folded onto the first hour");
+    let short = crate::verify::sample_hours(i32::MAX - 2, i32::MAX, 64, 7);
+    assert!(short.iter().all(|&h| h >= i32::MAX - 2) && short.contains(&i32::MAX));
+}

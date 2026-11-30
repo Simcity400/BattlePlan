@@ -24,7 +24,7 @@ pub fn sample_hours(first: i32, last: i32, count: u32, seed: u64) -> Vec<i32> {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
-            first + i32::try_from(state % span).unwrap_or(0)
+            i32::try_from(i64::from(first) + i64::try_from(state % span).unwrap_or(0)).unwrap_or(last)
         })
         .collect()
 }
