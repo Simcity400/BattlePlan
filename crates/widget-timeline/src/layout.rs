@@ -19,13 +19,14 @@ use crate::window::{Scale, Span, Zoom, hour_at, shown, x_of};
 pub enum TimelineTarget {
     Lane(RowKey),
     Run(RowKey, RowKey),
+    Gap(RowKey, i32),
     Toggle(RowKey),
 }
 
 impl TimelineTarget {
     pub fn lane(&self) -> &RowKey {
         match self {
-            TimelineTarget::Lane(k) | TimelineTarget::Run(k, _) | TimelineTarget::Toggle(k) => k,
+            TimelineTarget::Lane(k) | TimelineTarget::Run(k, _) | TimelineTarget::Gap(k, _) | TimelineTarget::Toggle(k) => k,
         }
     }
 }
@@ -299,6 +300,7 @@ impl Rows<TimelineTarget> for RowsOf<'_> {
             TimelineTarget::Lane(_) => Some(v),
             TimelineTarget::Toggle(_) => line.open.map(|_| v),
             TimelineTarget::Run(lane, run) => self.model.runs.row(run).filter(|r| lane_of(r) == Some(lane)).map(|_| v),
+            TimelineTarget::Gap(_, first) => self.model.spec.0.gaps.iter().any(|g| g.first == *first).then_some(v),
         }
     }
 
@@ -966,6 +968,8 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     }
     let mut spoken = Vec::new();
     let n = it.facts.len();
+    let gaps: Vec<(f32, f32, i32)> = facts::gaps_over(&c.model.spec.0, c.model.hour, i32::MIN, i32::MAX).map(|g| (c.data(g.first), c.data(g.last.saturating_add(1)), g.first)).collect();
+    let mut widest: Option<(f32, f32)> = None;
     for (j, (f, &ci)) in it.facts.iter().zip(&it.caches).enumerate() {
         let rc = &caches[ci];
         out.push(Mark::Shown { subject: subject.clone(), fact: format!("run {}", f.id), shown: rc.shown });
@@ -976,10 +980,40 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
             let b = it.facts.get(j + 1).map_or(hit_rect.x1, |g| c.data(g.start));
             (a, b.max(a))
         };
-        out.push(Mark::Hit { target: TimelineTarget::Run(lane.key.clone(), f.key.clone()), rect: Rect::new(a, hit_rect.y0, b, hit_rect.y1) });
+        let (pieces, holes) = cut((a, b), &gaps);
+        for (x0, x1) in pieces {
+            out.push(Mark::Hit { target: TimelineTarget::Run(lane.key.clone(), f.key.clone()), rect: Rect::new(x0, hit_rect.y0, x1, hit_rect.y1) });
+            if widest.is_none_or(|(w0, w1)| x1 - x0 > w1 - w0) {
+                widest = Some((x0, x1));
+            }
+        }
+        for (x0, x1, gap) in holes {
+            out.push(Mark::Hit { target: TimelineTarget::Gap(lane.key.clone(), gap), rect: Rect::new(x0, hit_rect.y0, x1, hit_rect.y1) });
+        }
         spoken.push(rc.speech.clone());
     }
-    out.push(Mark::Node { key: Key::of(("timeline", "run node", first.key.as_str())), role: Role::Point, rect: hit_rect, name: spoken.join("; "), value: None, parent: lane_node(lane.key) });
+    if let Some((x0, x1)) = widest {
+        out.push(Mark::Node { key: Key::of(("timeline", "run node", first.key.as_str())), role: Role::Point, rect: Rect::new(x0, hit_rect.y0, x1, hit_rect.y1), name: spoken.join("; "), value: None, parent: lane_node(lane.key) });
+    }
+}
+
+type Holes = Vec<(f32, f32, i32)>;
+
+fn cut((a, b): (f32, f32), gaps: &[(f32, f32, i32)]) -> (Vec<(f32, f32)>, Holes) {
+    let mut pieces = Vec::new();
+    let mut holes = Vec::new();
+    let mut x = a;
+    for &(g0, g1, first) in gaps.iter().filter(|(g0, g1, _)| *g0 < b && *g1 > a) {
+        if g0 > x {
+            pieces.push((x, g0));
+        }
+        holes.push((g0.max(a), g1.min(b), first));
+        x = x.max(g1);
+    }
+    if x < b {
+        pieces.push((x, b));
+    }
+    (pieces, holes)
 }
 
 fn m_end(c: &Context<'_, '_>) -> i32 {
