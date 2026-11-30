@@ -352,6 +352,22 @@ fn a_fading_record_keeps_the_clip_it_was_drawn_with() {
     scene.advance(1.0);
     shown.apply(&scene.patch());
     assert_eq!(shown.draw_list().len(), 1);
+    let fades = Fades { enter: 0.0, exit: 0.5 };
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    clipped(&mut b, 1, 0.0, first, 0x111111);
+    scene.reconcile_from(&mut b, fades);
+    shown.apply(&scene.patch());
+    scene.reconcile_from(&mut b, fades);
+    shown.apply(&scene.patch());
+    b.clip(second);
+    scene.reconcile_from(&mut b, fades);
+    shown.apply(&scene.patch());
+    let drawn = shown.draw_list();
+    assert_eq!(drawn.len(), 1, "the record still fades");
+    assert_eq!(shown.clips.get(usize::from(drawn[0].0.clip) - 1), Some(&first), "a clip declared alone does not take the fading record's place");
+    assert_eq!(bytes(&drawn), bytes(&scene.draw_list()));
 }
 
 #[test]
@@ -1250,35 +1266,22 @@ fn a_joined_mark_shrinks_in_place_and_grows_past_its_reserve_by_restructuring() 
 }
 
 #[test]
-fn a_joined_mark_across_a_group_boundary_is_a_named_fault_and_the_join_is_rolled_back() {
-    let stamp = Stamp::fresh();
-    let opened = |b: &mut SceneBuilder, _: usize| {
+#[should_panic(expected = "a scene group cannot open inside an open joined mark")]
+fn opening_a_group_inside_a_join_is_a_structure_error() {
+    let mut b = SceneBuilder::new();
+    b.join(Key::of("run"));
+    rect_in(&mut b, "a", 0x111111);
+    b.group(Key::of("g"), Stamp::fresh());
+}
+
+#[test]
+#[should_panic(expected = "a scene group cannot close with a joined mark open inside it")]
+fn closing_a_group_with_a_join_open_inside_it_is_a_structure_error() {
+    let mut b = SceneBuilder::new();
+    if !b.group(Key::of("g"), Stamp::fresh()) {
         b.join(Key::of("run"));
-        rect_in(b, "a", 0x111111);
-        if !b.group(Key::of("g"), stamp) {
-            rect_in(b, "b", 0x222222);
-            assert_eq!(b.end_group(), GroupEnd::Built);
-        }
-        b.end_join();
-    };
-    let steps = kept_against_fresh(&opened, 3);
-    assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1, 1]);
-    for (_, faults) in &steps {
-        assert_eq!(&**faults, [fault(FaultKind::JoinAcrossGroup, Key::of("g"), Some(Key::of("run")))]);
-    }
-    let left_open = |b: &mut SceneBuilder, _: usize| {
-        rect_in(b, "before", 0x333333);
-        if !b.group(Key::of("g"), stamp) {
-            b.join(Key::of("run"));
-            rect_in(b, "a", 0x111111);
-            assert_eq!(b.end_group(), GroupEnd::Dropped);
-        }
-        b.end_join();
-        rect_in(b, "after", 0x444444);
-    };
-    let steps = kept_against_fresh(&left_open, 2);
-    for (_, faults) in &steps {
-        assert_eq!(&**faults, [fault(FaultKind::JoinAcrossGroup, Key::of("run"), Some(Key::of("g")))]);
+        rect_in(&mut b, "a", 0x111111);
+        b.end_group();
     }
 }
 
@@ -2486,43 +2489,22 @@ fn a_dropped_group_retires_an_exit_already_in_flight() {
     }
     assert!(scene.draw_list().is_empty(), "{:?}", scene.draw_list());
     assert_eq!(&*scene.faults(), [fault(FaultKind::DuplicateMark, Key::of("n"), Some(Key::of("g")))]);
-}
-
-#[test]
-fn a_join_crossed_by_a_group_drops_its_tail_until_its_end() {
-    let stamp = Stamp::fresh();
-    let opened = |b: &mut SceneBuilder, _: usize| {
-        b.join(Key::of("run"));
-        rect_in(b, "a", 0x111111);
-        if !b.group(Key::of("g"), stamp) {
-            rect_in(b, "b", 0x222222);
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for step in 0..3 {
+        if step != 1 && !b.group(Key::of("g"), Stamp::fresh()) {
+            let s = b.slot(Key::of("s"), Transform::translate(0.0, 10.0));
+            b.set_slot(s);
+            let (mark, copies) = if step == 0 { ("m", 1) } else { ("n", 2) };
+            for _ in 0..copies {
+                rect_in(&mut b, mark, 0x111111);
+            }
             b.end_group();
         }
-        rect_in(b, "c", 0x333333);
-        b.end_join();
-        rect_in(b, "after", 0x444444);
-    };
-    let left_open = |b: &mut SceneBuilder, _: usize| {
-        if !b.group(Key::of("g"), stamp) {
-            b.join(Key::of("run"));
-            rect_in(b, "a", 0x111111);
-            b.end_group();
-        }
-        rect_in(b, "c", 0x333333);
-        b.end_join();
-        rect_in(b, "after", 0x444444);
-    };
-    for (draw, drawn) in [(&opened as &dyn Fn(&mut SceneBuilder, usize), &[0x222222, 0x444444][..]), (&left_open, &[0x444444][..])] {
-        let mut scene = Scene::new();
-        let mut b = SceneBuilder::new();
-        for _ in 0..2 {
-            draw(&mut b, 0);
-            scene.reconcile_from(&mut b, Fades::NONE);
-            assert_eq!(scene.draw_list().iter().map(|(r, _)| r.color).collect::<Vec<_>>(), colours(drawn));
-            assert_eq!(scene.faults().len(), 1, "{}", scene.faults());
-        }
-        kept_against_fresh(draw, 2);
+        scene.reconcile_from(&mut b, fades);
     }
+    assert!(scene.draw_list().is_empty(), "an omitted group's fading mark goes when the group is dropped: {:?}", scene.draw_list());
+    assert_eq!(&*scene.faults(), [fault(FaultKind::DuplicateMark, Key::of("n"), Some(Key::of("g")))]);
 }
 
 #[test]
