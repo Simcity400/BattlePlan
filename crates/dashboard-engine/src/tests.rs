@@ -9,7 +9,7 @@ use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Reason, TextValue, TimeChip, Value};
 
-use crate::cadence::{Clock, cadence, on_grid, stride};
+use crate::cadence::{Clock, cadence, stride};
 use crate::core::{Delivery, Engine, Found, Progress, Request, Which};
 use crate::page::{Page, Placement};
 use crate::store::Read;
@@ -48,13 +48,12 @@ fn the_cadence_is_hourly_at_low_speed_wider_as_speed_rises_and_daily_at_the_top(
     assert_eq!(stride(100_000.0, 60.0), 24);
     assert_eq!(stride(0.0, 60.0), 1);
     let top = cadence(&clock(61_000_000.5, 1_440.0, true, 0));
-    assert_eq!(top.shown.rem_euclid(24), 23);
-    assert_eq!(top.next, None);
+    assert_eq!((top.hour, top.slot.rem_euclid(24), top.next), (61_000_000, 23, None));
     let slow = cadence(&clock(61_000_000.25, 15.0, true, 0));
-    assert_eq!((slow.stride, slow.shown, slow.next), (1, 61_000_000, Some(61_000_001)));
+    assert_eq!((slow.stride, slow.hour, slow.next), (1, 61_000_000, Some(61_000_001)));
     assert!((slow.fraction - 0.25).abs() < 1e-6);
     let paused = cadence(&clock(61_000_000.9, 1_440.0, false, 0));
-    assert_eq!((paused.stride, paused.shown, paused.next, paused.fraction), (1, 61_000_000, None, 0.0));
+    assert_eq!((paused.stride, paused.hour, paused.next, paused.fraction), (1, 61_000_000, None, 0.0));
 }
 
 #[test]
@@ -139,37 +138,50 @@ fn placements_reading_one_dataset_share_its_source() {
 
 proptest! {
     #[test]
-    fn every_frame_asks_for_at_most_one_reading_per_source_on_the_grid(
-        steps in proptest::collection::vec((0.0f64..48.0, prop_oneof![Just(0.0), Just(1.0), Just(30.0), Just(60.0), Just(500.0), Just(1_440.0), Just(5_000.0)], any::<bool>(), 0u64..3), 1..60)
+    fn every_request_is_for_the_clock_hour_or_the_next_and_each_new_hour_is_read_once(
+        steps in proptest::collection::vec((0.0f64..48.0, prop_oneof![Just(0.0), Just(1.0), Just(30.0), Just(60.0), Just(240.0), Just(500.0), Just(1_440.0), Just(5_000.0)], any::<bool>(), 0u64..3), 1..60)
     ) {
         let mut engine = Engine::new();
         let source = engine.source(army());
         let mut position = 61_000_000.0;
         let mut generation = 0;
-        let mut previous: Option<(i32, u64)> = None;
+        let mut fetched_next: Option<(i32, u64)> = None;
+        let mut last_read: Option<(i32, i32, u64)> = None;
         for (advance, speed, playing, seek) in steps {
             position += advance;
             generation += seek;
             let c = clock(position, speed, playing && speed > 0.0, generation);
             let requests = engine.frame(&c);
             let cadence = engine.cadence().unwrap();
-            prop_assert!(requests.iter().filter(|r| r.which == Which::Now).count() <= 1);
-            prop_assert!(f64::from(cadence.shown) <= position && position - f64::from(cadence.shown) < f64::from(cadence.stride));
-            prop_assert_eq!(on_grid(cadence.shown, cadence.stride), cadence.shown);
-            if !c.playing { prop_assert_eq!(cadence.shown, position.floor() as i32); }
-            if previous == Some((cadence.shown, generation)) {
-                prop_assert!(requests.iter().all(|r| r.which == Which::Next), "a frame showing the same reading asked for it again");
+            let hour = position.floor() as i32;
+            prop_assert_eq!(cadence.hour, hour);
+            let reading_frame = last_read != Some((cadence.slot, cadence.stride, generation));
+            let now: Vec<_> = requests.iter().filter(|r| r.which == Which::Now).collect();
+            let next: Vec<_> = requests.iter().filter(|r| r.which == Which::Next).collect();
+            prop_assert!(now.len() <= 1 && next.len() <= 1, "{:?}", requests);
+            for r in &now {
+                prop_assert_eq!(r.hour, hour);
+                prop_assert!(reading_frame, "a frame inside a stride read again");
+                prop_assert!(fetched_next != Some((hour, generation)), "the next reading was fetched again as now");
             }
-            previous = Some((cadence.shown, generation));
+            for r in &next {
+                prop_assert_eq!(Some(r.hour), cadence.next);
+                fetched_next = Some((r.hour, generation));
+            }
+            if reading_frame { last_read = Some((cadence.slot, cadence.stride, generation)); }
             for r in &requests {
                 prop_assert_eq!(r.source, source);
                 prop_assert_eq!(r.generation, generation);
                 prop_assert!(engine.deliver(exact(r)));
             }
             let decision = engine.decide(source, c.playing);
-            prop_assert_eq!(decision.body, Body::Picture);
-            prop_assert_eq!(decision.hour, cadence.shown);
-            prop_assert_eq!(decision.next.is_some(), cadence.next.is_some());
+            if reading_frame {
+                prop_assert_eq!(decision.body, Body::Picture);
+                prop_assert_eq!(decision.hour, hour);
+                prop_assert_eq!(decision.next.is_some(), cadence.next.is_some());
+            } else {
+                prop_assert!(decision.body == Body::Picture && decision.hour == hour || matches!(decision.body, Body::Held { since } if since < hour), "{:?}", decision.body);
+            }
         }
     }
 
@@ -254,6 +266,6 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
         page.read(&mut store, &playing);
         page.update(&cx, &playing, 1.0 / 60.0, Fades::NONE, |_, _| {});
     }
-    assert_eq!(store.reads, 1 + 48);
+    assert_eq!(store.reads, 1 + 47, "the first playing frame is the paused hour, already read exactly");
     assert_eq!(page.panel(1).body, Body::Held { since: 1_000 });
 }

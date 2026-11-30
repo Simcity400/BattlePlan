@@ -63,7 +63,7 @@ impl Store {
 impl Read for Store {
     fn read(&mut self, instance: &Instance, request: &Request) -> Delivery {
         let Some(chunk) = dataset::chunk_of(&self.chunks, request.hour) else {
-            return Delivery { request: *request, found: Found::Nothing };
+            return Delivery { request: *request, found: Found::Outside };
         };
         let mut found = Found::Nothing;
         for at in (0..=chunk).rev() {

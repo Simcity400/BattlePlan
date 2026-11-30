@@ -35,8 +35,13 @@ mod os {
         if ok == 0 { 0 } else { count }
     }
 
+    static RATE: OnceLock<f64> = OnceLock::new();
+
+    pub fn calibrated() -> bool {
+        RATE.get().is_some()
+    }
+
     fn ns_per_cycle() -> f64 {
-        static RATE: OnceLock<f64> = OnceLock::new();
         *RATE.get_or_init(|| {
             let (t0, c0) = (thread_cpu_ns(), cycles());
             let mut spin = 0u64;
@@ -105,6 +110,10 @@ mod os {
         thread_cpu_ns()
     }
 
+    pub fn calibrated() -> bool {
+        false
+    }
+
     pub fn memory() -> Memory {
         let Ok(status) = std::fs::read_to_string("/proc/self/status") else { return Memory::default() };
         let field = |name: &str| {
@@ -119,4 +128,4 @@ mod os {
     }
 }
 
-pub use os::{lower_priority, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};
+pub use os::{calibrated, lower_priority, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};
