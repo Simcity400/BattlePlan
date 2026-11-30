@@ -15,9 +15,9 @@ pub use build::{BuildError, Col, ColumnMut, GroupId, PaneId, RowMut, TableBuilde
 pub use cells::{date_of, formatted, name_of, text_of};
 pub use family::{TableFamily, exact_text, sort_after_click, sorted_keys, tooltip};
 pub use fit::{Col as FitCol, Fit};
-pub use layout::{Geometry, Head, Mark, PaneGeo, Placed, PlacedKind, Spoken, TableLayout, TableState, TableTarget};
+pub use layout::{CellOut, Geometry, Head, Mark, PaneGeo, Placed, PlacedKind, RowCx, Spoken, TableLayout, TableState, TableTarget};
 pub use model::{
-    BarsMode, Detail, Empty, Figure, Glyph, Group, HeadGroup, Icon, Icons, Kind, Look, Mark as MarkCell, Narrow, NarrowMode, Order, Pane, Part, Ranks, RowInfo, Segment, Status,
-    StatusMark, Stock, StockForm, Store, StoreDelta, TableCell, TableModel, TableModelDelta, TableSpec, TipFigure, TipLine, TipTone, Tone, Who, Width,
+    BarsMode, Detail, Empty, Figure, FlagList, Glyph, Group, HeadGroup, Icon, Icons, Kind, Look, Mark as MarkCell, Narrow, NarrowMode, Order, Pane, Part, Ranks, RowInfo, Segment, Status,
+    StatusMark, Stock, StockForm, Store, StoreDelta, TableCell, TableModel, TableModelDelta, TableSpec, TipFigure, TipLine, TipTone, Tone, Who, Width, WinRate,
 };
-pub use order::{Line, LineKind, Ordered};
+pub use order::{Line, LineKind, Ordered, Scale};

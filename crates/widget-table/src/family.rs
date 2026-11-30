@@ -6,7 +6,7 @@ use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
 use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue, Tone, Tooltip};
 use widget_core::value::Direction;
-use widget_core::{Ctx, Family, Formatted, Input, Intent, Look, Nav, Out, Rows, Skeleton};
+use widget_core::{Ctx, Family, Formatted, Input, Intent, Look, Nav, Out, Previous, Rows, Skeleton};
 
 use crate::cells::{date_of, formatted, name_of, text_of};
 use crate::layout::{self, TableLayout, TableState, TableTarget};
@@ -26,6 +26,10 @@ impl Family for TableFamily {
 
     fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>) -> TableLayout {
         layout::layout(model, next, state, body, cx)
+    }
+
+    fn relayout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, TableFamily>) -> TableLayout {
+        layout::relayout(model, next, state, body, cx, previous)
     }
 
     fn marks(model: &TableModel, layout: &TableLayout, state: &TableState, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
@@ -373,5 +377,5 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
 }
 
 pub fn sorted_keys(model: &TableModel, state: &TableState) -> Vec<RowKey> {
-    order::ordered(model, state.sort, &state.open).lines.iter().filter(|l| l.is_row()).map(|l| l.key.clone()).collect()
+    order::fresh(model, state.sort, &state.open).lines.iter().filter(|l| l.is_row()).map(|l| l.key.clone()).collect()
 }
