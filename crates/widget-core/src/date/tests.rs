@@ -64,12 +64,15 @@ fn ranges_spans_chips_ticks_and_the_transport_date() {
         "12 Mar 1941 · 14:00 to 13 Mar 1941 · 02:00"
     );
     assert_eq!(year_tick(1941), "1941");
-    assert_eq!(month_tick(4, None), "Apr");
-    assert_eq!(month_tick(4, Some(1941)), "Apr 1941");
+    assert_eq!(month_tick(4, None).as_deref(), Some("Apr"));
+    assert_eq!(month_tick(4, Some(1941)).as_deref(), Some("Apr 1941"));
     let date = game_date(start).unwrap();
     assert_eq!(day_tick(date, false), "12 Mar");
     assert_eq!(day_tick(date, true), "12 Mar 1941");
     assert_eq!(jump_label(start), "Jump to 12 Mar 1941");
     assert_eq!(jump_label(7), "Jump to hour 7");
     assert_eq!(month_name(13), "");
+    assert_eq!(month_name(0), "");
+    assert_eq!(month_tick(0, Some(1941)), None);
+    assert_eq!(month_tick(13, None), None);
 }

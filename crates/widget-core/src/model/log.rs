@@ -1,4 +1,4 @@
-use crate::model::Model;
+use crate::model::{DeltaError, Model};
 use crate::model::cell::{Cell, RowKey};
 use crate::model::codec::{Codec, CodecError, Reader, Writer};
 use crate::model::table::{Column, Table, TableDelta, TableError};
@@ -35,8 +35,8 @@ impl Model for Log {
         self.0.diff(&next.0)
     }
 
-    fn apply(&mut self, d: &LogDelta) {
-        self.0.apply(d);
+    fn apply(&mut self, d: &LogDelta) -> Result<(), DeltaError> {
+        self.0.apply(d)
     }
 }
 

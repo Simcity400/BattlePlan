@@ -90,7 +90,7 @@ fn main() {
             held = models[0].clone();
         }
         let d = widget_bars::BarsDelta::from_bytes(&encoded[k]).expect("delta");
-        held.apply(&d);
+        held.apply(&d).expect("delta");
         delta_bytes += encoded[k].len();
     });
     let mut scene = Scene::new();
