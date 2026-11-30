@@ -159,9 +159,18 @@ pub struct Head {
 
 pub use crate::app::picker::ViewEvent as Change;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub branch: u64,
+    pub hour: i32,
+    pub stale: bool,
+}
+
 #[derive(Default)]
 pub struct Output {
     pub head: Option<Head>,
+    pub shown: Option<Shown>,
+    pub clock_refused: Option<String>,
     pub changes: Vec<Change>,
     pub aircraft: Option<dashboard_core::protocol::FlyAircraftStatus>,
     pub focus_missed: Option<String>,
@@ -207,7 +216,9 @@ impl Map {
         setup: Setup,
         wake: impl Fn(Duration) + Send + Sync + 'static,
     ) -> Self {
-        Self::with_failure(gpu.render_state(target_format), setup, Arc::default(), wake)
+        let mut map = Self::with_failure(gpu.render_state(target_format), setup, Arc::default(), wake);
+        map.held().viewer.drive_privately();
+        map
     }
 
     pub(crate) fn with_failure(
@@ -217,7 +228,7 @@ impl Map {
         wake: impl Fn(Duration) + Send + Sync + 'static,
     ) -> Self {
         renderer_host::bind(&state);
-        let ctx = egui::Context::default();
+        let ctx = context();
         ctx.set_request_repaint_callback(move |info| wake(info.delay));
         let mut frame = eframe::Frame::_new_kittest();
         frame.wgpu_render_state = Some(state.clone());
@@ -248,7 +259,9 @@ impl Map {
     }
 
     pub fn failure(&self) -> Option<String> {
-        self.0.as_ref().and_then(|held| held.failure.lock().unwrap_or_else(|error| error.into_inner()).clone())
+        let held = self.0.as_ref()?;
+        let captured = held.failure.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        captured.or_else(|| held.viewer.reported_error().map(str::to_owned))
     }
 
     pub fn input(&mut self, event: egui::Event) {
@@ -307,6 +320,8 @@ impl Map {
         let head = held.viewer.head().map(|head| Head { branch: head.branch, hour: head.hour, fraction: head.fraction });
         let mut answer = Output {
             head,
+            shown: held.viewer.shown().map(|(branch, hour, stale)| Shown { branch, hour, stale }),
+            clock_refused: held.viewer.clock_refused().map(str::to_owned),
             changes: held.viewer.take_changes(),
             aircraft,
             focus_missed: held.viewer.focus_missed(),
@@ -381,6 +396,12 @@ impl Map {
     }
 }
 
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
+    ctx
+}
+
 fn opaque(clear: [f32; 4]) -> egui::Color32 {
     let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     egui::Color32::from_rgb(byte(clear[0]), byte(clear[1]), byte(clear[2]))
@@ -395,6 +416,17 @@ fn within(primitives: &mut [egui::ClippedPrimitive], area: egui::Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_host_alone_sets_an_embedded_map_s_scale() {
+        let ctx = context();
+        let zoom = egui::Event::Key { key: egui::Key::Plus, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        for events in [vec![zoom], Vec::new()] {
+            let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |_| {});
+            output.textures_delta.clear();
+        }
+        assert_eq!(ctx.zoom_factor(), 1.0);
+    }
 
     #[test]
     fn a_view_paints_nothing_outside_its_area() {

@@ -24,6 +24,7 @@ pub(crate) enum Input {
 
 pub(crate) enum Request {
     Attach(egui::Context),
+    Renew(mpsc::SyncSender<Result<wgpu::Surface<'static>, String>>),
     Output(Box<egui::PlatformOutput>),
     Grab(bool),
     Retire,
@@ -67,6 +68,12 @@ impl Window {
         refresh_reader(&self.native)
     }
 
+    pub(crate) fn renew_surface(&self) -> Result<wgpu::Surface<'static>, String> {
+        let (sent, renewed) = mpsc::sync_channel(1);
+        self.proxy.send_event(Request::Renew(sent)).map_err(|_| "The map’s window closed".to_owned())?;
+        renewed.recv().map_err(|_| "The map’s window closed".to_owned())?
+    }
+
     pub(crate) fn repaint(&self, delay: Duration) {
         let _ = self.sender.send(Input::Repaint(delay));
     }
@@ -86,6 +93,12 @@ impl Window {
     pub fn destroy(&self) {
         let _ = self.proxy.send_event(Request::Retire);
     }
+}
+
+fn surface_of(native: &Arc<Native>) -> Result<wgpu::Surface<'static>, String> {
+    crate::embed::instance()
+        .create_surface(Arc::clone(native))
+        .map_err(|error| format!("Couldn’t draw in the map’s window: {error}"))
 }
 
 fn refresh_reader(native: &Arc<Native>) -> impl Fn() -> Option<u32> + Send + Sync + 'static {
@@ -170,9 +183,7 @@ impl<S: FnOnce(Window, Inputs)> ApplicationHandler<Request> for Host<S> {
                 return;
             }
         };
-        let surface = crate::embed::instance()
-            .create_surface(Arc::clone(&native))
-            .map_err(|error| format!("Couldn’t draw in the map’s window: {error}"));
+        let surface = surface_of(&native);
         let (sender, received) = mpsc::channel();
         let window = Window { native, surface: Arc::new(Mutex::new(Some(surface))), proxy: self.proxy.clone(), sender };
         self.window = Some(window.clone());
@@ -193,6 +204,13 @@ impl<S: FnOnce(Window, Inputs)> ApplicationHandler<Request> for Host<S> {
                         None,
                     ));
                 }
+            }
+            Request::Renew(sent) => {
+                let surface = self.window.as_ref().map_or_else(
+                    || Err("The map’s window closed".to_owned()),
+                    |window| surface_of(&window.native),
+                );
+                let _ = sent.send(surface);
             }
             Request::Output(mut output) => {
                 if self.grab != Grab::Free {
