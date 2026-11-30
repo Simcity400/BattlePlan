@@ -8,3 +8,4 @@ mod export;
 mod update;
 mod leaving;
 mod settings;
+mod input;
