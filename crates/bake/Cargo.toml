@@ -35,6 +35,9 @@ views.workspace = true
 widget-bars.workspace = true
 widget-core.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
+
 [dev-dependencies]
 proptest.workspace = true
 

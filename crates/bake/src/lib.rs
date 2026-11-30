@@ -31,71 +31,93 @@ pub(crate) const COMMIT_HOURS: i32 = 168;
 mod resume_tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip {
+    WriterBusy,
+    InUse,
+    ReadersPresent,
+    Corrupt,
+}
+
+impl Skip {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Skip::WriterBusy => "another writer holds this timeline",
+            Skip::InUse => "the timeline stayed in use or under eviction by another process and never settled",
+            Skip::ReadersPresent => "the timeline must be rebuilt but a reader holds it open",
+            Skip::Corrupt => "the timeline was found corrupt and removed; the next run rebuilds it",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Done {
+    Baked,
+    Skipped(Skip),
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {
     pub instance: usize,
     pub chunk: Span,
     pub pass: Pass,
     pub through: Option<i32>,
+    pub done: Done,
 }
 
-pub(crate) enum Acquired {
-    Writer(Writer<StateCodec>),
-    Held,
-    Unsettled,
-    ReadersPresent,
+#[derive(Debug)]
+pub enum Ended {
+    Complete,
+    Interrupted,
+    Failed(io::Error),
 }
 
-impl Acquired {
-    pub(crate) fn skip(cost: &mut Cost, acquired: Result<Self, Error>) -> Result<Option<Writer<StateCodec>>, Error> {
-        match acquired? {
-            Acquired::Writer(writer) => Ok(Some(writer)),
-            Acquired::Held => {
-                cost.skipped += 1;
-                Ok(None)
-            }
-            Acquired::Unsettled => {
-                cost.skipped += 1;
-                cost.unsettled += 1;
-                Ok(None)
-            }
-            Acquired::ReadersPresent => {
-                cost.readers_present += 1;
-                Ok(None)
-            }
-        }
-    }
+#[derive(Debug)]
+pub struct Baked {
+    pub report: Report,
+    pub ended: Ended,
 }
 
-pub(crate) fn acquire(cache: &Cache, key: &timeline::CacheKey, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Acquired, Error> {
+pub(crate) fn acquire(cache: &Cache, key: &timeline::CacheKey, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Result<Writer<StateCodec>, Skip>, Error> {
     match cache.writer(key, chunk, || StateCodec, initial) {
-        Ok(writer) => Ok(Acquired::Writer(writer)),
-        Err(Error::WriterBusy) => Ok(Acquired::Held),
-        Err(Error::InUse) => Ok(Acquired::Unsettled),
-        Err(Error::ReadersPresent) => Ok(Acquired::ReadersPresent),
+        Ok(writer) => Ok(Ok(writer)),
+        Err(Error::WriterBusy) => Ok(Err(Skip::WriterBusy)),
+        Err(Error::InUse) => Ok(Err(Skip::InUse)),
+        Err(Error::ReadersPresent) => Ok(Err(Skip::ReadersPresent)),
         Err(error) => Err(error),
     }
 }
 
-pub(crate) fn writer(cache: &Cache, opened: &Opened, instance: &Instance, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Acquired, Error> {
+pub(crate) fn writer(cache: &Cache, opened: &Opened, instance: &Instance, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Result<Writer<StateCodec>, Skip>, Error> {
     acquire(cache, &dataset::cache_key(&opened.recording, instance, chunk), chunk, initial)
 }
 
-pub(crate) fn dispatch<W: Default>(units: &[Unit], workers: usize, stop: &AtomicBool, run: impl Fn(&Unit, &mut W) -> io::Result<()> + Sync) -> Option<io::Error> {
-    for pass in [Pass::Coarse, Pass::Fine] {
-        let phase: Vec<Unit> = units.iter().filter(|u| u.pass == pass).cloned().collect();
-        if let Some(error) = pool(&phase, workers, stop, &run) {
-            return Some(error);
-        }
+pub(crate) fn removed(writer: Writer<StateCodec>) -> io::Result<Done> {
+    match writer.remove_file() {
+        Ok(()) => Ok(Done::Skipped(Skip::Corrupt)),
+        Err(Error::ReadersPresent) => Ok(Done::Skipped(Skip::ReadersPresent)),
+        Err(error) => Err(io(error)),
     }
-    None
 }
 
-fn pool<W: Default>(units: &[Unit], workers: usize, stop: &AtomicBool, run: &(impl Fn(&Unit, &mut W) -> io::Result<()> + Sync)) -> Option<io::Error> {
+pub(crate) fn dispatch<W: Default>(units: &[Unit], workers: usize, stop: &AtomicBool, run: impl Fn(&Unit, &mut W) -> io::Result<bool> + Sync) -> Ended {
+    for pass in [Pass::Coarse, Pass::Fine] {
+        let phase: Vec<Unit> = units.iter().filter(|u| u.pass == pass).cloned().collect();
+        match pool(&phase, workers, stop, &run) {
+            Ended::Complete => {}
+            ended => return ended,
+        }
+    }
+    Ended::Complete
+}
+
+fn pool<W: Default>(units: &[Unit], workers: usize, stop: &AtomicBool, run: &(impl Fn(&Unit, &mut W) -> io::Result<bool> + Sync)) -> Ended {
     let next = AtomicUsize::new(0);
+    let finished = AtomicUsize::new(0);
     let failure: Mutex<Option<io::Error>> = Mutex::new(None);
     std::thread::scope(|scope| {
         for worker in 0..workers.max(1) {
-            let (next, failure) = (&next, &failure);
+            let (next, finished, failure) = (&next, &finished, &failure);
             std::thread::Builder::new()
                 .name(format!("bake worker {worker}"))
                 .spawn_scoped(scope, move || {
@@ -105,16 +127,50 @@ fn pool<W: Default>(units: &[Unit], workers: usize, stop: &AtomicBool, run: &(im
                             return;
                         }
                         let Some(unit) = units.get(next.fetch_add(1, Ordering::Relaxed)) else { return };
-                        if let Err(error) = run(unit, &mut held) {
-                            failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(error);
-                            return;
+                        match run(unit, &mut held) {
+                            Ok(true) => {
+                                finished.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Ok(false) => {}
+                            Err(error) => {
+                                failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(error);
+                                return;
+                            }
                         }
                     }
                 })
                 .expect("bake worker thread");
         }
     });
-    failure.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)
+    match failure.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        Some(error) => Ended::Failed(error),
+        None if finished.into_inner() < units.len() => Ended::Interrupted,
+        None => Ended::Complete,
+    }
+}
+
+pub(crate) fn run_units<W: Default>(
+    units: &[Unit],
+    workers: usize,
+    stop: &AtomicBool,
+    progress: &(dyn Fn(Progress) + Sync),
+    run: impl Fn(&Unit, &mut W) -> (Cost, io::Result<Done>) + Sync,
+    through: impl Fn(&Unit) -> Option<i32> + Sync,
+) -> (Report, Ended) {
+    let report = Mutex::new(Report::new());
+    let ended = dispatch(units, workers, stop, |unit, held: &mut W| {
+        let (cost, done) = run(unit, held);
+        let mut kept = report.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.add(unit, cost);
+        let done = done?;
+        if let Done::Skipped(skip) = done {
+            kept.skip(unit, skip);
+        }
+        drop(kept);
+        progress(Progress { instance: unit.instance, chunk: unit.chunk, pass: unit.pass, through: through(unit), done });
+        Ok(done != Done::Stopped)
+    });
+    (report.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner), ended)
 }
 
 pub(crate) fn evaluator(opened: &Opened, instance: &Instance) -> io::Result<Box<dyn Evaluate>> {
@@ -215,52 +271,56 @@ pub(crate) fn close(appender: Appender, cost: &mut Cost) -> Result<(), Error> {
     frontier.map(drop)
 }
 
-fn coarse(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, evaluator: &mut dyn Evaluate, stop: &AtomicBool, cost: &mut Cost) -> io::Result<()> {
-    let mut appender = match Acquired::skip(cost, writer(cache, opened, instance, chunk, || settle(evaluator, chunk.first(), None))) {
-        Ok(Some(writer)) => Appender::new(writer),
-        Ok(None) => return Ok(()),
+fn coarse(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, evaluator: &mut dyn Evaluate, stop: &AtomicBool, cost: &mut Cost) -> io::Result<Done> {
+    let mut appender = match writer(cache, opened, instance, chunk, || settle(evaluator, chunk.first(), None)) {
+        Ok(Ok(writer)) => Appender::new(writer),
+        Ok(Err(skip)) => return Ok(Done::Skipped(skip)),
         Err(error) => return Err(io(error)),
     };
-    days(&mut appender, chunk, stop, cost, |hour| settle(evaluator, hour, None)).map_err(io)?;
-    close(appender, cost).map_err(io)
+    match days(&mut appender, chunk, stop, cost, |hour| settle(evaluator, hour, None)) {
+        Err(Error::Corrupt(_)) => return removed(appender.writer),
+        Err(error) => return Err(io(error)),
+        Ok(()) => {}
+    }
+    let complete = appender.writer.next_day().is_none();
+    close(appender, cost).map_err(io)?;
+    Ok(if complete { Done::Baked } else { Done::Stopped })
 }
 
-pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Progress) + Sync), stop: &AtomicBool) -> io::Result<Report> {
-    dataset::write_manifest(cache, &dataset::Manifest { recording: opened.recording.clone(), span: opened.span })?;
+pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Progress) + Sync), stop: &AtomicBool) -> Baked {
+    if let Err(error) = dataset::write_manifest(cache, &dataset::Manifest { recording: opened.recording.clone(), span: opened.span }) {
+        return Baked { report: Report::new(), ended: Ended::Failed(error) };
+    }
     let units = units(opened, plan);
-    let report = Mutex::new(Report::new(plan));
-    let failure = dispatch(&units, plan.workers, stop, |unit, evaluators: &mut HashMap<usize, Box<dyn Evaluate>>| {
+    let run = |unit: &Unit, evaluators: &mut HashMap<usize, Box<dyn Evaluate>>| {
         let instance = &plan.instances[unit.instance];
         let made = match evaluators.remove(&unit.instance) {
             Some(held) => Ok(held),
             None => opened.source.in_scope(|| evaluator(opened, instance)),
         };
         let mut cost = Cost::default();
-        opened.source.in_scope(|| made.and_then(|mut evaluator| {
-            let before = evaluator.counts();
-            let done = match unit.pass {
-                Pass::Coarse => coarse(opened, cache, instance, unit.chunk, evaluator.as_mut(), stop, &mut cost),
-                Pass::Fine => {
-                    let (back, done) = fine::run(opened, cache, instance, unit.chunk, evaluator, stop, &mut cost);
-                    evaluator = back;
-                    done
-                }
-            };
-            cost.counted(before, evaluator.counts());
-            evaluators.insert(unit.instance, evaluator);
-            done
-        }))?;
-        report.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(unit, cost);
-        let through = frontier(cache, opened, instance, unit.chunk, unit.pass);
-        progress(Progress { instance: unit.instance, chunk: unit.chunk, pass: unit.pass, through });
-        Ok(())
-    });
-    if let Some(error) = failure {
-        return Err(error);
-    }
-    let mut report = report.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let done = opened.source.in_scope(|| {
+            made.and_then(|mut evaluator| {
+                let before = evaluator.counts();
+                let done = match unit.pass {
+                    Pass::Coarse => coarse(opened, cache, instance, unit.chunk, evaluator.as_mut(), stop, &mut cost),
+                    Pass::Fine => {
+                        let (back, done) = fine::run(opened, cache, instance, unit.chunk, evaluator, stop, &mut cost);
+                        evaluator = back;
+                        done
+                    }
+                };
+                cost.counted(before, evaluator.counts());
+                evaluators.insert(unit.instance, evaluator);
+                done
+            })
+        });
+        (cost, done)
+    };
+    let through = |unit: &Unit| frontier(cache, opened, &plan.instances[unit.instance], unit.chunk, unit.pass);
+    let (mut report, ended) = run_units(&units, plan.workers, stop, progress, run, through);
     report.finish(cache, opened, plan);
-    Ok(report)
+    Baked { report, ended }
 }
 
 pub fn frontier(cache: &Cache, opened: &Opened, instance: &Instance, chunk: Span, pass: Pass) -> Option<i32> {

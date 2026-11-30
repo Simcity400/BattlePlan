@@ -1,8 +1,8 @@
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use bake::{Content, Pass, Plan, Progress};
+use bake::{Content, Done, Ended, Pass, Plan, Progress};
 use dataset::Instance;
 use serde_json::json;
 
@@ -32,19 +32,29 @@ fn instance(text: &str) -> io::Result<Instance> {
 }
 
 const SKIPPED: i32 = 3;
+const INTERRUPTED: i32 = 4;
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+unsafe extern "system" fn console_control(kind: u32) -> i32 {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    if (kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT) && !STOP.swap(true, Ordering::Relaxed) { 1 } else { 0 }
+}
+
+fn stop_on_interrupt() {
+    #[cfg(windows)]
+    // SAFETY: the handler is a plain function that only touches an atomic and lives for the whole process.
+    unsafe {
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(console_control), 1);
+    }
+}
 
 fn main() {
+    stop_on_interrupt();
     match run() {
-        Ok((0, 0)) => {}
-        Ok((skipped, readers)) => {
-            if skipped > 0 {
-                eprintln!("battleplan-bake: {skipped} timelines were held by another writer and were not baked");
-            }
-            if readers > 0 {
-                eprintln!("battleplan-bake: {readers} timelines must be rebuilt but are open in a reader; close the app's view of them and bake again");
-            }
-            std::process::exit(SKIPPED);
-        }
+        Ok(0) => {}
+        Ok(status) => std::process::exit(status),
         Err(error) => {
             eprintln!("battleplan-bake: {error}");
             std::process::exit(1);
@@ -52,14 +62,27 @@ fn main() {
     }
 }
 
-fn run() -> io::Result<(u64, u64)> {
+fn skips(total: &bake::Cost) {
+    for (count, what) in [
+        (total.writer_busy, "were held by another writer and were not baked"),
+        (total.in_use, "stayed in use or under eviction by another process, never settled and were not baked"),
+        (total.readers_present, "must be rebuilt but are open in a reader; close the app's view of them and bake again"),
+        (total.corrupt, "were found corrupt and removed; bake again to rebuild them"),
+    ] {
+        if count > 0 {
+            eprintln!("battleplan-bake: {count} timelines {what}");
+        }
+    }
+}
+
+fn run() -> io::Result<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--list") {
         for d in dataset::all() {
             let registered = dashboard_base::datasets::evaluator(d.name).is_some();
             println!("{}\tv{}\t{}\t{}", d.name, d.version, d.title, if registered { "evaluator" } else { "no evaluator" });
         }
-        return Ok((0, 0));
+        return Ok(0);
     }
     let recording = args.first().filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     if args.iter().any(|a| a == "--identity") {
@@ -67,9 +90,10 @@ fn run() -> io::Result<(u64, u64)> {
         let identity = dataset::recording_identity(&recording)?;
         let spent = platform::meter::thread_cpu_ns() - cpu;
         println!("{{\"identity\":\"{}\",\"bytes\":{bytes},\"cpuMs\":{:.1}}}", identity.iter().map(|b| format!("{b:02x}")).collect::<String>(), spent as f64 / 1e6);
-        return Ok((0, 0));
+        return Ok(0);
     }
     let cache_dir = value(&args, "--cache").map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
+    platform::refuse_overwriting(&recording, &cache_dir)?;
     let content = match (value(&args, "--game"), value(&args, "--user"), value(&args, "--content-cache")) {
         (Some(game), Some(user), Some(cache)) => Some(Content { game: game.into(), user: user.into(), cache: cache.into() }),
         (None, None, None) => None,
@@ -98,9 +122,23 @@ fn run() -> io::Result<(u64, u64)> {
     } else {
         let progress = |p: Progress| {
             let pass = if p.pass == Pass::Coarse { "daily" } else { "hourly" };
-            eprintln!("{} {pass} {}..{} through {:?}", plan.instances[p.instance], p.chunk.first(), p.chunk.last(), p.through);
+            let (name, first, last) = (&plan.instances[p.instance], p.chunk.first(), p.chunk.last());
+            match p.done {
+                Done::Baked => eprintln!("{name} {pass} {first}..{last} through {:?}", p.through),
+                Done::Skipped(skip) => eprintln!("{name} {pass} {first}..{last} skipped: {}", skip.reason()),
+                Done::Stopped => eprintln!("{name} {pass} {first}..{last} stopped through {:?}", p.through),
+            }
         };
-        Some(bake::bake(&opened, &cache, &plan, &progress, &AtomicBool::new(false))?)
+        let baked = bake::bake(&opened, &cache, &plan, &progress, &STOP);
+        skips(&baked.report.total());
+        match baked.ended {
+            Ended::Complete => Some(baked.report),
+            Ended::Failed(error) => return Err(error),
+            Ended::Interrupted => {
+                eprintln!("battleplan-bake: interrupted; what was baked is kept and the next run resumes from it");
+                return Ok(INTERRUPTED);
+            }
+        }
     };
     let mut verified = Vec::new();
     if let Some(samples) = parse::<u32>(&args, "--verify")? {
@@ -124,15 +162,10 @@ fn run() -> io::Result<(u64, u64)> {
         pictures = Some(json!({ "compared": p.compared, "equal": p.equal, "firstDifference": p.first_difference }));
     }
     let hours = opened.span.last() - opened.span.first() + 1;
-    let skipped: u64 = report.iter().flat_map(|r| r.costs.values()).map(|c| c.skipped).sum();
-    let readers: u64 = report.iter().flat_map(|r| r.costs.values()).map(|c| c.readers_present).sum();
-    let unsettled: u64 = report.iter().flat_map(|r| r.costs.values()).map(|c| c.unsettled).sum();
-    if unsettled > 0 {
-        eprintln!("battleplan-bake: {unsettled} of the held timelines were contended by other processes and never settled");
-    }
+    let total = report.as_ref().map(bake::Report::total).unwrap_or_default();
     let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|((name, pass), c)| json!({
         "dataset": name, "pass": pass, "steps": c.steps, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
-        "skipped": c.skipped, "readersPresent": c.readers_present, "unsettled": c.unsettled, "replies": c.replies, "states": c.states, "changed": c.changed, "evaluateMs": c.evaluate_ns as f64 / 1e6, "evaluateQuietMs": c.quiet_ns as f64 / 1e6, "encodeMs": c.encode_ns as f64 / 1e6, "advanceMs": c.advance_ns as f64 / 1e6,
+        "writerBusy": c.writer_busy, "inUse": c.in_use, "readersPresent": c.readers_present, "corrupt": c.corrupt, "replies": c.replies, "states": c.states, "changed": c.changed, "evaluateMs": c.evaluate_ns as f64 / 1e6, "evaluateQuietMs": c.quiet_ns as f64 / 1e6, "encodeMs": c.encode_ns as f64 / 1e6, "advanceMs": c.advance_ns as f64 / 1e6,
     })).collect();
     let out = json!({
         "recording": recording.display().to_string(),
@@ -148,10 +181,11 @@ fn run() -> io::Result<(u64, u64)> {
         "verified": verified,
         "pictures": pictures,
         "comparedWith": compared,
-        "skipped": skipped,
-        "readersPresent": readers,
-        "unsettled": unsettled,
+        "writerBusy": total.writer_busy,
+        "inUse": total.in_use,
+        "readersPresent": total.readers_present,
+        "corrupt": total.corrupt,
     });
     println!("{}", serde_json::to_string_pretty(&out).map_err(io::Error::other)?);
-    Ok((skipped, readers))
+    Ok(if total.skips() > 0 { SKIPPED } else { 0 })
 }

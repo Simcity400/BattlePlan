@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use timeline::{Cache, WriterStats};
 
-use crate::{Opened, Pass, Plan, Unit};
+use crate::{Opened, Pass, Plan, Skip, Unit};
 
 pub(crate) fn timed<T>(work: impl FnOnce() -> T) -> (T, u64) {
     let start = platform::meter::thread_cpu_ns();
@@ -22,9 +22,10 @@ pub struct Cost {
     pub replies: u64,
     pub states: u64,
     pub changed: u64,
-    pub skipped: u64,
+    pub writer_busy: u64,
+    pub in_use: u64,
     pub readers_present: u64,
-    pub unsettled: u64,
+    pub corrupt: u64,
     pub quiet_ns: u64,
 }
 
@@ -53,10 +54,24 @@ impl Cost {
         self.replies += other.replies;
         self.states += other.states;
         self.changed += other.changed;
-        self.skipped += other.skipped;
+        self.writer_busy += other.writer_busy;
+        self.in_use += other.in_use;
         self.readers_present += other.readers_present;
-        self.unsettled += other.unsettled;
+        self.corrupt += other.corrupt;
         self.quiet_ns += other.quiet_ns;
+    }
+
+    pub(crate) fn skipped(&mut self, skip: Skip) {
+        *match skip {
+            Skip::WriterBusy => &mut self.writer_busy,
+            Skip::InUse => &mut self.in_use,
+            Skip::ReadersPresent => &mut self.readers_present,
+            Skip::Corrupt => &mut self.corrupt,
+        } += 1;
+    }
+
+    pub fn skips(&self) -> u64 {
+        self.writer_busy + self.in_use + self.readers_present + self.corrupt
     }
 
     pub(crate) fn counted(&mut self, before: dashboard_base::datasets::Counts, after: dashboard_base::datasets::Counts) {
@@ -76,16 +91,32 @@ pub struct Report {
 }
 
 impl Report {
-    pub(crate) fn new(_plan: &Plan) -> Self {
+    pub(crate) fn new() -> Self {
         Self { started: platform::meter::process_cpu_ns(), ..Self::default() }
     }
 
-    pub(crate) fn add(&mut self, unit: &Unit, cost: Cost) {
+    fn entry(&mut self, unit: &Unit) -> &mut Cost {
         let pass = match unit.pass {
             Pass::Coarse => "daily",
             Pass::Fine => "hourly",
         };
-        self.costs.entry((unit.label.clone(), pass)).or_default().merge(&cost);
+        self.costs.entry((unit.label.clone(), pass)).or_default()
+    }
+
+    pub(crate) fn add(&mut self, unit: &Unit, cost: Cost) {
+        self.entry(unit).merge(&cost);
+    }
+
+    pub(crate) fn skip(&mut self, unit: &Unit, skip: Skip) {
+        self.entry(unit).skipped(skip);
+    }
+
+    pub fn total(&self) -> Cost {
+        let mut total = Cost::default();
+        for cost in self.costs.values() {
+            total.merge(cost);
+        }
+        total
     }
 
     pub(crate) fn finish(&mut self, cache: &Cache, opened: &Opened, plan: &Plan) {
