@@ -263,11 +263,12 @@ export class Pipeline {
 
   private sendMotionClock(next: PlaybackSnapshot) {
     const speed = next.playing ? next.hoursPerSecond : 0;
+    const frameRate = this.host.frameRate();
     const previous = this.motionClock;
-    if (previous && speed === previous.speed && next.seekSequence === previous.seek
+    if (previous && speed === previous.speed && frameRate === previous.frameRate && next.seekSequence === previous.seek
       && next.bounds?.lastHour === previous.lastHour && (next.playing || next.hour === previous.exactHour)) return;
     const clock: MotionClock = {
-      playing: next.playing, speed, seek: next.seekSequence, exactHour: next.hour,
+      playing: next.playing, speed, frameRate, seek: next.seekSequence, exactHour: next.hour,
       anchorPosition: next.position,
       ...(next.playing ? {
         startPosition: previous?.playing && previous.seek === next.seekSequence

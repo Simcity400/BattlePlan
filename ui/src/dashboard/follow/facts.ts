@@ -10,6 +10,7 @@ export interface Fact<V> {
   readonly channel: Channel;
   readonly version: number;
   readonly bytes: number;
+  readonly after?: number;
 }
 
 export interface Picture<V> {
@@ -36,7 +37,7 @@ export interface FollowMessage<V> { hour: number; reset?: boolean; limited?: Rea
 
 export interface Generation { seek: number; reset: number }
 
-interface Owner<V> { id: number; route: number; channel: Channel; facts: Fact<V>[]; open: boolean }
+interface Owner<V> { id: number; route: number; channel: Channel; facts: Fact<V>[]; open: boolean; confirmed: number | null }
 interface Sub<V> extends Owner<V> { stepped: boolean; openSeq: number; carried: Picture<V> | null; uses: Set<number>; nativeCells: Set<number> }
 interface Group<V> extends Owner<V> { users: Set<number> }
 interface Route { seek: number; reset: number; completedPanel: number; completedSeq: number; openStepped: Set<number>; pendingConfirm: Set<number>; early: [number, () => void][] }
@@ -97,6 +98,7 @@ export class Facts<V> {
     sub.open = false;
     sub.stepped = false;
     sub.carried = null;
+    sub.confirmed = null;
     sub.nativeCells.clear();
     const at = this.routes.get(sub.route);
     at?.openStepped.delete(id);
@@ -124,6 +126,20 @@ export class Facts<V> {
     return best;
   }
 
+  successorAfter(id: number, through: number): number | 'continues' | null {
+    const sub = this.subs.get(id);
+    if (!sub || sub.uses.size) return null;
+    this.materializePanel(sub);
+    const facts = sub.facts;
+    let at = facts.length - 1;
+    while (at >= 0 && facts[at]!.h > through) at--;
+    const held = facts[at];
+    if (!held) return null;
+    if (held.c > through) return 'continues';
+    const next = facts[at + 1];
+    return held.c === through && next?.after === through ? next.h : null;
+  }
+
   canHoldCarried(id: number, hour: number): boolean {
     const sub = this.subs.get(id);
     const carried = sub?.carried;
@@ -145,7 +161,7 @@ export class Facts<V> {
 
   follow(id: number, route: number, channel: Channel) {
     const seq = channel !== 'pinned' ? this.route(route).completedSeq : 0;
-    this.subs.set(id, { id, route, channel, facts: [], open: false, stepped: false, openSeq: seq, carried: null, uses: new Set(), nativeCells: new Set() });
+    this.subs.set(id, { id, route, channel, facts: [], open: false, confirmed: null, stepped: false, openSeq: seq, carried: null, uses: new Set(), nativeCells: new Set() });
   }
 
   unfollow(id: number): number[] {
@@ -225,11 +241,11 @@ export class Facts<V> {
       const shown = this.select(sub.id, target);
       sub.carried = shown && shown.h <= target && target <= shown.c ? Object.freeze({ ...shown, carried: true as const }) : null;
       this.removed.push(...sub.facts);
-      sub.facts = []; sub.open = false; sub.stepped = false;
+      sub.facts = []; sub.open = false; sub.stepped = false; sub.confirmed = null;
     }
     for (const group of this.groups.values()) if (group.route === route) {
       this.removed.push(...group.facts);
-      group.facts = []; group.open = false;
+      group.facts = []; group.open = false; group.confirmed = null;
     }
     at.completedPanel = -Infinity;
     at.completedSeq++;
@@ -254,14 +270,14 @@ export class Facts<V> {
 
   private group(id: number, route: number, sub: Sub<V>): Group<V> {
     let group = this.groups.get(id);
-    if (!group) this.groups.set(id, group = { id, route, channel: 'followed', facts: [], open: false, users: new Set() });
+    if (!group) this.groups.set(id, group = { id, route, channel: 'followed', facts: [], open: false, confirmed: null, users: new Set() });
     group.users.add(sub.id); sub.uses.add(id);
     return group;
   }
 
   private fact(h: number, c: number, value: V, refused: string | null, channel: Channel, bytes: number,
-    cells: readonly number[] = [], seeds: ReadonlyMap<number, Fact<V>> = new Map()): Fact<V> {
-    return { h, c, value, refused, cells, seeds, channel, version: ++versions, bytes };
+    cells: readonly number[] = [], seeds: ReadonlyMap<number, Fact<V>> = new Map(), after: number | null = null): Fact<V> {
+    return { h, c, value, refused, cells, seeds, channel, version: ++versions, bytes, ...after !== null ? { after } : {} };
   }
 
   exact(id: number, hour: number, value: V, refused: string | null = null, bytes = 0) {
@@ -277,6 +293,7 @@ export class Facts<V> {
       return;
     }
     const at = this.route(route);
+    const after = Number.isFinite(at.completedPanel) ? at.completedPanel : null;
     for (const record of records) {
       const sub = this.subs.get(record.id);
       if (!sub || sub.route !== route || sub.channel !== 'panel') { if ('bytes' in record) this.freed += record.bytes ?? 0; continue; }
@@ -293,13 +310,13 @@ export class Facts<V> {
             seeds.set(cell.id, this.fact(cell.seedHour, cell.seedHour, cell.values, null, 'panel', 0));
         }
         this.add(sub, this.fact(record.hour, record.hour, record.value, record.kind === 'refused' ? record.reason : null, 'panel', record.bytes ?? 0,
-          cells.map(cell => cell.id), seeds));
+          cells.map(cell => cell.id), seeds, after));
         sub.openSeq = at.completedSeq;
         if (sub.stepped) { at.openStepped.add(sub.id); at.pendingConfirm.add(sub.id); }
       } else if (record.kind === 'again') {
         const last = sub.facts.at(-1);
         if (last) {
-          this.add(sub, this.fact(record.hour, record.hour, last.value, last.refused, 'panel', 0, last.cells, last.seeds));
+          this.add(sub, this.fact(record.hour, record.hour, last.value, last.refused, 'panel', 0, last.cells, last.seeds, after));
           sub.openSeq = at.completedSeq;
           if (sub.stepped) { at.openStepped.add(sub.id); at.pendingConfirm.add(sub.id); }
         }
@@ -359,7 +376,7 @@ export class Facts<V> {
     at.reset++;
     for (const owner of this.owners(route)) if (owner.channel === 'followed') {
       this.removed.push(...owner.facts);
-      owner.facts = []; owner.open = false;
+      owner.facts = []; owner.open = false; owner.confirmed = null;
     }
     for (const sub of this.subs.values()) if (sub.route === route && sub.carried && followsChannel(sub.carried)) sub.carried = null;
   }
@@ -375,13 +392,15 @@ export class Facts<V> {
       const last = owner.facts.at(-1);
       if (last && last.h < answer.hour && last.c < answer.hour - 1) last.c = answer.hour - 1;
     }
-    this.add(owner, this.fact(answer.hour, answer.hour, answer.value, answer.refused ?? null, 'followed', answer.bytes ?? 0));
+    this.add(owner, this.fact(answer.hour, answer.hour, answer.value, answer.refused ?? null, 'followed', answer.bytes ?? 0, undefined, undefined, owner.confirmed));
   }
 
   confirmFollowed(route: number, seek: number, hour: number, limited?: ReadonlyMap<number, number>, only?: ReadonlySet<number>) {
     if (!this.accept(route, seek, () => this.confirmFollowed(route, seek, hour, limited, only))) return;
     for (const owner of this.owners(route)) {
-      if (owner.channel !== 'followed' || !owner.open || only && !only.has(owner.id)) continue;
+      if (owner.channel !== 'followed' || only && !only.has(owner.id)) continue;
+      owner.confirmed = hour;
+      if (!owner.open) continue;
       const last = owner.facts.at(-1), confirmed = limited?.get(owner.id) ?? hour;
       if (last && confirmed > last.c) last.c = confirmed;
     }
@@ -397,7 +416,7 @@ export class Facts<V> {
       at.reset++;
       for (const owner of this.owners(route)) if (owner.channel === 'followed') {
         this.removed.push(...owner.facts);
-        owner.facts = []; owner.open = false;
+        owner.facts = []; owner.open = false; owner.confirmed = null;
       }
       for (const sub of this.subs.values()) if (sub.route === route && sub.carried && followsChannel(sub.carried)) sub.carried = null;
     }
@@ -407,10 +426,12 @@ export class Facts<V> {
       if (!owner || owner.route !== route || owner.channel !== 'followed') { this.freed += answer.bytes ?? 0; continue; }
       answered.add(answer.id);
       this.add(owner, this.fact(answer.hour, Math.max(answer.hour, message.limited?.get(answer.id) ?? message.hour), answer.value,
-        answer.refused ?? null, 'followed', answer.bytes ?? 0));
+        answer.refused ?? null, 'followed', answer.bytes ?? 0, undefined, undefined, owner.confirmed));
     }
     for (const owner of this.owners(route)) {
-      if (owner.channel !== 'followed' || answered.has(owner.id) || !owner.open || only && !only.has(owner.id)) continue;
+      if (owner.channel !== 'followed' || only && !only.has(owner.id)) continue;
+      owner.confirmed = message.hour;
+      if (answered.has(owner.id) || !owner.open) continue;
       const last = owner.facts.at(-1), confirmed = message.limited?.get(owner.id) ?? message.hour;
       if (last && confirmed > last.c) last.c = confirmed;
     }

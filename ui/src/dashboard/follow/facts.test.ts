@@ -656,3 +656,33 @@ test('S12: an old-epoch STANDS(through) arriving after a same-seek paused follow
   assert.deepEqual(hc(f.select(2, 3)), [3, 3]);
   assert.equal(f.select(2, 3)?.parts[1]?.value, 'b3');
 });
+
+test('a reading in the step after its predecessor’s last confirmation is its successor; a limited, reset or unstepped stream gives none', () => {
+  const a = { id: 1, hour: 100, value: 'a' }, b = { id: 1, hour: 106, value: 'b' };
+  const f = facts([1, 'followed'], [2, 'panel']);
+  f.followed(R, 0, msg(100, [a]));
+  f.followed(R, 0, msg(103));
+  f.followed(R, 0, msg(106, [b]));
+  assert.equal(f.successorAfter(1, 103), 106);
+  assert.equal(f.successorAfter(1, 101), 'continues');
+  f.panels(R, 0, [data(2, 100, { stepped: true })], 100);
+  f.panels(R, 0, [], 103);
+  f.panels(R, 0, [data(2, 106, { stepped: true })], 106);
+  assert.equal(f.successorAfter(2, 103), 106);
+
+  const limited = facts([1, 'followed']);
+  limited.followed(R, 0, msg(100, [a]));
+  limited.followed(R, 0, msg(103, [], { limited: new Map([[1, 101]]) }));
+  limited.followed(R, 0, msg(106, [b]));
+  assert.equal(limited.successorAfter(1, 101), null, 'proven only through 101 while the stream had confirmed 103');
+
+  const reset = facts([1, 'followed']);
+  reset.followed(R, 0, msg(100, [a]));
+  reset.followed(R, 0, msg(103));
+  reset.followed(R, 0, msg(106, [b], { reset: true }));
+  assert.equal(reset.successorAfter(1, 103), null);
+
+  const unstepped = facts([2, 'panel']);
+  unstepped.panels(R, 0, [data(2, 100), stands(2, 103), data(2, 106)]);
+  assert.equal(unstepped.successorAfter(2, 103), null);
+});

@@ -2306,11 +2306,29 @@ export class Lane<B extends { readonly width: number; close(): void }> {
 
   private playbackBracket(widget: Widget, renderer: PlaybackRenderer, hour: number, lastHour: number) {
     const current = this.recordedPlayback(widget, hour, renderer);
-    const end = current?.proven && current.pictures.every(isPlaybackReading)
-      ? renderer.sampleEveryHour ? hour + 1 : current.through + 1
-      : Infinity;
-    const next = Number.isFinite(end) && end <= lastHour ? this.playbackPicture(widget, end) : null;
-    return { current, next: next?.proven && next.pictures.every(isPlaybackReading) ? next : null };
+    if (!current || !current.pictures.every(isPlaybackReading)) return { current, next: null };
+    if (current.proven) {
+      const end = renderer.sampleEveryHour ? hour + 1 : current.through + 1;
+      const next = end <= lastHour ? this.playbackPicture(widget, end) : null;
+      if (next?.proven && next.pictures.every(isPlaybackReading)) return { current, next };
+    }
+    return { current, next: renderer.sampleEveryHour ? null : this.bridgedSuccessor(widget, current, hour, lastHour) };
+  }
+
+  private bridgedSuccessor(widget: Widget, current: PlaybackPicture, hour: number, lastHour: number): PlaybackPicture | null {
+    const clock = this.playbackClock;
+    const through = current.through;
+    if (!clock?.playing || !clock.frameRate || !widget.subs.length) return null;
+    if (!current.proven && (current.hour !== through || hour <= through)) return null;
+    let at = -Infinity;
+    for (const sub of widget.subs) {
+      const start = this.facts.successorAfter(sub, through);
+      if (start === null) return null;
+      if (start !== 'continues' && start > at) at = start;
+    }
+    if (at <= hour || at > lastHour || at - through > Math.max(1, Math.round(clock.speed / clock.frameRate))) return null;
+    const next = this.playbackPicture(widget, at);
+    return next?.proven && next.hour === at && next.pictures.every(isPlaybackReading) ? next : null;
   }
 
   private paintPlayback(resized?: ReadonlySet<number>) {

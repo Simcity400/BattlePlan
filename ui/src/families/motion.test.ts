@@ -588,11 +588,12 @@ function fixture(budget: number, table: boolean, chart: ChartLane = timeCharts) 
     lane.frame({ type: 'frame', serial: ++serial, seek, now: hour, target, exact, speed, installed, refused, inspect: [[1, inspect]] });
     await drain();
   };
-  const clock = (anchorPosition: number, speed: number, seek = 1, diagnostics = false, lastHour?: number, startPosition?: number) => lane.setClock(baseClock({
+  const clock = (anchorPosition: number, speed: number, seek = 1, diagnostics = false, lastHour?: number, startPosition?: number, frameRate?: number) => lane.setClock(baseClock({
     anchorPosition, exactHour: Math.floor(anchorPosition), anchorTimeMs: performance.timeOrigin + now,
     speed, playing: speed > 0, seek, lastHour,
     ...(diagnostics ? { diagnostics: true } : {}),
     ...(startPosition !== undefined ? { startPosition } : {}),
+    ...(frameRate !== undefined ? { frameRate } : {}),
   }));
   const tick = (elapsed: number) => { now += elapsed; later.splice(0).forEach(run => run()); };
   const spendOnFactSelection = (cost: number) => {
@@ -2369,6 +2370,61 @@ describe('Ordered bar playback', () => {
     assert.equal(trace.reduce((count, frame) => count + frame.changed, 0), 0);
     assert.equal(trace.reduce((count, frame) => count + (frame.motionDiagnostics?.skipped.unproven ?? 0), 0), 6);
   }));
+
+  it('glides across the hours inside one step quantum and holds a longer, refused or reset gap', async t => {
+    const stepped = (completed: number, hour?: number, value?: number, seek = 1) => {
+      const record = hour === undefined ? datedPanel(1, completed, undefined, seek).subarray(0, 24) : datedPanel(1, hour, { value }, seek);
+      const out = new Uint8Array(record.length + 16), view = new DataView(out.buffer);
+      out.set(record);
+      if (hour !== undefined) out[33]! |= 1;
+      view.setUint32(8, hour === undefined ? 1 : 2, true);
+      view.setInt32(record.length + 4, completed, true);
+      out[record.length + 8] = 4;
+      return out;
+    };
+    const play = async (f: ReturnType<typeof fixture>, deliver: () => void, speed: number, frameRate: number | undefined, positions: readonly number[]) => {
+      f.lane.receive('panels', stepped(100, 100, 30));
+      f.lane.receive('panels', stepped(103));
+      deliver();
+      f.clock(100, 0);
+      await f.request(100);
+      const unit = f.barWidth() / 30;
+      return positions.map(position => {
+        f.clock(position, speed, 1, true, undefined, 100, frameRate);
+        f.tick(0);
+        return [Math.round(f.barWidth() / unit * 10) / 10, f.served.at(-1)?.changed];
+      });
+    };
+    await t.test('one quantum at 168 h/s, including frames inside the unevaluated hours', () => withLane(async f => {
+      const frames = await play(f, () => f.lane.receive('panels', stepped(106, 106, 60)), 168, 60, [101.5, 103.5, 104.5, 105.5]);
+      assert.deepEqual(frames, [[37.5, 1], [47.5, 1], [52.5, 1], [57.5, 1]]);
+      assert.equal(f.served.at(-1)?.motionDiagnostics?.proof?.next, 106);
+    }));
+    for (const [name, deliver, speed, frameRate] of [
+      ['longer than a quantum', (f: ReturnType<typeof fixture>) => f.lane.receive('panels', stepped(107, 107, 60)), 168, 60],
+      ['a refused step between', (f: ReturnType<typeof fixture>) => {
+        f.lane.receive('panels', datedRecord(1, 104, 0, 'Not recorded'));
+        f.lane.receive('panels', stepped(106, 106, 60));
+      }, 168, 60],
+      ['a slower speed', (f: ReturnType<typeof fixture>) => f.lane.receive('panels', stepped(106, 106, 60)), 24, 60],
+      ['no frame rate on the clock', (f: ReturnType<typeof fixture>) => f.lane.receive('panels', stepped(106, 106, 60)), 168, undefined],
+    ] as const) await t.test(`holds with ${name}`, () => withLane(async f => {
+      const frames = await play(f, () => deliver(f), speed, frameRate, [101.5, 104.5]);
+      assert.deepEqual(frames, [[30, 0], [30, 0]], name);
+    }));
+    await t.test('holds a reading delivered after a seek', () => withLane(async f => {
+      f.lane.receive('panels', stepped(100, 100, 30));
+      f.lane.receive('panels', stepped(103));
+      f.clock(100, 0);
+      await f.request(100);
+      f.lane.stream(1, 2, 102);
+      f.lane.receive('panels', stepped(106, 106, 60, 2));
+      f.clock(104.5, 168, 2, true, undefined, 102, 60);
+      await f.request(104, 168, 2, false, false);
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0);
+    }));
+  });
 
   it('does not restore pixels after a refusal of a metadata-only entry', async () => withLane(async f => {
     for (const [hour, value] of [[100, 30], [101, 60], [102, 100]] as const) f.record(hour, { value });

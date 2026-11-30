@@ -111,7 +111,7 @@ const speedMenu = '.playback-speed-menu:popover-open';
 const speedTooltip = `${speed} game ${speed === 1 ? 'hour' : 'hours'} per second`;
 const preset = `${speedMenu} button[data-preset][data-tooltip=${JSON.stringify(speedTooltip)}]`;
 await click('.header-speed');
-await until(`document.querySelector(${JSON.stringify(`${speedMenu} button[data-preset]`)})`);
+await until(`!!document.querySelector(${JSON.stringify(`${speedMenu} button[data-preset]`)})`);
 if (await evaluate(`!!document.querySelector(${JSON.stringify(preset)})`)) {
   await click(preset);
 } else {

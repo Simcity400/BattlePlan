@@ -4,6 +4,7 @@ export interface MotionClock {
   readonly startPosition?: number;
   readonly anchorTimeMs: number;
   readonly speed: number;
+  readonly frameRate?: number;
   readonly seek: number;
   readonly exactHour: number;
   readonly lastHour?: number;

@@ -227,11 +227,12 @@ pub struct LeadHeld {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lead {
     pub seconds: f64,
+    pub hours: Hour,
     pub bytes: usize,
 }
 
 impl Lead {
-    pub const NONE: Self = Self { seconds: 0.0, bytes: usize::MAX };
+    pub const NONE: Self = Self { seconds: 0.0, hours: 0, bytes: usize::MAX };
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -714,10 +715,12 @@ impl Shared {
     }
 
     fn resize(&self) {
+        let playing = lock_clock(&self.clock).playing();
         let (speed, rate) = { let control = lock(&self.control); (control.pace, control.rate) };
-        let Lead { seconds, bytes, .. } = *lock(&self.lead);
+        let Lead { seconds, hours, bytes } = *lock(&self.lead);
         let quantum = ((speed / rate).round() as Hour).max(1);
-        let steps = ((seconds * speed / f64::from(quantum)).ceil() as usize).max(self.settings.ring);
+        let ahead = if playing { (seconds * speed).max(f64::from(hours)) } else { seconds * speed };
+        let steps = ((ahead / f64::from(quantum)).ceil() as usize).max(self.settings.ring);
         lock(&self.ring).resize(steps, bytes);
         self.nudge(|_| {});
     }
@@ -1512,7 +1515,7 @@ impl Playhead {
     }
 
     pub fn lead(&self, lead: Lead) {
-        *lock(&self.shared.lead) = Lead { seconds: lead.seconds.max(0.0), ..lead };
+        *lock(&self.shared.lead) = Lead { seconds: lead.seconds.max(0.0), hours: lead.hours.max(0), ..lead };
         self.shared.resize();
     }
 
@@ -1530,6 +1533,7 @@ impl Playhead {
     pub fn pause(&self) {
         lock_clock(&self.shared.clock).pause(Instant::now());
         self.shared.nudge(|_| {});
+        if self.shared.leads() { self.shared.resize(); }
         self.shared.notify_control();
     }
 

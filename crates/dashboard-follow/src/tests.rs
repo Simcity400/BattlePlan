@@ -1364,7 +1364,7 @@ fn a_listed_log_added_at_the_final_paused_hour_delivers_when_its_read_completes(
     }
     let want: Vec<(u128, Vec<(i64, State)>)> = expected.values().map(|row| (row.0, row.2.clone())).collect();
     let mut harness = harness(&pages);
-    harness.playhead().lead(playhead::Lead { seconds: 1.0, bytes: 8 << 20 });
+    harness.playhead().lead(playhead::Lead { seconds: 1.0, hours: 0, bytes: 8 << 20 });
     harness.seek(last);
     let _ = harness.play(last);
     harness.follow.follow(2, Query::Cells { table: TABLE, columns, rows: Rows::Listed }).unwrap();

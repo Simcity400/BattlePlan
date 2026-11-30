@@ -2670,21 +2670,32 @@ fn a_lead_builds_its_seconds_of_steps_past_the_head_sized_by_the_pace_and_stops_
     from_the_start(&mut consumer, &mut taken);
     playhead.wait_until(|| playhead.ring_len() == 2);
     assert_eq!(playhead.lead_held().steps, 2, "no lead: the settings' ring");
-    playhead.lead(super::Lead { seconds: 0.5, bytes: usize::MAX });
+    playhead.lead(super::Lead { seconds: 0.5, hours: 0, bytes: usize::MAX });
     assert_eq!(playhead.lead_held().steps, 30, "half a second at 240 h/s in steps of 4 h");
     playhead.wait_until(|| playhead.ring_len() == 30);
     let whole = playhead.lead_held();
     assert!(!whole.capped && whole.bytes > 0, "{whole:?}");
     playhead.pace(24.0);
     assert_eq!(playhead.lead_held().steps, 12, "steps of an hour at 24 h/s: half a second is 12");
-    playhead.lead(super::Lead { seconds: 0.01, bytes: usize::MAX });
+    playhead.lead(super::Lead { seconds: 0.01, hours: 0, bytes: usize::MAX });
     assert_eq!(playhead.lead_held().steps, 2, "never fewer than the settings' ring");
     playhead.pace(240.0);
-    playhead.lead(super::Lead { seconds: 0.5, bytes: whole.bytes / 3 });
+    playhead.lead(super::Lead { seconds: 0.5, hours: 0, bytes: whole.bytes / 3 });
     from_the_start(&mut consumer, &mut taken);
     playhead.wait_until(|| playhead.lead_held().capped);
     let capped = playhead.lead_held();
     assert!(capped.past < 30 && capped.bytes >= whole.bytes / 3, "stopped at its bytes, short of its steps: {capped:?}");
+    playhead.lead(super::Lead { seconds: 0.5, hours: 168, bytes: usize::MAX });
+    assert_eq!(playhead.lead_held().steps, 30, "paused, the hour floor waits for play");
+    playhead.play(24.0);
+    assert_eq!(playhead.lead_held().steps, 168, "playing at 24 h/s the floor holds a week of hourly steps, not half a second's 12");
+    playhead.pace(240.0);
+    assert_eq!(playhead.lead_held().steps, 42, "playing at 240 h/s in steps of 4 h a week is 42 steps");
+    playhead.pace(1440.0);
+    assert_eq!(playhead.lead_held().steps, 30, "at 1440 h/s half a second already passes the floor");
+    playhead.pace(24.0);
+    playhead.pause();
+    assert_eq!(playhead.lead_held().steps, 12, "paused again, half a second at the pace");
 }
 
 #[test]
