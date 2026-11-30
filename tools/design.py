@@ -20,8 +20,15 @@ design/schema.json declares both files: every key, its kind and its range, so a 
 never inferred from a value. A family-style key takes the kind its last word's rule gives, or the
 kind its explicit entry gives; families and followers list their keys, and a key not listed, a
 listed key missing, or a value of the wrong shape is refused by name. A key holding Min may not
-be above its partner holding Max. A role bound under a colour:text kind is gated as text and one
-under colour:mark as a mark. Emitted names may not be Rust's reserved words or collide.
+be above its partner holding Max. Emitted names may not be Rust's reserved words or collide.
+
+Every colour a widget draws comes through a family binding: a role, or {role, on, opacity}. A
+binding whose kind is colour:text or colour:mark is a pairing: the gate measures its role, at
+the opacity key it names, on each surface it names (the panel by default; a colour:surface
+binding of the same family, `+` to stack them, each at its own opacity key) at every coverage of
+the backdrop lights, against the text or the mark floor. An opacity key of kind opacity:series
+is a pairing of every series colour at that opacity. gate.pending names the pairings that are
+measured and reported but not refused, each with its reason; `check` and `generate` print them.
 """
 import argparse
 import json
@@ -299,12 +306,68 @@ class Gen:
             return explicit
         return self.schema["rules"].get(words[-1] if words else "", self.schema["default"])
 
-    def gated_bindings(self):
+    def colour_class(self, family, key):
+        kind = self.kind_of(family, key)
+        if not (isinstance(kind, str) and kind.split(":")[0] == "colour"):
+            return None
+        return kind.partition(":")[2] or "decoration"
+
+    def binding(self, where, value):
+        if isinstance(value, str):
+            return value, ["panel"], None
+        if not isinstance(value, dict) or not isinstance(value.get("role"), str) or set(value) - {"role", "on", "opacity"}:
+            fail(f"{where}: {shown(value)} is not a ColourRole, nor a {{role, on, opacity}} binding")
+        on = value.get("on", ["panel"])
+        if not isinstance(on, list) or not on or not all(isinstance(x, str) for x in on):
+            fail(f"{where}.on: give a list of surfaces")
+        opacity = value.get("opacity")
+        if opacity is not None and not isinstance(opacity, str):
+            fail(f"{where}.opacity: name an opacity key")
+        return value["role"], on, opacity
+
+    def opacity_of(self, family, ref, where):
+        if ref is None:
+            return "1.0"
+        owner, _, key = ref.rpartition(".")
+        owner = owner or family
+        table = self.s.get(owner, {})
+        if key not in table or self.kind_of(owner, key) not in ("opacity", "opacity:series"):
+            fail(f"{where}.opacity: {ref!r} is not an opacity key")
+        return bounded(table[key], f"{owner}.{key}", 0, 1)
+
+    def pairings(self):
+        out = []
         for family, table in self.s.items():
             for key, value in table.items():
-                kind = self.kind_of(family, key)
-                if isinstance(kind, str) and kind.startswith("colour:"):
-                    yield kind.split(":", 1)[1], value
+                cls = self.colour_class(family, key)
+                if cls is None:
+                    continue
+                where = f"{family}.{key}"
+                role, on, opacity = self.binding(where, value)
+                self.role("ColourRole", role, where)
+                if cls in ("surface", "decoration") and on != ["panel"]:
+                    fail(f"{where}: a {cls} lies on the panel; only an ink or a mark names what it is drawn on")
+                if cls == "decoration" and opacity is not None:
+                    fail(f"{where}: a decoration takes no opacity key")
+                if cls not in ("text", "mark"):
+                    continue
+                stacks = []
+                for surface in on:
+                    layers = []
+                    for name in ([] if surface == "panel" else surface.split("+")):
+                        if name not in table or self.colour_class(family, name) != "surface":
+                            fail(f"{where}.on: {name!r} is not a surface of {family}")
+                        band, _, band_opacity = self.binding(f"{family}.{name}", table[name])
+                        layers.append(f"({self.role('ColourRole', band, f'{family}.{name}')}, {self.opacity_of(family, band_opacity, f'{family}.{name}')})")
+                    stacks.append("&[" + ", ".join(layers) + "]")
+                out.append((where, self.role("ColourRole", role, where), cls, stacks, self.opacity_of(family, opacity, where)))
+        for family, table in self.s.items():
+            for key, value in table.items():
+                if self.kind_of(family, key) == "opacity:series":
+                    out.append((f"{family}.{key}", "SERIES", "mark", ["&[]"], bounded(value, f"{family}.{key}", 0, 1)))
+        ring = self.t["focusRing"]["colour"]
+        out.append(("focusRing.colour", self.role("ColourRole", ring, "focusRing.colour"), "mark", ["&[]"], "1.0"))
+        return out
 
     def role(self, enum, name, where):
         if name not in self.enums[enum]:
@@ -333,7 +396,7 @@ class Gen:
         t, s = self.t, self.s
         self.w("//! Generated by `python tools/design.py generate` from design/tokens.json and design/family-styles.json; do not edit.")
         self.w("use crate::colour::{Colour, Srgb8};")
-        self.w("use crate::gate::GateDesign;")
+        self.w("use crate::gate::{GateDesign, Pairing, PairingInk as Ink};")
         self.w("use crate::glass::ShadowLayer;")
         self.w("use crate::motion::{CubicBezier, Easing, Motion};")
         self.w("use crate::palette::RampKind;")
@@ -576,16 +639,20 @@ class Gen:
 
     def gate(self):
         g, glass = self.t["gate"], self.t["glass"]
-        gated = {"text": list(g["textRoles"]), "mark": list(g["markRoles"])}
-        for gate, value in self.gated_bindings():
-            if value in self.enums["ColourRole"] and value not in gated[gate]:
-                gated[gate].append(value)
+        pairings = self.pairings()
+        names = {name for name, *_ in pairings}
+        self.pending = []
+        for i, entry in enumerate(g["pending"]):
+            name = entry["pairing"]
+            if name not in names:
+                fail(f"gate.pending[{i}]: {name!r} is not a pairing; a pairing is a binding whose kind is colour:text or colour:mark")
+            if name in [n for n, _ in self.pending]:
+                fail(f"gate.pending[{i}]: {name!r} is listed twice")
+            self.pending.append((name, entry["reason"]))
         for m in MODES:
             low, high = g["lightnessBand"][m]
             if not 0 <= decimal(low, "gate.lightnessBand") <= decimal(high, "gate.lightnessBand") <= 1:
                 fail(f"gate.lightnessBand.{m}: give a band from 0 to 1, lowest first")
-        roles = [self.role("ColourRole", r, "gate.textRoles") for r in gated["text"]]
-        marks = [self.role("ColourRole", r, "gate.markRoles") for r in gated["mark"]]
         panel = glass["surfaces"]["panel"]
         backdrop = glass["backdrop"]
         canvas = backdrop["canvas"]
@@ -602,13 +669,17 @@ class Gen:
         self.w(f"    flat_tint: {self.role('ColourRole', panel['flatTint'], 'glass.surfaces.flatTint')},")
         self.w(f"    saturation: {real(glass['saturation'], 'glass.saturation')},")
         self.w(f"    text: {positive(g['text'], 'gate.text', 'f64')},")
-        self.w(f"    text_roles: &[{', '.join(roles)}],")
         self.w(f"    marks: {positive(g['marks'], 'gate.marks', 'f64')},")
-        self.w(f"    mark_roles: &[{', '.join(marks)}],")
         self.w(f"    cvd_target: {real(g['cvdTarget'], 'gate.cvdTarget', 'f64')},")
         self.w(f"    normal_floor: {real(g['normalFloor'], 'gate.normalFloor', 'f64')},")
         self.w(f"    chroma_floor: {real(g['chromaFloor'], 'gate.chromaFloor', 'f64')},")
         self.w(f"    lightness_band: [{bands}],")
+        self.w("    pairings: &[")
+        for name, role, cls, stacks, opacity in pairings:
+            ink = "Ink::Series" if role == "SERIES" else f"Ink::Role({role})"
+            self.w(f"        Pairing {{ name: {json.dumps(name)}, ink: {ink}, text: {'true' if cls == 'text' else 'false'}, on: &[{', '.join(stacks)}], opacity: {opacity} }},")
+        self.w("    ],")
+        self.w(f"    pending: &[{', '.join(json.dumps(n) for n, _ in self.pending)}],")
         self.w("};")
         self.w()
 
@@ -846,7 +917,10 @@ class Gen:
         unknown = [k for k in table if k not in declared]
         if unknown:
             fail(f"{owner}.{unknown[0]}: not a key of {owner}")
-        missing = [k for k in declared if k not in table]
+        derived = [k for k in declared if self.kind_of(owner, k) == "panel-tint"]
+        if authored := [k for k in derived if k in table]:
+            fail(f"{owner}.{authored[0]}: the panel's tint comes from glass.surfaces.panel.tint; it is not authored here")
+        missing = [k for k in declared if k not in table and k not in derived]
         if missing:
             fail(f"{owner}.{missing[0]}: missing")
         out, names = [], set()
@@ -855,6 +929,10 @@ class Gen:
             if name in names:
                 fail(f"{owner}.{key}: makes the field {name}, which another key makes too")
             names.add(name)
+            if key in derived:
+                tint = self.t["glass"]["surfaces"]["panel"]["tint"]
+                out.append((name, "ColourRole", self.role("ColourRole", tint, "glass.surfaces.panel.tint"), None))
+                continue
             ty, expr, variants = self.field(owner, key, table[key], type_prefix, scaled)
             out.append((name, ty, expr, variants))
         for key in declared:
@@ -886,6 +964,8 @@ class Gen:
 
     def scalar(self, kind, value, where, scaled):
         base, _, _ = kind.partition(":")
+        if base == "colour":
+            value = self.binding(where, value)[0]
         if base in ROLE_KINDS or base == "ramp":
             enum = ROLE_KINDS.get(base, "RampKind")
             names = ("sequential", "diverging") if base == "ramp" else self.enums[enum]
@@ -1004,6 +1084,9 @@ def main(argv):
         print(f"FAIL design source: {error}")
         return 1
     path = args.root / OUTPUT
+    tokens = json.loads((args.root / TOKENS).read_text(encoding="utf-8"), parse_float=Decimal)
+    for entry in tokens["gate"]["pending"]:
+        print(f"warning: {entry['pairing']} is pending, measured and reported but not refused: {entry['reason']}")
     if args.command == "generate":
         path.write_text(text, encoding="utf-8", newline="\n")
         print(f"wrote {OUTPUT.as_posix()}")
