@@ -23,7 +23,7 @@ pub enum Job {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Files {
     Idle,
-    Busy { job: Job, token: Token },
+    Busy { job: Job, token: Token, under: Option<crate::settings::Choice> },
     Failed { job: Job, why: String },
 }
 
@@ -36,6 +36,8 @@ pub struct FileJobs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FilesEvent {
     Start(Job),
+    #[serde(skip)]
+    StartUnder(Job, crate::settings::Choice),
     Cancel,
     Retry,
     Dismiss,
@@ -55,7 +57,7 @@ pub enum FilesEffect {
 impl Kind for FilesEvent {
     fn kind(&self) -> &'static str {
         match self {
-            FilesEvent::Start(_) => "start",
+            FilesEvent::Start(_) | FilesEvent::StartUnder(..) => "start",
             FilesEvent::Cancel => "cancel",
             FilesEvent::Retry => "retry",
             FilesEvent::Dismiss => "dismiss",
@@ -96,6 +98,10 @@ pub fn job_name(job: &Job) -> &'static str {
     }
 }
 
+pub fn not_chosen(image: &str) -> String {
+    format!("The image “{image}” was kept but not chosen, because another choice was made after asking for it. Choose “{image}” to use it.")
+}
+
 pub fn not_opened(theme: &str) -> String {
     format!("The theme “{theme}” was imported but not opened, because another theme is being edited. Finish or cancel that one, then import “{theme}” again.")
 }
@@ -126,14 +132,21 @@ impl FileJobs {
         }
     }
 
-    fn start(&mut self, job: Job) -> Outcome<FilesEffect> {
+    pub fn under(&self) -> Option<&crate::settings::Choice> {
+        match &self.state {
+            Files::Busy { under, .. } => under.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn start(&mut self, job: Job, under: Option<crate::settings::Choice>) -> Outcome<FilesEffect> {
         let token = self.mint.next();
         let effect = match &job {
             Job::ImportTheme { from } => FilesEffect::Import { token, from: from.clone() },
             Job::ExportTheme { theme, to } => FilesEffect::Export { token, theme: theme.clone(), to: to.clone() },
             Job::StoreImage { from, .. } => FilesEffect::Store { token, from: from.clone() },
         };
-        self.state = Files::Busy { job, token };
+        self.state = Files::Busy { job, token, under };
         Outcome::one(effect)
     }
 }
@@ -168,11 +181,12 @@ impl Machine for FileJobs {
             }
         }
         match (&self.state, event) {
-            (Files::Busy { .. }, FilesEvent::Start(_)) => Outcome::refuse(WAIT_FOR_FILE),
-            (_, FilesEvent::Start(job)) => self.start(job),
+            (Files::Busy { .. }, FilesEvent::Start(_) | FilesEvent::StartUnder(..)) => Outcome::refuse(WAIT_FOR_FILE),
+            (_, FilesEvent::Start(job)) => self.start(job, None),
+            (_, FilesEvent::StartUnder(job, under)) => self.start(job, Some(under)),
             (Files::Failed { job, .. }, FilesEvent::Retry) => {
                 let job = job.clone();
-                self.start(job)
+                self.start(job, None)
             }
             (Files::Busy { .. }, FilesEvent::Cancel) | (Files::Failed { .. }, FilesEvent::Dismiss) => {
                 self.state = Files::Idle;

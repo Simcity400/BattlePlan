@@ -325,6 +325,17 @@ pub fn theme_taken(name: &str) -> String {
 }
 
 impl Settings {
+    pub fn choice(&self, use_for: &crate::files::ImageUse) -> Choice {
+        use crate::files::ImageUse;
+        let icon = |styles: &BTreeMap<String, IconStyle>, id: &String| Choice::Icon(styles.get(id).and_then(|style| style.icon.clone()));
+        match use_for {
+            ImageUse::Backdrop => Choice::Backdrop(self.appearance.backdrop.kind.clone()),
+            ImageUse::WorkspaceBackdrop => Choice::Workspace(self.appearance.workspace_backdrop.as_ref().map(|backdrop| backdrop.kind.clone())),
+            ImageUse::SidebarIcon(id) => icon(&self.sidebar_icons, id),
+            ImageUse::WidgetIcon(kind) => icon(&self.widget_icons, kind),
+        }
+    }
+
     pub fn with_image(&self, image: String, use_for: &crate::files::ImageUse) -> Settings {
         use crate::files::ImageUse;
         let mut next = self.clone();
@@ -349,6 +360,13 @@ impl Settings {
         }
         next
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Backdrop(BackdropKind),
+    Workspace(Option<BackdropKind>),
+    Icon(Option<Icon>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
