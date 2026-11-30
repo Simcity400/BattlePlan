@@ -45,6 +45,24 @@ pub enum Found {
     Failed(String),
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Frame {
+    pub requests: Vec<Request>,
+    pub due: Vec<(SourceId, Reading)>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Delivered {
+    Dropped,
+    Taken(Vec<Reading>),
+}
+
+impl Delivered {
+    pub fn accepted(&self) -> bool {
+        matches!(self, Delivered::Taken(_))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Delivery {
     pub request: Request,
@@ -134,7 +152,6 @@ pub(crate) struct Source {
     pub(crate) picture: Option<Reading>,
     pub(crate) verdict: Option<Final>,
     ahead: Vec<Reading>,
-    due: Vec<Reading>,
 }
 
 impl Source {
@@ -166,7 +183,7 @@ impl Source {
         self.verdict_for(hour, generation).is_some() || self.picture.as_ref().is_some_and(|r| r.generation == generation)
     }
 
-    fn settle(&mut self, hour: i32, generation: u64) {
+    fn settle(&mut self, hour: i32, generation: u64) -> Vec<Reading> {
         let answer = self.answers.iter().find(|a| a.hour == hour);
         match answer.filter(|a| a.is_final()).map(|a| &a.answer) {
             Some(Answer::Reading(r)) if !r.picture() => self.verdict = Some(Final { hour, generation, verdict: Verdict::NotRecorded(r.clone()) }),
@@ -179,15 +196,15 @@ impl Source {
         }
         let (due, ahead): (Vec<Reading>, Vec<Reading>) = std::mem::take(&mut self.ahead).into_iter().partition(|r| r.shows <= hour);
         self.ahead = ahead;
-        let Some(best) = due.iter().max_by_key(|r| r.rank()).cloned() else { return };
-        self.due.extend(due);
+        let Some(best) = due.iter().max_by_key(|r| r.rank()) else { return due };
         let better = match &self.picture {
             Some(r) if r.generation == generation => best.rank() > r.rank(),
             _ => true,
         };
         if better {
-            self.picture = Some(best);
+            self.picture = Some(best.clone());
         }
+        due
     }
 }
 
@@ -224,7 +241,7 @@ impl Engine {
         if let Some(at) = self.sources.iter().position(|s| s.instance == instance) {
             return at;
         }
-        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), due: Vec::new() });
+        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new() });
         self.sources.len() - 1
     }
 
@@ -260,7 +277,7 @@ impl Engine {
         }
     }
 
-    pub fn frame(&mut self, clock: &Clock) -> Vec<Request> {
+    pub fn frame(&mut self, clock: &Clock) -> Frame {
         if clock.generation != self.generation {
             self.generation = clock.generation;
             for source in &mut self.sources {
@@ -282,24 +299,20 @@ impl Engine {
         let reading_frame = self.read_slot != Some((cadence.slot, cadence.stride, generation));
         self.read_slot = Some((cadence.slot, cadence.stride, generation));
         let kept = self.extent.map_or(cadence.hour, |e| cadence.hour.min(e.last()));
-        let mut out = Vec::new();
+        let mut out = Frame::default();
         for (id, source) in self.sources.iter_mut().enumerate() {
-            source.settle(cadence.hour, generation);
+            out.due.extend(source.settle(cadence.hour, generation).into_iter().map(|r| (id, r)));
             source.answers.retain(|a| a.hour >= kept);
             let wanted = reading_frame || !source.presentable(cadence.hour, generation);
             let hours = std::iter::once((cadence.hour, wanted)).chain(cadence.next.filter(|&n| n != cadence.hour).map(|n| (n, true)));
             for (hour, wanted) in hours {
                 if source.needs(hour, generation, wanted) {
                     source.asked.push(Asked { hour, generation, issued: source.revision });
-                    out.push(Request { source: id, hour, generation });
+                    out.requests.push(Request { source: id, hour, generation });
                 }
             }
         }
         out
-    }
-
-    pub fn take_due(&mut self, source: SourceId) -> Vec<Reading> {
-        std::mem::take(&mut self.sources[source].due)
     }
 
     pub fn retry(&mut self, source: SourceId) -> bool {
@@ -313,18 +326,18 @@ impl Engine {
         }
     }
 
-    pub fn deliver(&mut self, delivery: Delivery) -> bool {
+    pub fn deliver(&mut self, delivery: Delivery) -> Delivered {
         let Delivery { request, found } = delivery;
         let generation = self.generation;
         let hour = self.cadence.map(|c| c.hour);
         let Some(source) = self.sources.get_mut(request.source) else {
             self.dropped += 1;
-            return false;
+            return Delivered::Dropped;
         };
         let at = source.asked.iter().position(|a| a.hour == request.hour && a.generation == request.generation);
         let (Some(at), true) = (at, request.generation == generation) else {
             self.dropped += 1;
-            return false;
+            return Delivered::Dropped;
         };
         let asked = source.asked.swap_remove(at);
         let answer = match found {
@@ -340,10 +353,7 @@ impl Engine {
         }
         source.answers.retain(|a| a.hour != request.hour);
         source.answers.push(Answered { hour: request.hour, answer, issued: asked.issued });
-        if let Some(hour) = hour {
-            source.settle(hour, generation);
-        }
-        true
+        Delivered::Taken(hour.map(|hour| source.settle(hour, generation)).unwrap_or_default())
     }
 
     pub fn decide(&self, source: SourceId, playing: bool) -> Decision {
