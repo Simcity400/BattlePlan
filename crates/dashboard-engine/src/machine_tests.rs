@@ -314,7 +314,8 @@ impl Run {
         let country = views::find("factories", "country").unwrap();
         let views = vec![(race, race.options(Vec::new()).unwrap()), (country, country.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap()), (&TABLE, TABLE.options(Vec::new()).unwrap())];
         let placements = views.iter().map(|(view, options)| Placement { view, options: options.clone(), rect: RECT }).collect();
-        let page = Page::new(placements, Span::new(FIRST, LAST).unwrap()).unwrap();
+        let mut page = Page::new(placements, Span::new(FIRST, LAST).unwrap()).unwrap();
+        page.set_late(case.floor);
         let clock = Clock { position: f64::from(case.start), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
         let world = World { now: Frontiers { fine: case.fine, coarse: case.coarse.max(case.fine) }, states: HashMap::new() };
         Run {
@@ -719,48 +720,50 @@ fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), Stri
         Pacing::Uneven => (60.0, &[1.0 / 60.0, 1.0 / 30.0]),
     };
     run.clock = Clock { position: f64::from(case.from) + 0.25, speed, frame_rate, playing: true, generation: run.clock.generation + 1 };
-    let warm = 2 * case.late + u64::from(case.pacing == Pacing::Uneven);
-    let mut due: Vec<(u64, Request)> = Vec::new();
-    let mut first: Vec<usize> = Vec::new();
+    let mut due: Vec<(u64, u64, Request)> = Vec::new();
     let mut seed = case.seed | 1;
-    for frame in 0..warm + 16 {
+    let (mut known, mut grown, mut longest) = ([case.floor; SOURCES], [0u64; SOURCES], speed / frame_rate);
+    for frame in 0..2 * case.late + 16 {
         if frame > 0 {
-            run.clock.position += speed * steps[usize::try_from(frame).unwrap() % steps.len()];
+            let step = speed * steps[usize::try_from(frame).unwrap() % steps.len()];
+            run.clock.position += step;
+            if step > longest + 1e-9 {
+                (longest, grown) = (step, [frame; SOURCES]);
+            }
         }
         let at = expected(&run.clock);
         if at.hour >= LAST {
             break;
         }
-        let (now, later): (Vec<_>, Vec<_>) = due.into_iter().partition(|(at, _)| *at <= frame);
+        let (now, later): (Vec<_>, Vec<_>) = due.into_iter().partition(|(at, _, _)| *at <= frame);
         due = later;
-        for (_, request) in now {
+        for (_, _, request) in now {
             run.hand_request(request);
         }
         let requests = run.asked()?;
         let snapshot = run.world.now;
         for request in requests {
-            let delay = if first.contains(&request.source) {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                seed % (case.late + 1)
-            } else {
-                first.push(request.source);
-                case.late
-            };
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let delay = case.floor + seed % (case.late - case.floor + 1);
+            if delay > known[request.source] {
+                (known[request.source], grown[request.source]) = (delay, frame);
+            }
             run.pending.push((request, snapshot));
             if delay == 0 {
                 run.hand_request(request);
             } else {
-                due.push((frame + delay, request));
+                due.push((frame + delay, delay, request));
             }
         }
         run.check()?;
-        if frame >= warm {
-            for widget in 0..WIDGETS {
+        for widget in 0..WIDGETS {
+            let (known, grown) = (known[SOURCE[widget]], grown[SOURCE[widget]]);
+            if frame > grown + 2 * known {
                 let body = run.page.hosted(widget).body();
                 if !matches!(body, Body::Picture | Body::NotRecorded { .. }) {
-                    return Err(format!("widget {widget}: playing at {speed} h/s ({:?}) with answers at most {} frames late, frame {frame} after a warm-up of {warm} presents {body:?} at hour {}", case.pacing, case.late, at.hour));
+                    return Err(format!("widget {widget}: playing at {speed} h/s ({:?}) with answers {}..={} frames late, frame {frame} ({known} frames late first asked at frame {grown}) presents {body:?} at hour {}", case.pacing, case.floor, case.late, at.hour));
                 }
             }
         }
@@ -776,6 +779,7 @@ struct Case {
     then: bool,
     fail: bool,
     fades: bool,
+    floor: u64,
     late: u64,
     pace: usize,
     pacing: Pacing,
@@ -841,19 +845,19 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
 fn case() -> impl Strategy<Value = Case> {
     let position = (FIRST - 30..LAST + 30, FIRST - 50..LAST, FIRST - 50..LAST + 1, any::<bool>(), any::<bool>(), any::<bool>());
     let pacing = prop_oneof![Just(Pacing::Sixty), Just(Pacing::Thirty), Just(Pacing::Uneven)];
-    let late = (0..=LATE, 1..SPEEDS.len(), pacing, FIRST..FIRST + 60, any::<u64>());
-    (position, late).prop_map(|((start, fine, coarse, then, fail, fades), (late, pace, pacing, from, seed))| Case { start, fine, coarse, then, fail, fades, late, pace, pacing, from, seed })
+    let late = ((0..=LATE, 0..=LATE), 1..SPEEDS.len(), pacing, FIRST..FIRST + 60, any::<u64>());
+    (position, late).prop_map(|((start, fine, coarse, then, fail, fades), ((a, b), pace, pacing, from, seed))| Case { start, fine, coarse, then, fail, fades, floor: a.min(b).min(2), late: a.max(b), pace, pacing, from, seed })
 }
 
 fn quiet(start: i32, fine: i32, coarse: i32) -> Case {
-    Case { start, fine, coarse, then: false, fail: false, fades: true, late: 0, pace: 1, pacing: Pacing::Sixty, from: FIRST, seed: 1 }
+    Case { start, fine, coarse, then: false, fail: false, fades: true, floor: 0, late: 0, pace: 1, pacing: Pacing::Sixty, from: FIRST, seed: 1 }
 }
 
 #[test]
 fn every_frame_at_top_speed_shows_the_slots_picture_when_answers_come_a_frame_late() {
     for pacing in [Pacing::Sixty, Pacing::Thirty, Pacing::Uneven] {
         for (late, pace) in [(1, SPEEDS.len() - 1), (1, SPEEDS.len() - 2), (2, 3), (3, 2), (1, 1)] {
-            let case = Case { late, pace, pacing, from: FIRST + 23, ..quiet(1_010, LAST, LAST) };
+            let case = Case { floor: late, late, pace, pacing, from: FIRST + 23, ..quiet(1_010, LAST, LAST) };
             assert_eq!(play(&case, &[]), Ok(()), "{late} frames late at {} h/s ({pacing:?})", SPEEDS[pace]);
         }
     }
