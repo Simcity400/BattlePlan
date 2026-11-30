@@ -1,5 +1,6 @@
 pub mod army;
 pub mod catalogue;
+pub mod chart_read;
 mod descriptor;
 pub mod factories;
 pub mod fold;
@@ -40,6 +41,8 @@ pub fn find(name: &str) -> Option<&'static Descriptor> {
 
 #[cfg(test)]
 mod fold_tests;
+#[cfg(test)]
+mod chart_read_tests;
 #[cfg(test)]
 mod level_tests;
 #[cfg(test)]

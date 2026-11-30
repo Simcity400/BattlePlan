@@ -1,0 +1,257 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use timeline::Span;
+
+use crate::level::{Bucket, Held, LEVELS, LevelReader, Population, RECORDED, Sum, bucket_of, bucket_start, level_span};
+use crate::stream::{Decoder, SEGMENT_SHIFT};
+
+pub trait Source {
+    fn chunks(&self) -> &[Span];
+
+    fn hours(&mut self, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String>;
+
+    fn level(&mut self, level: usize, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String>;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cost {
+    pub level_entries: u64,
+    pub window_records: u64,
+    pub warm_records: u64,
+    pub hour_entries: u64,
+    pub hour_bytes: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Edge {
+    pub from: i32,
+    pub through: i32,
+    pub shift: u32,
+    decoder: Decoder,
+    pub population: Population,
+    keys: Option<BTreeSet<u64>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Read {
+    pub shift: u32,
+    pub first: i64,
+    pub closed: Vec<BTreeMap<u64, Bucket>>,
+    pub entered: BTreeMap<u64, Held>,
+    pub edge: Edge,
+    pub gains: Vec<Gain>,
+    pub cost: Cost,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Gain {
+    Hour { hour: i32, changes: Vec<(u64, Held)> },
+    Closed { bucket: i64 },
+}
+
+pub fn level_for(shift: u32) -> Option<usize> {
+    LEVELS.iter().rposition(|&l| l <= shift)
+}
+
+fn wanted(keys: Option<&BTreeSet<u64>>, key: u64) -> bool {
+    key == RECORDED || keys.is_none_or(|k| k.contains(&key))
+}
+
+fn reason_of(held: &Held) -> Option<Arc<str>> {
+    match held {
+        Held::Missing(why) => Some(Arc::clone(why)),
+        _ => None,
+    }
+}
+
+struct Window {
+    first: i64,
+    per: usize,
+    skip: usize,
+    pieces: Vec<BTreeMap<u64, Vec<(usize, Bucket)>>>,
+}
+
+impl Window {
+    fn put(&mut self, unit: i64, parts: BTreeMap<u64, Bucket>, keys: Option<&BTreeSet<u64>>, cost: &mut Cost) {
+        let n = parts.len() as u64;
+        let slot = usize::try_from(unit - self.first).ok().and_then(|rel| Some((rel % self.per, self.pieces.get_mut(rel / self.per)?)));
+        let Some((index, slot)) = slot else {
+            cost.warm_records += n;
+            return;
+        };
+        cost.window_records += n;
+        for (key, b) in parts {
+            if wanted(keys, key) {
+                slot.entry(key).or_default().push((index, b));
+            }
+        }
+    }
+
+    fn finish(self) -> Vec<BTreeMap<u64, Bucket>> {
+        let (per, skip) = (self.per, self.skip);
+        self.pieces
+            .into_iter()
+            .enumerate()
+            .map(|(target, parts)| {
+                let from = if target == 0 { skip } else { 0 };
+                parts
+                    .into_iter()
+                    .map(|(key, mut pieces)| {
+                        pieces.sort_by_key(|(i, _)| *i);
+                        let (mut sum, mut reason, mut end, mut next) = (Sum::EMPTY, None, Held::Absent, from);
+                        for (i, b) in pieces {
+                            if i > next {
+                                sum = sum.then(Sum::held(&Held::Absent));
+                            }
+                            sum = sum.then(b.sum);
+                            reason = reason.or(b.reason);
+                            end = b.end;
+                            next = i + 1;
+                        }
+                        if next < per {
+                            sum = sum.then(Sum::held(&Held::Absent));
+                            end = Held::Absent;
+                        }
+                        (key, Bucket { sum, end, reason })
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, last: i32, shift: u32) -> Result<Read, String> {
+    let chunks = source.chunks().to_vec();
+    let branch = match (chunks.first(), chunks.last()) {
+        (Some(a), Some(z)) => Span::new(a.first(), z.last()).ok_or("an empty branch")?,
+        _ => return Err("the branch has no chunk".into()),
+    };
+    if !branch.contains(first) || !branch.contains(last) || first > last {
+        return Err(format!("the window {first}..{last} is not inside the branch {}..{}", branch.first(), branch.last()));
+    }
+    let (a, b) = (bucket_of(first, shift), bucket_of(last, shift));
+    let window_hour = i32::try_from(bucket_start(a, shift)).unwrap_or(i32::MIN).max(branch.first());
+    let edge_from = i32::try_from(bucket_start(b, shift)).unwrap_or(i32::MIN).max(branch.first());
+    let start = crate::chunk_of(&chunks, window_hour).ok_or("the window starts outside the branch")?;
+    let mut cost = Cost::default();
+    let level = level_for(shift);
+    let unit_shift = level.map_or(0, |l| LEVELS[l]);
+    let per = 1usize << (shift - unit_shift);
+    let unit_first = bucket_start(a, shift) >> unit_shift;
+    let skip = usize::try_from((i64::from(branch.first()) >> unit_shift) - unit_first).unwrap_or(0);
+    let mut window = Window { first: unit_first, per, skip, pieces: vec![BTreeMap::new(); usize::try_from(b - a).unwrap_or(0)] };
+    let mut decoder = Decoder::default();
+    let mut failed: Result<(), String> = Ok(());
+    let (state, absent) = match level {
+        Some(level) => {
+            let mut reader = LevelReader::default();
+            let stop = (bucket_start(b, shift) >> unit_shift) - 1;
+            for (chunk, span) in chunks.iter().enumerate().skip(start) {
+                let span = level_span(*span, unit_shift);
+                let through = i64::from(span.last()).min(stop);
+                if through < i64::from(span.first()) {
+                    break;
+                }
+                source.level(level, chunk, span.first(), i32::try_from(through).unwrap_or(span.last()), &mut |at, bytes| {
+                    cost.level_entries += 1;
+                    if failed.is_ok() {
+                        failed = reader.entry(i64::from(at), bytes, |unit, parts| window.put(unit, parts, keys, &mut cost)).map_err(|e| e.to_string());
+                    }
+                })?;
+                failed.clone()?;
+            }
+            reader.finish(|unit, parts| window.put(unit, parts, keys, &mut cost));
+            let edge_chunk = crate::chunk_of(&chunks, edge_from).ok_or("the open bucket is outside the branch")?;
+            let segment = i32::try_from((i64::from(edge_from) >> SEGMENT_SHIFT) << SEGMENT_SHIFT).unwrap_or(edge_from).max(chunks[edge_chunk].first());
+            if segment < edge_from {
+                source.hours(edge_chunk, segment, edge_from - 1, &mut |hour, bytes| {
+                    cost.hour_entries += 1;
+                    cost.hour_bytes += bytes.len() as u64;
+                    if failed.is_ok() {
+                        failed = decoder.hour(hour, bytes).map(drop).map_err(|e| e.to_string());
+                    }
+                })?;
+                failed.clone()?;
+            }
+            (reader.carried, reader.absent)
+        }
+        None => {
+            let mut population = Population::default();
+            for (chunk, span) in chunks.iter().enumerate().skip(start) {
+                let through = span.last().min(edge_from - 1);
+                if through < span.first() {
+                    break;
+                }
+                source.hours(chunk, span.first(), through, &mut |hour, bytes| {
+                    cost.hour_entries += 1;
+                    cost.hour_bytes += bytes.len() as u64;
+                    if failed.is_err() {
+                        return;
+                    }
+                    match decoder.hour(hour, bytes) {
+                        Ok(records) => {
+                            population.hour(hour, &records);
+                            let parts: BTreeMap<u64, Bucket> = population.state.iter().filter(|(_, h)| **h != Held::Absent).map(|(k, h)| (*k, Bucket { sum: Sum::held(h), end: h.clone(), reason: reason_of(h) })).collect();
+                            window.put(i64::from(hour), parts, keys, &mut cost);
+                        }
+                        Err(e) => failed = Err(e.to_string()),
+                    }
+                })?;
+                failed.clone()?;
+            }
+            let absent = population.replay().absent().cloned();
+            (population.state, absent)
+        }
+    };
+    let entered: BTreeMap<u64, Held> = state.into_iter().filter(|(k, h)| wanted(keys, *k) && *h != Held::Absent).collect();
+    let closed = window.finish();
+    let mut edge = Edge { from: edge_from, through: edge_from - 1, shift, decoder, population: Population::resume(entered.clone(), absent), keys: keys.cloned() };
+    let mut gains = Vec::new();
+    edge.extend(source, last, &mut cost, &mut gains)?;
+    Ok(Read { shift, first: a, closed, entered, edge, gains, cost })
+}
+
+impl Edge {
+    fn extend(&mut self, source: &mut dyn Source, through: i32, cost: &mut Cost, gains: &mut Vec<Gain>) -> Result<(), String> {
+        let chunks = source.chunks().to_vec();
+        while self.through < through {
+            let next = self.through + 1;
+            let chunk = crate::chunk_of(&chunks, next).ok_or("an hour outside the branch")?;
+            let last = through.min(chunks[chunk].last());
+            let mut failed: Result<(), String> = Ok(());
+            let shows = source.hours(chunk, next, last, &mut |hour, bytes| {
+                cost.hour_entries += 1;
+                cost.hour_bytes += bytes.len() as u64;
+                if failed.is_err() {
+                    return;
+                }
+                match self.decoder.hour(hour, bytes) {
+                    Ok(records) => {
+                        if hour > self.from && i64::from(hour) & ((1i64 << self.shift) - 1) == 0 {
+                            gains.push(Gain::Closed { bucket: bucket_of(hour, self.shift) - 1 });
+                            self.from = hour;
+                        }
+                        let keys = self.keys.as_ref();
+                        let changes = self.population.hour(hour, &records).into_iter().filter(|(k, _)| wanted(keys, *k)).collect();
+                        gains.push(Gain::Hour { hour, changes });
+                        self.through = hour;
+                    }
+                    Err(e) => failed = Err(e.to_string()),
+                }
+            })?;
+            failed?;
+            if shows < last {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn append(&mut self, source: &mut dyn Source, hour: i32) -> Result<(Vec<Gain>, Cost), String> {
+        let mut cost = Cost::default();
+        let mut gains = Vec::new();
+        self.extend(source, hour, &mut cost, &mut gains)?;
+        Ok((gains, cost))
+    }
+}
