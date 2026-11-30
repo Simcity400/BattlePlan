@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::stream::{Dark, Decoder, Reading, Record};
 use crate::stream_out::{HistoryOut, SeriesOut};
-use crate::stream_replay::{HistoryReplay, Run, SeriesReplay};
+use crate::stream_replay::{HistoryReplay, Run};
 
 const ABSENT: &str = "no row at this hour";
 
