@@ -65,6 +65,8 @@ pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<app_harness::Shot, Str
     }
 }
 
+pub const PRESS_FRAMES: u32 = 8;
+
 pub struct Run<'a> {
     pub script: &'a Path,
     pub shot: Option<&'a Path>,
@@ -98,10 +100,20 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
         match script::action(step)? {
             Action::App(event) => app.push(event),
             Action::Press(label) => {
-                let at = shell.find(&label).ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
+                let mut at = shell.find(&label);
+                for _ in 0..PRESS_FRAMES {
+                    turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                    let now = shell.find(&label);
+                    if now.is_some() && now == at {
+                        break;
+                    }
+                    at = now;
+                }
+                let at = at.ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
                 events.extend(script::click(at, egui::PointerButton::Primary));
             }
             Action::HoldFiles(held) => shell.hold_files(held),
+            Action::Damage => drop(shell.damage_unit()?),
             Action::Until { label, frames } => {
                 let mut left = frames;
                 while shell.find(&label).is_none() {

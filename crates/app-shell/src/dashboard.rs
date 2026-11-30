@@ -11,6 +11,7 @@ use widget_bars::Bars;
 use widget_core::body::Subject;
 use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 
+pub const LATE_FRAMES: u64 = 1;
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,10 +32,13 @@ enum Drawn {
 pub struct Widget {
     pub placement: PlacementId,
     pub title: String,
+    pub name: String,
     pub rect: Rect,
     drawn: Drawn,
     id: WidgetId,
     pub faults: Option<String>,
+    pub patches: u64,
+    pub hidden: bool,
 }
 
 pub struct Asks {
@@ -53,6 +57,10 @@ pub struct Dashboard {
     pub delivered: u64,
     pub patched: bool,
     pub placed: u64,
+    pub arranged: u64,
+    pub failed: Vec<String>,
+    pub asked: BTreeMap<SourceId, u64>,
+    area: Rect,
     offset: f32,
     pub bottom: f32,
     waiting: Vec<(u64, Vec<Delivery>)>,
@@ -110,17 +118,20 @@ impl Dashboard {
         }
     }
 
-    pub fn show(&mut self, content: Content, rects: &BTreeMap<PlacementId, Rect>, height: f32, renderer: &mut Renderer) -> Result<(), String> {
-        self.bottom = height;
-        if self.content.as_ref() == Some(&content) {
-            self.place(rects, renderer);
-            return Ok(());
+    fn same_base(&self, content: &Content) -> bool {
+        self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.branch == content.branch && held.extent == content.extent && held.revision == content.revision)
+    }
+
+    fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<Vec<dashboard_engine::Placement>, String> {
+        let mut kept: BTreeMap<PlacementId, WidgetId> = BTreeMap::new();
+        for widget in self.widgets.drain(..) {
+            if matches!(widget.drawn, Drawn::Engine(_)) {
+                kept.insert(widget.placement, widget.id);
+            } else {
+                let _ = renderer.remove_widget(widget.id);
+            }
         }
-        self.clear(renderer);
-        self.generation += 1;
-        let span = timeline::Span::new(content.extent.first, content.extent.last).ok_or("The shown history holds no hours.")?;
         let mut engine = Vec::new();
-        let mut widgets = Vec::new();
         for placement in &content.placements {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
             let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &placement.options)));
@@ -132,16 +143,54 @@ impl Dashboard {
                 Some((view, Err(why))) => (view.title.to_owned(), Drawn::Alone(Box::new(alone(view.title, why, rect)))),
                 None => {
                     let title = placement.title.clone().unwrap_or_else(|| placement.view.kind.clone());
-                    let panel = alone(&title, NOT_BUILT.to_owned(), rect);
-                    (title, Drawn::Alone(Box::new(panel)))
+                    (title.clone(), Drawn::Alone(Box::new(alone(&title, NOT_BUILT.to_owned(), rect))))
                 }
             };
-            let id = renderer.add_widget(scene_render::Placement { rect: self.scrolled(rect), layer: Layer::Page }).map_err(|error| error.to_string())?;
-            widgets.push(Widget { placement: placement.id, title, rect, drawn, id, faults: None });
+            let reuse = matches!(drawn, Drawn::Engine(_)).then(|| kept.remove(&placement.id)).flatten();
+            let id = match reuse {
+                Some(id) => {
+                    let _ = renderer.set_placement(id, scene_render::Placement { rect: self.scrolled(rect), layer: Layer::Page });
+                    id
+                }
+                None => renderer.add_widget(scene_render::Placement { rect: self.scrolled(rect), layer: Layer::Page }).map_err(|error| error.to_string())?,
+            };
+            let label = crate::catalogue::find(&placement.view).map(|view| view.label).filter(|label| !label.is_empty());
+            let name = label.map_or_else(|| title.clone(), |label| format!("{title} · {label}"));
+            self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, hidden: false });
         }
-        self.page = Some(Page::new(engine, span).map_err(|error| error.to_string())?);
-        self.widgets = widgets;
+        for id in kept.into_values() {
+            let _ = renderer.remove_widget(id);
+        }
+        Ok(engine)
+    }
+
+    pub fn show(&mut self, content: Content, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) -> Result<(), String> {
+        self.bottom = height;
+        self.area = area;
+        if self.content.as_ref() == Some(&content) {
+            self.place(rects, renderer);
+            self.reveal();
+            return Ok(());
+        }
+        if self.same_base(&content) {
+            let placements = self.build(&content, rects, renderer)?;
+            if let Some(page) = self.page.as_mut() {
+                page.arrange(placements).map_err(|error| error.to_string())?;
+            }
+            self.arranged += 1;
+            self.content = Some(content);
+            self.reveal();
+            return Ok(());
+        }
+        self.clear(renderer);
+        self.generation += 1;
+        let span = timeline::Span::new(content.extent.first, content.extent.last).ok_or("The shown history holds no hours.")?;
+        let placements = self.build(&content, rects, renderer)?;
+        let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
+        page.set_late(LATE_FRAMES);
+        self.page = Some(page);
         self.content = Some(content);
+        self.reveal();
         Ok(())
     }
 
@@ -161,11 +210,45 @@ impl Dashboard {
         }
     }
 
+    fn reveal(&mut self) {
+        let area = self.area;
+        let offset = self.offset;
+        for widget in &mut self.widgets {
+            let rect = Rect::new(widget.rect.x0, widget.rect.y0 - offset, widget.rect.x1, widget.rect.y1 - offset);
+            widget.hidden = !rect.intersects(&area);
+            if let (Drawn::Engine(index), Some(page)) = (&widget.drawn, self.page.as_mut()) {
+                page.show(*index, !widget.hidden);
+            }
+        }
+    }
+
+    pub fn tooltips(&self) -> Vec<(usize, widget_core::tooltip::Tooltip)> {
+        let Some(page) = self.page.as_ref() else { return Vec::new() };
+        self.widgets
+            .iter()
+            .enumerate()
+            .filter_map(|(at, widget)| match widget.drawn {
+                Drawn::Engine(index) if !widget.hidden => page.hosted(index).tooltip().map(|tip| (at, tip)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn source_of(&self, at: usize) -> Option<SourceId> {
+        match (self.widgets.get(at).map(|widget| &widget.drawn), self.page.as_ref()) {
+            (Some(Drawn::Engine(index)), Some(page)) => Some(page.hosted(*index).source()),
+            _ => None,
+        }
+    }
+
     pub fn asks(&mut self, clock: &Clock) -> Option<Asks> {
         self.offer();
         let page = self.page.as_mut()?;
         let frame = page.frame(clock);
         self.damaged.extend(frame.damaged);
+        for request in &frame.requests {
+            *self.asked.entry(request.source).or_default() += 1;
+        }
         if frame.requests.is_empty() {
             return None;
         }
@@ -229,7 +312,11 @@ impl Dashboard {
             Drawn::Alone(_) => None,
         }).collect();
         if let Some(page) = self.page.as_mut() {
+            let mut patched = Vec::new();
             let mut apply = |at: usize, patch: Patch| {
+                if patch.bytes() > 0 {
+                    patched.push(at);
+                }
                 if let Some((_, id)) = ids.iter().find(|(index, _)| *index == at)
                     && let Err(error) = renderer.apply(*id, &patch)
                 {
@@ -237,6 +324,13 @@ impl Dashboard {
                 }
             };
             self.stats = page.update(cx, clock, dt, fades, &mut apply);
+            for widget in &mut self.widgets {
+                if let Drawn::Engine(index) = widget.drawn
+                    && patched.contains(&index)
+                {
+                    widget.patches += 1;
+                }
+            }
         }
         self.patched = self.stats.patch_bytes > 0;
         for widget in &mut self.widgets {
@@ -252,6 +346,12 @@ impl Dashboard {
             }
         }
         for at in 0..self.widgets.len() {
+            if let Some(Body::Failed { failure, .. }) = self.body(at) {
+                let named = format!("{failure:?}");
+                if !self.failed.contains(&named) {
+                    self.failed.push(named);
+                }
+            }
             let faults = self.faults(at);
             if faults != self.widgets[at].faults {
                 if let Some(faults) = &faults {
@@ -295,7 +395,7 @@ impl Dashboard {
         }
     }
 
-    fn scrolled(&self, rect: Rect) -> Rect {
+    pub fn scrolled(&self, rect: Rect) -> Rect {
         Rect::new(rect.x0, rect.y0 - self.offset, rect.x1, rect.y1 - self.offset)
     }
 
@@ -311,10 +411,11 @@ impl Dashboard {
         for widget in &self.widgets {
             let _ = renderer.set_placement(widget.id, scene_render::Placement { rect: self.shown_rect(widget), layer: Layer::Page });
         }
+        self.reveal();
     }
 
-    pub fn visible(&self, area: Rect) -> usize {
-        self.widgets.iter().filter(|widget| self.shown_rect(widget).intersects(&area)).count()
+    pub fn visible(&self) -> usize {
+        self.widgets.iter().filter(|widget| !widget.hidden).count()
     }
 
     pub fn widget_at(&self, at: [f32; 2]) -> Option<usize> {
@@ -328,10 +429,10 @@ impl Dashboard {
         scene_marks::Point::new(at[0], at[1] + self.offset)
     }
 
-    pub fn input(&mut self, at: usize, cx: &Ctx<'_>, input: Input) -> Vec<Intent> {
+    pub fn input(&mut self, at: usize, cx: &Ctx<'_>, input: Input) -> dashboard_engine::Handled {
         match (self.widgets.get(at).map(|widget| &widget.drawn), self.page.as_mut()) {
-            (Some(Drawn::Engine(index)), Some(page)) => page.input(*index, cx, input).intents,
-            _ => Vec::new(),
+            (Some(Drawn::Engine(index)), Some(page)) => page.input(*index, cx, input),
+            _ => dashboard_engine::Handled { intents: Vec::new(), used: false },
         }
     }
 
@@ -340,7 +441,7 @@ impl Dashboard {
             return Vec::new();
         }
         let left = std::mem::replace(&mut self.hovered, at);
-        left.map(|left| self.input(left, cx, Input::Leave)).unwrap_or_default()
+        left.map(|left| self.input(left, cx, Input::Leave).intents).unwrap_or_default()
     }
 
     pub fn retry(&mut self, at: usize) -> bool {
