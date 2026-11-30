@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Codec, CodecError, Column, Log, LogDelta, Model, Paint, Reader, RowKey, Series, SeriesDelta, SeriesError, Spec, Table, TableDelta, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Paint, Reader, RowKey, Series, SeriesDelta, SeriesError, Spec, Table, TableDelta, Writer};
 use widget_core::value::{Reason, Text};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
 
@@ -199,12 +199,15 @@ impl Model for TimeChartModel {
         }
     }
 
-    fn apply(&mut self, d: &TimeChartDelta) {
-        self.spec.apply(&d.spec);
-        self.looks.apply(&d.looks);
-        self.series.apply(&d.series);
-        self.markers.apply(&d.markers);
-        self.gaps.apply(&d.gaps);
+    fn apply(&mut self, d: &TimeChartDelta) -> Result<(), DeltaError> {
+        self.looks.check(&d.looks)?;
+        self.markers.check(&d.markers)?;
+        self.gaps.check(&d.gaps)?;
+        self.series.apply(&d.series)?;
+        self.spec.apply(&d.spec)?;
+        self.looks.apply(&d.looks)?;
+        self.markers.apply(&d.markers)?;
+        self.gaps.apply(&d.gaps)
     }
 }
 

@@ -12,7 +12,7 @@ use scene_marks::Key;
 pub use history::{BASE_SHIFT, BLOCK_HOURS, BLOCK_SHIFT, BLOCK_SUMMARIES, Block, GapKind, History, MAX_SHIFT, Point, PushError, Reading, Summary, flag};
 
 use crate::fixed::Fixed;
-use crate::model::Model;
+use crate::model::{DeltaError, Model};
 use crate::model::cell::RowKey;
 use crate::model::codec::{Codec, CodecError, Reader, Writer};
 use crate::value::{Reason, Value};
@@ -387,6 +387,33 @@ impl Series {
             }
         }
     }
+
+    fn check(&self, d: &SeriesDelta) -> Result<(), DeltaError> {
+        if d.reset.is_some() {
+            return Ok(());
+        }
+        let hour = d.hour.map_or(self.hour, |h| h.max(self.hour));
+        let covered = u64::try_from(i64::from(hour) - i64::from(self.origin) + 1).unwrap_or_default();
+        let held = |key: &RowKey| match self.line(key) {
+            Some(l) if !d.removed.contains(key) => (l.history.last().map(|p| p.at), l.history.filled()),
+            _ => (None, 0),
+        };
+        let mut tails: HashMap<&RowKey, (Option<u32>, u64)> = HashMap::new();
+        let replaced = d.replaced.iter().map(|(k, _, p)| (k, p, true));
+        for (key, points, fresh) in replaced.chain(d.appended.iter().map(|(k, p)| (k, p, false))) {
+            let (mut last, mut filled) = if fresh { (None, 0) } else { tails.get(key).copied().unwrap_or_else(|| held(key)) };
+            for (h, _) in points {
+                let at = self
+                    .offset(*h)
+                    .and_then(|a| u32::try_from(a).ok())
+                    .filter(|a| u64::from(*a) < covered && u64::from(*a) >= filled && last.is_none_or(|l| *a > l))
+                    .ok_or(DeltaError::Reading)?;
+                (last, filled) = (Some(at), u64::from(at));
+            }
+            tails.insert(key, (last, filled));
+        }
+        Ok(())
+    }
 }
 
 impl Model for Series {
@@ -425,10 +452,11 @@ impl Model for Series {
         d
     }
 
-    fn apply(&mut self, d: &SeriesDelta) {
+    fn apply(&mut self, d: &SeriesDelta) -> Result<(), DeltaError> {
+        self.check(d)?;
         if let Some(r) = &d.reset {
             *self = (**r).clone();
-            return;
+            return Ok(());
         }
         self.reasons.extend(d.reasons.iter().cloned());
         if !d.removed.is_empty() {
@@ -475,6 +503,7 @@ impl Model for Series {
             self.lines.extend(old.into_iter().flatten());
             self.reindex();
         }
+        Ok(())
     }
 }
 

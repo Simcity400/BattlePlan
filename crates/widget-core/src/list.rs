@@ -70,12 +70,22 @@ pub fn clamp_scroll<T>(scroll: f32, rows: &impl Rows<T>) -> f32 {
 }
 
 impl<T: Clone + PartialEq> ListState<T> {
-    pub fn pointed(&self) -> Option<T> {
-        self.pinned.clone().or_else(|| self.hover.clone()).or_else(|| if self.keyboard { self.focus.clone() } else { None })
+    pub fn pointed(&self, rows: &impl Rows<T>) -> Option<T> {
+        let held = |t: &Option<T>| t.clone().filter(|t| rows.position(t).is_some());
+        held(&self.pinned).or_else(|| held(&self.hover)).or_else(|| if self.keyboard { held(&self.focus) } else { None })
+    }
+
+    fn reconcile(&mut self, rows: &impl Rows<T>) {
+        for slot in [&mut self.hover, &mut self.focus, &mut self.pinned] {
+            if slot.as_ref().is_some_and(|t| rows.position(t).is_none()) {
+                *slot = None;
+            }
+        }
     }
 
     pub fn reduce(&self, input: &Input<T>, rows: &impl Rows<T>, rules: &ListRules) -> (Self, Vec<ListEvent<T>>) {
         let mut s = self.clone();
+        s.reconcile(rows);
         let mut events = Vec::new();
         match input {
             Input::Move { at, over } => {

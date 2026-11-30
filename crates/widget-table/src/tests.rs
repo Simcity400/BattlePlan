@@ -356,7 +356,7 @@ fn a_bounded_log_tail_appends_and_changes_state_with_a_small_delta() {
     let bytes = d.to_bytes();
     assert!(bytes.len() < 400, "{} bytes", bytes.len());
     let mut c = a;
-    c.apply(&TableModelDelta::from_bytes(&bytes).unwrap());
+    c.apply(&TableModelDelta::from_bytes(&bytes).unwrap()).unwrap();
     assert_eq!(c, b);
 }
 
@@ -540,7 +540,7 @@ fn an_applied_delta_reorders_incrementally_and_matches_a_fresh_build() {
     let state = TableState::default();
     let _ = sorted_keys(&a, &state);
     let mut c = a.clone();
-    c.apply(&a.diff(&b));
+    c.apply(&a.diff(&b)).unwrap();
     let incremental = sorted_keys(&c, &state);
     assert_eq!(incremental, sorted_keys(&b, &state));
     assert_eq!(c.memo().replaced, 1, "one re-placement, no rebuild");
@@ -876,7 +876,7 @@ proptest! {
         prop_assert_eq!(step(&c).0, 0);
         let before = sorted_keys(&c, &state);
         let max_before = order::maximum(&c, 2);
-        c.apply(&a.diff(&b));
+        c.apply(&a.diff(&b)).unwrap();
         let (bytes, records) = step(&c);
         let after = sorted_keys(&c, &state);
         let moved = before.iter().zip(&after).filter(|(x, y)| x != y).count();
@@ -895,7 +895,7 @@ proptest! {
         let back = TableModelDelta::from_bytes(&d.to_bytes()).unwrap();
         prop_assert_eq!(&back, &d);
         let mut c = ma;
-        c.apply(&back);
+        c.apply(&back).unwrap();
         prop_assert_eq!(&c, &mb);
         prop_assert_eq!(sorted_keys(&c, &TableState::default()), sorted_keys(&mb, &TableState::default()));
         prop_assert_eq!(TableModel::from_bytes(&mb.to_bytes()).unwrap(), mb);

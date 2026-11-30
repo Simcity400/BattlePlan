@@ -183,7 +183,7 @@ impl Chart {
                 st.marker_with(&format!("event:{n}"), if n % 2 == 0 { "War declared" } else { "Peace signed" }, Some("Between Arvenia and Belmar"), Some(Art::new(format!("flag:{}", n % 4), TAGS[n % 4])));
             }
         }
-        next.apply(&st.finish().expect("scripted step"));
+        next.apply(&st.finish().expect("scripted step")).expect("scripted step applies");
         next
     }
 }

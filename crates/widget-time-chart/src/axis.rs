@@ -138,7 +138,7 @@ pub fn time_ticks(start: i32, end: i32, plot_w: f32, st: &TimeChartStyle) -> Vec
                 let label = if major {
                     Some(year_tick(year))
                 } else if (month - 1) % quarter == 0 {
-                    Some(month_tick(month, (shown != Some(year)).then_some(year)))
+                    month_tick(month, (shown != Some(year)).then_some(year))
                 } else {
                     None
                 };
@@ -157,7 +157,7 @@ pub fn time_ticks(start: i32, end: i32, plot_w: f32, st: &TimeChartStyle) -> Vec
             && let Some(t) = out.first_mut()
             && let Some(d) = game_date(t.hour)
         {
-            t.label = Some(month_tick(d.month, Some(d.year)));
+            t.label = month_tick(d.month, Some(d.year));
         }
         return out;
     }

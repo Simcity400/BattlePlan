@@ -284,7 +284,7 @@ impl TableLive {
                 Some(mut held) => {
                     use widget_core::model::Model;
                     let d = held.diff(&next_model);
-                    held.apply(&d);
+                    held.apply(&d).expect("a diff applies to the model it was taken from");
                     held
                 }
                 None => next_model,
