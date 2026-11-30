@@ -652,6 +652,9 @@ fn a_spring_settles_as_the_boards_do() {
     let closed = (1.0 + SPRING_OMEGA_SETTLE) * (-SPRING_OMEGA_SETTLE).exp();
     assert!((f.position - closed).abs() < 1e-4, "{} {closed}", f.position);
     assert!((axis.progress(axis.seconds()) - (1.0 - closed)).abs() < 1e-5);
+    assert!(axis.progress(2.0 * axis.seconds()) > axis.progress(axis.seconds()));
+    assert!((axis.progress(10.0 * axis.seconds()) - 1.0).abs() < 1e-6);
+    assert_eq!(axis.progress(-1.0), 0.0);
     let hover = Motion { duration_ms: 90, easing: Easing::CubicBezier(CubicBezier { x1: 0.2, y1: 0.0, x2: 0.0, y2: 1.0 }) };
     assert!(hover.progress(0.0).abs() < 1e-6 && (hover.progress(hover.seconds()) - 1.0).abs() < 1e-6);
     assert!(hover.progress(hover.seconds() / 2.0) > 0.5);

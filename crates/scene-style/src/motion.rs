@@ -48,10 +48,10 @@ impl Motion {
         if self.duration_ms == 0 {
             return 1.0;
         }
-        let t = (elapsed_seconds / self.seconds()).clamp(0.0, 1.0);
+        let t = (elapsed_seconds / self.seconds()).max(0.0);
         match self.easing {
             Easing::None => 1.0,
-            Easing::CubicBezier(curve) => curve.at(t),
+            Easing::CubicBezier(curve) => curve.at(t.min(1.0)),
             Easing::Spring => 1.0 - Spring::settling_in(self.seconds()).displacement(t * self.seconds()),
         }
     }
