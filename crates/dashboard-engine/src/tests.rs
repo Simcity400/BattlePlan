@@ -415,3 +415,41 @@ fn pointer_and_keys_reach_the_widget_the_host_names_and_its_state_outlives_a_new
     assert_eq!(intents, [widget_core::Intent::State(widget_core::body::Action::Retry(widget_core::body::Retry::Local))]);
     assert_eq!(page.requests(&failing), [Request { source: 0, hour: 900, generation: 0 }], "the retry the failure offers is done by the page");
 }
+
+fn army_parts(hour: i32) -> Arc<State> {
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry")]);
+    for (i, tag) in ["AAA", "BBB", "CCC"].into_iter().enumerate() {
+        let value = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
+        let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, value(i64::from(hour % 97) + i as i64 * 10), value(30 - i as i64 * 10)]).unwrap();
+    }
+    Arc::new(State::new(table))
+}
+
+#[test]
+fn the_army_table_is_hosted_beside_the_bars_on_one_source_and_a_header_press_sorts_it() {
+    use crate::page::Input;
+    use widget_core::{Button, Target};
+    use widget_table::{TableFamily, TableTarget};
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect), placement("army-size", "table", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    assert_eq!(page.sources().count(), 1, "both families read one source");
+    let paused = clock(700.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: army_parts(700) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!((page.hosted(0).body(), page.hosted(1).body()), (&Body::Picture, &Body::Picture));
+    let table = page.panel_of::<TableFamily>(1).expect("the second widget is a table");
+    assert_eq!(table.model().map(|m| (m.hour(), m.len())), Some((700, 3)));
+    assert!(page.panel_of::<TableFamily>(0).is_none() && page.panel_of::<widget_bars::Bars>(1).is_none());
+    let (w, h) = table.size();
+    let head = (0..(w as i32 / 2)).flat_map(|x| (0..(h as i32 / 2)).map(move |y| scene_marks::Point::new(x as f32 * 2.0, y as f32 * 2.0))).find(|p| matches!(table.over(*p), Some(Target::Body(TableTarget::Head(key))) if &*key == "part:infantry")).expect("the infantry header");
+    page.input(1, &kit.cx(), Input::Press(head, Button::Primary));
+    page.input(1, &kit.cx(), Input::Release(head, Button::Primary));
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let table = page.panel_of::<TableFamily>(1).unwrap();
+    assert_eq!(table.state().sort.as_ref().map(|(key, _)| &**key), Some("part:infantry"), "a header press sorts by that column");
+    assert!(page.hosted(1).scene().faults().is_empty());
+}
