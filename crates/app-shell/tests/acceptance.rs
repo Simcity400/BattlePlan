@@ -1217,3 +1217,20 @@ fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_e
     let (before, after) = (cell(&probe), cell(&resized));
     assert!(after["w"].as_u64().unwrap() > before["w"].as_u64().unwrap() && after["h"].as_u64().unwrap() > before["h"].as_u64().unwrap(), "the corner made it wider and taller: {before} then {after}");
 }
+
+#[test]
+fn a_title_typed_in_the_popover_over_several_frames_takes() {
+    use app_shell::arrange::*;
+    let run = Run::new("title-frames");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let placement = probe["app"]["page"]["widgets"][0]["placement"].as_u64().unwrap();
+    let steps = script([opened(&recording), vec![
+        app(json!({ "Frames": { "Open": [placement, "Settings"] } })), frames(2),
+        json!({ "press": TITLE }), frames(2), json!({ "text": "My " }), frames(3), json!({ "text": "armies" }), frames(3), json!({ "key": { "name": "Enter" } }), frames(2),
+        app(json!({ "Frames": { "Open": [placement, "Countries"] } })), frames(2),
+        json!({ "press": "Chosen countries (tags)" }), frames(2), json!({ "text": "GER, " }), frames(3), json!({ "text": "ENG" }), frames(3), json!({ "key": { "name": "Enter" } }), frames(2),
+    ]]);
+    let end = run.play(steps, &[]);
+    assert_eq!(entry(&end, placement)["title"], "My armies", "{:#}", entry(&end, placement));
+}

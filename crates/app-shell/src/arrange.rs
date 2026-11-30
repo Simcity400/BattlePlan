@@ -550,8 +550,10 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
     let c = &kit.c;
     let id = placement.id;
     kit_ui::group(ui, kit, TITLE);
-    let mut title = placement.title.clone().unwrap_or_default();
-    let field = kit_ui::field(ui, kit, &mut title, TITLE, Id::new(("title", id.0)));
+    let field_id = Id::new(("title", id.0));
+    let mut title = drafted(ui, field_id, placement.title.clone().unwrap_or_default());
+    let field = kit_ui::field(ui, kit, &mut title, TITLE, field_id);
+    keep(ui, field_id, &title);
     let given = (!title.trim().is_empty()).then(|| title.trim().to_owned());
     if field.lost_focus() && given != placement.title {
         acts.push(set(Change::Title(given)));
@@ -637,9 +639,23 @@ fn count_option(ui: &mut Ui, label: &str, min: u32, max: u32, default: Option<u3
     (changed && next != current).then_some(OptionValue::Count(next))
 }
 
+fn drafted(ui: &Ui, id: Id, saved: String) -> String {
+    if ui.memory(|memory| memory.has_focus(id)) {
+        ui.data(|data| data.get_temp::<String>(id)).unwrap_or(saved)
+    } else {
+        saved
+    }
+}
+
+fn keep(ui: &Ui, id: Id, text: &str) {
+    ui.data_mut(|data| data.insert_temp(id, text.to_owned()));
+}
+
 fn tags_field(ui: &mut Ui, kit: &Kit, option: &OptionEntry, given: String) -> Option<Vec<String>> {
-    let mut text = given.clone();
-    let response = kit_ui::field(ui, kit, &mut text, &option.label, Id::new(("option", option.name.as_str())));
+    let id = Id::new(("option", option.name.as_str()));
+    let mut text = drafted(ui, id, given.clone());
+    let response = kit_ui::field(ui, kit, &mut text, &option.label, id);
+    keep(ui, id, &text);
     (response.lost_focus() && text != given).then(|| text.split([',', ' ']).map(str::trim).filter(|tag| !tag.is_empty()).map(str::to_uppercase).collect())
 }
 
