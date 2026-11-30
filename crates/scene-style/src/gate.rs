@@ -20,13 +20,13 @@ pub(crate) struct GateDesign {
     pub flat_tint: ColourRole,
     pub saturation: f32,
     pub text: f64,
-    pub text_roles: &'static [ColourRole],
     pub marks: f64,
-    pub mark_roles: &'static [ColourRole],
     pub cvd_target: f64,
     pub normal_floor: f64,
     pub chroma_floor: f64,
     pub lightness_band: [(f64, f64); 2],
+    pub pairings: &'static [Pairing],
+    pub pending: &'static [&'static str],
 }
 
 impl GateDesign {
@@ -166,13 +166,25 @@ impl PanelSurfaces {
         &self.every
     }
 
-    fn unsaturated(&self) -> Against<'_> {
-        Against::new(&self.unsaturated)
+    fn under(&self, bands: &[Colour]) -> Layered {
+        let lay = |c: Rgb| bands.iter().fold(c, |acc, &band| layer(band, acc));
+        let span = |[low, high]: Span| [lay(low), lay(high)];
+        Layered { every: self.every.map(span), unsaturated: self.unsaturated.map(span), calm: self.calm_only.map(span) }
     }
+}
 
-    fn calm_only(&self) -> Against<'_> {
-        Against::new(&self.calm_only)
-    }
+struct Layered {
+    every: [Span; 3],
+    unsaturated: [Span; 2],
+    calm: [Span; 1],
+}
+
+fn measure(surfaces: &PanelSurfaces, ink: &Ink) -> [f64; 3] {
+    ink.on.iter().fold([f64::MAX; 3], |acc, bands| {
+        let l = surfaces.under(bands);
+        let w = [&l.every[..], &l.unsaturated, &l.calm].map(|spans| Against::new(spans).worst(ink.colour));
+        [acc[0].min(w[0]), acc[1].min(w[1]), acc[2].min(w[2])]
+    })
 }
 
 fn compose(top: Rgb, alpha: f64, bottom: Rgb) -> Rgb {
@@ -205,7 +217,7 @@ pub struct SurfaceColours {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InkContrast {
-    pub role: ColourRole,
+    pub name: &'static str,
     pub worst: f32,
     pub worst_unsaturated: f32,
     pub calm: f32,
@@ -222,7 +234,14 @@ pub struct MarkContrast {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeakestMark {
     Slot(usize),
-    Role(ColourRole),
+    Pairing(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PendingFigure {
+    pub name: &'static str,
+    pub worst: f32,
+    pub min: f32,
 }
 
 impl Default for WeakestMark {
@@ -246,68 +265,128 @@ pub struct GateReport {
     pub text: Vec<InkContrast>,
     pub marks: MarkContrast,
     pub palette: PaletteReport,
+    pub pending: Vec<PendingFigure>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PairingInk {
+    Role(ColourRole),
+    Series,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pairing {
+    pub name: &'static str,
+    pub ink: PairingInk,
+    pub text: bool,
+    pub on: &'static [&'static [(ColourRole, f32)]],
+    pub opacity: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Ink {
+    pub name: &'static str,
+    pub colour: Colour,
+    pub on: Vec<Vec<Colour>>,
+}
+
+impl Ink {
+    pub fn on_panel(name: &'static str, colour: Colour) -> Self {
+        Self { name, colour, on: vec![Vec::new()] }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Gate<'a> {
     pub panel: Panel,
-    pub text: Vec<(ColourRole, Colour)>,
+    pub text: Vec<Ink>,
     pub text_floor: f64,
-    pub marks: Vec<(ColourRole, Colour)>,
+    pub marks: Vec<Ink>,
     pub mark_floor: f64,
     pub series: &'a [Colour],
     pub palette: PaletteRules,
+    pub pending: Vec<&'static str>,
 }
 
 impl<'a> Gate<'a> {
     pub fn of(design: &GateDesign, colours: &ColourRoles, series: &'a [Colour], mode: Mode) -> Self {
-        let inks = |roles: &[ColourRole]| roles.iter().map(|&role| (role, colours.get(role))).collect();
+        let faded = |role: ColourRole, opacity: f32| {
+            let c = colours.get(role);
+            c.with_alpha(c.alpha * opacity)
+        };
+        let inks = |p: &Pairing| -> Vec<Ink> {
+            let on: Vec<Vec<Colour>> = p.on.iter().map(|bands| bands.iter().map(|&(role, opacity)| faded(role, opacity)).collect()).collect();
+            let colours: Vec<Colour> = match p.ink {
+                PairingInk::Role(role) => vec![faded(role, p.opacity)],
+                PairingInk::Series => series.iter().map(|c| c.with_alpha(c.alpha * p.opacity)).collect(),
+            };
+            colours.into_iter().map(|colour| Ink { name: p.name, colour, on: on.clone() }).collect()
+        };
         Self {
             panel: Panel::of(design, |role| colours.get(role)),
-            text: inks(design.text_roles),
+            text: design.pairings.iter().filter(|p| p.text).flat_map(inks).collect(),
             text_floor: design.text,
-            marks: inks(design.mark_roles),
+            marks: design.pairings.iter().filter(|p| !p.text).flat_map(inks).collect(),
             mark_floor: design.marks,
             series,
             palette: design.palette(mode),
+            pending: design.pending.to_vec(),
         }
     }
 }
 
 pub(crate) fn check(gate: &Gate) -> Result<GateReport, ThemeError> {
     let surfaces = PanelSurfaces::over(&gate.panel)?;
-    for &(role, ink) in gate.text.iter().chain(&gate.marks) {
-        in_range(|| role.name().to_owned(), ink)?;
+    for ink in gate.text.iter().chain(&gate.marks) {
+        in_range(|| ink.name.to_owned(), ink.colour)?;
+        for band in ink.on.iter().flatten() {
+            in_range(|| format!("a surface under {}", ink.name), *band)?;
+        }
     }
     for (slot, &c) in gate.series.iter().enumerate() {
         in_range(|| format!("series slot {}", slot + 1), c)?;
     }
-    let (all, plain, calm) = (surfaces.all(), surfaces.unsaturated(), surfaces.calm_only());
-    let mut text = Vec::with_capacity(gate.text.len());
-    for &(role, ink) in &gate.text {
-        let w = all.worst(ink);
-        if w < gate.text_floor {
-            return Err(ThemeError::TextBelowGate { role, ratio: w as f32, min: gate.text_floor as f32 });
+    let mut pending = Vec::new();
+    let mut held = |name: &'static str, w: f64, floor: f64| {
+        let listed = gate.pending.contains(&name);
+        if listed {
+            pending.push(PendingFigure { name, worst: w as f32, min: floor as f32 });
         }
-        text.push(InkContrast { role, worst: w as f32, worst_unsaturated: plain.worst(ink) as f32, calm: calm.worst(ink) as f32 });
+        listed
+    };
+    let mut text = Vec::with_capacity(gate.text.len());
+    for ink in &gate.text {
+        let [w, unsaturated, calm] = measure(&surfaces, ink);
+        if held(ink.name, w, gate.text_floor) {
+            continue;
+        }
+        if w < gate.text_floor {
+            return Err(ThemeError::TextBelowGate { name: ink.name, ratio: w as f32, min: gate.text_floor as f32 });
+        }
+        text.push(InkContrast { name: ink.name, worst: w as f32, worst_unsaturated: unsaturated as f32, calm: calm as f32 });
     }
     let (mut weakest, mut worst, mut worst_unsaturated, mut worst_calm) = (WeakestMark::default(), f64::MAX, f64::MAX, f64::MAX);
-    let slots = gate.series.iter().enumerate().map(|(slot, &c)| (WeakestMark::Slot(slot), c));
-    let roles = gate.marks.iter().map(|&(role, c)| (WeakestMark::Role(role), c));
-    for (mark, ink) in slots.chain(roles) {
-        let w = all.worst(ink);
+    let slots = gate.series.iter().enumerate().map(|(slot, &c)| (WeakestMark::Slot(slot), Ink::on_panel("", c)));
+    let pairings = gate.marks.iter().map(|ink| (WeakestMark::Pairing(ink.name), ink.clone()));
+    for (mark, ink) in slots.chain(pairings) {
+        let [w, unsaturated, calm] = measure(&surfaces, &ink);
+        if let WeakestMark::Pairing(name) = mark
+            && held(name, w, gate.mark_floor)
+        {
+            continue;
+        }
         if w < gate.mark_floor {
             let (ratio, min) = (w as f32, gate.mark_floor as f32);
             return Err(match mark {
                 WeakestMark::Slot(slot) => ThemeError::MarkBelowGate { slot, ratio, min },
-                WeakestMark::Role(role) => ThemeError::MarkRoleBelowGate { role, ratio, min },
+                WeakestMark::Pairing(name) => ThemeError::MarkRoleBelowGate { name, ratio, min },
             });
         }
         if w < worst {
             (worst, weakest) = (w, mark);
         }
-        worst_unsaturated = worst_unsaturated.min(plain.worst(ink));
-        worst_calm = worst_calm.min(calm.worst(ink));
+        worst_unsaturated = worst_unsaturated.min(unsaturated);
+        worst_calm = worst_calm.min(calm);
     }
     let marks = MarkContrast { worst: worst as f32, worst_unsaturated: worst_unsaturated as f32, calm: worst_calm as f32, weakest };
     let palette = check_palette(gate.series, &gate.palette)?;
@@ -322,6 +401,7 @@ pub(crate) fn check(gate: &Gate) -> Result<GateReport, ThemeError> {
         text,
         marks,
         palette,
+        pending,
     })
 }
 
