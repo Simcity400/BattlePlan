@@ -1842,3 +1842,77 @@ fn an_empty_rect_intersects_nothing() {
     assert!(!Rect::new(0.0, 0.0, 3.0, 3.0).intersects(&Rect::new(1.0, 1.0, 1.0, 2.0)));
     assert!(Rect::new(0.0, 0.0, 3.0, 3.0).intersects(&Rect::new(2.0, 2.0, 4.0, 4.0)));
 }
+
+fn kept_against_fresh(draw: &dyn Fn(&mut SceneBuilder, usize), steps: usize) -> Vec<(usize, Faults)> {
+    let mut kept = Scene::new();
+    let mut b = SceneBuilder::new();
+    let mut out = Vec::new();
+    for step in 0..steps {
+        draw(&mut b, step);
+        kept.reconcile_from(&mut b, Fades::NONE);
+        let mut fresh = SceneBuilder::new();
+        draw(&mut fresh, step);
+        let mut full = Scene::new();
+        full.reconcile(fresh.finish(), Fades::NONE);
+        assert_eq!(bytes(&resolved(kept.draw_list())), bytes(&resolved(full.draw_list())), "step {step}");
+        assert_eq!(kept.semantics(), full.semantics(), "step {step}");
+        assert_eq!(kept.faults(), full.faults(), "step {step}");
+        out.push((kept.last_reconcile().groups_kept, kept.faults()));
+    }
+    out
+}
+
+#[test]
+fn a_group_selecting_an_outside_slot_by_key_follows_its_transform() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        b.slot(Key::of("row"), Transform::translate(0.0, 10.0 * step as f32));
+        if !b.group(Key::of("g"), stamp) {
+            b.select_slot(Key::of("row"));
+            rect_in(b, "r", 0x123456);
+            b.end_group();
+        }
+    };
+    let steps = kept_against_fresh(&draw, 3);
+    assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1, 1]);
+    assert!(steps.iter().all(|s| s.1.is_empty()), "{steps:?}");
+}
+
+#[test]
+fn a_group_selecting_a_key_this_build_did_not_declare_is_a_named_fault() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        if step == 0 {
+            b.slot(Key::of("row"), Transform::translate(0.0, 10.0));
+        }
+        if !b.group(Key::of("g"), stamp) {
+            b.select_slot(Key::of("row"));
+            rect_in(b, "r", 0x123456);
+            b.end_group();
+        }
+    };
+    let steps = kept_against_fresh(&draw, 3);
+    assert!(steps[0].1.is_empty());
+    for (kept, faults) in &steps[1..] {
+        assert_eq!(*kept, 0, "a group whose key is gone is rebuilt");
+        assert_eq!(&**faults, [fault(FaultKind::UndeclaredSlot, Key::of("row"), Some(Key::of("g")))]);
+    }
+}
+
+#[test]
+fn a_group_redeclaring_an_outside_clip_by_its_rectangle_follows_it() {
+    let stamp = Stamp::fresh();
+    let rect = |step: usize| if step < 2 { Rect::new(0.0, 0.0, 50.0, 50.0) } else { Rect::new(0.0, 0.0, 20.0, 20.0) };
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        b.clip(rect(step));
+        if !b.group(Key::of("g"), stamp) {
+            let c = b.clip(rect(step));
+            b.set_clip(c);
+            rect_in(b, "r", 0x123456);
+            b.end_group();
+        }
+    };
+    let steps = kept_against_fresh(&draw, 3);
+    assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1, 0], "a changed outside clip rebuilds the group");
+    assert!(steps.iter().all(|s| s.1.is_empty()), "{steps:?}");
+}
