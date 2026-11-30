@@ -284,7 +284,7 @@ fn ticks(geo: &Geo, cx: &Ctx<'_>) -> Vec<(f32, ShapedText)> {
 
 fn ramp_look(f: &Fact<'_>, census: &Census) -> (TileLook, Shown) {
     let shown = Shown::of(f.text().look);
-    match (shown, f.value.measured().and_then(|v| census.span.position(v))) {
+    match (shown, f.value().measured().and_then(|v| census.span.position(v))) {
         (Shown::Exact | Shown::Partial | Shown::AtLeast, Some(t)) => (TileLook::Ramp { t, hatch: shown != Shown::Exact }, shown),
         (Shown::Withheld, _) => (TileLook::Nothing, Shown::Withheld),
         _ => (TileLook::Hatch, Shown::Missing),
@@ -300,7 +300,7 @@ fn look_of(t: &TileFacts<'_>, track: Rect, census: &Census, cx: &Ctx<'_>) -> (Ti
             let mut y = track.y0;
             let mut stripes = Vec::new();
             for p in parts {
-                let Some(share) = p.share.value.measured() else { continue };
+                let Some(share) = p.share.value().measured() else { continue };
                 let dh = (share.approx_f64() as f32 * h).clamp(0.0, fits(track.y1 - y));
                 let colour = p.category.and_then(|c| c.paint).map_or(cx.ink(cx.styles.heat_lanes.track_ground), |paint| paint.resolve(cx.tokens));
                 stripes.push((y, y + dh, colour));

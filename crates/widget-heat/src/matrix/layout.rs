@@ -313,7 +313,7 @@ fn look_of(cell: &CellFacts<'_>, now: &Census, next: Option<(&CellFacts<'_>, &Ce
     match &cell.said {
         Said::Figure(f) => {
             let shown = Shown::of(f.text().look);
-            let at = |c: &Census, f: &widget_core::Fact<'_>| f.value.measured().and_then(|v| c.span.position(v));
+            let at = |c: &Census, f: &widget_core::Fact<'_>| f.value().measured().and_then(|v| c.span.position(v));
             let t = at(now, f);
             match (shown, t) {
                 (Shown::Exact | Shown::Partial | Shown::AtLeast, Some(t)) => {

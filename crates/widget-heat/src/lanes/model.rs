@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Reader, Refusal, RowKey, Spec, Table, TableDelta, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Reader, Refusal, RowKey, Spec, Table, TableDelta, Valid, Writer};
 use widget_core::value::Reason;
 use widget_core::{Art, Fixed, TextValue, Value};
 
@@ -252,12 +252,12 @@ impl Model for LanesModel {
     }
 
     fn change(&mut self, d: &LanesDelta) -> Result<(), DeltaError> {
-        self.lanes.apply(&d.lanes)?;
-        self.runs.apply(&d.runs)?;
+        self.lanes.change(&d.lanes)?;
+        self.runs.change(&d.runs)?;
         if let Some(h) = d.hour {
             self.hour = h;
         }
-        self.spec.apply(&d.spec)
+        self.spec.change(&d.spec)
     }
 
     fn check(&self) -> Result<(), Refusal> {
@@ -358,12 +358,11 @@ impl LanesBuilder {
         self
     }
 
-    pub fn build(self) -> Result<LanesModel, Refusal> {
+    pub fn build(self) -> Result<Valid<LanesModel>, Refusal> {
         if let Some(e) = self.error {
             return Err(e);
         }
-        check(self.hour, &self.spec, &self.lanes, &self.runs)?;
-        Ok(LanesModel { hour: self.hour, spec: Spec(self.spec), lanes: self.lanes, runs: self.runs })
+        Valid::new(LanesModel { hour: self.hour, spec: Spec(self.spec), lanes: self.lanes, runs: self.runs })
     }
 }
 

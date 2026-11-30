@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, Valid, Writer};
 use widget_core::value::Reason;
 use widget_core::{Art, Format, TextValue, Value};
 
@@ -269,12 +269,12 @@ impl Model for MatrixModel {
     }
 
     fn change(&mut self, d: &MatrixDelta) -> Result<(), DeltaError> {
-        self.columns.apply(&d.columns)?;
-        self.rows.apply(&d.rows)?;
+        self.columns.change(&d.columns)?;
+        self.rows.change(&d.rows)?;
         if let Some(h) = d.hour {
             self.hour = h;
         }
-        self.spec.apply(&d.spec)
+        self.spec.change(&d.spec)
     }
 
     fn check(&self) -> Result<(), Refusal> {
@@ -438,7 +438,7 @@ impl MatrixBuilder {
         }
     }
 
-    pub fn build(mut self) -> Result<MatrixModel, Refusal> {
+    pub fn build(mut self) -> Result<Valid<MatrixModel>, Refusal> {
         if let Some(e) = self.error {
             return Err(e);
         }
@@ -452,8 +452,7 @@ impl MatrixBuilder {
                 self.rows.set(i, at, MCell::Entries(list.into()));
             }
         }
-        check(&self.spec, &self.columns, &self.rows)?;
-        Ok(MatrixModel { hour: self.hour, spec: Spec(self.spec), columns: self.columns, rows: self.rows })
+        Valid::new(MatrixModel { hour: self.hour, spec: Spec(self.spec), columns: self.columns, rows: self.rows })
     }
 }
 

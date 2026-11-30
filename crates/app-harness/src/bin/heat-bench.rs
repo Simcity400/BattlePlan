@@ -8,7 +8,7 @@ use scene_marks::{Fades, Scene, ShapedText, TextMeasure};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens, TypeStyle};
 use scene_text::TextSystem;
 use widget_core::body::Subject;
-use widget_core::model::{Codec, Model};
+use widget_core::model::{Codec, Model, Valid};
 use widget_core::{Body, Ctx, Family, Fixed, Format, Panel, Value};
 use widget_heat::{Entry, Head, HeatLanes, HeatMatrix, LanesModel, MatrixBuilder, MatrixModel, Scale as HeatScale};
 
@@ -169,7 +169,7 @@ fn note(counts: &mut Counts, scene: &Scene, patch: &scene_marks::Patch) {
     counts.groups += r.groups as u64;
 }
 
-fn sparse(hour: i32, n: usize) -> MatrixModel {
+fn sparse(hour: i32, n: usize) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(hour, HeatScale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(1000)));
     for i in 0..n {
         b.column(&format!("C{i:04}"), Head::named(&format!("Country {i}")));
@@ -181,7 +181,7 @@ fn sparse(hour: i32, n: usize) -> MatrixModel {
     b.build().expect("a sparse matrix")
 }
 
-fn panel_steps<F: Family>(bench: &Bench<'_>, label: &'static str, cx: &Ctx<'_>, kind: HeatKind, size: (f32, f32), models: &[F::Model]) -> Report
+fn panel_steps<F: Family>(bench: &Bench<'_>, label: &'static str, cx: &Ctx<'_>, kind: HeatKind, size: (f32, f32), models: &[Valid<F::Model>]) -> Report
 where
     F::Model: Clone,
 {
@@ -198,7 +198,7 @@ where
     })
 }
 
-fn applies<M: Model + Clone + Codec>(bench: &Bench<'_>, label: &'static str, models: &[M]) -> Report {
+fn applies<M: Model + Clone + Codec>(bench: &Bench<'_>, label: &'static str, models: &[Valid<M>]) -> Report {
     let encoded: Vec<Vec<u8>> = models.windows(2).map(|w| w[0].diff(&w[1]).to_bytes()).collect();
     let mut held = models[0].clone();
     bench.measure(label, |i, _| {
@@ -221,12 +221,12 @@ fn main() {
     let bench = Bench { counted: &counted, seconds };
     let h0 = JAN_1936 + 24 * 40;
     let hours: Vec<i32> = (0..64).map(|k| h0 + k).collect();
-    let trade: Vec<MatrixModel> = hours.iter().map(|&h| matrix(HeatKind::TradeFlows, h).expect("trade")).collect();
+    let trade: Vec<Valid<MatrixModel>> = hours.iter().map(|&h| matrix(HeatKind::TradeFlows, h).expect("trade")).collect();
     let still = vec![trade[0].clone(), trade[0].clone()];
-    let big: Vec<MatrixModel> = hours.iter().map(|&h| sparse(h, 1500)).collect();
-    let convoys: Vec<LanesModel> = hours.iter().map(|&h| lanes(HeatKind::Convoys, h).expect("convoys")).collect();
+    let big: Vec<Valid<MatrixModel>> = hours.iter().map(|&h| sparse(h, 1500)).collect();
+    let convoys: Vec<Valid<LanesModel>> = hours.iter().map(|&h| lanes(HeatKind::Convoys, h).expect("convoys")).collect();
     let lanes_still = vec![convoys[0].clone(), convoys[0].clone()];
-    let weather: Vec<LanesModel> = hours.iter().map(|&h| lanes(HeatKind::Weather, h).expect("weather")).collect();
+    let weather: Vec<Valid<LanesModel>> = hours.iter().map(|&h| lanes(HeatKind::Weather, h).expect("weather")).collect();
     println!("| Scenario | thread CPU per step | allocations | text calls | records built | patch bytes | groups kept |");
     println!("|---|---|---|---|---|---|---|");
     let reports = [
@@ -242,7 +242,7 @@ fn main() {
     for r in &reports {
         r.print();
     }
-    let bytes = |m: &[MatrixModel]| m.windows(2).map(|w| w[0].diff(&w[1]).to_bytes().len()).sum::<usize>() / (m.len() - 1);
-    let lane_bytes = |m: &[LanesModel]| m.windows(2).map(|w| w[0].diff(&w[1]).to_bytes().len()).sum::<usize>() / (m.len() - 1);
+    let bytes = |m: &[Valid<MatrixModel>]| m.windows(2).map(|w| w[0].diff(&w[1]).to_bytes().len()).sum::<usize>() / (m.len() - 1);
+    let lane_bytes = |m: &[Valid<LanesModel>]| m.windows(2).map(|w| w[0].diff(&w[1]).to_bytes().len()).sum::<usize>() / (m.len() - 1);
     println!("encoded delta per hour: matrix 10×10 {} B (model {} B), 1,500 sparse {} B, convoy lanes {} B (model {} B)", bytes(&trade), trade[0].to_bytes().len(), bytes(&big), lane_bytes(&convoys), convoys[0].to_bytes().len());
 }

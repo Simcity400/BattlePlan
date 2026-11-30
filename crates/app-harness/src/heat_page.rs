@@ -5,7 +5,7 @@ use scene_render::{Layer, Placement};
 use scene_style::{FamilyStyles, Mode, RampKind, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use widget_core::body::Subject;
-use widget_core::model::{Model, Paint};
+use widget_core::model::{Model, Paint, Valid};
 use widget_core::paint::ramp_id;
 use widget_core::value::{Bound, Reason};
 use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, Panel, TimeChip, Value};
@@ -46,7 +46,7 @@ pub struct TradeReply {
     pub links: Vec<(usize, usize, Option<i64>)>,
 }
 
-pub fn trade_flows(reply: &TradeReply) -> MatrixModel {
+pub fn trade_flows(reply: &TradeReply) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(reply.hour, HeatScale::sequential(Format::Integer).unit("per day"));
     b.wide().corner("Exporter ↓ · importer →");
     for &e in &reply.countries {
@@ -70,7 +70,7 @@ pub struct RelationsReply {
     pub opinions: Vec<(usize, usize, Option<i64>)>,
 }
 
-pub fn diplomatic_relations(reply: &RelationsReply) -> MatrixModel {
+pub fn diplomatic_relations(reply: &RelationsReply) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(reply.hour, HeatScale::diverging(Format::Integer).fixed(Fixed::integer(-200), Fixed::integer(200)));
     b.corner("Opinion of ↓ · toward →");
     for &(e, g, l) in &reply.countries {
@@ -93,7 +93,7 @@ pub struct CoverageReply {
     pub unlisted: Option<&'static str>,
 }
 
-pub fn intel_coverage(reply: &CoverageReply) -> MatrixModel {
+pub fn intel_coverage(reply: &CoverageReply) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(reply.hour, HeatScale::sequential(Format::Share).fixed(Fixed::ZERO, Fixed::integer(1)));
     for &e in &reply.targets {
         b.column(TAGS[e], head(e));
@@ -121,7 +121,7 @@ pub struct SpiesReply {
     pub unknown_owner: Option<usize>,
 }
 
-pub fn who_spies(reply: &SpiesReply) -> MatrixModel {
+pub fn who_spies(reply: &SpiesReply) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(reply.hour, HeatScale::sequential(Format::Integer));
     b.wide().corner("Spy ↓ · target →").margin("Active / maximum", Format::Integer).own("Own country: counter-intelligence");
     for &e in &reply.countries {
@@ -161,7 +161,7 @@ pub struct LanesReply {
     pub gaps: Vec<(i32, i32)>,
 }
 
-pub fn lanes_of(reply: &LanesReply, scale: HeatScale, categories: &[Category]) -> LanesModel {
+pub fn lanes_of(reply: &LanesReply, scale: HeatScale, categories: &[Category]) -> Valid<LanesModel> {
     let mut b = LanesBuilder::new(reply.hour, (reply.first, reply.last), scale);
     for c in categories {
         b.category(c.clone());
@@ -205,7 +205,7 @@ fn day_of(reply_first: i32, hour: i32) -> usize {
     usize::try_from((hour - reply_first) / 24).unwrap_or(0)
 }
 
-pub fn air(hour: i32) -> LanesModel {
+pub fn air(hour: i32) -> Valid<LanesModel> {
     let first = JAN_1936;
     let lanes = ["English Channel", "Lowlands", "Rhine Valley", "Northern Sea"]
         .iter()
@@ -226,7 +226,7 @@ pub fn air(hour: i32) -> LanesModel {
     lanes_of(&reply, HeatScale::diverging(Format::Integer).fixed(Fixed::integer(-100), Fixed::integer(100)), &[])
 }
 
-pub fn weather(hour: i32) -> LanesModel {
+pub fn weather(hour: i32) -> Valid<LanesModel> {
     let first = JAN_1936;
     let cats = [
         Category::new("clear", "Clear", None),
@@ -255,7 +255,7 @@ pub fn weather(hour: i32) -> LanesModel {
     lanes_of(&reply, HeatScale::sequential(Format::Integer), &cats)
 }
 
-pub fn convoys(hour: i32) -> LanesModel {
+pub fn convoys(hour: i32) -> Valid<LanesModel> {
     let first = JAN_1936;
     let gap = (first + 24 * 30, first + 24 * 38 - 1);
     let lanes = ["North Atlantic", "Bay of Biscay", "Western Approaches", "Norwegian Sea"]
@@ -280,7 +280,7 @@ pub fn convoys(hour: i32) -> LanesModel {
     lanes_of(&reply, HeatScale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"), &[])
 }
 
-pub fn matrix(kind: HeatKind, hour: i32) -> Option<MatrixModel> {
+pub fn matrix(kind: HeatKind, hour: i32) -> Option<Valid<MatrixModel>> {
     let ten: Vec<usize> = (0..10).collect();
     let pairs = |n: usize, base: f64, skip: usize| -> Vec<(usize, usize, i64)> { (0..n).flat_map(|a| (0..n).filter(move |b| (a * 7 + b * 3) % skip != 0).map(move |b| (a, b, wave(a * n + b, hour, base)))).collect() };
     Some(match kind {
@@ -315,7 +315,7 @@ pub fn matrix(kind: HeatKind, hour: i32) -> Option<MatrixModel> {
     })
 }
 
-pub fn lanes(kind: HeatKind, hour: i32) -> Option<LanesModel> {
+pub fn lanes(kind: HeatKind, hour: i32) -> Option<Valid<LanesModel>> {
     Some(match kind {
         HeatKind::Air => air(hour),
         HeatKind::Weather => weather(hour),
@@ -351,8 +351,8 @@ fn subject() -> Subject {
 }
 
 pub enum HeatPanel {
-    Matrix(Box<Panel<HeatMatrix>>, Option<MatrixModel>),
-    Lanes(Box<Panel<HeatLanes>>, Option<LanesModel>),
+    Matrix(Box<Panel<HeatMatrix>>, Option<Valid<MatrixModel>>),
+    Lanes(Box<Panel<HeatLanes>>, Option<Valid<LanesModel>>),
 }
 
 pub struct HeatLive {
