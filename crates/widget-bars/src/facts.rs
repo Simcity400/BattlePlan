@@ -11,6 +11,7 @@ use crate::model::Form;
 
 pub const PARTS_EXCEED: &str = "The parts add up to more than the whole, so no share of it can be drawn.";
 pub const SHORTFALL: &str = "Shortfall";
+pub const NEGATIVE_WHOLE: &str = "The whole is below zero, so it cannot be split into its parts.";
 const SHARES: &str = "Shares";
 
 fn fixed(text: &'static str) -> Reason {
@@ -122,7 +123,9 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, form: Form, i: usize) -> Facts<'a>
         Form::Shares | Form::Stacked => {
             let whole = required(cols.whole, &INTEGER);
             let mut parts = parts_of(t, cols, i);
-            if exceeds(&parts, &whole.value) {
+            if whole.value.measured().is_some_and(Fixed::is_negative) {
+                withheld = Some(fixed(NEGATIVE_WHOLE));
+            } else if exceeds(&parts, &whole.value) {
                 withheld = Some(fixed(PARTS_EXCEED));
             } else {
                 for p in &mut parts {

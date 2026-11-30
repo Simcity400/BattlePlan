@@ -178,11 +178,9 @@ fn item_r3_15_a_negative_total_keeps_its_number_and_its_partial_reason() {
     t.set(fra, total, Cell::Value(Value::partial(Fixed::integer(-2), Reason::new("two divisions were unreadable").unwrap(), widget_core::Bound::Partial)));
     for bind in [Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))), Bind::stacked("battalions", "part:")] {
         let model = project(&bind, &t, 0).unwrap();
-        let readout = model.rows.column(col::READOUT).unwrap();
         for key in ["GER", "FRA"] {
             let row = model.rows.position(&RowKey::from(key)).unwrap();
-            let shown = model.rows.cell(row, readout).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
-            assert!(shown.as_deref().is_some_and(|s| s.contains('2')), "{key}: the signed total stays in the readout: {shown:?}");
+            assert_eq!(value_at(&model, key, col::WHOLE).measured(), Some(Fixed::integer(-2)), "{key}: the signed total is the whole, as a value");
             let parts: Vec<usize> = model.rows.columns().iter().enumerate().filter(|(_, c)| c.key.starts_with(col::PART)).map(|(i, _)| i).collect();
             assert!(parts.iter().all(|&p| model.rows.cell(row, p).value().unwrap().kind() == ValueKind::NotApplicable), "{key}: only the breakdown is withheld");
         }
