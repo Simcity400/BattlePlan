@@ -313,6 +313,38 @@ fn a_click_on_a_run_seeks_to_its_start_and_does_not_change_state() {
 }
 
 #[test]
+fn live_run_rebases_when_first_hour_changes() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let at = |first: i32| {
+        let mut b = TimelineBuilder::new(FIRST + 99, FIRST + first);
+        b.trailing(24);
+        b.lane("l", text("Lane"));
+        b.run("l", "r", FIRST + 80, None);
+        b.build().unwrap().into_model()
+    };
+    let mut p = panel((640.0, 300.0));
+    p.set_model(v(at(0)), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(v(at(10)), None);
+    p.rebuild(&cx, Fades::NONE);
+    let kept = p.layout().unwrap();
+    let mut q = panel((640.0, 300.0));
+    q.set_model(v(at(10)), None);
+    q.rebuild(&cx, Fades::NONE);
+    let fresh = q.layout().unwrap();
+    assert_eq!(kept.window, fresh.window);
+    assert_eq!(kept.window, crate::Span { start: FIRST + 76, end: FIRST + 100 });
+    let bar = |l: &TimelineLayout| {
+        let p = l.placed(&RowKey::from("l")).unwrap();
+        let r = p.live.iter().find_map(|mk| if let Mark::Rect { rect, .. } = mk { Some(rect.from) } else { None }).unwrap();
+        l.to_panel(p, r, true).x0
+    };
+    assert_eq!(bar(kept), bar(fresh), "the kept run starts where a fresh build starts it");
+    assert_eq!(summary(kept), summary(fresh));
+}
+
+#[test]
 fn gap_hours_have_no_run_target() {
     let kit = Kit::new();
     let cx = kit.cx();
