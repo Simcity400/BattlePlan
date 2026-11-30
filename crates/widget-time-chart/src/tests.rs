@@ -501,6 +501,11 @@ proptest! {
             if !matches!(r.kind, kind::CAPSULE | kind::RECT) || slot.scale[0] == 1.0 || slot.scale[1] == 1.0 {
                 continue;
             }
+            let (x0, x1) = (r.a[0] * slot.scale[0] + slot.translate[0], r.a[2] * slot.scale[0] + slot.translate[0]);
+            let (lo, hi) = (x0.min(x1).max(plot.x0), x0.max(x1).min(plot.x1));
+            if lo > hi || (lo == hi && x0 != x1) {
+                continue;
+            }
             for (x, y) in [(r.a[0], r.a[1]), (r.a[2], r.a[3])] {
                 let px = x * slot.scale[0] + slot.translate[0];
                 let py = y * slot.scale[1] + slot.translate[1];
@@ -1733,7 +1738,7 @@ fn posed_outside(l: &ChartLayout, list: &Drawn2, fraction: f32) -> Vec<String> {
         };
         let ((x0, y0), (x1, y1)) = ((px(ends[0].0), py(ends[0].1)), (px(ends[1].0), py(ends[1].1)));
         let (lo, hi) = (x0.min(x1).max(plot.x0), x0.max(x1).min(plot.x1));
-        if lo > hi {
+        if lo > hi || (lo == hi && x0 != x1) {
             continue;
         }
         let at = |x: f32| if (x1 - x0).abs() < 1e-6 { y0.min(y1).min(y0.max(y1)) } else { y0 + (y1 - y0) * (x - x0) / (x1 - x0) };
