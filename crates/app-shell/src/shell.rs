@@ -877,6 +877,7 @@ impl Shell {
             page: self.app.pages().shown().clone(),
             placements: self.app.pages().placements().to_vec(),
             recording: recording.clone(),
+            role,
             branch: branch.id,
             extent: branch.extent,
             revision: self.revision,
