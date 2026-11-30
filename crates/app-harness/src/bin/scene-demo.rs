@@ -1,4 +1,5 @@
-use app_harness::page::{DemoPage, PageConfig};
+use app_harness::page::PageConfig;
+use app_harness::Page;
 use scene_render::{GlassTier, Renderer, RendererOptions, Target, WidgetId};
 use scene_style::Mode;
 use scene_text::TextSystem;
@@ -36,6 +37,7 @@ fn parse() -> Opts {
             "--speed" => o.page.hours_per_second = v().parse().expect("hours per second"),
             "--figures" => o.page.figures_every_frame = v() == "frame",
             "--no-overlay" => o.page.overlay = false,
+            "--page" => o.page.family = v() == "family",
             "--seconds" => o.seconds = v().parse().expect("seconds"),
             "--hold" => o.hold = v().parse().expect("hold"),
             "--present" => o.fifo = v() != "immediate",
@@ -102,7 +104,7 @@ struct State {
     queue: wgpu::Queue,
     renderer: Renderer,
     text: TextSystem,
-    page: DemoPage,
+    page: Box<dyn Page>,
     ids: Vec<WidgetId>,
     phase: Phase,
     shown: u64,
@@ -157,7 +159,7 @@ impl ApplicationHandler for App {
             },
         );
         let text = TextSystem::new();
-        let page = DemoPage::new(self.opts.page);
+        let page = app_harness::open_page(self.opts.page);
         let mut renderer = Renderer::new(&device, format, RendererOptions::default());
         let look = page.look();
         renderer.set_backdrop(look.backdrop);
@@ -168,7 +170,7 @@ impl ApplicationHandler for App {
         for (id, fw, fh, px) in page.flags() {
             renderer.set_art(&queue, id, fw, fh, &px);
         }
-        let ids = page.widgets.iter().map(|wd| renderer.add_widget(wd.placement)).collect();
+        let ids = page.placements().into_iter().map(|p| renderer.add_widget(p)).collect();
         self.state = Some(State {
             window,
             surface,
@@ -212,7 +214,7 @@ fn advance(st: &mut State, dt: f64) -> (usize, usize) {
     let ids = &st.ids;
     let text = &st.text;
     let mut bytes = Vec::with_capacity(ids.len());
-    let s = st.page.step(dt, text, |i, _, p| {
+    let s = st.page.step(dt, text, &mut |i, _, p| {
         bytes.push(p.bytes() as f64);
         renderer.apply(ids[i], &p, text);
     });

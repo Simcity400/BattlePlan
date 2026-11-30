@@ -162,9 +162,12 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "wgpu",
+ "widget-bars",
+ "widget-core",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "winit",
 ]
 
@@ -17815,6 +17818,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "widget-bars"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
+]
+
+[[package]]
 name = "widget-core"
 version = "0.1.0"
 dependencies = [
@@ -17822,6 +17835,8 @@ dependencies = [
  "game-model",
  "num-traits",
  "proptest",
+ "scene-marks",
+ "scene-style",
  "test-unify",
 ]
 

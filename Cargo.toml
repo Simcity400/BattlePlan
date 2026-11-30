@@ -329,6 +329,7 @@ engine-native-land = { path = "crates/engine-native-land" }
 engine-native-parts = { path = "crates/engine-native-parts" }
 engine-native-memory = { path = "crates/engine-native-memory" }
 game-model = { path = "crates/game-model" }
+widget-bars = { path = "crates/widget-bars" }
 widget-core = { path = "crates/widget-core" }
 engine-allocation = { path = "crates/engine-allocation" }
 engine-heap = { path = "crates/engine-heap" }

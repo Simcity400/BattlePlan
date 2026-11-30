@@ -74,3 +74,83 @@ impl DomainFollower {
         (lo, hi)
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Decimal {
+    pub units: i128,
+    pub scale: u8,
+}
+
+impl Decimal {
+    pub const ZERO: Decimal = Decimal { units: 0, scale: 0 };
+
+    pub fn to_f64(self) -> f64 {
+        self.units as f64 / 10f64.powi(i32::from(self.scale))
+    }
+
+    fn times(self, n: i128) -> Decimal {
+        Decimal { units: self.units * n, scale: self.scale }
+    }
+}
+
+pub fn nice_step(span: f64, count: u32, whole: bool) -> Decimal {
+    if !(span > 0.0) || !span.is_finite() {
+        return Decimal { units: 1, scale: 0 };
+    }
+    let raw = span / f64::from(count.max(1));
+    let mut exp = raw.log10().floor() as i32;
+    let fraction = raw / 10f64.powi(exp);
+    let (units, shift) = if fraction <= 1.0 + 1e-9 {
+        (1, 0)
+    } else if fraction <= 2.0 + 1e-9 {
+        (2, 0)
+    } else if fraction <= 2.5 + 1e-9 {
+        (25, 1)
+    } else if fraction <= 5.0 + 1e-9 {
+        (5, 0)
+    } else {
+        exp += 1;
+        (1, 0)
+    };
+    if whole && exp - shift < 0 {
+        return if exp < 0 { Decimal { units: 1, scale: 0 } } else { decimal(5, exp) };
+    }
+    decimal(units, exp - shift)
+}
+
+fn decimal(units: i128, exp: i32) -> Decimal {
+    if exp >= 0 {
+        Decimal { units: units * 10i128.pow(exp as u32), scale: 0 }
+    } else {
+        Decimal { units, scale: (-exp) as u8 }
+    }
+}
+
+pub fn ticks(lo: f64, hi: f64, count: u32, whole: bool) -> Vec<Decimal> {
+    if !(hi > lo) || !lo.is_finite() || !hi.is_finite() {
+        return Vec::new();
+    }
+    let step = nice_step(hi - lo, count, whole);
+    let size = step.to_f64();
+    let start = (lo / size - 1e-9).ceil() as i128;
+    let mut out = Vec::new();
+    let mut i = start;
+    while (i as f64) * size <= hi + size * 1e-9 && out.len() < 1000 {
+        out.push(step.times(i));
+        i += 1;
+    }
+    out
+}
+
+pub fn nice_ceiling(max: f64, count: u32, whole: bool) -> f64 {
+    if !(max > 0.0) || !max.is_finite() {
+        return max;
+    }
+    let t = ticks(0.0, max, count, whole);
+    let Some(last) = t.last() else { return max };
+    let last = last.to_f64();
+    if last >= max {
+        return last;
+    }
+    last + nice_step(max, count, whole).to_f64()
+}
