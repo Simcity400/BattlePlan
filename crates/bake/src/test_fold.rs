@@ -1,0 +1,90 @@
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use dataset::{Fold, Hour, Shown, State};
+use widget_core::model::{Cell, Column, RowKey};
+use widget_core::{Fixed, Reason, TextValue, Value};
+
+use crate::Cost;
+use crate::drive::Feed;
+
+pub(crate) type Rows = fn(i32) -> Vec<(u32, Vec<Cell>)>;
+
+pub(crate) struct Scripted {
+    shown: Shown<u32>,
+    rows: Rows,
+}
+
+impl Scripted {
+    pub(crate) fn new(columns: &[&str], rows: Rows) -> Self {
+        Self { shown: Shown::new(columns.iter().map(|c| Column::new(*c, *c)).collect()), rows }
+    }
+}
+
+pub(crate) fn key(id: u32) -> RowKey {
+    RowKey::new(format!("T{id}#{id}"))
+}
+
+impl Fold for Scripted {
+    fn hour(&mut self, at: &Hour<'_>) {
+        let rows = (self.rows)(at.hour);
+        for id in self.shown.ids().collect::<Vec<_>>() {
+            if !rows.iter().any(|(r, _)| *r == id) {
+                self.shown.remove(id);
+            }
+        }
+        for (id, cells) in rows {
+            self.shown.set(id, key(id), cells);
+        }
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.shown.refuse(Some(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
+
+pub(crate) fn text(text: &str) -> Cell {
+    Cell::Text(TextValue::from_option(Some(text), Reason::new("no name").expect("fixed reason")))
+}
+
+pub(crate) fn number(n: i64) -> Cell {
+    Cell::Value(Value::known(Fixed::from(n)))
+}
+
+pub(crate) fn named(hour: i32) -> Vec<(u32, Vec<Cell>)> {
+    vec![(1, vec![text(&format!("hour {hour}"))])]
+}
+
+pub(crate) fn state_of(columns: &[&str], rows: Rows, hour: i32) -> State {
+    let mut fold = Scripted::new(columns, rows);
+    fold.hour(&Hour::new(hour, true, &[], &[], &[]));
+    fold.take(&mut Vec::new());
+    fold.shown().clone()
+}
+
+pub(crate) struct Hours<'a> {
+    pub stop: Option<(&'a AtomicBool, i32)>,
+}
+
+impl Feed for Hours<'_> {
+    fn hour(&mut self, hour: i32, folds: &mut [Box<dyn Fold>], _: &mut [Cost]) -> io::Result<()> {
+        for fold in folds.iter_mut() {
+            fold.hour(&Hour::new(hour, false, &[], &[], &[]));
+        }
+        if let Some((stop, at)) = self.stop
+            && hour >= at
+        {
+            stop.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}

@@ -187,10 +187,14 @@ fn frame(countries: &[(u32, u32, &str, i32, &str, &str)], flagged: &[u32]) -> De
 }
 
 fn check(frame: &DecodedFrame, aliases: &str, slot: u32, trigger: &str) -> Eval {
-    with_world(frame, aliases, Err("none"), |world| {
-        let items = items(trigger);
-        world.evaluate(&items, Scopes::of(Scope::Country(slot)))
-    })
+    let evaluate = |frame: &DecodedFrame| {
+        with_world(frame, aliases, Err("none"), |world| {
+            let items = items(trigger);
+            world.evaluate(&items, Scopes::of(Scope::Country(slot)))
+        })
+    };
+    super::footprint_property::sufficient(frame, evaluate);
+    evaluate(frame)
 }
 
 fn with_world<T>(
@@ -381,6 +385,17 @@ fn a_country_trigger_reading_no_map_is_answered_without_the_map() {
         };
     }
     assert_eq!(check(&frame, "", 1, "has_elections = yes"), Eval::True);
+    let outcome = super::footprint_property::sufficient(&frame, |frame| {
+        with_world(frame, "", Err("none"), |world| {
+            world.evaluate(&items("has_elections = yes"), Scopes::of(Scope::Country(1)))
+        })
+    });
+    let reads = outcome.footprint.expect("the trigger's footprint is known");
+    assert!(outcome.named_changes, "changing what the footprint names changes the answer");
+    assert!(
+        reads.iter().all(|read| read.fields.count_ones() < 2 || read.fields != read.table.full_mask()),
+        "a footprint names the fields read, not every field of a decoded row: {reads:#?}"
+    );
     *frame.tables[TableId::CountryLinks.index()] = TableView::Unavailable {
         reason: "links refused".into(),
     };

@@ -11,12 +11,16 @@ fn set<T: replay_data::rows::TableSchema>(frame: &mut DecodedFrame, rows: Vec<T:
 fn defensive_war_uses_the_scope_country_at_the_frame_hour() {
     script_game::enter();
     let mut frame = frame(&[(100, 1, "AAA", 1, "AAA", ""), (200, 2, "BBB", 1, "BBB", "")], &[]);
-    let check = |frame: &DecodedFrame, country, body: &str| {
+    let evaluate = |frame: &DecodedFrame, country, body: &str| {
         with_world(frame, "", Err("none"), |world| {
             Evaluator::new(world, None)
                 .evaluate(&items(body), Scopes::of(Scope::Country(country)))
                 .decided_input()
         })
+    };
+    let check = |frame: &DecodedFrame, country, body: &str| {
+        super::footprint_property::sufficient(frame, |frame| evaluate(frame, country, body));
+        evaluate(frame, country, body)
     };
     let rows = vec![
         replay_data::rows::CountryStabilityInputRow { country: 100, at_war: 0, defensive_war: 1, ..Default::default() },
@@ -76,6 +80,14 @@ fn map_scripts_use_calculated_stability_war_support_and_native_ai() {
             ..Default::default()
         }],
     );
+    for body in ["has_stability > 0.49", "has_war_support > 0.29", "is_ai = no"] {
+        let outcome = super::footprint_property::sufficient(&frame, |frame| {
+            with_world(frame, "", Err("none"), |world| {
+                Evaluator::new(world, None).evaluate(&items(body), Scopes::of(Scope::Country(1)))
+            })
+        });
+        assert!(outcome.footprint.is_some() && outcome.named_changes, "{body}");
+    }
     with_world(&frame, "", Err("none"), |world| {
         let evaluator = Evaluator::new(world, None);
         let scope = Scopes::of(Scope::Country(1));

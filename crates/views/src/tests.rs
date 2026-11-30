@@ -77,7 +77,7 @@ fn the_one_country_view_transposes_the_chosen_row_and_names_what_is_missing() {
     assert!(program(&gone, &factories(), 0).unwrap_err().contains("ZZZ"));
 }
 
-fn bound(kind: &str, view: &str, options: Vec<(String, OptionValue)>, state: &State) -> widget_bars::BarsModel {
+fn bound(kind: &str, view: &str, options: Vec<(String, OptionValue)>, state: &State) -> widget_core::model::Valid<widget_bars::BarsModel> {
     let view = find(kind, view).unwrap();
     let Program::Bars(program) = view.program else { panic!("a plain binding") };
     widget_bars::project(&program(&view.options(options).unwrap()), &state.table, 5).unwrap()

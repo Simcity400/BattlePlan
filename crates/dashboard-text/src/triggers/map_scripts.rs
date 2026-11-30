@@ -900,7 +900,6 @@ fn recorded<'a, T: replay_data::rows::TableSchema>(
     frame: HourFrame<'a>,
     mask: u64,
 ) -> Result<Vec<Cow<'a, T::Row>>, Failure> {
-    super::inputs::table(frame, T::ID);
     super::world::table::<T>(frame, mask)?
         .iter()
         .map(|row| row.map_err(|why| super::refusal::input_error(T::ID, why)))
@@ -912,7 +911,6 @@ fn recorded_row<'a, T: replay_data::rows::TableSchema>(
     mask: u64,
     key: u128,
 ) -> Result<Option<Cow<'a, T::Row>>, Failure> {
-    super::inputs::table(frame, T::ID);
     super::world::table::<T>(frame, mask)?
         .get(key)
         .map_err(|why| super::refusal::input_error(T::ID, why))
