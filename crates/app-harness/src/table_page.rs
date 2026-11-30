@@ -1,4 +1,5 @@
 use scene_marks::{Fades, Patch};
+use widget_core::model::Valid;
 use scene_style::{Density, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use widget_core::body::Subject;
@@ -51,7 +52,7 @@ pub struct ScoreboardOptions {
     pub followed: Option<String>,
 }
 
-pub fn scoreboard(reply: &ScoreboardReply, options: &ScoreboardOptions) -> Result<TableModel, BuildError> {
+pub fn scoreboard(reply: &ScoreboardReply, options: &ScoreboardOptions) -> Result<Valid<TableModel>, BuildError> {
     let mut t = TableBuilder::new(reply.hour);
     let country = t.who("country", "Country").pinned().widest(&["United Kingdom"]).id();
     let factories = t.figure("factories", "Factories", Format::Integer).bars().id();
@@ -92,7 +93,7 @@ pub struct EventFeedReply {
     pub gaps: Vec<(i32, i32, String)>,
 }
 
-pub fn event_feed(reply: &EventFeedReply) -> Result<TableModel, BuildError> {
+pub fn event_feed(reply: &EventFeedReply) -> Result<Valid<TableModel>, BuildError> {
     let mut t = TableBuilder::log(reply.hour, Some(256));
     let date = t.date("date", "Date").id();
     let kind = t.mark("kind", "").id();
@@ -147,7 +148,7 @@ fn feed_reply(hour: i32) -> EventFeedReply {
     EventFeedReply { hour, before: first as u64, events, gaps: vec![(g, g + 60, "The collector was paused.".to_owned())] }
 }
 
-pub fn model(kind: TableKind, hour: i32) -> TableModel {
+pub fn model(kind: TableKind, hour: i32) -> Valid<TableModel> {
     let built = match kind {
         TableKind::Ranked => scoreboard(&scoreboard_reply(hour), &ScoreboardOptions { top: Some(12), followed: Some("ARV".into()) }),
         TableKind::Log => event_feed(&feed_reply(hour)),
@@ -267,7 +268,7 @@ pub struct TableLive {
     pub kind: TableKind,
     pub panel: Panel<TableFamily>,
     reading: i32,
-    held: Option<TableModel>,
+    held: Option<Valid<TableModel>>,
 }
 
 impl TableLive {

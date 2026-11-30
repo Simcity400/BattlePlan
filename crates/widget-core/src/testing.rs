@@ -3,7 +3,7 @@ use scene_marks::{Fades, GlyphId, PlacedGlyph, Point, Presented, ReconcileStats,
 use scene_style::TypeStyle;
 
 use crate::body::{Body, Subject};
-use crate::model::{Codec, Model};
+use crate::model::{Codec, CodecError, DeltaError, Model, Refusal, Valid};
 use crate::ctx::Ctx;
 use crate::family::{Button, Family, Intent, Mods, Nav};
 use crate::frame::FrameContent;
@@ -47,7 +47,7 @@ pub enum Poke {
 
 #[derive(Clone, Debug)]
 pub struct Step<M> {
-    pub model: Option<(M, Option<M>)>,
+    pub model: Option<(Valid<M>, Option<Valid<M>>)>,
     pub revision: u64,
     pub size: (f32, f32),
     pub pokes: Vec<Poke>,
@@ -61,7 +61,61 @@ pub struct KeptKit<'a, F: Family> {
     pub layout: &'a dyn Fn(&F::Layout) -> String,
     pub targets: &'a dyn Fn(&F::Layout) -> Vec<Rect>,
     pub acted: &'a dyn Fn(&F::State, &F::State) -> Option<String>,
+    pub refused: &'a [Refused<F::Model>],
     pub seed: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Names {
+    pub row: Option<&'static str>,
+    pub column: Option<&'static str>,
+    pub rule: &'static str,
+}
+
+pub enum Refused<M: Model> {
+    Bytes { bytes: Vec<u8>, names: Names },
+    Delta { from: Valid<M>, delta: M::Delta, names: Names },
+}
+
+fn names(what: &str, r: &Refusal, n: &Names) -> Result<(), String> {
+    let row = r.row.as_ref().map(|k| k.as_str());
+    if row == n.row && r.column.as_deref() == n.column && r.rule.contains(n.rule) {
+        Ok(())
+    } else {
+        Err(format!("{what} is refused as {r:?}, not by row {:?}, column {:?} and rule {:?}", n.row, n.column, n.rule))
+    }
+}
+
+fn refusals<M>(refused: &[Refused<M>]) -> Result<(), String>
+where
+    M: Model + Codec + Clone + PartialEq,
+    M::Delta: Codec,
+{
+    for (i, r) in refused.iter().enumerate() {
+        match r {
+            Refused::Bytes { bytes, names: n } => match Valid::<M>::read(bytes) {
+                Err(CodecError::Refused(r)) => names(&format!("refused bytes {i}"), &r, n)?,
+                Err(e) => return Err(format!("refused bytes {i} fail as {e}, not by name")),
+                Ok(_) => return Err(format!("refused bytes {i} are read as a valid model")),
+            },
+            Refused::Delta { from, delta, names: n } => {
+                let sent = M::Delta::from_bytes(&delta.to_bytes()).map_err(|e| format!("refused delta {i} does not decode: {e}"))?;
+                if sent != *delta {
+                    return Err(format!("refused delta {i} does not survive its codec"));
+                }
+                let mut to = from.clone();
+                match to.apply(&sent) {
+                    Err(DeltaError::Refused(r)) => names(&format!("refused delta {i}"), &r, n)?,
+                    Err(e) => return Err(format!("refused delta {i} fails as {e}, not by name")),
+                    Ok(()) => return Err(format!("refused delta {i} is applied")),
+                }
+                if to != *from {
+                    return Err(format!("refused delta {i} changed the model"));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn acts_through_intents<S>(before: &S, after: &S) -> Option<String> {
@@ -168,19 +222,23 @@ struct Pair<'k, 'a, F: Family> {
     pressed: Option<(Option<crate::out::Target<F::Target>>, F::State)>,
 }
 
-fn reached<M>(k: usize, m: &M, previous: Option<&M>) -> Result<(), String>
+fn reached<M>(k: usize, m: &Valid<M>, previous: Option<&Valid<M>>) -> Result<(), String>
 where
     M: Model + Codec + Clone + PartialEq,
+    M::Delta: Codec,
 {
-    m.check().map_err(|r| format!("step {k}: the family's model fails its own check: {r}"))?;
-    let back = M::read(&m.to_bytes()).map_err(|e| format!("step {k}: the model does not decode back: {e}"))?;
+    let back = Valid::<M>::read(&m.to_bytes()).map_err(|e| format!("step {k}: the model does not decode back: {e}"))?;
     if back != *m {
         return Err(format!("step {k}: the model decodes to a different model"));
     }
     if let Some(p) = previous {
+        let delta = p.diff(m);
+        let sent = M::Delta::from_bytes(&delta.to_bytes()).map_err(|e| format!("step {k}: the delta does not decode: {e}"))?;
+        if sent != delta {
+            return Err(format!("step {k}: the delta does not survive its codec"));
+        }
         let mut q = p.clone();
-        q.apply(&p.diff(m)).map_err(|e| format!("step {k}: the delta from the previous model is refused: {e}"))?;
-        q.check().map_err(|r| format!("step {k}: the delta reaches a model that fails its check: {r}"))?;
+        q.apply(&sent).map_err(|e| format!("step {k}: the delta from the previous model is refused: {e}"))?;
         if q != *m {
             return Err(format!("step {k}: the delta reaches a different model"));
         }
@@ -237,7 +295,7 @@ where
         Ok(())
     }
 
-    fn across(&self, rects: &[Rect]) -> Option<(Point, Point)> {
+    fn across(&self, rects: &[Rect], k: usize) -> Option<(Point, Point)> {
         let inside = 1.0 + f32::midpoint(0.0, 1.0);
         let mut pairs = Vec::new();
         for a in rects {
@@ -258,7 +316,11 @@ where
             .map(|(p, q)| (p, q, self.kept.over(p), self.kept.over(q)))
             .filter(|(_, _, a, b)| a.is_some() && b.is_some() && a != b)
             .collect();
-        apart.iter().find(|(_, _, a, b)| body(a) && body(b)).or(apart.first()).map(|&(p, q, ..)| (p, q))
+        let bodies: Vec<_> = apart.iter().filter(|(_, _, a, b)| body(a) && body(b)).collect();
+        let pick: Vec<_> = if bodies.is_empty() { apart.iter().collect() } else { bodies };
+        let turn = usize::try_from(self.kit.seed % u64::from(u32::MAX)).unwrap_or(0).wrapping_add(k);
+        let &(p, q, ..) = *pick.get(turn % pick.len().max(1))?;
+        Some(if (turn / pick.len()) & 1 == 0 { (p, q) } else { (q, p) })
     }
 
     fn rebuild(&mut self) -> (bool, ReconcileStats) {
@@ -275,7 +337,7 @@ where
         let at = rects.get(k % rects.len().max(1)).map_or(Point::new(f32::midpoint(0.0, w), f32::midpoint(0.0, h)), Rect::centre);
         let edge = rects.get(k % rects.len().max(1)).map_or(at, |r| Point::new(r.x1 - 1.0, at.y));
         let turn = Point::new(0.0, if k & 1 == 0 { h } else { -h });
-        let (from, to) = self.across(&rects).unwrap_or((at, edge));
+        let (from, to) = self.across(&rects, k).unwrap_or((at, edge));
         vec![
             vec![Poke::Move(from), Poke::Press(from), Poke::Release(to)],
             vec![Poke::Move(at), Poke::Click(at)],
@@ -295,10 +357,8 @@ where
 
     fn compare(&mut self, what: &str) -> Result<(), String> {
         let (kcx, fcx) = (self.kcx(), self.fcx());
-        let rects: Vec<Rect> = self.kept.semantics().iter().map(|n| n.bounds).chain(self.kept.layout().map(self.kit.targets).unwrap_or_default()).collect();
-        let mut points: Vec<Point> = rects.into_iter().flat_map(probes).collect();
-        points.sort_by(|a, b| (a.x.to_bits(), a.y.to_bits()).cmp(&(b.x.to_bits(), b.y.to_bits())));
-        points.dedup();
+        let silent = self.kept.model().is_some() && matches!(self.kept.body(), Body::Picture) && self.kept.drawn().is_empty();
+        let drawn = self.kept.layout().map(self.kit.targets).unwrap_or_default().into_iter().find(|r| r.width() > 0.0 && r.height() > 0.0);
         for &fraction in self.kit.fractions {
             let fail = |e: String| format!("{what}, fraction {fraction}: {e}");
             self.kept.pose(&kcx, &Clock::still(fraction));
@@ -332,8 +392,16 @@ where
             if self.kept.semantics() != self.full.semantics() {
                 return Err(fail("semantics differ".into()));
             }
+            let rects = [&self.kept, &self.full].into_iter().flat_map(|panel| panel.semantics().into_iter().map(|n| n.bounds).chain(panel.layout().map(self.kit.targets).unwrap_or_default()));
+            let mut points: Vec<Point> = rects.flat_map(probes).collect();
+            points.sort_by(|a, b| (a.x.to_bits(), a.y.to_bits()).cmp(&(b.x.to_bits(), b.y.to_bits())));
+            points.dedup();
+            if silent && let Some(r) = drawn {
+                return Err(fail(format!("the body draws a model, with a target at {r:?}, and its reading is empty")));
+            }
             for &p in &points {
                 same(&format!("the target at {p:?}"), &self.kept.over(p), &self.full.over(p)).map_err(fail)?;
+                same(&format!("the hit key at {p:?}"), &self.kept.scene().hit(p), &self.full.scene().hit(p)).map_err(fail)?;
             }
         }
         same(&format!("{what}: layouts"), &self.kept.layout().map(self.kit.layout), &self.full.layout().map(self.kit.layout))?;
@@ -343,7 +411,7 @@ where
         same(&format!("{what}: bodies"), self.kept.body(), self.full.body())
     }
 
-    fn act(&mut self, act: Act, k: usize, shown: Option<&(F::Model, Option<F::Model>)>, ahead: bool) -> Result<bool, String> {
+    fn act(&mut self, act: Act, k: usize, shown: Option<&(Valid<F::Model>, Option<Valid<F::Model>>)>, ahead: bool) -> Result<bool, String> {
         let what = format!("{act:?} after step {k}");
         match act {
             Act::Unchanged => {
@@ -410,10 +478,10 @@ where
 
     fn drive(&mut self, steps: &'k [Step<F::Model>], scheduled: bool) -> Result<Vec<Report>, String> {
         let mut reports = Vec::with_capacity(steps.len());
-        let mut shown: Option<&(F::Model, Option<F::Model>)> = None;
-        let mut previous: Option<(Option<&(F::Model, Option<F::Model>)>, u64, (f32, f32))> = None;
+        let mut shown: Option<&(Valid<F::Model>, Option<Valid<F::Model>>)> = None;
+        let mut previous: Option<(Option<&(Valid<F::Model>, Option<Valid<F::Model>>)>, u64, (f32, f32))> = None;
         let mut cleared = false;
-        let mut given: Option<&F::Model> = None;
+        let mut given: Option<&Valid<F::Model>> = None;
         let seed = usize::try_from(self.kit.seed % u64::from(u32::MAX)).unwrap_or(0);
         for (k, step) in steps.iter().enumerate() {
             if let Some((m, n)) = &step.model {
@@ -475,6 +543,7 @@ where
     F: Family,
     F::Model: Clone + PartialEq + Model + Codec,
 {
+    refusals(kit.refused)?;
     let first = steps.first().map_or((0.0, 0.0), |s| s.size);
     Pair::new(kit, first).drive(steps, true)
 }
@@ -540,6 +609,10 @@ mod tests {
         fn tooltip(_: &(), _: &(), _: &u8) -> Option<Tooltip> {
             None
         }
+
+        fn drawn(_: &(), _: &()) -> Vec<crate::fact::Drawn> {
+            Vec::new()
+        }
     }
 
     #[test]
@@ -551,7 +624,7 @@ mod tests {
         let subject = Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
         let mut panel: Panel<Echo> = Panel::new(FrameContent::default(), subject, (200.0, 100.0));
         panel.set_body(Body::Picture);
-        panel.set_model((), None);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
         panel.rebuild(&cx, scene_marks::Fades::NONE);
         poke(&mut panel, &cx, &Poke::Click(Point::new(40.0, 50.0)), 0);
         poke(&mut panel, &cx, &Poke::WheelAt(Point::new(60.0, 70.0), Point::new(0.0, -1.0)), 1);

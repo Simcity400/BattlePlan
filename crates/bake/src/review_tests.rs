@@ -5,7 +5,9 @@ use std::sync::{Arc, Barrier};
 use dataset::State;
 use timeline::{Cache, CacheKey, Span, ViewKey};
 
-use crate::{Ended, Pass, Skip, Unit, acquire, dispatch};
+use crate::drive::{self, Finished, Lane};
+use crate::test_fold::{Hours, Scripted, state_of};
+use crate::{Done, Ended, Pass, Skip, Unit, acquire, dispatch};
 
 struct Dir(PathBuf);
 
@@ -205,26 +207,6 @@ fn item_r2_2_the_identity_is_hashed_through_the_handle_the_bake_holds() {
     assert_eq!(got, dataset::recording_identity(&moved).unwrap(), "the identity names the file the bake opened, not what the path names now");
 }
 
-struct Fake(Option<&'static str>);
-
-impl dashboard_base::datasets::Evaluate for Fake {
-    fn counts(&self) -> dashboard_base::datasets::Counts {
-        dashboard_base::datasets::Counts::default()
-    }
-
-    fn step(&mut self, hour: i32, _: Option<dashboard_follow::panel::ProductStep<'_>>) -> Option<Arc<State>> {
-        Some(self.cold(hour))
-    }
-
-    fn lanes(&self) -> &[playhead::Declared] {
-        &[]
-    }
-
-    fn cold(&self, hour: i32) -> Arc<State> {
-        self.0.map_or_else(|| named(&format!("hour {hour}")), named)
-    }
-}
-
 fn named(text: &str) -> Arc<State> {
     let mut table = widget_core::model::Table::new(vec![widget_core::model::Column::new("name", "name")]);
     let name = widget_core::TextValue::from_option(Some(text), widget_core::Reason::new("no name").unwrap());
@@ -236,50 +218,53 @@ fn fine_through(cache: &Cache, key: &CacheKey, span: Span) -> i32 {
     cache.open(key, span, dataset::StateCodec).unwrap().expect("the timeline is published").frontier().fine_through
 }
 
-#[test]
-fn item_r3_2_a_branch_with_no_hour_left_to_play_never_starts_a_playhead() {
-    let root = dir("short");
-    let cache = Cache::new(&root.0, u64::MAX).unwrap();
-    let stop = AtomicBool::new(false);
-    for (name, span, resumed_through) in [("two hours", Span::new(10, 11).unwrap(), None), ("one hour left", Span::new(10, 20).unwrap(), Some(19))] {
-        let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("short").param("case", name), 1);
-        let Ok(Ok(mut writer)) = acquire(&cache, &key, span, || named("hour 10")) else { panic!("{name}: a fresh timeline gets a writer") };
-        if let Some(through) = resumed_through {
-            for hour in 11..=through {
-                writer.append_hour(hour, Some(&named(&format!("hour {hour}")))).unwrap();
-            }
-            writer.close().unwrap();
-            let Ok(Ok(resumed)) = acquire(&cache, &key, span, || named("hour 10")) else { panic!("{name}: the timeline resumes") };
-            writer = resumed;
-        }
-        let from = writer.next_hour().unwrap();
-        let pieces = [playhead::Piece { run: 0, first: from, last: span.last() }];
-        let drove = AtomicBool::new(false);
-        let (_, _, done) = crate::fine::produce(crate::fine::Shared::new(Box::new(Fake(None)), writer, span.last()), &pieces, &stop, |_, _, _| {
-            drove.store(true, Ordering::Relaxed);
-            Ok(())
-        });
-        assert!(!drove.load(Ordering::Relaxed), "{name}: a playhead was started with no recorded hour left for it, which never reports done");
-        assert_eq!(done.unwrap(), crate::Done::Baked, "{name}");
-        assert_eq!(fine_through(&cache, &key, span), span.last(), "{name}");
+fn hourly(hour: i32) -> Vec<(u32, Vec<widget_core::model::Cell>)> {
+    crate::test_fold::named(hour)
+}
+
+fn fold() -> Box<dyn dataset::Fold> {
+    Box::new(Scripted::new(&["name"], hourly))
+}
+
+fn bake_one(cache: &Cache, key: &CacheKey, span: Span, pass: Pass, stop: &AtomicBool, stop_at: Option<i32>) -> std::io::Result<Done> {
+    let mut lanes = [Lane::new(key.clone())];
+    let mut folds = vec![fold()];
+    let mut feed = Hours { stop: stop_at.map(|at| (stop, at)) };
+    drive::produce(cache, span, pass, &mut lanes, &mut folds, &mut feed, stop);
+    match drive::finish(cache, span, &mut lanes[0]) {
+        Finished::Done(done) => done,
+        Finished::Rebuild => drive::rebuild(cache, key, span, &drive::passes(pass, true), stop, || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>))).1,
     }
 }
 
 #[test]
-fn item_r3_3_a_stop_during_the_playhead_reaches_the_direct_writes_and_closes_the_prefix() {
+fn item_r3_2_a_branch_with_no_hour_left_to_bake_completes_without_reading_on() {
+    let root = dir("short");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    for (name, span, resumed_through) in [("two hours", Span::new(10, 11).unwrap(), None), ("one hour left", Span::new(10, 20).unwrap(), Some(19))] {
+        let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("short").param("case", name), 1);
+        if let Some(through) = resumed_through {
+            let stop = AtomicBool::new(false);
+            assert_eq!(bake_one(&cache, &key, span, Pass::Fine, &stop, Some(through)).unwrap(), Done::Stopped, "{name}");
+            assert_eq!(fine_through(&cache, &key, span), through, "{name}");
+        }
+        assert_eq!(bake_one(&cache, &key, span, Pass::Fine, &AtomicBool::new(false), None).unwrap(), Done::Baked, "{name}");
+        assert_eq!(fine_through(&cache, &key, span), span.last(), "{name}");
+        let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().unwrap();
+        cursor.seek(span.last()).unwrap();
+        assert_eq!(**cursor.state().unwrap(), state_of(&["name"], hourly, span.last()), "{name}");
+    }
+}
+
+#[test]
+fn item_r3_3_a_stop_during_the_bake_closes_the_prefix_and_is_reported() {
     let root = dir("stop");
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let span = Span::new(0, 47).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("stop"), 1);
-    let Ok(Ok(writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
     let stop = AtomicBool::new(false);
-    let pieces = [playhead::Piece { run: 0, first: 1, last: 47 }];
-    let (_, _, done) = crate::fine::produce(crate::fine::Shared::new(Box::new(Fake(None)), writer, 47), &pieces, &stop, |_, _, _| {
-        stop.store(true, Ordering::Relaxed);
-        Ok(())
-    });
-    assert_eq!(done.unwrap(), crate::Done::Stopped, "a stopped unit is reported as stopped, not baked");
-    assert_eq!(fine_through(&cache, &key, span), 1, "the stop reached the final direct write and the completed prefix was closed");
+    assert_eq!(bake_one(&cache, &key, span, Pass::Fine, &stop, Some(1)).unwrap(), Done::Stopped, "a stopped unit is reported as stopped, not baked");
+    assert_eq!(fine_through(&cache, &key, span), 1, "the stop closed the completed prefix");
 }
 
 #[test]
@@ -308,8 +293,8 @@ fn item_r3_4_each_skip_is_reported_with_its_reason_and_survives_a_later_failure(
         &AtomicBool::new(false),
         &progress,
         |u: &Unit, _: &mut ()| match u.instance {
-            0 => (crate::Cost::default(), Ok(crate::Done::Skipped(Skip::InUse))),
-            _ => (crate::Cost::default(), Err(std::io::Error::other("the second unit fails"))),
+            0 => vec![(u.clone(), crate::Cost::default(), Ok(crate::Done::Skipped(Skip::InUse)))],
+            _ => vec![(u.clone(), crate::Cost::default(), Err(std::io::Error::other("the second unit fails")))],
         },
         |_| None,
     );
@@ -320,35 +305,53 @@ fn item_r3_4_each_skip_is_reported_with_its_reason_and_survives_a_later_failure(
 }
 
 fn damaged_day(cache: &Cache, key: &CacheKey, span: Span) -> PathBuf {
-    let Ok(Ok(mut writer)) = acquire(cache, key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
-    writer.append_day(0, Some(&named("first day state"))).unwrap();
-    writer.append_day(1, Some(&named("second day state"))).unwrap();
-    writer.close().unwrap();
+    assert_eq!(bake_one(cache, key, span, Pass::Coarse, &AtomicBool::new(false), None).unwrap(), Done::Baked);
     let path = cache.path(key);
     let mut bytes = std::fs::read(&path).unwrap();
-    let at = bytes.windows(15).position(|window| window == b"first day state").expect("the day 0 delta");
-    bytes[at] = b'F';
+    let at = bytes.windows(7).position(|window| window == b"hour 23").expect("the day 0 delta");
+    bytes[at] = b'H';
     std::fs::write(&path, &bytes).unwrap();
     path
 }
 
+fn reads_every_hour(cache: &Cache, key: &CacheKey, span: Span) {
+    let mut cursor = cache.open(key, span, dataset::StateCodec).unwrap().expect("the rebuilt timeline opens");
+    cursor.verify_chain().expect("the rebuilt chain checks");
+    for hour in span.first()..=span.last() {
+        cursor.seek(hour).unwrap();
+        assert_eq!(**cursor.state().unwrap(), state_of(&["name"], hourly, hour), "hour {hour}");
+    }
+}
+
 #[test]
-fn item_r3_5_corruption_found_after_a_resume_removes_the_file_and_the_next_run_rebuilds() {
+fn item_r3_5_corruption_found_after_a_resume_removes_the_file_and_the_same_run_rebuilds() {
     let root = dir("corrupt");
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let span = Span::new(0, 47).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("corrupt"), 1);
-    let path = damaged_day(&cache, &key, span);
-    for run in 0..2 {
-        let Ok(Ok(writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("run {run}: the damaged timeline resumes") };
-        if run == 1 {
-            assert_eq!(writer.next_hour(), Some(1), "the next run rebuilds from the start");
-            break;
-        }
-        let (_, _, done) = crate::fine::produce(crate::fine::Shared::new(Box::new(Fake(Some("first day state"))), writer, 47), &[], &AtomicBool::new(false), |_, _, _| Ok(()));
-        assert_eq!(done.unwrap(), crate::Done::Skipped(Skip::Corrupt), "the corrupt timeline is removed and reported for rebuilding");
-        assert!(!path.exists(), "the writer removed its own corrupt file");
-    }
+    damaged_day(&cache, &key, span);
+    let done = bake_one(&cache, &key, span, Pass::Fine, &AtomicBool::new(false), None).unwrap();
+    assert_eq!(done, Done::Baked, "the damaged daily payload is found when the unit completes, and the unit is rebuilt in the same run");
+    reads_every_hour(&cache, &key, span);
+}
+
+#[test]
+fn item_e34_a_unit_a_reader_found_damaged_reads_again_after_it_is_rebaked() {
+    let root = dir("rebake");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("rebake"), 1);
+    damaged_day(&cache, &key, span);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let failure = {
+        let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().unwrap();
+        let error = (0..48).find_map(|hour| cursor.seek(hour).err()).expect("a reader stepping through the damaged day is refused");
+        dataset::Failure::of(&error, &instance, span)
+    };
+    assert_eq!(failure, dataset::Failure::Damaged { instance: instance.clone(), chunk: span }, "the reader's failure names the damaged unit, apart from every other failure");
+    let done = crate::rebake_with(&cache, &key, span, &AtomicBool::new(false), || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>))).unwrap();
+    assert_eq!(done, Done::Baked);
+    reads_every_hour(&cache, &key, span);
 }
 
 #[test]
@@ -456,10 +459,8 @@ fn item_r4_2_a_variant_skipped_for_corruption_never_displaces_a_good_manifest() 
     let key_b = dataset::cache_key(&b.recording, &instance, span);
     damaged_day(&cache, &key_b, span);
     let reader = cache.open(&key_b, span, dataset::StateCodec).unwrap().expect("a reader holds the damaged timeline");
-    let Ok(Ok(writer)) = acquire(&cache, &key_b, span, || named("hour 0")) else { panic!("the damaged timeline resumes") };
-    let (_, _, done) = crate::fine::produce(crate::fine::Shared::new(Box::new(Fake(Some("first day state"))), writer, 47), &[], &AtomicBool::new(false), |_, _, _| Ok(()));
-    let done = done.unwrap();
-    assert_eq!(done, crate::Done::Skipped(Skip::ReadersPresent));
+    let done = bake_one(&cache, &key_b, span, Pass::Fine, &AtomicBool::new(false), None).unwrap();
+    assert_eq!(done, crate::Done::Skipped(Skip::ReadersPresent), "the damaged file cannot be removed while a reader holds it");
     crate::publish(&cache, &b, &key_b, span, &AtomicBool::new(false), done).unwrap();
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "a variant known to be corrupt replaced the good one");
     drop(reader);

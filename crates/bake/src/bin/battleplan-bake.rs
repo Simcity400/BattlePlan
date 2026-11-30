@@ -10,7 +10,7 @@ use serde_json::json;
 static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--game DIR --user DIR --content-cache DIR] [--dataset NAME[?k=v&...]]... \
-[--from HOUR] [--through HOUR] [--workers N] [--daily-only | --hourly-only] [--verify SAMPLES] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]
+[--from HOUR] [--through HOUR] [--workers N] [--daily-only | --hourly-only] [--verify] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]
 
 exit status: 0 done; 1 failed; 3 some timelines were skipped; 4 interrupted; 5 a check (--verify, --compare or --verify-pictures) found a difference, which wins over 3";
 
@@ -55,11 +55,23 @@ unsafe extern "system" fn console_control(kind: u32) -> i32 {
     if (kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT) && !STOP.swap(true, std::sync::atomic::Ordering::Relaxed) { 1 } else { 0 }
 }
 
+#[cfg(unix)]
+extern "C" fn interrupted(_: libc::c_int) {
+    STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn stop_on_interrupt() {
     #[cfg(windows)]
     // SAFETY: the handler is a plain function that only touches an atomic and lives for the whole process.
     unsafe {
         windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(console_control), 1);
+    }
+    #[cfg(unix)]
+    // SAFETY: the handler only stores to an atomic, which is async-signal-safe, and lives for the whole process.
+    unsafe {
+        let handler: extern "C" fn(libc::c_int) = interrupted;
+        libc::signal(libc::SIGINT, handler as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
     }
 }
 
@@ -80,7 +92,7 @@ fn skips(total: &bake::Cost) {
         (total.writer_busy, "were held by another writer and were not baked"),
         (total.in_use, "stayed in use or under eviction by another process, never settled and were not baked"),
         (total.readers_present, "must be rebuilt but are open in a reader; close the app's view of them and bake again"),
-        (total.corrupt, "were found corrupt and removed; bake again to rebuild them"),
+        (total.corrupt, "were found corrupt again after a rebuild in this run and were removed"),
     ] {
         if count > 0 {
             eprintln!("battleplan-bake: {count} timelines {what}");
@@ -96,9 +108,9 @@ fn interrupted_check() -> i32 {
 fn run() -> io::Result<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--list") {
-        for d in dataset::all() {
-            let registered = dashboard_base::datasets::evaluator(d.name).is_some();
-            println!("{}\tv{}\t{}\t{}", d.name, d.version, d.title, if registered { "evaluator" } else { "no evaluator" });
+        for d in dataset::datasets() {
+            let tables: Vec<String> = d.inputs.iter().map(|i| format!("{:?}", i.table)).collect();
+            println!("{}\tv{}\t{}\t{}", d.descriptor.name, d.descriptor.version, d.descriptor.title, tables.join(","));
         }
         return Ok(0);
     }
@@ -119,13 +131,13 @@ fn run() -> io::Result<i32> {
     };
     let mut instances: Vec<Instance> = values(&args, "--dataset").iter().map(|t| instance(t)).collect::<io::Result<_>>()?;
     if instances.is_empty() {
-        instances = dataset::all().filter(|d| dashboard_base::datasets::evaluator(d.name).is_some()).map(|d| d.instance(d.defaults())).collect();
+        instances = dataset::all().map(|d| d.instance(d.defaults())).collect();
     }
     platform::meter::lower_priority();
     let opened_at = platform::meter::process_cpu_ns();
     let opened = bake::open(&recording, content.as_ref(), parse(&args, "--branch")?)?;
     let open_ns = platform::meter::process_cpu_ns() - opened_at;
-    eprintln!("branch {} hours {}..{} ({} chunks), identities for {} tags", opened.branch, opened.span.first(), opened.span.last(), dataset::chunks(opened.span).len(), opened.identities.len());
+    eprintln!("branch {} hours {}..{} ({} chunks), identities for {} tags", opened.branch, opened.span.first(), opened.span.last(), dataset::chunks(opened.span).len(), opened.facts.identities.len());
     let cache = timeline::Cache::new(&cache_dir, u64::MAX)?;
     let plan = Plan {
         instances,
@@ -161,10 +173,9 @@ fn run() -> io::Result<i32> {
     };
     let mut differed = false;
     let mut verified = Vec::new();
-    if let Some(samples) = parse::<u32>(&args, "--verify")? {
-        let seed = parse::<u64>(&args, "--seed")?.unwrap_or(0x5eed);
+    if args.iter().any(|a| a == "--verify") {
         for instance in &plan.instances {
-            let v = bake::verify(&opened, &cache, instance, samples, seed, &STOP)?;
+            let v = bake::verify(&opened, &cache, instance, &STOP)?;
             if v.stopped {
                 return Ok(interrupted_check());
             }
@@ -196,8 +207,9 @@ fn run() -> io::Result<i32> {
     let hours = dataset::hours(opened.span);
     let total = report.as_ref().map(bake::Report::total).unwrap_or_default();
     let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|((name, pass), c)| json!({
-        "dataset": name, "pass": pass, "steps": c.steps, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
-        "writerBusy": c.writer_busy, "inUse": c.in_use, "readersPresent": c.readers_present, "corrupt": c.corrupt, "replies": c.replies, "states": c.states, "changed": c.changed, "evaluateMs": c.evaluate_ns as f64 / 1e6, "evaluateQuietMs": c.quiet_ns as f64 / 1e6, "encodeMs": c.encode_ns as f64 / 1e6, "advanceMs": c.advance_ns as f64 / 1e6,
+        "dataset": name, "pass": pass, "hours": c.hours, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
+        "writerBusy": c.writer_busy, "inUse": c.in_use, "readersPresent": c.readers_present, "corrupt": c.corrupt, "rebuilt": c.rebuilt,
+        "readMs": c.read_ns as f64 / 1e6, "foldMs": c.fold_ns as f64 / 1e6, "storeMs": c.store_ns as f64 / 1e6, "verifyMs": c.verify_ns as f64 / 1e6,
     })).collect();
     let out = json!({
         "recording": recording.display().to_string(),

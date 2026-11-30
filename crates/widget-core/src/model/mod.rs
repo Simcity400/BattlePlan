@@ -49,10 +49,6 @@ impl fmt::Display for Refusal {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeltaError {
-    DuplicateKey,
-    Width,
-    UnknownKey,
-    Column,
     Position,
     Bound,
     Reading,
@@ -68,10 +64,6 @@ impl fmt::Display for DeltaError {
         }
         f.write_str(match self {
             DeltaError::Refused(_) => "",
-            DeltaError::DuplicateKey => "the delta names one row key twice, or adds a row key the model already holds",
-            DeltaError::Width => "the delta adds a row with the wrong number of cells",
-            DeltaError::UnknownKey => "the delta names a row the model does not hold",
-            DeltaError::Column => "the delta names a column the model does not have",
             DeltaError::Position => "the delta moves a row past the end of the model, or two rows to one position",
             DeltaError::Bound => "the delta leaves the log holding more rows than its bound",
             DeltaError::Reading => "the delta gives a line a reading it cannot take",
@@ -94,18 +86,41 @@ pub trait Model: Sized {
 
     fn admits(&self, delta: &Self::Delta) -> Result<(), Refusal>;
 
-    fn apply(&mut self, delta: &Self::Delta) -> Result<(), DeltaError> {
-        self.admits(delta).map_err(DeltaError::Refused)?;
-        self.change(delta)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Valid<M>(M);
+
+impl<M: Model> Valid<M> {
+    pub fn new(model: M) -> Result<Valid<M>, Refusal> {
+        model.check()?;
+        Ok(Valid(model))
     }
 
-    fn read(bytes: &[u8]) -> Result<Self, CodecError>
+    pub fn read(bytes: &[u8]) -> Result<Valid<M>, CodecError>
     where
-        Self: Codec,
+        M: Codec,
     {
-        let model = Self::from_bytes(bytes)?;
+        let model = M::from_bytes(bytes)?;
         model.check().map_err(CodecError::Refused)?;
-        Ok(model)
+        Ok(Valid(model))
+    }
+
+    pub fn apply(&mut self, delta: &M::Delta) -> Result<(), DeltaError> {
+        self.0.admits(delta).map_err(DeltaError::Refused)?;
+        self.0.change(delta)
+    }
+
+    pub fn into_model(self) -> M {
+        self.0
+    }
+}
+
+impl<M> std::ops::Deref for Valid<M> {
+    type Target = M;
+
+    fn deref(&self) -> &M {
+        &self.0
     }
 }
 

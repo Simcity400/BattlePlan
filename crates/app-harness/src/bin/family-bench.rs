@@ -1,4 +1,5 @@
 use std::alloc::{GlobalAlloc, Layout};
+use widget_core::model::Valid;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -87,11 +88,11 @@ impl TextMeasure for Counted<'_> {
     }
 }
 
-fn table(hour: i32, n: usize) -> TableModel {
+fn table(hour: i32, n: usize) -> Valid<TableModel> {
     table_with(hour, n, None)
 }
 
-fn table_with(hour: i32, n: usize, set: Option<(usize, i64)>) -> TableModel {
+fn table_with(hour: i32, n: usize, set: Option<(usize, i64)>) -> Valid<TableModel> {
     let mut t = TableBuilder::new(hour);
     let name = t.who("country", "Country").pinned().id();
     let cols: Vec<_> = ["Factories", "Divisions", "Ships", "Planes", "Manpower"].iter().enumerate().map(|(k, l)| t.figure(&format!("c{k}"), l, Format::Integer).bars().id()).collect();
@@ -129,7 +130,7 @@ struct TableBench {
     full: usize,
 }
 
-fn table_panel(bench: &Bench<'_>, seconds: f64, label: &'static str, pair: [TableModel; 2], cx: &Ctx<'_>) -> Report {
+fn table_panel(bench: &Bench<'_>, seconds: f64, label: &'static str, pair: [Valid<TableModel>; 2], cx: &Ctx<'_>) -> Report {
     let subject = Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false };
     let mut panel: Panel<TableFamily> = Panel::new(frame(Kind::Race, JAN_1936 + 2000, true), subject, (780.0, 1110.0));
     panel.set_body(Body::Picture);
@@ -158,7 +159,7 @@ fn bench_table(bench: &Bench<'_>, seconds: f64, label: &'static str, n: usize, b
         table_panel(bench, seconds, "table: nothing changed (panel)", [table(h0, n), table(h0, n)], cx),
     ];
     let hours: Vec<i32> = (0..64).map(|k| JAN_1936 + 2000 + k).collect();
-    let models: Vec<TableModel> = hours.iter().map(|&h| table(h, n)).collect();
+    let models: Vec<Valid<TableModel>> = hours.iter().map(|&h| table(h, n)).collect();
     let deltas: Vec<TableModelDelta> = models.windows(2).map(|w| w[0].diff(&w[1])).collect();
     let encoded: Vec<Vec<u8>> = deltas.iter().map(Codec::to_bytes).collect();
     let state = TableState::default();
@@ -235,11 +236,11 @@ fn bench_table(bench: &Bench<'_>, seconds: f64, label: &'static str, n: usize, b
     }
 }
 
-fn race(hour: i32, n: usize) -> BarsModel {
+fn race(hour: i32, n: usize) -> Valid<BarsModel> {
     race_with(hour, n, None)
 }
 
-fn race_with(hour: i32, n: usize, set: Option<(usize, i64)>) -> BarsModel {
+fn race_with(hour: i32, n: usize, set: Option<(usize, i64)>) -> Valid<BarsModel> {
     let mut b = BarsBuilder::race(hour, "Divisions", Format::Integer);
     b.unit("Divisions").ranked();
     for e in 0..n {
@@ -354,7 +355,7 @@ fn main() {
     let cx = Ctx::new(&tokens, &styles, &counted, app_harness::ctx_revision(Mode::Dark, 1.0)).with_art(&Flags);
     let bench = Bench { counted: &counted };
     let hours: Vec<i32> = (0..64).map(|k| JAN_1936 + 2000 + k).collect();
-    let models: Vec<BarsModel> = hours.iter().map(|&h| race(h, 20)).collect();
+    let models: Vec<Valid<BarsModel>> = hours.iter().map(|&h| race(h, 20)).collect();
     let body = Rect::new(12.0, 38.0, 468.0, 590.0);
     let size = (480.0, 600.0);
     let state = BarsState::default();
@@ -382,7 +383,7 @@ fn main() {
     let mut scene = Scene::new();
     reports.push(bench.measure("20-bar race, full rebuild (W1-0 path)", seconds, |i, c| {
         let k = i as usize % models.len();
-        let layout = Bars::layout(&models[k], models.get(k + 1), &state, body, &cx);
+        let layout = Bars::layout(&models[k], models.get(k + 1).map(|m| &**m), &state, body, &cx);
         let mut out = Out::new();
         Bars::marks(&models[k], &layout, &state, &cx, &mut out);
         scene.reconcile(out.finish().0, Fades::NONE);
@@ -390,7 +391,7 @@ fn main() {
         note(c, &scene, &p);
     }));
 
-    let panel_cloning = |label: &'static str, pick: &dyn Fn(u64) -> (BarsModel, Option<BarsModel>)| {
+    let panel_cloning = |label: &'static str, pick: &dyn Fn(u64) -> (Valid<BarsModel>, Option<Valid<BarsModel>>)| {
         let mut panel: Panel<Bars> = Panel::new(content.clone(), subject.clone(), size);
         panel.set_body(Body::Picture);
         let mut patch = scene_marks::Patch::default();
@@ -402,7 +403,7 @@ fn main() {
             note(c, panel.scene(), &patch);
         })
     };
-    let panel_recycling = |label: &'static str, pair: [BarsModel; 2]| {
+    let panel_recycling = |label: &'static str, pair: [Valid<BarsModel>; 2]| {
         let mut panel: Panel<Bars> = Panel::new(content.clone(), subject.clone(), size);
         panel.set_body(Body::Picture);
         let mut patch = scene_marks::Patch::default();
@@ -497,7 +498,7 @@ fn reading(e: usize, h: i32) -> i64 {
     (100_000.0 * (1.0 + 0.3 * (x * 0.0011 + s).sin() + 0.1 * (x * 0.013 + s * 2.1).sin()) * (1.0 + x / 90_000.0)).round() as i64
 }
 
-fn ten_year_chart(trailing: Option<u32>) -> TimeChartModel {
+fn ten_year_chart(trailing: Option<u32>) -> Valid<TimeChartModel> {
     let end = JAN_1936 + TEN_YEARS - 1;
     let mut b = TimeChartBuilder::lines(JAN_1936, end, "Manpower", Format::Integer);
     if let Some(d) = trailing {
@@ -510,7 +511,7 @@ fn ten_year_chart(trailing: Option<u32>) -> TimeChartModel {
     b.build().expect("ten-year chart")
 }
 
-fn chart_deltas(base: &TimeChartModel, n: usize, stride: i32) -> Vec<Vec<u8>> {
+fn chart_deltas(base: &Valid<TimeChartModel>, n: usize, stride: i32) -> Vec<Vec<u8>> {
     let mut m = base.clone();
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
@@ -572,7 +573,7 @@ fn chart_bench(bench: &Bench<'_>, seconds: f64, cx: &Ctx<'_>, tokens: &Tokens) {
         let mut panel: Panel<TimeChart> = Panel::new(content.clone(), subject.clone(), size);
         panel.set_body(Body::Picture);
         let mut patch = scene_marks::Patch::default();
-        let mut spare: Option<TimeChartModel> = None;
+        let mut spare: Option<Valid<TimeChartModel>> = None;
         let mut k = 0usize;
         let mut bytes = (0usize, 0usize, 0usize);
         let step = bench.measure("chart: panel step (2 delta applies + relayout + marks + reconcile + pose + patch)", seconds, |_, c| {

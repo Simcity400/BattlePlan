@@ -211,11 +211,11 @@ impl Model for TimeChartModel {
         self.looks.check(&d.looks)?;
         self.markers.check(&d.markers)?;
         self.gaps.check(&d.gaps)?;
-        self.series.apply(&d.series)?;
-        self.spec.apply(&d.spec)?;
-        self.looks.apply(&d.looks)?;
-        self.markers.apply(&d.markers)?;
-        self.gaps.apply(&d.gaps)
+        self.series.change(&d.series)?;
+        self.spec.change(&d.spec)?;
+        self.looks.change(&d.looks)?;
+        self.markers.change(&d.markers)?;
+        self.gaps.change(&d.gaps)
     }
 }
 
@@ -230,6 +230,7 @@ pub enum BuildError {
     GapDoesNotBreak { key: RowKey, hour: i32 },
     Schema(&'static str),
     Series(SeriesError),
+    Refused(widget_core::model::Refusal),
 }
 
 impl fmt::Display for BuildError {
@@ -244,6 +245,7 @@ impl fmt::Display for BuildError {
             BuildError::GapDoesNotBreak { key, hour } => write!(f, "series {key:?} has no missing reading where the gap at hour {hour} begins"),
             BuildError::Schema(what) => write!(f, "the chart's {what} do not have the chart's columns"),
             BuildError::Series(e) => e.fmt(f),
+            BuildError::Refused(r) => write!(f, "{r}"),
         }
     }
 }
@@ -566,7 +568,7 @@ impl TimeChartBuilder {
         MarkerMut { b: self, row }
     }
 
-    pub fn build(self) -> Result<TimeChartModel, BuildError> {
+    pub fn build(self) -> Result<widget_core::model::Valid<TimeChartModel>, BuildError> {
         if let Some(e) = self.error {
             return Err(e);
         }
@@ -600,7 +602,7 @@ impl TimeChartBuilder {
         }
         series.finish();
         invariants(&self.looks, &self.markers, &gaps, &series, self.hour, i32::MIN, &[])?;
-        Ok(TimeChartModel { spec: Spec(self.spec), looks: self.looks, series, markers: self.markers, gaps })
+        widget_core::model::Valid::new(TimeChartModel { spec: Spec(self.spec), looks: self.looks, series, markers: self.markers, gaps }).map_err(BuildError::Refused)
     }
 }
 

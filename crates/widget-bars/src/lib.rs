@@ -10,7 +10,7 @@ mod bind_tests;
 #[cfg(test)]
 mod tests;
 
-pub use bind::{Bind, BindError, Measure, Parts, project};
+pub use bind::{Bind, BindError, Measure, Parts, Population, project, project_population};
 pub use family::{Bars, tooltip};
 pub use layout::{AxisPlace, BarTarget, BarsLayout, BarsState, Cols, Field, Geo, Mark, Placed, Side, Spoken};
 pub use marks::axis_key;

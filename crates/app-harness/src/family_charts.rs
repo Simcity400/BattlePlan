@@ -1,4 +1,4 @@
-use widget_core::model::{Model, Paint};
+use widget_core::model::{Paint, Valid};
 use widget_core::value::{Bound, Reason};
 use widget_core::{Art, Fixed, Format, NumberFormat, Value};
 use widget_time_chart::{TimeChartBuilder, TimeChartModel, Who};
@@ -98,7 +98,7 @@ impl Chart {
         })
     }
 
-    pub fn build(self, hour: i32) -> TimeChartModel {
+    pub fn build(self, hour: i32) -> Valid<TimeChartModel> {
         let (title, _) = self.title();
         let mut b = match self {
             Chart::Stacked => TimeChartBuilder::stacked(JAN_1936, hour, title, Format::Integer),
@@ -159,7 +159,7 @@ impl Chart {
         b.build().expect("scripted chart builds")
     }
 
-    pub fn step(self, model: &TimeChartModel, to: i32) -> TimeChartModel {
+    pub fn step(self, model: &Valid<TimeChartModel>, to: i32) -> Valid<TimeChartModel> {
         let mut next = model.clone();
         let from = model.hour();
         let mut st = model.step(to).expect("forward step");
@@ -190,7 +190,7 @@ impl Chart {
 
 pub struct Feed {
     pub chart: Chart,
-    model: Option<TimeChartModel>,
+    model: Option<Valid<TimeChartModel>>,
 }
 
 impl Feed {
@@ -198,7 +198,7 @@ impl Feed {
         Feed { chart, model: None }
     }
 
-    pub fn at(&mut self, hour: i32) -> &TimeChartModel {
+    pub fn at(&mut self, hour: i32) -> &Valid<TimeChartModel> {
         let stale = self.model.as_ref().is_none_or(|m| m.hour() > hour);
         if stale {
             self.model = Some(self.chart.build(hour));

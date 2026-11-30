@@ -54,12 +54,12 @@ proptest! {
     fn table_delta_takes_a_to_b(a in table(), b in table()) {
         let d = a.diff(&b);
         let mut c = a.clone();
-        c.apply(&d).unwrap();
+        c.change(&d).unwrap();
         prop_assert_eq!(&c, &b);
         let back = TableDelta::from_bytes(&d.to_bytes()).unwrap();
         prop_assert_eq!(&back, &d);
         let mut e = a;
-        e.apply(&back).unwrap();
+        e.change(&back).unwrap();
         prop_assert_eq!(&e, &b);
     }
 
@@ -89,7 +89,7 @@ proptest! {
         let (a, b) = (build(a), build(b));
         let d = a.diff(&b);
         let mut c = a.clone();
-        c.apply(&d).unwrap();
+        c.change(&d).unwrap();
         prop_assert_eq!(&c, &b);
         prop_assert_eq!(c.to_bytes(), b.to_bytes());
         prop_assert_eq!(ScalarsDelta::from_bytes(&d.to_bytes()).unwrap(), d);
@@ -134,7 +134,7 @@ fn a_rank_swap_moves_one_row_not_all() {
     let d = a.diff(&b);
     assert_eq!(d.moves.len(), 1);
     let mut c = a.clone();
-    c.apply(&d).unwrap();
+    c.change(&d).unwrap();
     assert_eq!(c, b);
 }
 
@@ -148,7 +148,7 @@ fn a_log_appends_rows_and_changes_their_state() {
     let d = log.diff(&later);
     assert_eq!((d.appended.len(), d.cells.len(), d.dropped), (1, 1, 0));
     let mut c = log.clone();
-    c.apply(&d).unwrap();
+    c.change(&d).unwrap();
     assert_eq!(c, later);
 }
 
@@ -180,16 +180,16 @@ fn a_bounded_log_keeps_its_tail_and_counts_what_fell_off() {
     let d = empty.diff(&later);
     assert!(d.reset.is_some() && d.dropped == 0, "a jump past an empty window resets instead of naming every discarded row");
     let mut c = empty.clone();
-    c.apply(&d).unwrap();
+    c.change(&d).unwrap();
     assert_eq!((c.total(), c.position(&RowKey::new("late"))), (far + 1, Some(0)));
     let mut c = empty;
-    assert_eq!(c.apply(&LogDelta { dropped: far, ..LogDelta::default() }), Err(DeltaError::Position), "an empty window refuses a drop at once");
+    assert_eq!(c.change(&LogDelta { dropped: far, ..LogDelta::default() }), Err(DeltaError::Position), "an empty window refuses a drop at once");
     let mut last = Log::<Cell>::new(vec![Column::new("state", "State")]).starting_at(u64::MAX);
     assert_eq!(last.append(RowKey::new("one"), vec![Cell::Int(1)]), Err(AppendError::Overflow), "a log at the last position takes no row");
     let row = |k: &str| Row { key: RowKey::new(k), cells: vec![Cell::Int(1)] };
     let mut near = Log::<Cell>::new(vec![Column::new("state", "State")]).starting_at(u64::MAX - 1);
     let before = near.clone();
-    assert_eq!(near.apply(&LogDelta { appended: vec![row("a"), row("b")], ..LogDelta::default() }), Err(DeltaError::Overflow), "a delta past the last position is refused whole");
+    assert_eq!(near.change(&LogDelta { appended: vec![row("a"), row("b")], ..LogDelta::default() }), Err(DeltaError::Overflow), "a delta past the last position is refused whole");
     assert_eq!(near, before, "and changes nothing");
 }
 
@@ -207,7 +207,7 @@ proptest! {
         prop_assert!(d.cells.len() <= edits.len());
         let back = LogDelta::from_bytes(&d.to_bytes()).unwrap();
         let mut c = a;
-        c.apply(&back).unwrap();
+        c.change(&back).unwrap();
         prop_assert_eq!(&c, &b);
         for k in 0..start + grow {
             let key = RowKey::new(format!("E{k}"));
@@ -232,25 +232,26 @@ fn a_delta_that_breaks_the_log_is_refused_and_leaves_it_unchanged() {
         LogDelta { dropped: 3, ..LogDelta::default() },
         LogDelta { dropped: u64::MAX, ..LogDelta::default() },
     ];
+    let named = |rule: &str, key: &str| DeltaError::Refused(Refusal::new(rule).row(k(key)));
     let want = [
-        DeltaError::Width,
-        DeltaError::DuplicateKey,
-        DeltaError::DuplicateKey,
+        named(table::WRONG_WIDTH, "E5"),
+        named(table::DUPLICATE_KEY, "E1"),
+        named(table::DUPLICATE_KEY, "E5"),
         DeltaError::Bound,
-        DeltaError::UnknownKey,
-        DeltaError::Column,
-        DeltaError::UnknownKey,
+        named(table::UNKNOWN_ROW, "E9"),
+        named(table::UNKNOWN_COLUMN, "E0"),
+        named(table::UNKNOWN_ROW, "E0"),
         DeltaError::Position,
         DeltaError::Position,
     ];
     for (d, want) in bad.into_iter().zip(want) {
         let mut c = a.clone();
-        assert_eq!(c.apply(&d), Err(want), "{d:?}");
+        assert_eq!(c.change(&d), Err(want), "{d:?}");
         assert_eq!(c, a, "{d:?}");
         assert_eq!((c.position(&k("E0")), c.position(&k("E1"))), (Some(0), Some(1)), "{d:?}");
     }
     let mut c = a;
-    c.apply(&LogDelta { dropped: 1, appended: vec![row("E0", 1), row("E2", 1)], cells: vec![(k("E2"), 0, Cell::Int(9))], ..LogDelta::default() }).unwrap();
+    c.change(&LogDelta { dropped: 1, appended: vec![row("E0", 1), row("E2", 1)], cells: vec![(k("E2"), 0, Cell::Int(9))], ..LogDelta::default() }).unwrap();
     assert_eq!((c.len(), c.dropped(), c.position(&k("E0")), c.get(2, 0)), (3, 1, Some(1), Some(&Cell::Int(9))), "a key that fell off may come back");
 }
 
@@ -284,27 +285,28 @@ fn a_delta_that_breaks_the_table_is_refused_and_leaves_it_unchanged() {
         TableDelta { moves: vec![(k("K1"), 0), (k("K2"), 0)], ..TableDelta::default() },
         TableDelta { moves: vec![(k("K1"), 1), (k("K1"), 0)], ..TableDelta::default() },
     ];
+    let named = |rule: &str, key: &str| DeltaError::Refused(Refusal::new(rule).row(k(key)));
     let want = [
-        DeltaError::DuplicateKey,
-        DeltaError::DuplicateKey,
-        DeltaError::Width,
-        DeltaError::UnknownKey,
-        DeltaError::Column,
-        DeltaError::UnknownKey,
-        DeltaError::UnknownKey,
-        DeltaError::UnknownKey,
+        named(table::DUPLICATE_KEY, "K1"),
+        named(table::DUPLICATE_KEY, "K3"),
+        named(table::WRONG_WIDTH, "K3"),
+        named(table::UNKNOWN_ROW, "K9"),
+        named(table::UNKNOWN_COLUMN, "K1"),
+        named(table::UNKNOWN_ROW, "K9"),
+        named(table::UNKNOWN_ROW, "K1"),
+        named(table::UNKNOWN_ROW, "K9"),
         DeltaError::Position,
         DeltaError::Position,
-        DeltaError::DuplicateKey,
+        named(table::TWICE, "K1"),
     ];
     for (d, want) in bad.into_iter().zip(want) {
         let mut c = a.clone();
-        assert_eq!(c.apply(&d), Err(want), "{d:?}");
+        assert_eq!(c.change(&d), Err(want), "{d:?}");
         assert_eq!(c, a, "{d:?}");
         assert_eq!(c.position(&k("K1")), Some(0), "{d:?}");
     }
     let mut c = a.clone();
-    c.apply(&TableDelta { removed: vec![k("K1")], inserted: vec![row("K1", WIDTH)], ..TableDelta::default() }).unwrap();
+    c.change(&TableDelta { removed: vec![k("K1")], inserted: vec![row("K1", WIDTH)], ..TableDelta::default() }).unwrap();
     assert_eq!(c.row(&k("K1")).map(|r| r.cells.clone()), Some(vec![Cell::Empty; WIDTH]), "a removed key may come back");
 }
 
@@ -325,4 +327,24 @@ fn scalars_keep_one_canonical_key_order_and_refuse_duplicate_keys() {
         Cell::Int(1).encode(&mut w);
     }
     assert_eq!(Scalars::from_bytes(&w.bytes), Err(CodecError::BadNumber));
+}
+
+#[test]
+fn a_decoded_table_or_log_holding_one_key_twice_is_refused_by_name() {
+    let k = |key: &str| RowKey::new(key.to_owned());
+    let twice = |bytes: Vec<u8>| {
+        let at = bytes.windows(2).position(|w| w == b"K2").expect("the second key is in the bytes");
+        let mut b = bytes;
+        b[at + 1] = b'1';
+        b
+    };
+    let mut t = Table::new(columns());
+    t.push(k("K1"), vec![Cell::Int(1); WIDTH]).unwrap();
+    t.push(k("K2"), vec![Cell::Int(2); WIDTH]).unwrap();
+    let want = CodecError::Refused(Refusal::new(table::DUPLICATE_KEY).row(k("K1")));
+    assert_eq!(Table::<Cell>::from_bytes(&twice(t.to_bytes())), Err(want.clone()));
+    let mut log = Log::new(columns());
+    log.append(k("K1"), vec![Cell::Int(1); WIDTH]).unwrap();
+    log.append(k("K2"), vec![Cell::Int(2); WIDTH]).unwrap();
+    assert_eq!(Log::<Cell>::from_bytes(&twice(log.to_bytes())), Err(want));
 }
