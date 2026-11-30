@@ -147,3 +147,30 @@ fn readers_on_other_threads_see_only_committed_states() {
         writer.commit().expect("commit");
     });
 }
+
+#[test]
+fn a_reader_following_when_the_final_commit_lands_reads_the_last_day_after_settling() {
+    let scratch = Scratch::new("settle");
+    let path = scratch.file("t.bptl");
+    let hours = 24 * 6;
+    let span = Span::new(EPOCH, EPOCH + hours as i32 - 1).expect("span");
+    let profile = Profile { rows: 40, columns: 3, change_per_mille: 900, rows_per_change: 5, churn_per_mille: 60 };
+    let states = table_states(17, profile, hours);
+    let mut writer = Writer::create(&path, &key("settle"), span, Keyed::default(), &states[0]).expect("create");
+    while let Some(hour) = writer.next_hour().filter(|&hour| hour <= span.day_end(3)) {
+        writer.append_hour(hour, Some(&states[(hour - span.first()) as usize])).expect("append");
+    }
+    writer.commit().expect("commit");
+    let mut cursor = Cursor::open(&path, &key("settle"), span, Keyed::default()).expect("open");
+    cursor.seek(span.day_end(3)).expect("seek");
+    while let Some(hour) = writer.next_hour() {
+        writer.append_hour(hour, Some(&states[(hour - span.first()) as usize])).expect("append");
+    }
+    writer.close().expect("close");
+    assert_eq!(cursor.refresh().expect("refresh").fine_through, span.last());
+    for hour in span.day_start(5)..=span.last() {
+        let position = cursor.step_to(hour).expect("step");
+        assert_eq!(position.quality, Quality::Exact);
+        assert_eq!(cursor.state(), Some(&states[(hour - span.first()) as usize]), "hour {hour}");
+    }
+}

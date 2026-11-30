@@ -1,6 +1,6 @@
 use crate::{
     CacheKey, Codec, Error, Frontier, Span,
-    cursor::{Engine, FOREIGN_KEY, Target, frontier, latest_commit, read_header, read_slots},
+    cursor::{Engine, Mode, Target, frontier, latest_commit, read_header, read_slots},
     format::{
         Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, Entry, Header, KEY, KEYFRAME_EVERY, MAX_ENTRIES, NONE, Pass,
         MAX_KEY_BYTES, READING, RecordHeader, Ref, SLOT_LEN, SLOT_OFFSETS, SUB, SUB_BASE_MIN_BYTES, SUB_BASE_RATIO, crc, decode_record,
@@ -18,6 +18,13 @@ use std::{
 };
 
 const FLUSH_BYTES: usize = 8 << 20;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Recovery {
+    Clean,
+    Rollback,
+    Salvage,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WriterStats {
@@ -134,7 +141,7 @@ impl<C: Codec> Writer<C> {
     }
 
     fn create_in(file: File, key: &CacheKey, span: Span, mut codec: C, initial: &C::State) -> Result<Self, Error> {
-        if !sys::try_lock(&file, Lock::Writer, true)? || !sys::try_lock(&file, Lock::Presence, false)? {
+        if !sys::try_lock(&file, Lock::Writer, true)? {
             return Err(Error::InUse);
         }
         let mut header = Header::new(span, key.canonical());
@@ -197,15 +204,12 @@ impl<C: Codec> Writer<C> {
         if !sys::try_lock(&file, Lock::Writer, true)? {
             return Err(Error::WriterBusy);
         }
-        if !sys::try_lock(&file, Lock::Presence, false)? {
-            return Err(Error::InUse);
-        }
         let header = read_header(&file)?;
         if header.key != key.canonical() {
-            return Err(Error::Mismatch(FOREIGN_KEY));
+            return Err(Error::ForeignKey);
         }
         let mut image = Image::map(&file)?;
-        let mut salvaged = false;
+        let newest = read_slots(&file)?.into_iter().max_by_key(|commit| commit.seq);
         let loaded = match latest_commit(&file, &mut image, &header, None)? {
             Some(commit) => match load(&file, &image, &header, &mut codec, commit) {
                 Ok(loaded) => Some(loaded),
@@ -214,29 +218,46 @@ impl<C: Codec> Writer<C> {
             },
             None => None,
         };
-        let (commit, fine, coarse) = match loaded {
-            Some(loaded) => loaded,
+        let (recovery, (commit, fine, coarse)) = match loaded {
+            Some(loaded) if Some(loaded.0) == newest => (Recovery::Clean, loaded),
+            Some(loaded) => (Recovery::Rollback, loaded),
             None => {
-                salvaged = true;
                 let commit = salvage(&file, &image, &header)?;
-                load(&file, &image, &header, &mut codec, commit)?
+                (Recovery::Salvage, load(&file, &image, &header, &mut codec, commit)?)
             }
         };
         drop(image);
-        if file.metadata()?.len() > commit.data_end {
-            let _ = file.set_len(commit.data_end);
+        let exclusive = match recovery {
+            Recovery::Clean => None,
+            Recovery::Rollback | Recovery::Salvage => Some(OpenOptions::new().read(true).write(true).open(path)?),
+        };
+        if let Some(guard) = &exclusive
+            && !sys::try_lock(guard, Lock::Presence, true)?
+        {
+            return Err(Error::ReadersPresent);
         }
         let mut writer = Self::assemble(file, codec, header, commit, fine, coarse);
-        if salvaged {
-            writer.dirty = true;
-            writer.commit()?;
+        if recovery == Recovery::Clean {
+            if writer.file.metadata()?.len() > commit.data_end {
+                let _ = writer.file.set_len(commit.data_end);
+            }
+            return Ok(writer);
         }
-        writer.retire_other_slot()?;
+        writer.roll_back(recovery == Recovery::Salvage)?;
+        drop(exclusive);
         Ok(writer)
     }
 
-    fn retire_other_slot(&mut self) -> Result<(), Error> {
-        self.file.sync_data()?;
+    fn roll_back(&mut self, publish: bool) -> Result<(), Error> {
+        if self.file.metadata()?.len() > self.commit.data_end {
+            self.file.set_len(self.commit.data_end)?;
+        }
+        if publish {
+            self.dirty = true;
+            self.commit()?;
+        } else {
+            self.file.sync_data()?;
+        }
         let other = SLOT_OFFSETS[usize::from(self.commit.slot() == SLOT_OFFSETS[0])];
         sys::write_all_at(&self.file, &[0; SLOT_LEN], other as u64)?;
         self.file.sync_data()?;
@@ -257,7 +278,7 @@ impl<C: Codec> Writer<C> {
     }
 
     pub fn next_day(&self) -> Option<u32> {
-        (self.coarse.days < self.header.span.day_count()).then_some(self.coarse.days)
+        (self.coarse.days < self.header.span.day_count() && self.next_hour().is_some()).then_some(self.coarse.days)
     }
 
     pub fn stats(&self) -> WriterStats {
@@ -652,7 +673,8 @@ impl<C: Codec> Writer<C> {
 type Loaded<S> = (Commit, Fine<S>, Coarse<S>);
 
 fn load<C: Codec>(file: &File, image: &Image, header: &Header, codec: &mut C, commit: Commit) -> Result<Loaded<C::State>, Error> {
-    let view = View { file, image, header, commit: &commit };
+    let view = View { file, image, header, commit: &commit, mode: Mode::Following };
+    view.initial()?;
     let span = header.span;
     let frontier = commit.fine_frontier;
     let day = span.day_of(frontier);
@@ -755,7 +777,7 @@ fn salvage(file: &File, image: &Image, header: &Header) -> Result<Commit, Error>
         data_end: len,
         open: None,
     };
-    let view = View { file, image, header, commit: &probe };
+    let view = View { file, image, header, commit: &probe, mode: Mode::Following };
     view.initial()?;
     let fine_days = intact_days(&view, Pass::Fine, span.complete_days(probe.fine_frontier));
     let coarse_days = intact_days(&view, Pass::Coarse, probe.coarse_days);
