@@ -3,11 +3,11 @@ use std::sync::Arc;
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::Cell;
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Ctx, Family, Input, Intent, Out, Previous, Skeleton, TextValue};
+use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Skeleton, TextValue};
 
 use crate::facts;
-use crate::layout::{self, BarTarget, BarsLayout, BarsState, cell, name_of};
+use crate::layout::{self, BarTarget, BarsLayout, BarsState, Mark, cell, name_of};
 use crate::marks;
 use crate::model::BarsModel;
 
@@ -65,6 +65,20 @@ impl Family for Bars {
     fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
+
+    fn drawn(_: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
+        layout
+            .visible
+            .iter()
+            .filter(|p| !p.section)
+            .flat_map(|p| {
+                p.marks.iter().filter_map(move |m| match m {
+                    Mark::Shown { field, shown } => Some(Drawn { subject: p.key.0.clone(), fact: field.name(), shown: *shown }),
+                    _ => None,
+                })
+            })
+            .collect()
+    }
 }
 
 pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
@@ -77,7 +91,25 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     let facts = facts::compose(t, c, model.spec.0.form, i);
     let anchor = l.index_of(model, target.row()).map_or(l.body, |r| l.row_rect(r));
     let readout = c.readout.map_or("", |k| &*t.columns()[k].label);
-    let mut rows = facts.tip_rows(target, readout);
+    let lit = |about: &facts::About| match (about, target) {
+        (facts::About::Part(k), BarTarget::Part(_, p)) => k == p,
+        (facts::About::Side(s), BarTarget::Side(_, side)) => s == side,
+        _ => false,
+    };
+    let mut rows: Vec<TipRow> = facts
+        .tip_rows(matches!(target, BarTarget::Opponent(_)), readout)
+        .into_iter()
+        .map(|(about, row)| {
+            let row = match &about {
+                facts::About::Part(k) => match t.column(k).and_then(|c| t.columns()[c].paint) {
+                    Some(paint) => row.swatch(paint),
+                    None => row,
+                },
+                _ => row,
+            };
+            if lit(&about) { row.tone(Tone::Positive) } else { row }
+        })
+        .collect();
     let name = match (&facts.shape, target) {
         (facts::Shape::Split { theirs: Some((name, _)), .. }, BarTarget::Opponent(_)) => *name,
         _ => facts.name,

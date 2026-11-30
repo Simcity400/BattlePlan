@@ -22,7 +22,7 @@ pub mod value;
 pub use art::{Art, ArtAtlas, NoArt};
 pub use body::{Body, BodyFacts, Subject, decide, decision_table};
 pub use ctx::Ctx;
-pub use fact::{Fact, Share};
+pub use fact::{Drawn, Fact, Share, Shown};
 pub use family::{Button, Family, Input, Intent, Mods, Nav, Previous, Skeleton};
 pub use fixed::{Fixed, NumberError, Overflow, Ratio};
 pub use format::{

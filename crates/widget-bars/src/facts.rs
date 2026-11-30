@@ -1,13 +1,12 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use widget_core::format::NOT_APPLICABLE_LABEL;
-use widget_core::model::{Paint, Table};
-use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue, Tone};
+use widget_core::model::Table;
+use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue};
 use widget_core::value::Reason;
 use widget_core::{Fact, Fixed, Format, Look, Share, TextValue, Value};
 
-use crate::layout::{BarTarget, Cols, Side, cell, name_of, unrecorded};
+use crate::layout::{Cols, Side, cell, name_of, unrecorded};
 use crate::model::Form;
 
 pub const PARTS_EXCEED: &str = "The parts add up to more than the whole, so no share of it can be drawn.";
@@ -39,9 +38,16 @@ fn tip_row(f: &Fact<'_>) -> TipRow {
 
 pub struct Part<'a> {
     pub key: &'a Arc<str>,
-    pub paint: Option<Paint>,
+    pub column: usize,
     pub count: Fact<'a>,
     pub share: Option<Share>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum About {
+    Row,
+    Part(Arc<str>),
+    Side(Side),
 }
 
 pub enum Shape<'a> {
@@ -78,7 +84,7 @@ fn text_at<'a>(t: &'a Table, i: usize, c: Option<usize>) -> Option<&'a str> {
 }
 
 fn parts_of<'a>(t: &'a Table, cols: &Cols, i: usize) -> Vec<Part<'a>> {
-    cols.parts.iter().map(|&c| Part { key: &t.columns()[c].key, paint: t.columns()[c].paint, count: fact_at(t, i, c), share: None }).collect()
+    cols.parts.iter().map(|&c| Part { key: &t.columns()[c].key, column: c, count: fact_at(t, i, c), share: None }).collect()
 }
 
 fn exceeds(parts: &[Part<'_>], whole: &Value) -> bool {
@@ -145,12 +151,8 @@ fn part_said(p: &Part<'_>) -> String {
     }
 }
 
-fn part_rows(p: &Part<'_>, target: &BarTarget, rows: &mut Vec<TipRow>) {
-    let lit = matches!(target, BarTarget::Part(_, k) if k == p.key);
-    let dress = |row: TipRow| {
-        let row = if let Some(paint) = p.paint { row.swatch(paint) } else { row };
-        if lit { row.tone(Tone::Positive) } else { row }
-    };
+fn part_rows(p: &Part<'_>, rows: &mut Vec<(About, TipRow)>) {
+    let dress = |row: TipRow| (About::Part(p.key.clone()), row);
     let count = p.count.text();
     match &p.share {
         Some(s) if matches!(count.look, Look::Figure | Look::Zero) && matches!(s.text().look, Look::Figure | Look::Zero) => {
@@ -164,46 +166,18 @@ fn part_rows(p: &Part<'_>, target: &BarTarget, rows: &mut Vec<TipRow>) {
     }
 }
 
-fn exact_row(f: &Fact<'_>, rows: &mut Vec<TipRow>) {
+fn exact_row(f: &Fact<'_>, rows: &mut Vec<(About, TipRow)>) {
     let t = f.text();
     if matches!(t.look, Look::Figure | Look::Zero) && t.exact != t.drawn {
-        rows.push(TipRow::new(EXACT_VALUE, TipValue::Exact(t.exact.clone())));
+        rows.push((About::Row, TipRow::new(EXACT_VALUE, TipValue::Exact(t.exact.clone()))));
     }
 }
 
-impl Facts<'_> {
-    pub fn printed(&self, readout_shown: bool) -> String {
-        match &self.shape {
-            Shape::Race { value, .. } => match self.readout.joined().filter(|_| readout_shown) {
-                Some(r) => r,
-                None => value.text().drawn.clone(),
-            },
-            Shape::Shares { whole, parts } => {
-                if whole.text().look.is_missing() {
-                    return whole.text().drawn.clone();
-                }
-                if self.withheld.is_some() {
-                    return NOT_APPLICABLE_LABEL.to_owned();
-                }
-                let drawn: Vec<String> = parts
-                    .iter()
-                    .filter(|p| p.count.amount().is_some_and(|m| m > 0.0))
-                    .filter_map(|p| p.share.as_ref().map(|s| format!("{} {}", p.count.label, s.text().drawn)))
-                    .collect();
-                drawn.join(", ")
-            }
-            Shape::Sides { left, right } => format!("{} {}, {} {}", left.label, left.text().drawn, right.label, right.text().drawn),
-            Shape::Split { ours, theirs } => {
-                let mut said: Vec<String> = ours.iter().map(|f| f.text().drawn.clone()).collect();
-                if let Some((name, f)) = theirs {
-                    said.push(format!("{}: {}", name.map(|n| name_of(n).drawn).unwrap_or_default(), f.text().drawn));
-                }
-                said.join(", ")
-            }
-            Shape::Net { value, .. } => value.text().drawn.clone(),
-        }
-    }
+fn row_of(f: &Fact<'_>) -> (About, TipRow) {
+    (About::Row, tip_row(f))
+}
 
+impl Facts<'_> {
     pub fn speech(&self) -> String {
         let mut said: Vec<String> = Vec::new();
         match &self.shape {
@@ -236,49 +210,46 @@ impl Facts<'_> {
         said.join(", ")
     }
 
-    pub fn tip_rows(&self, target: &BarTarget, readout_label: &str) -> Vec<TipRow> {
+    pub fn tip_rows(&self, opponent: bool, readout_label: &str) -> Vec<(About, TipRow)> {
         let mut rows = Vec::new();
         match &self.shape {
-            Shape::Race { value, target: need, shortfall, parts } => {
+            Shape::Race { value, target, shortfall, parts } => {
                 exact_row(value, &mut rows);
-                rows.push(tip_row(&value));
-                rows.extend(need.iter().chain(shortfall).map(tip_row));
+                rows.push(row_of(value));
+                rows.extend(target.iter().chain(shortfall).map(row_of));
                 for p in parts {
-                    part_rows(p, target, &mut rows);
+                    part_rows(p, &mut rows);
                 }
             }
             Shape::Shares { whole, parts } => {
-                rows.push(tip_row(&whole));
+                rows.push(row_of(whole));
                 for p in parts {
-                    part_rows(p, target, &mut rows);
+                    part_rows(p, &mut rows);
                 }
             }
             Shape::Sides { left, right } => {
-                for (f, side) in [(left, Side::Left), (right, Side::Right)] {
-                    let row = tip_row(&f);
-                    rows.push(if matches!(target, BarTarget::Side(_, s) if *s == side) { row.tone(Tone::Positive) } else { row });
-                }
+                rows.extend([(About::Side(Side::Left), tip_row(left)), (About::Side(Side::Right), tip_row(right))]);
             }
-            Shape::Split { ours, theirs } => match (target, theirs) {
-                (BarTarget::Opponent(_), Some((_, f))) => rows.push(tip_row(&f)),
+            Shape::Split { ours, theirs } => match (opponent, theirs) {
+                (true, Some((_, f))) => rows.push(row_of(f)),
                 _ => {
                     if let Some(f) = ours {
                         exact_row(f, &mut rows);
-                        rows.push(tip_row(&f));
+                        rows.push(row_of(f));
                     }
                 }
             },
             Shape::Net { value, inflow, outflow, .. } => {
                 exact_row(value, &mut rows);
-                rows.push(tip_row(&value));
-                rows.extend(inflow.iter().chain(outflow).map(tip_row));
+                rows.push(row_of(value));
+                rows.extend(inflow.iter().chain(outflow).map(row_of));
             }
         }
         if let Some(r) = &self.withheld {
-            rows.push(TipRow::new(SHARES, TipValue::NotApplicable(r.as_str().to_owned())));
+            rows.push((About::Row, TipRow::new(SHARES, TipValue::NotApplicable(r.as_str().to_owned()))));
         }
         if let Some(r) = self.readout.joined() {
-            rows.push(TipRow::new(readout_label, TipValue::Text(r)));
+            rows.push((About::Row, TipRow::new(readout_label, TipValue::Text(r))));
         }
         rows
     }

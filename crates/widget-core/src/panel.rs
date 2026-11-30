@@ -285,6 +285,12 @@ impl<F: Family> Panel<F> {
         Some((model, &laid.layout))
     }
 
+    pub fn drawn(&self) -> Vec<crate::fact::Drawn> {
+        let mut d = self.shown().map_or_else(Vec::new, |(model, layout)| F::drawn(model, layout));
+        d.sort();
+        d
+    }
+
     pub fn tooltip(&self) -> Option<Tooltip> {
         let (model, layout) = self.shown()?;
         F::tooltip(model, layout, &F::pointed(model, &self.state, layout)?)
