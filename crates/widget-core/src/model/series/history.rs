@@ -845,14 +845,27 @@ impl History {
         });
     }
 
+    fn held_over(&self, lo: u64, hi: u64) -> Summary {
+        let mut s = Summary::EMPTY;
+        self.runs(lo, hi, |_, _, r| s = s.then(Summary::held(r)));
+        s
+    }
+
     pub fn range(&self, lo: u64, hi: u64, shift: u32) -> Summary {
         let shift = shift.min(MAX_SHIFT);
         let hi = hi.min(self.filled());
         if lo >= hi {
             return Summary::EMPTY;
         }
-        let (mut b, last) = (lo >> shift, (hi - 1) >> shift);
-        let mut s = Summary::EMPTY;
+        let unit = 1u64 << shift;
+        let (start, end) = (lo.div_ceil(unit), hi / unit);
+        if start >= end {
+            return self.held_over(lo, hi);
+        }
+        let head = if lo < start << shift { self.held_over(lo, start << shift) } else { Summary::EMPTY };
+        let tail = if end << shift < hi { self.held_over(end << shift, hi) } else { Summary::EMPTY };
+        let (mut b, last) = (start, end - 1);
+        let mut s = head;
         while b <= last {
             let mut j = 0u32;
             while shift + j < MAX_SHIFT && b.is_multiple_of(1u64 << (j + 1)) && b + (1u64 << (j + 1)) - 1 <= last {
@@ -861,7 +874,7 @@ impl History {
             s = s.then(self.bucket(shift + j, b >> j));
             b += 1u64 << j;
         }
-        s
+        s.then(tail)
     }
 }
 
