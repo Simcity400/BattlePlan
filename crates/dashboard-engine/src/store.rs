@@ -131,6 +131,7 @@ impl chart_read::Source for Files<'_> {
 
 struct Held {
     window: Arc<Window>,
+    generation: u64,
     first: i32,
     shift: u32,
     edge: Option<Edge>,
@@ -322,7 +323,7 @@ impl Store {
             return Found::Damaged(self.chunks[chunk]);
         }
         let key = (instance.clone(), scope);
-        let reuse = self.windows.get(&key).is_some_and(|h| h.first == first && h.shift == shift && h.window.read <= hour);
+        let reuse = self.windows.get(&key).is_some_and(|h| h.generation == request.generation && h.first == first && h.shift == shift && h.window.read <= hour);
         if !reuse {
             self.windows.remove(&key);
         }
@@ -332,7 +333,8 @@ impl Store {
             Self::extend(&mut files, held, hour, series, &mut self.cost)
         } else {
             Self::open(&mut files, first, hour, shift, series, &mut self.cost).map(|held| {
-                held.map(|held| {
+                held.map(|mut held| {
+                    held.generation = request.generation;
                     let window = Arc::clone(&held.window);
                     self.windows.insert(key.clone(), held);
                     window
@@ -368,13 +370,13 @@ impl Store {
             let gains = tagged(std::mem::take(&mut read.gains), shift);
             let edge = read.edge.clone();
             let through = edge.through;
-            return Ok(Some(Held { window: Window::new(Base::Series(read), first, through, gains), first, shift, edge: Some(edge), decoder: Decoder::default() }));
+            return Ok(Some(Held { window: Window::new(Base::Series(read), first, through, gains), generation: 0, first, shift, edge: Some(edge), decoder: Decoder::default() }));
         }
         let chunks = files.chunks;
         let from = dataset::chunk_of(chunks, first).map_or(first, |c| chunks[c].first());
         let mut decoder = Decoder::default();
         let (gains, through) = Self::records(files, &mut decoder, from, shows, cost)?;
-        Ok(Some(Held { window: Window::new(Base::History { from }, first, through, gains), first, shift, edge: None, decoder }))
+        Ok(Some(Held { window: Window::new(Base::History { from }, first, through, gains), generation: 0, first, shift, edge: None, decoder }))
     }
 
     fn records(files: &mut Files<'_>, decoder: &mut Decoder, from: i32, through: i32, cost: &mut chart_read::Cost) -> Result<(Vec<(i32, Gain)>, i32), String> {
