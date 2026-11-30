@@ -233,3 +233,14 @@ fn gap_clears_pending_daily_rows() {
     let hours = day(vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Hold { slot: 0, number: 0 }, Op::Factories { slot: 0, military: Some(7) }]), HourPlan::gap(), HourPlan::recorded(vec![Op::Release { slot: 0, number: 0 }])]);
     check(&Plan { empty: true, ..Plan::new(vec![RunPlan::new(hours)]) }, &[], (false, 0, 0)).unwrap();
 }
+
+#[test]
+fn new_run_uses_its_own_names() {
+    let first = RunPlan { tags: [0, 1, 2], tokens: [0, 1], ..RunPlan::new(vec![HourPlan::recorded(Vec::new()); 3]) };
+    let second = RunPlan { tags: [1, 0, 2], tokens: [2, 2], ..RunPlan::new(vec![HourPlan::recorded(Vec::new()); 3]) };
+    let plan = Plan::new(vec![first, second]);
+    let army = states_of(&plan, ARMY);
+    assert!(army[4].table.position(&RowKey::from("BBB#0")).is_some(), "in the second run tag number 0 is BBB");
+    assert!(army[4].table.column("part:unknown:artillery").is_some() && army[4].table.column("part:unknown:infantry").is_none(), "in the second run token 0 is artillery");
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}

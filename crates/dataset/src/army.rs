@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use replay_data::rows::TableId;
@@ -114,8 +114,8 @@ pub struct Army {
     countries: Countries,
     totals: HashMap<u32, Option<i64>>,
     mix: HashMap<u32, BTreeMap<u32, i64>>,
-    tokens: HashMap<u32, Arc<Part>>,
-    pending: BTreeSet<u32>,
+    named: HashMap<Arc<str>, Arc<Part>>,
+    unresolved: bool,
     parts: Vec<Arc<Part>>,
     index: HashMap<String, usize>,
     total: usize,
@@ -138,8 +138,8 @@ impl Army {
             countries: Countries::default(),
             totals: HashMap::new(),
             mix: HashMap::new(),
-            tokens: HashMap::new(),
-            pending: BTreeSet::new(),
+            named: HashMap::new(),
+            unresolved: false,
             parts: Vec::new(),
             index: HashMap::new(),
             total: fold::column(TableId::ArmyTotals, if host { "host_battalions" } else { "owner_battalions" }),
@@ -152,40 +152,27 @@ impl Army {
         }
     }
 
-    fn token(&mut self, token: u32, names: &fold::In<'_>) -> Arc<Part> {
-        if let Some(part) = self.tokens.get(&token) {
-            return Arc::clone(part);
-        }
-        let literal = names.find(u128::from(token)).and_then(|slot| names.text(self.literal, slot)).and_then(|t| std::str::from_utf8(t).ok());
-        let name = match literal {
-            Some(name) => name.to_owned(),
-            None => {
-                self.pending.insert(token);
-                format!("Unresolved sub-unit token {token}")
-            }
-        };
-        let part = Arc::new(self.facts.groups.part(&name));
-        self.tokens.insert(token, Arc::clone(&part));
-        part
+    fn part(&mut self, token: u32, tokens: &fold::In<'_>) -> Arc<Part> {
+        let name = self.holding.literal(token, tokens, self.literal).unwrap_or_else(|| {
+            self.unresolved = true;
+            Arc::from(format!("Unresolved sub-unit token {token}"))
+        });
+        let groups = &self.facts.groups;
+        Arc::clone(self.named.entry(Arc::clone(&name)).or_insert_with(|| Arc::new(groups.part(&name))))
     }
 
     fn placed(&self, slot: u32) -> bool {
         self.totals.contains_key(&slot) && self.holding.held(slot)
     }
 
-    fn part_set(&self) -> Vec<Arc<Part>> {
-        let mut keys: BTreeMap<&str, &Arc<Part>> = BTreeMap::new();
-        for (&slot, tokens) in &self.mix {
-            if !self.placed(slot) {
-                continue;
-            }
-            for token in tokens.keys() {
-                if let Some(part) = self.tokens.get(token) {
-                    keys.entry(part.key.as_str()).or_insert(part);
-                }
-            }
+    fn part_set(&mut self, tokens: &fold::In<'_>) -> Vec<Arc<Part>> {
+        let held: Vec<u32> = self.mix.iter().filter(|(slot, _)| self.placed(**slot)).flat_map(|(_, held)| held.keys().copied()).collect();
+        let mut keys: BTreeMap<String, Arc<Part>> = BTreeMap::new();
+        for token in held {
+            let part = self.part(token, tokens);
+            keys.entry(part.key.clone()).or_insert(part);
         }
-        keys.into_values().cloned().collect()
+        keys.into_values().collect()
     }
 
     fn columns(&self) -> Vec<Column> {
@@ -205,7 +192,7 @@ impl Army {
         })
     }
 
-    fn row(&mut self, slot: u32, hour: i32, unplaced: &Cell) {
+    fn row(&mut self, slot: u32, hour: i32, unplaced: &Cell, tokens: &fold::In<'_>) {
         let total = self.totals.get(&slot).copied();
         let (Some(total), Some(country)) = (total, self.countries.get(&self.holding, &self.facts.identities, slot, hour)) else {
             self.shown.remove(slot);
@@ -217,7 +204,9 @@ impl Army {
         let (values, parts_missing): (Vec<Option<i64>>, Option<&str>) = match &self.mix_refused {
             Some(why) => (Vec::new(), total.map(|_| why.as_str())),
             None => {
-                let held: Vec<(usize, i64)> = self.mix.get(&slot).into_iter().flatten().filter_map(|(token, &value)| Some((*self.index.get(&self.tokens.get(token)?.key)?, value))).collect();
+                let mix: Vec<(u32, i64)> = self.mix.get(&slot).into_iter().flatten().map(|(&token, &value)| (token, value)).collect();
+                let parts: Vec<(Arc<Part>, i64)> = mix.into_iter().map(|(token, value)| (self.part(token, tokens), value)).collect();
+                let held: Vec<(usize, i64)> = parts.iter().filter_map(|(part, value)| Some((*self.index.get(&part.key)?, *value))).collect();
                 split(total, &held, groups)
             }
         };
@@ -268,7 +257,6 @@ impl Fold for Army {
             self.mix.clear();
             for (slot, key) in mix.rows().into_iter().filter(|&(_, key)| ours(key)) {
                 let value = mix.number(self.battalions, slot).unwrap_or(0);
-                self.token(key as u32, &tokens);
                 self.mix.entry((key >> 40) as u32).or_default().insert(key as u32, value);
             }
         } else {
@@ -283,7 +271,6 @@ impl Fold for Army {
             for (slot, key) in mix.touched().into_iter().filter(|&(_, key)| ours(key)) {
                 let owner = (key >> 40) as u32;
                 let value = mix.number(self.battalions, slot).unwrap_or(0);
-                self.token(key as u32, &tokens);
                 match self.mix.entry(owner).or_default().insert(key as u32, value) {
                     Some(old) if old == value => continue,
                     None => shape = true,
@@ -292,11 +279,8 @@ impl Fold for Army {
                 touched.insert(owner);
             }
         }
-        if !self.pending.is_empty() && (tokens.whole || !tokens.touched().is_empty()) {
-            for token in std::mem::take(&mut self.pending) {
-                self.tokens.remove(&token);
-                self.token(token, &tokens);
-            }
+        if self.unresolved && !tokens.quiet() {
+            self.unresolved = false;
             shape = true;
             all = true;
         }
@@ -321,7 +305,7 @@ impl Fold for Army {
             all = true;
         }
         if shape {
-            let parts = if self.mix_refused.is_some() { Vec::new() } else { self.part_set() };
+            let parts = if self.mix_refused.is_some() { Vec::new() } else { self.part_set(&tokens) };
             if parts != self.parts {
                 self.index = parts.iter().enumerate().map(|(i, p)| (p.key.clone(), i)).collect();
                 self.parts = parts;
@@ -340,7 +324,7 @@ impl Fold for Army {
             touched.extend(self.totals.keys().copied());
         }
         for slot in touched {
-            self.row(slot, at.hour, &unplaced);
+            self.row(slot, at.hour, &unplaced, &tokens);
         }
     }
 

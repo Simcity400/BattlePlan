@@ -196,6 +196,7 @@ pub enum Holder<'a> {
 pub struct Holding {
     rows: HashMap<u128, Held>,
     tags: HashMap<u32, Arc<str>>,
+    literals: HashMap<u32, Arc<str>>,
     slot_tags: BTreeMap<u32, BTreeMap<u32, u32>>,
     tag_slots: HashMap<u32, BTreeMap<u32, u32>>,
     id_slots: HashMap<u32, BTreeMap<u32, u32>>,
@@ -249,7 +250,7 @@ impl Holding {
         let decode = |key: u128| Held { number: (key >> 96) as u32, slot: (key >> 32) as u32, id: key as u32 };
         if holders.whole {
             changed.extend(self.slot_tags.keys().copied());
-            let mut fresh = Holding { tags: std::mem::take(&mut self.tags), version: self.version + 1, ..Holding::default() };
+            let mut fresh = Holding { version: self.version + 1, ..Holding::default() };
             for (slot, key) in holders.rows() {
                 let held = decode(key);
                 fresh.name(held.number, holders.text(tag, slot), names, name);
@@ -304,6 +305,15 @@ impl Holding {
 
     pub fn ids_of_slot(&self, slot: u32) -> impl Iterator<Item = u32> + '_ {
         self.slot_ids.get(&slot).into_iter().flat_map(|ids| ids.keys().copied())
+    }
+
+    pub fn literal(&mut self, token: u32, tokens: &In<'_>, column: usize) -> Option<Arc<str>> {
+        if let Some(literal) = self.literals.get(&token) {
+            return Some(Arc::clone(literal));
+        }
+        let literal: Arc<str> = Arc::from(std::str::from_utf8(tokens.text(column, tokens.find(u128::from(token))?)?).ok()?);
+        self.literals.insert(token, Arc::clone(&literal));
+        Some(literal)
     }
 
     pub fn version(&self) -> u64 {
