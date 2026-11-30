@@ -17992,6 +17992,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "widget-meter"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
+]
+
+[[package]]
 name = "widget-table"
 version = "0.1.0"
 dependencies = [

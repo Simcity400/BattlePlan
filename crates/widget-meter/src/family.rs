@@ -1,0 +1,95 @@
+use std::sync::Arc;
+
+use scene_marks::Rect;
+use widget_core::list::{ListEvent, ListRules};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Skeleton, TextValue};
+
+use crate::facts::{cell, compose, is_heading, name_of, text_of};
+use crate::layout::{self, MeterLayout, MeterState, MeterTarget};
+use crate::marks;
+use crate::model::MeterModel;
+
+pub struct Meters;
+
+impl Family for Meters {
+    type Model = MeterModel;
+    type State = MeterState;
+    type Layout = MeterLayout;
+    type Target = MeterTarget;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>) -> MeterLayout {
+        layout::layout(model, next, state, body, cx)
+    }
+
+    fn relayout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Meters>) -> MeterLayout {
+        layout::relayout(model, next, state, body, cx, previous)
+    }
+
+    fn marks(model: &MeterModel, layout: &MeterLayout, state: &MeterState, cx: &Ctx<'_>, out: &mut Out<MeterTarget>) {
+        marks::marks(model, layout, state, cx, out);
+    }
+
+    fn reduce(model: &MeterModel, layout: &MeterLayout, state: &MeterState, input: &Input<MeterTarget>, cx: &Ctx<'_>) -> (MeterState, Vec<Intent>) {
+        let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        let mut intents = Vec::new();
+        for e in events {
+            match e {
+                ListEvent::Activate(target) => {
+                    let row = target.row();
+                    if let Some(i) = model.rows.position(row)
+                        && let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text)
+                    {
+                        intents.push(Intent::OpenDetail { detail: Arc::from(detail.as_str()), subject: row.0.clone() });
+                    }
+                }
+                ListEvent::Menu { target, at } => {
+                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.row().0.clone()) });
+                }
+            }
+        }
+        (MeterState { list }, intents)
+    }
+
+    fn pointed(model: &MeterModel, state: &MeterState, layout: &MeterLayout) -> Option<MeterTarget> {
+        state.list.pointed(&layout.rows(model))
+    }
+
+    fn settle(model: &MeterModel, layout: &MeterLayout, state: &MeterState) -> MeterState {
+        MeterState { list: state.list.settled(&layout.rows(model)) }
+    }
+
+    fn drawn(_model: &MeterModel, layout: &MeterLayout) -> Vec<Drawn> {
+        layout.visible.iter().flat_map(|p| p.row.drawn(&p.key.0)).collect()
+    }
+
+    fn tooltip(model: &MeterModel, layout: &MeterLayout, target: &MeterTarget) -> Option<Tooltip> {
+        tooltip(model, layout, target)
+    }
+}
+
+pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Option<Tooltip> {
+    let t = &model.rows;
+    let i = t.position(target.row())?;
+    if is_heading(t, &l.cols, i) {
+        return None;
+    }
+    let mut facts = compose(t, &l.cols, &model.spec.0, i);
+    facts.unshown = l.placed(target.row()).map(|p| p.row.unshown.clone()).unwrap_or_default();
+    let mut rows = facts.tip_rows();
+    let named = |n: Option<&TextValue>| n.map(name_of);
+    let (name, pair) = (named(facts.name), named(facts.pair));
+    for (label, f) in [("Name", &name), ("Target", &pair)] {
+        if let Some(f) = f.as_ref().filter(|f| f.look.is_missing()) {
+            rows.insert(0, TipRow::new(label, TipValue::of(f)));
+        }
+    }
+    let title = match (name, pair) {
+        (Some(n), Some(p)) => format!("{} \u{2192} {}", n.drawn, p.drawn),
+        (n, p) => n.or(p).map(|f| f.drawn).unwrap_or_default(),
+    };
+    let note = facts.sub.map(|s| text_of(s, "Detail").spoken);
+    Some(Tooltip { title, hour: Some(model.hour), rows, note, anchor: l.row_rect(i) })
+}
