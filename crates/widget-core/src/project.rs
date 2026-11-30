@@ -1,0 +1,153 @@
+use scene_marks::{Key, Point, Rect, Transform, Tween};
+
+use crate::out::AxisKey;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Domain {
+    pub key: AxisKey,
+    pub target: (f32, f32),
+    pub data: Tween<(f32, f32)>,
+}
+
+impl Domain {
+    pub fn data_at(&self, fraction: f32) -> (f32, f32) {
+        let (a, b) = (self.data.from, self.data.to);
+        (a.0 + (b.0 - a.0) * fraction, a.1 + (b.1 - a.1) * fraction)
+    }
+
+    pub fn shown_at_rest(&self) -> (f32, f32) {
+        let (lo, hi) = (self.data.from.0.min(self.data.to.0), self.data.from.1.max(self.data.to.1));
+        (self.target.0.min(lo), self.target.1.max(hi))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Window {
+    pub px: (f32, f32),
+    pub data: Tween<(f32, f32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fade {
+    pub at: Point,
+    pub band: Rect,
+    pub px: f32,
+    pub top: bool,
+    pub sides: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Projection {
+    pub key: Key,
+    pub x: Option<Window>,
+    pub y: Option<(AxisKey, (f32, f32))>,
+    pub point: Option<Tween<Point>>,
+    pub fade: Option<Fade>,
+    pub opacity: f32,
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+impl Projection {
+    pub fn scales(&self, fraction: f32, domain: Option<(f32, f32)>) -> (f32, f32, f32, f32) {
+        let (sx, tx) = match self.x {
+            Some(w) => {
+                let d0 = lerp(w.data.from.0, w.data.to.0, fraction);
+                let d1 = lerp(w.data.from.1, w.data.to.1, fraction);
+                let sx = if d1 > d0 { (w.px.1 - w.px.0) / (d1 - d0) } else { 0.0 };
+                (sx, w.px.0 - d0 * sx)
+            }
+            None => (1.0, 0.0),
+        };
+        let (sy, ty) = match (self.y, domain) {
+            (Some((_, (bottom, top))), Some((lo, hi))) if hi > lo => {
+                let sy = (top - bottom) / (hi - lo);
+                (sy, bottom - lo * sy)
+            }
+            (Some(_), _) => (0.0, 0.0),
+            (None, _) => (1.0, 0.0),
+        };
+        (sx, tx, sy, ty)
+    }
+
+    pub fn transform(&self, fraction: f32, domain: Option<(f32, f32)>) -> Transform {
+        let (sx, tx, sy, ty) = self.scales(fraction, domain);
+        let fade = self.fade.map_or(1.0, |f| {
+            let p = Point::new(f.at.x * sx + tx, f.at.y * sy + ty);
+            let ramp = |d: f32| if f.px > 0.0 { (d / f.px).clamp(0.0, 1.0) } else if d >= 0.0 { 1.0 } else { 0.0 };
+            let mut o = 1.0f32;
+            if f.top && self.y.is_some() {
+                o = o.min(ramp(p.y - f.band.y0));
+                if p.y > f.band.y1 {
+                    o = 0.0;
+                }
+            }
+            if f.sides && self.x.is_some() {
+                o = o.min(ramp(p.x - f.band.x0)).min(ramp(f.band.x1 - p.x));
+            }
+            o
+        });
+        let opacity = self.opacity * fade;
+        match self.point {
+            Some(pt) => {
+                let q = Point::new(lerp(pt.from.x, pt.to.x, fraction), lerp(pt.from.y, pt.to.y, fraction));
+                let x = if self.x.is_some() { q.x * sx + tx } else { q.x };
+                let y = if self.y.is_some() { q.y * sy + ty } else { q.y };
+                Transform { translate: Point::new(x, y), scale: Point::new(1.0, 1.0), opacity }
+            }
+            None => Transform { translate: Point::new(tx, ty), scale: Point::new(sx, sy), opacity },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StackItem {
+    pub key: Key,
+    pub x: f32,
+    pub anchor: Tween<f32>,
+    pub height: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stack {
+    pub axis: AxisKey,
+    pub px: (f32, f32),
+    pub lane: (f32, f32),
+    pub gap: f32,
+    pub opacity: f32,
+    pub items: Vec<StackItem>,
+}
+
+impl Stack {
+    pub fn place(&self, fraction: f32, domain: (f32, f32)) -> Vec<f32> {
+        let (lo, hi) = domain;
+        let sy = if hi > lo { (self.px.1 - self.px.0) / (hi - lo) } else { 0.0 };
+        let wanted: Vec<f32> = self.items.iter().map(|i| self.px.0 + (i.anchor.at(fraction) - lo) * sy).collect();
+        let heights: Vec<f32> = self.items.iter().map(|i| i.height).collect();
+        decollide(&wanted, &heights, self.lane, self.gap)
+    }
+}
+
+pub fn decollide(wanted: &[f32], heights: &[f32], lane: (f32, f32), gap: f32) -> Vec<f32> {
+    let mut order: Vec<usize> = (0..wanted.len()).collect();
+    order.sort_by(|&a, &b| wanted[a].total_cmp(&wanted[b]).then(a.cmp(&b)));
+    let mut at: Vec<f32> = wanted.to_vec();
+    let half = |i: usize| f32::midpoint(heights[i], 0.0);
+    let down = |at: &mut Vec<f32>| {
+        let mut floor = lane.0;
+        for &i in &order {
+            at[i] = at[i].max(floor + half(i));
+            floor = at[i] + half(i) + gap;
+        }
+    };
+    down(&mut at);
+    let mut ceiling = lane.1;
+    for &i in order.iter().rev() {
+        at[i] = at[i].min(ceiling - half(i));
+        ceiling = at[i] - half(i) - gap;
+    }
+    down(&mut at);
+    at
+}

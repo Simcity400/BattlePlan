@@ -2,10 +2,11 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{Build, Key, Node, NodeId, Point, Rect, SceneBuilder, SlotId, Transform, Tween};
+use scene_marks::{Build, Held, Key, Node, NodeId, Point, Rect, SceneBuilder, SlotId, Transform, Tween};
 
 use crate::body::Action;
 use crate::frame::FrameControl;
+use crate::project::{Domain, Projection, Stack};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target<T> {
@@ -70,12 +71,24 @@ pub struct Picture<T> {
     pub moving: Vec<Moving>,
     pub axes: Vec<Axis>,
     pub pulses: Vec<Pulse>,
+    pub domains: Vec<Domain>,
+    pub projections: Vec<Projection>,
+    pub stacks: Vec<Stack>,
     pub wants: Wants,
 }
 
 impl<T> Default for Picture<T> {
     fn default() -> Self {
-        Self { targets: HashMap::new(), moving: Vec::new(), axes: Vec::new(), pulses: Vec::new(), wants: Wants::default() }
+        Self {
+            targets: HashMap::new(),
+            moving: Vec::new(),
+            axes: Vec::new(),
+            pulses: Vec::new(),
+            domains: Vec::new(),
+            projections: Vec::new(),
+            stacks: Vec::new(),
+            wants: Wants::default(),
+        }
     }
 }
 
@@ -169,6 +182,42 @@ impl<T: Hash + Clone> Out<T> {
         let slot = self.b.slot(moving.key, transform);
         self.b.set_slot(slot);
         slot
+    }
+
+    pub fn holding(mut self, held: Held) -> Self {
+        self.b.holding(held);
+        self
+    }
+
+    pub fn domain(&mut self, domain: Domain) {
+        self.picture.domains.retain(|d| d.key != domain.key);
+        self.picture.domains.push(domain);
+    }
+
+    fn rest(&self, key: AxisKey) -> Option<(f32, f32)> {
+        self.picture.domains.iter().find(|d| d.key == key).map(Domain::shown_at_rest)
+    }
+
+    pub fn project(&mut self, p: Projection) -> SlotId {
+        let p = Projection { opacity: p.opacity * self.dim, ..p };
+        let domain = p.y.and_then(|(k, _)| self.rest(k));
+        let slot = self.b.slot(p.key, p.transform(0.0, domain));
+        self.picture.projections.push(p);
+        self.b.set_slot(slot);
+        slot
+    }
+
+    pub fn stack(&mut self, stack: Stack) -> Vec<SlotId> {
+        let stack = Stack { opacity: stack.opacity * self.dim, ..stack };
+        let ys = self.rest(stack.axis).map_or_else(|| stack.items.iter().map(|i| i.anchor.from).collect(), |d| stack.place(0.0, d));
+        let slots = stack
+            .items
+            .iter()
+            .zip(ys)
+            .map(|(i, y)| self.b.slot(i.key, Transform { translate: Point::new(i.x, y), scale: Point::new(1.0, 1.0), opacity: stack.opacity }))
+            .collect();
+        self.picture.stacks.push(stack);
+        slots
     }
 
     pub fn pulse(&mut self, pulse: Pulse) -> SlotId {
