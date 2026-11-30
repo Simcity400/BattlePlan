@@ -48,10 +48,19 @@ pub fn shift_for(hours: i64, px: u32) -> u32 {
 
 pub fn window_at(branch: Span, scope: Scope, hour: i32) -> (i32, u32) {
     let hour = hour.clamp(branch.first(), branch.last());
+    if let Some((a, z)) = scope.zoom {
+        let (a, z) = (a.clamp(branch.first(), hour), z.clamp(branch.first(), hour));
+        let shift = shift_for(i64::from(z) - i64::from(a.min(z)) + 1, scope.px);
+        return (i32::try_from(bucket_start(bucket_of(a.min(z), shift), shift)).unwrap_or(a).max(branch.first()), shift);
+    }
     let first = scope.trailing.map_or(branch.first(), |hours| i32::try_from(i64::from(hour) - i64::from(hours) + 1).unwrap_or(i32::MIN).max(branch.first()));
     let shift = shift_for(i64::from(hour) - i64::from(first) + 1, scope.px);
     let first = if scope.trailing.is_some() { i32::try_from(bucket_start(bucket_of(first, shift), shift)).unwrap_or(first).max(branch.first()) } else { first };
     (first, shift)
+}
+
+fn last_at(scope: Scope, hour: i32) -> i32 {
+    scope.zoom.map_or(hour, |(_, z)| hour.min(z.max(i32::MIN)))
 }
 
 type Streams = HashMap<(Instance, usize, Option<u32>), StreamCursor>;
@@ -315,7 +324,8 @@ impl Store {
     fn window(&mut self, instance: &Instance, request: &Request, scope: Scope) -> Found {
         let (Some(head), Some(tail)) = (self.chunks.first(), self.chunks.last()) else { return Found::Outside };
         let Some(branch) = Span::new(head.first(), tail.last()) else { return Found::Outside };
-        let hour = request.hour;
+        let asked = request.hour;
+        let hour = last_at(scope, asked).max(branch.first());
         let series = instance.descriptor.shape == Shape::Series;
         let (first, shift) = window_at(branch, scope, hour);
         let (Some(a), Some(z)) = (dataset::chunk_of(&self.chunks, first), dataset::chunk_of(&self.chunks, hour)) else { return Found::Outside };
@@ -344,12 +354,12 @@ impl Store {
         let failed = files.failed.take();
         match result {
             Ok(Some(window)) => {
-                let shows = window.through().min(hour);
-                if shows < window.read || shows < first {
+                let through = window.through().min(hour);
+                if through < window.read || through < first {
                     return Found::Nothing;
                 }
-                let quality = if shows == hour { Quality::Exact } else { Quality::Beyond };
-                Found::Reading { shows, quality, content: Content::Window(Slice { window, through: shows }) }
+                let (shows, quality) = if through == hour { (asked, Quality::Exact) } else { (through, Quality::Beyond) };
+                Found::Reading { shows, quality, content: Content::Window(Slice { window, through }) }
             }
             Ok(None) => Found::Nothing,
             Err(why) => {

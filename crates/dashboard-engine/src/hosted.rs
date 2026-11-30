@@ -35,6 +35,11 @@ pub trait Projection: 'static {
         let _ = (options, model, gains, hour);
         Err(NOT_STEPPED.to_owned())
     }
+
+    fn zoom(&self, state: &<Self::Family as Family>::State) -> Option<(i32, i32)> {
+        let _ = state;
+        None
+    }
 }
 
 const NOT_RESTAMPED: &str = "This family's model is projected again for each hour";
@@ -57,14 +62,27 @@ impl<F: Family<Model: Clone> + 'static> Projection for At<F> {
     }
 }
 
-pub struct Steps<F: Family>(pub Stepping<F::Model>);
+pub struct Steps<F: Family> {
+    pub stepping: Stepping<F::Model>,
+    pub zoom: fn(&F::State) -> Option<(i32, i32)>,
+}
+
+impl<F: Family> Steps<F> {
+    pub fn new(stepping: Stepping<F::Model>) -> Self {
+        Steps { stepping, zoom: |_| None }
+    }
+
+    pub fn zoomed(stepping: Stepping<F::Model>, zoom: fn(&F::State) -> Option<(i32, i32)>) -> Self {
+        Steps { stepping, zoom }
+    }
+}
 
 impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
     type Family = F;
 
     fn project(&self, options: &Options, content: &Content, hour: i32) -> Result<Valid<F::Model>, String> {
         let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
-        (self.0.project)(options, slice, hour)
+        (self.stepping.project)(options, slice, hour)
     }
 
     fn steps(&self) -> bool {
@@ -72,7 +90,11 @@ impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
     }
 
     fn step(&self, options: &Options, model: &mut Valid<F::Model>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-        (self.0.step)(options, model, gains, hour)
+        (self.stepping.step)(options, model, gains, hour)
+    }
+
+    fn zoom(&self, state: &F::State) -> Option<(i32, i32)> {
+        (self.zoom)(state)
     }
 }
 
@@ -160,6 +182,8 @@ pub trait Hosted {
     fn fraction(&self) -> f32;
 
     fn work(&self) -> Work;
+
+    fn zoom(&self) -> Option<(i32, i32)>;
 
     fn panel(&self) -> &dyn Any;
 
@@ -284,6 +308,7 @@ impl<P: Projection> Widget<P> {
     }
 
     fn draw_stepped(&mut self, state: &Content, hour: i32) -> Result<bool, String> {
+        let hour = state.slice().map_or(hour, |s| hour.min(s.through));
         if self.drawn.as_ref().is_some_and(|(s, h, _)| s.same(state) && *h == hour) {
             return Ok(false);
         }
@@ -528,6 +553,10 @@ impl<P: Projection> Hosted for Widget<P> {
 
     fn work(&self) -> Work {
         self.work
+    }
+
+    fn zoom(&self) -> Option<(i32, i32)> {
+        self.projection.zoom(self.panel.state())
     }
 
     #[cfg(test)]
