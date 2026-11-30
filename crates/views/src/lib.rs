@@ -1,7 +1,10 @@
 mod army_size;
 pub mod common;
 mod factories;
+pub mod history;
 mod options;
+pub mod series;
+pub mod window;
 
 use std::fmt;
 
@@ -11,11 +14,15 @@ use widget_core::model::Valid;
 
 pub use dataset;
 pub use options::{OptionError, OptionKind, OptionSpec, OptionValue, Options};
+pub use window::{Base, Gain, Scope, Slice, Window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     Bars,
     Table,
+    TimeChart,
+    Timeline,
+    HeatLanes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,15 +39,41 @@ pub struct Read {
 
 pub use dataset::rows::Population;
 
-pub type PerHour = fn(&Options, &State, &Population, i32) -> Result<Valid<BarsModel>, String>;
+pub type PerHour<M> = fn(&Options, &State, &Population, i32) -> Result<Valid<M>, String>;
 
-pub type TableAt = fn(&Options, &State, &Population, i32) -> Result<Valid<widget_table::TableModel>, String>;
+pub struct Stepping<M> {
+    pub project: fn(&Options, &Slice, i32) -> Result<Valid<M>, String>,
+    pub step: fn(&Options, &mut Valid<M>, &[(i32, Gain)], i32) -> Result<(), String>,
+    pub trailing: fn(&Options) -> Option<u32>,
+}
+
+impl<M> Clone for Stepping<M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for Stepping<M> {}
 
 #[derive(Clone, Copy)]
 pub enum Program {
     Bars(fn(&Options) -> Bind),
-    BarsAt(PerHour),
-    Table(TableAt),
+    BarsAt(PerHour<BarsModel>),
+    Table(PerHour<widget_table::TableModel>),
+    TimeChart(Stepping<widget_time_chart::TimeChartModel>),
+    Timeline(Stepping<widget_timeline::TimelineModel>),
+    HeatLanes(Stepping<widget_heat::LanesModel>),
+}
+
+impl Program {
+    pub fn trailing(&self, options: &Options) -> Option<Option<u32>> {
+        match self {
+            Program::TimeChart(s) => Some((s.trailing)(options)),
+            Program::Timeline(s) => Some((s.trailing)(options)),
+            Program::HeatLanes(s) => Some((s.trailing)(options)),
+            Program::Bars(_) | Program::BarsAt(_) | Program::Table(_) => None,
+        }
+    }
 }
 
 impl fmt::Debug for Program {
@@ -49,6 +82,9 @@ impl fmt::Debug for Program {
             Program::Bars(_) => "Bars",
             Program::BarsAt(_) => "BarsAt",
             Program::Table(_) => "Table",
+            Program::TimeChart(_) => "TimeChart",
+            Program::Timeline(_) => "Timeline",
+            Program::HeatLanes(_) => "HeatLanes",
         })
     }
 }

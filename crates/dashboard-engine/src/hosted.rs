@@ -1,16 +1,14 @@
 use std::any::Any;
-use std::sync::Arc;
-
 use dataset::State;
 use dataset::rows::Population;
 use scene_marks::{Fades, Node, Patch, Point, Rect, Scene};
-use views::{Options, Program, View};
+use views::{Options, Program, Stepping, View};
 use widget_bars::{Bars, BarsDelta, BarsModel, Bind};
 use widget_core::body::{Choice, Subject};
 use widget_core::model::Valid;
 use widget_core::{Body, Ctx, Family, FrameContent, Panel, TimeChip, Tooltip};
 
-use crate::core::{Decision, Progress, Reading, SourceId};
+use crate::core::{Content, Decision, Progress, Reading, SourceId};
 use crate::page::{Handled, Input, Placement};
 
 pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
@@ -18,7 +16,7 @@ pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
 pub trait Projection: 'static {
     type Family: Family<Model: Clone> + 'static;
 
-    fn project(&self, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Model<Self>, String>;
+    fn project(&self, options: &Options, content: &Content, hour: i32) -> Result<Model<Self>, String>;
 
     fn restamps(&self) -> bool {
         false
@@ -31,20 +29,38 @@ pub trait Projection: 'static {
 }
 
 const NOT_RESTAMPED: &str = "This family's model is projected again for each hour";
+const NOT_A_TABLE: &str = "This view reads a table at each hour, and its source answered a window";
+const NOT_A_WINDOW: &str = "This view steps through a window, and its source answered a table";
+
+fn table(content: &Content) -> Result<&State, String> {
+    content.table().map(|state| &**state).ok_or_else(|| NOT_A_TABLE.to_owned())
+}
 
 pub struct At<F: Family>(pub fn(&Options, &State, &Population, i32) -> Result<Valid<F::Model>, String>);
 
 impl<F: Family<Model: Clone> + 'static> Projection for At<F> {
     type Family = F;
 
-    fn project(&self, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<F::Model>, String> {
-        (self.0)(options, state, population, hour)
+    fn project(&self, options: &Options, content: &Content, hour: i32) -> Result<Valid<F::Model>, String> {
+        let state = table(content)?;
+        (self.0)(options, state, &dataset::rows::population(state), hour)
+    }
+}
+
+pub struct Steps<F: Family>(pub Stepping<F::Model>);
+
+impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
+    type Family = F;
+
+    fn project(&self, options: &Options, content: &Content, hour: i32) -> Result<Valid<F::Model>, String> {
+        let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
+        (self.0.project)(options, slice, hour)
     }
 }
 
 pub enum BuiltProgram {
     Bind(Bind),
-    PerHour(views::PerHour),
+    PerHour(views::PerHour<BarsModel>),
 }
 
 impl BuiltProgram {
@@ -52,7 +68,7 @@ impl BuiltProgram {
         match view.program {
             Program::Bars(bind) => BuiltProgram::Bind(bind(options)),
             Program::BarsAt(program) => BuiltProgram::PerHour(program),
-            Program::Table(_) => BuiltProgram::PerHour(|_, _, _, _| Err(NOT_BARS.to_owned())),
+            _ => BuiltProgram::PerHour(|_, _, _, _| Err(NOT_BARS.to_owned())),
         }
     }
 }
@@ -76,8 +92,9 @@ fn projected(built: &BuiltProgram, options: &Options, state: &State, population:
 impl Projection for BuiltProgram {
     type Family = Bars;
 
-    fn project(&self, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<BarsModel>, String> {
-        projected(self, options, state, population, hour)
+    fn project(&self, options: &Options, content: &Content, hour: i32) -> Result<Valid<BarsModel>, String> {
+        let state = table(content)?;
+        projected(self, options, state, &dataset::rows::population(state), hour)
     }
 
     fn restamps(&self) -> bool {
@@ -94,7 +111,7 @@ pub trait Hosted {
 
     fn source(&self) -> SourceId;
 
-    fn place(&mut self, rect: Rect);
+    fn place(&mut self, rect: Rect, source: SourceId);
 
     fn offer(&mut self, reading: &Reading);
 
@@ -128,7 +145,7 @@ pub trait Hosted {
 }
 
 struct Kept<M> {
-    state: Arc<State>,
+    content: Content,
     shows: i32,
     rank: (i32, u8),
     generation: u64,
@@ -142,7 +159,7 @@ pub(crate) struct Widget<P: Projection> {
     panel: Panel<P::Family>,
     kept: Option<Kept<Model<P>>>,
     offered: bool,
-    drawn: Option<(Arc<State>, i32, Option<Arc<State>>)>,
+    drawn: Option<(Content, i32, Option<Content>)>,
     spare: Option<Model<P>>,
     restamped: bool,
     decision: Option<Decision>,
@@ -182,8 +199,8 @@ impl<P: Projection> Widget<P> {
         Some(Body::Choose { choice: Choice::Country { prompt: Some(choose.prompt.to_owned()) } })
     }
 
-    fn project(&self, state: &State, hour: i32) -> Result<Model<P>, String> {
-        self.projection.project(&self.placement.options, state, &dataset::rows::population(state), hour)
+    fn project(&self, content: &Content, hour: i32) -> Result<Model<P>, String> {
+        self.projection.project(&self.placement.options, content, hour)
     }
 
     fn clear(&mut self) {
@@ -198,12 +215,12 @@ impl<P: Projection> Widget<P> {
         self.panel.set_model(model, next.map(|(m, _)| m));
     }
 
-    fn draw(&mut self, state: &Arc<State>, hour: i32, next: Option<(&Arc<State>, i32)>) -> Result<bool, String> {
+    fn draw(&mut self, state: &Content, hour: i32, next: Option<(&Content, i32)>) -> Result<bool, String> {
         let next_state = next.map(|(n, _)| n);
         let restamp = match &self.drawn {
-            Some((s, h, n)) if Arc::ptr_eq(s, state) => {
+            Some((s, h, n)) if s.same(state) => {
                 let same_next = match (n, next_state) {
-                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (Some(a), Some(b)) => a.same(b),
                     (None, None) => true,
                     _ => false,
                 };
@@ -227,7 +244,7 @@ impl<P: Projection> Widget<P> {
             }
             None => {
                 self.spare = None;
-                let fresh = self.kept.as_mut().filter(|k| Arc::ptr_eq(&k.state, state) && k.shows == hour).and_then(|k| k.model.take());
+                let fresh = self.kept.as_mut().filter(|k| k.content.same(state) && k.shows == hour).and_then(|k| k.model.take());
                 let main = match fresh {
                     Some(main) => main,
                     None => self.project(state, hour)?,
@@ -236,7 +253,7 @@ impl<P: Projection> Widget<P> {
                 true
             }
         };
-        self.drawn = Some((Arc::clone(state), hour, next_state.cloned()));
+        self.drawn = Some((state.clone(), hour, next_state.cloned()));
         Ok(built)
     }
 }
@@ -250,8 +267,9 @@ impl<P: Projection> Hosted for Widget<P> {
         self.source
     }
 
-    fn place(&mut self, rect: Rect) {
+    fn place(&mut self, rect: Rect, source: SourceId) {
         self.placement.rect = rect;
+        self.source = source;
         self.panel.resize((rect.width(), rect.height()));
     }
 
@@ -260,16 +278,16 @@ impl<P: Projection> Hosted for Widget<P> {
         if !better || self.placement.view.unbound(&self.placement.options).is_some() {
             return;
         }
-        let restamp = self.projection.restamps() && self.kept.as_ref().is_some_and(|k| Arc::ptr_eq(&k.state, &reading.state));
+        let restamp = self.projection.restamps() && self.kept.as_ref().is_some_and(|k| k.content.same(&reading.content));
         let model = if restamp {
             None
         } else {
-            match self.project(&reading.state, reading.shows) {
+            match self.project(&reading.content, reading.shows) {
                 Ok(model) => Some(model),
                 Err(_) => return,
             }
         };
-        self.kept = Some(Kept { state: Arc::clone(&reading.state), shows: reading.shows, rank: reading.rank(), generation: reading.generation, model });
+        self.kept = Some(Kept { content: reading.content.clone(), shows: reading.shows, rank: reading.rank(), generation: reading.generation, model });
         self.offered = true;
     }
 
@@ -284,7 +302,7 @@ impl<P: Projection> Hosted for Widget<P> {
             (choose, decision.chip, None)
         } else {
             match (&decision.body, &decision.now) {
-                (Body::Picture, Some(now)) => match self.draw(&Arc::clone(now), decision.hour, next.as_ref().map(|(n, h)| (n, *h))) {
+                (Body::Picture, Some(now)) => match self.draw(&now.clone(), decision.hour, next.as_ref().map(|(n, h)| (n, *h))) {
                     Ok(b) => {
                         built = b;
                         (Body::Picture, decision.chip, decision.generation)
@@ -298,7 +316,7 @@ impl<P: Projection> Hosted for Widget<P> {
                     self.clear();
                     (decision.body.clone(), decision.chip, decision.generation)
                 }
-                _ => match self.kept.as_ref().map(|k| (Arc::clone(&k.state), k.shows, k.generation)) {
+                _ => match self.kept.as_ref().map(|k| (k.content.clone(), k.shows, k.generation)) {
                     Some((state, shows, generation)) => match self.draw(&state, shows, None) {
                         Ok(b) => {
                             built = b;

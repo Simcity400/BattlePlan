@@ -10,7 +10,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Reason, TextValue, Value};
 
 use crate::cadence::Clock;
-use crate::core::{Delivery, Engine, Found, Progress, Request};
+use crate::core::{Content, Delivery, Engine, Found, Progress, Request};
 use crate::page::{Page, Placement};
 use crate::store::Read;
 
@@ -33,11 +33,11 @@ fn state(hour: i32) -> Arc<State> {
 }
 
 fn exact(request: &Request) -> Delivery {
-    Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, state: state(request.hour) } }
+    Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state(request.hour)) } }
 }
 
 fn coarse(request: &Request, shows: i32) -> Delivery {
-    Delivery { request: *request, found: Found::Reading { shows, quality: Quality::Coarse, state: state(shows) } }
+    Delivery { request: *request, found: Found::Reading { shows, quality: Quality::Coarse, content: Content::Table(state(shows)) } }
 }
 
 struct Kit {
@@ -82,7 +82,7 @@ fn race_page() -> Page {
 #[test]
 fn item_3_coverage_that_grows_while_a_read_is_outstanding_retries_it_once() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let paused = clock(500.0, 0.0, false, 0);
     let first = engine.frame(&paused).requests[0];
     engine.set_progress(source, Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
@@ -114,7 +114,7 @@ fn item_4_a_held_state_that_cannot_be_projected_waits_instead_of_claiming_not_re
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("BBB"))))]).unwrap();
     let mut page = Page::new(vec![Placement { key: 0, view, options, rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
     let without = factories(&["AAA"]);
-    let mut store = Scripted { answer: move |_: &Request| Found::Reading { shows: 47, quality: Quality::Coarse, state: Arc::clone(&without) } };
+    let mut store = Scripted { answer: move |_: &Request| Found::Reading { shows: 47, quality: Quality::Coarse, content: Content::Table(Arc::clone(&without)) } };
     let c = clock(48.0, 0.0, false, 0);
     page.read(&mut store, &c);
     page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
@@ -127,7 +127,7 @@ fn item_5_a_seek_is_a_cut_even_with_an_interactive_callers_fades() {
     let kit = Kit::new();
     let refused = Arc::new(State::with_missing(Table::default(), "Army totals are not recorded"));
     let held = Arc::clone(&refused);
-    let answer = move |r: &Request| if r.hour == 700 { Found::Reading { shows: 700, quality: Quality::Exact, state: state(700) } } else { Found::Reading { shows: r.hour, quality: Quality::Exact, state: Arc::clone(&held) } };
+    let answer = move |r: &Request| if r.hour == 700 { Found::Reading { shows: 700, quality: Quality::Exact, content: Content::Table(state(700)) } } else { Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(Arc::clone(&held)) } };
     let mut page = race_page();
     let mut store = Scripted { answer: answer.clone() };
     for (hour, generation) in [(700.0, 0), (700.5, 0), (100.0, 1)] {
@@ -147,7 +147,7 @@ fn item_5_a_seek_is_a_cut_even_with_an_interactive_callers_fades() {
 #[test]
 fn item_7_the_last_hour_of_a_branch_is_read_and_shown_as_current() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     engine.set_extent(Span::new(0, 121).unwrap());
     let first = engine.frame(&clock(120.0, 240.0, true, 0)).requests;
     assert_eq!(first.iter().map(|r| r.hour).collect::<Vec<_>>(), [120]);
@@ -166,7 +166,7 @@ fn item_7_a_page_opened_on_a_branch_reads_its_last_hour_and_shows_it_as_current(
     let race = ::catalogue::view("army-size", "race").unwrap();
     let placement = Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) };
     let mut page = Page::new(vec![placement], Span::new(0, 121).unwrap()).unwrap();
-    let mut store = Scripted { answer: |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, state: state(r.hour) } };
+    let mut store = Scripted { answer: |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(state(r.hour)) } };
     for position in [120.0, 121.0, 121.0] {
         let c = clock(position, 240.0, true, 0);
         page.read(&mut store, &c);
@@ -179,7 +179,7 @@ fn item_7_a_page_opened_on_a_branch_reads_its_last_hour_and_shows_it_as_current(
 #[test]
 fn item_8_outside_the_recording_stays_final_beside_an_older_held_reading() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let first = engine.frame(&clock(700.0, 0.0, false, 0)).requests[0];
     engine.deliver(exact(&first));
     let outside = engine.frame(&clock(9_000.0, 0.0, false, 1)).requests[0];
@@ -191,7 +191,7 @@ fn item_8_outside_the_recording_stays_final_beside_an_older_held_reading() {
 #[test]
 fn item_9_a_coarse_next_reading_is_promoted_with_its_quality_not_fetched_again() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let asked = engine.frame(&clock(100.0, 30.0, true, 0)).requests;
     for r in &asked {
         if r.hour == 100 { engine.deliver(exact(r)); } else { engine.deliver(coarse(r, 95)); }
@@ -204,7 +204,7 @@ fn item_9_a_coarse_next_reading_is_promoted_with_its_quality_not_fetched_again()
 #[test]
 fn item_9_a_pause_drops_the_prefetched_next_reading_and_resuming_asks_it_again() {
     let mut engine = Engine::new();
-    engine.source(army());
+    engine.source(army(), None);
     for r in engine.frame(&clock(100.0, 30.0, true, 0)).requests {
         engine.deliver(exact(&r));
     }
