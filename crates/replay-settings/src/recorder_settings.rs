@@ -92,6 +92,8 @@ pub struct RecorderSettings {
     pub campaigns: BTreeMap<String, CampaignChoice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chosen_names: Vec<RecordingId>,
+    #[serde(skip)]
+    pub default_save_folder: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -133,6 +135,7 @@ impl Default for RecorderSettings {
             capture_mode: CaptureMode::Full,
             campaigns: BTreeMap::new(),
             chosen_names: Vec::new(),
+            default_save_folder: None,
         }
     }
 }
@@ -156,8 +159,12 @@ pub fn cache_directory() -> PathBuf {
         .unwrap_or_else(directory)
 }
 
-pub fn histories_folder() -> PathBuf {
-    local_data().join("histories")
+pub fn histories_folder() -> io::Result<PathBuf> {
+    histories_folder_in(platform::process())
+}
+
+pub fn histories_folder_in(folders: &platform::Folders) -> io::Result<PathBuf> {
+    Ok(folders.data()?.join("histories"))
 }
 
 pub fn full_save_folder(folder: &Path) -> io::Result<()> {
@@ -186,7 +193,8 @@ impl RecorderSettings {
         Self::load_in(platform::process())
     }
     pub fn load_in(folders: &platform::Folders) -> io::Result<Self> {
-        Self::load_from(&Self::path_in(folders)?)
+        let loaded = Self::load_from(&Self::path_in(folders)?)?;
+        Ok(Self { default_save_folder: folders.captures().ok(), ..loaded })
     }
     pub fn load_from(path: &Path) -> io::Result<Self> {
         let settings: Self = match fs::read(path) {
@@ -194,10 +202,13 @@ impl RecorderSettings {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(error),
         };
-        for folder in settings.save_folder.iter().chain(&settings.earlier_save_folders) {
+        settings.validated(path)
+    }
+    fn validated(self, path: &Path) -> io::Result<Self> {
+        for folder in self.save_folder.iter().chain(&self.earlier_save_folders) {
             full_save_folder(folder).map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
         }
-        Ok(settings)
+        Ok(self)
     }
     fn write_under(&self, receipt: &crate::exit::Receipt<'_>, path: &Path) -> io::Result<crate::exit::Applied> {
         receipt.replace(path, |out| serde_json::to_writer_pretty(out, self).map_err(io::Error::from))
@@ -207,7 +218,8 @@ impl RecorderSettings {
         Self::update_in(platform::process(), change)
     }
     pub fn update_in<T>(folders: &platform::Folders, change: impl FnOnce(&mut Self) -> T) -> io::Result<crate::exit::Applied<Self, T>> {
-        Self::update_at(&Self::path_in(folders)?, change)
+        let default = folders.captures().ok();
+        Self::hold_at(&Self::path_in(folders)?, |held| held.update_from(default, change))
     }
     pub fn update_at<T>(path: &Path, change: impl FnOnce(&mut Self) -> T) -> io::Result<crate::exit::Applied<Self, T>> {
         Self::hold_at(path, |held| held.update(change))
@@ -222,7 +234,7 @@ impl RecorderSettings {
     }
 
     pub fn effective_save_folder(&self) -> PathBuf {
-        self.save_folder.clone().unwrap_or_else(default_save_folder)
+        self.save_folder.clone().or_else(|| self.default_save_folder.clone()).unwrap_or_else(default_save_folder)
     }
 
     pub fn choose_save_folder(&mut self, folder: PathBuf) -> io::Result<()> {
@@ -304,9 +316,13 @@ pub struct Held<'a> {
 
 impl Held<'_> {
     pub fn update<T>(&self, change: impl FnOnce(&mut RecorderSettings) -> T) -> io::Result<crate::exit::Applied<RecorderSettings, T>> {
-        let mut settings = RecorderSettings::load_from(self.path)?;
+        self.update_from(None, change)
+    }
+    fn update_from<T>(&self, default: Option<PathBuf>, change: impl FnOnce(&mut RecorderSettings) -> T) -> io::Result<crate::exit::Applied<RecorderSettings, T>> {
+        let mut settings = RecorderSettings { default_save_folder: default, ..RecorderSettings::load_from(self.path)? };
         let result = change(&mut settings);
         settings.campaigns.retain(|_, choice| !choice.is_empty());
+        let settings = settings.validated(self.path)?;
         let applied = settings.write_under(self.receipt, self.path)?;
         Ok(applied.with(settings, result))
     }
@@ -379,6 +395,23 @@ mod tests {
         let refused = settings.choose_save_folder(PathBuf::from("captures")).expect_err("a relative choice is refused").to_string();
         assert!(refused.contains("captures") && refused.contains("full path"), "{refused}");
         assert_eq!((&settings.save_folder, &settings.earlier_save_folders), (&None, &Vec::new()));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_update_publishes_only_valid_settings_and_takes_its_default_from_its_layout() {
+        let folder = scratch("validated");
+        let path = folder.join("settings.json");
+        let refused = RecorderSettings::update_at(&path, |settings| settings.keep_session_root("relative".into()))
+            .expect_err("an update that makes a relative folder is refused")
+            .to_string();
+        assert!(refused.contains("relative") && refused.contains("full path"), "{refused}");
+        assert!(RecorderSettings::load_from(&path).is_ok());
+        let folders = platform::Folders::under(&folder, &folder);
+        let chosen = folder.join("chosen");
+        RecorderSettings::update_in(&folders, |settings| settings.choose_save_folder(chosen.clone())).unwrap().result.unwrap();
+        let saved = RecorderSettings::load_in(&folders).unwrap();
+        assert_eq!(saved.earlier_save_folders, [folders.captures().unwrap()]);
         fs::remove_dir_all(folder).unwrap();
     }
 

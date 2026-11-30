@@ -1080,5 +1080,10 @@ archive="C:\Steam\steamapps\workshop\content\394360\123\pack.zip"
     fs::write(folder.join("descriptor.mod"), "name=\"Packed\"\narchive=\"D:pack.zip\"\n").unwrap();
     let problem = workshop(folder.clone(), "123".into()).item.problem.expect("a drive-relative archive is refused");
     assert!(problem.contains("D:pack.zip") && problem.contains("has no file name"), "{problem}");
+    fs::remove_file(folder.join("pack.zip")).unwrap();
+    fs::write(folder.join("Pack.ZIP"), b"synthetic").unwrap();
+    fs::write(folder.join("descriptor.mod"), "name=\"Packed\"\narchive=\"pack.zip\"\n").unwrap();
+    let folded = workshop(folder.clone(), "123".into());
+    assert!(matches!(&folded.source, Some(LayerSource::Archive(path)) if path.ends_with("Pack.ZIP")), "{:?} {:?}", folded.source, folded.item.problem);
     fs::remove_dir_all(folder).unwrap();
 }

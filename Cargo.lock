@@ -12512,6 +12512,7 @@ dependencies = [
  "engine-executable",
  "engine-native-land",
  "num-traits",
+ "platform",
  "recorder-derive",
  "recorder-derive-framework",
  "replay",

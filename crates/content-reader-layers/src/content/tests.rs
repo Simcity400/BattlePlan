@@ -23,7 +23,7 @@ fn a_windows_mod_path_resolves_only_to_the_same_mod_installed_here() {
         fs::canonicalize(workshop.join("99")).unwrap()
     );
     assert_eq!(
-        here("C:/Steam/steamapps/workshop/content/1234/99/pack.zip").unwrap(),
+        same_mod_here("C:/Steam/steamapps/workshop/content/1234/99/pack.zip", &user, Some(&workshop), None, Location::Archive).unwrap(),
         fs::canonicalize(workshop.join("99/pack.zip")).unwrap()
     );
     assert_eq!(
@@ -72,6 +72,15 @@ fn a_windows_mod_path_resolves_only_to_the_same_mod_installed_here() {
         let error = same_mod_here(value, &user, root_here, None, Location::Folder).expect_err(value).to_string();
         assert!(error.contains(value) && names.iter().all(|name| error.contains(name)), "{value}: {error}");
     }
+    fs::create_dir_all(user.join("mod/Group/Actual")).unwrap();
+    fs::write(user.join("mod/Group/Actual/descriptor.mod"), "name=\"A\"\nremote_file_id=\"61\"\n").unwrap();
+    let error = named("D:/Profiles/player/mod/Group/Actual", "62").expect_err("the resolved folder's own descriptor is checked").to_string();
+    assert!(error.contains("61") && error.contains("62"), "{error}");
+    assert_eq!(
+        here("D:/Profiles/player/mod/LOCAL MOD").unwrap(),
+        fs::canonicalize(user.join("mod/local mod")).unwrap(),
+        "a relocated path's case is folded like any descriptor path"
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -105,6 +114,9 @@ fn a_relocated_mod_is_the_installation_its_descriptor_names() {
     fs::write(user.join("mod/capital/Descriptor.mod"), "name=\"C\"\nremote_file_id=\"58\"\n").unwrap();
     let error = layer("capital.mod", "name=\"C\"\nremote_file_id=\"59\"\npath=\"D:/Profiles/player/mod/capital\"\n").err().expect("a descriptor in another case still names its mod").to_string();
     assert!(error.contains("58") && error.contains("59"), "{error}");
+    fs::create_dir_all(user.join("layers/upper")).unwrap();
+    let relative = layer("relative.mod", "name=\"R\"\npath=\"layers/Upper\"\n").map(|(layer, _)| layer.source);
+    assert!(matches!(&relative, Ok(LayerSource::Folder(path)) if path.ends_with("layers/upper")), "a relative path's case is folded: {relative:?}");
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1239,13 +1251,14 @@ fn recorded_selection_preserves_order_and_ignores_unrequested_layers() {
             ("b".into(), PathBuf::from("dlc/b/b.dlc")),
             ("extra".into(), PathBuf::from("dlc/extra/second.dlc")),
         ],
+        exact_id,
     )
     .unwrap();
     assert_eq!(
         selected,
         [PathBuf::from("dlc/b/b.dlc"), PathBuf::from("dlc/a/a.dlc")]
     );
-    let missing = select_recorded_paths("DLC", ["missing"].into_iter(), Vec::new()).unwrap_err();
+    let missing = select_recorded_paths("DLC", ["missing"].into_iter(), Vec::new(), exact_id).unwrap_err();
     assert_eq!(missing.kind(), io::ErrorKind::NotFound);
     assert!(missing.to_string().contains("DLC missing"));
     let ambiguous = select_recorded_paths(
@@ -1255,6 +1268,7 @@ fn recorded_selection_preserves_order_and_ignores_unrequested_layers() {
             ("123".into(), PathBuf::from("mod/one.mod")),
             ("123".into(), PathBuf::from("mod/two.mod")),
         ],
+        mod_id_key,
     )
     .unwrap_err();
     assert!(ambiguous.to_string().contains("Mod 123"));
@@ -1275,6 +1289,7 @@ fn remote_mod_ids_take_precedence_over_local_descriptor_names() {
             "Mod",
             ["example.mod"].into_iter(),
             vec![(mod_id(&remote, descriptor).unwrap(), descriptor.to_owned())],
+            mod_id_key,
         )
         .is_err()
     );
@@ -1360,6 +1375,16 @@ fn a_layer_read_folds_case_past_entries_of_the_wrong_kind_and_names_what_it_cann
     assert!(unreadable.contains("Dangling.txt"), "{unreadable}");
     let unfolded = read("common/\u{e4}rger.txt").expect_err("non-ASCII case folding is refused").to_string();
     assert!(unfolded.contains("rger.txt") && unfolded.contains("case"), "{unfolded}");
+    let (lower, upper) = (base.join("lower"), base.join("upper"));
+    fs::create_dir_all(lower.join("common")).unwrap();
+    fs::create_dir_all(upper.join("common")).unwrap();
+    fs::write(lower.join("common/Flag.txt"), b"lower flag").unwrap();
+    fs::write(upper.join("common/other.txt"), b"upper").unwrap();
+    let layers = ResolvedLayers::from_folders(&[(&lower, &[]), (&upper, &[])]).unwrap();
+    std::os::unix::fs::symlink(upper.join("nowhere"), upper.join("common/Flag.txt")).unwrap();
+    let shadowed = layers.read("common/Flag.txt").map(|bytes| bytes.to_vec());
+    let refused = shadowed.expect_err("an upper layer's file that cannot be read is not the lower layer's").to_string();
+    assert!(refused.contains("Flag.txt"), "{refused}");
     fs::remove_dir_all(base).unwrap();
 }
 
@@ -3151,6 +3176,11 @@ fn a_mod_descriptor_is_listed_by_its_exact_suffix() {
         recorded_mod_paths(&user_dir, &[recorded("8")]).unwrap(),
         ["mod/lower.mod"]
     );
+    assert_eq!(
+        recorded_mod_paths(&user_dir, &[recorded("0008")]).unwrap(),
+        ["mod/lower.mod"],
+        "a recorded id is a number"
+    );
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -4151,6 +4181,17 @@ fn playback_and_visual_share_workshop_mod_discovery_with_empty_user_dir() {
     for id in ["1001", "1002"] {
         let refused = claiming.find_mod(id).expect_err(id);
         assert!(refused.contains("1001") && refused.contains("1002"), "{id}: {refused}");
+    }
+    let pointed = root.join("steamapps/workshop/content/394360/99");
+    fs::create_dir_all(&pointed).unwrap();
+    fs::write(pointed.join("descriptor.mod"), "name=\"Pointed\"\nremote_file_id=\"99\"\n").unwrap();
+    let native = fs::canonicalize(&pointed).unwrap().to_string_lossy().replace('\\', "/");
+    let native = native.strip_prefix("//?/").unwrap_or(&native).to_owned();
+    fs::write(empty_user.join("mod/launcher.mod"), format!("name=\"Pointed\"\nremote_file_id=\"98\"\npath=\"{native}\"\n")).unwrap();
+    let contradicting = Descriptors::installed(Some(&game_dir), Some(&empty_user));
+    for id in ["98", "99"] {
+        let refused = contradicting.find_mod(id).expect_err(id);
+        assert!(refused.contains("98") && refused.contains("99"), "{id}: {refused}");
     }
 
     let _ = fs::remove_dir_all(&root);
