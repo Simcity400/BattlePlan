@@ -551,15 +551,14 @@ pub fn bake_coarse_deltas<C: Codec>(
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Named {
     pub values: BTreeMap<String, i64>,
-    pub keys: Vec<String>,
 }
 
-impl PartialEq for Named {
-    fn eq(&self, other: &Self) -> bool {
-        self.values == other.values
+impl Named {
+    pub fn of(pairs: &[(&str, i64)]) -> Self {
+        Self { values: pairs.iter().map(|&(key, value)| (key.to_string(), value)).collect() }
     }
 }
 
@@ -571,39 +570,17 @@ fn put_text(out: &mut Vec<u8>, text: &str) {
 }
 
 impl Interned {
-    pub fn delta(keys: &mut Vec<String>, changes: impl IntoIterator<Item = (String, i64)>, out: &mut Vec<u8>) {
-        let known = keys.len();
-        let mut indexed = Vec::new();
-        for (key, value) in changes {
-            let index = keys.iter().position(|held| *held == key).unwrap_or_else(|| {
-                keys.push(key);
-                keys.len() - 1
-            });
-            indexed.push((index, value));
-        }
-        Self::write(known, &keys[known..], &indexed, out);
-    }
-
-    fn write(known: usize, added: &[String], changes: &[(usize, i64)], out: &mut Vec<u8>) {
+    fn write<'a>(known: usize, added: impl ExactSizeIterator<Item = &'a String>, changes: &[(usize, i64)], out: &mut Vec<u8>) {
         put(out, known as u64);
         put(out, added.len() as u64);
         for key in added {
             put_text(out, key);
         }
         put(out, changes.len() as u64);
-        for &(index, value) in changes {
-            put(out, index as u64);
+        for &(rank, value) in changes {
+            put(out, rank as u64);
             put_signed(out, value);
         }
-    }
-
-    fn read(delta: &[u8]) -> Result<(usize, Vec<String>, Vec<(usize, i64)>), CodecError> {
-        let mut reader = Reader { bytes: delta };
-        let known = reader.get()? as usize;
-        let added = (0..reader.count()?).map(|_| reader.text()).collect::<Result<_, _>>()?;
-        let changes = (0..reader.count()?).map(|_| Ok((reader.get()? as usize, reader.signed()?))).collect::<Result<_, CodecError>>()?;
-        reader.done()?;
-        Ok((known, added, changes))
     }
 }
 
@@ -611,9 +588,8 @@ impl Codec for Interned {
     type State = Named;
 
     fn encode_full(&mut self, state: &Named, out: &mut Vec<u8>) {
-        let changes: Vec<(usize, i64)> =
-            state.values.iter().map(|(key, &value)| (state.keys.iter().position(|held| held == key).expect("an interned key"), value)).collect();
-        Self::write(0, &state.keys, &changes, out);
+        let changes: Vec<(usize, i64)> = state.values.values().copied().enumerate().collect();
+        Self::write(0, state.values.keys(), &changes, out);
     }
 
     fn decode_full(&mut self, bytes: &[u8]) -> Result<Named, CodecError> {
@@ -623,20 +599,35 @@ impl Codec for Interned {
     }
 
     fn encode_delta(&mut self, base: &Named, new: &Named, out: &mut Vec<u8>) {
-        let mut keys = base.keys.clone();
-        let changes = new.values.iter().filter(|(key, value)| base.values.get(*key) != Some(value)).map(|(key, &value)| (key.clone(), value));
-        Self::delta(&mut keys, changes.collect::<Vec<_>>(), out);
+        let added: Vec<&String> = new.values.keys().filter(|key| !base.values.contains_key(*key)).collect();
+        let changes: Vec<(usize, i64)> =
+            new.values.iter().enumerate().filter(|(_, (key, value))| base.values.get(*key) != Some(value)).map(|(rank, (_, &value))| (rank, value)).collect();
+        Self::write(base.values.len(), added.into_iter(), &changes, out);
     }
 
     fn apply_delta(&mut self, state: &mut Named, delta: &[u8]) -> Result<(), CodecError> {
-        let (known, added, changes) = Self::read(delta)?;
-        if known != state.keys.len() || changes.iter().any(|&(index, _)| index >= known + added.len()) {
-            return Err(CodecError("the delta was encoded against another key table"));
+        let mut reader = Reader { bytes: delta };
+        let known = reader.get()? as usize;
+        if known != state.values.len() {
+            return Err(CodecError("the delta was encoded against another key set"));
         }
-        state.keys.extend(added);
-        for (index, value) in changes {
-            state.values.insert(state.keys[index].clone(), value);
+        let added = (0..reader.count()?).map(|_| reader.text()).collect::<Result<Vec<_>, _>>()?;
+        let changes = (0..reader.count()?).map(|_| Ok((reader.get()? as usize, reader.signed()?))).collect::<Result<Vec<_>, CodecError>>()?;
+        reader.done()?;
+        let mut next = state.clone();
+        for key in added {
+            if next.values.insert(key, i64::MIN).is_some() {
+                return Err(CodecError("an added key is already held"));
+            }
         }
+        let keys: Vec<String> = next.values.keys().cloned().collect();
+        for (rank, value) in changes {
+            *next.values.get_mut(keys.get(rank).ok_or(CodecError("interned rank"))?).expect("a ranked key") = value;
+        }
+        if next.values.values().any(|&value| value == i64::MIN) {
+            return Err(CodecError("an added key has no value"));
+        }
+        *state = next;
         Ok(())
     }
 }
