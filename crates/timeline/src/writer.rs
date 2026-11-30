@@ -1,9 +1,9 @@
 use crate::{
     CacheKey, Codec, Error, Frontier, Span,
-    cursor::{Engine, Target, frontier, latest_commit, read_header},
+    cursor::{Engine, FOREIGN_KEY, Target, frontier, latest_commit, read_header, read_slots},
     format::{
         Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, Entry, Header, KEY, KEYFRAME_EVERY, MAX_ENTRIES, NONE, Pass,
-        READING, RecordHeader, Ref, SLOT_OFFSETS, SUB, SUB_BASE_MIN_BYTES, SUB_BASE_RATIO, crc, decode_record,
+        MAX_KEY_BYTES, READING, RecordHeader, Ref, SLOT_LEN, SLOT_OFFSETS, SUB, SUB_BASE_MIN_BYTES, SUB_BASE_RATIO, crc, decode_record,
         encode_record,
     },
     image::Image,
@@ -112,6 +112,9 @@ fn temp_name(path: &Path) -> Result<std::path::PathBuf, Error> {
 
 impl<C: Codec> Writer<C> {
     pub fn create(path: &Path, key: &CacheKey, span: Span, codec: C, initial: &C::State) -> Result<Self, Error> {
+        if key.canonical().len() > MAX_KEY_BYTES {
+            return Err(Error::Mismatch("cache key is too long"));
+        }
         let temp = temp_name(path)?;
         let file = OpenOptions::new().read(true).write(true).create_new(true).open(&temp)?;
         let result = Self::create_in(file, key, span, codec, initial).and_then(|writer| {
@@ -197,14 +200,14 @@ impl<C: Codec> Writer<C> {
         if !sys::try_lock(&file, Lock::Presence, false)? {
             return Err(Error::InUse);
         }
-        let image = Image::map(&file)?;
-        let header = read_header(&image)?;
+        let header = read_header(&file)?;
         if header.key != key.canonical() {
-            return Err(Error::Mismatch("cache key"));
+            return Err(Error::Mismatch(FOREIGN_KEY));
         }
+        let mut image = Image::map(&file)?;
         let mut salvaged = false;
-        let loaded = match latest_commit(&image, &header, None) {
-            Some(commit) => match load(&image, &header, &mut codec, commit) {
+        let loaded = match latest_commit(&file, &mut image, &header, None)? {
+            Some(commit) => match load(&file, &image, &header, &mut codec, commit) {
                 Ok(loaded) => Some(loaded),
                 Err(Error::Corrupt(_) | Error::Codec(_)) => None,
                 Err(error) => return Err(error),
@@ -215,8 +218,8 @@ impl<C: Codec> Writer<C> {
             Some(loaded) => loaded,
             None => {
                 salvaged = true;
-                let commit = salvage(&image, &header)?;
-                load(&image, &header, &mut codec, commit)?
+                let commit = salvage(&file, &image, &header)?;
+                load(&file, &image, &header, &mut codec, commit)?
             }
         };
         drop(image);
@@ -228,7 +231,16 @@ impl<C: Codec> Writer<C> {
             writer.dirty = true;
             writer.commit()?;
         }
+        writer.retire_other_slot()?;
         Ok(writer)
+    }
+
+    fn retire_other_slot(&mut self) -> Result<(), Error> {
+        self.file.sync_data()?;
+        let other = SLOT_OFFSETS[usize::from(self.commit.slot() == SLOT_OFFSETS[0])];
+        sys::write_all_at(&self.file, &[0; SLOT_LEN], other as u64)?;
+        self.file.sync_data()?;
+        Ok(())
     }
 
     pub fn span(&self) -> Span {
@@ -639,8 +651,8 @@ impl<C: Codec> Writer<C> {
 
 type Loaded<S> = (Commit, Fine<S>, Coarse<S>);
 
-fn load<C: Codec>(image: &Image, header: &Header, codec: &mut C, commit: Commit) -> Result<Loaded<C::State>, Error> {
-    let view = View { image, header, commit: &commit };
+fn load<C: Codec>(file: &File, image: &Image, header: &Header, codec: &mut C, commit: Commit) -> Result<Loaded<C::State>, Error> {
+    let view = View { file, image, header, commit: &commit };
     let span = header.span;
     let frontier = commit.fine_frontier;
     let day = span.day_of(frontier);
@@ -691,7 +703,7 @@ fn load<C: Codec>(image: &Image, header: &Header, codec: &mut C, commit: Commit)
             engine.end_of(&view, codec, Pass::Coarse, i64::from(last))?;
             engine.end_state().ok_or(Error::Corrupt("coarse state"))?.clone()
         }
-        None => codec.decode_full(view.initial()?)?,
+        None => codec.decode_full(&view.initial()?)?,
     };
     let coarse = Coarse { days: commit.coarse_days, end, chain: chain_of(&view, Pass::Coarse, commit.coarse_days)? };
     Ok((commit, fine, coarse))
@@ -725,16 +737,15 @@ fn chain_of(view: &View<'_>, pass: Pass, days: u32) -> Result<Chain, Error> {
     Ok(chain)
 }
 
-fn salvage(image: &Image, header: &Header) -> Result<Commit, Error> {
+fn salvage(file: &File, image: &Image, header: &Header) -> Result<Commit, Error> {
     let len = image.len();
     let span = header.span;
     let initial_end = header.initial.end();
     if len < initial_end {
         return Err(Error::Corrupt("initial state is truncated"));
     }
-    let newest = SLOT_OFFSETS
-        .iter()
-        .filter_map(|&offset| image.slot(offset).and_then(|bytes| Commit::decode(&bytes)))
+    let newest = read_slots(file)?
+        .into_iter()
         .filter(|commit| span.contains(commit.fine_frontier) && commit.coarse_days <= span.day_count())
         .max_by_key(|commit| commit.seq);
     let probe = Commit {
@@ -744,7 +755,7 @@ fn salvage(image: &Image, header: &Header) -> Result<Commit, Error> {
         data_end: len,
         open: None,
     };
-    let view = View { image, header, commit: &probe };
+    let view = View { file, image, header, commit: &probe };
     view.initial()?;
     let fine_days = intact_days(&view, Pass::Fine, span.complete_days(probe.fine_frontier));
     let coarse_days = intact_days(&view, Pass::Coarse, probe.coarse_days);
