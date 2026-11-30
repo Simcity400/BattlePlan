@@ -2,8 +2,8 @@
 mod support;
 
 use std::{cell::Cell, collections::BTreeMap};
-use support::{Keyed, Rng, Scratch, Table, key};
-use timeline::{Codec, CodecError, Cursor, Span, Writer};
+use support::{Composed, Keyed, Rng, Scratch, Table, key};
+use timeline::{Codec, CodecError, Cursor, KEYFRAME_EVERY, Span, Writer, WriterStats};
 
 const EPOCH: i32 = 43_800_000;
 const YEAR: usize = 24 * 365;
@@ -79,10 +79,6 @@ impl Codec for Timed {
     fn apply_delta(&mut self, state: &mut Table, delta: &[u8]) -> Result<(), CodecError> {
         timed(|| self.0.apply_delta(state, delta))
     }
-
-    fn reapply(&mut self, state: &mut Table, base: &Table, previous: Option<&[u8]>, delta: &[u8]) -> Result<(), CodecError> {
-        timed(|| self.0.reapply(state, base, previous, delta))
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -101,6 +97,7 @@ struct Walk {
     keys: Vec<u64>,
     next_key: u64,
     source: Source,
+    changes: BTreeMap<u64, Composed>,
 }
 
 impl Walk {
@@ -112,10 +109,12 @@ impl Walk {
             table.rows.insert(key * 2, (0..source.columns).map(|_| rng.below(100_000) as i64).collect());
             keys.push(key * 2);
         }
-        Self { rng, table, keys, next_key: source.rows as u64 * 2, source }
+        Self { rng, table, keys, next_key: source.rows as u64 * 2, source, changes: BTreeMap::new() }
     }
 
-    fn step(&mut self) -> bool {
+    fn step(&mut self, delta: &mut Vec<u8>) -> bool {
+        delta.clear();
+        self.changes.clear();
         if !self.rng.chance(self.source.change_per_mille) {
             return false;
         }
@@ -124,16 +123,23 @@ impl Walk {
             let column = self.rng.below(self.source.columns as u64) as usize;
             if let Some(row) = self.table.rows.get_mut(&key) {
                 row[column] += self.rng.below(200) as i64 - 50;
+                if let Composed::Cells(cells) = self.changes.entry(key).or_insert_with(|| Composed::Cells(BTreeMap::new())) {
+                    cells.insert(column, row[column]);
+                }
             }
         }
         if self.rng.chance(self.source.churn_per_mille) {
             let at = self.rng.below(self.keys.len() as u64) as usize;
             let gone = self.keys.swap_remove(at);
             self.table.rows.remove(&gone);
-            self.table.rows.insert(self.next_key, (0..self.source.columns).map(|_| self.rng.below(100_000) as i64).collect());
+            self.changes.insert(gone, Composed::Remove);
+            let row: Vec<i64> = (0..self.source.columns).map(|_| self.rng.below(100_000) as i64).collect();
+            self.changes.insert(self.next_key, Composed::Row(row.clone()));
+            self.table.rows.insert(self.next_key, row);
             self.keys.push(self.next_key);
             self.next_key += 1;
         }
+        Keyed::encode_changes(&self.changes, delta);
         true
     }
 }
@@ -171,6 +177,189 @@ fn runs_of(cursor: &mut Cursor<Timed>, hours: &[i32], overhead: u64) -> Sample {
     sample
 }
 
+fn backward(cursor: &mut Cursor<Timed>, hours: &[i32], overhead: u64) -> Sample {
+    let mut sample = Sample { total: Vec::new(), codec: 0 };
+    for &hour in hours {
+        cursor.seek(hour).expect("seek");
+        let part = measure(cursor, &[hour - 1], true, overhead);
+        sample.total.extend(part.total);
+        sample.codec += part.codec;
+    }
+    sample
+}
+
+struct Baked {
+    writer: Writer<Timed>,
+    walk: Walk,
+    store: u64,
+    looped: u64,
+}
+
+fn append(writer: &mut Writer<Timed>, walk: &mut Walk, hour: i32, deltas: bool, delta: &mut Vec<u8>) -> u64 {
+    let changed = walk.step(delta);
+    let start = clock::cycles();
+    if deltas {
+        let table = &walk.table;
+        writer.append_hour_delta(hour, changed.then_some(delta.as_slice()), || table.clone()).expect("append");
+    } else {
+        writer.append_hour(hour, changed.then_some(&walk.table)).expect("append");
+    }
+    if hour % 500 == 0 || hour == writer.span().last() {
+        writer.commit().expect("commit");
+    }
+    clock::cycles() - start
+}
+
+fn bake(path: &std::path::Path, span: Span, source: Source, seed: u64, deltas: bool, through: i32) -> Baked {
+    let start = clock::cycles();
+    let mut walk = Walk::new(source, seed);
+    let mut writer = Writer::create(path, &key("bench"), span, Timed::default(), &walk.table).expect("create");
+    let mut delta = Vec::new();
+    let mut store = 0;
+    for hour in span.first() + 1..=through {
+        store += append(&mut writer, &mut walk, hour, deltas, &mut delta);
+    }
+    let commit = clock::cycles();
+    writer.commit().expect("commit");
+    store += clock::cycles() - commit;
+    Baked { writer, walk, store, looped: clock::cycles() - start }
+}
+
+#[derive(Default)]
+struct DayChain {
+    compose: u64,
+    ask: u64,
+    seek_days: u64,
+    seek_hours: u64,
+    applied_days: u64,
+    applied_hours: u64,
+    bytes_days: u64,
+    bytes_hours: u64,
+    seeks: u64,
+}
+
+struct Day {
+    hours: Vec<(i32, Vec<u8>)>,
+    composed: Vec<u8>,
+    key_days: Option<Vec<u8>>,
+    key_hours: Option<Vec<u8>>,
+}
+
+struct Since {
+    days: u32,
+    bytes: u64,
+    key: u64,
+}
+
+impl Since {
+    fn due(&mut self, bytes: u64) -> bool {
+        self.days += 1;
+        self.bytes += bytes;
+        self.days >= KEYFRAME_EVERY || self.bytes >= self.key
+    }
+}
+
+fn day_chain(source: Source, seed: u64, span: Span) -> DayChain {
+    let mut walk = Walk::new(source, seed);
+    let mut keyed = Keyed;
+    let mut out = DayChain::default();
+    let mut initial = Vec::new();
+    keyed.encode_full(&walk.table, &mut initial);
+    let mut previous_end = walk.table.clone();
+    let mut days: Vec<Day> = Vec::new();
+    let mut today: Vec<(i32, Vec<u8>)> = Vec::new();
+    let mut since_days = Since { days: 0, bytes: 0, key: initial.len() as u64 };
+    let mut since_hours = Since { days: 0, bytes: 0, key: initial.len() as u64 };
+    let mut delta = Vec::new();
+    for hour in span.first() + 1..=span.last() {
+        if walk.step(&mut delta) {
+            today.push((hour, delta.clone()));
+        }
+        if hour != span.day_end(span.day_of(hour)) {
+            continue;
+        }
+        let start = clock::cycles();
+        let mut composed = Vec::new();
+        let parts: Vec<&[u8]> = today.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+        if parts.len() > 1 {
+            keyed.compose(&parts, &mut composed).expect("compose");
+        } else if let Some(only) = parts.first() {
+            composed.extend_from_slice(only);
+        }
+        out.compose += clock::cycles() - start;
+        let start = clock::cycles();
+        let asked = walk.table.clone();
+        let mut diffed = Vec::new();
+        if !today.is_empty() {
+            keyed.encode_delta(&previous_end, &asked, &mut diffed);
+        }
+        previous_end = asked;
+        out.ask += clock::cycles() - start;
+        let hourly: u64 = today.iter().map(|(_, bytes)| bytes.len() as u64).sum();
+        let mut full = Vec::new();
+        let changed = !today.is_empty();
+        let mut key = |since: &mut Since, bytes: u64| {
+            (changed && since.due(bytes)).then(|| {
+                if full.is_empty() {
+                    keyed.encode_full(&walk.table, &mut full);
+                }
+                (since.days, since.bytes, since.key) = (0, 0, full.len() as u64);
+                full.clone()
+            })
+        };
+        let key_days = key(&mut since_days, composed.len() as u64);
+        let key_hours = key(&mut since_hours, hourly);
+        out.bytes_days += hourly + if today.len() > 1 { composed.len() as u64 } else { 0 } + key_days.as_ref().map_or(0, |key| key.len() as u64);
+        out.bytes_hours += hourly + key_hours.as_ref().map_or(0, |key| key.len() as u64);
+        days.push(Day { hours: std::mem::take(&mut today), composed, key_days, key_hours });
+    }
+    let mut rng = Rng(seed ^ 77);
+    for _ in 0..300 {
+        let hour = span.first() + 1 + rng.below((span.last() - span.first()) as u64) as i32;
+        let day = span.day_of(hour) as usize;
+        for by_days in [true, false] {
+            let start = clock::cycles();
+            let key_of = |at: usize| if by_days { days[at].key_days.as_ref() } else { days[at].key_hours.as_ref() };
+            let key = (0..day).rev().find(|&at| key_of(at).is_some());
+            let mut state = keyed.decode_full(key.map_or(&initial, |at| key_of(at).expect("a keyframe"))).expect("decode");
+            let mut applied = 0;
+            for earlier in &days[key.map_or(0, |at| at + 1)..day] {
+                if by_days {
+                    if !earlier.composed.is_empty() {
+                        keyed.apply_delta(&mut state, &earlier.composed).expect("apply");
+                        applied += 1;
+                    }
+                } else {
+                    for (_, bytes) in &earlier.hours {
+                        keyed.apply_delta(&mut state, bytes).expect("apply");
+                        applied += 1;
+                    }
+                }
+            }
+            for (_, bytes) in days[day].hours.iter().filter(|(at, _)| *at <= hour) {
+                keyed.apply_delta(&mut state, bytes).expect("apply");
+                applied += 1;
+            }
+            let spent = clock::cycles() - start;
+            if by_days {
+                (out.seek_days, out.applied_days) = (out.seek_days + spent, out.applied_days + applied);
+            } else {
+                (out.seek_hours, out.applied_hours) = (out.seek_hours + spent, out.applied_hours + applied);
+            }
+        }
+        out.seeks += 1;
+    }
+    out
+}
+
+struct Row {
+    name: &'static str,
+    paths: [(&'static str, u64, WriterStats, u64, u64); 2],
+    state_bytes: usize,
+    samples: Vec<(&'static str, &'static str, Sample)>,
+    chain: DayChain,
+}
+
 fn main() {
     let sources = [
         Source { name: "ranked table, 100 rows", rows: 100, columns: 7, change_per_mille: 600, rows_per_change: 12, churn_per_mille: 10 },
@@ -190,20 +379,15 @@ fn main() {
     let (cycles_start, ns_start) = (clock::cycles(), clock::thread_ns());
     let mut rows = Vec::new();
     for (index, source) in sources.iter().enumerate() {
-        let path = scratch.file(&format!("{index}.bptl"));
         let span = Span::new(EPOCH + 24 * 3000, EPOCH + 24 * 3000 + YEAR as i32 - 1).expect("span");
-        let mut walk = Walk::new(*source, index as u64 + 1);
-        let bake_start = clock::thread_ns();
-        let mut writer = Writer::create(&path, &key("bench"), span, Timed::default(), &walk.table).expect("create");
-        for hour in span.first() + 1..span.last() {
-            let changed = walk.step();
-            writer.append_hour(hour, changed.then_some(&walk.table)).expect("append");
-            if hour % 500 == 0 {
-                writer.commit().expect("commit");
-            }
-        }
-        writer.commit().expect("commit");
-        let bake_ns = clock::thread_ns() - bake_start;
+        let seed = index as u64 + 1;
+        let by_states = scratch.file(&format!("{index}-states.bptl"));
+        let states = bake(&by_states, span, *source, seed, false, span.last());
+        let states_stats = states.writer.stats();
+        drop(states.writer);
+        let states_bytes = std::fs::metadata(&by_states).expect("metadata").len();
+        let path = scratch.file(&format!("{index}.bptl"));
+        let mut baked = bake(&path, span, *source, seed, true, span.last() - 1);
         let mut cursor = Cursor::open(&path, &key("bench"), span, Timed::default()).expect("open");
         let mut rng = Rng(77);
         let runs = |stride: i32, count: usize, rng: &mut Rng| {
@@ -220,44 +404,66 @@ fn main() {
         let one = runs(1, 20_000, &mut rng);
         let day = runs(24, 20_000, &mut rng);
         let seeks: Vec<i32> = (0..5_000).map(|_| span.first() + rng.below(YEAR as u64) as i32).collect();
+        let back: Vec<i32> = (0..5_000).map(|_| span.first() + 1 + rng.below(YEAR as u64 - 1) as i32).collect();
         let measure_all = |cursor: &mut Cursor<Timed>, state: &'static str| {
             cursor.seek(one[0]).expect("warm");
             [
                 (state, "step 1 h", runs_of(cursor, &one, overhead)),
                 (state, "step 24 h", runs_of(cursor, &day, overhead)),
                 (state, "random seek", measure(cursor, &seeks, true, overhead)),
+                (state, "back 1 h", backward(cursor, &back, overhead)),
             ]
         };
         let following = measure_all(&mut cursor, "following");
-        let finish_start = clock::thread_ns();
-        let changed = walk.step();
-        writer.append_hour(span.last(), changed.then_some(&walk.table)).expect("append");
-        let stats = writer.stats();
-        writer.close().expect("close");
-        let bake_ns = bake_ns + clock::thread_ns() - finish_start;
+        let mut delta = Vec::new();
+        baked.store += append(&mut baked.writer, &mut baked.walk, span.last(), true, &mut delta);
+        let stats = baked.writer.stats();
+        drop(baked.writer);
         let bytes = std::fs::metadata(&path).expect("metadata").len();
         assert_eq!(cursor.refresh().expect("refresh").fine_through, span.last());
         let settled = measure_all(&mut cursor, "settled");
-        let samples: Vec<_> = following.into_iter().chain(settled).collect();
-        let state_bytes = walk.table.heap_bytes();
-        rows.push((source.name, bytes, stats, bake_ns, state_bytes, samples));
+        rows.push(Row {
+            name: source.name,
+            paths: [("states", states_bytes, states_stats, states.store, states.looped), ("deltas", bytes, stats, baked.store, baked.looped)],
+            state_bytes: baked.walk.table.heap_bytes(),
+            samples: following.into_iter().chain(settled).collect(),
+            chain: day_chain(*source, seed, span),
+        });
     }
     let ns_per_cycle = (clock::thread_ns() - ns_start) as f64 / (clock::cycles() - cycles_start) as f64;
     let ns = |cycles: u64| cycles as f64 * ns_per_cycle;
+    let seconds = |cycles: u64| ns(cycles) / 1e9;
     println!("thread CPU per operation, calibrated at {:.4} ns per cycle; timer overhead {overhead} cycles removed", ns_per_cycle);
-    for (name, bytes, stats, bake_ns, state_bytes, samples) in rows {
+    for row in rows {
         println!();
+        println!("{}: one decoded state about {} KB", row.name, row.state_bytes / 1024);
+        for (path, bytes, stats, store, looped) in row.paths {
+            println!(
+                "  fed {path:<6} {:>6.2} MB per game year, {} readings, {} keyframes; store {:.4} CPU-s per game year (with the walk {:.4})",
+                bytes as f64 / 1e6,
+                stats.readings,
+                stats.keyframes,
+                seconds(store),
+                seconds(looped),
+            );
+        }
+        let chain = &row.chain;
+        let per_seek = |cycles: u64| ns(cycles) / 1e3 / chain.seeks as f64;
         println!(
-            "{name}: {:.2} MB per game year, {} readings, {} sub-bases, {} day deltas, {} keyframes; bake {:.1} us of CPU per game hour; one decoded state about {} KB",
-            bytes as f64 / 1e6,
-            stats.readings,
-            stats.sub_bases,
-            stats.day_deltas,
-            stats.keyframes,
-            bake_ns as f64 / 1e3 / YEAR as f64,
-            state_bytes / 1024
+            "  day chain: composing each day's deltas {:.4} CPU-s per game year, asking a state each day and diffing it {:.4}",
+            seconds(chain.compose),
+            seconds(chain.ask)
         );
-        for (state, what, sample) in samples {
+        println!(
+            "  seek with day deltas {:.1} us applying {:.1} payloads, {:.2} MB per game year; with hour deltas only {:.1} us applying {:.1}, {:.2} MB",
+            per_seek(chain.seek_days),
+            chain.applied_days as f64 / chain.seeks as f64,
+            chain.bytes_days as f64 / 1e6,
+            per_seek(chain.seek_hours),
+            chain.applied_hours as f64 / chain.seeks as f64,
+            chain.bytes_hours as f64 / 1e6,
+        );
+        for (state, what, sample) in row.samples {
             let mut sorted = sample.total.clone();
             sorted.sort_unstable();
             let sum: u64 = sorted.iter().sum();

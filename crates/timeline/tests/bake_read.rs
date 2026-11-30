@@ -1,7 +1,10 @@
 mod support;
 
 use proptest::prelude::*;
-use support::{Keyed, Opaque, Profile, Rng, Scratch, bake_coarse, bake_fine, key, known_hour, opaque_states, table_states};
+use support::{
+    Interned, Keyed, Named, Opaque, Profile, Rng, Scratch, Table, bake_coarse, bake_coarse_deltas, bake_fine, bake_fine_deltas, key, known_hour, opaque_states,
+    table_states,
+};
 use timeline::{Codec, Cursor, Quality, Span, Writer};
 
 const EPOCH: i32 = 43_800_000;
@@ -140,8 +143,78 @@ proptest! {
     }
 }
 
+fn read_alike(fed_states: &mut Cursor<Keyed>, fed_deltas: &mut Cursor<Keyed>, states: &[Table], seed: u64) -> Result<(), TestCaseError> {
+    let span = fed_states.span();
+    fed_states.refresh().expect("refresh");
+    fed_deltas.refresh().expect("refresh");
+    prop_assert_eq!(fed_states.frontier(), fed_deltas.frontier());
+    for hour in span.first()..=span.last() {
+        let (a, b) = (fed_states.seek(hour).expect("seek"), fed_deltas.seek(hour).expect("seek"));
+        prop_assert_eq!(a, b, "hour {}", hour);
+        prop_assert_eq!(fed_deltas.state(), Some(&states[(b.shows - span.first()) as usize]), "hour {}", hour);
+    }
+    let mut rng = Rng(seed);
+    let mut hour = span.first() + rng.below(24) as i32;
+    for cursor in [&mut *fed_states, &mut *fed_deltas] {
+        cursor.seek(hour.min(span.last())).expect("seek");
+    }
+    while hour <= span.last() {
+        let (a, b) = (fed_states.step_to(hour).expect("step"), fed_deltas.step_to(hour).expect("step"));
+        prop_assert_eq!(a, b, "step to {}", hour);
+        prop_assert_eq!(fed_deltas.state(), Some(&states[(b.shows - span.first()) as usize]), "step to {}", hour);
+        hour += [1, 1, 24, 6, 1 + rng.below(80) as i32][rng.below(5) as usize];
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn a_file_fed_deltas_reads_as_a_file_fed_states(
+        seed in any::<u64>(),
+        offset in 0i32..24,
+        hours in 1usize..1100,
+        profile in profile(),
+        coarse_share in 0u32..=100,
+        fine_share in 0u32..=100,
+        commits in 0u64..200,
+    ) {
+        let scratch = Scratch::new("delta-alike");
+        let (by_states, by_deltas) = (scratch.file("states.bptl"), scratch.file("deltas.bptl"));
+        let first = EPOCH + 24 * 7 + offset;
+        let span = Span::new(first, first + hours as i32 - 1).expect("span");
+        let states = table_states(seed, profile, hours);
+        let mut fed_states = Writer::create(&by_states, &key("alike"), span, Keyed, &states[0]).expect("create");
+        let mut fed_deltas = Writer::create(&by_deltas, &key("alike"), span, Keyed, &states[0]).expect("create");
+        let coarse_days = span.day_count() * coarse_share / 100;
+        let fine_until = span.first() + ((hours as i32 - 1) * fine_share as i32) / 100;
+        let (mut a, mut b) = (Rng(seed), Rng(seed ^ 9));
+        bake_coarse(&mut fed_states, &states, coarse_days, &mut a, commits);
+        bake_coarse_deltas(&mut fed_deltas, &mut Keyed, &states, coarse_days, &mut b, commits);
+        bake_fine(&mut fed_states, &states, fine_until, &mut a, commits);
+        bake_fine_deltas(&mut fed_deltas, &mut Keyed, &states, fine_until, &mut b, commits);
+        fed_states.commit().expect("commit");
+        fed_deltas.commit().expect("commit");
+        let mut following_states = Cursor::open(&by_states, &key("alike"), span, Keyed).expect("open");
+        let mut following_deltas = Cursor::open(&by_deltas, &key("alike"), span, Keyed).expect("open");
+        read_alike(&mut following_states, &mut following_deltas, &states, seed ^ 3)?;
+        bake_coarse(&mut fed_states, &states, span.day_count(), &mut a, commits);
+        bake_coarse_deltas(&mut fed_deltas, &mut Keyed, &states, span.day_count(), &mut b, commits);
+        bake_fine(&mut fed_states, &states, span.last(), &mut a, commits);
+        bake_fine_deltas(&mut fed_deltas, &mut Keyed, &states, span.last(), &mut b, commits);
+        fed_states.close().expect("close");
+        fed_deltas.close().expect("close");
+        read_alike(&mut following_states, &mut following_deltas, &states, seed ^ 4)?;
+        let mut settled_states = Cursor::open(&by_states, &key("alike"), span, Keyed).expect("open");
+        let mut settled_deltas = Cursor::open(&by_deltas, &key("alike"), span, Keyed).expect("open");
+        read_alike(&mut settled_states, &mut settled_deltas, &states, seed ^ 5)?;
+        prop_assert!(settled_deltas.verify_chain().is_ok());
+    }
+}
+
 #[test]
-fn fast_large_source_uses_sub_bases_keyframes_and_shares_coarse_bytes() {
+fn fast_large_source_uses_keyframes_and_reads_back_every_hour() {
     let scratch = Scratch::new("rules");
     let path = scratch.file("t.bptl");
     let hours = 24 * 40;
@@ -153,9 +226,7 @@ fn fast_large_source_uses_sub_bases_keyframes_and_shares_coarse_bytes() {
     bake_fine(&mut writer, &states, span.last(), &mut Rng(2), 50);
     let stats = writer.stats();
     writer.close().expect("close");
-    assert!(stats.sub_bases > 0, "{stats:?}");
     assert!(stats.keyframes >= 2, "{stats:?}");
-    assert!(stats.shared_payloads > 0, "{stats:?}");
     let mut cursor = Cursor::open(&path, &key("rules"), span, Keyed::default()).expect("open");
     for hour in span.first()..=span.last() {
         cursor.seek(hour).expect("seek");
@@ -197,4 +268,101 @@ fn outside_hours_and_backward_steps_are_refused() {
     assert!(matches!(cursor.seek(EPOCH + 101), Err(timeline::Error::Outside { .. })));
     cursor.seek(EPOCH + 50).expect("seek");
     assert!(matches!(cursor.step_to(EPOCH + 49), Err(timeline::Error::Order { .. })));
+}
+
+fn wrong_delta_at(hour_of_error: i32, delta_for: impl Fn(&[Table], usize) -> Vec<u8>) -> (Result<(), timeline::Error>, i32) {
+    let scratch = Scratch::new("wrong-delta");
+    let path = scratch.file("t.bptl");
+    let hours = 24 * 40;
+    let span = Span::new(EPOCH, EPOCH + hours as i32 - 1).expect("span");
+    let states = table_states(5, Profile { rows: 8, columns: 2, change_per_mille: 1000, rows_per_change: 1, churn_per_mille: 0 }, hours);
+    let mut writer = Writer::create(&path, &key("wrong"), span, Keyed, &states[0]).expect("create");
+    while let Some(hour) = writer.next_hour() {
+        let at = (hour - span.first()) as usize;
+        let delta = if hour == span.first() + hour_of_error {
+            delta_for(&states, at)
+        } else {
+            let mut out = Vec::new();
+            Keyed.encode_delta(&states[at - 1], &states[at], &mut out);
+            out
+        };
+        if let Err(error) = writer.append_hour_delta(hour, Some(&delta), || states[at].clone()) {
+            let refused_again = writer.append_hour_delta(hour, None, || states[at].clone());
+            assert!(matches!(refused_again, Err(timeline::Error::Corrupt(_))), "a refused writer stays refused: {refused_again:?}");
+            return (Err(error), hour - span.first());
+        }
+    }
+    (Ok(()), hours as i32)
+}
+
+#[test]
+fn a_delta_that_describes_another_step_is_refused_at_its_hour() {
+    let (result, at) = wrong_delta_at(5, |states, at| {
+        let mut out = Vec::new();
+        Keyed.encode_delta(&states[at - 3], &states[at - 1], &mut out);
+        out
+    });
+    assert!(matches!(result, Err(timeline::Error::WrongDelta { hour }) if hour == EPOCH + 5), "{result:?}");
+    assert_eq!(at, 5);
+}
+
+#[test]
+fn a_delta_that_does_not_apply_is_refused_at_its_hour() {
+    let (result, at) = wrong_delta_at(30, |_, _| vec![0, 1, 99, 1, 1, 0, 2]);
+    assert!(matches!(result, Err(timeline::Error::WrongDelta { hour }) if hour == EPOCH + 30), "{result:?}");
+    assert_eq!(at, 30);
+}
+
+#[test]
+fn a_codec_keeps_its_key_table_in_its_states_through_resume_and_readers_opened_anywhere() {
+    let scratch = Scratch::new("interned");
+    let path = scratch.file("t.bptl");
+    let hours = 24 * 30;
+    let span = Span::new(EPOCH, EPOCH + hours as i32 - 1).expect("span");
+    let mut rng = Rng(21);
+    let mut values = std::collections::BTreeMap::from([("c0".to_string(), 0i64)]);
+    let states: Vec<_> = (0..hours)
+        .map(|hour| {
+            if hour > 0 {
+                for _ in 0..rng.below(4) {
+                    values.insert(format!("c{}", rng.below(hour as u64 / 8 + 2)), rng.below(1000) as i64);
+                }
+            }
+            values.clone()
+        })
+        .collect();
+    let named = |table: &Vec<String>, at: usize| Named { values: states[at].clone(), keys: table.clone() };
+    let mut table = vec!["c0".to_string()];
+    let mut writer = Writer::create(&path, &key("interned"), span, Interned, &named(&table, 0)).expect("create");
+    let cut = span.first() + 24 * 11 + 7;
+    while let Some(hour) = writer.next_hour() {
+        let at = (hour - span.first()) as usize;
+        let changes: Vec<(String, i64)> =
+            states[at].iter().filter(|(key, value)| states[at - 1].get(*key) != Some(value)).map(|(key, &value)| (key.clone(), value)).collect();
+        let delta = (!changes.is_empty()).then(|| {
+            let mut out = Vec::new();
+            Interned::delta(&mut table, changes, &mut out);
+            out
+        });
+        writer.append_hour_delta(hour, delta.as_deref(), || named(&table, at)).expect("append");
+        if hour == cut {
+            writer.commit().expect("commit");
+            drop(writer);
+            writer = Writer::resume(&path, &key("interned"), Interned).expect("resume");
+            let mut reader = Cursor::open(&path, &key("interned"), span, Interned).expect("open");
+            reader.seek(writer.frontier().fine_through).expect("seek");
+            table.clone_from(&reader.state().expect("the frontier's state").keys);
+        }
+    }
+    writer.close().expect("close");
+    assert!(table.len() > 20, "the table grew along the chain: {}", table.len());
+    for start in [span.first(), cut - 5, span.day_end(12), span.last() - 30] {
+        let mut cursor = Cursor::open(&path, &key("interned"), span, Interned).expect("open");
+        for hour in start..=span.last() {
+            cursor.step_to(hour).expect("step");
+            assert_eq!(cursor.state().map(|state| &state.values), Some(&states[(hour - span.first()) as usize]), "from {start}, hour {hour}");
+        }
+    }
+    let mut cursor = Cursor::open(&path, &key("interned"), span, Interned).expect("open");
+    assert!(cursor.verify_chain().expect("the chain holds") > 0);
 }
