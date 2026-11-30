@@ -2690,3 +2690,26 @@ fn scaled_narrow_band_hits_its_midpoint() {
     assert_eq!(scene.hit(Point::new(1.0, 15.0)), key);
     assert_eq!(scene.hit(Point::new(63.0, 75.0)), key);
 }
+
+#[test]
+fn infinite_band_endpoint_has_no_hit() {
+    let flat = BandEdges { a0: 10.0, a1: 20.0, b0: 10.0, b1: 20.0 };
+    let style = BandStyle::solid(Color::hex(0x3d8bf0));
+    let cases: [(&str, (f32, f32), Tween<BandEdges>, f32); 5] = [
+        ("an infinite right end", (0.0, f32::INFINITY), Tween::from(flat), 0.0),
+        ("a not-a-number left end", (f32::NAN, 100.0), Tween::from(flat), 0.0),
+        ("an infinite edge", (0.0, 100.0), Tween::from(BandEdges { b1: f32::INFINITY, ..flat }), 0.0),
+        ("a not-a-number edge in the first reading", (0.0, 100.0), Tween::new(BandEdges { a0: f32::NAN, ..flat }, flat), 0.0),
+        ("a not-a-number curvature", (0.0, 100.0), Tween::from(flat), f32::NAN),
+    ];
+    for (what, x, edges, curvature) in cases {
+        let mut scene = Scene::new();
+        let mut b = SceneBuilder::new();
+        b.band(Key::of("band"), x, edges, &style.curvature(curvature));
+        b.hit_band(Key::of("band hit"), x, edges, curvature);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        assert_eq!(scene.hit(Point::new(50.0, 15.0)), None, "{what}: hits nothing");
+        assert!(scene.draw_list().iter().all(|(r, _)| r.kind != record::kind::BAND), "{what}: draws nothing");
+        assert!(scene.faults().is_empty(), "{what}: no other mark names a non-finite input as a fault: {}", scene.faults());
+    }
+}
