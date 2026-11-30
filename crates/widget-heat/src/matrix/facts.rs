@@ -6,7 +6,7 @@ use widget_core::art::ART_UNSHOWN;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, RowKey, Table};
 use widget_core::tooltip::{TipRow, TipValue};
-use widget_core::{Art, Fact, Formatted, TextValue, Value};
+use widget_core::{Art, Fact, Formatted, Shown, TextValue, Value};
 
 use crate::matrix::model::{Entry, MCell, MatrixModel, col};
 use crate::scale::Category;
@@ -147,6 +147,12 @@ pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
 }
 
 impl RowFacts<'_> {
+    pub fn margin_shown(&self) -> Option<Shown> {
+        let own = Shown::of(self.margin.as_ref()?.text().look);
+        let cap = self.cap.as_ref().map_or(Shown::Exact, |c| Shown::of(c.text().look));
+        Some(if own == Shown::Exact && cap != Shown::Exact { Shown::Partial } else { own })
+    }
+
     pub fn margin_printed(&self) -> Option<String> {
         let m = self.margin.as_ref()?;
         Some(match &self.cap {
@@ -195,6 +201,7 @@ pub struct Census {
 pub struct Tally {
     measured: BTreeMap<Fixed, usize>,
     bounded: BTreeMap<Arc<str>, usize>,
+    unbounded: BTreeMap<Arc<str>, usize>,
     missing: usize,
     partial: usize,
     not_applicable: usize,
@@ -236,16 +243,17 @@ impl Tally {
         for e in row_entries(m, i) {
             match e {
                 Entry::Value(v) => {
+                    let below = scale.ramp == Ramp::Diverging && v.measured().is_some_and(|x| x < scale.midpoint);
                     match v {
                         Value::NotRecorded(_) | Value::Pending(_) => count(&mut self.missing, add),
                         Value::NotApplicable(_) => count(&mut self.not_applicable, add),
                         Value::Partial { reason, .. } => {
                             count(&mut self.partial, add);
-                            bump(&mut self.bounded, Arc::from(reason.as_str()), add);
+                            bump(if below { &mut self.unbounded } else { &mut self.bounded }, Arc::from(reason.as_str()), add);
                         }
                         Value::Known(_) | Value::Zero => {}
                     }
-                    if let Some(x) = v.measured() {
+                    if let Some(x) = v.exact().or_else(|| v.measured().filter(|_| !below)) {
                         let key = match scale.ramp {
                             Ramp::Sequential => x,
                             Ramp::Diverging => x.checked_sub(scale.midpoint).and_then(Fixed::abs).unwrap_or(x),
@@ -261,9 +269,11 @@ impl Tally {
 
     pub fn census(&self, scale: &Scale) -> Census {
         let unknown = || Value::NotRecorded(Reason::new(NO_RANGE).expect("a fixed reason"));
-        let extreme = self.measured.keys().next_back().map(|&x| match self.bounded.keys().next() {
-            Some(r) => Value::partial(x, Reason::new(r.clone()).expect("a recorded reason"), Bound::AtLeast),
-            None => Value::known(x),
+        let reason = |r: &Arc<str>| Reason::new(r.clone()).expect("a recorded reason");
+        let extreme = self.measured.keys().next_back().map(|&x| match (self.unbounded.keys().next(), self.bounded.keys().next()) {
+            (Some(r), _) => Value::partial(x, reason(r), Bound::Partial),
+            (None, Some(r)) => Value::partial(x, reason(r), Bound::AtLeast),
+            (None, None) => Value::known(x),
         });
         let mid = Value::known(scale.midpoint);
         let (low, high) = match (scale.range, scale.ramp, extreme) {

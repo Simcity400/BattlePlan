@@ -167,6 +167,73 @@ fn a_missing_cell_is_hatch_alone_and_never_the_lowest_ramp_colour() {
     assert_eq!(cells[1].look, CellLook::Hatch);
 }
 
+#[test]
+fn removed_column_has_no_tween_endpoint() {
+    let kit = Kit::new();
+    let at = |column_a: bool, entry_a: bool| {
+        let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+        if column_a {
+            b.column("A", Head::named("A"));
+        }
+        b.column("B", Head::named("B"));
+        let r = b.row("r", Head::named("R")).absent(Entry::value(Value::Zero)).cell("B", Entry::value(known(10)));
+        if entry_a {
+            let _ = r.cell("A", Entry::value(known(80)));
+        }
+        b.build().unwrap()
+    };
+    let (now, next) = (at(true, true), at(false, false));
+    let d = draw::<HeatMatrix>(&kit, &now, Some(&next), &MatrixState::default(), body(640.0, 300.0));
+    let a = d.layout.visible[0].cells.iter().find(|c| &*c.column == "A").unwrap();
+    let CellLook::Ramp { t, .. } = a.look else { panic!("{:?}", a.look) };
+    assert_eq!(t.to, t.from, "a cell the next reading does not hold switches at the reading; it is not tweened toward the absent default");
+    let mut p = Panel::<HeatMatrix>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (640.0, 300.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(now.clone(), Some(at(true, false)));
+    p.rebuild(&kit.cx(), Fades::NONE);
+    let a = p.layout().unwrap().visible[0].cells.iter().find(|c| &*c.column == "A").unwrap().look.clone();
+    assert!(matches!(a, CellLook::Ramp { t, .. } if t.to < t.from), "a next reading that holds the cell at its absent default is tweened toward: {a:?}");
+    p.set_model(now, Some(next));
+    p.rebuild(&kit.cx(), Fades::NONE);
+    let a = p.layout().unwrap().visible[0].cells.iter().find(|c| &*c.column == "A").unwrap().look.clone();
+    assert!(matches!(a, CellLook::Ramp { t, .. } if t.to == t.from), "a kept row asks the same question: {a:?}");
+}
+
+#[test]
+fn margin_preserves_cap_bound() {
+    let kit = Kit::new();
+    let with_cap = |cap: Value| {
+        let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+        b.margin("Spies", Format::Integer);
+        b.column("A", Head::named("A"));
+        let _ = b.row("r", Head::named("R")).cell("A", Entry::value(known(10))).margin(known(3)).cap(cap);
+        b.build().unwrap()
+    };
+    let read = |m: &MatrixModel| {
+        let d = draw::<HeatMatrix>(&kit, m, None, &MatrixState::default(), body(640.0, 300.0));
+        let shown = HeatMatrix::drawn(m, &d.layout).into_iter().find(|d| d.fact == "margin").map(|d| d.shown);
+        (records(&d.scene), shown, d.layout.visible[0].spoken.clone())
+    };
+    let (exact, exact_shown, _) = read(&with_cap(known(8)));
+    assert_eq!(exact_shown, Some(Shown::Exact));
+    let (bounded, shown, spoken) = read(&with_cap(at_least(8)));
+    assert_eq!(spoken.1, "3 / 8");
+    assert!(spoken.2.contains("at least"), "speech keeps the bound: {}", spoken.2);
+    assert_ne!(shown, Some(Shown::Exact), "a margin whose cap is a lower bound is not exact");
+    assert_ne!(bounded, exact, "and it is not drawn as the exact figure");
+}
+
+#[test]
+fn negative_lower_bound_does_not_bound_magnitude() {
+    let mut b = MatrixBuilder::new(1, Scale::diverging(Format::Integer));
+    b.column("a", Head::named("A")).column("b", Head::named("B"));
+    b.row("r", Head::named("R")).cell("a", Entry::value(known(3))).cell("b", Entry::value(at_least(-10)));
+    let c = crate::matrix::facts::census(&b.build().unwrap());
+    assert!(matches!(c.span.high, Value::Partial { bound: widget_core::value::Bound::Partial, .. }), "a lower bound below the midpoint bounds no magnitude, so the end is not a bound: {:?}", c.span.high);
+    assert_eq!(c.span.high.measured(), Some(Fixed::integer(3)), "the end is what the exact figures give");
+    assert_eq!(c.span.low.measured(), Some(Fixed::integer(-3)));
+}
+
 fn big(n: usize) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     for i in 0..n {

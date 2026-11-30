@@ -44,6 +44,24 @@ pub fn build() -> Catalogue {
     Catalogue { views, pages }
 }
 
+pub fn unavailable() -> std::collections::BTreeMap<ViewRef, String> {
+    views::all()
+        .filter_map(|view| {
+            let why = match options(view, &std::collections::BTreeMap::new()) {
+                Err(why) => Some(why),
+                Ok(options) => match view.sources(&options) {
+                    Err(error) => Some(error.to_string()),
+                    Ok(sources) if sources.is_empty() => Some(NO_SOURCE.to_owned()),
+                    Ok(_) => None,
+                },
+            };
+            why.map(|why| (view_ref(view), why))
+        })
+        .collect()
+}
+
+pub const NO_SOURCE: &str = "This view reads no recorded table, so the dashboard can’t host it.";
+
 pub fn find(view: &ViewRef) -> Option<&'static views::View> {
     views::find(&view.kind, &view.view)
 }
