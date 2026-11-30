@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 pub(crate) type FontData = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
-const INTER: [&[u8]; 7] = [
+const INTER: [&[u8]; 8] = [
     include_bytes!("../fonts/Inter-latin.ttf"),
     include_bytes!("../fonts/Inter-latin-ext.ttf"),
     include_bytes!("../fonts/Inter-cyrillic.ttf"),
@@ -13,6 +13,7 @@ const INTER: [&[u8]; 7] = [
     include_bytes!("../fonts/Inter-greek.ttf"),
     include_bytes!("../fonts/Inter-greek-ext.ttf"),
     include_bytes!("../fonts/Inter-vietnamese.ttf"),
+    include_bytes!("../fonts/Inter-symbols.ttf"),
 ];
 
 const PREFERRED_FALLBACKS: &[&str] = &[
