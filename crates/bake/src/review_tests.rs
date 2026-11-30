@@ -392,10 +392,10 @@ fn item_r3_8_configured_content_that_cannot_be_keyed_is_refused_by_name() {
     };
     let none = dashboard_base::products::LoadContext { content: None };
     assert_eq!(crate::open::content_key(&none, |_| panic!("nothing is configured, nothing is resolved")).unwrap(), None);
-    let refused = crate::open::content_key(&configured("the-game"), |_| Err(std::io::Error::other("the game folder holds no executable"))).expect_err("configured content that fails to resolve must not be keyed as no content");
-    assert!(refused.to_string().contains("the game folder holds no executable") && refused.to_string().contains("the-game"), "the refusal names what failed: {refused}");
+    let refused = crate::open::content_key(&configured(""), |_| Err(std::io::Error::other("the recording carries no game facts"))).expect_err("facts that fail to resolve must not be keyed as no content");
+    assert!(refused.to_string().contains("the recording carries no game facts") && refused.to_string().contains("game facts cannot be read"), "the refusal names what failed: {refused}");
     let digest = ([4; 32], "english".to_owned());
-    assert_eq!(crate::open::content_key(&configured("the-game"), |_| Ok(digest.clone())).unwrap(), Some(digest));
+    assert_eq!(crate::open::content_key(&configured(""), |_| Ok(digest.clone())).unwrap(), Some(digest));
 }
 
 #[test]
