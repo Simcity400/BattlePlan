@@ -87,3 +87,73 @@ proptest! {
         prop_assert_eq!(&direct, &*next);
     }
 }
+
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(name: &str) -> Scratch {
+    let path = std::env::temp_dir().join(format!("dataset-review-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    Scratch(path)
+}
+
+#[test]
+fn item_13_a_byte_changed_in_the_middle_of_a_recording_changes_its_key() {
+    let dir = scratch("identity");
+    let mut bytes: Vec<u8> = (0..9u32 << 20).map(|i| (i % 251) as u8).collect();
+    std::fs::write(dir.0.join("a.battleplan"), &bytes).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(dir.0.join("b.battleplan"), &bytes).unwrap();
+    let a = crate::recording_identity(&dir.0.join("a.battleplan")).unwrap();
+    let b = crate::recording_identity(&dir.0.join("b.battleplan")).unwrap();
+    assert_ne!(a, b);
+}
+
+fn manifest(branch: u64) -> crate::Manifest {
+    crate::Manifest { recording: crate::Recording { identity: vec![7; 16], branch, segments: vec![(1, 10, 50), (2, 60, 99)], content: Some(([3; 32], "english".into())) }, span: Span::new(10, 99).unwrap() }
+}
+
+#[test]
+fn item_12_concurrent_publications_of_one_manifest_never_fail() {
+    let dir = scratch("manifest-race");
+    let cache = timeline::Cache::new(&dir.0, u64::MAX).unwrap();
+    let failures = std::sync::atomic::AtomicU32::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..50 {
+                    if crate::write_manifest(&cache, &manifest(1)).is_err() {
+                        failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(failures.into_inner(), 0);
+    assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [manifest(1)]);
+}
+
+#[test]
+fn item_12_a_manifest_with_content_but_no_language_is_skipped_alone() {
+    let dir = scratch("manifest-malformed");
+    let cache = timeline::Cache::new(&dir.0, u64::MAX).unwrap();
+    crate::write_manifest(&cache, &manifest(1)).unwrap();
+    crate::write_manifest(&cache, &manifest(2)).unwrap();
+    let folder = std::fs::read_dir(cache.path(&timeline::CacheKey::new(vec![7; 16], 0, timeline::ViewKey::new("manifest"), 0)).parent().unwrap()).unwrap();
+    for entry in folder {
+        let path = entry.unwrap().path();
+        if path.file_name().and_then(|n| n.to_str()) == Some("branch-2.manifest") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let cut: String = text.lines().filter(|l| !l.starts_with("language=")).map(|l| format!("{l}\n")).collect();
+            std::fs::write(&path, cut).unwrap();
+        }
+    }
+    assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [manifest(1)], "a half-written content key must not read as content-free");
+}

@@ -28,6 +28,7 @@ platform.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
 playhead = { path = "../playhead" }
+replay-columnar.workspace = true
 serde_json.workspace = true
 timeline.workspace = true
 views.workspace = true

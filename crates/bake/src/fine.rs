@@ -68,8 +68,8 @@ fn io(error: Error) -> io::Error {
 pub(crate) fn run(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, evaluator: Box<dyn Evaluate>, stop: &AtomicBool, cost: &mut Cost) -> (Box<dyn Evaluate>, io::Result<()>) {
     let mut evaluator = evaluator;
     let writer = match writer(cache, opened, instance, chunk, || settle(evaluator.as_mut(), chunk.first(), None)) {
-        Ok(writer) => writer,
-        Err(Error::InUse | Error::WriterBusy) => {
+        Ok(Some(writer)) => writer,
+        Ok(None) => {
             cost.skipped += 1;
             return (evaluator, Ok(()));
         }

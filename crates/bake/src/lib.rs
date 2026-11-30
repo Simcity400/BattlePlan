@@ -8,6 +8,9 @@ mod verify;
 use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+#[cfg(test)]
+mod review_tests;
 use std::sync::{Arc, Mutex};
 
 use dashboard_base::datasets::{Context, Evaluate};
@@ -20,7 +23,7 @@ pub use meter::{Cost, Report};
 pub use open::{Content, Opened, open};
 pub use pictures::{Pictures, verify_pictures};
 pub use plan::{Pass, Plan, Unit, units};
-pub use verify::{Verified, compare, verify};
+pub use verify::{ReadOnly, Verified, compare, other_cache_root, read_only, verify};
 
 pub(crate) const COMMIT_HOURS: i32 = 168;
 
@@ -35,9 +38,60 @@ pub struct Progress {
     pub through: Option<i32>,
 }
 
-pub(crate) fn writer(cache: &Cache, opened: &Opened, instance: &Instance, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Writer<StateCodec>, Error> {
-    let key = dataset::cache_key(&opened.recording, instance, chunk);
-    cache.writer(&key, chunk, || StateCodec, initial)
+pub(crate) fn acquire(cache: &Cache, key: &timeline::CacheKey, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Option<Writer<StateCodec>>, Error> {
+    let mut initial = Some(initial);
+    let mut make = || initial.take().map_or_else(|| Arc::new(State::default()), |f| f());
+    match cache.writer(key, chunk, || StateCodec, &mut make) {
+        Ok(writer) => Ok(Some(writer)),
+        Err(Error::InUse | Error::WriterBusy) => Ok(None),
+        Err(Error::Exists) => match cache.writer(key, chunk, || StateCodec, make) {
+            Ok(writer) => Ok(Some(writer)),
+            Err(Error::InUse | Error::WriterBusy | Error::Exists) => Ok(None),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn writer(cache: &Cache, opened: &Opened, instance: &Instance, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Option<Writer<StateCodec>>, Error> {
+    acquire(cache, &dataset::cache_key(&opened.recording, instance, chunk), chunk, initial)
+}
+
+pub(crate) fn dispatch<W: Default>(units: &[Unit], workers: usize, stop: &AtomicBool, run: impl Fn(&Unit, &mut W) -> io::Result<()> + Sync) -> Option<io::Error> {
+    for pass in [Pass::Coarse, Pass::Fine] {
+        let phase: Vec<Unit> = units.iter().filter(|u| u.pass == pass).cloned().collect();
+        if let Some(error) = pool(&phase, workers, stop, &run) {
+            return Some(error);
+        }
+    }
+    None
+}
+
+fn pool<W: Default>(units: &[Unit], workers: usize, stop: &AtomicBool, run: &(impl Fn(&Unit, &mut W) -> io::Result<()> + Sync)) -> Option<io::Error> {
+    let next = AtomicUsize::new(0);
+    let failure: Mutex<Option<io::Error>> = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for worker in 0..workers.max(1) {
+            let (next, failure) = (&next, &failure);
+            std::thread::Builder::new()
+                .name(format!("bake worker {worker}"))
+                .spawn_scoped(scope, move || {
+                    let mut held = W::default();
+                    loop {
+                        if stop.load(Ordering::Relaxed) || failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() {
+                            return;
+                        }
+                        let Some(unit) = units.get(next.fetch_add(1, Ordering::Relaxed)) else { return };
+                        if let Err(error) = run(unit, &mut held) {
+                            failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(error);
+                            return;
+                        }
+                    }
+                })
+                .expect("bake worker thread");
+        }
+    });
+    failure.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub(crate) fn evaluator(opened: &Opened, instance: &Instance) -> io::Result<Box<dyn Evaluate>> {
@@ -140,8 +194,8 @@ pub(crate) fn close(appender: Appender, cost: &mut Cost) -> Result<(), Error> {
 
 fn coarse(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, evaluator: &mut dyn Evaluate, stop: &AtomicBool, cost: &mut Cost) -> io::Result<()> {
     let mut appender = match writer(cache, opened, instance, chunk, || settle(evaluator, chunk.first(), None)) {
-        Ok(writer) => Appender::new(writer),
-        Err(Error::InUse | Error::WriterBusy) => {
+        Ok(Some(writer)) => Appender::new(writer),
+        Ok(None) => {
             cost.skipped += 1;
             return Ok(());
         }
@@ -154,58 +208,34 @@ fn coarse(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, eval
 pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Progress) + Sync), stop: &AtomicBool) -> io::Result<Report> {
     dataset::write_manifest(cache, &dataset::Manifest { recording: opened.recording.clone(), span: opened.span })?;
     let units = units(opened, plan);
-    let next = AtomicUsize::new(0);
     let report = Mutex::new(Report::new(plan));
-    let failure: Mutex<Option<io::Error>> = Mutex::new(None);
-    std::thread::scope(|scope| {
-        for worker in 0..plan.workers.max(1) {
-            let (units, next, report, failure) = (&units, &next, &report, &failure);
-            std::thread::Builder::new()
-                .name(format!("bake worker {worker}"))
-                .spawn_scoped(scope, move || {
-                    let mut evaluators: HashMap<usize, Box<dyn Evaluate>> = HashMap::new();
-                    loop {
-                        if stop.load(Ordering::Relaxed) || failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() {
-                            return;
-                        }
-                        let Some(unit) = units.get(next.fetch_add(1, Ordering::Relaxed)) else { return };
-                        let instance = &plan.instances[unit.instance];
-                        let made = match evaluators.remove(&unit.instance) {
-                            Some(held) => Ok(held),
-                            None => opened.source.in_scope(|| evaluator(opened, instance)),
-                        };
-                        let mut cost = Cost::default();
-                        let done = opened.source.in_scope(|| made.and_then(|mut evaluator| {
-                            let before = evaluator.counts();
-                            let done = match unit.pass {
-                                Pass::Coarse => coarse(opened, cache, instance, unit.chunk, evaluator.as_mut(), stop, &mut cost),
-                                Pass::Fine => {
-                                    let (back, done) = fine::run(opened, cache, instance, unit.chunk, evaluator, stop, &mut cost);
-                                    evaluator = back;
-                                    done
-                                }
-                            };
-                            cost.counted(before, evaluator.counts());
-                            evaluators.insert(unit.instance, evaluator);
-                            done
-                        }));
-                        match done {
-                            Ok(()) => {
-                                report.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(unit, cost);
-                                let through = frontier(cache, opened, instance, unit.chunk, unit.pass);
-                                progress(Progress { instance: unit.instance, chunk: unit.chunk, pass: unit.pass, through });
-                            }
-                            Err(error) => {
-                                failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(error);
-                                return;
-                            }
-                        }
-                    }
-                })
-                .expect("bake worker thread");
-        }
+    let failure = dispatch(&units, plan.workers, stop, |unit, evaluators: &mut HashMap<usize, Box<dyn Evaluate>>| {
+        let instance = &plan.instances[unit.instance];
+        let made = match evaluators.remove(&unit.instance) {
+            Some(held) => Ok(held),
+            None => opened.source.in_scope(|| evaluator(opened, instance)),
+        };
+        let mut cost = Cost::default();
+        opened.source.in_scope(|| made.and_then(|mut evaluator| {
+            let before = evaluator.counts();
+            let done = match unit.pass {
+                Pass::Coarse => coarse(opened, cache, instance, unit.chunk, evaluator.as_mut(), stop, &mut cost),
+                Pass::Fine => {
+                    let (back, done) = fine::run(opened, cache, instance, unit.chunk, evaluator, stop, &mut cost);
+                    evaluator = back;
+                    done
+                }
+            };
+            cost.counted(before, evaluator.counts());
+            evaluators.insert(unit.instance, evaluator);
+            done
+        }))?;
+        report.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(unit, cost);
+        let through = frontier(cache, opened, instance, unit.chunk, unit.pass);
+        progress(Progress { instance: unit.instance, chunk: unit.chunk, pass: unit.pass, through });
+        Ok(())
     });
-    if let Some(error) = failure.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+    if let Some(error) = failure {
         return Err(error);
     }
     let mut report = report.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
