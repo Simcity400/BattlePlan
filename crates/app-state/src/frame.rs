@@ -23,6 +23,7 @@ pub enum FramesEvent {
     Open(PlacementId, Popover),
     Close,
     Set(PlacementId, Change),
+    Chosen(PlacementId, Change),
     Reset { current: Placement, default: Placement },
     Undo,
     Tick(f64),
@@ -40,6 +41,7 @@ impl Kind for FramesEvent {
             FramesEvent::Open(..) => "open",
             FramesEvent::Close => "close",
             FramesEvent::Set(..) => "set",
+            FramesEvent::Chosen(..) => "chosen",
             FramesEvent::Reset { .. } => "reset",
             FramesEvent::Undo => "undo",
             FramesEvent::Tick(_) => "tick",
@@ -61,6 +63,15 @@ fn settings_of(placement: &Placement) -> Placement {
 }
 
 impl Frames {
+    fn set(&mut self, placement: PlacementId, change: Change, single: bool) -> Outcome<FramesEffect> {
+        let open = |popover: Popover| matches!(&*self, Frames::Open { placement: at, popover: open } if *at == placement && *open == popover);
+        let closes = (open(Popover::Time) && matches!(change, Change::Time(TimeMode::Follow | TimeMode::Campaign))) || (open(Popover::Countries) && single);
+        if closes || matches!(self, Frames::Undoable { .. }) {
+            *self = Frames::Resting;
+        }
+        Outcome::one(FramesEffect::Change(placement, change))
+    }
+
     pub fn about(&self) -> Option<PlacementId> {
         match self {
             Frames::Resting => None,
@@ -82,6 +93,10 @@ impl Machine for Frames {
         "open", "set" => "open" ["change"];
         "open", "set" => "resting" ["change"];
         "undoable", "set" => "resting" ["change"];
+        "resting", "chosen" => "resting" ["change"];
+        "open", "chosen" => "open" ["change"];
+        "open", "chosen" => "resting" ["change"];
+        "undoable", "chosen" => "resting" ["change"];
         "resting", "reset" => "undoable" ["change"];
         "open", "reset" => "undoable" ["change"];
         "undoable", "reset" => "undoable" ["change"];
@@ -104,14 +119,8 @@ impl Machine for Frames {
                 *self = Frames::Resting;
                 Outcome::none()
             }
-            (state, FramesEvent::Set(placement, change)) => {
-                let closes = matches!(state, Frames::Open { placement: at, popover: Popover::Time } if *at == placement)
-                    && matches!(change, Change::Time(TimeMode::Follow | TimeMode::Campaign));
-                if closes || matches!(state, Frames::Undoable { .. }) {
-                    *self = Frames::Resting;
-                }
-                Outcome::one(FramesEffect::Change(placement, change))
-            }
+            (_, FramesEvent::Set(placement, change)) => self.set(placement, change, false),
+            (_, FramesEvent::Chosen(placement, change)) => self.set(placement, change, true),
             (_, FramesEvent::Reset { current, default }) => {
                 if settings_of(&current) == settings_of(&default) {
                     return Outcome::Ignored(Ignored::Unchanged);

@@ -18,14 +18,17 @@ pub fn catalogue() -> Catalogue {
         size,
         options,
         times,
+        map: kind == "map",
     };
-    let metric = OptionEntry { name: "metric".into(), label: "Measure".into(), kind: OptionKind::Choice { choices: vec!["men".into(), "divisions".into()], default: "men".into() } };
-    let top = OptionEntry { name: "top".into(), label: "Countries shown".into(), kind: OptionKind::Count { min: 1, max: 50, default: Some(10) } };
+    let metric = OptionEntry { name: "metric".into(), label: "Measure".into(), kind: OptionKind::Choice { choices: vec!["men".into(), "divisions".into()], default: "men".into() }, single_country: false };
+    let top = OptionEntry { name: "top".into(), label: "Countries shown".into(), kind: OptionKind::Count { min: 1, max: 50, default: Some(10) }, single_country: false };
+    let country = OptionEntry { name: "country".into(), label: "Country".into(), kind: OptionKind::Country, single_country: true };
     Catalogue {
         views: vec![
             entry("bars", Size { w: 3, h: 4 }, Size { w: 6, h: 8 }, vec![metric, top], vec![TimeKind::Follow, TimeKind::Pin]),
-            entry("table", Size { w: 4, h: 6 }, Size { w: 12, h: 10 }, Vec::new(), vec![TimeKind::Follow]),
+            entry("table", Size { w: 4, h: 6 }, Size { w: 12, h: 10 }, vec![country], vec![TimeKind::Follow]),
             entry("chart", Size { w: 2, h: 2 }, Size { w: 4, h: 5 }, Vec::new(), vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range]),
+            entry("map", Size { w: 3, h: 6 }, Size { w: 6, h: 10 }, Vec::new(), vec![TimeKind::Follow]),
         ],
         pages: vec![
             DefaultPage { id: PageId("overview".into()), label: "Overview".into(), views: vec![(view("bars"), Cell { x: 0, y: 0, w: 6, h: 8 }), (view("chart"), Cell { x: 6, y: 0, w: 6, h: 8 })] },
@@ -60,7 +63,11 @@ fn two_layouts() -> Pages {
     second.name = "Second".into();
     second.placements.pop();
     doc.pages[0].layouts.push(second);
-    Pages::new(catalogue(), Some(doc))
+    let mut pages = Pages::new(catalogue(), Some(doc));
+    pages.step(PagesEvent::Edit);
+    pages.step(PagesEvent::Remove(pages.placements()[0].id));
+    pages.step(PagesEvent::Done);
+    pages
 }
 
 fn placement_id(pages: &Pages, pick: u32) -> PlacementId {
@@ -76,10 +83,11 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
     let kinds = ["bars", "table", "chart", "missing"];
     let some_view = view(kinds[pick as usize % 4]);
     let id = placement_id(pages, pick);
-    match choice % 30 {
+    match choice % 36 {
         0 | 1 => PagesEvent::Show(page),
         2 => PagesEvent::AddPage,
-        3 => PagesEvent::RenamePage(page, ["Air", " ", "Army"][pick as usize % 3].into()),
+        3 => PagesEvent::BeginRename(page),
+        32 => PagesEvent::AddBelow { source: id, view: some_view.clone() },
         4 => PagesEvent::MovePage(page, if pick % 2 == 0 { Shift::Up } else { Shift::Down }),
         5 => PagesEvent::DeletePage(page),
         6 => PagesEvent::ResetPages,
@@ -98,8 +106,10 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         21 => PagesEvent::Move(id, (pick % 14) as u16, (pick / 5 % 30) as u16),
         22 => PagesEvent::Resize(id, (pick % 14) as u16, (pick / 3 % 12) as u16),
         23 => PagesEvent::Remove(id),
-        24 => PagesEvent::Name(["", "Default", "Wide", "default", "Second"][pick as usize % 5].into()),
+        24 => PagesEvent::Name(["", "Default", "Wide", "default", "Second", "Air", " "][pick as usize % 7].into()),
         25 | 26 => PagesEvent::Save(if pick % 2 == 0 { SaveAs::Update } else { SaveAs::New }),
+        28 | 29 => PagesEvent::Written,
+        30 | 31 => PagesEvent::NotWritten("The disk is full.".into()),
         _ => PagesEvent::Change(
             id,
             match pick % 7 {
@@ -161,7 +171,9 @@ fn f10_editing_saving_and_discarding_are_one_state_and_dirty_is_derived() {
     assert_eq!(pages.step(PagesEvent::Save(SaveAs::New)), Outcome::refuse(crate::pages::taken("Default")));
     pages.step(PagesEvent::Name("Wide".into()));
     let effects = pages.step(PagesEvent::Save(SaveAs::New)).effects();
-    assert!(matches!(&effects[..], [PagesEffect::Save(doc)] if doc == pages.document()));
+    assert!(matches!(&effects[..], [PagesEffect::Save(doc)] if doc.shown().layouts.len() == 2));
+    assert_eq!(pages.kind(), "saving");
+    pages.step(PagesEvent::Written);
     assert_eq!(pages.kind(), "viewing");
     let page = pages.document().shown();
     assert_eq!((page.layouts.len(), page.layout().name.as_str()), (2, "Wide"));
@@ -223,9 +235,19 @@ fn moving_a_widget_onto_another_pushes_it_down_and_the_grid_compacts_up() {
 fn page_structure_keeps_one_page_and_one_layout() {
     let mut pages = pages();
     pages.step(PagesEvent::DeletePage(PageId("land".into())));
+    assert_eq!(pages.kind(), "confirming-delete");
+    assert_eq!(pages.step(PagesEvent::Edit), Outcome::Ignored(Ignored::NotNow), "a half-done delete takes only its own answer");
+    pages.step(PagesEvent::Confirm);
     assert_eq!(pages.step(PagesEvent::DeletePage(pages.shown().clone())), Outcome::refuse(KEEP_A_PAGE));
     pages.step(PagesEvent::AddPage);
-    assert_eq!(pages.shown(), &PageId("page-1".into()));
+    assert_eq!((pages.shown(), pages.kind()), (&PageId("page-1".into()), "renaming-page"), "a new page opens with its name in edit");
+    pages.step(PagesEvent::Name("  Logistics ".into()));
+    pages.step(PagesEvent::Confirm);
+    assert_eq!(pages.document().shown().label, "Logistics");
+    pages.step(PagesEvent::BeginRename(PageId("page-1".into())));
+    pages.step(PagesEvent::Name(" ".into()));
+    assert_eq!(pages.step(PagesEvent::Confirm), Outcome::none(), "an empty name keeps the old one");
+    assert_eq!(pages.document().shown().label, "Logistics");
     assert_eq!(pages.step(PagesEvent::MovePage(PageId("page-1".into()), Shift::Down)), Outcome::Ignored(Ignored::NotNow));
     pages.step(PagesEvent::ResetPages);
     assert_eq!(*pages.document(), catalogue().document());
@@ -249,3 +271,55 @@ fn a_placement_whose_view_is_gone_or_retired_is_named_unavailable() {
     assert_eq!(catalogue.unavailable(&placement), Some(layout::not_installed("gone")));
 }
 
+
+#[test]
+fn a_failed_layout_write_keeps_the_draft_on_screen_with_the_failure() {
+    let mut pages = pages();
+    let overview = pages.shown().clone();
+    pages.step(PagesEvent::Edit);
+    pages.step(PagesEvent::Remove(pages.placements()[0].id));
+    let draft = pages.placements().to_vec();
+    pages.step(PagesEvent::Done);
+    pages.step(PagesEvent::Save(SaveAs::Update));
+    pages.step(PagesEvent::NotWritten("The disk is full.".into()));
+    assert_eq!(pages.kind(), "not-saved");
+    assert_eq!(pages.placements(), draft, "the draft stays on screen");
+    assert!(pages.dirty(&overview), "the saved layout is unchanged until a write lands");
+    assert_eq!(crate::pages::NOT_SAVED, "Couldn’t save this layout. Your changes are still here.");
+    assert!(matches!(pages.step(PagesEvent::Save(SaveAs::Update)).effects()[..], [PagesEffect::Save(_)]));
+    pages.step(PagesEvent::Written);
+    assert_eq!((pages.kind(), pages.dirty(&overview)), ("viewing", false));
+    assert_eq!(pages.document().shown().layout().placements, draft);
+}
+
+#[test]
+fn a_narrow_window_stacks_the_one_stored_arrangement_at_full_width_in_reading_order() {
+    let catalogue = catalogue();
+    let cell = |x, y, w, h| Cell { x, y, w, h };
+    let place = |id, c| Placement { cell: c, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
+    let grid = vec![place(1, cell(6, 0, 6, 5)), place(2, cell(0, 0, 6, 8)), place(3, cell(0, 8, 12, 4))];
+    assert_eq!(layout::arranged(&grid, 1300).cells, grid.iter().map(|p| (p.id, p.cell)).collect::<Vec<_>>(), "wide windows draw what is stored");
+    assert_eq!(layout::arranged(&grid, 900).columns, 12);
+    let six = layout::arranged(&grid, 700);
+    assert_eq!(six.columns, 6);
+    assert_eq!(six.cells, vec![(PlacementId(2), cell(0, 0, 6, 8)), (PlacementId(1), cell(0, 8, 6, 5)), (PlacementId(3), cell(0, 13, 6, 4))]);
+    assert_eq!(layout::arranged(&grid, 300).cells[2], (PlacementId(3), cell(0, 13, 2, 4)));
+    assert!(layout::narrow(519) && layout::narrow(849) && !layout::narrow(850));
+}
+
+#[test]
+fn add_below_opens_the_new_widget_under_its_source_and_pushes_the_rest_down() {
+    let catalogue = catalogue();
+    let cell = |x, y, w, h| Cell { x, y, w, h };
+    let place = |id, c| Placement { cell: c, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
+    let grid = vec![place(1, cell(0, 0, 6, 4)), place(2, cell(6, 0, 6, 8)), place(3, cell(0, 4, 6, 4))];
+    let career = catalogue.placement(&view("bars"), PlacementId(4), None).unwrap();
+    let below = layout::add_below(grid, PlacementId(1), career).unwrap();
+    let at = |id| below.iter().find(|p| p.id == PlacementId(id)).unwrap().cell;
+    assert_eq!(at(4), cell(0, 4, 6, 8), "the new widget takes its source's column and width, at the default height");
+    assert_eq!((at(2).y, at(3).y), (0, 12), "what sat below the source moves down; the column beside it stays");
+    grid_holds(&below);
+    let mut pages = pages();
+    let source = pages.placements()[0].id;
+    assert!(matches!(pages.step(PagesEvent::AddBelow { source, view: view("table") }).effects()[..], [PagesEffect::Save(_)]), "outside editing the layout is saved");
+}
