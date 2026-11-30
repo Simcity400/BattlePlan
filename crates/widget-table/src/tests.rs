@@ -825,28 +825,47 @@ proptest! {
         let a = big(n, 1, None);
         let b = big(n, 1, Some((at, v)));
         let state = TableState::default();
+        let size = body(900.0, 1400.0);
         let mut scene = Scene::new();
         let mut c = a.clone();
         let mut step = |m: &TableModel| {
-            let l = TableFamily::layout(m, None, &state, body(900.0, 1400.0), &cx);
+            let l = TableFamily::layout(m, None, &state, size, &cx);
             let mut out = Out::new();
             TableFamily::marks(m, &l, &state, &cx, &mut out);
             scene.reconcile(out.finish().0, Fades::NONE);
-            (scene.patch().bytes(), scene.record_count())
+            (scene.patch().bytes(), scene.record_count(), l)
         };
         step(&c);
-        prop_assert_eq!(step(&c).0, 0);
+        let (unchanged, _, laid_before) = step(&c);
+        prop_assert_eq!(unchanged, 0);
         let before = sorted_keys(&c, &state);
         let max_before = order::scales(&c, &[2], None)[0].max;
+        let was = c.clone();
         c.apply(&a.diff(&b)).unwrap();
-        let (bytes, records) = step(&c);
+        let (bytes, records, laid_after) = step(&c);
         let after = sorted_keys(&c, &state);
         let moved = before.iter().zip(&after).filter(|(x, y)| x != y).count();
         let rescaled = if order::scales(&c, &[2], None)[0].max == max_before { 0 } else { n };
         let digits = |m: &TableModel| m.rows.cell(at, 2).value().and_then(Value::measured).map(|f| f.to_string().len());
         let shifted = if digits(&a) == digits(&b) { 0 } else { records * 4 };
-        let bound = 1024 + moved * 320 + rescaled * 64 + shifted;
-        prop_assert!(bytes <= bound, "one changed value patched {} bytes; {} rows moved, {} bars rescaled", bytes, moved, rescaled);
+        let cost = |m: &TableModel, l: &TableLayout, others: &TableLayout| {
+            let mut out = Out::new();
+            TableFamily::marks(m, l, &state, &cx, &mut out);
+            let all = out.finish().0;
+            let mut rest = l.clone();
+            rest.placed.retain(|p| others.placed.iter().any(|q| q.key == p.key));
+            let mut out = Out::new();
+            TableFamily::marks(m, &rest, &state, &cx, &mut out);
+            let kept = out.finish().0;
+            let (records, marks) = (all.record_count() - kept.record_count(), all.mark_count() - kept.mark_count());
+            let rows = l.placed.len() - rest.placed.len();
+            (records, records + records / 4 + 2 * marks + 2 * rows)
+        };
+        let (entered_records, entered_order) = cost(&c, &laid_after, &laid_before);
+        let (_, left_order) = cost(&was, &laid_before, &laid_after);
+        let entering = entered_records * 64 + (entered_order + left_order) * 4;
+        let bound = 1024 + moved * 320 + rescaled * 64 + shifted + entering;
+        prop_assert!(bytes <= bound, "one changed value patched {} bytes; {} rows moved, {} bars rescaled, {} bytes for rows entering and leaving the placed window", bytes, moved, rescaled, entering);
         prop_assert_eq!(after, sorted_keys(&b, &state));
     }
 
