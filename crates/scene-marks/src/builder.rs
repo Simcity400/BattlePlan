@@ -319,6 +319,7 @@ struct Committed {
     context: Context,
     clips: (u16, u16),
     slots: (u32, u32),
+    uses: (u32, u32),
     keepable: bool,
     kept: bool,
     built: u64,
@@ -335,6 +336,7 @@ struct Open {
     clips: u16,
     slots: u32,
     declared: u32,
+    uses: u32,
     marks: u32,
     records: u32,
     hits: u32,
@@ -431,6 +433,8 @@ pub struct SceneBuilder {
     committed_clips: Vec<Rect>,
     declared: Vec<(Key, Transform)>,
     committed_declared: Vec<(Key, Transform)>,
+    uses: Vec<Key>,
+    committed_uses: Vec<Key>,
     verified: usize,
     broken: bool,
 }
@@ -493,6 +497,27 @@ impl SceneBuilder {
 
     pub fn set_slot(&mut self, slot: SlotId) {
         self.pick.slot = slot.0;
+    }
+
+    pub fn select_slot(&mut self, key: Key) -> SlotId {
+        let Some(&id) = self.slot_keys.get(&key) else {
+            self.fault(FaultKind::UndeclaredSlot, key);
+            self.build.refused_slots.push(key);
+            self.pick.slot = REFUSED + (self.build.refused_slots.len() - 1) as u32;
+            return SlotId(self.pick.slot);
+        };
+        if let Some(o) = self.open {
+            self.slot_body[usize::from(id) - 1] = o.body;
+            if self.uses.last() != Some(&key) || self.uses.len() as u32 == o.uses {
+                self.uses.push(key);
+            }
+        }
+        self.pick.slot = u32::from(id);
+        SlotId(self.pick.slot)
+    }
+
+    fn uses_hold(&self, c: &Committed) -> bool {
+        self.committed_uses[c.uses.0 as usize..c.uses.1 as usize].iter().all(|k| self.slot_keys.contains_key(k))
     }
 
     pub fn set_clip(&mut self, clip: ClipId) {
@@ -655,7 +680,7 @@ impl SceneBuilder {
         let clips = self.build.clips.len();
         let context = self.context();
         let kept = match self.committed.get(&key).copied() {
-            Some(c) if c.keepable && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && !self.claimed.contains_key(&key) && self.replay_fits(&c) && self.prefix_holds(clips) => Some(c),
+            Some(c) if c.keepable && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && !self.claimed.contains_key(&key) && self.uses_hold(&c) && self.replay_fits(&c) && self.prefix_holds(clips) => Some(c),
             _ => None,
         };
         let b = &mut self.build;
@@ -686,8 +711,11 @@ impl SceneBuilder {
                 self.declare(k, t);
             }
             let slots = (start, self.declared.len() as u32);
+            let first = self.uses.len() as u32;
+            self.uses.extend_from_slice(&self.committed_uses[c.uses.0 as usize..c.uses.1 as usize]);
+            let uses = (first, self.uses.len() as u32);
             self.owned += c.owned as usize;
-            self.pending.insert(key, Committed { slots, kept: true, ..c });
+            self.pending.insert(key, Committed { slots, uses, kept: true, ..c });
             return true;
         }
         self.bodies += 1;
@@ -700,6 +728,7 @@ impl SceneBuilder {
             clips: clips as u16,
             slots: b.slots.len() as u32,
             declared: self.declared.len() as u32,
+            uses: self.uses.len() as u32,
             marks: b.marks.len() as u32,
             records: b.records.len() as u32,
             hits: b.hits.len() as u32,
@@ -726,6 +755,7 @@ impl SceneBuilder {
             context: open.context,
             clips: (open.clips, end),
             slots: (open.declared, self.declared.len() as u32),
+            uses: (open.uses, self.uses.len() as u32),
             keepable: !open.fault,
             kept: false,
             built: self.build_no,
@@ -763,6 +793,7 @@ impl SceneBuilder {
             }
         }
         self.declared.truncate(o.declared as usize);
+        self.uses.truncate(o.uses as usize);
         b.items.truncate(o.item as usize);
         b.fresh.pop();
         b.groups -= 1;
@@ -795,6 +826,7 @@ impl SceneBuilder {
         self.committed.clear();
         self.committed_clips.clear();
         self.committed_declared.clear();
+        self.committed_uses.clear();
         self.mark_owner.clear();
         self.node_owner.clear();
     }
@@ -810,6 +842,7 @@ impl SceneBuilder {
         self.claimed.clear();
         self.pending.clear();
         self.declared.clear();
+        self.uses.clear();
         self.undo.clear();
         self.owned = 0;
         self.pick = Pick::default();
@@ -833,6 +866,7 @@ impl SceneBuilder {
         self.committed_clips.clear();
         self.committed_clips.extend_from_slice(&self.build.clips);
         std::mem::swap(&mut self.committed_declared, &mut self.declared);
+        std::mem::swap(&mut self.committed_uses, &mut self.uses);
         if self.mark_owner.len() + self.node_owner.len() > 2 * self.owned + 1024 {
             let committed = &self.committed;
             let live = |e: &mut (Key, u64)| committed.get(&e.0).is_some_and(|c| c.built == e.1);
