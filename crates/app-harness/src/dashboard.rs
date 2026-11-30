@@ -30,7 +30,7 @@ pub struct Demo {
 }
 
 fn view(kind: &str, name: &str) -> io::Result<&'static View> {
-    views::find(kind, name).ok_or_else(|| io::Error::other(format!("no view {kind}/{name} is declared")))
+    catalogue::view(kind, name).ok_or_else(|| io::Error::other(format!("no view {kind}/{name} is declared")))
 }
 
 fn options(view: &'static View, given: Vec<(&str, OptionValue)>) -> io::Result<views::Options> {
