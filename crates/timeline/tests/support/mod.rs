@@ -246,37 +246,6 @@ pub enum Composed {
     Cells(BTreeMap<usize, i64>),
 }
 
-impl Keyed {
-    pub fn compose(&mut self, deltas: &[&[u8]], out: &mut Vec<u8>) -> Result<(), CodecError> {
-        let mut changes: BTreeMap<u64, Composed> = BTreeMap::new();
-        for delta in deltas {
-            Self::walk(delta, |key, change| {
-                match (change, changes.get_mut(&key)) {
-                    (Change::Remove, _) => {
-                        changes.insert(key, Composed::Remove);
-                    }
-                    (Change::Row(cells), _) => {
-                        changes.insert(key, Composed::Row(cells));
-                    }
-                    (Change::Cells(pairs), None) => {
-                        changes.insert(key, Composed::Cells(pairs.iter().copied().collect()));
-                    }
-                    (Change::Cells(pairs), Some(Composed::Cells(cells))) => cells.extend(pairs.iter().copied()),
-                    (Change::Cells(pairs), Some(Composed::Row(row))) => {
-                        for &(column, value) in pairs {
-                            *row.get_mut(column).ok_or(CodecError("keyed column"))? = value;
-                        }
-                    }
-                    (Change::Cells(_), Some(Composed::Remove)) => return Err(CodecError("keyed cells of a removed row")),
-                }
-                Ok(())
-            })?;
-        }
-        Self::encode_changes(&changes, out);
-        Ok(())
-    }
-}
-
 enum Change<'a> {
     Remove,
     Row(Vec<i64>),
@@ -361,7 +330,7 @@ impl Codec for Keyed {
         Self::walk(delta, |key, change| {
             match change {
                 Change::Remove => {
-                    state.rows.remove(&key);
+                    state.rows.remove(&key).ok_or(CodecError("keyed remove of a missing row"))?;
                 }
                 Change::Row(cells) if cells.len() == columns => {
                     state.rows.insert(key, cells);
