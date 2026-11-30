@@ -226,6 +226,14 @@ fn check(first: i32, hours: &[Hour], cuts: &[u16]) -> Result<(), TestCaseError> 
     Ok(())
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig { cases: std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(48), failure_persistence: None, ..ProptestConfig::default() })]
+    #[test]
+    fn every_level_holds_one_answer_with_the_hour_stream((first, hours) in plan(), cuts in proptest::collection::vec(0..1_400u16, 0..4)) {
+        check(first, &hours, &cuts)?;
+    }
+}
+
 #[test]
 fn a_bucket_that_is_partly_missing_is_never_an_exact_segment() {
     let mut hours = vec![Hour::Lit { fresh: false, ops: vec![Op::Set(1, 3)] }];
