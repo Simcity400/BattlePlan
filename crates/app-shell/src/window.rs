@@ -24,6 +24,7 @@ struct Driver {
     wait: f64,
     shot: Option<std::path::PathBuf>,
     pressing: Option<(String, Option<egui::Pos2>, u32)>,
+    pointer: egui::Pos2,
 }
 
 impl Driver {
@@ -33,6 +34,16 @@ impl Driver {
             let Some(action) = self.actions.pop_front() else { return Ok(()) };
             match action {
                 Action::App(event) => app.push(event),
+                Action::DownOn(label) => {
+                    let at = shell.find(&label).ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
+                    self.pointer = at;
+                    events.extend(crate::script::down(at));
+                }
+                Action::MoveBy { dx, dy } => {
+                    self.pointer += egui::vec2(dx, dy);
+                    events.push(egui::Event::PointerMoved(self.pointer));
+                }
+                Action::UpHere => events.extend(crate::script::up(self.pointer)),
                 Action::Press(label) => {
                     let now = shell.find(&label);
                     let tries = match self.pressing.take() {
@@ -52,6 +63,9 @@ impl Driver {
                     app.push(AppEvent::Tick(0.0));
                 }
                 Action::HoldFiles(held) => shell.hold_files(held),
+                Action::FailJobs(jobs) => shell.fail_jobs(jobs),
+                Action::Scramble(seed) => shell.scramble(seed),
+                Action::Timeout(_) => {}
                 Action::Damage(recording) => drop(shell.damage_unit(&recording)?),
                 Action::Until { label, .. } => {
                     if shell.find(&label).is_none() {
@@ -297,6 +311,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
         turned = now_turned;
         if let Some(texture) = texture {
             if let Some(path) = driver.shot.take() {
+                shell.guard().check(&path)?;
                 crate::headless::read(shell.gpu(), &texture.texture)?.write_png(&path).map_err(|error| format!("{}: {error}", path.display()))?;
             }
             window.pre_present_notify();
@@ -323,7 +338,9 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
             let _ = proxy.send_event(Back::Platform(platform));
         }
         if output.exit {
+            let finished = shell.finish();
             shell.shutdown();
+            finished?;
             return Ok(());
         }
     }

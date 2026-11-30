@@ -42,18 +42,21 @@ impl Run {
         true
     }
 
-    fn play(&self, steps: Value, extra: &[&str]) -> Value {
+    fn attempt(&self, steps: Value, end: &Path, extra: &[&str]) -> std::process::Output {
         let script = self.dir.join("script.json");
         std::fs::write(&script, serde_json::to_vec(&steps).unwrap()).unwrap();
-        let end = self.dir.join("end.json");
         let elsewhere = self.dir.join("elsewhere");
         let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
-        command.arg("--headless").arg("--data").arg(self.data()).arg("--script").arg(&script).arg("--snapshot").arg(&end).arg("--size").arg("1280x800");
+        command.arg("--headless").arg("--data").arg(self.data()).arg("--script").arg(&script).arg("--snapshot").arg(end).arg("--size").arg("1280x800");
         command.args(extra);
         for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
             command.env(name, &elsewhere);
         }
-        let out = command.output().unwrap();
+        command.output().unwrap()
+    }
+
+    fn play(&self, steps: Value, extra: &[&str]) -> Value {
+        let out = self.attempt(steps, &self.dir.join("end.json"), extra);
         assert!(out.status.success(), "the headless run failed: {}", String::from_utf8_lossy(&out.stderr));
         self.snapshot("end.json")
     }
@@ -70,9 +73,13 @@ impl Drop for Run {
 }
 
 fn synthetic(path: &Path) {
-    use dashboard_core::test_fixtures::{CAMPAIGN, records, source};
+    synthetic_of(path, dashboard_core::test_fixtures::CAMPAIGN);
+}
+
+fn synthetic_of(path: &Path, campaign: &[u8]) {
+    use dashboard_core::test_fixtures::{records, source};
     let frames = (0..48).map(|hour| source(1, hour, Some(1))).collect();
-    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), CAMPAIGN.into(), &[records(1, frames)]).unwrap();
+    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), campaign.into(), &[records(1, frames)]).unwrap();
     std::fs::write(path, replay.bytes()).unwrap();
 }
 
@@ -366,8 +373,8 @@ fn the_library_opens_by_click_and_by_enter_and_refreshes_when_search_gains_focus
     let run = Run::new("library");
     let folder = run.dir.join("library");
     std::fs::create_dir_all(&folder).unwrap();
-    synthetic(&folder.join("alpha.battleplan"));
-    synthetic(&folder.join("bravo.battleplan"));
+    synthetic_of(&folder.join("alpha.battleplan"), b"campaign-alpha");
+    synthetic_of(&folder.join("bravo.battleplan"), b"campaign-bravo");
     let lib = folder.to_string_lossy().into_owned();
     let steps = script([
         vec![frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("listed.json") })],
@@ -499,7 +506,8 @@ fn file_jobs_run_one_at_a_time_per_destination_and_a_superseded_job_is_never_sta
 fn a_recorded_scrub_position_replays_to_the_same_snapshot() {
     let run = Run::new("replay");
     let recording = run.recording("campaign");
-    let position = 17.300000000000001_f64 + 1e-12;
+    let (first, _) = extent(&run.play(script([opened(&recording)]), &[]));
+    let position = first as f64 + 17.300000000000001_f64 + 1e-6;
     let steps = || script([opened(&recording), vec![app(json!({ "Playback": { "ScrubBegin": position } })), app(json!({ "Playback": { "ScrubMove": position } })), frames(1)]]);
     let first = run.play(steps(), &[]);
     let again = run.play(steps(), &[]);
@@ -680,7 +688,7 @@ fn a_damaged_unit_is_named_rebaked_on_the_pool_and_read_again() {
     let steps = script([vec![json!({ "damage": recording })], opened(&recording), settle, vec![json!({ "shot": run.path("repaired.png") })]]);
     let end = run.play(steps, &[]);
     assert!(end["failedSeen"].as_array().unwrap().iter().any(|f| f.as_str().unwrap().contains("damaged")), "the damage was named: {:#}", end["failedSeen"]);
-    assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "{:#}", end["rebakes"]);
+    assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "{:#} {:?}", end["rebakes"], notices(&end));
     let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
     assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every widget reads again: {bodies:?} {} {:?}", end["rebakes"], notices(&end));
 }
@@ -721,7 +729,7 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_layout_then_switch
     let steps = script([
         opened(&recording),
         vec![json!({ "press": EDIT }), frames(2), json!({ "snapshot": run.path("editing.json") }), json!({ "shot": run.path("editing.png") })],
-        vec![json!({ "press": format!("Move “{title}” left") }), frames(2), json!({ "press": format!("{TALLER}: “{title}”") }), frames(2), json!({ "snapshot": run.path("moved.json") })],
+        vec![json!({ "press": format!("Move “{title}” left") }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(1), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "snapshot": run.path("moved.json") })],
         vec![json!({ "press": DONE }), frames(2), json!({ "press": NAME }), frames(1), select_all, json!({ "text": "Tall" }), frames(1), json!({ "press": SAVE_NEW }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })],
         vec![json!({ "press": "Layout: Tall" }), frames(2), json!({ "press": "Default" }), frames(2), json!("settle"), frames(1)],
     ]);
@@ -750,7 +758,7 @@ fn discarding_and_resetting_an_edited_layout_ask_first() {
     let title = probe["dashboard"]["widgets"].as_array().unwrap().last().unwrap()["name"].as_str().unwrap().to_owned();
     let steps = script([
         opened(&recording),
-        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{TALLER}: “{title}”") }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DISCARD }), frames(2), json!({ "snapshot": run.path("discarded.json") })],
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(1), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DISCARD }), frames(2), json!({ "snapshot": run.path("discarded.json") })],
         vec![json!({ "press": EDIT }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "press": DISCARD }), frames(2)],
     ]);
     let end = run.play(steps, &[]);
@@ -879,4 +887,350 @@ fn without_a_game_folder_every_flag_is_a_named_placeholder_the_renderer_knows() 
     assert!(flags["reasons"].as_object().unwrap().keys().all(|reason| reason == app_shell::flags::NO_GAME_FOLDER), "{flags:#}");
     assert!(!notices(&end).iter().any(|text| text.contains("Art")), "the renderer refused no art: {:?}", notices(&end));
     assert!(end["dashboard"]["widgets"].as_array().unwrap().iter().all(|w| w["faults"].is_null()));
+}
+
+#[test]
+fn snapshot_output_preserves_the_input_recording() {
+    let run = Run::new("preserve");
+    let recording = run.recording("campaign");
+    let before = std::fs::read(&recording).unwrap();
+    let cases: Vec<(Value, PathBuf)> = vec![
+        (script([opened(&recording)]), PathBuf::from(&recording)),
+        (script([opened(&recording), vec![json!({ "snapshot": recording })]]), run.dir.join("end.json")),
+        (script([opened(&recording), vec![json!({ "shot": recording })]]), run.dir.join("end.json")),
+    ];
+    for (steps, end) in cases {
+        let out = run.attempt(steps, &end, &[]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "writing over the open recording is refused");
+        assert!(said.contains(app_shell::io::RECORDING_DESTINATION), "and the refusal is named: {said}");
+        assert_eq!(std::fs::read(&recording).unwrap(), before, "the recording is untouched");
+    }
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let other = library.join("other.battleplan");
+    let out = run.attempt(script([vec![frames(1)]]), &other, &["--library", library.to_str().unwrap()]);
+    assert!(!out.status.success() && !other.exists(), "nothing named .battleplan is written in the recordings folder");
+}
+
+#[test]
+fn script_end_persists_the_last_settings_change() {
+    let run = Run::new("persist");
+    let mut first = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    first["appearance"]["scheme"] = json!("Light");
+    let mut last = first.clone();
+    last["appearance"]["contrast"] = json!(80.0);
+    let end = run.play(script([vec![frames(1), app(json!({ "Settings": first })), app(json!({ "Settings": last }))]]), &[]);
+    let written: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
+    assert_eq!(written["document"]["appearance"]["contrast"], 80.0, "the last change reached the disk");
+    assert_eq!(written["document"]["appearance"]["scheme"], end["app"]["settings"]["appearance"]["scheme"], "the file equals the app's settings");
+    assert_eq!(end["app"]["settings"]["appearance"]["contrast"], 80.0);
+    assert_eq!(end["app"]["awaiting"], json!([]), "nothing is awaited at the end");
+}
+
+#[test]
+fn equal_size_and_mtime_keep_campaign_notes_separate() {
+    let run = Run::new("identity");
+    let (first, second) = (run.dir.join("first.battleplan"), run.dir.join("second.battleplan"));
+    synthetic_of(&first, b"campaign-alpha");
+    synthetic_of(&second, b"campaign-bravo");
+    let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    for path in [&first, &second] {
+        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(when).unwrap();
+    }
+    assert_eq!(std::fs::metadata(&first).unwrap().len(), std::fs::metadata(&second).unwrap().len(), "the case needs equal lengths");
+    let (first, second) = (first.to_string_lossy().into_owned(), second.to_string_lossy().into_owned());
+    let id = |path: &str| run.play(script([vec![app(json!({ "Load": path })), json!("settle"), frames(1)]]), &[])["app"]["campaigns"][0]["recording"].clone();
+    let (a, b) = (id(&first), id(&second));
+    assert_ne!(a, b, "two recordings of different campaigns are different recordings");
+    let end = run.play(script([vec![app(json!({ "Load": first })), json!("settle"), frames(1), app(json!({ "Note": { "Rename": [a, "Alpha notes"] } })), frames(1), app(json!({ "Load": second })), json!("settle"), frames(2)]]), &[]);
+    let names: Vec<(&str, &str)> = end["app"]["campaigns"].as_array().unwrap().iter().map(|c| (c["path"].as_str().unwrap(), c["name"].as_str().unwrap())).collect();
+    assert!(names.iter().any(|(path, name)| path.ends_with("first.battleplan") && *name == "Alpha notes"), "{names:?}");
+    assert!(names.iter().any(|(path, name)| path.ends_with("second.battleplan") && *name != "Alpha notes"), "renaming one leaves the other: {names:?}");
+}
+
+#[test]
+fn assigned_widget_reads_its_own_campaign() {
+    let run = Run::new("assigned");
+    let recording = run.recording("campaign");
+    let mut document = app_shell::catalogue::build().document();
+    let assigned = &mut document.pages[0].layouts[0].placements[0];
+    assigned.reads = app_state::layout::Reads::Role(app_state::session::Role(1));
+    let id = u64::from(assigned.id.0);
+    pages_file(&run, &document);
+    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), app(json!({ "Frames": { "Open": [id, "Settings"] } })), frames(3)]]);
+    let end = run.play(steps, &[]);
+    let shown = widget(&end, id);
+    assert_eq!(shown["body"], "not-applicable", "a widget assigned to another campaign never shows the shown campaign's figures: {shown:#}");
+    assert_eq!(shown["reason"], app_shell::dashboard::ASSIGNED, "and says why: {shown:#}");
+    assert_eq!(shown["requests"], Value::Null, "it asks nothing of the shown campaign");
+    assert!(find(&end, app_shell::arrange::READS).is_none(), "the control that saves a choice the app cannot honour is not offered");
+}
+
+fn alive(pid: u64) -> bool {
+    if cfg!(windows) {
+        let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    } else {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+}
+
+#[cfg(windows)]
+fn lingering_baker(run: &Run) -> PathBuf {
+    let path = run.dir.join("baker.cmd");
+    std::fs::write(&path, "@ping -n 30 127.0.0.1 >nul
+").unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn lingering_baker(run: &Run) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = run.dir.join("baker.sh");
+    std::fs::write(&path, "#!/bin/sh
+sleep 30
+").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn closing_while_a_bake_runs_leaves_no_child_alive() {
+    let run = Run::new("reap");
+    let recording = run.recording("campaign");
+    let baker = lingering_baker(&run);
+    let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), frames(1), app(json!({ "Go": "Analytics" })), frames(1), json!("settle"), frames(1), app(json!({ "Leave": "Close" }))]]);
+    let end = run.play(steps, &["--baker", baker.to_str().unwrap()]);
+    let pids: Vec<u64> = end["bakes"].as_array().unwrap().iter().filter_map(|bake| bake["bake"]["pid"].as_u64()).collect();
+    assert!(!pids.is_empty(), "the bake was started: {:#}", end["bakes"]);
+    for pid in pids {
+        assert!(!alive(pid), "the bake child {pid} does not outlive the app");
+    }
+}
+
+#[test]
+fn surface_timeout_preserves_scrub_release() {
+    let run = Run::new("timeout");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let slider = probe["accessibility"].as_array().unwrap().iter().find(|n| n["role"] == "Slider" && n["label"] == app_shell::chrome::TIMELINE).expect("the timeline slider")["bounds"].clone();
+    let b: Vec<f64> = slider.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (from, to, y) = (b[0] + (b[2] - b[0]) * 0.2, b[0] + (b[2] - b[0]) * 0.6, (b[1] + b[3]) / 2.0);
+    let steps = script([opened(&recording), vec![
+        json!({ "down": { "x": from, "y": y } }), frames(1),
+        json!({ "down": { "x": to, "y": y } }), frames(1),
+        json!({ "snapshot": run.path("scrubbing.json") }),
+        json!({ "timeout": 1 }), json!({ "up": { "x": to, "y": y } }), frames(1),
+        frames(2),
+    ]]);
+    let end = run.play(steps, &[]);
+    assert_eq!(run.snapshot("scrubbing.json")["app"]["playback"]["state"], "scrubbing", "the drag scrubs");
+    assert_ne!(end["app"]["playback"]["state"], "scrubbing", "a release on a turn with no surface still ends the scrub: {:#}", end["app"]["playback"]);
+}
+
+#[test]
+fn reopening_an_incomplete_campaign_restarts_its_bake() {
+    let run = Run::new("rebake-reopen");
+    let recording = run.recording("campaign");
+    let baker = lingering_baker(&run);
+    let open = vec![app(json!({ "Load": recording })), json!("settle"), frames(1), app(json!({ "Go": "Analytics" })), frames(1), json!("settle"), frames(2), json!("settle"), frames(2)];
+    let steps = script([open.clone(), vec![json!({ "snapshot": run.path("first.json") }), app(json!({ "Campaign": [0, "Close"] })), frames(1), json!("settle"), frames(1)], open]);
+    let end = run.play(steps, &["--baker", baker.to_str().unwrap()]);
+    let running = |snapshot: &Value| snapshot["bakes"].as_array().unwrap().iter().filter(|bake| bake["bake"]["state"] == "running").filter_map(|bake| bake["bake"]["pid"].as_u64()).collect::<Vec<_>>();
+    let first = running(&run.snapshot("first.json"));
+    assert_eq!(first.len(), 1, "the first open bakes: {:#}", run.snapshot("first.json")["bakes"]);
+    let again = running(&end);
+    assert_eq!(again.len(), 1, "reopening the incomplete campaign bakes again: {:#}", end["bakes"]);
+    assert_ne!(again, first, "with a new child, not the stopped one's record: {:#}", end["bakes"]);
+}
+
+#[test]
+fn widget_release_reaches_the_placement_that_received_the_press() {
+    let run = Run::new("capture");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let widgets = probe["dashboard"]["widgets"].as_array().unwrap();
+    let centre = |w: &Value| {
+        let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0, r[2])
+    };
+    let (ax, ay, aright) = centre(&widgets[0]);
+    let (bx, by, _) = centre(&widgets[1]);
+    let gap = aright + 1.0;
+    let steps = script([opened(&recording), vec![
+        json!({ "down": { "x": ax, "y": ay } }), frames(1), json!({ "down": { "x": bx, "y": by } }), frames(1), json!({ "up": { "x": bx, "y": by } }), frames(1),
+        json!({ "down": { "x": ax, "y": ay } }), frames(1), json!({ "up": { "x": gap, "y": ay } }), frames(1),
+    ]]);
+    let end = run.play(steps, &[]);
+    let a = widgets[0]["placement"].clone();
+    assert_eq!(end["releases"], json!([a, a]), "both releases reach the widget that took the press, never the one under the pointer or nowhere");
+}
+
+#[test]
+fn dashboard_delivery_while_in_settings_returns_to_idle() {
+    let run = Run::new("settings-idle");
+    let recording = run.recording("campaign");
+    let (first, _) = extent(&run.play(script([opened(&recording)]), &[]));
+    let steps = script([opened(&recording), vec![
+        app(json!({ "Playback": { "Seek": first + 30 } })), frames(1),
+        app(json!({ "Go": { "Settings": "Folders" } })), frames(1), json!("settle"), frames(5),
+        json!({ "snapshot": run.path("settled.json") }), frames(30),
+    ]]);
+    let end = run.play(steps, &[]);
+    let settled = run.snapshot("settled.json");
+    assert_eq!(end["frames"]["drawn"], settled["frames"]["drawn"], "the settings page settles: {:#}", end["frames"]);
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+fn user_sequence(seed: u64, recordings: &[String], length: usize) -> Vec<Value> {
+    let mut random = Lcg(seed);
+    let mut steps = vec![frames(1)];
+    for _ in 0..length {
+        let event = match random.below(14) {
+            0 => app(json!({ "Load": recordings[random.below(recordings.len() as u64) as usize] })),
+            1 => app(json!({ "Campaign": [random.below(2), "Close"] })),
+            2 => app(json!({ "Go": "Analytics" })),
+            3 => app(json!({ "Go": { "Settings": "Appearance" } })),
+            4 => app(json!({ "Pages": "AddPage" })),
+            5 => app(json!({ "Pages": "Back" })),
+            6 => app(json!({ "Pages": "Edit" })),
+            7 => app(json!({ "Pages": if random.below(2) == 0 { "Done" } else { "Discard" } })),
+            8 => {
+                let mut settings = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+                settings["appearance"]["scheme"] = json!(["Light", "Dark", "System"][random.below(3) as usize]);
+                settings["appearance"]["contrast"] = json!(50 + random.below(51));
+                app(json!({ "Settings": settings }))
+            }
+            9 => app(json!({ "Playback": "Toggle" })),
+            10 => app(json!({ "Playback": { "Seek": random.below(48) } })),
+            11 => json!({ "resize": [900 + random.below(800), 600 + random.below(400)] }),
+            12 => json!({ "fail-jobs": 1 + random.below(2) }),
+            _ => json!({ "scramble": random.next() }),
+        };
+        steps.push(event);
+        steps.push(frames(1 + random.below(3) as u32));
+    }
+    steps.push(app(json!({ "Campaign": [0, "Close"] })));
+    steps.push(app(json!({ "Campaign": [1, "Close"] })));
+    steps.push(json!("settle"));
+    steps.push(frames(2));
+    steps.push(json!("settle"));
+    steps.push(frames(2));
+    steps
+}
+
+#[test]
+fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
+    let run = Run::new("property");
+    let folder = run.dir.join("library");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (a, b) = (folder.join("a.battleplan"), folder.join("b.battleplan"));
+    synthetic_of(&a, b"campaign-alpha");
+    synthetic_of(&b, b"campaign-bravo");
+    let recordings = [a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
+    for seed in [3_u64, 17, 2024, 77_777, 5, 99, 4_242, 123_456] {
+        let mut steps = user_sequence(seed, &recordings, 40);
+        steps.push(frames(30));
+        steps.push(json!({ "snapshot": run.path("settled.json") }));
+        steps.push(frames(30));
+        let end = run.play(Value::Array(steps), &["--library", folder.to_str().unwrap()]);
+        assert!(run.dir.join("settled.json").exists(), "seed {seed}: the script ran to its end: exit {} leaving {:#} notices {:?}", end["exit"], end["app"]["leaving"], notices(&end));
+        let settled = run.snapshot("settled.json");
+        assert_eq!(end["app"]["awaiting"], json!([]), "seed {seed}: nothing is awaited: {:#}", end["app"]["awaiting"]);
+        assert_eq!(end["resources"]["readers"], 0, "seed {seed}: no reader is alive");
+        assert_eq!(end["resources"]["inFlight"], 0, "seed {seed}: no job is in flight");
+        assert_eq!(end["files"]["queued"], 0, "seed {seed}: the lane is idle: {:#}", end["files"]);
+        for bake in end["bakes"].as_array().unwrap() {
+            if let Some(pid) = bake["bake"]["pid"].as_u64() {
+                assert!(!alive(pid), "seed {seed}: no bake child {pid} is alive");
+            }
+        }
+        assert_eq!(end["frames"]["drawn"], settled["frames"]["drawn"], "seed {seed}: the app wants no frame once settled: {:#} bakes {:#} location {} notices {:?} page {} frames {:#}", end["frames"]["lastDrawnBecause"], end["dueFor"], end["app"]["location"], notices(&end), end["app"]["page"]["state"], end["app"]["page"]["widgets"].as_array().map(|w| w.iter().map(|w| w["undo_seconds"].clone()).collect::<Vec<_>>()).unwrap_or_default().len());
+        let disk = |name: &str| std::fs::read(config(&run).join(name)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).map(|stored| stored["document"].clone());
+        if let Some(written) = disk("settings.json") {
+            let written: app_state::settings::Settings = serde_json::from_value(written).unwrap();
+            let mut held: app_state::settings::Settings = serde_json::from_value(end["documents"]["settings"].clone()).unwrap();
+            held.folders.recordings = written.folders.recordings.clone();
+            let failed = end["app"]["writes"]["settings"]["state"] == "failed";
+            assert!(written == held || failed, "seed {seed}: the settings on disk are the app's, or the failed write says so: disk {:?} app {:?} write {:#}", written.folders, held.folders, end["app"]["writes"]["settings"]);
+        }
+        if let Some(written) = disk("pages.json") {
+            let written: app_state::layout::PagesDocument = serde_json::from_value(written).unwrap();
+            let held: app_state::layout::PagesDocument = serde_json::from_value(end["documents"]["layouts"].clone()).unwrap();
+            let failed = end["app"]["writes"]["layouts"]["state"] == "failed";
+            assert!(written == held || failed, "seed {seed}: the pages on disk are the app's, or the failed write says so: {:#}", end["app"]["writes"]);
+        }
+    }
+}
+
+#[test]
+fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_escape_cancels() {
+    use app_shell::arrange::*;
+    let run = Run::new("drag");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
+    let widget = probe["dashboard"]["widgets"].as_array().unwrap()[0].clone();
+    let placement = widget["placement"].as_u64().unwrap();
+    let title = widget["name"].as_str().unwrap().to_owned();
+    let bounds = |label: &str| -> Vec<f64> { find(&probe, label).unwrap_or_else(|| panic!("{label} is on screen"))["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+    let body = bounds(&format!("{MOVE_OR_RESIZE} “{title}”"));
+    let corner = bounds(&format!("{RESIZE} “{title}”"));
+    let (bx, by) = ((body[0] + body[2]) / 2.0, (body[1] + body[3]) / 2.0);
+    let (cx, cy) = ((corner[0] + corner[2]) / 2.0, (corner[1] + corner[3]) / 2.0);
+    let across = body[2] - body[0];
+    let drag = |from: (f64, f64), to: (f64, f64), cancel: bool| {
+        let mut steps = vec![json!({ "down": { "x": from.0, "y": from.1 } }), frames(1)];
+        for part in 1..=4 {
+            let t = f64::from(part) / 4.0;
+            steps.extend([json!({ "move": { "x": from.0 + (to.0 - from.0) * t, "y": from.1 + (to.1 - from.1) * t } }), frames(1)]);
+        }
+        if cancel {
+            steps.extend([json!({ "key": { "name": "Escape" } }), frames(1)]);
+        }
+        steps.extend([json!({ "up": { "x": to.0, "y": to.1 } }), frames(2)]);
+        steps
+    };
+    let cell = |snapshot: &Value| entry(snapshot, placement)["cell"].clone();
+    let sent = |snapshot: &Value| snapshot["pagesSent"].as_array().unwrap().iter().filter(|e| e.as_str().unwrap().starts_with("Move") || e.as_str().unwrap().starts_with("Resize")).count();
+    let edit = vec![opened(&recording), vec![json!({ "press": EDIT }), frames(3)]];
+    let cancelled = run.play(script(edit.clone().into_iter().chain([drag((bx, by), (bx + across, by), true)])), &[]);
+    assert_eq!(sent(&cancelled), 0, "Escape cancels the drag and nothing is sent: {:#}", cancelled["pagesSent"]);
+    assert_eq!(cell(&cancelled), cell(&probe));
+    let moved = run.play(script(edit.clone().into_iter().chain([drag((bx, by), (bx + across, by), false), vec![json!({ "shot": run.path("dropped.png") })]])), &[]);
+    assert_eq!(sent(&moved), 1, "a drop sends one change, not one per cell crossed: {:#}", moved["pagesSent"]);
+    assert!(cell(&moved)["x"].as_u64().unwrap() > cell(&probe)["x"].as_u64().unwrap(), "the widget moved right: {} then {}", cell(&probe), cell(&moved));
+    let resized = run.play(script(edit.into_iter().chain([drag((cx, cy), (cx + across / 2.0, cy + across / 2.0), false)])), &[]);
+    assert_eq!(sent(&resized), 1, "{:#}", resized["pagesSent"]);
+    let (before, after) = (cell(&probe), cell(&resized));
+    assert!(after["w"].as_u64().unwrap() > before["w"].as_u64().unwrap() && after["h"].as_u64().unwrap() > before["h"].as_u64().unwrap(), "the corner made it wider and taller: {before} then {after}");
+}
+
+#[test]
+fn a_title_typed_in_the_popover_over_several_frames_takes() {
+    use app_shell::arrange::*;
+    let run = Run::new("title-frames");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let placement = probe["app"]["page"]["widgets"][0]["placement"].as_u64().unwrap();
+    let steps = script([opened(&recording), vec![
+        app(json!({ "Frames": { "Open": [placement, "Settings"] } })), frames(2),
+        json!({ "press": TITLE }), frames(2), json!({ "text": "My " }), frames(3), json!({ "text": "armies" }), frames(3), json!({ "key": { "name": "Enter" } }), frames(2),
+        app(json!({ "Frames": { "Open": [placement, "Countries"] } })), frames(2),
+        json!({ "press": "Chosen countries (tags)" }), frames(2), json!({ "text": "GER, " }), frames(3), json!({ "text": "ENG" }), frames(3), json!({ "key": { "name": "Enter" } }), frames(2),
+    ]]);
+    let end = run.play(steps, &[]);
+    assert_eq!(entry(&end, placement)["title"], "My armies", "{:#}", entry(&end, placement));
 }
