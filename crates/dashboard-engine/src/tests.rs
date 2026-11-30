@@ -264,7 +264,7 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
 
     let bind = match race.program {
         views::Program::Bars(f) => f(&race.options(Vec::new()).unwrap()),
-        views::Program::BarsAt(_) => unreachable!(),
+        views::Program::BarsAt(_) | views::Program::Table(_) => unreachable!(),
     };
     let direct_model = widget_bars::project(&bind, &state(700).table, 700).unwrap();
     let mut direct = widget_core::Panel::<widget_bars::Bars>::new(page.panel(0).frame().clone(), page.panel(0).subject().clone(), (480.0, 300.0));

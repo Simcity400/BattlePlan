@@ -5182,6 +5182,7 @@ dependencies = [
  "views",
  "widget-bars",
  "widget-core",
+ "widget-table",
 ]
 
 [[package]]
@@ -17434,6 +17435,7 @@ dependencies = [
  "linkme",
  "widget-bars",
  "widget-core",
+ "widget-table",
 ]
 
 [[package]]

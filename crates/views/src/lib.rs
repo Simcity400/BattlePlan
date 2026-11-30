@@ -15,6 +15,7 @@ pub use options::{OptionError, OptionKind, OptionSpec, OptionValue, Options};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     Bars,
+    Table,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,10 +32,13 @@ pub struct Read {
 
 pub type PerHour = fn(&Options, &State, i32) -> Result<BarsModel, String>;
 
+pub type TableAt = fn(&Options, &State, i32) -> Result<widget_table::TableModel, String>;
+
 #[derive(Clone, Copy)]
 pub enum Program {
     Bars(fn(&Options) -> Bind),
     BarsAt(PerHour),
+    Table(TableAt),
 }
 
 impl fmt::Debug for Program {
@@ -42,6 +46,7 @@ impl fmt::Debug for Program {
         f.write_str(match self {
             Program::Bars(_) => "Bars",
             Program::BarsAt(_) => "BarsAt",
+            Program::Table(_) => "Table",
         })
     }
 }

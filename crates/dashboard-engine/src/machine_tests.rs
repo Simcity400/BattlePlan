@@ -8,16 +8,18 @@ use scene_marks::record::Record;
 use scene_marks::{Fades, Rect};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use timeline::{Quality, Span};
-use views::{OptionValue, Options, View};
+use views::{Family as Families, OptionValue, Options, Param, Program, Read as Reads, View};
 use widget_bars::Bars;
 use widget_core::body::Retry;
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::testing::MonoMeasure;
-use widget_core::{Body, Ctx, Fixed, Panel, Reason, TextValue, TimeChip, Value};
+use widget_core::{Body, Ctx, Direction, Family, Fixed, Format, Panel, Reason, TextValue, TimeChip, Value};
+use widget_table::{TableBuilder, TableFamily, TableModel};
 
 use crate::cadence::{Clock, on_grid, stride};
 use crate::core::{Delivery, Found, Progress, Request};
-use crate::page::{BuiltProgram, Page, Placement, model};
+use crate::hosted::{BuiltProgram, model};
+use crate::page::{Page, Placement};
 use crate::store::Read;
 
 const FIRST: i32 = 1_000;
@@ -25,7 +27,9 @@ const LAST: i32 = 1_599;
 const LATE: u64 = 3;
 const SPEEDS: [f64; 7] = [0.0, 15.0, 30.0, 60.0, 240.0, 720.0, 1_440.0];
 const FAILURE: &str = "the store could not read this hour";
-const WIDGETS: usize = 2;
+const WIDGETS: usize = 3;
+const SOURCE: [usize; WIDGETS] = [0, 0, 1];
+const SOURCES: usize = 2;
 const DT: f32 = 1.0 / 60.0;
 const RECT: Rect = Rect::new(0.0, 0.0, 480.0, 300.0);
 
@@ -44,6 +48,32 @@ fn lacks(hour: i32) -> bool {
 fn drawable(widget: usize, hour: i32) -> bool {
     !refused(hour) && (widget == 0 || !lacks(hour))
 }
+
+fn table(_: &Options, state: &State, hour: i32) -> Result<TableModel, String> {
+    let t = &state.table;
+    let total = t.column("all.available").ok_or("the dataset holds no factory totals")?;
+    t.position(&RowKey::from("AAA")).ok_or_else(|| format!("The recording holds no row for AAA at {hour}"))?;
+    let mut b = TableBuilder::new(hour);
+    let value = b.figure("value", "Factories", Format::Integer).id();
+    b.sort(value, Direction::Descending);
+    for (i, row) in t.rows().iter().enumerate() {
+        b.row(row.key.as_str()).value(value, t.cell(i, total).value().cloned().ok_or("a total is missing")?);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+static TABLE: View = View {
+    kind: "test",
+    view: "table",
+    title: "Factories by owner",
+    group: "Test",
+    label: "Table",
+    family: Families::Table,
+    reads: &[Reads { dataset: "land.army", params: &[("count", Param::Fixed("owner"))] }],
+    options: &[],
+    program: Program::Table(table),
+    choose: None,
+};
 
 fn grade(quality: Quality) -> u8 {
     match quality {
@@ -262,9 +292,9 @@ struct Run {
     pending: Vec<(Request, Frontiers)>,
     coverage: Progress,
     revision: u64,
-    outstanding: HashMap<(i32, u64), u64>,
-    told: HashMap<(i32, u64), Told>,
-    delivered: Vec<Drawn>,
+    outstanding: HashMap<(usize, i32, u64), u64>,
+    told: HashMap<(usize, i32, u64), Told>,
+    delivered: Vec<(usize, Drawn)>,
     best: [Option<(u64, (i32, u8))>; WIDGETS],
     newest: [Option<u64>; WIDGETS],
 }
@@ -273,7 +303,7 @@ impl Run {
     fn new(case: &Case) -> Self {
         let race = views::find("factories", "race").unwrap();
         let country = views::find("factories", "country").unwrap();
-        let views = vec![(race, race.options(Vec::new()).unwrap()), (country, country.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap())];
+        let views = vec![(race, race.options(Vec::new()).unwrap()), (country, country.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap()), (&TABLE, TABLE.options(Vec::new()).unwrap())];
         let placements = views.iter().map(|(view, options)| Placement { view, options: options.clone(), rect: RECT }).collect();
         let page = Page::new(placements, Span::new(FIRST, LAST).unwrap()).unwrap();
         let clock = Clock { position: f64::from(case.start), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
@@ -296,37 +326,50 @@ impl Run {
         }
     }
 
-    fn told(&self, hour: i32) -> Option<&Told> {
-        self.told.get(&(hour, self.clock.generation)).filter(|t| !t.retried)
+    fn told(&self, source: usize, hour: i32) -> Option<&Told> {
+        self.told.get(&(source, hour, self.clock.generation)).filter(|t| !t.retried)
     }
 
-    fn at(&self, at: &Expected) -> i32 {
+    fn at(&self, source: usize, at: &Expected) -> i32 {
         let g = self.clock.generation;
         let within = |h: &i32| (at.slot..=at.hour).contains(h);
-        let answered = self.told.iter().filter(|((_, generation), t)| *generation == g && t.kept).map(|((h, _), _)| *h).filter(within).max();
-        answered.or_else(|| self.outstanding.keys().filter(|(_, generation)| *generation == g).map(|(h, _)| *h).filter(within).max()).unwrap_or(at.hour)
+        let answered = self.told.iter().filter(|((s, _, generation), t)| *s == source && *generation == g && t.kept).map(|((_, h, _), _)| *h).filter(within).max();
+        answered.or_else(|| self.outstanding.keys().filter(|(s, _, generation)| *s == source && *generation == g).map(|(_, h, _)| *h).filter(within).max()).unwrap_or(at.hour)
+    }
+
+    fn delivered(&self, source: usize) -> impl Iterator<Item = &Drawn> {
+        self.delivered.iter().filter(move |(s, _)| *s == source).map(|(_, d)| d)
     }
 
     fn asked(&mut self) -> Result<Vec<Request>, String> {
         let requests = self.page.requests(&self.clock);
         invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(self, &requests)?;
         let kept = expected(&self.clock).slot.min(LAST);
-        for ((hour, _), t) in &mut self.told {
+        for ((_, hour, _), t) in &mut self.told {
             t.kept &= *hour >= kept;
         }
         Ok(requests)
     }
 
-    fn project(&self, widget: usize, state: &State, hour: i32) -> Result<widget_bars::BarsModel, String> {
+    fn bars(&self, widget: usize, state: &State, hour: i32) -> Result<widget_bars::BarsModel, String> {
         let (view, options) = &self.views[widget];
         model(&BuiltProgram::of(view, options), options, state, hour)
     }
 
+    fn refusal(&self, widget: usize, state: &State, hour: i32) -> Option<String> {
+        if self.views[widget].0.family == Families::Table { table(&self.views[widget].1, state, hour).err() } else { self.bars(widget, state, hour).err() }
+    }
+
     fn shown(&self, widget: usize) -> Shown {
-        let panel = self.page.panel(widget);
-        let model = panel.model();
-        let value = model.and_then(|m| m.rows.column(widget_bars::col::VALUE).filter(|_| m.rows.len() > 0).and_then(|c| m.rows.cell(0, c).value()).and_then(Value::measured));
-        Shown { body: panel.body().clone(), chip: panel.frame().time, hour: model.map(|m| m.hour), drawn: value.and_then(Drawn::decode), lookahead: self.page.lookahead(widget), fraction: self.page.fraction(widget) }
+        let hosted = self.page.hosted(widget);
+        let (hour, value) = if let Some(panel) = self.page.panel_of::<Bars>(widget) {
+            let model = panel.model();
+            (model.map(|m| m.hour), model.and_then(|m| m.rows.column(widget_bars::col::VALUE).filter(|_| m.rows.len() > 0).and_then(|c| m.rows.cell(0, c).value()).and_then(Value::measured)))
+        } else {
+            let model = self.page.panel_of::<TableFamily>(widget).expect("a table widget").model();
+            (model.map(TableModel::hour), model.and_then(|m| m.column("value").filter(|_| !m.is_empty()).and_then(|c| m.rows().cell(0, c).value()).and_then(Value::measured)))
+        };
+        Shown { body: hosted.body().clone(), chip: hosted.frame().time, hour, drawn: value.and_then(Drawn::decode), lookahead: self.page.lookahead(widget), fraction: self.page.fraction(widget) }
     }
 
     fn report(&mut self) {
@@ -363,14 +406,14 @@ impl Run {
             How::Then => self.world.answer(then, request.hour, request.generation),
             How::Fail => Found::Failed(FAILURE.into()),
         };
-        let key = (request.hour, request.generation);
+        let key = (request.source, request.hour, request.generation);
         if request.generation == self.clock.generation
             && let Some(issued) = self.outstanding.remove(&key)
         {
             if let Found::Reading { shows, quality, state } = &found
                 && state.missing.is_none()
             {
-                self.delivered.push(Drawn { generation: request.generation, shows: *shows, grade: grade(*quality) });
+                self.delivered.push((request.source, Drawn { generation: request.generation, shows: *shows, grade: grade(*quality) }));
             }
             self.told.insert(key, Told { found: found.clone(), issued, retried: false, kept: true });
         }
@@ -378,27 +421,30 @@ impl Run {
     }
 
     fn retry(&mut self) -> Result<(), String> {
-        let Some(widget) = (0..WIDGETS).rev().find(|&w| matches!(self.page.panel(w).body(), Body::Failed { .. })) else { return Ok(()) };
+        let Some(widget) = (0..WIDGETS).rev().find(|&w| matches!(self.page.hosted(w).body(), Body::Failed { .. })) else { return Ok(()) };
         if !self.page.retry(widget) {
             return Err("the retry the failure advertises does nothing".into());
         }
-        let key = (self.at(&expected(&self.clock)), self.clock.generation);
+        let source = SOURCE[widget];
+        let key = (source, self.at(source, &expected(&self.clock)), self.clock.generation);
         self.told.get_mut(&key).ok_or("a retry for an hour never answered")?.retried = true;
         self.check()
     }
 
     fn check(&mut self) -> Result<(), String> {
-        let decision = self.page.engine().decide(0, self.clock.playing);
+        let decisions: Vec<_> = (0..SOURCES).map(|source| self.page.engine().decide(source, self.clock.playing)).collect();
         let at = expected(&self.clock);
         let cx = Ctx::new(&self.kit.tokens, &self.kit.styles, &self.kit.text, 0);
         let fades = if self.fades { Fades { enter: self.kit.tokens.motion.enter.seconds(), exit: self.kit.tokens.motion.exit.seconds() } } else { Fades::NONE };
         self.page.update(&cx, &self.clock, DT, fades, |_, _| {});
-        let read = self.at(&at);
-        if decision.at != read {
-            return Err(format!("the decision is for hour {} where the stride {}..={} is read at {read}", decision.at, at.slot, at.hour));
-        }
-        if matches!(decision.body, Body::Failed { .. }) && decision.generation != Some(at.generation) {
-            return Err(format!("a failure in generation {} names {:?}", at.generation, decision.generation));
+        for (source, decision) in decisions.iter().enumerate() {
+            let read = self.at(source, &at);
+            if decision.at != read {
+                return Err(format!("source {source}: the decision is for hour {} where the stride {}..={} is read at {read}", decision.at, at.slot, at.hour));
+            }
+            if matches!(decision.body, Body::Failed { .. }) && decision.generation != Some(at.generation) {
+                return Err(format!("source {source}: a failure in generation {} names {:?}", at.generation, decision.generation));
+            }
         }
         for widget in 0..WIDGETS {
             let shown = self.shown(widget);
@@ -411,18 +457,24 @@ impl Run {
     }
 
     fn cut_is_clean(&self, widget: usize, at: &Expected) -> Result<(), String> {
-        let panel = self.page.panel(widget);
+        match self.page.panel_of::<Bars>(widget) {
+            Some(panel) => self.clean(widget, panel, at, |s, n| self.bars(widget, s, n)),
+            None => self.clean(widget, self.page.panel_of::<TableFamily>(widget).expect("a table widget"), at, |s, n| table(&self.views[widget].1, s, n)),
+        }
+    }
+
+    fn clean<F: Family<Model: Clone>>(&self, widget: usize, panel: &Panel<F>, at: &Expected, project: impl Fn(&State, i32) -> Result<F::Model, String>) -> Result<(), String> {
         let Some(model) = panel.model() else { return Ok(()) };
-        let next = self.page.lookahead(widget).and_then(|n| self.told(n).and_then(|t| t.exact(n)).and_then(|s| self.project(widget, s, n).ok()));
+        let next = self.page.lookahead(widget).and_then(|n| self.told(SOURCE[widget], n).and_then(|t| t.exact(n)).and_then(|s| project(s, n).ok()));
         let cx = Ctx::new(&self.kit.tokens, &self.kit.styles, &self.kit.text, 0);
-        let mut fresh = Panel::<Bars>::new(panel.frame().clone(), panel.subject().clone(), panel.size());
+        let mut fresh = Panel::<F>::new(panel.frame().clone(), panel.subject().clone(), panel.size());
         fresh.set_model(model.clone(), next);
         fresh.set_body(panel.body().clone());
         fresh.rebuild(&cx, Fades::NONE);
         let fraction = self.page.fraction(widget);
         fresh.pose(&cx, &widget_core::Clock { dt: DT, fraction, interval: at.interval, playing: self.clock.playing, reduced: false, reset: true });
         let top = panel.body_rect().map_or(0.0, |r| r.y0);
-        let body = |p: &Panel<Bars>| p.scene().draw_list().into_iter().filter(|(r, _)| r.a[1] >= top).map(|(r, s)| (Record { slot: 0, clip: 0, ..r }, s)).collect::<Vec<_>>();
+        let body = |p: &Panel<F>| p.scene().draw_list().into_iter().filter(|(r, _)| r.a[1] >= top).map(|(r, s)| (Record { slot: 0, clip: 0, ..r }, s)).collect::<Vec<_>>();
         let (shown, clean) = (body(panel), body(&fresh));
         if shown != clean {
             return Err(format!("the first drawable reading of generation {} is not presented with a cut ({} body records against {} fresh)", at.generation, shown.len(), clean.len()));
@@ -432,8 +484,9 @@ impl Run {
 }
 
 fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &Expected) -> Result<(), String> {
-    let (clock, hour, g) = (at.hour, run.at(at), at.generation);
-    let told = run.told(hour);
+    let source = SOURCE[widget];
+    let (clock, hour, g) = (at.hour, run.at(source, at), at.generation);
+    let told = run.told(source, hour);
     let playing = run.clock.playing;
     if !matches!(s.body, Body::Picture) && (s.lookahead.is_some() || s.fraction != 0.0) {
         return Err(format!("{:?} carries a lookahead {:?} posed at {}", s.body, s.lookahead, s.fraction));
@@ -447,7 +500,7 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
             if s.chip != Some(TimeChip::Live { playing }) || s.hour != Some(hour) || s.drawn != Some(Drawn { generation: g, shows: hour, grade: 2 }) {
                 return Err(format!("a picture at hour {hour} labelled {:?} draws {:?} at hour {:?}", s.chip, s.drawn, s.hour));
             }
-            let ready = at.next.filter(|&n| run.told(n).is_some_and(|t| t.drawable_exact(widget, n)));
+            let ready = at.next.filter(|&n| run.told(source, n).is_some_and(|t| t.drawable_exact(widget, n)));
             match (s.lookahead, ready) {
                 (Some(n), Some(r)) if n == r && (s.fraction - at.fraction).abs() < 1e-6 => {}
                 (None, None) if s.fraction == 0.0 => {}
@@ -459,7 +512,7 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
             if s.chip != Some(TimeChip::Held { hour: *since }) || s.hour != Some(*since) || d.shows != *since {
                 return Err(format!("held from {since} labelled {:?} draws {d:?} at hour {:?}", s.chip, s.hour));
             }
-            if d.generation > g || !run.delivered.contains(&d) || !drawable(widget, *since) {
+            if d.generation > g || !run.delivered.contains(&(source, d)) || !drawable(widget, *since) {
                 return Err(format!("held from {since} draws {d:?}, which was never delivered drawable to this widget"));
             }
             if d.generation == g && *since > clock {
@@ -468,7 +521,7 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
         }
         Body::NotRecorded { reason, .. } => {
             let state = told.and_then(|t| t.exact(hour)).ok_or_else(|| format!("not recorded at {hour} from {told:?}"))?;
-            let expected = if state.missing.is_some() { Some(format!("hour {hour} is not recorded")) } else { run.project(widget, state, hour).err() };
+            let expected = if state.missing.is_some() { Some(format!("hour {hour} is not recorded")) } else { run.refusal(widget, state, hour) };
             if !recorded(hour) || expected.is_none() || *reason != expected {
                 return Err(format!("not recorded at {hour} says {reason:?} where {expected:?}"));
             }
@@ -488,7 +541,7 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
             }
         }
         Body::Waiting => {
-            let undrawable = run.delivered.iter().any(|d| d.generation <= g && !drawable(widget, d.shows));
+            let undrawable = run.delivered(source).any(|d| d.generation <= g && !drawable(widget, d.shows));
             if !(told.is_some() || undrawable) || s.chip != Some(TimeChip::Reading { hour, spinner: true }) || !undrawn {
                 return Err(format!("waiting labelled {:?} at {hour} from {told:?}", s.chip));
             }
@@ -504,9 +557,10 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
 }
 
 fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expected) -> Result<(), String> {
-    let (clock, hour, g) = (at.hour, run.at(at), at.generation);
-    if let Some(t) = run.told(hour) {
-        let outranked = run.delivered.iter().any(|d| d.generation == g && d.shows <= clock && d.rank() > (hour, 2));
+    let source = SOURCE[widget];
+    let (clock, hour, g) = (at.hour, run.at(source, at), at.generation);
+    if let Some(t) = run.told(source, hour) {
+        let outranked = run.delivered(source).any(|d| d.generation == g && d.shows <= clock && d.rank() > (hour, 2));
         let refused = t.exact(hour).is_some_and(|state| state.missing.is_some());
         let instead = match &t.found {
             Found::Outside => Some(matches!(s.body, Body::OutsideRecording { .. })),
@@ -531,7 +585,7 @@ fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expecte
         return Err(format!("the picture got worse: generation and rank {best:?} then {:?} drawing {:?}", s.body, s.drawn));
     }
     let presented = drawn.filter(|(generation, _)| *generation == g).map(|(_, rank)| rank);
-    let due = run.delivered.iter().filter(|d| d.generation == g && d.shows <= clock && drawable(widget, d.shows)).map(|d| d.rank()).max();
+    let due = run.delivered(source).filter(|d| d.generation == g && d.shows <= clock && drawable(widget, d.shows)).map(|d| d.rank()).max();
     if let Some(due) = due
         && presented.is_none_or(|p| p < due)
     {
@@ -564,7 +618,7 @@ fn invariant_3_no_older_generation(run: &mut Run, widget: usize, s: &Shown, at: 
 
 fn invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(run: &mut Run, requests: &[Request]) -> Result<(), String> {
     for r in requests {
-        let key = (r.hour, r.generation);
+        let key = (r.source, r.hour, r.generation);
         if r.generation != run.clock.generation {
             return Err(format!("{key:?} asked in generation {}", run.clock.generation));
         }
@@ -604,7 +658,7 @@ fn invariant_5_ends_exact(run: &mut Run, then: bool, fail: bool) -> Result<(), S
         }
     }
     for widget in 0..WIDGETS {
-        let body = &run.page.panel(widget).body();
+        let body = run.page.hosted(widget).body();
         let ok = match body {
             Body::Picture => recorded(hour) && drawable(widget, hour),
             Body::NotRecorded { .. } => recorded(hour) && !drawable(widget, hour),
@@ -653,9 +707,11 @@ fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), Stri
             && let Some(before) = reach
         {
             let new = usize::try_from((top - before).max(0) / at.stride).unwrap();
-            let asked = requests.iter().filter(|r| r.source == 0).count();
-            if asked > new {
-                return Err(format!("frame {frame} after the warm-up asks {asked} hours where the lookahead reaches {new} new ones: {requests:?}"));
+            for source in 0..SOURCES {
+                let asked = requests.iter().filter(|r| r.source == source).count();
+                if asked > new {
+                    return Err(format!("source {source}: frame {frame} after the warm-up asks {asked} hours where the lookahead reaches {new} new ones: {requests:?}"));
+                }
             }
         }
         reach = Some(top);
@@ -680,7 +736,7 @@ fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), Stri
         run.check()?;
         if frame >= warm {
             for widget in 0..WIDGETS {
-                let body = run.page.panel(widget).body();
+                let body = run.page.hosted(widget).body();
                 if !matches!(body, Body::Picture | Body::NotRecorded { .. }) {
                     return Err(format!("widget {widget}: playing at {speed} h/s with answers at most {} frames late, frame {frame} after a warm-up of {warm} presents {body:?} at hour {}", case.late, at.hour));
                 }
