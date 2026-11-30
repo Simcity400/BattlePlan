@@ -338,6 +338,7 @@ engine-native-parts = { path = "crates/engine-native-parts" }
 engine-native-memory = { path = "crates/engine-native-memory" }
 game-model = { path = "crates/game-model" }
 widget-bars = { path = "crates/widget-bars" }
+widget-breakdown = { path = "crates/widget-breakdown" }
 widget-core = { path = "crates/widget-core" }
 widget-table = { path = "crates/widget-table" }
 widget-time-chart = { path = "crates/widget-time-chart" }

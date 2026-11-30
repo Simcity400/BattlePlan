@@ -170,6 +170,7 @@ dependencies = [
  "views",
  "wgpu",
  "widget-bars",
+ "widget-breakdown",
  "widget-core",
  "widget-meter",
  "widget-table",
@@ -18014,6 +18015,16 @@ dependencies = [
 
 [[package]]
 name = "widget-bars"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
+]
+
+[[package]]
+name = "widget-breakdown"
 version = "0.1.0"
 dependencies = [
  "proptest",
