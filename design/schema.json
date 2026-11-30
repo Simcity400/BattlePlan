@@ -76,6 +76,10 @@
    "list": "step",
    "length": 6
   },
+  "heatLanes.monthSteps": {
+   "list": "step",
+   "length": 6
+  },
   "timeChart.yearStepRatios": {
    "list": "step",
    "length": 6
@@ -628,6 +632,7 @@
    "swatchGap",
    "sectionHeight",
    "tickGap",
+   "monthSteps",
    "playheadWidth",
    "hoverStroke",
    "partialTabGap",
