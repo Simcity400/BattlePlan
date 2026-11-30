@@ -2,7 +2,7 @@ use scene_marks::{ClipId, Key, Node, NodeId, Point, Rect, RectStyle, Role, SlotI
 use scene_style::{ColourRole, TypeRole};
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline, shifted};
-use widget_core::out::{Axis, AxisKey, Moving, Out, RowWindow};
+use widget_core::out::{Axis, AxisKey, Moving, Out};
 use widget_core::paint::{band, focus_ring, hatch, legend};
 
 use crate::layout::{BarTarget, BarsLayout, BarsState, Mark, Placed, Sign};
@@ -50,11 +50,6 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
 
     if let Some((rect, entries)) = &l.legend {
         out.group(Key::of(("bars", "legend-group")), l.chrome, |out| legend(out, Key::of(("bars", "legend")), *rect, entries, spec.unit.as_deref(), cx));
-    }
-    if let (Some(first), Some(last)) = (l.visible.first(), l.visible.last()) {
-        let first = u32::try_from(first.index).unwrap_or(u32::MAX);
-        let last = u32::try_from(last.index).unwrap_or(u32::MAX);
-        out.want_rows(RowWindow { first, count: last - first + 1 });
     }
 }
 
