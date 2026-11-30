@@ -1,0 +1,1492 @@
+use std::sync::{Arc, Mutex};
+
+use scene_style::Density;
+use widget_core::model::{Codec, CodecError, Column, Log, LogDelta, Model, Paint, Reader, RowKey, Spec, Table, TableDelta, Writer};
+use widget_core::value::{Direction, Reason};
+use widget_core::{Art, Fixed, Format, Text, TextValue, Value};
+
+use crate::codec::*;
+use crate::order::Memo;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StockForm {
+    Net,
+    Sum,
+    Balance,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Figure,
+    OutOf,
+    Track,
+    Share,
+    TwoWay,
+    Shaded,
+    Skill,
+    Text,
+    Who,
+    Flags,
+    Icons,
+    Date,
+    WinRate,
+    Stock(StockForm),
+    Status,
+    Action,
+    Pair,
+    Mark,
+}
+
+const KINDS: &[Kind] = &[
+    Kind::Figure,
+    Kind::OutOf,
+    Kind::Track,
+    Kind::Share,
+    Kind::TwoWay,
+    Kind::Shaded,
+    Kind::Skill,
+    Kind::Text,
+    Kind::Who,
+    Kind::Flags,
+    Kind::Icons,
+    Kind::Date,
+    Kind::WinRate,
+    Kind::Stock(StockForm::Net),
+    Kind::Stock(StockForm::Sum),
+    Kind::Stock(StockForm::Balance),
+    Kind::Status,
+    Kind::Action,
+    Kind::Pair,
+    Kind::Mark,
+];
+
+impl Kind {
+    pub fn numeric(self) -> bool {
+        matches!(
+            self,
+            Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded | Kind::Skill | Kind::WinRate | Kind::Stock(_) | Kind::Pair
+        )
+    }
+
+    pub fn sortable(self) -> bool {
+        !matches!(self, Kind::Flags | Kind::Icons | Kind::Action | Kind::Mark)
+    }
+
+    pub fn text_like(self) -> bool {
+        matches!(self, Kind::Text | Kind::Who | Kind::Status)
+    }
+
+    pub fn grows(self) -> bool {
+        matches!(self, Kind::Figure | Kind::OutOf | Kind::Text | Kind::Who | Kind::Icons | Kind::Flags | Kind::Stock(_) | Kind::Pair)
+    }
+
+    pub fn decorative(self) -> bool {
+        matches!(self, Kind::Action | Kind::Mark)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Tone {
+    #[default]
+    Plain,
+    Secondary,
+    Muted,
+    Accent,
+    Positive,
+    Negative,
+    Warning,
+    Grey,
+}
+
+const TONES: &[Tone] = &[Tone::Plain, Tone::Secondary, Tone::Muted, Tone::Accent, Tone::Positive, Tone::Negative, Tone::Warning, Tone::Grey];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Narrow {
+    #[default]
+    Keep,
+    Hide,
+    Primary,
+    Total,
+}
+
+const NARROWS: &[Narrow] = &[Narrow::Keep, Narrow::Hide, Narrow::Primary, Narrow::Total];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Width {
+    #[default]
+    Auto,
+    Slim,
+    Text,
+    Wide,
+}
+
+const WIDTHS: &[Width] = &[Width::Auto, Width::Slim, Width::Text, Width::Wide];
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Part {
+    pub label: Arc<str>,
+    pub operator: Option<Arc<str>>,
+    pub missing: Option<Reason>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum HeadGroup {
+    ShortOver,
+    Pair(Arc<str>, Arc<str>),
+    Parts(Arc<[Part]>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Look {
+    pub kind: Kind,
+    pub priority: u16,
+    pub pinned: bool,
+    pub hideable: bool,
+    pub sortable: bool,
+    pub bars: bool,
+    pub hidden: bool,
+    pub widest: Arc<[Arc<str>]>,
+    pub unit: Option<Arc<str>>,
+    pub hint: Option<Arc<str>>,
+    pub tone: Tone,
+    pub head: Option<HeadGroup>,
+    pub narrow: Narrow,
+    pub width: Width,
+    pub grow: bool,
+    pub icon: Option<Art>,
+    pub missing: Option<Reason>,
+    pub partial: Option<Reason>,
+}
+
+impl Look {
+    pub fn of(kind: Kind) -> Self {
+        Self {
+            kind,
+            priority: 0,
+            pinned: false,
+            hideable: true,
+            sortable: kind.sortable(),
+            bars: false,
+            hidden: false,
+            widest: Arc::from([]),
+            unit: None,
+            hint: None,
+            tone: Tone::Plain,
+            head: None,
+            narrow: Narrow::Keep,
+            width: Width::Auto,
+            grow: kind.grows(),
+            icon: None,
+            missing: None,
+            partial: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Order {
+    #[default]
+    Sorted,
+    Product,
+    ProductTies,
+}
+
+const ORDERS: &[Order] = &[Order::Sorted, Order::Product, Order::ProductTies];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Ranks {
+    #[default]
+    Off,
+    On,
+    Markers,
+}
+
+const RANKS: &[Ranks] = &[Ranks::Off, Ranks::On, Ranks::Markers];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum BarsMode {
+    Off,
+    Sorted,
+    #[default]
+    All,
+}
+
+const BARS: &[BarsMode] = &[BarsMode::Off, BarsMode::Sorted, BarsMode::All];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum NarrowMode {
+    #[default]
+    Hide,
+    Scroll,
+}
+
+const NARROW_MODES: &[NarrowMode] = &[NarrowMode::Hide, NarrowMode::Scroll];
+
+const DENSITIES: &[Density] = &[Density::Compact, Density::Normal, Density::Comfortable];
+const DIRECTIONS: &[Direction] = &[Direction::Ascending, Direction::Descending];
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Group {
+    pub key: Arc<str>,
+    pub label: TextValue,
+    pub order: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Pane {
+    pub key: Arc<str>,
+    pub title: TextValue,
+    pub art: Option<Art>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Gap {
+    pub first: i32,
+    pub last: i32,
+    pub reason: Reason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Window {
+    pub offset: u32,
+    pub total: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LogLook {
+    pub by_date: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Empty {
+    pub message: Arc<str>,
+    pub detail: Option<Arc<str>>,
+    pub unavailable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TableSpec {
+    pub looks: Arc<[Look]>,
+    pub sort: Option<(u16, Direction)>,
+    pub order: Order,
+    pub ranks: Ranks,
+    pub density: Density,
+    pub bars: BarsMode,
+    pub narrow: NarrowMode,
+    pub media: bool,
+    pub head: bool,
+    pub top: Option<u32>,
+    pub groups: Arc<[Group]>,
+    pub panes: Arc<[Pane]>,
+    pub log: Option<LogLook>,
+    pub gaps: Arc<[Gap]>,
+    pub window: Option<Window>,
+    pub followed: Option<RowKey>,
+    pub warnings: Arc<[Arc<str>]>,
+    pub empty: Option<Empty>,
+    pub refused: Option<Arc<str>>,
+    pub end_note: Option<Arc<str>>,
+    pub title: Option<Arc<str>>,
+}
+
+impl Default for TableSpec {
+    fn default() -> Self {
+        Self {
+            looks: Arc::from([]),
+            sort: None,
+            order: Order::Sorted,
+            ranks: Ranks::Off,
+            density: Density::Normal,
+            bars: BarsMode::All,
+            narrow: NarrowMode::Hide,
+            media: false,
+            head: true,
+            top: None,
+            groups: Arc::from([]),
+            panes: Arc::from([]),
+            log: None,
+            gaps: Arc::from([]),
+            window: None,
+            followed: None,
+            warnings: Arc::from([]),
+            empty: None,
+            refused: None,
+            end_note: None,
+            title: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TipTone {
+    Default,
+    Positive,
+    Negative,
+    Muted,
+}
+
+const TIP_TONES: &[TipTone] = &[TipTone::Default, TipTone::Positive, TipTone::Negative, TipTone::Muted];
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TipFigure {
+    Value(Value, Format),
+    Text(TextValue),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TipLine {
+    pub label: Arc<str>,
+    pub figure: TipFigure,
+    pub tone: TipTone,
+    pub indent: bool,
+    pub divider: bool,
+    pub strong: bool,
+}
+
+impl TipLine {
+    pub fn value(label: impl Into<Arc<str>>, value: Value, format: Format) -> Self {
+        Self { label: label.into(), figure: TipFigure::Value(value, format), tone: TipTone::Default, indent: false, divider: false, strong: false }
+    }
+
+    pub fn text(label: impl Into<Arc<str>>, text: TextValue) -> Self {
+        Self { label: label.into(), figure: TipFigure::Text(text), tone: TipTone::Default, indent: false, divider: false, strong: false }
+    }
+
+    pub fn tone(self, tone: TipTone) -> Self {
+        Self { tone, ..self }
+    }
+
+    pub fn indent(self) -> Self {
+        Self { indent: true, ..self }
+    }
+
+    pub fn divider(self) -> Self {
+        Self { divider: true, ..self }
+    }
+
+    pub fn strong(self) -> Self {
+        Self { strong: true, ..self }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Detail {
+    pub detail: Arc<str>,
+    pub subject: Arc<str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RowInfo {
+    pub name: TextValue,
+    pub parent: Option<RowKey>,
+    pub branch: bool,
+    pub open: bool,
+    pub group: Option<u16>,
+    pub pane: Option<u16>,
+    pub total: bool,
+    pub muted: bool,
+    pub live: bool,
+    pub hour: Option<i32>,
+    pub reveal: Option<i32>,
+    pub detail: Option<Detail>,
+    pub seek: Option<i32>,
+    pub country: Option<Arc<str>>,
+    pub tip_title: Option<Arc<str>>,
+    pub tip_note: Option<Arc<str>>,
+    pub tip_action: Option<Arc<str>>,
+    pub tips: Arc<[TipLine]>,
+}
+
+impl RowInfo {
+    pub fn named(name: TextValue) -> Self {
+        Self {
+            name,
+            parent: None,
+            branch: false,
+            open: false,
+            group: None,
+            pane: None,
+            total: false,
+            muted: false,
+            live: false,
+            hour: None,
+            reveal: None,
+            detail: None,
+            seek: None,
+            country: None,
+            tip_title: None,
+            tip_note: None,
+            tip_action: None,
+            tips: Arc::from([]),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Who {
+    pub name: TextValue,
+    pub paint: Option<Paint>,
+    pub art: Option<Art>,
+    pub note: Option<Text>,
+}
+
+pub const NO_NAME: &str = "The recording holds no name for this row.";
+
+impl Who {
+    pub fn new(name: TextValue) -> Self {
+        Self { name, paint: None, art: None, note: None }
+    }
+
+    pub fn named(name: &str) -> Self {
+        Self::new(TextValue::from_option(Some(name), Reason::new(NO_NAME).expect("fixed reason")))
+    }
+
+    pub fn paint(self, paint: Paint) -> Self {
+        Self { paint: Some(paint), ..self }
+    }
+
+    pub fn art(self, art: Art) -> Self {
+        Self { art: Some(art), ..self }
+    }
+
+    pub fn note(self, note: &str) -> Self {
+        Self { note: Text::new(note).ok(), ..self }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Segment {
+    pub share: Fixed,
+    pub paint: Paint,
+    pub hatched: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Figure {
+    pub value: Value,
+    pub of: Option<Value>,
+    pub bar: Option<Value>,
+    pub sort: Option<Value>,
+    pub paint: Option<Paint>,
+    pub note: Option<Text>,
+    pub prefix: Option<Text>,
+    pub art: Option<Art>,
+    pub split: Arc<[Segment]>,
+    pub tips: Arc<[TipLine]>,
+    pub alert: bool,
+    pub strong: bool,
+}
+
+impl Figure {
+    pub fn of(value: Value) -> Self {
+        Self { value, of: None, bar: None, sort: None, paint: None, note: None, prefix: None, art: None, split: Arc::from([]), tips: Arc::from([]), alert: false, strong: false }
+    }
+
+    pub fn paint(self, paint: Paint) -> Self {
+        Self { paint: Some(paint), ..self }
+    }
+
+    pub fn bar(self, fraction: Value) -> Self {
+        Self { bar: Some(fraction), ..self }
+    }
+
+    pub fn sort(self, sort: Value) -> Self {
+        Self { sort: Some(sort), ..self }
+    }
+
+    pub fn out_of(self, of: Value) -> Self {
+        Self { of: Some(of), ..self }
+    }
+
+    pub fn note(self, note: &str) -> Self {
+        Self { note: Text::new(note).ok(), ..self }
+    }
+
+    pub fn prefix(self, prefix: &str) -> Self {
+        Self { prefix: Text::new(prefix).ok(), ..self }
+    }
+
+    pub fn art(self, art: Art) -> Self {
+        Self { art: Some(art), ..self }
+    }
+
+    pub fn split(self, split: Vec<Segment>) -> Self {
+        Self { split: split.into(), ..self }
+    }
+
+    pub fn tips(self, tips: Vec<TipLine>) -> Self {
+        Self { tips: tips.into(), ..self }
+    }
+
+    pub fn alert(self) -> Self {
+        Self { alert: true, ..self }
+    }
+
+    pub fn strong(self) -> Self {
+        Self { strong: true, ..self }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Icon {
+    pub art: Art,
+    pub name: Text,
+    pub count: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Icons {
+    Listed(Arc<[Icon]>),
+    Missing(Reason),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Stock {
+    pub produced: Value,
+    pub need: Value,
+    pub balance: Value,
+    pub share: Option<Fixed>,
+    pub ai: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StatusMark {
+    Dot,
+    Outline,
+    Fill,
+}
+
+const STATUS_MARKS: &[StatusMark] = &[StatusMark::Dot, StatusMark::Outline, StatusMark::Fill];
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Status {
+    pub word: TextValue,
+    pub mark: StatusMark,
+    pub tone: Tone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Glyph {
+    Helmet,
+    Place,
+    Loss,
+    Transfer,
+}
+
+const GLYPHS: &[Glyph] = &[Glyph::Helmet, Glyph::Place, Glyph::Loss, Glyph::Transfer];
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Mark {
+    Art(Art),
+    Tile(Art),
+    Glyph(Glyph),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PairCell {
+    pub a: Value,
+    pub b: Value,
+    pub split: Arc<[Segment]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub enum TableCell {
+    Info(Box<RowInfo>),
+    #[default]
+    Blank,
+    Figure(Box<Figure>),
+    Text(TextValue, Option<Text>),
+    Who(Box<Who>),
+    Flags(Arc<[Who]>),
+    Icons(Icons),
+    Hour(Value),
+    WinRate(Value, Value),
+    Stock(Box<Stock>),
+    Status(Box<Status>),
+    Action(Text),
+    Pair(Box<PairCell>),
+    Mark(Mark),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SortKey<'a> {
+    Value(&'a Value),
+    Text(&'a TextValue),
+    None,
+}
+
+impl TableCell {
+    pub fn sort_key(&self) -> SortKey<'_> {
+        match self {
+            TableCell::Figure(f) => SortKey::Value(f.sort.as_ref().unwrap_or(&f.value)),
+            TableCell::Text(t, _) => SortKey::Text(t),
+            TableCell::Who(w) => SortKey::Text(&w.name),
+            TableCell::Hour(v) | TableCell::WinRate(v, _) => SortKey::Value(v),
+            TableCell::Stock(s) => SortKey::Value(&s.balance),
+            TableCell::Status(s) => SortKey::Text(&s.word),
+            TableCell::Pair(p) => SortKey::Value(&p.a),
+            _ => SortKey::None,
+        }
+    }
+
+    pub fn figure(&self) -> Option<&Figure> {
+        match self {
+            TableCell::Figure(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    pub fn info(&self) -> Option<&RowInfo> {
+        match self {
+            TableCell::Info(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    pub fn value(&self) -> Option<&Value> {
+        match self {
+            TableCell::Figure(f) => Some(&f.value),
+            TableCell::Hour(v) | TableCell::WinRate(v, _) => Some(v),
+            TableCell::Stock(s) => Some(&s.balance),
+            TableCell::Pair(p) => Some(&p.a),
+            _ => None,
+        }
+    }
+
+    pub fn matches(&self, kind: Kind) -> bool {
+        matches!(
+            (self, kind),
+            (TableCell::Blank, _)
+                | (TableCell::Figure(_), Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded | Kind::Skill)
+                | (TableCell::Text(..), Kind::Text)
+                | (TableCell::Who(_), Kind::Who)
+                | (TableCell::Flags(_), Kind::Flags)
+                | (TableCell::Icons(_), Kind::Icons)
+                | (TableCell::Hour(_), Kind::Date)
+                | (TableCell::WinRate(..), Kind::WinRate)
+                | (TableCell::Stock(_), Kind::Stock(_))
+                | (TableCell::Status(_), Kind::Status)
+                | (TableCell::Action(_), Kind::Action)
+                | (TableCell::Pair(_), Kind::Pair)
+                | (TableCell::Mark(_), Kind::Mark)
+        )
+    }
+}
+
+pub const INFO: usize = 0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Store {
+    Keyed(Table<TableCell>),
+    Tail(Log<TableCell>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StoreDelta {
+    Keyed(TableDelta<TableCell>),
+    Tail(LogDelta<TableCell>),
+    Reset(Store),
+}
+
+impl Store {
+    pub fn len(&self) -> usize {
+        match self {
+            Store::Keyed(t) => t.len(),
+            Store::Tail(l) => l.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn columns(&self) -> &[Column] {
+        match self {
+            Store::Keyed(t) => t.columns(),
+            Store::Tail(l) => l.columns(),
+        }
+    }
+
+    pub fn key(&self, row: usize) -> &RowKey {
+        match self {
+            Store::Keyed(t) => &t.rows()[row].key,
+            Store::Tail(l) => &l.row_at(row).expect("row in log").key,
+        }
+    }
+
+    pub fn position(&self, key: &RowKey) -> Option<usize> {
+        match self {
+            Store::Keyed(t) => t.position(key),
+            Store::Tail(l) => l.position(key),
+        }
+    }
+
+    pub fn cell(&self, row: usize, column: usize) -> &TableCell {
+        static BLANK: TableCell = TableCell::Blank;
+        match self {
+            Store::Keyed(t) => t.get(row, column),
+            Store::Tail(l) => l.get(row, column),
+        }
+        .unwrap_or(&BLANK)
+    }
+
+    pub fn info(&self, row: usize) -> &RowInfo {
+        self.cell(row, INFO).info().expect("every row carries its info first")
+    }
+}
+
+impl Model for Store {
+    type Delta = StoreDelta;
+
+    fn diff(&self, next: &Self) -> StoreDelta {
+        match (self, next) {
+            (Store::Keyed(a), Store::Keyed(b)) => StoreDelta::Keyed(a.diff(b)),
+            (Store::Tail(a), Store::Tail(b)) => StoreDelta::Tail(a.diff(b)),
+            _ => StoreDelta::Reset(next.clone()),
+        }
+    }
+
+    fn apply(&mut self, d: &StoreDelta) {
+        match (self, d) {
+            (Store::Keyed(a), StoreDelta::Keyed(d)) => a.apply(d),
+            (Store::Tail(a), StoreDelta::Tail(d)) => a.apply(d),
+            (me, StoreDelta::Reset(s)) => *me = s.clone(),
+            _ => {}
+        }
+    }
+}
+
+impl StoreDelta {
+    pub fn is_empty(&self) -> bool {
+        match self {
+            StoreDelta::Keyed(d) => d.is_empty(),
+            StoreDelta::Tail(d) => d.is_empty(),
+            StoreDelta::Reset(_) => false,
+        }
+    }
+
+    pub fn reorders(&self) -> bool {
+        match self {
+            StoreDelta::Keyed(d) => d.reorders(),
+            StoreDelta::Tail(d) => d.reorders(),
+            StoreDelta::Reset(_) => true,
+        }
+    }
+
+    pub fn changed(&self) -> Vec<(&RowKey, u32)> {
+        match self {
+            StoreDelta::Keyed(d) => d.cells.iter().map(|(k, c, _)| (k, *c)).collect(),
+            StoreDelta::Tail(d) => d.cells.iter().map(|(k, c, _)| (k, *c)).collect(),
+            StoreDelta::Reset(_) => Vec::new(),
+        }
+    }
+}
+
+pub struct TableModel {
+    pub hour: i32,
+    pub spec: Spec<TableSpec>,
+    pub rows: Store,
+    pub(crate) memo: Mutex<Memo>,
+}
+
+impl Clone for TableModel {
+    fn clone(&self) -> Self {
+        Self { hour: self.hour, spec: self.spec.clone(), rows: self.rows.clone(), memo: Mutex::new(self.memo().clone()) }
+    }
+}
+
+impl std::fmt::Debug for TableModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TableModel").field("hour", &self.hour).field("spec", &self.spec).field("rows", &self.rows).finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for TableModel {
+    fn eq(&self, other: &Self) -> bool {
+        self.hour == other.hour && self.spec == other.spec && self.rows == other.rows
+    }
+}
+
+impl TableModel {
+    pub(crate) fn new(hour: i32, spec: TableSpec, rows: Store) -> Self {
+        Self { hour, spec: Spec(spec), rows, memo: Mutex::new(Memo::default()) }
+    }
+
+    pub(crate) fn memo(&self) -> std::sync::MutexGuard<'_, Memo> {
+        self.memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn spec(&self) -> &TableSpec {
+        &self.spec.0
+    }
+
+    pub fn columns(&self) -> &[Column] {
+        self.rows.columns()
+    }
+
+    pub fn look(&self, column: usize) -> &Look {
+        &self.spec.0.looks[column]
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn column(&self, key: &str) -> Option<usize> {
+        self.columns().iter().position(|c| &*c.key == key)
+    }
+
+    pub fn body(&self) -> Option<widget_core::Body> {
+        use widget_core::body::{EmptyReason, Refusal};
+        let spec = self.spec();
+        if let Some(reason) = &spec.refused {
+            let refusal = Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() };
+            return Some(widget_core::Body::Refused { refusal });
+        }
+        if !self.is_empty() || spec.window.is_some_and(|w| w.total > 0) || !spec.gaps.is_empty() {
+            return None;
+        }
+        let empty = spec.empty.as_ref();
+        if empty.is_some_and(|e| e.unavailable) {
+            return Some(widget_core::Body::NotApplicable { reason: empty.map_or_else(String::new, |e| e.message.to_string()) });
+        }
+        Some(widget_core::Body::Empty { reason: EmptyReason::Nothing { message: empty.map(|e| e.message.to_string()), partial: false } })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TableModelDelta {
+    pub hour: Option<i32>,
+    pub spec: Option<TableSpec>,
+    pub rows: Option<StoreDelta>,
+}
+
+impl TableModelDelta {
+    pub fn is_empty(&self) -> bool {
+        self.hour.is_none() && self.spec.is_none() && self.rows.as_ref().is_none_or(StoreDelta::is_empty)
+    }
+}
+
+impl Model for TableModel {
+    type Delta = TableModelDelta;
+
+    fn diff(&self, next: &Self) -> TableModelDelta {
+        let rows = self.rows.diff(&next.rows);
+        TableModelDelta { hour: (self.hour != next.hour).then_some(next.hour), spec: self.spec.diff(&next.spec), rows: (!rows.is_empty()).then_some(rows) }
+    }
+
+    fn apply(&mut self, d: &TableModelDelta) {
+        if let Some(h) = d.hour {
+            self.hour = h;
+        }
+        let spec_changed = d.spec.is_some();
+        self.spec.apply(&d.spec);
+        let Some(rows) = &d.rows else {
+            if spec_changed {
+                self.memo().invalidate();
+            }
+            return;
+        };
+        let memo = self.memo.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if spec_changed || rows.reorders() {
+            memo.invalidate();
+            self.rows.apply(rows);
+            return;
+        }
+        let looks = &self.spec.0.looks;
+        let touched: Vec<(usize, usize, Option<f64>)> = rows
+            .changed()
+            .into_iter()
+            .filter_map(|(key, column)| {
+                let (i, c) = (self.rows.position(key)?, column as usize);
+                let kind = looks.get(c)?.kind;
+                let total = self.rows.info(i).total;
+                Some((i, c, if total { None } else { crate::order::magnitude(kind, self.rows.cell(i, c)) }))
+            })
+            .collect();
+        self.rows.apply(rows);
+        for (i, c, old) in touched {
+            memo.touch(i, c, looks.get(c).is_some_and(|l| l.kind == Kind::Who));
+            let new = looks.get(c).filter(|_| !self.rows.info(i).total).and_then(|l| crate::order::magnitude(l.kind, self.rows.cell(i, c)));
+            memo.touch_max(c, old, new);
+        }
+    }
+}
+
+impl Codec for Kind {
+    fn encode(&self, w: &mut Writer) {
+        put_tag(w, KINDS, self);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        read_tag(r, KINDS)
+    }
+}
+
+impl Codec for Part {
+    fn encode(&self, w: &mut Writer) {
+        w.str(&self.label);
+        opt_str(w, &self.operator);
+        w.opt(&self.missing, |w, m| m.encode(w));
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Part { label: r.str()?, operator: read_opt_str(r)?, missing: r.opt(Reason::decode)? })
+    }
+}
+
+impl Codec for HeadGroup {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            HeadGroup::ShortOver => w.u8(0),
+            HeadGroup::Pair(a, b) => {
+                w.u8(1);
+                w.str(a);
+                w.str(b);
+            }
+            HeadGroup::Parts(p) => {
+                w.u8(u8::MAX);
+                list(w, p);
+            }
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match r.u8()? {
+            0 => HeadGroup::ShortOver,
+            1 => HeadGroup::Pair(r.str()?, r.str()?),
+            u8::MAX => HeadGroup::Parts(arc_list(r)?),
+            t => return Err(CodecError::BadTag(t)),
+        })
+    }
+}
+
+impl Codec for Look {
+    fn encode(&self, w: &mut Writer) {
+        self.kind.encode(w);
+        put_u16(w, self.priority);
+        for b in [self.pinned, self.hideable, self.sortable, self.bars, self.hidden, self.grow] {
+            w.bool(b);
+        }
+        w.list(&self.widest, |w, s| w.str(s));
+        opt_str(w, &self.unit);
+        opt_str(w, &self.hint);
+        put_tag(w, TONES, &self.tone);
+        w.opt(&self.head, |w, h| h.encode(w));
+        put_tag(w, NARROWS, &self.narrow);
+        put_tag(w, WIDTHS, &self.width);
+        w.opt(&self.icon, |w, a| a.encode(w));
+        w.opt(&self.missing, |w, m| m.encode(w));
+        w.opt(&self.partial, |w, m| m.encode(w));
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let kind = Kind::decode(r)?;
+        let priority = u16_of(r)?;
+        let (pinned, hideable, sortable, bars, hidden, grow) = (r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?);
+        let widest = r.list(Reader::str)?.into();
+        Ok(Look {
+            kind,
+            priority,
+            pinned,
+            hideable,
+            sortable,
+            bars,
+            hidden,
+            grow,
+            widest,
+            unit: read_opt_str(r)?,
+            hint: read_opt_str(r)?,
+            tone: read_tag(r, TONES)?,
+            head: r.opt(HeadGroup::decode)?,
+            narrow: read_tag(r, NARROWS)?,
+            width: read_tag(r, WIDTHS)?,
+            icon: r.opt(Art::decode)?,
+            missing: r.opt(Reason::decode)?,
+            partial: r.opt(Reason::decode)?,
+        })
+    }
+}
+
+impl Codec for Group {
+    fn encode(&self, w: &mut Writer) {
+        w.str(&self.key);
+        self.label.encode(w);
+        w.i64(self.order);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Group { key: r.str()?, label: TextValue::decode(r)?, order: r.i64()? })
+    }
+}
+
+impl Codec for Pane {
+    fn encode(&self, w: &mut Writer) {
+        w.str(&self.key);
+        self.title.encode(w);
+        w.opt(&self.art, |w, a| a.encode(w));
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Pane { key: r.str()?, title: TextValue::decode(r)?, art: r.opt(Art::decode)? })
+    }
+}
+
+impl Codec for Gap {
+    fn encode(&self, w: &mut Writer) {
+        put_i32(w, self.first);
+        put_i32(w, self.last);
+        self.reason.encode(w);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Gap { first: i32_of(r)?, last: i32_of(r)?, reason: Reason::decode(r)? })
+    }
+}
+
+impl Codec for Empty {
+    fn encode(&self, w: &mut Writer) {
+        w.str(&self.message);
+        opt_str(w, &self.detail);
+        w.bool(self.unavailable);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Empty { message: r.str()?, detail: read_opt_str(r)?, unavailable: r.bool()? })
+    }
+}
+
+impl Codec for TableSpec {
+    fn encode(&self, w: &mut Writer) {
+        list(w, &self.looks);
+        w.opt(&self.sort, |w, (c, d)| {
+            put_u16(w, *c);
+            put_tag(w, DIRECTIONS, d);
+        });
+        put_tag(w, ORDERS, &self.order);
+        put_tag(w, RANKS, &self.ranks);
+        put_tag(w, DENSITIES, &self.density);
+        put_tag(w, BARS, &self.bars);
+        put_tag(w, NARROW_MODES, &self.narrow);
+        w.bool(self.media);
+        w.bool(self.head);
+        w.opt(&self.top, |w, t| put_u32(w, *t));
+        list(w, &self.groups);
+        list(w, &self.panes);
+        w.opt(&self.log, |w, l| w.bool(l.by_date));
+        list(w, &self.gaps);
+        w.opt(&self.window, |w, win| {
+            put_u32(w, win.offset);
+            put_u32(w, win.total);
+        });
+        w.opt(&self.followed, |w, k| k.encode(w));
+        w.list(&self.warnings, |w, s| w.str(s));
+        w.opt(&self.empty, |w, e| e.encode(w));
+        opt_str(w, &self.refused);
+        opt_str(w, &self.end_note);
+        opt_str(w, &self.title);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(TableSpec {
+            looks: arc_list(r)?,
+            sort: r.opt(|r| Ok((u16_of(r)?, read_tag(r, DIRECTIONS)?)))?,
+            order: read_tag(r, ORDERS)?,
+            ranks: read_tag(r, RANKS)?,
+            density: read_tag(r, DENSITIES)?,
+            bars: read_tag(r, BARS)?,
+            narrow: read_tag(r, NARROW_MODES)?,
+            media: r.bool()?,
+            head: r.bool()?,
+            top: r.opt(u32_of)?,
+            groups: arc_list(r)?,
+            panes: arc_list(r)?,
+            log: r.opt(|r| Ok(LogLook { by_date: r.bool()? }))?,
+            gaps: arc_list(r)?,
+            window: r.opt(|r| Ok(Window { offset: u32_of(r)?, total: u32_of(r)? }))?,
+            followed: r.opt(RowKey::decode)?,
+            warnings: r.list(Reader::str)?.into(),
+            empty: r.opt(Empty::decode)?,
+            refused: read_opt_str(r)?,
+            end_note: read_opt_str(r)?,
+            title: read_opt_str(r)?,
+        })
+    }
+}
+
+impl Codec for TipFigure {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            TipFigure::Value(v, f) => {
+                w.bool(false);
+                v.encode(w);
+                f.encode(w);
+            }
+            TipFigure::Text(t) => {
+                w.bool(true);
+                t.encode(w);
+            }
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(if r.bool()? { TipFigure::Text(TextValue::decode(r)?) } else { TipFigure::Value(Value::decode(r)?, Format::decode(r)?) })
+    }
+}
+
+impl Codec for TipLine {
+    fn encode(&self, w: &mut Writer) {
+        w.str(&self.label);
+        self.figure.encode(w);
+        put_tag(w, TIP_TONES, &self.tone);
+        w.bool(self.indent);
+        w.bool(self.divider);
+        w.bool(self.strong);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(TipLine { label: r.str()?, figure: TipFigure::decode(r)?, tone: read_tag(r, TIP_TONES)?, indent: r.bool()?, divider: r.bool()?, strong: r.bool()? })
+    }
+}
+
+impl Codec for RowInfo {
+    fn encode(&self, w: &mut Writer) {
+        self.name.encode(w);
+        w.opt(&self.parent, |w, k| k.encode(w));
+        for b in [self.branch, self.open, self.total, self.muted, self.live] {
+            w.bool(b);
+        }
+        w.opt(&self.group, |w, g| put_u16(w, *g));
+        w.opt(&self.pane, |w, g| put_u16(w, *g));
+        w.opt(&self.hour, |w, h| put_i32(w, *h));
+        w.opt(&self.reveal, |w, h| put_i32(w, *h));
+        w.opt(&self.detail, |w, d| {
+            w.str(&d.detail);
+            w.str(&d.subject);
+        });
+        w.opt(&self.seek, |w, h| put_i32(w, *h));
+        opt_str(w, &self.country);
+        opt_str(w, &self.tip_title);
+        opt_str(w, &self.tip_note);
+        opt_str(w, &self.tip_action);
+        list(w, &self.tips);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let name = TextValue::decode(r)?;
+        let parent = r.opt(RowKey::decode)?;
+        let (branch, open, total, muted, live) = (r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?);
+        Ok(RowInfo {
+            name,
+            parent,
+            branch,
+            open,
+            total,
+            muted,
+            live,
+            group: r.opt(u16_of)?,
+            pane: r.opt(u16_of)?,
+            hour: r.opt(i32_of)?,
+            reveal: r.opt(i32_of)?,
+            detail: r.opt(|r| Ok(Detail { detail: r.str()?, subject: r.str()? }))?,
+            seek: r.opt(i32_of)?,
+            country: read_opt_str(r)?,
+            tip_title: read_opt_str(r)?,
+            tip_note: read_opt_str(r)?,
+            tip_action: read_opt_str(r)?,
+            tips: arc_list(r)?,
+        })
+    }
+}
+
+impl Codec for Who {
+    fn encode(&self, w: &mut Writer) {
+        self.name.encode(w);
+        w.opt(&self.paint, |w, p| p.encode(w));
+        w.opt(&self.art, |w, a| a.encode(w));
+        opt_text(w, &self.note);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Who { name: TextValue::decode(r)?, paint: r.opt(Paint::decode)?, art: r.opt(Art::decode)?, note: read_opt_text(r)? })
+    }
+}
+
+impl Codec for Segment {
+    fn encode(&self, w: &mut Writer) {
+        self.share.encode(w);
+        self.paint.encode(w);
+        w.bool(self.hatched);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Segment { share: Fixed::decode(r)?, paint: Paint::decode(r)?, hatched: r.bool()? })
+    }
+}
+
+impl Codec for Figure {
+    fn encode(&self, w: &mut Writer) {
+        self.value.encode(w);
+        for v in [&self.of, &self.bar, &self.sort] {
+            w.opt(v, |w, v| v.encode(w));
+        }
+        w.opt(&self.paint, |w, p| p.encode(w));
+        opt_text(w, &self.note);
+        opt_text(w, &self.prefix);
+        w.opt(&self.art, |w, a| a.encode(w));
+        list(w, &self.split);
+        list(w, &self.tips);
+        w.bool(self.alert);
+        w.bool(self.strong);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Figure {
+            value: Value::decode(r)?,
+            of: r.opt(Value::decode)?,
+            bar: r.opt(Value::decode)?,
+            sort: r.opt(Value::decode)?,
+            paint: r.opt(Paint::decode)?,
+            note: read_opt_text(r)?,
+            prefix: read_opt_text(r)?,
+            art: r.opt(Art::decode)?,
+            split: arc_list(r)?,
+            tips: arc_list(r)?,
+            alert: r.bool()?,
+            strong: r.bool()?,
+        })
+    }
+}
+
+impl Codec for Icon {
+    fn encode(&self, w: &mut Writer) {
+        self.art.encode(w);
+        text(w, &self.name);
+        w.opt(&self.count, |w, c| put_u32(w, *c));
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Icon { art: Art::decode(r)?, name: read_text(r)?, count: r.opt(u32_of)? })
+    }
+}
+
+impl Codec for Stock {
+    fn encode(&self, w: &mut Writer) {
+        for v in [&self.produced, &self.need, &self.balance] {
+            v.encode(w);
+        }
+        w.opt(&self.share, |w, s| s.encode(w));
+        w.bool(self.ai);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Stock { produced: Value::decode(r)?, need: Value::decode(r)?, balance: Value::decode(r)?, share: r.opt(Fixed::decode)?, ai: r.bool()? })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CellTag {
+    Info,
+    Blank,
+    Figure,
+    Text,
+    Who,
+    Flags,
+    Icons,
+    IconsMissing,
+    Hour,
+    WinRate,
+    Stock,
+    Status,
+    Action,
+    Pair,
+    MarkArt,
+    MarkTile,
+    MarkGlyph,
+}
+
+const CELL_TAGS: &[CellTag] = &[
+    CellTag::Info,
+    CellTag::Blank,
+    CellTag::Figure,
+    CellTag::Text,
+    CellTag::Who,
+    CellTag::Flags,
+    CellTag::Icons,
+    CellTag::IconsMissing,
+    CellTag::Hour,
+    CellTag::WinRate,
+    CellTag::Stock,
+    CellTag::Status,
+    CellTag::Action,
+    CellTag::Pair,
+    CellTag::MarkArt,
+    CellTag::MarkTile,
+    CellTag::MarkGlyph,
+];
+
+impl Codec for TableCell {
+    fn encode(&self, w: &mut Writer) {
+        let t = match self {
+            TableCell::Info(_) => CellTag::Info,
+            TableCell::Blank => CellTag::Blank,
+            TableCell::Figure(_) => CellTag::Figure,
+            TableCell::Text(..) => CellTag::Text,
+            TableCell::Who(_) => CellTag::Who,
+            TableCell::Flags(_) => CellTag::Flags,
+            TableCell::Icons(Icons::Listed(_)) => CellTag::Icons,
+            TableCell::Icons(Icons::Missing(_)) => CellTag::IconsMissing,
+            TableCell::Hour(_) => CellTag::Hour,
+            TableCell::WinRate(..) => CellTag::WinRate,
+            TableCell::Stock(_) => CellTag::Stock,
+            TableCell::Status(_) => CellTag::Status,
+            TableCell::Action(_) => CellTag::Action,
+            TableCell::Pair(_) => CellTag::Pair,
+            TableCell::Mark(Mark::Art(_)) => CellTag::MarkArt,
+            TableCell::Mark(Mark::Tile(_)) => CellTag::MarkTile,
+            TableCell::Mark(Mark::Glyph(_)) => CellTag::MarkGlyph,
+        };
+        put_tag(w, CELL_TAGS, &t);
+        match self {
+            TableCell::Info(i) => i.encode(w),
+            TableCell::Blank => {}
+            TableCell::Figure(f) => f.encode(w),
+            TableCell::Text(t, n) => {
+                t.encode(w);
+                opt_text(w, n);
+            }
+            TableCell::Who(who) => who.encode(w),
+            TableCell::Flags(f) => list(w, f),
+            TableCell::Icons(Icons::Listed(i)) => list(w, i),
+            TableCell::Icons(Icons::Missing(r)) => r.encode(w),
+            TableCell::Hour(v) => v.encode(w),
+            TableCell::WinRate(a, b) => {
+                a.encode(w);
+                b.encode(w);
+            }
+            TableCell::Stock(s) => s.encode(w),
+            TableCell::Status(s) => {
+                s.word.encode(w);
+                put_tag(w, STATUS_MARKS, &s.mark);
+                put_tag(w, TONES, &s.tone);
+            }
+            TableCell::Action(t) => text(w, t),
+            TableCell::Pair(p) => {
+                p.a.encode(w);
+                p.b.encode(w);
+                list(w, &p.split);
+            }
+            TableCell::Mark(Mark::Art(a) | Mark::Tile(a)) => a.encode(w),
+            TableCell::Mark(Mark::Glyph(g)) => put_tag(w, GLYPHS, g),
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match read_tag(r, CELL_TAGS)? {
+            CellTag::Info => TableCell::Info(Box::new(RowInfo::decode(r)?)),
+            CellTag::Blank => TableCell::Blank,
+            CellTag::Figure => TableCell::Figure(Box::new(Figure::decode(r)?)),
+            CellTag::Text => TableCell::Text(TextValue::decode(r)?, read_opt_text(r)?),
+            CellTag::Who => TableCell::Who(Box::new(Who::decode(r)?)),
+            CellTag::Flags => TableCell::Flags(arc_list(r)?),
+            CellTag::Icons => TableCell::Icons(Icons::Listed(arc_list(r)?)),
+            CellTag::IconsMissing => TableCell::Icons(Icons::Missing(Reason::decode(r)?)),
+            CellTag::Hour => TableCell::Hour(Value::decode(r)?),
+            CellTag::WinRate => TableCell::WinRate(Value::decode(r)?, Value::decode(r)?),
+            CellTag::Stock => TableCell::Stock(Box::new(Stock::decode(r)?)),
+            CellTag::Status => TableCell::Status(Box::new(Status { word: TextValue::decode(r)?, mark: read_tag(r, STATUS_MARKS)?, tone: read_tag(r, TONES)? })),
+            CellTag::Action => TableCell::Action(read_text(r)?),
+            CellTag::Pair => TableCell::Pair(Box::new(PairCell { a: Value::decode(r)?, b: Value::decode(r)?, split: arc_list(r)? })),
+            CellTag::MarkArt => TableCell::Mark(Mark::Art(Art::decode(r)?)),
+            CellTag::MarkTile => TableCell::Mark(Mark::Tile(Art::decode(r)?)),
+            CellTag::MarkGlyph => TableCell::Mark(Mark::Glyph(read_tag(r, GLYPHS)?)),
+        })
+    }
+}
+
+impl Codec for Store {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            Store::Keyed(t) => {
+                w.bool(false);
+                t.encode(w);
+            }
+            Store::Tail(l) => {
+                w.bool(true);
+                l.encode(w);
+            }
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let store = if r.bool()? { Store::Tail(Log::decode(r)?) } else { Store::Keyed(Table::decode(r)?) };
+        for i in 0..store.len() {
+            if store.cell(i, INFO).info().is_none() {
+                return Err(CodecError::BadNumber);
+            }
+        }
+        Ok(store)
+    }
+}
+
+impl Codec for StoreDelta {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            StoreDelta::Keyed(d) => {
+                w.u8(0);
+                d.encode(w);
+            }
+            StoreDelta::Tail(d) => {
+                w.u8(1);
+                d.encode(w);
+            }
+            StoreDelta::Reset(s) => {
+                w.u8(u8::MAX);
+                s.encode(w);
+            }
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match r.u8()? {
+            0 => StoreDelta::Keyed(TableDelta::decode(r)?),
+            1 => StoreDelta::Tail(LogDelta::decode(r)?),
+            u8::MAX => StoreDelta::Reset(Store::decode(r)?),
+            t => return Err(CodecError::BadTag(t)),
+        })
+    }
+}
+
+impl Codec for TableModel {
+    fn encode(&self, w: &mut Writer) {
+        put_i32(w, self.hour);
+        self.spec.encode(w);
+        self.rows.encode(w);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let hour = i32_of(r)?;
+        let spec = TableSpec::decode(r)?;
+        let rows = Store::decode(r)?;
+        if spec.looks.len() != rows.columns().len() {
+            return Err(CodecError::BadNumber);
+        }
+        Ok(TableModel::new(hour, spec, rows))
+    }
+}
+
+impl Codec for TableModelDelta {
+    fn encode(&self, w: &mut Writer) {
+        w.opt(&self.hour, |w, h| put_i32(w, *h));
+        w.opt(&self.spec, |w, s| s.encode(w));
+        w.opt(&self.rows, |w, d| d.encode(w));
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(TableModelDelta { hour: r.opt(i32_of)?, spec: r.opt(TableSpec::decode)?, rows: r.opt(StoreDelta::decode)? })
+    }
+}
