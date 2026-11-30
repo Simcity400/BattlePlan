@@ -558,8 +558,8 @@ fn a_floor_out_of_reach_one_way_is_solved_the_other_way() {
 
 #[test]
 fn the_order_of_colours_in_the_design_source_never_matters() {
-    let order = crate::generated::RESOLVE_ORDER_REVERSED;
     for mode in [Mode::Dark, Mode::Light] {
+        let order = crate::generated::RESOLVE_ORDER_REVERSED[mode.index()];
         let theme = crate::theme::Derivation::new(ThemeInputs::reference(mode)).run(&order).unwrap();
         assert_eq!(theme.colour(), Theme::built_in(mode).colour(), "{mode:?}");
     }

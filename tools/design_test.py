@@ -174,14 +174,20 @@ class Design(unittest.TestCase):
             self.assertIn("alpha: Some(0.00001)", generated)
             self.assertIn("CONTRAST_RANGE: (f64, f64) = (50.00000001, 100.0)", generated)
 
-    def test_references_that_cross_between_modes_are_refused_with_the_rule(self):
+    def test_references_that_cross_between_modes_resolve_in_each_mode_s_own_order(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
 
             fixed = {"keep": "fixed"}
             first = {"group": "Test", "role": "cross-a", "use": "test", "dark": "=cross-b", "light": "#808080", "derive": {"light": fixed}}
             second = {"group": "Test", "role": "cross-b", "use": "test", "dark": "#808080", "light": "=cross-a", "derive": {"dark": fixed}}
-            self.refused(root, "tokens.json", lambda t: t["colour"].extend([first, second]), "cross-a depends on cross-b in dark", "cross-b depends on cross-a in light", "One resolve order serves both modes")
+            self.edit(root, "tokens.json", lambda t: t["colour"].extend([first, second]))
+            code, out = run(root, "generate")
+            self.assertEqual(code, 0, out)
+            dark, light = [l for l in (root / design.OUTPUT).read_text(encoding="utf-8").split("pub(crate) const RESOLVE_ORDER:")[1].splitlines()[1:3]]
+            self.assertLess(dark.index("CrossB"), dark.index("CrossA"))
+            self.assertLess(light.index("CrossA"), light.index("CrossB"))
+            self.refused(root, "tokens.json", lambda t: next(e for e in t["colour"] if e["role"] == "cross-a").update(light="=cross-b", derive=None), "cycle in light", "cross-a", "cross-b")
 
 if __name__ == "__main__":
     unittest.main()
