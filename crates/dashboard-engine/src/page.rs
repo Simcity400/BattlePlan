@@ -8,7 +8,7 @@ use widget_core::body::{Choice, Subject};
 use widget_core::{Body, Ctx, FrameContent, Panel, TimeChip};
 
 use crate::cadence::Clock;
-use crate::core::{Decision, Delivery, Engine, Progress, Request, SourceId};
+use crate::core::{Decision, Delivery, Engine, Progress, Reading, Request, SourceId};
 use crate::store::Read;
 
 pub struct Placement {
@@ -17,18 +17,29 @@ pub struct Placement {
     pub rect: Rect,
 }
 
+struct Kept {
+    state: Arc<State>,
+    shows: i32,
+    rank: (i32, u8),
+    generation: u64,
+    model: Option<BarsModel>,
+}
+
 struct Widget {
     placement: Placement,
     source: SourceId,
     built: BuiltProgram,
     panel: Panel<Bars>,
-    shown: Option<(Arc<State>, Option<Arc<State>>, i32)>,
-    failed: Option<String>,
+    kept: Option<Kept>,
+    offered: bool,
+    drawn: Option<(Arc<State>, i32, Option<Arc<State>>)>,
     spare: Option<BarsModel>,
     restamped: bool,
     decision: Option<Decision>,
     presented: Option<u64>,
     cut: bool,
+    lookahead: Option<i32>,
+    posed: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -66,10 +77,6 @@ fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeChip>) -> Fr
     }
 }
 
-fn model_of(built: &BuiltProgram, options: &Options, state: &State, hour: i32) -> Result<BarsModel, String> {
-    model(built, options, state, hour)
-}
-
 pub fn model(built: &BuiltProgram, options: &Options, state: &State, hour: i32) -> Result<BarsModel, String> {
     match built {
         BuiltProgram::Bind(bind) => widget_bars::project(bind, &state.table, hour).map_err(|e| e.to_string()),
@@ -97,84 +104,133 @@ impl Widget {
         Some(Body::Choose { choice: Choice::Country { prompt: Some(choose.prompt.to_owned()) } })
     }
 
+    fn per_hour(&self) -> bool {
+        matches!(self.built, BuiltProgram::PerHour(_))
+    }
+
+    fn offer(&mut self, reading: &Reading) {
+        let better = self.kept.as_ref().is_none_or(|k| reading.generation > k.generation || reading.generation == k.generation && reading.rank() > k.rank);
+        if !better || self.placement.view.unbound(&self.placement.options).is_some() {
+            return;
+        }
+        let restamp = !self.per_hour() && self.kept.as_ref().is_some_and(|k| Arc::ptr_eq(&k.state, &reading.state));
+        let model = if restamp {
+            None
+        } else {
+            match model(&self.built, &self.placement.options, &reading.state, reading.shows) {
+                Ok(model) => Some(model),
+                Err(_) => return,
+            }
+        };
+        self.kept = Some(Kept { state: Arc::clone(&reading.state), shows: reading.shows, rank: reading.rank(), generation: reading.generation, model });
+        self.offered = true;
+    }
+
     fn clear(&mut self) {
         self.panel.clear_model();
-        self.shown = None;
+        self.drawn = None;
         self.spare = None;
-        self.failed = None;
+        self.lookahead = None;
+    }
+
+    fn set_model(&mut self, model: BarsModel, next: Option<BarsModel>) {
+        self.lookahead = next.as_ref().map(|m| m.hour);
+        self.panel.set_model(model, next);
+    }
+
+    fn draw(&mut self, state: &Arc<State>, hour: i32, next: Option<(&Arc<State>, i32)>) -> Result<bool, String> {
+        let next_state = next.map(|(n, _)| n);
+        let restamp = match &self.drawn {
+            Some((s, h, n)) if Arc::ptr_eq(s, state) => {
+                let same_next = match (n, next_state) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if *h == hour && same_next {
+                    return Ok(false);
+                }
+                (*h == hour || !self.per_hour()) && self.panel.model().is_some()
+            }
+            _ => false,
+        };
+        let next_model = next.and_then(|(n, h)| model(&self.built, &self.placement.options, n, h).ok());
+        let reused = if restamp { self.spare.take().or_else(|| self.panel.model().cloned()) } else { None };
+        let built = match reused {
+            Some(mut current) => {
+                current.hour = hour;
+                self.restamped = true;
+                self.set_model(current, next_model);
+                false
+            }
+            None => {
+                self.spare = None;
+                let fresh = self.kept.as_mut().filter(|k| Arc::ptr_eq(&k.state, state) && k.shows == hour).and_then(|k| k.model.take());
+                let main = match fresh {
+                    Some(main) => main,
+                    None => model(&self.built, &self.placement.options, state, hour)?,
+                };
+                self.set_model(main, next_model);
+                true
+            }
+        };
+        self.drawn = Some((Arc::clone(state), hour, next_state.cloned()));
+        Ok(built)
     }
 
     fn apply(&mut self, decision: Decision) -> bool {
-        if self.decision.as_ref() == Some(&decision) {
+        if !std::mem::take(&mut self.offered) && self.decision.as_ref() == Some(&decision) {
             return false;
         }
         let mut built = false;
-        let mut kept = None;
-        let mut body = decision.body.clone();
-        let mut chip = decision.chip;
-        let per_hour = matches!(self.built, BuiltProgram::PerHour(_));
-        let next_hour = decision.next_hour.unwrap_or(decision.hour);
-        match (&decision.now, self.unbound()) {
-            (_, Some(choose)) => {
-                self.clear();
-                body = choose;
+        let next = decision.next.clone().map(|n| (n, decision.next_hour.unwrap_or(decision.hour)));
+        let (body, chip, generation) = if let Some(choose) = self.unbound() {
+            self.clear();
+            (choose, decision.chip, None)
+        } else {
+            match (&decision.body, &decision.now) {
+                (Body::Picture, Some(now)) => match self.draw(&Arc::clone(now), decision.hour, next.as_ref().map(|(n, h)| (n, *h))) {
+                    Ok(b) => {
+                        built = b;
+                        (Body::Picture, decision.chip, decision.generation)
+                    }
+                    Err(reason) => {
+                        self.clear();
+                        (Body::NotRecorded { reason: Some(reason), span: None }, decision.chip, decision.generation)
+                    }
+                },
+                (Body::NotRecorded { .. } | Body::OutsideRecording { .. } | Body::Failed { .. }, _) => {
+                    self.clear();
+                    (decision.body.clone(), decision.chip, decision.generation)
+                }
+                _ => match self.kept.as_ref().map(|k| (Arc::clone(&k.state), k.shows, k.generation)) {
+                    Some((state, shows, generation)) => match self.draw(&state, shows, None) {
+                        Ok(b) => {
+                            built = b;
+                            (Body::Held { since: shows }, TimeChip::Held { hour: shows }, Some(generation))
+                        }
+                        Err(_) => {
+                            self.kept = None;
+                            self.clear();
+                            (Body::Waiting, TimeChip::Reading { hour: decision.at, spinner: true }, None)
+                        }
+                    },
+                    None => {
+                        self.clear();
+                        match decision.body {
+                            Body::Held { .. } => (Body::Waiting, TimeChip::Reading { hour: decision.at, spinner: true }, None),
+                            _ => (decision.body.clone(), decision.chip, None),
+                        }
+                    }
+                },
             }
-            (None, None) => self.clear(),
-            (Some(now), None) => {
-                let same_states = self.shown.as_ref().is_some_and(|(held, next, _)| {
-                    Arc::ptr_eq(held, now)
-                        && match (next, &decision.next) {
-                            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                            (None, None) => true,
-                            _ => false,
-                        }
-                });
-                let same_hour = self.shown.as_ref().is_some_and(|(_, _, hour)| *hour == decision.hour);
-                if same_states && !same_hour && !per_hour && self.failed.is_none() {
-                    if let Some(mut model) = self.spare.take().or_else(|| self.panel.model().cloned()) {
-                        model.hour = decision.hour;
-                        let next = decision.next.as_ref().and_then(|n| model_of(&self.built, &self.placement.options, n, next_hour).ok());
-                        self.panel.set_model(model, next);
-                        self.restamped = true;
-                    }
-                } else if !same_states || per_hour && !same_hour {
-                    self.spare = None;
-                    match model(&self.built, &self.placement.options, now, decision.hour) {
-                        Ok(model) => {
-                            let next = decision.next.as_ref().and_then(|n| model_of(&self.built, &self.placement.options, n, next_hour).ok());
-                            self.panel.set_model(model, next);
-                            self.failed = None;
-                            built = true;
-                        }
-                        Err(_) if !matches!(decision.body, Body::Picture) && self.panel.model().is_some() => kept = self.panel.model().map(|m| m.hour),
-                        Err(reason) => {
-                            self.panel.clear_model();
-                            self.failed = Some(reason);
-                        }
-                    }
-                }
-                if let Some(hour) = kept {
-                    body = Body::Held { since: hour };
-                    chip = TimeChip::Held { hour };
-                } else {
-                    self.shown = Some((Arc::clone(now), decision.next.clone(), decision.hour));
-                }
-                if let Some(reason) = &self.failed {
-                    if matches!(decision.body, Body::Picture) {
-                        body = Body::NotRecorded { reason: Some(reason.clone()), span: None };
-                    } else {
-                        body = Body::Waiting;
-                        chip = TimeChip::Reading { hour: decision.at, spinner: true };
-                    }
-                }
+        };
+        if let Some(generation) = generation {
+            self.kept.take_if(|k| k.generation < generation);
+            if self.presented != Some(generation) {
+                self.presented = Some(generation);
+                self.cut = true;
             }
-        }
-        if let Some(generation) = decision.generation
-            && kept.is_none()
-            && self.presented != Some(generation)
-        {
-            self.presented = Some(generation);
-            self.cut = true;
         }
         self.panel.set_body(body);
         self.panel.set_frame(frame(self.placement.view, Some(&decision), Some(chip)));
@@ -198,7 +254,7 @@ impl Page {
             let built = BuiltProgram::of(placement.view, &placement.options);
             let size = (placement.rect.width(), placement.rect.height());
             let panel = Panel::new(frame(placement.view, None, None), subject(placement.view), size);
-            widgets.push(Widget { placement, source, built, panel, shown: None, failed: None, spare: None, restamped: false, decision: None, presented: None, cut: false });
+            widgets.push(Widget { placement, source, built, panel, kept: None, offered: false, drawn: None, spare: None, restamped: false, decision: None, presented: None, cut: false, lookahead: None, posed: 0.0 });
         }
         Ok(Self { engine, widgets })
     }
@@ -221,6 +277,11 @@ impl Page {
 
     pub fn panel(&self, widget: usize) -> &Panel<Bars> {
         &self.widgets[widget].panel
+    }
+
+    pub fn lookahead(&self, widget: usize) -> Option<(i32, f32)> {
+        let widget = &self.widgets[widget];
+        widget.lookahead.map(|hour| (hour, widget.posed))
     }
 
     pub fn requests(&mut self, clock: &Clock) -> Vec<Request> {
@@ -259,10 +320,17 @@ impl Page {
             Some(c) if clock.playing && clock.speed > 0.0 => (f64::from(c.stride) / clock.speed) as f32,
             _ => f32::INFINITY,
         };
+        let mut due: Vec<Vec<Reading>> = (0..self.engine.sources()).map(|source| self.engine.take_due(source)).collect();
+        for readings in &mut due {
+            readings.sort_by(|a, b| (b.generation, b.rank()).cmp(&(a.generation, a.rank())));
+        }
         for (i, widget) in self.widgets.iter_mut().enumerate() {
             let decision = self.engine.decide(widget.source, clock.playing);
             let fraction = decision.fraction;
             let t0 = now();
+            for reading in &due[widget.source] {
+                widget.offer(reading);
+            }
             stats.models += usize::from(widget.apply(decision));
             let t1 = now();
             let cut = std::mem::take(&mut widget.cut);
@@ -276,6 +344,7 @@ impl Page {
             }
             let held = !matches!(widget.panel.body, Body::Picture);
             let pose = widget_core::Clock { dt, fraction: if held { 0.0 } else { fraction }, interval, playing: clock.playing, reduced: false, reset: cut };
+            widget.posed = pose.fraction;
             widget.panel.pose(cx, &pose);
             let patch = widget.panel.patch();
             stats.patch_bytes += patch.bytes();
