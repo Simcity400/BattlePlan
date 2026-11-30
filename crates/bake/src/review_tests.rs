@@ -462,3 +462,23 @@ fn item_r4_2_a_variant_skipped_for_corruption_never_displaces_a_good_manifest() 
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "a variant known to be corrupt replaced the good one");
     drop(reader);
 }
+
+#[test]
+fn item_r4_3_a_stop_ends_verification_and_comparison_and_says_so() {
+    let root = dir("verify-stop");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let key = dataset::cache_key(&recording, &instance, span);
+    let Ok(Ok(writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+    writer.close().unwrap();
+    let other = crate::verify::other_cache_root(&root.0);
+    for (stop, expect_stopped) in [(false, false), (true, true)] {
+        let stop = AtomicBool::new(stop);
+        let compared = crate::verify::compare_in(&recording, span, &cache, &other, &instance, &stop).unwrap();
+        assert_eq!((compared.stopped, compared.compared == 0), (expect_stopped, expect_stopped), "comparison: {compared:?}");
+        let verified = crate::verify::sampled(&recording, span, &cache, &instance, vec![0, 0, 0], |_| named("hour 0"), &stop).unwrap();
+        assert_eq!((verified.stopped, verified.compared == 0), (expect_stopped, expect_stopped), "verification: {verified:?}");
+    }
+}
