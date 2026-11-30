@@ -324,3 +324,49 @@ fn progress_computed_off_the_frame_thread_is_handed_in_for_each_source_the_page_
     page.set_progress(0, Progress { hours_baked: 2, hours: 4, days_baked: 1, days: 1 });
     assert_eq!(page.requests(&paused), [Request { source: 0, hour: 2_000, generation: 0 }], "new coverage asks again, for that source only");
 }
+
+fn hosted(rect: Rect) -> Placement {
+    let view = views::find("army-size", "race").unwrap();
+    Placement { view, options: view.options([("countFor".to_owned(), views::OptionValue::Choice(Arc::from("host")))]).unwrap(), rect }
+}
+
+fn exact_everywhere(page: &mut Page, clock: &Clock) -> Vec<Request> {
+    let requests = page.requests(clock);
+    for request in &requests {
+        page.deliver(exact(request));
+    }
+    requests
+}
+
+#[test]
+fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_reading() {
+    let kit = Kit::new();
+    let (small, wide) = (Rect::new(0.0, 0.0, 480.0, 300.0), Rect::new(10.0, 20.0, 910.0, 420.0));
+    let mut page = Page::new(vec![placement("army-size", "race", small), hosted(small)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    assert_eq!(exact_everywhere(&mut page, &paused).len(), 2);
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let model = page.panel(0).model().cloned();
+    assert!(model.is_some());
+
+    page.place(0, wide);
+    assert!(page.requests(&paused).is_empty(), "a move asks nothing again");
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!((page.rect(0), page.panel(0).size(), page.panel(0).body()), (wide, (900.0, 400.0), &Body::Picture));
+    assert_eq!(page.panel(0).model().cloned(), model, "the reading is kept and laid out again");
+
+    page.arrange(vec![placement("army-size", "mix", small), hosted(wide), placement("army-size", "race", small)]).unwrap();
+    assert_eq!(page.len(), 3);
+    assert_eq!(page.requests(&paused), [], "the new widget reads a source already answered for this hour");
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.panel(2).model().cloned(), model, "the army race moved to the end with its reading");
+    assert_eq!((page.rect(1), page.panel(1).body()), (wide, &Body::Picture));
+    assert_eq!(page.panel(0).body(), &Body::Picture, "a new widget on a source in hand draws at once");
+
+    page.arrange(vec![placement("army-size", "race", small)]).unwrap();
+    assert_eq!(page.sources().map(|(_, i)| i.to_string()).collect::<Vec<_>>(), ["land.army?count=owner"]);
+    let later = clock(800.0, 0.0, false, 0);
+    assert_eq!(page.requests(&later).iter().map(|r| r.source).collect::<Vec<_>>(), [0], "a source no widget shows is not read");
+    page.arrange(vec![hosted(small)]).unwrap();
+    assert_eq!(page.requests(&later), [Request { source: 1, hour: 800, generation: 0 }], "a source shown again reads again");
+}
