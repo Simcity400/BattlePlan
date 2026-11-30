@@ -6,7 +6,7 @@ use widget_core::model::series::Summary;
 use widget_core::paint::{hatch, legend};
 use widget_core::{Fade, Out, Projection, Stack, StackItem, Window};
 
-use crate::layout::{ChartLayout, ChartState, ChartTarget, EndLabel, LinePlace, Raw, axis_key, chunk_origin, mixed, split};
+use crate::layout::{ChartLayout, ChartState, ChartTarget, EndLabel, LinePlace, Raw, axis_key, chunk_origin, split, uneven};
 use crate::model::{Form, TimeChartModel};
 
 fn window(l: &ChartLayout, origin: f32) -> Window {
@@ -57,7 +57,7 @@ struct Slots {
     lines: Vec<Origins>,
     stack: Origins,
     tlabels: Vec<SlotId>,
-    lane: Option<SlotId>,
+    lane: Option<(SlotId, ClipId)>,
     icons: Vec<SlotId>,
     labels: Vec<SlotId>,
     dots: Vec<SlotId>,
@@ -99,7 +99,7 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
             Some(out.project(Projection { x: Some(window(l, l.x_origin)), point: Some(Tween::from(Point::new(at, 0.0))), fade: Some(fade), ..plain(tlabel_key(t.hour)) }))
         })
         .collect();
-    let lane = (!l.markers.is_empty()).then(|| out.project(Projection { x: Some(window(l, l.x_origin)), ..plain(Key::of(("tc", "marker-lane"))) }));
+    let lane = (!l.markers.is_empty()).then(|| (out.project(Projection { x: Some(window(l, l.x_origin)), ..plain(Key::of(("tc", "marker-lane"))) }), out.b.clip(l.marker_lane)));
     let icons = l
         .markers
         .iter()
@@ -170,8 +170,10 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, cx: &C
     }
     out.b.set_clip(ClipId::WIDGET);
     out.group(Key::of(("tc", "g", "tlabels")), stamps.tlabels, |out| tlabels(l, &slots, cx, out));
-    if let Some(lane) = slots.lane {
+    if let Some((lane, clip)) = slots.lane {
+        out.b.set_clip(clip);
         out.group(Key::of(("tc", "g", "markers")), stamps.markers, |out| markers(l, lane, &slots.icons, cx, out));
+        out.b.set_clip(ClipId::WIDGET);
     }
     for (e, slot) in l.labels.iter().zip(&slots.labels) {
         out.group(Key::of(("tc", "g", "who", e.key.as_str())), e.who, |out| who(e, *slot, cx, out));
@@ -181,7 +183,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, cx: &C
         out.group(Key::of(("tc", "g", "legend")), stamps.legend, |out| {
             legend(out, Key::of(("tc", "legend")), *rect, entries, model.spec().unit.as_deref(), cx);
             for (k, r) in hits {
-                out.hit(ChartTarget::Legend(k.clone()), *r);
+                out.hit(k.clone(), *r);
             }
         });
     }
@@ -294,6 +296,11 @@ fn label(e: &EndLabel, slot: SlotId, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let row = (-f32::midpoint(h, 0.0), h);
     let x = label_x(e, cx).1;
     out.b.text(k.child("value"), Point::new(x.round(), baseline(row.0, row.1, &e.value)), &e.value, e.value_ink);
+    if e.partial {
+        let tab = &cx.styles.table;
+        let tx = (x + e.value.width + cx.styles.bars.partial_tab_gap).round();
+        out.b.hatch(k.child("partial"), Rect::from_size(tx, (-f32::midpoint(tab.partial_tab_h, 0.0)).round(), tab.partial_tab_w, tab.partial_tab_h), &hatch(cx, 0.0));
+    }
     out.hit(ChartTarget::Label(e.key.clone()), Rect::new(0.0, row.0, e.width.max(x + e.value.width), row.0 + row.1));
 }
 
@@ -380,8 +387,9 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
         let nb = buf[usize::try_from(ahead - from).unwrap_or_default()];
         nb.has_value() && !nb.breaks_before()
     };
-    let mut run: Option<(Point, f32)> = None;
-    let mut lone: Option<Point> = None;
+    let partial = line.colour.with_alpha(cx.styles.time_chart.secondary_opacity * f32::from(line.colour.a()) / f32::from(u8::MAX));
+    let mut run: Option<(Point, f32, Color)> = None;
+    let mut lone: Option<(Point, Color)> = None;
     for p in pieces.iter() {
         let (sum, x) = (p.sum, p.x);
         if !sum.has_value() {
@@ -390,6 +398,7 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
             prev = None;
             continue;
         }
+        let ink = if sum.is_partial() { partial } else { line.colour };
         let (lo, hi) = (sum.drawn_min(), sum.drawn_max());
         let flat = lo == hi;
         match prev.filter(|_| !sum.breaks_before()) {
@@ -398,27 +407,30 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
                 if let Some(fill) = area {
                     out.b.tiled_area(next(gk, &mut n), Area { x0: p.x, x1: x, top0: p.y, top1: if step { p.y } else { sum.first }, bottom: 0.0 }, &AreaPaint::Solid(fill));
                 }
+                if run.is_some_and(|r| r.2 != ink) {
+                    flush(out, &mut run, line, gk, &mut n);
+                }
                 if flat && p.y == sum.first {
-                    run = Some(run.map_or((p, x), |(a, _)| (a, x)));
+                    run = Some(run.map_or((p, x, ink), |(a, _, c)| (a, x, c)));
                 } else {
                     flush(out, &mut run, line, gk, &mut n);
                     if step {
-                        seg(out, next(gk, &mut n), p, Point::new(x, p.y), line);
-                        seg(out, next(gk, &mut n), Point::new(x, p.y), Point::new(x, sum.first), line);
+                        seg(out, next(gk, &mut n), p, Point::new(x, p.y), line, ink);
+                        seg(out, next(gk, &mut n), Point::new(x, p.y), Point::new(x, sum.first), line, ink);
                     } else {
-                        seg(out, next(gk, &mut n), p, Point::new(x, sum.first), line);
+                        seg(out, next(gk, &mut n), p, Point::new(x, sum.first), line, ink);
                     }
                 }
             }
             None => {
                 flush(out, &mut run, line, gk, &mut n);
                 dot(out, &mut lone, line, gk, &mut n);
-                lone = Some(Point::new(x, sum.first));
+                lone = Some((Point::new(x, sum.first), ink));
             }
         }
         if !flat {
             flush(out, &mut run, line, gk, &mut n);
-            seg(out, next(gk, &mut n), Point::new(x, lo), Point::new(x, hi), line);
+            seg(out, next(gk, &mut n), Point::new(x, lo), Point::new(x, hi), line, ink);
             lone = None;
         }
         prev = if sum.breaks_after() { None } else { Some(Point::new(x, sum.last)) };
@@ -434,9 +446,9 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
     out.b.end_join();
 }
 
-fn dot(out: &mut Out<ChartTarget>, lone: &mut Option<Point>, line: &LinePlace, group: Key, n: &mut u32) {
-    if let Some(p) = lone.take() {
-        seg(out, next(group, n), p, p, line);
+fn dot(out: &mut Out<ChartTarget>, lone: &mut Option<(Point, Color)>, line: &LinePlace, group: Key, n: &mut u32) {
+    if let Some((p, ink)) = lone.take() {
+        seg(out, next(group, n), p, p, line, ink);
     }
 }
 
@@ -445,21 +457,21 @@ fn next(group: Key, n: &mut u32) -> Key {
     group.child(*n)
 }
 
-fn seg(out: &mut Out<ChartTarget>, key: Key, a: Point, b: Point, line: &LinePlace) {
-    out.b.line(key, (a, b), line.width, line.colour);
+fn seg(out: &mut Out<ChartTarget>, key: Key, a: Point, b: Point, line: &LinePlace, ink: Color) {
+    out.b.line(key, (a, b), line.width, ink);
 }
 
-fn flush(out: &mut Out<ChartTarget>, run: &mut Option<(Point, f32)>, line: &LinePlace, group: Key, n: &mut u32) {
-    if let Some((a, x)) = run.take() {
-        seg(out, next(group, n), a, Point::new(x, a.y), line);
+fn flush(out: &mut Out<ChartTarget>, run: &mut Option<(Point, f32, Color)>, line: &LinePlace, group: Key, n: &mut u32) {
+    if let Some((a, x, ink)) = run.take() {
+        seg(out, next(group, n), a, Point::new(x, a.y), line, ink);
     }
 }
 
-fn columns(raws: &mut [Raw<'_>], shift: u32, b: u64, sums: &[Summary], out: &mut Vec<(u64, u64)>, cols: &mut Vec<Summary>) {
+fn columns(raws: &mut [Raw<'_>], shift: u32, b: u64, sums: &[Summary], share: bool, out: &mut Vec<(u64, u64)>, cols: &mut Vec<Summary>) {
     if sums.iter().all(Summary::is_empty) {
         return;
     }
-    if shift == 0 || !sums.iter().any(mixed) {
+    if shift == 0 || !sums.iter().any(|s| uneven(s, share)) {
         out.push((b << shift, (b + 1) << shift));
         cols.extend_from_slice(sums);
         return;
@@ -469,8 +481,8 @@ fn columns(raws: &mut [Raw<'_>], shift: u32, b: u64, sums: &[Summary], out: &mut
     let start = b << shift;
     let left: Vec<Summary> = raws.iter_mut().map(|r| r.sum(start, n)).collect();
     let right: Vec<Summary> = raws.iter_mut().map(|r| r.sum(start + n, n)).collect();
-    columns(raws, k, b << 1, &left, out, cols);
-    columns(raws, k, (b << 1) + 1, &right, out, cols);
+    columns(raws, k, b << 1, &left, share, out, cols);
+    columns(raws, k, (b << 1) + 1, &right, share, out, cols);
 }
 
 fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: SlotId, o: f32, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
@@ -501,17 +513,18 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: SlotId
     for k in 0..n {
         at.clear();
         at.extend(sums.iter().map(|col| col[k]));
-        columns(&mut raws, s, lo + k as u64, &at, &mut spans, &mut cols);
+        columns(&mut raws, s, lo + k as u64, &at, share, &mut spans, &mut cols);
     }
     let width = lines.len();
-    let mut runs: Vec<Option<(f32, f32, f32, f32)>> = vec![None; width];
+    let mut runs: Vec<Option<(f32, f32, f64, f64)>> = vec![None; width];
     let mut edges: Vec<(Point, Point, Color)> = Vec::new();
     let mut unknown: Vec<(f32, f32)> = Vec::new();
-    let emit = |out: &mut Out<ChartTarget>, i: usize, r: (f32, f32, f32, f32), edges: &mut Vec<(Point, Point, Color)>, keys: &mut u32| {
+    let emit = |out: &mut Out<ChartTarget>, i: usize, r: (f32, f32, f64, f64), edges: &mut Vec<(Point, Point, Color)>, keys: &mut u32| {
         let colour = l.lines[i].colour;
         let fill = colour.with_alpha(st.stack_fill_opacity * l.lines[i].opacity);
-        out.b.tiled_area(next(gk, keys), Area { x0: r.0, x1: r.1, top0: r.3, top1: r.3, bottom: r.2 }, &AreaPaint::Solid(fill));
-        edges.push((Point::new(r.0, r.3), Point::new(r.1, r.3), colour.with_alpha(l.lines[i].opacity)));
+        let (bottom, top) = (r.2 as f32, r.3 as f32);
+        out.b.tiled_area(next(gk, keys), Area { x0: r.0, x1: r.1, top0: top, top1: top, bottom }, &AreaPaint::Solid(fill));
+        edges.push((Point::new(r.0, top), Point::new(r.1, top), colour.with_alpha(l.lines[i].opacity)));
     };
     for (p, &(a, z)) in spans.iter().enumerate() {
         let col = &cols[p * width..(p + 1) * width];
@@ -526,10 +539,10 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: SlotId
             }
         }
         let gap = negative_share || partial;
-        let total: f32 = if share { col.iter().filter(|v| v.has_value()).map(|v| v.last).sum() } else { 1.0 };
-        let (mut up, mut down) = (0.0f32, 0.0f32);
+        let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
+        let (mut up, mut down) = (0.0f64, 0.0f64);
         for (i, sum) in col.iter().enumerate() {
-            let v = if gap || !sum.has_value() || total <= 0.0 { None } else { Some(if share { sum.last / total } else { sum.last }) };
+            let v = if gap || !sum.has_value() || total <= 0.0 { None } else { Some(if share { f64::from(sum.last) / total } else { f64::from(sum.last) }) };
             let next = v.map(|v| if v >= 0.0 { (x0, x1, up, up + v) } else { (x0, x1, down + v, down) }).filter(|r| r.3 > r.2);
             match (runs[i], next) {
                 (Some(r), Some(n)) if r.1 == n.0 && r.2 == n.2 && r.3 == n.3 => runs[i] = Some((r.0, n.1, r.2, r.3)),
@@ -555,19 +568,21 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: SlotId
     for (a, b, colour) in edges {
         out.b.line(next(gk, &mut keys), (a, b), st.stack_edge, colour);
     }
+    out.b.end_join();
     if !unknown.is_empty() {
         out.b.set_slot(time);
+        out.b.join(gk.child("unknown"));
         let ground = hatch(cx, 0.0);
         for (a, z) in unknown {
             out.b.hatch(next(gk, &mut keys), Rect::new(a, l.plot.y0, z, l.plot.y1), &ground);
         }
+        out.b.end_join();
     }
-    out.b.end_join();
 }
 
 fn semantics(model: &TimeChartModel, l: &ChartLayout, out: &mut Out<ChartTarget>) {
     let spec = model.spec();
-    let range = widget_core::date::format_date_range(l.origin.saturating_add(l.window.0.max(0.0) as i32), l.hour);
+    let range = widget_core::date::format_date_range(l.origin.saturating_add(l.window.0.max(0.0) as i32), l.origin.saturating_add(l.window.1.max(0.0) as i32));
     let n = l.lines.len();
     let name = format!("{}: {n} series, {range}", spec.measure);
     let chart = out.node(Node::new(Key::of(("tc", "chart")), Role::Chart, l.plot).name(name).hour(l.hour));
