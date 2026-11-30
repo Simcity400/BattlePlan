@@ -377,12 +377,17 @@ impl Inner {
                 truncated = true;
                 let mut ell = Laid { glyphs: Vec::new(), ends: Vec::new(), pen: 0.0 };
                 self.shape_run(0, "\u{2026}", BufferFlags::empty(), &Style { tracking: 0.0, ..*style }, size_dev, &mut ell);
-                let keep = laid.ends.iter().rev().find(|(_, end)| end + ell.pen <= max_dev).copied().unwrap_or((0, 0.0));
-                laid.glyphs.truncate(keep.0);
-                for g in ell.glyphs {
-                    laid.glyphs.push(PlacedGlyph { x: g.x + keep.1.round() as i32, ..g });
+                if ell.pen > max_dev {
+                    laid.glyphs.clear();
+                    laid.pen = 0.0;
+                } else {
+                    let keep = laid.ends.iter().rev().find(|(_, end)| end + ell.pen <= max_dev).copied().unwrap_or((0, 0.0));
+                    laid.glyphs.truncate(keep.0);
+                    for g in ell.glyphs {
+                        laid.glyphs.push(PlacedGlyph { x: g.x + keep.1.round() as i32, ..g });
+                    }
+                    laid.pen = keep.1 + ell.pen;
                 }
-                laid.pen = keep.1 + ell.pen;
             }
         }
         ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated }
