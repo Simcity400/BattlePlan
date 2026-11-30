@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use proptest::collection::vec;
 use proptest::prelude::any;
 
@@ -13,7 +15,8 @@ use crate::pages::{PagesEvent, SaveAs};
 use crate::map::{MapEffect, MapEvent, MapSurface};
 use crate::session::{CampaignEffect, CampaignEvent, NoteEdit, RecordingId, Role};
 use crate::export::Exporting;
-use crate::layout::{PagesDocument, Placement};
+use crate::layout::{LayoutId, PageId, PagesDocument, Placement};
+use crate::pages::Edit;
 use crate::settings::Theme;
 use crate::snapshot::{Awaited, Request};
 use crate::update::{Found, Offer, UpdateEffect, UpdateEvent};
@@ -185,6 +188,166 @@ fn holds(app: &App, effects: &[AppEffect]) {
     }
     documents_hold(app, effects);
 }
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Item {
+    Page(PageId),
+    Theme(String),
+    Write(&'static str, &'static str),
+    File(&'static str),
+    Export(&'static str),
+}
+
+fn items(app: &App) -> BTreeSet<Item> {
+    let mut items: BTreeSet<Item> = app.pages().unsaved().into_iter().map(|(page, _)| Item::Page(page)).collect();
+    items.extend(app.theme().unsaved().map(|name| Item::Theme(name.to_owned())));
+    for (document, kind) in [("settings", app.settings().kind()), ("layouts", app.layouts().kind()), ("notes", app.notes().kind())] {
+        if kind != "saved" {
+            items.insert(Item::Write(document, kind));
+        }
+    }
+    if app.files().kind() != "idle" {
+        items.insert(Item::File(app.files().kind()));
+    }
+    if matches!(app.export().kind(), "running" | "failed") {
+        items.insert(Item::Export(app.export().kind()));
+    }
+    items
+}
+
+type Context = (PageId, LayoutId, u32);
+
+struct Oracle {
+    ledger: BTreeMap<(PageId, LayoutId), Vec<Placement>>,
+    written: PagesDocument,
+    writing: BTreeMap<Token, PagesDocument>,
+    answered: BTreeSet<Item>,
+    epochs: BTreeMap<PageId, u32>,
+    undo: Option<Context>,
+}
+
+fn editing(app: &App) -> Vec<(PageId, bool)> {
+    app.pages().document().pages.iter().map(|page| (page.id.clone(), matches!(app.pages().edit(&page.id), Edit::Editing { .. }))).collect()
+}
+
+fn ledger(document: &PagesDocument) -> BTreeMap<(PageId, LayoutId), Vec<Placement>> {
+    document.pages.iter().flat_map(|page| page.layouts.iter().map(move |layout| ((page.id.clone(), layout.id), layout.placements.clone()))).collect()
+}
+
+struct Before {
+    kind: &'static str,
+    leaving: &'static str,
+    editing: Vec<(PageId, bool)>,
+    items: BTreeSet<Item>,
+    saved: Option<((PageId, LayoutId), Vec<Placement>)>,
+}
+
+impl Oracle {
+    fn new(app: &App) -> Oracle {
+        Oracle { ledger: ledger(app.pages().document()), written: app.pages().document().clone(), writing: BTreeMap::new(), answered: BTreeSet::new(), epochs: BTreeMap::new(), undo: None }
+    }
+
+    fn context(&self, app: &App) -> Context {
+        let page = app.pages().shown().clone();
+        let epoch = self.epochs.get(&page).copied().unwrap_or(0);
+        (page, app.pages().document().shown().current, epoch)
+    }
+
+    fn before(&self, app: &App, next: &AppEvent) -> Before {
+        let saved = match (next, app.pages().edit(app.pages().shown())) {
+            (AppEvent::Pages(PagesEvent::Save(how)), Edit::Editing { draft, .. }) => {
+                let page = app.pages().document().shown();
+                let layout = match how {
+                    SaveAs::Update => page.current,
+                    SaveAs::New => LayoutId(page.layouts.iter().map(|layout| layout.id.0).max().unwrap_or(0) + 1),
+                };
+                Some(((page.id.clone(), layout), draft.clone()))
+            }
+            _ => None,
+        };
+        Before { kind: app.pages().kind(), leaving: app.leaving().kind(), editing: editing(app), items: items(app), saved }
+    }
+
+    fn after(&mut self, app: &App, next: &AppEvent, before: Before, outcome: &Outcome<AppEffect>) {
+        let effects = outcome.clone().effects();
+        if outcome.applied() {
+            for ((page, was), (_, now)) in before.editing.iter().zip(editing(app)) {
+                if *was != now {
+                    *self.epochs.entry(page.clone()).or_default() += 1;
+                }
+            }
+            if before.kind == "confirming-reset" && *next == AppEvent::Pages(PagesEvent::Confirm) {
+                *self.epochs.entry(app.pages().shown().clone()).or_default() += 1;
+            }
+            let shown = (app.pages().shown().clone(), app.pages().document().shown().current);
+            let current = app.pages().document().shown().layout().placements.clone();
+            match next {
+                AppEvent::Pages(PagesEvent::Save(_)) => {
+                    if let Some((key, placements)) = before.saved {
+                        self.ledger.insert(key, placements);
+                    }
+                }
+                AppEvent::Frames(crate::frame::FramesEvent::Undo) => {
+                    assert_eq!(self.undo.take(), Some(self.context(app)), "O1: an undo crossed out of the draft or layout it was made in");
+                    if before.kind == "viewing" {
+                        self.ledger.insert(shown, current);
+                    }
+                }
+                AppEvent::ResetWidget(_) => {
+                    self.undo = Some(self.context(app));
+                    if before.kind == "viewing" {
+                        self.ledger.insert(shown, current);
+                    }
+                }
+                AppEvent::Frames(_) | AppEvent::Pages(PagesEvent::AddBelow { .. }) if before.kind == "viewing" => {
+                    self.ledger.insert(shown, current);
+                }
+                AppEvent::Pages(PagesEvent::DeleteLayout(id)) => {
+                    self.ledger.remove(&(shown.0, *id));
+                }
+                AppEvent::Pages(PagesEvent::ResetPages) => self.ledger = ledger(app.pages().document()),
+                AppEvent::Leaving(LeavingEvent::Save) => {
+                    for (page, was) in &before.editing {
+                        if let (true, Some(entry)) = (*was, app.pages().document().page(page)) {
+                            self.ledger.insert((page.clone(), entry.current), entry.layout().placements.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if before.kind == "confirming-delete" {
+                self.ledger.retain(|(page, _), _| app.pages().document().page(page).is_some());
+            }
+        }
+        for ((page, layout), placements) in &self.ledger {
+            let held = app.pages().document().page(page).and_then(|entry| entry.layouts.iter().find(|held| held.id == *layout)).map(|held| &held.placements);
+            assert_eq!(held, Some(placements), "O1: the saved layout {layout:?} of {page:?} was revoked after {next:?}");
+        }
+        if let (true, AppEvent::LayoutsWrite(SaveEvent::Written(token))) = (outcome.applied(), next) {
+            self.written = self.writing.remove(token).expect("a write landed that was asked for");
+        }
+        for effect in &effects {
+            if let AppEffect::Layouts(SaveEffect::Write { token, document }) = effect {
+                self.writing.insert(*token, document.0.clone());
+            }
+        }
+        if app.layouts().kind() == "saved" {
+            assert_eq!(&self.written, app.pages().document(), "O1: nothing is being written and the disk does not hold the document, after {next:?}");
+        }
+        match (outcome.applied(), next) {
+            (true, AppEvent::Leaving(LeavingEvent::Discard | LeavingEvent::Save)) => self.answered = before.items,
+            (true, AppEvent::Leave(_)) => self.answered = BTreeSet::new(),
+            _ => {}
+        }
+        if effects.iter().any(|effect| matches!(effect, AppEffect::Exit | AppEffect::Update(UpdateEffect::Install { .. }))) {
+            let unasked: Vec<Item> = items(app).into_iter().filter(|item| !self.answered.contains(item)).collect();
+            assert!(unasked.is_empty(), "O2: the app left over {unasked:?}, which the user was not asked about, after {next:?}");
+        }
+        if before.leaving == "asking" && app.leaving().kind() != "asking" {
+            assert!(matches!(next, AppEvent::Leave(_) | AppEvent::Leaving(_)), "O2: the prompt was left by {next:?}, not by the user's answer");
+        }
+    }
+}
+
 fn token_for(app: &App, want: impl Fn(&Request) -> bool, pick: u32) -> Token {
     let tokens: Vec<Token> = awaited(app).into_iter().filter(|(request, _)| want(request)).map(|(_, token)| token).collect();
     crate::check::token(&tokens, pick)
@@ -194,7 +357,7 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
     let theme = Theme { id: format!("t{}", pick % 2), name: format!("Theme {}", pick % 2), dark: Default::default(), light: Default::default() };
     let surface = [MapSurface::Page, MapSurface::PopOut, MapSurface::Widget(crate::layout::PlacementId(pick % 4))][pick as usize % 3];
     let role = Role((pick % 3) as u16);
-    match choice % 36 {
+    match choice % 64 {
         20 => {
             let token = token_for(app, |r| *r == Request::Map { surface }, pick);
             AppEvent::Map(surface, [MapEvent::Created { token }, MapEvent::NotCreated { token, why: "No adapter.".into() }, MapEvent::Stopped { token, why: "Lost.".into() }, MapEvent::Open, MapEvent::Close][pick as usize / 3 % 5].clone())
@@ -274,7 +437,61 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
         33 => AppEvent::Files(FilesEvent::Retry),
         34 => [AppEvent::Leave(Leave::Restart), AppEvent::Leaving(LeavingEvent::Save), AppEvent::Leaving(LeavingEvent::Stay)][pick as usize % 3].clone(),
         35 => AppEvent::ResetWidget(app.pages().placements().first().map_or(crate::layout::PlacementId(1), |p| p.id)),
+        36..=60 => weighted(app, choice, pick),
         _ => super::app::event(app, choice, pick),
+    }
+}
+
+fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
+    let first = app.pages().placements().first().map_or(crate::layout::PlacementId(1), |p| p.id);
+    let theme = Theme { id: "t9".into(), name: "Theme 9".into(), dark: Default::default(), light: Default::default() };
+    let page = PageId(["overview", "land"][pick as usize % 2].into());
+    let dirty = app.pages().dirty(app.pages().shown());
+    match choice % 13 {
+        0..=3 => match (app.pages().kind(), pick % 5) {
+            (_, 0) => AppEvent::Pages(PagesEvent::Show(page)),
+            ("viewing", _) => AppEvent::Pages(PagesEvent::Edit),
+            ("editing", 1) => AppEvent::Frames(crate::frame::FramesEvent::Set(first, crate::layout::Change::Zoom(150))),
+            ("editing", _) if !dirty => AppEvent::Pages(PagesEvent::Remove(first)),
+            ("editing", _) => AppEvent::Pages(PagesEvent::Done),
+            ("naming", 1) => AppEvent::Pages(PagesEvent::Name(["X", "Y"][pick as usize / 5 % 2].into())),
+            ("naming", _) => AppEvent::Pages(PagesEvent::Save([SaveAs::New, SaveAs::Update][pick as usize / 5 % 2])),
+            ("saving", _) => {
+                let token = token_for(app, |r| *r == Request::Layouts, pick | 1);
+                [AppEvent::LayoutsWrite(SaveEvent::Written(token)), AppEvent::LayoutsWrite(SaveEvent::NotWritten(token, "full".into()))][pick as usize / 5 % 2].clone()
+            }
+            ("confirming-discard" | "confirming-reset" | "confirming-delete", _) => AppEvent::Pages(PagesEvent::Confirm),
+            _ => AppEvent::Pages(PagesEvent::Back),
+        },
+        4 => {
+            let token = token_for(app, |r| *r == Request::Layouts, pick | 1);
+            [AppEvent::LayoutsWrite(SaveEvent::Written(token)), AppEvent::LayoutsWrite(SaveEvent::NotWritten(token, "full".into()))][pick as usize / 2 % 2].clone()
+        }
+        5 => AppEvent::Pages([PagesEvent::Discard, PagesEvent::Back, PagesEvent::Confirm, PagesEvent::Reset][pick as usize % 4].clone()),
+        6 => [AppEvent::ResetWidget(first), AppEvent::Frames(crate::frame::FramesEvent::Undo)][pick as usize % 2].clone(),
+        7 => AppEvent::Files(FilesEvent::Start([Job::StoreImage { from: "/images/a.png".into(), use_for: ImageUse::Backdrop }, Job::ExportTheme { theme, to: "/themes/x.json".into() }][pick as usize % 2].clone())),
+        8 => {
+            let token = token_for(app, |r| *r == Request::Files, pick | 1);
+            AppEvent::Files([FilesEvent::NotDone { token, why: "Unreadable.".into() }, FilesEvent::Stored { token, image: "img".into() }, FilesEvent::Exported { token }][pick as usize / 2 % 3].clone())
+        }
+        9 => {
+            let (settings, notes) = (token_for(app, |r| *r == Request::Settings, pick | 1), token_for(app, |r| *r == Request::Notes, pick | 1));
+            [
+                AppEvent::SettingsWrite(SaveEvent::NotWritten(settings, "full".into())),
+                AppEvent::SettingsWrite(SaveEvent::Written(settings)),
+                AppEvent::NotesWrite(SaveEvent::NotWritten(notes, "full".into())),
+                AppEvent::Note(NoteEdit::Rename(RecordingId("r".into()), format!("Name {}", pick % 5))),
+            ][pick as usize / 2 % 4]
+                .clone()
+        }
+        10 | 11 => match app.leaving().kind() {
+            "staying" => AppEvent::Leave([Leave::Close, Leave::Restart][pick as usize % 2]),
+            _ => AppEvent::Leaving([LeavingEvent::Discard, LeavingEvent::Save, LeavingEvent::Discard, LeavingEvent::Stay][pick as usize % 4].clone()),
+        },
+        _ => {
+            let token = token_for(app, |r| *r == Request::Export, pick | 1);
+            [AppEvent::ExportOf(Target::Map), AppEvent::Export(ExportEvent::Start), AppEvent::Export(ExportEvent::NotFinished { token, why: "Stopped.".into(), partial: None })][pick as usize % 3].clone()
+        }
     }
 }
 
@@ -283,19 +500,22 @@ fn whole_app_transitions_are_audited() {
     crate::check::run(160, 0xa0d1_7000, vec((any::<u8>(), any::<u32>()), 0..48), |ops| {
         let (mut app, started) = super::app::started(crate::settings::PathSyntax::Unix, crate::settings::Folders { recordings: Some("/recordings".into()), ..Default::default() });
         let mut asked: Vec<(Request, Token)> = requests(&started);
+        let mut oracle = Oracle::new(&app);
         for (choice, pick) in ops {
             let next = event(&app, choice, pick);
             let before = app.snapshot();
             let waiting = awaited(&app);
             let (modal, worked) = (app.leaving().kind() != "staying", work(&app));
+            let prior = oracle.before(&app, &next);
             let outcome = app.step(next.clone());
+            oracle.after(&app, &next, prior, &outcome);
             let leaving_event = matches!(next, AppEvent::Leave(_) | AppEvent::Leaving(_));
             if modal && !leaving_event && reply_of(&next).is_none() {
                 assert_eq!(work(&app), worked, "I3: {next:?} changed the user's work while leaving");
             }
             if let (AppEvent::Files(FilesEvent::Imported { theme, .. }), true) = (&next, outcome.applied()) {
-                let editing = matches!(app.theme(), crate::settings::ThemeEditor::Editing { draft, .. } if draft.id == theme.id);
-                let kept = app.settings().value().themes.iter().any(|held| held.id == theme.id);
+                let editing = matches!(app.theme(), crate::settings::ThemeEditor::Editing { draft, .. } if draft == theme);
+                let kept = app.settings().value().themes.contains(theme);
                 let named = app.notices().shown().iter().any(|notice| notice.text.contains(&theme.name));
                 assert!(editing || kept || named, "I6: the delivered theme {theme:?} is nowhere");
             }
