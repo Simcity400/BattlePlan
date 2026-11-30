@@ -10,7 +10,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Reason, TextValue, TimeChip, Value};
 
 use crate::cadence::{Clock, cadence, stride};
-use crate::core::{Delivery, Engine, Found, Progress, Request, Which};
+use crate::core::{Delivery, Engine, Found, Progress, Request};
 use crate::page::{Page, Placement};
 use crate::store::Read;
 
@@ -61,7 +61,7 @@ fn pause_shows_the_exact_reading_of_the_clock_hour() {
     let mut engine = Engine::new();
     let source = engine.source(army());
     let requests = engine.frame(&clock(500.9, 0.0, false, 0));
-    assert_eq!(requests, [Request { source, which: Which::Now, hour: 500, generation: 0 }]);
+    assert_eq!(requests, [Request { source, hour: 500, generation: 0 }]);
     assert!(engine.deliver(exact(&requests[0])));
     let decision = engine.decide(source, false);
     assert_eq!(decision.body, Body::Picture);
@@ -91,13 +91,13 @@ fn a_seek_reads_again_and_drops_what_the_older_generation_asked_for() {
 fn past_the_frontier_the_newest_baked_reading_is_held_and_labelled() {
     let mut engine = Engine::new();
     let source = engine.source(army());
-    engine.set_progress(source, Progress { hourly: 0.25, daily: 1.0 });
+    engine.set_progress(source, Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1 });
     let request = engine.frame(&clock(2_000.0, 0.0, false, 0))[0];
     assert!(engine.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, state: state(1_200) } }));
     let decision = engine.decide(source, false);
     assert_eq!(decision.body, Body::Held { since: 1_200 });
     assert_eq!(decision.chip, TimeChip::Held { hour: 1_200 });
-    assert_eq!(decision.progress, Some(Progress { hourly: 0.25, daily: 1.0 }));
+    assert_eq!(decision.progress, Some(Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1 }));
     let coarse = engine.frame(&clock(2_010.0, 0.0, false, 0))[0];
     assert!(engine.deliver(Delivery { request: coarse, found: Found::Reading { shows: 1_991, quality: Quality::Coarse, state: state(1_991) } }));
     assert_eq!(engine.decide(source, false).body, Body::Held { since: 1_991 });
@@ -156,9 +156,9 @@ proptest! {
             let hour = position.floor() as i32;
             prop_assert_eq!(cadence.hour, hour);
             let reading_frame = last_read != Some((cadence.slot, cadence.stride, generation));
-            let now: Vec<_> = requests.iter().filter(|r| r.which == Which::Now).collect();
-            let next: Vec<_> = requests.iter().filter(|r| r.which == Which::Next).collect();
-            prop_assert!(now.len() <= 1 && next.len() <= 1, "{:?}", requests);
+            let now: Vec<_> = requests.iter().filter(|r| r.hour == hour).collect();
+            let next: Vec<_> = requests.iter().filter(|r| Some(r.hour) == cadence.next).collect();
+            prop_assert!(now.len() <= 1 && next.len() <= 1 && now.len() + next.len() == requests.len(), "{:?}", requests);
             for r in &now {
                 prop_assert_eq!(r.hour, hour);
                 prop_assert!(reading_frame, "a frame inside a stride read again");
@@ -221,7 +221,7 @@ impl Read for Fake {
     }
 
     fn progress(&mut self, _: &Instance) -> Progress {
-        Progress { hourly: 0.5, daily: 1.0 }
+        Progress { hours_baked: 1, hours: 2, days_baked: 1, days: 1 }
     }
 }
 
