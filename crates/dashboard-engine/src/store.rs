@@ -1,10 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::{Failure, Instance, Recording, StateCodec};
 use timeline::{Cache, Cursor, Quality, Span};
 
-use crate::core::{Delivery, Found, Progress, Request};
+use crate::core::{Damage, Delivery, Found, Progress, Request};
 
 const CURSORS: usize = 2;
 
@@ -20,12 +20,13 @@ pub struct Store {
     chunks: Vec<Span>,
     cursors: HashMap<(Instance, usize), Vec<Cursor<StateCodec>>>,
     complete: HashMap<(Instance, usize), (u64, u64)>,
+    damaged: HashSet<(Instance, usize)>,
     refreshes: u64,
 }
 
 impl Store {
     pub fn new(cache: Cache, recording: Recording, branch: Span) -> Self {
-        Self { cache, recording, chunks: dataset::chunks(branch), cursors: HashMap::new(), complete: HashMap::new(), refreshes: 0 }
+        Self { cache, recording, chunks: dataset::chunks(branch), cursors: HashMap::new(), complete: HashMap::new(), damaged: HashSet::new(), refreshes: 0 }
     }
 
     pub fn chunks(&self) -> &[Span] {
@@ -34,6 +35,12 @@ impl Store {
 
     pub fn refreshes(&self) -> u64 {
         self.refreshes
+    }
+
+    pub fn repaired(&mut self, damage: &Damage) {
+        if let Some(at) = self.chunks.iter().position(|c| *c == damage.chunk) {
+            self.damaged.remove(&(damage.instance.clone(), at));
+        }
     }
 
     fn cursor(&mut self, instance: &Instance, chunk: usize, hour: i32) -> Result<Option<&mut Cursor<StateCodec>>, timeline::Error> {
@@ -74,6 +81,10 @@ impl Read for Store {
         };
         let mut found = Found::Nothing;
         for at in (0..=chunk).rev() {
+            if self.damaged.contains(&(instance.clone(), at)) {
+                found = Found::Damaged(self.chunks[at]);
+                break;
+            }
             let hour = if at == chunk { request.hour } else { self.chunks[at].last() };
             match self.at(instance, at, hour) {
                 Ok(Some(Found::Reading { shows, quality, state })) => {
@@ -87,6 +98,7 @@ impl Read for Store {
                         Failure::Damaged { chunk, .. } => {
                             self.cursors.remove(&(instance.clone(), at));
                             self.complete.remove(&(instance.clone(), at));
+                            self.damaged.insert((instance.clone(), at));
                             Found::Damaged(chunk)
                         }
                         Failure::Other(why) => Found::Failed(why),
@@ -104,6 +116,9 @@ impl Read for Store {
             let span = self.chunks[chunk];
             hours += u64::try_from(span.last() - span.first() + 1).unwrap_or(0);
             days += u64::from(span.day_count());
+            if self.damaged.contains(&(instance.clone(), chunk)) {
+                continue;
+            }
             if let Some(&(h, d)) = self.complete.get(&(instance.clone(), chunk)) {
                 hourly += h;
                 daily += d;
