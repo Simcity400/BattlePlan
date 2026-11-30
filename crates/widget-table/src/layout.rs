@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use scene_marks::{Color, Point, Rect, ShapedText, Stamp, Tween};
@@ -22,10 +22,18 @@ pub enum TableTarget {
     Toggle(RowKey),
     Head(Arc<str>),
     Group { pane: u16, group: Option<Arc<str>> },
-    Gap(i32),
+    Gap { pane: u16, first: i32 },
 }
 
 impl TableTarget {
+    pub fn of_line(id: &LineId) -> TableTarget {
+        match id {
+            LineId::Row(k) => TableTarget::Row(k.clone()),
+            LineId::Group { pane, group } => TableTarget::Group { pane: *pane, group: group.clone() },
+            LineId::Gap { pane, first } => TableTarget::Gap { pane: *pane, first: *first },
+        }
+    }
+
     pub fn row(&self) -> Option<&RowKey> {
         match self {
             TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) => Some(k),
@@ -206,9 +214,23 @@ pub struct PaneGeo {
     pub x: f32,
     pub width: f32,
     pub lines: std::ops::Range<usize>,
+    pub pick: Option<Vec<u32>>,
     pub geo: Geometry,
     pub ghost: Option<usize>,
     pub title: Option<(ShapedText, Option<Art>, Color)>,
+}
+
+impl PaneGeo {
+    pub fn line(&self, local: usize) -> usize {
+        self.pick.as_ref().map_or(self.lines.start + local, |p| p[local] as usize)
+    }
+
+    pub fn local(&self, line: usize) -> Option<usize> {
+        match &self.pick {
+            None => self.lines.contains(&line).then(|| line - self.lines.start),
+            Some(p) => u32::try_from(line).ok().and_then(|l| p.binary_search(&l).ok()),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -224,6 +246,7 @@ pub struct TableLayout {
     pub head: Option<Rect>,
     pub heads: Vec<Head>,
     pub warnings: Vec<(Rect, ShapedText)>,
+    pub notice: Option<(Rect, ShapedText, String)>,
     pub rows_top: f32,
     pub viewport: f32,
     pub extent: f32,
@@ -270,11 +293,7 @@ impl Rows<TableTarget> for TableLayout {
 
     fn target(&self, index: usize) -> TableTarget {
         let line = self.nav.get(index).map_or(0, |&(_, l)| l);
-        match &self.order.lines[line].id {
-            LineId::Row(k) => TableTarget::Row(k.clone()),
-            LineId::Group { pane, group } => TableTarget::Group { pane: *pane, group: group.clone() },
-            LineId::Gap(first) => TableTarget::Gap(*first),
-        }
+        TableTarget::of_line(&self.order.lines[line].id)
     }
 
     fn position(&self, target: &TableTarget) -> Option<usize> {
@@ -283,7 +302,7 @@ impl Rows<TableTarget> for TableLayout {
             TableTarget::Cell(_, c) if !self.fit.cols.iter().any(|col| self.head_keys.get(col.column) == Some(c)) => return None,
             TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) => LineId::Row(k.clone()),
             TableTarget::Group { pane, group } => LineId::Group { pane: *pane, group: group.clone() },
-            TableTarget::Gap(first) => LineId::Gap(*first),
+            TableTarget::Gap { pane, first } => LineId::Gap { pane: *pane, first: *first },
         };
         let line = self.order.position(&id)?;
         self.nav.iter().position(|&(_, l)| l == line)
@@ -292,7 +311,7 @@ impl Rows<TableTarget> for TableLayout {
     fn span(&self, index: usize) -> (f32, f32) {
         let Some(&(pane, line)) = self.nav.get(index) else { return (0.0, 0.0) };
         let p = &self.panes[pane];
-        let local = line - p.lines.start;
+        let local = p.local(line).unwrap_or(0);
         (p.geo.top(local), p.geo.height(local))
     }
 
@@ -329,17 +348,19 @@ fn live_end(model: &TableModel, lines: &[Line], i: usize) -> bool {
     live(&lines[i]) && lines[i + 1..].iter().find(|l| l.level <= 1).is_some_and(|n| !live(n))
 }
 
-fn geometry(model: &TableModel, lines: &[Line], specials: &[u32], range: std::ops::Range<usize>, count: usize, st: &TableStyle, base: f32) -> Geometry {
-    let mut list: Vec<(u32, f32)> = specials
-        .iter()
-        .map(|&s| s as usize)
-        .filter(|s| range.contains(s) && *s - range.start < count)
-        .map(|s| ((s - range.start) as u32, line_height(model, &lines[s], st, base)))
-        .collect();
+fn geometry(model: &TableModel, o: &Ordered, range: std::ops::Range<usize>, pick: Option<&[u32]>, st: &TableStyle, base: f32) -> Geometry {
+    let lines = &o.lines[..range.end];
+    let height = |s: usize| line_height(model, &lines[s], st, base);
+    let mut list: Vec<(u32, f32)> = match pick {
+        None => o.specials.iter().map(|&s| s as usize).filter(|s| range.contains(s)).map(|s| ((s - range.start) as u32, height(s))).collect(),
+        Some(p) => p.iter().enumerate().filter(|(_, s)| !(lines[**s as usize].is_row() && lines[**s as usize].level == 1)).map(|(k, s)| (k as u32, height(*s as usize))).collect(),
+    };
+    let count = pick.map_or(range.len(), <[u32]>::len);
     if model.spec().log.is_some() {
-        for i in range.clone().take(count) {
+        for local in 0..count {
+            let i = pick.map_or(range.start + local, |p| p[local] as usize);
             if live_end(model, lines, i) {
-                let local = (i - range.start) as u32;
+                let local = local as u32;
                 match list.binary_search_by_key(&local, |s| s.0) {
                     Ok(k) => list[k].1 += st.live_end_gap,
                     Err(k) => list.insert(k, (local, base + st.live_end_gap)),
@@ -359,19 +380,16 @@ fn geometry(model: &TableModel, lines: &[Line], specials: &[u32], range: std::op
     Geometry { base, specials, count }
 }
 
-fn cut(model: &TableModel, lines: &[Line], range: std::ops::Range<usize>, top: Option<u32>) -> (usize, Option<usize>) {
-    let len = range.len();
-    let Some(n) = top else { return (len, None) };
-    let mut rows = 0u32;
-    for (k, l) in lines[range].iter().enumerate() {
-        if l.is_row() && l.level == 1 && !model.rows.info(l.row as usize).total {
-            if rows == n {
-                return (k, Some(k));
-            }
-            rows += 1;
-        }
-    }
-    (len, None)
+fn notice(model: &TableModel, order: &Ordered) -> Option<(String, String)> {
+    let gaps = &model.spec().gaps;
+    let spans: Vec<(i32, i32, String)> = order.unplaced.iter().filter_map(|&g| gaps.get(usize::from(g))).map(|g| (g.first, g.last.min(model.hour), g.reason.to_string())).collect();
+    let (first, last) = (spans.iter().map(|s| s.0).min()?, spans.iter().map(|s| s.1).max()?);
+    let words: Vec<String> = spans.iter().map(|(a, b, r)| format!("{} · {r}", format_date_range(*a, *b))).collect();
+    let drawn = match spans.as_slice() {
+        [_] => format!("Not recorded · {}", words[0]),
+        _ => format!("Not recorded · {} spans · {}", spans.len(), format_date_range(first, last)),
+    };
+    Some((drawn, format!("Not recorded · {}", words.join("; "))))
 }
 
 pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>) -> TableLayout {
@@ -409,21 +427,35 @@ struct Was<'a> {
     next: Option<&'a TableModel>,
     scales: Vec<Option<Scale>>,
     next_scales: Vec<Option<Scale>>,
-    placed: Vec<Option<Placed>>,
-    cursor: usize,
+    pool: Pool,
 }
 
-impl Was<'_> {
-    fn take(&mut self, pane: usize, id: &LineId) -> Option<Placed> {
-        let n = self.placed.len();
-        for k in 0..n {
-            let i = (self.cursor + k) % n;
-            if self.placed[i].as_ref().is_some_and(|p| p.pane == pane && &p.id == id) {
-                self.cursor = i + 1;
-                return self.placed[i].take();
+pub(crate) struct Pool {
+    placed: Vec<Option<Placed>>,
+    cursor: usize,
+    index: Option<HashMap<LineId, usize>>,
+    pub(crate) probes: usize,
+}
+
+impl Pool {
+    pub(crate) fn new(placed: Vec<Placed>) -> Self {
+        Pool { placed: placed.into_iter().map(Some).collect(), cursor: 0, index: None, probes: 0 }
+    }
+
+    pub(crate) fn take(&mut self, pane: usize, id: &LineId) -> Option<Placed> {
+        let fits = |p: &Option<Placed>| p.as_ref().is_some_and(|p| p.pane == pane && &p.id == id);
+        if self.index.is_none() {
+            self.probes += 1;
+            if self.placed.get(self.cursor).is_some_and(fits) {
+                self.cursor += 1;
+                return self.placed[self.cursor - 1].take();
             }
+            self.probes += self.placed.len();
+            self.index = Some(self.placed.iter().enumerate().filter_map(|(i, p)| p.as_ref().map(|p| (p.id.clone(), i))).collect());
         }
-        None
+        self.probes += 1;
+        let i = *self.index.as_ref()?.get(id)?;
+        if fits(&self.placed[i]) { self.placed[i].take() } else { None }
     }
 }
 
@@ -455,7 +487,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let max_scroll_x = (fit.content - pane_w).max(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
     let same_place = |o: &TableLayout| o.scroll_x == scroll_x && o.sort.map(|(c, _)| c) == sorted.and_then(|c| u16::try_from(c).ok());
-    let chrome_kept = fit_kept && matches!((&before, &old), (Some(b), Some(o)) if b.body == body && o.sort == sort && same_place(o));
+    let noticed = notice(model, &order);
+    let chrome_kept = fit_kept && matches!((&before, &old), (Some(b), Some(o)) if b.body == body && o.sort == sort && same_place(o) && o.notice.as_ref().map(|n| &n.2) == noticed.as_ref().map(|n| &n.1));
     let carry = fit_kept && old.as_ref().is_some_and(|o| same_place(o));
 
     let mut y = body.y0;
@@ -464,6 +497,12 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         warning_rects.push(Rect::new(body.x0, y, body.x1, y + st.warning_height));
         y += st.warning_height;
     }
+    let notice = noticed.map(|(drawn, spoken)| {
+        let r = Rect::new(body.x0, y, body.x1, y + st.gap_row_height);
+        y += st.gap_row_height;
+        let room = (body.width() - st.row_margin_x - st.row_margin_x - st.cell_pad_x - st.cell_pad_x).max(0.0);
+        (r, cx.shape(&drawn, st.missing_font, Some(room)), spoken)
+    });
     if !spec.panes.is_empty() {
         y += st.pane_title_height;
     }
@@ -488,10 +527,10 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let mut panes = Vec::with_capacity(pane_count);
     for p in 0..pane_count {
         let range = order.panes.get(p).map_or(0..0, |r| r.start as usize..r.end as usize);
-        let (count, ghost) = cut(model, &order.lines, range.clone(), top_n);
-        let geo = geometry(model, &order.lines, &order.specials, range.clone(), count, st, base);
+        let (pick, ghost) = order::retained(model, &order, range.clone(), top_n);
+        let geo = geometry(model, &order, range.clone(), pick.as_deref(), st, base);
         let x = body.x0 + p as f32 * (pane_w + gutter);
-        panes.push(PaneGeo { index: p, x, width: pane_w, lines: range.start..range.start + count.min(range.len()), geo, ghost, title: None });
+        panes.push(PaneGeo { index: p, x, width: pane_w, lines: range, pick, geo, ghost, title: None });
     }
     let (heads, warnings, end_note, chrome) = match kept_chrome {
         Some((heads, warnings, end_note, titles, chrome)) => {
@@ -526,7 +565,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let mut nav = old.as_mut().map(|o| std::mem::take(&mut o.nav)).unwrap_or_default();
     nav.clear();
     for p in &panes {
-        nav.extend(p.lines.clone().map(|l| (p.index, l)));
+        nav.extend((0..p.geo.count).map(|k| (p.index, p.line(k))));
     }
 
     let next_order = match next.filter(|_| fit.markers) {
@@ -566,7 +605,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     };
 
     let mut was = match (before, old) {
-        (Some(b), Some(o)) if carry => Some(Was { model: b.model, next: b.next, scales: o.scales, next_scales: o.next_scales, placed: o.placed.into_iter().map(Some).collect(), cursor: 0 }),
+        (Some(b), Some(o)) if carry => Some(Was { model: b.model, next: b.next, scales: o.scales, next_scales: o.next_scales, pool: Pool::new(o.placed) }),
         _ => None,
     };
     let l = &state.list;
@@ -601,16 +640,13 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                     break;
                 }
             }
-            placed.push(place_line(&g, was.as_mut(), p, p.lines.start + i, top, p.geo.height(i), false));
+            placed.push(place_line(&g, was.as_mut(), p, p.line(i), top, p.geo.height(i), false));
             i += 1;
         }
-        if let Some(gl) = p.ghost
-            && gl < p.lines.len() + 1
-            && p.lines.start + gl < order.lines.len()
-        {
-            let top = p.geo.top(gl);
+        if let Some(gl) = p.ghost {
+            let top = p.geo.extent();
             if top < scroll + viewport + base {
-                placed.push(place_line(&g, was.as_mut(), p, p.lines.start + gl, top, base, true));
+                placed.push(place_line(&g, was.as_mut(), p, gl, top, base, true));
             }
         }
     }
@@ -627,6 +663,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         head,
         heads,
         warnings,
+        notice,
         rows_top,
         viewport,
         extent,
@@ -656,7 +693,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let (x0, x1) = c.inner(st.cell_pad_x);
     let (x0, x1) = (pane_x + x0 - shift, pane_x + x1 - shift);
     let sorted = sort.filter(|(s, _)| usize::from(*s) == c.column).map(|(_, d)| d);
-    let sortable = look.sortable && look.kind.sortable() && look.missing.is_none() && model.spec().order != crate::model::Order::Product;
+    let sortable = order::sortable(model.spec(), c.column);
     let label = if let Some(u) = &look.unit { format!("{} {u}", col.label) } else { col.label.to_string() };
     let arrow = if sortable { st.sort_arrow_width } else { 0.0 };
     let declared = look.missing.is_some() || look.partial.is_some();
@@ -730,7 +767,7 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
     let mut prior = None;
     let mut was = was;
     if let Some(w) = was.as_deref_mut() {
-        prior = w.take(pane.index, &l.id);
+        prior = w.pool.take(pane.index, &l.id);
     }
     let mut p = Placed {
         line,
@@ -832,13 +869,16 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
     match l.kind {
         LineKind::Group(gi) => {
             let group = model.spec().groups.get(usize::from(gi));
-            let label = group.map_or_else(|| "Other".to_owned(), |gr| cells::name_of(&gr.label).drawn);
-            let count = g.order.lines[line + 1..].iter().take_while(|x| x.is_row()).filter(|x| x.level == 1).count();
+            let (label, spoken) = group.map_or_else(|| ("Other".to_owned(), "Other".to_owned()), |gr| {
+                let f = cells::name_of(&gr.label);
+                (f.drawn, f.spoken)
+            });
+            let count = l.members;
             let text = cx.shape(&format!("{label} · {count}"), st.group_font, Some(x1 - x0));
             let y = baseline(0.0, height, &text);
             p.marks.push((ROW, Mark::Text { origin: Point::new((x0 + st.row_margin_x + st.cell_pad_x).round(), y), text, ink: cx.ink(ColourRole::TextSecondary) }));
             p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
-            p.name = format!("{label}, {count} rows");
+            p.name = format!("{spoken}, {count} {}", if count == 1 { "row" } else { "rows" });
         }
         LineKind::Gap(gi) => {
             let gap = &model.spec().gaps[usize::from(gi)];
@@ -849,12 +889,14 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             p.marks.push((ROW, Mark::Hatch { rect: band }));
             let text = cx.shape(&words, st.missing_font, Some((band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0)));
             p.marks.push((ROW, Mark::Text { origin: Point::new((band.x0 + st.cell_pad_x).round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.missing_ink) }));
-            if let LineId::Gap(first) = l.id {
-                p.hits.push((TableTarget::Gap(first), Rect::new(x0, 0.0, x1, height)));
-            }
+            p.hits.push((TableTarget::of_line(&l.id), Rect::new(x0, 0.0, x1, height)));
             p.name = words;
         }
         LineKind::Row => {}
+    }
+    let list = &g.state.list;
+    if list.keyboard && list.focus.as_ref() == Some(&TableTarget::of_line(&l.id)) {
+        p.marks.push((ROW, Mark::Focus { rect: Rect::new(x0, 0.0, x1, height) }));
     }
 }
 
@@ -877,8 +919,9 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         i.hour.map(|h| (h.div_euclid(cells::hours_per_day()), i.live))
     };
     let me_day = day(line);
-    let show_date = !(by_date && l.level == 1 && line > 0 && me_day.is_some() && day(line - 1) == me_day);
-    let after = g.order.lines[line + 1..].iter().position(|x| x.level <= 1).map(|k| line + 1 + k);
+    let span = g.order.panes.get(pane.index).map_or(0..g.order.lines.len(), |r| r.start as usize..r.end as usize);
+    let show_date = !(by_date && l.level == 1 && line > span.start && me_day.is_some() && day(line - 1) == me_day);
+    let after = g.order.lines[line + 1..span.end.max(line + 1)].iter().position(|x| x.level <= 1).map(|k| line + 1 + k);
     let day_end = me_day.is_some() && after.is_none_or(|n| day(n) != me_day);
     let rule = if by_date { day_end || info.live } else { true };
     let next_rank = match (g.fit.markers, g.next_order, g.next) {
@@ -1008,7 +1051,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         height,
         indent: 0.0,
         muted: info.muted,
-        strong: info.total,
+        strong: info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong),
         show_date: r.show_date,
         hover: r.hovered,
         sorted: g.sorted == Some(c.column),

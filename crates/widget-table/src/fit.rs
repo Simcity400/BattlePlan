@@ -183,6 +183,8 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, cx: &Ctx<'_>) 
         }
     }
     let n = sized.len();
+    let scrolls = total(&sized) > width;
+    let room = width;
     let mut x = rank_w;
     let mut pinned_w = rank_w;
     let mut pinning = true;
@@ -191,11 +193,12 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, cx: &Ctx<'_>) 
         let lead = if i == 0 { st.row_margin_x } else { 0.0 };
         let trail = if i + 1 == n { st.row_margin_x } else { 0.0 };
         let look = model.look(c);
-        let pinned = pinning && (look.pinned || i == 0);
-        if !look.pinned && i > 0 {
+        let width = w + lead + trail;
+        let reach = !scrolls || x + width + st.slim_width <= room;
+        let pinned = pinning && (look.pinned || i == 0) && reach;
+        if (!look.pinned && i > 0) || !reach {
             pinning = false;
         }
-        let width = w + lead + trail;
         if pinned {
             pinned_w = x + width;
         }

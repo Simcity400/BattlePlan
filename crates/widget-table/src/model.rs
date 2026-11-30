@@ -897,7 +897,8 @@ impl TableModel {
             let refusal = Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() };
             return Some(widget_core::Body::Refused { refusal });
         }
-        if !self.is_empty() || !spec.gaps.is_empty() {
+        let rows = !self.is_empty() && crate::order::shown_rows(&self.rows, self.hour).is_none_or(|v| v.contains(&true));
+        if rows || spec.gaps.iter().any(|g| g.first <= self.hour) {
             return None;
         }
         let empty = spec.empty.as_ref();
