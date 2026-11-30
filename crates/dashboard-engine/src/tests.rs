@@ -419,8 +419,8 @@ fn pointer_and_keys_reach_the_widget_the_host_names_and_its_state_outlives_a_new
     page.update(&kit.cx(), &failing, 0.0, Fades::NONE, |_, _| {});
     let local = find(page.panel(0), |t| matches!(t, Target::Action(widget_core::body::Action::Retry(_))));
     let at = scene_marks::Point::new(local.x + rect.x0, local.y + rect.y0);
-    assert!(page.input(0, &kit.cx(), Input::Press(at, Button::Primary)).is_empty());
-    let intents = page.input(0, &kit.cx(), Input::Release(at, Button::Primary));
+    assert!(page.input(0, &kit.cx(), Input::Press(at, Button::Primary)).intents.is_empty());
+    let intents = page.input(0, &kit.cx(), Input::Release(at, Button::Primary)).intents;
     assert_eq!(intents, [widget_core::Intent::State(widget_core::body::Action::Retry(widget_core::body::Retry::Local))]);
     assert_eq!(page.requests(&failing), [Request { source: 0, hour: 900, generation: 0 }], "the retry the failure offers is done by the page");
 }
@@ -770,4 +770,20 @@ fn a_hovered_widget_gives_its_tooltip_anchored_in_page_coordinates() {
     let own = page.panel(0).tooltip().unwrap();
     assert_eq!((tip.title.as_str(), tip.rows.len()), (own.title.as_str(), own.rows.len()));
     assert_eq!((tip.anchor.x0, tip.anchor.y0), (own.anchor.x0 + rect.x0, own.anchor.y0 + rect.y0), "the anchor is moved into the page");
+}
+
+#[test]
+fn the_host_learns_whether_a_widget_used_an_input_so_a_wheel_it_cannot_scroll_scrolls_the_page() {
+    use crate::page::Input;
+    let kit = Kit::new();
+    let (short, tall) = (Rect::new(0.0, 0.0, 640.0, 110.0), Rect::new(0.0, 400.0, 640.0, 900.0));
+    let mut page = Page::new(vec![placement("army-size", "table", short), placement("army-size", "race", tall)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: army_parts(700) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let down = |rect: Rect| Input::Wheel { at: scene_marks::Point::new(rect.x0 + 200.0, rect.y0 + 80.0), delta: scene_marks::Point::new(0.0, 40.0) };
+    assert!(page.input(0, &kit.cx(), down(short)).used, "a table taller than its widget scrolls its own body");
+    assert!(!page.input(1, &kit.cx(), down(tall)).used, "a race that fits has nothing to scroll, so the page scrolls");
 }

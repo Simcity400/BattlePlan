@@ -11,7 +11,7 @@ use widget_core::model::Valid;
 use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip};
 
 use crate::core::{Decision, Progress, Reading, SourceId};
-use crate::page::{Input, Placement};
+use crate::page::{Handled, Input, Placement};
 
 pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
 
@@ -106,7 +106,7 @@ pub trait Hosted {
 
     fn patch(&mut self) -> Patch;
 
-    fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Vec<Intent>;
+    fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled;
 
     fn body(&self) -> &Body;
 
@@ -355,10 +355,11 @@ impl<P: Projection> Hosted for Widget<P> {
         self.panel.patch()
     }
 
-    fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Vec<Intent> {
+    fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled {
         let rect = self.placement.rect;
         let local = |at: Point| Point::new(at.x - rect.x0, at.y - rect.y0);
-        match input {
+        let before = self.panel.state().clone();
+        let intents = match input {
             Input::Move(at) => self.panel.pointer_move(cx, local(at)),
             Input::Leave => self.panel.pointer_leave(cx),
             Input::Press(at, button) => self.panel.press(cx, local(at), button),
@@ -366,7 +367,9 @@ impl<P: Projection> Hosted for Widget<P> {
             Input::Wheel { at, delta } => self.panel.wheel(cx, local(at), delta),
             Input::Key { nav, mods, time_ms } => self.panel.key(cx, nav, mods, time_ms),
             Input::Focus(on) => self.panel.focus(cx, on),
-        }
+        };
+        let used = !intents.is_empty() || *self.panel.state() != before;
+        Handled { intents, used }
     }
 
     fn body(&self) -> &Body {
