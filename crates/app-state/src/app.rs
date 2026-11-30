@@ -6,13 +6,13 @@ use playback_clock::Sample;
 use serde::{Deserialize, Serialize};
 
 use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
-use crate::document::{Document, Persisted, Save, SaveEffect, SaveEvent, WriteStatus};
-use crate::export::{Export, ExportEffect, ExportEvent, Target};
+use crate::document::{Document, Persisted, SaveEffect, SaveEvent, WriteStatus};
+use crate::export::{Export, ExportEffect, ExportEvent, Exporting, Target};
 use crate::files::{FileJobs, FilesEffect, FilesEvent, Job};
 use crate::frame::{Frames, FramesEffect, FramesEvent, Place};
 use crate::input::{Input, InputEffect, InputEvent, Shortcut};
 use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, Reads};
-use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, SaveTarget, Unsaved};
+use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, Unsaved};
 use crate::library::{Library, LibraryEffect, LibraryEvent};
 use crate::machine::{Ignored, Machine, Outcome, Refusal};
 use crate::map::{Map, MapEffect, MapEvent, MapSurface, Showing};
@@ -102,6 +102,24 @@ pub enum AppEffect {
 }
 
 impl AppEvent {
+    pub fn while_leaving(&self) -> bool {
+        use crate::machine::Event;
+        match self {
+            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::Visible(_) => true,
+            AppEvent::Campaign(_, event) => event.reply().is_some(),
+            AppEvent::Header(_, event) => event.reply().is_some(),
+            AppEvent::Map(_, event) => event.reply().is_some(),
+            AppEvent::Files(event) => event.reply().is_some(),
+            AppEvent::Library(event) => event.reply().is_some(),
+            AppEvent::NotesWrite(event) => event.reply().is_some(),
+            AppEvent::LayoutsWrite(event) => event.reply().is_some(),
+            AppEvent::SettingsWrite(event) => event.reply().is_some(),
+            AppEvent::Export(event) => event.reply().is_some(),
+            AppEvent::Update(event) => event.reply().is_some(),
+            _ => false,
+        }
+    }
+
     pub fn area(&self) -> &'static str {
         match self {
             AppEvent::Go(_) => "navigation",
@@ -288,6 +306,11 @@ impl App {
         App { notices: Notices::default(), ..self.clone() }
     }
 
+    #[cfg(test)]
+    pub(crate) fn editing(&mut self, theme: ThemeEditor) {
+        self.theme = theme;
+    }
+
     pub fn map(&self, surface: MapSurface) -> Option<&Map> {
         self.maps.get(&surface)
     }
@@ -322,12 +345,14 @@ impl App {
         } else {
             WriteStatus::Saved
         };
-        Unsaved { pages: self.pages.unsaved(), theme: self.theme.unsaved().map(str::to_owned), writes, exporting: self.export.running() }
+        let filing = matches!(self.files.state(), crate::files::Files::Busy { .. });
+        Unsaved { pages: self.pages.unsaved(), theme: self.theme.unsaved().map(str::to_owned), writes, exporting: self.export.running(), filing }
     }
 
     pub fn prompt(&self) -> Option<Prompt> {
         match &self.leaving {
             Leaving::Asking { kind, unsaved } => Some(unsaved.prompt(*kind)),
+            Leaving::Finishing { kind, now, .. } => Some(now.finishing(*kind)),
             _ => None,
         }
     }
@@ -338,19 +363,7 @@ impl App {
 
     pub fn step(&mut self, event: AppEvent) -> Outcome<AppEffect> {
         let area = event.area();
-        let outcome = if self.leaving.kind() == "going" {
-            let before = self.unsaved();
-            let mut trial = self.clone();
-            match trial.apply(event) {
-                Outcome::Applied(_) if trial.unsaved().adds_to(&before) => Outcome::refuse(crate::leaving::LEAVING_NOW),
-                outcome => {
-                    *self = trial;
-                    outcome
-                }
-            }
-        } else {
-            self.apply(event)
-        };
+        let outcome = if self.leaving != Leaving::Staying && !event.while_leaving() { Outcome::refuse(crate::leaving::LEAVING_NOW) } else { self.apply(event) };
         if let Outcome::Refused(refusal) = &outcome {
             self.notices.step(NoticeEvent::Raise(Notice::refusal(area, refusal.0.clone())));
         } else if outcome.applied() {
@@ -363,19 +376,27 @@ impl App {
         let shown = self.shown();
         let at = self.sample().map(|sample| (sample.branch, sample.hour()));
         let settings = self.settings.value().clone();
-        let pages_event = matches!(event, AppEvent::Pages(_));
         let mut effects = match self.route(event).split() {
             Ok(effects) => effects,
             Err(outcome) => return outcome,
         };
-        self.follow_shown(shown, &mut effects);
-        self.follow_header(at, &mut effects);
-        self.follow_maps(&mut effects);
-        self.follow_settings(&settings, &mut effects);
-        self.follow_frames();
-        self.follow_layout_save(&mut effects);
-        self.follow_leaving(pages_event, &mut effects);
+        self.settle(shown, at, &settings, &mut effects);
         Outcome::Applied(effects)
+    }
+
+    fn settle(&mut self, shown: Shown, at: Option<(u64, i32)>, settings: &Settings, effects: &mut Vec<AppEffect>) {
+        self.follow_settings(settings, effects);
+        self.follow_shown(shown, effects);
+        self.follow_export(effects);
+        loop {
+            self.follow_layout_save(effects);
+            self.follow_frames();
+            if !self.follow_leaving(effects) {
+                break;
+            }
+        }
+        self.follow_header(at, effects);
+        self.follow_maps(effects);
     }
 
     fn route(&mut self, event: AppEvent) -> Outcome<AppEffect> {
@@ -454,6 +475,7 @@ impl App {
                 }
             }
             AppEvent::Files(FilesEvent::Start(Job::ImportTheme { .. })) if self.theme != ThemeEditor::Closed => Outcome::refuse(FINISH_THEME),
+            AppEvent::Files(FilesEvent::Retry) if matches!(self.files.job(), Some(Job::ImportTheme { .. })) && self.theme != ThemeEditor::Closed => Outcome::refuse(FINISH_THEME),
             AppEvent::Files(FilesEvent::Stored { token, image }) if self.files.awaiting().contains(&token) => {
                 let Some(Job::StoreImage { use_for, .. }) = self.files.job().cloned() else { return self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files) };
                 let next = self.settings.value().with_image(image.clone(), &use_for);
@@ -476,9 +498,16 @@ impl App {
                     Ok(effects) => effects,
                     Err(outcome) => return outcome,
                 };
-                if let Some(theme) = imported {
-                    self.theme.step(ThemeEvent::Begin { base: None, draft: theme });
-                    self.location = Location::Settings(Section::Appearance);
+                match imported {
+                    Some(theme) if self.theme == ThemeEditor::Closed => {
+                        self.theme.step(ThemeEvent::Begin { base: None, draft: theme });
+                        self.location = Location::Settings(Section::Appearance);
+                    }
+                    Some(theme) => {
+                        let about = crate::notice::About::Fact(format!("imported theme {}", theme.id));
+                        self.notices.step(NoticeEvent::Raise(Notice { about, text: crate::files::not_opened(&theme.name), dismissal: crate::notice::Dismissal::ByUser }));
+                    }
+                    None => {}
                 }
                 Outcome::Applied(effects.into_iter().map(AppEffect::Files).collect())
             }
@@ -511,7 +540,7 @@ impl App {
             AppEvent::SettingsWrite(event) => self.settings.step(event).map(AppEffect::Settings),
             AppEvent::Playback(PlaybackEvent::Open { .. } | PlaybackEvent::Close) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Playback(event) => self.playback.step(event).map(|never| match never {}),
-            AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::Written | PagesEvent::NotWritten(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::Written | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if crate::layout::narrow(self.width) => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
             AppEvent::Pages(event) => self.paged(event),
             AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_) | FramesEvent::Chosen(..) | FramesEvent::Shown(_)) => Outcome::Ignored(Ignored::NotNow),
@@ -554,6 +583,10 @@ impl App {
                 let unsaved = self.unsaved();
                 self.leave(LeavingEvent::Request { kind, unsaved })
             }
+            AppEvent::Leaving(LeavingEvent::Save) if self.theme.unsaved().is_some() => match self.themed(ThemeEvent::Save) {
+                Ok(_) => self.leave(LeavingEvent::Save),
+                Err(outcome) => outcome,
+            },
             AppEvent::Leaving(event @ (LeavingEvent::Stay | LeavingEvent::Discard | LeavingEvent::Save)) => self.leave(event),
             AppEvent::Leaving(_) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Settings(next) => {
@@ -571,22 +604,10 @@ impl App {
                 self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings)
             }
             AppEvent::Theme(ThemeEvent::Begin { .. }) if matches!(self.files.state(), crate::files::Files::Busy { job: Job::ImportTheme { .. }, .. }) => Outcome::refuse(WAIT_FOR_IMPORT),
-            AppEvent::Theme(event) => {
-                let mut trial = self.theme.clone();
-                let effects = match trial.step(event).split() {
-                    Ok(effects) => effects,
-                    Err(outcome) => return outcome,
-                };
-                let next = effects.into_iter().fold(self.settings.value().clone(), |next, ThemeEffect::Save { theme, replacing }| next.with_theme(theme, replacing.as_deref()));
-                if let Err(refusal) = crate::document::Document::check(&next) {
-                    return Outcome::Refused(refusal);
-                }
-                if let Err(refusal) = self.not_built_in(&next) {
-                    return Outcome::Refused(refusal);
-                }
-                self.theme = trial;
-                Outcome::Applied(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect())
-            }
+            AppEvent::Theme(event) => match self.theme_step(event) {
+                Ok(effects) => Outcome::Applied(effects),
+                Err(outcome) => outcome,
+            },
             AppEvent::Input(event) => {
                 let effects = match self.input.step(event).split() {
                     Ok(effects) => effects,
@@ -594,7 +615,8 @@ impl App {
                 };
                 let mut out = Vec::new();
                 for effect in effects {
-                    if let InputEffect::Shortcut(shortcut) = effect {
+                    if let (InputEffect::Shortcut(shortcut), Leaving::Staying) = (&effect, &self.leaving) {
+                        let shortcut = *shortcut;
                         out.extend(self.shortcut(shortcut));
                     }
                     out.push(AppEffect::Input(effect));
@@ -634,6 +656,21 @@ impl App {
             },
             _ => Ok(()),
         }
+    }
+
+    fn themed(&self, event: ThemeEvent) -> Result<(ThemeEditor, Settings), Outcome<AppEffect>> {
+        let mut trial = self.theme.clone();
+        let effects = trial.step(event).split()?;
+        let next = effects.into_iter().fold(self.settings.value().clone(), |next, ThemeEffect::Save { theme, replacing }| next.with_theme(theme, replacing.as_deref()));
+        Document::check(&next).map_err(Outcome::Refused)?;
+        self.not_built_in(&next).map_err(Outcome::Refused)?;
+        Ok((trial, next))
+    }
+
+    fn theme_step(&mut self, event: ThemeEvent) -> Result<Vec<AppEffect>, Outcome<AppEffect>> {
+        let (theme, next) = self.themed(event)?;
+        self.theme = theme;
+        Ok(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect())
     }
 
     fn not_built_in(&self, next: &Settings) -> Result<(), Refusal> {
@@ -716,16 +753,18 @@ impl App {
                 LeavingEffect::CancelExport => out.extend(self.export.step(ExportEvent::Cancel).effects().into_iter().map(AppEffect::Export)),
                 LeavingEffect::Restart => match self.update.step(UpdateEvent::Install) {
                     Outcome::Applied(effects) => out.extend(effects.into_iter().map(AppEffect::Update)),
-                    _ => out.extend(self.left(LeavingEvent::RestartFailed)),
+                    outcome => {
+                        if let Outcome::Refused(refusal) = outcome {
+                            self.notices.step(NoticeEvent::Raise(Notice::refusal("update", refusal.0)));
+                        }
+                        out.extend(self.left(LeavingEvent::RestartFailed));
+                    }
                 },
-                LeavingEffect::Save(SaveTarget::Page(page)) => {
-                    self.location = Location::Analytics;
-                    self.pages.step(PagesEvent::Back);
-                    out.extend(self.paged(PagesEvent::Show(page)).effects());
-                    self.pages.step(PagesEvent::Done);
-                }
-                LeavingEffect::Save(SaveTarget::Theme) => self.location = Location::Settings(Section::Appearance),
-                LeavingEffect::Save(SaveTarget::RetryWrites) => {
+                LeavingEffect::SaveAll => {
+                    out.extend(self.paged(PagesEvent::CommitAll).effects());
+                    if self.theme.unsaved().is_some() {
+                        out.extend(self.theme_step(ThemeEvent::Save).unwrap_or_default());
+                    }
                     out.extend(self.settings.step(SaveEvent::Retry).effects().into_iter().map(AppEffect::Settings));
                     out.extend(self.layouts.step(SaveEvent::Retry).effects().into_iter().map(AppEffect::Layouts));
                     out.extend(self.notes.step(SaveEvent::Retry).effects().into_iter().map(AppEffect::Notes));
@@ -735,24 +774,34 @@ impl App {
         out
     }
 
-    fn released(&mut self, role: Role, recording: RecordingId) {
+    fn released(&mut self, role: Role) {
         if let Some((held, header)) = self.headers.get_mut(&role) {
             header.step(HeaderEvent::Reset);
             *held = None;
         }
-        self.export.step(ExportEvent::Closed(recording));
+    }
+
+    fn follow_export(&mut self, effects: &mut Vec<AppEffect>) {
+        let open = |recording: &RecordingId| self.campaigns.roles().any(|(_, slot)| slot.shown().is_some_and(|(held, _)| held.id == *recording));
+        let event = match (self.export.state(), self.campaigns.shown()) {
+            (Exporting::Configuring { job, .. }, _) if !open(&job.recording) => ExportEvent::Closed(job.recording.clone()),
+            (Exporting::Configuring { .. }, Some((recording, branch))) => ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent },
+            (Exporting::Running { job, .. }, _) if !open(&job.recording) => ExportEvent::Cancel,
+            _ => return,
+        };
+        effects.extend(self.export.step(event).effects().into_iter().map(AppEffect::Export));
     }
 
     fn follow_shown(&mut self, before: Shown, effects: &mut Vec<AppEffect>) {
-        let released: Vec<(Role, RecordingId)> = effects
+        let released: Vec<Role> = effects
             .iter()
             .filter_map(|effect| match effect {
-                AppEffect::Campaign(role, CampaignEffect::Release { recording }) => Some((*role, recording.clone())),
+                AppEffect::Campaign(role, CampaignEffect::Release { .. }) => Some(*role),
                 _ => None,
             })
             .collect();
-        for (role, recording) in released {
-            self.released(role, recording);
+        for role in released {
+            self.released(role);
         }
         if self.shown() == before {
             return;
@@ -765,15 +814,6 @@ impl App {
             }
         };
         self.playback.step(event);
-        match (before.map(|(recording, _)| recording), self.campaigns.shown()) {
-            (_, Some((recording, branch))) => {
-                self.export.step(ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent });
-            }
-            (Some(recording), None) => {
-                self.export.step(ExportEvent::Closed(recording));
-            }
-            (None, None) => {}
-        }
     }
 
     fn follow_header(&mut self, before: Option<(u64, i32)>, effects: &mut Vec<AppEffect>) {
@@ -856,16 +896,19 @@ impl App {
         }
     }
 
+    pub fn page_state(&self) -> &'static str {
+        match (self.pages.kind(), self.layouts.kind()) {
+            ("saving", "failed") => "not-saved",
+            (kind, _) => kind,
+        }
+    }
+
     fn follow_layout_save(&mut self, effects: &mut Vec<AppEffect>) {
-        match (self.pages.kind(), self.layouts.state()) {
-            ("saving", Save::Saved { .. }) => {
+        match (self.pages.kind(), self.layouts.kind()) {
+            ("saving", "saved") => {
                 self.pages.step(PagesEvent::Written);
             }
-            ("saving", Save::Failed { why, .. }) => {
-                let why = why.clone();
-                self.pages.step(PagesEvent::NotWritten(why));
-            }
-            ("saving" | "not-saved", _) => {}
+            ("saving", _) => {}
             _ if self.layouts.value() != self.pages.document() => {
                 let current = self.pages.document().clone();
                 effects.extend(self.layouts.step(SaveEvent::Change(current)).effects().into_iter().map(AppEffect::Layouts));
@@ -884,16 +927,13 @@ impl App {
         }
     }
 
-    fn follow_leaving(&mut self, pages_event: bool, effects: &mut Vec<AppEffect>) {
-        if matches!(self.leaving, Leaving::SavingFirst { .. }) && pages_event && matches!(self.pages.kind(), "editing" | "viewing") && !self.pages.unsaved().is_empty() {
-            self.leaving.step(LeavingEvent::Stay);
-            return;
+    fn follow_leaving(&mut self, effects: &mut Vec<AppEffect>) -> bool {
+        if !matches!(self.leaving, Leaving::Asking { .. } | Leaving::Finishing { .. }) {
+            return false;
         }
-        if matches!(self.leaving, Leaving::Asking { .. } | Leaving::SavingFirst { .. }) {
-            let unsaved = self.unsaved();
-            if let Outcome::Applied(leaving) = self.leaving.step(LeavingEvent::Unsaved(unsaved)) {
-                effects.extend(self.carry_out(leaving));
-            }
-        }
+        let unsaved = self.unsaved();
+        let Outcome::Applied(leaving) = self.leaving.step(LeavingEvent::Unsaved(unsaved)) else { return false };
+        effects.extend(self.carry_out(leaving));
+        true
     }
 }
