@@ -123,12 +123,13 @@ pub struct CardSpec {
     pub art: Option<ArtShape>,
     pub place: bool,
     pub state: bool,
+    pub gutter: bool,
     pub strong: bool,
 }
 
 impl Default for CardSpec {
     fn default() -> Self {
-        CardSpec { heroes: Vec::new(), change: Arc::from(CHANGE_LABEL), date: false, flag: false, art: None, place: false, state: false, strong: false }
+        CardSpec { heroes: Vec::new(), change: Arc::from(CHANGE_LABEL), date: false, flag: false, art: None, place: false, state: false, gutter: false, strong: false }
     }
 }
 
@@ -351,13 +352,14 @@ fn declared(spec: &CardSpec, key: &str) -> bool {
         col::ART => spec.art.is_some(),
         col::PLACE => spec.place,
         col::STATE | col::STATE_MARK => spec.state,
+        col::GUTTER => spec.gutter,
         _ => true,
     }
 }
 
 const PAIRS: &[(&str, &str)] = &[(col::STATE, col::STATE_MARK), (col::FIGURE, col::FIGURE_LABEL)];
 
-const DECLARED: &[&str] = &[col::DATE, col::FLAG, col::ART, col::PLACE, col::STATE];
+const DECLARED: &[&str] = &[col::DATE, col::FLAG, col::ART, col::PLACE, col::STATE, col::GUTTER];
 
 pub fn check_row(spec: &CardSpec, hour: i32, columns: &[Column], row: &Row) -> Result<(), BuildError> {
     let key = || row.key.clone();
@@ -849,6 +851,7 @@ impl CardBuilder {
                     (key, RowKind::Item)
                 }
                 Entry::List { key, gutter, items, none } => {
+                    spec.gutter |= gutter.is_some();
                     cells[at(col::GUTTER)] = text(gutter);
                     cells[at(col::NONE)] = Cell::Text(none);
                     for (k, item) in items.into_iter().enumerate() {
@@ -857,6 +860,7 @@ impl CardBuilder {
                     (key, RowKind::List)
                 }
                 Entry::Meter { key, gutter, detail } => {
+                    spec.gutter |= gutter.is_some();
                     cells[at(col::GUTTER)] = text(gutter);
                     cells[at(col::METER)] = Cell::Key(key.clone());
                     cells[at(col::DETAIL)] = detail.map_or(Cell::Empty, |d| Cell::Text(TextValue::Known(d)));
@@ -915,6 +919,7 @@ impl Codec for CardSpec {
         w.opt(&self.art, |w, a| w.u8(tag(SHAPES, a)));
         w.bool(self.place);
         w.bool(self.state);
+        w.bool(self.gutter);
         w.bool(self.strong);
     }
 
@@ -927,6 +932,7 @@ impl Codec for CardSpec {
             art: r.opt(|r| pick(SHAPES, r))?,
             place: r.bool()?,
             state: r.bool()?,
+            gutter: r.bool()?,
             strong: r.bool()?,
         })
     }
