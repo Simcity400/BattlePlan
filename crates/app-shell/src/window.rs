@@ -297,6 +297,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
         turned = now_turned;
         if let Some(texture) = texture {
             if let Some(path) = driver.shot.take() {
+                shell.guard().check(&path)?;
                 crate::headless::read(shell.gpu(), &texture.texture)?.write_png(&path).map_err(|error| format!("{}: {error}", path.display()))?;
             }
             window.pre_present_notify();

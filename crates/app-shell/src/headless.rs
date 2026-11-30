@@ -76,6 +76,7 @@ pub struct Run<'a> {
 }
 
 pub fn write_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
+    shell.guard().check(path)?;
     let text = serde_json::to_string_pretty(&crate::snapshot::snapshot(shell)).map_err(|error| error.to_string())?;
     std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
 }
@@ -145,7 +146,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             }
             Action::Visible(on) => window.minimised = !on,
             Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
-            Action::Shot(path) => target.shot(shell.gpu())?.write_png(&path).map_err(|error| format!("{}: {error}", path.display()))?,
+            Action::Shot(path) => shell.guard().check(&path).and_then(|()| target.shot(shell.gpu()))?.write_png(&path).map_err(|error| format!("{}: {error}", path.display()))?,
             Action::Snapshot(path) => write_snapshot(&shell, &path)?,
         }
         if shell.exiting() {
@@ -156,6 +157,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
         turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
     }
     if let Some(path) = run.shot {
+        shell.guard().check(path)?;
         target.shot(shell.gpu())?.write_png(path).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     if let Some(path) = run.snapshot {
