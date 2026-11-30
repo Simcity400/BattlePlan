@@ -223,6 +223,10 @@ impl Page {
         self.engine.deliver(delivery)
     }
 
+    pub fn retry(&mut self, widget: usize) -> bool {
+        self.engine.retry(self.widgets[widget].source)
+    }
+
     pub fn progress(&mut self, store: &mut dyn Read) {
         for source in 0..self.engine.sources() {
             let progress = store.progress(self.engine.instance(source));
