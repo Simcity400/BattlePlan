@@ -10,7 +10,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Reason, TextValue, TimeChip, Value};
 
 use crate::cadence::{Clock, cadence, stride};
-use crate::core::{Delivery, Engine, Found, Progress, Request};
+use crate::core::{Delivery, Engine, Found, Progress, Request, SourceId};
 use crate::page::{Page, Placement};
 use crate::store::Read;
 
@@ -283,4 +283,44 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
     }
     assert_eq!(store.reads, 1 + 47, "the first playing frame is the paused hour, already read exactly");
     assert_eq!(*page.panel(1).body(), Body::Held { since: 1_000 });
+}
+
+struct Kit {
+    tokens: Tokens,
+    styles: FamilyStyles,
+    text: MonoMeasure,
+}
+
+impl Kit {
+    fn new() -> Self {
+        Self { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
+    }
+
+    fn cx(&self) -> Ctx<'_> {
+        Ctx::new(&self.tokens, &self.styles, &self.text, 0)
+    }
+}
+
+fn placement(kind: &str, view: &str, rect: Rect) -> Placement {
+    let view = views::find(kind, view).unwrap();
+    Placement { view, options: view.options(Vec::new()).unwrap(), rect }
+}
+
+#[test]
+fn progress_computed_off_the_frame_thread_is_handed_in_for_each_source_the_page_names() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect), placement("factories", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let sources: Vec<(SourceId, String)> = page.sources().map(|(source, instance)| (source, instance.name().to_owned())).collect();
+    assert_eq!(sources, [(0, "land.army".to_owned()), (1, "world.factories".to_owned())]);
+    let paused = clock(2_000.0, 0.0, false, 0);
+    page.set_progress(0, Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1 });
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, state: state(1_200) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.panel(0).frame().summary.as_deref(), Some("Baked 25% hourly, 100% daily"));
+    assert!(page.requests(&paused).is_empty(), "nothing moved");
+    page.set_progress(0, Progress { hours_baked: 2, hours: 4, days_baked: 1, days: 1 });
+    assert_eq!(page.requests(&paused), [Request { source: 0, hour: 2_000, generation: 0 }], "new coverage asks again, for that source only");
 }
