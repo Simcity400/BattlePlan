@@ -595,8 +595,8 @@ fn fills_of(d: &Drawn, line: usize, cx: &Ctx<'_>) -> Vec<(f64, f64, f32, f32)> {
     let fill = p.colour.with_alpha(cx.styles.time_chart.stack_fill_opacity * p.opacity);
     presented(d)
         .into_iter()
-        .filter(|(r, s)| r.kind == kind::TRAPEZOID && in_data(s) && r.color == fill.0)
-        .map(|(r, s)| (local_hour(l, &s, r.a[0]), local_hour(l, &s, r.a[1]), r.a[2], r.b[0]))
+        .filter(|(r, s)| r.kind == kind::BAND && in_data(s) && r.color == fill.0)
+        .map(|(r, s)| (local_hour(l, &s, r.b[0]), local_hour(l, &s, r.b[1]), r.a[0], r.a[1]))
         .collect()
 }
 
@@ -1366,8 +1366,6 @@ fn the_hovered_hour_is_the_hour_the_screen_shows_under_the_pointer_during_a_glid
 }
 
 #[test]
-// quarantine: #1851 waits for a trapezoid with a sloped bottom edge
-#[ignore = "item 19, scheduled after the trapezoid gains a sloped bottom: a linear stacked band slopes between bucket centres at both edges"]
 fn a_linear_stacked_band_slopes_at_both_edges() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 40, "Factories", Format::Integer);
@@ -1376,8 +1374,18 @@ fn a_linear_stacked_band_slopes_at_both_edges() {
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 700.0, 300.0);
     let l = &d.layout;
     let fill = l.lines[1].colour.with_alpha(kit.styles.time_chart.stack_fill_opacity * l.lines[1].opacity);
-    let tops: Vec<(f32, f32)> = presented(&d).into_iter().filter(|(r, s)| r.kind == kind::TRAPEZOID && in_data(s) && r.color == fill.0).map(|(r, _)| (r.a[2], r.a[3])).collect();
-    assert!(tops.iter().any(|(a, z)| a != z), "B's band slopes between bucket centres, and its bottom (A's top) slopes with it: {tops:?}");
+    let edges: Vec<[f32; 4]> = presented(&d).into_iter().filter(|(r, s)| r.kind == kind::BAND && in_data(s) && r.color == fill.0).map(|(r, _)| r.a).collect();
+    assert!(edges.iter().any(|e| e[0] != e[2] && e[1] != e[3]), "B's band slopes between bucket centres, and its bottom (A's top) slopes with it: {edges:?}");
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 3000, "Factories", Format::Integer);
+    b.line("A", who("A", 0)).readings((0..=3000).map(|h| (H1936 + h, known(10 + i64::from(h % 7)))));
+    b.line("B", who("B", 1)).readings((0..=3000).map(|h| (H1936 + h, known(5 + i64::from(h % 3)))));
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 700.0, 300.0);
+    let l = &d.layout;
+    assert!(l.stamps.chunks.len() > 1, "the history spans chunks: {:?}", l.stamps.chunks.len());
+    let mut spans: Vec<(f64, f64)> = presented(&d).into_iter().filter(|(r, s)| r.kind == kind::BAND && in_data(s) && r.color == fill.0).map(|(r, s)| (local_hour(l, &s, r.b[0]), local_hour(l, &s, r.b[1]))).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let holes: Vec<(f64, f64)> = spans.windows(2).filter(|w| (w[1].0 - w[0].1).abs() > 1e-2).map(|w| (w[0].1, w[1].0)).collect();
+    assert!(holes.is_empty(), "B's bands meet across every bucket and chunk boundary: {holes:?}");
 }
 
 fn relaid(kit: &Kit, before: &TimeChartModel, after: &TimeChartModel, state: &ChartState, w: f32, h: f32) -> ChartLayout {
@@ -1618,7 +1626,7 @@ fn stacked_band_edges_sum_like_the_domain() {
         b.line(&format!("L{i}"), who(&format!("L{i}"), i as u8)).reading(H1936, Value::known(Fixed::new(1, 1).unwrap()));
     }
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
-    let top = presented(&d).into_iter().filter(|(r, s)| r.kind == kind::TRAPEZOID && in_data(s)).map(|(r, _)| r.a[2].max(r.a[3])).fold(f32::NEG_INFINITY, f32::max);
+    let top = presented(&d).into_iter().filter(|(r, s)| r.kind == kind::BAND && in_data(s)).map(|(r, _)| r.a[0].max(r.a[2])).fold(f32::NEG_INFINITY, f32::max);
     assert!(top <= d.layout.domain.shown_at_rest().1, "the top band edge {top} is above the domain {:?}", d.layout.domain);
 }
 
@@ -1703,6 +1711,7 @@ fn posed_crossings(l: &ChartLayout, list: &Drawn2, truth: &TimeChartModel, fract
                 (hour(posed(r, 0, fraction)), hour(posed(r, 2, fraction)), vec![i])
             }
             kind::TRAPEZOID => (hour(posed(r, 0, fraction)), hour(posed(r, 1, fraction)), (0..lines.len()).collect()),
+            kind::BAND => (hour(r.b[0]), hour(r.b[1]), (0..lines.len()).collect()),
             _ => continue,
         };
         let (a, z) = (a.min(z), a.max(z));
@@ -1727,13 +1736,14 @@ fn posed_outside(l: &ChartLayout, list: &Drawn2, fraction: f32) -> Vec<String> {
     let eps = 0.5;
     let mut bad = Vec::new();
     for (r, slot) in list {
-        if !in_data(slot) || !matches!(r.kind, kind::CAPSULE | kind::TRAPEZOID) {
+        if !in_data(slot) || !matches!(r.kind, kind::CAPSULE | kind::TRAPEZOID | kind::BAND) {
             continue;
         }
         let px = |x: f32| x * slot.scale[0] + slot.translate[0];
         let py = |y: f32| y * slot.scale[1] + slot.translate[1];
         let ends: Vec<(f32, f32)> = match r.kind {
             kind::CAPSULE => vec![(posed(r, 0, fraction), posed(r, 1, fraction)), (posed(r, 2, fraction), posed(r, 3, fraction))],
+            kind::BAND => vec![(r.b[0], posed(r, 0, fraction).max(posed(r, 1, fraction))), (r.b[1], posed(r, 2, fraction).max(posed(r, 3, fraction)))],
             _ => vec![(posed(r, 0, fraction), posed(r, 2, fraction)), (posed(r, 1, fraction), posed(r, 3, fraction))],
         };
         let ((x0, y0), (x1, y1)) = ((px(ends[0].0), py(ends[0].1)), (px(ends[1].0), py(ends[1].1)));
