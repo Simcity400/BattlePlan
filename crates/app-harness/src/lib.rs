@@ -1,4 +1,5 @@
 pub mod family_page;
+pub mod table_page;
 pub mod page;
 
 use scene_marks::{Build, Fades, Scene};
