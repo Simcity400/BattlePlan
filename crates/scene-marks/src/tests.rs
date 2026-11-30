@@ -2352,3 +2352,40 @@ fn a_translation_turning_to_negative_zero_reaches_the_presented_copy() {
     shown.apply(&scene.patch());
     assert_eq!(shown.draw_list()[0].1.translate[0].to_bits(), 0.0f32.to_bits());
 }
+
+#[test]
+fn a_raw_none_under_another_entry_rebuilds_the_group() {
+    let stamp = Stamp::fresh();
+    let slot = |b: &mut SceneBuilder, step: usize| {
+        let a = b.slot(Key::of("a"), Transform::translate(100.0, 0.0));
+        b.set_slot(a);
+        if !b.group(Key::of("g"), stamp) {
+            b.set_slot(if step == 0 { SlotId::NONE } else { a });
+            rect_in(b, "m", 0x123456);
+            b.end_group();
+        }
+    };
+    let clip = |b: &mut SceneBuilder, step: usize| {
+        let c = b.clip(Rect::new(0.0, 0.0, 5.0, 5.0));
+        b.set_clip(c);
+        if !b.group(Key::of("g"), stamp) {
+            b.set_clip(if step == 0 { ClipId::WIDGET } else { c });
+            rect_in(b, "m", 0x123456);
+            b.end_group();
+        }
+    };
+    let parent = |b: &mut SceneBuilder, step: usize| {
+        let p = b.node(Node::new(Key::of("p"), Role::List, Rect::new(0.0, 0.0, 9.0, 9.0)));
+        b.set_parent(Some(p));
+        if !b.group(Key::of("g"), stamp) {
+            b.set_parent(if step == 0 { None } else { Some(p) });
+            b.node(Node::new(Key::of("c"), Role::ListItem, Rect::new(0.0, 0.0, 5.0, 5.0)));
+            b.end_group();
+        }
+    };
+    for draw in [&slot as &dyn Fn(&mut SceneBuilder, usize), &clip, &parent] {
+        let steps = kept_against_fresh(draw, 2);
+        assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 0]);
+        assert!(steps.iter().all(|s| s.1.is_empty()), "{steps:?}");
+    }
+}
