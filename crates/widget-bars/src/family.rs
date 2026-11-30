@@ -62,7 +62,7 @@ impl Family for Bars {
         BarsState { list: state.list.settled(&layout.rows(model)) }
     }
 
-    fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
+    fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget, _: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
 

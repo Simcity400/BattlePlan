@@ -45,7 +45,7 @@ impl Family for TimeChart {
         settle(model, layout, state)
     }
 
-    fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
+    fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, _: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
 
@@ -183,8 +183,8 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                     s.drag = Some(Drag { moved: true, ..d });
                 }
             }
-            s.over = over.clone();
-            s.hover = under(model, l, *at, over.as_ref()).map(|p| p.hour);
+            s.over = over.as_ref().map(|h| h.target.clone());
+            s.hover = under(model, l, *at, s.over.as_ref()).map(|p| p.hour);
             s.pointer_y = s.hover.map(|_| at.y);
         }
         Input::Leave => {
@@ -200,7 +200,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
         Input::Release { .. } if s.drag.is_some_and(|d| d.moved) => s.drag = None,
         Input::Release { at, over, button: Button::Primary } => {
             s.drag = None;
-            match over {
+            match over.as_ref().map(|h| &h.target) {
                 Some(ChartTarget::LegendMore) => s.legend_from.clone_from(&l.legend_next),
                 Some(ChartTarget::Legend(k) | ChartTarget::Label(k)) => {
                     s.focus = if s.focus.as_ref() == Some(k) { None } else { Some(k.clone()) };

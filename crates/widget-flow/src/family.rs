@@ -66,7 +66,7 @@ impl Family for Flow {
         layout::drawn(layout)
     }
 
-    fn tooltip(model: &FlowModel, layout: &FlowLayout, target: &FlowTarget) -> Option<Tooltip> {
+    fn tooltip(model: &FlowModel, layout: &FlowLayout, target: &FlowTarget, _: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
 }

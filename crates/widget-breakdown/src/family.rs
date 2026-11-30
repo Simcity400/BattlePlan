@@ -13,8 +13,8 @@ use crate::model::{BreakdownModel, Form};
 pub struct Breakdown;
 
 fn refine(layout: &BreakdownLayout, input: &Input<Piece>) -> Input<Piece> {
-    let fix = |at: scene_marks::Point, over: &Option<Piece>| match over {
-        Some(Piece::Ring) => layout.ring.as_ref().and_then(|r| r.at(at)),
+    let fix = |at: scene_marks::Point, over: &Option<widget_core::Hit<Piece>>| match over {
+        Some(h) if h.target == Piece::Ring => layout.ring.as_ref().and_then(|r| r.at(at)).map(|target| widget_core::Hit { target, ..h.clone() }),
         other => other.clone(),
     };
     match input {
@@ -87,7 +87,7 @@ impl Family for Breakdown {
         BreakdownState { list: state.list.settled(&layout.rows()), toggled }
     }
 
-    fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece) -> Option<Tooltip> {
+    fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece, _: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
 
