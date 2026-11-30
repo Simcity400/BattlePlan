@@ -159,8 +159,12 @@ pub fn cache_directory() -> PathBuf {
         .unwrap_or_else(directory)
 }
 
-pub fn histories_folder() -> PathBuf {
-    local_data().join("histories")
+pub fn histories_folder() -> io::Result<PathBuf> {
+    histories_folder_in(platform::process())
+}
+
+pub fn histories_folder_in(folders: &platform::Folders) -> io::Result<PathBuf> {
+    Ok(folders.data()?.join("histories"))
 }
 
 pub fn full_save_folder(folder: &Path) -> io::Result<()> {
