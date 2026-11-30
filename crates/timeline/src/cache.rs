@@ -97,9 +97,15 @@ impl Cache {
         files.sort_by_key(|file| (!file.temporary, file.listed.modified));
         let mut total: u64 = files.iter().map(|file| file.listed.len).sum();
         let mut report = Eviction::default();
+        let published: Vec<u64> = files.iter().filter(|file| !file.temporary).filter_map(|file| file.listed.creation).collect();
         for file in &files {
             if !file.temporary && total <= self.budget {
                 break;
+            }
+            if file.temporary && file.listed.creation.is_some_and(|creation| published.contains(&creation)) {
+                let _ = fs::remove_file(&file.path);
+                total -= file.listed.len;
+                continue;
             }
             #[cfg(test)]
             sys::pause(&file.path);
@@ -437,6 +443,27 @@ mod tests {
         let report = Cache::new(&dir.0, 0).expect("cache").evict().expect("evict");
         assert!(temporary.exists());
         assert_eq!((report.removed_files, report.gone_files, report.busy_files, report.kept_bytes), (0, 0, 1, 4096));
+    }
+
+    #[test]
+    fn a_temporary_name_left_on_a_published_file_is_dropped_and_its_bytes_count_once() {
+        let dir = Dir::new("evict-left-temporary");
+        let folder = Cache::new(&dir.0, 0).expect("cache").path(&key()).parent().expect("parent").to_owned();
+        fs::create_dir_all(&folder).expect("dir");
+        let (a, b, left) = (folder.join("a.bptl"), folder.join("b.bptl"), folder.join("a.bptl.7.tmp"));
+        bake(&a, 10, 1);
+        bake(&b, 10, 2);
+        fs::hard_link(&a, &left).expect("the creator stopped between its link and its unlink");
+        let file = OpenOptions::new().write(true).open(&b).expect("open b");
+        file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).expect("b is the oldest");
+        drop(file);
+        let (a_len, b_len) = (fs::metadata(&a).expect("a").len(), fs::metadata(&b).expect("b").len());
+        let reader = crate::Cursor::open(&a, &key(), Span::new(0, 47).expect("span"), Raw).expect("a reader holds a");
+        let report = Cache::new(&dir.0, a_len + b_len).expect("cache").evict().expect("evict");
+        drop(reader);
+        assert!(b.exists(), "both files fit the budget: the unused one stays");
+        assert!(a.exists() && !left.exists(), "the left-over name goes, the file stays under its own name");
+        assert_eq!((report.removed_files, report.kept_bytes), (0, a_len + b_len));
     }
 
     #[test]

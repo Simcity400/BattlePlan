@@ -140,7 +140,10 @@ impl<C: Codec> Writer<C> {
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(Error::Exists),
                     Err(error) => return Err(error.into()),
                 }
-                fs::remove_file(&temp)?;
+                match fs::remove_file(&temp) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+                    _ => {}
+                }
                 sys::sync_directory(path)?;
                 Ok(writer)
             });
