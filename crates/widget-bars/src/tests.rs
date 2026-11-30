@@ -188,7 +188,7 @@ fn a_known_share_beside_an_unrecorded_part_fills_its_share_and_hatches_the_rest(
     let bars: Vec<Rect> = p.marks.iter().filter_map(|m| if let Mark::Bar { rect, .. } = m { Some(rect.to) } else { None }).collect();
     assert_eq!(bars.len(), 1);
     assert!((bars[0].x0 - 0.0).abs() < 1e-6 && (bars[0].x1 - 0.4).abs() < 0.01, "{:?}", bars[0]);
-    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(0), rect } if (rect.x0 - 0.4).abs() < 0.01 && rect.x1 == 1.0)));
+    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(0), rect } if (rect.from.x0 - 0.4).abs() < 0.01 && rect.from.x1 == 1.0)));
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn a_segmented_race_sizes_each_part_against_the_recorded_total_and_hatches_the_u
     let bars = bar_rects(p);
     assert_eq!(bars.len(), 1);
     assert!((bars[0].to.x1 - 40.0).abs() < 0.5, "{:?}", bars[0]);
-    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(0), rect } if (rect.x0 - 40.0).abs() < 0.5 && (rect.x1 - 100.0).abs() < 0.5)), "{:?}", p.marks);
+    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(0), rect } if (rect.from.x0 - 40.0).abs() < 0.5 && (rect.from.x1 - 100.0).abs() < 0.5)), "{:?}", p.marks);
 }
 
 #[test]
@@ -929,4 +929,162 @@ fn a_kept_row_rereads_a_next_reading_whose_columns_moved() {
     let end = |l: &BarsLayout| bar_rects(&l.visible[0])[0].to.x1;
     assert!((end(&fresh) - 0.2).abs() < 0.02, "{}", end(&fresh));
     assert_eq!(end(&kept), end(&fresh), "the kept row reads A from its own column");
+}
+
+fn two_parts() -> [PartSpec; 2] {
+    [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))]
+}
+
+fn shares_of(whole: Value, a: Value, b: Value) -> BarsModel {
+    let mut x = BarsBuilder::shares(1, "Total", Format::Integer, &two_parts());
+    x.share_row("r", who("Region", 1), whole, [(Arc::from("a"), a), (Arc::from("b"), b)]);
+    x.build().unwrap()
+}
+
+#[test]
+fn share_speech_comes_from_the_data_not_from_what_has_width() {
+    let kit = Kit::new();
+    let m = shares_of(known(100), Value::partial(Fixed::integer(0), reason("3 days unread"), Bound::Partial), known(100));
+    let p = &layout_of(&kit, &m, None, 600.0, 200.0).visible[0];
+    assert!(p.spoken.spoken.contains("Alpha"), "a partial zero part is spoken: {}", p.spoken.spoken);
+    let m = shares_of(Value::Zero, Value::Zero, Value::NotRecorded(reason("unread")));
+    let p = &layout_of(&kit, &m, None, 600.0, 200.0).visible[0];
+    assert!(p.spoken.spoken.contains("Beta"), "an unread part of a zero whole is spoken: {}", p.spoken.spoken);
+}
+
+#[test]
+fn a_total_whose_parts_are_all_unread_is_hatched_not_solid() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &two_parts());
+    b.scale_max(Fixed::integer(100));
+    b.row("r", who("Region", 1), known(100)).parts([(Arc::from("a"), Value::NotRecorded(reason("unread"))), (Arc::from("b"), Value::NotRecorded(reason("unread")))]);
+    let m = b.build().unwrap();
+    let p = &layout_of(&kit, &m, None, 600.0, 200.0).visible[0];
+    assert!(bar_rects(p).is_empty(), "no solid bar: {:?}", p.marks);
+    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(0), .. })), "{:?}", p.marks);
+}
+
+#[test]
+fn a_share_that_starts_at_zero_still_tweens_in() {
+    let kit = Kit::new();
+    let (now, next) = (shares_of(known(100), Value::Zero, known(100)), shares_of(known(100), known(60), known(40)));
+    let l = layout_of(&kit, &now, Some(&next), 600.0, 200.0);
+    let bars = bar_rects(&l.visible[0]);
+    assert_eq!(bars.len(), 2, "{bars:?}");
+    assert!(bars[0].from.x1 <= bars[0].from.x0 + 1e-6 && (bars[0].to.x1 - 0.6).abs() < 0.02, "{:?}", bars[0]);
+}
+
+#[test]
+fn a_readout_is_spoken_however_the_row_is_drawn() {
+    let kit = Kit::new();
+    let readout = || Readout { primary: "31 / 42 a day".into(), note: None, shortfall: Some("\u{2212}11".into()) };
+    let mut b = BarsBuilder::race(5, "Fuel", Format::Integer);
+    b.axis(AxisChoice::Off);
+    b.row("navy", who("Navy", 4), known(31)).readout(readout());
+    b.row("air", who("Air", 5), Value::NotRecorded(reason("unread"))).readout(readout());
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 150.0, 140.0);
+    assert!(!l.geo.show_readout, "narrow enough to drop the readout column");
+    for key in ["navy", "air"] {
+        let p = l.placed(&RowKey::from(key)).expect("row");
+        assert!(p.spoken.spoken.contains("31 / 42 a day") && p.spoken.spoken.contains("\u{2212}11"), "{key}: {}", p.spoken.spoken);
+    }
+}
+
+#[test]
+fn the_unread_hatch_follows_the_segments_between_readings() {
+    let kit = Kit::new();
+    let race = |a: i64| {
+        let mut x = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &two_parts());
+        x.scale_max(Fixed::integer(100));
+        x.row("r", who("Region", 1), known(100)).parts([(Arc::from("a"), known(a)), (Arc::from("b"), Value::NotRecorded(reason("unread")))]);
+        x.build().unwrap()
+    };
+    let (now, next) = (race(40), race(80));
+    let d = draw(&kit, &now, Some(&next), &BarsState::default(), canvas(&kit, 600.0, 200.0));
+    let hatch = d.scene.draw_list().into_iter().map(|(r, _)| r).find(|r| r.kind == scene_marks::record::kind::HATCH).expect("a hatch");
+    assert!((hatch.f[0] - 40.0).abs() < 0.5 && (hatch.a[0] - 80.0).abs() < 0.5, "from {:?} to {:?}", hatch.f, hatch.a);
+}
+
+#[test]
+fn a_share_tooltip_prints_the_exact_share() {
+    let kit = Kit::new();
+    let m = shares_of(known(8), known(1), known(7));
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
+    let alpha = tip.rows.iter().find(|r| r.label == "Alpha").expect("part row");
+    assert!(matches!(&alpha.value, TipValue::Exact(e) if e.contains("12.5")), "{:?}", alpha.value);
+}
+
+#[test]
+fn a_tooltip_names_an_absent_required_value() {
+    let kit = Kit::new();
+    let mut m = race_model();
+    let v = m.rows.column(crate::col::VALUE).unwrap();
+    m.rows.set(0, v, widget_core::model::Cell::Empty);
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("GER"))).expect("tooltip");
+    assert!(tip.rows.iter().any(|r| matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
+}
+
+#[test]
+fn a_partial_side_of_a_paired_row_carries_the_partial_mark() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::butterfly(1, "Left", "Right", Format::Integer);
+    b.sides_row("r", who("Region", 1), Value::partial(Fixed::integer(17), reason("2 days unread"), Bound::Partial), known(20));
+    let m = b.build().unwrap();
+    let p = &layout_of(&kit, &m, None, 600.0, 200.0).visible[0];
+    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(0), .. })), "{:?}", p.marks);
+    assert!(!p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(1), .. })), "the exact side has none");
+}
+
+#[test]
+fn top_n_ends_at_the_last_included_row() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+    b.section("north", "North");
+    b.row("a", who("A", 1), known(10));
+    b.section("south", "South");
+    b.row("b", who("B", 2), known(5));
+    b.top(1);
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 300.0);
+    assert_eq!(l.shown, 2);
+    assert_eq!(l.visible.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["north", "a"]);
+}
+
+#[test]
+fn the_tinted_side_of_a_butterfly_clears_three_to_one_in_both_themes() {
+    for mode in [Mode::Dark, Mode::Light] {
+        let tokens = Tokens::resolve(Theme::built_in(mode), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.55 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let mut b = BarsBuilder::butterfly(1, "Left", "Right", Format::Integer);
+        b.sides_row("r", who("Region", 0), known(17), known(20));
+        let m = b.build().unwrap();
+        let l = Bars::layout(&m, None, &BarsState::default(), Rect::new(10.0, 0.0, 590.0, 200.0), &cx);
+        let srgb = |c: scene_marks::Color| scene_style::Srgb8 { r: c.r(), g: c.g(), b: c.b() };
+        let panel = srgb(cx.ink(ColourRole::GlassPanelFlat));
+        let best = l.visible[0]
+            .marks
+            .iter()
+            .filter_map(|m| match m {
+                Mark::Bar { axis: 0, colour, .. } | Mark::Outline { axis: 0, colour, .. } => Some(scene_style::contrast_ratio(srgb(*colour), panel)),
+                _ => None,
+            })
+            .fold(0.0f32, f32::max);
+        assert!(best >= 3.0, "{mode:?}: the left side's fill or outline reaches {best}:1");
+    }
+}
+
+#[test]
+fn a_delta_that_breaks_the_forms_schema_is_refused() {
+    let mut m = share_model(known(41));
+    let mut race = m.clone();
+    race.spec.0.form = Form::Race;
+    let delta = m.diff(&race);
+    assert_eq!(m.apply(&delta), Err(widget_core::model::DeltaError::Schema));
+    assert_eq!(m, share_model(known(41)), "a refused delta changes nothing");
+    assert_eq!(BarsModel::from_bytes(&race.to_bytes()), Err(widget_core::model::CodecError::Schema));
 }

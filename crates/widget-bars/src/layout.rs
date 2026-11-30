@@ -171,7 +171,7 @@ pub enum Mark {
     Focus { rect: Rect },
     Bar { axis: usize, rect: Tween<Rect>, colour: Color, corners: Corners, radius: f32 },
     Outline { axis: usize, rect: Tween<Rect>, colour: Color, width: f32, radius: f32 },
-    Hatch { axis: Option<usize>, rect: Rect },
+    Hatch { axis: Option<usize>, rect: Tween<Rect> },
     Tick { axis: usize, x: Tween<f32>, y0: f32, y1: f32, width: f32, colour: Color },
     Text { axis: Option<usize>, origin: Tween<Point>, text: ShapedText, ink: Color },
     Art { rect: Rect, art: Art },
@@ -515,21 +515,21 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let w = body.width() + pad2;
     let h = body.height();
 
-    let shown = {
-        let mut data = 0usize;
-        let mut n = t.len();
-        if let Some(top) = spec.top {
+    let shown = match spec.top {
+        Some(top) => {
+            let (mut data, mut n) = (0usize, 0usize);
             for i in 0..t.len() {
                 if !is_section(t, &cols, i) {
                     data += 1;
                     if data > top as usize {
-                        n = i;
                         break;
                     }
+                    n = i + 1;
                 }
             }
+            n
         }
-        n
+        None => t.len(),
     };
     let data_count = (0..shown).filter(|&i| !is_section(t, &cols, i)).count();
 
@@ -962,7 +962,7 @@ impl Row<'_, '_> {
     fn missing(&mut self, slot: Rect, label: &Formatted, right: bool) {
         let stub = missing_stub(slot, label, right, self.cx);
         if let Some(rect) = stub.hatch {
-            self.marks.push(Mark::Hatch { axis: None, rect });
+            self.marks.push(Mark::Hatch { axis: None, rect: Tween::from(rect) });
         }
         if let Some((x, text, ink)) = stub.words {
             self.plain(x, text, ink);
@@ -1071,8 +1071,13 @@ fn place(
             let a = axes[0];
             let v = value_at(t, i, cols.value).cloned().unwrap_or_else(unrecorded);
             let f = formatted(&v, &fmt_of(cols.value));
+            let readout_text = [cols.readout, cols.note, cols.shortfall]
+                .iter()
+                .filter_map(|&c| cell(t, i, c).text().and_then(TextValue::text).map(|x| x.as_str().to_owned()))
+                .collect::<Vec<_>>()
+                .join(" ");
             spoken.printed = f.drawn.clone();
-            spoken.spoken = f.spoken.clone();
+            spoken.spoken = if readout_text.is_empty() { f.spoken.clone() } else { format!("{}, {readout_text}", f.spoken) };
             if f.look.is_missing() {
                 r.missing(Rect::new(g.plot_left, 0.0, g.plot_right, height), &f, false);
             } else {
@@ -1089,7 +1094,7 @@ fn place(
                     let j = nt.position(&key)?;
                     magnitude(nt.cell(j, nt.column(&t.columns()[c].key)?).value()).map(|m| m.max(0.0))
                 };
-                if !parts.is_empty() && now > 0.0 && need.is_none() {
+                if (!parts.is_empty() || unread) && now > 0.0 && need.is_none() {
                     let gap = a.data(st.segment_gap);
                     let scale = Tween::new(len(now) / now, if later > 0.0 { len(later) / later } else { 0.0 });
                     let mut at = Tween::from(0.0);
@@ -1104,8 +1109,9 @@ fn place(
                         r.marks.push(Mark::Bar { axis: 0, rect: seg, colour: pc, corners: if last { Corners::ROUND_RIGHT } else { Corners::SQUARE }, radius });
                         at = end;
                     }
-                    if (unread || v.reason().is_some()) && at.from < len(now) {
-                        r.marks.push(Mark::Hatch { axis: Some(0), rect: Rect::new(at.from, by, len(now), by + bar_h) });
+                    if (unread || v.reason().is_some()) && (at.from < len(now) || at.to < len(later)) {
+                        let rest = Tween::new(Rect::new(at.from, by, len(now), by + bar_h), Rect::new(at.to, by, len(later).max(at.to), by + bar_h));
+                        r.marks.push(Mark::Hatch { axis: Some(0), rect: rest });
                     }
                 } else {
                     let rect = Tween::new(Rect::new(0.0, by, len(now), by + bar_h), Rect::new(0.0, by, len(later), by + bar_h));
@@ -1128,14 +1134,8 @@ fn place(
                     });
                     end = Tween::new(end.from.max(n), end.to.max(n_later));
                 }
-                let readout_text = [cols.readout, cols.note, cols.shortfall]
-                    .iter()
-                    .filter_map(|&c| cell(t, i, c).text().and_then(TextValue::text).map(|x| x.as_str().to_owned()))
-                    .collect::<Vec<_>>()
-                    .join(" ");
                 if g.show_readout && !readout_text.is_empty() {
                     readout(&mut r, t, cols, i, g, cx);
-                    spoken.spoken = format!("{}, {readout_text}", spoken.spoken);
                     spoken.printed = readout_text;
                 } else {
                     let text = cx.shape(&f.drawn, value_style, None);
@@ -1151,7 +1151,7 @@ fn place(
                         if tab > 0.0 {
                             let tx = Tween::new(end.from + a.data(st.value_gap + label_w + st.partial_tab_gap), end.to + a.data(st.value_gap + label_w + st.partial_tab_gap));
                             let pr = Rect::from_size(0.0, (mid - f32::midpoint(cx.styles.table.partial_tab_h, 0.0)).round(), cx.styles.table.partial_tab_w, cx.styles.table.partial_tab_h);
-                            r.marks.push(Mark::Hatch { axis: Some(0), rect: Rect::new(tx.from, pr.y0, tx.from + a.data(pr.width()), pr.y1) });
+                            r.marks.push(Mark::Hatch { axis: Some(0), rect: Tween::from(Rect::new(tx.from, pr.y0, tx.from + a.data(pr.width()), pr.y1)) });
                         }
                     } else {
                         let on = readable_on(bar_colour, cx.ink(ColourRole::TextOnAccent), ink);
@@ -1170,13 +1170,23 @@ fn place(
             let plot = Rect::new(g.plot_left, by, g.plot_right, by + bar_h);
             let mut printed = Vec::new();
             let mut said = Vec::new();
+            if wf.look.is_missing() {
+                said.push(wf.spoken.clone());
+            }
+            let measured_whole = whole.measured().is_some_and(|w| !w.is_zero());
+            for &c in &cols.parts {
+                let column = &t.columns()[c];
+                let Some(pv) = value_at(t, i, Some(c)) else { continue };
+                let pf = formatted(pv, &column.format);
+                let share = (measured_whole && !pf.look.is_missing()).then(|| share_text(pv, &whole)).flatten();
+                said.push(format!("{} {}", column.label, share.map_or(pf.spoken, |s| s.spoken)));
+            }
             r.hits.push((BarTarget::Row(key.clone()), None, band));
             if wf.look.is_missing() || whole.measured().is_none_or(|w| w.is_zero()) {
                 if wf.look.is_missing() {
-                    r.marks.push(Mark::Hatch { axis: None, rect: plot });
+                    r.marks.push(Mark::Hatch { axis: None, rect: Tween::from(plot) });
                     let words = cx.shape(&wf.drawn, TypeRole::Label, Some(plot.width()));
                     r.plain(plot.centre().x - f32::midpoint(words.width, 0.0), words, cx.ink(ColourRole::Missing));
-                    said.push(wf.spoken);
                     printed.push(wf.drawn);
                 } else {
                     r.marks.push(Mark::Bar { axis: 0, rect: Tween::from(Rect::new(0.0, by, 1.0, by + bar_h)), colour: cx.ink(ColourRole::BarTrack), corners: Corners::ROUND, radius });
@@ -1188,19 +1198,23 @@ fn place(
                 let next_whole = next_of(|c| c.whole).unwrap_or(wn);
                 let mut at = Tween::from(0.0);
                 let mut any_missing = false;
-                let active: Vec<usize> = cols.parts.iter().copied().filter(|&c| value_at(t, i, Some(c)).is_some_and(|v| v.measured().is_some_and(|m| !m.is_zero()))).collect();
+                let later_of = |c: usize, m: f32| next_rows.as_ref().and_then(|(nt, _)| magnitude(nt.cell(nt.position(&key)?, nt.column(&t.columns()[c].key)?).value())).unwrap_or(m);
+                let amount = |c: usize| value_at(t, i, Some(c)).filter(|v| !formatted(v, &t.columns()[c].format).look.is_missing()).map(|v| magnitude(Some(v)).unwrap_or(0.0).max(0.0));
+                let active: Vec<usize> = cols.parts.iter().copied().filter(|&c| amount(c).is_some_and(|m| m > 0.0 || later_of(c, m) > 0.0)).collect();
                 for &c in &cols.parts {
                     let column = &t.columns()[c];
                     let Some(pv) = value_at(t, i, Some(c)) else { continue };
                     let pf = formatted(pv, &column.format);
                     if pf.look.is_missing() {
-                        said.push(format!("{} {}", column.label, pf.spoken));
                         any_missing = true;
                         continue;
                     }
-                    let Some(m) = magnitude(Some(pv)).filter(|m| *m > 0.0) else { continue };
+                    let m = magnitude(Some(pv)).unwrap_or(0.0).max(0.0);
+                    let nm = later_of(c, m);
+                    if m <= 0.0 && nm <= 0.0 {
+                        continue;
+                    }
                     let share_now = (m / wn).clamp(0.0, 1.0);
-                    let nm = next_rows.as_ref().and_then(|(nt, _)| magnitude(nt.cell(nt.position(&key)?, nt.column(&column.key)?).value())).unwrap_or(m);
                     let share_later = if next_whole > 0.0 { (nm / next_whole).clamp(0.0, 1.0) } else { share_now };
                     let end = Tween::new((at.from + share_now).min(1.0), (at.to + share_later).min(1.0));
                     let last = active.last() == Some(&c) && !any_missing;
@@ -1219,8 +1233,9 @@ fn place(
                     let shared = share_text(pv, &whole);
                     let share = shared.as_ref().map(|s| s.drawn.clone()).unwrap_or_default();
                     let full = format!("{} {share}", column.label);
-                    said.push(format!("{} {}", column.label, shared.map(|s| s.spoken).unwrap_or_default()));
-                    printed.push(full.clone());
+                    if m > 0.0 {
+                        printed.push(full.clone());
+                    }
                     if px >= st.segment_label_min {
                         let label_ink = readable_on(pc, cx.ink(ColourRole::TextOnAccent), ink);
                         for candidate in [&full, &share] {
@@ -1240,11 +1255,8 @@ fn place(
                     r.hits.push((BarTarget::Part(key.clone(), part), Some(0), Rect::new(at.from, 0.0, end.from, height)));
                     at = end;
                 }
-                let filled = at.from;
-                if any_missing || whole.reason().is_some() {
-                    if filled < 1.0 {
-                        r.marks.push(Mark::Hatch { axis: Some(0), rect: Rect::new(filled, by, 1.0, by + bar_h) });
-                    }
+                if (any_missing || whole.reason().is_some()) && (at.from < 1.0 || at.to < 1.0) {
+                    r.marks.push(Mark::Hatch { axis: Some(0), rect: Tween::new(Rect::new(at.from, by, 1.0, by + bar_h), Rect::new(at.to, by, 1.0, by + bar_h)) });
                 }
             }
             if g.show_readout
@@ -1282,13 +1294,11 @@ fn place(
                         let min = a.data(st.min_bar);
                         let len = |x: f32| if x > 0.0 { x.max(min) } else { 0.0 };
                         if now > 0.0 || later > 0.0 {
-                            r.marks.push(Mark::Bar {
-                                axis,
-                                rect: Tween::new(Rect::new(0.0, by, len(now), by + bar_h), Rect::new(0.0, by, len(later), by + bar_h)),
-                                colour: fill,
-                                corners: if right_side { Corners::ROUND_RIGHT } else { Corners::ROUND_LEFT },
-                                radius,
-                            });
+                            let rect = Tween::new(Rect::new(0.0, by, len(now), by + bar_h), Rect::new(0.0, by, len(later), by + bar_h));
+                            r.marks.push(Mark::Bar { axis, rect, colour: fill, corners: if right_side { Corners::ROUND_RIGHT } else { Corners::ROUND_LEFT }, radius });
+                            if !right_side {
+                                r.marks.push(Mark::Outline { axis, rect, colour: bar_colour, width: st.paired_outline, radius });
+                            }
                         }
                         let text = cx.shape(&f.drawn, value_style, None);
                         let w = text.width;
@@ -1301,6 +1311,13 @@ fn place(
                         } else {
                             let x1 = epx - st.value_gap;
                             r.text(Some(axis), end, widget_core::ctx::shifted(text, -(st.value_gap + w)), lead, (x1 - w, x1));
+                        }
+                        if matches!(f.look, Look::Partial | Look::AtLeast) {
+                            let tab = &cx.styles.table;
+                            let past = |e: f32| e + a.data(st.value_gap + w + st.partial_tab_gap);
+                            let y0 = (mid - f32::midpoint(tab.partial_tab_h, 0.0)).round();
+                            let at = |e: f32| Rect::new(past(e), y0, past(e) + a.data(tab.partial_tab_w), y0 + tab.partial_tab_h);
+                            r.marks.push(Mark::Hatch { axis: Some(axis), rect: Tween::new(at(end.from), at(end.to)) });
                         }
                     }
                 }
@@ -1317,12 +1334,12 @@ fn place(
                     r.missing(Rect::new(g.plot_left, 0.0, g.plot_right, height), &rf, false);
                 } else {
                     if rf.look.is_missing() {
-                        r.marks.push(Mark::Hatch { axis: None, rect: Rect::from_size(g.plot_left, solid_y, cx.styles.table.partial_tab_h, bar_h) });
+                        r.marks.push(Mark::Hatch { axis: None, rect: Tween::from(Rect::from_size(g.plot_left, solid_y, cx.styles.table.partial_tab_h, bar_h)) });
                     } else if r_now > 0.0 || r_later > 0.0 {
                         r.marks.push(Mark::Bar { axis: 0, rect: Tween::new(Rect::new(0.0, solid_y, len(r_now), solid_y + bar_h), Rect::new(0.0, solid_y, len(r_later), solid_y + bar_h)), colour: bar_colour, corners: Corners::ROUND_RIGHT, radius });
                     }
                     if lf.look.is_missing() {
-                        r.marks.push(Mark::Hatch { axis: None, rect: Rect::from_size(g.plot_left, outline_y, cx.styles.table.partial_tab_h, bar_h) });
+                        r.marks.push(Mark::Hatch { axis: None, rect: Tween::from(Rect::from_size(g.plot_left, outline_y, cx.styles.table.partial_tab_h, bar_h)) });
                     } else if l_now > 0.0 || l_later > 0.0 {
                         r.marks.push(Mark::Outline { axis: 0, rect: Tween::new(Rect::new(0.0, outline_y, len(l_now), outline_y + bar_h), Rect::new(0.0, outline_y, len(l_later), outline_y + bar_h)), colour: bar_colour, width: st.stacked_pair_outline, radius });
                     }
