@@ -41,6 +41,7 @@ pub struct Progress {
 pub(crate) enum Acquired {
     Writer(Writer<StateCodec>),
     Held,
+    Unsettled,
     ReadersPresent,
 }
 
@@ -50,6 +51,11 @@ impl Acquired {
             Acquired::Writer(writer) => Ok(Some(writer)),
             Acquired::Held => {
                 cost.skipped += 1;
+                Ok(None)
+            }
+            Acquired::Unsettled => {
+                cost.skipped += 1;
+                cost.unsettled += 1;
                 Ok(None)
             }
             Acquired::ReadersPresent => {
@@ -63,7 +69,8 @@ impl Acquired {
 pub(crate) fn acquire(cache: &Cache, key: &timeline::CacheKey, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Acquired, Error> {
     match cache.writer(key, chunk, || StateCodec, initial) {
         Ok(writer) => Ok(Acquired::Writer(writer)),
-        Err(Error::WriterBusy | Error::InUse) => Ok(Acquired::Held),
+        Err(Error::WriterBusy) => Ok(Acquired::Held),
+        Err(Error::InUse) => Ok(Acquired::Unsettled),
         Err(Error::ReadersPresent) => Ok(Acquired::ReadersPresent),
         Err(error) => Err(error),
     }

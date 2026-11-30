@@ -126,9 +126,13 @@ fn run() -> io::Result<(u64, u64)> {
     let hours = opened.span.last() - opened.span.first() + 1;
     let skipped: u64 = report.iter().flat_map(|r| r.costs.values()).map(|c| c.skipped).sum();
     let readers: u64 = report.iter().flat_map(|r| r.costs.values()).map(|c| c.readers_present).sum();
+    let unsettled: u64 = report.iter().flat_map(|r| r.costs.values()).map(|c| c.unsettled).sum();
+    if unsettled > 0 {
+        eprintln!("battleplan-bake: {unsettled} of the held timelines were contended by other processes and never settled");
+    }
     let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|((name, pass), c)| json!({
         "dataset": name, "pass": pass, "steps": c.steps, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
-        "skipped": c.skipped, "readersPresent": c.readers_present, "replies": c.replies, "states": c.states, "changed": c.changed, "evaluateMs": c.evaluate_ns as f64 / 1e6, "evaluateQuietMs": c.quiet_ns as f64 / 1e6, "encodeMs": c.encode_ns as f64 / 1e6, "advanceMs": c.advance_ns as f64 / 1e6,
+        "skipped": c.skipped, "readersPresent": c.readers_present, "unsettled": c.unsettled, "replies": c.replies, "states": c.states, "changed": c.changed, "evaluateMs": c.evaluate_ns as f64 / 1e6, "evaluateQuietMs": c.quiet_ns as f64 / 1e6, "encodeMs": c.encode_ns as f64 / 1e6, "advanceMs": c.advance_ns as f64 / 1e6,
     })).collect();
     let out = json!({
         "recording": recording.display().to_string(),
@@ -146,6 +150,7 @@ fn run() -> io::Result<(u64, u64)> {
         "comparedWith": compared,
         "skipped": skipped,
         "readersPresent": readers,
+        "unsettled": unsettled,
     });
     println!("{}", serde_json::to_string_pretty(&out).map_err(io::Error::other)?);
     Ok((skipped, readers))
