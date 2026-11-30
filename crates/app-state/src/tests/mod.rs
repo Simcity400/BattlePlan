@@ -10,6 +10,7 @@ mod leaving;
 mod settings;
 mod input;
 mod app;
+mod country;
 
 #[test]
 fn every_exported_table_names_the_resting_states_of_its_machine() {
