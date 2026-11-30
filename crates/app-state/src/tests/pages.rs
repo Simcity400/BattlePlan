@@ -293,17 +293,39 @@ fn a_failed_layout_write_keeps_the_draft_on_screen_with_the_failure() {
 }
 
 #[test]
+fn a_cell_is_placed_in_pixels_by_the_old_grid_rule_and_the_arrangement_draws_exactly_that() {
+    use layout::{cell_rect, GridMetrics, Rect};
+    let metrics = GridMetrics { row: 26.0, gap: 6.0 };
+    let cell = |x, y, w, h| Cell { x, y, w, h };
+    assert_eq!(cell_rect(cell(1, 2, 3, 4), 12, 1200.0, metrics), Rect { x: 101.0, y: 64.0, w: 296.0, h: 122.0 }, "columns of 94.5 px, the old 26 px row and 6 px gap, no outer padding, each edge rounded");
+    assert_eq!(cell_rect(cell(0, 0, 12, 1), 12, 1200.0, metrics), Rect { x: 0.0, y: 0.0, w: 1200.0, h: 26.0 }, "a full-width widget spans the grid exactly");
+    assert_eq!(cell_rect(cell(0, 0, 2, 3), 2, 400.0, metrics).w, 400.0);
+    let catalogue = catalogue();
+    let place = |id, c| Placement { cell: c, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
+    let grid = vec![place(1, cell(6, 0, 6, 5)), place(2, cell(0, 0, 6, 8)), place(3, cell(0, 8, 12, 4))];
+    for width in [1400, 900, 700, 300] {
+        let arranged = layout::arranged(&grid, width, metrics);
+        for widget in &arranged.widgets {
+            assert_eq!(widget.rect, cell_rect(widget.cell, arranged.columns, width as f32, metrics), "at {width} px");
+        }
+        let bottom = arranged.widgets.iter().map(|w| w.rect.y + w.rect.h).fold(0.0, f32::max);
+        assert_eq!(arranged.height, bottom, "the grid is as tall as its lowest widget at {width} px");
+    }
+    assert_eq!(layout::arranged(&[], 1400, metrics).height, 0.0);
+}
+
+#[test]
 fn a_narrow_window_stacks_the_one_stored_arrangement_at_full_width_in_reading_order() {
     let catalogue = catalogue();
     let cell = |x, y, w, h| Cell { x, y, w, h };
     let place = |id, c| Placement { cell: c, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
     let grid = vec![place(1, cell(6, 0, 6, 5)), place(2, cell(0, 0, 6, 8)), place(3, cell(0, 8, 12, 4))];
-    assert_eq!(layout::arranged(&grid, 1300).cells, grid.iter().map(|p| (p.id, p.cell)).collect::<Vec<_>>(), "wide windows draw what is stored");
-    assert_eq!(layout::arranged(&grid, 900).columns, 12);
-    let six = layout::arranged(&grid, 700);
-    assert_eq!(six.columns, 6);
-    assert_eq!(six.cells, vec![(PlacementId(2), cell(0, 0, 6, 8)), (PlacementId(1), cell(0, 8, 6, 5)), (PlacementId(3), cell(0, 13, 6, 4))]);
-    assert_eq!(layout::arranged(&grid, 300).cells[2], (PlacementId(3), cell(0, 13, 2, 4)));
+    let cells = |width| layout::arranged(&grid, width, super::app::GRID).widgets.into_iter().map(|w| (w.id, w.cell)).collect::<Vec<_>>();
+    assert_eq!(cells(1300), grid.iter().map(|p| (p.id, p.cell)).collect::<Vec<_>>(), "wide windows draw what is stored");
+    assert_eq!(layout::arranged(&grid, 900, super::app::GRID).columns, 12);
+    assert_eq!(layout::arranged(&grid, 700, super::app::GRID).columns, 6);
+    assert_eq!(cells(700), vec![(PlacementId(2), cell(0, 0, 6, 8)), (PlacementId(1), cell(0, 8, 6, 5)), (PlacementId(3), cell(0, 13, 6, 4))]);
+    assert_eq!(cells(300)[2], (PlacementId(3), cell(0, 13, 2, 4)));
     assert!(layout::narrow(519) && layout::narrow(849) && !layout::narrow(850));
 }
 

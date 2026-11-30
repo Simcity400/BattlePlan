@@ -9,7 +9,7 @@ use crate::export::{Export, ExportEffect, ExportEvent, Target};
 use crate::files::{FileJobs, FilesEffect, FilesEvent, Job};
 use crate::frame::{Frames, FramesEffect, FramesEvent};
 use crate::input::{Input, InputEffect, InputEvent, Shortcut};
-use crate::layout::{Catalogue, Change, PagesDocument, PlacementId, Reads};
+use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, Reads};
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, SaveTarget, Unsaved};
 use crate::library::{Library, LibraryEffect, LibraryEvent};
 use crate::machine::{Ignored, Machine, Outcome, Refusal};
@@ -47,6 +47,7 @@ pub struct Start {
     pub launch: Option<PathBuf>,
     pub built_in_themes: Vec<String>,
     pub paths: PathSyntax,
+    pub grid: GridMetrics,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -150,6 +151,7 @@ pub struct App {
     files: FileJobs,
     built_in_themes: Vec<String>,
     paths: PathSyntax,
+    grid: GridMetrics,
 }
 
 type Shown = Option<(RecordingId, u64)>;
@@ -187,6 +189,7 @@ impl App {
             files: FileJobs::default(),
             built_in_themes: start.built_in_themes,
             paths: start.paths,
+            grid: start.grid,
         };
         let mut effects = Vec::new();
         if let Some(folder) = app.settings.value().folders.recordings.clone() {
@@ -293,7 +296,7 @@ impl App {
     }
 
     pub fn arrangement(&self) -> crate::layout::Arrangement {
-        crate::layout::arranged(self.pages.placements(), self.width)
+        crate::layout::arranged(self.pages.placements(), self.width, self.grid)
     }
 
     pub fn unsaved(&self) -> Unsaved {
