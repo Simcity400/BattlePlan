@@ -48,7 +48,7 @@ fn a_withheld_name_is_withheld_on_every_surface() {
     t.sort(v, Direction::Descending);
     t.row("FRA").who(who, Who::named("France")).value(v, known(5));
     t.row("ZZZ").who(who, Who::named("Albania")).value(v, known(5));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
     let fra = placed(&d, "FRA");
     assert!(!fra.name.contains("France"), "the row's node says {}", fra.name);
@@ -62,7 +62,7 @@ fn a_withheld_name_is_withheld_on_every_surface() {
     t.row("x").who(who, Who::named("First")).who(who, Who::named("Second")).who(other, Who::named("Ally"));
     t.row("y").who(other, Who::named("Ally")).who(who, Who::named("Named"));
     t.row("z").name(tv("Explicit")).who(who, Who::named("Cell")).who(other, Who::named("Ally"));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let name = |k: &str| m.rows().info(m.rows().position(&RowKey::from(k)).unwrap()).name.clone();
     assert_eq!(name("x"), tv("Second"), "the final name cell names the row");
     assert_eq!(name("y"), tv("Named"), "the first name column names the row, whatever order the cells came in");
@@ -76,7 +76,7 @@ fn bounds() -> TableModel {
     t.row("a").who(who, Who::named("A")).value(v, at_least(300));
     t.row("b").who(who, Who::named("B")).value(v, Value::partial(Fixed::new(19, 1).unwrap(), reason("Ports unread"), Bound::Partial));
     t.row("c").who(who, Who::named("C")).value(v, Value::partial(Fixed::new(-19, 1).unwrap(), reason("Ports unread"), Bound::AtLeast));
-    t.build().unwrap()
+    t.build().unwrap().into_model()
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn each_operand_of_a_compound_cell_keeps_its_own_state() {
     let run = Stock { produced: known(10), need: known(14), balance: known(-4), share: None, ai: true };
     t.row("a").who(who, Who::named("A")).figure(of, Figure::of(known(3)).out_of(at_least(20))).stock(sum, odd).stock(ai, run.clone());
     t.row("b").who(who, Who::named("B")).figure(of, Figure::of(Value::NotRecorded(reason("Losses unread"))).out_of(known(20))).stock(sum, run.clone()).stock(ai, run);
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 300.0));
     assert_eq!(shown(&m, &d, "a", "of of"), Some(Shown::AtLeast), "the denominator keeps its lower bound");
     assert!(cell_of(placed(&d, "a"), of.index()).printed.contains('\u{2265}'), "and draws it: {}", cell_of(placed(&d, "a"), of.index()).printed);
@@ -144,7 +144,7 @@ fn a_collection_keeps_its_own_state() {
     t.scroll_when_narrow();
     let icon = Icon { art: Art::new("icon:brave", "B"), name: Text::new("Brave").unwrap(), count: None };
     t.row("r").who(who, Who::named("A")).flags(flags, vec![Who::named("X"), Who::named("Y")]).flags(empty, Vec::new()).icons(icons, vec![icon]).label(text, "Onward");
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 300.0));
     let p = placed(&d, "r");
     assert!(cell_of(p, flags.index()).spoken.contains("Pacts unread"), "{}", cell_of(p, flags.index()).spoken);
@@ -168,7 +168,7 @@ fn a_figure_that_cannot_be_printed_keeps_its_state() {
     let s = t.figure("s", "Share", Format::Share).id();
     let date = t.date("d", "Date").id();
     t.row("r").who(who, Who::named("A")).value(s, Value::partial(Fixed::integer(2), reason("Some states unread"), Bound::Partial)).date(date, at_least(60_759_360));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
     let p = placed(&d, "r");
     let share = cell_of(p, s.index());
@@ -201,7 +201,7 @@ fn lists_notes_counts_and_signs_are_rendered_once() {
         .text_note(text, tv("Onward"), "draft")
         .figure(fleet, Figure::of(Value::NotRecorded(reason("Fleet unread"))).tips(vec![TipLine::value("Ships", known(3), Format::Integer).indent().divider()]))
         .value(swing, known(5));
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 300.0));
     let p = placed(&d, "r");
     let tip = row_tip(&m, &d, "r");
@@ -231,7 +231,7 @@ fn sort_ranks_on_what_is_reported() {
         t.row("x").who(who, Who::named("X")).figure(v, Figure::of(x).sort(known(100)));
         t.row("y").who(who, Who::named("Y")).value(v, known(5));
         t.row("z").who(who, Who::named("Z")).value(v, known(3));
-        t.build().unwrap()
+        t.build().unwrap().into_model()
     };
     let m = mk(Value::NotRecorded(reason("Fleet unread")));
     assert_eq!(sorted_names(&m, &TableState::default()), ["y", "z", "x"], "a figure that is not reported is not ranked on its hidden sort value");
@@ -252,7 +252,7 @@ fn sort_ranks_on_what_is_reported() {
     t.row("r").who(who, Who::named("A")).stock(bal, Stock { produced: known(10), need: known(14), balance: known(-4), share: None, ai: true }).win_rate(win, Value::partial(Fixed::integer(7), reason("Some battles unread"), Bound::Partial), known(1));
     let huge = Value::known(Fixed::integer(i128::MAX / 2 + 1));
     t.row("s").who(who, Who::named("B")).stock(bal, Stock { produced: known(1), need: known(1), balance: known(0), share: None, ai: false }).win_rate(win, huge.clone(), huge);
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(1400.0, 300.0));
     let t_r = row_tip(&m, &d, "r");
     assert!(has_row(&t_r, |r| r.label == "Balance" && r.value == TipValue::Exact("\u{2212}4".into())), "the measure a stock ranks on is shown: {}", rows_said(&t_r));
@@ -277,7 +277,7 @@ fn a_bar_moves_only_between_two_usable_ends() {
             r.reveal(h);
         }
         t.row("b").who(who, Who::named("B")).value(v, known(b));
-        t.build().unwrap()
+        t.build().unwrap().into_model()
     };
     let fraction = |f: i128| Value::known(Fixed::new(f, 1).unwrap());
     let now = mk(1, Figure::of(known(5)).bar(Value::NotRecorded(reason("Scale unread"))), 10, None);
@@ -309,7 +309,7 @@ fn what_is_only_painted_is_also_said() {
         for (k, n) in [("x", x), ("y", 20), ("z", 30)] {
             t.row(k).who(who, Who::named(k)).value(v, known(n)).value(parts, known(1)).value(shade, if k == "x" { Value::Zero } else { known(4) });
         }
-        t.build().unwrap()
+        t.build().unwrap().into_model()
     };
     let now = mk(1, 10);
     let next = mk(2, 40);
@@ -445,14 +445,15 @@ fn every_kind(e: &Every) -> TableModel {
     if !e.lists.3 {
         r.icons(lost, marks(e.lists.1));
     }
-    t.build().unwrap()
+    t.build().unwrap().into_model()
 }
 
 fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
     use widget_core::Look;
     match (&row.value, f.look) {
         (TipValue::Exact(x), Look::Figure | Look::Zero) => x == &f.exact,
-        (TipValue::Partial { exact, reason }, Look::Partial | Look::AtLeast) => (exact == &f.exact || exact.ends_with(" listed") || exact == "None") && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
+        (TipValue::AtLeast { exact, reason }, Look::AtLeast) => exact == &f.exact && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
+        (TipValue::Partial { exact, reason }, Look::Partial) => (exact == &f.exact || exact.ends_with(" listed") || exact == "None") && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
         (TipValue::NotRecorded(r), Look::NotRecorded | Look::GameWindowMissing) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref().is_some_and(|x| x.as_str() == r),
         _ => false,
     }
@@ -524,7 +525,7 @@ fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
     t.scroll_when_narrow();
     let brave = Icon { art: Art::new("icon:brave", "BRV"), name: Text::new("Brave").unwrap(), count: None };
     t.row("GER").who(who, Who::named("German Reich").art(Art::new("flag:GER", "GER"))).flags(allies, vec![Who::named("Italy").art(Art::new("flag:ITA", "ITA"))]).icons(traits, vec![brave]);
-    let m = t.build().unwrap();
+    let m = t.build().unwrap().into_model();
     for (atlas, flags_shown) in [(Atlas { placeholder: false }, true), (Atlas { placeholder: true }, false)] {
         let cx = kit.cx().with_art(&atlas);
         let state = TableState::default();

@@ -25,49 +25,6 @@ impl Codec for Raw {
     }
 }
 
-pub(crate) struct Int;
-
-impl Codec for Int {
-    type State = i64;
-
-    fn encode_full(&mut self, state: &i64, out: &mut Vec<u8>) {
-        out.extend_from_slice(&state.to_le_bytes());
-    }
-
-    fn decode_full(&mut self, bytes: &[u8]) -> Result<i64, CodecError> {
-        Ok(i64::from_le_bytes(bytes.try_into().map_err(|_| CodecError("integer state"))?))
-    }
-
-    fn encode_delta(&mut self, base: &i64, new: &i64, out: &mut Vec<u8>) {
-        match new - base {
-            1 => {}
-            change @ -2..=2 => out.push(change as i8 as u8),
-            change => {
-                out.extend_from_slice(&change.to_le_bytes());
-                out.resize(out.len() + 1024 - 8, 0);
-            }
-        }
-    }
-
-    fn apply_delta(&mut self, state: &mut i64, delta: &[u8]) -> Result<(), CodecError> {
-        *state += match delta.len() {
-            0 => 1,
-            1 => i64::from(delta[0] as i8),
-            1024 => i64::from_le_bytes(delta[..8].try_into().expect("eight bytes")),
-            _ => return Err(CodecError("integer delta")),
-        };
-        Ok(())
-    }
-
-    fn reapply(&mut self, state: &mut i64, base: &i64, previous: Option<&[u8]>, delta: &[u8]) -> Result<(), CodecError> {
-        if previous == Some(delta) {
-            return Ok(());
-        }
-        *state = *base;
-        self.apply_delta(state, delta)
-    }
-}
-
 pub(crate) struct Dir(pub PathBuf);
 
 impl Dir {

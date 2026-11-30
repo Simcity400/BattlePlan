@@ -30,7 +30,7 @@ fn one(hour: i32, values: &[(&str, Value)], declared: Option<Reason>, reversed: 
             r = r.value(*id, if *k == "v" { value.clone() } else { known(1) });
         }
     }
-    t.build().unwrap()
+    t.build().unwrap().into_model()
 }
 
 fn shown_in(p: &widget_core::Panel<TableFamily>, row: &str, fact: &str) -> Option<Shown> {
@@ -40,6 +40,7 @@ fn shown_in(p: &widget_core::Panel<TableFamily>, row: &str, fact: &str) -> Optio
 #[test]
 fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let kit = Kit::new();
+    let refused = super::refused::refused();
     let view = |l: &TableLayout| super::laid_out(l);
     let check = KeptKit::<TableFamily> {
         cx: kit.cx(),
@@ -49,10 +50,11 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         layout: &view,
         targets: &|_| Vec::new(),
         acted: &|a: &TableState, b: &TableState| (a.sort != b.sort || a.open != b.open).then(|| "sorted or opened".to_owned()),
+        refused: &refused,
         seed: 7,
     };
     let size = (700.0, 300.0);
-    let step = |m: TableModel| Step { model: Some((m, None)), revision: 0, size, pokes: Vec::new() };
+    let step = |m: TableModel| Step { model: Some((widget_core::model::Valid::new(m).unwrap(), None)), revision: 0, size, pokes: Vec::new() };
     let partial = Value::partial(Fixed::integer(5), reason("Ports unread"), Bound::Partial);
     let read = one(1, &[("a", known(5)), ("b", known(3))], None, false);
     let became_partial = one(2, &[("a", partial), ("b", known(3))], None, false);
@@ -118,7 +120,7 @@ fn every_state_the_reading_reports_changes_the_scene() {
             None => t.flags("f", "Allies").id(),
         };
         t.row("a").who(who, Who::named("A")).text(motto, text).flags(allies, vec![Who::named("B")]);
-        t.build().unwrap()
+        t.build().unwrap().into_model()
     };
     let plain = draw(&kit, &mk(tv("Onward"), None), None, &TableState::default(), body(700.0, 300.0));
     let partial_text = mk(TextValue::Partial { text: Text::new("Onward").unwrap(), reason: reason("Text unread"), bound: Bound::Partial }, None);

@@ -85,10 +85,10 @@ pub fn date_of(v: &Value) -> Formatted {
     match v.measured().and_then(|f| i32::try_from(f.trunc()).ok()) {
         Some(h) => {
             let text = format_date_time(h);
-            let at = |look: Look, lead: &str, r: &Reason| Formatted { look, drawn: text.clone(), exact: text.clone(), spoken: format!("{lead}{text}, partial: {r}"), reason: Some(r.clone()) };
+            let at = |look: Look, spoken: String, r: &Reason| Formatted { look, drawn: text.clone(), exact: text.clone(), spoken, reason: Some(r.clone()) };
             match v {
-                Value::Partial { reason, bound: widget_core::Bound::AtLeast, .. } => at(Look::AtLeast, "at least ", reason),
-                Value::Partial { reason, .. } => at(Look::Partial, "", reason),
+                Value::Partial { reason, bound: widget_core::Bound::AtLeast, .. } => at(Look::AtLeast, format!("at least {text}, partial: {reason}"), reason),
+                Value::Partial { reason, .. } => at(Look::Partial, format!("{text}, partial: {reason}"), reason),
                 _ => Formatted { look: Look::Figure, drawn: text.clone(), exact: text.clone(), spoken: text, reason: None },
             }
         }
@@ -161,14 +161,14 @@ impl<'a> Item<'a> {
 
     pub fn value(&self) -> Option<&Value> {
         match &self.of {
-            Of::Figure(f) => Some(&f.value),
+            Of::Figure(f) => Some(f.value()),
             _ => None,
         }
     }
 
     pub fn ratio(&self) -> Option<&Value<Ratio>> {
         match &self.of {
-            Of::Rate(s) => Some(&s.value),
+            Of::Rate(s) => Some(s.value()),
             _ => None,
         }
     }

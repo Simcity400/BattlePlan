@@ -5,9 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use dashboard_base::products::{ContentOptions, LoadContext};
 use dashboard_base::{Source, SourceKey};
-use dataset::{Identities, Recording};
-use playhead::Piece;
-use playhead::pages::WorldPages;
+use dataset::{Facts, Recording};
 use timeline::Span;
 
 #[derive(Clone, Debug)]
@@ -22,10 +20,8 @@ pub struct Opened {
     pub load: LoadContext,
     pub branch: u64,
     pub span: Span,
-    pub pieces: Vec<Piece>,
-    pub pages: Arc<WorldPages>,
     pub recording: Recording,
-    pub identities: Arc<Identities>,
+    pub facts: Facts,
 }
 
 fn load(content: Option<&Content>) -> LoadContext {
@@ -43,10 +39,20 @@ pub(crate) fn content_key(load: &LoadContext, resolve: impl FnOnce(&content_read
     resolve(&options.options).map(Some).map_err(|why| io::Error::other(format!("the configured game content ({}) cannot be resolved, so the bake cannot be keyed for it: {why}", options.options.game_dir.display())))
 }
 
-fn resolved_key(source: &Source, options: &content_reader_layers::ResolveOptions) -> io::Result<([u8; 32], String)> {
-    let resolved = source.content(options)?;
-    let language = resolved.layers.recorded_language().unwrap_or("unknown").to_owned();
-    Ok((resolved.layers.context_digest(), language))
+pub fn facts_key(facts: &Facts, language: &str) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"battleplan-dataset-content/v1");
+    hash.update(&(language.len() as u64).to_le_bytes());
+    hash.update(language.as_bytes());
+    facts.identities.digest(&mut hash);
+    facts.groups.digest(&mut hash);
+    *hash.finalize().as_bytes()
+}
+
+fn resolved_key(source: &Source, options: &content_reader_layers::ResolveOptions, facts: &Facts) -> io::Result<([u8; 32], String)> {
+    source.content(options)?;
+    let language = dashboard_base::content::recorded_language(source.replay_ref());
+    Ok((facts_key(facts, &language), language))
 }
 
 pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::Result<Opened> {
@@ -62,21 +68,14 @@ pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::
     .ok_or_else(|| io::Error::other("the recording holds no such branch"))?;
     let branch: u64 = chosen.id.parse().map_err(io::Error::other)?;
     let query = dashboard_base::queries::query(&source, branch)?;
-    let pages = WorldPages::shared(source.replay_ref().recording())?;
-    let pieces: Vec<Piece> = query
-        .timeline
-        .stretches
-        .iter()
-        .filter_map(|s| pages.run_of(s.run).map(|run| Piece { run, first: s.first, last: s.last }))
-        .collect();
     let stretches: Vec<(u32, i32, i32)> = query.timeline.stretches.iter().map(|s| (s.run, s.first, s.last)).collect();
     let (span, _coverage) = extent(chosen.first_hour, chosen.last_hour, &stretches).ok_or_else(|| io::Error::other("the branch holds no recorded hour"))?;
     drop(query);
     let identity = snapshot_identity(&source)?;
-    let content = content_key(&load, |options| resolved_key(&source, options))?;
+    let facts = Facts { identities: Arc::new(dashboard_world::datasets::identities(&source, &load, branch)), groups: Arc::new(dashboard_land::products::army::groups(&source, &load)) };
+    let content = content_key(&load, |options| resolved_key(&source, options, &facts))?;
     let recording = recording(identity, branch, &stretches, content);
-    let identities = Arc::new(dashboard_world::datasets::identities(&source, &load, branch));
-    Ok(Opened { source, load, branch, span, pieces, pages, recording, identities })
+    Ok(Opened { source, load, branch, span, recording, facts })
 }
 
 pub fn extent(first_hour: i32, last_hour: i32, stretches: &[(u32, i32, i32)]) -> Option<(Span, Vec<Span>)> {

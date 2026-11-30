@@ -49,4 +49,20 @@ impl Dataset for ArmyByCountry {
     }
 }
 
-dashboard_base::dataset!(ArmyByCountry);
+pub fn groups(source: &dashboard_base::Source, load: &dashboard_base::products::LoadContext) -> dataset::army::Groups {
+    let catalogue = load.content.as_ref().and_then(|options| dashboard_base::catalogue::catalogue(source, options).ok());
+    let units = catalogue.as_ref().and_then(|catalogue| content_reader_key_names::unit_leader::sub_units(&catalogue.content.layers).ok());
+    let mut out = dataset::army::Groups::default();
+    let Some(units) = &units else { return out };
+    for name in units.registered().filter_map(|name| std::str::from_utf8(name).ok()) {
+        let (key, info, _) = super::group_info(Some(units), catalogue.as_deref(), name);
+        out.parts.insert(name.to_owned(), dataset::army::Part { key, label: info.name });
+    }
+    if units.gap().is_none() {
+        for group in units.in_content_order().filter_map(|unit| units.group(unit).ok().flatten()) {
+            let next = u32::try_from(out.order.len()).unwrap_or(u32::MAX);
+            out.order.entry(super::group_key(group)).or_insert(next);
+        }
+    }
+    out
+}

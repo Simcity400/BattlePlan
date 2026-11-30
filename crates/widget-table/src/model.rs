@@ -795,8 +795,8 @@ impl Model for Store {
 
     fn change(&mut self, d: &StoreDelta) -> Result<(), DeltaError> {
         match (self, d) {
-            (Store::Keyed(a), StoreDelta::Keyed(d)) => a.apply(d),
-            (Store::Tail(a), StoreDelta::Tail(d)) => a.apply(d),
+            (Store::Keyed(a), StoreDelta::Keyed(d)) => a.change(d),
+            (Store::Tail(a), StoreDelta::Tail(d)) => a.change(d),
             (me, StoreDelta::Reset(s)) => {
                 *me = s.clone();
                 Ok(())
@@ -942,7 +942,7 @@ impl Model for TableModel {
             }
             Ok(None) => {
                 if let Some(r) = &d.rows {
-                    self.rows.apply(r)?;
+                    self.rows.change(r)?;
                 }
                 self.commit(d)
             }
@@ -976,7 +976,7 @@ impl TableModel {
             return Ok(None);
         };
         let mut rows = self.rows.clone();
-        rows.apply(r).map_err(Refused::Delta)?;
+        rows.change(r).map_err(Refused::Delta)?;
         crate::valid::validate(spec, &rows).map_err(Refused::Invalid)?;
         Ok(Some(rows))
     }
@@ -1019,7 +1019,7 @@ impl TableModel {
         if let Some(h) = d.hour {
             self.hour = h;
         }
-        self.spec.apply(&d.spec)
+        self.spec.change(&d.spec)
     }
 }
 

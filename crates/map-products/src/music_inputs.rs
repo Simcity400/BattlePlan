@@ -174,6 +174,7 @@ impl Memo {
                         }
                         inputs::Key::Table(_)
                         | inputs::Key::Fields(..)
+                        | inputs::Key::Rows(_)
                         | inputs::Key::Names(_)
                         | inputs::Key::Text(_)
                         | inputs::Key::FocusTag(_) => None,

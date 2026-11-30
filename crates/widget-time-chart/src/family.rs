@@ -44,6 +44,20 @@ impl Family for TimeChart {
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
+
+    fn drawn(_: &TimeChartModel, layout: &ChartLayout) -> Vec<widget_core::Drawn> {
+        use widget_core::model::Reading;
+        use widget_core::value::Bound;
+        let shown = |r: &Reading| match r {
+            Reading::Value { bound: None, .. } => widget_core::Shown::Exact,
+            Reading::Value { bound: Some(Bound::Partial), .. } => widget_core::Shown::Partial,
+            Reading::Value { bound: Some(Bound::AtLeast), .. } => widget_core::Shown::AtLeast,
+            Reading::Gap { .. } => widget_core::Shown::Missing,
+        };
+        let lines = layout.lines.iter().map(|l| widget_core::Drawn { subject: l.key.0.clone(), fact: "value".into(), shown: l.last.as_ref().map_or(widget_core::Shown::Missing, |p| shown(&p.reading)) });
+        let gaps = layout.gaps.iter().map(|g| widget_core::Drawn { subject: g.key.0.clone(), fact: "gap".into(), shown: widget_core::Shown::Missing });
+        lines.chain(gaps).collect()
+    }
 }
 
 fn hours(model: &TimeChartModel, l: &ChartLayout) -> (i32, i32) {

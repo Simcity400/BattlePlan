@@ -76,6 +76,7 @@ pub enum BuildError {
     NotAFigure { column: Arc<str>, kind: Kind },
     ZeroTail,
     TooManyColumns,
+    Refused(widget_core::model::Refusal),
 }
 
 impl fmt::Display for BuildError {
@@ -93,6 +94,7 @@ impl fmt::Display for BuildError {
             BuildError::NotAFigure { column, kind } => write!(f, "column {column:?} is declared as a figure of kind {kind:?}, which holds no figure"),
             BuildError::ZeroTail => f.write_str("a log tail must hold at least one row"),
             BuildError::TooManyColumns => f.write_str("a table holds at most 65,535 columns"),
+            BuildError::Refused(r) => write!(f, "{r}"),
         }
     }
 }
@@ -699,7 +701,7 @@ impl TableBuilder {
         self
     }
 
-    pub fn build(self) -> Result<TableModel, BuildError> {
+    pub fn build(self) -> Result<widget_core::model::Valid<TableModel>, BuildError> {
         if let Some(e) = self.error {
             return Err(e);
         }
@@ -754,7 +756,7 @@ impl TableBuilder {
             }
         };
         crate::valid::validate(&spec, &store).map_err(BuildError::Invalid)?;
-        Ok(TableModel::new(hour, spec, store))
+        widget_core::model::Valid::new(TableModel::new(hour, spec, store)).map_err(BuildError::Refused)
     }
 }
 
