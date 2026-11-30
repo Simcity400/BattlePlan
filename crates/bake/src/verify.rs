@@ -115,6 +115,8 @@ pub fn fresh(opened: &Opened, instance: &Instance, hours: &[i32]) -> io::Result<
                 feed.hour(hour, &mut folds, &mut costs)?;
                 folds[0].chain().take(&mut scratch);
                 scratch.clear();
+                folds[0].stream_take(&mut scratch);
+                scratch.clear();
                 if inside.binary_search(&hour).is_ok() {
                     out.insert(hour, folds[0].chain().state());
                 }
@@ -162,6 +164,8 @@ fn against_fresh(opened: &Opened, dataset: &'static dataset::Dataset, instance: 
             return Ok(true);
         }
         feed.hour(hour, &mut folds, &mut costs)?;
+        scratch.clear();
+        folds[0].stream_take(&mut scratch);
         scratch.clear();
         let changed = folds[0].chain().take(&mut scratch);
         let position = if hour == chunk.first() { cursor.seek(hour) } else { cursor.step_to(hour) }.map_err(error)?;
