@@ -1,11 +1,18 @@
 use crate::{
     CacheKey, Codec, Error, Span,
-    format::{Commit, DAY, FIXED_HEADER, Header, KEY, KEYFRAME_EVERY, NONE, Pass, READING, Ref, SLOT_LEN, SLOT_OFFSETS},
-    image::Image,
-    sys::{self, Lock},
+    file::Timeline,
+    format::{Commit, DAY, KEY, KEYFRAME_EVERY, Kind, NONE, Pass, READING, Ref},
     view::{Record, View},
 };
-use std::{fs::File, io, path::Path};
+use std::path::Path;
+#[cfg(test)]
+use crate::{
+    file::{Source, latest_commit, read_header, read_slots},
+    format::{FIXED_HEADER, Header, SLOT_LEN, SLOT_OFFSETS},
+    sys,
+};
+#[cfg(test)]
+use std::fs::File;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
@@ -25,120 +32,6 @@ pub struct Position {
 pub struct Frontier {
     pub fine_through: i32,
     pub coarse_through: Option<i32>,
-}
-
-pub(crate) enum Source {
-    Following,
-    Settled(Image),
-}
-
-pub(crate) struct Timeline {
-    file: File,
-    header: Header,
-    commit: Commit,
-    source: Source,
-}
-
-pub(crate) fn read_header(file: &File) -> Result<Header, Error> {
-    let read = |offset: u64, len: usize| {
-        let mut bytes = vec![0; len];
-        sys::read_exact_at(file, &mut bytes, offset).map(|()| bytes)
-    };
-    let fixed = match read(0, FIXED_HEADER) {
-        Ok(fixed) => fixed,
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Err(Error::Mismatch("not a timeline file")),
-        Err(error) => return Err(error.into()),
-    };
-    Header::decode(&fixed, |offset, len| match read(offset, len) {
-        Ok(key) => Ok(Some(key)),
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
-        Err(error) => Err(error.into()),
-    })
-}
-
-pub(crate) fn read_slots(file: &File, header: &Header) -> Result<Vec<Commit>, Error> {
-    let mut bytes = [0u8; 2 * SLOT_LEN];
-    sys::read_exact_at(file, &mut bytes, SLOT_OFFSETS[0] as u64)?;
-    Ok(SLOT_OFFSETS
-        .into_iter()
-        .zip(bytes.chunks_exact(SLOT_LEN))
-        .filter_map(|(at, slot)| {
-            Commit::decode(slot.try_into().expect("a slot is SLOT_LEN bytes"), header.creation).filter(|commit| commit.slot() == at)
-        })
-        .collect())
-}
-
-pub(crate) fn latest_commit(file: &File, header: &Header, current: Option<Commit>) -> Result<Option<Commit>, Error> {
-    for _ in 0..4 {
-        let newer: Vec<Commit> =
-            read_slots(file, header)?.into_iter().filter(|commit| current.is_none_or(|current| commit.seq > current.seq)).collect();
-        if !newer.is_empty() {
-            let len = file.metadata()?.len();
-            if let Some(found) = newer.iter().filter(|commit| commit.fits(header, len)).max_by_key(|commit| commit.seq) {
-                return Ok(Some(*found));
-            }
-            break;
-        }
-        if current.is_some() {
-            break;
-        }
-    }
-    Ok(current)
-}
-
-impl Timeline {
-    pub(crate) fn open(path: &Path, key: &CacheKey, span: Span) -> Result<Self, Error> {
-        for _ in 0..4 {
-            let file = File::open(path)?;
-            #[cfg(test)]
-            sys::pause(path);
-            if !sys::try_lock(&file, Lock::Presence, false)? {
-                return Err(Error::InUse);
-            }
-            if sys::named(path, &file)? {
-                return Self::open_held(file, key, span);
-            }
-        }
-        Err(Error::InUse)
-    }
-
-    fn open_held(file: File, key: &CacheKey, span: Span) -> Result<Self, Error> {
-        let header = read_header(&file)?;
-        if header.key != key.canonical() {
-            return Err(Error::ForeignKey);
-        }
-        if header.span != span {
-            return Err(Error::Mismatch("branch span"));
-        }
-        let commit = latest_commit(&file, &header, None)?.ok_or(Error::Corrupt("no valid commit"))?;
-        let mut timeline = Self { file, header, commit, source: Source::Following };
-        timeline.settle()?;
-        timeline.view().initial()?;
-        Ok(timeline)
-    }
-
-    pub(crate) fn refresh(&mut self) -> Result<(), Error> {
-        if matches!(self.source, Source::Settled(_)) {
-            return Ok(());
-        }
-        self.commit = latest_commit(&self.file, &self.header, Some(self.commit))?.unwrap_or(self.commit);
-        self.settle()
-    }
-
-    fn settle(&mut self) -> Result<(), Error> {
-        if self.commit.fine_frontier == self.header.span.last() {
-            self.source = Source::Settled(Image::map(&self.file, self.header.directory, self.commit.data_end)?);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn view(&self) -> View<'_> {
-        let image = match &self.source {
-            Source::Settled(image) => Some(image),
-            Source::Following => None,
-        };
-        View { file: &self.file, image, header: &self.header, commit: &self.commit }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -360,7 +253,7 @@ pub struct Cursor<C: Codec> {
 
 impl<C: Codec> Cursor<C> {
     pub fn open(path: &Path, key: &CacheKey, span: Span, codec: C) -> Result<Self, Error> {
-        let timeline = Timeline::open(path, key, span)?;
+        let timeline = Timeline::open(path, key, span)?.of(Kind::Chain)?;
         Ok(Self { timeline, codec, engine: Engine::new(), position: None })
     }
 

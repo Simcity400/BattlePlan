@@ -5,6 +5,7 @@ pub const KEYFRAME_EVERY: u32 = 16;
 
 pub(crate) const MAGIC: [u8; 8] = *b"BPTLINE\x01";
 pub(crate) const FIXED_HEADER: usize = 256;
+pub(crate) const KIND_AT: usize = 196;
 pub(crate) const CREATION_AT: u64 = 228;
 pub(crate) const SLOT_OFFSETS: [usize; 2] = [64, 128];
 pub(crate) const SLOT_LEN: usize = 64;
@@ -23,6 +24,38 @@ pub(crate) const MAX_KEY_BYTES: usize = 1 << 20;
 pub(crate) const READING: u8 = 1;
 pub(crate) const DAY: u8 = 4;
 pub(crate) const KEY: u8 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Chain,
+}
+
+impl Kind {
+    fn code(self) -> u32 {
+        match self {
+            Self::Chain => 1,
+        }
+    }
+
+    fn of_code(code: u32) -> Option<Self> {
+        match code {
+            1 => Some(Self::Chain),
+            _ => None,
+        }
+    }
+
+    fn entry_len(self) -> usize {
+        match self {
+            Self::Chain => DIR_ENTRY,
+        }
+    }
+
+    fn entries(self, span: Span) -> u64 {
+        match self {
+            Self::Chain => u64::from(span.day_count()),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pass {
@@ -137,6 +170,7 @@ fn put(out: &mut [u8], at: usize, bytes: &[u8]) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Header {
     pub span: Span,
+    pub kind: Kind,
     pub header_len: u64,
     pub directory: u64,
     pub data_start: u64,
@@ -147,11 +181,15 @@ pub(crate) struct Header {
 
 impl Header {
     pub(crate) fn new(span: Span, key: Vec<u8>, creation: u64) -> Self {
+        Self::of(Kind::Chain, span, key, creation)
+    }
+
+    pub(crate) fn of(kind: Kind, span: Span, key: Vec<u8>, creation: u64) -> Self {
         let header_len = round8(FIXED_HEADER as u64 + key.len() as u64);
         let directory = header_len;
-        let data_start = round8(directory + u64::from(span.day_count()) * DIR_ENTRY as u64);
+        let data_start = round8(directory + kind.entries(span) * kind.entry_len() as u64);
         let initial = Ref { offset: data_start, len: 0, crc: 0 };
-        Self { span, header_len, directory, data_start, initial, key, creation }
+        Self { span, kind, header_len, directory, data_start, initial, key, creation }
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {
@@ -161,14 +199,15 @@ impl Header {
         put(&mut out, 12, &(self.header_len as u32).to_le_bytes());
         put(&mut out, 16, &self.span.first.to_le_bytes());
         put(&mut out, 20, &self.span.last.to_le_bytes());
-        put(&mut out, 24, &self.span.day_count().to_le_bytes());
-        put(&mut out, 28, &(DIR_ENTRY as u32).to_le_bytes());
+        put(&mut out, 24, &(self.kind.entries(self.span) as u32).to_le_bytes());
+        put(&mut out, 28, &(self.kind.entry_len() as u32).to_le_bytes());
         put(&mut out, 32, &self.directory.to_le_bytes());
         put(&mut out, 40, &self.data_start.to_le_bytes());
         put(&mut out, 48, &self.initial.offset.to_le_bytes());
         put(&mut out, 56, &self.initial.len.to_le_bytes());
         put(&mut out, 60, &self.initial.crc.to_le_bytes());
         put(&mut out, 192, &(self.key.len() as u32).to_le_bytes());
+        put(&mut out, KIND_AT, &self.kind.code().to_le_bytes());
         put(&mut out, CREATION_AT as usize, &self.creation.to_le_bytes());
         put(&mut out, FIXED_HEADER, &self.key);
         let sum = crc(&[&out[..64], &out[192..252], &self.key]);
@@ -192,11 +231,12 @@ impl Header {
             return Err(Error::Corrupt("header checksum"));
         }
         let span = Span::new(i32_at(fixed, 16), i32_at(fixed, 20)).ok_or(Error::Corrupt("header span"))?;
-        let mut header = Self::new(span, key, u64_at(fixed, CREATION_AT as usize));
+        let kind = Kind::of_code(u32_at(fixed, KIND_AT)).ok_or(Error::Corrupt("header kind"))?;
+        let mut header = Self::of(kind, span, key, u64_at(fixed, CREATION_AT as usize));
         header.initial = Ref { offset: u64_at(fixed, 48), len: u32_at(fixed, 56), crc: u32_at(fixed, 60) };
         let consistent = u64::from(u32_at(fixed, 12)) == header.header_len
-            && u32_at(fixed, 24) == span.day_count()
-            && u32_at(fixed, 28) == DIR_ENTRY as u32
+            && u64::from(u32_at(fixed, 24)) == kind.entries(span)
+            && u32_at(fixed, 28) == kind.entry_len() as u32
             && u64_at(fixed, 32) == header.directory
             && u64_at(fixed, 40) == header.data_start
             && header.initial.offset == header.data_start;
