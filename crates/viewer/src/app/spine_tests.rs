@@ -606,6 +606,7 @@ fn an_embedded_map_keeps_one_clock_for_its_head_its_reader_and_its_picture() {
             see(sample(3.0, true, 0.0, 1), Some((3.0, false)), Some("Speed 0 hours a second cannot be followed"), None),
             see(sample(3.0, false, f64::INFINITY, 1), Some((3.0, false)), Some("Speed inf hours a second cannot be followed"), None),
             see(sample(11.5, false, 1.0, 1), Some((3.0, false)), Some("Position 11.5 is outside branch 1 (0..11)"), None),
+            see(sample(11.0, true, 1.0, 1), Some((3.0, false)), Some("Position 11 is the end of branch 1 (0..11) and cannot play"), None),
         ]),
     ];
     let mut wrong = Vec::new();

@@ -1787,6 +1787,9 @@ impl Viewer {
             Some(extent) => playback_clock::outside(sample.branch, extent, sample.position).map(|refused| refused.0).or_else(|| {
                 (!sample.hours_per_second.is_finite() || (sample.playing && sample.hours_per_second <= 0.0))
                     .then(|| format!("Speed {} hours a second cannot be followed", sample.hours_per_second))
+            }).or_else(|| {
+                (sample.playing && sample.position >= f64::from(extent.last))
+                    .then(|| format!("Position {} is the end of branch {} ({}..{}) and cannot play", sample.position, sample.branch, extent.first, extent.last))
             }),
         };
         let hosted = self.hosted.get_or_insert_with(Hosted::default);
