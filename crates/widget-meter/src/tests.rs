@@ -1028,3 +1028,22 @@ fn pending_extent_stays_pending() {
         assert_eq!(f.fill.kind(), want, "{value:?} over {max:?} gave {:?}", f.fill);
     }
 }
+
+#[test]
+fn zero_width_track_has_no_reading() {
+    let kit = Kit::new();
+    for value in [unread(), known(40), at_least(40), partial(40)] {
+        for max in [known(100), unread()] {
+            let m = one(value.clone(), max.clone());
+            let d = draw(&kit, &m, 1.0, 120.0);
+            let row = &placed(&d.layout, "r").row;
+            let flat = |r: &scene_marks::Tween<Rect>| r.from.width() <= 0.0 && r.to.width() <= 0.0;
+            let empty = row.marks.iter().filter(|m| matches!(m, crate::row::Mark::Hatch { rect, .. } | crate::row::Mark::Fill { rect, .. } if flat(rect))).count();
+            assert_eq!(empty, 0, "{value:?} over {max:?}: a state mark without area is emitted: {:?}", row.marks);
+            let track = row.marks.iter().any(|m| matches!(m, crate::row::Mark::Track { rect, .. } if rect.width() > 0.0));
+            if !track {
+                assert_eq!(shown_as(&m, &d.layout, "r", "fill"), None, "{value:?} over {max:?}: a track with no width reports no fill");
+            }
+        }
+    }
+}

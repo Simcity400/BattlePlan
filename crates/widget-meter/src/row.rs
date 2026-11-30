@@ -269,7 +269,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         if let Some((sx, text, ink)) = stub.words {
             pen.text(sx, 0.0, text, ink);
         }
-        if value_look != Look::NotApplicable {
+        if value_look != Look::NotApplicable && width > 0.0 {
             pen.marks.push(Mark::Hatch { rect: Tween::from(track), radius });
             pen.shows(Field::Fill, Shown::Missing);
         }
@@ -286,6 +286,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
             pen.tab(text_x1 + st.partial_tab_gap, 0.0);
         }
         match fraction(&facts.fill) {
+            _ if width <= 0.0 => {}
             Some(now) => {
                 let shown = fill_shown(&facts.fill);
                 let moving = next.filter(|n| fill_shown(&n.fill) == shown);
