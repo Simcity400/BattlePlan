@@ -1697,3 +1697,20 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     assert_eq!(result, Ok(()));
 }
 
+
+#[test]
+fn clearing_hands_back_the_pending_model_and_retires_the_shown_one() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel(&kit, (480.0, 300.0));
+    p.set_model(race_model(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let pending = big_race(3);
+    assert_eq!(p.set_model(pending.clone(), None), None);
+    assert_eq!(p.clear_model(), Some(pending), "the model never displayed comes back to the caller");
+    assert_eq!(p.recycle(), Some(race_model()), "the model on screen is retired");
+    let mut p = panel(&kit, (480.0, 300.0));
+    p.set_model(race_model(), None);
+    assert_eq!(p.clear_model(), Some(race_model()), "a model never laid out is handed back, not retired");
+    assert_eq!(p.recycle(), None);
+}

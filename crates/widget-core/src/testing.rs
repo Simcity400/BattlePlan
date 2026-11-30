@@ -312,8 +312,9 @@ where
                     self.kept.set_model(m.clone(), n.clone());
                     self.full.set_model(m.clone(), n.clone());
                 }
-                self.kept.clear_model();
-                self.full.clear_model();
+                if self.kept.clear_model() != self.full.clear_model() {
+                    return Err(format!("{what}: the panels hand back different pending models"));
+                }
                 if self.kept.recycle() != self.full.recycle() {
                     return Err(format!("{what}: the panels hand back different models"));
                 }

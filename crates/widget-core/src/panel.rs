@@ -119,15 +119,26 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    pub fn clear_model(&mut self) {
-        if self.model.is_some() || self.next.is_some() {
-            let shown = self.laid.take().and_then(|l| l.inputs).map(|(m, _)| m);
-            self.retired = shown.or(self.model.take()).or(self.retired.take());
-            self.model = None;
-            self.next = None;
-            self.out.forget();
-            self.dirty = true;
+    pub fn clear_model(&mut self) -> Option<F::Model> {
+        if self.model.is_none() && self.next.is_none() {
+            return None;
         }
+        let pending = match self.laid.take() {
+            Some(Laid { inputs: Some(shown), .. }) => {
+                self.retire(Some(shown));
+                self.model.take()
+            }
+            Some(Laid { inputs: None, .. }) => {
+                let shown = self.model.take().map(|m| (m, None));
+                self.retire(shown);
+                None
+            }
+            None => self.model.take(),
+        };
+        self.next = None;
+        self.out.forget();
+        self.dirty = true;
+        pending
     }
 
     pub fn set_body(&mut self, body: Body) {
