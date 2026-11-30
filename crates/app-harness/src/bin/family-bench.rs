@@ -19,6 +19,8 @@ use widget_time_chart::{ChartState, TimeChart, TimeChartBuilder, TimeChartDelta,
 mod meter_bench;
 #[path = "../timeline_bench.rs"]
 mod timeline_bench;
+#[path = "../series_bench.rs"]
+mod series_bench;
 
 const REPEATS: u32 = 5;
 
@@ -359,6 +361,10 @@ fn main() {
     let counted = Counted { text: &system, calls: Cell::new(0) };
     let cx = Ctx::new(&tokens, &styles, &counted, app_harness::ctx_revision(Mode::Dark, 1.0)).with_art(&Flags);
     let bench = Bench { counted: &counted };
+    if std::env::args().nth(2).as_deref() == Some("series") {
+        series_bench::run(&cx);
+        return;
+    }
     let hours: Vec<i32> = (0..64).map(|k| JAN_1936 + 2000 + k).collect();
     let models: Vec<Valid<BarsModel>> = hours.iter().map(|&h| race(h, 20)).collect();
     let body = Rect::new(12.0, 38.0, 468.0, 590.0);
