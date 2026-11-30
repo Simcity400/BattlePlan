@@ -473,6 +473,14 @@ fn focus_card() -> CardModel {
 
 struct NoSprites;
 
+struct AllSprites;
+
+impl ArtAtlas for AllSprites {
+    fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+        Some(scene_marks::ArtId(1))
+    }
+}
+
 impl ArtAtlas for NoSprites {
     fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
         None
@@ -582,7 +590,9 @@ fn a_meter_fill_moves_between_proven_readings_holds_an_unread_end_and_keeps_its_
 #[test]
 fn every_state_the_reading_can_report_changes_the_scene() {
     let kit = Kit::new();
-    let patch = |m: &CardModel| draw(&kit, m, 900.0, 400.0).patch;
+    let shown = kit.cx().with_art(&AllSprites);
+    let drawn = |m: &CardModel| draw_with(&kit, &shown, m, None, &CardState::default(), Rect::new(0.0, 0.0, 900.0, 400.0));
+    let patch = |m: &CardModel| drawn(m).patch;
     let item = |title: TextValue, place: TextValue, figure: TextValue, date: Option<i32>, words: TextValue| {
         let mut b = CardBuilder::new(HOUR, "Progress", percent());
         b.hero("h", "Figure", Format::Integer, known(5)).change(known(3));
@@ -631,11 +641,13 @@ fn every_state_the_reading_can_report_changes_the_scene() {
         ("partly read list", list(vec![text("One")], lacking()), "l", "items", Shown::Partial),
         ("partial item", list(vec![partly()], text("None")), "l", "items", Shown::Partial),
     ];
-    for (what, m, subject, fact, shown) in cases {
-        let d = draw(&kit, &m, 900.0, 400.0);
+    for (what, m, subject, fact, state) in cases {
+        let shown = state;
+        let d = drawn(&m);
         assert_eq!(shown_as(&m, &d.layout, subject, fact), Some(shown), "{what}");
         assert_ne!(d.patch, plain_patch, "{what}: the reading says {shown:?}, so the picture must differ from the exact one");
     }
+    assert_eq!(shown_as(&plain, &drawn(&plain).layout, "r", "art"), Some(Shown::Exact));
     let cx = kit.cx().with_art(&NoSprites);
     let d = draw_with(&kit, &cx, &plain, None, &CardState::default(), Rect::new(0.0, 0.0, 900.0, 400.0));
     assert_eq!(shown_as(&plain, &d.layout, "r", "art"), Some(Shown::Missing));
@@ -1135,3 +1147,4 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     ];
     assert_eq!(expected_facts_hold(&check, &facts), Ok(()));
 }
+
