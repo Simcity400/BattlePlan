@@ -1875,3 +1875,19 @@ fn a_missing_breakdown_draws_the_missing_mark_beside_its_known_whole() {
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("GER"))).unwrap();
     assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotRecorded(x) if x.contains("unavailable"))), "{:?}", tip.rows);
 }
+
+#[test]
+fn a_partly_known_caption_keeps_its_state_and_reason() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
+    b.row("civ", who("Civilian", 1), known(40));
+    let name = TextValue::Partial { text: widget_core::Text::new("German Reich").unwrap(), reason: reason("the name is from an older hour"), bound: Bound::Partial };
+    b.caption(name.clone(), None);
+    let m = b.build().unwrap();
+    assert_eq!(BarsModel::from_bytes(&m.to_bytes()).unwrap().spec.0.caption, Some(name), "the codec keeps the typed caption");
+    let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 300.0));
+    assert!(Bars::drawn(&m, &d.layout).iter().any(|x| x.fact == "caption" && x.shown == Shown::Partial), "the reading reports the caption as partial");
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::List && n.name.contains("German Reich") && n.name.contains("older hour")), "the list speaks it with its reason");
+    let tip = crate::tooltip(&m, &d.layout, &BarTarget::Row(RowKey::from("civ"))).unwrap();
+    assert!(tip.note.as_deref().is_some_and(|n| n.contains("older hour")), "{:?}", tip.note);
+}

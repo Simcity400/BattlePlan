@@ -32,8 +32,9 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         });
     }
     let mut node = Node::new(Key::of(("bars", "list")), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom)).hour(model.hour);
-    if let (true, Some(why)) = (spec.ranks, &spec.unranked) {
-        node = node.name(why.to_string());
+    let named: Vec<String> = spec.caption.iter().map(|c| crate::layout::name_of(c).spoken).chain(spec.unranked.iter().filter(|_| spec.ranks).map(|w| w.to_string())).collect();
+    if !named.is_empty() {
+        node = node.name(named.join(", "));
     }
     let list = out.node(node);
     let offset = l.rows_top - l.scroll;
@@ -92,8 +93,13 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
             }
             _ => {
                 if let Some(text) = &spec.caption {
-                    let t = cx.shape(text, TypeRole::Data, Some(c.width()));
-                    out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(row.0, row.1, &t)), &t, ink);
+                    let f = crate::layout::name_of(text);
+                    let t = cx.shape(&f.drawn, TypeRole::Data, Some(c.width()));
+                    out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(row.0, row.1, &t)), &t, if f.look.is_missing() { muted } else { ink });
+                    if matches!(f.look, widget_core::Look::Partial | widget_core::Look::AtLeast) {
+                        let x = c.x0 + t.width + cx.styles.bars.partial_tab_gap;
+                        widget_core::paint::partial_tab(out, Key::of(("bars", "caption-tab")), x, f32::midpoint(row.0, row.0 + row.1), cx);
+                    }
                 }
                 if let (true, Some(_)) = (spec.ranks, &spec.unranked) {
                     let t = cx.shape(UNRANKED, TypeRole::Label, None);
