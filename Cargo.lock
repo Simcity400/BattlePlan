@@ -3,6 +3,22 @@
 version = 4
 
 [[package]]
+name = "ab_glyph"
+version = "0.2.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
+dependencies = [
+ "ab_glyph_rasterizer",
+ "owned_ttf_parser",
+]
+
+[[package]]
+name = "ab_glyph_rasterizer"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
+
+[[package]]
 name = "accesskit"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -24,6 +40,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "once_cell",
  "version_check",
  "zerocopy",
@@ -122,6 +139,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "app-harness"
+version = "0.1.0"
+dependencies = [
+ "dpi",
+ "indexmap 2.14.2",
+ "lock_api",
+ "log",
+ "naga",
+ "num-traits",
+ "once_cell",
+ "parking_lot",
+ "png 0.18.1",
+ "pollster 1.0.1",
+ "scene-marks",
+ "scene-render",
+ "scene-style",
+ "scene-text",
+ "skrifa",
+ "test-unify",
+ "thiserror 2.0.20",
+ "tracing",
+ "wgpu",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys 0.52.0",
+ "winit",
+]
+
+[[package]]
 name = "app-update"
 version = "0.1.0"
 dependencies = [
@@ -182,10 +228,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrayref"
+version = "0.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
+
+[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+
+[[package]]
+name = "as-raw-xcb-connection"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
 
 [[package]]
 name = "ash"
@@ -475,6 +533,18 @@ dependencies = [
 
 [[package]]
 name = "calloop-wayland-source"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95a66a987056935f7efce4ab5668920b5d0dac4a7c99991a67395f13702ddd20"
+dependencies = [
+ "calloop 0.13.0",
+ "rustix 0.38.44",
+ "wayland-backend",
+ "wayland-client",
+]
+
+[[package]]
+name = "calloop-wayland-source"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "138efcf0940a02ebf0cc8d1eff41a1682a46b431630f4c52450d6265876021fa"
@@ -665,6 +735,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "recorder-derive-framework",
@@ -1291,6 +1362,7 @@ dependencies = [
  "collector-test-support",
  "collector-timing",
  "collector-workers",
+ "either",
  "engine-allocation",
  "engine-deployment",
  "engine-executable",
@@ -1335,6 +1407,7 @@ dependencies = [
  "collector-test-support",
  "collector-timing",
  "collector-workers",
+ "either",
  "engine-allocation",
  "engine-deployment",
  "engine-executable",
@@ -1750,6 +1823,7 @@ dependencies = [
  "collector-projection",
  "collector-test-support",
  "collector-timing",
+ "either",
  "engine-air-history",
  "engine-allocation",
  "engine-events",
@@ -2501,6 +2575,7 @@ dependencies = [
  "collector-status",
  "collector-test-support",
  "collector-timing",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native",
@@ -2797,7 +2872,6 @@ dependencies = [
 name = "collector-runtime"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "collector-advisors",
  "collector-air",
@@ -2877,6 +2951,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-air-history",
  "engine-allocation",
  "engine-characters",
@@ -3048,7 +3123,6 @@ dependencies = [
 name = "collector-spool"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "collector-advisors",
  "collector-air",
@@ -3105,6 +3179,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-fixed-layout",
@@ -3431,7 +3506,6 @@ checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 name = "content-reader"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-abilities",
  "content-reader-country-names",
@@ -3464,6 +3538,7 @@ dependencies = [
  "content-reader-unit-path",
  "content-reader-wargoals",
  "content-reader-weather",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-frame",
@@ -3476,13 +3551,13 @@ dependencies = [
 name = "content-reader-abilities"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-abilities",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -3494,7 +3569,6 @@ dependencies = [
 name = "content-reader-country-names"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-localisation",
@@ -3512,9 +3586,9 @@ dependencies = [
 name = "content-reader-defines"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-layers",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -3530,13 +3604,13 @@ dependencies = [
 name = "content-reader-division-names"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-division-names",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -3548,7 +3622,6 @@ dependencies = [
 name = "content-reader-equipment-graphics"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-equipment-graphics",
@@ -3559,6 +3632,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -3574,13 +3648,13 @@ dependencies = [
 name = "content-reader-events"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-events",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -3592,7 +3666,6 @@ dependencies = [
 name = "content-reader-focus"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-focus",
@@ -3600,6 +3673,7 @@ dependencies = [
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "job-priority",
  "num-traits",
@@ -3612,12 +3686,12 @@ dependencies = [
 name = "content-reader-gfx"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-gfx",
  "content-reader-gui",
  "content-reader-layers",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -3629,7 +3703,6 @@ dependencies = [
 name = "content-reader-gui"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-gui",
@@ -3637,6 +3710,7 @@ dependencies = [
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -3652,7 +3726,6 @@ dependencies = [
 name = "content-reader-image"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-image",
  "image",
@@ -3666,13 +3739,13 @@ dependencies = [
 name = "content-reader-key-names"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -3690,7 +3763,6 @@ dependencies = [
 name = "content-reader-layers"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-image",
  "content-reader-layers",
@@ -3716,7 +3788,6 @@ dependencies = [
 name = "content-reader-localisation"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "blake3",
  "bytemuck",
  "content-reader-layers",
@@ -3733,7 +3804,6 @@ dependencies = [
 name = "content-reader-map"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-image",
@@ -3742,6 +3812,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -3756,13 +3827,13 @@ dependencies = [
 name = "content-reader-mesh"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-layers",
  "content-reader-mesh",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-heap",
  "num-traits",
@@ -3778,13 +3849,13 @@ dependencies = [
 name = "content-reader-military"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-heap",
  "num-traits",
@@ -3797,11 +3868,11 @@ dependencies = [
 name = "content-reader-naval-combat-defines"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-layers",
  "content-reader-naval-combat-defines",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -3814,11 +3885,11 @@ dependencies = [
 name = "content-reader-naval-path"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-naval-path",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -3842,7 +3913,6 @@ dependencies = [
 name = "content-reader-politics"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-key-names",
@@ -3850,6 +3920,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -3863,13 +3934,13 @@ dependencies = [
 name = "content-reader-province-area"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-map",
  "content-reader-parser",
  "content-reader-province-area",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -3882,7 +3953,6 @@ dependencies = [
 name = "content-reader-raids"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-defines",
@@ -3893,6 +3963,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-raids",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-data",
@@ -3906,7 +3977,6 @@ dependencies = [
 name = "content-reader-regions"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-layers",
  "content-reader-parser",
@@ -3924,7 +3994,6 @@ dependencies = [
 name = "content-reader-save"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-key-names",
@@ -3933,6 +4002,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-data",
@@ -3959,13 +4029,13 @@ dependencies = [
 name = "content-reader-scripted-localisation"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
  "content-reader-scripted-localisation",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -3977,7 +4047,6 @@ dependencies = [
 name = "content-reader-settings"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-gui",
  "content-reader-image",
@@ -3985,6 +4054,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-settings",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -4000,7 +4070,6 @@ dependencies = [
 name = "content-reader-sound"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-key-names",
@@ -4008,6 +4077,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-sound",
+ "either",
  "engine-allocation",
  "log",
  "num-traits",
@@ -4021,13 +4091,13 @@ dependencies = [
 name = "content-reader-state-categories"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
  "content-reader-state-categories",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -4039,7 +4109,6 @@ dependencies = [
 name = "content-reader-states"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-key-names",
@@ -4048,6 +4117,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -4059,12 +4129,12 @@ dependencies = [
 name = "content-reader-unit-path"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-parser",
  "content-reader-unit-path",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -4077,13 +4147,13 @@ dependencies = [
 name = "content-reader-wargoals"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
  "content-reader-wargoals",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -4095,7 +4165,6 @@ dependencies = [
 name = "content-reader-weather"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-layers",
@@ -4106,6 +4175,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-script",
  "content-reader-weather",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-data",
@@ -4118,7 +4188,6 @@ dependencies = [
 name = "content-witness"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-layers",
  "engine-allocation",
@@ -4153,6 +4222,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "recorder-derive-framework",
@@ -4259,6 +4329,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "core-events",
+ "either",
  "engine-executable",
  "engine-native-land",
  "recorder-derive-framework",
@@ -4506,7 +4577,6 @@ name = "dashboard"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "bitflags 2.13.1",
  "blake3",
  "content-reader-country-names",
  "content-reader-equipment-graphics",
@@ -4539,6 +4609,7 @@ dependencies = [
  "dashboard-text",
  "dashboard-wars",
  "dashboard-world",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -4581,7 +4652,6 @@ dependencies = [
 name = "dashboard-air"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-defines",
  "content-reader-equipment-graphics",
  "content-reader-gui",
@@ -4603,6 +4673,7 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-air-history",
  "engine-executable",
  "engine-heap",
@@ -4644,7 +4715,6 @@ dependencies = [
 name = "dashboard-base"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "blake3",
  "content-reader-abilities",
  "content-reader-country-names",
@@ -4674,6 +4744,7 @@ dependencies = [
  "dashboard-follow",
  "dashboard-query",
  "dashboard-text",
+ "either",
  "engine-allocation",
  "engine-dlc",
  "engine-events",
@@ -4729,7 +4800,6 @@ dependencies = [
 name = "dashboard-core"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-gui",
@@ -4743,6 +4813,7 @@ dependencies = [
  "content-reader-script",
  "content-reader-settings",
  "dashboard-core",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -4787,7 +4858,6 @@ dependencies = [
 name = "dashboard-economy"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-gui",
  "content-reader-localisation",
  "content-reader-map",
@@ -4801,6 +4871,7 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-fuel",
  "engine-heap",
  "engine-native-land",
@@ -4839,7 +4910,6 @@ dependencies = [
 name = "dashboard-effects"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-abilities",
  "content-reader-country-names",
  "content-reader-defines",
@@ -4865,6 +4935,7 @@ dependencies = [
  "dashboard-core",
  "dashboard-effects",
  "dashboard-text",
+ "either",
  "engine-executable",
  "engine-heap",
  "engine-native",
@@ -4900,7 +4971,6 @@ dependencies = [
 name = "dashboard-follow"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -4910,6 +4980,7 @@ dependencies = [
  "content-reader-regions",
  "dashboard-declare",
  "dashboard-query",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -4938,7 +5009,6 @@ dependencies = [
 name = "dashboard-intelligence"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-gui",
@@ -4959,6 +5029,7 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-heap",
  "engine-intelligence",
  "engine-native-air",
@@ -5000,7 +5071,6 @@ dependencies = [
 name = "dashboard-land"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-defines",
  "content-reader-division-names",
  "content-reader-gui",
@@ -5023,6 +5093,7 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-executable",
  "engine-heap",
  "engine-land-inputs",
@@ -5067,7 +5138,6 @@ dependencies = [
 name = "dashboard-naval"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-division-names",
  "content-reader-gui",
  "content-reader-key-names",
@@ -5087,6 +5157,7 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-heap",
  "engine-native-land",
  "engine-native-naval",
@@ -5126,7 +5197,6 @@ dependencies = [
 name = "dashboard-players"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-gui",
  "content-reader-map",
  "content-reader-mesh",
@@ -5137,6 +5207,7 @@ dependencies = [
  "dashboard-players",
  "dashboard-query",
  "dashboard-text",
+ "either",
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
@@ -5172,7 +5243,6 @@ dependencies = [
 name = "dashboard-politics"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "blake3",
  "content-reader-country-names",
  "content-reader-defines",
@@ -5197,6 +5267,7 @@ dependencies = [
  "dashboard-research",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -5240,7 +5311,6 @@ dependencies = [
 name = "dashboard-production"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-defines",
  "content-reader-gfx",
  "content-reader-gui",
@@ -5260,6 +5330,7 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-executable",
  "engine-heap",
  "engine-native",
@@ -5304,7 +5375,6 @@ dependencies = [
 name = "dashboard-query"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-defines",
@@ -5314,6 +5384,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "dashboard-declare",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -5343,7 +5414,6 @@ dependencies = [
 name = "dashboard-research"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-defines",
  "content-reader-gui",
  "content-reader-key-names",
@@ -5363,6 +5433,7 @@ dependencies = [
  "dashboard-research",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -5402,7 +5473,6 @@ name = "dashboard-text"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "bitflags 2.13.1",
  "blake3",
  "content-reader-abilities",
  "content-reader-country-names",
@@ -5435,6 +5505,7 @@ dependencies = [
  "dashboard-core",
  "dashboard-query",
  "dashboard-text",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -5480,7 +5551,6 @@ dependencies = [
 name = "dashboard-wars"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-gui",
@@ -5503,6 +5573,7 @@ dependencies = [
  "dashboard-text",
  "dashboard-wars",
  "dashboard-world",
+ "either",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -5545,7 +5616,6 @@ dependencies = [
 name = "dashboard-world"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "blake3",
  "content-reader-country-names",
  "content-reader-defines",
@@ -5566,6 +5636,7 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -6815,6 +6886,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8eb065f3251655b3c90e22e5e363f310fc5332fb3402e37bbc94752283248f6"
 dependencies = [
  "bytemuck",
+]
+
+[[package]]
+name = "fontconfig-parser"
+version = "0.5.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbc773e24e02d4ddd8395fd30dc147524273a83e54e0f312d986ea30de5f5646"
+dependencies = [
+ "roxmltree",
+]
+
+[[package]]
+name = "fontdb"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f"
+dependencies = [
+ "fontconfig-parser",
+ "log",
+ "memmap2",
+ "slotmap",
+ "tinyvec",
 ]
 
 [[package]]
@@ -8226,7 +8319,6 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 name = "map-content"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-equipment-graphics",
@@ -8273,6 +8365,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -8291,7 +8384,6 @@ dependencies = [
 name = "map-products"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-defines",
  "content-reader-equipment-graphics",
  "content-reader-gui",
@@ -8354,13 +8446,13 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "map-snow"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-image",
@@ -8369,6 +8461,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-parser",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "map-display-data",
@@ -9251,6 +9344,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "owned_ttf_parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+dependencies = [
+ "ttf-parser",
+]
+
+[[package]]
 name = "pango"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9423,7 +9525,6 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 name = "playhead"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -9431,6 +9532,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -9806,7 +9908,6 @@ dependencies = [
 name = "recorder"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-division-names",
@@ -9827,6 +9928,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-weather",
  "dashboard-core",
+ "either",
  "engine-allocation",
  "engine-dlc",
  "engine-executable",
@@ -9895,6 +9997,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-weather",
  "dashboard-core",
+ "either",
  "engine-executable",
  "engine-native-land",
  "getrandom 0.4.3",
@@ -9927,7 +10030,6 @@ dependencies = [
 name = "recorder-derive"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -9935,6 +10037,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -9960,7 +10063,6 @@ dependencies = [
 name = "recorder-derive-air"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -9968,6 +10070,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-air",
  "engine-native-land",
@@ -9987,7 +10090,6 @@ dependencies = [
 name = "recorder-derive-economy"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -9995,6 +10097,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-fuel",
  "engine-native",
@@ -10015,12 +10118,12 @@ dependencies = [
 name = "recorder-derive-equipment"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-dlc",
  "engine-executable",
@@ -10041,7 +10144,6 @@ dependencies = [
 name = "recorder-derive-framework"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-key-names",
@@ -10049,6 +10151,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -10065,12 +10168,12 @@ dependencies = [
 name = "recorder-derive-land"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -10087,12 +10190,12 @@ dependencies = [
 name = "recorder-derive-naval"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "game-model",
@@ -10111,13 +10214,13 @@ dependencies = [
 name = "recorder-derive-politics"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -10135,7 +10238,6 @@ dependencies = [
 name = "recorder-derive-world"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -10144,6 +10246,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-parts",
  "num-traits",
@@ -10161,7 +10264,6 @@ dependencies = [
 name = "recorder-derived"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-key-names",
@@ -10174,6 +10276,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-script",
  "content-reader-weather",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -10193,7 +10296,6 @@ dependencies = [
 name = "recorder-metrics"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -10201,6 +10303,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -10223,12 +10326,12 @@ dependencies = [
 name = "recorder-movement-oracle"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-map",
+ "either",
  "engine-allocation",
  "engine-dlc",
  "engine-executable",
@@ -10249,7 +10352,6 @@ dependencies = [
 name = "recorder-oracle"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-defines",
@@ -10269,6 +10371,7 @@ dependencies = [
  "content-reader-script",
  "content-reader-states",
  "content-reader-weather",
+ "either",
  "engine-executable",
  "engine-native-land",
  "engine-native-naval",
@@ -10336,7 +10439,6 @@ dependencies = [
 name = "recorder-oracle-air"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -10347,6 +10449,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive",
@@ -10366,7 +10469,6 @@ dependencies = [
 name = "recorder-oracle-air-ledger"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -10377,6 +10479,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-air-history",
  "engine-native-land",
  "num-traits",
@@ -10397,7 +10500,6 @@ dependencies = [
 name = "recorder-oracle-air-missions"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10405,6 +10507,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10424,7 +10527,6 @@ dependencies = [
 name = "recorder-oracle-characters"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-layers",
@@ -10436,6 +10538,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native",
  "engine-native-land",
  "engine-native-memory",
@@ -10457,7 +10560,6 @@ dependencies = [
 name = "recorder-oracle-combat-details"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10466,6 +10568,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "engine-native-memory",
  "num-traits",
@@ -10485,7 +10588,6 @@ dependencies = [
 name = "recorder-oracle-combat-log"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10493,6 +10595,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-land-inputs",
  "engine-native",
  "engine-native-land",
@@ -10515,7 +10618,6 @@ dependencies = [
 name = "recorder-oracle-construction"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -10527,6 +10629,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native-land",
  "engine-native-naval",
@@ -10549,7 +10652,6 @@ dependencies = [
 name = "recorder-oracle-core"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-key-names",
@@ -10558,6 +10660,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "engine-native-parts",
  "num-traits",
@@ -10577,7 +10680,6 @@ dependencies = [
 name = "recorder-oracle-counters"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10586,6 +10688,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10604,7 +10707,6 @@ dependencies = [
 name = "recorder-oracle-country-rosters"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10614,6 +10716,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10632,7 +10735,6 @@ dependencies = [
 name = "recorder-oracle-economy"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10641,6 +10743,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-air-history",
  "engine-native-land",
  "engine-production",
@@ -10662,7 +10765,6 @@ dependencies = [
 name = "recorder-oracle-equipment-destruction"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -10672,6 +10774,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native",
  "engine-native-land",
  "num-traits",
@@ -10691,7 +10794,6 @@ dependencies = [
 name = "recorder-oracle-event-feed"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10699,6 +10801,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10717,7 +10820,6 @@ dependencies = [
 name = "recorder-oracle-faction-theatres"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10725,6 +10827,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10743,7 +10846,6 @@ dependencies = [
 name = "recorder-oracle-factories"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10752,6 +10854,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -10771,7 +10874,6 @@ dependencies = [
 name = "recorder-oracle-fog"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "collector-air",
  "collector-air-histories",
@@ -10792,6 +10894,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive",
@@ -10812,7 +10915,6 @@ dependencies = [
 name = "recorder-oracle-fuel-demand"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10821,6 +10923,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10839,7 +10942,6 @@ dependencies = [
 name = "recorder-oracle-game-score"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10847,6 +10949,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10865,7 +10968,6 @@ dependencies = [
 name = "recorder-oracle-governance"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-layers",
@@ -10877,6 +10979,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-land-inputs",
  "engine-native-land",
@@ -10899,7 +11002,6 @@ dependencies = [
 name = "recorder-oracle-intel"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-layers",
@@ -10911,6 +11013,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-intelligence",
  "engine-native-intelligence",
  "engine-native-land",
@@ -10931,7 +11034,6 @@ dependencies = [
 name = "recorder-oracle-land"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10940,6 +11042,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-land-inputs",
  "engine-native-land",
  "num-traits",
@@ -10960,7 +11063,6 @@ dependencies = [
 name = "recorder-oracle-map-inputs"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10969,6 +11071,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native",
  "engine-native-land",
  "num-traits",
@@ -10988,7 +11091,6 @@ dependencies = [
 name = "recorder-oracle-military"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -10998,6 +11100,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native-land",
  "engine-native-memory",
@@ -11021,7 +11124,6 @@ dependencies = [
 name = "recorder-oracle-modifier-breakdowns"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11030,6 +11132,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11048,7 +11151,6 @@ dependencies = [
 name = "recorder-oracle-modifiers"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11057,6 +11159,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11075,7 +11178,6 @@ dependencies = [
 name = "recorder-oracle-naval-history"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11084,6 +11186,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native",
  "engine-native-land",
  "engine-native-memory",
@@ -11106,7 +11209,6 @@ dependencies = [
 name = "recorder-oracle-naval-missions"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11114,6 +11216,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native-land",
  "engine-native-naval",
@@ -11134,7 +11237,6 @@ dependencies = [
 name = "recorder-oracle-naval-result-sources"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -11143,6 +11245,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive",
@@ -11161,7 +11264,6 @@ dependencies = [
 name = "recorder-oracle-pass-inputs"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11170,6 +11272,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11192,7 +11295,6 @@ dependencies = [
 name = "recorder-oracle-peace"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -11203,6 +11305,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive",
@@ -11222,7 +11325,6 @@ dependencies = [
 name = "recorder-oracle-plans"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11231,6 +11333,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native",
  "engine-native-land",
  "num-traits",
@@ -11250,7 +11353,6 @@ dependencies = [
 name = "recorder-oracle-politics"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11261,6 +11363,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native",
  "engine-native-land",
@@ -11282,7 +11385,6 @@ dependencies = [
 name = "recorder-oracle-power-ledger"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -11292,6 +11394,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive",
@@ -11310,7 +11413,6 @@ dependencies = [
 name = "recorder-oracle-production"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -11322,6 +11424,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native",
  "engine-native-land",
@@ -11346,7 +11449,6 @@ dependencies = [
 name = "recorder-oracle-projects"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11355,6 +11457,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native",
  "engine-native-air",
  "engine-native-land",
@@ -11377,7 +11480,6 @@ dependencies = [
 name = "recorder-oracle-railway-guns"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11386,6 +11488,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11404,7 +11507,6 @@ dependencies = [
 name = "recorder-oracle-relations"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11413,6 +11515,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11431,7 +11534,6 @@ dependencies = [
 name = "recorder-oracle-rocket-output"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -11440,6 +11542,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive",
@@ -11459,7 +11562,6 @@ dependencies = [
 name = "recorder-oracle-saved-event-targets"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11467,6 +11569,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11486,7 +11589,6 @@ dependencies = [
 name = "recorder-oracle-selected-routes"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11494,6 +11596,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11512,7 +11615,6 @@ dependencies = [
 name = "recorder-oracle-session"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11520,6 +11622,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11538,7 +11641,6 @@ dependencies = [
 name = "recorder-oracle-stability"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11546,6 +11648,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11564,7 +11667,6 @@ dependencies = [
 name = "recorder-oracle-supply-trains"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11573,6 +11675,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11591,7 +11694,6 @@ dependencies = [
 name = "recorder-oracle-support"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-layers",
@@ -11602,6 +11704,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -11621,13 +11724,13 @@ dependencies = [
 name = "recorder-oracle-unit-combat-references"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11646,7 +11749,6 @@ dependencies = [
 name = "recorder-oracle-visibility"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11654,6 +11756,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "engine-native-parts",
  "num-traits",
@@ -11673,7 +11776,6 @@ dependencies = [
 name = "recorder-oracle-wars"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-map",
@@ -11681,6 +11783,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11699,7 +11802,6 @@ dependencies = [
 name = "recorder-oracle-weather"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-layers",
@@ -11712,6 +11814,7 @@ dependencies = [
  "content-reader-script",
  "content-reader-states",
  "content-reader-weather",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11730,6 +11833,7 @@ dependencies = [
 name = "recorder-platform"
 version = "0.1.0"
 dependencies = [
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-memory",
@@ -11744,7 +11848,6 @@ dependencies = [
 name = "recorder-replay"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "blake3",
  "bytemuck",
  "content-reader-country-names",
@@ -11753,6 +11856,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -11788,6 +11892,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "recorder-derive-framework",
@@ -11806,7 +11911,6 @@ dependencies = [
 name = "recorder-test-support"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -11814,6 +11918,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -11833,7 +11938,6 @@ dependencies = [
 name = "recording-upgrade"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -11842,6 +11946,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -11973,7 +12078,6 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 name = "replay"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "blake3",
  "bytemuck",
  "content-reader-country-names",
@@ -11982,6 +12086,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -12010,6 +12115,7 @@ name = "replay-capture-spool"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -12168,13 +12274,13 @@ dependencies = [
  "windows-core 0.61.2",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
 name = "replay-files"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -12182,6 +12288,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -12232,7 +12339,6 @@ dependencies = [
 name = "replay-journal"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -12241,6 +12347,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "crc32fast",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -12265,7 +12372,6 @@ dependencies = [
 name = "replay-lanes"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -12273,6 +12379,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "foldhash 0.2.0",
@@ -12294,7 +12401,6 @@ dependencies = [
 name = "replay-looks"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-localisation",
@@ -12311,7 +12417,6 @@ dependencies = [
 name = "replay-recording"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-key-names",
@@ -12320,6 +12425,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "dashboard-declare",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -12524,6 +12630,7 @@ name = "replay-settings"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "either",
  "engine-allocation",
  "job-priority",
  "rayon",
@@ -12660,7 +12767,6 @@ dependencies = [
 name = "replay-tools"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "blake3",
  "bytemuck",
  "content-reader-country-names",
@@ -12669,6 +12775,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -12793,6 +12900,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12864,8 +12977,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "scene-marks"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "num-traits",
+ "proptest",
+ "scene-style",
+ "test-unify",
+]
+
+[[package]]
+name = "scene-render"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "indexmap 2.14.2",
+ "lock_api",
+ "log",
+ "naga",
+ "num-traits",
+ "once_cell",
+ "parking_lot",
+ "scene-marks",
+ "scene-style",
+ "scene-text",
+ "skrifa",
+ "test-unify",
+ "thiserror 2.0.20",
+ "wgpu",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "scene-style"
 version = "0.1.0"
+
+[[package]]
+name = "scene-text"
+version = "0.1.0"
+dependencies = [
+ "fontdb",
+ "harfrust",
+ "hashbrown 0.17.1",
+ "log",
+ "num-traits",
+ "once_cell",
+ "scene-marks",
+ "scene-style",
+ "skrifa",
+ "smallvec",
+ "test-unify",
+ "thiserror 2.0.20",
+ "vello_cpu",
+]
 
 [[package]]
 name = "schannel"
@@ -12938,6 +13104,19 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "sctk-adwaita"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6277f0217056f77f1d8f49f2950ac6c278c0d607c45f5ee99328d792ede24ec"
+dependencies = [
+ "ab_glyph",
+ "log",
+ "memmap2",
+ "smithay-client-toolkit 0.19.2",
+ "tiny-skia",
+]
 
 [[package]]
 name = "security-framework"
@@ -13171,13 +13350,13 @@ dependencies = [
 name = "shader-pipeline"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-gui",
  "content-reader-image",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -13277,13 +13456,38 @@ checksum = "b9be42f50aa861c555654aa3a37f52f4b1074bacf4e48fe0ef7fa584e80f1f0f"
 
 [[package]]
 name = "smithay-client-toolkit"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3457dea1f0eb631b4034d61d4d8c32074caa6cd1ab2d59f2327bd8461e2c0016"
+dependencies = [
+ "bitflags 2.13.1",
+ "calloop 0.13.0",
+ "calloop-wayland-source 0.3.0",
+ "cursor-icon",
+ "libc",
+ "log",
+ "memmap2",
+ "rustix 0.38.44",
+ "thiserror 1.0.69",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-csd-frame",
+ "wayland-cursor",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "wayland-scanner",
+ "xkeysym",
+]
+
+[[package]]
+name = "smithay-client-toolkit"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0512da38f5e2b31201a93524adb8d3136276fa4fe4aafab4e1f727a82b534cc0"
 dependencies = [
  "bitflags 2.13.1",
  "calloop 0.14.4",
- "calloop-wayland-source",
+ "calloop-wayland-source 0.4.1",
  "cursor-icon",
  "libc",
  "log",
@@ -13309,7 +13513,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71704c03f739f7745053bde45fa203a46c58d25bc5c4efba1d9a60e9dba81226"
 dependencies = [
  "libc",
- "smithay-client-toolkit",
+ "smithay-client-toolkit 0.20.0",
  "wayland-backend",
 ]
 
@@ -13413,6 +13617,12 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "strict-num"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 
 [[package]]
 name = "string_cache"
@@ -13975,7 +14185,6 @@ dependencies = [
  "dirs",
  "dirs-sys",
  "dunce",
- "either",
  "equivalent",
  "erased-serde",
  "fnv",
@@ -14151,6 +14360,31 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "tiny-skia"
+version = "0.11.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83d13394d44dae3207b52a326c0c85a8bf87f1541f23b0d143811088497b09ab"
+dependencies = [
+ "arrayref",
+ "arrayvec",
+ "bytemuck",
+ "cfg-if",
+ "log",
+ "tiny-skia-path",
+]
+
+[[package]]
+name = "tiny-skia-path"
+version = "0.11.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c9e7fc0c2e86a30b117d0462aa261b72b7a99b7ebd7deb3a14ceda95c5bdc93"
+dependencies = [
+ "arrayref",
+ "bytemuck",
+ "strict-num",
 ]
 
 [[package]]
@@ -14442,6 +14676,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
+
+[[package]]
 name = "type-map"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14641,7 +14881,6 @@ dependencies = [
 name = "viewer"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-abilities",
  "content-reader-country-names",
@@ -14759,13 +14998,13 @@ dependencies = [
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-aircraft"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-equipment-graphics",
@@ -14819,18 +15058,19 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-audio"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-sound",
  "cpal",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -14849,7 +15089,6 @@ dependencies = [
 name = "viewer-borders"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-gui",
@@ -14892,13 +15131,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-buildings"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-gui",
@@ -14944,13 +15183,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-combat"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-division-names",
@@ -15010,13 +15249,13 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-counter-kit"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-abilities",
  "content-reader-country-names",
  "content-reader-defines",
@@ -15066,13 +15305,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-counter-products"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-abilities",
  "content-reader-country-names",
  "content-reader-defines",
@@ -15133,13 +15372,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-counters"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-abilities",
  "content-reader-country-names",
  "content-reader-defines",
@@ -15194,13 +15433,13 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-counters-land"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-gfx",
  "content-reader-gui",
  "content-reader-layers",
@@ -15242,13 +15481,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-counters-naval"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-defines",
  "content-reader-gui",
  "content-reader-key-names",
@@ -15300,13 +15539,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-engagements"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-defines",
  "content-reader-gui",
  "content-reader-map",
@@ -15340,13 +15579,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-foundation"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-gfx",
@@ -15395,13 +15634,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-gpu"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-gui",
@@ -15448,13 +15687,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-layer-core"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-gui",
  "content-reader-map",
  "content-reader-mesh",
@@ -15521,13 +15760,13 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-layers-counters"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-gui",
  "content-reader-map",
  "content-reader-mesh",
@@ -15582,13 +15821,13 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-layers-forces"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-gui",
  "content-reader-map",
  "content-reader-mesh",
@@ -15642,13 +15881,13 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-layers-infrastructure"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-gui",
@@ -15707,13 +15946,13 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-layers-political"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-gui",
  "content-reader-key-names",
@@ -15773,13 +16012,13 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-map-icons"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-gui",
@@ -15822,13 +16061,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-map-modes"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-gui",
@@ -15878,13 +16117,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-map-text"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-defines",
@@ -15937,13 +16176,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-models"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-gui",
  "content-reader-image",
@@ -15989,13 +16228,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-native-gui"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-gfx",
@@ -16042,13 +16281,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-playback"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-gfx",
@@ -16145,13 +16384,13 @@ dependencies = [
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-raids"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-equipment-graphics",
@@ -16210,13 +16449,13 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-rail"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
  "content-reader-defines",
@@ -16265,13 +16504,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-runtime"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-defines",
  "content-reader-gui",
  "content-reader-key-names",
@@ -16317,13 +16556,13 @@ dependencies = [
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-scene-base"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-gui",
@@ -16371,13 +16610,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-terrain"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-gui",
@@ -16418,13 +16657,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-unit-history"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-gui",
@@ -16461,13 +16700,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-unit-models"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-equipment-graphics",
@@ -16517,13 +16756,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-unit-reads"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-gui",
@@ -16569,13 +16808,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-weather-effects"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-gui",
@@ -16623,13 +16862,13 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
 name = "viewer-world"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
  "content-reader-gui",
@@ -16691,6 +16930,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16893,6 +17133,19 @@ name = "wayland-protocols-misc"
 version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e9567599ef23e09b8dad6e429e5738d4509dfc46b3b21f32841a304d16b29c8"
+dependencies = [
+ "bitflags 2.13.1",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-scanner",
+]
+
+[[package]]
+name = "wayland-protocols-plasma"
+version = "0.3.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b6d8cf1eb2c1c31ed1f5643c88a6e53538129d4af80030c8cabd1f9fa884d91"
 dependencies = [
  "bitflags 2.13.1",
  "wayland-backend",
@@ -17255,7 +17508,6 @@ dependencies = [
 name = "widget-core"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.1",
  "game-model",
  "num-traits",
  "proptest",
@@ -17690,10 +17942,12 @@ version = "0.30.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d"
 dependencies = [
+ "ahash",
  "android-activity",
  "atomic-waker",
  "bitflags 2.13.1",
  "block2 0.5.1",
+ "bytemuck",
  "calloop 0.13.0",
  "cfg_aliases",
  "concurrent-queue",
@@ -17703,24 +17957,34 @@ dependencies = [
  "dpi",
  "js-sys",
  "libc",
+ "memmap2",
  "ndk",
  "objc2 0.5.2",
  "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
  "objc2-ui-kit 0.2.2",
  "orbclient",
+ "percent-encoding",
  "pin-project",
  "raw-window-handle",
  "redox_syscall 0.4.1",
  "rustix 0.38.44",
+ "sctk-adwaita",
+ "smithay-client-toolkit 0.19.2",
  "smol_str",
  "tracing",
  "unicode-segmentation",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-plasma",
  "web-sys",
  "web-time",
  "windows-sys 0.52.0",
+ "x11-dl",
+ "x11rb",
  "xkbcommon-dl",
 ]
 
@@ -17841,7 +18105,11 @@ version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
 dependencies = [
+ "as-raw-xcb-connection",
  "gethostname",
+ "libc",
+ "libloading 0.8.9",
+ "once_cell",
  "rustix 1.1.4",
  "x11rb-protocol",
 ]

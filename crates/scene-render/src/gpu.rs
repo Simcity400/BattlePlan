@@ -1,0 +1,86 @@
+use bytemuck::{Pod, Zeroable};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub(crate) struct UniformGpu {
+    pub page: [f32; 2],
+    pub tier: u32,
+    pub live: u32,
+    pub text_gamma: [f32; 2],
+    pub pad: [f32; 2],
+    pub live_rect: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub(crate) struct WidgetGpu {
+    pub rect: [f32; 4],
+    pub fraction: f32,
+    pub opacity: f32,
+    pub slot_base: u32,
+    pub clip_base: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub(crate) struct GlyphGpu {
+    pub xy: u32,
+    pub wh: u32,
+    pub lt: u32,
+    pub page: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub(crate) struct ArtGpu {
+    pub rect: [f32; 4],
+    pub layer: u32,
+    pub pad: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub(crate) struct LightsGpu {
+    pub page: [f32; 2],
+    pub count: u32,
+    pub sigma: f32,
+    pub canvas: [f32; 4],
+    pub rects: [[f32; 4]; 4],
+    pub colours: [[f32; 4]; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub(crate) struct PassGpu {
+    pub texel: [f32; 2],
+    pub saturation: f32,
+    pub pad: f32,
+}
+
+pub(crate) struct Grow {
+    pub buffer: wgpu::Buffer,
+    pub capacity: u64,
+    label: &'static str,
+    usage: wgpu::BufferUsages,
+}
+
+impl Grow {
+    pub fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages, capacity: u64) -> Self {
+        let capacity = capacity.max(256);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: capacity,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Grow { buffer, capacity, label, usage }
+    }
+
+    pub fn ensure(&mut self, device: &wgpu::Device, bytes: u64) -> bool {
+        if bytes <= self.capacity {
+            return false;
+        }
+        *self = Grow::new(device, self.label, self.usage, bytes.next_power_of_two());
+        true
+    }
+}

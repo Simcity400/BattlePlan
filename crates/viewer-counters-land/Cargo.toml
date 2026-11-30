@@ -63,7 +63,6 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { workspace = true }
 unify-dpi = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-indexmap = { workspace = true }
@@ -76,4 +75,5 @@ unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
 unify-windows-sys-0-52 = { workspace = true }
 unify-windows-sys-0-59 = { workspace = true }
+unify-winit = { workspace = true }
 viewer-counters-land = { workspace = true, features = ["test-support"] }

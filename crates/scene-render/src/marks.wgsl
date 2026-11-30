@@ -1,0 +1,407 @@
+struct U {
+    page: vec2f,
+    tier: u32,
+    live: u32,
+    text_gamma: vec2f,
+    backdrop_scale: vec2f,
+    live_rect: vec4f,
+};
+
+struct Rec {
+    a: vec4f,
+    f: vec4f,
+    b: vec4f,
+    color: u32,
+    color2: u32,
+    info_a: u32,
+    info_b: u32,
+};
+
+struct Widget {
+    rect: vec4f,
+    fraction: f32,
+    opacity: f32,
+    slot_base: u32,
+    clip_base: u32,
+};
+
+struct Slot {
+    t: vec2f,
+    s: vec2f,
+    opacity: f32,
+    pad0: f32,
+    pad1: f32,
+    pad2: f32,
+};
+
+struct Glyph {
+    xy: u32,
+    wh: u32,
+    lt: u32,
+    page: u32,
+};
+
+struct Art {
+    rect: vec4f,
+    layer: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+};
+
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read> recs: array<Rec>;
+@group(0) @binding(2) var<storage, read> order: array<u32>;
+@group(0) @binding(3) var<storage, read> widgets: array<Widget>;
+@group(0) @binding(4) var<storage, read> slots: array<Slot>;
+@group(0) @binding(5) var<storage, read> clips: array<vec4f>;
+@group(0) @binding(6) var<storage, read> glyphs: array<Glyph>;
+@group(0) @binding(7) var<storage, read> arts: array<Art>;
+@group(0) @binding(8) var<storage, read> ramps: array<vec4f>;
+@group(0) @binding(9) var glyph_tex: texture_2d_array<f32>;
+@group(0) @binding(10) var art_tex: texture_2d_array<f32>;
+@group(0) @binding(11) var backdrop_tex: texture_2d<f32>;
+@group(0) @binding(12) var live_tex: texture_2d<f32>;
+@group(0) @binding(13) var lin: sampler;
+
+struct VOut {
+    @builtin(position) pos: vec4f,
+    @location(0) px: vec2f,
+    @location(1) @interpolate(flat) g0: vec4f,
+    @location(2) @interpolate(flat) g1: vec4f,
+    @location(3) @interpolate(flat) g2: vec4f,
+    @location(4) @interpolate(flat) c0: vec4f,
+    @location(5) @interpolate(flat) c1: vec4f,
+    @location(6) @interpolate(flat) info: vec4u,
+};
+
+fn linear_to_srgb(c: vec3f) -> vec3f {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, c <= vec3f(0.0031308));
+}
+
+fn unpack(c: u32) -> vec4f {
+    return unpack4x8unorm(c);
+}
+
+fn xf(s: Slot, p: vec2f) -> vec2f {
+    return p * s.s + s.t;
+}
+
+fn sort_rect(a: vec2f, b: vec2f) -> vec4f {
+    return vec4f(min(a, b), max(a, b));
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    var o: VOut;
+    let r = recs[order[ii]];
+    let kind = r.info_a & 0xffu;
+    let flags = (r.info_a >> 8u) & 0xffu;
+    let slot_i = r.info_a >> 16u;
+    let clip_i = r.info_b & 0xffffu;
+    let w = widgets[r.info_b >> 16u];
+    let s = slots[w.slot_base + slot_i];
+    let org = w.rect.xy;
+    var a = r.a;
+    if ((flags & 1u) != 0u) {
+        a = mix(r.f, r.a, w.fraction);
+    }
+    var clip = w.rect;
+    if (clip_i != 0u) {
+        let c = clips[w.clip_base + clip_i - 1u];
+        clip = vec4f(max(clip.xy, org + c.xy), min(clip.zw, org + c.zw));
+    }
+    var quad = vec4f(0.0);
+    o.g0 = vec4f(0.0);
+    o.g1 = vec4f(0.0);
+    o.g2 = r.b;
+    o.c0 = unpack(r.color);
+    o.c1 = unpack(r.color2);
+    o.info = vec4u(kind, flags, r.color, r.color2);
+    let opacity = s.opacity * w.opacity;
+    switch kind {
+        case 1u: {
+            let tint = unpack4x8unorm(r.color).rgb;
+            let light_ink = dot(tint, vec3f(0.2126, 0.7152, 0.0722)) > 0.5;
+            let g = glyphs[r.color2 * 2u + select(0u, 1u, light_ink)];
+            let anchor = round(org + xf(s, a.xy));
+            let lt = vec2f(f32(i32(g.lt << 16u) >> 16u), f32(i32(g.lt) >> 16u));
+            let wh = vec2f(f32(g.wh & 0xffffu), f32(g.wh >> 16u));
+            let p0 = anchor + a.zw + lt;
+            quad = vec4f(p0, p0 + wh);
+            o.g0 = vec4f(p0, f32(g.xy & 0xffffu), f32(g.xy >> 16u));
+            o.info.w = g.page;
+        }
+        case 3u: {
+            let p0 = org + xf(s, a.xy);
+            let p1 = org + xf(s, a.zw);
+            let hw = r.b.x;
+            quad = sort_rect(p0, p1) + vec4f(-hw - 1.0, -hw - 1.0, hw + 1.0, hw + 1.0);
+            o.g0 = vec4f(p0, p1);
+            o.g2 = vec4f(hw, 0.0, 0.0, 0.0);
+        }
+        case 4u: {
+            let x0 = org.x + (a.x * s.s.x + s.t.x);
+            let x1 = org.x + (a.y * s.s.x + s.t.x);
+            let t0 = org.y + (a.z * s.s.y + s.t.y);
+            let t1 = org.y + (a.w * s.s.y + s.t.y);
+            let bot = org.y + (r.b.x * s.s.y + s.t.y);
+            let gy0 = org.y + (r.b.y * s.s.y + s.t.y);
+            let gy1 = org.y + (r.b.z * s.s.y + s.t.y);
+            quad = vec4f(min(x0, x1), min(min(t0, t1), bot) - 1.0, max(x0, x1), max(max(t0, t1), bot) + 1.0);
+            o.g0 = vec4f(x0, x1, t0, t1);
+            o.g1 = vec4f(bot, gy0, gy1, 0.0);
+        }
+        case 5u: {
+            let c = org + xf(s, r.b.xy);
+            let ro = a.y;
+            quad = vec4f(c - vec2f(ro + 1.0), c + vec2f(ro + 1.0));
+            o.g0 = vec4f(c, a.x, ro);
+            o.g1 = vec4f(a.z, a.w, r.b.z, 0.0);
+        }
+        case 7u: {
+            let rs = sort_rect(org + xf(s, a.xy), org + xf(s, a.zw));
+            let rc = sort_rect(org + xf(s, r.f.xy), org + xf(s, r.f.zw));
+            let sigma = max(r.b.y, 0.5);
+            quad = rs + vec4f(-3.0 * sigma, -3.0 * sigma, 3.0 * sigma, 3.0 * sigma);
+            o.g0 = rs;
+            o.g1 = rc;
+            o.g2 = vec4f(r.b.x, sigma, r.b.z, 0.0);
+        }
+        default: {
+            let rr = sort_rect(org + xf(s, a.xy), org + xf(s, a.zw));
+            quad = rr + vec4f(-1.0, -1.0, 1.0, 1.0);
+            o.g0 = rr;
+            o.g2 = vec4f(r.b.x, r.b.y, mix(r.b.z, r.b.w, w.fraction), r.b.w);
+            o.g1 = r.f;
+            if (kind == 6u) {
+                o.g2 = vec4f(r.b.x, r.b.y, r.b.z, 0.0);
+                o.g1 = vec4f(org, 0.0, 0.0);
+            }
+            if (kind == 2u) {
+                let art = arts[r.color2];
+                o.g1 = art.rect;
+                o.info.w = art.layer;
+            }
+        }
+    }
+    let q = vec4f(max(quad.xy, clip.xy), min(quad.zw, clip.zw));
+    let corner = vec2f(f32(vi & 1u), f32(vi >> 1u));
+    var p = mix(q.xy, q.zw, corner);
+    if (q.z <= q.x || q.w <= q.y || opacity <= 0.0) {
+        p = vec2f(-1.0e5, -1.0e5);
+    }
+    o.pos = vec4f(p.x / u.page.x * 2.0 - 1.0, 1.0 - p.y / u.page.y * 2.0, 0.0, 1.0);
+    o.px = p;
+    o.c0.a = o.c0.a * opacity;
+    o.c1.a = o.c1.a * opacity;
+    o.g1 = select(o.g1, vec4f(o.g1.xyz, opacity), kind == 8u);
+    return o;
+}
+
+fn sd_rbox(p: vec2f, h: vec2f, r: vec4f) -> f32 {
+    var rr = select(r.zw, r.xy, p.x < 0.0);
+    let rad = select(rr.y, rr.x, p.y < 0.0);
+    let q = abs(p) - h + vec2f(rad);
+    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - rad;
+}
+
+fn corner_radii(radius: f32, flags: u32, h: vec2f) -> vec4f {
+    let r = min(radius, min(h.x, h.y));
+    return vec4f(
+        select(r, 0.0, (flags & 16u) != 0u),
+        select(r, 0.0, (flags & 128u) != 0u),
+        select(r, 0.0, (flags & 32u) != 0u),
+        select(r, 0.0, (flags & 64u) != 0u),
+    );
+}
+
+fn rect_sd(px: vec2f, rr: vec4f, radius: f32, flags: u32) -> f32 {
+    let c = (rr.xy + rr.zw) * 0.5;
+    let h = (rr.zw - rr.xy) * 0.5;
+    return sd_rbox(px - c, h, corner_radii(radius, flags, h));
+}
+
+fn premul(c: vec4f) -> vec4f {
+    return vec4f(c.rgb * c.a, c.a);
+}
+
+fn over(top: vec4f, bottom: vec4f) -> vec4f {
+    return top + bottom * (1.0 - top.a);
+}
+
+fn oklab_to_linear(lab: vec3f) -> vec3f {
+    let l = lab.x + 0.39633778 * lab.y + 0.21580376 * lab.z;
+    let m = lab.x - 0.105561346 * lab.y - 0.06385417 * lab.z;
+    let s = lab.x - 0.08948418 * lab.y - 1.2914855 * lab.z;
+    let l3 = l * l * l;
+    let m3 = m * m * m;
+    let s3 = s * s * s;
+    return clamp(vec3f(
+        4.0767417 * l3 - 3.3077116 * m3 + 0.23096994 * s3,
+        -1.268438 * l3 + 2.6097574 * m3 - 0.34131938 * s3,
+        -0.0041960863 * l3 - 0.7034186 * m3 + 1.7076147 * s3,
+    ), vec3f(0.0), vec3f(1.0));
+}
+
+fn ramp(id: u32, t: f32) -> vec3f {
+    let base = id * 17u;
+    let n = u32(ramps[base].x);
+    if (n == 0u) {
+        return vec3f(0.0);
+    }
+    if (n == 1u) {
+        return linear_to_srgb(oklab_to_linear(ramps[base + 1u].xyz));
+    }
+    let x = clamp(t, 0.0, 1.0) * f32(n - 1u);
+    let i = min(u32(floor(x)), n - 2u);
+    let f = x - f32(i);
+    return linear_to_srgb(oklab_to_linear(mix(ramps[base + 1u + i].xyz, ramps[base + 2u + i].xyz, f)));
+}
+
+fn erf_approx(x: f32) -> f32 {
+    let s = sign(x);
+    let a = abs(x);
+    let t = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
+    let r = t * t;
+    return s - s / (r * r);
+}
+
+@fragment
+fn fs(i: VOut) -> @location(0) vec4f {
+    let kind = i.info.x;
+    let flags = i.info.y;
+    switch kind {
+        case 0u: {
+            let d = rect_sd(i.px, i.g0, i.g2.x, flags);
+            let cov = clamp(0.5 - d, 0.0, 1.0);
+            var fill = i.c0;
+            if ((flags & 8u) != 0u) {
+                fill = vec4f(ramp(i.info.z & 0xffu, i.g2.z), i.c0.a);
+            }
+            if ((flags & 2u) != 0u) {
+                let along = select((i.px.y - i.g0.y) / max(i.g0.w - i.g0.y, 1e-3), (i.px.x - i.g0.x) / max(i.g0.z - i.g0.x, 1e-3), (flags & 4u) != 0u);
+                return mix(premul(i.c0), premul(i.c1), clamp(along, 0.0, 1.0)) * cov;
+            }
+            var col = premul(fill);
+            if (i.g2.y > 0.0) {
+                let inner = clamp(0.5 - (d + i.g2.y), 0.0, 1.0);
+                col = mix(premul(i.c1), col, inner);
+            }
+            return col * cov;
+        }
+        case 1u: {
+            let tx = vec2i(floor(i.g0.zw + (i.px - i.g0.xy)));
+            let raw = textureLoad(glyph_tex, tx, i32(i.info.w), 0).r;
+            let lum = dot(i.c0.rgb, vec3f(0.2126, 0.7152, 0.0722));
+            let cov = pow(raw, mix(u.text_gamma.x, u.text_gamma.y, lum));
+            return premul(i.c0) * cov;
+        }
+        case 2u: {
+            let rr = i.g0;
+            let uv = mix(i.g1.xy, i.g1.zw, (i.px - rr.xy) / max(rr.zw - rr.xy, vec2f(1e-3)));
+            let dims = vec2f(textureDimensions(art_tex));
+            let tex = textureSampleLevel(art_tex, lin, uv / dims, i32(i.info.w), 0.0);
+            let d = rect_sd(i.px, rr, i.g2.x, 0u);
+            let cov = clamp(0.5 - d, 0.0, 1.0);
+            return premul(tex * i.c0) * cov * select(1.0, 0.0, i.g1.z <= i.g1.x);
+        }
+        case 3u: {
+            let pa = i.px - i.g0.xy;
+            let ba = i.g0.zw - i.g0.xy;
+            let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+            let cov = clamp(0.5 - (length(pa - ba * h) - i.g2.x), 0.0, 1.0);
+            return premul(i.c0) * cov;
+        }
+        case 4u: {
+            let x0 = i.g0.x;
+            let x1 = i.g0.y;
+            let wd = x1 - x0;
+            let t = clamp((i.px.x - x0) / select(wd, 1e-6, abs(wd) < 1e-6), 0.0, 1.0);
+            let yt = mix(i.g0.z, i.g0.w, t);
+            let sl = (i.g0.w - i.g0.z) / select(wd, 1e-6, abs(wd) < 1e-6);
+            let bot = i.g1.x;
+            let dir = select(-1.0, 1.0, bot >= yt);
+            let d_top = dir * (yt - i.px.y) / sqrt(1.0 + sl * sl);
+            let d_bot = dir * (i.px.y - bot);
+            let cov = clamp(0.5 - max(d_top, d_bot), 0.0, 1.0) * clamp(i.px.x - min(x0, x1) + 0.5, 0.0, 1.0) * clamp(max(x0, x1) - i.px.x + 0.5, 0.0, 1.0);
+            var col = premul(i.c0);
+            if ((flags & 2u) != 0u) {
+                let g = clamp((i.px.y - i.g1.y) / select(i.g1.z - i.g1.y, 1e-3, abs(i.g1.z - i.g1.y) < 1e-3), 0.0, 1.0);
+                col = mix(premul(i.c0), premul(i.c1), g);
+            }
+            return col * cov;
+        }
+        case 5u: {
+            let v = i.px - i.g0.xy;
+            let r = length(v);
+            let dr = max(i.g0.z - r, r - i.g0.w);
+            let a = atan2(v.y, v.x);
+            let mid = (i.g1.x + i.g1.y) * 0.5;
+            let half = abs(i.g1.y - i.g1.x) * 0.5;
+            var da = a - mid;
+            da = da - 6.2831853 * round(da / 6.2831853);
+            let gap = i.g1.z * 0.5;
+            let d = max(dr, (abs(da) - half) * r + gap);
+            let cov = clamp(0.5 - d, 0.0, 1.0) * select(1.0, 0.0, half <= 0.0);
+            return premul(i.c0) * cov;
+        }
+        case 6u: {
+            let d = rect_sd(i.px, i.g0, i.g2.z, 0u);
+            let cov = clamp(0.5 - d, 0.0, 1.0);
+            let pitch = max(i.g2.x, 1.0);
+            let local = i.px - i.g1.xy;
+            let phase = (local.x + local.y) * 0.70710678;
+            let pd = pitch * 0.70710678;
+            let dist = abs(fract(phase / pd + 0.5) - 0.5) * pd;
+            let line = clamp(i.g2.y * 0.5 - dist + 0.5, 0.0, 1.0);
+            let col = over(premul(i.c0) * line, premul(i.c1));
+            return col * cov;
+        }
+        case 7u: {
+            let rs = i.g0;
+            let c = (rs.xy + rs.zw) * 0.5;
+            let h = (rs.zw - rs.xy) * 0.5;
+            let rad = min(i.g2.x, min(h.x, h.y));
+            let d = sd_rbox(i.px - c, h, vec4f(rad));
+            let sigma = i.g2.y;
+            let a = 0.5 - 0.5 * erf_approx(d / (sigma * 1.41421356));
+            let dc = rect_sd(i.px, i.g1, i.g2.z, 0u);
+            let outside = clamp(0.5 + dc, 0.0, 1.0);
+            return premul(i.c0) * a * outside;
+        }
+        case 8u: {
+            let d = rect_sd(i.px, i.g0, i.g2.x, 0u);
+            let cov = clamp(0.5 - d, 0.0, 1.0);
+            let opacity = i.g1.w;
+            let live = i.g1.z > 0.5;
+            let full = u.tier == 0u && (!live || u.live == 1u);
+            var base: vec4f;
+            if (full) {
+                var bg: vec3f;
+                if (live) {
+                    bg = textureSampleLevel(live_tex, lin, (i.px - u.live_rect.xy) / max(u.live_rect.zw - u.live_rect.xy, vec2f(1.0)), 0.0).rgb;
+                } else {
+                    bg = textureSampleLevel(backdrop_tex, lin, i.px / u.page, 0.0).rgb;
+                }
+                let tint = unpack(i.info.z);
+                base = vec4f(mix(bg, tint.rgb, tint.a), 1.0);
+            } else {
+                base = premul(unpack(i.info.w));
+            }
+            let hl = unpack(bitcast<u32>(i.g1.x));
+            let edge = unpack(bitcast<u32>(i.g1.y));
+            let d_shift = rect_sd(i.px - vec2f(0.0, 1.0), i.g0, i.g2.x, 0u);
+            let hl_cov = clamp(0.5 + d_shift, 0.0, 1.0);
+            let edge_cov = clamp(d + i.g2.y + 0.5, 0.0, 1.0);
+            var col = over(premul(hl) * hl_cov, base);
+            col = over(premul(edge) * edge_cov, col);
+            return col * cov * opacity;
+        }
+        default: {
+            return vec4f(0.0);
+        }
+    }
+}
