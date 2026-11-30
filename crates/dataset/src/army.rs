@@ -3,19 +3,19 @@ use std::sync::Arc;
 
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, Paint};
-use widget_core::{Bound, Fixed, Format, TextValue, Value};
+use widget_core::{Format, Reason, TextValue};
 
-use crate::descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, ParamSpec, Shape, TAG, UNPLACED};
+use crate::descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, ParamSpec, Shape, TAG};
 use crate::factories::columns;
 use crate::fold::{self, Countries, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, Input, Seed, Stored};
-use crate::rows::{count, reason};
+use crate::rows::{Population, count, reason};
 use crate::state::{Shown, State};
 
 pub const PART: &str = "part:";
 
 pub static ARMY: Descriptor = Descriptor {
     name: "land.army",
-    version: 4,
+    version: 5,
     title: "Army size by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour",
@@ -26,7 +26,6 @@ pub static ARMY: Descriptor = Descriptor {
         TAG,
         ColumnSpec::new("battalions", CellKind::Value, "Battalions counted for the country").label("Battalions").unit("battalions"),
         COMPOSITION,
-        UNPLACED,
         ColumnSpec::new(PART, CellKind::Value, "Battalions of one unit group, labelled with the recorded content's group name, in its content order").unit("battalions").family(),
     ],
     cadence: Cadence::Hourly,
@@ -127,7 +126,8 @@ pub struct Army {
     literal: usize,
     refused: bool,
     mix_refused: Option<String>,
-    unplaced: Option<Cell>,
+    unplaced: Option<(u32, Option<Reason>)>,
+    incomplete: BTreeMap<u32, Arc<str>>,
     last: Option<i32>,
 }
 
@@ -152,6 +152,7 @@ impl Army {
             refused: false,
             mix_refused: None,
             unplaced: None,
+            incomplete: BTreeMap::new(),
             last: None,
         }
     }
@@ -189,19 +190,23 @@ impl Army {
         out
     }
 
-    fn unplaced(&self) -> Cell {
+    fn unplaced(&self) -> (u32, Option<Reason>) {
         fold::visit(self.totals.len());
-        let count = i64::try_from(self.totals.keys().filter(|&&slot| !self.holding.held(slot)).count()).unwrap_or(i64::MAX);
-        Cell::Value(match self.holding.unresolved() {
-            Some(_) => Value::partial(Fixed::from(count), reason(UNPLACED_WHY), Bound::AtLeast),
-            None => Value::known(Fixed::from(count)),
-        })
+        let count = u32::try_from(self.totals.keys().filter(|&&slot| !self.holding.held(slot)).count()).unwrap_or(u32::MAX);
+        (count, self.holding.unresolved().map(|_| reason(UNPLACED_WHY)))
     }
 
-    fn row(&mut self, slot: u32, hour: i32, unplaced: &Cell, tokens: &fold::In<'_>) {
+    fn population(&self) -> Population {
+        let (unplaced, refused) = self.unplaced.clone().unwrap_or_default();
+        let breakdown = if self.parts.is_empty() { self.incomplete.values().next().map(|why| reason(why)) } else { None };
+        Population { refused, unplaced, breakdown }
+    }
+
+    fn row(&mut self, slot: u32, hour: i32, tokens: &fold::In<'_>) {
         let total = self.totals.get(&slot).copied();
         let (Some(total), Some(country)) = (total, self.countries.get(&self.holding, &self.facts.identities, slot, hour)) else {
             self.shown.remove(slot);
+            self.incomplete.remove(&slot);
             return;
         };
         let (key, country) = (country.key.clone(), country.cells.clone());
@@ -220,9 +225,16 @@ impl Army {
         cells.extend(country);
         cells.push(count(total, missing, None));
         cells.push(parts_missing.map_or(Cell::Empty, |why| Cell::Text(TextValue::NotRecorded(reason(why)))));
-        cells.push(unplaced.clone());
         for i in 0..groups {
             cells.push(count(values.get(i).copied().flatten(), parts_missing.or(missing), None));
+        }
+        match parts_missing {
+            Some(why) => {
+                self.incomplete.insert(slot, Arc::from(why));
+            }
+            None => {
+                self.incomplete.remove(&slot);
+            }
         }
         self.shown.set(slot, key, cells);
     }
@@ -298,8 +310,11 @@ impl Fold for Army {
             if !self.refused || totals.moved || holders.moved {
                 self.shown.clear();
                 self.shown.reset(columns(&ARMY));
+                self.shown.populate(Population::default());
                 self.parts.clear();
                 self.index.clear();
+                self.incomplete.clear();
+                self.unplaced = None;
                 self.shown.refuse(Some(Arc::from(why)));
                 self.refused = true;
             }
@@ -327,19 +342,18 @@ impl Fold for Army {
             }
         }
         if shape || holders_moved || self.unplaced.is_none() {
-            let unplaced = self.unplaced();
-            all |= self.unplaced.as_ref() != Some(&unplaced);
-            self.unplaced = Some(unplaced);
+            self.unplaced = Some(self.unplaced());
         }
-        let unplaced = self.unplaced.clone().unwrap_or_default();
         if all {
             fold::visit(self.totals.len());
             touched.extend(self.shown.ids());
             touched.extend(self.totals.keys().copied());
         }
         for slot in touched {
-            self.row(slot, at.hour, &unplaced, &tokens);
+            self.row(slot, at.hour, &tokens);
         }
+        let population = self.population();
+        self.shown.populate(population);
     }
 
     fn gap(&mut self, why: &str) {
@@ -347,6 +361,7 @@ impl Fold for Army {
         *self = Army::new(self.facts.clone(), self.host);
         shown.clear();
         shown.reset(columns(&ARMY));
+        shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));
         self.shown = shown;
         self.refused = true;

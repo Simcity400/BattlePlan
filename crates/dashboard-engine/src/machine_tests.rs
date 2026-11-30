@@ -132,7 +132,7 @@ impl World {
         let drawn = Drawn { generation, shows, grade: grade(quality) };
         Arc::clone(self.states.entry((generation, shows, drawn.grade)).or_insert_with(|| {
             if refused(shows) {
-                return Arc::new(State { table: Table::default(), missing: Some(format!("hour {shows} is not recorded").into()) });
+                return Arc::new(State::with_missing(Table::default(), format!("hour {shows} is not recorded")));
             }
             let mut columns = vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art")];
             columns.extend(FACTORY_GROUPS.iter().chain(&["all"]).map(|g| Column::new(format!("{g}.available"), *g)));

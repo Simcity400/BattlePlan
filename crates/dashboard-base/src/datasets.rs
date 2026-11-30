@@ -33,7 +33,7 @@ struct Evaluator<D: Dataset> {
 }
 
 fn refused(reason: impl Into<Arc<str>>) -> State {
-    State { table: widget_core::model::Table::default(), missing: Some(reason.into()) }
+    State::with_missing(widget_core::model::Table::default(), reason)
 }
 
 impl<D: Dataset> Evaluate for Evaluator<D>

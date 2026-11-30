@@ -122,24 +122,5 @@ pub struct Population {
 }
 
 pub fn population(state: &State) -> Population {
-    let table = &state.table;
-    let mut out = Population::default();
-    if let (Some(column), Some(_)) = (table.column(crate::UNPLACED.key), table.rows().first()) {
-        match table.cell(0, column) {
-            Cell::Value(Value::Known(n)) => out.unplaced = u32::try_from(n.get().trunc()).unwrap_or(u32::MAX),
-            Cell::Value(Value::Partial { value, reason, .. }) => {
-                out.unplaced = u32::try_from(value.trunc()).unwrap_or(u32::MAX);
-                out.refused = Some(reason.clone());
-            }
-            _ => {}
-        }
-    }
-    let parts = table.columns().iter().any(|c| c.key.starts_with(crate::army::PART));
-    if let (Some(column), false) = (table.column(crate::COMPOSITION.key), parts) {
-        out.breakdown = (0..table.len()).find_map(|row| match table.cell(row, column) {
-            Cell::Text(widget_core::TextValue::NotRecorded(why)) => Some(why.clone()),
-            _ => None,
-        });
-    }
-    out
+    state.population.clone()
 }
