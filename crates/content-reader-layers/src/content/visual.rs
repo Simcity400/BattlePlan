@@ -196,7 +196,7 @@ fn workshop(folder: PathBuf, item: String) -> Candidate {
                         .copied()
                         .filter(|name| normalize_relative(name).is_ok_and(|normal| normal == *name))
                         .ok_or_else(|| invalid(format!("its archive {archive} has no file name")))?;
-                    fs::canonicalize(folder.join(name))
+                    located(&folder, name, Location::Archive)
                         .map(LayerSource::Archive)
                         .map_err(|error| {
                             invalid(format!("its archive {archive} cannot be read: {error}"))

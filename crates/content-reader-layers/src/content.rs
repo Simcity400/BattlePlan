@@ -1168,8 +1168,19 @@ fn source_path(base: &Path, value: &str, absolute_allowed: bool, workshop: Optio
         }
         return fs::canonicalize(path);
     }
-    let relative = normalize_relative(value)?;
-    fs::canonicalize(base.join(relative))
+    located(base, &normalize_relative(value)?, location)
+}
+
+pub(super) fn located(base: &Path, relative: &str, location: Location) -> io::Result<PathBuf> {
+    let exact = base.join(relative);
+    let wanted = |path: &Path| fs::metadata(path).is_ok_and(|kind| if location == Location::Folder { kind.is_dir() } else { kind.is_file() });
+    if wanted(&exact) {
+        return fs::canonicalize(exact);
+    }
+    match folded_candidates(base, relative, location == Location::Folder)?.into_iter().next() {
+        Some(found) => fs::canonicalize(found),
+        None => Err(io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", exact.display()))),
+    }
 }
 
 fn windows_absolute(value: &str) -> bool {
@@ -1185,12 +1196,18 @@ pub(super) fn windows_parts(value: &str) -> Vec<&str> {
 fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>, remote: Option<&str>, location: Location) -> io::Result<PathBuf> {
     let parts = windows_parts(value);
     let same = |part: &str, name: &str| part.eq_ignore_ascii_case(name);
-    let under = |folder: &Path, rest: &[&str]| {
-        (!rest.is_empty() && !rest.contains(&"..")).then(|| rest.iter().fold(folder.to_path_buf(), |path, part| path.join(part)))
-    };
     let refused = |why: String| invalid(format!("its descriptor names the Windows path {value}, {why}"));
     let missing = || refused("and no mod of the same id is installed in this system's mod or Workshop folder".to_owned());
-    let installed = |path: Option<PathBuf>| path.and_then(|path| fs::canonicalize(path).ok()).ok_or_else(missing);
+    let find = |root: &Path, from: usize| -> io::Result<PathBuf> {
+        let rest = &parts[from..];
+        if rest.is_empty() || rest.contains(&"..") {
+            return Err(missing());
+        }
+        located(root, &rest.join("/"), location).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => missing(),
+            _ => refused(format!("and {error}")),
+        })
+    };
     let claimed = |folder: &Path, own: &str| -> io::Result<()> {
         match installed_mod_id(folder).map_err(|error| refused(format!("and {error}")))? {
             Some(installed) if !same_mod_id(&installed, own) => {
@@ -1213,7 +1230,7 @@ fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>, remote: 
         if let Some(remote) = remote.filter(|remote| !same_mod_id(remote, item)) {
             return Err(refused(format!("in Workshop item {item}, but its own id is {remote}")));
         }
-        let path = installed(under(root, &parts[at + 3..]))?;
+        let path = find(root, at + 3)?;
         claimed(&root.join(item), item)?;
         return Ok(path);
     }
@@ -1224,9 +1241,9 @@ fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>, remote: 
         _ => return Err(refused(format!("whose mod folder is ambiguous: {} of its folders are named mod", roots.len()))),
     };
     let mods = user_dir.join("mod");
-    let path = installed(under(&mods, &parts[at + 1..]))?;
+    let path = find(&mods, at + 1)?;
     if let (Some(remote), Location::Folder) = (remote, location) {
-        claimed(&mods.join(parts[at + 1]), remote)?;
+        claimed(&path, remote)?;
     }
     Ok(path)
 }
@@ -4767,7 +4784,7 @@ fn folded_candidates(root: &Path, relative: &str, folder: bool) -> io::Result<Ve
                     continue;
                 }
                 let kind = fs::metadata(&candidate)
-                    .map_err(|error| io::Error::new(error.kind(), format!("{} cannot be read: {error}", candidate.display())))?;
+                    .map_err(|error| io::Error::other(format!("{} cannot be read: {error}", candidate.display())))?;
                 if if wanted_folder { kind.is_dir() } else { kind.is_file() } {
                     found.push(name);
                 }
