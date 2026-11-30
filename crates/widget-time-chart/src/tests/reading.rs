@@ -176,3 +176,45 @@ fn the_kit_holds_facts_two_identical_panels_could_both_get_wrong() {
     let held = widget_core::testing::expected_facts_hold(&kit_of(&kit), &facts);
     assert!(held.is_ok(), "{held:?}");
 }
+
+struct Placeholder;
+
+impl widget_core::ArtAtlas for Placeholder {
+    fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+        Some(scene_marks::ArtId(1))
+    }
+
+    fn placeholder(&self, sprite: scene_marks::ArtId) -> bool {
+        sprite == scene_marks::ArtId(1)
+    }
+}
+
+struct Placed;
+
+impl widget_core::ArtAtlas for Placed {
+    fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+        Some(scene_marks::ArtId(2))
+    }
+}
+
+#[test]
+fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
+    let kit = Kit::new();
+    let m = crowded();
+    let body = Rect::new(0.0, 0.0, 800.0, 260.0);
+    let named = |cx: &Ctx<'_>| {
+        let l = TimeChart::layout(&m, None, &ChartState::default(), body, cx);
+        let mut out = Out::new();
+        TimeChart::marks(&m, &l, &ChartState::default(), cx, &mut out);
+        let (build, _) = out.finish();
+        let mut scene = Scene::new();
+        scene.reconcile(build, Fades::NONE);
+        let r = read(&m, &l);
+        let series = scene.semantics().into_iter().find(|n| n.role == Role::Series && n.name == "German Reich").and_then(|n| n.value).map(|v| v.spoken).unwrap_or_default();
+        let picture = |t: ChartTarget| TimeChart::tooltip(&m, &l, &t).map(|tip| tip.rows.iter().any(|r| r.label == "Picture" && matches!(&r.value, TipValue::NotRecorded(x) if x.contains("picture not available")))).unwrap_or(false);
+        (has(&r, "GER", "flag", Shown::Missing), series.contains("GER picture not available"), picture(ChartTarget::Label(RowKey::from("GER"))), has(&r, "m1", "icon", Shown::Missing), picture(ChartTarget::Marker(RowKey::from("m1"))))
+    };
+    assert_eq!(named(&kit.cx()), (true, true, true, true, true), "art with no picture is named in the reading, the series node and both tooltips");
+    assert_eq!(named(&kit.cx().with_art(&Placeholder)), (true, true, true, true, true), "art held only as a placeholder is named");
+    assert_eq!(named(&kit.cx().with_art(&Placed)), (false, false, false, false, false), "placed art needs no name");
+}

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use scene_marks::motion::Decimal;
 use scene_marks::{Color, Key, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{TimeChartStyle, TypeRole};
@@ -121,6 +123,7 @@ pub struct EndLabel {
     pub key: RowKey,
     pub colour: Color,
     pub art: Option<Art>,
+    pub unshown: Option<Arc<str>>,
     pub full_name: String,
     pub name: Option<ShapedText>,
     pub value: ShapedText,
@@ -183,6 +186,7 @@ pub struct MarkerPlace {
     pub hour: i32,
     pub at: f32,
     pub icon: Option<Art>,
+    pub unshown: Option<Arc<str>>,
     pub colour: Color,
     pub hit: Rect,
 }
@@ -459,13 +463,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 }
             };
             let art = model.art(k).cloned();
+            let unshown = art.as_ref().and_then(|a| widget_core::art::unshown(a, cx));
             let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap };
             let show_name = !small || art.is_none();
             let full_name = before.map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
             let name = show_name.then(|| named(before, &full_name, st.end_label_width).unwrap_or_else(|| cx.shape(&full_name, TypeRole::Label, Some(st.end_label_width))));
             let name_w = name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
             let colour = line_look(model, k, state, cx).0;
-            labels.push(EndLabel { key: k.clone(), colour, art, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: st.end_label_width, reading: p, who: Stamp::fresh(), stamp: Stamp::fresh() });
+            labels.push(EndLabel { key: k.clone(), colour, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: st.end_label_width, reading: p, who: Stamp::fresh(), stamp: Stamp::fresh() });
         }
         for l in &mut labels {
             l.width += l.value.width + if qualified(l.shown) { cx.styles.bars.partial_tab_gap + cx.styles.table.partial_tab_w } else { 0.0 };
@@ -660,7 +665,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let colour = row.cells[paint_c].paint().map_or_else(|| cx.ink(st.marker_mark), |p: Paint| p.resolve(cx.tokens));
             let half = f32::midpoint(size.max(st.marker_icon), 0.0);
             let hit = Rect::new(px - half, marker_lane.y0, px + half, marker_lane.y1);
-            Some(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon, colour, hit })
+            let unshown = icon.as_ref().and_then(|a| widget_core::art::unshown(a, cx));
+            Some(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon, unshown, colour, hit })
         })
         .collect();
 

@@ -316,7 +316,8 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
             let said = said_last(model, k)?;
-            let rows = vec![TipRow::new(said.value.label, said.tip()).swatch(model.paint(k)).at(said.at)];
+            let mut rows = vec![TipRow::new(said.value.label, said.tip()).swatch(model.paint(k)).at(said.at)];
+            rows.extend(l.labels.iter().find(|e| &e.key == k).and_then(|e| e.unshown.as_deref()).map(crate::facts::unshown_row));
             Some(Tooltip { title: said.name.drawn, hour: Some(said.at), rows, note: None, anchor: l.plot })
         }
         ChartTarget::LegendMore | ChartTarget::Plot => None,
@@ -334,8 +335,10 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let i = t.position(k)?;
             let text = |c: &str| t.column(c).and_then(|c| t.get(i, c)).and_then(|cell| cell.text()).and_then(TextValue::text).map(|x| x.as_str().to_owned());
             let hour = t.column(col::HOUR).and_then(|c| t.get(i, c)).and_then(|cell| cell.int()).and_then(|h| i32::try_from(h).ok());
-            let anchor = l.markers.iter().find(|m| &m.key == k).map_or(l.marker_lane, |m| m.hit);
-            Some(Tooltip { title: text(col::TITLE).unwrap_or_default(), hour, rows: Vec::new(), note: text(col::DETAIL), anchor })
+            let placed = l.markers.iter().find(|m| &m.key == k);
+            let anchor = placed.map_or(l.marker_lane, |m| m.hit);
+            let rows = placed.and_then(|m| m.unshown.as_deref()).map(crate::facts::unshown_row).into_iter().collect();
+            Some(Tooltip { title: text(col::TITLE).unwrap_or_default(), hour, rows, note: text(col::DETAIL), anchor })
         }
     }
 }

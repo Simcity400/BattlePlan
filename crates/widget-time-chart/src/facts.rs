@@ -19,6 +19,16 @@ pub fn name_of(t: Option<&TextValue>) -> Formatted {
     format_text(t.unwrap_or(&fallback), &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })
 }
 
+pub const PICTURE: &str = "Picture";
+
+pub fn unshown_row(short: &str) -> TipRow {
+    TipRow::new(PICTURE, TipValue::NotRecorded(unshown_said(short)))
+}
+
+pub fn unshown_said(short: &str) -> String {
+    format!("{short} {}", widget_core::art::ART_UNSHOWN)
+}
+
 pub fn qualified(shown: Shown) -> bool {
     matches!(shown, Shown::Partial | Shown::AtLeast)
 }
