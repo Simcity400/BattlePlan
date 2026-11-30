@@ -16,9 +16,17 @@ pub enum LineKind {
     Gap(u16),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LineId {
+    Row(RowKey),
+    Group { pane: u16, group: Option<Arc<str>> },
+    Gap(i32),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub kind: LineKind,
+    pub id: LineId,
     pub row: u32,
     pub level: u32,
     pub rank: u32,
@@ -53,9 +61,17 @@ impl Ordered {
         self.at.get(row).filter(|&&l| l != HIDDEN).map(|&l| l as usize)
     }
 
-    pub fn position(&self, key: &RowKey) -> Option<usize> {
-        self.lines.iter().position(|l| &l.key == key)
+    pub fn position(&self, id: &LineId) -> Option<usize> {
+        self.lines.iter().position(|l| &l.id == id)
     }
+}
+
+pub fn same_store(a: &Store, b: &Store) -> bool {
+    matches!((a, b), (Store::Keyed(_), Store::Keyed(_)) | (Store::Tail(_), Store::Tail(_)))
+}
+
+pub fn sortable(spec: &TableSpec, column: usize) -> bool {
+    spec.order != Order::Product && spec.looks.get(column).is_some_and(|l| l.sortable && l.kind.sortable() && l.missing.is_none())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -293,10 +309,7 @@ pub fn wanted(model: &TableModel, state: &Option<(Arc<str>, Direction)>) -> Opti
 }
 
 pub fn effective_sort(spec: &TableSpec, state: Option<(u16, Direction)>) -> Option<(u16, Direction)> {
-    if spec.order == Order::Product {
-        return None;
-    }
-    state.or(spec.sort).filter(|(c, _)| spec.looks.get(usize::from(*c)).is_some_and(|l| l.sortable))
+    state.or(spec.sort).filter(|(c, _)| sortable(spec, usize::from(*c)))
 }
 
 pub fn is_open(store: &Store, row: usize, choices: &BTreeMap<RowKey, bool>) -> bool {
@@ -311,7 +324,7 @@ pub fn fresh(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap
 pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<RowKey, bool>, before: &TableModel, before_open: &BTreeMap<RowKey, bool>, mut o: Ordered) -> Ordered {
     let sort = effective_sort(model.spec(), sort);
     let (now, was) = (&model.rows, &before.rows);
-    if o.sort != sort || open != before_open || model.spec != before.spec || now.columns() != was.columns() || now.len() != was.len() {
+    if o.sort != sort || open != before_open || model.spec != before.spec || !same_store(now, was) || now.columns() != was.columns() || now.len() != was.len() {
         return build(model, sort, open, tie_order(now));
     }
     if std::ptr::eq(model, before) {
@@ -350,7 +363,7 @@ pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<
 
 fn line_for(store: &Store, row: usize, level: u32, pane: u16) -> Line {
     let info = store.info(row);
-    Line { kind: LineKind::Row, row: row as u32, level, rank: 0, pane, key: store.key(row).clone(), name: info.name.text().cloned() }
+    Line { kind: LineKind::Row, id: LineId::Row(store.key(row).clone()), row: row as u32, level, rank: 0, pane, key: store.key(row).clone(), name: info.name.text().cloned() }
 }
 
 fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<RowKey, bool>, ties: Arc<[u32]>) -> Ordered {
@@ -421,9 +434,9 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
             });
             for g in order {
                 let gi = g.map_or(u16::MAX, |x| u16::try_from(x).unwrap_or(u16::MAX));
-                let gkey = g.map_or_else(|| "group:".to_owned(), |x| format!("group:{}", spec.groups[x].key));
+                let id = LineId::Group { pane: p16, group: g.map(|x| spec.groups[x].key.clone()) };
                 let name = g.and_then(|x| spec.groups[x].label.text().cloned());
-                lines.push(Line { kind: LineKind::Group(gi), row: HIDDEN, level: 0, rank: 0, pane: p16, key: RowKey::new(gkey), name });
+                lines.push(Line { kind: LineKind::Group(gi), id, row: HIDDEN, level: 0, rank: 0, pane: p16, key: RowKey::new(""), name });
                 for &r in mine.iter().filter(|&&r| group_of(r) == g) {
                     emit(store, r, 1, p16, &children, toggled, &mut lines, &mut seen);
                 }
@@ -470,13 +483,14 @@ fn interleave_gaps(model: &TableModel, rows: Vec<Line>) -> Vec<Line> {
     let spec = model.spec();
     let mut gaps: Vec<(usize, i32, i32)> = spec.gaps.iter().enumerate().filter(|(_, g)| g.first <= model.hour).map(|(i, g)| (i, g.first, g.last.min(model.hour))).collect();
     gaps.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
-    let gap_line = |(i, _, _): (usize, i32, i32)| Line {
+    let gap_line = |(i, first, _): (usize, i32, i32)| Line {
         kind: LineKind::Gap(u16::try_from(i).unwrap_or(u16::MAX)),
+        id: LineId::Gap(first),
         row: HIDDEN,
         level: 0,
         rank: 0,
         pane: 0,
-        key: RowKey::new(format!("gap:{i}")),
+        key: RowKey::new(""),
         name: None,
     };
     let mut out = Vec::with_capacity(rows.len() + gaps.len());

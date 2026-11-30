@@ -296,19 +296,10 @@ fn groups_order_by_their_declared_order_then_label_with_a_header_line_each() {
     t.row("SWE").who(name, Who::named("Sweden")).value(score, known(50));
     let m = t.build().unwrap();
     let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 400.0));
-    let order: Vec<(PlacedKind, String)> = d.layout.placed.iter().map(|p| (p.kind, p.key.as_str().to_owned())).collect();
-    assert_eq!(
-        order,
-        [
-            (PlacedKind::Group, "group:allies".into()),
-            (PlacedKind::Row, "ENG".into()),
-            (PlacedKind::Group, "group:axis".into()),
-            (PlacedKind::Row, "ITA".into()),
-            (PlacedKind::Row, "GER".into()),
-            (PlacedKind::Group, "group:".into()),
-            (PlacedKind::Row, "SWE".into()),
-        ]
-    );
+    let order: Vec<LineId> = d.layout.placed.iter().map(|p| p.id.clone()).collect();
+    let group = |g: Option<&str>| LineId::Group { pane: 0, group: g.map(Into::into) };
+    let row = |k: &str| LineId::Row(RowKey::from(k));
+    assert_eq!(order, [group(Some("allies")), row("ENG"), group(Some("axis")), row("ITA"), row("GER"), group(None), row("SWE")]);
     assert!(texts(&d.layout.placed[2]).contains(&"Axis · 2".to_owned()));
 }
 
@@ -323,11 +314,9 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     spec.gaps = vec![model::Gap { first: base + day, last: base + day + 5, reason: reason("Collector stopped") }].into();
     m.spec.0 = spec;
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 600.0));
-    let order: Vec<String> = d.layout.placed.iter().map(|p| p.key.as_str().to_owned()).collect();
-    assert_eq!(order[0], "e4");
-    assert_eq!(order[1], "e3");
-    assert!(order[2].starts_with("gap:"), "{order:?}");
-    assert_eq!(&order[3..], ["e2", "e1"]);
+    let order: Vec<LineId> = d.layout.placed.iter().map(|p| p.id.clone()).collect();
+    let row = |k: &str| LineId::Row(RowKey::from(k));
+    assert_eq!(order, [row("e4"), row("e3"), LineId::Gap(base + day), row("e2"), row("e1")]);
     let date = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().cells().find(|c| c.column == 1).cloned().unwrap();
     assert!(texts(d.layout.placed(&RowKey::from("e2")).unwrap()).iter().any(|t| t.contains("1936")));
     assert!(!texts(d.layout.placed(&RowKey::from("e1")).unwrap()).iter().any(|t| t.contains("1936")), "a repeated day prints once");
@@ -335,7 +324,7 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     assert_eq!(date("e1").spoken, widget_core::date::format_date_time(base), "and speaks the day and hour");
     let gap = &d.layout.placed[2];
     assert!(gap.name.starts_with("Not recorded"));
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(gap.key.clone())).unwrap();
+    let tip = tooltip(&m, &d.layout, &TableTarget::Gap(base + day)).unwrap();
     assert_eq!(tip.note.as_deref(), Some("Collector stopped"));
     let e4 = d.layout.placed(&RowKey::from("e4")).unwrap();
     assert!(e4.height > d.layout.panes[0].geo.base, "the live block ends with a gap");
@@ -1419,6 +1408,112 @@ fn counts_dates_depth_and_signed_magnitudes_are_whole() {
     let m = t.build().unwrap();
     let o = order::fresh(&m, None, &std::collections::BTreeMap::new());
     assert_eq!(o.lines.last().map(|l| l.level), Some(deep), "every level of a deep tree is told apart");
+}
+
+fn table_panel() -> widget_core::Panel<TableFamily> {
+    let subject = widget_core::body::Subject { subject: "rows".into(), things: "rows".into(), loading_label: None, pinned: false };
+    let mut p = widget_core::Panel::new(widget_core::FrameContent::default(), subject, (700.0, 400.0));
+    p.set_body(widget_core::Body::Picture);
+    p
+}
+
+fn line_keys(l: &TableLayout) -> Vec<String> {
+    l.order.lines.iter().map(|x| x.key.as_str().to_owned()).collect()
+}
+
+#[test]
+fn a_log_does_not_reuse_the_order_of_a_keyed_table_with_an_equal_spec() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let make = |log: bool| {
+        let mut t = if log { TableBuilder::log(5, None) } else { TableBuilder::new(5) };
+        if !log {
+            t.by_date(true).product_order();
+        }
+        let n = t.text("n", "Event").id();
+        t.row("A").label(n, "First");
+        t.row("B").label(n, "Second");
+        t.build().unwrap()
+    };
+    let (keyed, log) = (make(false), make(true));
+    assert_eq!(keyed.spec(), log.spec(), "the two specs are equal");
+    let mut kept = table_panel();
+    kept.set_model(keyed, None);
+    kept.rebuild(&cx, Fades::NONE);
+    kept.set_model(log.clone(), None);
+    kept.rebuild(&cx, Fades::NONE);
+    let mut fresh = table_panel();
+    fresh.set_model(log, None);
+    fresh.rebuild(&cx, Fades::NONE);
+    assert_eq!(line_keys(kept.layout().unwrap()), line_keys(fresh.layout().unwrap()), "a log shows its newest row first");
+}
+
+#[test]
+fn rows_keyed_like_gaps_or_groups_are_their_own_lines() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(100, None);
+    let n = t.text("n", "Event").id();
+    let g = t.group("g", TextValue::Known(Text::new("Group").unwrap()), 0);
+    t.row("gap:0").label(n, "Looks like a gap").hour(95).group(g);
+    t.row("group:g").label(n, "Looks like a group").hour(96).group(g);
+    t.row("e").label(n, "Plain").hour(97);
+    t.gap(90, 92, reason("Collector stopped"));
+    let m = t.build().unwrap();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 600.0));
+    let lines = d.scene.semantics().into_iter().filter(|n| matches!(n.role, Role::Row | Role::Group | Role::Status)).count();
+    assert_eq!(lines, d.layout.placed.len(), "every line draws and speaks once");
+}
+
+#[test]
+fn ranks_move_only_between_comparable_sorts_and_a_withheld_column_never_sorts() {
+    let kit = Kit::new();
+    let mk = |cols: &[&str], hour: i32| {
+        let mut t = TableBuilder::new(hour);
+        let who = t.who("c", "Country").id();
+        let ids: Vec<_> = cols.iter().map(|k| t.figure(k, k, Format::Integer).id()).collect();
+        t.sort(ids[0], Direction::Descending).rank_markers();
+        for (i, name) in ["x", "y", "z"].iter().enumerate() {
+            let mut r = t.row(name).who(who, Who::named(name));
+            for (k, id) in cols.iter().zip(&ids) {
+                r = r.value(*id, known(if *k == "factories" { (i as i64 + 1) * 10 } else { 30 - i as i64 * 10 }));
+            }
+        }
+        t.build().unwrap()
+    };
+    let now = mk(&["factories", "divisions"], 1);
+    let next = mk(&["divisions"], 2);
+    let d = draw(&kit, &now, Some(&next), &TableState::default(), body(700.0, 300.0));
+    let markers = d.layout.placed.iter().flat_map(|p| p.marks.iter()).filter(|(_, m)| matches!(m, Mark::Line { .. })).count();
+    assert_eq!(markers, 0, "no rank movement between factories and divisions");
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let v = t.figure("v", "Value", Format::Integer).not_recorded(reason("Not read")).id();
+    t.sort(v, Direction::Descending);
+    t.row("a").who(who, Who::named("A"));
+    t.row("b").who(who, Who::named("B"));
+    let m = t.build().unwrap();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    assert_eq!(d.layout.sort, None, "a column whose header is disabled is not the effective sort either");
+}
+
+#[test]
+fn a_hovered_header_and_a_focused_cell_have_their_own_tooltips() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = table_panel();
+    p.set_model(five(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let head = p.layout().unwrap().heads.iter().find(|h| h.column == 3).unwrap().rect;
+    p.pointer_move(&cx, head.centre());
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.tooltip().map(|t| t.title), Some("Divisions".to_owned()), "the header's tooltip");
+    p.pointer_leave(&cx);
+    p.key(&cx, Nav::Down, Mods::default(), 0);
+    p.key(&cx, Nav::Right, Mods::default(), 1);
+    p.key(&cx, Nav::Right, Mods::default(), 2);
+    p.rebuild(&cx, Fades::NONE);
+    let tip = p.tooltip().unwrap();
+    assert!(tip.rows.iter().any(|r| r.tone == widget_core::Tone::Positive), "the focused cell's row is marked: {:?}", tip.rows);
 }
 
 #[test]

@@ -13,7 +13,7 @@ use crate::cells::{self, CellCx};
 use crate::family::TableFamily;
 use crate::fit::{self, Col, Fit};
 use crate::model::{INFO, Kind, TableCell, TableModel};
-use crate::order::{self, Line, LineKind, Ordered, Scale};
+use crate::order::{self, Line, LineId, LineKind, Ordered, Scale};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TableTarget {
@@ -21,6 +21,8 @@ pub enum TableTarget {
     Cell(RowKey, Arc<str>),
     Toggle(RowKey),
     Head(Arc<str>),
+    Group { pane: u16, group: Option<Arc<str>> },
+    Gap(i32),
 }
 
 impl TableTarget {
@@ -98,6 +100,7 @@ pub struct Placed {
     pub line: usize,
     pub pane: usize,
     pub kind: PlacedKind,
+    pub id: LineId,
     pub key: RowKey,
     pub row: Option<usize>,
     pub top: f32,
@@ -233,6 +236,7 @@ pub struct TableLayout {
     pub end_note: Option<(Rect, ShapedText)>,
     pub density: Density,
     pub chrome: Stamp,
+    pub head_keys: Vec<Arc<str>>,
 }
 
 impl Placed {
@@ -266,12 +270,22 @@ impl Rows<TableTarget> for TableLayout {
 
     fn target(&self, index: usize) -> TableTarget {
         let line = self.nav.get(index).map_or(0, |&(_, l)| l);
-        TableTarget::Row(self.order.lines[line].key.clone())
+        match &self.order.lines[line].id {
+            LineId::Row(k) => TableTarget::Row(k.clone()),
+            LineId::Group { pane, group } => TableTarget::Group { pane: *pane, group: group.clone() },
+            LineId::Gap(first) => TableTarget::Gap(*first),
+        }
     }
 
     fn position(&self, target: &TableTarget) -> Option<usize> {
-        let key = target.row()?;
-        let line = self.order.lines.iter().position(|l| &l.key == key)?;
+        let id = match target {
+            TableTarget::Head(k) => return self.heads.iter().any(|h| self.head_keys.get(h.column) == Some(k)).then_some(0),
+            TableTarget::Cell(_, c) if !self.fit.cols.iter().any(|col| self.head_keys.get(col.column) == Some(c)) => return None,
+            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) => LineId::Row(k.clone()),
+            TableTarget::Group { pane, group } => LineId::Group { pane: *pane, group: group.clone() },
+            TableTarget::Gap(first) => LineId::Gap(*first),
+        };
+        let line = self.order.position(&id)?;
         self.nav.iter().position(|&(_, l)| l == line)
     }
 
@@ -369,7 +383,18 @@ pub fn relayout(model: &TableModel, next: Option<&TableModel>, state: &TableStat
 }
 
 fn same_frame(a: &TableModel, b: &TableModel) -> bool {
-    std::ptr::eq(a, b) || (a.spec == b.spec && a.columns() == b.columns())
+    std::ptr::eq(a, b) || (a.spec == b.spec && order::same_store(&a.rows, &b.rows) && a.columns() == b.columns())
+}
+
+fn comparable(model: &TableModel, now: &Ordered, next: &TableModel, then: &Ordered) -> bool {
+    match (now.sort, then.sort) {
+        (Some((a, da)), Some((b, db))) => {
+            let (a, b) = (usize::from(a), usize::from(b));
+            da == db && model.columns()[a].key == next.columns()[b].key && model.look(a).kind == next.look(b).kind
+        }
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 struct Before<'a> {
@@ -389,11 +414,11 @@ struct Was<'a> {
 }
 
 impl Was<'_> {
-    fn take(&mut self, pane: usize, key: &RowKey, kind: PlacedKind) -> Option<Placed> {
+    fn take(&mut self, pane: usize, id: &LineId) -> Option<Placed> {
         let n = self.placed.len();
         for k in 0..n {
             let i = (self.cursor + k) % n;
-            if self.placed[i].as_ref().is_some_and(|p| p.pane == pane && p.kind == kind && &p.key == key) {
+            if self.placed[i].as_ref().is_some_and(|p| p.pane == pane && &p.id == id) {
                 self.cursor = i + 1;
                 return self.placed[i].take();
             }
@@ -508,7 +533,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         Some(n) => Some(match (&before, old.as_mut().and_then(|o| o.next_order.take())) {
             (Some(Before { next: Some(pn), state: ps, .. }), Some(no)) if same_frame(pn, n) => order::kept(n, order::wanted(n, &state.sort), &state.open, pn, &ps.open, no),
             _ => order::fresh(n, order::wanted(n, &state.sort), &state.open),
-        }),
+        })
+        .filter(|no| comparable(model, &order, n, no)),
         None => None,
     };
     let wanted: Vec<usize> = fit.cols.iter().filter(|c| scaled(model, c)).map(|c| c.column).collect();
@@ -613,6 +639,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         end_note,
         density: spec.density,
         chrome,
+        head_keys: model.columns().iter().map(|c| c.key.clone()).collect(),
     }
 }
 
@@ -703,12 +730,13 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
     let mut prior = None;
     let mut was = was;
     if let Some(w) = was.as_deref_mut() {
-        prior = w.take(pane.index, &l.key, kind);
+        prior = w.take(pane.index, &l.id);
     }
     let mut p = Placed {
         line,
         pane: pane.index,
         kind,
+        id: l.id.clone(),
         key: l.key.clone(),
         row: None,
         top,
@@ -821,7 +849,9 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             p.marks.push((ROW, Mark::Hatch { rect: band }));
             let text = cx.shape(&words, st.missing_font, Some((band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0)));
             p.marks.push((ROW, Mark::Text { origin: Point::new((band.x0 + st.cell_pad_x).round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.missing_ink) }));
-            p.hits.push((TableTarget::Row(l.key.clone()), Rect::new(x0, 0.0, x1, height)));
+            if let LineId::Gap(first) = l.id {
+                p.hits.push((TableTarget::Gap(first), Rect::new(x0, 0.0, x1, height)));
+            }
             p.name = words;
         }
         LineKind::Row => {}

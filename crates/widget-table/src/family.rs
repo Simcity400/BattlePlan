@@ -40,8 +40,13 @@ impl Family for TableFamily {
         reduce(model, layout, state, input, cx)
     }
 
-    fn pointed(_: &TableModel, state: &TableState, layout: &TableLayout) -> Option<TableTarget> {
-        state.list.pointed(layout)
+    fn pointed(model: &TableModel, state: &TableState, layout: &TableLayout) -> Option<TableTarget> {
+        let target = state.list.pointed(layout)?;
+        let by_keys = state.list.pinned.is_none() && state.list.hover.is_none();
+        match (&target, &state.cell) {
+            (TableTarget::Row(k), Some(c)) if by_keys && layout.fit.cols.iter().any(|col| model.columns()[col.column].key == *c) => Some(TableTarget::Cell(k.clone(), c.clone())),
+            _ => Some(target),
+        }
     }
 
     fn tooltip(model: &TableModel, layout: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
@@ -127,10 +132,7 @@ fn column_key(model: &TableModel, column: usize) -> Option<Arc<str>> {
 }
 
 fn navigable(l: &TableLayout, target: &Option<TableTarget>) -> bool {
-    match target {
-        Some(t @ (TableTarget::Row(_) | TableTarget::Cell(..) | TableTarget::Toggle(_))) => l.position(t).is_some(),
-        _ => true,
-    }
+    target.as_ref().is_none_or(|t| l.position(t).is_some())
 }
 
 fn reconciled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableState {
@@ -153,6 +155,7 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
             s.sort = sort_after_click(model, order::effective_sort(model.spec(), order::wanted(model, &s.sort)), c);
         }
         TableTarget::Toggle(k) => toggle(model, s, k),
+        TableTarget::Group { .. } | TableTarget::Gap(_) => {}
         TableTarget::Row(k) | TableTarget::Cell(k, _) => {
             let Some(row) = model.rows.position(k) else { return };
             let info = model.rows.info(row);
@@ -288,14 +291,18 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let anchor = l.heads.iter().find(|h| h.column == column).map_or(l.body, |h| h.rect);
         return Some(Tooltip { title: label, hour: None, rows, note: look.hint.as_ref().map(ToString::to_string), anchor });
     }
-    let key = target.row()?;
-    let anchor = l.placed(key).map_or(l.body, |p| Rect::new(l.body.x0, l.rows_top + p.top - l.scroll, l.body.x1, l.rows_top + p.top - l.scroll + p.height));
-    if let Some(gl) = l.order.lines.iter().find(|x| &x.key == key && matches!(x.kind, order::LineKind::Gap(_))) {
+    let line_anchor = |id: &order::LineId| l.placed.iter().find(|p| &p.id == id).map_or(l.body, |p| Rect::new(l.body.x0, l.rows_top + p.top - l.scroll, l.body.x1, l.rows_top + p.top - l.scroll + p.height));
+    if let TableTarget::Gap(first) = target {
+        let id = order::LineId::Gap(*first);
+        let anchor = line_anchor(&id);
+        let gl = l.order.lines.iter().find(|x| x.id == id)?;
         let order::LineKind::Gap(g) = gl.kind else { return None };
         let gap = model.spec().gaps.get(usize::from(g))?;
         let span = format_hour_span(gap.first, gap.last.min(model.hour));
         return Some(Tooltip { title: "Not recorded".to_owned(), hour: None, rows: vec![TipRow::new("Span", TipValue::Text(span))], note: Some(gap.reason.to_string()), anchor });
     }
+    let key = target.row()?;
+    let anchor = line_anchor(&order::LineId::Row(key.clone()));
     let row = model.rows.position(key)?;
     let info = model.rows.info(row);
     let name = name_of(&info.name);
