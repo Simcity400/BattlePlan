@@ -69,7 +69,7 @@ impl Family for Bars {
     fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
         let spec = &model.spec.0;
     let chrome_caption = layout.caption.is_some() && !matches!(spec.form, crate::model::Form::Paired | crate::model::Form::StackedPair);
-    let list = (layout.caption.is_some() && spec.ranks && spec.unranked.is_some())
+    let list = (layout.caption.is_some() && spec.unranked.is_some())
         .then(|| Drawn { subject: std::sync::Arc::from(""), fact: "ranking".into(), shown: widget_core::Shown::Withheld })
         .into_iter()
         .chain(spec.caption.as_ref().filter(|_| chrome_caption).map(|c| Drawn { subject: std::sync::Arc::from(""), fact: "caption".into(), shown: widget_core::Shown::of(name_of(c).look) }));
@@ -96,7 +96,9 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         return None;
     }
     let mut facts = facts::compose(t, c, &model.spec.0, i);
-    facts.art = l.placed(target.row()).and_then(|p| p.art.clone());
+    let placed = l.placed(target.row());
+    facts.art = placed.and_then(|p| p.art.clone());
+    facts.opp_art = placed.and_then(|p| p.opp_art.clone());
     let anchor = l.index_of(model, target.row()).map_or(l.body, |r| l.row_rect(r));
     let readout = c.readout.map_or("", |k| &*t.columns()[k].label);
     let lit = |about: &facts::About| match (about, target) {
@@ -105,7 +107,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         _ => false,
     };
     let mut rows: Vec<TipRow> = facts
-        .tip_rows(matches!(target, BarTarget::Opponent(_)), readout)
+        .tip_rows(matches!(target, BarTarget::Opponent(..)), readout)
         .into_iter()
         .map(|(about, row)| {
             let row = match &about {
@@ -119,7 +121,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         })
         .collect();
     let name = match (&facts.shape, target) {
-        (facts::Shape::Split { theirs: Some((name, _)), .. }, BarTarget::Opponent(_)) => *name,
+        (facts::Shape::Split { theirs: Some((name, _)), .. }, BarTarget::Opponent(..)) => *name,
         _ => facts.name,
     };
     if let Some(TextValue::Pending(reason)) = name {
