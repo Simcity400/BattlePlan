@@ -67,27 +67,78 @@ fn unset(name: &str) -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, format!("{name} is not set to an absolute folder"))
 }
 
-static REDIRECTED: std::sync::OnceLock<(PathBuf, PathBuf)> = std::sync::OnceLock::new();
-
-pub fn folder(folder: Folder) -> io::Result<PathBuf> {
-    if let Some((config, local)) = REDIRECTED.get() {
-        let root = if folder == Folder::Config { config } else { local };
-        return Ok(root.join(Layout::CURRENT.app_folder()));
-    }
-    Layout::CURRENT.locate(folder, |name| std::env::var_os(name))
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folders {
+    config: Result<PathBuf, String>,
+    data: Result<PathBuf, String>,
+    cache: Result<PathBuf, String>,
 }
 
-pub fn redirect_process(config: &Path, local: &Path) -> io::Result<()> {
-    if !config.is_absolute() || !local.is_absolute() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "a redirected folder must be absolute"));
+impl Folders {
+    pub fn locate(layout: Layout, env: impl Fn(&str) -> Option<OsString>) -> Self {
+        let at = |folder| layout.locate(folder, &env).map_err(|error| error.to_string());
+        Self { config: at(Folder::Config), data: at(Folder::Data), cache: at(Folder::Cache) }
     }
-    let wanted = (config.to_owned(), local.to_owned());
-    let held = REDIRECTED.get_or_init(|| wanted.clone());
-    if *held == wanted {
-        Ok(())
+
+    pub fn from_env() -> Self {
+        Self::locate(Layout::CURRENT, |name| std::env::var_os(name))
+    }
+
+    pub fn under(config: &Path, local: &Path) -> Self {
+        let app = Layout::CURRENT.app_folder();
+        let at = |root: &Path| {
+            if root.is_absolute() {
+                Ok(root.join(app))
+            } else {
+                Err(format!("{} is not an absolute folder", root.display()))
+            }
+        };
+        Self { config: at(config), data: at(local), cache: at(local) }
+    }
+
+    pub fn get(&self, folder: Folder) -> io::Result<PathBuf> {
+        let found = match folder {
+            Folder::Config => &self.config,
+            Folder::Data => &self.data,
+            Folder::Cache => &self.cache,
+        };
+        found.clone().map_err(|error| io::Error::new(io::ErrorKind::NotFound, error))
+    }
+
+    pub fn config(&self) -> io::Result<PathBuf> {
+        self.get(Folder::Config)
+    }
+
+    pub fn data(&self) -> io::Result<PathBuf> {
+        self.get(Folder::Data)
+    }
+
+    pub fn cache(&self) -> io::Result<PathBuf> {
+        self.get(Folder::Cache)
+    }
+
+    pub fn captures(&self) -> io::Result<PathBuf> {
+        Ok(self.data()?.join("captures"))
+    }
+}
+
+static PROCESS: std::sync::OnceLock<Folders> = std::sync::OnceLock::new();
+
+pub fn enter(folders: Folders) -> io::Result<&'static Folders> {
+    let held = PROCESS.get_or_init(|| folders.clone());
+    if *held == folders {
+        Ok(held)
     } else {
-        Err(io::Error::other(format!("this process's folders are already redirected to {} and {}", held.0.display(), held.1.display())))
+        Err(io::Error::other(format!("this process's folders were already chosen as {held:?}, not {folders:?}")))
     }
+}
+
+pub fn process() -> &'static Folders {
+    PROCESS.get_or_init(Folders::from_env)
+}
+
+pub fn folder(folder: Folder) -> io::Result<PathBuf> {
+    process().get(folder)
 }
 
 pub fn config_dir() -> io::Result<PathBuf> {
@@ -148,6 +199,19 @@ mod tests {
         assert_eq!(Layout::Xdg.locate(Folder::Data, &lookup).unwrap(), home.join(".local/share/battleplan"));
         assert_eq!(Layout::Xdg.locate(Folder::Cache, &lookup).unwrap(), home.join(".cache/battleplan"));
         assert!(Layout::Xdg.locate(Folder::Data, env(&[])).is_err());
+    }
+
+    #[test]
+    fn a_layout_value_keeps_each_folder_and_each_refusal_of_its_own() {
+        let (config, local) = (root("/scratch/roaming"), root("/scratch/local"));
+        let app = Layout::CURRENT.app_folder();
+        let under = Folders::under(&config, &local);
+        assert_eq!((under.config().unwrap(), under.data().unwrap(), under.cache().unwrap()), (config.join(app), local.join(app), local.join(app)));
+        assert_eq!(under.captures().unwrap(), local.join(app).join("captures"));
+        assert!(Folders::under(Path::new("relative"), &local).config().is_err());
+        let unplaced = Folders::locate(Layout::CURRENT, env(&[]));
+        let refused = unplaced.data().unwrap_err().to_string();
+        assert!(refused.contains(if cfg!(windows) { "LOCALAPPDATA" } else { "HOME" }), "{refused}");
     }
 
     #[test]

@@ -1058,7 +1058,7 @@ impl Mirrors {
                     let took = started.elapsed().as_nanos() as u64;
                     let held = &mut spent[changes.table()];
                     held.0 += took;
-                    held.1 += now.saturating_sub(std::mem::replace(&mut mark, now));
+                    held.1 += replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                     if awake {
                         (split.awake_ns, split.awake_sets) = (split.awake_ns + took, split.awake_sets + 1);
                     } else {

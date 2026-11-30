@@ -412,8 +412,16 @@ pub fn cycle_read_ns() -> Option<f64> {
 }
 
 #[inline]
-pub fn thread_cycles() -> u64 {
-    if enabled() { current_cycles() } else { 0 }
+pub fn thread_cycles() -> Option<u64> {
+    if enabled() { sampled_cycles() } else { None }
+}
+
+pub fn cycles_between(start: Option<u64>, end: Option<u64>) -> u64 {
+    start.zip(end).map_or(0, |(start, end)| end.saturating_sub(start))
+}
+
+pub fn cycles_since(start: Option<u64>) -> u64 {
+    cycles_between(start, thread_cycles())
 }
 
 #[inline]
@@ -428,11 +436,13 @@ pub fn stamp() -> u64 {
     }
 }
 
-pub fn note(category: &'static str, family: &'static str, started: u64) {
+pub fn note(category: &'static str, family: &'static str, started: Option<u64>) {
     if !enabled() {
         return;
     }
-    let spent = current_cycles().saturating_sub(started);
+    let Some(spent) = started.zip(sampled_cycles()).map(|(started, now)| now.saturating_sub(started)) else {
+        return;
+    };
     let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
     let entry = notes
         .get_or_insert_with(HashMap::new)
@@ -442,7 +452,7 @@ pub fn note(category: &'static str, family: &'static str, started: u64) {
     entry[1] += 1;
 }
 
-pub fn note_named(category: &'static str, family: &str, started: u64) {
+pub fn note_named(category: &'static str, family: &str, started: Option<u64>) {
     if enabled() {
         note(category, intern(family), started);
     }
@@ -1250,6 +1260,13 @@ pub fn capture_reader_calls<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_span_whose_start_sample_failed_charges_no_cpu() {
+        enable();
+        note("a span whose start failed", "test", None);
+        assert!(notes().iter().all(|(category, ..)| *category != "a span whose start failed"), "{:?}", notes());
+    }
 
     #[test]
     fn a_threads_own_clock_counts_the_work_it_does() {

@@ -165,7 +165,7 @@ impl Line {
             let Some((key, job)) = &reader.timed else { continue };
             let (began, cycles) = (Instant::now(), replay_frame::cpu::thread_cycles());
             hovers.ask(reader.family, head_at, key.clone(), |caches| job(caches));
-            reader.frames.push((began.elapsed().as_nanos() as u64, replay_frame::cpu::thread_cycles().saturating_sub(cycles)));
+            reader.frames.push((began.elapsed().as_nanos() as u64, replay_frame::cpu::cycles_since(cycles)));
             if let Some(made) = hovers.shown(reader.family) {
                 reader.ages.push(f64::from(head - made.hour));
             }

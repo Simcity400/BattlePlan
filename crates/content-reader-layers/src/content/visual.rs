@@ -137,13 +137,13 @@ fn local(user_dir: &Path, workshop: Option<&Path>, path: PathBuf) -> Candidate {
             let remote = remote.as_deref();
             match (declared(b"path")?, declared(b"archive")?) {
                 (Some(folder), None) => {
-                    source_path(user_dir, folder.trim_end_matches(['/', '\\']), true, workshop, remote)
+                    source_path(user_dir, folder.trim_end_matches(['/', '\\']), true, workshop, remote, Location::Folder)
                         .map(LayerSource::Folder)
                         .map_err(|error| {
                             invalid(format!("its folder {folder} cannot be read: {error}"))
                         })
                 }
-                (None, Some(archive)) => source_path(user_dir, &archive, true, workshop, remote)
+                (None, Some(archive)) => source_path(user_dir, &archive, true, workshop, remote, Location::Archive)
                     .map(LayerSource::Archive)
                     .map_err(|error| {
                         invalid(format!("its archive {archive} cannot be read: {error}"))
@@ -159,8 +159,10 @@ fn local(user_dir: &Path, workshop: Option<&Path>, path: PathBuf) -> Candidate {
 }
 
 fn workshop(folder: PathBuf, item: String) -> Candidate {
-    let descriptor = folder.join("descriptor.mod");
+    let found = folded_path(&folder, "descriptor.mod");
+    let descriptor = found.as_ref().ok().cloned().flatten().unwrap_or_else(|| folder.join("descriptor.mod"));
     let request = workshop_request(&item);
+    let own = item.clone();
     let mut candidate = Candidate {
         item: InstalledMod {
             id: format!("workshop/{item}"),
@@ -176,17 +178,24 @@ fn workshop(folder: PathBuf, item: String) -> Candidate {
         replace_paths: Vec::new(),
         workshop_item: Some(item),
     };
+    if let Err(error) = found {
+        candidate.item.problem = Some(error.to_string());
+        return candidate;
+    }
     match read_document(&descriptor) {
         Ok(document) => describe(&mut candidate, document, |document| {
+            if let Some(claimed) = scalar(document, b"remote_file_id")?.filter(|id| !id.is_empty() && !same_mod_id(id, &own)) {
+                return Err(invalid(format!(
+                    "it is installed in Workshop folder {own}, but its descriptor names mod {claimed}"
+                )));
+            }
             match scalar(document, b"archive")? {
                 Some(archive) => {
-                    let single = |name: &&str| {
-                        let mut parts = Path::new(name).components();
-                        matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None))
-                    };
-                    let name = windows_parts(&archive).last().copied().filter(single).ok_or_else(|| {
-                        invalid(format!("its archive {archive} has no file name"))
-                    })?;
+                    let name = windows_parts(&archive)
+                        .last()
+                        .copied()
+                        .filter(|name| normalize_relative(name).is_ok_and(|normal| normal == *name))
+                        .ok_or_else(|| invalid(format!("its archive {archive} has no file name")))?;
                     fs::canonicalize(folder.join(name))
                         .map(LayerSource::Archive)
                         .map_err(|error| {
@@ -403,7 +412,7 @@ fn ordered(
             continue;
         }
         if recorded.iter().any(|recorded| {
-            recorded.name == candidate.item.name && recorded.id != candidate.item.recorded_id
+            recorded.name == candidate.item.name && !same_mod_id(&recorded.id, &candidate.item.recorded_id)
         }) {
             warnings.push(format!(
                 "Visual mod {} is not shown: the recording's mod of that name is mounted instead, as the game mounts one mod of a name.",

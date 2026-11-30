@@ -63,14 +63,11 @@ fn politics_content_recovers_after_one_shot_read_failure_and_keeps_content_error
         }
         #[cfg(unix)]
         {
-            let parent = folder.0.join("common/ideas");
-            let backup = folder.0.join("common/ideas_bak");
-            std::fs::rename(&parent, &backup).unwrap();
-            std::fs::write(&parent, b"").unwrap();
-            let error = super::kept(&source, Arc::clone(&catalogue)).err().unwrap();
-            std::fs::remove_file(&parent).unwrap();
-            std::fs::rename(&backup, &parent).unwrap();
-            error
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let error = super::kept(&source, Arc::clone(&catalogue)).err();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            error.unwrap()
         }
     };
     assert_ne!(io_error.kind(), std::io::ErrorKind::InvalidData, "{io_error}");
