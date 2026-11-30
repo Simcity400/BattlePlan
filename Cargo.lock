@@ -293,6 +293,7 @@ version = "0.1.0"
 dependencies = [
  "app-harness",
  "app-state",
+ "bake",
  "dashboard-base",
  "dashboard-core",
  "dashboard-engine",
