@@ -15,6 +15,7 @@ pub struct Request {
     pub source: SourceId,
     pub hour: i32,
     pub generation: u64,
+    pub serial: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -150,7 +151,7 @@ pub(crate) struct Final {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Asked {
     pub hour: i32,
-    pub generation: u64,
+    pub serial: u64,
     pub issued: u64,
     pub shown: u64,
 }
@@ -171,6 +172,10 @@ pub(crate) struct Source {
 }
 
 impl Source {
+    fn new(instance: Instance, late: u64) -> Self {
+        Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, live: true, quiet: false, read: None }
+    }
+
     pub(crate) fn ahead(&self) -> &[Reading] {
         &self.ahead
     }
@@ -185,12 +190,8 @@ impl Source {
         answered.or_else(|| self.asked.iter().map(|a| a.hour).filter(within).max()).unwrap_or(hour)
     }
 
-    fn is_asked(&self, hour: i32, generation: u64) -> bool {
-        self.asked.iter().any(|a| a.hour == hour && a.generation == generation)
-    }
-
-    fn needs(&self, hour: i32, generation: u64, wanted: bool) -> bool {
-        if self.is_asked(hour, generation) {
+    fn needs(&self, hour: i32, wanted: bool) -> bool {
+        if self.asked.iter().any(|a| a.hour == hour) {
             return false;
         }
         match self.answer(hour) {
@@ -248,6 +249,7 @@ pub struct Engine {
     step: f64,
     floor: u64,
     motion: Option<(f64, bool)>,
+    serials: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -273,8 +275,17 @@ impl Engine {
         if let Some(at) = self.sources.iter().position(|s| s.live && s.instance == instance) {
             return at;
         }
-        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: self.floor, live: true, quiet: false, read: None });
-        self.sources.len() - 1
+        let fresh = Source::new(instance, self.floor);
+        match self.sources.iter().position(|s| !s.live) {
+            Some(at) => {
+                self.sources[at] = fresh;
+                at
+            }
+            None => {
+                self.sources.push(fresh);
+                self.sources.len() - 1
+            }
+        }
     }
 
     pub fn release(&mut self, source: SourceId) {
@@ -406,9 +417,10 @@ impl Engine {
             }
             source.read = slot;
             for (hour, wanted) in std::iter::once((at, wanted)).chain(ahead.into_iter().map(|h| (h, true))) {
-                if source.needs(hour, generation, wanted) {
-                    source.asked.push(Asked { hour, generation, issued: source.revision, shown });
-                    out.requests.push(Request { source: id, hour, generation });
+                if source.needs(hour, wanted) {
+                    self.serials += 1;
+                    source.asked.push(Asked { hour, serial: self.serials, issued: source.revision, shown });
+                    out.requests.push(Request { source: id, hour, generation, serial: self.serials });
                 }
             }
         }
@@ -416,10 +428,14 @@ impl Engine {
     }
 
     pub fn retry(&mut self, source: SourceId) -> bool {
+        let source = &mut self.sources[source];
         let mut cleared = false;
-        for a in self.sources[source].answers.iter_mut().filter(|a| matches!(a.answer, Answer::Failed(_))) {
+        for a in source.answers.iter_mut().filter(|a| matches!(a.answer, Answer::Failed(_))) {
             a.answer = Answer::Retried;
             cleared = true;
+        }
+        if cleared {
+            source.asked.clear();
         }
         cleared
     }
@@ -432,8 +448,7 @@ impl Engine {
             self.dropped += 1;
             return Delivered::Dropped;
         };
-        let at = source.asked.iter().position(|a| a.hour == request.hour && a.generation == request.generation);
-        let (Some(at), true) = (at, request.generation == generation) else {
+        let Some(at) = source.asked.iter().position(|a| a.serial == request.serial && a.hour == request.hour) else {
             self.dropped += 1;
             return Delivered::Dropped;
         };
