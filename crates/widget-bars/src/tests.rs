@@ -1690,11 +1690,16 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         Some(Shown::Partial) => Ok(()),
         other => Err(format!("shown as {other:?}")),
     };
+    let filled_partial = move |p: &Panel<Bars>| match (shown_in(p, "part:a share"), shown_in(p, "part:b share"), shown_in(p, "whole")) {
+        (Some(Shown::Partial), Some(Shown::Partial), Some(Shown::AtLeast)) => Ok(()),
+        other => Err(format!("shown as {other:?}")),
+    };
     let facts = [
         Expected { name: "pinning Alpha still highlights Alpha after the columns reverse", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Click(alpha), Poke::Key(widget_core::Nav::Pin)]), step(split(["b", "a"]), None, Vec::new())], holds: &lit },
         Expected { name: "a known 1 of 8 shows an exact 12.5%", steps: vec![step(shares_of(known(8), known(1), known(7)), None, Vec::new())], holds: &eighth },
         Expected { name: "parts over their whole withhold the shares and keep the counts", steps: vec![step(shares_of(known(100), known(80), known(80)), None, Vec::new())], holds: &withheld },
         Expected { name: "a partial share too narrow for its label is still shown as partial", steps: vec![step(shares_of(known(100), partial(2), known(98)), None, Vec::new())], holds: &narrow_partial },
+        Expected { name: "an at-least whole filled by known parts marks every share", steps: vec![step(shares_of(Value::partial(Fixed::integer(100), reason("2 days unread"), Bound::AtLeast), known(60), known(40)), None, Vec::new())], holds: &filled_partial },
         Expected { name: "a known count beside an unread whole stays exact", steps: vec![step(unread_whole.clone(), None, Vec::new()), step(unread_whole, None, vec![Poke::Move(over_row)])], holds: &count_exact },
     ];
     let result = expected_facts_hold(&check, &facts);
@@ -1727,5 +1732,19 @@ fn a_partial_share_is_marked_however_narrow_its_segment() {
         let l = layout_of(&kit, &m, None, w, 200.0);
         assert_eq!(shown_as(&m, &l, "r", "part:a share"), Some(Shown::Partial), "at {w}: a 2% partial share too narrow for its label");
         assert_eq!(shown_as(&m, &l, "r", "part:b share"), Some(Shown::Exact), "at {w}: an exact share beside it stays exact");
+    }
+}
+
+#[test]
+fn a_partial_whole_whose_known_parts_fill_the_track_marks_every_share() {
+    let kit = Kit::new();
+    let m = shares_of(Value::partial(Fixed::integer(100), reason("2 days unread"), Bound::AtLeast), known(60), known(40));
+    for w in [900.0, 320.0] {
+        let l = layout_of(&kit, &m, None, w, 200.0);
+        for fact in ["part:a share", "part:b share"] {
+            assert_ne!(shown_as(&m, &l, "r", fact), Some(Shown::Exact), "at {w}: {fact} of an at-least whole");
+            assert!(shown_as(&m, &l, "r", fact).is_some(), "at {w}: {fact} is drawn");
+        }
+        assert_eq!(shown_as(&m, &l, "r", "whole"), Some(Shown::AtLeast), "at {w}");
     }
 }
