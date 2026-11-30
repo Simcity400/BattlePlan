@@ -231,6 +231,14 @@ fn longest_increasing(seq: &[usize]) -> Vec<bool> {
 impl<C: Clone + PartialEq + Codec> Model for Table<C> {
     type Delta = TableDelta<C>;
 
+    fn check(&self) -> Result<(), crate::model::Refusal> {
+        Ok(())
+    }
+
+    fn admits(&self, _: &TableDelta<C>) -> Result<(), crate::model::Refusal> {
+        Ok(())
+    }
+
     fn diff(&self, next: &Self) -> TableDelta<C> {
         if self.columns != next.columns {
             return TableDelta { reset: Some(next.clone()), ..TableDelta::default() };
@@ -268,7 +276,7 @@ impl<C: Clone + PartialEq + Codec> Model for Table<C> {
         d
     }
 
-    fn apply(&mut self, d: &TableDelta<C>) -> Result<(), DeltaError> {
+    fn change(&mut self, d: &TableDelta<C>) -> Result<(), DeltaError> {
         self.check(d)?;
         if let Some(t) = &d.reset {
             *self = t.clone();

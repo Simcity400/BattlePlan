@@ -58,8 +58,11 @@ fn a_race_orders_by_value_then_name_and_keeps_missing_rows_last_as_missing() {
     assert_eq!(keys(&model), ["GER", "FRA", "SOV", "ITA"]);
     assert_eq!(kind(&model, "ITA", col::VALUE), ValueKind::NotRecorded);
     let rank = model.rows.column(col::RANK).unwrap();
-    let ranks: Vec<_> = (0..model.rows.len()).map(|i| model.rows.cell(i, rank).int()).collect();
-    assert_eq!(ranks, [Some(1), Some(2), Some(2), None]);
+    let ranks = |model: &crate::model::BarsModel| (0..model.rows.len()).map(|i| model.rows.cell(i, rank).int()).collect::<Vec<_>>();
+    assert_eq!(ranks(&model), [None, None, None, None], "Italy's unread total could outrank anyone, so no rank is exact");
+    assert!(model.spec.0.unranked.is_some());
+    let read = project(&bind, &army_read(), 300).unwrap();
+    assert_eq!(ranks(&read), [Some(1), Some(2), Some(2), Some(4)], "with every contender read, ties share a rank");
     let label = &model.rows.columns()[model.rows.column(col::VALUE).unwrap()].label;
     assert_eq!(&**label, "Battalions");
 }
@@ -79,7 +82,16 @@ fn top_keeps_the_leaders_and_a_followed_country_beyond_them() {
     let model = project(&bind, &army(), 0).unwrap();
     assert_eq!(keys(&model), ["GER", "FRA", "SOV"]);
     let rank = model.rows.column(col::RANK).unwrap();
+    assert_eq!(model.rows.cell(2, rank).int(), None, "Italy is unread, so even the followed row's rank is withheld");
+    let model = project(&bind, &army_read(), 0).unwrap();
     assert_eq!(model.rows.cell(2, rank).int(), Some(2), "a followed row beyond the top keeps its true rank");
+}
+
+fn army_read() -> Table {
+    let mut t = army();
+    let (ita, total) = (t.position(&RowKey::from("ITA")).unwrap(), t.column("battalions").unwrap());
+    t.set(ita, total, known(10));
+    t
 }
 
 #[test]
@@ -178,11 +190,9 @@ fn item_r3_15_a_negative_total_keeps_its_number_and_its_partial_reason() {
     t.set(fra, total, Cell::Value(Value::partial(Fixed::integer(-2), Reason::new("two divisions were unreadable").unwrap(), widget_core::Bound::Partial)));
     for bind in [Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))), Bind::stacked("battalions", "part:")] {
         let model = project(&bind, &t, 0).unwrap();
-        let readout = model.rows.column(col::READOUT).unwrap();
         for key in ["GER", "FRA"] {
             let row = model.rows.position(&RowKey::from(key)).unwrap();
-            let shown = model.rows.cell(row, readout).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
-            assert!(shown.as_deref().is_some_and(|s| s.contains('2')), "{key}: the signed total stays in the readout: {shown:?}");
+            assert_eq!(value_at(&model, key, col::WHOLE).measured(), Some(Fixed::integer(-2)), "{key}: the signed total is the whole, as a value");
             let parts: Vec<usize> = model.rows.columns().iter().enumerate().filter(|(_, c)| c.key.starts_with(col::PART)).map(|(i, _)| i).collect();
             assert!(parts.iter().all(|&p| model.rows.cell(row, p).value().unwrap().kind() == ValueKind::NotApplicable), "{key}: only the breakdown is withheld");
         }
@@ -198,4 +208,56 @@ fn item_r3_16_placeholder_rows_take_part_in_the_ordering() {
     t.push(RowKey::from("ZZZ"), vec![name("Zeta"), Cell::Paint(Paint::Series(2)), Cell::Empty, not_recorded("Battalions not recorded at this hour"), not_recorded("x"), not_recorded("x")]).unwrap();
     let bind = Bind { only: Some(vec![RowKey::from("ZZZ"), RowKey::from("AAA")]), ..Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))) };
     assert_eq!(keys(&project(&bind, &t, 0).unwrap()), ["AAA", "ZZZ"], "two equally missing rows order by display name, then key");
+}
+
+fn contenders() -> Table {
+    let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+    t.push(RowKey::from("AAA"), vec![name("Alpha"), Cell::Paint(Paint::Series(1)), Cell::Empty, known(10)]).unwrap();
+    t.push(RowKey::from("BBB"), vec![name("Beta"), Cell::Paint(Paint::Series(2)), Cell::Empty, not_recorded("Battalions not recorded at this hour")]).unwrap();
+    t
+}
+
+#[test]
+fn an_unread_contender_withholds_the_rank_it_could_change() {
+    let bind = Bind { ranks: true, top: Some(1), ..Bind::race("battalions") };
+    let model = project(&bind, &contenders(), 0).unwrap();
+    assert_eq!(keys(&model), ["AAA"], "the known contender is shown");
+    let rank = model.rows.column(col::RANK).unwrap();
+    assert_eq!(model.rows.cell(0, rank).int(), None, "no exact rank while BBB could outrank it");
+    let why = model.spec.0.unranked.as_deref().expect("the ranking is withheld by name");
+    assert!(why.contains("1 contender") && why.contains("not recorded"), "{why}");
+    assert_eq!(value_at(&model, "AAA", col::VALUE).measured(), Some(Fixed::integer(10)), "the known value stays");
+    let full = project(&Bind { ranks: true, ..Bind::race("battalions") }, &army(), 0).unwrap();
+    assert!(full.spec.0.unranked.is_some(), "Italy's unread total withholds the army ranking too");
+    let mut known_all = contenders();
+    known_all.set(1, 3, known(4));
+    let ranked = project(&bind, &known_all, 0).unwrap();
+    assert_eq!((ranked.rows.cell(0, rank).int(), ranked.spec.0.unranked.clone()), (Some(1), None), "with every contender read, the rank is exact");
+}
+
+#[test]
+fn a_population_level_refusal_withholds_the_ranking_by_its_own_reason() {
+    use crate::bind::{Population, project_population};
+    let mut known_all = contenders();
+    known_all.set(1, 3, known(4));
+    let bind = Bind { ranks: true, top: Some(1), ..Bind::race("battalions") };
+    let refused = Population { refused: Some(Reason::new("The population of armies was not read at this hour.").unwrap()), ..Population::default() };
+    let model = project_population(&bind, &known_all, &refused, 0).unwrap();
+    assert_eq!(model.spec.0.unranked.as_deref(), Some("The population of armies was not read at this hour."));
+    let unplaced = Population { unplaced: 3, ..Population::default() };
+    let model = project_population(&bind, &known_all, &unplaced, 0).unwrap();
+    assert!(model.spec.0.unranked.as_deref().is_some_and(|w| w.contains('3')), "{:?}", model.spec.0.unranked);
+}
+
+#[test]
+fn a_declared_breakdown_with_no_part_columns_is_a_missing_breakdown() {
+    use crate::bind::{Population, project_population};
+    let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+    t.push(RowKey::from("GER"), vec![name("German Reich"), Cell::Paint(Paint::Series(1)), Cell::Empty, known(12)]).unwrap();
+    let model = project(&Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))), &t, 0).unwrap();
+    assert!(model.spec.0.unsplit.is_some(), "no part columns: the breakdown is missing, by name");
+    assert_eq!(value_at(&model, "GER", col::WHOLE).measured(), Some(Fixed::integer(12)), "the whole stays");
+    let refused = Population { breakdown: Some(Reason::new("The composition table is unavailable at this hour.").unwrap()), ..Population::default() };
+    let model = project_population(&Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))), &army(), &refused, 0).unwrap();
+    assert_eq!(model.spec.0.unsplit.as_deref(), Some("The composition table is unavailable at this hour."), "a breakdown-level refusal arrives as data");
 }

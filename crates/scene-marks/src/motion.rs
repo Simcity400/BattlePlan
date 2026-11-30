@@ -33,7 +33,7 @@ impl AxisFollower {
             self.shown = follow(self.shown, rules.settle * rules.grow);
         } else if self.shrinking {
             self.shown = follow(self.shown, rules.settle);
-        } else if target <= shown * (1.0 - rules.shrink_ratio) {
+        } else if shown - target >= rules.shrink_ratio * shown.abs() {
             self.below_for += dt;
             if self.below_for >= rules.shrink_delay {
                 self.shrinking = true;
@@ -96,11 +96,16 @@ impl Decimal {
     }
 }
 
+const TICK_BUDGET: u32 = 1000;
+
 pub fn nice_step(span: f64, count: u32, whole: bool) -> Option<Decimal> {
-    if !(span > 0.0) || !span.is_finite() {
+    if span.is_nan() || span.is_infinite() {
+        return None;
+    }
+    if span <= 0.0 {
         return Some(Decimal { units: 1, scale: 0 });
     }
-    let raw = span / f64::from(count.max(1));
+    let raw = span / f64::from(count.clamp(1, TICK_BUDGET - 1));
     let mut exp = raw.log10().floor() as i32;
     let fraction = raw / 10f64.powi(exp);
     let (units, shift) = if fraction <= 1.0 + 1e-9 {
@@ -136,12 +141,19 @@ pub fn ticks(lo: f64, hi: f64, count: u32, whole: bool) -> Vec<Decimal> {
     }
     let Some(step) = nice_step(hi - lo, count, whole) else { return Vec::new() };
     let size = step.to_f64();
-    let start = (lo / size - 1e-9).ceil() as i128;
+    let first = ((lo / size).floor() as i128).saturating_sub(1).max(i128::MIN / step.units);
+    let last = ((hi / size).ceil() as i128).saturating_add(1).min(i128::MAX / step.units);
     let mut out = Vec::new();
-    let mut i = start;
-    while (i as f64) * size <= hi + size * 1e-9 && out.len() < 1000 {
+    let mut i = first;
+    while i <= last && out.len() < TICK_BUDGET as usize {
         let Some(tick) = step.times(i) else { break };
-        out.push(tick);
+        let value = tick.to_f64();
+        if value > hi {
+            break;
+        }
+        if value >= lo {
+            out.push(tick);
+        }
         i += 1;
     }
     out

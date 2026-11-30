@@ -107,7 +107,7 @@ fn r3_1_a_seek_cuts_on_the_frame_the_new_reading_is_shown_however_late_it_comes(
             fresh.deliver(Delivery { request: r, found: Found::Reading { shows: r.hour, quality: Quality::Exact, state: refused() } });
         }
         fresh.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
-        assert!(matches!(page.panel(0).body, Body::NotRecorded { .. }), "playing {playing}: {:?}", page.panel(0).body);
+        assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }), "playing {playing}: {:?}", page.panel(0).body());
         assert_eq!(page.panel(0).scene().draw_list().len(), fresh.panel(0).scene().draw_list().len(), "playing {playing}: the old rows fade over the first reading of the new generation");
     }
 }
@@ -224,7 +224,7 @@ fn r3_6_a_held_reading_that_cannot_be_drawn_keeps_what_was_drawn_and_the_chip_sa
         }
         page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
         let panel = page.panel(0);
-        let shown = (panel.body.clone(), panel.frame.time, panel.model().map(|m| m.hour));
+        let shown = (panel.body().clone(), panel.frame().time, panel.model().map(|m| m.hour));
         if drawn {
             assert_eq!(shown, (Body::Held { since: 23 }, Some(TimeChip::Held { hour: 23 }), Some(23)), "the hour-23 model is lost to a tentative reading");
         } else {
@@ -244,7 +244,7 @@ fn r3_21_an_unbound_selection_asks_for_a_choice_instead_of_saying_not_recorded()
     }
     page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
     let prompt = view.choose.expect("the view declares what it asks for").prompt;
-    assert_eq!(page.panel(0).body, Body::Choose { choice: widget_core::body::Choice::Country { prompt: Some(prompt.to_owned()) } });
+    assert_eq!(*page.panel(0).body(), Body::Choose { choice: widget_core::body::Choice::Country { prompt: Some(prompt.to_owned()) } });
 }
 
 fn by_hour(_: &views::Options, _: &State, hour: i32) -> Result<BarsModel, String> {

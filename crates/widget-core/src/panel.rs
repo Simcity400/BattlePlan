@@ -31,10 +31,10 @@ struct FrameInputs {
 }
 
 pub struct Panel<F: Family> {
-    pub frame: FrameContent,
-    pub body: Body,
-    pub subject: Subject,
-    pub size: (f32, f32),
+    frame: FrameContent,
+    body: Body,
+    subject: Subject,
+    size: (f32, f32),
     model: Option<F::Model>,
     next: Option<F::Model>,
     state: F::State,
@@ -77,26 +77,68 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    pub fn set_model(&mut self, model: F::Model, next: Option<F::Model>) {
+    pub fn set_model(&mut self, model: F::Model, next: Option<F::Model>) -> Option<F::Model> {
         let old = self.model.replace(model);
         let old_next = std::mem::replace(&mut self.next, next);
-        if let (Some(laid), Some(old)) = (&mut self.laid, old)
-            && laid.inputs.is_none()
-        {
-            laid.inputs = Some((old, old_next));
-        }
         self.dirty = true;
+        match (&mut self.laid, old) {
+            (Some(laid), Some(old)) if laid.inputs.is_none() => {
+                laid.inputs = Some((old, old_next));
+                None
+            }
+            (_, old) => old,
+        }
     }
 
-    pub fn clear_model(&mut self) {
-        if self.model.is_some() || self.next.is_some() {
-            let shown = self.laid.take().and_then(|l| l.inputs).map(|(m, _)| m);
-            self.retired = shown.or(self.model.take()).or(self.retired.take());
-            self.model = None;
-            self.next = None;
-            self.out.forget();
+    fn retire(&mut self, inputs: Option<(F::Model, Option<F::Model>)>) {
+        if let Some((m, _)) = inputs {
+            self.retired = Some(m);
+        }
+    }
+
+    pub fn frame(&self) -> &FrameContent {
+        &self.frame
+    }
+
+    pub fn body(&self) -> &Body {
+        &self.body
+    }
+
+    pub fn subject(&self) -> &Subject {
+        &self.subject
+    }
+
+    pub fn size(&self) -> (f32, f32) {
+        self.size
+    }
+
+    pub fn set_subject(&mut self, subject: Subject) {
+        if self.subject != subject {
+            self.subject = subject;
             self.dirty = true;
         }
+    }
+
+    pub fn clear_model(&mut self) -> Option<F::Model> {
+        if self.model.is_none() && self.next.is_none() {
+            return None;
+        }
+        let pending = match self.laid.take() {
+            Some(Laid { inputs: Some(shown), .. }) => {
+                self.retire(Some(shown));
+                self.model.take()
+            }
+            Some(Laid { inputs: None, .. }) => {
+                let shown = self.model.take().map(|m| (m, None));
+                self.retire(shown);
+                None
+            }
+            None => self.model.take(),
+        };
+        self.next = None;
+        self.out.forget();
+        self.dirty = true;
+        pending
     }
 
     pub fn set_body(&mut self, body: Body) {
@@ -154,7 +196,7 @@ impl<F: Family> Panel<F> {
             self.env = Some(env);
             self.out.forget();
             if let Some(laid) = self.laid.take() {
-                self.retired = laid.inputs.map(|(m, _)| m).or(self.retired.take());
+                self.retire(laid.inputs);
             }
             self.frame_inputs = None;
         }
@@ -185,10 +227,20 @@ impl<F: Family> Panel<F> {
                         };
                         let previous = Previous { model: m, next: n, state: &state, body: laid_body, layout };
                         let layout = F::relayout(model, self.next.as_ref(), &self.state, body, cx, previous);
-                        self.retired = inputs.map(|(m, _)| m);
+                        if let Some((m, _)) = inputs {
+                            self.retired = Some(m);
+                        }
                         layout
                     }
                     None => F::layout(model, self.next.as_ref(), &self.state, body, cx),
+                };
+                let settled = F::settle(model, &layout, &self.state);
+                let layout = if settled == self.state {
+                    layout
+                } else {
+                    let before = std::mem::replace(&mut self.state, settled);
+                    let previous = Previous { model, next: self.next.as_ref(), state: &before, body, layout };
+                    F::relayout(model, self.next.as_ref(), &self.state, body, cx, previous)
                 };
                 F::marks(model, &layout, &self.state, cx, &mut self.out);
                 self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });
@@ -196,7 +248,9 @@ impl<F: Family> Panel<F> {
             _ => {
                 let text = state_body.text(&self.subject);
                 states::marks(state_body, &text, F::SKELETON, body, cx, &mut self.out);
-                self.laid = None;
+                if let Some(laid) = self.laid.take() {
+                    self.retire(laid.inputs);
+                }
             }
         }
         self.scene.reconcile_from(&mut self.out.b, fades);
@@ -240,6 +294,12 @@ impl<F: Family> Panel<F> {
             None => self.model.as_ref()?,
         };
         Some((model, &laid.layout))
+    }
+
+    pub fn drawn(&self) -> Vec<crate::fact::Drawn> {
+        let mut d = self.shown().map_or_else(Vec::new, |(model, layout)| F::drawn(model, layout));
+        d.sort();
+        d
     }
 
     pub fn tooltip(&self) -> Option<Tooltip> {
@@ -302,7 +362,7 @@ impl<F: Family> Panel<F> {
                 other => Intent::Control(other),
             }],
             Some(Target::Action(a)) if pressed == Some(Target::Action(a.clone())) => vec![Intent::State(a)],
-            Some(Target::Body(t)) => self.body_input(cx, Input::Release { at, over: Some(t), button }),
+            Some(Target::Body(t)) if pressed.as_ref() == Some(&Target::Body(t.clone())) => self.body_input(cx, Input::Release { at, over: Some(t), button }),
             _ => self.body_input(cx, Input::Release { at, over: None, button }),
         }
     }

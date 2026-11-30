@@ -47,7 +47,8 @@ impl Pose {
 
     pub fn apply<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, scene: &mut Scene) {
         let snap = clock.reduced || clock.reset;
-        self.time = if clock.playing && !clock.reduced { self.time + clock.dt } else { 0.0 };
+        let pulsing = picture.pulses.iter().any(|p| !clock.reduced && (clock.playing || !p.only_playing) && p.period > 0.0);
+        self.time = if pulsing { self.time + clock.dt } else { 0.0 };
         scene.set_fraction(clock.fraction);
 
         let rank = tokens.followers.rank_follower;
