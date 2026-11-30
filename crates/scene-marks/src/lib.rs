@@ -23,6 +23,9 @@ pub(crate) mod work {
         pub static PLACES: Cell<usize> = const { Cell::new(0) };
         pub static COMPACTIONS: Cell<usize> = const { Cell::new(0) };
         pub static ANCESTORS: Cell<usize> = const { Cell::new(0) };
+        pub static ITEM_VISITS: Cell<usize> = const { Cell::new(0) };
+        pub static CLIP_REMAP: Cell<usize> = const { Cell::new(0) };
+        pub static MOTION_VISITS: Cell<usize> = const { Cell::new(0) };
     }
 
     pub fn add(counter: &'static LocalKey<Cell<usize>>, n: usize) {

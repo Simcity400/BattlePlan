@@ -215,6 +215,9 @@ pub struct Build {
     pub(crate) nodes: Vec<BuiltNode>,
     pub(crate) items: Vec<BuiltItem>,
     pub(crate) faults: Vec<Fault>,
+    pub(crate) fresh: Vec<u32>,
+    pub(crate) groups: u32,
+    pub(crate) kept: u32,
     refused_slots: Vec<Key>,
     refused_clips: Vec<[u32; 4]>,
 }
@@ -244,7 +247,7 @@ impl Build {
     }
 
     pub fn kept_groups(&self) -> usize {
-        self.items.iter().filter(|i| i.kept).count()
+        self.kept as usize
     }
 
     pub fn faults(&self) -> &[Fault] {
@@ -280,12 +283,15 @@ impl Build {
         self.nodes.clear();
         self.items.clear();
         self.faults.clear();
+        self.fresh.clear();
+        self.groups = 0;
+        self.kept = 0;
         self.refused_slots.clear();
         self.refused_clips.clear();
     }
 }
 
-type ClipMap = HashMap<[u32; 4], u16, BuildHasherDefault<StableHasher>>;
+pub(crate) type ClipMap = HashMap<[u32; 4], u16, BuildHasherDefault<StableHasher>>;
 
 pub(crate) fn clip_bits(rect: Rect) -> [u32; 4] {
     rect.to_array().map(|v| (v + 0.0).to_bits())
@@ -661,6 +667,12 @@ impl SceneBuilder {
             hits: b.hits.len() as u32,
             nodes: b.nodes.len() as u32,
         });
+        b.groups += 1;
+        if kept.is_some() {
+            b.kept += 1;
+        } else {
+            b.fresh.push(item);
+        }
         if let Some(c) = kept {
             for (i, rect) in self.committed_clips[clips..usize::from(c.clips.1)].iter().enumerate() {
                 b.clips.push(*rect);
@@ -752,6 +764,8 @@ impl SceneBuilder {
         }
         self.declared.truncate(o.declared as usize);
         b.items.truncate(o.item as usize);
+        b.fresh.pop();
+        b.groups -= 1;
     }
 
     pub fn join(&mut self, key: Key) {
@@ -833,6 +847,7 @@ impl SceneBuilder {
         if self.open.is_none() && !self.loose {
             self.loose = true;
             let b = &mut self.build;
+            b.fresh.push(b.items.len() as u32);
             b.items.push(BuiltItem { group: None, kept: false, marks: b.marks.len() as u32, hits: b.hits.len() as u32, nodes: b.nodes.len() as u32 });
         }
     }
