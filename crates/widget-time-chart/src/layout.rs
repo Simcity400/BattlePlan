@@ -5,7 +5,7 @@ use widget_core::ctx::Ctx;
 use widget_core::model::series::{BLOCK_HOURS, MAX_SHIFT, Point as Reading};
 use widget_core::model::{Paint, RowKey};
 use widget_core::paint::{LegendEntry, legend_rows, tick_label};
-use widget_core::{Art, AxisKey, Domain, Previous, Shown, Value, capacity};
+use widget_core::{Art, AxisKey, Domain, Previous, Shown, Value, capacity, stamp};
 
 use crate::axis::{TimeTick, ValueAxis, time_ticks, value_axis};
 use crate::facts::{bands_at, data_extent, end_piece, glides, stepped};
@@ -138,12 +138,21 @@ fn named(before: Option<&EndLabel>, name: &str, room: f32) -> Option<ShapedText>
     before.filter(|e| e.full_name == name && e.name_room == room).and_then(|e| e.name.clone())
 }
 
-fn same_who(a: &EndLabel, b: &EndLabel) -> bool {
-    a.key == b.key && a.colour == b.colour && a.art == b.art && a.name == b.name
+fn same_room(a: &EndLabel, b: &EndLabel) -> bool {
+    a.name_room == b.name_room && a.name.as_ref().map(|n| n.width) == b.name.as_ref().map(|n| n.width)
 }
 
-fn same_value(a: &EndLabel, b: &EndLabel) -> bool {
-    a.key == b.key && a.shown == b.shown && a.value == b.value && a.value_ink == b.value_ink && a.width == b.width && a.art.is_some() == b.art.is_some() && a.name.as_ref().map(|n| n.width) == b.name.as_ref().map(|n| n.width)
+fn same_reading(a: &EndLabel, b: &EndLabel) -> bool {
+    a.reading == b.reading && a.shown == b.shown && a.width == b.width
+}
+
+fn label_stamps(model: &TimeChartModel, before: &TimeChartModel, now: &mut EndLabel, was: &EndLabel) {
+    let (Some(i), Some(j)) = (model.looks.position(&now.key), before.looks.position(&was.key)) else { return };
+    let (row, prev) = ((&model.looks, i), (&before.looks, j));
+    let room = same_room(was, now);
+    now.who = stamp::row_stamp(row, Some((prev, was.who)), None, room);
+    let format = model.spec().format == before.spec().format;
+    now.stamp = stamp::row_stamp(row, Some((prev, was.stamp)), None, room && format && same_reading(was, now));
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -368,7 +377,8 @@ pub fn relayout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &C
     layout_from(model, next, state, body, cx, Some(previous))
 }
 
-struct Prior {
+struct Prior<'p> {
+    model: &'p TimeChartModel,
     layout: ChartLayout,
     extends: bool,
     still: bool,
@@ -384,7 +394,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             (Some(a), Some(b)) => stepped(a, b).1,
             _ => false,
         };
-        Prior { extends: extends && p.model.spec == model.spec && p.model.looks == model.looks, still, heads: still && next_same, layout: p.layout }
+        Prior { model: p.model, extends: extends && p.model.spec == model.spec && p.model.looks == model.looks, still, heads: still && next_same, layout: p.layout }
     });
     let mut prior = prior;
     let st: &TimeChartStyle = &cx.styles.time_chart;
@@ -575,13 +585,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             l.name_room = room;
         }
         l.width = l.width.min(budget);
-        if let Some(e) = prior.as_ref().and_then(|p| p.layout.labels.iter().find(|e| e.key == l.key)) {
-            if same_who(e, l) {
-                l.who = e.who;
-            }
-            if same_value(e, l) {
-                l.stamp = e.stamp;
-            }
+        if let Some(p) = &prior
+            && let Some(e) = p.layout.labels.iter().find(|e| e.key == l.key)
+        {
+            label_stamps(model, p.model, l, e);
         }
     }
     let label_lane = (top - f32::midpoint(st.end_label_height, 0.0), plot.y1 + st.end_label_overhang);
