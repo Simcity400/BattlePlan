@@ -504,12 +504,14 @@ struct ModelSpec {
     rows: Vec<(usize, Value, Value, String)>,
     ranked: bool,
     sorted: bool,
+    parts: Vec<&'static str>,
+    mirrored: bool,
 }
 
 fn arb_spec() -> impl Strategy<Value = ModelSpec> {
     (0usize..5, prop::collection::vec((arb_value(), arb_value(), "[A-Za-zÀ-ÿ ]{0,24}"), 0..40), any::<bool>(), any::<bool>()).prop_map(|(form, rows, ranked, sorted)| {
         let rows = rows.into_iter().enumerate().map(|(i, (v, w, name))| (i, v, w, name)).collect();
-        ModelSpec { form, rows, ranked, sorted }
+        ModelSpec { form, rows, ranked, sorted, parts: vec!["a", "b"], mirrored: false }
     })
 }
 
@@ -521,9 +523,10 @@ fn model_of(spec: &ModelSpec) -> BarsModel {
     let ModelSpec { form, ranked, sorted, .. } = *spec;
     {
         let rows = spec.rows.iter().cloned();
-        let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
+        let parts: Vec<PartSpec> = spec.parts.iter().enumerate().map(|(i, k)| PartSpec::new(*k, k.to_uppercase(), Paint::Series(i as u8))).collect();
         let mut b = match form {
-            0 => BarsBuilder::race(3, "Value", Format::Integer),
+            0 if parts.is_empty() => BarsBuilder::race(3, "Value", Format::Integer),
+            0 => BarsBuilder::race_with_parts(3, "Value", Format::Integer, &parts),
             1 => BarsBuilder::shares(3, "Total", Format::Integer, &parts),
             2 => BarsBuilder::net(3, "Net", Format::Number(NumberFormat::new(0).signed()), ("In", "Out"), Format::Integer),
             3 => BarsBuilder::butterfly(3, "Left", "Right", Format::Integer),
@@ -532,8 +535,13 @@ fn model_of(spec: &ModelSpec) -> BarsModel {
         for (i, v, w, name) in rows {
             let key = format!("R{i}");
             let person = Who::named(&name, Paint::Series((i % 20) as u8)).art(Art::new(format!("flag:{i}"), "XX"));
+            let amount = |k: &str, v: &Value, w: &Value| if (k == "b") != spec.mirrored { w.clone() } else { v.clone() };
             match form {
-                0 | 2 => {
+                0 => {
+                    let split: Vec<(Arc<str>, Value)> = spec.parts.iter().map(|k| (Arc::from(*k), amount(k, &v, &w))).collect();
+                    b.row(&key, person, v).parts(split);
+                }
+                2 => {
                     b.row(&key, person, v);
                 }
                 1 => {
@@ -542,7 +550,8 @@ fn model_of(spec: &ModelSpec) -> BarsModel {
                         _ => Value::NotRecorded(Reason::new("whole unread").unwrap()),
                     };
                     let clean = |v: Value| if v.measured().is_some_and(Fixed::is_negative) { Value::Zero } else { v };
-                    b.share_row(&key, person, total, [(Arc::from("a"), clean(v)), (Arc::from("b"), clean(w))]);
+                    let split: Vec<(Arc<str>, Value)> = spec.parts.iter().map(|k| (Arc::from(*k), clean(amount(k, &v, &w)))).collect();
+                    b.share_row(&key, person, total, split);
                 }
                 3 => {
                     b.sides_row(&key, person, v, w);
@@ -606,6 +615,96 @@ fn edited(spec: &ModelSpec, edit: &Edit, fresh: usize) -> ModelSpec {
     s
 }
 
+#[derive(Clone, Debug)]
+enum Change {
+    Edit(Edit),
+    Reorder,
+    Mirror,
+    DropPart,
+    AddPart,
+    Theme,
+    Resize(f32, f32),
+}
+
+#[derive(Clone, Debug)]
+enum PokeSpec {
+    Key(u8),
+    Move(f32, f32),
+    Leave,
+    Wheel(f32),
+}
+
+fn arb_changes() -> impl Strategy<Value = Vec<(Change, Vec<PokeSpec>)>> {
+    let edit = arb_edits().prop_map(|e| e.into_iter().next().unwrap_or(Edit::Nothing));
+    let change = prop_oneof![
+        8 => edit.prop_map(Change::Edit),
+        1 => Just(Change::Reorder),
+        1 => Just(Change::Mirror),
+        1 => Just(Change::DropPart),
+        1 => Just(Change::AddPart),
+        1 => Just(Change::Theme),
+        1 => (200.0f32..900.0, 90.0f32..700.0).prop_map(|(w, h)| Change::Resize(w, h)),
+    ];
+    let poke = prop_oneof![
+        2 => (0u8..5).prop_map(PokeSpec::Key),
+        2 => (0.0f32..1.0, 0.0f32..1.0).prop_map(|(x, y)| PokeSpec::Move(x, y)),
+        1 => Just(PokeSpec::Leave),
+        1 => (-200.0f32..200.0).prop_map(PokeSpec::Wheel),
+    ];
+    prop::collection::vec((change, prop::collection::vec(poke, 0..3).prop_map(|p| if p.len() == 2 { Vec::new() } else { p })), 1..9)
+}
+
+fn steps_of(spec: ModelSpec, changes: &[(Change, Vec<PokeSpec>)], with_next: bool, size: (f32, f32)) -> Vec<widget_core::testing::Step<BarsModel>> {
+    use widget_core::testing::{Poke, Step};
+    let mut plan = vec![(spec, 0u64, size, true, Vec::new())];
+    for (k, (change, pokes)) in changes.iter().enumerate() {
+        let (mut s, mut revision, mut size, _, _) = plan.last().cloned().expect("a step");
+        let mut gives = true;
+        match change {
+            Change::Edit(e) => s = edited(&s, e, 1000 + k),
+            Change::Reorder => s.parts.reverse(),
+            Change::Mirror => {
+                s.parts.reverse();
+                s.mirrored = !s.mirrored;
+            }
+            Change::DropPart => {
+                s.parts.pop();
+            }
+            Change::AddPart => {
+                if !s.parts.contains(&"c") {
+                    s.parts.push("c");
+                }
+            }
+            Change::Theme => {
+                revision += 1;
+                gives = false;
+            }
+            Change::Resize(w, h) => {
+                size = (*w, *h);
+                gives = false;
+            }
+        }
+        plan.push((s, revision, size, gives, pokes.clone()));
+    }
+    let navs = [widget_core::Nav::Down, widget_core::Nav::Up, widget_core::Nav::End, widget_core::Nav::Home, widget_core::Nav::PageDown];
+    (0..plan.len())
+        .map(|k| {
+            let (s, revision, size, gives, pokes) = &plan[k];
+            let next = if with_next { plan.get(k + 1).map(|p| model_of(&p.0)) } else { None };
+            let pokes = pokes
+                .iter()
+                .map(|p| match p {
+                    PokeSpec::Key(n) => Poke::Key(navs[usize::from(*n) % navs.len()]),
+                    PokeSpec::Move(x, y) => Poke::Move(Point::new(size.0 * x, size.1 * y)),
+                    PokeSpec::Leave => Poke::Leave,
+                    PokeSpec::Wheel(d) => Poke::Wheel(Point::new(0.0, *d)),
+                })
+                .collect();
+            Step { model: gives.then(|| (model_of(s), next)), revision: *revision, size: *size, pokes }
+        })
+        .collect()
+}
+
 fn panel(kit: &Kit, size: (f32, f32)) -> widget_core::Panel<Bars> {
     let subject = widget_core::body::Subject { subject: "armies".into(), things: "divisions".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "Army size".into(), ..widget_core::FrameContent::default() };
@@ -615,66 +714,30 @@ fn panel(kit: &Kit, size: (f32, f32)) -> widget_core::Panel<Bars> {
     p
 }
 
-fn words(list: Vec<(scene_marks::record::Record, scene_marks::record::SlotRecord)>, keep_slot: bool) -> Vec<u32> {
-    let mut out = Vec::new();
-    for (r, s) in list {
-        out.extend(r.a.iter().chain(&r.f).chain(&r.b).map(|v| v.to_bits()));
-        out.extend([r.color, r.color2, u32::from(r.kind), u32::from(r.flags), u32::from(if keep_slot { r.slot } else { 0 }), u32::from(r.clip), u32::from(r.widget)]);
-        out.extend(s.translate.iter().chain(&s.scale).chain(&s.pad).map(|v| v.to_bits()));
-        out.push(s.opacity.to_bits());
-    }
-    out
-}
 
 fn placed(visible: &[crate::Placed]) -> Vec<String> {
     visible.iter().map(|p| format!("{:?} {:?}", (p.index, &p.key, p.top, p.height, &p.marks, &p.labels), (&p.hits, &p.spoken, p.section, p.axes, p.head, p.name_missing, p.ids))).collect()
 }
 
-fn scene_bytes(scene: &Scene) -> Vec<u32> {
-    words(scene.draw_list(), false)
-}
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(160))]
 
     #[test]
-    fn kept_rows_and_groups_draw_the_same_scene_as_a_full_rebuild(spec in arb_spec(), edits in arb_edits(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 90.0f32..700.0) {
+    fn kept_rows_and_groups_draw_the_same_scene_as_a_full_rebuild(spec in arb_spec(), changes in arb_changes(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 90.0f32..700.0) {
         let kit = Kit::new();
-        let cx = kit.cx();
-        let size = (w, h);
-        let mut specs = vec![spec];
-        for (k, e) in edits.iter().enumerate() {
-            let next = edited(specs.last().expect("a spec"), e, 1000 + k);
-            specs.push(next);
-        }
-        let mut kept = panel(&kit, size);
-        let mut shown = scene_marks::Presented::default();
-        for k in 0..specs.len() {
-            let model = model_of(&specs[k]);
-            let next = if with_next { specs.get(k + 1).map(model_of) } else { None };
-            kept.set_model(model.clone(), next.clone());
-            kept.rebuild(&cx, Fades::NONE);
-            shown.apply(&kept.patch());
-            if k > 0 && !with_next && matches!(edits[k - 1], Edit::Nothing) {
-                let r = kept.scene().last_reconcile();
-                prop_assert_eq!(r.groups_kept, r.groups, "an unchanged step keeps every group");
-                prop_assert_eq!(r.records_built, 0);
-            }
-            let mut full = panel(&kit, size);
-            full.set_model(model, next);
-            full.rebuild(&cx, Fades::NONE);
-            let _ = full.patch();
-            prop_assert_eq!(scene_bytes(kept.scene()), scene_bytes(full.scene()), "step {}", k);
-            prop_assert_eq!(kept.semantics(), full.semantics(), "step {}", k);
-            prop_assert_eq!(placed(&kept.layout().expect("kept layout").visible), placed(&full.layout().expect("full layout").visible), "step {}", k);
-            prop_assert_eq!(words(shown.draw_list(), true), words(kept.scene().draw_list(), true), "step {}", k);
-            for fy in 0..8 {
-                for fx in 0..6 {
-                    let at = Point::new(w * (fx as f32 + 0.5) / 6.0, h * (fy as f32 + 0.5) / 8.0);
-                    prop_assert_eq!(kept.over(at), full.over(at), "step {} at {:?}", k, at);
-                }
-            }
-        }
+        let view = |l: &BarsLayout| placed(&l.visible).join("\n");
+        let check = widget_core::testing::KeptKit::<Bars> {
+            cx: kit.cx(),
+            frame: widget_core::FrameContent { title: "Army size".into(), ..widget_core::FrameContent::default() },
+            subject: widget_core::body::Subject { subject: "armies".into(), things: "divisions".into(), loading_label: None, pinned: false },
+            grid: (6, 8),
+            fractions: &[0.0, 0.5, 1.0],
+            layout: &view,
+        };
+        let steps = steps_of(spec, &changes, with_next, (w, h));
+        let result = widget_core::testing::kept_matches_full(&check, &steps);
+        prop_assert!(result.is_ok(), "{}", result.unwrap_err());
     }
 
     #[test]
@@ -844,4 +907,26 @@ fn an_environment_change_still_hands_back_the_displaced_model() {
     p.set_model(share_model(known(41)), None);
     p.rebuild(&Ctx { revision: 3, ..cx }, Fades::NONE);
     assert_eq!(p.recycle(), Some(race_model()));
+}
+
+#[test]
+fn a_kept_row_rereads_a_next_reading_whose_columns_moved() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let state = BarsState::default();
+    let body = canvas(&kit, 600.0, 200.0);
+    let spec = |order: [&str; 2]| order.map(|k| PartSpec::new(k, k, Paint::Series(0)));
+    let shares = |order: [&str; 2], values: [i64; 2]| {
+        let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &spec(order));
+        b.share_row("r", who("Region", 1), known(100), [(Arc::from(order[0]), known(values[0])), (Arc::from(order[1]), known(values[1]))]);
+        b.build().unwrap()
+    };
+    let now = shares(["a", "b"], [50, 50]);
+    let (first, second) = (shares(["a", "b"], [80, 20]), shares(["b", "a"], [80, 20]));
+    let l1 = Bars::layout(&now, Some(&first), &state, body, &cx);
+    let kept = Bars::relayout(&now, Some(&second), &state, body, &cx, widget_core::Previous { model: &now, next: Some(&first), state: &state, body, layout: l1 });
+    let fresh = Bars::layout(&now, Some(&second), &state, body, &cx);
+    let end = |l: &BarsLayout| bar_rects(&l.visible[0])[0].to.x1;
+    assert!((end(&fresh) - 0.2).abs() < 0.02, "{}", end(&fresh));
+    assert_eq!(end(&kept), end(&fresh), "the kept row reads A from its own column");
 }
