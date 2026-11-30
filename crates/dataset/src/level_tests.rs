@@ -1,0 +1,245 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use proptest::prelude::*;
+use proptest::test_runner::TestCaseError;
+use timeline::{CacheKey, Span, StreamCursor, StreamWriter, ViewKey};
+use widget_core::model::series::flag;
+
+use crate::level::{self, Bucket, Held, LEVELS, LevelReader, Sum, bucket_of, level_span};
+use crate::stream::{Dark, Decoder, Reading};
+use crate::stream_out::SeriesOut;
+use crate::stream_replay::{SeriesEvent, SeriesReplay};
+
+const ABSENT: &str = "Scores holds no row for this country at this hour";
+const WHY: [&str; 2] = ["the total was not recorded", "the inputs were not complete"];
+
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    Set(u8, u8),
+    Missing(u8, u8),
+    Gone(u8),
+}
+
+#[derive(Clone, Debug)]
+enum Hour {
+    Lit { fresh: bool, ops: Vec<Op> },
+    Blind(u8),
+    Gap,
+}
+
+fn hour() -> impl Strategy<Value = Hour> {
+    let op = prop_oneof![6 => (0..6u8, 0..5u8).prop_map(|(k, v)| Op::Set(k, v)), 1 => (0..6u8, 0..2u8).prop_map(|(k, w)| Op::Missing(k, w)), 1 => (0..6u8).prop_map(Op::Gone)];
+    prop_oneof![
+        30 => (proptest::bool::weighted(0.03), proptest::collection::vec(op, 0..3)).prop_map(|(fresh, ops)| Hour::Lit { fresh, ops }),
+        1 => (0..2u8).prop_map(Hour::Blind),
+        1 => Just(Hour::Gap),
+    ]
+}
+
+fn plan() -> impl Strategy<Value = (i32, Vec<Hour>)> {
+    (0..9_000i32, proptest::collection::vec(hour(), 1..1_400))
+}
+
+fn write(first: i32, hours: &[Hour], seeds: &[i32]) -> Vec<(i32, Vec<u8>)> {
+    let mut out = SeriesOut::new(ABSENT);
+    let mut held: BTreeMap<u8, ()> = BTreeMap::new();
+    let mut stream = Vec::new();
+    for (i, planned) in hours.iter().enumerate() {
+        let hour = first + i32::try_from(i).unwrap_or(0);
+        out.begin(hour);
+        match planned {
+            Hour::Gap => out.dark(Dark::Gap(Arc::from("No session was recorded at this hour"))),
+            Hour::Blind(w) => out.dark(Dark::Blind(Arc::from(WHY[usize::from(*w)]))),
+            Hour::Lit { fresh, ops } => {
+                let listing = out.lit() || *fresh;
+                if listing {
+                    for &k in held.keys() {
+                        out.set(u64::from(k), Reading::Value(100 + i64::from(k)));
+                    }
+                }
+                for op in ops {
+                    match *op {
+                        Op::Set(k, v) => {
+                            held.insert(k, ());
+                            out.set(u64::from(k), Reading::Value(i64::from(v)));
+                        }
+                        Op::Missing(k, w) => {
+                            held.insert(k, ());
+                            out.set(u64::from(k), Reading::Missing(Arc::from(WHY[usize::from(w)])));
+                        }
+                        Op::Gone(k) => {
+                            held.remove(&k);
+                            out.gone(u64::from(k));
+                        }
+                    }
+                }
+            }
+        }
+        if matches!(planned, Hour::Gap | Hour::Blind(_)) {
+            held.clear();
+        }
+        let mut bytes = Vec::new();
+        if hour == first || seeds.contains(&hour) {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        stream.push((hour, bytes));
+    }
+    stream
+}
+
+type Read = BTreeMap<(usize, i64), BTreeMap<u64, Bucket>>;
+
+fn read(levels: &[[Vec<(i32, Vec<u8>)>; LEVELS.len()]]) -> Result<Read, TestCaseError> {
+    let mut out = Read::new();
+    for l in 0..LEVELS.len() {
+        let mut reader = LevelReader::default();
+        for chunk in levels {
+            for (bucket, bytes) in &chunk[l] {
+                reader.entry(i64::from(*bucket), bytes, |at, b| {
+                    out.insert((l, at), b);
+                }).map_err(|e| TestCaseError::fail(format!("level {l} bucket {bucket} does not decode: {e}")))?;
+            }
+        }
+        reader.finish(|at, b| {
+            out.insert((l, at), b);
+        });
+    }
+    Ok(out)
+}
+
+fn direct(stream: &[(i32, Vec<u8>)]) -> BTreeMap<(usize, i64), BTreeMap<u64, Sum>> {
+    let mut decoder = Decoder::default();
+    let mut replay = SeriesReplay::default();
+    let mut state: BTreeMap<u64, Held> = BTreeMap::new();
+    let mut out: BTreeMap<(usize, i64), BTreeMap<u64, Sum>> = BTreeMap::new();
+    let all: Vec<u64> = {
+        let mut d = Decoder::default();
+        let mut keys: Vec<u64> = stream.iter().flat_map(|(h, b)| d.hour(*h, b).unwrap()).filter_map(|r| match r {
+            crate::stream::Record::Set { key, .. } => Some(key),
+            _ => None,
+        }).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    };
+    for (hour, bytes) in stream {
+        let records = decoder.hour(*hour, bytes).unwrap();
+        let mut gap = None;
+        let mut changes = Vec::new();
+        replay.hour(*hour, &records, |e| match e {
+            SeriesEvent::Reading { key, reading, .. } => changes.push((key, Held::of(reading))),
+            SeriesEvent::GapBegins { reason, .. } => gap = Some(Arc::clone(reason)),
+            SeriesEvent::GapEnds { .. } => {}
+        });
+        if let Some(why) = gap {
+            for held in state.values_mut() {
+                *held = Held::Missing(Arc::clone(&why));
+            }
+        }
+        for (key, held) in changes {
+            state.insert(key, held);
+        }
+        for (l, &shift) in LEVELS.iter().enumerate() {
+            let at = out.entry((l, bucket_of(*hour, shift))).or_default();
+            for &key in &all {
+                let held = state.get(&key).cloned().unwrap_or_default();
+                let sum = at.entry(key).or_insert(Sum::EMPTY);
+                *sum = sum.then(Sum::held(&held));
+            }
+        }
+    }
+    for buckets in out.values_mut() {
+        buckets.retain(|_, s| s.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0);
+    }
+    out
+}
+
+fn verified(name: &str, span: Span, entries: &[(i32, Vec<u8>)]) -> Result<(), TestCaseError> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!("dataset-levels-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("level.bptl");
+    let key = CacheKey::new(b"levels".to_vec(), 1, ViewKey::new(name), 1);
+    let result = (|| {
+        let (first, rest) = entries.split_first().ok_or_else(|| TestCaseError::fail("a level has no entry"))?;
+        prop_assert_eq!(first.0, span.first());
+        let mut writer = StreamWriter::create(&path, &key, span, &first.1).unwrap();
+        for (bucket, bytes) in rest {
+            writer.append_hour(*bucket, bytes).map_err(|e| TestCaseError::fail(format!("{name}: bucket {bucket}: {e}")))?;
+        }
+        writer.close().unwrap();
+        let mut cursor = StreamCursor::open(&path, &key, span).unwrap();
+        prop_assert_eq!(cursor.verify().unwrap(), None, "{} verifies", name);
+        let mut back = Vec::new();
+        cursor.each_hour(span.first(), span.last(), |at, bytes| back.push((at, bytes.to_vec()))).unwrap();
+        prop_assert_eq!(&back, &entries.to_vec(), "{} reads back", name);
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn check(first: i32, hours: &[Hour], cuts: &[u16]) -> Result<(), TestCaseError> {
+    let last = first + i32::try_from(hours.len()).unwrap_or(1) - 1;
+    let span = Span::new(first, last).unwrap();
+    let mut starts: Vec<i32> = cuts.iter().map(|c| first + i32::from(*c)).filter(|h| *h > first && *h <= last).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let whole = write(first, hours, &[]);
+    let parts = write(first, hours, &starts);
+    let one = level::build(span, &whole).unwrap();
+    let mut firsts = vec![first];
+    firsts.extend(&starts);
+    let chunks: Vec<Span> = firsts.iter().enumerate().map(|(i, &f)| Span::new(f, firsts.get(i + 1).map_or(last, |n| n - 1)).unwrap()).collect();
+    let mut built = Vec::new();
+    for chunk in &chunks {
+        let hours: Vec<(i32, Vec<u8>)> = parts.iter().filter(|(h, _)| chunk.contains(*h)).cloned().collect();
+        let levels = level::build(*chunk, &hours).unwrap();
+        for (l, &shift) in LEVELS.iter().enumerate() {
+            verified(&format!("level {shift} of {}..{}", chunk.first(), chunk.last()), level_span(*chunk, shift), &levels[l])?;
+        }
+        built.push(levels);
+    }
+    let expected = direct(&whole);
+    let from_one = read(std::slice::from_ref(&one))?;
+    let from_chunks = read(&built)?;
+    for (l, &shift) in LEVELS.iter().enumerate() {
+        for bucket in bucket_of(first, shift)..=bucket_of(last, shift) {
+            let want = expected.get(&(l, bucket)).cloned().unwrap_or_default();
+            for (name, got) in [("one piece", &from_one), ("in chunks", &from_chunks)] {
+                let got = got.get(&(l, bucket)).cloned().unwrap_or_default();
+                let sums: BTreeMap<u64, Sum> = got.iter().map(|(k, b)| (*k, b.sum)).collect();
+                prop_assert_eq!(&sums, &want, "level {} bucket {} built {} against the hour stream (cuts {:?})", shift, bucket, name, starts);
+            }
+            let a = from_one.get(&(l, bucket)).cloned().unwrap_or_default();
+            let b = from_chunks.get(&(l, bucket)).cloned().unwrap_or_default();
+            for (key, x) in &a {
+                prop_assert!(b.get(key).is_some_and(|y| y.end.same_kind(&x.end)), "level {} bucket {} key {}: the end state agrees", shift, bucket, key);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bucket_that_is_partly_missing_is_never_an_exact_segment() {
+    let mut hours = vec![Hour::Lit { fresh: false, ops: vec![Op::Set(1, 3)] }];
+    hours.extend((0..5).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }));
+    hours.push(Hour::Blind(0));
+    hours.extend((0..9).map(|_| Hour::Lit { fresh: false, ops: vec![Op::Set(1, 4)] }));
+    let stream = write(0, &hours, &[]);
+    let built = level::build(Span::new(0, 15).unwrap(), &stream).unwrap();
+    let got = read(std::slice::from_ref(&built)).unwrap();
+    let bucket = &got[&(0, 0)][&1];
+    assert!(bucket.sum.flags & flag::MISSING != 0 && bucket.sum.flags & flag::EXACT != 0, "exact for part, missing for part: {:?}", bucket.sum);
+    assert_eq!((bucket.sum.first, bucket.sum.last, bucket.sum.min, bucket.sum.max), (3, 4, 3, 4));
+    assert_eq!(bucket.reason.as_deref(), Some(WHY[0]), "the bucket keeps the first missing reason for its tooltip");
+    let drawn = bucket.sum.summary();
+    assert!(!drawn.whole(), "the chart's summary of it is not a whole exact segment, so it is drawn broken where the hours were missing");
+    check(0, &hours, &[7]).unwrap();
+}
