@@ -235,7 +235,8 @@ struct Shown {
     chip: Option<TimeChip>,
     hour: Option<i32>,
     drawn: Option<Drawn>,
-    lookahead: Option<(i32, f32)>,
+    lookahead: Option<i32>,
+    fraction: f32,
 }
 
 struct Run {
@@ -295,7 +296,7 @@ impl Run {
         let panel = self.page.panel(widget);
         let model = panel.model();
         let value = model.and_then(|m| m.rows.column(widget_bars::col::VALUE).filter(|_| m.rows.len() > 0).and_then(|c| m.rows.cell(0, c).value()).and_then(Value::measured));
-        Shown { body: panel.body.clone(), chip: panel.frame.time, hour: model.map(|m| m.hour), drawn: value.and_then(Drawn::decode), lookahead: self.page.lookahead(widget) }
+        Shown { body: panel.body.clone(), chip: panel.frame.time, hour: model.map(|m| m.hour), drawn: value.and_then(Drawn::decode), lookahead: self.page.lookahead(widget), fraction: self.page.fraction(widget) }
     }
 
     fn report(&mut self) {
@@ -376,13 +377,13 @@ impl Run {
     fn cut_is_clean(&self, widget: usize, at: &Expected) -> Result<(), String> {
         let panel = self.page.panel(widget);
         let Some(model) = panel.model() else { return Ok(()) };
-        let next = self.page.lookahead(widget).and_then(|(n, _)| self.told(n).and_then(|t| t.exact(n)).and_then(|s| self.project(widget, s, n).ok()));
+        let next = self.page.lookahead(widget).and_then(|n| self.told(n).and_then(|t| t.exact(n)).and_then(|s| self.project(widget, s, n).ok()));
         let cx = Ctx::new(&self.kit.tokens, &self.kit.styles, &self.kit.text, 0);
         let mut fresh = Panel::<Bars>::new(panel.frame.clone(), panel.subject.clone(), panel.size);
         fresh.set_model(model.clone(), next);
         fresh.set_body(panel.body.clone());
         fresh.rebuild(&cx, Fades::NONE);
-        let fraction = self.page.lookahead(widget).map_or(0.0, |(_, f)| f);
+        let fraction = self.page.fraction(widget);
         fresh.pose(&cx, &widget_core::Clock { dt: DT, fraction, interval: at.interval, playing: self.clock.playing, reduced: false, reset: true });
         let top = panel.body_rect().map_or(0.0, |r| r.y0);
         let body = |p: &Panel<Bars>| p.scene().draw_list().into_iter().filter(|(r, _)| r.a[1] >= top).map(|(r, s)| (Record { slot: 0, clip: 0, ..r }, s.translate, s.scale)).collect::<Vec<_>>();
@@ -399,8 +400,8 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
     let (hour, g) = (at.hour, at.generation);
     let told = run.told(hour);
     let playing = run.clock.playing;
-    if !matches!(s.body, Body::Picture) && s.lookahead.is_some() {
-        return Err(format!("{:?} carries a lookahead {:?}", s.body, s.lookahead));
+    if !matches!(s.body, Body::Picture) && (s.lookahead.is_some() || s.fraction != 0.0) {
+        return Err(format!("{:?} carries a lookahead {:?} posed at {}", s.body, s.lookahead, s.fraction));
     }
     let undrawn = s.hour.is_none() && s.drawn.is_none();
     match &s.body {
@@ -413,9 +414,9 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
             }
             let ready = at.next.filter(|&n| run.told(n).is_some_and(|t| t.drawable_exact(widget, n)));
             match (s.lookahead, ready) {
-                (Some((n, f)), Some(r)) if n == r && (f - at.fraction).abs() < 1e-6 => {}
-                (None, None) => {}
-                (shown, ready) => return Err(format!("the page's lookahead is {shown:?} where {ready:?} is ready at fraction {}", at.fraction)),
+                (Some(n), Some(r)) if n == r && (s.fraction - at.fraction).abs() < 1e-6 => {}
+                (None, None) if s.fraction == 0.0 => {}
+                (shown, ready) => return Err(format!("the page's lookahead is {shown:?} posed at {} where {ready:?} is ready at fraction {}", s.fraction, at.fraction)),
             }
         }
         Body::Held { since } => {
@@ -650,6 +651,11 @@ fn a_failed_read_belongs_to_its_generation_and_is_asked_again_by_its_retry() {
     assert_eq!(play(&case, &failed), Ok(()), "stopped on the failure");
     let advanced = [&failed[..4], &[Op::Play { advance: 1.0, speed: 0, playing: false }]].concat();
     assert_eq!(play(&case, &advanced), Ok(()), "advanced past the failure");
+}
+
+#[test]
+fn a_widget_without_a_next_model_is_posed_at_its_own_hour() {
+    assert_eq!(play(&quiet(1_003, 1_010, 1_010), &[Op::Play { advance: 0.5, speed: 1, playing: true }, Op::DeliverAll]), Ok(()));
 }
 
 #[test]

@@ -279,9 +279,12 @@ impl Page {
         &self.widgets[widget].panel
     }
 
-    pub fn lookahead(&self, widget: usize) -> Option<(i32, f32)> {
-        let widget = &self.widgets[widget];
-        widget.lookahead.map(|hour| (hour, widget.posed))
+    pub fn lookahead(&self, widget: usize) -> Option<i32> {
+        self.widgets[widget].lookahead
+    }
+
+    pub fn fraction(&self, widget: usize) -> f32 {
+        self.widgets[widget].posed
     }
 
     pub fn requests(&mut self, clock: &Clock) -> Vec<Request> {
@@ -342,8 +345,7 @@ impl Page {
                 stats.restamps += 1;
                 widget.spare = displaced;
             }
-            let held = !matches!(widget.panel.body, Body::Picture);
-            let pose = widget_core::Clock { dt, fraction: if held { 0.0 } else { fraction }, interval, playing: clock.playing, reduced: false, reset: cut };
+            let pose = widget_core::Clock { dt, fraction: if widget.lookahead.is_some() { fraction } else { 0.0 }, interval, playing: clock.playing, reduced: false, reset: cut };
             widget.posed = pose.fraction;
             widget.panel.pose(cx, &pose);
             let patch = widget.panel.patch();
