@@ -1,0 +1,184 @@
+use std::sync::Arc;
+
+use scene_marks::{Point, Rect};
+use widget_core::list::{ListEvent, ListRules};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous, Skeleton};
+
+use crate::facts::{self, STARTED, said};
+use crate::layout::{self, TimelineLayout, TimelineState, TimelineTarget};
+use crate::marks;
+use crate::model::{TimelineModel, opens_of, start_of};
+use crate::window::{self, Zoom};
+
+pub struct Timeline;
+
+impl Family for Timeline {
+    type Model = TimelineModel;
+    type State = TimelineState;
+    type Layout = TimelineLayout;
+    type Target = TimelineTarget;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>) -> TimelineLayout {
+        layout::layout(model, next, state, body, cx)
+    }
+
+    fn relayout(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Timeline>) -> TimelineLayout {
+        layout::relayout(model, next, state, body, cx, previous)
+    }
+
+    fn marks(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState, cx: &Ctx<'_>, out: &mut Out<TimelineTarget>) {
+        marks::marks(model, layout, state, cx, out);
+    }
+
+    fn reduce(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState, input: &Input<TimelineTarget>, cx: &Ctx<'_>) -> (TimelineState, Vec<Intent>) {
+        match input {
+            Input::Wheel { at, delta } if over_axis(layout, *at) => {
+                let zoom = zoomed(model, layout, state, *at, *delta, cx);
+                return (TimelineState { zoom, ..state.clone() }, Vec::new());
+            }
+            Input::Key { nav: nav @ (Nav::Left | Nav::Right), .. } if state.zoom.is_some() => {
+                let st = &cx.styles.timeline;
+                let by = (layout.window.hours() as f32 * st.pan_ratio).round() as i32;
+                let by = if *nav == Nav::Left { -by.max(1) } else { by.max(1) };
+                return (TimelineState { zoom: panned(model, layout, by), ..state.clone() }, Vec::new());
+            }
+            _ => {}
+        }
+        let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        let mut next = TimelineState { list, ..state.clone() };
+        let mut intents = Vec::new();
+        for e in events {
+            match e {
+                ListEvent::Activate(TimelineTarget::Run(_, run)) => {
+                    if let Some(hour) = model.runs.row(&run).and_then(start_of).and_then(|h| i32::try_from(h).ok()) {
+                        intents.push(Intent::Seek { hour });
+                    }
+                }
+                ListEvent::Activate(TimelineTarget::Toggle(lane)) => {
+                    toggle(model, &mut next, &lane);
+                }
+                ListEvent::Activate(TimelineTarget::Lane(lane)) => {
+                    if !toggle(model, &mut next, &lane)
+                        && let Some(hour) = layout.index.runs(&lane).iter().rev().find_map(|k| model.runs.row(k).and_then(start_of)).and_then(|h| i32::try_from(h).ok())
+                    {
+                        intents.push(Intent::Seek { hour });
+                    }
+                }
+                ListEvent::Menu { target, at } => {
+                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.lane().0.clone()) });
+                }
+            }
+        }
+        (next, intents)
+    }
+
+    fn pointed(model: &TimelineModel, state: &TimelineState, layout: &TimelineLayout) -> Option<TimelineTarget> {
+        state.list.pointed(&layout.rows(model))
+    }
+
+    fn settle(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState) -> TimelineState {
+        let flipped = state.flipped.iter().filter(|k| model.lanes.row(k).is_some_and(|r| opens_of(r).is_some())).cloned().collect();
+        TimelineState { list: state.list.settled(&layout.rows(model)), zoom: window::settled(model, state.zoom.as_ref()), flipped }
+    }
+
+    fn drawn(_model: &TimelineModel, layout: &TimelineLayout) -> Vec<Drawn> {
+        layout.drawn()
+    }
+
+    fn tooltip(model: &TimelineModel, layout: &TimelineLayout, target: &TimelineTarget) -> Option<Tooltip> {
+        tooltip(model, layout, target)
+    }
+}
+
+fn toggle(model: &TimelineModel, state: &mut TimelineState, lane: &widget_core::model::RowKey) -> bool {
+    if !model.lanes.row(lane).is_some_and(|r| opens_of(r).is_some()) {
+        return false;
+    }
+    match state.flipped.iter().position(|k| k == lane) {
+        Some(i) => {
+            state.flipped.remove(i);
+        }
+        None => state.flipped.push(lane.clone()),
+    }
+    true
+}
+
+fn over_axis(l: &TimelineLayout, at: Point) -> bool {
+    l.geo.axis.contains(at) && at.x >= l.geo.plot.0 && at.x <= l.geo.plot.1
+}
+
+fn zoomed(model: &TimelineModel, l: &TimelineLayout, state: &TimelineState, at: Point, delta: Point, cx: &Ctx<'_>) -> Option<Zoom> {
+    let st = &cx.styles.timeline;
+    let all = window::full(model);
+    let w = l.window;
+    if delta.y == 0.0 {
+        if delta.x == 0.0 {
+            return state.zoom;
+        }
+        let per = window::hours_px(w, l.geo.plot);
+        let by = if per > 0.0 { (f64::from(delta.x) / per).round() as i32 } else { 0 };
+        return panned(model, l, by);
+    }
+    let factor = if delta.y > 0.0 { st.zoom_step } else { st.zoom_step.recip() };
+    let floor = i32::try_from(st.zoom_min_hours).unwrap_or(i32::MAX).min(all.hours());
+    let span = ((w.hours() as f32 * factor).round() as i32).clamp(floor.max(1), all.hours().max(1));
+    if span >= all.hours() {
+        return None;
+    }
+    let pivot = l.hour_at(at.x);
+    let left = (f64::from(pivot - w.start) * f64::from(span) / f64::from(w.hours().max(1))).round() as i32;
+    let start = (pivot - left).clamp(all.start, all.end - span);
+    let end = start + span;
+    Some(Zoom { span, end: (end < all.end).then_some(end) })
+}
+
+fn panned(model: &TimelineModel, l: &TimelineLayout, by: i32) -> Option<Zoom> {
+    let all = window::full(model);
+    let w = l.window;
+    if w.hours() >= all.hours() {
+        return None;
+    }
+    let start = (w.start.saturating_add(by)).clamp(all.start, all.end - w.hours());
+    let end = start + w.hours();
+    Some(Zoom { span: w.hours(), end: (end < all.end).then_some(end) })
+}
+
+pub const ONGOING_SINCE: &str = "Ongoing since";
+
+pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarget) -> Option<Tooltip> {
+    let i = model.lanes.position(target.lane())?;
+    let line = l.line_of(target.lane(), model)?;
+    let mut lane = facts::lane(&model.lanes, i);
+    lane.unshown = l.placed(target.lane()).map(|p| p.unshown.clone()).unwrap_or_default();
+    let band = l.lane_rect(line);
+    match target {
+        TimelineTarget::Toggle(_) => None,
+        TimelineTarget::Run(_, run) => {
+            let row = model.runs.row(run)?;
+            let f = facts::run(model, row)?;
+            let title = f.label_said().map_or_else(|| lane.title(), |s| s.drawn);
+            let end = f.end.map_or(model.hour.saturating_add(1), |e| e.saturating_add(1));
+            let anchor = Rect::new(l.x(f.start).max(l.geo.plot.0), band.y0, l.x(end).min(l.geo.plot.1).max(l.x(f.start)), band.y1);
+            Some(Tooltip { title, hour: Some(model.hour), rows: f.tip_rows(&lane), note: None, anchor })
+        }
+        TimelineTarget::Lane(key) => {
+            let mut rows = lane.tip_rows();
+            for k in l.index.runs(key) {
+                let Some(f) = model.runs.row(k).and_then(|r| facts::run(model, r)).filter(facts::RunFacts::ongoing) else { continue };
+                let label = f.label_said().map_or_else(|| ONGOING_SINCE.to_owned(), |s| s.drawn);
+                let began = said(&f.began(), STARTED);
+                let value = match TipValue::of(&began) {
+                    TipValue::Exact(e) => TipValue::Text(format!("{ONGOING_SINCE} {e}")),
+                    other => other,
+                };
+                rows.push(TipRow::new(label, value));
+            }
+            let title = lane.title();
+            let _: Arc<str> = Arc::from(key.as_str());
+            Some(Tooltip { title, hour: Some(model.hour), rows, note: None, anchor: band })
+        }
+    }
+}

@@ -1,0 +1,115 @@
+use scene_marks::{ClipId, Key, Node, Point, Rect, RectStyle, Role, Tween};
+use widget_core::art::art;
+use widget_core::ctx::Ctx;
+use widget_core::out::{AxisKey, Moving, Out};
+use widget_core::paint::{focus_ring, hatch, legend};
+use widget_core::{Domain, Projection, Window};
+
+use crate::layout::{Mark, TimelineLayout, TimelineState, TimelineTarget, list_key};
+use crate::model::{Kind, TimelineModel};
+use crate::window::Span;
+
+fn lanes_y() -> AxisKey {
+    AxisKey(Key::of(("timeline", "lanes y")))
+}
+
+pub fn window_key() -> Key {
+    Key::of(("timeline", "window"))
+}
+
+fn k(what: &str, lane: &str) -> Key {
+    Key::of(("timeline", what, lane))
+}
+
+pub fn draw(out: &mut Out<TimelineTarget>, key: Key, marks: &[Mark], cx: &Ctx<'_>) {
+    for (n, m) in marks.iter().enumerate() {
+        let at = key.child(n);
+        match m {
+            Mark::Rect { rect, radius, ink } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius)),
+            Mark::Hatch { rect, radius } => out.b.hatch(at, *rect, &hatch(cx, *radius)),
+            Mark::Line { ends, width, ink } => out.b.line(at, *ends, *width, *ink),
+            Mark::Text { origin, text, ink } => out.b.text(at, *origin, text, *ink),
+            Mark::Art { rect, art: a, radius } => art(out, at, *rect, a, *radius, cx),
+            Mark::Ring { rect } => focus_ring(out, at, *rect, cx),
+            Mark::Hit { target, rect } => {
+                out.hit(target.clone(), *rect);
+            }
+            Mark::Node { key, role, rect, name, value, parent } => {
+                let mut node = Node::new(*key, *role, *rect).name(name.clone());
+                if let Some((printed, spoken)) = value {
+                    node = node.value(printed.clone(), spoken.clone());
+                }
+                out.b.node_in(node, *parent);
+            }
+            Mark::Shown { .. } => {}
+        }
+    }
+}
+
+fn data(l: &TimelineLayout, s: Span) -> (f32, f32) {
+    ((i64::from(s.start) - i64::from(l.first)) as f32, (i64::from(s.end) - i64::from(l.first)) as f32)
+}
+
+pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, cx: &Ctx<'_>, out: &mut Out<TimelineTarget>) {
+    let geo = &l.geo;
+    let body = l.body;
+    let bottom = geo.rows_top + geo.viewport;
+    let window = Window { px: geo.plot, data: Tween::new(data(l, l.window), data(l, l.next_window.unwrap_or(l.window))), origin: 0.0 };
+    out.domain(Domain { key: lanes_y(), target: (0.0, 1.0), data: Tween::from((0.0, 1.0)) });
+    out.node(Node::new(list_key(), Role::List, Rect::new(body.x0, geo.rows_top, body.x1, bottom)).hour(model.hour));
+    if let Some((r, entries, stamp)) = &l.legend {
+        out.still();
+        let key = Key::of(("timeline", "legend"));
+        out.group(key, *stamp, |out| legend(out, key.child("marks"), *r, entries, None, cx));
+    }
+    let dot = cx.styles.timeline.playhead_dot;
+    let plot_band = Rect::new(geo.plot.0, geo.axis.y0, geo.plot.1, bottom);
+    let axis_clip = out.b.clip(plot_band);
+    out.b.set_clip(axis_clip);
+    out.project(Projection { key: window_key(), x: Some(window), y: None, point: None, fade: None, opacity: 1.0 });
+    let axis = Key::of(("timeline", "axis"));
+    out.group(axis, l.axis.stamp, |out| draw(out, axis.child("marks"), &l.axis.marks, cx));
+    let lanes_clip = out.b.clip(Rect::new(body.x0, geo.rows_top, body.x1, bottom));
+    let plot_clip = out.b.clip(Rect::new(geo.plot.0, geo.rows_top, geo.plot.1, bottom));
+    for p in &l.placed {
+        let lane = p.key.as_str();
+        let y = geo.rows_top + p.top - l.scroll;
+        out.b.set_clip(lanes_clip);
+        out.moving(Moving { key: k("head", lane), x: 0.0, y: p.top, offset: geo.rows_top - l.scroll, glide: false, axis: None, opacity: 1.0 });
+        let head = k("head group", lane);
+        out.group(head, p.head_stamp, |out| draw(out, head.child("marks"), &p.head, cx));
+        if p.kind == Kind::Heading {
+            continue;
+        }
+        out.b.set_clip(plot_clip);
+        let rows = Some((lanes_y(), (y, y + 1.0)));
+        out.project(Projection { key: k("plot", lane), x: Some(window), y: rows, point: None, fade: None, opacity: 1.0 });
+        let done = k("runs group", lane);
+        out.group(done, p.runs_stamp, |out| draw(out, done.child("marks"), &p.runs, cx));
+        let live = k("live group", lane);
+        out.group(live, p.live_stamp, |out| draw(out, live.child("marks"), &p.live, cx));
+        if let Some(at) = p.edge_at {
+            out.project(Projection { key: k("edge", lane), x: Some(window), y: rows, point: Some(at.map(|x| Point::new(x, 0.0))), fade: None, opacity: 1.0 });
+            let edge = k("edge group", lane);
+            out.group(edge, p.edge_stamp, |out| draw(out, edge.child("marks"), &p.edges, cx));
+        }
+    }
+    out.b.set_clip(axis_clip);
+    out.b.select_slot(window_key());
+    let gaps = Key::of(("timeline", "gaps"));
+    out.group(gaps, l.gaps.stamp, |out| draw(out, gaps.child("marks"), &l.gaps.marks, cx));
+    let head_clip = out.b.clip(Rect::new(geo.plot.0 - dot, geo.axis.y0, geo.plot.1 + dot, bottom));
+    out.b.set_clip(head_clip);
+    let now = data(l, Span { start: l.hour.saturating_add(1), end: l.hour.saturating_add(1) }).0;
+    let then = l.next_hour.map_or(now, |h| data(l, Span { start: h.saturating_add(1), end: h.saturating_add(1) }).0);
+    out.project(Projection { key: Key::of(("timeline", "playhead")), x: Some(window), y: None, point: Some(Tween::new(Point::new(now, 0.0), Point::new(then, 0.0))), fade: None, opacity: 1.0 });
+    let playhead = Key::of(("timeline", "playhead group"));
+    out.group(playhead, l.playhead.stamp, |out| draw(out, playhead.child("marks"), &l.playhead.marks, cx));
+    out.b.set_clip(ClipId::WIDGET);
+    if let Some(e) = &l.empty {
+        out.still();
+        let empty = Key::of(("timeline", "empty group"));
+        out.group(empty, e.stamp, |out| draw(out, empty.child("marks"), &e.marks, cx));
+    }
+    out.still();
+}
