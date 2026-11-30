@@ -170,6 +170,7 @@ impl Army {
     }
 
     fn part_set(&mut self, tokens: &fold::In<'_>) -> Vec<Arc<Part>> {
+        fold::visit(self.mix.len());
         let held: Vec<u32> = self.mix.iter().filter(|(slot, _)| self.placed(**slot)).flat_map(|(_, held)| held.keys().copied()).collect();
         let mut keys: BTreeMap<String, Arc<Part>> = BTreeMap::new();
         for token in held {
@@ -189,6 +190,7 @@ impl Army {
     }
 
     fn unplaced(&self) -> Cell {
+        fold::visit(self.totals.len());
         let count = i64::try_from(self.totals.keys().filter(|&&slot| !self.holding.held(slot)).count()).unwrap_or(i64::MAX);
         Cell::Value(match self.holding.unresolved() {
             Some(_) => Value::partial(Fixed::from(count), reason(UNPLACED_WHY), Bound::AtLeast),
@@ -268,6 +270,9 @@ impl Fold for Army {
                 let owner = (key >> 40) as u32;
                 if let Some(held) = self.mix.get_mut(&owner) {
                     held.remove(&(key as u32));
+                    if held.is_empty() {
+                        self.mix.remove(&owner);
+                    }
                 }
                 touched.insert(owner);
                 shape = true;
@@ -288,7 +293,6 @@ impl Fold for Army {
             shape = true;
             all = true;
         }
-        self.mix.retain(|_, held| !held.is_empty());
         let why = self.holding.refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refusal(TableId::ArmyTotals)));
         if let Some(why) = why {
             if !self.refused || totals.moved || holders.moved {
@@ -326,6 +330,7 @@ impl Fold for Army {
         }
         let unplaced = self.unplaced.clone().unwrap_or_default();
         if all {
+            fold::visit(self.totals.len());
             touched.extend(self.shown.ids());
             touched.extend(self.totals.keys().copied());
         }
