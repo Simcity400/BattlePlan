@@ -10,7 +10,6 @@ pub enum Panel {
     Closed,
     Picker { query: String, chosen: Option<ViewRef> },
     Naming { name: String },
-    Saving { name: String, document: Box<PagesDocument> },
     ConfirmDiscard,
     ConfirmReset,
 }
@@ -71,8 +70,6 @@ pub enum PagesEvent {
     Change(PlacementId, Change),
     AddBelow { source: PlacementId, view: ViewRef },
     #[serde(skip)]
-    Written,
-    #[serde(skip)]
     CommitAll,
 }
 
@@ -109,7 +106,6 @@ impl Kind for PagesEvent {
             PagesEvent::Save(_) => "save",
             PagesEvent::Change(..) => "change",
             PagesEvent::AddBelow { .. } => "add-below",
-            PagesEvent::Written => "written",
             PagesEvent::CommitAll => "commit-all",
         }
     }
@@ -131,7 +127,6 @@ pub const NO_LAYOUT: &str = "That layout no longer exists.";
 pub const NO_WIDGET: &str = "That widget is no longer on this layout.";
 pub const NAME_A_LAYOUT: &str = "Enter a layout name.";
 pub const NAME_A_PAGE: &str = "Enter a page name.";
-pub const NOT_SAVED: &str = "Couldn’t save this layout. Your changes are still here.";
 
 pub fn taken(name: &str) -> String {
     format!("“{name}” is already a layout. Choose another name.")
@@ -141,6 +136,7 @@ pub fn taken(name: &str) -> String {
 pub struct Pages {
     doc: PagesDocument,
     edits: BTreeMap<PageId, Edit>,
+    eras: BTreeMap<PageId, u32>,
     task: PageTask,
     catalogue: Catalogue,
 }
@@ -148,7 +144,7 @@ pub struct Pages {
 impl Pages {
     pub fn new(catalogue: Catalogue, saved: Option<PagesDocument>) -> Self {
         let document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).unwrap_or_else(|| catalogue.document());
-        Pages { doc: document, edits: BTreeMap::new(), task: PageTask::Idle, catalogue }
+        Pages { doc: document, edits: BTreeMap::new(), eras: BTreeMap::new(), task: PageTask::Idle, catalogue }
     }
 
     pub fn document(&self) -> &PagesDocument {
@@ -161,6 +157,18 @@ impl Pages {
 
     pub fn shown(&self) -> &PageId {
         &self.document().shown
+    }
+
+    pub fn place(&self) -> crate::frame::Place {
+        let page = self.shown().clone();
+        let era = self.eras.get(&page).copied().unwrap_or(0);
+        crate::frame::Place { layout: self.document().shown().current, era, page }
+    }
+
+    fn new_era(&mut self, pages: Vec<PageId>) {
+        for page in pages {
+            *self.eras.entry(page).or_default() += 1;
+        }
     }
 
     pub fn task(&self) -> &PageTask {
@@ -412,7 +420,7 @@ impl Pages {
     fn saved_as(&mut self, how: SaveAs) -> Outcome<PagesEffect> {
         let page = self.shown().clone();
         let (draft, name) = match self.edits.get(&page).cloned() {
-            Some(Edit::Editing { draft, panel: Panel::Naming { name } | Panel::Saving { name, .. } }) => (draft, name),
+            Some(Edit::Editing { draft, panel: Panel::Naming { name } }) => (draft, name),
             _ => return Outcome::Ignored(Ignored::NotNow),
         };
         let name = name.trim().to_owned();
@@ -438,29 +446,22 @@ impl Pages {
                 entry.current = id;
             }
         }
-        if let Err(refusal) = crate::document::Document::check(&doc) {
-            return Outcome::Refused(refusal);
-        }
-        self.edits.insert(page, Edit::Editing { draft, panel: Panel::Saving { name, document: Box::new(doc.clone()) } });
-        Outcome::one(PagesEffect::Save(doc))
+        let mut edits = self.edits.clone();
+        edits.remove(&page);
+        self.edited(doc, edits)
     }
 
     fn commit_all(&mut self) -> Outcome<PagesEffect> {
         let mut doc = self.doc.clone();
-        let mut edits = BTreeMap::new();
         for (page, edit) in &self.edits {
-            match (edit, doc.page_mut(page)) {
-                (Edit::Editing { panel: Panel::Saving { .. }, .. }, _) => {
-                    edits.insert(page.clone(), edit.clone());
-                }
-                (Edit::Editing { draft, .. }, Some(entry)) => entry.layout_mut().placements = draft.clone(),
-                _ => {}
+            if let (Edit::Editing { draft, .. }, Some(entry)) = (edit, doc.page_mut(page)) {
+                entry.layout_mut().placements = draft.clone();
             }
         }
-        if doc == self.doc && edits == self.edits && self.task == PageTask::Idle {
+        if doc == self.doc && self.edits.is_empty() && self.task == PageTask::Idle {
             return Outcome::Ignored(Ignored::Unchanged);
         }
-        let outcome = self.edited(doc, edits);
+        let outcome = self.edited(doc, BTreeMap::new());
         if outcome.applied() {
             self.task = PageTask::Idle;
         }
@@ -506,6 +507,39 @@ impl Machine for Pages {
     const RESTING: &'static [&'static str] = &["viewing", "editing"];
 
     fn step(&mut self, event: PagesEvent) -> Outcome<PagesEffect> {
+        let (editing, reset) = (self.edits.keys().cloned().collect::<std::collections::BTreeSet<_>>(), event == PagesEvent::ResetPages);
+        let outcome = self.act(event);
+        if outcome.applied() {
+            let now: std::collections::BTreeSet<PageId> = self.edits.keys().cloned().collect();
+            let rebuilt = if reset { self.doc.pages.iter().map(|page| page.id.clone()).collect() } else { editing.symmetric_difference(&now).cloned().collect() };
+            self.new_era(rebuilt);
+        }
+        outcome
+    }
+
+    fn kind(&self) -> &'static str {
+        match self.task {
+            PageTask::Renaming { .. } => return "renaming-page",
+            PageTask::Deleting { .. } => return "confirming-delete",
+            PageTask::Idle => {}
+        }
+        match self.edit(self.shown()) {
+            Edit::Viewing => "viewing",
+            Edit::Editing { panel: Panel::Closed, .. } => "editing",
+            Edit::Editing { panel: Panel::Picker { .. }, .. } => "picking",
+            Edit::Editing { panel: Panel::Naming { .. }, .. } => "naming",
+            Edit::Editing { panel: Panel::ConfirmDiscard, .. } => "confirming-discard",
+            Edit::Editing { panel: Panel::ConfirmReset, .. } => "confirming-reset",
+        }
+    }
+
+    fn awaiting(&self) -> Vec<Token> {
+        Vec::new()
+    }
+}
+
+impl Pages {
+    fn act(&mut self, event: PagesEvent) -> Outcome<PagesEffect> {
         let page = self.shown().clone();
         let saved = self.document().shown().layout().placements.clone();
         let dirty = self.dirty(&page);
@@ -544,12 +578,13 @@ impl Machine for Pages {
                 self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name } })
             }
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Done) => self.set_edit(Edit::Viewing),
-            (Edit::Editing { draft, panel: Panel::Closed | Panel::Naming { .. } | Panel::Saving { .. } }, PagesEvent::Discard) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmDiscard }),
+            (Edit::Editing { draft, panel: Panel::Closed | Panel::Naming { .. } }, PagesEvent::Discard) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmDiscard }),
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Discard) => self.set_edit(Edit::Viewing),
             (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Reset) => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmReset }),
             (Edit::Editing { panel: Panel::ConfirmDiscard, .. }, PagesEvent::Confirm) => self.set_edit(Edit::Viewing),
             (Edit::Editing { panel: Panel::ConfirmReset, .. }, PagesEvent::Confirm) => {
                 let draft = self.catalogue.defaults(&page);
+                self.new_era(vec![page]);
                 self.set_edit(Edit::Editing { draft, panel: Panel::Closed })
             }
             (Edit::Editing { draft, panel }, PagesEvent::Back) if panel != Panel::Closed => self.set_edit(Edit::Editing { draft, panel: Panel::Closed }),
@@ -592,36 +627,11 @@ impl Machine for Pages {
                 }
                 self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name: next } })
             }
-            (Edit::Editing { panel: Panel::Naming { .. } | Panel::Saving { .. }, .. }, PagesEvent::Save(how)) => self.saved_as(how),
-            (Edit::Editing { draft, panel: Panel::Saving { .. } }, PagesEvent::Name(name)) => self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name } }),
-            (Edit::Editing { panel: Panel::Saving { document, .. }, .. }, PagesEvent::Written) => {
-                self.doc = *document;
-                self.set_edit(Edit::Viewing)
-            }
+            (Edit::Editing { panel: Panel::Naming { .. }, .. }, PagesEvent::Save(how)) => self.saved_as(how),
             _ => Outcome::Ignored(Ignored::NotNow),
         }
     }
 
-    fn kind(&self) -> &'static str {
-        match self.task {
-            PageTask::Renaming { .. } => return "renaming-page",
-            PageTask::Deleting { .. } => return "confirming-delete",
-            PageTask::Idle => {}
-        }
-        match self.edit(self.shown()) {
-            Edit::Viewing => "viewing",
-            Edit::Editing { panel: Panel::Closed, .. } => "editing",
-            Edit::Editing { panel: Panel::Picker { .. }, .. } => "picking",
-            Edit::Editing { panel: Panel::Naming { .. }, .. } => "naming",
-            Edit::Editing { panel: Panel::Saving { .. }, .. } => "saving",
-            Edit::Editing { panel: Panel::ConfirmDiscard, .. } => "confirming-discard",
-            Edit::Editing { panel: Panel::ConfirmReset, .. } => "confirming-reset",
-        }
-    }
-
-    fn awaiting(&self) -> Vec<Token> {
-        Vec::new()
-    }
 }
 
 const PAGES_TABLE: &[Transition] = table! {
@@ -665,12 +675,7 @@ const PAGES_TABLE: &[Transition] = table! {
     "naming", "back" => "editing";
     "naming", "discard" => "confirming-discard";
     "naming", "name" => "naming";
-    "naming", "save" => "saving" ["save"];
-    "saving", "save" => "saving" ["save"];
-    "saving", "name" => "naming";
-    "saving", "discard" => "confirming-discard";
-    "saving", "back" => "editing";
-    "saving", "written" => "viewing";
+    "naming", "save" => "viewing" ["save"];
     "viewing", "commit-all" => "viewing" ["save"];
     "viewing", "commit-all" => "viewing";
     "editing", "commit-all" => "viewing" ["save"];
@@ -681,7 +686,6 @@ const PAGES_TABLE: &[Transition] = table! {
     "confirming-discard", "commit-all" => "viewing" ["save"];
     "confirming-reset", "commit-all" => "viewing" ["save"];
     "confirming-reset", "commit-all" => "viewing";
-    "saving", "commit-all" => "saving" ["save"];
     "renaming-page", "commit-all" => "viewing";
     "renaming-page", "commit-all" => "viewing" ["save"];
     "confirming-delete", "commit-all" => "viewing";

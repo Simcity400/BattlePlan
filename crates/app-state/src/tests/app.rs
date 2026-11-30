@@ -161,7 +161,7 @@ fn a_save_that_fails_while_leaving_is_asked_about_again_and_stay_keeps_the_app_o
     app.step(AppEvent::Leave(Leave::Close));
     let token = layout_write(&app.step(AppEvent::Leaving(LeavingEvent::Save)).effects());
     app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(token, "The disk is full.".into())));
-    assert_eq!((app.leaving().kind(), app.prompt().unwrap().detail.as_str()), ("asking", "A settings change isn’t saved."), "the failed write is asked about again");
+    assert_eq!((app.leaving().kind(), app.prompt().unwrap().detail.as_str()), ("asking", "Your pages and layouts couldn’t be saved."), "the failed write is asked about again");
     app.step(AppEvent::Leaving(LeavingEvent::Stay));
     assert_eq!(*app.leaving(), Leaving::Staying, "a close never lurks behind a failed save");
 }
@@ -569,17 +569,13 @@ fn failed_layout_retry_writes_the_current_draft() {
     app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
     app.step(AppEvent::Pages(PagesEvent::Done));
     let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))).effects());
+    assert_eq!(app.pages().kind(), "viewing", "the save is in the document at once");
     app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The disk is full.".into())));
-    assert_eq!(app.snapshot().page.state, "not-saved");
-    let again = app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))).effects();
-    assert_eq!(writes(&again).len(), 1, "saving again after a failure writes again: {again:?}");
-    assert_eq!(app.pages().kind(), "saving");
-    app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(writes(&again)[0], "The disk is full.".into())));
-    app.step(AppEvent::Pages(PagesEvent::Discard));
-    app.step(AppEvent::Pages(PagesEvent::Confirm));
-    assert_eq!((app.pages().kind(), app.layouts().kind()), ("viewing", "saved"), "the discarded draft is no longer what a retry would write");
-    assert_eq!(app.layouts().value(), app.pages().document());
-    assert_eq!(app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)), Outcome::Ignored(Ignored::NotNow), "nothing failed is left to retry");
+    let snapshot = app.snapshot();
+    assert_eq!((snapshot.writes.layouts.state, snapshot.writes.layouts.why.as_deref()), ("failed", Some("The disk is full.")), "not saved is the layouts write's failure");
+    let again = app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)).effects();
+    let [AppEffect::Layouts(SaveEffect::Write { ref document, .. })] = again[..] else { panic!("{again:?}") };
+    assert_eq!(&document.0, app.pages().document(), "a retry writes the current document");
 }
 
 #[test]
@@ -720,7 +716,7 @@ fn an_import_cannot_succeed_without_delivering_its_theme() {
 }
 
 #[test]
-fn a_retried_layout_write_that_lands_closes_the_save_panel_and_a_new_name_writes_nothing_old() {
+fn a_retried_layout_write_that_lands_leaves_the_saved_layout_on_disk() {
     let mut app = start();
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
@@ -728,13 +724,12 @@ fn a_retried_layout_write_that_lands_closes_the_save_panel_and_a_new_name_writes
     app.step(AppEvent::Pages(PagesEvent::Name("X".into())));
     let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects());
     app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The disk is full.".into())));
-    assert_eq!(app.snapshot().page.state, "not-saved");
     let second = layout_write(&app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)).effects());
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(second)));
-    assert_eq!((app.snapshot().page.state, app.layouts().kind()), ("viewing", "saved"), "X is on disk, so the panel is closed");
+    assert_eq!((app.pages().kind(), app.layouts().kind()), ("viewing", "saved"));
     assert_eq!(app.pages().document().shown().layout().name, "X");
     assert_eq!(app.layouts().value(), app.pages().document());
-    assert!(writes(&app.step(AppEvent::Pages(PagesEvent::Name("Y".into()))).effects()).is_empty(), "no old document is written over X");
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Name("Y".into()))), Outcome::Ignored(Ignored::NotNow), "there is no panel left to type into");
 }
 
 #[test]
@@ -911,4 +906,166 @@ fn closing_the_recording_a_running_export_reads_cancels_it() {
     let closed = app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects();
     assert!(closed.contains(&AppEffect::Export(ExportEffect::Cancel { token })), "{closed:?}");
     assert_eq!(app.export().kind(), "cancelled");
+}
+
+fn landed(app: &mut App, effects: Vec<AppEffect>, mut disk: Option<crate::layout::PagesDocument>) -> (Vec<AppEffect>, Option<crate::layout::PagesDocument>) {
+    let mut pending: Vec<AppEffect> = effects;
+    let mut all = Vec::new();
+    while let Some(index) = pending.iter().position(|e| matches!(e, AppEffect::Layouts(SaveEffect::Write { .. }))) {
+        let AppEffect::Layouts(SaveEffect::Write { token, document }) = pending.remove(index) else { unreachable!() };
+        disk = Some(document.0);
+        let next = app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token))).effects();
+        all.extend(next.clone());
+        pending.extend(next);
+    }
+    all.extend(pending);
+    (all, disk)
+}
+
+#[test]
+fn leave_save_preserves_both_pages() {
+    let mut app = start();
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    let overview = app.pages().placements().to_vec();
+    let token = layout_write(&app.step(AppEvent::Pages(PagesEvent::Show(crate::layout::PageId("land".into())))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    app.step(AppEvent::Pages(PagesEvent::Name("X".into())));
+    let mut effects = app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects();
+    app.step(AppEvent::Leave(Leave::Close));
+    effects.extend(app.step(AppEvent::Leaving(LeavingEvent::Save)).effects());
+    let (after, disk) = landed(&mut app, effects, None);
+    assert!(after.contains(&AppEffect::Exit), "{after:?}");
+    let document = app.pages().document();
+    assert_eq!(document.page(&crate::layout::PageId("overview".into())).unwrap().layout().placements, overview, "the Overview draft is saved");
+    assert_eq!(document.page(&crate::layout::PageId("land".into())).unwrap().layout().name, "X", "and so is X");
+    assert_eq!(disk.as_ref(), Some(document), "the last write that landed holds both");
+}
+
+#[test]
+fn discard_requires_confirmation_to_revoke_a_save() {
+    let mut app = start();
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    app.step(AppEvent::Pages(PagesEvent::Name("X".into())));
+    let mut effects = app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects();
+    effects.extend(app.step(AppEvent::Pages(PagesEvent::Discard)).effects());
+    let (after, disk) = landed(&mut app, effects, None);
+    let (_, disk) = landed(&mut app, after, disk);
+    app.step(AppEvent::Pages(PagesEvent::Back));
+    assert_eq!(app.pages().document().shown().layout().name, "X", "nothing revoked the save before the user confirmed");
+    assert_eq!(disk.as_ref().map(|doc| doc.shown().layout().name.as_str()), Some("X"));
+}
+
+#[test]
+fn discarding_failed_notes_does_not_discard_a_later_setting() {
+    use crate::files::{FilesEffect, FilesEvent, ImageUse, Job};
+    let mut app = start();
+    let notes = app.step(AppEvent::Note(crate::session::NoteEdit::Rename(crate::session::RecordingId("r".into()), "Plan Z".into()))).effects();
+    let Some(token) = notes.iter().find_map(|e| match e { AppEffect::Notes(SaveEffect::Write { token, .. }) => Some(*token), _ => None }) else { panic!("{notes:?}") };
+    app.step(AppEvent::NotesWrite(SaveEvent::NotWritten(token, "The disk is full.".into())));
+    let [AppEffect::Files(FilesEffect::Store { token: file, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
+    app.step(AppEvent::Leave(Leave::Close));
+    app.step(AppEvent::Leaving(LeavingEvent::Discard));
+    let stored = app.step(AppEvent::Files(FilesEvent::Stored { token: file, image: "img-1".into() })).effects();
+    let Some(setting) = stored.iter().find_map(|e| match e { AppEffect::Settings(SaveEffect::Write { token, .. }) => Some(*token), _ => None }) else { panic!("{stored:?}") };
+    let failed = app.step(AppEvent::SettingsWrite(SaveEvent::NotWritten(setting, "The disk is full.".into()))).effects();
+    assert!(!failed.contains(&AppEffect::Exit), "the settings failure was never accepted: {failed:?}");
+    assert_eq!(app.leaving().kind(), "asking");
+}
+
+#[test]
+fn failed_export_reasks_before_exit() {
+    use crate::files::{FilesEffect, FilesEvent, Job};
+    let mut app = start();
+    let theme = crate::settings::Theme { id: "dusk".into(), name: "Dusk".into(), dark: Default::default(), light: Default::default() };
+    let [AppEffect::Files(FilesEffect::Export { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ExportTheme { theme, to: "/themes/dusk.json".into() }))).effects()[..] else { panic!() };
+    app.step(AppEvent::Leave(Leave::Close));
+    let failed = app.step(AppEvent::Files(FilesEvent::NotDone { token, why: "The folder is gone.".into() })).effects();
+    assert!(!failed.contains(&AppEffect::Exit), "a failed theme export is asked about: {failed:?}");
+    assert_eq!(app.leaving().kind(), "asking");
+}
+
+#[test]
+fn a_video_export_that_fails_while_its_prompt_is_open_waits_for_the_answer() {
+    let mut app = start();
+    open(&mut app, 0);
+    app.step(AppEvent::ExportOf(Target::Map));
+    let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
+    app.step(AppEvent::Leave(Leave::Close));
+    let failed = app.step(AppEvent::Export(crate::export::ExportEvent::NotFinished { token, why: "The encoder stopped.".into(), partial: None })).effects();
+    assert!(!failed.contains(&AppEffect::Exit), "{failed:?}");
+    assert_eq!(app.leaving().kind(), "asking", "the prompt is left only by the user's answer");
+}
+
+#[test]
+fn undo_cannot_restore_a_discarded_draft_into_a_saved_layout() {
+    let mut app = start();
+    let chart = app.pages().placements()[1].clone();
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Frames(FramesEvent::Set(chart.id, Change::View(view("map")))));
+    app.step(AppEvent::Frames(FramesEvent::Set(chart.id, Change::Zoom(150))));
+    app.step(AppEvent::ResetWidget(chart.id));
+    app.step(AppEvent::Pages(PagesEvent::Discard));
+    app.step(AppEvent::Pages(PagesEvent::Confirm));
+    assert_eq!(app.pages().kind(), "viewing");
+    assert_eq!(app.frames().kind(), "resting", "the undo ended with its draft");
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
+    assert_eq!(app.pages().placements()[1], chart, "the saved chart is untouched");
+}
+
+#[test]
+fn reset_pages_invalidates_widget_undo() {
+    let mut app = start();
+    let chart = app.pages().placements()[1].id;
+    let token = layout_write(&app.step(AppEvent::Frames(FramesEvent::Set(chart, Change::View(view("map"))))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    let token = layout_write(&app.step(AppEvent::Frames(FramesEvent::Set(chart, Change::Zoom(150)))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    let token = layout_write(&app.step(AppEvent::ResetWidget(chart)).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    if let Some(token) = writes(&app.step(AppEvent::Pages(PagesEvent::ResetPages)).effects()).first() {
+        app.step(AppEvent::LayoutsWrite(SaveEvent::Written(*token)));
+    }
+    let rebuilt = app.pages().placements().to_vec();
+    assert_eq!(app.frames().kind(), "resting", "rebuilding the pages ends an older undo");
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
+    assert_eq!(app.pages().placements(), rebuilt, "the default chart stays");
+}
+
+#[test]
+fn late_image_copy_preserves_newer_backdrop_choice() {
+    use crate::files::{FilesEffect, FilesEvent, ImageUse, Job};
+    use crate::settings::BackdropKind;
+    let mut app = start();
+    assert_eq!(app.settings().value().appearance.backdrop.kind, BackdropKind::Solid);
+    let [AppEffect::Files(FilesEffect::Store { token: file, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
+    let mut next = app.settings().value().clone();
+    next.appearance.backdrop.kind = BackdropKind::Ambient;
+    let [AppEffect::Settings(SaveEffect::Write { token, .. })] = app.step(AppEvent::Settings(next)).effects()[..] else { panic!() };
+    app.step(AppEvent::SettingsWrite(SaveEvent::Written(token)));
+    let stored = app.step(AppEvent::Files(FilesEvent::Stored { token: file, image: "sky".into() }));
+    assert!(stored.applied(), "{stored:?}");
+    assert_eq!(app.settings().value().appearance.backdrop.kind, BackdropKind::Ambient, "the backdrop chosen after asking for the copy wins");
+    assert!(app.notices().shown().iter().any(|notice| notice.text.contains("“sky”")), "the stored image is named: {:?}", app.notices());
+}
+
+#[test]
+fn toggling_overlays_preserves_saved_aircraft() {
+    use crate::map::{MapEvent, MapSurface};
+    use crate::session::NoteEdit;
+    let mut app = start();
+    let role = open(&mut app, 0);
+    let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
+    let effects = app.step(AppEvent::Note(NoteEdit::Aircraft(recording.id.clone(), Some("P".into())))).effects();
+    let Some(token) = effects.iter().find_map(|e| match e { AppEffect::Notes(SaveEffect::Write { token, .. }) => Some(*token), _ => None }) else { panic!("{effects:?}") };
+    app.step(AppEvent::NotesWrite(SaveEvent::Written(token)));
+    let camera = app.map(MapSurface::Page).unwrap().camera().clone();
+    assert_eq!(camera.aircraft.as_deref(), Some("P"), "the camera reads the saved aircraft");
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(crate::map::Camera { overlays: !camera.overlays, ..camera })));
+    assert_eq!(app.notes().value().of(&recording.id).and_then(|notes| notes.aircraft.as_deref()), Some("P"), "toggling overlays keeps the saved aircraft");
 }

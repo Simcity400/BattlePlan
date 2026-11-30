@@ -301,11 +301,11 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Notice(NoticeEvent::Applied("pages".into())),
         AppEvent::Library(LibraryEvent::SetFolder("/x".into())),
         AppEvent::Library(LibraryEvent::Clear),
+        AppEvent::Files(FilesEvent::StartUnder(Job::ImportTheme { from: "/x".into() }, crate::settings::Choice::Icon(None))),
         AppEvent::SettingsWrite(SaveEvent::Change(Settings::default())),
         AppEvent::Playback(PlaybackEvent::Open { branch: 0, extent, at: 0 }),
         AppEvent::Playback(PlaybackEvent::Close),
         AppEvent::Pages(PagesEvent::Change(PlacementId(1), Change::Zoom(100))),
-        AppEvent::Pages(PagesEvent::Written),
         AppEvent::Pages(PagesEvent::CommitAll),
         AppEvent::Frames(FramesEvent::Chosen(PlacementId(1), Change::Zoom(100))),
         AppEvent::Frames(FramesEvent::Gone(PlacementId(1))),
@@ -324,7 +324,7 @@ const INTERNAL: [(&str, &[&str]); 16] = [
     ("library", &["set-folder", "clear"]),
     ("persisted document", &["change"]),
     ("playback", &["open", "close"]),
-    ("pages", &["change", "written", "commit-all"]),
+    ("pages", &["change", "commit-all"]),
     ("widget frames", &["chosen", "reset", "gone", "shown"]),
     ("export", &["configure", "moved", "closed"]),
     ("update", &["install", "channel-changed"]),
@@ -459,9 +459,11 @@ fn the_snapshot_names_are_a_contract() {
     let value = serde_json::to_value(app.snapshot()).unwrap();
     let keys = |value: &serde_json::Value| value.as_object().unwrap().keys().cloned().collect::<BTreeSet<String>>();
     let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<BTreeSet<String>>();
-    assert_eq!(keys(&value), names(&["location", "shown", "campaigns", "library", "playback", "header_countries", "page", "pages", "maps", "notices", "unsaved", "writes", "export", "update", "leaving", "theme_editor", "files", "input", "awaiting"]));
+    assert_eq!(keys(&value), names(&["location", "shown", "campaigns", "library", "playback", "header_countries", "page", "pages", "maps", "notices", "settings", "unsaved", "writes", "export", "update", "leaving", "theme_editor", "files", "input", "awaiting"]));
     assert_eq!(keys(&value["page"]), names(&["id", "label", "state", "layout", "unsaved", "columns", "height", "widgets"]));
     assert_eq!(keys(&value["page"]["widgets"][0]), names(&["placement", "kind", "view", "title", "cell", "rect", "frame", "popover", "undo_seconds"]));
+    assert_eq!(keys(&value["settings"]), names(&["folders", "appearance", "map"]));
+    assert_eq!(value["settings"]["appearance"]["contrast"], serde_json::json!(100.0));
     assert_eq!(keys(&value["playback"]), names(&["state", "branch", "position", "hour", "playing", "hours_per_second", "speed", "first", "last"]));
     let awaited = serde_json::to_value(Awaited { request: Request::Map { surface: MapSurface::Widget(PlacementId(4)) }, token: Token::raw(9) }).unwrap();
     assert_eq!(awaited, serde_json::json!({ "for": "Map", "surface": { "Widget": 4 }, "token": 9 }));

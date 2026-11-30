@@ -260,8 +260,21 @@ impl Default for Settings {
     }
 }
 
-fn within(value: f32, low: f32, high: f32, what: &str) -> Result<(), Refusal> {
-    if value.is_finite() && (low..=high).contains(&value) { Ok(()) } else { Err(Refusal(format!("{what} runs from {low} to {high}."))) }
+pub type Range = std::ops::RangeInclusive<f32>;
+pub const CONTRAST: Range = 50.0..=100.0;
+pub const GLASS: Range = 40.0..=100.0;
+pub const CHROME_GLASS: Range = 40.0..=100.0;
+pub const RADIUS: Range = 0.0..=18.0;
+pub const BACKDROP_DIM: Range = 0.0..=90.0;
+pub const BACKDROP_BLUR: Range = 0.0..=40.0;
+pub const INTERFACE_TEXT: Range = 12.0..=20.0;
+pub const HEADING_TEXT: Range = 12.0..=20.0;
+pub const DIAGNOSTICS_TEXT: Range = 8.0..=20.0;
+pub const INTERFACE_SCALE: Range = 50.0..=300.0;
+pub const MAP_SCALE: Range = 50.0..=300.0;
+
+fn within(value: f32, range: Range, what: &str) -> Result<(), Refusal> {
+    if value.is_finite() && range.contains(&value) { Ok(()) } else { Err(Refusal(format!("{what} runs from {} to {}.", range.start(), range.end()))) }
 }
 
 impl Document for Settings {
@@ -270,23 +283,23 @@ impl Document for Settings {
 
     fn check(&self) -> Result<(), Refusal> {
         let look = &self.appearance;
-        within(look.contrast, 50.0, 100.0, "Contrast")?;
-        within(look.glass, 40.0, 100.0, "Glass")?;
-        within(look.chrome_glass, 40.0, 100.0, "Chrome glass")?;
-        within(look.radius, 0.0, 18.0, "Corner radius")?;
+        within(look.contrast, CONTRAST, "Contrast")?;
+        within(look.glass, GLASS, "Glass")?;
+        within(look.chrome_glass, CHROME_GLASS, "Chrome glass")?;
+        within(look.radius, RADIUS, "Corner radius")?;
         for backdrop in std::iter::once(&look.backdrop).chain(&look.workspace_backdrop) {
-            within(f32::from(backdrop.dim), 0.0, 90.0, "Backdrop dimming")?;
-            within(f32::from(backdrop.blur), 0.0, 40.0, "Backdrop blur")?;
+            within(f32::from(backdrop.dim), BACKDROP_DIM, "Backdrop dimming")?;
+            within(f32::from(backdrop.blur), BACKDROP_BLUR, "Backdrop blur")?;
         }
         let sizes = &self.typography;
-        within(f32::from(sizes.interface_size), 12.0, 20.0, "The interface text size")?;
-        within(f32::from(sizes.display_size), 12.0, 20.0, "The heading text size")?;
-        within(f32::from(sizes.diagnostics_size), 8.0, 20.0, "The diagnostics text size")?;
+        within(f32::from(sizes.interface_size), INTERFACE_TEXT, "The interface text size")?;
+        within(f32::from(sizes.display_size), HEADING_TEXT, "The heading text size")?;
+        within(f32::from(sizes.diagnostics_size), DIAGNOSTICS_TEXT, "The diagnostics text size")?;
         if !SIDEBAR_WIDTHS.contains(&self.sidebar.width) {
             return Err(Refusal::new("The sidebar is between 200 and 400 pixels wide."));
         }
-        within(f32::from(self.map.interface_scale), 50.0, 300.0, "Interface scale")?;
-        within(f32::from(self.map.map_scale), 50.0, 300.0, "Map interface scale")?;
+        within(f32::from(self.map.interface_scale), INTERFACE_SCALE, "Interface scale")?;
+        within(f32::from(self.map.map_scale), MAP_SCALE, "Map interface scale")?;
         let mut ids = BTreeSet::new();
         let mut names = BTreeSet::new();
         for theme in &self.themes {
@@ -312,6 +325,17 @@ pub fn theme_taken(name: &str) -> String {
 }
 
 impl Settings {
+    pub fn choice(&self, use_for: &crate::files::ImageUse) -> Choice {
+        use crate::files::ImageUse;
+        let icon = |styles: &BTreeMap<String, IconStyle>, id: &String| Choice::Icon(styles.get(id).and_then(|style| style.icon.clone()));
+        match use_for {
+            ImageUse::Backdrop => Choice::Backdrop(self.appearance.backdrop.kind.clone()),
+            ImageUse::WorkspaceBackdrop => Choice::Workspace(self.appearance.workspace_backdrop.as_ref().map(|backdrop| backdrop.kind.clone())),
+            ImageUse::SidebarIcon(id) => icon(&self.sidebar_icons, id),
+            ImageUse::WidgetIcon(kind) => icon(&self.widget_icons, kind),
+        }
+    }
+
     pub fn with_image(&self, image: String, use_for: &crate::files::ImageUse) -> Settings {
         use crate::files::ImageUse;
         let mut next = self.clone();
@@ -336,6 +360,13 @@ impl Settings {
         }
         next
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Backdrop(BackdropKind),
+    Workspace(Option<BackdropKind>),
+    Icon(Option<Icon>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

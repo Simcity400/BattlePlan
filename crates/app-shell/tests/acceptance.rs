@@ -407,7 +407,7 @@ fn closing_with_unsaved_writes_goes_through_the_leave_prompt() {
     let leaving = &asking["app"]["leaving"];
     assert_eq!(leaving["state"], "asking", "{leaving:#}");
     assert!(find(&asking, leaving["prompt"]["title"].as_str().unwrap()).is_some(), "the machine's prompt is on screen: {leaving:#}");
-    let unsaved = app_state::leaving::Unsaved { pages: Vec::new(), theme: None, writes: app_state::document::WriteStatus::Failed, exporting: false, filing: false };
+    let unsaved = app_state::leaving::Unsaved { items: [app_state::leaving::Item::Write { document: "settings", state: app_state::leaving::Pending::Failed }].into() };
     let discard = unsaved.prompt(app_state::leaving::Leave::Close).discard;
     let end = run.play(script([failing, vec![json!({ "press": discard }), frames(2)]]), &[]);
     assert_eq!(end["exit"], true, "discarding closes the app");

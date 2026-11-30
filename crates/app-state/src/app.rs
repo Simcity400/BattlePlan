@@ -9,7 +9,7 @@ use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
 use crate::document::{Document, Persisted, SaveEffect, SaveEvent, WriteStatus};
 use crate::export::{Export, ExportEffect, ExportEvent, Exporting, Target};
 use crate::files::{FileJobs, FilesEffect, FilesEvent, Job};
-use crate::frame::{Frames, FramesEffect, FramesEvent, Place};
+use crate::frame::{Frames, FramesEffect, FramesEvent};
 use crate::input::{Input, InputEffect, InputEvent, Shortcut};
 use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, Reads};
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, Unsaved};
@@ -190,7 +190,7 @@ impl App {
             notices.push(Notice::refusal("settings", dropped.join(" ")));
         }
         let notes = restore(start.notes, &mut notices).unwrap_or_default();
-        let on = Place { page: pages.shown().clone(), layout: pages.document().shown().current };
+        let on = pages.place();
         let mut app = App {
             location: if start.content_ready { Location::Map } else { Location::Settings(Section::Folders) },
             campaigns: Campaigns::default(),
@@ -337,16 +337,28 @@ impl App {
     }
 
     pub fn unsaved(&self) -> Unsaved {
-        let statuses = [self.settings.status(), self.layouts.status(), self.notes.status()];
-        let writes = if statuses.contains(&WriteStatus::Saving) {
-            WriteStatus::Saving
-        } else if statuses.contains(&WriteStatus::Failed) {
-            WriteStatus::Failed
-        } else {
-            WriteStatus::Saved
+        use crate::leaving::{Item, Pending};
+        let pending = |status: WriteStatus| match status {
+            WriteStatus::Saved => None,
+            WriteStatus::Saving => Some(Pending::InFlight),
+            WriteStatus::Failed => Some(Pending::Failed),
         };
-        let filing = matches!(self.files.state(), crate::files::Files::Busy { .. });
-        Unsaved { pages: self.pages.unsaved(), theme: self.theme.unsaved().map(str::to_owned), writes, exporting: self.export.running(), filing }
+        let mut items: std::collections::BTreeSet<Item> = self.pages.unsaved().into_iter().map(|(page, label)| Item::Page { page, label }).collect();
+        items.extend(self.theme.unsaved().map(|name| Item::Theme { name: name.to_owned() }));
+        let writes = [(Settings::NAME, self.settings.status()), (PagesDocument::NAME, self.layouts.status()), (CampaignNotes::NAME, self.notes.status())];
+        items.extend(writes.into_iter().filter_map(|(document, status)| pending(status).map(|state| Item::Write { document, state })));
+        let file = match self.files.state() {
+            crate::files::Files::Busy { job, .. } => Some((job, Pending::InFlight)),
+            crate::files::Files::Failed { job, .. } => Some((job, Pending::Failed)),
+            crate::files::Files::Idle => None,
+        };
+        items.extend(file.map(|(job, state)| Item::File { job: crate::files::job_name(job), state }));
+        items.extend(match self.export.state() {
+            Exporting::Running { .. } => Some(Item::Export { failed: false }),
+            Exporting::Failed { .. } => Some(Item::Export { failed: true }),
+            _ => None,
+        });
+        Unsaved { items }
     }
 
     pub fn prompt(&self) -> Option<Prompt> {
@@ -456,7 +468,7 @@ impl App {
                     map.step(MapEvent::Shows(self.showing()));
                 }
                 let notes = match (&event, surface, self.campaigns.shown()) {
-                    (MapEvent::Camera(camera), MapSurface::Page, Some((recording, _))) => Some(self.notes.value().edited(NoteEdit::Aircraft(recording.id.clone(), camera.aircraft.clone()))),
+                    (MapEvent::Camera(camera), MapSurface::Page, Some((recording, _))) if camera.aircraft != map.camera().aircraft => Some(self.notes.value().edited(NoteEdit::Aircraft(recording.id.clone(), camera.aircraft.clone()))),
                     _ => None,
                 };
                 if let Some(Err(refusal)) = notes.as_ref().map(Document::check) {
@@ -476,8 +488,26 @@ impl App {
             }
             AppEvent::Files(FilesEvent::Start(Job::ImportTheme { .. })) if self.theme != ThemeEditor::Closed => Outcome::refuse(FINISH_THEME),
             AppEvent::Files(FilesEvent::Retry) if matches!(self.files.job(), Some(Job::ImportTheme { .. })) && self.theme != ThemeEditor::Closed => Outcome::refuse(FINISH_THEME),
+            AppEvent::Files(FilesEvent::StartUnder(..)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Files(FilesEvent::Start(job @ Job::StoreImage { .. })) => {
+                let Job::StoreImage { use_for, .. } = &job else { unreachable!("matched above") };
+                let under = self.settings.value().choice(use_for);
+                self.files.step(FilesEvent::StartUnder(job, under)).map(AppEffect::Files)
+            }
+            AppEvent::Files(FilesEvent::Retry) if matches!(self.files.state(), crate::files::Files::Failed { job: Job::StoreImage { .. }, .. }) => {
+                let Some(job) = self.files.job().cloned() else { unreachable!("matched above") };
+                let Job::StoreImage { use_for, .. } = &job else { unreachable!("matched above") };
+                let under = self.settings.value().choice(use_for);
+                self.files.step(FilesEvent::StartUnder(job, under)).map(AppEffect::Files)
+            }
             AppEvent::Files(FilesEvent::Stored { token, image }) if self.files.awaiting().contains(&token) => {
                 let Some(Job::StoreImage { use_for, .. }) = self.files.job().cloned() else { return self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files) };
+                if self.files.under().is_some_and(|under| *under != self.settings.value().choice(&use_for)) {
+                    let notice = Notice { about: crate::notice::About::Fact(format!("kept image {image}")), text: crate::files::not_chosen(&image), dismissal: crate::notice::Dismissal::ByUser };
+                    let outcome = self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files);
+                    self.notices.step(NoticeEvent::Raise(notice));
+                    return outcome;
+                }
                 let next = self.settings.value().with_image(image.clone(), &use_for);
                 if let Err(refusal) = Document::check(&next) {
                     return self.files.step(FilesEvent::NotDone { token, why: refusal.0 }).map(AppEffect::Files);
@@ -540,7 +570,7 @@ impl App {
             AppEvent::SettingsWrite(event) => self.settings.step(event).map(AppEffect::Settings),
             AppEvent::Playback(PlaybackEvent::Open { .. } | PlaybackEvent::Close) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Playback(event) => self.playback.step(event).map(|never| match never {}),
-            AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::Written | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if crate::layout::narrow(self.width) => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
             AppEvent::Pages(event) => self.paged(event),
             AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_) | FramesEvent::Chosen(..) | FramesEvent::Shown(_)) => Outcome::Ignored(Ignored::NotNow),
@@ -844,40 +874,33 @@ impl App {
 
     fn follow_maps(&mut self, effects: &mut Vec<AppEffect>) {
         let mut wanted = Vec::new();
-        if let Some((recording, _)) = self.campaigns.shown() {
-            let aircraft = self.notes.value().of(&recording.id).and_then(|notes| notes.aircraft.clone());
-            wanted.push((MapSurface::Page, Some(aircraft)));
+        if self.campaigns.shown().is_some() {
+            wanted.push(MapSurface::Page);
             if self.location == Location::Analytics {
                 let catalogue = self.pages.catalogue();
-                wanted.extend(self.pages.placements().iter().filter(|placement| catalogue.view(&placement.view).is_some_and(|entry| entry.map)).map(|placement| (MapSurface::Widget(placement.id), None)));
+                wanted.extend(self.pages.placements().iter().filter(|placement| catalogue.view(&placement.view).is_some_and(|entry| entry.map)).map(|placement| MapSurface::Widget(placement.id)));
             }
         }
-        let stale: Vec<MapSurface> = self.maps.iter().filter(|(surface, map)| **surface != MapSurface::PopOut && !map.closed() && !wanted.iter().any(|(want, _)| want == *surface)).map(|(surface, _)| *surface).collect();
+        let stale: Vec<MapSurface> = self.maps.iter().filter(|(surface, map)| **surface != MapSurface::PopOut && !map.closed() && !wanted.contains(surface)).map(|(surface, _)| *surface).collect();
         for surface in stale {
             let map = self.maps.get_mut(&surface).expect("listed above");
             effects.extend(map.step(MapEvent::Close).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
         }
         let Some(showing) = self.showing() else { return };
-        let aircraft = |surface: MapSurface| wanted.iter().find(|(want, _)| *want == surface).and_then(|(_, aircraft)| aircraft.clone());
         for (surface, map) in &mut self.maps {
-            let moved = map.showing().map(|held| &held.recording) != Some(&showing.recording);
             effects.extend(map.step(MapEvent::Shows(Some(showing.clone()))).effects().into_iter().map(|effect| AppEffect::Map(*surface, effect)));
-            if let (true, false, Some(aircraft)) = (moved, map.closed(), aircraft(*surface)) {
-                let camera = crate::map::Camera { aircraft, ..map.camera().clone() };
-                map.step(MapEvent::Camera(camera));
-            }
         }
-        for (surface, aircraft) in wanted {
+        let aircraft = self.notes.value().of(&showing.recording).and_then(|notes| notes.aircraft.clone());
+        for surface in wanted {
             let map = self.maps.entry(surface).or_default();
-            if !map.closed() {
-                continue;
+            if surface == MapSurface::Page {
+                let camera = crate::map::Camera { aircraft: aircraft.clone(), ..map.camera().clone() };
+                effects.extend(map.step(MapEvent::Camera(camera)).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
             }
-            map.step(MapEvent::Shows(Some(showing.clone())));
-            if let Some(aircraft) = aircraft {
-                let camera = crate::map::Camera { aircraft, ..map.camera().clone() };
-                map.step(MapEvent::Camera(camera));
+            if map.closed() {
+                map.step(MapEvent::Shows(Some(showing.clone())));
+                effects.extend(map.step(MapEvent::Open).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
             }
-            effects.extend(map.step(MapEvent::Open).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
         }
     }
 
@@ -896,30 +919,15 @@ impl App {
         }
     }
 
-    pub fn page_state(&self) -> &'static str {
-        match (self.pages.kind(), self.layouts.kind()) {
-            ("saving", "failed") => "not-saved",
-            (kind, _) => kind,
-        }
-    }
-
     fn follow_layout_save(&mut self, effects: &mut Vec<AppEffect>) {
-        match (self.pages.kind(), self.layouts.kind()) {
-            ("saving", "saved") => {
-                self.pages.step(PagesEvent::Written);
-            }
-            ("saving", _) => {}
-            _ if self.layouts.value() != self.pages.document() => {
-                let current = self.pages.document().clone();
-                effects.extend(self.layouts.step(SaveEvent::Change(current)).effects().into_iter().map(AppEffect::Layouts));
-            }
-            _ => {}
+        if self.layouts.value() != self.pages.document() {
+            let current = self.pages.document().clone();
+            effects.extend(self.layouts.step(SaveEvent::Change(current)).effects().into_iter().map(AppEffect::Layouts));
         }
     }
 
     fn follow_frames(&mut self) {
-        let on = Place { page: self.pages.shown().clone(), layout: self.pages.document().shown().current };
-        self.frames.step(FramesEvent::Shown(on));
+        self.frames.step(FramesEvent::Shown(self.pages.place()));
         if let Some(id) = self.frames.about() {
             if self.pages.placement(id).is_none() {
                 self.frames.step(FramesEvent::Gone(id));
