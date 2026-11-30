@@ -13,7 +13,7 @@ use timeline::{Cache, CacheKey, Quality, Span, ViewKey};
 
 use crate::drive::{self, Feed, Finished, Lane, Readers};
 use crate::verify::describe;
-use crate::{Cost, Done, Pass};
+use crate::{Cost, Done};
 
 pub(crate) fn instances() -> Vec<(&'static Dataset, Instance)> {
     let army = &dataset::army::DATASET;
@@ -63,13 +63,22 @@ fn daily(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) ->
     let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
     let mut costs = [Cost::default()];
     let mut out = Vec::new();
+    let mut held: Option<std::sync::Arc<State>> = None;
+    let mut bytes = Vec::new();
     for hour in campaign.hours() {
         feed.hour(hour, &mut folds, &mut costs).unwrap();
-        if hour == campaign.span.first() || day_end(campaign.span, hour) {
-            folds[0].take(&mut Vec::new());
+        folds[0].take(&mut Vec::new());
+        let first = hour == campaign.span.first();
+        if first || day_end(campaign.span, hour) {
+            bytes.clear();
+            let changed = folds[0].take_day(&mut bytes);
+            let state = held.get_or_insert_with(|| folds[0].state());
+            if changed && !first {
+                timeline::Codec::apply_delta(&mut StateCodec, state, &bytes).unwrap();
+            }
         }
-        if day_end(campaign.span, hour) {
-            out.push((hour, folds[0].shown().clone()));
+        if let (Some(state), true) = (&held, day_end(campaign.span, hour)) {
+            out.push((hour, (**state).clone()));
         }
     }
     out
@@ -127,7 +136,7 @@ pub(crate) struct Chunking<'a> {
     pub commit: u8,
 }
 
-fn job(cache: &Cache, campaign: &Campaign, chunk: Span, pass: Pass, kill: Option<i32>, commit: i32) -> Result<(), TestCaseError> {
+fn job(cache: &Cache, campaign: &Campaign, chunk: Span, kill: Option<i32>, commit: i32) -> Result<(), TestCaseError> {
     let units = instances();
     let datasets: Vec<&'static Dataset> = units.iter().map(|(d, _)| *d).collect();
     let mut folds: Vec<Box<dyn Fold>> = units.iter().map(|(d, i)| open(campaign, d, i)).collect();
@@ -141,7 +150,7 @@ fn job(cache: &Cache, campaign: &Campaign, chunk: Span, pass: Pass, kill: Option
         .collect();
     let stop = AtomicBool::new(false);
     let mut feed = Killing { feed: Readers::new(&campaign.recording, &campaign.stretches, &datasets), stop: kill.map(|at| (&stop, at)) };
-    drive::produce(cache, chunk, pass, &mut lanes, &mut folds, &mut feed, &stop);
+    drive::produce(cache, chunk, &mut lanes, &mut folds, &mut feed, &stop);
     if kill.is_some() {
         for lane in &mut lanes {
             drop(lane.writer.take());
@@ -151,8 +160,8 @@ fn job(cache: &Cache, campaign: &Campaign, chunk: Span, pass: Pass, kill: Option
     for (lane, (_, instance)) in lanes.iter_mut().zip(&units) {
         match drive::finish(cache, chunk, lane) {
             Finished::Done(Ok(Done::Baked)) => {}
-            Finished::Done(other) => return Err(TestCaseError::fail(format!("{instance} {pass:?} {}..{} ended {other:?}", chunk.first(), chunk.last()))),
-            Finished::Rebuild => return Err(TestCaseError::fail(format!("{instance} {pass:?} {}..{} was found damaged", chunk.first(), chunk.last()))),
+            Finished::Done(other) => return Err(TestCaseError::fail(format!("{instance} {}..{} ended {other:?}", chunk.first(), chunk.last()))),
+            Finished::Rebuild => return Err(TestCaseError::fail(format!("{instance} {}..{} was found damaged", chunk.first(), chunk.last()))),
         }
     }
     Ok(())
@@ -167,20 +176,18 @@ fn chunked(campaign: &Campaign, chunking: &Chunking<'_>, hourly: &[Vec<State>]) 
     let chunks: Vec<Span> = firsts.iter().enumerate().map(|(i, &first)| Span::new(first, firsts.get(i + 1).map_or(span.last(), |next| next - 1)).unwrap()).collect();
     let root = dir();
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
-    let (kill_coarse, kill_chunk, kill_at) = chunking.kill;
+    let (_, kill_chunk, kill_at) = chunking.kill;
     let kill_chunk = usize::from(kill_chunk) % chunks.len();
     let commit = i32::from(chunking.commit.max(1));
     let mut visits: Vec<usize> = (0..chunks.len()).collect();
     visits.sort_by_key(|&at| (chunking.order.get(at).copied().unwrap_or(0), at));
-    for pass in [Pass::Coarse, Pass::Fine] {
-        for &at in &visits {
-            let chunk = chunks[at];
-            let killed = (at == kill_chunk && (pass == Pass::Coarse) == kill_coarse).then(|| chunk.first() + i32::from(kill_at) % (chunk.last() - chunk.first() + 1));
-            if killed.is_some() {
-                job(&cache, campaign, chunk, pass, killed, commit)?;
-            }
-            job(&cache, campaign, chunk, pass, None, commit)?;
+    for &at in &visits {
+        let chunk = chunks[at];
+        let killed = (at == kill_chunk).then(|| chunk.first() + i32::from(kill_at) % (chunk.last() - chunk.first() + 1));
+        if killed.is_some() {
+            job(&cache, campaign, chunk, killed, commit)?;
         }
+        job(&cache, campaign, chunk, None, commit)?;
     }
     for ((_, instance), states) in instances().iter().zip(hourly) {
         for &chunk in &chunks {
@@ -330,14 +337,13 @@ fn a_killed_job_resumes_over_a_committed_prefix() {
     let root = dir();
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let chunk = campaign.span;
-    job(&cache, &campaign, chunk, Pass::Coarse, None, 4).unwrap();
-    job(&cache, &campaign, chunk, Pass::Fine, Some(chunk.first() + 20), 4).unwrap();
+    job(&cache, &campaign, chunk, Some(chunk.first() + 20), 4).unwrap();
     for (_, instance) in instances() {
         let cursor = cache.open(&key(&instance, chunk), chunk, StateCodec).unwrap().expect("the killed unit is stored");
         let through = cursor.frontier().fine_through;
         assert!(through >= chunk.first() + 4 && through < chunk.last(), "{instance}: the kill left a committed prefix to resume over, through {through}");
     }
-    job(&cache, &campaign, chunk, Pass::Fine, None, 4).unwrap();
+    job(&cache, &campaign, chunk, None, 4).unwrap();
     for ((dataset, instance), hour) in instances().into_iter().flat_map(|unit| campaign.hours().map(move |hour| (unit.clone(), hour))) {
         let mut cursor = cache.open(&key(&instance, chunk), chunk, StateCodec).unwrap().unwrap();
         cursor.seek(hour).unwrap();
