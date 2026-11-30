@@ -6,7 +6,11 @@ use views::{Options, Program, Scope, View, ViewError};
 use widget_bars::Bars;
 use widget_core::body::{Action, Retry};
 use widget_core::{Button, Ctx, Family, Intent, Mods, Nav, Panel};
-use widget_heat::HeatLanes;
+use widget_breakdown::Breakdown;
+use widget_card::Card;
+use widget_flow::Flow;
+use widget_heat::{HeatLanes, HeatMatrix};
+use widget_meter::Meters;
 use widget_table::TableFamily;
 use widget_time_chart::TimeChart;
 use widget_timeline::Timeline;
@@ -69,6 +73,11 @@ fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
     match placement.view.program {
         Program::Bars(_) | Program::BarsAt(_) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source),
         Program::Table(program) => Widget::boxed(At::<TableFamily>(program), placement, source),
+        Program::Meter(program) => Widget::boxed(At::<Meters>(program), placement, source),
+        Program::Breakdown(program) => Widget::boxed(At::<Breakdown>(program), placement, source),
+        Program::Card(program) => Widget::boxed(At::<Card>(program), placement, source),
+        Program::Flow(program) => Widget::boxed(At::<Flow>(program), placement, source),
+        Program::HeatMatrix(program) => Widget::boxed(At::<HeatMatrix>(program), placement, source),
         Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart>(program), placement, source),
         Program::Timeline(program) => Widget::boxed(Steps::<Timeline>(program), placement, source),
         Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>(program), placement, source),

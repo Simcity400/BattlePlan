@@ -431,3 +431,174 @@ fn a_stepped_chart_steps_in_place_with_at_most_one_clone_per_projection_and_read
     drive(&mut page, &mut store, &kit, &clock);
     assert_eq!(page.hosted(0).work().projected, 2, "a seek is a new read and one projection");
 }
+
+fn army_state(hour: i32) -> Arc<dataset::State> {
+    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_core::{Fixed, Reason, TextValue, Value};
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+    for (i, tag) in ["AAA", "BBB"].into_iter().enumerate() {
+        let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(u8::try_from(i).unwrap())), Cell::Empty, Cell::Value(Value::known(Fixed::from(i64::from(hour % 50) + 10 * i64::try_from(i).unwrap())))]).unwrap();
+    }
+    Arc::new(dataset::State::new(table))
+}
+
+fn battalions(state: &dataset::State) -> Vec<(String, widget_core::Value)> {
+    let t = &state.table;
+    let column = t.column("battalions").unwrap();
+    (0..t.len()).map(|i| (t.rows()[i].key.as_str().to_owned(), t.cell(i, column).value().cloned().unwrap())).collect()
+}
+
+fn meter(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_meter::MeterModel>, String> {
+    let mut b = widget_meter::MeterBuilder::new(hour, "Battalions", Format::Integer);
+    for (key, value) in battalions(state) {
+        b.meter(&key, widget_meter::Who::named(&key), value, widget_core::Value::known(widget_core::Fixed::from(100)));
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn breakdown(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_breakdown::BreakdownModel>, String> {
+    let mut b = widget_breakdown::BreakdownBuilder::ring(hour, "Battalions", Format::Integer);
+    for (i, (key, value)) in battalions(state).into_iter().enumerate() {
+        b.part(&key, widget_breakdown::Who::named(&key, widget_core::model::Paint::Series(u8::try_from(i).unwrap())), value);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn card(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_card::CardModel>, String> {
+    let mut b = widget_card::CardBuilder::new(hour, "Level", Format::Integer);
+    for (key, value) in battalions(state) {
+        b.hero(&key, &key, Format::Integer, value);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn flow(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_flow::FlowModel>, String> {
+    let mut b = widget_flow::FlowBuilder::bipartite(hour, "Battalions", Format::Integer);
+    let rows = battalions(state);
+    for (key, _) in &rows {
+        b.node(&format!("l:{key}"), widget_flow::Side::Left, widget_flow::Who::named(key));
+        b.node(&format!("r:{key}"), widget_flow::Side::Right, widget_flow::Who::named(key));
+    }
+    for (key, value) in rows {
+        b.edge(&format!("l:{key}"), &format!("r:{key}"), value);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn matrix(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_heat::MatrixModel>, String> {
+    let mut b = widget_heat::MatrixBuilder::new(hour, widget_heat::Scale::sequential(Format::Integer));
+    let rows = battalions(state);
+    for (key, _) in &rows {
+        b.column(key, widget_heat::Head::named(key));
+    }
+    for (key, value) in &rows {
+        let mut row = b.row(key, widget_heat::Head::named(key));
+        for (other, _) in &rows {
+            row = row.cell(other, widget_heat::Entry::value(value.clone()));
+        }
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn lanes(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<widget_heat::LanesModel>, String> {
+    let timeline = views::history::timeline(&RUNS, slice, hour)?;
+    let first = timeline.spec.0.first;
+    let mut b = widget_heat::LanesBuilder::new(timeline.hour, (first, timeline.hour.max(first)), widget_heat::Scale::sequential(Format::Integer));
+    let mut runs: Vec<(String, i32, Option<i32>)> = Vec::new();
+    for row in timeline.runs.rows() {
+        let lane = widget_timeline::lane_of(row).ok_or("a run with no lane")?;
+        let id = widget_timeline::run_id(&row.key, lane).ok_or("a run with no id")?;
+        let pair = id.split_once('@').map_or(id, |(pair, _)| pair).to_owned();
+        let start = i32::try_from(widget_timeline::start_of(row).ok_or("a run with no start")?).map_err(|e| e.to_string())?;
+        let end = widget_timeline::end_of(row).map(|e| i32::try_from(e).unwrap_or(i32::MAX));
+        runs.push((pair, start, end));
+    }
+    let mut pairs: Vec<&String> = runs.iter().map(|(pair, _, _)| pair).collect();
+    pairs.sort();
+    pairs.dedup();
+    for pair in pairs {
+        b.lane(pair, widget_heat::LaneHead::named(pair));
+    }
+    for (pair, start, end) in &runs {
+        b.run(pair, *start, *end, widget_heat::Tile::Level(widget_core::Value::known(widget_core::Fixed::from(1))));
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn lanes_step(_: &Options, _: &mut Valid<widget_heat::LanesModel>, _: &[(i32, views::Gain)], _: i32) -> Result<(), String> {
+    Err("these lanes are projected for each hour".to_owned())
+}
+
+const ARMY_READS: &[Reads] = &[Reads { dataset: &dataset::catalogue::ARMY, params: &[] }];
+
+fn per_hour(view: &'static str, family: Family, program: Program) -> View {
+    View { kind: "test", view, title: "Synthetic army", group: "Test", label: view, family, reads: ARMY_READS, options: &[], program, choose: None }
+}
+
+static METER: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| per_hour("meter", Family::Meter, Program::Meter(meter)));
+static BREAKDOWN: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| per_hour("breakdown", Family::Breakdown, Program::Breakdown(breakdown)));
+static CARD: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| per_hour("card", Family::Card, Program::Card(card)));
+static FLOW: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| per_hour("flow", Family::Flow, Program::Flow(flow)));
+static MATRIX: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| per_hour("matrix", Family::HeatMatrix, Program::HeatMatrix(matrix)));
+
+static LANES: View = View {
+    kind: "test",
+    view: "lanes",
+    title: "Synthetic pairs",
+    group: "Test",
+    label: "Lanes",
+    family: Family::HeatLanes,
+    reads: &[Reads { dataset: &PAIRS, params: &[] }],
+    options: &[],
+    program: Program::HeatLanes(Stepping { project: lanes, step: lanes_step, trailing: |_| None }),
+    choose: None,
+};
+
+struct Both {
+    store: Store,
+}
+
+impl Read for Both {
+    fn read(&mut self, instance: &Instance, request: &Request) -> crate::core::Delivery {
+        if instance.descriptor.shape == Shape::Table {
+            return crate::core::Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(army_state(request.hour)) } };
+        }
+        self.store.read(instance, request)
+    }
+
+    fn progress(&mut self, instance: &Instance) -> crate::core::Progress {
+        self.store.progress(instance)
+    }
+}
+
+#[test]
+fn every_family_is_hosted_through_its_program_beside_the_others_on_one_page() {
+    let branch = Span::new(60_000, 60_000 + YEAR).unwrap();
+    let root = Root::new("families", branch);
+    root.write(&scores(), &series(branch, 6, &[]), branch.last(), true);
+    root.write(&pairs(), &history(branch, 7, &[]), branch.last(), false);
+    let mut both = Both { store: root.store() };
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 520.0, 300.0);
+    let race = ::catalogue::view("army-size", "race").unwrap();
+    let table = ::catalogue::view("army-size", "table").unwrap();
+    let all: Vec<&'static View> = vec![race, table, &METER, &BREAKDOWN, &CARD, &FLOW, &MATRIX, &CHART, &TIMELINE, &LANES];
+    let mut page = page(&all.iter().map(|v| (*v, rect)).collect::<Vec<_>>(), branch);
+    let mut clock = Clock { position: f64::from(branch.first() + 3_000), speed: 6.0, frame_rate: 60.0, playing: true, generation: 0 };
+    for _ in 0..30 {
+        clock.position += 6.0 / 60.0;
+        page.read(&mut both, &clock);
+        page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    }
+    for (index, view) in all.iter().enumerate() {
+        assert_eq!(page.hosted(index).body(), &Body::Picture, "{} presents its picture", view.id());
+    }
+    assert!(page.panel_of::<widget_meter::Meters>(2).and_then(|p| p.model()).is_some());
+    assert!(page.panel_of::<widget_breakdown::Breakdown>(3).and_then(|p| p.model()).is_some());
+    assert!(page.panel_of::<widget_card::Card>(4).and_then(|p| p.model()).is_some());
+    assert!(page.panel_of::<widget_flow::Flow>(5).and_then(|p| p.model()).is_some());
+    assert!(page.panel_of::<widget_heat::HeatMatrix>(6).and_then(|p| p.model()).is_some());
+    assert!(page.panel_of::<widget_heat::HeatLanes>(9).and_then(|p| p.model()).is_some());
+    assert_eq!(page.engine().sources(), 3, "the per-hour views share one table source, and the timeline and the lanes share one history window");
+}
