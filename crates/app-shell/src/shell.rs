@@ -30,7 +30,6 @@ use crate::pool::{InFrame, Pool};
 
 pub const EXPORT_NOT_BUILT: &str = "Video export isn’t built in the native app yet.";
 pub const UPDATES_NOT_BUILT: &str = "Updates aren’t built in the native app yet.";
-pub const FILES_NOT_BUILT: &str = "Theme files and stored images aren’t built in the native app yet.";
 pub const HEADER_NOT_BUILT: &str = "Choosing a header country isn’t built in the native app yet.";
 pub const DEVICE: &str = "graphics device";
 pub const DASHBOARD: &str = "dashboard";
@@ -38,6 +37,8 @@ pub const WATCHER: &str = "recordings folder watcher";
 pub const BAKE: &str = "background bake";
 pub const REFUSED: &str = "refused";
 pub const FLAGS: &str = "flags";
+pub const BACKDROP_IMAGE: &str = "backdrop image";
+pub const NO_IMAGE_BACKDROP: &str = "The backdrop image is stored, but the renderer can’t draw an image backdrop yet, so the backdrop is solid.";
 pub const FINISH_ROUNDS: u32 = 64;
 pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
 pub const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
@@ -130,13 +131,15 @@ pub enum Done {
     Opened { role: Role, token: Token, result: Result<(Recording, Reader), String> },
     Listed { token: Token, result: Result<Vec<Entry>, String> },
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<(), String> },
-    Filed { token: Token, destination: PathBuf, why: String },
+    Filed { destination: PathBuf, event: FilesEvent },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
     Progressed { generation: u64, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool },
     Rebaked { generation: u64, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
     BakeStarted { recording: RecordingId, branch: u64, child: Result<u32, String> },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
+    Chosen { job: Option<app_state::files::Job> },
+    Backdrop { name: String, result: Result<(), String> },
     Flags(crate::flags::Done),
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
@@ -194,7 +197,7 @@ pub struct Shell {
     text: Arc<TextSystem>,
     pub(crate) tokens: Tokens,
     styles: FamilyStyles,
-    look: crate::style::Look,
+    pub(crate) look: crate::style::Look,
     revision: u64,
     grid: app_state::layout::GridMetrics,
     unavailable: BTreeMap<app_state::layout::ViewRef, String>,
@@ -595,11 +598,32 @@ impl Shell {
         Ok(())
     }
 
+    fn previewed(&self) -> app_state::settings::Settings {
+        let mut settings = self.app.settings().value().clone();
+        if let app_state::settings::ThemeEditor::Editing { draft, .. } = self.app.theme() {
+            settings.themes.retain(|theme| theme.id != draft.id);
+            settings.themes.push(draft.clone());
+            settings.appearance.dark_theme = draft.id.clone();
+            settings.appearance.light_theme = draft.id.clone();
+        }
+        settings
+    }
+
     fn restyle(&mut self, window_ppp: f32) {
-        let settings = self.app.settings().value().clone();
+        let settings = self.previewed();
         let look = crate::style::Look::of(&settings, self.system_dark, window_ppp);
         if self.look == look {
             return;
+        }
+        if self.look.appearance.backdrop != look.appearance.backdrop {
+            match &look.appearance.backdrop.kind {
+                app_state::settings::BackdropKind::Image(name) => {
+                    let (data, name) = (self.folders.data.clone(), name.clone());
+                    let failed = name.clone();
+                    self.pool.run(move || Done::Backdrop { result: crate::theme_file::image_state(&data, &name), name }, move |why| Done::Backdrop { name: failed, result: Err(why) });
+                }
+                _ => self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(BACKDROP_IMAGE.into())))].into()),
+            }
         }
         let theme = match crate::style::theme(&settings, look.mode) {
             Ok(theme) => {
@@ -677,6 +701,7 @@ impl Shell {
         if let Some(target) = target {
             self.draw(target, location == Location::Map, analytics);
         }
+        self.restyle(input.pixels_per_point);
         self.frame_cpu_ns = cpu_now().saturating_sub(cpu);
         let mode = format!("{}/{}", if location == Location::Map { "map" } else { "dashboard" }, if sample.is_some_and(|sample| sample.playing) { "playing" } else { "paused" });
         let entry = self.meter.entry(mode).or_default();
@@ -737,6 +762,15 @@ impl Shell {
             match act {
                 Act::App(event) => self.act(event),
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
+                Act::PickTheme => self.pool.run(|| Done::Chosen { job: crate::io::pick_file(crate::settings_page::IMPORT_THEME, "json").map(|from| app_state::files::Job::ImportTheme { from }) }, |why| panicked("file picker", why, Done::Chosen { job: None })),
+                Act::PickImage => self.pool.run(
+                    || Done::Chosen { job: crate::io::pick_file(crate::settings_page::STORE_IMAGE, "png").map(|from| app_state::files::Job::StoreImage { from, use_for: app_state::files::ImageUse::Backdrop }) },
+                    |why| panicked("file picker", why, Done::Chosen { job: None }),
+                ),
+                Act::PickExport(theme) => {
+                    let name = format!("{}.json", theme.name);
+                    self.pool.run(move || Done::Chosen { job: crate::io::pick_save(crate::settings_page::EXPORT_THEME, &name).map(|to| app_state::files::Job::ExportTheme { theme, to }) }, |why| panicked("file picker", why, Done::Chosen { job: None }));
+                }
                 Act::PickFolder(folder) => {
                     let start = folder.get(self.app.settings().value()).cloned();
                     self.pool.run(move || Done::Picked { folder, path: crate::io::pick_folder(folder.label(), start.as_deref()) }, move |why| panicked("folder picker", why, Done::Picked { folder, path: None }));
@@ -1296,11 +1330,11 @@ impl Shell {
         self.pump();
     }
 
-    fn file_job(&mut self, token: Token, destination: PathBuf, what: &str) {
+    fn file_job(&mut self, token: Token, destination: PathBuf, what: &str, run: Box<dyn FnOnce() -> FilesEvent + Send>) {
         let label = format!("{what} {} {token:?}", destination.display());
         let done = destination.clone();
         let failed = destination.clone();
-        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, run: Box::new(move || Done::Filed { token, destination: done, why: FILES_NOT_BUILT.into() }), failed: Box::new(move |why| Done::Filed { token, destination: failed, why }) });
+        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, run: Box::new(move || Done::Filed { destination: done, event: run() }), failed: Box::new(move |why| Done::Filed { destination: failed, event: FilesEvent::NotDone { token, why } }) });
         self.pump();
     }
 
@@ -1355,9 +1389,27 @@ impl Shell {
             AppEffect::Map(_, MapEffect::Configure { token, camera }) => self.map.configure(token, camera),
             AppEffect::Map(_, MapEffect::NextMonitor { .. }) => self.post(About::NotBuilt("pop-out map".into()), crate::map::NOT_BUILT.into(), Dismissal::ByUser),
             AppEffect::Map(_, MapEffect::Destroy { token }) => self.map.destroy(token),
-            AppEffect::Files(FilesEffect::Import { token, from }) => self.file_job(token, from, "import"),
-            AppEffect::Files(FilesEffect::Export { token, to, .. }) => self.file_job(token, to, "export"),
-            AppEffect::Files(FilesEffect::Store { token, from }) => self.file_job(token, from, "store"),
+            AppEffect::Files(FilesEffect::Import { token, from }) => {
+                let source = from.clone();
+                self.file_job(token, from, "import", Box::new(move || match crate::theme_file::read(&source) {
+                    Ok(theme) => FilesEvent::Imported { token, theme },
+                    Err(why) => FilesEvent::NotDone { token, why },
+                }));
+            }
+            AppEffect::Files(FilesEffect::Export { token, theme, to }) => {
+                let (guard, destination) = (self.guard(), to.clone());
+                self.file_job(token, to, "export", Box::new(move || match crate::theme_file::write(&guard, &destination, &theme) {
+                    Ok(()) => FilesEvent::Exported { token },
+                    Err(why) => FilesEvent::NotDone { token, why },
+                }));
+            }
+            AppEffect::Files(FilesEffect::Store { token, from }) => {
+                let (guard, data, source) = (self.guard(), self.folders.data.clone(), from.clone());
+                self.file_job(token, from, "store", Box::new(move || match crate::theme_file::store_image(&guard, &data, &source) {
+                    Ok(image) => FilesEvent::Stored { token, image },
+                    Err(why) => FilesEvent::NotDone { token, why },
+                }));
+            }
             AppEffect::Library(LibraryEffect::List { token, folder }) => self.lists_run(token, folder),
             AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, document),
             AppEffect::Settings(SaveEffect::Write { token, document }) => self.write(Doc::Settings, token, document),
@@ -1421,10 +1473,21 @@ impl Shell {
                 };
                 self.step(AppEvent::Library(event), &mut queue);
             }
-            Done::Filed { token, destination, why } => {
+            Done::Filed { destination, event } => {
                 self.lane.done(&destination);
-                self.step(AppEvent::Files(FilesEvent::NotDone { token, why }), &mut queue);
+                self.step(AppEvent::Files(event), &mut queue);
                 self.pump();
+            }
+            Done::Chosen { job: Some(job) } => self.act(AppEvent::Files(FilesEvent::Start(job))),
+            Done::Chosen { job: None } => {}
+            Done::Backdrop { name, result } => {
+                let about = About::Fact(BACKDROP_IMAGE.into());
+                let shown = self.app.settings().value().appearance.backdrop.kind == app_state::settings::BackdropKind::Image(name);
+                match result {
+                    _ if !shown => {}
+                    Err(why) => self.post(about, why, Dismissal::BySender),
+                    Ok(()) => self.post(about, NO_IMAGE_BACKDROP.into(), Dismissal::BySender),
+                }
             }
             Done::Written { doc, token, destination, result } => {
                 self.lane.done(&destination);

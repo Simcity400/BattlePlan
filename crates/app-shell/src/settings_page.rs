@@ -10,6 +10,17 @@ use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
 
 pub const CHOOSE: &str = "Choose…";
+pub const IMPORT_THEME: &str = "Import a theme…";
+pub const EXPORT_THEME: &str = "Export";
+pub const STORE_IMAGE: &str = "Use an image as the backdrop…";
+pub const NEW_THEME: &str = "New theme";
+pub const EDIT_THEME: &str = "Edit";
+pub const SAVE_THEME: &str = "Save theme";
+pub const CANCEL_THEME: &str = "Cancel editing";
+pub const THEME_NAME: &str = "Theme name";
+pub const BUILT_IN: &str = "BattlePlan";
+pub const WORKING: &str = "Working on the file…";
+pub const CANCEL_FILE: &str = "Stop";
 pub const BACK: &str = "Back to the campaign";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -85,7 +96,7 @@ pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, drafts: &
             }
             match section {
                 Section::Folders => folders(ui, kit, settings, app.session(), drafts, acts),
-                Section::Appearance => appearance(ui, kit, settings, acts),
+                Section::Appearance => appearance(ui, kit, app, settings, acts),
                 Section::Graphics => map(ui, kit, settings, acts),
                 Section::Updates | Section::Diagnostics => {
                     ui.label(kit.text(NOT_BUILT, TypeRole::Body, kit.c.quiet_ink));
@@ -140,7 +151,118 @@ fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, kit: &Kit, label: &str, curren
     });
 }
 
-fn appearance(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
+fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, acts: &mut Vec<Act>) {
+    use app_state::files::Files;
+    use app_state::settings::{ThemeEditor, ThemeEvent};
+    kit_ui::heading(ui, kit, "Themes");
+    let mut listed = vec![(app_state::settings::DEFAULT_THEME.to_owned(), BUILT_IN.to_owned())];
+    listed.extend(settings.themes.iter().map(|theme| (theme.id.clone(), theme.name.clone())));
+    let mut out = Vec::new();
+    for (label, current, dark) in [("Dark scheme theme", &settings.appearance.dark_theme, true), ("Light scheme theme", &settings.appearance.light_theme, false)] {
+        kit_ui::group(ui, kit, label);
+        kit_ui::tabs(ui, kit, |ui| {
+            for (id, name) in &listed {
+                if kit_ui::tab(ui, kit, current == id, name).clicked() && current != id {
+                    let mut next = settings.clone();
+                    if dark {
+                        next.appearance.dark_theme = id.clone();
+                    } else {
+                        next.appearance.light_theme = id.clone();
+                    }
+                    out.push(next);
+                }
+            }
+        });
+    }
+    for next in out {
+        change(acts, next);
+    }
+    for theme in &settings.themes {
+        ui.horizontal(|ui| {
+            ui.label(kit.text(&theme.name, TypeRole::Body, kit.c.quiet_ink));
+            let edit = kit_ui::button(ui, kit, Kind::Quiet, Size::Small, EDIT_THEME);
+            edit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{EDIT_THEME} “{}”", theme.name)));
+            if edit.clicked() {
+                acts.push(Act::App(AppEvent::Theme(ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone() })));
+            }
+            let export = kit_ui::button(ui, kit, Kind::Quiet, Size::Small, EXPORT_THEME);
+            export.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{EXPORT_THEME} “{}”", theme.name)));
+            if export.clicked() {
+                acts.push(Act::PickExport(theme.clone()));
+            }
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, NEW_THEME).clicked() {
+            let taken = |id: &str| settings.themes.iter().any(|theme| theme.id == id);
+            let id = (1..).map(|at: u32| format!("theme-{at}")).find(|id| !taken(id)).unwrap_or_default();
+            let draft = app_state::settings::Theme { id, name: NEW_THEME.into(), dark: crate::theme_file::starting(scene_style::Mode::Dark), light: crate::theme_file::starting(scene_style::Mode::Light) };
+            acts.push(Act::App(AppEvent::Theme(ThemeEvent::Begin { base: None, draft })));
+        }
+        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, IMPORT_THEME).clicked() {
+            acts.push(Act::PickTheme);
+        }
+        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, STORE_IMAGE).clicked() {
+            acts.push(Act::PickImage);
+        }
+    });
+    match app.files().state() {
+        Files::Idle => {}
+        Files::Busy { .. } => {
+            ui.horizontal(|ui| {
+                ui.label(kit.text(WORKING, TypeRole::Body, kit.c.quiet_ink));
+                if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, CANCEL_FILE).clicked() {
+                    acts.push(Act::App(AppEvent::Files(app_state::files::FilesEvent::Cancel)));
+                }
+            });
+        }
+        Files::Failed { why, .. } => {
+            if kit_ui::notice(ui, kit, Severity::Error, why, Some(crate::chrome::DISMISS)) {
+                acts.push(Act::App(AppEvent::Files(app_state::files::FilesEvent::Dismiss)));
+            }
+        }
+    }
+    if let ThemeEditor::Editing { draft, .. } = app.theme() {
+        kit.overlay().show(ui, |ui| {
+            kit_ui::heading(ui, kit, &draft.name);
+            let field = |ui: &mut egui::Ui, key: &str, label: &str, value: &str| -> Option<String> {
+                let id = egui::Id::new(("theme", key));
+                let mut text = crate::arrange::drafted(ui, id, value.to_owned());
+                let response = kit_ui::field(ui, kit, &mut text, label, id);
+                crate::arrange::keep(ui, id, &text);
+                (response.lost_focus() && text != value).then_some(text)
+            };
+            kit_ui::group(ui, kit, THEME_NAME);
+            if let Some(name) = field(ui, "name", THEME_NAME, &draft.name) {
+                acts.push(Act::App(AppEvent::Theme(ThemeEvent::Edit(app_state::settings::Theme { name, ..draft.clone() }))));
+            }
+            for (mode, values) in [("dark", &draft.dark), ("light", &draft.light)] {
+                for key in crate::theme_file::KEYS {
+                    let label = format!("{key} ({mode})");
+                    kit_ui::group(ui, kit, &label);
+                    let value = values.get(key).cloned().unwrap_or_default();
+                    if let Some(text) = field(ui, &format!("{mode}.{key}"), &label, &value) {
+                        let mut next = draft.clone();
+                        let map = if mode == "dark" { &mut next.dark } else { &mut next.light };
+                        map.insert(key.to_owned(), text);
+                        acts.push(Act::App(AppEvent::Theme(ThemeEvent::Edit(next))));
+                    }
+                }
+            }
+            ui.horizontal(|ui| {
+                if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, SAVE_THEME).clicked() {
+                    acts.push(Act::App(AppEvent::Theme(ThemeEvent::Save)));
+                }
+                if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, CANCEL_THEME).clicked() {
+                    acts.push(Act::App(AppEvent::Theme(ThemeEvent::Cancel)));
+                }
+            });
+        });
+    }
+}
+
+fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, acts: &mut Vec<Act>) {
+    themes(ui, kit, app, settings, acts);
     kit_ui::heading(ui, kit, "Appearance");
     let look = &settings.appearance;
     let with = |edit: &dyn Fn(&mut Settings)| {
