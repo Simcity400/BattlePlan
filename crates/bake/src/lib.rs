@@ -287,10 +287,16 @@ fn coarse(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, eval
     Ok(if complete { Done::Baked } else { Done::Stopped })
 }
 
-pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Progress) + Sync), stop: &AtomicBool) -> Baked {
-    if let Err(error) = dataset::write_manifest(cache, &dataset::Manifest { recording: opened.recording.clone(), span: opened.span }) {
-        return Baked { report: Report::new(), ended: Ended::Failed(error) };
+pub(crate) fn publish(cache: &Cache, manifest: &dataset::Manifest, key: &timeline::CacheKey, chunk: Span, published: &AtomicBool) -> io::Result<()> {
+    if published.load(Ordering::Acquire) || cache.open(key, chunk, StateCodec).map_err(io)?.is_none() || published.swap(true, Ordering::AcqRel) {
+        return Ok(());
     }
+    dataset::write_manifest(cache, manifest).inspect_err(|_| published.store(false, Ordering::Release))
+}
+
+pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Progress) + Sync), stop: &AtomicBool) -> Baked {
+    let manifest = dataset::Manifest { recording: opened.recording.clone(), span: opened.span };
+    let published = AtomicBool::new(false);
     let units = units(opened, plan);
     let run = |unit: &Unit, evaluators: &mut HashMap<usize, Box<dyn Evaluate>>| {
         let instance = &plan.instances[unit.instance];
@@ -315,7 +321,8 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
                 done
             })
         });
-        (cost, done)
+        let key = dataset::cache_key(&opened.recording, instance, unit.chunk);
+        (cost, done.and_then(|done| publish(cache, &manifest, &key, unit.chunk, &published).map(|()| done)))
     };
     let through = |unit: &Unit| frontier(cache, opened, &plan.instances[unit.instance], unit.chunk, unit.pass);
     let (mut report, ended) = run_units(&units, plan.workers, stop, progress, run, through);
