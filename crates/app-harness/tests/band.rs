@@ -159,3 +159,16 @@ fn collapsed_band_has_zero_coverage() {
     let (a, f) = (pixel(&sub, 50, 40), pixel(&faint, 50, 40));
     assert!(a.iter().zip(&f).all(|(x, y)| x.abs_diff(*y) <= 1), "a band thinner than a pixel covers it in proportion to its thickness: {a:?} against {f:?} at {thick} coverage");
 }
+
+#[test]
+fn crossed_band_is_empty() {
+    let gpu = gpu();
+    let mut plain = SceneBuilder::new();
+    ground(&mut plain, SIZE);
+    let without = render(&gpu, SIZE, plain.finish(), 0.0);
+    let mut b = SceneBuilder::new();
+    ground(&mut b, SIZE);
+    b.band(Key::of("crossed"), (0.0, 100.0), BandEdges { a0: 10.0, a1: 30.0, b0: 30.0, b1: 10.0 }, &BandStyle::solid(Color::hex(FILL)));
+    let with = render(&gpu, SIZE, b.finish(), 0.0);
+    assert!(with == without, "a crossed band draws nothing; at (25, 20) it gave {:?}", pixel(&with, 25, 20));
+}

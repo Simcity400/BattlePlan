@@ -2650,3 +2650,28 @@ fn band_ease_is_exact_when_straight_and_monotone_and_flat_ended_when_curved() {
     assert!(band_ease(0.0, 0.5).1 < 1e-3 && band_ease(1.0, 0.5).1 < 1e-3, "horizontal at both ends");
     assert!((band_ease(0.5, 0.5).0 - 0.5).abs() < 1e-4, "symmetric about the middle");
 }
+
+#[test]
+fn crossed_band_is_empty() {
+    let style = BandStyle::solid(Color::hex(0x3d8bf0));
+    let band = |edges: Tween<BandEdges>| {
+        let mut scene = Scene::new();
+        let mut b = SceneBuilder::new();
+        b.band(Key::of("band"), (0.0, 100.0), edges, &style);
+        b.hit_band(Key::of("band hit"), (0.0, 100.0), edges, 0.0);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        scene
+    };
+    let crossed = band(Tween::from(BandEdges { a0: 10.0, a1: 30.0, b0: 30.0, b1: 10.0 }));
+    assert_eq!(crossed.hit(Point::new(25.0, 20.0)), None, "a crossed band hits nothing");
+    assert!(crossed.draw_list().iter().all(|(r, _)| r.kind != record::kind::BAND), "and draws nothing");
+    assert_eq!(&*crossed.faults(), [fault(FaultKind::CrossedBand, Key::of("band"), None), fault(FaultKind::CrossedBand, Key::of("band hit"), None)]);
+    let turning = band(Tween::new(BandEdges { a0: 10.0, a1: 30.0, b0: 20.0, b1: 40.0 }, BandEdges { a0: 30.0, a1: 10.0, b0: 40.0, b1: 20.0 }));
+    assert!(turning.faults().iter().all(|f| f.kind == FaultKind::CrossedBand) && turning.faults().len() == 2, "edges that swap between readings cross on the way: {}", turning.faults());
+    for (a0, a1, b0, b1) in [(10.0, 30.0, 20.0, 40.0), (30.0, 10.0, 40.0, 20.0), (20.0, 20.0, 10.0, 30.0)] {
+        let valid = band(Tween::from(BandEdges { a0, a1, b0, b1 }));
+        assert!(valid.faults().is_empty(), "either edge may be the upper one: {}", valid.faults());
+        assert_eq!(valid.hit(Point::new(50.0, f32::midpoint(f32::midpoint(a0, b0), f32::midpoint(a1, b1)) + 0.25)), Some(Key::of("band hit")));
+        assert_eq!(valid.draw_list().iter().filter(|(r, _)| r.kind == record::kind::BAND).count(), 1);
+    }
+}

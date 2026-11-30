@@ -180,6 +180,11 @@ impl BandEdges {
     pub fn span(self) -> (f32, f32) {
         (self.a0.min(self.a1).min(self.b0).min(self.b1), self.a0.max(self.a1).max(self.b0).max(self.b1))
     }
+
+    pub fn crossed(edges: &Tween<BandEdges>) -> bool {
+        let gaps = [edges.from.a0 - edges.from.a1, edges.from.b0 - edges.from.b1, edges.to.a0 - edges.to.a1, edges.to.b0 - edges.to.b1];
+        gaps.iter().any(|g| *g > 0.0) && gaps.iter().any(|g| *g < 0.0)
+    }
 }
 
 pub const BAND_EASE_STEPS: u32 = 8;
@@ -1331,6 +1336,11 @@ impl SceneBuilder {
 
     pub fn band(&mut self, key: Key, x: (f32, f32), edges: impl Into<Tween<BandEdges>>, style: &BandStyle) {
         let t = edges.into();
+        if BandEdges::crossed(&t) {
+            self.skipping = true;
+            self.fault(FaultKind::CrossedBand, key);
+            return;
+        }
         self.begin(key);
         let arr = |e: BandEdges| [e.a0, e.a1, e.b0, e.b1];
         let (a, f, two) = Self::two(arr(t.to), arr(t.from));
@@ -1411,11 +1421,15 @@ impl SceneBuilder {
     }
 
     pub fn hit_band(&mut self, key: Key, x: (f32, f32), edges: impl Into<Tween<BandEdges>>, curvature: f32) {
+        let edges = edges.into();
+        if BandEdges::crossed(&edges) {
+            self.fault(FaultKind::CrossedBand, key);
+            return;
+        }
         self.item();
         if self.admit(None).is_none() || !self.join_member(key) {
             return;
         }
-        let edges = edges.into();
         let (lo0, hi0) = edges.from.span();
         let (lo1, hi1) = edges.to.span();
         let rect = Rect::new(x.0.min(x.1), lo0.min(lo1), x.0.max(x.1), hi0.max(hi1));
