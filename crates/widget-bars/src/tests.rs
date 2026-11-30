@@ -1748,3 +1748,39 @@ fn a_partial_whole_whose_known_parts_fill_the_track_marks_every_share() {
         assert_eq!(shown_as(&m, &l, "r", "whole"), Some(Shown::AtLeast), "at {w}");
     }
 }
+
+#[test]
+fn a_negative_whole_with_withheld_parts_is_a_signed_fact_at_every_width() {
+    let kit = Kit::new();
+    let withheld = || Value::NotApplicable(reason("the breakdown is not shown below zero"));
+    let negative = |whole: Value| {
+        let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &two_parts());
+        b.share_row("r", who("Region", 1), whole, [(Arc::from("a"), withheld()), (Arc::from("b"), withheld())]);
+        b.build()
+    };
+    let m = negative(known(-12)).expect("a negative whole whose parts are all withheld is a value the model accepts");
+    let mut b = BarsBuilder::stacked(1, "Total", Format::Integer, &two_parts());
+    b.share_row("r", who("Region", 1), known(-12), [(Arc::from("a"), known(3)), (Arc::from("b"), withheld())]);
+    assert!(matches!(b.build(), Err(BuildError::Negative { .. })), "a negative whole cannot hold a measured part");
+    let f = crate::facts::compose(&m.rows, &crate::Cols::of(&m.rows), Form::Shares, 0);
+    assert!(f.withheld.is_some(), "the composition is withheld by name");
+    let crate::facts::Shape::Shares { whole, .. } = &f.shape else { panic!("a share row") };
+    assert_eq!(whole.value.measured(), Some(Fixed::integer(-12)));
+    for w in [900.0, 320.0] {
+        let l = layout_of(&kit, &m, None, w, 200.0);
+        let p = &l.visible[0];
+        assert!(p.spoken.spoken.contains("\u{2212}12"), "at {w}: {}", p.spoken.spoken);
+        assert_eq!(shown_as(&m, &l, "r", "whole"), Some(Shown::Exact), "at {w}: the signed figure is drawn");
+        assert_eq!(shown_as(&m, &l, "r", "composition"), Some(Shown::Withheld), "at {w}");
+        let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).unwrap();
+        assert!(tip.rows.iter().any(|r| r.label == "Total" && r.value == TipValue::Exact("\u{2212}12".into())), "at {w}: {:?}", tip.rows);
+    }
+    let mut ok = shares_of(known(100), known(40), known(60));
+    let mut broken = negative(known(-12)).unwrap();
+    let a = broken.rows.column("part:a").unwrap();
+    broken.rows.set(0, a, widget_core::model::Cell::Value(known(3)));
+    let before = ok.clone();
+    let mut start = negative(known(-12)).unwrap();
+    assert_eq!(start.apply(&start.diff(&broken)), Err(widget_core::model::DeltaError::Schema), "a delta that gives a negative whole a measured part is refused");
+    assert_eq!(ok.apply(&ok.diff(&before)), Ok(()));
+}

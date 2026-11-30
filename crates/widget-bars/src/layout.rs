@@ -1292,16 +1292,23 @@ fn place(
             r.hits.push((BarTarget::Row(key.clone()), None, band));
             let wn = whole.amount().filter(|w| *w > 0.0);
             if wf.look.is_missing() || facts.withheld.is_some() {
+                let signed = !wf.look.is_missing();
                 let words = match &facts.withheld {
-                    Some(reason) => formatted(&Value::NotApplicable(reason.clone()), &Format::Integer),
-                    None => wf.clone(),
+                    Some(reason) if !signed => formatted(&Value::NotApplicable(reason.clone()), &Format::Integer),
+                    _ => wf.clone(),
                 };
                 r.marks.push(Mark::Hatch { axis: None, rect: Tween::from(plot) });
                 let shaped = cx.shape(&words.drawn, TypeRole::Label, Some(plot.width()));
-                r.plain(plot.centre().x - f32::midpoint(shaped.width, 0.0), shaped, cx.ink(ColourRole::Missing));
-                match &facts.withheld {
-                    Some(_) => r.shows_as(Field::Composition, Shown::Withheld),
-                    None => r.shows(Field::Whole, wf.look),
+                let (x, w) = (plot.centre().x - f32::midpoint(shaped.width, 0.0), shaped.width);
+                r.plain(x, shaped, if signed { ink } else { cx.ink(ColourRole::Missing) });
+                if signed && matches!(wf.look, Look::Partial | Look::AtLeast) {
+                    r.tab_px(x + w + st.partial_tab_gap);
+                }
+                if facts.withheld.is_some() {
+                    r.shows_as(Field::Composition, Shown::Withheld);
+                }
+                if signed || facts.withheld.is_none() {
+                    r.shows(Field::Whole, wf.look);
                 }
             } else if wn.is_none() {
                 if matches!(wf.look, Look::Partial | Look::AtLeast) {
@@ -1679,7 +1686,7 @@ fn printed(f: &Facts<'_>, readout_shown: bool) -> String {
                 return whole.text().drawn.clone();
             }
             if f.withheld.is_some() {
-                return widget_core::format::NOT_APPLICABLE_LABEL.to_owned();
+                return whole.text().drawn.clone();
             }
             let drawn: Vec<String> = parts
                 .iter()

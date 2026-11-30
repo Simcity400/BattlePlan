@@ -257,7 +257,7 @@ fn unsigned(form: Form, column: &str) -> bool {
     measured
         || match form {
             Form::Race => column == col::VALUE || column == col::TARGET,
-            Form::Shares | Form::Stacked => column == col::WHOLE,
+            Form::Shares | Form::Stacked => false,
             Form::Paired | Form::StackedPair => column == col::LEFT || column == col::RIGHT,
             Form::Split => column == col::VALUE || column == col::OPP_VALUE,
             Form::Net => false,
@@ -287,7 +287,16 @@ pub fn check_cell(form: Form, column: &Column, row: &RowKey, cell: &Cell) -> Res
 }
 
 fn check_row(form: Form, columns: &[Column], row: &Row) -> Result<(), BuildError> {
-    columns.iter().zip(&row.cells).try_for_each(|(c, cell)| check_cell(form, c, &row.key, cell))
+    columns.iter().zip(&row.cells).try_for_each(|(c, cell)| check_cell(form, c, &row.key, cell))?;
+    if matches!(form, Form::Shares | Form::Stacked) {
+        let cells = || columns.iter().zip(&row.cells);
+        let negative_whole = cells().any(|(c, cell)| &*c.key == col::WHOLE && cell.value().and_then(Value::measured).is_some_and(Fixed::is_negative));
+        let measured_part = cells().any(|(c, cell)| c.key.starts_with(col::PART) && cell.value().and_then(Value::measured).is_some());
+        if negative_whole && measured_part {
+            return Err(BuildError::Negative { form, row: row.key.clone(), column: Arc::from(col::WHOLE) });
+        }
+    }
+    Ok(())
 }
 
 pub fn check(form: Form, t: &Table) -> Result<(), BuildError> {
@@ -296,32 +305,32 @@ pub fn check(form: Form, t: &Table) -> Result<(), BuildError> {
 }
 
 fn admits(form: Form, t: &Table, was: Form, d: &TableDelta) -> Result<(), BuildError> {
-    if let Some(reset) = &d.reset {
-        check(form, reset)?;
-    } else {
-        check_columns(form, t.columns())?;
-        if form != was {
-            let replaced: HashSet<(&RowKey, u32)> = d.cells.iter().map(|(k, c, _)| (k, *c)).collect();
-            let removed: HashSet<&RowKey> = d.removed.iter().collect();
-            for r in t.rows().iter().filter(|r| !removed.contains(&r.key)) {
-                for (c, (column, cell)) in t.columns().iter().zip(&r.cells).enumerate() {
-                    if !u32::try_from(c).is_ok_and(|c| replaced.contains(&(&r.key, c))) {
-                        check_cell(form, column, &r.key, cell)?;
-                    }
-                }
+    let base = d.reset.as_ref().unwrap_or(t);
+    match &d.reset {
+        Some(reset) => check(form, reset)?,
+        None => check_columns(form, base.columns())?,
+    }
+    let mut changed: HashMap<&RowKey, Vec<(usize, &Cell)>> = HashMap::new();
+    for (k, c, cell) in &d.cells {
+        if let Ok(c) = usize::try_from(*c) {
+            changed.entry(k).or_default().push((c, cell));
+        }
+    }
+    let removed: HashSet<&RowKey> = d.removed.iter().collect();
+    let after = |r: &Row| {
+        let mut r = r.clone();
+        for &(c, cell) in changed.get(&r.key).into_iter().flatten() {
+            if let Some(slot) = r.cells.get_mut(c) {
+                *slot = cell.clone();
             }
         }
+        r
+    };
+    let every = d.reset.is_none() && form != was;
+    for r in base.rows().iter().filter(|r| !removed.contains(&r.key) && (every || changed.contains_key(&r.key))) {
+        check_row(form, base.columns(), &after(r))?;
     }
-    let columns = d.reset.as_ref().unwrap_or(t).columns();
-    for r in &d.inserted {
-        check_row(form, columns, r)?;
-    }
-    for (key, c, cell) in &d.cells {
-        if let Some(column) = usize::try_from(*c).ok().and_then(|c| columns.get(c)) {
-            check_cell(form, column, key, cell)?;
-        }
-    }
-    Ok(())
+    d.inserted.iter().try_for_each(|r| check_row(form, base.columns(), &after(r)))
 }
 
 fn base_columns() -> Vec<Column> {

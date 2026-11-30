@@ -7,7 +7,7 @@ use widget_core::model::{Cell, Paint, RowKey, Table};
 use widget_core::value::{Direction, Reason, compare_rows};
 use widget_core::{Fixed, Format, TextValue, Value};
 
-use crate::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, PartSpec, Readout, Who};
+use crate::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, PartSpec, Who};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Parts {
@@ -271,11 +271,6 @@ fn order(bind: &Bind, table: &Table, measure: usize, name: Option<usize>, chosen
     (order, rank)
 }
 
-fn signed(total: &Value, format: &Format) -> Readout {
-    let shown = widget_core::format_value(total, format, &widget_core::FormatOptions::default()).map_or_else(|_| total.measured().map_or_else(String::new, |n| n.to_string()), |f| f.drawn);
-    Readout { primary: shown, note: None, shortfall: None }
-}
-
 pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindError> {
     let column = |key: &Arc<str>| table.column(key).ok_or_else(|| BindError::Column(key.clone()));
     let (name, paint, art) = (table.column(&bind.name), table.column(&bind.paint), table.column(&bind.art));
@@ -339,12 +334,8 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
                 let whole = value_of(&row.cells[w]);
                 match below_zero(&whole) {
                     Some(n) => {
-                        let partial = match &whole {
-                            Value::Partial { reason, .. } => format!(" The total is partial: {}", reason.as_str()),
-                            _ => String::new(),
-                        };
-                        let why = || withheld(format!("{label} is below zero here ({n}), so it cannot be drawn as a bar split into its parts.{partial}"));
-                        b.share_row(row.key.as_str(), who(table, i, name, paint, art), why(), declared.iter().map(|p| (p.key.clone(), why()))).readout(signed(&whole, &format));
+                        let why = || withheld(format!("{label} is below zero here ({n}), so it cannot be drawn as a bar split into its parts."));
+                        b.share_row(row.key.as_str(), who(table, i, name, paint, art), whole.clone(), declared.iter().map(|p| (p.key.clone(), why())));
                     }
                     None => {
                         b.share_row(row.key.as_str(), who(table, i, name, paint, art), whole, breakdown(table, i, &columns, &declared));
