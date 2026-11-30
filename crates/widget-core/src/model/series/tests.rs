@@ -389,6 +389,33 @@ fn a_range_inside_one_bucket_reads_only_its_own_hours() {
 }
 
 #[test]
+fn a_matching_fingerprint_never_stands_in_for_comparing_the_readings() {
+    let one = |at: i32, units: i64| {
+        let mut s = Series::new(ORIGIN, ORIGIN + 63).unwrap();
+        let l = s.add_line(key(0)).unwrap();
+        s.record(l, ORIGIN + at, &Value::known(Fixed::integer(i128::from(units)))).unwrap();
+        s.finish();
+        s
+    };
+    let (a, b) = (one(0, 0), one(1, -6_292_305_170_961_785_279));
+    let (a, b) = (&a.lines()[0].history, &b.lines()[0].history);
+    assert!(!b.extends(a) && !a.extends(b), "a different reading is not an extension, whatever its fingerprint");
+    let mut x = Series::new(ORIGIN, ORIGIN + BLOCK_HOURS as i32 + 3).unwrap();
+    let mut y = x.clone();
+    for (s, v) in [(&mut x, 5), (&mut y, 6)] {
+        let l = s.add_line(key(0)).unwrap();
+        s.record(l, ORIGIN, &Value::known(Fixed::integer(v))).unwrap();
+        s.finish();
+    }
+    assert!(!y.lines()[0].history.extends(&x.lines()[0].history), "independently sealed blocks are compared by content");
+    let mut z = x.clone();
+    let mut step = z.step(z.hour() + 2).unwrap();
+    step.reading(&key(0), z.hour() + 2, &Value::known(Fixed::integer(7))).unwrap();
+    z.apply(&step.finish()).unwrap();
+    assert!(z.lines()[0].history.extends(&x.lines()[0].history));
+}
+
+#[test]
 fn a_partial_reading_is_kept_apart_from_the_exact_extremes() {
     let mut s = Series::new(ORIGIN, ORIGIN + 15).unwrap();
     let l = s.add_line(key(0)).unwrap();

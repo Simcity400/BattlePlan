@@ -500,7 +500,7 @@ pub fn relayout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &C
 
 fn stepped(before: &TimeChartModel, now: &TimeChartModel) -> (bool, bool) {
     let (a, b) = (&before.series, &now.series);
-    let same_lines = a.origin() == b.origin() && a.lines().len() == b.lines().len();
+    let same_lines = a.origin() == b.origin() && a.lines().len() == b.lines().len() && b.reasons().starts_with(a.reasons());
     let extends = same_lines && a.lines().iter().zip(b.lines()).all(|(x, y)| x.key == y.key && x.lineage == y.lineage && y.history.extends(&x.history));
     let still = extends && a.covered() == b.covered() && a.lines().iter().zip(b.lines()).all(|(x, y)| x.history.count() == y.history.count());
     (extends, still)
