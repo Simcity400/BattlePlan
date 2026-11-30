@@ -37,6 +37,7 @@ impl Driver {
                     events.extend(crate::script::click(at, egui::PointerButton::Primary));
                 }
                 Action::HoldFiles(held) => shell.hold_files(held),
+                Action::Damage => drop(shell.damage_unit()?),
                 Action::Until { label, .. } => {
                     if shell.find(&label).is_none() {
                         self.actions.push_front(Action::Until { label, frames: 0 });

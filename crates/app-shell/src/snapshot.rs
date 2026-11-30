@@ -16,6 +16,7 @@ pub fn snapshot(shell: &Shell) -> Value {
             json!({
                 "placement": widget.placement.0,
                 "title": widget.title,
+                "name": widget.name,
                 "rect": [widget.rect.x0, widget.rect.y0, widget.rect.x1, widget.rect.y1],
                 "shown": [shown.x0, shown.y0, shown.x1, shown.y1],
                 "body": body.map(|body| body.kind().name()),
@@ -27,6 +28,10 @@ pub fn snapshot(shell: &Shell) -> Value {
                 }),
                 "drawn": shell.dashboard.drawn(at).iter().map(|drawn| json!({ "subject": &*drawn.subject, "fact": drawn.fact, "shown": format!("{:?}", drawn.shown).to_lowercase() })).collect::<Vec<_>>(),
                 "faults": widget.faults,
+                "hidden": widget.hidden,
+                "patches": widget.patches,
+                "source": shell.dashboard.source_of(at),
+                "requests": shell.dashboard.source_of(at).map(|source| shell.dashboard.asked.get(&source).copied().unwrap_or(0)),
                 "semantics": shell.dashboard.semantics(at).iter().map(|node| json!({ "role": format!("{:?}", node.role), "name": node.name, "hour": node.hour })).collect::<Vec<_>>(),
             })
         })
@@ -49,12 +54,13 @@ pub fn snapshot(shell: &Shell) -> Value {
     let lane = shell.lane();
     json!({
         "app": serde_json::to_value(app.snapshot()).unwrap_or(Value::Null),
-        "settings": serde_json::to_value(app.settings().value()).unwrap_or(Value::Null),
         "map": { "showing": showing, "refused": shell.map.refused, "opened": shell.map.opened, "destroyed": shell.map.destroyed },
-        "dashboard": { "placed": shell.dashboard.placed, "generation": shell.dashboard.generation(), "dropped": shell.dashboard.dropped, "delivered": shell.dashboard.delivered, "visible": shell.visible_widgets(), "widgets": widgets, "stats": { "requests": shell.dashboard.stats.requests, "models": shell.dashboard.stats.models, "rebuilt": shell.dashboard.stats.rebuilt, "patchBytes": shell.dashboard.stats.patch_bytes } },
+        "dashboard": { "arranged": shell.dashboard.arranged, "placed": shell.dashboard.placed, "generation": shell.dashboard.generation(), "dropped": shell.dashboard.dropped, "delivered": shell.dashboard.delivered, "visible": shell.visible_widgets(), "widgets": widgets, "stats": { "requests": shell.dashboard.stats.requests, "models": shell.dashboard.stats.models, "rebuilt": shell.dashboard.stats.rebuilt, "patchBytes": shell.dashboard.stats.patch_bytes } },
         "progress": shell.progress.as_ref().map(|(recording, branch, p)| json!({ "recording": recording.0, "branch": branch, "hoursBaked": p.hours_baked, "hours": p.hours, "daysBaked": p.days_baked, "days": p.days })),
         "bakes": bakes,
         "rebakes": { "asked": shell.rebakes.0, "done": shell.rebakes.1 },
+        "failedSeen": shell.dashboard.failed,
+        "tooltips": shell.dashboard.tooltips().iter().map(|(at, tip)| json!({ "widget": at, "title": tip.title, "rows": tip.rows.iter().map(|row| json!({ "label": row.label, "value": format!("{:?}", row.value) })).collect::<Vec<_>>() })).collect::<Vec<_>>(),
         "intents": shell.intents,
         "heldWhilePlaying": shell.held_frames,
         "library": { "watching": shell.watched_folder().map(|folder| folder.display().to_string()), "lists": shell.lists, "refreshesFromWatcher": shell.watched },
@@ -76,6 +82,6 @@ pub fn snapshot(shell: &Shell) -> Value {
             "rendererGpuBytes": shell.renderer_memory().gpu.tracked_total(),
             "rendererCpuBytes": shell.renderer_memory().cpu.tracked_total(),
         },
-        "accessibility": shell.chrome.tree().iter().map(|node| json!({ "depth": node.depth, "role": node.role, "label": node.label, "value": node.value })).collect::<Vec<_>>(),
+        "accessibility": shell.chrome.tree().iter().map(|node| json!({ "depth": node.depth, "role": node.role, "label": node.label, "value": node.value, "focused": node.focused })).collect::<Vec<_>>(),
     })
 }
