@@ -615,14 +615,9 @@ fn advance(shared: &Shared) {
             at => {
                 let (now, interval) = (Instant::now(), rate::interval());
                 let viewpoint = ask.view.perspective != turn.side.view().perspective;
-                let asked = match at {
-                    Head::Clock => turn.side.head(now),
-                    Head::Paced(hour) | Head::Still(hour) | Head::Stepped(hour) => hour,
-                };
                 let ahead = reach.ahead(interval) + interval;
-                let fixed = matches!(at, Head::Still(_));
-                let moving = (!fixed).then(|| turn.side.head_from(asked, ahead)).flatten();
-                let head = moving.unwrap_or(asked);
+                let (head, moving) = composed_head(at, || turn.side.head(now), |asked| turn.side.head_from(asked, ahead));
+                let fixed = matches!(at, Head::Still(_) | Head::Sample(..));
                 if rests(&turn, &ask, head, moving.is_some(), viewpoint) {
                     turn = waiting(shared, turn, REST);
                     continue;
@@ -647,7 +642,9 @@ fn advance(shared: &Shared) {
                 turn.framed = false;
                 turn.ready = None;
                 turn.published = Some(now);
-                let made = if fixed {
+                let made = if matches!(at, Head::Sample(_, true)) {
+                    Made::Playing
+                } else if fixed {
                     Made::Still
                 } else if moving.is_some() || viewpoint || turn.side.hurrying() {
                     Made::Playing
@@ -671,6 +668,15 @@ fn advance(shared: &Shared) {
 
 fn wait<'a>(shared: &'a Shared, turn: MutexGuard<'a, Turn>) -> MutexGuard<'a, Turn> {
     waiting(shared, turn, IDLE)
+}
+
+pub fn composed_head(at: Head, clock: impl FnOnce() -> Hour, ahead: impl FnOnce(Hour) -> Option<Hour>) -> (Hour, Option<Hour>) {
+    let asked = match at {
+        Head::Clock => clock(),
+        Head::Paced(hour) | Head::Still(hour) | Head::Stepped(hour) | Head::Sample(hour, _) => hour,
+    };
+    let moving = (!matches!(at, Head::Still(_) | Head::Sample(..))).then(|| ahead(asked)).flatten();
+    (moving.unwrap_or(asked), moving)
 }
 
 fn waiting<'a>(shared: &'a Shared, turn: MutexGuard<'a, Turn>, most: Duration) -> MutexGuard<'a, Turn> {

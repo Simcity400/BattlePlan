@@ -161,10 +161,14 @@ impl Entry {
         matches!(lock(&self.anchors).1, Some((false, _)))
     }
 
-    fn exact(&self, hour: Hour) {
+    fn exact(&self, hour: Hour, decided: u64) -> bool {
         let mut held = lock(&self.anchors);
+        if self.playhead.epoch() != decided {
+            return false;
+        }
         self.playhead.seek(hour);
         held.0 = Some(hour);
+        true
     }
 
     pub fn anchored(&self) -> bool {
@@ -341,6 +345,7 @@ impl OrdersPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Head {
     Clock,
+    Sample(Hour, bool),
     Paced(Hour),
     Still(Hour),
     Stepped(Hour),
@@ -809,6 +814,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     shown: Vec<Option<Hour>>,
     applied: Option<Hour>,
     drawn: Option<Hour>,
+    drawn_epoch: u64,
     oldest: Option<Hour>,
     untimed: (Option<Hour>, Option<Hour>),
     last: Frame,
@@ -1013,6 +1019,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             shown: Vec::new(),
             applied: None,
             drawn: None,
+            drawn_epoch: 0,
             oldest: None,
             untimed: (None, None),
             last: Frame::default(),
@@ -1691,6 +1698,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         drop(settles_lap);
         let _shown_lap = replay_frame::cpu::scope("side.shown", Some("other"));
         let playhead = &self.entry.playhead;
+        let decided = playhead.epoch();
         if !self.composing
             && !self.superseded
             && !swapped
@@ -1702,8 +1710,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             if self.applied.is_some_and(|applied| applied > head)
                 || (self.applied.is_none_or(|applied| applied < head) && passed())
             {
-                self.entry.exact(head);
-                frame.exact = true;
+                frame.exact = self.entry.exact(head, decided);
             } else if self.applied == Some(head) && !self.allow_lag && self.orders_policy.may_lag()
                 && passed() && let Some(layer) = self.mirrors.as_deref().and_then(|mirrors| {
                     self.layers.iter().enumerate().find(|&(at, layer)| self.reads[at].is_ok() && self.ready[at] && !layer.rows_reach(head, mirrors))
@@ -1713,9 +1720,10 @@ impl<P: PlaybackProducts> MapSide<P> {
                 if self.rebuilt_rows == Some((head, self.epoch)) {
                     return Err(io::Error::other(format!("The map's {layer} tables could not be rebuilt at hour {head}")));
                 }
-                self.entry.exact(head);
-                self.rebuilt_rows = Some((head, playhead.epoch()));
-                frame.exact = true;
+                frame.exact = self.entry.exact(head, decided);
+                if frame.exact {
+                    self.rebuilt_rows = Some((head, playhead.epoch()));
+                }
             }
         }
         frame.composing = self.composing || self.superseded;
@@ -1811,6 +1819,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.whole = whole;
         if whole {
             self.drawn = if drawn == 0 { self.applied } else { oldest };
+            self.drawn_epoch = self.epoch;
             self.oldest = match (self.drawn, every) {
                 (Some(drawn), Some(every)) => Some(drawn.min(every)),
                 (drawn, every) => drawn.or(every),
@@ -2471,6 +2480,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         Some(OnScreen {
             head: self.last.head,
             drawn: self.drawn,
+            drawn_epoch: self.drawn_epoch,
             sought: lock(&self.entry.anchors).0,
             composing: self.composing(),
             settled: !self.composing() && (lagging().next().is_none() || lagging_layers_at == self.drawn) && drawn.clone().all(whole),
@@ -2530,6 +2540,7 @@ impl<P: PlaybackProducts> MapSide<P> {
 pub struct OnScreen {
     pub head: Hour,
     pub drawn: Option<Hour>,
+    pub drawn_epoch: u64,
     pub sought: Option<Hour>,
     pub composing: bool,
     pub settled: bool,
