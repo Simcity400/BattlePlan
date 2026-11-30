@@ -58,10 +58,10 @@ pub fn signed(f: &Formatted, v: &Value) -> String {
 }
 
 pub struct CellCx<'a, 'b> {
-    pub prints: &'a std::cell::RefCell<order::Prints>,
     pub model: &'a TableModel,
     pub row: usize,
-    pub next: Option<(&'a TableModel, usize, usize)>,
+    pub next: Option<(&'a TableModel, usize, usize, Option<order::Scale>)>,
+    pub scale: Option<order::Scale>,
     pub column: usize,
     pub col: &'a Col,
     pub x0: f32,
@@ -75,15 +75,13 @@ pub struct CellCx<'a, 'b> {
     pub show_date: bool,
     pub hover: bool,
     pub sorted: bool,
+    pub paint: Option<Paint>,
     pub cx: &'a Ctx<'b>,
     pub marks: Vec<Mark>,
     pub hits: Vec<(crate::layout::TableTarget, Rect)>,
 }
 
 impl CellCx<'_, '_> {
-    fn print(&self, make: impl FnOnce() -> Formatted) -> std::sync::Arc<Formatted> {
-        self.prints.borrow_mut().get(self.row, self.column, self.model.columns().len(), make)
-    }
 
     fn mid(&self) -> f32 {
         f32::midpoint(self.height, 0.0)
@@ -194,28 +192,29 @@ impl CellCx<'_, '_> {
         x
     }
 
-    fn fraction(f: &Figure, cell: &TableCell, model: &TableModel, column: usize) -> Option<f32> {
+    fn fraction(f: &Figure, cell: &TableCell, kind: Kind, scale: Option<order::Scale>) -> Option<f32> {
         if let Some(b) = &f.bar {
             return b.measured().map(|x| (x.approx_f64() as f32).clamp(0.0, 1.0));
         }
-        let v = order::magnitude(model.look(column).kind, cell)?;
-        let max = order::maximum(model, column)?;
+        let v = order::magnitude(kind, cell)?;
+        let max = scale?.max?;
         Some((v / max) as f32).map(|x| x.clamp(0.0, 1.0))
     }
 
     fn now(&self, f: &Figure, cell: &TableCell) -> Option<f32> {
-        Self::fraction(f, cell, self.model, self.column)
+        Self::fraction(f, cell, self.model.look(self.column).kind, self.scale)
     }
 
     fn later(&self, f: &Figure, now: Option<f32>) -> Option<f32> {
-        let Some((nm, nr, nc)) = self.next else { return now };
+        let Some((nm, nr, nc, scale)) = self.next else { return now };
         let cell = nm.rows.cell(nr, nc);
         let Some(nf) = cell.figure() else { return now };
         let explicit = f.bar.is_some() && nf.bar.is_some();
-        if !explicit && !(order::scale(self.model, self.column).complete && order::scale(nm, nc).complete) {
+        let complete = |s: Option<order::Scale>| s.is_some_and(|s| s.complete);
+        if !explicit && !(complete(self.scale) && complete(scale)) {
             return now;
         }
-        Self::fraction(nf, cell, nm, nc).or(now)
+        Self::fraction(nf, cell, nm.look(nc).kind, scale).or(now)
     }
 
     fn tone(&self, tone: Tone) -> Color {
@@ -289,7 +288,7 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
     match (&cell, look.kind) {
         (TableCell::Blank, _) => spoken(cc, String::new(), String::new()),
         (TableCell::Figure(fig), kind) => {
-            let f = cc.print(|| formatted(&fig.value, &format));
+            let f = formatted(&fig.value, &format);
             let room = cc.room();
             if f.look.is_missing() {
                 cc.missing(&f, cc.col.end, left, right);
@@ -382,7 +381,7 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
                     let now = cc.now(fig, cell).unwrap_or(0.0);
                     let later = cc.later(fig, Some(now)).unwrap_or(now);
                     let y = (cc.mid() - f32::midpoint(behind, 0.0)).round();
-                    let colour = fig.paint.or_else(|| row_paint(model, cc.row)).map_or(cc.ink(ColourRole::DataMeasure), |p| p.resolve(cc.cx.tokens)).with_alpha(st.behind_bar_opacity);
+                    let colour = fig.paint.or(cc.paint).map_or(cc.ink(ColourRole::DataMeasure), |p| p.resolve(cc.cx.tokens)).with_alpha(st.behind_bar_opacity);
                     let anchor = right + f32::midpoint(st.cell_pad_x, 0.0);
                     let span = st.behind_bar_max_width.min((anchor - cc.cell_x0).max(0.0));
                     let r = |f: f32| Rect::new(anchor - span * f, y, anchor, y + behind);
@@ -400,7 +399,7 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
             spoken(cc, printed, spoken_text)
         }
         (TableCell::Text(t, note), _) => {
-            let f = cc.print(|| text_of(t));
+            let f = text_of(t);
             if f.look.is_missing() {
                 cc.missing(&f, false, left, right);
             } else {
@@ -419,7 +418,7 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
             spoken(cc, f.drawn.clone(), f.spoken.clone())
         }
         (TableCell::Who(w), _) => {
-            let f = cc.print(|| name_of(&w.name));
+            let f = name_of(&w.name);
             let mut x = left;
             if let Some(a) = &w.art {
                 x += cc.art(x, st.flag_w, st.flag_h, a) + st.flag_gap;

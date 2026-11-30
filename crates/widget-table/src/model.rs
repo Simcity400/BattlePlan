@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use scene_style::Density;
 use widget_core::model::{Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Paint, Reader, RowKey, Spec, Table, TableDelta, Writer};
@@ -6,7 +6,6 @@ use widget_core::value::{Bound, Direction, Reason};
 use widget_core::{Art, Fixed, Format, Ratio, Text, TextValue, Value};
 
 use crate::codec::*;
-use crate::order::Memo;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StockForm {
@@ -780,6 +779,13 @@ impl Store {
     pub fn info(&self, row: usize) -> &RowInfo {
         self.cell(row, INFO).info().expect("every row carries its info first")
     }
+
+    pub fn cells(&self, row: usize) -> &[TableCell] {
+        match self {
+            Store::Keyed(t) => t.rows().get(row).map_or(&[], |r| &r.cells[..]),
+            Store::Tail(l) => l.row_at(row).map_or(&[], |r| &r.cells[..]),
+        }
+    }
 }
 
 impl Model for Store {
@@ -832,38 +838,24 @@ impl StoreDelta {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct TableModel {
-    pub hour: i32,
-    pub spec: Spec<TableSpec>,
-    pub rows: Store,
-    pub(crate) memo: Mutex<Memo>,
-}
-
-impl Clone for TableModel {
-    fn clone(&self) -> Self {
-        Self { hour: self.hour, spec: self.spec.clone(), rows: self.rows.clone(), memo: Mutex::new(self.memo().clone()) }
-    }
-}
-
-impl std::fmt::Debug for TableModel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TableModel").field("hour", &self.hour).field("spec", &self.spec).field("rows", &self.rows).finish_non_exhaustive()
-    }
-}
-
-impl PartialEq for TableModel {
-    fn eq(&self, other: &Self) -> bool {
-        self.hour == other.hour && self.spec == other.spec && self.rows == other.rows
-    }
+    pub(crate) hour: i32,
+    pub(crate) spec: Spec<TableSpec>,
+    pub(crate) rows: Store,
 }
 
 impl TableModel {
     pub(crate) fn new(hour: i32, spec: TableSpec, rows: Store) -> Self {
-        Self { hour, spec: Spec(spec), rows, memo: Mutex::new(Memo::default()) }
+        Self { hour, spec: Spec(spec), rows }
     }
 
-    pub(crate) fn memo(&self) -> std::sync::MutexGuard<'_, Memo> {
-        self.memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub fn hour(&self) -> i32 {
+        self.hour
+    }
+
+    pub fn rows(&self) -> &Store {
+        &self.rows
     }
 
     pub fn spec(&self) -> &TableSpec {
@@ -930,25 +922,8 @@ impl Model for TableModel {
     }
 
     fn apply(&mut self, d: &TableModelDelta) -> Result<(), DeltaError> {
-        let spec_changed = d.spec.is_some();
-        let Some(rows) = &d.rows else {
-            if spec_changed {
-                self.memo().invalidate();
-            }
-            return self.commit(d);
-        };
-        let memo = self.memo.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if spec_changed || rows.reorders() {
+        if let Some(rows) = &d.rows {
             self.rows.apply(rows)?;
-            memo.invalidate();
-            return self.commit(d);
-        }
-        let looks = &self.spec.0.looks;
-        let touched: Vec<(usize, usize)> = rows.changed().into_iter().filter_map(|(key, column)| Some((self.rows.position(key)?, column as usize))).collect();
-        self.rows.apply(rows)?;
-        for (i, c) in touched {
-            memo.touch(i, c, looks.get(c).is_some_and(|l| l.kind == Kind::Who));
-            memo.touch_max(c);
         }
         self.commit(d)
     }
