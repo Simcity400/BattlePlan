@@ -187,8 +187,17 @@ struct Held {
     failure: Arc<Mutex<Option<String>>>,
     started: Instant,
     events: Vec<egui::Event>,
-    textures: egui::TexturesDelta,
+    textures: Deltas,
     painting: Option<Painting>,
+}
+
+#[derive(Default)]
+struct Deltas(egui::TexturesDelta);
+
+impl Drop for Deltas {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
 }
 
 pub struct Map(Option<Held>);
@@ -238,7 +247,7 @@ impl Map {
             failure,
             started: Instant::now(),
             events: Vec::new(),
-            textures: egui::TexturesDelta::default(),
+            textures: Deltas::default(),
             painting: None,
         }))
     }
@@ -345,7 +354,7 @@ impl Map {
         });
         let mut primitives = held.ctx.tessellate(shapes, output.pixels_per_point);
         within(&mut primitives, rect);
-        held.textures.append(output.textures_delta);
+        held.textures.0.append(output.textures_delta);
         held.painting = Some(Painting { primitives, pixels_per_point: output.pixels_per_point, screen: None });
         answer
     }
@@ -354,7 +363,7 @@ impl Map {
         let held = self.held();
         let state = &held.state;
         let mut renderer = state.renderer.write();
-        for (id, deltas) in held.textures.set.drain() {
+        for (id, deltas) in held.textures.0.set.drain() {
             for delta in deltas {
                 renderer.update_texture(&state.device, &state.queue, id, &delta);
             }
@@ -385,7 +394,7 @@ impl Map {
             });
             renderer.render(&mut pass.forget_lifetime(), &primitives, &screen);
         }
-        for id in held.textures.free.drain() {
+        for id in held.textures.0.free.drain() {
             renderer.free_texture(&id);
         }
     }
@@ -425,6 +434,15 @@ mod tests {
             output.textures_delta.clear();
         }
         assert_eq!(ctx.zoom_factor(), 1.0);
+    }
+
+    #[test]
+    fn deltas_a_map_holds_between_frame_and_prepare_are_discarded_when_it_is_dropped() {
+        let mut output = context().run_ui(egui::RawInput::default(), |_| {});
+        let mut held = Deltas::default();
+        held.0.append(std::mem::take(&mut output.textures_delta));
+        assert!(!held.0.is_empty(), "a first frame uploads the font atlas");
+        drop(held);
     }
 
     #[test]
