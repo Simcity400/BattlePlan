@@ -654,3 +654,22 @@ fn a_retry_re_asks_damage_found_ahead_of_the_clock_which_is_reported_at_once_and
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!((page.panel(0).body(), page.panel(0).model().map(|m| m.hour)), (&Body::Picture, Some(4_320)));
 }
+
+#[test]
+fn a_damaged_unit_is_reported_once_per_generation_even_across_its_widgets_removal_and_return() {
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let unit = timeline::Span::new(0, 167).unwrap();
+    let paused = clock(12.0, 0.0, false, 0);
+    let damage = |page: &mut Page| {
+        let frame = page.frame(&paused);
+        for request in frame.requests {
+            page.deliver(Delivery { request, found: Found::Damaged(unit) });
+        }
+        frame.damaged.len() + page.frame(&paused).damaged.len()
+    };
+    assert_eq!(damage(&mut page), 1);
+    page.arrange(Vec::new()).unwrap();
+    page.arrange(vec![placement("army-size", "race", rect)]).unwrap();
+    assert_eq!(damage(&mut page), 0, "the unit was reported in this generation already");
+}
