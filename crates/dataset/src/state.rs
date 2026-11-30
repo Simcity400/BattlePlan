@@ -412,6 +412,18 @@ fn advance<K: Ord + Copy>(base: &mut State, ids: &mut Vec<K>, changes: impl Into
         return false;
     }
     delta.encode(w);
+    if removed.is_empty() && inserted.is_empty() {
+        if let Some(missing) = missing {
+            base.missing = missing;
+        }
+        if let Some(population) = population {
+            base.population = population;
+        }
+        for (at, column, cell) in changed {
+            base.table.set(at, column, cell);
+        }
+        return true;
+    }
     let table = TableDelta {
         reset: None,
         removed: removed.iter().map(|&at| rows[at].key.clone()).collect(),
@@ -519,14 +531,56 @@ impl<K: Ord + Copy> Shown<K> {
         } else {
             let touched = std::mem::take(&mut self.day_touched);
             crate::fold::visit(touched.len());
-            let rows = self.state.table.rows();
-            let changes: Vec<(K, Option<(RowKey, Vec<Cell>)>)> = touched.into_iter().map(|id| (id, self.ids.binary_search(&id).ok().map(|at| (rows[at].key.clone(), rows[at].cells.clone())))).collect();
-            let missing = (self.day.missing != self.state.missing).then(|| self.state.missing.clone());
-            let population = (self.day.population != self.state.population).then(|| self.state.population.clone());
-            advance(&mut self.day, &mut self.day_ids, changes, missing, population, &mut w)
+            match self.day_cells(&touched, &mut w) {
+                Some(changed) => changed,
+                None => {
+                    let rows = self.state.table.rows();
+                    let changes: Vec<(K, Option<(RowKey, Vec<Cell>)>)> = touched.into_iter().map(|id| (id, self.ids.binary_search(&id).ok().map(|at| (rows[at].key.clone(), rows[at].cells.clone())))).collect();
+                    let missing = (self.day.missing != self.state.missing).then(|| self.state.missing.clone());
+                    let population = (self.day.population != self.state.population).then(|| self.state.population.clone());
+                    advance(&mut self.day, &mut self.day_ids, changes, missing, population, &mut w)
+                }
+            }
         };
         *out = w.bytes;
         changed
+    }
+
+    fn day_cells(&mut self, touched: &BTreeSet<K>, w: &mut Writer) -> Option<bool> {
+        let (rows, day_rows) = (self.state.table.rows(), self.day.table.rows());
+        let mut cells: Vec<(usize, usize, &Cell, &Cell)> = Vec::new();
+        for id in touched {
+            match (self.day_ids.binary_search(id), self.ids.binary_search(id)) {
+                (Err(_), Err(_)) => {}
+                (Ok(day), Ok(now)) if day_rows[day].key == rows[now].key => {
+                    for (column, (old, new)) in day_rows[day].cells.iter().zip(&rows[now].cells).enumerate() {
+                        if old != new {
+                            cells.push((day, column, old, new));
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+        let missing = (self.day.missing != self.state.missing).then_some(self.state.missing.as_ref());
+        let population = (self.day.population != self.state.population).then_some(&self.state.population);
+        let delta = Delta { missing, population, removed: Vec::new(), inserted: Vec::new(), cells };
+        if delta.is_empty() {
+            return Some(false);
+        }
+        delta.encode(w);
+        let changed: Vec<(usize, usize, Cell)> = delta.cells.iter().map(|&(at, column, _, new)| (at, column, new.clone())).collect();
+        let (missing, population) = (delta.missing.map(|m| m.cloned()), delta.population.cloned());
+        if let Some(missing) = missing {
+            self.day.missing = missing;
+        }
+        if let Some(population) = population {
+            self.day.population = population;
+        }
+        for (at, column, cell) in changed {
+            self.day.table.set(at, column, cell);
+        }
+        Some(true)
     }
 
     fn take_reset(&mut self, columns: Vec<Column>, w: &mut Writer) -> bool {
