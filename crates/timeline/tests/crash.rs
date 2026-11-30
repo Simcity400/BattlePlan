@@ -2,7 +2,7 @@ mod support;
 
 use proptest::prelude::*;
 use std::{fs, io::Write};
-use support::{Keyed, Opaque, Profile, Rng, Scratch, Table, bake_coarse, bake_fine, key, table_states};
+use support::{Keyed, Profile, Rng, Scratch, Table, bake_coarse, bake_fine, key, table_states};
 use timeline::{Cursor, Error, Quality, Span, Writer};
 
 const EPOCH: i32 = 43_800_000;
@@ -35,7 +35,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
 
     #[test]
-    fn truncating_at_any_offset_resumes_to_a_correct_prefix(
+    fn a_file_cut_at_any_offset_is_never_read_wrong_and_resumes_only_when_whole(
         seed in any::<u64>(),
         hours in 1usize..700,
         profile in (1usize..40, 1usize..5, 0u64..1000).prop_map(|(rows, columns, change)| Profile {
@@ -51,27 +51,29 @@ proptest! {
         let states = table_states(seed, profile, hours);
         let mut rng = Rng(seed);
         let mut writer = Writer::create(&path, &key("crash"), span, Keyed::default(), &states[0]).expect("create");
-        let initial_end = fs::metadata(&path).expect("metadata").len() as usize;
         bake_coarse(&mut writer, &states, span.day_count() * coarse_share / 100, &mut rng, 150);
         bake_fine(&mut writer, &states, span.last(), &mut rng, 80);
-        let full = writer.close().expect("close");
+        writer.close().expect("close");
         let bytes = fs::read(&path).expect("read");
         let mut offsets: Vec<usize> = cuts.iter().map(|cut| (*cut % (bytes.len() as u64 + 1)) as usize).collect();
         offsets.extend([0, 1, 255, 256, bytes.len() - 1, bytes.len()]);
         for cut in offsets {
             let cut_path = scratch.file(&format!("cut-{cut}.bptl"));
             fs::write(&cut_path, &bytes[..cut]).expect("write prefix");
+            if let Ok(mut cursor) = Cursor::open(&cut_path, &key("crash"), span, Keyed::default()) {
+                for hour in span.first()..=span.last() {
+                    if let Ok(position) = cursor.seek(hour) {
+                        prop_assert_eq!(cursor.state(), Some(&states[(position.shows - span.first()) as usize]), "cut {} hour {}", cut, hour);
+                    }
+                }
+            }
             match Writer::resume(&cut_path, &key("crash"), Keyed::default()) {
-                Ok(mut resumed) => {
-                    let frontier = resumed.frontier();
-                    prop_assert!(frontier.fine_through <= full.fine_through);
-                    prop_assert!(frontier.coarse_through <= full.coarse_through);
-                    verify(&cut_path, span, &states)?;
-                    finish(&mut resumed, &states, &mut rng);
-                    prop_assert_eq!(resumed.close().expect("close").fine_through, full.fine_through);
+                Ok(resumed) => {
+                    prop_assert_eq!(cut, bytes.len());
+                    drop(resumed);
                     verify(&cut_path, span, &states)?;
                 }
-                Err(Error::Corrupt(_) | Error::Mismatch(_)) => prop_assert!(cut < initial_end, "cut {cut} of {}", bytes.len()),
+                Err(Error::Corrupt(_) | Error::Mismatch(_)) => prop_assert!(cut < bytes.len(), "cut {cut} of {}", bytes.len()),
                 Err(error) => prop_assert!(false, "cut {cut}: {error}"),
             }
         }
@@ -171,45 +173,6 @@ fn resume_truncates_the_torn_tail_while_a_reader_has_the_file_mapped() {
 }
 
 #[test]
-fn a_superseded_commit_slot_never_validates_again_after_resume() {
-    let scratch = Scratch::new("superseded");
-    let path = scratch.file("t.bptl");
-    let span = Span::new(EPOCH, EPOCH + 24 * 4 - 1).expect("span");
-    let mut rng = Rng(21);
-    let mut random = || (0..300_000).map(|_| rng.next() as u8).collect::<Vec<u8>>();
-    let states: Vec<Vec<u8>> = (0..24 * 4).map(|_| random()).collect();
-    let replacements: Vec<Vec<u8>> = (0..24 * 4).map(|_| random()).collect();
-    let mut writer = Writer::create(&path, &key("superseded"), span, Opaque::default(), &states[0]).expect("create");
-    for hour in span.first() + 1..=span.day_end(1) {
-        writer.append_hour(hour, Some(&states[(hour - span.first()) as usize])).expect("append");
-        if hour == span.day_end(0) {
-            writer.commit().expect("older commit");
-        }
-    }
-    writer.close().expect("newer commit");
-    let newer_end = fs::metadata(&path).expect("metadata").len();
-    fs::OpenOptions::new().write(true).open(&path).expect("open").set_len(newer_end - 1).expect("cut one byte");
-    let mut resumed = Writer::resume(&path, &key("superseded"), Opaque::default()).expect("resume");
-    let older = resumed.frontier();
-    assert_eq!(older.fine_through, span.day_end(0));
-    let mut early = Cursor::open(&path, &key("superseded"), span, Opaque::default()).expect("open");
-    while fs::metadata(&path).expect("metadata").len() <= newer_end {
-        let hour = resumed.next_hour().expect("room to grow");
-        resumed.append_hour(hour, Some(&replacements[(hour - span.first()) as usize])).expect("append");
-    }
-    assert_eq!(resumed.frontier(), older, "nothing was committed");
-    let mut late = Cursor::open(&path, &key("superseded"), span, Opaque::default()).expect("open");
-    for cursor in [&mut early, &mut late] {
-        assert_eq!(cursor.refresh().expect("refresh"), older);
-        for hour in span.day_start(1)..=span.day_end(1) {
-            let position = cursor.seek(hour).expect("seek");
-            assert_eq!((position.quality, position.shows), (Quality::Beyond, older.fine_through), "hour {hour}");
-            assert_eq!(cursor.state(), Some(&states[(older.fine_through - span.first()) as usize]), "hour {hour}");
-        }
-    }
-}
-
-#[test]
 fn a_key_too_long_to_read_back_is_refused_at_creation() {
     let scratch = Scratch::new("long-key");
     let path = scratch.file("t.bptl");
@@ -218,29 +181,6 @@ fn a_key_too_long_to_read_back_is_refused_at_creation() {
     let initial = table_states(1, Profile { rows: 2, columns: 1, change_per_mille: 0, rows_per_change: 1, churn_per_mille: 0 }, 1);
     assert!(matches!(Writer::create(&path, &long, span, Keyed::default(), &initial[0]), Err(Error::Mismatch(_))));
     assert_eq!(fs::read_dir(&scratch.0).expect("list").count(), 0, "nothing is left behind");
-}
-
-#[test]
-fn a_clean_resume_keeps_the_older_commit_as_a_recovery_point() {
-    let scratch = Scratch::new("clean-resume");
-    let path = scratch.file("t.bptl");
-    let span = Span::new(EPOCH, EPOCH + 24 * 4 - 1).expect("span");
-    let profile = Profile { rows: 30, columns: 3, change_per_mille: 900, rows_per_change: 4, churn_per_mille: 50 };
-    let states = table_states(31, profile, 24 * 4);
-    let mut writer = Writer::create(&path, &key("crash"), span, Keyed::default(), &states[0]).expect("create");
-    let mut rng = Rng(5);
-    let older_hour = span.day_start(1) + 7;
-    bake_fine(&mut writer, &states, older_hour, &mut rng, 0);
-    let older = writer.commit().expect("older commit");
-    bake_fine(&mut writer, &states, span.day_end(2), &mut rng, 0);
-    writer.close().expect("newer commit");
-    Writer::resume(&path, &key("crash"), Keyed::default()).expect("clean resume").close().expect("close");
-    let len = fs::metadata(&path).expect("metadata").len();
-    fs::OpenOptions::new().write(true).open(&path).expect("open").set_len(len - 1).expect("cut");
-    let resumed = Writer::resume(&path, &key("crash"), Keyed::default()).expect("rollback");
-    assert_eq!(resumed.frontier(), older, "the older slot survived the clean resume");
-    drop(resumed);
-    verify(&path, span, &states).expect("readings up to the older commit");
 }
 
 #[test]
@@ -260,4 +200,31 @@ fn a_damaged_initial_state_is_refused_on_resume() {
     bytes[offset] ^= 0x40;
     fs::write(&path, &bytes).expect("damage the initial state");
     assert!(matches!(Writer::resume(&path, &key("initial"), Keyed::default()), Err(Error::Corrupt(_))));
+}
+
+#[test]
+fn a_valid_newest_commit_that_does_not_fit_or_load_is_corrupt_not_a_fall_back() {
+    let scratch = Scratch::new("no-fall-back");
+    let span = Span::new(EPOCH, EPOCH + 24 * 4 - 1).expect("span");
+    let profile = Profile { rows: 30, columns: 3, change_per_mille: 900, rows_per_change: 4, churn_per_mille: 50 };
+    let states = table_states(37, profile, 24 * 4);
+    let bake_two_commits = |path: &std::path::Path| {
+        let mut writer = Writer::create(path, &key("crash"), span, Keyed::default(), &states[0]).expect("create");
+        let mut rng = Rng(8);
+        bake_fine(&mut writer, &states, span.day_end(1), &mut rng, 0);
+        writer.commit().expect("older commit");
+        bake_fine(&mut writer, &states, span.day_end(2), &mut rng, 0);
+        writer.close().expect("newer commit");
+        fs::metadata(path).expect("metadata").len()
+    };
+    let cut = scratch.file("cut.bptl");
+    let len = bake_two_commits(&cut);
+    fs::OpenOptions::new().write(true).open(&cut).expect("open").set_len(len - 1).expect("cut one byte");
+    assert!(matches!(Writer::resume(&cut, &key("crash"), Keyed::default()), Err(Error::Corrupt(_))));
+    let damaged = scratch.file("damaged.bptl");
+    let len = bake_two_commits(&damaged);
+    let mut bytes = fs::read(&damaged).expect("read");
+    bytes[len as usize - 40] ^= 0x10;
+    fs::write(&damaged, &bytes).expect("damage the last record");
+    assert!(matches!(Writer::resume(&damaged, &key("crash"), Keyed::default()), Err(Error::Corrupt(_))));
 }

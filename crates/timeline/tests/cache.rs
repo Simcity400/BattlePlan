@@ -115,56 +115,32 @@ fn eviction_drops_least_recently_used_files_and_skips_open_ones() {
 }
 
 #[test]
-fn a_reader_leaves_a_salvageable_file_for_the_writer() {
-    let scratch = Scratch::new("cache-salvage");
-    let cache = Cache::new(&scratch.0, u64::MAX).expect("cache");
-    let key = view_key(b"rec", "scoreboard", "JAP");
-    let span = Span::new(EPOCH, EPOCH + 24 * 6 - 1).expect("span");
-    let states = states(24 * 6, 8);
-    let mut writer = cache.writer(&key, span, Keyed::default, || states[0].clone()).expect("writer");
-    let mut ends = Vec::new();
-    while let Some(hour) = writer.next_hour() {
-        writer.append_hour(hour, Some(&states[(hour - span.first()) as usize])).expect("append");
-        if hour == span.day_end(span.day_of(hour)) {
-            writer.commit().expect("commit");
-            ends.push(fs::metadata(cache.path(&key)).expect("metadata").len());
-        }
-    }
-    writer.close().expect("close");
-    let cut = ends[ends.len() - 2] - 1;
-    fs::OpenOptions::new().write(true).open(cache.path(&key)).expect("open").set_len(cut).expect("cut");
-    assert!(cache.open(&key, span, Keyed::default()).expect("open").is_none());
-    assert!(cache.path(&key).exists(), "the read path leaves recovery to the writer");
-    let writer = cache.writer(&key, span, Keyed::default, || states[0].clone()).expect("writer");
-    assert_eq!(writer.frontier().fine_through, span.day_end(3));
-    drop(writer);
-    let mut cursor = cache.open(&key, span, Keyed::default()).expect("open").expect("salvaged");
-    cursor.seek(span.day_end(3)).expect("seek");
-    assert_eq!(cursor.state(), Some(&states[(span.day_end(3) - span.first()) as usize]));
-}
-
-#[test]
-fn a_rollback_waits_for_readers_to_let_go_and_leaves_the_file_untouched() {
-    let scratch = Scratch::new("cache-rollback");
+fn a_corrupt_timeline_is_rebuilt_unless_a_reader_holds_it() {
+    let scratch = Scratch::new("cache-corrupt");
     let cache = Cache::new(&scratch.0, u64::MAX).expect("cache");
     let key = view_key(b"rec", "scoreboard", "JAP");
     let span = Span::new(EPOCH, EPOCH + 24 * 4 - 1).expect("span");
     let states = states(24 * 4, 12);
     let mut writer = cache.writer(&key, span, Keyed::default, || states[0].clone()).expect("writer");
     bake_fine(&mut writer, &states, span.day_end(1), &mut Rng(2), 0);
-    let older = writer.commit().expect("older commit");
+    writer.commit().expect("older commit");
     bake_fine(&mut writer, &states, span.day_end(2), &mut Rng(3), 0);
     writer.close().expect("newer commit");
     let path = cache.path(&key);
     let len = fs::metadata(&path).expect("metadata").len();
     fs::OpenOptions::new().write(true).open(&path).expect("open").set_len(len - 1).expect("cut");
-    let reader = cache.open(&key, span, Keyed::default()).expect("open").expect("the older commit still reads");
+    let reader = cache.open(&key, span, Keyed::default()).expect("open").expect("a reader still takes the older commit");
     let before = fs::read(&path).expect("read");
     assert!(matches!(cache.writer(&key, span, Keyed::default, || states[0].clone()), Err(timeline::Error::ReadersPresent)));
-    assert_eq!(fs::read(&path).expect("read"), before, "a refused rollback changes nothing");
+    assert_eq!(fs::read(&path).expect("read"), before, "a refused rebuild changes nothing");
     drop(reader);
-    let writer = cache.writer(&key, span, Keyed::default, || states[0].clone()).expect("rollback once readers let go");
-    assert_eq!(writer.frontier(), older);
+    let writer = cache.writer(&key, span, Keyed::default, || states[0].clone()).expect("rebuild once readers let go");
+    assert_eq!(writer.frontier().fine_through, span.first(), "a new file, not a fall-back");
+    drop(writer);
+    bake(&cache, &key, span, &states);
+    let mut cursor = cache.open(&key, span, Keyed::default()).expect("open").expect("rebuilt");
+    cursor.seek(span.day_end(2)).expect("seek");
+    assert_eq!(cursor.state(), Some(&states[(span.day_end(2) - span.first()) as usize]));
 }
 
 #[test]

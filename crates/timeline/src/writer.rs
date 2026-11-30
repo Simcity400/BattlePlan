@@ -1,9 +1,9 @@
 use crate::{
     CacheKey, Codec, Error, Frontier, Span,
-    cursor::{Engine, Mode, Target, frontier, latest_commit, read_header, read_slots},
+    cursor::{Engine, Mode, Target, frontier, read_header, read_slots},
     format::{
         Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, Entry, Header, KEY, KEYFRAME_EVERY, MAX_ENTRIES, NONE, Pass,
-        MAX_KEY_BYTES, READING, RecordHeader, Ref, SLOT_LEN, SLOT_OFFSETS, SUB, SUB_BASE_MIN_BYTES, SUB_BASE_RATIO, crc, decode_record,
+        MAX_KEY_BYTES, READING, RecordHeader, Ref, SUB, SUB_BASE_MIN_BYTES, SUB_BASE_RATIO, crc, decode_record,
         encode_record,
     },
     image::Image,
@@ -18,13 +18,6 @@ use std::{
 };
 
 const FLUSH_BYTES: usize = 8 << 20;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Recovery {
-    Clean,
-    Rollback,
-    Salvage,
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WriterStats {
@@ -208,60 +201,20 @@ impl<C: Codec> Writer<C> {
         if header.key != key.canonical() {
             return Err(Error::ForeignKey);
         }
-        let mut image = Image::map(&file)?;
-        let newest = read_slots(&file)?.into_iter().max_by_key(|commit| commit.seq);
-        let loaded = match latest_commit(&file, &mut image, &header, None)? {
-            Some(commit) => match load(&file, &image, &header, &mut codec, commit) {
-                Ok(loaded) => Some(loaded),
-                Err(Error::Corrupt(_) | Error::Codec(_)) => None,
-                Err(error) => return Err(error),
-            },
-            None => None,
-        };
-        let (recovery, (commit, fine, coarse)) = match loaded {
-            Some(loaded) if Some(loaded.0) == newest => (Recovery::Clean, loaded),
-            Some(loaded) => (Recovery::Rollback, loaded),
-            None => {
-                let commit = salvage(&file, &image, &header)?;
-                (Recovery::Salvage, load(&file, &image, &header, &mut codec, commit)?)
-            }
+        let newest = read_slots(&file)?.into_iter().max_by_key(|commit| commit.seq).ok_or(Error::Corrupt("no valid commit"))?;
+        let image = Image::map(&file)?;
+        if !newest.fits(&header, image.len()) {
+            return Err(Error::Corrupt("the newest commit does not fit the file"));
+        }
+        let (commit, fine, coarse) = match load(&file, &image, &header, &mut codec, newest) {
+            Err(Error::Codec(_)) => return Err(Error::Corrupt("the newest commit does not load")),
+            loaded => loaded?,
         };
         drop(image);
-        let exclusive = match recovery {
-            Recovery::Clean => None,
-            Recovery::Rollback | Recovery::Salvage => Some(OpenOptions::new().read(true).write(true).open(path)?),
-        };
-        if let Some(guard) = &exclusive
-            && !sys::try_lock(guard, Lock::Presence, true)?
-        {
-            return Err(Error::ReadersPresent);
+        if file.metadata()?.len() > commit.data_end {
+            let _ = file.set_len(commit.data_end);
         }
-        let mut writer = Self::assemble(file, codec, header, commit, fine, coarse);
-        if recovery == Recovery::Clean {
-            if writer.file.metadata()?.len() > commit.data_end {
-                let _ = writer.file.set_len(commit.data_end);
-            }
-            return Ok(writer);
-        }
-        writer.roll_back(recovery == Recovery::Salvage)?;
-        drop(exclusive);
-        Ok(writer)
-    }
-
-    fn roll_back(&mut self, publish: bool) -> Result<(), Error> {
-        if self.file.metadata()?.len() > self.commit.data_end {
-            self.file.set_len(self.commit.data_end)?;
-        }
-        if publish {
-            self.dirty = true;
-            self.commit()?;
-        } else {
-            self.file.sync_data()?;
-        }
-        let other = SLOT_OFFSETS[usize::from(self.commit.slot() == SLOT_OFFSETS[0])];
-        sys::write_all_at(&self.file, &[0; SLOT_LEN], other as u64)?;
-        self.file.sync_data()?;
-        Ok(())
+        Ok(Self::assemble(file, codec, header, commit, fine, coarse))
     }
 
     pub fn span(&self) -> Span {
@@ -757,63 +710,4 @@ fn chain_of(view: &View<'_>, pass: Pass, days: u32) -> Result<Chain, Error> {
         at = record.header.prev;
     }
     Ok(chain)
-}
-
-fn salvage(file: &File, image: &Image, header: &Header) -> Result<Commit, Error> {
-    let len = image.len();
-    let span = header.span;
-    let initial_end = header.initial.end();
-    if len < initial_end {
-        return Err(Error::Corrupt("initial state is truncated"));
-    }
-    let newest = read_slots(file)?
-        .into_iter()
-        .filter(|commit| span.contains(commit.fine_frontier) && commit.coarse_days <= span.day_count())
-        .max_by_key(|commit| commit.seq);
-    let probe = Commit {
-        seq: newest.map_or(0, |commit| commit.seq),
-        fine_frontier: newest.map_or(span.first(), |commit| commit.fine_frontier),
-        coarse_days: newest.map_or(0, |commit| commit.coarse_days),
-        data_end: len,
-        open: None,
-    };
-    let view = View { file, image, header, commit: &probe, mode: Mode::Following };
-    view.initial()?;
-    let fine_days = intact_days(&view, Pass::Fine, span.complete_days(probe.fine_frontier));
-    let coarse_days = intact_days(&view, Pass::Coarse, probe.coarse_days);
-    if fine_days == 0 && span.day_end(0) == span.first() {
-        return Err(Error::Corrupt("first day is lost"));
-    }
-    let fine_frontier = fine_days.checked_sub(1).map_or(span.first(), |day| span.day_end(day));
-    Ok(Commit { seq: probe.seq, fine_frontier, coarse_days, data_end: len, open: None })
-}
-
-fn intact_days(view: &View<'_>, pass: Pass, days: u32) -> u32 {
-    let mut last_change = NONE;
-    for day in 0..days {
-        let intact = (|| -> Result<bool, Error> {
-            let slot = view.dir_slot(pass, day)?;
-            let record = view.day_record(pass, day)?;
-            let changes = record.as_ref().is_some_and(|record| record.find(DAY).is_some());
-            if let Some(record) = &record {
-                if record.header.prev != last_change {
-                    return Ok(false);
-                }
-                for entry in record.entries() {
-                    view.payload(entry.payload)?;
-                }
-            }
-            let expected = if changes { day } else { last_change };
-            Ok(slot.last_change == expected)
-        })();
-        match intact {
-            Ok(true) => {
-                if view.dir_slot(pass, day).is_ok_and(|slot| slot.last_change == day) {
-                    last_change = day;
-                }
-            }
-            _ => return day,
-        }
-    }
-    days
 }
