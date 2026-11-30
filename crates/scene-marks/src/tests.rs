@@ -942,3 +942,50 @@ fn the_slot_patch_carries_a_run_of_every_slot_a_widget_can_hold() {
     shown.apply(&p);
     assert_eq!(shown.slots[65_535].translate, [0.0, -1.0]);
 }
+
+fn slot_rows(b: &mut SceneBuilder, space: u32, count: u32) {
+    for k in 0..count {
+        let s = b.slot(Key::of(("slot", space, k)), Transform::translate(0.0, k as f32));
+        b.set_slot(s);
+        b.rect(Key::of(("bar", k)), Rect::new(0.0, 0.0, 1.0, 1.0), &RectStyle::fill(Color::hex(0x123456)));
+    }
+    b.set_slot(SlotId::NONE);
+}
+
+#[test]
+fn replacing_half_the_slot_space_with_as_many_other_slots_fits() {
+    for fades in [Fades::NONE, Fades { enter: 0.0, exit: 0.5 }] {
+        let mut scene = Scene::new();
+        let mut shown = Presented::default();
+        for space in 0..3 {
+            let mut b = SceneBuilder::new();
+            slot_rows(&mut b, space, 32_768);
+            scene.reconcile_from(&mut b, fades);
+            shown.apply(&scene.patch());
+            let mut fresh = SceneBuilder::new();
+            slot_rows(&mut fresh, space, 32_768);
+            let want = expected(&fresh.finish());
+            let live: Vec<(Record, SlotRecord)> = scene.draw_list().into_iter().filter(|(_, s)| s.opacity == 1.0).collect();
+            assert_eq!(bytes(&resolved(live)), bytes(&want), "{fades:?} step {space}");
+            assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()));
+            assert_eq!(scene.faults(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_slot_beyond_the_widget_limit_is_refused_by_name_and_draws_nothing() {
+    let limit = u32::from(u16::MAX);
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    slot_rows(&mut b, 0, limit + 1);
+    let s = b.slot(Key::of("another"), Transform::translate(0.0, 1.0));
+    b.set_slot(s);
+    b.hit(Key::of("refused hit"), Rect::new(0.0, 0.0, 10.0, 10.0));
+    b.node(Node::new(Key::of("refused node"), Role::Row, Rect::new(0.0, 0.0, 10.0, 10.0)));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(scene.faults(), 2);
+    assert_eq!(scene.draw_list().len(), limit as usize);
+    assert_eq!(scene.hit(Point::new(5.0, 5.0)), None);
+    assert!(scene.semantics().is_empty());
+}
