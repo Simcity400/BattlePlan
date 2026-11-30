@@ -98,10 +98,8 @@ impl super::Viewer {
     pub(super) fn observe(&mut self, mut target: ObservedCountry) {
         self.trace_switch(target.slot, &target.tag, "switch_click");
         let to = Country::Slot { slot: target.slot, tag: target.tag.clone() };
-        if self.dashboard_map {
-            target.sequence = self.observing.ask(to.clone(), now_micros());
-            self.picker.events.push(super::picker::ViewEvent::Observe(target));
-        }
+        target.sequence = self.observing.ask(to.clone(), now_micros());
+        self.picker.events.push(super::picker::ViewEvent::Observe(target));
         self.perspective.country = to;
     }
 
@@ -249,5 +247,18 @@ mod tests {
         assert_eq!(host_country(&options(None, None)), Country::Recorded);
         assert_eq!(host_country(&options(Some("GER"), None)), Country::Tag("GER".into()));
         assert_eq!(host_country(&options(Some("GER"), Some(1))), Country::Slot { slot: 1, tag: "GER".into() });
+    }
+}
+
+#[cfg(test)]
+mod embedded_tests {
+    use crate::{Config, Options, app::{Viewer, picker::ViewEvent}};
+    use dashboard_core::protocol::ObservedCountry;
+
+    #[test]
+    fn a_ctrl_click_switch_is_reported_to_the_host_of_any_map() {
+        let mut viewer = Viewer::create(Config::default(), Options::default(), None, std::sync::Arc::default(), None);
+        viewer.observe(ObservedCountry { slot: 7, tag: "GER".into(), sequence: 0 });
+        assert!(matches!(viewer.picker.events.as_slice(), [ViewEvent::Observe(ObservedCountry { slot: 7, sequence, .. })] if *sequence > 0));
     }
 }

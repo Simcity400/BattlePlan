@@ -43,16 +43,27 @@ impl<T> Drop for Released<T> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Transport {
     clock: Option<embed::Clock>,
     hours_per_second: f64,
+    held: Vec<egui::Key>,
 }
 
 impl Default for Transport {
     fn default() -> Self {
-        Self { clock: None, hours_per_second: 24.0 }
+        Self { clock: None, hours_per_second: 24.0, held: Vec::new() }
     }
+}
+
+fn fresh_press(held: &mut Vec<egui::Key>, key: egui::Key, pressed: bool) -> bool {
+    let down = held.contains(&key);
+    if !pressed {
+        held.retain(|held| *held != key);
+    } else if !down {
+        held.push(key);
+    }
+    pressed && !down
 }
 
 impl Transport {
@@ -80,7 +91,7 @@ impl Transport {
         if !modifiers.ctrl || !matches!(key, egui::Key::Space | egui::Key::PageUp | egui::Key::PageDown) {
             return false;
         }
-        if *pressed {
+        if fresh_press(&mut self.held, *key, *pressed) {
             let playing = self.clock.is_some_and(|clock| clock.playing);
             match key {
                 egui::Key::Space => self.anchor(head, !playing, now),
@@ -99,6 +110,10 @@ impl Transport {
 
     pub(crate) fn clock(&self) -> Option<&embed::Clock> {
         self.clock.as_ref()
+    }
+
+    fn release_keys(&mut self) {
+        self.held.clear();
     }
 }
 
@@ -152,6 +167,9 @@ pub(crate) fn run(
                 }
                 Input::Focus(now) => {
                     focused = now;
+                    if !now && let Some(transport) = &mut transport {
+                        transport.release_keys();
+                    }
                     due = Some(Instant::now());
                 }
                 Input::Resized => due = Some(Instant::now()),
@@ -200,13 +218,18 @@ pub(crate) fn run(
             let mut encoder = state.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("map frame") });
             let user = map.prepare(&mut encoder, size);
             let painted = match surface.acquire(&state, state.surface_config, size)? {
-                Some(frame) => {
+                renderer_host::Acquire::Frame(frame) => {
                     map.render(&mut encoder, &frame.view);
                     state.queue.submit(user.into_iter().chain([encoder.finish()]));
                     frame.present(&state.queue)
                 }
-                None => {
+                skipped => {
                     state.queue.submit(user.into_iter().chain([encoder.finish()]));
+                    if matches!(skipped, renderer_host::Acquire::Lost) {
+                        surface = Released(Some(renderer_host::WindowSurface::new(window.renew_surface()?)));
+                    }
+                    let retry = Instant::now() + Duration::from_secs_f64(1.0 / viewer_runtime::display_refresh::rate());
+                    due = Some(due.map_or(retry, |due| due.min(retry)));
                     renderer_host::Painted { acquire: 0.0, presented: false }
                 }
             };
@@ -284,6 +307,15 @@ pub(crate) fn run_headless(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_transport_key_acts_once_until_it_is_released() {
+        let mut held = Vec::new();
+        assert!(fresh_press(&mut held, egui::Key::Space, true));
+        assert!(!fresh_press(&mut held, egui::Key::Space, true), "the key's repeat does not toggle again");
+        assert!(!fresh_press(&mut held, egui::Key::Space, false));
+        assert!(fresh_press(&mut held, egui::Key::Space, true), "a new press after the release acts");
+    }
 
     #[test]
     fn the_standalone_clock_runs_on_from_its_anchor_at_its_speed() {
