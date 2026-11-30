@@ -1,7 +1,10 @@
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::layout::PlacementId;
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
+use crate::session::RecordingId;
 use crate::settings::MapSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -50,12 +53,19 @@ pub fn resolve(global: &MapSettings, campaign: Option<&MapToggles>, widget: Opti
     Shown { fog: pick(|t| t.fog, global.fog), day_night: pick(|t| t.day_night, global.day_night), allied_plans: pick(|t| t.allied_plans, global.allied_plans) }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Showing {
+    pub recording: RecordingId,
+    pub path: PathBuf,
+    pub branch: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MapView {
-    Closed { camera: Camera },
-    Creating { token: Token, camera: Camera },
-    Ready { token: Token, camera: Camera },
-    Failed { camera: Camera, why: String },
+    Closed { camera: Camera, showing: Option<Showing> },
+    Creating { token: Token, camera: Camera, showing: Showing },
+    Ready { token: Token, camera: Camera, showing: Showing },
+    Failed { camera: Camera, showing: Showing, why: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +81,7 @@ pub enum MapEvent {
     Retry,
     Camera(Camera),
     NextMonitor,
+    Shows(Option<Showing>),
     Created { token: Token },
     NotCreated { token: Token, why: String },
     Stopped { token: Token, why: String },
@@ -78,7 +89,7 @@ pub enum MapEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MapEffect {
-    Create { token: Token, camera: Camera },
+    Create { token: Token, camera: Camera, showing: Showing },
     Configure { token: Token, camera: Camera },
     NextMonitor { token: Token },
     Destroy { token: Token },
@@ -92,6 +103,7 @@ impl Kind for MapEvent {
             MapEvent::Retry => "retry",
             MapEvent::Camera(_) => "camera",
             MapEvent::NextMonitor => "next-monitor",
+            MapEvent::Shows(_) => "shows",
             MapEvent::Created { .. } => "created",
             MapEvent::NotCreated { .. } => "not-created",
             MapEvent::Stopped { .. } => "stopped",
@@ -121,7 +133,7 @@ impl Kind for MapEffect {
 
 impl Default for Map {
     fn default() -> Self {
-        Map { state: MapView::Closed { camera: Camera::default() }, mint: Mint::default() }
+        Map { state: MapView::Closed { camera: Camera::default(), showing: None }, mint: Mint::default() }
     }
 }
 
@@ -132,7 +144,14 @@ impl Map {
 
     pub fn camera(&self) -> &Camera {
         match &self.state {
-            MapView::Closed { camera } | MapView::Creating { camera, .. } | MapView::Ready { camera, .. } | MapView::Failed { camera, .. } => camera,
+            MapView::Closed { camera, .. } | MapView::Creating { camera, .. } | MapView::Ready { camera, .. } | MapView::Failed { camera, .. } => camera,
+        }
+    }
+
+    pub fn showing(&self) -> Option<&Showing> {
+        match &self.state {
+            MapView::Closed { showing, .. } => showing.as_ref(),
+            MapView::Creating { showing, .. } | MapView::Ready { showing, .. } | MapView::Failed { showing, .. } => Some(showing),
         }
     }
 
@@ -140,10 +159,35 @@ impl Map {
         matches!(self.state, MapView::Closed { .. })
     }
 
-    fn create(&mut self) -> Outcome<MapEffect> {
+    fn create(&mut self, showing: Showing, mut effects: Vec<MapEffect>) -> Outcome<MapEffect> {
         let (token, camera) = (self.mint.next(), self.camera().clone());
-        self.state = MapView::Creating { token, camera: camera.clone() };
-        Outcome::one(MapEffect::Create { token, camera })
+        self.state = MapView::Creating { token, camera: camera.clone(), showing: showing.clone() };
+        effects.push(MapEffect::Create { token, camera, showing });
+        Outcome::Applied(effects)
+    }
+
+    fn shows(&mut self, next: Option<Showing>) -> Outcome<MapEffect> {
+        if self.showing() == next.as_ref() {
+            return Outcome::Ignored(Ignored::Unchanged);
+        }
+        let camera = self.camera().clone();
+        let live: Vec<MapEffect> = self.awaiting().into_iter().map(|token| MapEffect::Destroy { token }).collect();
+        let same = self.showing().zip(next.as_ref()).is_some_and(|(held, next)| held.recording == next.recording);
+        match (&mut self.state, next) {
+            (MapView::Closed { showing, .. }, next) => {
+                *showing = next;
+                Outcome::none()
+            }
+            (MapView::Creating { showing, .. } | MapView::Ready { showing, .. } | MapView::Failed { showing, .. }, Some(next)) if same => {
+                *showing = next;
+                Outcome::none()
+            }
+            (_, Some(next)) => self.create(next, live),
+            (_, None) => {
+                self.state = MapView::Closed { camera, showing: None };
+                Outcome::Applied(live)
+            }
+        }
     }
 }
 
@@ -166,6 +210,16 @@ impl Machine for Map {
         "ready", "camera" => "ready" ["configure"];
         "failed", "camera" => "failed";
         "ready", "next-monitor" => "ready" ["next-monitor"];
+        "closed", "shows" => "closed";
+        "creating", "shows" => "creating";
+        "creating", "shows" => "creating" ["destroy", "create"];
+        "creating", "shows" => "closed" ["destroy"];
+        "ready", "shows" => "ready";
+        "ready", "shows" => "creating" ["destroy", "create"];
+        "ready", "shows" => "closed" ["destroy"];
+        "failed", "shows" => "failed";
+        "failed", "shows" => "creating" ["create"];
+        "failed", "shows" => "closed";
     };
     const RESTING: &'static [&'static str] = &["closed", "ready", "failed"];
 
@@ -176,37 +230,39 @@ impl Machine for Map {
             }
         }
         match (&mut self.state, event) {
-            (MapView::Closed { .. }, MapEvent::Open) | (MapView::Failed { .. }, MapEvent::Retry) => self.create(),
-            (MapView::Ready { token, .. }, MapEvent::Retry) => {
-                let destroy = MapEffect::Destroy { token: *token };
-                let mut effects = vec![destroy];
-                effects.extend(self.create().effects());
-                Outcome::Applied(effects)
+            (_, MapEvent::Shows(next)) => self.shows(next),
+            (MapView::Closed { showing: Some(showing), .. }, MapEvent::Open) | (MapView::Failed { showing, .. }, MapEvent::Retry) => {
+                let showing = showing.clone();
+                self.create(showing, Vec::new())
             }
-            (MapView::Creating { camera, .. }, MapEvent::Created { token }) => {
-                let camera = camera.clone();
-                self.state = MapView::Ready { token, camera: camera.clone() };
+            (MapView::Ready { token, showing, .. }, MapEvent::Retry) => {
+                let (destroy, showing) = (MapEffect::Destroy { token: *token }, showing.clone());
+                self.create(showing, vec![destroy])
+            }
+            (MapView::Creating { camera, showing, .. }, MapEvent::Created { token }) => {
+                let (camera, showing) = (camera.clone(), showing.clone());
+                self.state = MapView::Ready { token, camera: camera.clone(), showing };
                 Outcome::one(MapEffect::Configure { token, camera })
             }
-            (MapView::Creating { camera, .. }, MapEvent::NotCreated { why, .. }) | (MapView::Ready { camera, .. }, MapEvent::Stopped { why, .. }) => {
-                let camera = camera.clone();
-                self.state = MapView::Failed { camera, why };
+            (MapView::Creating { camera, showing, .. }, MapEvent::NotCreated { why, .. }) | (MapView::Ready { camera, showing, .. }, MapEvent::Stopped { why, .. }) => {
+                let (camera, showing) = (camera.clone(), showing.clone());
+                self.state = MapView::Failed { camera, showing, why };
                 Outcome::none()
             }
-            (MapView::Creating { token, camera } | MapView::Ready { token, camera }, MapEvent::Close) => {
-                let (token, camera) = (*token, camera.clone());
-                self.state = MapView::Closed { camera };
+            (MapView::Creating { token, camera, showing } | MapView::Ready { token, camera, showing }, MapEvent::Close) => {
+                let (token, camera, showing) = (*token, camera.clone(), Some(showing.clone()));
+                self.state = MapView::Closed { camera, showing };
                 Outcome::one(MapEffect::Destroy { token })
             }
-            (MapView::Failed { camera, .. }, MapEvent::Close) => {
-                let camera = camera.clone();
-                self.state = MapView::Closed { camera };
+            (MapView::Failed { camera, showing, .. }, MapEvent::Close) => {
+                let (camera, showing) = (camera.clone(), Some(showing.clone()));
+                self.state = MapView::Closed { camera, showing };
                 Outcome::none()
             }
             (state, MapEvent::Camera(next)) => {
                 let (held, ready) = match state {
-                    MapView::Closed { camera } | MapView::Creating { camera, .. } | MapView::Failed { camera, .. } => (camera, None),
-                    MapView::Ready { token, camera } => (camera, Some(*token)),
+                    MapView::Closed { camera, .. } | MapView::Creating { camera, .. } | MapView::Failed { camera, .. } => (camera, None),
+                    MapView::Ready { token, camera, .. } => (camera, Some(*token)),
                 };
                 if *held == next {
                     return Outcome::Ignored(Ignored::Unchanged);
