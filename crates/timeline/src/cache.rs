@@ -55,28 +55,21 @@ impl Cache {
         initial: impl FnOnce() -> C::State,
     ) -> Result<Writer<C>, Error> {
         let path = self.path(key);
-        match Writer::resume(&path, key, codec()) {
+        let replace = match Writer::resume(&path, key, codec()) {
             Ok(writer) if writer.span() == span => return Ok(writer),
-            Ok(writer) => {
-                drop(writer);
-                if !remove_unused(&path)? {
-                    return Err(Error::InUse);
-                }
-            }
-            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_)) => {
-                if !remove_unused(&path)? {
-                    return Err(Error::InUse);
-                }
-            }
+            Ok(_) | Err(Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_)) => true,
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => return Err(error),
+        };
+        if replace && let Some(busy) = remove_unused(&path)? {
+            return Err(busy);
         }
         fs::create_dir_all(path.parent().ok_or(Error::Mismatch("cache path"))?)?;
         Writer::create(&path, key, span, codec(), &initial())
     }
 
     pub fn discard(&self, key: &CacheKey) -> io::Result<bool> {
-        remove_unused(&self.path(key))
+        Ok(remove_unused(&self.path(key))?.is_none())
     }
 
     pub fn usage(&self) -> io::Result<u64> {
@@ -92,7 +85,7 @@ impl Cache {
             if !file.temporary && total <= self.budget {
                 break;
             }
-            if remove_unused(&file.path)? {
+            if remove_unused(&file.path)?.is_none() {
                 total -= file.bytes;
                 report.removed_files += 1;
                 report.removed_bytes += file.bytes;
@@ -145,14 +138,17 @@ fn touch(path: &Path) {
     }
 }
 
-fn remove_unused(path: &Path) -> io::Result<bool> {
+fn remove_unused(path: &Path) -> io::Result<Option<Error>> {
     let file = match OpenOptions::new().read(true).write(true).open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    if !sys::try_lock(&file, Lock::Writer, true)? || !sys::try_lock(&file, Lock::Presence, true)? {
-        return Ok(false);
+    if !sys::try_lock(&file, Lock::Writer, true)? {
+        return Ok(Some(Error::WriterBusy));
+    }
+    if !sys::try_lock(&file, Lock::Presence, true)? {
+        return Ok(Some(Error::ReadersPresent));
     }
     match fs::remove_file(path) {
         Ok(()) => {}
@@ -160,5 +156,5 @@ fn remove_unused(path: &Path) -> io::Result<bool> {
         Err(error) => return Err(error),
     }
     drop::<File>(file);
-    Ok(true)
+    Ok(None)
 }

@@ -229,10 +229,12 @@ fn main() {
             ]
         };
         let following = measure_all(&mut cursor, "following");
+        let finish_start = clock::thread_ns();
         let changed = walk.step();
         writer.append_hour(span.last(), changed.then_some(&walk.table)).expect("append");
         let stats = writer.stats();
         writer.close().expect("close");
+        let bake_ns = bake_ns + clock::thread_ns() - finish_start;
         let bytes = std::fs::metadata(&path).expect("metadata").len();
         assert_eq!(cursor.refresh().expect("refresh").fine_through, span.last());
         let settled = measure_all(&mut cursor, "settled");
