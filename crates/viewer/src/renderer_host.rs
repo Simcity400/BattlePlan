@@ -213,6 +213,12 @@ impl WindowSurface {
     }
 }
 
+pub(crate) enum Acquire {
+    Frame(Acquired),
+    Skipped,
+    Lost,
+}
+
 pub(crate) struct Acquired {
     texture: Option<wgpu::SurfaceTexture>,
     pub(crate) view: wgpu::TextureView,
@@ -238,9 +244,9 @@ impl WindowSurface {
         state: &egui_wgpu::RenderState,
         config: egui_wgpu::SurfaceConfig,
         size: [u32; 2],
-    ) -> Result<Option<Acquired>, String> {
+    ) -> Result<Acquire, String> {
         if skip_present() {
-            return Ok(unpresented_view(state, size).map(|view| Acquired { texture: None, view, acquire: 0.0 }));
+            return Ok(unpresented_view(state, size).map_or(Acquire::Skipped, |view| Acquire::Frame(Acquired { texture: None, view, acquire: 0.0 })));
         }
         if self.configured != Some((size, config)) {
             self.configure(state, size, config)?;
@@ -250,13 +256,14 @@ impl WindowSurface {
             wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
                 let acquire = waiting.elapsed().as_secs_f32();
                 let view = texture.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                Ok(Some(Acquired { texture: Some(texture), view, acquire }))
+                Ok(Acquire::Frame(Acquired { texture: Some(texture), view, acquire }))
             }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            wgpu::CurrentSurfaceTexture::Outdated => {
                 self.configured = None;
-                Ok(None)
+                Ok(Acquire::Skipped)
             }
-            _ => Ok(None),
+            wgpu::CurrentSurfaceTexture::Lost => Ok(Acquire::Lost),
+            _ => Ok(Acquire::Skipped),
         }
     }
 }

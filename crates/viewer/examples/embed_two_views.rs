@@ -128,7 +128,9 @@ fn render(
     let _ = proxy.send_event(Request::Attach(maps[0].context().clone()));
     let mut configured = None;
     let mut clock: Option<embed::Clock> = None;
-    let (mut focus, mut captured) = (0, None::<usize>);
+    let (mut focus, mut captured, mut hovered) = (0, None::<usize>, None::<usize>);
+    let mut reported = None::<String>;
+    let mut space_held = false;
     let mut playing_since = None::<Instant>;
     loop {
         let mut events = Vec::new();
@@ -149,25 +151,57 @@ fn render(
         let pixels_per_point = window.scale_factor() as f32;
         let placed = areas(size);
         for event in events {
-            let target = match (&event, captured) {
-                (_, Some(held)) => held,
-                (egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::MouseMoved(_), _) => focus,
-                _ => pointer_at(&event).and_then(|at| placed.iter().position(|area| contains(*area, at, pixels_per_point))).unwrap_or(focus),
+            if let Some(at) = pointer_at(&event) {
+                let over = placed.iter().position(|area| contains(*area, at, pixels_per_point));
+                if over != hovered {
+                    if let Some(left) = hovered.filter(|left| Some(*left) != captured) {
+                        maps[left].input(egui::Event::PointerGone);
+                    }
+                    hovered = over;
+                }
+            }
+            let target = match &event {
+                egui::Event::ModifiersChanged(_) | egui::Event::WindowFocused(_) => {
+                    for map in &mut maps {
+                        map.input(event.clone());
+                    }
+                    continue;
+                }
+                egui::Event::PointerGone => {
+                    if let Some(left) = hovered.take().or(captured) {
+                        maps[left].input(event);
+                    }
+                    continue;
+                }
+                egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::MouseMoved(_) => Some(focus),
+                _ => captured.or(hovered),
             };
+            let Some(target) = target else { continue };
+            let released = matches!(event, egui::Event::PointerButton { pressed: false, .. });
             if let egui::Event::PointerButton { pressed, .. } = &event {
                 captured = pressed.then_some(target);
                 focus = target;
             }
-            if let egui::Event::Key { key: egui::Key::Space, pressed: true, modifiers, .. } = &event
+            let fresh_space = match &event {
+                egui::Event::Key { key: egui::Key::Space, pressed, .. } => !std::mem::replace(&mut space_held, *pressed) && *pressed,
+                _ => false,
+            };
+            if let egui::Event::Key { key: egui::Key::Space, modifiers, .. } = &event
                 && modifiers.ctrl
                 && let Some(clock) = &mut clock
             {
+                if !fresh_space {
+                    continue;
+                }
                 let now = Instant::now();
                 let position = f64::from(clock.hour) + clock.fraction + if clock.playing { now.duration_since(clock.at).as_secs_f64() * clock.hours_per_second } else { 0.0 };
                 *clock = embed::Clock { hour: position.floor() as i32, fraction: position.fract(), at: now, playing: !clock.playing, ..*clock };
                 continue;
             }
             maps[target].input(event);
+            if released && hovered != Some(target) {
+                maps[target].input(egui::Event::PointerGone);
+            }
         }
         if configured != Some(size) {
             let default = surface.get_default_config(&gpu.adapter, size[0], size[1]).ok_or("the adapter cannot draw in this window")?;
@@ -184,8 +218,11 @@ fn render(
         for (index, map) in maps.iter_mut().enumerate() {
             let output = map.frame(embed::View { area: placed[index], pixels_per_point, focused: index == focus, clock: clock.as_ref() });
             heads[index] = output.head;
-            if let Some(failure) = map.failure() {
-                return Err(failure);
+            if let Some(failure) = map.failure()
+                && reported.as_ref() != Some(&failure)
+            {
+                eprintln!("map {index}: {failure}");
+                reported = Some(failure);
             }
             if index == focus {
                 let _ = proxy.send_event(Request::Output(Box::new(output.platform)));
