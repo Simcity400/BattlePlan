@@ -345,7 +345,8 @@ impl Page {
                 stats.restamps += 1;
                 widget.spare = displaced;
             }
-            let pose = widget_core::Clock { dt, fraction: if widget.lookahead.is_some() { fraction } else { 0.0 }, interval, playing: clock.playing, reduced: false, reset: cut };
+            let settle = if cut { fades.enter.max(fades.exit) } else { 0.0 };
+            let pose = widget_core::Clock { dt: dt + settle, fraction: if widget.lookahead.is_some() { fraction } else { 0.0 }, interval, playing: clock.playing, reduced: false, reset: cut };
             widget.posed = pose.fraction;
             widget.panel.pose(cx, &pose);
             let patch = widget.panel.patch();
