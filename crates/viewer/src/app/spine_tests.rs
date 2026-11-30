@@ -431,6 +431,18 @@ fn drawn(viewer: &mut Viewer) {
 }
 
 #[test]
+fn after_a_seek_the_picture_on_screen_is_reported_at_its_own_hour_and_stale() {
+    let (side, gate) = side("a seek labels the picture it replaces");
+    let mut viewer = viewer(side, 2);
+    map(&mut viewer).anchor(2, false, 0.0, true);
+    shown(map(&mut viewer), 2);
+    assert_eq!(viewer.shown(), Some((BRANCH, 2, false)));
+    gate.store(false, Ordering::Release);
+    viewer.anchor_playback(at(6), false, 0.0, true, Duration::ZERO, viewer.last_step, LAST);
+    assert_eq!(viewer.shown(), Some((BRANCH, 2, true)), "hour 2's picture is never reported as hour 6");
+}
+
+#[test]
 fn a_paused_campaign_picture_waits_when_orders_finish_first() {
     let units = record("orders finish before the paused picture", LAST as u32 + 1, |at, store| {
         store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();

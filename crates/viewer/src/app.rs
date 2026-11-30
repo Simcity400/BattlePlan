@@ -675,6 +675,8 @@ pub struct Viewer {
     pub(crate) interface_points: f32,
     harness_service: Option<Arc<dashboard::Service>>,
     changes: Vec<picker::ViewEvent>,
+    host_clock: Option<crate::embed::Clock>,
+    clock_refused: Option<String>,
     revision: Option<String>,
     combat: combat::Window,
     config: Config,
@@ -1234,6 +1236,8 @@ impl Viewer {
             interface_points: 1.0,
             harness_service: None,
             changes: Vec::new(),
+            host_clock: None,
+            clock_refused: None,
             revision: None,
             combat: combat::Window::default(),
             awaiting_folders: config.resolve_options().is_err(),
@@ -1750,19 +1754,40 @@ impl Viewer {
     }
 
     pub(crate) fn follow_clock(&mut self, clock: &crate::embed::Clock, now: Instant) {
-        let Some((first, last)) = self.document.as_ref().and_then(|document| document.playback.range(clock.branch)) else {
-            return;
+        let range = self.document.as_ref().map(|document| document.playback.range(clock.branch));
+        self.apply_clock(clock, range, now);
+    }
+
+    fn apply_clock(&mut self, clock: &crate::embed::Clock, range: Option<Option<(i32, i32)>>, now: Instant) {
+        let (sought, last) = match judge_clock(self.host_clock.as_ref(), clock, range) {
+            ClockDecision::Wait => return,
+            ClockDecision::Refused(why) => {
+                self.clock_refused = Some(why);
+                self.playing = false;
+                return;
+            }
+            ClockDecision::Accept { sought, last } => (sought, last),
         };
-        if !(first..=last).contains(&clock.hour) {
-            return;
-        }
-        let target = Target { branch: clock.branch, hour: clock.hour, seek_sequence: Some(clock.seek) };
-        let sought = self.map_animation_target.is_none_or(|old| target.seeks_from(old));
+        self.clock_refused = None;
+        self.host_clock = Some(*clock);
         self.animation_seek |= sought;
-        self.map_animation_target = Some(target);
-        let head = Playhead { branch: clock.branch, hour: clock.hour, fraction: clock.fraction };
-        let age = now.saturating_duration_since(clock.at);
-        self.anchor_playback(head, clock.playing, clock.hours_per_second, sought, age, now, last);
+        self.map_animation_target = Some(Target { branch: clock.branch, hour: clock.hour, seek_sequence: Some(clock.seek) });
+        let anchored = Playhead { branch: clock.branch, hour: clock.hour, fraction: clock.fraction };
+        let head = placed_anchor(anchored, clock.playing, clock.hours_per_second, now.saturating_duration_since(clock.at), last);
+        self.anchor_playback(head, clock.playing, clock.hours_per_second, sought, Duration::ZERO, now, last);
+    }
+
+    pub(crate) fn shown(&self) -> Option<(replay_data::BranchId, i32, bool)> {
+        let (branch, hour) = self.layers_on_screen()?;
+        Some((branch, hour, self.seek_owed || self.presented.seek.is_some() || self.clock_refused.is_some()))
+    }
+
+    pub(crate) fn clock_refused(&self) -> Option<&str> {
+        self.clock_refused.as_deref()
+    }
+
+    pub(crate) fn drive_privately(&mut self) {
+        self.private_playhead = true;
     }
 
     pub(crate) fn head(&self) -> Option<Playhead> {
@@ -2508,7 +2533,7 @@ impl Viewer {
         Some((continuity, restart))
     }
 
-    pub(super) fn reported_error(&self) -> Option<&str> {
+    pub(crate) fn reported_error(&self) -> Option<&str> {
         self.error
             .as_deref()
             .or(self.scene_error.as_deref())
@@ -3024,6 +3049,7 @@ impl Viewer {
                     fraction: f64::from(document.hour_fraction),
                 });
                 self.clock_anchor = None;
+                self.host_clock = None;
                 if let Some(held) = self.held_view.take().map(|held| held.clock)
                     && let Some(head) = held.playhead
                     && let Some((_, last)) = document.playback.range(head.branch)
@@ -7416,6 +7442,12 @@ impl Viewer {
                         ui.label("Building the map scene...");
                     });
                     ui.ctx().request_repaint_after(Duration::from_millis(100));
+                } else if let Some(error) = self.reported_error() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(100.0);
+                        ui.heading("The map could not open");
+                        ui.colored_label(egui::Color32::LIGHT_RED, error);
+                    });
                 }
             });
             false
@@ -7458,6 +7490,28 @@ pub(crate) mod overlay_checks {
 fn check_anchor() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("BATTLEPLAN_VIEWER_CHECK_ANCHOR").or_else(|| std::env::var_os("HOI4_VIEWER_CHECK_ANCHOR")).is_some())
+}
+
+#[derive(Debug, PartialEq)]
+enum ClockDecision {
+    Wait,
+    Refused(String),
+    Accept { sought: bool, last: i32 },
+}
+
+fn judge_clock(accepted: Option<&crate::embed::Clock>, clock: &crate::embed::Clock, range: Option<Option<(i32, i32)>>) -> ClockDecision {
+    if accepted.is_some_and(|accepted| clock.seek < accepted.seek || (clock.seek == accepted.seek && (clock.at < accepted.at || clock == accepted))) {
+        return ClockDecision::Wait;
+    }
+    let Some(range) = range else { return ClockDecision::Wait };
+    let Some((first, last)) = range else {
+        return ClockDecision::Refused(format!("Branch {} is not in this recording", clock.branch));
+    };
+    if !(first..=last).contains(&clock.hour) {
+        return ClockDecision::Refused(format!("Hour {} is outside branch {} ({first}..{last})", clock.hour, clock.branch));
+    }
+    let sought = accepted.is_none_or(|accepted| clock.seek > accepted.seek || clock.branch != accepted.branch);
+    ClockDecision::Accept { sought, last }
 }
 
 fn placed_anchor(target: Playhead, moving: bool, speed: f64, age: Duration, last: i32) -> Playhead {
@@ -8733,6 +8787,27 @@ pub(crate) mod tests {
         send(&mut viewer, 501.0, false, 1_440.0, true, 1_500, 1_560);
         assert_eq!(viewer.playhead, Some(head(501.0)));
         assert!(!viewer.playing);
+    }
+
+    #[test]
+    fn a_host_clock_is_followed_from_its_instant_and_a_late_or_unplayable_anchor_is_not() {
+        let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::default(), None);
+        let host = viewer.last_step;
+        let range = Some(Some((0, 1_000)));
+        let clock = crate::embed::Clock { branch: 1, hour: 100, fraction: 0.0, at: host, playing: true, hours_per_second: 24.0, seek: 8 };
+        viewer.apply_clock(&clock, range, host + Duration::from_secs(2));
+        assert_eq!(viewer.playhead.map(|head| head.hour), Some(148), "two seconds after its instant at 24 hours a second");
+        let late = crate::embed::Clock { hour: 900, seek: 7, ..clock };
+        viewer.apply_clock(&late, range, host + Duration::from_secs(2));
+        assert_eq!(viewer.playhead.map(|head| head.hour), Some(148), "an anchor of an older seek is ignored");
+        assert_eq!(viewer.host_clock, Some(clock));
+        viewer.apply_clock(&crate::embed::Clock { branch: 4, seek: 9, ..clock }, Some(None), host + Duration::from_secs(2));
+        assert_eq!(viewer.clock_refused(), Some("Branch 4 is not in this recording"));
+        assert!(!viewer.playing, "the refused clock stops the previous one");
+        viewer.apply_clock(&crate::embed::Clock { hour: 2_000, seek: 9, ..clock }, range, host + Duration::from_secs(2));
+        assert_eq!(viewer.clock_refused(), Some("Hour 2000 is outside branch 1 (0..1000)"));
+        viewer.apply_clock(&crate::embed::Clock { hour: 10, seek: 9, playing: false, ..clock }, range, host + Duration::from_secs(2));
+        assert_eq!((viewer.clock_refused(), viewer.playhead.map(|head| head.hour)), (None, Some(10)), "a valid anchor takes over again");
     }
 
     #[test]
