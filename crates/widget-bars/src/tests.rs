@@ -26,7 +26,7 @@ impl Kit {
     }
 
     fn cx(&self) -> Ctx<'_> {
-        Ctx::new(&self.tokens, &self.styles, &self.text)
+        Ctx::new(&self.tokens, &self.styles, &self.text, 0)
     }
 }
 
