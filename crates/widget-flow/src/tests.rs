@@ -389,18 +389,21 @@ fn every_state_the_reading_can_report_changes_the_scene() {
         assert_eq!(shown_as(&d.layout, subject, fact), Some(shown), "{what}");
         assert_ne!(drawing(&d.layout, subject), drawing(&twin.layout, subject), "{what}: the reading says {shown:?}, so the row draws differently from its exact twin");
     }
-    let split = |steel: i64| {
+    let split = |steel: Value| {
         let mut b = trade();
         b.part("oil", text("Oil"), Some(Paint::Series(0)));
         b.part("steel", text("Steel"), Some(Paint::Series(1)));
         b.node("USA", Side::Centre, Who::named("United States"));
         b.node("HOL", Side::Left, Who::named("Netherlands"));
-        b.edge("HOL", "USA", known(26)).part("oil", known(20)).part("steel", known(steel));
+        b.edge("HOL", "USA", known(26)).part("oil", known(20)).part("steel", steel);
         b.build().unwrap().into_model()
     };
-    let (fits, over) = (draw(&kit, &split(6), 640.0, 240.0), draw(&kit, &split(16), 640.0, 240.0));
+    let (fits, over, unattributed) = (draw(&kit, &split(known(6)), 640.0, 240.0), draw(&kit, &split(known(16)), 640.0, 240.0), draw(&kit, &split(unread()), 640.0, 240.0));
+    assert_eq!(shown_as(&fits.layout, "HOL>USA", "split"), None);
     assert_eq!(shown_as(&over.layout, "HOL>USA", "split"), Some(Shown::Withheld));
     assert_ne!(drawing(&over.layout, "HOL>USA"), drawing(&fits.layout, "HOL>USA"), "a withheld split draws differently from a drawn one");
+    assert_eq!(shown_as(&unattributed.layout, "HOL>USA", "split"), Some(Shown::Partial));
+    assert_ne!(drawing(&unattributed.layout, "HOL>USA"), drawing(&fits.layout, "HOL>USA"), "a split with an unattributed rest draws differently from a whole one");
     let (known_fold, unsure_fold) = (draw(&kit, &many(40, None), 846.0, 360.0), draw(&kit, &many(40, Some(3)), 846.0, 360.0));
     assert_eq!(shown_as(&unsure_fold.layout, "others:left", "membership"), Some(Shown::Withheld));
     assert_ne!(known_fold.layout.fixed.legend, unsure_fold.layout.fixed.legend, "the unknown membership draws its notice");
@@ -999,4 +1002,40 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         Expected { name: "forty senders fold into Others, which lists them", steps: vec![step(many(40, None), None, Vec::new())], holds: &folded },
     ];
     assert_eq!(expected_facts_hold(&check, &facts), Ok(()));
+}
+
+fn band_widths(p: &crate::Placed) -> (Vec<scene_marks::BandEdges>, Vec<scene_marks::BandEdges>) {
+    let solid = p.marks.iter().filter_map(|m| if let Mark::Band { edges, .. } = m { Some(edges.from) } else { None }).collect();
+    let hatched = p.marks.iter().filter_map(|m| if let Mark::BandHatch { edges, .. } = m { Some(edges.from) } else { None }).collect();
+    (solid, hatched)
+}
+
+#[test]
+fn split_preserves_unattributed_amount() {
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.part("oil", text("Oil"), Some(Paint::Series(0)));
+    b.part("steel", text("Steel"), Some(Paint::Series(1)));
+    b.node("A", Side::Left, Who::named("A"));
+    b.node("B", Side::Right, Who::named("B"));
+    b.edge("A", "B", known(100)).part("oil", known(20)).part("steel", unread());
+    let m = b.build().unwrap().into_model();
+    let kit = Kit::new();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let p = placed(&d.layout, &ribbon("A", "B"));
+    let whole = match p.hits.first() {
+        Some(crate::Hit::Band { edges, .. }) => edges.from,
+        other => panic!("{other:?}"),
+    };
+    let width = whole.a1 - whole.a0;
+    let (solid, hatched) = band_widths(p);
+    assert_eq!(solid.len(), 1, "only oil is attributed: {solid:?}");
+    let oil = solid[0];
+    assert!(((oil.a1 - oil.a0) - width / 5.0).abs() < 1e-3, "oil takes a fifth of the ribbon: {} of {width}", oil.a1 - oil.a0);
+    assert_eq!(hatched.len(), 1, "the rest is drawn as not attributed: {hatched:?}");
+    let rest = hatched[0];
+    assert!((rest.a0 - oil.a1).abs() < 1e-3 && (rest.a1 - whole.a1).abs() < 1e-3, "the hatch fills the rest of the ribbon: {rest:?} after {oil:?} in {whole:?}");
+    assert_eq!(shown_as(&d.layout, "A>B", "split"), Some(Shown::Partial));
+    let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "B")).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Oil" && r.value == TipValue::Exact("20".into())), "{:?}", tip.rows);
+    assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.1.iter().any(|e| &*e.label == "Partly recorded")), "the hatch is explained");
 }
