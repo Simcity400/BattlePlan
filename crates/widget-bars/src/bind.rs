@@ -4,7 +4,7 @@ use std::sync::Arc;
 use scene_style::ColourRole;
 use widget_core::model::{Cell, Paint, RowKey, Table};
 use widget_core::value::{Direction, Reason, compare_rows};
-use widget_core::{Format, TextValue, Value};
+use widget_core::{Fixed, Format, TextValue, Value};
 
 use crate::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, PartSpec, Who};
 
@@ -17,6 +17,7 @@ pub enum Parts {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Measure {
     Race { value: Arc<str> },
+    RaceParts { value: Arc<str>, parts: Parts },
     Shares { whole: Arc<str>, parts: Parts },
     Stacked { whole: Arc<str>, parts: Parts },
 }
@@ -59,6 +60,10 @@ impl Bind {
 
     pub fn race(value: &str) -> Self {
         Self::new(Measure::Race { value: Arc::from(value) })
+    }
+
+    pub fn race_with_parts(value: &str, parts: Parts) -> Self {
+        Self::new(Measure::RaceParts { value: Arc::from(value), parts })
     }
 
     pub fn stacked(whole: &str, prefix: &str) -> Self {
@@ -122,6 +127,36 @@ fn who(table: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art
     }
 }
 
+fn below_zero(value: &Value) -> Option<Fixed> {
+    value.measured().filter(|n| n.is_negative())
+}
+
+fn withheld(why: String) -> Value {
+    Value::NotApplicable(Reason::new(why).expect("a reason naming its figure"))
+}
+
+fn breakdown(table: &Table, row: usize, columns: &[usize], declared: &[PartSpec]) -> Vec<(Arc<str>, Value)> {
+    let cells = &table.rows()[row].cells;
+    let values: Vec<Value> = columns.iter().map(|&c| value_of(&cells[c])).collect();
+    let negative = columns.iter().zip(&values).find_map(|(&c, v)| below_zero(v).map(|n| (table.columns()[c].label.clone(), n)));
+    match negative {
+        Some((label, n)) => declared.iter().map(|p| (p.key.clone(), withheld(format!("{label} is below zero here ({n}), so this row's breakdown is not shown.")))).collect(),
+        None => declared.iter().map(|p| p.key.clone()).zip(values).collect(),
+    }
+}
+
+fn declared_parts(table: &Table, columns: &[usize]) -> Vec<PartSpec> {
+    columns
+        .iter()
+        .enumerate()
+        .map(|(slot, &c)| {
+            let col = &table.columns()[c];
+            let paint = col.paint.unwrap_or(Paint::Series(u8::try_from(slot).unwrap_or(u8::MAX)));
+            PartSpec::new(col.key.clone(), col.label.clone(), paint)
+        })
+        .collect()
+}
+
 fn part_columns(table: &Table, parts: &Parts) -> Result<Vec<usize>, BindError> {
     match parts {
         Parts::Prefix(prefix) => Ok(table.columns().iter().enumerate().filter(|(_, c)| c.key.starts_with(&**prefix) && c.key.len() > prefix.len()).map(|(i, _)| i).collect()),
@@ -159,19 +194,31 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
     let (name, paint, art) = (table.column(&bind.name), table.column(&bind.paint), table.column(&bind.art));
     let mut followed_rank: Option<(RowKey, i64)> = None;
     let mut builder = match &bind.measure {
-        Measure::Race { value } => {
+        Measure::Race { value } | Measure::RaceParts { value, .. } => {
             let v = column(value)?;
             let spec = &table.columns()[v];
             let label = bind.label.clone().unwrap_or_else(|| spec.label.clone());
-            let mut b = BarsBuilder::race(hour, &label, bind.format.clone().unwrap_or_else(|| spec.format.clone()));
+            let format = bind.format.clone().unwrap_or_else(|| spec.format.clone());
+            let columns = match &bind.measure {
+                Measure::RaceParts { parts, .. } => part_columns(table, parts)?,
+                _ => Vec::new(),
+            };
+            let declared = declared_parts(table, &columns);
+            let mut b = if columns.is_empty() { BarsBuilder::race(hour, &label, format) } else { BarsBuilder::race_with_parts(hour, &label, format, &declared) };
             let (rows, beyond) = order(bind, table, v, name);
             followed_rank = beyond.filter(|_| bind.ranks).map(|(i, rank)| (table.rows()[i].key.clone(), rank));
             for i in rows {
                 let row = &table.rows()[i];
-                b.row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[v]));
+                let r = b.row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[v]));
+                if !columns.is_empty() {
+                    r.parts(breakdown(table, i, &columns, &declared));
+                }
             }
             for key in absent(bind, table) {
-                b.row(key.as_str(), absent_who(key), no_row());
+                let r = b.row(key.as_str(), absent_who(key), no_row());
+                if !columns.is_empty() {
+                    r.parts(declared.iter().map(|p| (p.key.clone(), no_row())));
+                }
             }
             b
         }
@@ -181,15 +228,7 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
             let label = bind.label.clone().unwrap_or_else(|| spec.label.clone());
             let format = bind.format.clone().unwrap_or_else(|| spec.format.clone());
             let columns = part_columns(table, parts)?;
-            let declared: Vec<PartSpec> = columns
-                .iter()
-                .enumerate()
-                .map(|(slot, &c)| {
-                    let col = &table.columns()[c];
-                    let paint = col.paint.unwrap_or(Paint::Series(u8::try_from(slot).unwrap_or(u8::MAX)));
-                    PartSpec::new(col.key.clone(), col.label.clone(), paint)
-                })
-                .collect();
+            let declared = declared_parts(table, &columns);
             let mut b = if matches!(bind.measure, Measure::Shares { .. }) {
                 BarsBuilder::shares(hour, &label, format, &declared)
             } else {
@@ -197,8 +236,16 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
             };
             for i in order(bind, table, w, name).0 {
                 let row = &table.rows()[i];
-                let parts = columns.iter().zip(&declared).map(|(&c, p)| (p.key.clone(), value_of(&row.cells[c])));
-                b.share_row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[w]), parts);
+                let whole = value_of(&row.cells[w]);
+                match below_zero(&whole) {
+                    Some(n) => {
+                        let why = || withheld(format!("{label} is below zero here ({n}), so it cannot be split into its parts."));
+                        b.share_row(row.key.as_str(), who(table, i, name, paint, art), why(), declared.iter().map(|p| (p.key.clone(), why())));
+                    }
+                    None => {
+                        b.share_row(row.key.as_str(), who(table, i, name, paint, art), whole, breakdown(table, i, &columns, &declared));
+                    }
+                }
             }
             for key in absent(bind, table) {
                 b.share_row(key.as_str(), absent_who(key), no_row(), declared.iter().map(|p| (p.key.clone(), no_row())));
@@ -207,7 +254,7 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
         }
     };
     builder.axis(bind.axis);
-    if let Measure::Race { .. } = bind.measure {
+    if let Measure::Race { .. } | Measure::RaceParts { .. } = bind.measure {
         builder.sorted(bind.direction);
         if bind.ranks {
             builder.ranked();

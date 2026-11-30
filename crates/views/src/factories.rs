@@ -24,7 +24,7 @@ fn groups(o: &Options) -> Parts {
 
 fn race(o: &Options) -> Bind {
     let total: Arc<str> = Arc::from(format!("all.{}", o.choice(MODE.name)));
-    let measure = if o.toggle(SPLIT.name) { Measure::Stacked { whole: total, parts: groups(o) } } else { Measure::Race { value: total } };
+    let measure = if o.toggle(SPLIT.name) { Measure::RaceParts { value: total, parts: groups(o) } } else { Measure::Race { value: total } };
     Bind { ranks: true, ..countries(Bind::new(measure), o) }
 }
 
