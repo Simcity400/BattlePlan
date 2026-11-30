@@ -214,10 +214,21 @@ fn an_evicted_stream_file_stays_while_a_reader_holds_it() {
     let mut held = cache.open_stream(&key("stream"), span).expect("open").expect("the stream is there");
     let report = cache.evict().expect("evict");
     assert_eq!((report.removed_files, report.busy_files), (0, 1));
+    assert!(!cache.discard_stream(&key("stream")).expect("discard"), "a stream a reader holds is not discarded");
     assert_eq!(held.prefix(span.last()).expect("prefix").1.to_vec(), through(&records, 0, records.len() - 1));
     drop(held);
     assert_eq!(cache.evict().expect("evict").removed_files, 1);
     assert!(cache.open_stream(&key("stream"), span).expect("open").is_none());
+    assert!(cache.discard_stream(&key("stream")).expect("discard"), "a stream that is not there is discarded already");
+    let path = cache.stream_path(&key("stream"));
+    let writer = cache.stream_writer(&key("stream"), span, &records[0]).expect("writer");
+    assert!(!cache.discard_stream(&key("stream")).expect("discard"), "a stream its writer holds is not discarded");
+    writer.close().expect("close");
+    let mut bytes = fs::read(&path).expect("read");
+    bytes.iter_mut().for_each(|byte| *byte ^= 0x5a);
+    fs::write(&path, &bytes).expect("damage");
+    assert!(cache.discard_stream(&key("stream")).expect("discard"), "a damaged stream nobody holds is discarded");
+    assert!(!path.exists(), "and nothing is left in its place");
 }
 
 #[test]

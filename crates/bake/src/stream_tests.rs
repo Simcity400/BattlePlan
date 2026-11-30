@@ -237,7 +237,7 @@ fn a_stream_unit_is_whole_only_when_its_hour_file_and_every_level_are() {
     assert_eq!(streams::stream_frontier(&cache, &keys, chunk), Some(chunk.last()), "a whole unit shows through its last hour");
     std::fs::remove_file(cache.stream_path(&keys[3].1)).unwrap();
     assert_eq!(streams::stream_frontier(&cache, &keys, chunk), None, "a unit missing one level is not whole");
-    assert!(streams::discard(&cache, &keys, chunk).unwrap());
+    assert!(streams::discard(&cache, &keys).unwrap());
     assert!(keys.iter().all(|(_, k)| !cache.stream_path(k).exists()), "a discard removes every file of the unit");
 }
 

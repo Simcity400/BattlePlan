@@ -179,7 +179,7 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut StreamLane) -> Finis
     lane.cost.payload_bytes += lane.keys.iter().filter_map(|(_, key)| std::fs::metadata(cache.stream_path(key)).ok()).map(|m| m.len()).sum::<u64>();
     match checked {
         Ok(true) => Finished::Done(Ok(Done::Baked)),
-        Ok(false) => match discard(cache, &lane.keys, chunk) {
+        Ok(false) => match discard(cache, &lane.keys) {
             Ok(true) => Finished::Rebuild,
             Ok(false) => {
                 lane.cost.damaged += 1;
@@ -195,25 +195,10 @@ fn io(error: Error) -> io::Error {
     io::Error::other(error.to_string())
 }
 
-pub(crate) fn discard_one(cache: &Cache, key: &CacheKey, span: Span) -> io::Result<bool> {
-    if !cache.stream_path(key).exists() {
-        return Ok(true);
-    }
-    match cache.stream_writer(key, span, &[]) {
-        Ok(writer) => match writer.remove_file() {
-            Ok(()) => Ok(true),
-            Err(Error::ReadersPresent | Error::InUse | Error::WriterBusy) => Ok(false),
-            Err(error) => Err(io(error)),
-        },
-        Err(Error::ReadersPresent | Error::InUse | Error::WriterBusy) => Ok(false),
-        Err(error) => Err(io(error)),
-    }
-}
-
-pub fn discard(cache: &Cache, keys: &[(Level, CacheKey)], chunk: Span) -> io::Result<bool> {
+pub fn discard(cache: &Cache, keys: &[(Level, CacheKey)]) -> io::Result<bool> {
     let mut all = true;
-    for (level, key) in keys {
-        all &= discard_one(cache, key, level.span(chunk))?;
+    for (_, key) in keys {
+        all &= cache.discard_stream(key)?;
     }
     Ok(all)
 }
@@ -230,7 +215,7 @@ pub(crate) fn rebuild_levels(cache: &Cache, keys: &[(Level, CacheKey)], chunk: S
     for (l, entries) in levels.iter().enumerate() {
         let (level, key) = &keys[l + 1];
         let span = level.span(chunk);
-        if !discard_one(cache, key, span)? {
+        if !cache.discard_stream(key)? {
             return Ok(false);
         }
         let Some((first, rest)) = entries.split_first() else { return Ok(false) };

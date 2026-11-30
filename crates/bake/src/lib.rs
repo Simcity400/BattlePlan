@@ -367,7 +367,7 @@ pub fn rebake_unit(opened: &Opened, cache: &Cache, registration: dataset::Regist
             return Ok(Done::Skipped(Skip::ReadersPresent));
         }
         if let Some(keys) = &keys
-            && !streams::discard(cache, keys, chunk)?
+            && !streams::discard(cache, keys)?
         {
             return Ok(Done::Skipped(Skip::ReadersPresent));
         }
