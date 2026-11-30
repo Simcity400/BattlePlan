@@ -546,7 +546,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         cap.min(st.end_label_min_column.max((widest + st.end_label_pad).ceil()))
     };
     let span = window.1 - window.0;
-    let shift_at = |left: f32| shift_for(span / ((body.x1 - column).max(left + 1.0) - left).max(f32::MIN_POSITIVE));
+    let floor = model.series.shift().max(next.map_or(0, |n| n.series.shift()));
+    let shift_at = |left: f32| shift_for(span / ((body.x1 - column).max(left + 1.0) - left).max(f32::MIN_POSITIVE)).max(floor);
     let guess = shift_at(body.x0 + st.y_axis_min_width.ceil());
     let glide = (window.0.min(window_next.0), window.1.max(window_next.1));
     let measure = |shift: u32| {
@@ -570,7 +571,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let right = (body.x1 - column).max(left + 1.0);
     let plot = Rect::new(left, top, right, bottom.max(top + 1.0));
     let px_per_hour = plot.width() / span;
-    let shift = shift_for(1.0 / px_per_hour.max(f32::MIN_POSITIVE));
+    let shift = shift_for(1.0 / px_per_hour.max(f32::MIN_POSITIVE)).max(floor);
     let union = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| match (a, b) {
         (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
         (a, b) => a.or(b),
