@@ -873,3 +873,42 @@ fn a_theme_delivered_while_another_is_edited_is_named_in_a_notice() {
     assert!(sneaked.step(AppEvent::Files(FilesEvent::Imported { token, theme: theme("b") })).applied());
     assert!(sneaked.notices().shown().iter().any(|notice| notice.text.contains("“B”")), "the delivered theme is named where the user sees it: {:?}", sneaked.notices());
 }
+
+#[test]
+fn an_export_ends_only_when_its_recording_is_open_in_no_role() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::ExportOf(Target::Map));
+    let other = open(&mut app, 1);
+    let reopened = app.step(AppEvent::Campaign(other, CampaignEvent::Open(path(0)))).effects();
+    let (_, token) = opening(&reopened);
+    app.step(AppEvent::Campaign(other, CampaignEvent::Opened { token, recording: recording(&path(0), 2) }));
+    app.step(AppEvent::Campaign(other, CampaignEvent::Close));
+    assert_eq!(app.export().kind(), "configuring", "role {role:?} still shows the same recording");
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    assert_eq!(app.export().kind(), "idle", "with the recording open in no role the configuration ends");
+}
+
+#[test]
+fn showing_a_role_that_is_still_opening_keeps_the_export_until_its_recording_is_known() {
+    let mut app = start();
+    open(&mut app, 0);
+    app.step(AppEvent::ExportOf(Target::Map));
+    let (second, token) = opening(&app.step(AppEvent::Load(path(1))).effects());
+    app.step(AppEvent::Show(second));
+    assert_eq!(app.export().kind(), "configuring", "the first recording is still open");
+    app.step(AppEvent::Campaign(second, CampaignEvent::Opened { token, recording: recording(&path(1), 2) }));
+    let Exporting::Configuring { job, .. } = app.export().state() else { panic!("{:?}", app.export().state()) };
+    assert_eq!(Some(&job.recording), app.campaigns().shown().map(|(recording, _)| &recording.id), "the export is re-aimed once the shown recording is known");
+}
+
+#[test]
+fn closing_the_recording_a_running_export_reads_cancels_it() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::ExportOf(Target::Map));
+    let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
+    let closed = app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects();
+    assert!(closed.contains(&AppEffect::Export(ExportEffect::Cancel { token })), "{closed:?}");
+    assert_eq!(app.export().kind(), "cancelled");
+}

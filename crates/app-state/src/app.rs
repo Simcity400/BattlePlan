@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
 use crate::document::{Document, Persisted, SaveEffect, SaveEvent, WriteStatus};
-use crate::export::{Export, ExportEffect, ExportEvent, Target};
+use crate::export::{Export, ExportEffect, ExportEvent, Exporting, Target};
 use crate::files::{FileJobs, FilesEffect, FilesEvent, Job};
 use crate::frame::{Frames, FramesEffect, FramesEvent, Place};
 use crate::input::{Input, InputEffect, InputEvent, Shortcut};
@@ -387,6 +387,7 @@ impl App {
     fn settle(&mut self, shown: Shown, at: Option<(u64, i32)>, settings: &Settings, effects: &mut Vec<AppEffect>) {
         self.follow_settings(settings, effects);
         self.follow_shown(shown, effects);
+        self.follow_export(effects);
         loop {
             self.follow_layout_save(effects);
             self.follow_frames();
@@ -773,24 +774,34 @@ impl App {
         out
     }
 
-    fn released(&mut self, role: Role, recording: RecordingId) {
+    fn released(&mut self, role: Role) {
         if let Some((held, header)) = self.headers.get_mut(&role) {
             header.step(HeaderEvent::Reset);
             *held = None;
         }
-        self.export.step(ExportEvent::Closed(recording));
+    }
+
+    fn follow_export(&mut self, effects: &mut Vec<AppEffect>) {
+        let open = |recording: &RecordingId| self.campaigns.roles().any(|(_, slot)| slot.shown().is_some_and(|(held, _)| held.id == *recording));
+        let event = match (self.export.state(), self.campaigns.shown()) {
+            (Exporting::Configuring { job, .. }, _) if !open(&job.recording) => ExportEvent::Closed(job.recording.clone()),
+            (Exporting::Configuring { .. }, Some((recording, branch))) => ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent },
+            (Exporting::Running { job, .. }, _) if !open(&job.recording) => ExportEvent::Cancel,
+            _ => return,
+        };
+        effects.extend(self.export.step(event).effects().into_iter().map(AppEffect::Export));
     }
 
     fn follow_shown(&mut self, before: Shown, effects: &mut Vec<AppEffect>) {
-        let released: Vec<(Role, RecordingId)> = effects
+        let released: Vec<Role> = effects
             .iter()
             .filter_map(|effect| match effect {
-                AppEffect::Campaign(role, CampaignEffect::Release { recording }) => Some((*role, recording.clone())),
+                AppEffect::Campaign(role, CampaignEffect::Release { .. }) => Some(*role),
                 _ => None,
             })
             .collect();
-        for (role, recording) in released {
-            self.released(role, recording);
+        for role in released {
+            self.released(role);
         }
         if self.shown() == before {
             return;
@@ -803,15 +814,6 @@ impl App {
             }
         };
         self.playback.step(event);
-        match (before.map(|(recording, _)| recording), self.campaigns.shown()) {
-            (_, Some((recording, branch))) => {
-                self.export.step(ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent });
-            }
-            (Some(recording), None) => {
-                self.export.step(ExportEvent::Closed(recording));
-            }
-            (None, None) => {}
-        }
     }
 
     fn follow_header(&mut self, before: Option<(u64, i32)>, effects: &mut Vec<AppEffect>) {
