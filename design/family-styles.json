@@ -1362,5 +1362,141 @@
   },
   "sectionRule": "hairline",
   "itemDivider": "hairline"
+ },
+ "chrome": {
+  "buttonHeight": 32,
+  "buttonSmallHeight": 28,
+  "buttonPadX": 12,
+  "buttonSmallPadX": 10,
+  "buttonGap": 8,
+  "iconButtonSize": 30,
+  "fieldHeight": 32,
+  "fieldPadX": 10,
+  "rowHeight": 28,
+  "rowPadX": 8,
+  "tabHeight": 26,
+  "tabPadX": 11,
+  "tabGap": 2,
+  "tabTrackPad": 3,
+  "modalWidth": 440,
+  "modalPadX": 32,
+  "modalPadY": 28,
+  "menuWidth": 240,
+  "popoverWidth": 300,
+  "pickerWidth": 520,
+  "pickerHeight": 420,
+  "noticePadX": 12,
+  "noticePadY": 10,
+  "noticeGap": 10,
+  "noticeMaxWidth": 520,
+  "tooltipPadX": 9,
+  "tooltipPadY": 6,
+  "tooltipMaxWidth": 340,
+  "tooltipOffset": 12,
+  "tooltipSwatchSize": 8,
+  "tooltipRowGap": 2,
+  "scrollBarWidth": 4,
+  "transportMarkSize": 10,
+  "transportHeight": 44,
+  "transportBarWidth": 3,
+  "comboWidth": 140,
+  "pageWidth": 640,
+  "guideStroke": 1.5,
+  "resizeHandleSize": 12,
+  "focusStroke": 2,
+  "controlStroke": 1,
+  "dangerOpacity": 0.14,
+  "noticeOpacity": 0.14,
+  "dropOpacity": 0.16,
+  "guideOpacity": 0.08,
+  "scrimOpacity": 0.5,
+  "disabledOpacity": 0.42,
+  "controlRadius": "radius-control",
+  "chipRadius": "radius-chip",
+  "overlayRadius": "radius-overlay",
+  "roundRadius": "radius-round",
+  "buttonFont": "type-ui",
+  "fieldFont": "type-body",
+  "tabFont": "type-ui",
+  "headingFont": "type-title",
+  "groupFont": "type-label",
+  "tooltipFont": "type-label",
+  "tooltipTitleFont": "type-title",
+  "dateFont": "type-figure-large",
+  "buttonBand": "fill-control",
+  "buttonHoverBand": "fill-control-hover",
+  "buttonPressBand": "fill-press",
+  "buttonInk": {
+   "role": "text-primary",
+   "on": ["buttonBand", "buttonHoverBand", "buttonPressBand"]
+  },
+  "primaryBand": "accent",
+  "primaryInk": {
+   "role": "text-on-accent",
+   "on": ["primaryBand"]
+  },
+  "quietInk": "text-secondary",
+  "dangerBand": {"role": "negative", "opacity": "dangerOpacity"},
+  "dangerInk": {
+   "role": "text-primary",
+   "on": ["dangerBand"]
+  },
+  "controlLine": "hairline-strong",
+  "dividerLine": "hairline",
+  "rowHoverBand": "row-hover",
+  "rowSelectedBand": "row-selected",
+  "rowInk": {
+   "role": "text-primary",
+   "on": ["rowHoverBand", "rowSelectedBand"]
+  },
+  "tabTrackBand": "fill-control",
+  "tabSelectedBand": "accent-soft",
+  "tabInk": {
+   "role": "text-secondary",
+   "on": ["tabTrackBand"]
+  },
+  "tabSelectedInk": {
+   "role": "text-primary",
+   "on": ["tabTrackBand+tabSelectedBand"]
+  },
+  "groupInk": "text-secondary",
+  "overlayPlate": "glass-overlay-flat",
+  "overlayGround": "surface-canvas",
+  "overlayLine": "glass-edge",
+  "overlayInk": {
+   "role": "text-primary",
+   "on": ["overlayPlate"]
+  },
+  "overlayQuietInk": {
+   "role": "text-secondary",
+   "on": ["overlayPlate"]
+  },
+  "positiveInk": {
+   "role": "text-positive",
+   "on": ["overlayPlate"]
+  },
+  "negativeInk": {
+   "role": "text-negative",
+   "on": ["overlayPlate"]
+  },
+  "noticeBand": {"role": "warning", "opacity": "noticeOpacity"},
+  "noticeInk": {
+   "role": "text-primary",
+   "on": ["noticeBand"]
+  },
+  "errorBand": {"role": "negative", "opacity": "noticeOpacity"},
+  "errorInk": {
+   "role": "text-primary",
+   "on": ["errorBand"]
+  },
+  "scrimBand": {"role": "surface-canvas", "opacity": "scrimOpacity"},
+  "dropBand": {"role": "accent", "opacity": "dropOpacity"},
+  "guideLine": "accent",
+  "focusLine": "focus-ring",
+  "transportMark": {
+   "role": "text-primary",
+   "on": ["buttonBand", "buttonHoverBand"]
+  },
+  "scrollTint": "hairline-strong"
  }
 }
