@@ -116,6 +116,7 @@ pub struct LiveBasis {
     pub height: f32,
     pub ends: Vec<(i32, bool)>,
     pub fits: Vec<bool>,
+    pub inside: Vec<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +126,7 @@ pub struct Basis {
     pub height: f32,
     pub kind: Kind,
     pub fits: Vec<bool>,
+    pub inside: Vec<bool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -536,7 +538,7 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
         spoken: (String::new(), String::new(), String::new()),
         runs: Vec::new(),
         runs_stamp: Stamp::fresh(),
-        runs_basis: Basis { bucket: 0, first: 0, height: 0.0, kind: lane.kind, fits: Vec::new() },
+        runs_basis: Basis { bucket: 0, first: 0, height: 0.0, kind: lane.kind, fits: Vec::new(), inside: Vec::new() },
         live: Vec::new(),
         live_stamp: Stamp::fresh(),
         edges: Vec::new(),
@@ -798,7 +800,15 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
         reach = reach.max(it.end);
     }
     let fits: Vec<bool> = items.iter().enumerate().map(|(k, _)| fits(c, scale, &items, k, before_end[k], &caches)).collect();
-    let basis = Basis { bucket: scale.bucket, first: m.spec.0.first, height: line.height, kind: lane.kind, fits: items.iter().zip(&fits).filter(|(it, _)| !it.open).map(|(_, f)| *f).collect() };
+    let inside: Vec<bool> = items.iter().map(|it| inside(c, extent(c, scale, it))).collect();
+    let basis = Basis {
+        bucket: scale.bucket,
+        first: m.spec.0.first,
+        height: line.height,
+        kind: lane.kind,
+        fits: items.iter().zip(&fits).filter(|(it, _)| !it.open).map(|(_, f)| *f).collect(),
+        inside: items.iter().zip(&inside).filter(|(it, _)| !it.open).map(|(_, v)| *v).collect(),
+    };
     let same_runs = before.as_ref().is_some_and(|b| b.runs_basis == basis) && old_keys.len() == caches.len() && old_keys.iter().zip(&caches).all(|(a, b)| *a == b.key);
     let run_marks = |list: &[&Item<'_>]| {
         let mut out = Vec::new();
@@ -827,6 +837,7 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
         height: line.height,
         ends: live.iter().map(|it| it.facts.first().map_or((m_end(c), false), |f| (next_end(c, f), continues(c, it)))).collect(),
         fits: items.iter().zip(&fits).filter(|(it, _)| it.open).map(|(_, f)| *f).collect(),
+        inside: items.iter().zip(&inside).filter(|(it, _)| it.open).map(|(_, v)| *v).collect(),
     };
     let reuse = before.as_mut().filter(|b| all_kept && b.live_basis.as_ref() == Some(&live_basis) && b.runs_basis.kind == basis.kind);
     if let Some(b) = reuse {
@@ -899,6 +910,31 @@ fn fits(c: &Context<'_, '_>, scale: Scale, items: &[Item<'_>], k: usize, covered
     end >= c.window.start && f64::from(room) >= needed && !text.truncated
 }
 
+fn extent(c: &Context<'_, '_>, scale: Scale, it: &Item<'_>) -> (f32, f32) {
+    let st = &c.cx.styles.timeline;
+    let x0 = c.data(it.start);
+    let end_now = if it.open { m_end(c) } else { it.end };
+    let xe0 = c.data(end_now);
+    let tick_hours = f64::from(st.min_run) * scale.grain;
+    match it.shape {
+        Shape::Event => {
+            let x = x0 + f32::midpoint(0.0, 1.0);
+            let half = (f64::from(f32::midpoint(0.0, st.event_size)) * scale.coarse()) as f32;
+            (x - half, x + half)
+        }
+        Shape::Bar if f64::from(end_now - it.start) < tick_hours => {
+            let half = (tick_hours * f64::from(f32::midpoint(0.0, 1.0))) as f32;
+            let x = f32::midpoint(x0, xe0);
+            (x - half, x + half)
+        }
+        Shape::Bar => (x0, xe0.max(x0)),
+    }
+}
+
+fn inside(c: &Context<'_, '_>, (a, b): (f32, f32)) -> bool {
+    std::iter::once(c.window).chain(c.next_window).any(|w| a < c.data(w.end) && b > c.data(w.start))
+}
+
 fn ink_of(paint: Option<Paint>, cx: &Ctx<'_>) -> Color {
     paint.map_or_else(|| cx.ink(cx.styles.timeline.run_fill), |p| p.resolve(cx.tokens))
 }
@@ -911,6 +947,10 @@ fn faded(c: Color, by: f32) -> Color {
 fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'_>, it: &Item<'_>, fits: bool, caches: &[RunCache], out: &mut Vec<Mark>) {
     let cx = c.cx;
     let st = &cx.styles.timeline;
+    let (hx0, hx1) = extent(c, scale, it);
+    if !inside(c, (hx0, hx1)) {
+        return;
+    }
     let h = line.height;
     let mid = f32::midpoint(0.0, h);
     let bar_h = if lane.kind == Kind::Group { st.group_rule_height } else { st.bar_height };
@@ -934,8 +974,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
         Shape::Event => {
             let x = x0 + f32::midpoint(0.0, 1.0);
             out.push(Mark::Line { ends: Tween::from((Point::new(x, mid), Point::new(x, mid))), width: st.event_size, ink });
-            let half = (f64::from(f32::midpoint(0.0, st.event_size)) * scale.coarse()) as f32;
-            hit_rect = Rect::new(x - half, mid - f32::midpoint(0.0, st.event_size), x + half, mid + f32::midpoint(0.0, st.event_size));
+            hit_rect = Rect::new(hx0, mid - f32::midpoint(0.0, st.event_size), hx1, mid + f32::midpoint(0.0, st.event_size));
             if uncertain {
                 out.push(Mark::Hatch { rect: Tween::from(hit_rect), radius: 0.0 });
             }
@@ -944,7 +983,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
             let x = Tween::new(f32::midpoint(x0, xe0), f32::midpoint(x0, xe1));
             let inset = f32::midpoint(0.0, st.min_run);
             out.push(Mark::Line { ends: x.map(|x| (Point::new(x, y0 + inset), Point::new(x, y1 - inset))), width: st.min_run, ink });
-            hit_rect = Rect::new(x.from - half_tick, y0, x.from + half_tick, y1);
+            hit_rect = Rect::new(hx0, y0, hx1, y1);
             if uncertain {
                 out.push(Mark::Hatch { rect: x.map(|x| Rect::new(x - half_tick, y0, x + half_tick, y1)), radius: 0.0 });
             }
@@ -962,7 +1001,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
                 let w = tab.min(xe0 - x0);
                 out.push(Mark::Hatch { rect: Tween::from(Rect::new(xe0 - w, y0, xe0, y1)), radius: 0.0 });
             }
-            hit_rect = Rect::new(x0, y0, xe0.max(x0), y1);
+            hit_rect = Rect::new(hx0, y0, hx1, y1);
         }
     }
     if fits && let Some((text, look)) = label_of(it, caches) {
@@ -985,7 +1024,6 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     let mut widest: Option<(f32, f32)> = None;
     for (j, (f, &ci)) in it.facts.iter().zip(&it.caches).enumerate() {
         let rc = &caches[ci];
-        out.push(Mark::Shown { subject: subject.clone(), fact: format!("run {}", f.id), shown: rc.shown });
         let (a, b) = if n == 1 {
             (hit_rect.x0, hit_rect.x1)
         } else {
@@ -993,6 +1031,10 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
             let b = it.facts.get(j + 1).map_or(hit_rect.x1, |g| c.data(g.start));
             (a, b.max(a))
         };
+        if !inside(c, (a, b)) {
+            continue;
+        }
+        out.push(Mark::Shown { subject: subject.clone(), fact: format!("run {}", f.id), shown: rc.shown });
         let (pieces, holes) = cut((a, b), &gaps);
         for (x0, x1) in pieces {
             out.push(Mark::Hit { target: TimelineTarget::Run(lane.key.clone(), f.key.clone()), rect: Rect::new(x0, hit_rect.y0, x1, hit_rect.y1) });
