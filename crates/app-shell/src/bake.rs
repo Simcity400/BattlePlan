@@ -14,16 +14,11 @@ pub struct Order {
     pub args: Vec<OsString>,
 }
 
-pub struct Content<'a> {
-    pub game: &'a Path,
-    pub user: &'a Path,
-    pub cache: &'a Path,
-}
 
-pub fn order(program: &Path, recording: &Path, branch: u64, cache: &Path, content: Option<Content<'_>>) -> Order {
-    let mut args: Vec<OsString> = vec![recording.into(), "--cache".into(), cache.into(), "--branch".into(), branch.to_string().into()];
-    if let Some(content) = content {
-        args.extend(["--game".into(), content.game.into(), "--user".into(), content.user.into(), "--content-cache".into(), content.cache.into()]);
+pub fn order(program: &Path, recording: &Path, branch: u64, cache: &Path, content_cache: &Path, joins: &std::collections::BTreeMap<u64, u64>) -> Order {
+    let mut args: Vec<OsString> = vec![recording.into(), "--cache".into(), cache.into(), "--branch".into(), branch.to_string().into(), "--content-cache".into(), content_cache.into()];
+    for (segment, parent) in joins {
+        args.extend(["--join".into(), format!("{segment}:{parent}").into()]);
     }
     Order { program: program.to_owned(), args }
 }
@@ -173,9 +168,9 @@ mod tests {
     #[test]
     fn the_bake_is_asked_for_the_shown_branch_into_the_app_s_own_cache() {
         let root = std::env::temp_dir();
-        let (exe, recording, cache, game, user, content) = (root.join("bake.exe"), root.join("r.battleplan"), root.join("data"), root.join("game"), root.join("user"), root.join("viewer"));
-        let order = order(&exe, &recording, 7, &cache, Some(Content { game: &game, user: &user, cache: &content }));
-        let args: Vec<OsString> = [recording.as_os_str(), "--cache".as_ref(), cache.as_os_str(), "--branch".as_ref(), "7".as_ref(), "--game".as_ref(), game.as_os_str(), "--user".as_ref(), user.as_os_str(), "--content-cache".as_ref(), content.as_os_str()].into_iter().map(OsString::from).collect();
+        let (exe, recording, cache, content) = (root.join("bake.exe"), root.join("r.battleplan"), root.join("data"), root.join("viewer"));
+        let order = order(&exe, &recording, 7, &cache, &content, &[(3, 2)].into());
+        let args: Vec<OsString> = [recording.as_os_str(), "--cache".as_ref(), cache.as_os_str(), "--branch".as_ref(), "7".as_ref(), "--content-cache".as_ref(), content.as_os_str(), "--join".as_ref(), "3:2".as_ref()].into_iter().map(OsString::from).collect();
         assert_eq!(order, Order { program: exe.clone(), args });
         assert_eq!(start(&order).err().as_deref(), Some(NO_BAKER), "a missing baker is named, never silent");
     }

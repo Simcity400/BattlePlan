@@ -38,6 +38,7 @@ pub const DASHBOARD: &str = "dashboard";
 pub const WATCHER: &str = "recordings folder watcher";
 pub const BAKE: &str = "background bake";
 pub const REFUSED: &str = "refused";
+pub const FLAGS: &str = "flags";
 pub type Pixels = [u32; 2];
 
 fn rebuilding(damage: &dashboard_engine::Damage) -> String {
@@ -132,6 +133,7 @@ pub enum Done {
     BakeStarted { recording: RecordingId, branch: u64, child: Result<Child, String> },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
+    Flags(crate::flags::Done),
 }
 
 pub struct FrameInput {
@@ -227,6 +229,7 @@ pub struct Shell {
     baking: Option<String>,
     pub(crate) rebakes: (u64, u64),
     pub(crate) intents: Vec<String>,
+    pub(crate) flags: crate::flags::Art,
     pub(crate) held_frames: Vec<u32>,
     exit: bool,
 }
@@ -360,6 +363,7 @@ impl Shell {
             baking: None,
             rebakes: (0, 0),
             intents: Vec::new(),
+            flags: crate::flags::Art::default(),
             held_frames: Vec::new(),
             exit: false,
             gpu,
@@ -696,6 +700,36 @@ impl Shell {
         out.platform
     }
 
+    fn flag_pass(&mut self, reader: &Arc<Reader>) {
+        let folders = &self.app.settings().value().folders;
+        let set = crate::flags::Set { recording: reader.path().to_owned(), game: folders.game.clone(), user: folders.user.clone() };
+        if let Some(set) = self.flags.show(Some(set)) {
+            let (token, choices, cache) = (self.flags.token(), reader.choices.clone(), self.folders.content_cache.clone());
+            self.pool.run(move || {
+                let started = platform::meter::thread_cpu_ns();
+                let result = match (&set.game, &set.user) {
+                    (Some(game), Some(user)) => crate::flags::read(&set.recording, &choices, game, user, &cache),
+                    _ => Err(crate::flags::NO_GAME_FOLDER.to_owned()),
+                };
+                Done::Flags(crate::flags::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
+            });
+        }
+        let wanted = self.flags.wanted(self.dashboard.wanted_art());
+        let queue = self.gpu.queue().clone();
+        self.flags.register(&mut self.renderer, &queue);
+        if let Some(flags) = self.flags.flags() {
+            let token = self.flags.token();
+            for handle in wanted {
+                let flags = Arc::clone(&flags);
+                self.pool.run(move || {
+                    let started = platform::meter::thread_cpu_ns();
+                    let result = flags.load(&handle, crate::flags::FLAG_EDGE);
+                    Done::Flags(crate::flags::Done::Loaded { token, handle, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
+                });
+            }
+        }
+    }
+
     fn act(&mut self, event: AppEvent) {
         let mut queue = VecDeque::new();
         match self.app.step(event) {
@@ -844,19 +878,16 @@ impl Shell {
                 Done::Delivered { generation: asks.generation, deliveries }
             });
         }
+        self.flag_pass(&reader);
         let damaged = self.dashboard.take_damaged();
         if !damaged.is_empty() {
-            let folders = &self.app.settings().value().folders;
-            let content = match (&folders.game, &folders.user) {
-                (Some(game), Some(user)) => Some(bake::Content { game: game.clone(), user: user.clone(), cache: self.folders.content_cache.clone() }),
-                _ => None,
-            };
+            let content = self.folders.content_cache.clone();
             for damage in damaged {
                 self.rebakes.0 += 1;
                 self.post(About::Fact(rebuilding(&damage)), format!("Rebuilding a damaged part of {}: hours {} to {}.", damage.instance, damage.chunk.first(), damage.chunk.last()), Dismissal::BySender);
                 let (reader, generation, branch, content) = (Arc::clone(&reader), self.dashboard.generation(), branch.id, content.clone());
                 self.pool.run(move || {
-                    let result = reader.rebake(branch, content.as_ref(), &damage.instance, damage.chunk);
+                    let result = reader.rebake(branch, &content, &damage.instance, damage.chunk);
                     if result.is_ok()
                         && let Ok(Some(store)) = reader.store(branch)
                     {
@@ -884,7 +915,7 @@ impl Shell {
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let reduced = self.app.settings().value().appearance.motion == app_state::settings::Motion::Reduced;
         let fades = if dt > 0.0 && !reduced { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.flags);
         if let Err(why) = self.dashboard.update(&cx, &clock, dt as f32, fades, &mut self.renderer) {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
         }
@@ -1347,6 +1378,13 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::Picked { path: None, .. } => {}
+            Done::Flags(done) => {
+                let queue = self.gpu.queue().clone();
+                if let Some(why) = self.flags.reply(done, &mut self.renderer, &queue) {
+                    self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
+                }
+                self.redraw = true;
+            }
             Done::Rebaked { generation, damage, result } => {
                 self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(rebuilding(&damage))))].into());
                 match result {
@@ -1377,13 +1415,8 @@ impl Shell {
         }) else {
             return;
         };
-        let folders = &self.app.settings().value().folders;
-        let content = match (&folders.game, &folders.user) {
-            (Some(game), Some(user)) => Some((game.clone(), user.clone())),
-            _ => None,
-        };
-        let (cache, content_cache) = (self.folders.data.clone(), self.folders.content_cache.clone());
-        let order = crate::bake::order(&self.folders.baker, &path, branch, &cache, content.as_ref().map(|(game, user)| crate::bake::Content { game, user, cache: &content_cache }));
+        let joins = self.readers.values().find(|reader| reader.id == recording).map(|reader| reader.choices.clone()).unwrap_or_default();
+        let order = crate::bake::order(&self.folders.baker, &path, branch, &self.folders.data, &self.folders.content_cache, &joins);
         self.bakes.starting(recording.clone(), branch);
         self.pool.run(move || Done::BakeStarted { recording, branch, child: crate::bake::start(&order) });
     }
