@@ -99,3 +99,14 @@ impl<D: Send + 'static> Drop for Pool<D> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "touched on the frame thread")]
+    fn a_file_touched_inside_a_frame_fails_the_blocking_rule() {
+        let _in = super::InFrame::enter();
+        let _ = crate::io::list(&std::env::temp_dir());
+    }
+}

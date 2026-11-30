@@ -128,6 +128,9 @@ pub fn snapshot(shell: &Shell) -> Value {
         },
         "frames": { "drawn": counts.frames, "hidden": counts.hidden_turns, "deviceLosses": counts.device_losses, "lastLoss": shell.last_lost, "lastFrameCpuNs": shell.frame_cpu_ns() },
         "exit": shell.exiting(),
+        "export": { "state": app.export().kind(), "detail": format!("{:?}", app.export().state()) },
+        "update": { "state": app.update().kind(), "detail": format!("{:?}", app.update().state()) },
+        "files": format!("{:?}", app.files().state()),
         "accessibility": shell.chrome.tree().iter().map(|node| json!({ "role": node.role, "label": node.label, "value": node.value })).collect::<Vec<_>>(),
     })
 }

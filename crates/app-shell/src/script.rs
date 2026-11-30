@@ -51,6 +51,7 @@ pub enum Step {
     ScrubMove(f64),
     ScrubEnd,
     Export,
+    ExportStart,
     CheckUpdates,
     Leave,
     Click { x: f32, y: f32, button: Option<Press> },
@@ -112,6 +113,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::ScrubMove(at) => playback(PlaybackEvent::ScrubMove(at)),
         Step::ScrubEnd => playback(PlaybackEvent::ScrubEnd),
         Step::Export => Action::App(AppEvent::ExportOf(Target::Map)),
+        Step::ExportStart => Action::App(AppEvent::Export(app_state::export::ExportEvent::Start)),
         Step::CheckUpdates => Action::App(AppEvent::Update(app_state::update::UpdateEvent::Check)),
         Step::Leave => Action::App(AppEvent::Leave(Leave::Close)),
         Step::Click { x, y, button } => {
