@@ -684,3 +684,24 @@ fn a_refused_clock_open_cannot_split_the_shown_branch() {
     assert_eq!((app.playback().kind(), app.campaigns().shown().is_none()), ("closed", true));
     assert!(app.map(crate::map::MapSurface::Page).is_none_or(|map| map.closed()));
 }
+
+#[test]
+fn scripted_edits_obey_the_same_checks() {
+    use crate::session::{NoteEdit, NO_JOIN};
+    let mut app = start();
+    let role = open(&mut app, 0);
+    let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
+    let notes = app.notes().clone();
+    assert_eq!(app.step(AppEvent::Note(NoteEdit::Join(recording.id.clone(), "s1".into(), Some("p9".into())))), Outcome::refuse(NO_JOIN), "a play the recording does not list is refused by name");
+    assert_eq!(*app.notes(), notes);
+    let chosen = app.step(AppEvent::Note(NoteEdit::Join(recording.id.clone(), "s1".into(), Some("p1".into())))).effects();
+    assert!(chosen.iter().any(|e| matches!(e, AppEffect::Campaign(_, CampaignEffect::Open { joins, .. }) if joins.get("s1").map(String::as_str) == Some("p1"))), "the live campaign takes the play it was given: {chosen:?}");
+    assert_eq!(app.step(AppEvent::Note(NoteEdit::Join(crate::session::RecordingId("elsewhere".into()), "s1".into(), None))), Outcome::refuse(crate::app::OPEN_TO_CHOOSE_A_PLAY));
+    let id = app.pages().placements()[0].id;
+    let mut reading = app.pages().placements()[0].clone();
+    reading.reads = Reads::Role(Role(9));
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(reading)))), Outcome::refuse(crate::session::NO_CAMPAIGN), "a whole placement is checked like the one field it changes");
+    let mut next = app.settings().value().clone();
+    next.themes.push(crate::settings::Theme { id: "x".into(), name: "battleplan".into(), dark: Default::default(), light: Default::default() });
+    assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::settings::built_in("battleplan")), "a settings document is checked like the theme editor's save");
+}

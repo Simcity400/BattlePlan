@@ -129,6 +129,7 @@ impl AppEvent {
 
 pub const NOTHING_TO_EXPORT: &str = "Open a campaign to export it.";
 pub const FINISH_THEME: &str = "Finish the theme you are editing first.";
+pub const OPEN_TO_CHOOSE_A_PLAY: &str = "Open that recording first: a play is chosen from the ones it lists.";
 pub const NOTHING_TO_POP_OUT: &str = "Open a campaign to pop out its map.";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -491,6 +492,13 @@ impl App {
                 }
                 outcome
             }
+            AppEvent::Note(NoteEdit::Join(recording, segment, parent)) => {
+                let open = self.campaigns.roles().find(|(_, slot)| slot.shown().is_some_and(|(held, _)| held.id == recording)).map(|(role, _)| role);
+                match open {
+                    Some(role) => self.route(AppEvent::ChooseJoin { role, segment, parent }),
+                    None => Outcome::refuse(OPEN_TO_CHOOSE_A_PLAY),
+                }
+            }
             AppEvent::Note(edit) => {
                 let next = self.notes.value().edited(edit);
                 self.notes.step(SaveEvent::Change(next)).map(AppEffect::Notes)
@@ -555,6 +563,9 @@ impl App {
                         return Outcome::refuse(locked);
                     }
                 }
+                if let Err(refusal) = self.not_built_in(&next) {
+                    return Outcome::Refused(refusal);
+                }
                 self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings)
             }
             AppEvent::Theme(event) => {
@@ -567,8 +578,8 @@ impl App {
                 if let Err(refusal) = crate::document::Document::check(&next) {
                     return Outcome::Refused(refusal);
                 }
-                if let Some(theme) = next.themes.iter().find(|theme| self.built_in_themes.iter().any(|name| name.trim().to_lowercase() == theme.name.trim().to_lowercase())) {
-                    return Outcome::Refused(Refusal(crate::settings::built_in(&theme.name)));
+                if let Err(refusal) = self.not_built_in(&next) {
+                    return Outcome::Refused(refusal);
                 }
                 self.theme = trial;
                 Outcome::Applied(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect())
@@ -614,7 +625,19 @@ impl App {
         self.pages.check(id, change)?;
         match change {
             Change::Reads(Reads::Role(role)) => self.campaigns.assignable(*role),
+            Change::Settings(placement) => match placement.reads {
+                Reads::Role(role) => self.campaigns.assignable(role),
+                Reads::Shown => Ok(()),
+            },
             _ => Ok(()),
+        }
+    }
+
+    fn not_built_in(&self, next: &Settings) -> Result<(), Refusal> {
+        let built_in = |theme: &&crate::settings::Theme| self.built_in_themes.iter().any(|name| name.trim().to_lowercase() == theme.name.trim().to_lowercase());
+        match next.themes.iter().find(built_in) {
+            Some(theme) => Err(Refusal(crate::settings::built_in(&theme.name))),
+            None => Ok(()),
         }
     }
 
