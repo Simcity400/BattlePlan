@@ -6,7 +6,8 @@ use widget_core::model::series::Point;
 use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
 use widget_core::{Button, Ctx, Family, Input, Intent, Nav, Out, Previous, Skeleton, TextValue};
 
-use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom, formatted, name_of};
+use crate::facts::{said_at, said_last};
+use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom, formatted};
 use crate::marks;
 use crate::model::{TimeChartModel, col};
 
@@ -161,9 +162,7 @@ fn first_reading(model: &TimeChartModel, line: Option<&RowKey>) -> Option<i32> {
 fn announce(model: &TimeChartModel, line: Option<&RowKey>, hour: i32) -> Option<Intent> {
     let s = &model.series;
     let key = line.cloned().or_else(|| s.lines().first().map(|l| l.key.clone()))?;
-    let (at, v) = s.value_at(&key, hour)?;
-    let who = name_of(model.name(&key)).spoken;
-    Some(Intent::Announce(format!("{who}, {}: {}", format_date_time(at), formatted(&v, model).spoken)))
+    Some(Intent::Announce(said_at(model, &key, hour)?.spoken()))
 }
 
 pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input: &Input<ChartTarget>, cx: &Ctx<'_>) -> (ChartState, Vec<Intent>) {
@@ -301,9 +300,8 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let mut rows = Vec::new();
             let nearest = l.hover.as_ref().and_then(|x| x.nearest.clone());
             for line in s.lines() {
-                let Some((at, v)) = s.value_at(&line.key, *h) else { continue };
-                let f = formatted(&v, model);
-                let mut row = TipRow::new(name_of(model.name(&line.key)).drawn, TipValue::of(&f)).swatch(model.paint(&line.key)).at(at);
+                let Some(said) = said_at(model, &line.key, *h) else { continue };
+                let mut row = said.row().swatch(model.paint(&line.key));
                 if nearest.as_ref() == Some(&line.key) {
                     row = row.tone(Tone::Positive);
                 }
@@ -313,11 +311,9 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             Some(Tooltip { title: format_date_time(*h), hour: Some(*h), rows, note: None, anchor: Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1) })
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
-            let p = s.line(k)?.history.last()?;
-            let hour = s.hour_of(u64::from(p.at));
-            let f = formatted(&s.value(&p.reading), model);
-            let rows = vec![TipRow::new(model.spec().measure.to_string(), TipValue::of(&f)).swatch(model.paint(k)).at(hour)];
-            Some(Tooltip { title: name_of(model.name(k)).drawn, hour: Some(hour), rows, note: None, anchor: l.plot })
+            let said = said_last(model, k)?;
+            let rows = vec![TipRow::new(said.value.label, said.tip()).swatch(model.paint(k)).at(said.at)];
+            Some(Tooltip { title: said.name.drawn, hour: Some(said.at), rows, note: None, anchor: l.plot })
         }
         ChartTarget::LegendMore | ChartTarget::Plot => None,
         ChartTarget::Gap(k) => {

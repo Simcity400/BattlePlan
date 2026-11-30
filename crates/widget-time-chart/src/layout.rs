@@ -2,16 +2,16 @@ use scene_marks::motion::Decimal;
 use scene_marks::{Color, Key, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{ColourRole, TimeChartStyle, TypeRole};
 use widget_core::ctx::Ctx;
-use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::series::{BLOCK_HOURS, MAX_SHIFT, Point as Reading};
 use widget_core::model::{Paint, RowKey};
 use widget_core::paint::{LegendEntry, legend_rows, tick_label};
-use widget_core::{Art, AxisKey, Domain, Formatted, Look, Previous, TextValue, Value, capacity, format_value};
+use widget_core::{Art, AxisKey, Domain, Previous, Shown, Value, capacity};
 
 use crate::axis::{TimeTick, ValueAxis, time_ticks, value_axis};
 use crate::facts::{bands_at, data_extent, end_piece, glides, stepped};
 use crate::family::TimeChart;
-pub use crate::facts::{Piece, Raw, split, uneven};
+pub use crate::facts::{Piece, Raw, formatted, name_of, split, uneven};
+use crate::facts::{qualified, said_at, said_last};
 use crate::model::{Form, Interpolation, Role, Span, TimeChartModel, col};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -91,6 +91,7 @@ pub struct Spoken {
     pub printed: String,
     pub spoken: String,
     pub hour: Option<i32>,
+    pub shown: Option<Shown>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,7 +99,7 @@ pub struct Head {
     pub from: Point,
     pub now: Point,
     pub next: Point,
-    pub partial: bool,
+    pub shown: Shown,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -126,7 +127,7 @@ pub struct EndLabel {
     pub value_ink: Color,
     pub anchor: Tween<f32>,
     pub width: f32,
-    pub partial: bool,
+    pub shown: Shown,
     pub name_room: f32,
     pub reading: Reading,
     pub who: Stamp,
@@ -142,7 +143,7 @@ fn same_who(a: &EndLabel, b: &EndLabel) -> bool {
 }
 
 fn same_value(a: &EndLabel, b: &EndLabel) -> bool {
-    a.key == b.key && a.partial == b.partial && a.value == b.value && a.value_ink == b.value_ink && a.width == b.width && a.art.is_some() == b.art.is_some() && a.name.as_ref().map(|n| n.width) == b.name.as_ref().map(|n| n.width)
+    a.key == b.key && a.shown == b.shown && a.value == b.value && a.value_ink == b.value_ink && a.width == b.width && a.art.is_some() == b.art.is_some() && a.name.as_ref().map(|n| n.width) == b.name.as_ref().map(|n| n.width)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -182,7 +183,7 @@ pub struct Dot {
     pub key: RowKey,
     pub value: f32,
     pub colour: Color,
-    pub partial: bool,
+    pub shown: Shown,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -261,17 +262,6 @@ impl ChartLayout {
     }
 }
 
-pub fn formatted(v: &Value, model: &TimeChartModel) -> Formatted {
-    format_value(v, &model.spec().format, &FormatOptions::default()).unwrap_or_else(|_| {
-        let text = v.measured().map_or_else(String::new, |f| f.to_string());
-        Formatted { look: Look::Figure, drawn: text.clone(), exact: text.clone(), spoken: text, reason: None }
-    })
-}
-
-pub fn name_of(t: Option<&TextValue>) -> Formatted {
-    let fallback = TextValue::NotRecorded(widget_core::value::Reason::new(crate::model::NO_NAME).expect("fixed reason"));
-    format_text(t.unwrap_or(&fallback), &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })
-}
 
 fn window_of(model: &TimeChartModel, zoom: Option<Zoom>) -> (f32, f32) {
     let s = &model.series;
@@ -318,17 +308,16 @@ fn line_look(model: &TimeChartModel, key: &RowKey, state: &ChartState, cx: &Ctx<
 
 fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken {
     let name = name.unwrap_or_else(|| name_of(model.name(key)).spoken);
-    let s = &model.series;
-    match s.line(key).and_then(|l| l.history.last()) {
-        Some(p) => {
-            let f = formatted(&s.value(&p.reading), model);
-            Spoken { name, printed: f.drawn, spoken: f.spoken, hour: Some(s.hour_of(u64::from(p.at))) }
+    match said_last(model, key) {
+        Some(said) => {
+            let (printed, spoken) = said.node();
+            Spoken { name, printed, spoken, hour: Some(said.at), shown: Some(said.shown()) }
         }
-        None => Spoken { name, printed: String::new(), spoken: "No readings".into(), hour: None },
+        None => Spoken { name, printed: String::new(), spoken: "No readings".into(), hour: None, shown: None },
     }
 }
 
-fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, shift: u32) -> Option<Head> {
+fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, shift: u32, shown: Option<Shown>) -> Option<Head> {
     let s = &model.series;
     let line = s.line(key)?;
     let at = s.covered().checked_sub(1)?;
@@ -350,8 +339,7 @@ fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, 
             Some(Point::new((i64::from(n.series.hour_of(na)) - i64::from(s.origin())) as f32, y))
         })
         .unwrap_or(now);
-    let partial = matches!(p.reading, widget_core::model::Reading::Value { bound: Some(_), .. });
-    Some(Head { from, now, next, partial })
+    Some(Head { from, now, next, shown: shown? })
 }
 
 fn legend_hits(entries: &[LegendEntry], keys: &[ChartTarget], rect: Rect, note: Option<&str>, cx: &Ctx<'_>) -> Vec<(ChartTarget, Rect)> {
@@ -467,10 +455,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let name = show_name.then(|| named(before, &full_name, st.end_label_width).unwrap_or_else(|| cx.shape(&full_name, TypeRole::Label, Some(st.end_label_width))));
             let name_w = name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
             let colour = line_look(model, k, state, cx).0;
-            labels.push(EndLabel { key: k.clone(), colour, art, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, partial: matches!(p.reading, widget_core::model::Reading::Value { bound: Some(_), .. }), name_room: st.end_label_width, reading: p, who: Stamp::fresh(), stamp: Stamp::fresh() });
+            labels.push(EndLabel { key: k.clone(), colour, art, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: st.end_label_width, reading: p, who: Stamp::fresh(), stamp: Stamp::fresh() });
         }
         for l in &mut labels {
-            l.width += l.value.width + if l.partial { cx.styles.bars.partial_tab_gap + cx.styles.table.partial_tab_w } else { 0.0 };
+            l.width += l.value.width + if qualified(l.shown) { cx.styles.bars.partial_tab_gap + cx.styles.table.partial_tab_w } else { 0.0 };
         }
     }
     let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
@@ -604,9 +592,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         .enumerate()
         .map(|(index, l)| {
             let (colour, width, opacity, area) = line_look(model, &l.key, state, cx);
-            let head = if spec.form == Form::Lines && in_view { head_of(model, next, &l.key, shift) } else { None };
-            let last = l.history.last();
             let spoken = std::mem::take(&mut spokens[index]);
+            let head = if spec.form == Form::Lines && in_view { head_of(model, next, &l.key, shift, spoken.shown) } else { None };
+            let last = l.history.last();
             LinePlace { index, key: l.key.clone(), lineage: l.lineage, colour, width, opacity, area, head, last, spoken }
         })
         .collect();
@@ -805,9 +793,9 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Option<
         if l.form != Form::Lines {
             break;
         }
-        let Some((_, v)) = s.value_at(&line.key, hour) else { continue };
-        let Some(m) = v.measured() else { continue };
-        dots.push(Dot { key: line.key.clone(), value: m.plotted(), colour: line.colour, partial: matches!(v, Value::Partial { .. }) });
+        let Some(said) = said_at(model, &line.key, hour) else { continue };
+        let Some(m) = said.value.value.measured() else { continue };
+        dots.push(Dot { key: line.key.clone(), value: m.plotted(), colour: line.colour, shown: said.shown() });
     }
     let nearest = state.line.clone().or_else(|| {
         let y = state.pointer_y?;
