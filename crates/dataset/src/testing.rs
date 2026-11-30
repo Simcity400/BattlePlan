@@ -71,14 +71,13 @@ impl RunPlan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub start: u8,
-    pub factory_fields: Option<u8>,
     pub empty: bool,
     pub runs: Vec<RunPlan>,
 }
 
 impl Plan {
     pub fn new(runs: Vec<RunPlan>) -> Self {
-        Self { start: 0, factory_fields: None, empty: false, runs }
+        Self { start: 0, empty: false, runs }
     }
 }
 
@@ -226,9 +225,8 @@ impl Plan {
         }
         let last = hour - 1;
         let runs: Vec<(u64, i32, u32)> = firsts.iter().map(|&first| (1, first, 1)).collect();
-        let held: Vec<(TableId, usize)> = self.factory_fields.map(|n| (TableId::CountryFactories, usize::from(n))).into_iter().collect();
         let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-        let (bytes, _) = replay_journal::fixtures::written_held(writers, b"generated campaign", &held, &runs, &[], |synthetic, run, ordinal| {
+        let (bytes, _) = replay_journal::fixtures::written(writers, b"generated campaign", &runs, &[], |synthetic, run, ordinal| {
             let plan = &self.runs[run as usize];
             let hours = &worlds[run as usize];
             let (world, coverage) = &hours[(ordinal as usize).min(hours.len() - 1)];
@@ -264,7 +262,7 @@ fn run() -> impl Strategy<Value = RunPlan> {
 }
 
 pub fn plans() -> impl Strategy<Value = Plan> {
-    (0..24u8, proptest::option::weighted(0.2, Just(4u8)), proptest::bool::weighted(0.1), proptest::collection::vec(run(), 1..4)).prop_map(|(start, factory_fields, empty, runs)| Plan { start, factory_fields, empty, runs })
+    (0..24u8, proptest::bool::weighted(0.1), proptest::collection::vec(run(), 1..4)).prop_map(|(start, empty, runs)| Plan { start, empty, runs })
 }
 
 pub fn snapshot<R: replay_data::rows::RowCodec>(synthetic: &mut Synthetic, table: TableId, rows: &[R]) {

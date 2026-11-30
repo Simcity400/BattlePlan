@@ -303,9 +303,7 @@ impl Fold for Army {
         self.mix.retain(|_, held| !held.is_empty());
         if !totals.complete() {
             if !self.refused || totals.moved {
-                for slot in self.shown.ids().collect::<Vec<_>>() {
-                    self.shown.remove(slot);
-                }
+                self.shown.clear();
                 self.shown.refuse(Some(Arc::from(totals.refusal(TableId::ArmyTotals))));
                 self.refused = true;
             }
@@ -347,9 +345,7 @@ impl Fold for Army {
     }
 
     fn gap(&mut self, why: &str) {
-        for slot in self.shown.ids().collect::<Vec<_>>() {
-            self.shown.remove(slot);
-        }
+        self.shown.clear();
         self.shown.refuse(Some(Arc::from(why)));
         self.totals.clear();
         self.mix.clear();

@@ -2,7 +2,10 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use dataset::testing::{Campaign, Plan, plans};
+use dataset::testing::{Campaign, Coverage, HourPlan, Op, Plan, RunPlan, plans};
+use replay_data::rows::TableId;
+use widget_core::model::{Cell, RowKey};
+use widget_core::Value;
 use dataset::{Dataset, Facts, Fold, Instance, State, StateCodec};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
@@ -204,4 +207,29 @@ proptest! {
     fn a_datasets_stored_state_is_a_function_of_the_recording(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), kill in (any::<bool>(), any::<u8>(), any::<u8>())) {
         check(&plan, &cuts, kill)?;
     }
+}
+
+fn day(mut hours: Vec<HourPlan>) -> Vec<HourPlan> {
+    hours.resize(24, HourPlan::recorded(Vec::new()));
+    hours
+}
+
+fn states_of(plan: &Plan, name: &str) -> Vec<State> {
+    let campaign = plan.write();
+    let (dataset, instance) = instances().into_iter().find(|(_, i)| i.to_string() == name).expect("an instance the property bakes");
+    hourly(&campaign, dataset, &instance)
+}
+
+fn cell<'a>(state: &'a State, key: &str, column: &str) -> &'a Cell {
+    let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("no row {key} in {:?}", state.table.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
+    state.table.cell(row, state.table.column(column).unwrap_or_else(|| panic!("no column {column}")))
+}
+
+const FACTORIES: &str = "world.factories";
+const ARMY: &str = "land.army?count=owner";
+
+#[test]
+fn gap_clears_pending_daily_rows() {
+    let hours = day(vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Hold { slot: 0, number: 0 }, Op::Factories { slot: 0, military: Some(7) }]), HourPlan::gap(), HourPlan::recorded(vec![Op::Release { slot: 0, number: 0 }])]);
+    check(&Plan { empty: true, ..Plan::new(vec![RunPlan::new(hours)]) }, &[], (false, 0, 0)).unwrap();
 }
