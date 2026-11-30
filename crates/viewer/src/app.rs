@@ -779,6 +779,7 @@ pub struct Viewer {
     animation_seek: bool,
     playhead_map: Option<viewer_playback::side::SideThread>,
     playhead_refused: Option<String>,
+    playhead_for: Option<replay_data::BranchId>,
     playhead_opened: bool,
     seek_owed: bool,
     overlay_hour: Option<replay_data::Hour>,
@@ -1352,6 +1353,7 @@ impl Viewer {
             observing: Default::default(),
             playhead_opening: None,
             playhead_refused: None,
+            playhead_for: None,
             presented: MapPresented::default(),
             last_view: None,
             uploaded: Uploaded::default(),
@@ -1703,6 +1705,7 @@ impl Viewer {
         self.playhead_opening = None;
         self.playhead_refused = None;
         self.playhead_opened = false;
+        self.playhead_for = None;
     }
 
     fn drop_later(&self, side: viewer_playback::side::SideThread) {
@@ -2549,6 +2552,8 @@ impl Viewer {
         };
         if self.playhead_map.as_ref().and_then(|side| side.branch()).is_some_and(|branch| branch != clock.branch) {
             self.close_playhead();
+        } else if self.playhead_map.is_none() && self.playhead_for != Some(clock.branch) && (self.playhead_opened || self.playhead_refused.is_some()) {
+            (self.playhead_opening, self.playhead_refused, self.playhead_opened, self.playhead_for) = (None, None, false, None);
         }
     }
 
@@ -4169,6 +4174,7 @@ impl Viewer {
             && let Some(clock) = self.playhead
         {
             self.playhead_opened = true;
+            self.playhead_for = Some(clock.branch);
             let at = crate::playhead_host::At { branch: clock.branch, hour: clock.hour, fraction: clock.fraction, playing: self.playing, speed: self.speed };
             if let Some(hosted) = &mut self.hosted {
                 hosted.opening = hosted.followed.map(|sample| sample.generation);
@@ -4200,6 +4206,7 @@ impl Viewer {
                     self.playhead_refused = None;
                     self.side_opened(side);
                 }
+                Err(_) if self.playhead.is_some_and(|clock| Some(clock.branch) != self.playhead_for) => self.playhead_opened = false,
                 Err(error) => self.playhead_refused = Some(refusal(&error)),
             }
         }
