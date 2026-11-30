@@ -2389,3 +2389,24 @@ fn a_raw_none_under_another_entry_rebuilds_the_group() {
         assert!(steps.iter().all(|s| s.1.is_empty()), "{steps:?}");
     }
 }
+
+#[test]
+fn a_group_entered_under_a_stale_parent_is_not_kept() {
+    let stamp = Stamp::fresh();
+    let saved = std::cell::Cell::new(None);
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        if step == 0 {
+            saved.set(Some(b.node(Node::new(Key::of("p"), Role::List, Rect::new(0.0, 0.0, 9.0, 9.0)))));
+        } else {
+            b.set_parent(saved.get());
+        }
+        if !b.group(Key::of("g"), stamp) {
+            b.node(Node::new(Key::of("c"), Role::ListItem, Rect::new(0.0, 0.0, 5.0, 5.0)));
+            b.end_group();
+        }
+    };
+    let steps = kept_against_fresh(&draw, 2);
+    assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 0]);
+    assert!(steps[0].1.is_empty());
+    assert_eq!(&*steps[1].1, [fault(FaultKind::OutsideSelection, Key::default(), Some(Key::of("g")))]);
+}
