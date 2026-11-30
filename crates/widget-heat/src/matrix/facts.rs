@@ -6,7 +6,7 @@ use widget_core::art::ART_UNSHOWN;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, RowKey, Table};
 use widget_core::tooltip::{TipRow, TipValue};
-use widget_core::{Art, Fact, Formatted, TextValue, Value};
+use widget_core::{Art, Fact, Formatted, Shown, TextValue, Value};
 
 use crate::matrix::model::{Entry, MCell, MatrixModel, col};
 use crate::scale::Category;
@@ -147,6 +147,12 @@ pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
 }
 
 impl RowFacts<'_> {
+    pub fn margin_shown(&self) -> Option<Shown> {
+        let own = Shown::of(self.margin.as_ref()?.text().look);
+        let cap = self.cap.as_ref().map_or(Shown::Exact, |c| Shown::of(c.text().look));
+        Some(if own == Shown::Exact && cap != Shown::Exact { Shown::Partial } else { own })
+    }
+
     pub fn margin_printed(&self) -> Option<String> {
         let m = self.margin.as_ref()?;
         Some(match &self.cap {
