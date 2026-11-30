@@ -787,3 +787,38 @@ fn the_host_learns_whether_a_widget_used_an_input_so_a_wheel_it_cannot_scroll_sc
     assert!(page.input(0, &kit.cx(), down(short)).used, "a table taller than its widget scrolls its own body");
     assert!(!page.input(1, &kit.cx(), down(tall)).used, "a race that fits has nothing to scroll, so the page scrolls");
 }
+
+#[test]
+fn a_hidden_widget_asks_and_builds_nothing_and_shown_again_presents_what_it_kept_and_the_source_holds() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let keyed = |key| Placement { key, ..placement("army-size", "race", rect) };
+    let mut page = Page::new(vec![keyed(1), keyed(2)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let mut page_one = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let first = clock(700.0, 0.0, false, 0);
+    exact_everywhere(&mut page, &first);
+    exact_everywhere(&mut page_one, &first);
+    page.update(&kit.cx(), &first, 0.0, Fades::NONE, |_, _| {});
+    page_one.update(&kit.cx(), &first, 0.0, Fades::NONE, |_, _| {});
+    page_one.show(0, false);
+    assert_eq!(page_one.sources().count(), 1, "a source whose widgets are all hidden is quiet, not released");
+    let later = clock(701.0, 0.0, false, 0);
+    assert!(page_one.requests(&later).is_empty(), "a quiet source asks for nothing");
+    let mut patched = Vec::new();
+    page_one.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |w, _| patched.push(w));
+    assert!(patched.is_empty(), "a hidden widget patches nothing");
+    assert_eq!(page_one.panel(0).model().map(|m| m.hour), Some(700), "and keeps what it had");
+    page_one.show(0, true);
+    assert_eq!(page_one.requests(&later), [Request { source: 0, hour: 701, generation: 0 }], "shown again it asks for the clock's window");
+    page_one.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |w, _| patched.push(w));
+    assert_eq!((patched, page_one.panel(0).body()), (vec![0], &Body::Held { since: 700 }), "and presents what it kept until the answer comes");
+
+    page.show(1, false);
+    exact_everywhere(&mut page, &later);
+    let mut patched = Vec::new();
+    page.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |w, _| patched.push(w));
+    assert_eq!((patched, page.panel(1).model().map(|m| m.hour)), (vec![0], Some(700)), "hidden beside a shown widget, it is skipped");
+    page.show(1, true);
+    page.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!((page.panel(1).body(), page.panel(1).model().map(|m| m.hour)), (&Body::Picture, Some(701)), "shown again it presents what its source holds");
+}

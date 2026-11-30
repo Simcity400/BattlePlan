@@ -166,6 +166,8 @@ pub(crate) struct Source {
     ahead: Vec<Reading>,
     late: u64,
     live: bool,
+    quiet: bool,
+    read: Option<(i32, i32, u64)>,
 }
 
 impl Source {
@@ -237,7 +239,6 @@ pub struct Engine {
     pub(crate) sources: Vec<Source>,
     generation: u64,
     cadence: Option<Cadence>,
-    read_slot: Option<(i32, i32, u64)>,
     dropped: u64,
     shown: u64,
     damaged: Vec<Damage>,
@@ -272,7 +273,7 @@ impl Engine {
         if let Some(at) = self.sources.iter().position(|s| s.live && s.instance == instance) {
             return at;
         }
-        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: self.floor, live: true });
+        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: self.floor, live: true, quiet: false, read: None });
         self.sources.len() - 1
     }
 
@@ -286,6 +287,10 @@ impl Engine {
         source.picture = None;
         source.verdict = None;
         source.late = floor;
+    }
+
+    pub(crate) fn quiet(&mut self, source: SourceId, quiet: bool) {
+        self.sources[source].quiet = quiet;
     }
 
     pub(crate) fn held(&self, source: SourceId) -> Option<&Reading> {
@@ -375,8 +380,6 @@ impl Engine {
         self.cadence = Some(cadence);
         let generation = self.generation;
         let grid = crate::cadence::on_grid(cadence.hour, cadence.stride);
-        let reading_frame = self.read_slot != Some((grid, cadence.stride, generation));
-        self.read_slot = Some((grid, cadence.stride, generation));
         let last = self.extent.map_or(i32::MAX, |e| e.last());
         let kept = cadence.slot.min(last);
         let shown = self.shown;
@@ -386,7 +389,8 @@ impl Engine {
             out.due.extend(source.settle(at, cadence.hour, generation).into_iter().map(|r| (id, r)));
             let unanswered = source.asked.iter().filter(|a| a.hour < kept).map(|a| shown - a.shown + 1).max();
             source.late = source.late.max(unanswered.unwrap_or(0));
-            let wanted = reading_frame || !source.presentable(at, generation);
+            let slot = Some((grid, cadence.stride, generation));
+            let wanted = source.read != slot || !source.presentable(at, generation);
             let reach = (clock.position + source.late as f64 * per_frame).min(f64::from(last)).floor();
             let next = cadence.next.filter(|&n| n <= last);
             let ahead: Vec<i32> = (1..)
@@ -397,6 +401,10 @@ impl Engine {
             source.answers.retain(|a| held(a.hour));
             source.asked.retain(|a| held(a.hour));
             source.ahead.retain(|r| held(r.hour));
+            if source.quiet {
+                continue;
+            }
+            source.read = slot;
             for (hour, wanted) in std::iter::once((at, wanted)).chain(ahead.into_iter().map(|h| (h, true))) {
                 if source.needs(hour, generation, wanted) {
                     source.asked.push(Asked { hour, generation, issued: source.revision, shown });
