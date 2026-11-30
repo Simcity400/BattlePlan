@@ -37,6 +37,12 @@ impl Driver {
                     events.extend(crate::script::click(at, egui::PointerButton::Primary));
                 }
                 Action::HoldFiles(held) => shell.hold_files(held),
+                Action::Until { label, .. } => {
+                    if shell.find(&label).is_none() {
+                        self.actions.push_front(Action::Until { label, frames: 0 });
+                        self.wait = f64::MIN_POSITIVE;
+                    }
+                }
                 Action::Resize(size) => drop(self.proxy.as_ref().map(|proxy| proxy.send_event(Back::Resize(size)))),
                 Action::Input(more) => events.extend(more),
                 Action::RetryWidget(index) => {

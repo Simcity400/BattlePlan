@@ -293,7 +293,7 @@ fn a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_win
 fn a_map_that_cannot_open_is_a_named_failure_with_a_retry_and_the_dashboard_carries_on() {
     let run = Run::new("map");
     let recording = run.recording("campaign");
-    let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), frames(3), json!({ "snapshot": run.path("map.json") }), json!({ "press": app_shell::chrome::TRY_AGAIN }), frames(3), json!({ "snapshot": run.path("retried.json") })], opened(&recording)]);
+    let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), json!({ "until": { "label": app_shell::chrome::TRY_AGAIN, "frames": 6000 } }), json!({ "snapshot": run.path("map.json") }), json!({ "press": app_shell::chrome::TRY_AGAIN }), frames(3), json!({ "snapshot": run.path("retried.json") })], opened(&recording)]);
     let end = run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
     let map = run.snapshot("map.json");
     assert_eq!(map["app"]["maps"][0]["state"], "failed", "{:#}", map["app"]["maps"]);
@@ -407,7 +407,7 @@ fn closing_with_unsaved_writes_goes_through_the_leave_prompt() {
     let leaving = &asking["app"]["leaving"];
     assert_eq!(leaving["state"], "asking", "{leaving:#}");
     assert!(find(&asking, leaving["prompt"]["title"].as_str().unwrap()).is_some(), "the machine's prompt is on screen: {leaving:#}");
-    let unsaved = app_state::leaving::Unsaved { pages: Vec::new(), theme: None, writes: app_state::document::WriteStatus::Failed, exporting: false };
+    let unsaved = app_state::leaving::Unsaved { pages: Vec::new(), theme: None, writes: app_state::document::WriteStatus::Failed, exporting: false, filing: false };
     let discard = unsaved.prompt(app_state::leaving::Leave::Close).discard;
     let end = run.play(script([failing, vec![json!({ "press": discard }), frames(2)]]), &[]);
     assert_eq!(end["exit"], true, "discarding closes the app");
@@ -441,13 +441,13 @@ fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
     let template = document.pages[0].layouts[0].placements[0].clone();
     document.pages[0].layouts[0].placements = (0..12u16).map(|at| app_state::layout::Placement { id: PlacementId(u32::from(at) + 1), cell: Cell { x: 0, y: at * 10, w: 12, h: 10 }, ..template.clone() }).collect();
     std::fs::write(config(&run).join("pages.json"), serde_json::to_vec(&Stored(document)).unwrap()).unwrap();
-    let steps = script([opened(&recording), vec![json!({ "snapshot": run.path("top.json") }), json!({ "click": { "x": 700.0, "y": 300.0 } }), json!({ "key": { "name": "PageDown" } }), frames(3)]]);
+    let steps = script([opened(&recording), vec![json!({ "snapshot": run.path("top.json") }), json!({ "wheel": { "x": 700.0, "y": 300.0, "dy": -400.0 } }), frames(3)]]);
     let end = run.play(steps, &[]);
     let top = run.snapshot("top.json");
     assert_eq!(top["dashboard"]["widgets"].as_array().unwrap().len(), 12);
     assert!(top["dashboard"]["visible"].as_u64().unwrap() < 12, "only the widgets inside the area are shown: {}", top["dashboard"]["visible"]);
     let y = |snapshot: &Value| snapshot["dashboard"]["widgets"][0]["shown"][1].as_f64().unwrap();
-    assert!(y(&end) < y(&top), "PageDown scrolls the grid up: {} then {}", y(&top), y(&end));
+    assert!(y(&end) < y(&top), "the wheel scrolls the grid up: {} then {}", y(&top), y(&end));
     assert_eq!(end["dashboard"]["generation"], top["dashboard"]["generation"], "scrolling never rebuilds the page");
 }
 
@@ -505,4 +505,34 @@ fn a_recorded_scrub_position_replays_to_the_same_snapshot() {
     let again = run.play(steps(), &[]);
     assert_eq!(first["app"]["playback"], again["app"]["playback"]);
     assert_eq!(first["app"]["playback"]["position"].as_f64(), Some(position), "the position survives the script exactly");
+}
+
+#[test]
+fn a_resize_places_every_widget_again_and_keeps_its_reading() {
+    let run = Run::new("resize");
+    let recording = run.recording("campaign");
+    let baked = run.baked(&recording);
+    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), json!({ "resize": [1600, 900] }), frames(2), json!("settle"), frames(1)]]);
+    let end = run.play(steps, &[]);
+    let before = run.snapshot("before.json");
+    assert_eq!(end["dashboard"]["generation"], before["dashboard"]["generation"], "a resize keeps the page and every reading");
+    assert!(end["dashboard"]["placed"].as_u64().unwrap() > before["dashboard"]["placed"].as_u64().unwrap(), "the widgets were placed again");
+    let bodies = |snapshot: &Value| snapshot["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| w["body"].clone()).collect::<Vec<_>>();
+    assert_eq!(bodies(&end), bodies(&before));
+    if baked {
+        assert!(bodies(&end).iter().all(|body| body == "picture" || body == "choose"), "{:?}", bodies(&end));
+    }
+    let width = |snapshot: &Value| snapshot["dashboard"]["widgets"][0]["rect"][2].as_f64().unwrap() - snapshot["dashboard"]["widgets"][0]["rect"][0].as_f64().unwrap();
+    assert!(width(&end) != width(&before), "the widget took its new size");
+}
+
+#[test]
+fn pointer_and_keys_reach_the_widget_under_them_through_the_page() {
+    let run = Run::new("input");
+    let recording = run.recording("campaign");
+    let steps = script([opened(&recording), vec![json!({ "click": { "x": 500.0, "y": 300.0 } }), frames(1), json!({ "key": { "name": "ArrowDown" } }), frames(1)]]);
+    let end = run.play(steps, &[]);
+    let hovered = end["hovered"].as_str().unwrap_or("");
+    assert!(hovered.starts_with("Widget"), "the pointer is over a widget surface: {hovered}");
+    assert!(end["app"]["input"]["focus"].to_string().contains("Widget"), "the press gave the widget the keyboard: {:#}", end["app"]["input"]);
 }

@@ -51,9 +51,12 @@ pub fn snapshot(shell: &Shell) -> Value {
         "app": serde_json::to_value(app.snapshot()).unwrap_or(Value::Null),
         "settings": serde_json::to_value(app.settings().value()).unwrap_or(Value::Null),
         "map": { "showing": showing, "refused": shell.map.refused, "opened": shell.map.opened, "destroyed": shell.map.destroyed },
-        "dashboard": { "generation": shell.dashboard.generation(), "dropped": shell.dashboard.dropped, "delivered": shell.dashboard.delivered, "visible": shell.visible_widgets(), "widgets": widgets, "stats": { "requests": shell.dashboard.stats.requests, "models": shell.dashboard.stats.models, "rebuilt": shell.dashboard.stats.rebuilt, "patchBytes": shell.dashboard.stats.patch_bytes } },
+        "dashboard": { "placed": shell.dashboard.placed, "generation": shell.dashboard.generation(), "dropped": shell.dashboard.dropped, "delivered": shell.dashboard.delivered, "visible": shell.visible_widgets(), "widgets": widgets, "stats": { "requests": shell.dashboard.stats.requests, "models": shell.dashboard.stats.models, "rebuilt": shell.dashboard.stats.rebuilt, "patchBytes": shell.dashboard.stats.patch_bytes } },
         "progress": shell.progress.as_ref().map(|(recording, branch, p)| json!({ "recording": recording.0, "branch": branch, "hoursBaked": p.hours_baked, "hours": p.hours, "daysBaked": p.days_baked, "days": p.days })),
         "bakes": bakes,
+        "rebakes": { "asked": shell.rebakes.0, "done": shell.rebakes.1 },
+        "intents": shell.intents,
+        "heldWhilePlaying": shell.held_frames,
         "library": { "watching": shell.watched_folder().map(|folder| folder.display().to_string()), "lists": shell.lists, "refreshesFromWatcher": shell.watched },
         "files": { "held": lane.held, "queued": lane.queued, "started": lane.started, "skipped": lane.skipped },
         "resources": {

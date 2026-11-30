@@ -22,12 +22,30 @@ pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
 
 pub struct Reader {
     pub id: RecordingId,
+    path: PathBuf,
     identity: Vec<u8>,
     cache: timeline::Cache,
     stores: Mutex<HashMap<u64, Arc<Mutex<Store>>>>,
+    opened: Mutex<Option<Arc<bake::Opened>>>,
 }
 
 impl Reader {
+    pub fn rebake(&self, branch: u64, content: Option<&bake::Content>, instance: &Instance, chunk: timeline::Span) -> Result<(), String> {
+        off_frame();
+        let opened = {
+            let mut held = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+            match held.as_ref().filter(|opened| opened.branch == branch) {
+                Some(opened) => Arc::clone(opened),
+                None => {
+                    let opened = Arc::new(bake::open(&self.path, content, Some(branch)).map_err(|error| format!("Couldn’t reopen the recording to rebuild damaged data: {error}"))?);
+                    *held = Some(Arc::clone(&opened));
+                    opened
+                }
+            }
+        };
+        bake::rebake(&opened, &self.cache, instance, chunk, &AtomicBool::new(false)).map(drop).map_err(|error| format!("Couldn’t rebuild a damaged part of {instance}: {error}"))
+    }
+
     pub fn store(&self, branch: u64) -> io::Result<Option<Arc<Mutex<Store>>>> {
         off_frame();
         let mut stores = self.stores.lock().unwrap_or_else(PoisonError::into_inner);
@@ -90,7 +108,7 @@ pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Res
     let identity = dataset::recording_identity(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let recording = Recording { id: id.clone(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
-    Ok((recording, Reader { id, identity, cache, stores: Mutex::default() }))
+    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default() }))
 }
 
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
