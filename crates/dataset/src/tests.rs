@@ -83,7 +83,7 @@ proptest! {
         codec.encode_full(&next, &mut full);
         prop_assert_eq!(codec.decode_full(&full).unwrap(), next.clone());
         let mut direct = (*base).clone();
-        direct.apply(&base.diff(&next)).unwrap();
+        direct.change(&base.diff(&next)).unwrap();
         prop_assert_eq!(&direct, &*next);
     }
 }

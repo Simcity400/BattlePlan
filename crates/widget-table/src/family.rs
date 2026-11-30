@@ -52,6 +52,22 @@ impl Family for TableFamily {
     fn tooltip(model: &TableModel, layout: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
+
+    fn drawn(model: &TableModel, layout: &TableLayout) -> Vec<widget_core::Drawn> {
+        let look = |r: usize, c: usize| match model.rows.cell(r, c) {
+            TableCell::Figure(f) => formatted(&f.value, &model.columns()[c].format).look,
+            TableCell::Hour(v) => formatted(v, &model.columns()[c].format).look,
+            TableCell::Text(t, _) => text_of(t).look,
+            _ => Look::Figure,
+        };
+        layout
+            .placed
+            .iter()
+            .filter(|p| !p.ghost)
+            .filter_map(|p| p.row.map(|r| (p, r)))
+            .flat_map(|(p, r)| p.cells().map(move |s| widget_core::Drawn { subject: p.key.0.clone(), fact: model.columns()[s.column].key.to_string(), shown: widget_core::Shown::of(look(r, s.column)) }))
+            .collect()
+    }
 }
 
 fn shown_columns(l: &TableLayout) -> Vec<usize> {
