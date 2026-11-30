@@ -423,3 +423,15 @@ fn ideograph_8fbb_with_selector_e0100_and_tone_mark_302a_keeps_the_pair_in_its_v
     let shaped = text.shape("\u{8fbb}\u{e0100}\u{302a}", &body, None);
     assert_eq!(shaped.glyphs.first().map(|g| g.id), Some(pair), "a trailing mark split the ideograph from its selector: {:?}", text.face_names());
 }
+
+#[test]
+fn every_face_a_text_system_registers_is_a_bundled_font() {
+    let text = TextSystem::bundled_only();
+    let bundled = crate::bundled_fonts();
+    let inner = text.lock();
+    let registered: Vec<(&str, *const u8, usize)> = inner.fonts.faces.iter().map(|f| (f.name.as_str(), (*f.data).as_ref().as_ptr(), (*f.data).as_ref().len())).collect();
+    let listed: Vec<(&str, *const u8, usize)> = bundled.iter().map(|f| (f.name, f.bytes.as_ptr(), f.bytes.len())).collect();
+    assert_eq!(registered, listed);
+    assert_eq!(inner.fonts.primary().name, bundled.iter().find(|f| f.role == crate::FontRole::Primary).map(|f| f.name).unwrap_or_default());
+    assert_eq!(bundled.iter().filter(|f| f.role == crate::FontRole::Primary).count(), 1);
+}
