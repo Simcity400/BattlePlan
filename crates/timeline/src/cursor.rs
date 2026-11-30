@@ -1,11 +1,18 @@
 use crate::{
     CacheKey, Codec, Error, Span,
-    format::{Commit, DAY, DAY_BASE, FIXED_HEADER, Header, KEY, KEYFRAME_EVERY, NONE, Pass, Ref, SLOT_LEN, SLOT_OFFSETS},
-    image::Image,
-    sys::{self, Lock},
-    view::View,
+    file::Timeline,
+    format::{Commit, DAY, KEY, KEYFRAME_EVERY, Kind, NONE, Pass, READING, Ref},
+    view::{Record, View},
 };
-use std::{fs::File, io, path::Path};
+use std::path::Path;
+#[cfg(test)]
+use crate::{
+    file::{Source, latest_commit, read_header, read_slots},
+    format::{FIXED_HEADER, Header, SLOT_LEN, SLOT_OFFSETS},
+    sys,
+};
+#[cfg(test)]
+use std::fs::File;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
@@ -25,120 +32,6 @@ pub struct Position {
 pub struct Frontier {
     pub fine_through: i32,
     pub coarse_through: Option<i32>,
-}
-
-pub(crate) enum Source {
-    Following,
-    Settled(Image),
-}
-
-pub(crate) struct Timeline {
-    file: File,
-    header: Header,
-    commit: Commit,
-    source: Source,
-}
-
-pub(crate) fn read_header(file: &File) -> Result<Header, Error> {
-    let read = |offset: u64, len: usize| {
-        let mut bytes = vec![0; len];
-        sys::read_exact_at(file, &mut bytes, offset).map(|()| bytes)
-    };
-    let fixed = match read(0, FIXED_HEADER) {
-        Ok(fixed) => fixed,
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Err(Error::Mismatch("not a timeline file")),
-        Err(error) => return Err(error.into()),
-    };
-    Header::decode(&fixed, |offset, len| match read(offset, len) {
-        Ok(key) => Ok(Some(key)),
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
-        Err(error) => Err(error.into()),
-    })
-}
-
-pub(crate) fn read_slots(file: &File, header: &Header) -> Result<Vec<Commit>, Error> {
-    let mut bytes = [0u8; 2 * SLOT_LEN];
-    sys::read_exact_at(file, &mut bytes, SLOT_OFFSETS[0] as u64)?;
-    Ok(SLOT_OFFSETS
-        .into_iter()
-        .zip(bytes.chunks_exact(SLOT_LEN))
-        .filter_map(|(at, slot)| {
-            Commit::decode(slot.try_into().expect("a slot is SLOT_LEN bytes"), header.creation).filter(|commit| commit.slot() == at)
-        })
-        .collect())
-}
-
-pub(crate) fn latest_commit(file: &File, header: &Header, current: Option<Commit>) -> Result<Option<Commit>, Error> {
-    for _ in 0..4 {
-        let newer: Vec<Commit> =
-            read_slots(file, header)?.into_iter().filter(|commit| current.is_none_or(|current| commit.seq > current.seq)).collect();
-        if !newer.is_empty() {
-            let len = file.metadata()?.len();
-            if let Some(found) = newer.iter().filter(|commit| commit.fits(header, len)).max_by_key(|commit| commit.seq) {
-                return Ok(Some(*found));
-            }
-            break;
-        }
-        if current.is_some() {
-            break;
-        }
-    }
-    Ok(current)
-}
-
-impl Timeline {
-    pub(crate) fn open(path: &Path, key: &CacheKey, span: Span) -> Result<Self, Error> {
-        for _ in 0..4 {
-            let file = File::open(path)?;
-            #[cfg(test)]
-            sys::pause(path);
-            if !sys::try_lock(&file, Lock::Presence, false)? {
-                return Err(Error::InUse);
-            }
-            if sys::named(path, &file)? {
-                return Self::open_held(file, key, span);
-            }
-        }
-        Err(Error::InUse)
-    }
-
-    fn open_held(file: File, key: &CacheKey, span: Span) -> Result<Self, Error> {
-        let header = read_header(&file)?;
-        if header.key != key.canonical() {
-            return Err(Error::ForeignKey);
-        }
-        if header.span != span {
-            return Err(Error::Mismatch("branch span"));
-        }
-        let commit = latest_commit(&file, &header, None)?.ok_or(Error::Corrupt("no valid commit"))?;
-        let mut timeline = Self { file, header, commit, source: Source::Following };
-        timeline.settle()?;
-        timeline.view().initial()?;
-        Ok(timeline)
-    }
-
-    pub(crate) fn refresh(&mut self) -> Result<(), Error> {
-        if matches!(self.source, Source::Settled(_)) {
-            return Ok(());
-        }
-        self.commit = latest_commit(&self.file, &self.header, Some(self.commit))?.unwrap_or(self.commit);
-        self.settle()
-    }
-
-    fn settle(&mut self) -> Result<(), Error> {
-        if self.commit.fine_frontier == self.header.span.last() {
-            self.source = Source::Settled(Image::map(&self.file, self.header.directory, self.commit.data_end)?);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn view(&self) -> View<'_> {
-        let image = match &self.source {
-            Source::Settled(image) => Some(image),
-            Source::Following => None,
-        };
-        View { file: &self.file, image, header: &self.header, commit: &self.commit }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -182,21 +75,16 @@ pub(crate) fn resolve(span: Span, commit: &Commit, hour: i32) -> Result<(Target,
     Ok((target, Position { hour, shows, quality }))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum BaseId {
-    End(Pass, i64),
-    Sub(u32, Ref),
-}
-
 struct End<S> {
     pass: Pass,
     day: i64,
     state: S,
 }
 
-struct Derived<S> {
-    base: BaseId,
-    payload: Ref,
+struct Current<S> {
+    day: u32,
+    applied: usize,
+    last: Option<Ref>,
     state: S,
 }
 
@@ -215,15 +103,14 @@ enum Start {
 
 pub(crate) struct Engine<S> {
     end: Option<End<S>>,
-    sub: Option<Derived<S>>,
-    current: Option<Derived<S>>,
+    current: Option<Current<S>>,
     shown: Shown,
     path: Vec<Ref>,
 }
 
 impl<S: Clone> Engine<S> {
     pub(crate) fn new() -> Self {
-        Self { end: None, sub: None, current: None, shown: Shown::Nothing, path: Vec::new() }
+        Self { end: None, current: None, shown: Shown::Nothing, path: Vec::new() }
     }
 
     pub(crate) fn state(&self) -> Option<&S> {
@@ -232,10 +119,6 @@ impl<S: Clone> Engine<S> {
             Shown::End => self.end.as_ref().map(|end| &end.state),
             Shown::Current => self.current.as_ref().map(|current| &current.state),
         }
-    }
-
-    pub(crate) fn sub_state(&self) -> Option<&S> {
-        self.sub.as_ref().map(|sub| &sub.state)
     }
 
     pub(crate) fn materialize<C: Codec<State = S>>(&mut self, view: &View<'_>, codec: &mut C, target: Target) -> Result<(), Error> {
@@ -256,30 +139,47 @@ impl<S: Clone> Engine<S> {
             Target::Fine(hour) => hour,
         };
         let day = view.header.span.day_of(hour);
+        self.carry(view, codec, day)?;
         self.end_of(view, codec, Pass::Fine, i64::from(day) - 1)?;
-        let reading = match view.fine_record(day)? {
-            Some(record) => record.reading_at(hour).map(|index| (record, index)),
-            None => None,
-        };
-        let Some((record, index)) = reading else {
+        let Some(record) = view.fine_record(day)? else {
             self.shown = Shown::End;
             return Ok(());
         };
-        let entry = record.entry(index);
-        let day_base = BaseId::End(Pass::Fine, i64::from(day) - 1);
-        let base = if entry.base == DAY_BASE {
-            day_base
-        } else {
-            let sub = record.entry(usize::from(entry.base));
-            derive(&mut self.sub, view, codec, &self.end.as_ref().expect("day base is held").state, day_base, sub.payload)?;
-            BaseId::Sub(day, sub.payload)
+        let Some(count) = record.reading_at(hour).map(|index| index + 1) else {
+            self.shown = Shown::End;
+            return Ok(());
         };
-        let base_state = match base {
-            BaseId::Sub(..) => &self.sub.as_ref().expect("sub-base is held").state,
-            BaseId::End(..) => &self.end.as_ref().expect("day base is held").state,
-        };
-        derive(&mut self.current, view, codec, base_state, base, entry.payload)?;
+        let held = self.current.as_ref().is_some_and(|current| current.day == day && holds(current, &record, count));
+        if !held {
+            let base = &self.end.as_ref().expect("day base is held").state;
+            match &mut self.current {
+                Some(current) => {
+                    current.state.clone_from(base);
+                    (current.day, current.applied, current.last) = (day, 0, None);
+                }
+                None => self.current = Some(Current { day, applied: 0, last: None, state: base.clone() }),
+            }
+        }
+        let current = self.current.as_mut().expect("the reading is held");
+        apply_through(current, &record, count, view, codec)?;
         self.shown = Shown::Current;
+        Ok(())
+    }
+
+    fn carry<C: Codec<State = S>>(&mut self, view: &View<'_>, codec: &mut C, day: u32) -> Result<(), Error> {
+        let Some(previous) = day.checked_sub(1) else { return Ok(()) };
+        if self.end.as_ref().is_some_and(|end| end.pass == Pass::Fine && end.day == i64::from(previous)) {
+            return Ok(());
+        }
+        let Some(current) = self.current.as_mut().filter(|current| current.day == previous) else { return Ok(()) };
+        let Some(record) = view.fine_record(previous)?.filter(|record| !record.header.partial) else { return Ok(()) };
+        let count = record.reading_at(i32::MAX).map_or(0, |index| index + 1);
+        if !holds(current, &record, count) {
+            return Ok(());
+        }
+        apply_through(current, &record, count, view, codec)?;
+        let state = self.current.take().expect("the reading is held").state;
+        self.end = Some(End { pass: Pass::Fine, day: i64::from(previous), state });
         Ok(())
     }
 
@@ -290,6 +190,7 @@ impl<S: Clone> Engine<S> {
         let held = self.end.as_ref().filter(|end| end.pass == pass && end.day <= day).map(|end| end.day);
         self.path.clear();
         let mut at = view.last_change(pass, day)?;
+        let mut days = 0;
         let start = loop {
             if held.is_some_and(|held| at <= held) {
                 break Start::Held;
@@ -299,14 +200,15 @@ impl<S: Clone> Engine<S> {
             }
             let record = view.change_record(pass, at as u32)?;
             let prev = if record.header.prev == NONE { -1 } else { i64::from(record.header.prev) };
-            let day_delta = record.find(DAY).expect("change records hold a day delta").payload;
             if let Some(key) = record.find(KEY)
                 && !held.is_some_and(|held| held >= prev)
             {
                 break Start::Key(key.payload);
             }
-            self.path.push(day_delta);
-            if self.path.len() > 4 * KEYFRAME_EVERY as usize {
+            let changes = (0..record.len()).rev().map(|index| record.entry(index)).filter(|entry| entry.is(READING) || entry.is(DAY));
+            self.path.extend(changes.map(|entry| entry.payload));
+            days += 1;
+            if days > 4 * KEYFRAME_EVERY {
                 return Err(Error::Corrupt("day chain without a keyframe"));
             }
             at = prev;
@@ -329,29 +231,16 @@ impl<S: Clone> Engine<S> {
     }
 }
 
-fn derive<C: Codec>(
-    slot: &mut Option<Derived<C::State>>,
-    view: &View<'_>,
-    codec: &mut C,
-    base_state: &C::State,
-    base: BaseId,
-    payload: Ref,
-) -> Result<(), Error> {
-    if slot.as_ref().is_some_and(|held| held.base == base && held.payload == payload) {
-        return Ok(());
+fn holds<S>(current: &Current<S>, record: &Record<'_>, count: usize) -> bool {
+    current.applied <= count && current.applied.checked_sub(1).map(|last| record.entry(last).payload) == current.last
+}
+
+fn apply_through<C: Codec>(current: &mut Current<C::State>, record: &Record<'_>, count: usize, view: &View<'_>, codec: &mut C) -> Result<(), Error> {
+    while current.applied < count {
+        let payload = record.entry(current.applied).payload;
+        codec.apply_delta(&mut current.state, &view.payload(payload)?)?;
+        (current.applied, current.last) = (current.applied + 1, Some(payload));
     }
-    let delta = view.payload(payload)?;
-    let held = slot.take();
-    let previous = match &held {
-        Some(held) if held.base == base => Some(view.payload(held.payload)?),
-        _ => None,
-    };
-    let mut state = match held {
-        Some(held) => held.state,
-        None => base_state.clone(),
-    };
-    codec.reapply(&mut state, base_state, previous.as_deref(), &delta)?;
-    *slot = Some(Derived { base, payload, state });
     Ok(())
 }
 
@@ -364,7 +253,7 @@ pub struct Cursor<C: Codec> {
 
 impl<C: Codec> Cursor<C> {
     pub fn open(path: &Path, key: &CacheKey, span: Span, codec: C) -> Result<Self, Error> {
-        let timeline = Timeline::open(path, key, span)?;
+        let timeline = Timeline::open(path, key, span)?.of(Kind::Chain)?;
         Ok(Self { timeline, codec, engine: Engine::new(), position: None })
     }
 
@@ -406,6 +295,28 @@ impl<C: Codec> Cursor<C> {
     pub fn state(&self) -> Option<&C::State> {
         self.position.and(self.engine.state())
     }
+
+    pub fn verify_chain(&mut self) -> Result<u32, Error> {
+        self.timeline.refresh()?;
+        let view = self.timeline.view();
+        let mut checked = 0;
+        for pass in [Pass::Fine, Pass::Coarse] {
+            let mut state = self.codec.decode_full(&view.initial()?)?;
+            for day in 0..view.baked_days(pass) {
+                let Some(record) = view.day_record(pass, day)? else { continue };
+                for entry in record.entries().filter(|entry| entry.is(READING) || entry.is(DAY)) {
+                    self.codec.apply_delta(&mut state, &view.payload(entry.payload)?)?;
+                }
+                if let Some(key) = record.find(KEY) {
+                    if self.codec.decode_full(&view.payload(key.payload)?)? != state {
+                        return Err(Error::WrongDelta { hour: view.header.span.day_end(day) });
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        Ok(checked)
+    }
 }
 
 #[cfg(test)]
@@ -413,7 +324,7 @@ mod tests {
     use super::*;
     use crate::{
         Writer,
-        testing::{Dir, Int, Raw, key},
+        testing::{Dir, Raw, key},
     };
     use std::path::PathBuf;
 
@@ -429,6 +340,78 @@ mod tests {
         }
         writer.commit().expect("commit");
         drop(writer);
+    }
+
+    #[test]
+    fn a_one_hour_step_fetches_one_payload() {
+        let dir = Dir::new("step-reads");
+        let path = dir.file("t.bptl");
+        let span = Span::new(0, 71).expect("span");
+        let mut writer = Writer::create(&path, &key(), span, Raw, &salted(0, 0)).expect("create");
+        for hour in 1..=40 {
+            writer.append_hour(hour, Some(&salted(hour, 0))).expect("append");
+        }
+        writer.commit().expect("commit");
+        let mut fetched = Vec::new();
+        for settle in [false, true] {
+            if settle {
+                while let Some(hour) = writer.next_hour() {
+                    writer.append_hour(hour, None).expect("quiet hour");
+                }
+                writer.commit().expect("commit");
+            }
+            let mut cursor = Cursor::open(&path, &key(), span, Raw).expect("open");
+            assert_eq!(matches!(cursor.timeline.source, Source::Settled(_)), settle);
+            cursor.seek(28).expect("seek");
+            crate::view::PAYLOADS.set(0);
+            cursor.step_to(29).expect("step");
+            assert_eq!(cursor.state(), Some(&salted(29, 0)));
+            fetched.push(crate::view::PAYLOADS.get());
+        }
+        assert_eq!(fetched, [1, 1], "following and settled");
+    }
+
+    struct Lossy;
+
+    impl Codec for Lossy {
+        type State = Vec<u8>;
+
+        fn encode_full(&mut self, state: &Vec<u8>, out: &mut Vec<u8>) {
+            out.extend_from_slice(state);
+        }
+
+        fn decode_full(&mut self, bytes: &[u8]) -> Result<Vec<u8>, crate::CodecError> {
+            Ok(bytes.to_vec())
+        }
+
+        fn encode_delta(&mut self, _: &Vec<u8>, new: &Vec<u8>, out: &mut Vec<u8>) {
+            out.extend_from_slice(&new[..new.len() - 1]);
+        }
+
+        fn apply_delta(&mut self, state: &mut Vec<u8>, delta: &[u8]) -> Result<(), crate::CodecError> {
+            state.clear();
+            state.extend_from_slice(delta);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_chain_whose_keyframe_its_deltas_do_not_reach_is_named_by_the_check() {
+        let dir = Dir::new("verify-chain");
+        let span = Span::new(0, 24 * 4 - 1).expect("span");
+        let (sound, lossy) = (dir.file("sound.bptl"), dir.file("lossy.bptl"));
+        let mut writer = Writer::create(&sound, &key(), span, Raw, &salted(0, 0)).expect("create");
+        let mut broken = Writer::create(&lossy, &key(), span, Lossy, &salted(0, 0)).expect("create");
+        for hour in 1..=span.last() {
+            writer.append_hour(hour, Some(&salted(hour, 0))).expect("append");
+            broken.append_hour(hour, Some(&salted(hour, 0))).expect("append");
+        }
+        writer.close().expect("close");
+        broken.close().expect("close");
+        let checked = Cursor::open(&sound, &key(), span, Raw).expect("open").verify_chain().expect("a sound chain");
+        assert!(checked > 0);
+        let result = Cursor::open(&lossy, &key(), span, Lossy).expect("open").verify_chain();
+        assert!(matches!(result, Err(Error::WrongDelta { hour: 23 })), "{result:?}");
     }
 
     #[test]
@@ -598,46 +581,6 @@ mod tests {
         let entry = record.entry(record.reading_at(1).expect("the reading"));
         assert!(matches!(view.payload(entry.payload), Ok(std::borrow::Cow::Owned(_))), "read from the file, not borrowed from a map");
         drop(writer);
-    }
-
-    fn sub_bases_sharing_an_offset(dir: &Dir) -> (std::path::PathBuf, Writer<Int>, Span) {
-        let path = dir.file("t.bptl");
-        let span = Span::new(0, 23).expect("span");
-        let mut writer = Writer::create(&path, &key(), span, Int, &0).expect("create");
-        for (hour, state) in (1..).zip([9i64, 10, 2, 1, 2, 4, 5]) {
-            writer.append_hour(hour, Some(&state)).expect("append");
-        }
-        writer.commit().expect("commit");
-        assert_eq!(writer.stats().sub_bases, 3, "states 10, 1 and 4 are sub-bases");
-        (path, writer, span)
-    }
-
-    #[test]
-    fn two_sub_bases_at_one_offset_are_two_bases() {
-        let dir = Dir::new("sub-offset");
-        let (path, writer, span) = sub_bases_sharing_an_offset(&dir);
-        let mut cursor = Cursor::open(&path, &key(), span, Int).expect("open");
-        cursor.seek(5).expect("seek 5");
-        assert_eq!(cursor.state(), Some(&2));
-        let position = cursor.seek(7).expect("seek 7");
-        assert_eq!((position.quality, cursor.state()), (Quality::Exact, Some(&5)));
-        drop(writer);
-    }
-
-    #[test]
-    fn two_sub_bases_at_one_offset_are_two_bases_across_settling() {
-        let dir = Dir::new("sub-offset-settle");
-        let (path, mut writer, span) = sub_bases_sharing_an_offset(&dir);
-        let mut cursor = Cursor::open(&path, &key(), span, Int).expect("open");
-        cursor.seek(5).expect("seek 5");
-        assert_eq!(cursor.state(), Some(&2));
-        while let Some(hour) = writer.next_hour() {
-            writer.append_hour(hour, None).expect("quiet hour");
-        }
-        writer.close().expect("close");
-        let position = cursor.seek(7).expect("seek 7");
-        assert!(matches!(cursor.timeline.source, Source::Settled(_)));
-        assert_eq!((position.quality, cursor.state()), (Quality::Exact, Some(&5)));
     }
 
     #[test]

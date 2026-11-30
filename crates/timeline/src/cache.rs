@@ -1,5 +1,5 @@
 use crate::{
-    CacheKey, Codec, Cursor, Error, FORMAT_VERSION, Span, Writer,
+    CacheKey, Codec, Cursor, Error, FORMAT_VERSION, Span, StreamCursor, StreamWriter, Writer,
     format::CREATION_AT,
     sys::{self, Lock},
 };
@@ -23,30 +23,39 @@ pub struct Eviction {
 pub struct Cache {
     dir: PathBuf,
     budget: u64,
+    old_formats: Eviction,
 }
 
 impl Cache {
     pub fn new(root: impl AsRef<Path>, budget: u64) -> io::Result<Self> {
-        let dir = std::path::absolute(root)?.join("timelines").join(format!("v{FORMAT_VERSION}"));
+        let timelines = std::path::absolute(root)?.join("timelines");
+        let current = format!("v{FORMAT_VERSION}");
+        let dir = timelines.join(&current);
         fs::create_dir_all(&dir)?;
-        Ok(Self { dir, budget })
+        let old_formats = remove_other_formats(&timelines, &current);
+        Ok(Self { dir, budget, old_formats })
+    }
+
+    pub fn old_formats(&self) -> Eviction {
+        self.old_formats
     }
 
     pub fn path(&self, key: &CacheKey) -> PathBuf {
         self.dir.join(key.recording_dir()).join(key.file_name())
     }
 
+    pub fn stream_path(&self, key: &CacheKey) -> PathBuf {
+        self.dir.join(key.recording_dir()).join(key.stream_file_name())
+    }
+
     pub fn open<C: Codec>(&self, key: &CacheKey, span: Span, codec: C) -> Result<Option<Cursor<C>>, Error> {
         let path = self.path(key);
-        match Cursor::open(&path, key, span, codec) {
-            Ok(cursor) => {
-                touch(&path);
-                Ok(Some(cursor))
-            }
-            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(Error::InUse | Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_)) => Ok(None),
-            Err(error) => Err(error),
-        }
+        found(&path, Cursor::open(&path, key, span, codec))
+    }
+
+    pub fn open_stream(&self, key: &CacheKey, span: Span) -> Result<Option<StreamCursor>, Error> {
+        let path = self.stream_path(key);
+        found(&path, StreamCursor::open(&path, key, span))
     }
 
     pub fn writer<C: Codec>(
@@ -59,29 +68,27 @@ impl Cache {
         let path = self.path(key);
         let mut initial = Some(initial);
         let mut state = None;
-        for _ in 0..4 {
-            let diagnosed = match Writer::resume_held(&path, key, codec()) {
-                Ok(writer) if writer.span() == span => return Ok(writer),
-                Ok(writer) => Some(writer.into_file()),
-                Err((Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_), held)) => held,
-                Err((Error::Io(error), _)) if error.kind() == io::ErrorKind::NotFound => None,
-                Err((error, _)) => return Err(error),
-            };
-            if let Some(file) = diagnosed {
-                match remove_locked(&path, file, None)? {
-                    Removal::Removed => {}
-                    Removal::Kept(busy) => return Err(busy),
-                    Removal::Gone | Removal::Changed(_) => continue,
-                }
-            }
-            fs::create_dir_all(path.parent().ok_or(Error::Mismatch("cache path"))?)?;
-            let state = state.get_or_insert_with(|| (initial.take().expect("the initial state is made once"))());
-            match Writer::create(&path, key, span, codec(), state) {
-                Err(Error::Exists) => {}
-                created => return created,
-            }
-        }
-        Err(Error::InUse)
+        acquire(
+            &path,
+            span,
+            || Writer::resume_held(&path, key, codec()).map(|writer| (writer.span(), writer)),
+            Writer::into_file,
+            || {
+                let state = state.get_or_insert_with(|| (initial.take().expect("the initial state is made once"))());
+                Writer::create(&path, key, span, codec(), state)
+            },
+        )
+    }
+
+    pub fn stream_writer(&self, key: &CacheKey, span: Span, first: &[u8]) -> Result<StreamWriter, Error> {
+        let path = self.stream_path(key);
+        acquire(
+            &path,
+            span,
+            || StreamWriter::resume_held(&path, key).map(|writer| (writer.span(), writer)),
+            StreamWriter::into_file,
+            || StreamWriter::create(&path, key, span, first),
+        )
     }
 
     pub fn discard(&self, key: &CacheKey) -> io::Result<bool> {
@@ -170,6 +177,100 @@ impl Cache {
         }
         Ok(files)
     }
+}
+
+fn entries(dir: &Path) -> Vec<fs::DirEntry> {
+    fs::read_dir(dir).map(|entries| entries.filter_map(Result::ok).collect()).unwrap_or_default()
+}
+
+fn remove_other_formats(timelines: &Path, current: &str) -> Eviction {
+    let mut report = Eviction::default();
+    let format_folder = |name: &str| name.strip_prefix('v').is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
+    for format in entries(timelines) {
+        let name = format.file_name().to_string_lossy().into_owned();
+        if name == current || !format_folder(&name) || !format.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        for recording in entries(&format.path()).into_iter().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
+            let (mut kept, mut others) = (false, Vec::new());
+            for file in entries(&recording.path()) {
+                let (path, name) = (file.path(), file.file_name().to_string_lossy().into_owned());
+                if !name.ends_with(".bptl") && !name.ends_with(".tmp") {
+                    others.push(path);
+                    continue;
+                }
+                let len = fs::metadata(&path).map_or(0, |metadata| metadata.len());
+                let removal = match open_for_removal(&path) {
+                    Ok(Some(held)) => finish_removal(&path, held, None),
+                    Ok(None) => Ok(Removal::Gone),
+                    Err(error) => Err(error),
+                };
+                match removal {
+                    Ok(Removal::Removed) => {
+                        report.removed_files += 1;
+                        report.removed_bytes += len;
+                    }
+                    Ok(Removal::Gone) => report.gone_files += 1,
+                    Ok(Removal::Kept(_) | Removal::Changed(_)) | Err(_) => {
+                        kept = true;
+                        report.busy_files += 1;
+                        report.kept_bytes += len;
+                    }
+                }
+            }
+            if !kept {
+                for other in others {
+                    let _ = fs::remove_file(other);
+                }
+                let _ = fs::remove_dir(recording.path());
+            }
+        }
+        let _ = fs::remove_dir(format.path());
+    }
+    report
+}
+
+fn found<T>(path: &Path, opened: Result<T, Error>) -> Result<Option<T>, Error> {
+    match opened {
+        Ok(cursor) => {
+            touch(path);
+            Ok(Some(cursor))
+        }
+        Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(Error::InUse | Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn acquire<W>(
+    path: &Path,
+    span: Span,
+    mut resume: impl FnMut() -> Result<(Span, W), (Error, Option<File>)>,
+    into_file: impl Fn(W) -> File,
+    mut create: impl FnMut() -> Result<W, Error>,
+) -> Result<W, Error> {
+    for _ in 0..4 {
+        let diagnosed = match resume() {
+            Ok((held, writer)) if held == span => return Ok(writer),
+            Ok((_, writer)) => Some(into_file(writer)),
+            Err((Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_), held)) => held,
+            Err((Error::Io(error), _)) if error.kind() == io::ErrorKind::NotFound => None,
+            Err((error, _)) => return Err(error),
+        };
+        if let Some(file) = diagnosed {
+            match remove_locked(path, file, None)? {
+                Removal::Removed => {}
+                Removal::Kept(busy) => return Err(busy),
+                Removal::Gone | Removal::Changed(_) => continue,
+            }
+        }
+        fs::create_dir_all(path.parent().ok_or(Error::Mismatch("cache path"))?)?;
+        match create() {
+            Err(Error::Exists) => {}
+            created => return created,
+        }
+    }
+    Err(Error::InUse)
 }
 
 struct CachedFile {
@@ -291,6 +392,34 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_cache_removes_the_folders_of_other_formats_but_not_what_someone_holds() {
+        let dir = Dir::new("old-formats");
+        let timelines = dir.0.join("timelines");
+        let (old, held_folder, free_folder) = (timelines.join("v4"), timelines.join("v4").join("held"), timelines.join("v4").join("free"));
+        for folder in [&held_folder, &free_folder, &timelines.join("v3"), &timelines.join("notes"), &timelines.join(format!("v{FORMAT_VERSION}")).join("r")] {
+            fs::create_dir_all(folder).expect("folder");
+        }
+        let (held, beside, free, current) = (held_folder.join("a.bptl"), held_folder.join("b.bptl"), free_folder.join("c.bptl"), timelines.join(format!("v{FORMAT_VERSION}")).join("r").join("d.bptl"));
+        for path in [&held, &beside, &free, &current] {
+            bake(path, 10, 1);
+        }
+        for folder in [&held_folder, &free_folder] {
+            fs::write(folder.join("branch.manifest"), b"manifest").expect("manifest");
+        }
+        fs::write(timelines.join("notes").join("keep.txt"), b"not a format folder").expect("notes");
+        let reader = crate::Cursor::open(&held, &key(), Span::new(0, 47).expect("span"), Raw).expect("a reader holds a");
+        let (held_len, removed_len) = (fs::metadata(&held).expect("a").len(), fs::metadata(&beside).expect("b").len() + fs::metadata(&free).expect("c").len());
+        let report = Cache::new(&dir.0, u64::MAX).expect("cache").old_formats();
+        assert_eq!((report.removed_files, report.removed_bytes, report.busy_files, report.kept_bytes), (2, removed_len, 1, held_len));
+        assert!(held.exists() && held_folder.join("branch.manifest").exists(), "a held file and its folder's other files stay");
+        assert!(!beside.exists() && !free_folder.exists() && !timelines.join("v3").exists());
+        assert!(current.exists() && timelines.join("notes").join("keep.txt").exists(), "the current format and other names are not touched");
+        drop(reader);
+        assert_eq!(Cache::new(&dir.0, u64::MAX).expect("cache").old_formats().removed_files, 1);
+        assert!(!old.exists());
+    }
+
+    #[test]
     fn a_remover_never_unlinks_a_file_it_did_not_lock() {
         let dir = Dir::new("remove-race");
         let path = dir.file("t.bptl");
@@ -353,21 +482,17 @@ mod tests {
     }
 
     #[test]
-    fn a_writer_that_finds_its_file_corrupt_removes_it_and_the_cache_rebuilds() {
-        let dir = Dir::new("late-corrupt");
+    fn a_writer_that_was_refused_removes_its_file_and_the_cache_rebuilds() {
+        let dir = Dir::new("late-refused");
         let cache = Cache::new(&dir.0, u64::MAX).expect("cache");
         let span = Span::new(0, 47).expect("span");
         let mut writer = cache.writer(&key(), span, || Raw, || vec![0; 4]).expect("create");
         writer.append_day(0, Some(&b"first day state".to_vec())).expect("day 0");
         writer.append_day(1, Some(&b"second day state".to_vec())).expect("day 1");
         writer.close().expect("close");
-        let path = cache.path(&key());
-        let mut bytes = fs::read(&path).expect("read");
-        let at = bytes.windows(15).position(|window| window == b"first day state").expect("the day 0 delta");
-        bytes[at] = b'F';
-        fs::write(&path, &bytes).expect("damage day 0's delta");
         let mut writer = cache.writer(&key(), span, || Raw, || vec![0; 4]).expect("resume");
-        assert!(matches!(writer.append_hour(1, Some(&b"first day state".to_vec())), Err(Error::Corrupt(_))));
+        let refused = writer.append_hour_delta(1, Some(b"a wrong delta"), || b"first day state".to_vec());
+        assert!(matches!(refused, Err(Error::WrongDelta { hour: 1 })), "{refused:?}");
         writer.remove_file().expect("the writer removes its own file");
         let mut writer = cache.writer(&key(), span, || Raw, || vec![0; 4]).expect("rebuild");
         writer.append_hour(1, Some(&b"first day state".to_vec())).expect("a rebuilt file takes the hour");
