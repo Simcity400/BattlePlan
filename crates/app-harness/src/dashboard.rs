@@ -76,7 +76,8 @@ impl Demo {
             placements.push(Placement { view, options: options(view, given)?, rect });
             slots.push(Slot { rect, layer: Layer::Page });
         }
-        let page = Page::new(placements).map_err(|e| io::Error::other(e.to_string()))?;
+        let mut page = Page::new(placements).map_err(|e| io::Error::other(e.to_string()))?;
+        page.set_extent(span);
         let scale = Scale::new(scale).map_err(|_| io::Error::other("the scale must be positive"))?;
         Ok(Self { page, store, span, tokens: Tokens::resolve(Theme::built_in(mode), scale), styles: FamilyStyles::at(scale), slots, size, country })
     }
@@ -92,6 +93,12 @@ impl Demo {
         let fades = if dt > 0.0 { crate::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let stats = self.page.update(&cx, clock, dt, fades, &mut out);
         (asked, delivered, stats)
+    }
+
+    pub fn timed_step(&mut self, clock: &Clock, dt: f32, text: &TextSystem, out: impl FnMut(usize, Patch)) -> (u64, usize, FrameStats) {
+        let cpu = platform::meter::thread_cpu_ns();
+        let (asked, _, stats) = self.step(clock, dt, text, out);
+        (platform::meter::thread_cpu_ns().saturating_sub(cpu), asked, stats)
     }
 
     pub fn refresh_progress(&mut self) {
@@ -169,4 +176,31 @@ pub struct ReadCost {
     pub day_changes: u32,
     pub seek_us: f64,
     pub steps: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Demo;
+    use dashboard_engine::Clock;
+    use scene_style::Mode;
+    use scene_text::TextSystem;
+
+    #[test]
+    fn an_interactive_frame_never_calibrates_the_bench_clock() {
+        let dir = std::env::temp_dir().join(format!("demo-frame-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let recording = dir.join("campaign.battleplan");
+        std::fs::write(&recording, b"not a real recording, only its key matters here").unwrap();
+        let cache = timeline::Cache::new(dir.join("cache"), u64::MAX).unwrap();
+        let identity = dataset::recording_identity(&recording).unwrap();
+        let span = timeline::Span::new(0, 4_319).unwrap();
+        dataset::write_manifest(&cache, &dataset::Manifest { recording: dataset::Recording { identity, branch: 1, segments: vec![(1, 0, 4_319)], content: None }, span }).unwrap();
+        let mut demo = Demo::open(&recording, &dir.join("cache"), (800, 600), 1.0, Mode::Dark, None).unwrap();
+        let text = TextSystem::new();
+        let clock = Clock { position: 100.0, speed: 24.0, frame_rate: 60.0, playing: true, generation: 1 };
+        demo.timed_step(&clock, 1.0 / 60.0, &text, |_, _| {});
+        assert!(!platform::meter::calibrated(), "the first window frame waited for the bench clock");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

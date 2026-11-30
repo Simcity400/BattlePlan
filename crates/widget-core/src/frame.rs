@@ -6,7 +6,7 @@ use scene_style::{ColourRole, GlassSurface, GlassTier, RadiusRole, SpaceRole, Ty
 
 use crate::art::{Art, art};
 use crate::ctx::{Ctx, baseline};
-use crate::date::{Chip, format_chip, format_date_range, format_day};
+use crate::date::{Chip, format_chip, format_date_range, format_day, format_hour_of_day};
 use crate::out::{Out, Pulse};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -65,13 +65,13 @@ impl TimeChip {
         }
     }
 
-    fn short(&self) -> &'static str {
+    pub(crate) fn short(&self) -> String {
         match self {
-            TimeChip::Live { .. } | TimeChip::Reading { .. } => "",
-            TimeChip::Campaign => WHOLE_CAMPAIGN,
-            TimeChip::Pinned { .. } => PINNED,
-            TimeChip::Range { .. } => DATE_RANGE,
-            TimeChip::Held { .. } => HELD,
+            TimeChip::Live { .. } | TimeChip::Reading { .. } => String::new(),
+            TimeChip::Campaign => WHOLE_CAMPAIGN.to_owned(),
+            TimeChip::Pinned { .. } => PINNED.to_owned(),
+            TimeChip::Range { .. } => DATE_RANGE.to_owned(),
+            TimeChip::Held { hour } => format_hour_of_day(*hour).map_or_else(|| HELD.to_owned(), |time| format!("{HELD} {time}")),
         }
     }
 
@@ -256,7 +256,7 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
         if let Some(t) = &content.time {
             match st.time {
                 Form::Full => out.push((FrameControl::Time, m.chip(Some(&t.label()), false, false, t.mark()))),
-                Form::Compact | Form::Hidden => out.push((FrameControl::Time, m.chip(Some(t.short()), false, false, t.mark()))),
+                Form::Compact | Form::Hidden => out.push((FrameControl::Time, m.chip(Some(&t.short()), false, false, t.mark()))),
             }
         }
         out.push((FrameControl::Menu, f.menu_width));
@@ -365,7 +365,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
         FrameControl::Time => {
             let t = content.time.expect("time chip");
             let full = st.time == Form::Full;
-            let label = if full { t.label() } else { t.short().to_owned() };
+            let label = if full { t.label() } else { t.short() };
             let size = match t.mark() {
                 Mark::Dot => f.live_dot_size,
                 Mark::Spinner => f.spinner_size,
