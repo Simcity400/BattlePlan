@@ -1,0 +1,578 @@
+use std::fmt;
+use std::sync::Arc;
+
+use widget_core::model::{Cell, Codec, CodecError, Column, Model, Paint, Reader, RowKey, Spec, Table, TableDelta, TableError, Writer};
+use widget_core::value::{Direction, Reason, Text, compare_rows};
+use widget_core::{Art, Fixed, Format, TextValue, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Form {
+    Race,
+    Shares,
+    Stacked,
+    Paired,
+    StackedPair,
+    Split,
+    Net,
+}
+
+const FORMS: &[Form] = &[Form::Race, Form::Shares, Form::Stacked, Form::Paired, Form::StackedPair, Form::Split, Form::Net];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AxisChoice {
+    Auto,
+    On,
+    Off,
+}
+
+const AXES: &[AxisChoice] = &[AxisChoice::Auto, AxisChoice::On, AxisChoice::Off];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BarsSpec {
+    pub form: Form,
+    pub axis: AxisChoice,
+    pub scale_max: Option<Fixed>,
+    pub axis_format: Format,
+    pub unit: Option<Arc<str>>,
+    pub caption: Option<Arc<str>>,
+    pub caption_right: Option<Arc<str>>,
+    pub left_header: Option<Arc<str>>,
+    pub right_header: Option<Arc<str>>,
+    pub readout_header: Option<Arc<str>>,
+    pub ranks: bool,
+    pub top: Option<u32>,
+    pub followed: Option<RowKey>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BarsModel {
+    pub hour: i32,
+    pub spec: Spec<BarsSpec>,
+    pub rows: Table,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct BarsDelta {
+    pub hour: Option<i32>,
+    pub spec: Option<BarsSpec>,
+    pub rows: TableDelta,
+}
+
+impl Model for BarsModel {
+    type Delta = BarsDelta;
+
+    fn diff(&self, next: &Self) -> BarsDelta {
+        BarsDelta { hour: (self.hour != next.hour).then_some(next.hour), spec: self.spec.diff(&next.spec), rows: self.rows.diff(&next.rows) }
+    }
+
+    fn apply(&mut self, d: &BarsDelta) {
+        if let Some(h) = d.hour {
+            self.hour = h;
+        }
+        self.spec.apply(&d.spec);
+        self.rows.apply(&d.rows);
+    }
+}
+
+pub mod col {
+    pub const NAME: &str = "name";
+    pub const ART: &str = "art";
+    pub const PAINT: &str = "paint";
+    pub const SECTION: &str = "section";
+    pub const ACTION: &str = "action";
+    pub const RANK: &str = "rank";
+    pub const VALUE: &str = "value";
+    pub const TARGET: &str = "target";
+    pub const READOUT: &str = "readout";
+    pub const READOUT_NOTE: &str = "readout.note";
+    pub const SHORTFALL: &str = "readout.shortfall";
+    pub const WHOLE: &str = "whole";
+    pub const LEFT: &str = "left";
+    pub const RIGHT: &str = "right";
+    pub const OPP: &str = "opp";
+    pub const OPP_NAME: &str = "opp.name";
+    pub const OPP_ART: &str = "opp.art";
+    pub const OPP_PAINT: &str = "opp.paint";
+    pub const OPP_VALUE: &str = "opp.value";
+    pub const IN: &str = "in";
+    pub const OUT: &str = "out";
+    pub const CAPTION: &str = "caption";
+    pub const PART: &str = "part:";
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Who {
+    pub name: TextValue,
+    pub paint: Paint,
+    pub art: Option<Art>,
+}
+
+pub const NO_NAME: &str = "The recording holds no name for this row.";
+
+impl Who {
+    pub fn new(name: TextValue, paint: Paint) -> Self {
+        Self { name, paint, art: None }
+    }
+
+    pub fn named(name: &str, paint: Paint) -> Self {
+        let reason = Reason::new(NO_NAME).expect("fixed reason");
+        Self::new(TextValue::from_option(Some(name), reason), paint)
+    }
+
+    pub fn art(self, art: Art) -> Self {
+        Self { art: Some(art), ..self }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartSpec {
+    pub key: Arc<str>,
+    pub label: Arc<str>,
+    pub paint: Paint,
+}
+
+impl PartSpec {
+    pub fn new(key: impl Into<Arc<str>>, label: impl Into<Arc<str>>, paint: Paint) -> Self {
+        Self { key: key.into(), label: label.into(), paint }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Readout {
+    pub primary: String,
+    pub note: Option<String>,
+    pub shortfall: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuildError {
+    DuplicateKey(RowKey),
+    WrongForm { form: Form, call: &'static str },
+    UnknownPart(Arc<str>),
+    NegativeShare(RowKey),
+    BlankLabel,
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BuildError::DuplicateKey(k) => write!(f, "two bars rows share the key {k:?}"),
+            BuildError::WrongForm { form, call } => write!(f, "{call} does not apply to {form:?} bars"),
+            BuildError::UnknownPart(p) => write!(f, "part {p:?} was not declared"),
+            BuildError::NegativeShare(k) => write!(f, "row {k:?} has a negative share"),
+            BuildError::BlankLabel => f.write_str("a section label is blank"),
+        }
+    }
+}
+
+impl std::error::Error for BuildError {}
+
+pub struct BarsBuilder {
+    hour: i32,
+    spec: BarsSpec,
+    table: Table,
+    error: Option<BuildError>,
+    sort: Option<Direction>,
+}
+
+pub struct RowMut<'a> {
+    b: &'a mut BarsBuilder,
+    row: Option<usize>,
+}
+
+impl RowMut<'_> {
+    fn set(self, key: &str, cell: Cell, call: &'static str) -> Self {
+        match (self.row, self.b.table.column(key)) {
+            (Some(r), Some(c)) => self.b.table.set(r, c, cell),
+            (Some(_), None) => self.b.fail(BuildError::WrongForm { form: self.b.spec.form, call }),
+            (None, _) => {}
+        }
+        self
+    }
+
+    pub fn target(self, need: Value) -> Self {
+        self.set(col::TARGET, Cell::Value(need), "target")
+    }
+
+    pub fn readout(self, readout: Readout) -> Self {
+        let cell = |t: Option<String>| t.and_then(|n| Text::new(n).ok()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+        let (note, short) = (readout.note.is_some(), readout.shortfall.is_some());
+        let mut me = self.set(col::READOUT, cell(Some(readout.primary)), "readout");
+        if note {
+            me = me.set(col::READOUT_NOTE, cell(readout.note), "readout note");
+        }
+        if short {
+            me = me.set(col::SHORTFALL, cell(readout.shortfall), "readout shortfall");
+        }
+        me
+    }
+
+    pub fn parts(self, values: impl IntoIterator<Item = (Arc<str>, Value)>) -> Self {
+        let mut me = self;
+        for (part, value) in values {
+            let key = format!("{}{part}", col::PART);
+            if me.b.table.column(&key).is_none() {
+                me.b.fail(BuildError::UnknownPart(part));
+                continue;
+            }
+            me = me.set(&key, Cell::Value(value), "parts");
+        }
+        me
+    }
+
+    pub fn detail(self, detail: &str) -> Self {
+        let cell = Text::new(detail).ok().map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+        self.set(col::ACTION, cell, "detail")
+    }
+
+    pub fn in_out(self, inflow: Value, outflow: Value) -> Self {
+        self.set(col::IN, Cell::Value(inflow), "in_out").set(col::OUT, Cell::Value(outflow), "in_out")
+    }
+
+    pub fn caption(self, caption: &str) -> Self {
+        let cell = Text::new(caption).ok().map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+        self.set(col::CAPTION, cell, "caption")
+    }
+}
+
+fn base_columns() -> Vec<Column> {
+    [col::NAME, col::ART, col::PAINT, col::SECTION, col::ACTION, col::RANK].into_iter().map(|k| Column::new(k, k)).collect()
+}
+
+impl BarsBuilder {
+    fn with(form: Form, hour: i32, extra: Vec<Column>) -> Self {
+        let mut columns = base_columns();
+        columns.extend(extra);
+        Self {
+            hour,
+            spec: BarsSpec {
+                form,
+                axis: AxisChoice::Auto,
+                scale_max: None,
+                axis_format: Format::Integer,
+                unit: None,
+                caption: None,
+                caption_right: None,
+                left_header: None,
+                right_header: None,
+                readout_header: None,
+                ranks: false,
+                top: None,
+                followed: None,
+            },
+            table: Table::new(columns),
+            error: None,
+            sort: None,
+        }
+    }
+
+    fn part_columns(parts: &[PartSpec], format: &Format) -> Vec<Column> {
+        parts.iter().map(|p| Column::new(format!("{}{}", col::PART, p.key), p.label.clone()).format(format.clone()).paint(p.paint)).collect()
+    }
+
+    pub fn race(hour: i32, label: &str, format: Format) -> Self {
+        let mut extra = vec![Column::new(col::VALUE, label).format(format.clone()), Column::new(col::TARGET, "Need").format(format.clone())];
+        extra.extend([col::READOUT, col::READOUT_NOTE, col::SHORTFALL].into_iter().map(|k| Column::new(k, k)));
+        let mut b = Self::with(Form::Race, hour, extra);
+        b.spec.axis_format = format;
+        b
+    }
+
+    pub fn race_with_parts(hour: i32, label: &str, format: Format, parts: &[PartSpec]) -> Self {
+        let mut b = Self::race(hour, label, format.clone());
+        let mut columns = b.table.columns().to_vec();
+        columns.extend(Self::part_columns(parts, &format));
+        b.table = Table::new(columns);
+        b
+    }
+
+    fn shares_like(form: Form, hour: i32, label: &str, format: Format, parts: &[PartSpec]) -> Self {
+        let mut extra = vec![Column::new(col::WHOLE, label).format(format.clone())];
+        extra.extend(Self::part_columns(parts, &format));
+        extra.push(Column::new(col::READOUT, col::READOUT));
+        Self::with(form, hour, extra)
+    }
+
+    pub fn shares(hour: i32, label: &str, format: Format, parts: &[PartSpec]) -> Self {
+        Self::shares_like(Form::Shares, hour, label, format, parts)
+    }
+
+    pub fn stacked(hour: i32, label: &str, format: Format, parts: &[PartSpec]) -> Self {
+        Self::shares_like(Form::Stacked, hour, label, format, parts)
+    }
+
+    fn sides(form: Form, hour: i32, left: &str, right: &str, format: Format) -> Self {
+        let extra = vec![
+            Column::new(col::LEFT, left).format(format.clone()),
+            Column::new(col::RIGHT, right).format(format.clone()),
+            Column::new(col::READOUT, col::READOUT),
+        ];
+        let mut b = Self::with(form, hour, extra);
+        b.spec.left_header = Some(left.into());
+        b.spec.right_header = Some(right.into());
+        b.spec.axis_format = format;
+        b
+    }
+
+    pub fn butterfly(hour: i32, left: &str, right: &str, format: Format) -> Self {
+        Self::sides(Form::Paired, hour, left, right, format)
+    }
+
+    pub fn stacked_pair(hour: i32, top: &str, bottom: &str, format: Format) -> Self {
+        Self::sides(Form::StackedPair, hour, bottom, top, format)
+    }
+
+    pub fn opponents(hour: i32, label: &str, format: Format) -> Self {
+        let extra = vec![
+            Column::new(col::VALUE, label).format(format.clone()),
+            Column::new(col::OPP, col::OPP),
+            Column::new(col::OPP_NAME, col::OPP_NAME),
+            Column::new(col::OPP_ART, col::OPP_ART),
+            Column::new(col::OPP_PAINT, col::OPP_PAINT),
+            Column::new(col::OPP_VALUE, label).format(format.clone()),
+        ];
+        let mut b = Self::with(Form::Split, hour, extra);
+        b.spec.axis_format = format;
+        b
+    }
+
+    pub fn net(hour: i32, label: &str, format: Format, pair: (&str, &str), pair_format: Format) -> Self {
+        let extra = vec![
+            Column::new(col::VALUE, label).format(format.clone()),
+            Column::new(col::IN, pair.0).format(pair_format.clone()),
+            Column::new(col::OUT, pair.1).format(pair_format),
+            Column::new(col::CAPTION, col::CAPTION),
+        ];
+        let mut b = Self::with(Form::Net, hour, extra);
+        b.spec.axis_format = format;
+        b
+    }
+
+    fn fail(&mut self, e: BuildError) {
+        self.error.get_or_insert(e);
+    }
+
+    fn base(&mut self, key: &str, who: &Who) -> Option<usize> {
+        let mut cells = vec![Cell::Empty; self.table.columns().len()];
+        let at = |k: &str| self.table.column(k).expect("base column");
+        cells[at(col::NAME)] = Cell::Text(who.name.clone());
+        cells[at(col::ART)] = who.art.clone().map_or(Cell::Empty, Cell::Art);
+        cells[at(col::PAINT)] = Cell::Paint(who.paint);
+        match self.table.push(RowKey::from(key), cells) {
+            Ok(i) => Some(i),
+            Err(TableError::DuplicateKey) => {
+                self.fail(BuildError::DuplicateKey(RowKey::from(key)));
+                None
+            }
+            Err(TableError::Width) => None,
+        }
+    }
+
+    fn need(&mut self, forms: &[Form], call: &'static str) -> bool {
+        let ok = forms.contains(&self.spec.form);
+        if !ok {
+            self.fail(BuildError::WrongForm { form: self.spec.form, call });
+        }
+        ok
+    }
+
+    pub fn row(&mut self, key: &str, who: Who, value: Value) -> RowMut<'_> {
+        let row = if self.need(&[Form::Race, Form::Net], "row") { self.base(key, &who) } else { None };
+        RowMut { b: self, row }.set(col::VALUE, Cell::Value(value), "row")
+    }
+
+    pub fn share_row(&mut self, key: &str, who: Who, whole: Value, parts: impl IntoIterator<Item = (Arc<str>, Value)>) -> RowMut<'_> {
+        let row = if self.need(&[Form::Shares, Form::Stacked], "share_row") { self.base(key, &who) } else { None };
+        RowMut { b: self, row }.set(col::WHOLE, Cell::Value(whole), "share_row").parts(parts)
+    }
+
+    pub fn sides_row(&mut self, key: &str, who: Who, left: Value, right: Value) -> RowMut<'_> {
+        let row = if self.need(&[Form::Paired, Form::StackedPair], "sides_row") { self.base(key, &who) } else { None };
+        RowMut { b: self, row }.set(col::LEFT, Cell::Value(left), "sides_row").set(col::RIGHT, Cell::Value(right), "sides_row")
+    }
+
+    pub fn pair_row(&mut self, key: &str, left: Option<(Who, Value)>, right: Option<(&str, Who, Value)>) -> RowMut<'_> {
+        if !self.need(&[Form::Split], "pair_row") {
+            return RowMut { b: self, row: None };
+        }
+        let blank = Who::new(TextValue::NotApplicable(Reason::new(NO_NAME).expect("fixed reason")), Paint::Series(0));
+        let row = self.base(key, left.as_ref().map_or(&blank, |(w, _)| w));
+        let mut r = RowMut { b: self, row };
+        if let Some((_, v)) = left {
+            r = r.set(col::VALUE, Cell::Value(v), "pair_row");
+        }
+        if let Some((k, w, v)) = right {
+            r = r
+                .set(col::OPP, Cell::Key(RowKey::from(k)), "pair_row")
+                .set(col::OPP_NAME, Cell::Text(w.name), "pair_row")
+                .set(col::OPP_ART, w.art.map_or(Cell::Empty, Cell::Art), "pair_row")
+                .set(col::OPP_PAINT, Cell::Paint(w.paint), "pair_row")
+                .set(col::OPP_VALUE, Cell::Value(v), "pair_row");
+        }
+        r
+    }
+
+    pub fn section(&mut self, key: &str, label: &str) -> &mut Self {
+        let Ok(text) = Text::new(label) else {
+            self.fail(BuildError::BlankLabel);
+            return self;
+        };
+        let mut cells = vec![Cell::Empty; self.table.columns().len()];
+        let at = |k: &str| self.table.column(k).expect("base column");
+        cells[at(col::NAME)] = Cell::Text(TextValue::Known(text.clone()));
+        cells[at(col::SECTION)] = Cell::Text(TextValue::Known(text));
+        if self.table.push(RowKey::from(key), cells).is_err() {
+            self.fail(BuildError::DuplicateKey(RowKey::from(key)));
+        }
+        self
+    }
+
+    pub fn unit(&mut self, unit: &str) -> &mut Self {
+        self.spec.unit = Some(unit.into());
+        self
+    }
+
+    pub fn caption(&mut self, caption: &str, right: Option<&str>) -> &mut Self {
+        self.spec.caption = Some(caption.into());
+        self.spec.caption_right = right.map(Into::into);
+        self
+    }
+
+    pub fn readout_header(&mut self, header: &str) -> &mut Self {
+        self.spec.readout_header = Some(header.into());
+        self
+    }
+
+    pub fn axis(&mut self, axis: AxisChoice) -> &mut Self {
+        self.spec.axis = axis;
+        self
+    }
+
+    pub fn scale_max(&mut self, max: Fixed) -> &mut Self {
+        self.spec.scale_max = Some(max);
+        self
+    }
+
+    pub fn ranked(&mut self) -> &mut Self {
+        self.spec.ranks = true;
+        self
+    }
+
+    pub fn top(&mut self, n: u32) -> &mut Self {
+        self.spec.top = Some(n);
+        self
+    }
+
+    pub fn follow(&mut self, key: &str) -> &mut Self {
+        self.spec.followed = Some(RowKey::from(key));
+        self
+    }
+
+    pub fn sorted(&mut self, direction: Direction) -> &mut Self {
+        self.sort = Some(direction);
+        self
+    }
+
+    pub fn build(mut self) -> Result<BarsModel, BuildError> {
+        if let Some(e) = self.error {
+            return Err(e);
+        }
+        if let (Some(w), Form::Shares | Form::Stacked) = (self.table.column(col::WHOLE), self.spec.form) {
+            for r in self.table.rows() {
+                if r.cells[w].value().and_then(Value::measured).is_some_and(Fixed::is_negative) {
+                    return Err(BuildError::NegativeShare(r.key.clone()));
+                }
+                for (i, c) in self.table.columns().iter().enumerate() {
+                    if c.key.starts_with(col::PART) && r.cells[i].value().and_then(Value::measured).is_some_and(Fixed::is_negative) {
+                        return Err(BuildError::NegativeShare(r.key.clone()));
+                    }
+                }
+            }
+        }
+        if let (Some(direction), Some(v)) = (self.sort, self.table.column(col::VALUE)) {
+            let empty = Value::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
+            self.table.sort_by(|a, b| {
+                let name = |r: &widget_core::model::Row| r.cells.first().and_then(Cell::text).and_then(TextValue::text).map_or(String::new(), |t| t.as_str().to_owned());
+                let (va, vb) = (a.cells[v].value().unwrap_or(&empty), b.cells[v].value().unwrap_or(&empty));
+                compare_rows((va, &name(a), &a.key), (vb, &name(b), &b.key), direction)
+            });
+            let rank = self.table.column(col::RANK).expect("rank column");
+            let mut last: Option<(Option<Fixed>, i64)> = None;
+            for i in 0..self.table.len() {
+                let measured = self.table.cell(i, v).value().and_then(Value::measured);
+                let shown = match (last, measured) {
+                    (_, None) => None,
+                    (Some((Some(prev), r)), Some(m)) if prev == m => Some(r),
+                    (_, Some(_)) => Some(i64::try_from(i).unwrap_or(i64::MAX) + 1),
+                };
+                if let Some(r) = shown {
+                    self.table.set(i, rank, Cell::Int(r));
+                }
+                last = shown.map(|r| (measured, r));
+            }
+        }
+        Ok(BarsModel { hour: self.hour, spec: Spec(self.spec), rows: self.table })
+    }
+}
+
+impl Codec for BarsSpec {
+    fn encode(&self, w: &mut Writer) {
+        w.u8(FORMS.iter().position(|f| *f == self.form).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX));
+        w.u8(AXES.iter().position(|f| *f == self.axis).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX));
+        w.opt(&self.scale_max, |w, f| f.encode(w));
+        self.axis_format.encode(w);
+        for s in [&self.unit, &self.caption, &self.caption_right, &self.left_header, &self.right_header, &self.readout_header] {
+            w.opt(s, |w, s| w.str(s));
+        }
+        w.bool(self.ranks);
+        w.opt(&self.top, |w, t| w.u64(u64::from(*t)));
+        w.opt(&self.followed, |w, k| k.encode(w));
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let tag = r.u8()?;
+        let form = *FORMS.get(usize::from(tag)).ok_or(CodecError::BadTag(tag))?;
+        let tag = r.u8()?;
+        let axis = *AXES.get(usize::from(tag)).ok_or(CodecError::BadTag(tag))?;
+        let scale_max = r.opt(Fixed::decode)?;
+        let axis_format = Format::decode(r)?;
+        let unit = r.opt(Reader::str)?;
+        let caption = r.opt(Reader::str)?;
+        let caption_right = r.opt(Reader::str)?;
+        let left_header = r.opt(Reader::str)?;
+        let right_header = r.opt(Reader::str)?;
+        let readout_header = r.opt(Reader::str)?;
+        let ranks = r.bool()?;
+        let top = r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?;
+        let followed = r.opt(RowKey::decode)?;
+        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed })
+    }
+}
+
+impl Codec for BarsModel {
+    fn encode(&self, w: &mut Writer) {
+        w.i64(i64::from(self.hour));
+        self.spec.encode(w);
+        self.rows.encode(w);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let hour = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+        let spec = Spec::decode(r)?;
+        Ok(BarsModel { hour, spec, rows: Table::decode(r)? })
+    }
+}
+
+impl Codec for BarsDelta {
+    fn encode(&self, w: &mut Writer) {
+        w.opt(&self.hour, |w, h| w.i64(i64::from(*h)));
+        w.opt(&self.spec, |w, s| s.encode(w));
+        self.rows.encode(w);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let hour = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
+        let spec = r.opt(BarsSpec::decode)?;
+        Ok(BarsDelta { hour, spec, rows: TableDelta::decode(r)? })
+    }
+}

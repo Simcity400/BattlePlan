@@ -161,9 +161,12 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "wgpu",
+ "widget-bars",
+ "widget-core",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "winit",
 ]
 
@@ -14161,14 +14164,10 @@ name = "test-unify"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
- "alloc-no-stdlib",
- "alloc-stdlib",
  "anyhow",
  "base64 0.23.1",
  "bitflags 2.13.1",
  "block-buffer",
- "brotli",
- "brotli-decompressor",
  "bytemuck",
  "byteorder",
  "bytes",
@@ -14193,7 +14192,6 @@ dependencies = [
  "generic-array",
  "getrandom 0.4.3",
  "glob",
- "hashbrown 0.17.1",
  "heck 0.5.0",
  "http",
  "icu_collections",
@@ -14216,7 +14214,6 @@ dependencies = [
  "num-traits",
  "option-ext",
  "parking_lot_core",
- "percent-encoding",
  "phf",
  "plist",
  "potential_utf",
@@ -14238,14 +14235,12 @@ dependencies = [
  "serde_with",
  "sha2",
  "siphasher",
- "smallvec",
  "syn 2.0.119",
  "syn 3.0.5",
  "tauri-build",
  "tauri-utils",
  "thiserror 1.0.69",
  "thiserror 2.0.20",
- "time",
  "time-core",
  "tinystr",
  "toml 1.1.6+spec-1.1.0",
@@ -17505,12 +17500,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "widget-bars"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "num-traits",
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "test-unify",
+ "widget-core",
+]
+
+[[package]]
 name = "widget-core"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "game-model",
  "num-traits",
  "proptest",
+ "scene-marks",
+ "scene-style",
  "test-unify",
 ]
 
