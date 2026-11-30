@@ -144,6 +144,7 @@ pub struct OptionEntry {
     pub name: String,
     pub label: String,
     pub kind: OptionKind,
+    pub single_country: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,6 +265,15 @@ impl Catalogue {
             return Some(UNSUPPORTED_TIME.into());
         }
         entry.options.iter().find(|option| placement.options.get(&option.name).is_some_and(|value| !option.kind.holds(value))).map(|option| retired(&option.label))
+    }
+
+    pub fn single_choice(&self, placement: &Placement, change: &Change) -> bool {
+        let Some(entry) = self.view(&placement.view) else { return false };
+        match change {
+            Change::Option(name, OptionValue::Country(Some(_))) => entry.options.iter().any(|option| option.name == *name && option.single_country),
+            Change::Countries(Countries::Tags(tags)) => tags.len() == 1 && entry.options.iter().any(|option| option.single_country),
+            _ => false,
+        }
     }
 
     pub fn minimum(&self, view: &ViewRef) -> Size {

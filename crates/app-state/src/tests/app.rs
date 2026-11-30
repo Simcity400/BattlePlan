@@ -178,6 +178,24 @@ fn a_narrow_window_refuses_editing_by_name_and_draws_the_stacked_arrangement() {
 }
 
 #[test]
+fn a_single_country_widget_closes_its_countries_popover_on_choose() {
+    let mut app = start();
+    app.step(AppEvent::Pages(PagesEvent::Show(crate::layout::PageId("land".into()))));
+    let id = app.pages().placements()[0].id;
+    let germany = Change::Countries(crate::layout::Countries::Tags(vec!["GER".into()]));
+    app.step(AppEvent::Frames(FramesEvent::Open(id, crate::frame::Popover::Countries)));
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Chosen(id, germany.clone()))), Outcome::Ignored(Ignored::NotNow), "only the app decides a choice is final");
+    app.step(AppEvent::Frames(FramesEvent::Set(id, germany)));
+    assert_eq!(*app.frames(), crate::frame::Frames::Resting);
+    let overview = crate::layout::PageId("overview".into());
+    app.step(AppEvent::Pages(PagesEvent::Show(overview)));
+    let many = app.pages().placements()[0].id;
+    app.step(AppEvent::Frames(FramesEvent::Open(many, crate::frame::Popover::Countries)));
+    app.step(AppEvent::Frames(FramesEvent::Set(many, Change::Countries(crate::layout::Countries::Tags(vec!["ENG".into()])))));
+    assert_eq!(app.frames().kind(), "open", "a widget of many countries keeps its popover open");
+}
+
+#[test]
 fn shortcuts_change_settings_and_never_fire_while_typing() {
     let mut app = start();
     let ctrl_b = InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: Mods { ctrl: true, ..Mods::default() }, repeat: false };
