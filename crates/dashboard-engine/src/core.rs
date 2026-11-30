@@ -237,6 +237,8 @@ pub struct Engine {
     shown: u64,
     damaged: Vec<Damage>,
     extent: Option<timeline::Span>,
+    pace: Option<(f64, f64, u64)>,
+    step: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -330,6 +332,16 @@ impl Engine {
                 source.reported.clear();
             }
         }
+        let moved = match self.pace {
+            Some((position, speed, generation)) if speed == clock.speed && generation == clock.generation => clock.position - position,
+            _ => {
+                self.step = 0.0;
+                0.0
+            }
+        };
+        self.step = self.step.max(moved);
+        self.pace = clock.playing.then_some((clock.position, clock.speed, clock.generation));
+        let per_frame = if clock.playing && clock.frame_rate > 0.0 { (clock.speed / clock.frame_rate).max(self.step) } else { 0.0 };
         let mut cadence = cadence(clock);
         if let Some(extent) = self.extent
             && clock.playing
@@ -355,9 +367,10 @@ impl Engine {
             out.due.extend(source.settle(at, cadence.hour, generation).into_iter().map(|r| (id, r)));
             source.answers.retain(|a| a.hour >= kept);
             let wanted = reading_frame || !source.presentable(at, generation);
-            let count = if clock.playing { source.late.max(u64::from(cadence.next.is_some())) } else { 0 };
-            let ahead = (1..=i64::try_from(count).unwrap_or(i64::MAX))
-                .map_while(|j| i32::try_from(i64::from(grid) + j * i64::from(cadence.stride)).ok().filter(|&h| h <= last))
+            let reach = (clock.position + source.late as f64 * per_frame).min(f64::from(last)).floor();
+            let next = cadence.next.filter(|&n| n <= last);
+            let ahead = (1..)
+                .map_while(|j: i64| i32::try_from(i64::from(grid) + j * i64::from(cadence.stride)).ok().filter(|&h| clock.playing && (f64::from(h) <= reach || Some(h) == next)))
                 .map(|h| (h, true));
             for (hour, wanted) in std::iter::once((at, wanted)).chain(ahead) {
                 if source.needs(hour, generation, wanted) {

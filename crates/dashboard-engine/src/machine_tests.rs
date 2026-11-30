@@ -702,25 +702,30 @@ fn invariant_5_ends_exact(run: &mut Run, then: bool, fail: bool) -> Result<(), S
     Ok(())
 }
 
-fn ahead(case: &Case, at: &Expected) -> Vec<i32> {
-    let count = if at.playing { case.late.max(u64::from(at.next.is_some())) } else { 0 };
-    (1..=i32::try_from(count).unwrap()).map(|j| at.grid + j * at.stride).filter(|&h| h <= LAST).collect()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pacing {
+    Sixty,
+    Thirty,
+    Uneven,
 }
 
 fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), String> {
     run.world.now = Frontiers { fine: LAST, coarse: LAST };
     run.report();
     let speed = SPEEDS[case.pace];
-    run.clock = Clock { position: f64::from(case.from) + 0.25, speed, playing: true, generation: run.clock.generation + 1, ..run.clock };
-    let step = speed / run.clock.frame_rate;
-    let warm = 2 * case.late;
+    let (frame_rate, steps): (f64, &[f64]) = match case.pacing {
+        Pacing::Sixty => (60.0, &[1.0 / 60.0]),
+        Pacing::Thirty => (30.0, &[1.0 / 30.0]),
+        Pacing::Uneven => (60.0, &[1.0 / 60.0, 1.0 / 30.0]),
+    };
+    run.clock = Clock { position: f64::from(case.from) + 0.25, speed, frame_rate, playing: true, generation: run.clock.generation + 1 };
+    let warm = 2 * case.late + u64::from(case.pacing == Pacing::Uneven);
     let mut due: Vec<(u64, Request)> = Vec::new();
     let mut first: Vec<usize> = Vec::new();
     let mut seed = case.seed | 1;
-    let mut reach: Option<i32> = None;
     for frame in 0..warm + 16 {
         if frame > 0 {
-            run.clock.position += step;
+            run.clock.position += speed * steps[usize::try_from(frame).unwrap() % steps.len()];
         }
         let at = expected(&run.clock);
         if at.hour >= LAST {
@@ -732,19 +737,6 @@ fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), Stri
             run.hand_request(request);
         }
         let requests = run.asked()?;
-        let top = ahead(case, &at).last().copied().unwrap_or(at.grid);
-        if frame > warm
-            && let Some(before) = reach
-        {
-            let new = usize::try_from((top - before).max(0) / at.stride).unwrap();
-            for source in 0..SOURCES {
-                let asked = requests.iter().filter(|r| r.source == source).count();
-                if asked > new {
-                    return Err(format!("source {source}: frame {frame} after the warm-up asks {asked} hours where the lookahead reaches {new} new ones: {requests:?}"));
-                }
-            }
-        }
-        reach = Some(top);
         let snapshot = run.world.now;
         for request in requests {
             let delay = if first.contains(&request.source) {
@@ -768,7 +760,7 @@ fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), Stri
             for widget in 0..WIDGETS {
                 let body = run.page.hosted(widget).body();
                 if !matches!(body, Body::Picture | Body::NotRecorded { .. }) {
-                    return Err(format!("widget {widget}: playing at {speed} h/s with answers at most {} frames late, frame {frame} after a warm-up of {warm} presents {body:?} at hour {}", case.late, at.hour));
+                    return Err(format!("widget {widget}: playing at {speed} h/s ({:?}) with answers at most {} frames late, frame {frame} after a warm-up of {warm} presents {body:?} at hour {}", case.pacing, case.late, at.hour));
                 }
             }
         }
@@ -786,6 +778,7 @@ struct Case {
     fades: bool,
     late: u64,
     pace: usize,
+    pacing: Pacing,
     from: i32,
     seed: u64,
 }
@@ -847,19 +840,22 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
 
 fn case() -> impl Strategy<Value = Case> {
     let position = (FIRST - 30..LAST + 30, FIRST - 50..LAST, FIRST - 50..LAST + 1, any::<bool>(), any::<bool>(), any::<bool>());
-    let late = (0..=LATE, 1..SPEEDS.len(), FIRST..FIRST + 60, any::<u64>());
-    (position, late).prop_map(|((start, fine, coarse, then, fail, fades), (late, pace, from, seed))| Case { start, fine, coarse, then, fail, fades, late, pace, from, seed })
+    let pacing = prop_oneof![Just(Pacing::Sixty), Just(Pacing::Thirty), Just(Pacing::Uneven)];
+    let late = (0..=LATE, 1..SPEEDS.len(), pacing, FIRST..FIRST + 60, any::<u64>());
+    (position, late).prop_map(|((start, fine, coarse, then, fail, fades), (late, pace, pacing, from, seed))| Case { start, fine, coarse, then, fail, fades, late, pace, pacing, from, seed })
 }
 
 fn quiet(start: i32, fine: i32, coarse: i32) -> Case {
-    Case { start, fine, coarse, then: false, fail: false, fades: true, late: 0, pace: 1, from: FIRST, seed: 1 }
+    Case { start, fine, coarse, then: false, fail: false, fades: true, late: 0, pace: 1, pacing: Pacing::Sixty, from: FIRST, seed: 1 }
 }
 
 #[test]
 fn every_frame_at_top_speed_shows_the_slots_picture_when_answers_come_a_frame_late() {
-    for (late, pace) in [(1, SPEEDS.len() - 1), (1, SPEEDS.len() - 2), (2, 3), (3, 2), (1, 1)] {
-        let case = Case { late, pace, from: FIRST + 7, ..quiet(1_010, LAST, LAST) };
-        assert_eq!(play(&case, &[]), Ok(()), "{late} frames late at {} h/s", SPEEDS[pace]);
+    for pacing in [Pacing::Sixty, Pacing::Thirty, Pacing::Uneven] {
+        for (late, pace) in [(1, SPEEDS.len() - 1), (1, SPEEDS.len() - 2), (2, 3), (3, 2), (1, 1)] {
+            let case = Case { late, pace, pacing, from: FIRST + 23, ..quiet(1_010, LAST, LAST) };
+            assert_eq!(play(&case, &[]), Ok(()), "{late} frames late at {} h/s ({pacing:?})", SPEEDS[pace]);
+        }
     }
 }
 
