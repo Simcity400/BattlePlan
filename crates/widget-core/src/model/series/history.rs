@@ -407,6 +407,7 @@ struct Open {
     index: u32,
     enter: Option<Point>,
     points: Vec<Point>,
+    chain: Vec<u64>,
     filled: u32,
     done: [Vec<Summary>; LEVELS],
     acc: [Summary; LEVELS],
@@ -414,7 +415,7 @@ struct Open {
 
 impl Open {
     fn new(index: u32, enter: Option<Point>) -> Open {
-        Open { index, enter, points: Vec::new(), filled: 0, done: Default::default(), acc: [Summary::EMPTY; LEVELS] }
+        Open { index, enter, points: Vec::new(), chain: Vec::new(), filled: 0, done: Default::default(), acc: [Summary::EMPTY; LEVELS] }
     }
 
     fn start(&self) -> u64 {
@@ -540,7 +541,7 @@ impl History {
     }
 
     pub fn memory(&self) -> usize {
-        let open = self.open.points.capacity() * size_of::<Point>() + self.open.done.iter().map(|d| d.capacity() * size_of::<Summary>()).sum::<usize>();
+        let open = self.open.points.capacity() * size_of::<Point>() + self.open.chain.capacity() * size_of::<u64>() + self.open.done.iter().map(|d| d.capacity() * size_of::<Summary>()).sum::<usize>();
         let top = self.top.iter().map(|t| t.capacity() * size_of::<Summary>()).sum::<usize>();
         size_of::<History>() + self.sealed.iter().map(|b| b.memory()).sum::<usize>() + open + top
     }
@@ -553,9 +554,37 @@ impl History {
             return Err(PushError::Past);
         }
         self.fill(u64::from(p.at));
+        let before = self.open.chain.last().copied().unwrap_or_default();
+        self.open.chain.push(Key::of((before, p)).0);
         self.open.points.push(p);
         self.count += 1;
         Ok(())
+    }
+
+    pub fn extends(&self, earlier: &History) -> bool {
+        if self.count < earlier.count || self.filled() < earlier.filled() || self.sealed.len() < earlier.sealed.len() {
+            return false;
+        }
+        if !self.sealed.iter().zip(&earlier.sealed).all(|(a, b)| Arc::ptr_eq(a, b) || a.id == b.id) {
+            return false;
+        }
+        let n = earlier.open.points.len();
+        let next = match self.sealed.get(earlier.sealed.len()) {
+            Some(b) => {
+                let pts = b.points();
+                if b.enter != earlier.open.enter || pts.get(..n) != Some(&earlier.open.points[..]) {
+                    return false;
+                }
+                pts.get(n).copied()
+            }
+            None => {
+                if self.open.enter != earlier.open.enter || self.open.points.len() < n || (n > 0 && self.open.chain[n - 1] != earlier.open.chain[n - 1]) {
+                    return false;
+                }
+                self.open.points.get(n).copied()
+            }
+        };
+        next.is_none_or(|p| u64::from(p.at) >= earlier.filled())
     }
 
     pub fn fill(&mut self, to: u64) {

@@ -313,6 +313,26 @@ proptest! {
     }
 
     #[test]
+    fn a_history_extends_exactly_the_histories_it_was_appended_to(s in spec(9_000), cut in 0u32..9_000, line in 0usize..3, nudge in 1i64..5) {
+        let cut = cut % s.covered;
+        let early = Spec { covered: cut + 1, lines: s.lines.iter().map(|l| l.iter().filter(|(at, _)| *at <= cut).cloned().collect()).collect() };
+        let (a, b) = (built(&early), stepped(&s, 37));
+        for (x, y) in a.lines().iter().zip(b.lines()) {
+            prop_assert!(y.history.extends(&x.history), "a stepped history extends its earlier self");
+            prop_assert!(x.history.extends(&x.history));
+        }
+        let line = line % s.lines.len();
+        let mut other = s;
+        let Some(i) = other.lines[line].iter().position(|(at, g)| *at <= cut && matches!(g, Gen::Value(..))) else { return Ok(()) };
+        if let Gen::Value(u, sc) = other.lines[line][i].1 {
+            other.lines[line][i].1 = Gen::Value(u + nudge, sc);
+        }
+        let changed = built(&other);
+        prop_assert!(!changed.lines()[line].history.extends(&a.lines()[line].history), "a corrected reading is not an extension");
+        prop_assert!(!a.lines()[line].history.extends(&changed.lines()[line].history));
+    }
+
+    #[test]
     fn exact_readings_are_the_recorded_values_at_their_own_hour(s in spec(9_000), probe in any::<u32>()) {
         let a = built(&s);
         let at = probe % s.covered;
