@@ -939,6 +939,8 @@ impl Scene {
 }
 
 fn kept_items(items: &[BuiltItem]) -> KeyMap<usize> {
+    #[cfg(test)]
+    crate::work::add(&crate::work::OWNER_VISITS, items.len());
     items.iter().enumerate().filter(|(_, it)| it.kept).filter_map(|(i, it)| it.group.map(|g| (g.0, i))).collect()
 }
 

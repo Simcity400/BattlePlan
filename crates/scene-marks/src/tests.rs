@@ -915,7 +915,8 @@ fn an_unchanged_build_checks_each_clip_once() {
     let mut b = SceneBuilder::new();
     draw(&mut b);
     scene.reconcile_from(&mut b, Fades::NONE);
-    crate::work::take(&crate::work::CLIP_COMPARES);
+    let compares = crate::work::take(&crate::work::CLIP_COMPARES);
+    assert!(compares <= 2 * stamps.len(), "{compares} clip comparisons to declare {} clips", stamps.len());
     draw(&mut b);
     scene.reconcile_from(&mut b, Fades::NONE);
     assert_eq!(scene.last_reconcile().groups_kept, stamps.len());
@@ -1092,5 +1093,35 @@ fn a_re_emitted_loose_mark_writes_only_the_order_it_changed() {
         if let Some(puts) = puts {
             assert_eq!(take(&ORDER_PUTS), puts, "{n} glyphs");
         }
+    }
+}
+
+#[test]
+fn moving_marks_between_rebuilt_groups_checks_owners_without_scanning_items() {
+    use crate::work::{OWNER_VISITS, take};
+    let draw = |b: &mut SceneBuilder, step: u32, keep: Stamp| {
+        if !b.group(Key::of("still"), keep) {
+            rect_in(b, "still", 0x111111);
+            b.end_group();
+        }
+        for g in 0..200u32 {
+            if !b.group(Key::of(("g", g)), Stamp::fresh()) {
+                b.rect(Key::of(("m", (g + step) % 200)), Rect::new(0.0, 0.0, 1.0, 1.0), &RectStyle::fill(Color::hex(0x123456)));
+                b.end_group();
+            }
+        }
+    };
+    let still = Stamp::fresh();
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for step in 0..3 {
+        let keep = if step == 2 { Stamp::fresh() } else { still };
+        draw(&mut b, step, keep);
+        take(&OWNER_VISITS);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        let visits = take(&OWNER_VISITS);
+        let kept = scene.last_reconcile().groups_kept;
+        assert_eq!(kept, usize::from(step == 1), "step {step}");
+        assert!(visits <= if kept == 0 { 0 } else { 201 }, "step {step}: {visits} item visits");
     }
 }

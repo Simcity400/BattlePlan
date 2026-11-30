@@ -241,6 +241,10 @@ impl Build {
     }
 }
 
+fn clip_key(rect: Rect) -> Key {
+    Key::of(rect.to_array().map(|v| (v + 0.0).to_bits()))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Context {
     slot: Option<Key>,
@@ -277,6 +281,7 @@ struct Open {
 pub struct SceneBuilder {
     build: Build,
     slot_keys: KeyMap<u16>,
+    clip_index: KeyMap<u16>,
     mark_keys: KeyMap<()>,
     skipping: bool,
     slot: u16,
@@ -323,11 +328,18 @@ impl SceneBuilder {
     }
 
     pub fn clip(&mut self, rect: Rect) -> ClipId {
-        if let Some(i) = self.build.clips.iter().position(|c| *c == rect) {
-            return ClipId(i as u16 + 1);
+        let key = clip_key(rect);
+        if let Some(&id) = self.clip_index.get(&key) {
+            #[cfg(test)]
+            crate::work::add(&crate::work::CLIP_COMPARES, 1);
+            if self.build.clips[usize::from(id) - 1] == rect {
+                return ClipId(id);
+            }
         }
         self.build.clips.push(rect);
-        ClipId(u16::try_from(self.build.clips.len()).expect("more than 65535 clips in one widget"))
+        let id = u16::try_from(self.build.clips.len()).expect("more than 65535 clips in one widget");
+        self.clip_index.insert(key, id);
+        ClipId(id)
     }
 
     pub fn set_slot(&mut self, slot: SlotId) {
@@ -399,7 +411,10 @@ impl SceneBuilder {
         });
         match kept {
             Some(c) => {
-                b.clips.extend_from_slice(&self.committed_clips[clips..usize::from(c.clips.1)]);
+                for (i, rect) in self.committed_clips[clips..usize::from(c.clips.1)].iter().enumerate() {
+                    b.clips.push(*rect);
+                    self.clip_index.insert(clip_key(*rect), (clips + i + 1) as u16);
+                }
                 let start = self.declared.len() as u32;
                 for i in c.slots.0..c.slots.1 {
                     let (k, t) = self.committed_declared[i as usize];
@@ -451,6 +466,7 @@ impl SceneBuilder {
     pub fn clear(&mut self) {
         self.build.clear();
         self.slot_keys.clear();
+        self.clip_index.clear();
         self.mark_keys.clear();
         self.pending.clear();
         self.declared.clear();
