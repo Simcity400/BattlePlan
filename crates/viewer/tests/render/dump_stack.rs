@@ -23,8 +23,7 @@ fn a_debug_dump_loads_and_renders_on_the_main_thread_stack() {
     fs::create_dir_all(&scratch_dir).unwrap();
     let out = scratch_dir.join("dump.png");
     let result = Command::new(env!("CARGO_BIN_EXE_viewer"))
-        .env("APPDATA", &scratch_dir)
-        .env("LOCALAPPDATA", &scratch_dir)
+        .envs(platform::redirect(&scratch_dir, &scratch_dir))
         .arg("--dump")
         .arg(path)
         .arg("--hour")

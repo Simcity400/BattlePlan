@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use scene_style::ColourRole;
 use widget_core::model::{Cell, Paint};
-use widget_core::{Art, Reason, TextValue};
+use widget_core::{Art, Bound, Reason, Text, TextValue};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
@@ -13,9 +13,13 @@ pub struct Identity {
 }
 
 impl Identity {
-    pub fn unknown(reason: &str) -> Self {
+    pub fn unknown(tag: &str, reason: &str) -> Self {
         let reason = Reason::new(reason).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason"));
-        Self { name: TextValue::NotRecorded(reason), paint: Paint::Role(ColourRole::Missing), art: None }
+        let name = match Text::new(tag) {
+            Ok(text) => TextValue::Partial { text, reason, bound: Bound::Partial },
+            Err(_) => TextValue::NotRecorded(reason),
+        };
+        Self { name, paint: Paint::Role(ColourRole::Missing), art: None }
     }
 
     pub fn cells(&self) -> [Cell; 3] {
@@ -29,9 +33,14 @@ struct Run {
     identity: Identity,
 }
 
+const NOT_COVERED: &str = "The recording holds no country identities at this hour";
+const NO_TAG: &str = "The recording holds no identity for this country";
+const NOT_YET: &str = "The recording holds no identity for this country at this hour";
+
 #[derive(Clone, Debug, Default)]
 pub struct Identities {
     runs: HashMap<Arc<str>, Vec<Run>>,
+    known: Vec<(i32, i32)>,
     edges: BTreeSet<i32>,
     unknown: Option<Arc<str>>,
 }
@@ -41,25 +50,53 @@ impl Identities {
         Self { unknown: Some(reason.into()), ..Self::default() }
     }
 
-    pub fn push(&mut self, tag: &str, from: i32, identity: Identity) {
-        let runs = self.runs.entry(Arc::from(tag)).or_default();
-        if runs.last().is_some_and(|run| run.identity == identity) {
+    pub fn known(&mut self, first: i32, last: i32) {
+        if first > last {
             return;
         }
+        let at = self.known.partition_point(|&(_, end)| i64::from(end) + 1 < i64::from(first));
+        let mut merged = (first, last);
+        while let Some(&(from, end)) = self.known.get(at).filter(|&&(from, _)| i64::from(from) <= i64::from(last) + 1) {
+            merged = (merged.0.min(from), merged.1.max(end));
+            self.known.remove(at);
+        }
+        self.known.insert(at, merged);
+        self.edges.insert(first);
+        if let Some(after) = last.checked_add(1) {
+            self.edges.insert(after);
+        }
+    }
+
+    fn covers(&self, hour: i32) -> bool {
+        let at = self.known.partition_point(|&(_, end)| end < hour);
+        self.known.get(at).is_some_and(|&(from, _)| from <= hour)
+    }
+
+    pub fn push(&mut self, tag: &str, from: i32, identity: Identity) {
+        let runs = self.runs.entry(Arc::from(tag)).or_default();
         let at = runs.partition_point(|run| run.from <= from);
-        runs.insert(at, Run { from, identity });
+        if at.checked_sub(1).and_then(|before| runs.get(before)).is_some_and(|run| run.identity == identity) {
+            return;
+        }
+        match runs.get_mut(at) {
+            Some(next) if next.identity == identity => next.from = from,
+            _ => runs.insert(at, Run { from, identity }),
+        }
         self.edges.insert(from);
     }
 
     pub fn at(&self, tag: &str, hour: i32) -> Identity {
         if let Some(reason) = &self.unknown {
-            return Identity::unknown(reason);
+            return Identity::unknown(tag, reason);
         }
-        let Some(runs) = self.runs.get(tag) else { return Identity::unknown("The recording holds no identity for this country") };
+        if !self.covers(hour) {
+            return Identity::unknown(tag, NOT_COVERED);
+        }
+        let Some(runs) = self.runs.get(tag) else { return Identity::unknown(tag, NO_TAG) };
         let at = runs.partition_point(|run| run.from <= hour);
         match at.checked_sub(1).and_then(|at| runs.get(at)) {
             Some(run) => run.identity.clone(),
-            None => Identity::unknown("The recording holds no identity for this country at this hour"),
+            None => Identity::unknown(tag, NOT_YET),
         }
     }
 

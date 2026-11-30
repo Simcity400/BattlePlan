@@ -12,7 +12,7 @@ mod type_scale;
 pub use colour::{Colour, HexError, Srgb8, contrast_ratio};
 pub use gate::{GateReport, InkContrast, MarkContrast, PaletteReport, SurfaceColours, WeakestMark};
 pub use generated::*;
-pub use glass::{Backdrop, Blend, GlassRecipe, GlassTier, ShadowLayer};
+pub use glass::{Backdrop, GlassRecipe, GlassTier, ShadowLayer};
 pub use motion::{CubicBezier, Easing, Follower, Motion, Spring};
 pub use palette::{Palette, Ramp, RampKind, SERIES_SLOTS, Vision, delta_e};
 pub use scale::{ByDensity, Density, Scale, ScaleError};

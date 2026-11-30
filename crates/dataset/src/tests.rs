@@ -103,10 +103,21 @@ fn scratch(name: &str) -> Scratch {
     Scratch(path)
 }
 
+fn container(blob: &[u8]) -> Vec<u8> {
+    use replay_columnar::container::{ContainerWriter, Tags};
+    use replay_columnar::envelope::Kind;
+    let identity = replay_columnar::envelope::Identity { schema: [1; 32], campaign: b"campaign".to_vec(), content: b"content".to_vec(), capture_mode: 2 };
+    let mut writer = ContainerWriter::create(std::io::Cursor::new(Vec::new()), identity, 3, None).unwrap();
+    writer.put(Kind::Stored, Tags::default(), u64::try_from(blob.len()).unwrap(), blob).unwrap();
+    writer.commit(None, true, |_| Ok(())).unwrap();
+    writer.file_mut().get_ref().clone()
+}
+
 #[test]
 fn item_13_a_byte_changed_in_the_middle_of_a_recording_changes_its_key() {
     let dir = scratch("identity");
-    let mut bytes: Vec<u8> = (0..9u32 << 20).map(|i| (i % 251) as u8).collect();
+    let blob: Vec<u8> = (0..9u32 << 20).map(|i| (i % 251) as u8).collect();
+    let mut bytes = container(&blob);
     std::fs::write(dir.0.join("a.battleplan"), &bytes).unwrap();
     let middle = bytes.len() / 2;
     bytes[middle] ^= 0xff;
@@ -163,10 +174,96 @@ fn item_r2_10_a_manifest_with_a_bad_segment_is_skipped_alone() {
     let dir = scratch("manifest-segments");
     let cache = timeline::Cache::new(&dir.0, u64::MAX).unwrap();
     crate::write_manifest(&cache, &manifest(1)).unwrap();
-    for (branch, segment) in [(2, (1, 90, 50)), (3, (1, 5, 50)), (4, (1, 50, 120))] {
+    let bad: [(u64, Vec<(u32, i32, i32)>); 5] = [
+        (2, vec![(1, 90, 50)]),
+        (3, vec![(1, 5, 50)]),
+        (4, vec![(1, 50, 120)]),
+        (5, vec![(1, 10, 50), (2, 40, 99)]),
+        (6, vec![(2, 60, 99), (1, 10, 50)]),
+    ];
+    for (branch, segments) in bad {
         let mut bad = manifest(branch);
-        bad.recording.segments = vec![segment];
+        bad.recording.segments = segments;
         crate::write_manifest(&cache, &bad).unwrap();
     }
-    assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [manifest(1)], "reversed or out-of-span segments must not select a key");
+    assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [manifest(1)], "reversed, out-of-span, overlapping or reordered segments must not select a key");
+}
+
+#[test]
+fn item_r3_7_a_recording_is_keyed_by_its_saved_revision_not_its_physical_end() {
+    use replay_columnar::container::{ContainerWriter, Tags};
+    use replay_columnar::envelope::Kind;
+    let dir = scratch("committed");
+    let identity = replay_columnar::envelope::Identity { schema: [1; 32], campaign: b"campaign".to_vec(), content: b"content".to_vec(), capture_mode: 2 };
+    let mut writer = ContainerWriter::create(std::io::Cursor::new(Vec::new()), identity, 3, None).unwrap();
+    writer.commit(None, true, |_| Ok(())).unwrap();
+    let saved = writer.file_mut().get_ref().clone();
+    writer.put(Kind::Stored, Tags::default(), 5, b"later").unwrap();
+    writer.commit(None, false, |_| Ok(())).unwrap();
+    let mut grown = writer.file_mut().get_ref().clone();
+    grown.extend_from_slice(b"an incomplete tail the recorder never committed");
+    std::fs::write(dir.0.join("saved.battleplan"), &saved).unwrap();
+    std::fs::write(dir.0.join("grown.battleplan"), &grown).unwrap();
+    let held = crate::recording_identity(&dir.0.join("saved.battleplan")).unwrap();
+    assert_eq!(crate::recording_identity(&dir.0.join("grown.battleplan")).unwrap(), held, "an unsaved revision and an incomplete tail changed the recording's key");
+    assert_eq!(crate::committed_identity(&saved[..]).unwrap(), held, "the path and the held snapshot are keyed by one routine");
+}
+
+#[test]
+fn item_r3_11_hours_at_the_ends_of_the_range_chunk_and_sort_without_overflow() {
+    for (first, last) in [(i32::MAX - 1, i32::MAX), (i32::MIN, i32::MIN + 1), (i32::MAX - crate::CHUNK_HOURS - 5, i32::MAX)] {
+        let branch = Span::new(first, last).unwrap();
+        let cut = chunks(branch);
+        assert_eq!((cut.first().unwrap().first(), cut.last().unwrap().last()), (first, last));
+        assert!(cut.windows(2).all(|pair| i64::from(pair[0].last()) + 1 == i64::from(pair[1].first())));
+    }
+    let dir = scratch("manifest-ends");
+    let cache = timeline::Cache::new(&dir.0, u64::MAX).unwrap();
+    let mut wide = manifest(1);
+    wide.span = Span::new(i32::MIN, i32::MAX).unwrap();
+    wide.recording.segments = vec![(1, i32::MIN, i32::MAX)];
+    crate::write_manifest(&cache, &wide).unwrap();
+    crate::write_manifest(&cache, &manifest(2)).unwrap();
+    assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [wide, manifest(2)], "the widest manifest comes first");
+}
+
+fn identity_named(name: &str) -> crate::Identity {
+    crate::Identity { name: TextValue::from_option(Some(name), Reason::new("no name").unwrap()), paint: Paint::Series(1), art: None }
+}
+
+#[test]
+fn item_r3_12_identity_is_never_carried_across_hours_where_it_was_unknown() {
+    let mut identities = crate::Identities::default();
+    identities.known(0, 9);
+    identities.known(20, 29);
+    identities.push("AAA", 0, identity_named("Alpha"));
+    assert_eq!(identities.at("AAA", 5), identity_named("Alpha"));
+    let unknown = identities.at("AAA", 12);
+    assert!(matches!(&unknown.name, TextValue::Partial { text, .. } if text.as_str() == "AAA"), "an hour with unknown identity shows the tag with its reason: {:?}", unknown.name);
+    assert_eq!((unknown.paint, unknown.art), (Paint::Role(scene_style::ColourRole::Missing), None), "no colour or flag is carried into the unknown hours");
+    assert_eq!(identities.at("AAA", 25), identity_named("Alpha"));
+    assert!(identities.changes_in(9, 10) && identities.changes_in(19, 20), "both edges of the unknown hours are changes");
+    assert!(!identities.changes_in(10, 19));
+    let mut late = crate::Identities::default();
+    late.known(0, 99);
+    late.push("BBB", 10, identity_named("Bravo"));
+    late.push("BBB", 20, identity_named("Bravo the Second"));
+    late.push("BBB", 0, identity_named("Bravo the Second"));
+    assert_eq!(late.at("BBB", 5), identity_named("Bravo the Second"), "an earlier insertion equal to the last stored identity was dropped");
+    assert_eq!(late.at("BBB", 15), identity_named("Bravo"));
+}
+
+#[test]
+fn item_r3_13_every_holder_of_a_shared_tag_is_keyed_by_its_slot() {
+    let identities = crate::Identities::unavailable("not loaded here");
+    let keys = |holders: &[(&str, Option<u32>)]| {
+        let mut rows = crate::rows::CountryRows::new(&catalogue::FACTORIES, &identities, 0);
+        for &(tag, slot) in holders {
+            rows.row(tag, slot);
+        }
+        rows.finish().rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&[("AAA", Some(7)), ("BBB", Some(1)), ("AAA", Some(3))]), ["AAA#3", "AAA#7", "BBB"], "both holders are qualified, not only the second");
+    assert_eq!(keys(&[("AAA", Some(7))]), ["AAA"]);
+    assert_eq!(keys(&[("AAA", None), ("AAA", None)]).len(), 2, "two holders without a slot stay two rows");
 }

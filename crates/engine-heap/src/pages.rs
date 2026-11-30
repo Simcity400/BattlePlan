@@ -5,6 +5,8 @@ mod os;
 #[path = "pages/unix.rs"]
 mod os;
 
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -13,6 +15,33 @@ pub(crate) const LARGE: usize = 64 << 10;
 const PAGE: usize = 4 << 10;
 
 static COMMITTED: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+static REFUSED_TRIM: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static REFUSED_UNMAP: AtomicBool = AtomicBool::new(false);
+
+/// # Safety
+/// As [`os::trim`].
+unsafe fn trimmed(base: *mut u8, held: usize, keep: usize) -> bool {
+    #[cfg(test)]
+    if REFUSED_TRIM.load(Relaxed) {
+        return false;
+    }
+    // SAFETY: as this function's own contract.
+    unsafe { os::trim(base, held, keep) }
+}
+
+/// # Safety
+/// As [`os::unmap`].
+unsafe fn unmapped(base: *mut u8, bytes: usize) -> bool {
+    #[cfg(test)]
+    if REFUSED_UNMAP.load(Relaxed) {
+        return false;
+    }
+    // SAFETY: as this function's own contract.
+    unsafe { os::unmap(base, bytes) }
+}
 
 static CALLS: AtomicU64 = AtomicU64::new(0);
 static OVERLAPPED: AtomicU64 = AtomicU64::new(0);
@@ -247,8 +276,9 @@ fn reuse(bytes: usize, class: usize, now: Instant) -> Option<(usize, usize)> {
 
 fn release(base: *mut u8, bytes: usize) {
     // SAFETY: a block [`alloc`] made whose current size is `bytes`, which nobody uses again.
-    unsafe { os::unmap(base, bytes) };
-    COMMITTED.fetch_sub(bytes, Relaxed);
+    if unsafe { unmapped(base, bytes) } {
+        COMMITTED.fetch_sub(bytes, Relaxed);
+    }
 }
 
 /// # Safety
@@ -267,16 +297,15 @@ unsafe fn alloc_at(size: usize, zeroed: bool, now: Instant) -> *mut u8 {
     sweep(class, now);
     if let Some((base, held)) = reused {
         let base = base as *mut u8;
-        if held > bytes {
-            // SAFETY: a kept block of `held` bytes whose part past `bytes` nobody uses.
-            if unsafe { os::trim(base, held, bytes) } {
-                COMMITTED.fetch_sub(held - bytes, Relaxed);
+        // SAFETY: a kept block of `held` bytes whose part past `bytes` nobody uses.
+        if held == bytes || unsafe { trimmed(base, held, bytes) } {
+            COMMITTED.fetch_sub(held - bytes, Relaxed);
+            if zeroed {
+                unsafe { base.write_bytes(0, size) };
             }
+            return base;
         }
-        if zeroed {
-            unsafe { base.write_bytes(0, size) };
-        }
-        return base;
+        release(base, held);
     }
     let base = os::map(bytes);
     if !base.is_null() {
@@ -323,9 +352,10 @@ pub(crate) unsafe fn resize(pointer: *mut u8, old: usize, new: usize) -> bool {
     if wanted <= held {
         if wanted < held {
             // SAFETY: the live block of `held` bytes, whose part past `wanted` the caller gave up.
-            if unsafe { os::trim(pointer, held, wanted) } {
-                COMMITTED.fetch_sub(held - wanted, Relaxed);
+            if !unsafe { trimmed(pointer, held, wanted) } {
+                return false;
             }
+            COMMITTED.fetch_sub(held - wanted, Relaxed);
         }
         return true;
     }
@@ -380,6 +410,12 @@ mod tests {
             assert_eq!(class_of(largest), class);
             assert!(LARGE << (class + 1) > largest);
         }
+    }
+
+    #[test]
+    fn an_unrepresentable_reservation_is_a_refused_allocation() {
+        assert!(os::map(usize::MAX / 2).is_null());
+        assert!(os::map(usize::MAX - PAGE + 1).is_null());
     }
 
     #[test]
@@ -458,5 +494,26 @@ mod tests {
         assert_eq!(committed(), before, "every block's pages came back");
         let (calls, _, _) = contention();
         assert!(calls >= 2 * 8 * 64 * sizes.len() as u64);
+
+        let started = started + DELAY + DELAY;
+        let before = committed();
+        let size = 8 * LARGE;
+        unsafe {
+            let block = alloc_at(size, false, started);
+            REFUSED_TRIM.store(true, Relaxed);
+            assert!(!resize(block, size, LARGE + PAGE), "a shrink whose trim failed is refused");
+            assert_eq!(committed(), before + size);
+            free_at(block, size, started);
+            let smaller = alloc_at(2 * LARGE, true, started);
+            REFUSED_TRIM.store(false, Relaxed);
+            assert!(!smaller.is_null());
+            assert_eq!(committed(), before + 2 * LARGE, "the kept block went back whole and the request got its own");
+            smaller.write_bytes(7, 2 * LARGE);
+            free_at(smaller, 2 * LARGE, started);
+        }
+        REFUSED_UNMAP.store(true, Relaxed);
+        release_expired_at(started + DELAY);
+        REFUSED_UNMAP.store(false, Relaxed);
+        assert_eq!(committed(), before + 2 * LARGE, "pages the system kept are still counted");
     }
 }

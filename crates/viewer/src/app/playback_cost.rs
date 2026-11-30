@@ -646,7 +646,7 @@ pub(crate) fn measure(
     if let Some(names) = &schedule.layers {
         crate::playhead_host::register_only(names.clone());
     }
-    let at = crate::playhead_host::At { branch, hour: start, playing: false, speed: schedule.paced.unwrap_or(0.0) };
+    let at = crate::playhead_host::At { branch, hour: start, fraction: 0.0, playing: false, speed: schedule.paced.unwrap_or(0.0) };
     let policy = viewer.orders_policy();
     let side = viewer_playback::map_open::for_document_at(&document, Some(at), policy).map_err(io::Error::other)?;
     viewer.side_opened(viewer_playback::side::SideThread::new(side, Arc::new(|| {})).map_err(io::Error::other)?);

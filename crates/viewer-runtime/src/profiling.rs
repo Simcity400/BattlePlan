@@ -130,7 +130,7 @@ std::thread_local! {
 pub struct Span {
     name: &'static str,
     start: Option<Instant>,
-    cycles: Option<u64>,
+    cycles: Option<Option<u64>>,
 }
 
 pub fn span(name: &'static str) -> Span {
@@ -277,7 +277,7 @@ pub fn take_pass_counts() -> Vec<(&'static str, Vec<(&'static str, u64)>)> {
 pub struct CpuLaps {
     last: Option<Instant>,
     laps: Vec<(&'static str, f64)>,
-    cycles: Option<u64>,
+    cycles: Option<Option<u64>>,
     walls: Option<(Instant, Option<std::time::Duration>)>,
 }
 

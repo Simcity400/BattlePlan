@@ -58,7 +58,7 @@ pub(super) fn today(layer: &dyn Layer, document: &Document) -> io::Result<Compar
     };
     let (copied, cycles) = (Instant::now(), replay_frame::cpu::thread_cycles());
     let picture = Picture::of(layer);
-    let copy_cycles = replay_frame::cpu::thread_cycles().saturating_sub(cycles);
+    let copy_cycles = replay_frame::cpu::cycles_since(cycles);
     let copy_ns = copied.elapsed().as_nanos() as u64;
     let (regions, zone) = picture.regions_and_zone(&document.content.map);
     let meshes = &document.border_meshes;

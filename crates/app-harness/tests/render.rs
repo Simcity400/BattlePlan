@@ -1,12 +1,12 @@
-use app_harness::{Gpu, Look, Offscreen, Shot, golden};
+use app_harness::{FORMAT, Gpu, Look, Offscreen, Shot, golden};
 use scene_marks::{
     Area, AreaPaint, ArtId, Build, Color, Corners, Fades, Glass, GlassSource, Hatch, Key, Paint, Point, RampId, Rect,
     RectStyle, Scene, SceneBuilder, Shadow, SlotId, TextMeasure, Transform, Tween,
 };
-use scene_render::{BackdropSpec, GlassTier, Layer, Placement, RendererOptions};
+use scene_render::{ArtError, BackdropSpec, Buffer, GlassTier, Layer, OptionsError, PatchError, Placement, QueueWrites, RenderError, Renderer, RendererOptions};
 use scene_style::{ColourRole, GlassSurface, Mode, RampKind, Scale, Theme, Tokens, TypeRole};
 use scene_text::TextSystem;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const SIZE: (u32, u32) = (224, 136);
 
@@ -81,29 +81,29 @@ fn flag() -> Vec<u8> {
     (0..26 * 40).flat_map(|i| if (i % 40) < 13 { [40, 90, 200, 255] } else if (i % 40) < 27 { [250, 250, 250, 255] } else { [210, 40, 50, 255] }).collect()
 }
 
-fn offscreen(gpu: &Gpu, t: &Tokens, tier: GlassTier) -> Offscreen {
-    let mut off = Offscreen::new(gpu, SIZE, RendererOptions::default());
+fn offscreen(gpu: &Gpu, t: &Tokens, tier: GlassTier, text: &Arc<TextSystem>) -> Offscreen {
+    let mut off = Offscreen::new(gpu, SIZE, RendererOptions::default(), text.clone());
     let l = look(t, tier);
     off.renderer.set_backdrop(l.backdrop);
     off.renderer.set_tier(l.tier);
     off.renderer.set_ramp(RampId(0), t.ramp(RampKind::Sequential));
-    off.renderer.set_art(&gpu.queue, ArtId(0), 40, 26, &flag());
+    off.renderer.set_art(&gpu.queue, ArtId(0), "flag", 40, 26, &flag()).expect("the flag uploads");
     off
 }
 
 #[test]
 fn the_mark_sampler_matches_its_goldens_in_both_themes_and_both_tiers() {
     let gpu = gpu();
-    let text = TextSystem::bundled_only();
+    let text = Arc::new(TextSystem::bundled_only());
     for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
         let t = tokens(mode);
         for (tier, tier_name) in [(GlassTier::Full, "full"), (GlassTier::Flat, "flat")] {
-            let mut off = offscreen(&gpu, &t, tier);
-            let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Page });
+            let mut off = offscreen(&gpu, &t, tier, &text);
+            let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Page }).expect("a widget handle");
             let mut scene = Scene::new();
             scene.reconcile(sampler(&t, &text, 20.0, &[0, 1, 2, 3, 4], 0.0), Fades::NONE);
             scene.set_fraction(0.5);
-            off.renderer.apply(id, &scene.patch(), &text);
+            off.renderer.apply(id, &scene.patch()).expect("the patch applies");
             golden(&format!("sampler_{name}_{tier_name}"), &off.shot(&gpu));
         }
     }
@@ -112,27 +112,27 @@ fn the_mark_sampler_matches_its_goldens_in_both_themes_and_both_tiers() {
 #[test]
 fn patching_a_presented_page_draws_exactly_what_a_fresh_page_draws() {
     let gpu = gpu();
-    let text = TextSystem::bundled_only();
+    let text = Arc::new(TextSystem::bundled_only());
     let t = tokens(Mode::Dark);
     let placement = Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Page };
-    let mut live = offscreen(&gpu, &t, GlassTier::Full);
-    let id = live.renderer.add_widget(placement);
+    let mut live = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = live.renderer.add_widget(placement).expect("a widget handle");
     let mut scene = Scene::new();
     scene.reconcile(sampler(&t, &text, 10.0, &[0, 1, 2, 3, 4], 0.0), Fades::NONE);
-    live.renderer.apply(id, &scene.patch(), &text);
+    live.renderer.apply(id, &scene.patch()).expect("the patch applies");
     let _ = live.shot(&gpu);
     let steps: [(f32, &[u32], f32, f32); 3] = [(30.0, &[4, 3, 2, 1, 0], 6.0, 0.25), (5.0, &[1, 3], 12.0, 1.0), (25.0, &[0, 1, 2, 3, 4, 5, 6], 0.0, 0.75)];
     for (value, order, y, fraction) in steps {
         scene.reconcile(sampler(&t, &text, value, order, y), Fades::NONE);
         scene.set_fraction(fraction);
-        live.renderer.apply(id, &scene.patch(), &text);
+        live.renderer.apply(id, &scene.patch()).expect("the patch applies");
         let patched = live.shot(&gpu);
-        let mut fresh = offscreen(&gpu, &t, GlassTier::Full);
-        let fid = fresh.renderer.add_widget(placement);
+        let mut fresh = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let fid = fresh.renderer.add_widget(placement).expect("a widget handle");
         let mut s = Scene::new();
         s.reconcile(sampler(&t, &text, value, order, y), Fades::NONE);
         s.set_fraction(fraction);
-        fresh.renderer.apply(fid, &s.patch(), &text);
+        fresh.renderer.apply(fid, &s.patch()).expect("the patch applies");
         assert_eq!(patched, fresh.shot(&gpu));
     }
 }
@@ -140,16 +140,16 @@ fn patching_a_presented_page_draws_exactly_what_a_fresh_page_draws() {
 #[test]
 fn an_overlay_samples_a_live_blur_of_what_is_under_it_and_flat_tier_does_not() {
     let gpu = gpu();
-    let text = TextSystem::bundled_only();
+    let text = Arc::new(TextSystem::bundled_only());
     let t = tokens(Mode::Dark);
     let shots: Vec<Shot> = [GlassTier::Full, GlassTier::Flat]
         .into_iter()
         .map(|tier| {
-            let mut off = offscreen(&gpu, &t, tier);
-            let page = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Page });
+            let mut off = offscreen(&gpu, &t, tier, &text);
+            let page = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Page }).expect("a widget handle");
             let mut s = Scene::new();
             s.reconcile(sampler(&t, &text, 20.0, &[0, 1, 2, 3, 4], 0.0), Fades::NONE);
-            off.renderer.apply(page, &s.patch(), &text);
+            off.renderer.apply(page, &s.patch()).expect("the patch applies");
             let o = t.glass(GlassTier::Full, GlassSurface::Overlay);
             let of = t.glass(GlassTier::Flat, GlassSurface::Overlay);
             let mut b = SceneBuilder::new();
@@ -159,15 +159,15 @@ fn an_overlay_samples_a_live_blur_of_what_is_under_it_and_flat_tier_does_not() {
                 o.radius,
                 &Glass { tint: o.tint.into(), flat_tint: of.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source: GlassSource::Live },
             );
-            let id = off.renderer.add_widget(Placement { rect: Rect::new(10.0, 30.0, 90.0, 90.0), layer: Layer::Overlay });
+            let id = off.renderer.add_widget(Placement { rect: Rect::new(10.0, 30.0, 90.0, 90.0), layer: Layer::Overlay }).expect("a widget handle");
             let mut o = Scene::new();
             o.reconcile(b.finish(), Fades::NONE);
-            off.renderer.apply(id, &o.patch(), &text);
+            off.renderer.apply(id, &o.patch()).expect("the patch applies");
             off.shot(&gpu)
         })
         .collect();
     golden("overlay_live", &shots[0]);
-    let inside = |s: &Shot| s.crop(30, 50, 40, 30);
+    let inside = |s: &Shot| s.crop(30, 50, 40, 30).expect("the crop is inside the picture");
     let spread = |s: &Shot| {
         let px: Vec<i32> = s.rgba.chunks_exact(4).map(|p| i32::from(p[0]) + i32::from(p[1]) + i32::from(p[2])).collect();
         px.iter().max().copied().unwrap_or(0) - px.iter().min().copied().unwrap_or(0)
@@ -189,26 +189,26 @@ fn word(text: &TextSystem, s: &str) -> Build {
 #[test]
 fn a_widget_holds_atlas_references_for_exactly_the_glyphs_it_draws() {
     let gpu = gpu();
-    let text = TextSystem::bundled_only();
+    let text = Arc::new(TextSystem::bundled_only());
     let t = tokens(Mode::Dark);
-    let mut off = offscreen(&gpu, &t, GlassTier::Full);
-    let id = off.renderer.add_widget(full());
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
     let mut scene = Scene::new();
     scene.reconcile(word(&text, "AB"), Fades::NONE);
-    off.renderer.apply(id, &scene.patch(), &text);
+    off.renderer.apply(id, &scene.patch()).expect("the patch applies");
     assert_eq!(off.renderer.atlas_stats().referenced, 2);
     scene.reconcile(SceneBuilder::new().finish(), Fades::NONE);
-    off.renderer.apply(id, &scene.patch(), &text);
+    off.renderer.apply(id, &scene.patch()).expect("the patch applies");
     assert_eq!(off.renderer.atlas_stats().referenced, 0, "glyphs that left the draw order are still held");
 
     let one_cell = RendererOptions { glyph_page: 16, glyph_budget: 16 * 16, ..RendererOptions::default() };
-    let mut small = Offscreen::new(&gpu, SIZE, one_cell);
-    let id = small.renderer.add_widget(full());
+    let mut small = Offscreen::new(&gpu, SIZE, one_cell, text.clone());
+    let id = small.renderer.add_widget(full()).expect("a widget handle");
     let mut scene = Scene::new();
     scene.reconcile(word(&text, "A"), Fades::NONE);
-    small.renderer.apply(id, &scene.patch(), &text);
+    small.renderer.apply(id, &scene.patch()).expect("the patch applies");
     scene.reconcile(word(&text, "B"), Fades::NONE);
-    small.renderer.apply(id, &scene.patch(), &text);
+    small.renderer.apply(id, &scene.patch()).expect("the patch applies");
     let s = small.renderer.atlas_stats();
     assert_eq!((s.refused, s.referenced), (0, 1), "B was refused while A, which it replaces, was still held");
 }
@@ -217,10 +217,10 @@ fn a_widget_holds_atlas_references_for_exactly_the_glyphs_it_draws() {
 fn glyph_references_stay_exact_when_a_patch_writes_one_order_position_twice() {
     use scene_marks::{Patch, Run};
     let gpu = gpu();
-    let text = TextSystem::bundled_only();
+    let text = Arc::new(TextSystem::bundled_only());
     let t = tokens(Mode::Dark);
-    let mut off = offscreen(&gpu, &t, GlassTier::Full);
-    let id = off.renderer.add_widget(full());
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
     let mut scene = Scene::new();
     scene.reconcile(word(&text, "ABC"), Fades::NONE);
     let mut first = scene.patch();
@@ -229,23 +229,23 @@ fn glyph_references_stay_exact_when_a_patch_writes_one_order_position_twice() {
     first.order_len = Some(2);
     first.order_runs = vec![Run { first: 0, count: 2 }];
     first.order = vec![1, 1];
-    off.renderer.apply(id, &first, &text);
+    off.renderer.apply(id, &first).expect("the patch applies");
     assert_eq!(off.renderer.atlas_stats().referenced, 1);
     let twice = Patch { order_runs: vec![Run { first: 0, count: 1 }, Run { first: 0, count: 1 }], order: vec![2, 3], ..Patch::default() };
-    off.renderer.apply(id, &twice, &text);
+    off.renderer.apply(id, &twice).expect("the patch applies");
     assert_eq!(off.renderer.atlas_stats().referenced, 2);
-    off.renderer.apply(id, &Patch { order_len: Some(0), ..Patch::default() }, &text);
+    off.renderer.apply(id, &Patch { order_len: Some(0), ..Patch::default() }).expect("the patch applies");
     assert_eq!(off.renderer.atlas_stats().referenced, 0, "a glyph that was never left in the draw order is still held");
 
-    let mut grown = Offscreen::new(&gpu, SIZE, RendererOptions::default());
-    let id = grown.renderer.add_widget(full());
+    let mut grown = Offscreen::new(&gpu, SIZE, RendererOptions::default(), text.clone());
+    let id = grown.renderer.add_widget(full()).expect("a widget handle");
     let mut scene = Scene::new();
     scene.reconcile(word(&text, "ABC"), Fades::NONE);
     let mut unwritten = scene.patch();
     unwritten.order_len = Some(2);
     unwritten.order_runs = vec![Run { first: 1, count: 1 }];
     unwritten.order = vec![3];
-    grown.renderer.apply(id, &unwritten, &text);
+    grown.renderer.apply(id, &unwritten).expect("the patch applies");
     assert_eq!(grown.renderer.atlas_stats().referenced, 1, "a grown order position nobody wrote draws record 0, the blank, which holds no glyph");
 }
 
@@ -258,25 +258,25 @@ fn paint(c: u32) -> Build {
 #[test]
 fn widgets_paint_in_the_order_they_were_added_whichever_slot_they_reuse() {
     let gpu = gpu();
-    let text = TextSystem::bundled_only();
+    let text = Arc::new(TextSystem::bundled_only());
     let t = tokens(Mode::Dark);
     let shoot = |steps: &[(char, u32)]| {
-        let mut off = offscreen(&gpu, &t, GlassTier::Full);
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
         let mut held = Vec::new();
         for &(op, c) in steps {
             match op {
                 '+' => {
-                    let id = off.renderer.add_widget(full());
+                    let id = off.renderer.add_widget(full()).expect("a widget handle");
                     let mut s = Scene::new();
                     s.reconcile(paint(c), Fades::NONE);
-                    off.renderer.apply(id, &s.patch(), &text);
+                    off.renderer.apply(id, &s.patch()).expect("the patch applies");
                     held.push((c, id));
                 }
                 '-' => {
                     let k = held.iter().position(|h| h.0 == c).expect("held");
-                    off.renderer.remove_widget(held.remove(k).1);
+                    off.renderer.remove_widget(held.remove(k).1).expect("a live handle");
                 }
-                _ => off.renderer.raise(held.iter().find(|h| h.0 == c).expect("held").1),
+                _ => off.renderer.raise(held.iter().find(|h| h.0 == c).expect("held").1).expect("a live handle"),
             }
         }
         off.shot(&gpu)
@@ -289,12 +289,12 @@ fn widgets_paint_in_the_order_they_were_added_whichever_slot_they_reuse() {
 fn hand_patch(record: scene_marks::record::Record, clips: Vec<Rect>) -> scene_marks::Patch {
     use scene_marks::{Run, WidgetState, record::SlotRecord};
     scene_marks::Patch {
-        pool_len: Some(1),
-        record_runs: vec![Run { first: 0, count: 1 }],
-        records: vec![record],
+        pool_len: Some(2),
+        record_runs: vec![Run { first: 0, count: 2 }],
+        records: vec![scene_marks::record::Record::default(), record],
         order_len: Some(1),
         order_runs: vec![Run { first: 0, count: 1 }],
-        order: vec![0],
+        order: vec![1],
         slot_len: Some(1),
         slot_runs: vec![Run { first: 0, count: 1 }],
         slots: vec![SlotRecord::IDENTITY],
@@ -308,7 +308,7 @@ fn an_order_that_grows_without_being_written_draws_the_blank_record_there() {
     use scene_marks::record::{Record, SlotRecord, kind};
     use scene_marks::{Patch, Run, WidgetState};
     let gpu = gpu();
-    let text = TextSystem::bundled_only();
+    let text = Arc::new(TextSystem::bundled_only());
     let t = tokens(Mode::Dark);
     let square = |x: f32, c: u32| Record { a: [x, 10.0, x + 60.0, 70.0], kind: kind::RECT, color: Color::hex(c).0, ..Record::default() };
     let both = |order: Vec<u32>| Patch {
@@ -324,23 +324,23 @@ fn an_order_that_grows_without_being_written_draws_the_blank_record_there() {
         clips: Some(Vec::new()),
         widget: Some(WidgetState { fraction: 1.0, opacity: 1.0 }),
     };
-    let mut off = offscreen(&gpu, &t, GlassTier::Full);
-    let id = off.renderer.add_widget(full());
-    off.renderer.apply(id, &both(vec![1, 2]), &text);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    off.renderer.apply(id, &both(vec![1, 2])).expect("the patch applies");
     let _ = off.shot(&gpu);
-    off.renderer.apply(id, &Patch { order_len: Some(1), ..Patch::default() }, &text);
+    off.renderer.apply(id, &Patch { order_len: Some(1), ..Patch::default() }).expect("the patch applies");
     let _ = off.shot(&gpu);
-    off.renderer.apply(id, &Patch { order_len: Some(2), ..Patch::default() }, &text);
+    off.renderer.apply(id, &Patch { order_len: Some(2), ..Patch::default() }).expect("the patch applies");
     let grown = off.shot(&gpu);
-    let mut fresh = offscreen(&gpu, &t, GlassTier::Full);
-    let id = fresh.renderer.add_widget(full());
-    fresh.renderer.apply(id, &both(vec![1, 0]), &text);
+    let mut fresh = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = fresh.renderer.add_widget(full()).expect("a widget handle");
+    fresh.renderer.apply(id, &both(vec![1, 0])).expect("the patch applies");
     assert!(grown == fresh.shot(&gpu), "a grown order position nobody wrote still draws what was there before");
 }
 
 fn empty_page(gpu: &Gpu, t: &Tokens) -> Shot {
-    let mut off = offscreen(gpu, t, GlassTier::Full);
-    off.renderer.add_widget(full());
+    let mut off = offscreen(gpu, t, GlassTier::Full, &Arc::new(TextSystem::bundled_only()));
+    off.renderer.add_widget(full()).expect("a widget handle");
     off.shot(gpu)
 }
 
@@ -348,28 +348,610 @@ fn empty_page(gpu: &Gpu, t: &Tokens) -> Shot {
 fn a_record_whose_clip_is_past_the_widget_clips_draws_nothing() {
     use scene_marks::record::{Record, kind};
     let gpu = gpu();
-    let text = TextSystem::bundled_only();
+    let text = Arc::new(TextSystem::bundled_only());
     let t = tokens(Mode::Dark);
     let red = Record { a: [10.0, 10.0, 100.0, 100.0], kind: kind::RECT, color: Color::hex(0xd23c3c).0, clip: 2, ..Record::default() };
-    let mut off = offscreen(&gpu, &t, GlassTier::Full);
-    let id = off.renderer.add_widget(full());
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
     let whole = Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32);
-    off.renderer.apply(id, &hand_patch(red, vec![whole, Rect::new(1.0, 1.0, 200.0, 120.0)]), &text);
-    let _ = off.shot(&gpu);
-    off.renderer.apply(id, &scene_marks::Patch { clips: Some(vec![whole]), ..scene_marks::Patch::default() }, &text);
+    off.renderer.apply(id, &hand_patch(red, vec![whole, Rect::new(1.0, 1.0, 200.0, 120.0)])).expect("the patch applies");
+    assert!(off.shot(&gpu) != empty_page(&gpu, &t), "the red rectangle is visible under its clip");
+    off.renderer.apply(id, &scene_marks::Patch { clips: Some(vec![whole]), ..scene_marks::Patch::default() }).expect("the patch applies");
     assert!(off.shot(&gpu) == empty_page(&gpu, &t), "a clip index past the widget's clips drew under a stale clip");
 }
 
 #[test]
 fn the_flat_tier_bakes_no_blur_until_the_full_tier_needs_it() {
     let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
     let t = tokens(Mode::Dark);
-    let mut off = offscreen(&gpu, &t, GlassTier::Flat);
-    off.renderer.add_widget(full());
+    let mut off = offscreen(&gpu, &t, GlassTier::Flat, &text);
+    off.renderer.add_widget(full()).expect("a widget handle");
     let _ = off.shot(&gpu);
     let sharp = u64::from(SIZE.0 / 2) * u64::from(SIZE.1 / 2) * 4;
-    assert_eq!(off.renderer.memory().backdrop, sharp);
+    assert_eq!(off.renderer.memory().gpu.backdrop, sharp);
     off.renderer.set_tier(GlassTier::Full);
     let _ = off.shot(&gpu);
-    assert!(off.renderer.memory().backdrop > sharp);
+    assert!(off.renderer.memory().gpu.backdrop > sharp);
+}
+
+mod hand {
+    use scene_marks::record::{Record, SlotRecord, kind};
+    use scene_marks::{Color, Patch, Run, WidgetState};
+
+    pub fn square(x: f32, c: Color) -> Record {
+        Record { a: [x, 10.0, x + 50.0, 60.0], kind: kind::RECT, color: c.0, ..Record::default() }
+    }
+
+    pub fn whole(records: Vec<Record>, order: Vec<u32>, slots: Vec<SlotRecord>) -> Patch {
+        Patch {
+            pool_len: Some(records.len() as u32),
+            record_runs: vec![Run { first: 0, count: records.len() as u32 }],
+            records,
+            order_len: Some(order.len() as u32),
+            order_runs: vec![Run { first: 0, count: order.len() as u32 }],
+            order,
+            slot_len: Some(slots.len() as u32),
+            slot_runs: vec![Run { first: 0, count: slots.len() as u32 }],
+            slots,
+            clips: Some(Vec::new()),
+            widget: Some(WidgetState { fraction: 1.0, opacity: 1.0 }),
+        }
+    }
+
+    pub fn moved(x: f32, y: f32, opacity: f32) -> SlotRecord {
+        SlotRecord { translate: [x, y], opacity, ..SlotRecord::IDENTITY }
+    }
+}
+
+fn right_half() -> Placement {
+    Placement { rect: Rect::new(100.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Page }
+}
+
+fn refused(e: PatchError) -> Result<(), RenderError> {
+    Err(RenderError::Patch(e))
+}
+
+#[test]
+fn a_patch_naming_another_widgets_record_or_slot_is_refused_and_changes_nothing() {
+    use scene_marks::record::{Record, SlotRecord};
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let red = Color::hex(0xd23c3c).with_alpha(0.5);
+    let b_patch = hand::whole(vec![Record::default(), hand::square(10.0, red)], vec![1], vec![hand::moved(20.0, 40.0, 0.5)]);
+    let only_b = {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        off.renderer.add_widget(full()).expect("a widget handle");
+        let b = off.renderer.add_widget(right_half()).expect("a widget handle");
+        off.renderer.apply(b, &b_patch).expect("the patch applies");
+        off.shot(&gpu)
+    };
+    let into_b = hand::whole(vec![Record::default(); 2], vec![65], vec![SlotRecord::IDENTITY]);
+    let through_b = hand::whole(vec![Record::default(), Record { slot: 64, ..hand::square(10.0, Color::hex(0x3cd25a)) }], vec![1], vec![SlotRecord::IDENTITY]);
+    let cases = [
+        ("order 65", into_b, PatchError::OrderEntryOutsidePool { position: 0, entry: 65, pool: 2 }),
+        ("slot 64", through_b, PatchError::SlotOutsideSlots { record: 1, slot: 64, slots: 1 }),
+    ];
+    for (name, a_patch, why) in cases {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let a = off.renderer.add_widget(full()).expect("a widget handle");
+        let b = off.renderer.add_widget(right_half()).expect("a widget handle");
+        off.renderer.apply(b, &b_patch).expect("the patch applies");
+        assert_eq!(off.renderer.apply(a, &a_patch), refused(why), "{name}");
+        assert!(off.shot(&gpu) == only_b, "{name}: widget A drew widget B's data");
+    }
+}
+
+#[test]
+fn a_run_outside_its_length_or_with_the_wrong_payload_is_refused_instead_of_panicking() {
+    use scene_marks::record::Record;
+    use scene_marks::{Patch, Run};
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let short = Patch { pool_len: Some(1), order_len: Some(1), order_runs: vec![Run { first: 0, count: 1 }], ..Patch::default() };
+    assert_eq!(off.renderer.apply(id, &short), refused(PatchError::PayloadLength { buffer: Buffer::Order, runs: 1, payload: 0 }));
+    let outside = Patch { pool_len: Some(1), record_runs: vec![Run { first: 1, count: 1 }], records: vec![Record::default()], ..Patch::default() };
+    assert_eq!(off.renderer.apply(id, &outside), refused(PatchError::RunOutsideLength { buffer: Buffer::Records, first: 1, count: 1, len: 1 }));
+    let wraps = Patch { slot_len: Some(1), slot_runs: vec![Run { first: u32::MAX, count: 2 }], ..Patch::default() };
+    assert_eq!(off.renderer.apply(id, &wraps), refused(PatchError::RunOutsideLength { buffer: Buffer::Slots, first: u32::MAX, count: 2, len: 1 }));
+    assert!(off.shot(&gpu) == empty_page(&gpu, &t));
+}
+
+#[test]
+fn an_order_entry_that_survives_a_pool_shrink_is_refused() {
+    use scene_marks::record::{Record, SlotRecord};
+    use scene_marks::{Patch, Run};
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let glyph = |s: &str| {
+        let mut scene = Scene::new();
+        scene.reconcile(word(&text, s), Fades::NONE);
+        scene.patch().records[1]
+    };
+    let (a, b) = (glyph("A"), glyph("B"));
+    let fresh = {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let id = off.renderer.add_widget(full()).expect("a widget handle");
+        off.renderer.apply(id, &hand::whole(vec![Record::default(), b], vec![1], vec![SlotRecord::IDENTITY])).expect("the patch applies");
+        off.shot(&gpu)
+    };
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    off.renderer.apply(id, &hand::whole(vec![Record::default(), a], vec![1], vec![SlotRecord::IDENTITY])).expect("the patch applies");
+    let shrink = Patch { pool_len: Some(1), ..Patch::default() };
+    assert_eq!(off.renderer.apply(id, &shrink), refused(PatchError::OrderEntryOutsidePool { position: 0, entry: 1, pool: 1 }));
+    off.renderer.apply(id, &Patch { pool_len: Some(2), record_runs: vec![Run { first: 1, count: 1 }], records: vec![b], ..Patch::default() }).expect("the patch applies");
+    assert!(off.shot(&gpu) == fresh, "the order names B but B was never acquired");
+}
+
+#[test]
+fn every_length_that_grows_uploads_the_grown_range() {
+    use scene_marks::record::{Record, SlotRecord};
+    use scene_marks::{Patch, Run};
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let red = Color::hex(0xd23c3c);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    off.renderer.apply(id, &hand::whole(vec![Record::default(), hand::square(10.0, red)], vec![1], vec![SlotRecord::IDENTITY])).expect("the patch applies");
+    let _ = off.shot(&gpu);
+    off.renderer.apply(id, &Patch { pool_len: Some(1), order_len: Some(0), ..Patch::default() }).expect("the patch applies");
+    off.renderer.apply(id, &Patch { pool_len: Some(2), order_len: Some(1), order_runs: vec![Run { first: 0, count: 1 }], order: vec![1], ..Patch::default() }).expect("the patch applies");
+    let records_ok = off.shot(&gpu) == empty_page(&gpu, &t);
+
+    let on_slot = Record { slot: 1, ..hand::square(10.0, red) };
+    let fresh = {
+        let mut f = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let id = f.renderer.add_widget(full()).expect("a widget handle");
+        f.renderer.apply(id, &hand::whole(vec![Record::default(), on_slot], vec![1], vec![SlotRecord::IDENTITY, SlotRecord::IDENTITY])).expect("the patch applies");
+        f.shot(&gpu)
+    };
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    off.renderer.apply(id, &hand::whole(vec![Record::default(), on_slot], vec![1], vec![SlotRecord::IDENTITY, hand::moved(60.0, 40.0, 1.0)])).expect("the patch applies");
+    let _ = off.shot(&gpu);
+    off.renderer.apply(id, &Patch { slot_len: Some(1), record_runs: vec![Run { first: 1, count: 1 }], records: vec![hand::square(10.0, red)], ..Patch::default() }).expect("the patch applies");
+    off.renderer.apply(id, &Patch { slot_len: Some(2), record_runs: vec![Run { first: 1, count: 1 }], records: vec![on_slot], ..Patch::default() }).expect("the patch applies");
+    let slots_ok = off.shot(&gpu) == fresh;
+    assert!(records_ok && slots_ok, "a regrown range still holds what the GPU held before: records {records_ok}, slots {slots_ok}");
+}
+
+#[test]
+fn a_patch_may_not_write_record_zero_as_anything_but_the_blank() {
+    use scene_marks::record::SlotRecord;
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let red_blank = hand::whole(vec![hand::square(10.0, Color::hex(0xd23c3c))], vec![0], vec![SlotRecord::IDENTITY]);
+    assert_eq!(off.renderer.apply(id, &red_blank), refused(PatchError::BlankRecordWritten));
+    assert!(off.shot(&gpu) == empty_page(&gpu, &t), "record 0 drew");
+}
+
+#[test]
+fn a_reference_nothing_installed_is_refused() {
+    use scene_marks::record::{Record, SlotRecord, flag, kind};
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let heat = Record { flags: flag::RAMP, color: 7 | (255 << 24), ..hand::square(10.0, Color::TRANSPARENT) };
+    let flag_art = Record { kind: kind::ART, color: Color::hex(0xffffff).0, color2: 3, ..hand::square(10.0, Color::TRANSPARENT) };
+    let glyph = Record { kind: kind::GLYPH, color: Color::hex(0xffffff).0, color2: 0x8000_0000, ..Record::default() };
+    let cases = [
+        (heat, PatchError::UnknownRamp { record: 1, ramp: 7 }),
+        (flag_art, PatchError::UnknownArt { record: 1, art: 3 }),
+        (glyph, PatchError::UnknownGlyph { record: 1, glyph: 0x8000_0000 }),
+    ];
+    for (record, why) in cases {
+        assert_eq!(off.renderer.apply(id, &hand::whole(vec![Record::default(), record], vec![1], vec![SlotRecord::IDENTITY])), refused(why));
+    }
+    assert!(off.shot(&gpu) == empty_page(&gpu, &t), "a heat cell with no ramp drew a plausible fill");
+}
+
+#[test]
+fn a_late_call_with_a_removed_widgets_handle_is_refused_and_leaves_the_widget_in_its_slot_alone() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let shot_of = |late: bool| {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let a = off.renderer.add_widget(full()).expect("a widget handle");
+        off.renderer.remove_widget(a).expect("a live handle");
+        let b = off.renderer.add_widget(full()).expect("a widget handle");
+        let mut s = Scene::new();
+        s.reconcile(paint(0xd23c3c), Fades::NONE);
+        off.renderer.apply(b, &s.patch()).expect("the patch applies");
+        if late {
+            let mut g = Scene::new();
+            g.reconcile(paint(0x3cd25a), Fades::NONE);
+            let stale = Err(RenderError::StaleWidget(a));
+            assert_eq!(off.renderer.apply(a, &g.patch()), stale);
+            assert_eq!(off.renderer.set_placement(a, right_half()), stale);
+            assert_eq!(off.renderer.raise(a), stale);
+            assert_eq!(off.renderer.remove_widget(a), stale);
+        }
+        off.shot(&gpu)
+    };
+    assert!(shot_of(true) == shot_of(false), "a stale handle changed the widget that took its slot");
+}
+
+#[test]
+fn a_widget_index_past_sixteen_bits_is_refused() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let first = off.renderer.add_widget(full()).expect("a widget handle");
+    off.renderer.apply(first, &Scene::new().patch()).expect("the patch applies");
+    for _ in 1..scene_render::MAX_WIDGETS {
+        off.renderer.add_widget(right_half()).expect("a widget handle");
+    }
+    assert_eq!(off.renderer.add_widget(right_half()), Err(RenderError::TooManyWidgets { limit: 65_536 }));
+}
+
+#[test]
+fn an_unknown_glyph_id_is_refused_and_caches_no_blank_for_the_id_assigned_later() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let other = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let _ = text.shape("A", &scene_style::TypeStyle { size: 12.0, line_height: 16.0, weight: 400, tracking: 0.0, tabular: false }, None);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let early = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut s = Scene::new();
+    s.reconcile(word(&other, "ABCD"), Fades::NONE);
+    assert!(matches!(off.renderer.apply(early, &s.patch()), Err(RenderError::Patch(PatchError::UnknownGlyph { record: 1, .. }))));
+    off.renderer.remove_widget(early).expect("a live handle");
+    let later = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut s = Scene::new();
+    s.reconcile(word(&text, "ABCD"), Fades::NONE);
+    off.renderer.apply(later, &s.patch()).expect("the patch applies");
+    let shot = off.shot(&gpu);
+    let mut fresh = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = fresh.renderer.add_widget(full()).expect("a widget handle");
+    let mut s = Scene::new();
+    s.reconcile(word(&text, "ABCD"), Fades::NONE);
+    fresh.renderer.apply(id, &s.patch()).expect("the patch applies");
+    assert!(shot == fresh.shot(&gpu), "a glyph id applied before its text system assigned it stays blank");
+}
+
+#[test]
+fn a_refused_glyph_is_placed_when_a_release_makes_room() {
+    use scene_marks::{Patch, Run};
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let one_cell = RendererOptions { glyph_page: 16, glyph_budget: 16 * 16, ..RendererOptions::default() };
+    let mut off = Offscreen::new(&gpu, SIZE, one_cell, text.clone());
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut scene = Scene::new();
+    scene.reconcile(word(&text, "AB"), Fades::NONE);
+    off.renderer.apply(id, &scene.patch()).expect("the patch applies");
+    let s = off.renderer.atlas_stats();
+    assert_eq!((s.referenced, s.refused), (1, 1));
+    off.renderer.apply(id, &Patch { order_len: Some(1), order_runs: vec![Run { first: 0, count: 1 }], order: vec![2], ..Patch::default() }).expect("the patch applies");
+    assert_eq!(off.renderer.atlas_stats().referenced, 1, "B was not placed when the release of A made room");
+    off.renderer.apply(id, &Patch { order_len: Some(0), ..Patch::default() }).expect("the patch applies");
+    assert_eq!(off.renderer.atlas_stats().referenced, 0, "the reference to B was counted twice");
+    off.renderer.apply(id, &Patch { order_len: Some(1), order_runs: vec![Run { first: 0, count: 1 }], order: vec![1], ..Patch::default() }).expect("the patch applies");
+    assert_eq!(off.renderer.atlas_stats().referenced, 1, "A could not evict B once nothing drew it");
+}
+
+#[test]
+fn art_is_validated_before_it_is_placed_and_a_same_size_replacement_reuses_its_entry() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let small = RendererOptions { art_page: 16, art_budget: 16 * 16 * 4, ..RendererOptions::default() };
+    let mut off = Offscreen::new(&gpu, SIZE, small, text);
+    let q = &gpu.queue;
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 0, 1, &[]), Err(ArtError::EmptyImage { width: 0, height: 1 }));
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 1, 1, &[1, 2]), Err(ArtError::PixelBytes { expected: 4, got: 2 }));
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 15, 15, &[0; 900]), Err(ArtError::LargerThanPage { width: 15, height: 15, page: 16 }));
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 1, 1, &[1, 2, 3, 255]), Ok(()));
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 1, 1, &[4, 5, 6, 255]), Ok(()), "replacing an image with one of the same size exhausted the atlas");
+    assert_eq!(off.renderer.set_art(q, ArtId(1), "b", 14, 14, &[4; 784]), Err(ArtError::AtlasFull));
+}
+
+#[test]
+fn every_queue_write_is_counted_and_a_frame_with_nothing_new_makes_none() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut scene = Scene::new();
+    scene.reconcile(sampler(&t, &text, 20.0, &[0, 1, 2], 0.0), Fades::NONE);
+    off.renderer.apply(id, &scene.patch()).expect("the patch applies");
+    let _ = off.shot(&gpu);
+    let _ = off.renderer.take_queue_writes();
+    let _ = off.shot(&gpu);
+    assert_eq!(off.renderer.take_queue_writes(), QueueWrites::default(), "a frame with nothing new wrote to the queue");
+    off.renderer.set_text_gamma(1.3, 1.0);
+    let _ = off.shot(&gpu);
+    assert_eq!(off.renderer.take_queue_writes(), QueueWrites { calls: 1, bytes: 48 }, "the new text gamma is one uniform write");
+    let m = off.renderer.memory();
+    assert_eq!((m.gpu.ramps, m.gpu.uniforms), (256 * 17 * 16, 48));
+    assert!(m.gpu.widget_table > 0 && m.gpu.art_table > 0 && m.cpu.mirrors > 0 && m.cpu.shadows > 0, "{m:?}");
+}
+
+fn overlay(glass: bool, t: &Tokens) -> Build {
+    let mut b = SceneBuilder::new();
+    if glass {
+        let o = t.glass(GlassTier::Full, GlassSurface::Overlay);
+        let f = t.glass(GlassTier::Flat, GlassSurface::Overlay);
+        let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source: GlassSource::Live };
+        b.glass(Key::of("pop"), Rect::new(0.0, 0.0, 80.0, 60.0), o.radius, &g);
+    } else {
+        b.rect(Key::of("pop"), Rect::new(0.0, 0.0, 80.0, 60.0), &RectStyle::fill(Color::hex(0x2a2f3a)));
+    }
+    b.finish()
+}
+
+#[test]
+fn only_live_glass_captures_and_an_unchanged_live_blur_allocates_nothing() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let per_frame = |glass: bool| {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let page = off.renderer.add_widget(full()).expect("a widget handle");
+        let mut s = Scene::new();
+        s.reconcile(sampler(&t, &text, 20.0, &[0, 1, 2], 0.0), Fades::NONE);
+        off.renderer.apply(page, &s.patch()).expect("the patch applies");
+        let pop = off.renderer.add_widget(Placement { rect: Rect::new(10.0, 30.0, 90.0, 90.0), layer: Layer::Overlay }).expect("a widget handle");
+        let mut o = Scene::new();
+        o.reconcile(overlay(glass, &t), Fades::NONE);
+        off.renderer.apply(pop, &o.patch()).expect("the patch applies");
+        let _ = off.shot(&gpu);
+        let _ = off.shot(&gpu);
+        let a = off.renderer.blur_stats().live;
+        let _ = off.shot(&gpu);
+        let b = off.renderer.blur_stats().live;
+        (b.passes - a.passes, b.allocations - a.allocations)
+    };
+    assert_eq!(per_frame(false), (0, 0), "an overlay without live glass ran the live blur");
+    assert_eq!(per_frame(true), (4, 0), "an unchanged live blur allocated its passes again");
+}
+
+#[test]
+fn a_refused_glyph_draws_a_missing_glyph_mark_until_it_is_placed() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let one_cell = RendererOptions { glyph_page: 16, glyph_budget: 16 * 16, ..RendererOptions::default() };
+    let draw = |s: &str| {
+        let mut off = Offscreen::new(&gpu, SIZE, one_cell, text.clone());
+        let id = off.renderer.add_widget(full()).expect("a widget handle");
+        let mut scene = Scene::new();
+        scene.reconcile(word(&text, s), Fades::NONE);
+        off.renderer.apply(id, &scene.patch()).expect("the patch applies");
+        off.shot(&gpu)
+    };
+    assert!(draw("12") != draw("1"), "a refused 2 drew nothing, so 12 reads 1");
+}
+
+#[test]
+fn a_sprite_edge_never_samples_its_neighbour_in_the_atlas() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let opts = RendererOptions { art_page: 64, art_budget: 64 * 64 * 4, ..RendererOptions::default() };
+    let solid = |c: [u8; 4]| -> Vec<u8> { (0..16 * 16).flat_map(|_| c).collect() };
+    let draw = |neighbour: [u8; 4]| {
+        let mut off = Offscreen::new(&gpu, SIZE, opts, text.clone());
+        off.renderer.set_art(&gpu.queue, ArtId(0), "red", 16, 16, &solid([255, 0, 0, 255])).expect("red uploads");
+        off.renderer.set_art(&gpu.queue, ArtId(1), "neighbour", 16, 16, &solid(neighbour)).expect("the neighbour uploads");
+        let id = off.renderer.add_widget(full()).expect("a widget handle");
+        let mut b = SceneBuilder::new();
+        b.art(Key::of("sprite"), Rect::new(10.2, 10.0, 12.2, 26.0), ArtId(0), 0.0, Color::hex(0xffffff));
+        let mut scene = Scene::new();
+        scene.reconcile(b.finish(), Fades::NONE);
+        off.renderer.apply(id, &scene.patch()).expect("the patch applies");
+        off.shot(&gpu)
+    };
+    assert!(draw([0, 255, 0, 255]) == draw([255, 0, 0, 255]), "the sprite's edge sampled its green neighbour");
+}
+
+#[test]
+fn a_patch_shaped_by_another_text_system_is_refused() {
+    let gpu = gpu();
+    let bound = Arc::new(TextSystem::bundled_only());
+    let other = Arc::new(TextSystem::bundled_only());
+    let body = scene_style::TypeStyle { size: 12.0, line_height: 16.0, weight: 400, tracking: 0.0, tabular: false };
+    let a = bound.shape("A", &body, None).glyphs[0].id;
+    let b = other.shape("B", &body, None).glyphs[0].id;
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &bound);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut scene = Scene::new();
+    scene.reconcile(word(&other, "B"), Fades::NONE);
+    let applied = off.renderer.apply(id, &scene.patch());
+    assert!(applied.is_err(), "a B shaped elsewhere (glyph {b:?}) was accepted by a renderer whose glyph {a:?} is A");
+}
+
+#[test]
+fn a_hatch_composites_at_authored_alpha_then_takes_the_widget_opacity_once() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let mut off = Offscreen::new(&gpu, SIZE, RendererOptions::default(), text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut b = SceneBuilder::new();
+    b.hatch(Key::of("hatch"), Rect::new(10.0, 10.0, 110.0, 110.0), &Hatch { pitch: 12.0, width: 9.0, radius: 0.0, line: Color::hex(0xff0000), ground: Color::hex(0x0000ff) });
+    let mut scene = Scene::new();
+    scene.reconcile(b.finish(), Fades::NONE);
+    let mut patch = scene.patch();
+    patch.widget = Some(scene_marks::WidgetState { fraction: 1.0, opacity: 0.5 });
+    off.renderer.apply(id, &patch).expect("the patch applies");
+    let shot = off.shot(&gpu);
+    let px: Vec<&[u8]> = shot.rgba.chunks_exact(4).collect();
+    assert!(px.iter().any(|p| p[0] > 100), "the stripe is visible");
+    assert!(!px.iter().any(|p| p[0] > 100 && p[2] > 30), "a covered stripe let its ground show through");
+}
+
+#[test]
+fn what_a_patch_requires_beyond_the_binding_limit_is_refused_by_name_and_what_fits_draws() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let big = |n: u32| scene_marks::Patch { pool_len: Some(n), ..scene_marks::Patch::default() };
+    off.renderer.apply(id, &big(900_000)).expect("900,000 records fit the binding limit");
+    let _ = off.shot(&gpu);
+    let dl = gpu.device.limits();
+    let limit = u64::from(dl.max_storage_buffer_binding_size).min(dl.max_buffer_size);
+    let n = (limit / 64 + 1) as u32;
+    let want = refused(PatchError::BeyondDevice { buffer: Buffer::Records, required: u64::from(n) * 64, limit });
+    assert_eq!(off.renderer.apply(id, &big(n)), want, "a pool past the device's binding limit was accepted");
+    let _ = off.shot(&gpu);
+}
+
+#[test]
+fn renderer_options_are_checked_against_the_device() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let dl = gpu.device.limits();
+    let many = RendererOptions { glyph_page: 128, ..RendererOptions::default() };
+    let mut off = Offscreen::new(&gpu, SIZE, many, text.clone());
+    let _ = off.shot(&gpu);
+    assert_eq!(off.renderer.memory().gpu.glyph_atlas, 128 * 128 * u64::from(dl.max_texture_array_layers).min(512));
+    let one = RendererOptions { glyph_page: 64, glyph_budget: 64 * 64, ..RendererOptions::default() };
+    let off = Offscreen::new(&gpu, SIZE, one, text.clone());
+    assert_eq!(off.renderer.memory().gpu.glyph_atlas, 64 * 64, "a one-page budget allocated more than one page");
+    let max = dl.max_texture_dimension_2d.min(u32::from(u16::MAX));
+    let zero = RendererOptions { glyph_page: 0, ..RendererOptions::default() };
+    assert_eq!(Renderer::new(&gpu.device, FORMAT, zero, text.clone()).err(), Some(OptionsError::GlyphPage { page: 0, max }));
+    let tiny_art = RendererOptions { art_page: 2, ..RendererOptions::default() };
+    assert_eq!(Renderer::new(&gpu.device, FORMAT, tiny_art, text).err(), Some(OptionsError::ArtPage { page: 2, min: 3, max }));
+}
+
+#[test]
+fn art_dimensions_are_checked_before_their_size_is_computed() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let mut off = Offscreen::new(&gpu, SIZE, RendererOptions::default(), text);
+    assert!(matches!(off.renderer.set_art(&gpu.queue, ArtId(0), "huge", 1 << 31, 1 << 31, &[]), Err(ArtError::LargerThanPage { .. })));
+    assert!(matches!(off.renderer.set_art(&gpu.queue, ArtId(u32::MAX), "far", 1, 1, &[1; 4]), Err(ArtError::IdBeyondTable { .. })));
+}
+
+#[test]
+fn a_size_changing_art_replacement_reclaims_its_old_space_and_a_failed_one_keeps_the_old_image() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let small = RendererOptions { art_page: 16, art_budget: 16 * 16 * 4, ..RendererOptions::default() };
+    let mut off = Offscreen::new(&gpu, SIZE, small, text);
+    let q = &gpu.queue;
+    off.renderer.set_art(q, ArtId(0), "a", 4, 4, &[9; 64]).expect("4 by 4 fits beside the placeholder");
+    off.renderer.set_art(q, ArtId(1), "b", 12, 4, &[9; 192]).expect("12 by 4 fits below");
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 4, 6, &[9; 96]), Ok(()), "the replaced image's space was stranded");
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 14, 14, &[9; 784]), Err(ArtError::AtlasFull));
+    assert!(!off.renderer.art_is_placeholder(ArtId(0)), "a failed replacement dropped the image it was replacing");
+}
+
+#[test]
+fn a_failed_art_upload_names_a_placeholder_that_patches_may_use() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let small = RendererOptions { art_page: 16, art_budget: 16 * 16 * 4, ..RendererOptions::default() };
+    let mut off = Offscreen::new(&gpu, SIZE, small, text);
+    let l = look(&t, GlassTier::Full);
+    off.renderer.set_backdrop(l.backdrop);
+    assert_eq!(off.renderer.set_art(&gpu.queue, ArtId(7), "flag:KES", 14, 14, &[200; 784]), Err(ArtError::AtlasFull));
+    assert!(off.renderer.art_is_placeholder(ArtId(7)));
+    assert_eq!(off.renderer.art_name(ArtId(7)), Some("flag:KES"));
+    let blank = empty_page(&gpu, &t);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut b = SceneBuilder::new();
+    b.art(Key::of("flag"), Rect::new(10.0, 10.0, 60.0, 40.0), ArtId(7), 0.0, Color::hex(0xffffff));
+    let mut scene = Scene::new();
+    scene.reconcile(b.finish(), Fades::NONE);
+    assert_eq!(off.renderer.apply(id, &scene.patch()), Ok(()), "a patch naming art whose upload failed was refused");
+    assert!(off.shot(&gpu) != blank, "the placeholder drew nothing");
+}
+
+#[test]
+fn a_handle_from_another_renderer_is_refused() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let mut first = Offscreen::new(&gpu, SIZE, RendererOptions::default(), text.clone());
+    let mut second = Offscreen::new(&gpu, SIZE, RendererOptions::default(), text);
+    let mine = first.renderer.add_widget(full()).expect("a widget handle");
+    let theirs = second.renderer.add_widget(full()).expect("a widget handle");
+    assert_eq!(second.renderer.remove_widget(mine), Err(RenderError::ForeignWidget(mine)), "the first renderer's handle removed the second's widget");
+    assert_eq!(second.renderer.remove_widget(theirs), Ok(()));
+}
+
+fn live_glass(t: &Tokens, source: GlassSource, slot_opacity: f32, clip: Option<Rect>) -> Build {
+    let o = t.glass(GlassTier::Full, GlassSurface::Overlay);
+    let f = t.glass(GlassTier::Flat, GlassSurface::Overlay);
+    let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source };
+    let mut b = SceneBuilder::new();
+    let slot = b.slot(Key::of("slot"), Transform { opacity: slot_opacity, ..Transform::IDENTITY });
+    b.set_slot(slot);
+    if let Some(c) = clip {
+        let c = b.clip(c);
+        b.set_clip(c);
+    }
+    b.glass(Key::of("pop"), Rect::new(0.0, 0.0, 80.0, 60.0), o.radius, &g);
+    b.finish()
+}
+
+#[test]
+fn culled_live_glass_asks_for_no_capture() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let passes = |build: Build, opacity: f32| {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let page = off.renderer.add_widget(full()).expect("a widget handle");
+        let mut s = Scene::new();
+        s.reconcile(sampler(&t, &text, 20.0, &[0, 1, 2], 0.0), Fades::NONE);
+        off.renderer.apply(page, &s.patch()).expect("the patch applies");
+        let pop = off.renderer.add_widget(Placement { rect: Rect::new(10.0, 30.0, 90.0, 90.0), layer: Layer::Overlay }).expect("a widget handle");
+        let mut o = Scene::new();
+        o.reconcile(build, Fades::NONE);
+        let mut p = o.patch();
+        p.widget = Some(scene_marks::WidgetState { fraction: 1.0, opacity });
+        off.renderer.apply(pop, &p).expect("the patch applies");
+        let _ = off.shot(&gpu);
+        let a = off.renderer.blur_stats().live.passes;
+        let _ = off.shot(&gpu);
+        off.renderer.blur_stats().live.passes - a
+    };
+    assert_eq!(passes(live_glass(&t, GlassSource::Live, 1.0, None), 1.0), 4, "visible live glass is blurred");
+    let culled = [
+        ("widget opacity 0", passes(live_glass(&t, GlassSource::Live, 1.0, None), 0.0)),
+        ("slot opacity 0", passes(live_glass(&t, GlassSource::Live, 0.0, None), 1.0)),
+        ("an empty clip", passes(live_glass(&t, GlassSource::Live, 1.0, Some(Rect::new(5.0, 5.0, 5.0, 5.0))), 1.0)),
+    ];
+    let blurred: Vec<&str> = culled.iter().filter(|c| c.1 != 0).map(|c| c.0).collect();
+    assert!(blurred.is_empty(), "culled live glass was captured and blurred under {blurred:?}");
+}
+
+#[test]
+fn live_glass_on_the_page_layer_draws_from_the_baked_backdrop() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let draw = |page_source: GlassSource| {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let page = off.renderer.add_widget(Placement { rect: Rect::new(110.0, 20.0, 200.0, 100.0), layer: Layer::Page }).expect("a widget handle");
+        let mut s = Scene::new();
+        s.reconcile(live_glass(&t, page_source, 1.0, None), Fades::NONE);
+        off.renderer.apply(page, &s.patch()).expect("the patch applies");
+        let pop = off.renderer.add_widget(Placement { rect: Rect::new(10.0, 30.0, 90.0, 90.0), layer: Layer::Overlay }).expect("a widget handle");
+        let mut o = Scene::new();
+        o.reconcile(live_glass(&t, GlassSource::Live, 1.0, None), Fades::NONE);
+        off.renderer.apply(pop, &o.patch()).expect("the patch applies");
+        let _ = off.shot(&gpu);
+        off.shot(&gpu)
+    };
+    assert!(draw(GlassSource::Live) == draw(GlassSource::Backdrop), "page-layer live glass sampled the overlay's capture");
 }

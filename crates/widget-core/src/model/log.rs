@@ -5,7 +5,14 @@ use std::sync::Arc;
 use crate::model::{DeltaError, Model};
 use crate::model::cell::{Cell, RowKey};
 use crate::model::codec::{Codec, CodecError, Reader, Writer};
-use crate::model::table::{Column, Row, TableError};
+use crate::model::table::{Column, Row};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppendError {
+    DuplicateKey,
+    Width,
+    Overflow,
+}
 
 #[derive(Clone, Debug)]
 pub struct Log<C = Cell> {
@@ -113,12 +120,15 @@ impl<C> Log<C> {
         self.rows.get(row).and_then(|r| r.cells.get(column))
     }
 
-    pub fn append(&mut self, key: RowKey, cells: Vec<C>) -> Result<usize, TableError> {
+    pub fn append(&mut self, key: RowKey, cells: Vec<C>) -> Result<usize, AppendError> {
         if cells.len() != self.columns.len() {
-            return Err(TableError::Width);
+            return Err(AppendError::Width);
         }
         if self.index.contains_key(&key) {
-            return Err(TableError::DuplicateKey);
+            return Err(AppendError::DuplicateKey);
+        }
+        if self.total() == u64::MAX {
+            return Err(AppendError::Overflow);
         }
         self.index.insert(key.clone(), self.total());
         self.rows.push_back(Row { key, cells });
@@ -162,6 +172,9 @@ impl<C> Log<C> {
         }
         if base.limit.is_some_and(|l| base.rows.len() - skip + d.appended.len() > l as usize) {
             return Err(DeltaError::Bound);
+        }
+        if base.total().checked_add(d.appended.len() as u64).is_none() {
+            return Err(DeltaError::Overflow);
         }
         for (k, column, _) in &d.cells {
             if !kept(k) && !added.contains(k) {

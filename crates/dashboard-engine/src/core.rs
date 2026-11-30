@@ -9,23 +9,32 @@ use crate::cadence::{Cadence, Clock, cadence};
 pub type SourceId = usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Which {
-    Now,
-    Next,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
     pub source: SourceId,
-    pub which: Which,
     pub hour: i32,
     pub generation: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Progress {
-    pub hourly: f32,
-    pub daily: f32,
+    pub hours_baked: u64,
+    pub hours: u64,
+    pub days_baked: u64,
+    pub days: u64,
+}
+
+impl Progress {
+    pub fn hourly(&self) -> f64 {
+        share(self.hours_baked, self.hours)
+    }
+
+    pub fn daily(&self) -> f64 {
+        share(self.days_baked, self.days)
+    }
+}
+
+fn share(part: u64, whole: u64) -> f64 {
+    if whole == 0 { 0.0 } else { part as f64 / whole as f64 }
 }
 
 #[derive(Clone, Debug)]
@@ -52,53 +61,135 @@ pub struct Reading {
 }
 
 impl Reading {
-    fn is_for(&self, hour: i32, generation: u64) -> bool {
-        self.generation == generation && self.hour == hour && self.shows == hour && self.quality == Quality::Exact
+    pub(crate) fn is_final(&self) -> bool {
+        self.quality == Quality::Exact && self.shows == self.hour
+    }
+
+    pub(crate) fn rank(&self) -> (i32, u8) {
+        let quality = match self.quality {
+            Quality::Exact => 2,
+            Quality::Coarse => 1,
+            Quality::Beyond => 0,
+        };
+        (self.shows, quality)
+    }
+
+    fn picture(&self) -> bool {
+        self.state.missing.is_none()
     }
 }
 
-#[derive(Clone, Debug, Default)]
-struct Slot {
-    asked: Option<(i32, u64)>,
-    delivered: bool,
-    reading: Option<Reading>,
-    nothing: bool,
-    outside: bool,
-    failed: Option<String>,
-    moved: bool,
+#[derive(Clone, Debug)]
+pub(crate) enum Answer {
+    Reading(Reading),
+    Nothing,
+    Outside,
+    Failed(String),
 }
 
-impl Slot {
-    fn is_final(&self) -> bool {
-        if self.delivered && self.outside {
-            return true;
-        }
-        match (self.asked, &self.reading) {
-            (Some((hour, generation)), Some(reading)) => self.delivered && self.failed.is_none() && reading.is_for(hour, generation),
-            _ => self.delivered && self.outside,
+#[derive(Clone, Debug)]
+pub(crate) struct Answered {
+    pub hour: i32,
+    pub answer: Answer,
+    pub issued: u64,
+}
+
+impl Answered {
+    pub(crate) fn is_final(&self) -> bool {
+        match &self.answer {
+            Answer::Reading(r) => r.is_final(),
+            Answer::Outside => true,
+            Answer::Nothing | Answer::Failed(_) => false,
         }
     }
 }
 
-struct Source {
+#[derive(Clone, Debug)]
+pub(crate) enum Verdict {
+    Outside,
+    NotRecorded(Reading),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Final {
+    pub hour: i32,
+    pub generation: u64,
+    pub verdict: Verdict,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Asked {
+    pub hour: i32,
+    pub generation: u64,
+    pub issued: u64,
+}
+
+pub(crate) struct Source {
     instance: Instance,
-    now: Slot,
-    next: Slot,
     progress: Progress,
+    pub(crate) revision: u64,
+    pub(crate) asked: Vec<Asked>,
+    pub(crate) answers: Vec<Answered>,
+    pub(crate) picture: Option<Reading>,
+    pub(crate) verdict: Option<Final>,
+    ahead: Vec<Reading>,
 }
 
 impl Source {
-    fn slot(&mut self, which: Which) -> &mut Slot {
-        match which {
-            Which::Now => &mut self.now,
-            Which::Next => &mut self.next,
+    fn answer(&self, hour: i32) -> Option<&Answered> {
+        self.answers.iter().find(|a| a.hour == hour)
+    }
+
+    fn is_asked(&self, hour: i32, generation: u64) -> bool {
+        self.asked.iter().any(|a| a.hour == hour && a.generation == generation)
+    }
+
+    fn needs(&self, hour: i32, generation: u64, wanted: bool) -> bool {
+        if self.is_asked(hour, generation) {
+            return false;
+        }
+        match self.answer(hour) {
+            Some(a) if a.is_final() => false,
+            Some(a) => self.revision > a.issued,
+            None => wanted,
+        }
+    }
+
+    pub(crate) fn verdict_for(&self, hour: i32, generation: u64) -> Option<&Verdict> {
+        self.verdict.as_ref().filter(|f| f.hour == hour && f.generation == generation).map(|f| &f.verdict)
+    }
+
+    fn presentable(&self, hour: i32, generation: u64) -> bool {
+        self.verdict_for(hour, generation).is_some() || self.picture.as_ref().is_some_and(|r| r.generation == generation)
+    }
+
+    fn settle(&mut self, hour: i32, generation: u64) {
+        if let Some(a) = self.answers.iter().find(|a| a.hour == hour && a.is_final()) {
+            match &a.answer {
+                Answer::Reading(r) if !r.picture() => self.verdict = Some(Final { hour, generation, verdict: Verdict::NotRecorded(r.clone()) }),
+                Answer::Outside => self.verdict = Some(Final { hour, generation, verdict: Verdict::Outside }),
+                _ => {}
+            }
+            if self.verdict.as_ref().is_some_and(|f| f.generation == generation) {
+                self.picture.take_if(|r| r.generation != generation);
+            }
+        }
+        let (due, ahead): (Vec<Reading>, Vec<Reading>) = std::mem::take(&mut self.ahead).into_iter().partition(|r| r.hour <= hour);
+        self.ahead = ahead;
+        let Some(best) = due.into_iter().max_by_key(Reading::rank) else { return };
+        let better = match &self.picture {
+            Some(r) if r.generation == generation => best.rank() > r.rank(),
+            _ => true,
+        };
+        if better {
+            self.picture = Some(best);
         }
     }
 }
 
 #[derive(Default)]
 pub struct Engine {
-    sources: Vec<Source>,
+    pub(crate) sources: Vec<Source>,
     generation: u64,
     cadence: Option<Cadence>,
     read_slot: Option<(i32, i32, u64)>,
@@ -113,8 +204,11 @@ pub struct Decision {
     pub now: Option<Arc<State>>,
     pub next: Option<Arc<State>>,
     pub hour: i32,
+    pub next_hour: Option<i32>,
+    pub at: i32,
     pub fraction: f32,
     pub progress: Option<Progress>,
+    pub generation: Option<u64>,
 }
 
 impl Engine {
@@ -126,7 +220,7 @@ impl Engine {
         if let Some(at) = self.sources.iter().position(|s| s.instance == instance) {
             return at;
         }
-        self.sources.push(Source { instance, now: Slot::default(), next: Slot::default(), progress: Progress::default() });
+        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new() });
         self.sources.len() - 1
     }
 
@@ -158,13 +252,7 @@ impl Engine {
         let source = &mut self.sources[source];
         if source.progress != progress {
             source.progress = progress;
-            for slot in [&mut source.now, &mut source.next] {
-                if slot.delivered && !slot.is_final() {
-                    slot.asked = None;
-                } else if slot.asked.is_some() && !slot.delivered {
-                    slot.moved = true;
-                }
-            }
+            source.revision += 1;
         }
     }
 
@@ -172,8 +260,9 @@ impl Engine {
         if clock.generation != self.generation {
             self.generation = clock.generation;
             for source in &mut self.sources {
-                source.now.asked = None;
-                source.next = Slot::default();
+                source.asked.clear();
+                source.answers.clear();
+                source.ahead.clear();
             }
         }
         let mut cadence = cadence(clock);
@@ -188,25 +277,18 @@ impl Engine {
         let generation = self.generation;
         let reading_frame = self.read_slot != Some((cadence.slot, cadence.stride, generation));
         self.read_slot = Some((cadence.slot, cadence.stride, generation));
+        let kept = self.extent.map_or(cadence.hour, |e| cadence.hour.min(e.last()));
         let mut out = Vec::new();
         for (id, source) in self.sources.iter_mut().enumerate() {
-            let want = (cadence.hour, generation);
-            let promoted = source.next.asked == Some(want) && source.next.delivered && source.next.failed.is_none();
-            if source.now.asked != Some(want) && (reading_frame || source.now.asked.is_none()) {
-                if promoted {
-                    source.now = std::mem::take(&mut source.next);
-                } else {
-                    source.now.asked = Some(want);
-                    source.now.delivered = false;
-                    out.push(Request { source: id, which: Which::Now, hour: cadence.hour, generation });
+            source.settle(cadence.hour, generation);
+            source.answers.retain(|a| a.hour >= kept);
+            let wanted = reading_frame || !source.presentable(cadence.hour, generation);
+            let hours = std::iter::once((cadence.hour, wanted)).chain(cadence.next.filter(|&n| n != cadence.hour).map(|n| (n, true)));
+            for (hour, wanted) in hours {
+                if source.needs(hour, generation, wanted) {
+                    source.asked.push(Asked { hour, generation, issued: source.revision });
+                    out.push(Request { source: id, hour, generation });
                 }
-            }
-            match cadence.next {
-                Some(hour) if source.next.asked != Some((hour, generation)) => {
-                    source.next = Slot { asked: Some((hour, generation)), ..Slot::default() };
-                    out.push(Request { source: id, which: Which::Next, hour, generation });
-                }
-                Some(_) | None => {}
             }
         }
         out
@@ -214,27 +296,33 @@ impl Engine {
 
     pub fn deliver(&mut self, delivery: Delivery) -> bool {
         let Delivery { request, found } = delivery;
-        let current = self.generation;
-        let Some(source) = self.sources.get_mut(request.source) else { return false };
-        let slot = source.slot(request.which);
-        if request.generation != current || slot.asked != Some((request.hour, request.generation)) {
+        let generation = self.generation;
+        let hour = self.cadence.map(|c| c.hour);
+        let Some(source) = self.sources.get_mut(request.source) else {
             self.dropped += 1;
             return false;
+        };
+        let at = source.asked.iter().position(|a| a.hour == request.hour && a.generation == request.generation);
+        let (Some(at), true) = (at, request.generation == generation) else {
+            self.dropped += 1;
+            return false;
+        };
+        let asked = source.asked.swap_remove(at);
+        let answer = match found {
+            Found::Reading { shows, quality, state } => Answer::Reading(Reading { hour: request.hour, shows, quality, state, generation }),
+            Found::Nothing => Answer::Nothing,
+            Found::Outside => Answer::Outside,
+            Found::Failed(why) => Answer::Failed(why),
+        };
+        if let Answer::Reading(r) = &answer
+            && r.picture()
+        {
+            source.ahead.push(r.clone());
         }
-        slot.delivered = true;
-        slot.nothing = false;
-        slot.outside = false;
-        slot.failed = None;
-        match found {
-            Found::Reading { shows, quality, state } => {
-                slot.reading = Some(Reading { hour: request.hour, shows, quality, state, generation: request.generation });
-            }
-            Found::Nothing => slot.nothing = true,
-            Found::Outside => slot.outside = true,
-            Found::Failed(why) => slot.failed = Some(why),
-        }
-        if std::mem::take(&mut slot.moved) && !slot.is_final() {
-            slot.asked = None;
+        source.answers.retain(|a| a.hour != request.hour);
+        source.answers.push(Answered { hour: request.hour, answer, issued: asked.issued });
+        if let Some(hour) = hour {
+            source.settle(hour, generation);
         }
         true
     }
@@ -242,42 +330,66 @@ impl Engine {
     pub fn decide(&self, source: SourceId, playing: bool) -> Decision {
         let source = &self.sources[source];
         let cadence = self.cadence.unwrap_or(Cadence { stride: 1, hour: 0, slot: 0, next: None, fraction: 0.0 });
-        let hour = cadence.hour;
-        let waiting = Decision { body: Body::Waiting, chip: TimeChip::Reading { hour, spinner: true }, now: None, next: None, hour, fraction: 0.0, progress: Some(source.progress) };
-        let asked_now = source.now.asked == Some((hour, self.generation)) && source.now.delivered;
-        if asked_now && source.now.outside {
-            return Decision { body: Body::OutsideRecording { covers: None }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, ..waiting };
-        }
-        if asked_now && let Some(why) = &source.now.failed {
-            let failure = widget_core::body::Failure { reason: Some(why.clone()), detail: why.clone() };
-            return Decision { body: Body::Failed { failure, retry: widget_core::body::Retry::Local }, progress: None, chip: TimeChip::Reading { hour, spinner: false }, ..waiting };
-        }
-        let Some(now) = &source.now.reading else {
-            if source.now.nothing {
-                return waiting;
-            }
-            let loading = Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false };
-            return Decision { body: loading, progress: None, ..waiting };
+        let (hour, generation) = (cadence.hour, self.generation);
+        let waiting = Decision {
+            body: Body::Waiting,
+            chip: TimeChip::Reading { hour, spinner: true },
+            now: None,
+            next: None,
+            hour,
+            next_hour: None,
+            at: hour,
+            fraction: 0.0,
+            progress: Some(source.progress),
+            generation: None,
         };
-        if now.is_for(hour, self.generation) {
-            if let Some(missing) = &now.state.missing {
-                let body = Body::NotRecorded { reason: Some(missing.to_string()), span: None };
-                return Decision { body, chip: TimeChip::Live { playing }, progress: None, ..waiting };
+        match source.verdict_for(hour, generation) {
+            Some(Verdict::Outside) => {
+                return Decision { body: Body::OutsideRecording { covers: None }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, generation: Some(generation), ..waiting };
             }
-            let next = source.next.reading.as_ref().filter(|n| Some(n.hour) == cadence.next && n.is_for(n.hour, self.generation) && n.state.missing.is_none());
+            Some(Verdict::NotRecorded(r)) => {
+                let body = Body::NotRecorded { reason: r.state.missing.as_ref().map(ToString::to_string), span: None };
+                return Decision { body, chip: TimeChip::Live { playing }, progress: None, generation: Some(generation), ..waiting };
+            }
+            None => {}
+        }
+        match &source.picture {
+            Some(r) if r.generation == generation && r.is_final() && r.hour == hour => {
+                let next = cadence.next.and_then(|n| source.answer(n)).and_then(|a| match &a.answer {
+                    Answer::Reading(n) if n.is_final() && n.picture() => Some(n),
+                    _ => None,
+                });
+                return Decision {
+                    body: Body::Picture,
+                    chip: TimeChip::Live { playing },
+                    now: Some(Arc::clone(&r.state)),
+                    next: next.map(|n| Arc::clone(&n.state)),
+                    next_hour: next.map(|n| n.hour),
+                    fraction: if next.is_some() { cadence.fraction } else { 0.0 },
+                    progress: None,
+                    generation: Some(generation),
+                    ..waiting
+                };
+            }
+            _ => {}
+        }
+        if let Some(Answered { answer: Answer::Failed(why), .. }) = source.answer(hour) {
+            let failure = widget_core::body::Failure { reason: Some(why.clone()), detail: why.clone() };
+            return Decision { body: Body::Failed { failure, retry: widget_core::body::Retry::Local }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, ..waiting };
+        }
+        if let Some(r) = &source.picture {
             return Decision {
-                body: Body::Picture,
-                chip: TimeChip::Live { playing },
-                now: Some(Arc::clone(&now.state)),
-                next: next.map(|n| Arc::clone(&n.state)),
-                hour,
-                fraction: if next.is_some() { cadence.fraction } else { 0.0 },
-                progress: None,
+                body: Body::Held { since: r.shows },
+                chip: TimeChip::Held { hour: r.shows },
+                now: Some(Arc::clone(&r.state)),
+                hour: r.shows,
+                generation: Some(r.generation),
+                ..waiting
             };
         }
-        if now.state.missing.is_some() {
+        if source.answer(hour).is_some() {
             return waiting;
         }
-        Decision { body: Body::Held { since: now.shows }, chip: TimeChip::Held { hour: now.shows }, now: Some(Arc::clone(&now.state)), next: None, hour: now.shows, fraction: 0.0, progress: Some(source.progress) }
+        Decision { body: Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false }, progress: None, ..waiting }
     }
 }

@@ -1,0 +1,284 @@
+use std::sync::Arc;
+
+use dataset::{Instance, State, catalogue};
+use scene_marks::{Fades, Rect};
+use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+use timeline::{Quality, Span};
+use views::{Family, OptionValue, Program, Read, View};
+use widget_bars::{BarsBuilder, BarsModel, Who};
+use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+use widget_core::testing::MonoMeasure;
+use widget_core::{Body, Ctx, Fixed, Format, Reason, TextValue, TimeChip, Value};
+
+use crate::cadence::{Clock, cadence, on_grid};
+use crate::core::{Delivery, Engine, Found, Progress, Request};
+use crate::page::{Page, Placement};
+
+fn clock(position: f64, speed: f64, playing: bool, generation: u64) -> Clock {
+    Clock { position, speed, frame_rate: 60.0, playing, generation }
+}
+
+fn army() -> Instance {
+    catalogue::ARMY.instance(catalogue::ARMY.defaults())
+}
+
+fn cover(baked: u64, total: u64) -> Progress {
+    Progress { hours_baked: baked, hours: total, days_baked: 1, days: 1 }
+}
+
+fn hours(requests: &[Request]) -> Vec<i32> {
+    requests.iter().map(|r| r.hour).collect()
+}
+
+fn state(hour: i32) -> Arc<State> {
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+    for (i, tag) in ["AAA", "BBB"].into_iter().enumerate() {
+        let value = Value::known(Fixed::from(i64::from(hour % 97) + i as i64 * 10));
+        let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, Cell::Value(value)]).unwrap();
+    }
+    Arc::new(State::new(table))
+}
+
+fn refused() -> Arc<State> {
+    Arc::new(State { table: Table::default(), missing: Some("Army totals are not recorded".into()) })
+}
+
+fn exact(request: &Request) -> Delivery {
+    Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, state: state(request.hour) } }
+}
+
+struct Kit {
+    tokens: Tokens,
+    styles: FamilyStyles,
+    text: MonoMeasure,
+}
+
+impl Kit {
+    fn new() -> Self {
+        Self { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
+    }
+
+    fn cx(&self) -> Ctx<'_> {
+        Ctx::new(&self.tokens, &self.styles, &self.text, 0)
+    }
+
+    fn fades(&self) -> Fades {
+        Fades { enter: self.tokens.motion.enter.seconds(), exit: self.tokens.motion.exit.seconds() }
+    }
+}
+
+fn page_of(view: &'static View, options: views::Options) -> Page {
+    Page::new(vec![Placement { view, options, rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], Span::new(0, 1_000_000).unwrap()).unwrap()
+}
+
+fn race_page() -> Page {
+    let race = views::find("army-size", "race").unwrap();
+    page_of(race, race.options(Vec::new()).unwrap())
+}
+
+#[test]
+fn r3_1_a_seek_cuts_on_the_frame_the_new_reading_is_shown_however_late_it_comes() {
+    for playing in [true, false] {
+        let kit = Kit::new();
+        let speed = if playing { 30.0 } else { 0.0 };
+        let dt = 1.0 / 60.0;
+        let mut page = race_page();
+        for position in [700.0, 700.2] {
+            let c = clock(position, speed, playing, 0);
+            for r in page.requests(&c) {
+                page.deliver(exact(&r));
+            }
+            page.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
+        }
+        let mut late = Vec::new();
+        for position in [100.0, 100.2, 100.4] {
+            let c = clock(position, speed, playing, 1);
+            late.extend(page.requests(&c));
+            page.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
+        }
+        let c = clock(100.4, speed, playing, 1);
+        for r in late {
+            page.deliver(Delivery { request: r, found: Found::Reading { shows: r.hour, quality: Quality::Exact, state: refused() } });
+        }
+        page.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
+        let mut fresh = race_page();
+        for r in fresh.requests(&c) {
+            fresh.deliver(Delivery { request: r, found: Found::Reading { shows: r.hour, quality: Quality::Exact, state: refused() } });
+        }
+        fresh.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
+        assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }), "playing {playing}: {:?}", page.panel(0).body());
+        assert_eq!(page.panel(0).scene().draw_list().len(), fresh.panel(0).scene().draw_list().len(), "playing {playing}: the old rows fade over the first reading of the new generation");
+    }
+}
+
+#[test]
+fn r3_2_a_lookahead_still_outstanding_is_the_current_request_when_the_clock_gets_there() {
+    let mut engine = Engine::new();
+    let source = engine.source(army());
+    let first = engine.frame(&clock(100.0, 30.0, true, 0));
+    assert_eq!(hours(&first), [100, 101]);
+    engine.deliver(exact(&first[0]));
+    let at_101 = engine.frame(&clock(101.0, 30.0, true, 0));
+    assert!(!hours(&at_101).contains(&101), "101 is asked twice: {:?}", hours(&at_101));
+    assert!(engine.deliver(exact(&first[1])), "the lookahead's answer is dropped");
+    let shown = engine.decide(source, true);
+    assert_eq!((shown.body, shown.hour), (Body::Picture, 101));
+}
+
+#[test]
+fn r3_3_a_request_replaced_by_a_seek_takes_nothing_from_the_one_it_replaces() {
+    let mut engine = Engine::new();
+    let source = engine.source(army());
+    engine.frame(&clock(500.0, 0.0, false, 0));
+    engine.set_progress(source, cover(1, 2));
+    let sought = engine.frame(&clock(600.0, 0.0, false, 1));
+    assert_eq!(hours(&sought), [600]);
+    engine.deliver(Delivery { request: sought[0], found: Found::Nothing });
+    assert!(engine.frame(&clock(600.0, 0.0, false, 1)).is_empty(), "coverage has not moved since 600 was asked, so it is not asked again");
+}
+
+#[test]
+fn r3_4_coverage_is_counted_so_the_last_hour_of_a_long_branch_still_counts() {
+    let mut engine = Engine::new();
+    let source = engine.source(army());
+    engine.set_progress(source, cover(33_554_431, 33_554_432));
+    let first = engine.frame(&clock(500.0, 0.0, false, 0));
+    engine.deliver(Delivery { request: first[0], found: Found::Nothing });
+    engine.set_progress(source, cover(33_554_432, 33_554_432));
+    assert_eq!(hours(&engine.frame(&clock(500.0, 0.0, false, 0))), [500], "the last hour baked is a coverage change");
+}
+
+#[test]
+fn r3_5_at_fast_playback_with_slow_answers_the_widget_advances_held_instead_of_freezing() {
+    let mut engine = Engine::new();
+    let source = engine.source(army());
+    let early = engine.frame(&clock(100.0, 1_440.0, true, 0));
+    let later = engine.frame(&clock(124.0, 1_440.0, true, 0));
+    assert_eq!((hours(&early), hours(&later)), (vec![100], vec![124]));
+    assert!(engine.deliver(exact(&early[0])), "an answer for an earlier hour of this generation is dropped");
+    assert_eq!(engine.decide(source, true).body, Body::Held { since: 100 });
+    assert!(engine.deliver(exact(&later[0])));
+    let shown = engine.decide(source, true);
+    assert_eq!((shown.body, shown.hour), (Body::Picture, 124));
+}
+
+#[test]
+fn r3_7_an_empty_or_older_lookahead_neither_blanks_the_widget_nor_jumps_it_back() {
+    for older in [false, true] {
+        let mut engine = Engine::new();
+        let source = engine.source(army());
+        let asked = engine.frame(&clock(100.0, 30.0, true, 0));
+        engine.deliver(exact(&asked[0]));
+        let found = if older { Found::Reading { shows: 90, quality: Quality::Beyond, state: state(90) } } else { Found::Nothing };
+        engine.deliver(Delivery { request: asked[1], found });
+        engine.frame(&clock(101.0, 30.0, true, 0));
+        assert_eq!(engine.decide(source, true).body, Body::Held { since: 100 }, "older {older}");
+    }
+}
+
+#[test]
+fn r3_8_the_first_hour_of_a_branch_reached_inside_a_stride_is_read() {
+    let mut engine = Engine::new();
+    let source = engine.source(army());
+    engine.set_extent(Span::new(100, 400).unwrap());
+    let before = engine.frame(&clock(99.0, 1_440.0, true, 0));
+    assert_eq!(hours(&before), [99]);
+    engine.deliver(Delivery { request: before[0], found: Found::Outside });
+    assert_eq!(on_grid(99, 24), on_grid(100, 24), "both samples fall in one stride");
+    let first = engine.frame(&clock(100.0, 1_440.0, true, 0));
+    assert_eq!(hours(&first), [100], "the branch's first hour is never read while the stride lasts");
+    engine.deliver(exact(&first[0]));
+    assert_eq!(engine.decide(source, true).body, Body::Picture);
+}
+
+fn factories(tags: &[&str]) -> Arc<State> {
+    let mut columns = vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art")];
+    for g in ["military", "naval", "civilian", "all"] {
+        columns.push(Column::new(format!("{g}.available"), g));
+    }
+    let mut table = Table::new(columns);
+    for tag in tags {
+        let mut cells = vec![Cell::Text(TextValue::from_option(Some(tag), Reason::new("no name").unwrap())), Cell::Paint(Paint::Series(0)), Cell::Empty];
+        cells.extend((1..=4).map(|v| Cell::Value(Value::known(Fixed::from(v)))));
+        table.push(RowKey::from(*tag), cells).unwrap();
+    }
+    Arc::new(State::new(table))
+}
+
+#[test]
+fn r3_6_the_chip_says_what_is_presented_when_a_held_reading_cannot_be_drawn() {
+    let kit = Kit::new();
+    let view = views::find("factories", "country").unwrap();
+    let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("BBB"))))]).unwrap();
+    let mut page = page_of(view, options);
+    let c = clock(48.0, 0.0, false, 0);
+    for r in page.requests(&c) {
+        page.deliver(Delivery { request: r, found: Found::Reading { shows: 47, quality: Quality::Coarse, state: factories(&["AAA"]) } });
+    }
+    page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(*page.panel(0).body(), Body::Waiting);
+    assert_eq!(page.panel(0).frame().time, Some(TimeChip::Reading { hour: 48, spinner: true }), "the chip still says Held from hour 47 over an empty widget");
+}
+
+#[test]
+fn r3_21_an_unbound_selection_asks_for_a_choice_instead_of_saying_not_recorded() {
+    let kit = Kit::new();
+    let view = views::find("factories", "country").unwrap();
+    let mut page = page_of(view, view.options(Vec::new()).unwrap());
+    let c = clock(48.0, 0.0, false, 0);
+    for r in page.requests(&c) {
+        page.deliver(Delivery { request: r, found: Found::Reading { shows: 48, quality: Quality::Exact, state: factories(&["AAA"]) } });
+    }
+    page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
+    let prompt = view.choose.expect("the view declares what it asks for").prompt;
+    assert_eq!(*page.panel(0).body(), Body::Choose { choice: widget_core::body::Choice::Country { prompt: Some(prompt.to_owned()) } });
+}
+
+fn by_hour(_: &views::Options, _: &State, hour: i32) -> Result<BarsModel, String> {
+    let mut b = BarsBuilder::race(hour, "Hour", Format::Integer);
+    b.row("AAA", Who::named("Hour", Paint::Series(0)), Value::known(Fixed::from(i64::from(hour))));
+    b.build().map_err(|e| e.to_string())
+}
+
+static BY_HOUR: View = View {
+    kind: "probe",
+    view: "by-hour",
+    title: "Probe",
+    group: "Probe",
+    label: "By hour",
+    family: Family::Bars,
+    reads: &[Read { dataset: "land.army", params: &[] }],
+    options: &[],
+    choose: None,
+    program: Program::BarsAt(by_hour),
+};
+
+#[test]
+fn r3_24_a_per_hour_program_is_evaluated_at_each_hour_never_restamped() {
+    let kit = Kit::new();
+    let mut page = page_of(&BY_HOUR, BY_HOUR.options(Vec::new()).unwrap());
+    let shared = state(700);
+    for hour in [700, 701] {
+        let c = clock(f64::from(hour), 0.0, false, 0);
+        for r in page.requests(&c) {
+            page.deliver(Delivery { request: r, found: Found::Reading { shows: r.hour, quality: Quality::Exact, state: Arc::clone(&shared) } });
+        }
+        page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
+        let model = page.panel(0).model().expect("a picture");
+        let value = model.rows.cell(0, model.rows.column(widget_bars::col::VALUE).unwrap()).value().and_then(Value::measured);
+        assert_eq!(value, Some(Fixed::from(i64::from(hour))), "hour {hour}: the model was restamped, not evaluated");
+    }
+}
+
+#[test]
+fn r3_25_grid_arithmetic_holds_at_both_ends_of_the_hour_range() {
+    for hour in [i32::MIN, i32::MIN + 1, i32::MAX - 1, i32::MAX] {
+        for stride in crate::STRIDES {
+            let slot = on_grid(hour, stride);
+            assert!(slot <= hour, "{hour} {stride}: {slot}");
+        }
+    }
+    let low = cadence(&clock(f64::from(i32::MIN), 1_440.0, true, 0));
+    assert!(low.slot <= low.hour);
+}

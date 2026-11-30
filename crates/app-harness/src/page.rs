@@ -210,7 +210,18 @@ pub struct StepStats {
     pub patch_bytes: usize,
     pub max_patch_bytes: usize,
     pub family_bytes: [(usize, usize); 6],
-    pub seconds: [f64; 4],
+    pub phases: Option<[f64; 4]>,
+    pub panel_seconds: f64,
+}
+
+impl StepStats {
+    pub fn add_patch(&mut self, family: Family, bytes: usize) {
+        self.patch_bytes += bytes;
+        self.max_patch_bytes = self.max_patch_bytes.max(bytes);
+        let f = &mut self.family_bytes[family as usize];
+        f.0 += bytes;
+        f.1 += 1;
+    }
 }
 
 pub struct DemoPage {
@@ -222,6 +233,8 @@ pub struct DemoPage {
     pub widgets: Vec<Widget>,
     pub hour: f64,
     figure_clock: f64,
+    figure_tick: i64,
+    figure_hour: i64,
 }
 
 const CHART_SPAN: f64 = 720.0;
@@ -328,7 +341,18 @@ impl DemoPage {
                 chart_step: i64::MIN,
             });
         }
-        DemoPage { cfg, tokens, styles, theme, entities, widgets, hour: f64::from(crate::family_page::JAN_1936 + 2000), figure_clock: 0.0 }
+        DemoPage {
+            cfg,
+            tokens,
+            styles,
+            theme,
+            entities,
+            widgets,
+            hour: f64::from(crate::family_page::JAN_1936 + 2000),
+            figure_clock: 0.0,
+            figure_tick: i64::MIN,
+            figure_hour: 0,
+        }
     }
 
     pub fn look(&self) -> Look {
@@ -367,8 +391,14 @@ impl DemoPage {
         } else {
             Fades::NONE
         };
-        let figure_tick = if self.cfg.figures_every_frame { self.hour.floor() as i64 } else { (self.figure_clock * 8.0).floor() as i64 };
+        let tick = if self.cfg.figures_every_frame { self.hour.floor() as i64 } else { (self.figure_clock * 8.0).floor() as i64 };
+        if tick != self.figure_tick {
+            self.figure_tick = tick;
+            self.figure_hour = self.hour.floor() as i64;
+        }
+        let figure_hour = self.figure_hour;
         let mut stats = StepStats::default();
+        let mut phases = [0.0f64; 4];
         let ctx = Ctx { t: &self.tokens, s: &self.styles, e: &self.entities, text };
         let hour = self.hour;
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, text, crate::ctx_revision(self.cfg.mode, self.cfg.scale)).with_art(&crate::family_page::Flags);
@@ -376,35 +406,27 @@ impl DemoPage {
         for (i, w) in self.widgets.iter_mut().enumerate() {
             if let Some(live) = w.live.as_mut() {
                 let t0 = std::time::Instant::now();
-                let p = live.step(&cx, hour, &clock, fades, true);
-                stats.seconds[0] += t0.elapsed().as_secs_f64();
-                let b = p.bytes();
-                stats.patch_bytes += b;
-                stats.max_patch_bytes = stats.max_patch_bytes.max(b);
-                let f = &mut stats.family_bytes[w.family as usize];
-                f.0 += b;
-                f.1 += 1;
+                let (p, rebuilt) = live.step(&cx, hour, &clock, fades, true);
+                stats.panel_seconds += t0.elapsed().as_secs_f64();
+                stats.rebuilt += usize::from(rebuilt);
+                stats.add_patch(w.family, p.bytes());
                 stats.marks += live.scene().mark_count();
                 stats.records += live.scene().record_count();
                 out(i, &w.placement, p);
                 continue;
             }
-            let rebuilt = w.update(&ctx, hour, figure_tick, settle, fades, dt as f32, &mut stats.seconds);
+            let rebuilt = w.update(&ctx, hour, figure_hour, settle, fades, dt as f32, &mut phases);
             stats.rebuilt += usize::from(rebuilt);
             let t3 = std::time::Instant::now();
             w.scene.advance(dt as f32);
             let p = w.scene.patch();
-            stats.seconds[3] += t3.elapsed().as_secs_f64();
-            let b = p.bytes();
-            stats.patch_bytes += b;
-            stats.max_patch_bytes = stats.max_patch_bytes.max(b);
-            let f = &mut stats.family_bytes[w.family as usize];
-            f.0 += b;
-            f.1 += 1;
+            phases[3] += t3.elapsed().as_secs_f64();
+            stats.add_patch(w.family, p.bytes());
             stats.marks += w.scene.mark_count();
             stats.records += w.scene.record_count();
             out(i, &w.placement, p);
         }
+        stats.phases = Some(phases);
         stats
     }
 }
@@ -510,18 +532,18 @@ fn frame(b: &mut SceneBuilder, c: &Ctx<'_>, w: &Widget, summary: &str) -> Rect {
 }
 
 impl Widget {
-    fn update(&mut self, c: &Ctx<'_>, hour: f64, figure_tick: i64, settle: f32, fades: Fades, dt: f32, t: &mut [f64; 4]) -> bool {
+    fn update(&mut self, c: &Ctx<'_>, hour: f64, figure_hour: i64, settle: f32, fades: Fades, dt: f32, t: &mut [f64; 4]) -> bool {
         let k = hour.floor() as i64;
         let frac = (hour - k as f64) as f32;
         let rebuilt = match self.family {
             Family::Chart => {
                 let step = (hour / CHART_STEP).floor() as i64;
-                let changed = step != self.chart_step || figure_tick != self.built_figure;
+                let changed = step != self.chart_step || figure_hour != self.built_figure;
                 if changed {
                     self.chart_step = step;
-                    self.built_figure = figure_tick;
+                    self.built_figure = figure_hour;
                     let t0 = std::time::Instant::now();
-                    let b = self.build_chart(c, step, figure_tick);
+                    let b = self.build_chart(c, step, figure_hour);
                     let t1 = std::time::Instant::now();
                     self.scene.reconcile(b, fades);
                     t[0] += (t1 - t0).as_secs_f64();
@@ -533,17 +555,17 @@ impl Widget {
                 changed
             }
             _ => {
-                let changed = k != self.built_reading || figure_tick != self.built_figure;
+                let changed = k != self.built_reading || figure_hour != self.built_figure;
                 if changed {
                     self.built_reading = k;
-                    self.built_figure = figure_tick;
+                    self.built_figure = figure_hour;
                     let t0 = std::time::Instant::now();
                     let b = match self.family {
-                        Family::Table => self.build_table(c, k, figure_tick),
+                        Family::Table => self.build_table(c, k, figure_hour),
                         Family::Bars => unreachable!("bars widgets are live family panels"),
                         Family::Heat => self.build_heat(c, k),
-                        Family::Ring => self.build_ring(c, k, figure_tick),
-                        Family::Chart | Family::Overlay => self.build_overlay(c, figure_tick),
+                        Family::Ring => self.build_ring(c, k, figure_hour),
+                        Family::Chart | Family::Overlay => self.build_overlay(c, figure_hour),
                     };
                     let t1 = std::time::Instant::now();
                     self.scene.reconcile(b, fades);

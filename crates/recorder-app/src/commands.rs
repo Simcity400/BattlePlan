@@ -317,7 +317,9 @@ pub async fn choose_save_folder(
             return Ok(None);
         };
         let receipt = app.state::<Arc<Recorder>>().admit(What::Change)?;
-        receipt.carry(|| update(move |settings| settings.choose_save_folder(folder))).map(Some)
+        let mut refused = None;
+        let view = receipt.carry(|| update(|settings| refused = settings.choose_save_folder(folder).err()))?;
+        refused.map_or(Ok(Some(view)), |error| Err(error.to_string()))
     })
     .await
 }

@@ -4,7 +4,10 @@ mod fonts;
 pub use atlas::{AtlasEntry, AtlasStats, AtlasUpload, GlyphAtlas};
 
 use fonts::Fonts;
-use harfrust::{BufferFlags, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
+use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
+use icu_normalizer::ComposingNormalizerBorrowed;
+use unicode_bidi::BidiInfo;
+use unicode_segmentation::UnicodeSegmentation;
 use scene_marks::{GlyphId, PlacedGlyph, ShapedText, TextMeasure};
 use scene_style::TypeStyle;
 use skrifa::instance::Size;
@@ -12,6 +15,7 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{MetadataProvider, Tag};
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use vello_cpu::kurbo::{self, Shape};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -44,8 +48,8 @@ pub enum Ink {
 
 impl Ink {
     pub fn of_tint(rgba: u32) -> Ink {
-        let [r, g, b, _] = rgba.to_le_bytes().map(|v| f32::from(v) / 255.0);
-        if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 { Ink::Light } else { Ink::Dark }
+        let [r, g, b, _] = rgba.to_le_bytes().map(u32::from);
+        if 2126 * r + 7152 * g + 722 * b > 1_275_000 { Ink::Light } else { Ink::Dark }
     }
 }
 
@@ -81,6 +85,24 @@ pub struct GlyphBitmap {
 }
 
 pub const STEM_DARKENING: [f32; 2] = [0.0, 0.46];
+pub const GLYPH_ID_LIMIT: u32 = 1 << 31;
+static NEXT_GLYPH: AtomicU32 = AtomicU32::new(0);
+
+pub struct GlyphIds<'a>(std::sync::MutexGuard<'a, Inner>);
+
+impl GlyphIds<'_> {
+    pub fn contains(&self, id: GlyphId) -> bool {
+        self.0.keys.contains_key(&id.0)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MissingBox {
+    pub left: i16,
+    pub top: i16,
+    pub width: u16,
+    pub height: u16,
+}
 const SHAPE_CACHE_ENTRIES: usize = 16_384;
 const TABULAR_SAFE: &str = "0123456789,.% /kMBK\u{2265}";
 
@@ -102,7 +124,7 @@ struct Inner {
     numerals: HashMap<(u32, u16), Box<Numerals>>,
     stats: TextStats,
     glyphs: HashMap<GlyphKey, GlyphId>,
-    keys: Vec<GlyphKey>,
+    keys: HashMap<u32, GlyphKey>,
     instances: HashMap<(u16, u16), ShaperInstance>,
     cache: HashMap<u64, (CacheKey, ShapedText, u64)>,
     tabular: HashMap<(char, u16), Option<(u32, f32)>>,
@@ -131,7 +153,7 @@ impl TextSystem {
                 numerals: HashMap::new(),
                 stats: TextStats::default(),
                 glyphs: HashMap::new(),
-                keys: Vec::new(),
+                keys: HashMap::new(),
                 instances: HashMap::new(),
                 cache: HashMap::new(),
                 tabular: HashMap::new(),
@@ -150,6 +172,23 @@ impl TextSystem {
         self.lock().keys.len()
     }
 
+    pub fn glyphs(&self) -> GlyphIds<'_> {
+        GlyphIds(self.lock())
+    }
+
+    pub fn missing_box(&self, id: GlyphId) -> Option<MissingBox> {
+        let inner = self.lock();
+        let key = inner.keys.get(&id.0).copied()?;
+        let face = &inner.fonts.faces[usize::from(key.face)];
+        let size = key.size_q as f32 / 64.0;
+        let location = face.location(f32::from(key.weight_q));
+        let advance = face.font().glyph_metrics(Size::new(size), &location).advance_width(skrifa::GlyphId::new(key.glyph)).unwrap_or(size * 0.5);
+        let ascent = (face.ascent * size / face.upem).round();
+        let descent = (face.descent * size / face.upem).round();
+        let width = (advance.round() - 2.0).max(1.0);
+        Some(MissingBox { left: 1, top: -(ascent as i16), width: width as u16, height: (ascent + descent).max(1.0) as u16 })
+    }
+
     pub fn stats(&self) -> TextStats {
         self.lock().stats
     }
@@ -164,7 +203,7 @@ impl TextSystem {
 
     pub fn raster(&self, id: GlyphId, ink: Ink) -> GlyphBitmap {
         let inner = self.lock();
-        let Some(key) = inner.keys.get(id.0 as usize).copied() else { return GlyphBitmap::default() };
+        let Some(key) = inner.keys.get(&id.0).copied() else { return GlyphBitmap::default() };
         let face = &inner.fonts.faces[usize::from(key.face)];
         let font = face.font();
         let size = key.size_q as f32 / 64.0;
@@ -198,6 +237,7 @@ impl TextSystem {
     }
 
     fn shape_style(&self, text: &str, style: &Style, max_width: Option<f32>) -> ShapedText {
+        let text = &*ComposingNormalizerBorrowed::new_nfc().normalize(text);
         let mut inner = self.lock();
         inner.stats.calls += 1;
         if let Some(composed) = inner.compose(text, style, max_width) {
@@ -208,6 +248,7 @@ impl TextSystem {
     }
 
     fn width_style(&self, text: &str, style: &Style) -> f32 {
+        let text = &*ComposingNormalizerBorrowed::new_nfc().normalize(text);
         let mut inner = self.lock();
         inner.stats.calls += 1;
         if let Some(w) = inner.numeral_width(text, style) {
@@ -221,6 +262,13 @@ impl TextSystem {
 impl Default for TextSystem {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn extend_run(runs: &mut Vec<(u16, usize, usize)>, first: usize, face: u16, at: usize, end: usize) {
+    match runs[first..].last_mut() {
+        Some(r) if r.0 == face => r.2 = end,
+        _ => runs.push((face, at, end)),
     }
 }
 
@@ -246,7 +294,6 @@ impl OutlinePen for Pen<'_> {
 
 struct Laid {
     glyphs: Vec<PlacedGlyph>,
-    ends: Vec<(usize, f32)>,
     pen: f32,
 }
 
@@ -341,8 +388,9 @@ impl Inner {
         if let Some(&id) = self.glyphs.get(&key) {
             return id;
         }
-        let id = GlyphId(self.keys.len() as u32);
-        self.keys.push(key);
+        let id = GlyphId(NEXT_GLYPH.fetch_add(1, Ordering::Relaxed));
+        assert!(id.0 < GLYPH_ID_LIMIT, "more than {GLYPH_ID_LIMIT} glyphs were interned in this process");
+        self.keys.insert(id.0, key);
         self.glyphs.insert(key, id);
         id
     }
@@ -359,11 +407,13 @@ impl Inner {
         Some(key)
     }
 
-    fn shape_run(&mut self, face: u16, text: &str, flags: BufferFlags, style: &Style, size_dev: f32, laid: &mut Laid) {
+    fn shape_run(&mut self, face: u16, text: &str, flags: BufferFlags, rtl: bool, style: &Style, laid: &mut Laid) {
+        let size_dev = style.size;
         let mut buffer = self.buffer.take().unwrap_or_default();
         buffer.set_flags(flags);
         buffer.push_str(text);
         buffer.guess_segment_properties();
+        buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
         let features = if style.tabular { vec![Feature::new(Tag::new(b"tnum"), 1, ..)] } else { Vec::new() };
         let instance_key = self.ensure_instance(face, style.weight);
         let out = {
@@ -386,7 +436,6 @@ impl Inner {
         for (gid, cluster, x_off, y_off, adv) in infos {
             if last_cluster != Some(cluster) {
                 if last_cluster.is_some() || !laid.glyphs.is_empty() {
-                    laid.ends.push((laid.glyphs.len(), laid.pen));
                     laid.pen += tracking;
                 }
                 last_cluster = Some(cluster);
@@ -406,12 +455,12 @@ impl Inner {
         if let Some(&hit) = self.tabular.get(&(c, wq)) {
             return hit;
         }
-        let mut probe = Laid { glyphs: Vec::new(), ends: Vec::new(), pen: 0.0 };
+        let mut probe = Laid { glyphs: Vec::new(), pen: 0.0 };
         let mut s = [0u8; 4];
         let upem = self.fonts.primary().upem;
         let found = if self.fonts.faces[0].covers(c) {
-            self.shape_run(0, c.encode_utf8(&mut s), BufferFlags::empty(), &Style { size: upem, weight, tabular: true, tracking: 0.0 }, upem, &mut probe);
-            (probe.glyphs.len() == 1).then(|| (self.keys[probe.glyphs[0].id.0 as usize].glyph, probe.pen / upem))
+            self.shape_run(0, c.encode_utf8(&mut s), BufferFlags::empty(), false, &Style { size: upem, weight, tabular: true, tracking: 0.0 }, &mut probe);
+            (probe.glyphs.len() == 1).then(|| (self.keys[&probe.glyphs[0].id.0].glyph, probe.pen / upem))
         } else {
             None
         };
@@ -420,71 +469,82 @@ impl Inner {
     }
 
     fn shape(&mut self, text: &str, style: &Style, max_width: Option<f32>) -> ShapedText {
-        let size_dev = style.size;
-        let mut laid = Laid { glyphs: Vec::new(), ends: Vec::new(), pen: 0.0 };
-        let simple = style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c));
-        let mut done = false;
-        if simple {
-            let parts: Option<Vec<(u32, f32)>> = text.chars().map(|c| self.tabular_glyph(c, style.weight)).collect();
-            if let Some(parts) = parts {
-                for (gid, adv) in parts {
-                    if !laid.glyphs.is_empty() {
-                        laid.ends.push((laid.glyphs.len(), laid.pen));
-                    }
-                    let id = self.intern(0, gid, size_dev, style.weight);
-                    laid.glyphs.push(PlacedGlyph { id, x: laid.pen.round() as i32, y: 0 });
-                    laid.pen += adv * size_dev;
-                }
-                done = true;
-            }
-        }
-        if !done {
-            let mut runs: Vec<(u16, usize, usize)> = Vec::new();
-            let mut current = None;
-            for (i, c) in text.char_indices() {
-                let face = self.fonts.face_for(c, current).unwrap_or(0);
-                match runs.last_mut() {
-                    Some(r) if r.0 == face => r.2 = i + c.len_utf8(),
-                    _ => runs.push((face, i, i + c.len_utf8())),
-                }
-                current = Some(face);
-            }
-            let n = runs.len();
-            for (k, (face, a, b)) in runs.into_iter().enumerate() {
-                let mut flags = BufferFlags::empty();
-                if k == 0 {
-                    flags |= BufferFlags::BEGINNING_OF_TEXT;
-                }
-                if k + 1 == n {
-                    flags |= BufferFlags::END_OF_TEXT;
-                }
-                self.shape_run(face, &text[a..b], flags, style, size_dev, &mut laid);
-            }
+        let mut laid = self.lay(text, style);
+        let truncated = max_width.is_some_and(|max| laid.pen > max + 0.01);
+        if let Some(max) = max_width.filter(|_| truncated) {
+            laid = self.truncate(text, style, max);
         }
         let primary = self.fonts.primary();
         let ascent = primary.ascent * style.size / primary.upem;
         let descent = primary.descent * style.size / primary.upem;
-        let mut truncated = false;
-        if let Some(max) = max_width {
-            let max_dev = max;
-            if laid.pen > max_dev + 0.01 {
-                truncated = true;
-                let mut ell = Laid { glyphs: Vec::new(), ends: Vec::new(), pen: 0.0 };
-                self.shape_run(0, "\u{2026}", BufferFlags::empty(), &Style { tracking: 0.0, ..*style }, size_dev, &mut ell);
-                if ell.pen > max_dev {
-                    laid.glyphs.clear();
-                    laid.pen = 0.0;
-                } else {
-                    let keep = laid.ends.iter().rev().find(|(_, end)| end + ell.pen <= max_dev).copied().unwrap_or((0, 0.0));
-                    laid.glyphs.truncate(keep.0);
-                    for g in ell.glyphs {
-                        laid.glyphs.push(PlacedGlyph { x: g.x + keep.1.round() as i32, ..g });
+        ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated }
+    }
+
+    fn truncate(&mut self, text: &str, style: &Style, max: f32) -> Laid {
+        let mut kept = String::with_capacity(text.len() + 3);
+        let ends: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+        for &end in ends.iter().rev() {
+            kept.clear();
+            kept.push_str(&text[..end]);
+            kept.push('\u{2026}');
+            let l = self.lay(&kept, style);
+            if l.pen <= max {
+                return l;
+            }
+        }
+        Laid { glyphs: Vec::new(), pen: 0.0 }
+    }
+
+    fn face_runs(&mut self, text: &str, offset: usize, runs: &mut Vec<(u16, usize, usize)>) {
+        let first = runs.len();
+        let mut cluster: Vec<char> = Vec::new();
+        for (a, g) in text.grapheme_indices(true) {
+            let (a, b) = (offset + a, offset + a + g.len());
+            cluster.clear();
+            cluster.extend(g.chars());
+            let current = runs[first..].last().map(|r| r.0);
+            match (cluster.len() > 1).then(|| self.fonts.face_for_cluster(&cluster, current)).flatten() {
+                Some(face) => extend_run(runs, first, face, a, b),
+                None => {
+                    let mut at = a;
+                    for &ch in &cluster {
+                        let face = self.fonts.face_for(ch, runs[first..].last().map(|r| r.0)).unwrap_or(0);
+                        extend_run(runs, first, face, at, at + ch.len_utf8());
+                        at += ch.len_utf8();
                     }
-                    laid.pen = keep.1 + ell.pen;
                 }
             }
         }
-        ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated }
+    }
+
+    fn lay(&mut self, text: &str, style: &Style) -> Laid {
+        let mut laid = Laid { glyphs: Vec::new(), pen: 0.0 };
+        let bidi = BidiInfo::new(text, None);
+        let mut runs: Vec<(u16, usize, usize, bool)> = Vec::new();
+        let mut faces: Vec<(u16, usize, usize)> = Vec::new();
+        for para in &bidi.paragraphs {
+            let (levels, visual) = bidi.visual_runs(para, para.range.clone());
+            for r in visual {
+                let rtl = levels[r.start].is_rtl();
+                faces.clear();
+                self.face_runs(&text[r.clone()], r.start, &mut faces);
+                if rtl {
+                    faces.reverse();
+                }
+                runs.extend(faces.iter().map(|&(f, a, b)| (f, a, b, rtl)));
+            }
+        }
+        for (face, a, b, rtl) in runs {
+            let mut flags = BufferFlags::empty();
+            if a == 0 {
+                flags |= BufferFlags::BEGINNING_OF_TEXT;
+            }
+            if b == text.len() {
+                flags |= BufferFlags::END_OF_TEXT;
+            }
+            self.shape_run(face, &text[a..b], flags, rtl, style, &mut laid);
+        }
+        laid
     }
 }
 
