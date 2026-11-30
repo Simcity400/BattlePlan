@@ -10,7 +10,7 @@ use crate::layout::{ChartLayout, ChartState, ChartTarget, LinePlace, Raw, axis_k
 use crate::model::{Form, Interpolation, TimeChartModel};
 
 fn window(l: &ChartLayout) -> Window {
-    Window { px: (l.plot.x0, l.plot.x1), data: Tween::new(l.window, l.window_next) }
+    Window { px: (l.plot.x0, l.plot.x1), data: Tween::new(l.window, l.window_next), origin: 0.0 }
 }
 
 fn plain(key: Key) -> Projection {
