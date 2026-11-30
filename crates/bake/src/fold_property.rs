@@ -120,19 +120,33 @@ fn key(instance: &Instance, chunk: Span) -> CacheKey {
     CacheKey::new(b"generated campaign".to_vec(), 1, view, instance.descriptor.version)
 }
 
-fn job(cache: &Cache, campaign: &Campaign, chunk: Span, pass: Pass, kill: Option<i32>) -> Result<bool, TestCaseError> {
+pub(crate) struct Chunking<'a> {
+    pub cuts: &'a [u8],
+    pub order: &'a [u8],
+    pub kill: (bool, u8, u8),
+    pub commit: u8,
+}
+
+fn job(cache: &Cache, campaign: &Campaign, chunk: Span, pass: Pass, kill: Option<i32>, commit: i32) -> Result<(), TestCaseError> {
     let units = instances();
     let datasets: Vec<&'static Dataset> = units.iter().map(|(d, _)| *d).collect();
     let mut folds: Vec<Box<dyn Fold>> = units.iter().map(|(d, i)| open(d, i)).collect();
-    let mut lanes: Vec<Lane> = units.iter().map(|(_, i)| Lane::new(key(i, chunk))).collect();
+    let mut lanes: Vec<Lane> = units
+        .iter()
+        .map(|(_, i)| {
+            let mut lane = Lane::new(key(i, chunk));
+            lane.commit = commit;
+            lane
+        })
+        .collect();
     let stop = AtomicBool::new(false);
     let mut feed = Killing { feed: Readers::new(&campaign.recording, &campaign.stretches, &datasets), stop: kill.map(|at| (&stop, at)) };
     drive::produce(cache, chunk, pass, &mut lanes, &mut folds, &mut feed, &stop);
-    if stop.load(Ordering::Relaxed) {
+    if kill.is_some() {
         for lane in &mut lanes {
             drop(lane.writer.take());
         }
-        return Ok(false);
+        return Ok(());
     }
     for (lane, (_, instance)) in lanes.iter_mut().zip(&units) {
         match drive::finish(cache, chunk, lane) {
@@ -141,29 +155,31 @@ fn job(cache: &Cache, campaign: &Campaign, chunk: Span, pass: Pass, kill: Option
             Finished::Rebuild => return Err(TestCaseError::fail(format!("{instance} {pass:?} {}..{} was found damaged", chunk.first(), chunk.last()))),
         }
     }
-    Ok(true)
+    Ok(())
 }
 
-fn chunked(campaign: &Campaign, cuts: &[u8], kill: (bool, u8, u8), hourly: &[Vec<State>]) -> Result<(), TestCaseError> {
+fn chunked(campaign: &Campaign, chunking: &Chunking<'_>, hourly: &[Vec<State>]) -> Result<(), TestCaseError> {
     let span = campaign.span;
-    let mut firsts: Vec<i32> = cuts.iter().map(|&c| span.first() + i32::from(c)).filter(|&h| h > span.first() && h <= span.last()).collect();
+    let mut firsts: Vec<i32> = chunking.cuts.iter().map(|&c| span.first() + i32::from(c)).filter(|&h| h > span.first() && h <= span.last()).collect();
     firsts.sort_unstable();
     firsts.dedup();
     firsts.insert(0, span.first());
     let chunks: Vec<Span> = firsts.iter().enumerate().map(|(i, &first)| Span::new(first, firsts.get(i + 1).map_or(span.last(), |next| next - 1)).unwrap()).collect();
     let root = dir();
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
-    let (kill_coarse, kill_chunk, kill_at) = kill;
+    let (kill_coarse, kill_chunk, kill_at) = chunking.kill;
     let kill_chunk = usize::from(kill_chunk) % chunks.len();
+    let commit = i32::from(chunking.commit.max(1));
+    let mut visits: Vec<usize> = (0..chunks.len()).collect();
+    visits.sort_by_key(|&at| (chunking.order.get(at).copied().unwrap_or(0), at));
     for pass in [Pass::Coarse, Pass::Fine] {
-        for (at, &chunk) in chunks.iter().enumerate() {
+        for &at in &visits {
+            let chunk = chunks[at];
             let killed = (at == kill_chunk && (pass == Pass::Coarse) == kill_coarse).then(|| chunk.first() + i32::from(kill_at) % (chunk.last() - chunk.first() + 1));
-            if killed.is_some() && job(&cache, campaign, chunk, pass, killed)? {
-                continue;
+            if killed.is_some() {
+                job(&cache, campaign, chunk, pass, killed, commit)?;
             }
-            if !job(&cache, campaign, chunk, pass, None)? {
-                return Err(TestCaseError::fail("an uninterrupted job stopped"));
-            }
+            job(&cache, campaign, chunk, pass, None, commit)?;
         }
     }
     for ((_, instance), states) in instances().iter().zip(hourly) {
@@ -182,6 +198,10 @@ fn chunked(campaign: &Campaign, cuts: &[u8], kill: (bool, u8, u8), hourly: &[Vec
 }
 
 pub(crate) fn check(plan: &Plan, cuts: &[u8], kill: (bool, u8, u8)) -> Result<(), TestCaseError> {
+    check_with(plan, &Chunking { cuts, order: &[], kill, commit: 5 })
+}
+
+pub(crate) fn check_with(plan: &Plan, chunking: &Chunking<'_>) -> Result<(), TestCaseError> {
     let campaign = plan.write();
     let mut all = Vec::new();
     for (dataset, instance) in instances() {
@@ -194,7 +214,7 @@ pub(crate) fn check(plan: &Plan, cuts: &[u8], kill: (bool, u8, u8)) -> Result<()
         }
         all.push(states);
     }
-    chunked(&campaign, cuts, kill, &all)
+    chunked(&campaign, chunking, &all)
 }
 
 fn cases() -> u32 {
@@ -204,8 +224,8 @@ fn cases() -> u32 {
 proptest! {
     #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
-    fn a_datasets_stored_state_is_a_function_of_the_recording(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), kill in (any::<bool>(), any::<u8>(), any::<u8>())) {
-        check(&plan, &cuts, kill)?;
+    fn a_datasets_stored_state_is_a_function_of_the_recording(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), order in proptest::collection::vec(any::<u8>(), 0..5), kill in (any::<bool>(), any::<u8>(), any::<u8>()), commit in 1u8..12) {
+        check_with(&plan, &Chunking { cuts: &cuts, order: &order, kill, commit })?;
     }
 }
 
@@ -301,4 +321,26 @@ fn unplaced_survives_empty_population() {
     assert_eq!(army.unplaced, 2);
     assert!(army.breakdown.as_ref().is_some_and(|why| why.as_str().contains(dataset::testing::WITHHELD)), "with no placed row, the mix table's own coverage says why the breakdown is missing: {:?}", army.breakdown);
     check(&plan, &[], (false, 0, 0)).unwrap();
+}
+
+#[test]
+fn a_killed_job_resumes_over_a_committed_prefix() {
+    let hours = (0..30u8).map(|n| HourPlan::recorded(vec![Op::Factories { slot: 0, military: Some(n % 7) }])).collect();
+    let campaign = Plan::new(vec![RunPlan::new(hours)]).write();
+    let root = dir();
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let chunk = campaign.span;
+    job(&cache, &campaign, chunk, Pass::Coarse, None, 4).unwrap();
+    job(&cache, &campaign, chunk, Pass::Fine, Some(chunk.first() + 20), 4).unwrap();
+    for (_, instance) in instances() {
+        let cursor = cache.open(&key(&instance, chunk), chunk, StateCodec).unwrap().expect("the killed unit is stored");
+        let through = cursor.frontier().fine_through;
+        assert!(through >= chunk.first() + 4 && through < chunk.last(), "{instance}: the kill left a committed prefix to resume over, through {through}");
+    }
+    job(&cache, &campaign, chunk, Pass::Fine, None, 4).unwrap();
+    for ((dataset, instance), hour) in instances().into_iter().flat_map(|unit| campaign.hours().map(move |hour| (unit.clone(), hour))) {
+        let mut cursor = cache.open(&key(&instance, chunk), chunk, StateCodec).unwrap().unwrap();
+        cursor.seek(hour).unwrap();
+        assert_eq!(**cursor.state().unwrap(), seeded(&campaign, dataset, &instance, hour), "{instance} hour {hour}");
+    }
 }

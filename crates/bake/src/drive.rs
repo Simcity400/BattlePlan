@@ -152,6 +152,7 @@ pub(crate) struct Lane {
     pub cost: Cost,
     pub done: Option<io::Result<Done>>,
     since: i32,
+    pub(crate) commit: i32,
     wrote: bool,
     pub trusted: bool,
     bytes: Vec<u8>,
@@ -159,7 +160,7 @@ pub(crate) struct Lane {
 
 impl Lane {
     pub(crate) fn new(key: CacheKey) -> Self {
-        Self { key, writer: None, cost: Cost::default(), done: None, since: 0, wrote: false, trusted: false, bytes: Vec::new() }
+        Self { key, writer: None, cost: Cost::default(), done: None, since: 0, commit: COMMIT_HOURS, wrote: false, trusted: false, bytes: Vec::new() }
     }
 
     fn complete(&self, pass: Pass) -> bool {
@@ -203,7 +204,7 @@ impl Lane {
             }
         }
         self.since += 1;
-        if self.since >= COMMIT_HOURS {
+        if self.since >= self.commit {
             self.since = 0;
             writer.commit()?;
         }
