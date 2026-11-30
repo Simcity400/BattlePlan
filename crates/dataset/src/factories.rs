@@ -250,6 +250,7 @@ impl Fold for Factories {
             self.shown.refuse(None);
             self.refused = false;
             all = true;
+            counted = true;
         }
         if counted || self.unplaced.is_none() {
             let unplaced = self.unplaced();
