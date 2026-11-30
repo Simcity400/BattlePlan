@@ -30,19 +30,21 @@ binding whose kind is colour:text or colour:mark is a pairing: the gate measures
 the opacity key it names, on each surface it names (the panel by default; a colour:surface
 binding of the same family, `+` to stack them, each at its own opacity key) at every coverage of
 the backdrop lights, against the text or the mark floor. An opacity key of kind opacity:series
-is a pairing of every series colour at that opacity. gate.pending names the pairings that are
-measured and reported but not refused, each with its reason; `check` and `generate` print them.
+is a pairing of every series colour at that opacity. gate.pending names pairings still below
+their floor, each with its reason and the figure it measures today (`at`); each is held to that
+figure and refused below it, and `check` and `generate` print them.
 
 What the gate guarantees: a theme, built in or custom and at any contrast, is refused by name
-unless every pairing the design declares clears its floor on each surface it names, on the full
-and the flat glass panel at every coverage of the backdrop lights, measured on the colours as the renderer
-packs and draws them (alpha in steps of 1/255, the backdrop shader's saturation), and every series
-slot clears the mark floor and keeps the palette's separation rules. A pending pairing is held to
-its recorded figure, not to its floor. Nothing else is covered: a colour a widget composes for
-itself, such as the label ink widget-core's readable_on picks over a fill or the paired left bar
-fill the bars widget mixes by leftTintRatio, is outside the gate.
-`tools/check-widget-literals.py --colour-roles` lists those uses, and for now reports them
-rather than refusing them.
+unless every pairing the design declares clears its floor, or a pending pairing its recorded
+figure, on each surface it names, on the full and the flat glass panel at every coverage of the
+backdrop lights; and every series slot clears the mark floor and keeps the palette's separation
+rules. It is measured on the composite of the colours with their alphas packed to 8 bits (steps
+of 1/255) and the backdrop shader's saturation, before the render target rounds the composite to
+8 bits: rgba(194,194,194,0.6) on black measures 4.5188 there, and its 8-bit pixel #747474
+measures 4.49295. Nothing else is covered: a colour a widget composes for itself, such as the
+label ink widget-core's readable_on picks over a fill or the paired left bar fill the bars widget
+mixes by leftTintRatio, is outside the gate. `tools/check-widget-literals.py --colour-roles`
+lists those uses, and for now reports them rather than refusing them.
 """
 import argparse
 import json
