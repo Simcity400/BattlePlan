@@ -33,9 +33,13 @@ pub enum Step {
     Wheel { x: f32, y: f32, dy: f32 },
     Until { label: String, frames: u32 },
     Damage(PathBuf),
+    Down { x: f32, y: f32 },
+    Up { x: f32, y: f32 },
+    Timeout(u32),
 }
 
 pub enum Action {
+    Timeout(u32),
     Damage(PathBuf),
     Until { label: String, frames: u32 },
     App(AppEvent),
@@ -93,6 +97,9 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Resize(size) => Action::Resize(size),
         Step::Until { label, frames } => Action::Until { label, frames },
         Step::Damage(recording) => Action::Damage(recording),
+        Step::Down { x, y } => Action::Input(vec![egui::Event::PointerMoved(egui::pos2(x, y)), egui::Event::PointerButton { pos: egui::pos2(x, y), button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]),
+        Step::Up { x, y } => Action::Input(vec![egui::Event::PointerMoved(egui::pos2(x, y)), egui::Event::PointerButton { pos: egui::pos2(x, y), button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]),
+        Step::Timeout(turns) => Action::Timeout(turns),
         Step::Wheel { x, y, dy } => Action::Input(vec![
             egui::Event::PointerMoved(egui::pos2(x, y)),
             egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE },

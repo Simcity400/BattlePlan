@@ -83,6 +83,6 @@ pub fn snapshot(shell: &Shell) -> Value {
             "rendererGpuBytes": shell.renderer_memory().gpu.tracked_total(),
             "rendererCpuBytes": shell.renderer_memory().cpu.tracked_total(),
         },
-        "accessibility": shell.chrome.tree().iter().map(|node| json!({ "depth": node.depth, "role": node.role, "label": node.label, "value": node.value, "focused": node.focused })).collect::<Vec<_>>(),
+        "accessibility": shell.chrome.tree().iter().map(|node| json!({ "depth": node.depth, "role": node.role, "label": node.label, "value": node.value, "focused": node.focused, "bounds": node.bounds.map(|b| [b.min.x, b.min.y, b.max.x, b.max.y]) })).collect::<Vec<_>>(),
     })
 }

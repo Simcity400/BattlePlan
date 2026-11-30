@@ -87,9 +87,15 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let mut target = Offscreen::new(shell.gpu(), run.size);
     let mut window = Window { minimised: false, occluded: false, size: run.size };
     let (mut app, mut events) = (Vec::new(), Vec::new());
+    let failing = std::cell::Cell::new(0u32);
     let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<_>| -> Result<(), String> {
         let input = FrameInput { dt, redraw: false, pixels_per_point: run.pixels_per_point, events: std::mem::take(events), app: std::mem::take(app), focused: true };
-        let (turned, _) = shell.turn_offscreen(input, window, &target.texture);
+        let turned = if failing.get() > 0 {
+            failing.set(failing.get() - 1);
+            shell.turn(input, window, |_| None).0
+        } else {
+            shell.turn_offscreen(input, window, &target.texture).0
+        };
         if turned == Turn::DeviceLost {
             let gpu = Gpu::new(instance, None, Some(shell.gpu().format))?;
             shell.replace_gpu(gpu)?;
@@ -114,6 +120,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 events.extend(script::click(at, egui::PointerButton::Primary));
             }
             Action::HoldFiles(held) => shell.hold_files(held),
+            Action::Timeout(turns) => failing.set(turns),
             Action::Damage(recording) => drop(shell.damage_unit(&recording)?),
             Action::Until { label, frames } => {
                 let mut left = frames;

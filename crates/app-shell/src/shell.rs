@@ -455,9 +455,11 @@ impl Shell {
             return (Turn::Idle, FrameOutput { exit: self.exit, platform: None }, None);
         }
         let Some(texture) = target(&self.gpu) else {
-            return (Turn::Hidden, FrameOutput { exit: self.exit, platform: None }, None);
+            let output = self.frame(input, None);
+            self.redraw = true;
+            return (Turn::Hidden, output, None);
         };
-        let output = self.frame(input, &texture.texture);
+        let output = self.frame(input, Some(&texture.texture));
         (Turn::Drawn, output, Some(texture))
     }
 
@@ -475,7 +477,7 @@ impl Shell {
             self.rest(input);
             return (Turn::Idle, FrameOutput { exit: self.exit, platform: None });
         }
-        (Turn::Drawn, self.frame(input, texture))
+        (Turn::Drawn, self.frame(input, Some(texture)))
     }
 
     fn saw(&mut self, window: &Window) {
@@ -605,7 +607,7 @@ impl Shell {
         self.redraw = true;
     }
 
-    fn frame(&mut self, input: FrameInput, target: &wgpu::Texture) -> FrameOutput {
+    fn frame(&mut self, input: FrameInput, target: Option<&wgpu::Texture>) -> FrameOutput {
         let cpu = cpu_now();
         let _in = InFrame::enter();
         self.counts.frames += 1;
@@ -657,7 +659,9 @@ impl Shell {
             let to_next = left.fract();
             self.due_in(if to_next > 0.0 { to_next } else { left.min(1.0) });
         }
-        self.draw(target, location == Location::Map, analytics);
+        if let Some(target) = target {
+            self.draw(target, location == Location::Map, analytics);
+        }
         self.frame_cpu_ns = cpu_now().saturating_sub(cpu);
         let mode = format!("{}/{}", if location == Location::Map { "map" } else { "dashboard" }, if sample.is_some_and(|sample| sample.playing) { "playing" } else { "paused" });
         let entry = self.meter.entry(mode).or_default();
