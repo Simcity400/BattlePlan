@@ -661,7 +661,6 @@
   ],
   "glass": {
    "saturation": "number",
-   "blend": "text",
    "backdrop": {
     "canvas": "text",
     "lights": ["text"],
@@ -679,7 +678,6 @@
      "elevation": "text"
     }
    },
-   "gatedSurface": "text",
    "use?": "text"
   },
   "elevation": [

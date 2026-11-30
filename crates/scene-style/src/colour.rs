@@ -197,10 +197,6 @@ pub(crate) fn over_encoded(top: Rgb, alpha: f64, bottom: Rgb) -> Rgb {
     [0, 1, 2].map(|i| top[i] * alpha + bottom[i] * (1.0 - alpha))
 }
 
-pub(crate) fn over_linear(top: Rgb, alpha: f64, bottom: Rgb) -> Rgb {
-    [0, 1, 2].map(|i| encode(decode(top[i]) * alpha + decode(bottom[i]) * (1.0 - alpha)))
-}
-
 pub(crate) fn saturation_rows(s: f64) -> [Rgb; 3] {
     [
         [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s],

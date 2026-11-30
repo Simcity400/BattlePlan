@@ -386,7 +386,7 @@ impl Derivation {
         let (against, target) = match floor.on {
             FloorOn::Calm => {
                 point = [[gate::calm(&GATE, |role| self.get(role)); 2]];
-                (Against::new(GATE.blend, &point), FloorTarget::CalmPanel)
+                (Against::new(&point), FloorTarget::CalmPanel)
             }
             FloorOn::Panels => {
                 panels = PanelSurfaces::over(&Panel::of(&GATE, |role| self.get(role)))?;
@@ -395,7 +395,7 @@ impl Derivation {
             FloorOn::Role(on) => {
                 opaque_target(role, on, self.get(on))?;
                 point = [[self.get(on).srgb.encoded(); 2]];
-                (Against::new(GATE.blend, &point), FloorTarget::Role(on))
+                (Against::new(&point), FloorTarget::Role(on))
             }
         };
         let lighter = match floor.on {
