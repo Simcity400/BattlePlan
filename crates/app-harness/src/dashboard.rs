@@ -199,7 +199,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let recording = dir.join("campaign.battleplan");
-        std::fs::write(&recording, b"not a real recording, only its key matters here").unwrap();
+        let identity = replay_columnar::envelope::Identity { schema: [1; 32], campaign: b"campaign".to_vec(), content: b"content".to_vec(), capture_mode: 2 };
+        let mut writer = replay_columnar::container::ContainerWriter::create(std::io::Cursor::new(Vec::new()), identity, 3, None).unwrap();
+        writer.commit(None, true, |_| Ok(())).unwrap();
+        std::fs::write(&recording, writer.file_mut().get_ref()).unwrap();
         let cache = timeline::Cache::new(dir.join("cache"), u64::MAX).unwrap();
         let identity = dataset::recording_identity(&recording).unwrap();
         let span = timeline::Span::new(0, 4_319).unwrap();
