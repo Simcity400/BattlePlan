@@ -374,6 +374,9 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&Prior<'_>>) -> Breakd
                 let colour = mix(part_colour(&c.model.rows, &c.cols, *row, cx), cx.ink(st.child_tint), st.child_tint_ratios[0]);
                 let alpha = if dimmed(&arc.piece) { st.outer_dim_opacity } else { st.outer_rest_opacity };
                 picture.push(Mark::Sector { key, centre, radii: outer, angles, gap: st.sector_gap_px, colour: colour.with_alpha(alpha) });
+                if hatched_ring || qualified(c.look(&c.value(*row))) {
+                    stripes(key.child("hatch"), centre, outer, angles, None, cx, &mut picture);
+                }
                 slices.push(Slice { piece: arc.piece.clone(), outer: true, a0: arc.a0, a1: arc.a1 });
             }
             Kind::Rest => {
@@ -399,7 +402,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&Prior<'_>>) -> Breakd
     hits.push((Piece::Ring, bounds));
 
     let hole = Rect::new(centre.x - inner.0, centre.y - inner.0, centre.x + inner.0, centre.y + inner.0);
-    let whole_rect = centre_marks(c, hole, narrow, now.is_empty(), &mut picture);
+    let whole_rect = centre_marks(c, hole, bounds.width(), narrow, now.is_empty(), &mut picture);
     hits.push((Piece::Whole, whole_rect));
     entries[0].node = Some((whole_rect, whole_spoken(c)));
 
@@ -456,7 +459,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&Prior<'_>>) -> Breakd
     BreakdownLayout { body, form: Form::Ring, narrow, cols: c.cols.clone(), picture, picture_hits: hits, picture_stamp: Stamp::fresh(), whole_rect, list, entries, ring, open, expandable }
 }
 
-fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, narrow: bool, nothing: bool, marks: &mut Vec<Mark>) -> Rect {
+fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, wide: f32, narrow: bool, nothing: bool, marks: &mut Vec<Mark>) -> Rect {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
@@ -470,22 +473,30 @@ fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, narrow: bool, nothing: bool, marks
     let tab_w = if qualified(f.look) { st.partial_gap + cx.styles.table.partial_tab_w } else { 0.0 };
     let figure = if big.width + tab_w <= room { big } else { cx.shape(&f.drawn, st.value_font, None) };
     let undrawn_note = (nothing && !c.tree.parts.is_empty()).then(|| c.whole.value.text().reason.as_ref().map_or_else(|| facts::UNDRAWN.to_owned(), |r| r.as_str().to_owned()));
-    let mut words: Vec<String> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
     if !narrow && let Some(u) = &spec.unit {
-        words.push(u.to_string());
+        lines.push(u.to_string());
     }
     if let Some(n) = composition_note(c) {
-        words.push(n.to_owned());
+        lines.push(n.to_owned());
     }
     if let Some(n) = undrawn_note {
-        words = vec![n];
+        lines = vec![n];
     }
-    let note = (!words.is_empty()).then(|| cx.shape(&words.join(" · "), st.centre_label, Some(if nothing { hole.width().max(room) } else { room })));
     let lh = |t: &scene_marks::ShapedText| t.ascent + t.descent;
-    let height = verb.as_ref().map_or(0.0, lh) + lh(&figure) + note.as_ref().map_or(0.0, lh);
-    let mut top = hole.centre().y - f32::midpoint(height, 0.0);
+    let notes: Vec<scene_marks::ShapedText> = lines.iter().map(|l| cx.shape(l, st.centre_label, None)).collect();
+    let height = verb.as_ref().map_or(0.0, lh) + lh(&figure) + notes.iter().map(lh).sum::<f32>();
+    let r = f32::midpoint(hole.width(), 0.0);
+    let cy = hole.centre().y;
+    let chord = |y0: f32, y1: f32| {
+        let d = (y0 - cy).abs().max((y1 - cy).abs());
+        let half = (r * r - d * d).max(0.0).sqrt();
+        (half + half - st.label_margin - st.label_margin).max(0.0)
+    };
+    let mut top = cy - f32::midpoint(height, 0.0);
     if let Some(t) = verb {
         let h = lh(&t);
+        let t = if t.width > chord(top, top + h) { cx.shape(&spec.label, st.centre_label, Some(chord(top, top + h))) } else { t };
         marks.push(text_mark(k("verb"), hole.centre().x - f32::midpoint(t.width, 0.0), top, h, t, ink.secondary));
         top += h;
     }
@@ -508,9 +519,12 @@ fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, narrow: bool, nothing: bool, marks
     }
     shown(marks, &none, "whole", f.look);
     top += fh;
-    if let Some(t) = note {
+    for (n, (line, t)) in lines.iter().zip(notes).enumerate() {
         let h = lh(&t);
-        marks.push(text_mark(k("note"), hole.centre().x - f32::midpoint(t.width, 0.0), top, h, t, ink.secondary));
+        let room = if nothing { wide } else { chord(top, top + h) };
+        let t = if t.width > room { cx.shape(line, st.centre_label, Some(room)) } else { t };
+        marks.push(text_mark(k("note").child(n as u64), hole.centre().x - f32::midpoint(t.width, 0.0), top, h, t, ink.secondary));
+        top += h;
     }
     figure_rect
 }
