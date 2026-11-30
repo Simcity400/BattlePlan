@@ -166,7 +166,6 @@ pub(crate) struct Source {
     ahead: Vec<Reading>,
     late: u64,
     live: bool,
-    reported: Vec<timeline::Span>,
 }
 
 impl Source {
@@ -242,6 +241,7 @@ pub struct Engine {
     dropped: u64,
     shown: u64,
     damaged: Vec<Damage>,
+    reported: Vec<(Instance, timeline::Span)>,
     extent: Option<timeline::Span>,
     pace: Option<(f64, f64, u64)>,
     step: f64,
@@ -273,7 +273,7 @@ impl Engine {
             self.sources[at].live = true;
             return at;
         }
-        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: self.floor, live: true, reported: Vec::new() });
+        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: self.floor, live: true });
         self.sources.len() - 1
     }
 
@@ -287,7 +287,6 @@ impl Engine {
         source.picture = None;
         source.verdict = None;
         source.late = floor;
-        source.reported.clear();
     }
 
     pub fn is_live(&self, source: SourceId) -> bool {
@@ -345,8 +344,8 @@ impl Engine {
                 source.answers.clear();
                 source.ahead.clear();
                 source.late = self.floor;
-                source.reported.clear();
             }
+            self.reported.clear();
         }
         let moved = match self.pace {
             Some((position, speed, generation)) if speed == clock.speed && generation == clock.generation => clock.position - position,
@@ -435,8 +434,9 @@ impl Engine {
             Found::Outside => Answer::Outside,
             Found::Failed(why) => Answer::Failed(why),
             Found::Damaged(chunk) => {
-                if !source.reported.contains(&chunk) {
-                    source.reported.push(chunk);
+                let unit = (source.instance.clone(), chunk);
+                if !self.reported.contains(&unit) {
+                    self.reported.push(unit);
                     self.damaged.push(Damage { source: request.source, instance: source.instance.clone(), chunk });
                 }
                 Answer::Failed(dataset::Failure::Damaged { instance: source.instance.clone(), chunk }.to_string())
