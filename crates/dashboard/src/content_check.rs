@@ -592,7 +592,8 @@ fn artwork_check(
 }
 
 fn flags_check(content: &Content, findings: &mut Vec<Finding>) -> Result<(), String> {
-    use dashboard_world::products::country_flags::{CountryFlagSize, FlagCache, FlagSearch, ShieldStyle, find_flag, flag_cells};
+    use dashboard_base::flags::{FlagCache, FlagSearch, find_flag, flag_cells};
+    use dashboard_world::products::country_flags::{CountryFlagSize, ShieldStyle};
     match content
         .catalogue()
         .and_then(|catalogue| ShieldStyle::load(catalogue).map_err(|error| error.to_string()))

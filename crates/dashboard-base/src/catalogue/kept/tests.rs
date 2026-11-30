@@ -187,9 +187,8 @@ fn equipment_icons_decode_only_the_packed_names_they_probe() {
 }
 
 fn recording_with_facts(name: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf, ContentOptions) {
-    let (root, options, identity) = game(name, files);
-    let path = root.join("campaign.battleplan");
-    crate::test_fixtures::write_with_facts(&path, &options, &identity, session(&identity));
+    let root = scratch(name);
+    let (path, options) = crate::test_fixtures::recording_with_facts(&root, files);
     std::fs::write(
         root.join("user/settings.txt"),
         "language=l_french force_pow2_textures=no",
@@ -200,20 +199,7 @@ fn recording_with_facts(name: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf
 
 fn game(name: &str, files: &[(&str, &str)]) -> (PathBuf, ContentOptions, replay_data::identity::Identity) {
     let root = scratch(name);
-    std::fs::create_dir_all(root.join("user")).unwrap();
-    for (path, text) in [
-        ("hoi4.exe", "test"),
-        ("user/settings.txt", "language=l_english force_pow2_textures=no"),
-        ("user/dlc_load.json", r#"{"enabled_mods":[],"disabled_dlcs":[]}"#),
-    ]
-    .iter()
-    .chain(files)
-    {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-    let (options, identity) = crate::test_fixtures::content_identity(&root);
+    let (options, identity) = crate::test_fixtures::game_folder(&root, files);
     (root, options, identity)
 }
 

@@ -286,6 +286,30 @@ impl Dictionary {
 }
 
 fn facts(source: &Source, query: &Query<'_>, branch_id: &str, context: &LoadContext, cancelled: &AtomicBool) -> io::Result<CountryFactsReply> {
+    let (mut reply, combined) = facts_combined(source, query, branch_id, context, cancelled)?;
+    for country in &mut reply.countries {
+        let mut runs: Vec<[i32; 5]> = Vec::with_capacity(country.runs.len());
+        for mut run in country.runs.drain(..) {
+            if let Some(&(choice, _)) = usize::try_from(run[4]).ok().and_then(|at| combined.get(at)) {
+                run[4] = choice;
+            }
+            if runs.last().is_some_and(|last| last[1..] == run[1..]) {
+                continue;
+            }
+            runs.push(run);
+        }
+        country.runs = runs;
+    }
+    Ok(reply)
+}
+
+pub fn country_facts_with_chains(source: &Source, branch: u64, context: &LoadContext, cancelled: &AtomicBool) -> io::Result<(CountryFactsReply, Vec<flag_choices::Chain>)> {
+    let query = dashboard_base::queries::query(source, branch)?;
+    let (reply, combined) = facts_combined(source, &query, &branch.to_string(), context, cancelled)?;
+    Ok((reply, combined.into_iter().map(|(_, chain)| chain).collect()))
+}
+
+fn facts_combined(source: &Source, query: &Query<'_>, branch_id: &str, context: &LoadContext, cancelled: &AtomicBool) -> io::Result<(CountryFactsReply, Vec<(i32, flag_choices::Chain)>)> {
     let mut warnings = Vec::new();
     let localisation = localisation_result(source, context.content.as_ref(), &mut warnings)?;
     let folders = flag_folders(source, context.content.as_ref())?.map_err(|reason| CountryFlagChoice {
@@ -296,6 +320,8 @@ fn facts(source: &Source, query: &Query<'_>, branch_id: &str, context: &LoadCont
     let (mut names, mut reasons) = (Dictionary::default(), Dictionary::default());
     let mut flags: Vec<CountryFlagChoice> = Vec::new();
     let mut flag_numbers: HashMap<CountryFlagChoice, i32> = HashMap::new();
+    let mut combined: Vec<(i32, flag_choices::Chain)> = Vec::new();
+    let mut combined_numbers: HashMap<(i32, flag_choices::Chain), i32> = HashMap::new();
     let mut known: Vec<[i32; 2]> = Vec::new();
     let mut runs_read: HashMap<u32, Arc<RunLooks>> = HashMap::new();
     let mut unique_index: HashMap<(Arc<str>, Box<[u8]>), usize> = HashMap::new();
@@ -337,14 +363,10 @@ fn facts(source: &Source, query: &Query<'_>, branch_id: &str, context: &LoadCont
             raw_segments.entry(Arc::clone(tag)).or_default().push((first, last, stretch.run, id));
         }
     }
-    let chains: Vec<flag_choices::Chain> = if folders.is_ok() {
-        unique_looks
-            .iter()
-            .map(|(tag, run_id, look_number)| flag_chain(tag, &runs_read[run_id].looks[look_number]))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let chains: Vec<flag_choices::Chain> = unique_looks
+        .iter()
+        .map(|(tag, run_id, look_number)| flag_chain(tag, &runs_read[run_id].looks[look_number]))
+        .collect();
     if let Ok(folders) = &folders {
         let mut unique_chains: Vec<flag_choices::Chain> = Vec::new();
         let mut seen_chains: std::collections::HashSet<&flag_choices::Chain> = std::collections::HashSet::with_capacity(chains.len());
@@ -367,9 +389,13 @@ fn facts(source: &Source, query: &Query<'_>, branch_id: &str, context: &LoadCont
             Ok(folders) => folders.choose(&chains[idx])?,
             Err(none) => none.clone(),
         };
-        let flag = *flag_numbers.entry(choice).or_insert_with_key(|choice| {
+        let choice = *flag_numbers.entry(choice).or_insert_with_key(|choice| {
             flags.push(choice.clone());
             flags.len() as i32 - 1
+        });
+        let flag = *combined_numbers.entry((choice, chains[idx].clone())).or_insert_with(|| {
+            combined.push((choice, chains[idx].clone()));
+            combined.len() as i32 - 1
         });
         let color_packed = look.colour.map_or(-1, |[red, green, blue]| (i32::from(red) << 16) | (i32::from(green) << 8) | i32::from(blue));
         match localisation.as_deref() {
@@ -551,15 +577,18 @@ fn facts(source: &Source, query: &Query<'_>, branch_id: &str, context: &LoadCont
             }
         }
     }
-    Ok(CountryFactsReply {
-        branch_id: branch_id.to_owned(),
-        known,
-        names: names.texts,
-        reasons: reasons.texts,
-        flags,
-        countries,
-        warnings,
-    })
+    Ok((
+        CountryFactsReply {
+            branch_id: branch_id.to_owned(),
+            known,
+            names: names.texts,
+            reasons: reasons.texts,
+            flags,
+            countries,
+            warnings,
+        },
+        combined,
+    ))
 }
 
 pub struct CountryFacts;
