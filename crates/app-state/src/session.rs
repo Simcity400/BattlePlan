@@ -1,0 +1,401 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use playback_clock::Extent;
+use serde::{Deserialize, Serialize};
+
+use crate::document::Document;
+use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Refusal, Token, Transition};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RecordingId(pub String);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Role(pub u16);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
+    pub id: u64,
+    pub extent: Extent,
+    pub gaps: Vec<Extent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    Partial { detail: String },
+    Damaged { parts: u32, detail: String },
+    UnrecognisedBuild { version: String },
+    Mods { detail: String },
+    ArtMissing { detail: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recording {
+    pub id: RecordingId,
+    pub path: PathBuf,
+    pub name: String,
+    pub branches: Vec<Branch>,
+    pub notices: Vec<Notice>,
+}
+
+impl Recording {
+    pub fn branch(&self, id: u64) -> Option<&Branch> {
+        self.branches.iter().find(|branch| branch.id == id)
+    }
+
+    fn latest(&self) -> Option<&Branch> {
+        self.branches.iter().rev().max_by_key(|branch| branch.extent.last)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Campaign {
+    Empty,
+    Opening { path: PathBuf, token: Token },
+    Open { recording: Recording, branch: u64 },
+    Failed { path: PathBuf, why: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slot {
+    state: Campaign,
+    mint: Mint,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CampaignEvent {
+    Open(PathBuf),
+    Retry,
+    Close,
+    ChooseBranch(u64),
+    Moved(PathBuf),
+    Opened { token: Token, recording: Recording },
+    NotOpened { token: Token, why: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CampaignEffect {
+    Open { token: Token, path: PathBuf },
+    Release { recording: RecordingId },
+    Repoint { recording: RecordingId, path: PathBuf },
+}
+
+impl Kind for CampaignEvent {
+    fn kind(&self) -> &'static str {
+        match self {
+            CampaignEvent::Open(_) => "open",
+            CampaignEvent::Retry => "retry",
+            CampaignEvent::Close => "close",
+            CampaignEvent::ChooseBranch(_) => "choose-branch",
+            CampaignEvent::Moved(_) => "moved",
+            CampaignEvent::Opened { .. } => "opened",
+            CampaignEvent::NotOpened { .. } => "not-opened",
+        }
+    }
+}
+
+impl Event for CampaignEvent {
+    fn reply(&self) -> Option<Token> {
+        match self {
+            CampaignEvent::Opened { token, .. } | CampaignEvent::NotOpened { token, .. } => Some(*token),
+            _ => None,
+        }
+    }
+}
+
+impl Kind for CampaignEffect {
+    fn kind(&self) -> &'static str {
+        match self {
+            CampaignEffect::Open { .. } => "open",
+            CampaignEffect::Release { .. } => "release",
+            CampaignEffect::Repoint { .. } => "repoint",
+        }
+    }
+}
+
+pub const NO_HOURS: &str = "This recording holds no recorded hours yet.";
+
+impl Default for Slot {
+    fn default() -> Self {
+        Slot { state: Campaign::Empty, mint: Mint::default() }
+    }
+}
+
+impl Slot {
+    pub fn state(&self) -> &Campaign {
+        &self.state
+    }
+
+    pub fn path(&self) -> Option<&PathBuf> {
+        match &self.state {
+            Campaign::Empty => None,
+            Campaign::Opening { path, .. } | Campaign::Failed { path, .. } => Some(path),
+            Campaign::Open { recording, .. } => Some(&recording.path),
+        }
+    }
+
+    pub fn shown(&self) -> Option<(&Recording, &Branch)> {
+        match &self.state {
+            Campaign::Open { recording, branch } => recording.branch(*branch).map(|b| (recording, b)),
+            _ => None,
+        }
+    }
+
+    fn open(&mut self, path: PathBuf, mut effects: Vec<CampaignEffect>) -> Outcome<CampaignEffect> {
+        let token = self.mint.next();
+        effects.push(CampaignEffect::Open { token, path: path.clone() });
+        self.state = Campaign::Opening { path, token };
+        Outcome::Applied(effects)
+    }
+}
+
+impl Machine for Slot {
+    type Event = CampaignEvent;
+    type Effect = CampaignEffect;
+
+    const TABLE: &'static [Transition] = table! {
+        "empty", "open" => "opening" ["open"];
+        "opening", "open" => "opening" ["open"];
+        "open", "open" => "opening" ["release", "open"];
+        "failed", "open" => "opening" ["open"];
+        "failed", "retry" => "opening" ["open"];
+        "opening", "close" => "empty";
+        "open", "close" => "empty" ["release"];
+        "failed", "close" => "empty";
+        "opening", "opened" => "open";
+        "opening", "opened" => "failed";
+        "opening", "not-opened" => "failed";
+        "open", "choose-branch" => "open";
+        "open", "moved" => "open" ["repoint"];
+        "failed", "moved" => "failed";
+    };
+    const RESTING: &'static [&'static str] = &["empty", "open", "failed"];
+
+    fn step(&mut self, event: CampaignEvent) -> Outcome<CampaignEffect> {
+        if let Some(token) = event.reply() {
+            if !self.awaiting().contains(&token) {
+                return Outcome::Ignored(Ignored::Stale);
+            }
+        }
+        match (&self.state, event) {
+            (_, CampaignEvent::Open(path)) if self.path() == Some(&path) && !matches!(self.state, Campaign::Failed { .. }) => Outcome::Ignored(Ignored::Unchanged),
+            (Campaign::Open { recording, .. }, CampaignEvent::Open(path)) => {
+                let release = CampaignEffect::Release { recording: recording.id.clone() };
+                self.open(path, vec![release])
+            }
+            (_, CampaignEvent::Open(path)) => self.open(path, Vec::new()),
+            (Campaign::Failed { path, .. }, CampaignEvent::Retry) => {
+                let path = path.clone();
+                self.open(path, Vec::new())
+            }
+            (Campaign::Empty, CampaignEvent::Close) => Outcome::Ignored(Ignored::NotNow),
+            (Campaign::Open { recording, .. }, CampaignEvent::Close) => {
+                let release = CampaignEffect::Release { recording: recording.id.clone() };
+                self.state = Campaign::Empty;
+                Outcome::one(release)
+            }
+            (_, CampaignEvent::Close) => {
+                self.state = Campaign::Empty;
+                Outcome::none()
+            }
+            (Campaign::Opening { path, .. }, CampaignEvent::Opened { recording, .. }) => {
+                self.state = match recording.latest().map(|branch| branch.id) {
+                    Some(branch) => Campaign::Open { recording, branch },
+                    None => Campaign::Failed { path: path.clone(), why: NO_HOURS.into() },
+                };
+                Outcome::none()
+            }
+            (Campaign::Opening { path, .. }, CampaignEvent::NotOpened { why, .. }) => {
+                self.state = Campaign::Failed { path: path.clone(), why };
+                Outcome::none()
+            }
+            (Campaign::Open { recording, branch }, CampaignEvent::ChooseBranch(chosen)) => {
+                if *branch == chosen {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                if recording.branch(chosen).is_none() {
+                    return Outcome::refuse("That history isn’t in this recording. Choose one the recording lists.");
+                }
+                let recording = recording.clone();
+                self.state = Campaign::Open { recording, branch: chosen };
+                Outcome::none()
+            }
+            (Campaign::Open { recording, branch }, CampaignEvent::Moved(path)) => {
+                if recording.path == path {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                let (mut recording, branch) = (recording.clone(), *branch);
+                recording.path = path.clone();
+                let repoint = CampaignEffect::Repoint { recording: recording.id.clone(), path };
+                self.state = Campaign::Open { recording, branch };
+                Outcome::one(repoint)
+            }
+            (Campaign::Failed { path: old, why }, CampaignEvent::Moved(path)) => {
+                if *old == path {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                let why = why.clone();
+                self.state = Campaign::Failed { path, why };
+                Outcome::none()
+            }
+            _ => Outcome::Ignored(Ignored::NotNow),
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self.state {
+            Campaign::Empty => "empty",
+            Campaign::Opening { .. } => "opening",
+            Campaign::Open { .. } => "open",
+            Campaign::Failed { .. } => "failed",
+        }
+    }
+
+    fn awaiting(&self) -> Vec<Token> {
+        match &self.state {
+            Campaign::Opening { token, .. } => vec![*token],
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Campaigns {
+    slots: Vec<Slot>,
+    shown: Option<Role>,
+}
+
+pub const STILL_OPENING: &str = "That recording is still opening. Choose it again once it has loaded.";
+pub const NOT_OPENED: &str = "That recording couldn’t be opened. The notice above the dashboard or the sidebar shows why.";
+pub const NO_CAMPAIGN: &str = "No campaign is loaded in that slot. Load one from the library first.";
+
+impl Campaigns {
+    pub fn slot(&self, role: Role) -> Option<&Slot> {
+        self.slots.get(usize::from(role.0))
+    }
+
+    pub fn roles(&self) -> impl Iterator<Item = (Role, &Slot)> {
+        self.slots.iter().enumerate().filter(|(_, slot)| slot.state != Campaign::Empty).map(|(at, slot)| (Role(at as u16), slot))
+    }
+
+    pub fn shown_role(&self) -> Option<Role> {
+        self.shown
+    }
+
+    pub fn shown(&self) -> Option<(&Recording, &Branch)> {
+        self.shown.and_then(|role| self.slot(role)).and_then(Slot::shown)
+    }
+
+    pub fn holding(&self, path: &PathBuf) -> Option<Role> {
+        self.roles().find(|(_, slot)| slot.path() == Some(path)).map(|(role, _)| role)
+    }
+
+    pub fn load(&mut self, path: PathBuf) -> (Role, Outcome<CampaignEffect>) {
+        if let Some(role) = self.holding(&path) {
+            if self.shown == Some(role) {
+                return (role, Outcome::Ignored(Ignored::Unchanged));
+            }
+            self.shown = Some(role);
+            return (role, Outcome::none());
+        }
+        let at = self.slots.iter().position(|slot| slot.state == Campaign::Empty).unwrap_or_else(|| {
+            self.slots.push(Slot::default());
+            self.slots.len() - 1
+        });
+        let role = Role(at as u16);
+        let outcome = self.slots[at].step(CampaignEvent::Open(path));
+        self.shown = self.shown.filter(|shown| self.slot(*shown).is_some_and(|slot| slot.state != Campaign::Empty)).or(Some(role));
+        (role, outcome)
+    }
+
+    pub fn show(&mut self, role: Role) -> Outcome<CampaignEffect> {
+        match self.slot(role).map(Slot::state) {
+            None | Some(Campaign::Empty) => Outcome::refuse(NO_CAMPAIGN),
+            Some(_) if self.shown == Some(role) => Outcome::Ignored(Ignored::Unchanged),
+            Some(_) => {
+                self.shown = Some(role);
+                Outcome::none()
+            }
+        }
+    }
+
+    pub fn step(&mut self, role: Role, event: CampaignEvent) -> Outcome<CampaignEffect> {
+        let Some(slot) = self.slots.get_mut(usize::from(role.0)) else { return Outcome::Ignored(Ignored::NotNow) };
+        let outcome = slot.step(event);
+        if self.shown == Some(role) && slot.state == Campaign::Empty {
+            let next = self.roles().map(|(role, _)| role).next();
+            self.shown = next;
+        }
+        outcome
+    }
+
+    pub fn assignable(&self, role: Role) -> Result<(), Refusal> {
+        match self.slot(role).map(Slot::state) {
+            Some(Campaign::Open { .. }) => Ok(()),
+            Some(Campaign::Opening { .. }) => Err(Refusal::new(STILL_OPENING)),
+            Some(Campaign::Failed { .. }) => Err(Refusal::new(NOT_OPENED)),
+            None | Some(Campaign::Empty) => Err(Refusal::new(NO_CAMPAIGN)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Faction {
+    pub colour: Option<Rgb>,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notes {
+    pub name: Option<String>,
+    pub flag: Option<String>,
+    pub factions: BTreeMap<String, Faction>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CampaignNotes {
+    pub campaigns: BTreeMap<RecordingId, Notes>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteEdit {
+    Rename(RecordingId, String),
+    Flag(RecordingId, Option<String>),
+    Faction(RecordingId, String, Faction),
+}
+
+impl Document for CampaignNotes {
+    const NAME: &'static str = "campaign notes";
+    const VERSION: u32 = 1;
+}
+
+impl CampaignNotes {
+    pub fn name<'a>(&'a self, recording: &'a Recording) -> &'a str {
+        self.campaigns.get(&recording.id).and_then(|notes| notes.name.as_deref()).unwrap_or(&recording.name)
+    }
+
+    pub fn edited(&self, edit: NoteEdit) -> CampaignNotes {
+        let mut next = self.clone();
+        let id = match &edit {
+            NoteEdit::Rename(id, _) | NoteEdit::Flag(id, _) | NoteEdit::Faction(id, ..) => id.clone(),
+        };
+        let notes = next.campaigns.entry(id.clone()).or_default();
+        match edit {
+            NoteEdit::Rename(_, name) => notes.name = Some(name.trim().to_owned()).filter(|name| !name.is_empty()),
+            NoteEdit::Flag(_, flag) => notes.flag = flag.filter(|tag| !tag.trim().is_empty()),
+            NoteEdit::Faction(_, identity, faction) if faction == Faction::default() => {
+                notes.factions.remove(&identity);
+            }
+            NoteEdit::Faction(_, identity, faction) => {
+                notes.factions.insert(identity, faction);
+            }
+        }
+        if *notes == Notes::default() {
+            next.campaigns.remove(&id);
+        }
+        next
+    }
+}
