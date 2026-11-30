@@ -10,7 +10,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Reason, TextValue, TimeChip, Value};
 
 use crate::cadence::{Clock, cadence, stride};
-use crate::core::{Delivery, Engine, Found, Progress, Request};
+use crate::core::{Delivery, Engine, Found, Progress, Request, SourceId};
 use crate::page::{Page, Placement};
 use crate::store::Read;
 
@@ -157,7 +157,7 @@ fn placements_reading_one_dataset_share_its_source() {
 
 proptest! {
     #[test]
-    fn every_request_is_for_the_clock_hour_or_the_next_and_each_new_hour_is_read_once(
+    fn every_request_is_for_the_clock_hour_or_the_next_each_new_hour_is_read_once_and_every_frame_shows_its_stride(
         steps in proptest::collection::vec((0.0f64..48.0, prop_oneof![Just(0.0), Just(1.0), Just(30.0), Just(60.0), Just(240.0), Just(500.0), Just(1_440.0), Just(5_000.0)], any::<bool>(), 0u64..3), 1..60)
     ) {
         let mut engine = Engine::new();
@@ -194,13 +194,9 @@ proptest! {
                 prop_assert!(engine.deliver(exact(r)).accepted());
             }
             let decision = engine.decide(source, c.playing);
-            if reading_frame {
-                prop_assert_eq!(decision.body, Body::Picture);
-                prop_assert_eq!(decision.hour, hour);
-                prop_assert_eq!(decision.next.is_some(), cadence.next.is_some());
-            } else {
-                prop_assert!(decision.body == Body::Picture && decision.hour == hour || matches!(decision.body, Body::Held { since } if since < hour), "{:?}", decision.body);
-            }
+            prop_assert_eq!(decision.body, Body::Picture);
+            prop_assert!((cadence.slot..=hour).contains(&decision.hour), "a picture of {} outside the stride {}..={hour}", decision.hour, cadence.slot);
+            prop_assert_eq!(decision.next.is_some(), cadence.next.is_some());
         }
     }
 
@@ -268,7 +264,7 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
 
     let bind = match race.program {
         views::Program::Bars(f) => f(&race.options(Vec::new()).unwrap()),
-        views::Program::BarsAt(_) => unreachable!(),
+        views::Program::BarsAt(_) | views::Program::Table(_) => unreachable!(),
     };
     let direct_model = widget_bars::project(&bind, &state(700).table, 700).unwrap();
     let mut direct = widget_core::Panel::<widget_bars::Bars>::new(page.panel(0).frame().clone(), page.panel(0).subject().clone(), (480.0, 300.0));
@@ -287,4 +283,276 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
     }
     assert_eq!(store.reads, 1 + 47, "the first playing frame is the paused hour, already read exactly");
     assert_eq!(*page.panel(1).body(), Body::Held { since: 1_000 });
+}
+
+struct Kit {
+    tokens: Tokens,
+    styles: FamilyStyles,
+    text: MonoMeasure,
+}
+
+impl Kit {
+    fn new() -> Self {
+        Self { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
+    }
+
+    fn cx(&self) -> Ctx<'_> {
+        Ctx::new(&self.tokens, &self.styles, &self.text, 0)
+    }
+}
+
+fn placement(kind: &str, view: &str, rect: Rect) -> Placement {
+    let view = views::find(kind, view).unwrap();
+    Placement { view, options: view.options(Vec::new()).unwrap(), rect }
+}
+
+#[test]
+fn progress_computed_off_the_frame_thread_is_handed_in_for_each_source_the_page_names() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect), placement("factories", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let sources: Vec<(SourceId, String)> = page.sources().map(|(source, instance)| (source, instance.name().to_owned())).collect();
+    assert_eq!(sources, [(0, "land.army".to_owned()), (1, "world.factories".to_owned())]);
+    let paused = clock(2_000.0, 0.0, false, 0);
+    page.set_progress(0, Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1 });
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, state: state(1_200) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.panel(0).frame().summary.as_deref(), Some("Baked 25% hourly, 100% daily"));
+    assert!(page.requests(&paused).is_empty(), "nothing moved");
+    page.set_progress(0, Progress { hours_baked: 2, hours: 4, days_baked: 1, days: 1 });
+    assert_eq!(page.requests(&paused), [Request { source: 0, hour: 2_000, generation: 0 }], "new coverage asks again, for that source only");
+}
+
+fn hosted(rect: Rect) -> Placement {
+    let view = views::find("army-size", "race").unwrap();
+    Placement { view, options: view.options([("countFor".to_owned(), views::OptionValue::Choice(Arc::from("host")))]).unwrap(), rect }
+}
+
+fn exact_everywhere(page: &mut Page, clock: &Clock) -> Vec<Request> {
+    let requests = page.requests(clock);
+    for request in &requests {
+        page.deliver(exact(request));
+    }
+    requests
+}
+
+#[test]
+fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_reading() {
+    let kit = Kit::new();
+    let (small, wide) = (Rect::new(0.0, 0.0, 480.0, 300.0), Rect::new(10.0, 20.0, 910.0, 420.0));
+    let mut page = Page::new(vec![placement("army-size", "race", small), hosted(small)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    assert_eq!(exact_everywhere(&mut page, &paused).len(), 2);
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let model = page.panel(0).model().cloned();
+    assert!(model.is_some());
+
+    page.place(0, wide);
+    assert!(page.requests(&paused).is_empty(), "a move asks nothing again");
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!((page.rect(0), page.panel(0).size(), page.panel(0).body()), (wide, (900.0, 400.0), &Body::Picture));
+    assert_eq!(page.panel(0).model().cloned(), model, "the reading is kept and laid out again");
+
+    page.arrange(vec![placement("army-size", "mix", small), hosted(wide), placement("army-size", "race", small)]).unwrap();
+    assert_eq!(page.len(), 3);
+    assert_eq!(page.requests(&paused), [], "the new widget reads a source already answered for this hour");
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.panel(2).model().cloned(), model, "the army race moved to the end with its reading");
+    assert_eq!((page.rect(1), page.panel(1).body()), (wide, &Body::Picture));
+    assert_eq!(page.panel(0).body(), &Body::Picture, "a new widget on a source in hand draws at once");
+
+    page.arrange(vec![placement("army-size", "race", small)]).unwrap();
+    assert_eq!(page.sources().map(|(_, i)| i.to_string()).collect::<Vec<_>>(), ["land.army?count=owner"]);
+    let later = clock(800.0, 0.0, false, 0);
+    assert_eq!(page.requests(&later).iter().map(|r| r.source).collect::<Vec<_>>(), [0], "a source no widget shows is not read");
+    page.arrange(vec![hosted(small)]).unwrap();
+    assert_eq!(page.requests(&later), [Request { source: 1, hour: 800, generation: 0 }], "a source shown again reads again");
+}
+
+fn find(panel: &widget_core::Panel<widget_bars::Bars>, wanted: impl Fn(&widget_core::Target<widget_bars::BarTarget>) -> bool) -> scene_marks::Point {
+    let (w, h) = panel.size();
+    (0..(w as i32 / 4)).flat_map(|x| (0..(h as i32 / 4)).map(move |y| scene_marks::Point::new(x as f32 * 4.0, y as f32 * 4.0))).find(|p| panel.over(*p).is_some_and(|t| wanted(&t))).expect("a point over the target")
+}
+
+#[test]
+fn pointer_and_keys_reach_the_widget_the_host_names_and_its_state_outlives_a_new_reading() {
+    use crate::page::Input;
+    use widget_core::{Button, Mods, Nav, Target};
+    let kit = Kit::new();
+    let rect = Rect::new(100.0, 50.0, 580.0, 350.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    exact_everywhere(&mut page, &paused);
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let local = find(page.panel(0), |t| matches!(t, Target::Body(widget_bars::BarTarget::Row(_))));
+    let Some(Target::Body(row)) = page.panel(0).over(local) else { unreachable!() };
+    let at = scene_marks::Point::new(local.x + rect.x0, local.y + rect.y0);
+    page.input(0, &kit.cx(), Input::Move(at));
+    assert_eq!(page.panel(0).state().list.hover.as_ref(), Some(&row), "a pointer in page coordinates hovers the row under it");
+    page.input(0, &kit.cx(), Input::Key { nav: Nav::Down, mods: Mods::default(), time_ms: 0 });
+    let focused = page.panel(0).state().list.focus.clone();
+    assert!(focused.is_some(), "a key moves the focus");
+
+    let next = clock(701.0, 0.0, false, 0);
+    exact_everywhere(&mut page, &next);
+    page.update(&kit.cx(), &next, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.panel(0).model().map(|m| m.hour), Some(701));
+    assert_eq!((page.panel(0).state().list.hover.as_ref(), page.panel(0).state().list.focus.clone()), (Some(&row), focused), "hover and focus outlive the reading");
+    page.input(0, &kit.cx(), Input::Leave);
+    assert_eq!(page.panel(0).state().list.hover, None);
+
+    let failing = clock(900.0, 0.0, false, 0);
+    for request in page.requests(&failing) {
+        page.deliver(Delivery { request, found: Found::Failed("read failed".into()) });
+    }
+    page.update(&kit.cx(), &failing, 0.0, Fades::NONE, |_, _| {});
+    let local = find(page.panel(0), |t| matches!(t, Target::Action(widget_core::body::Action::Retry(_))));
+    let at = scene_marks::Point::new(local.x + rect.x0, local.y + rect.y0);
+    assert!(page.input(0, &kit.cx(), Input::Press(at, Button::Primary)).is_empty());
+    let intents = page.input(0, &kit.cx(), Input::Release(at, Button::Primary));
+    assert_eq!(intents, [widget_core::Intent::State(widget_core::body::Action::Retry(widget_core::body::Retry::Local))]);
+    assert_eq!(page.requests(&failing), [Request { source: 0, hour: 900, generation: 0 }], "the retry the failure offers is done by the page");
+}
+
+fn army_parts(hour: i32) -> Arc<State> {
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry")]);
+    for (i, tag) in ["AAA", "BBB", "CCC"].into_iter().enumerate() {
+        let value = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
+        let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, value(i64::from(hour % 97) + i as i64 * 10), value(30 - i as i64 * 10)]).unwrap();
+    }
+    Arc::new(State::new(table))
+}
+
+#[test]
+fn the_army_table_is_hosted_beside_the_bars_on_one_source_and_a_header_press_sorts_it() {
+    use crate::page::Input;
+    use widget_core::{Button, Target};
+    use widget_table::{TableFamily, TableTarget};
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect), placement("army-size", "table", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    assert_eq!(page.sources().count(), 1, "both families read one source");
+    let paused = clock(700.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: army_parts(700) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!((page.hosted(0).body(), page.hosted(1).body()), (&Body::Picture, &Body::Picture));
+    let table = page.panel_of::<TableFamily>(1).expect("the second widget is a table");
+    assert_eq!(table.model().map(|m| (m.hour(), m.len())), Some((700, 3)));
+    assert!(page.panel_of::<TableFamily>(0).is_none() && page.panel_of::<widget_bars::Bars>(1).is_none());
+    let (w, h) = table.size();
+    let head = (0..(w as i32 / 2)).flat_map(|x| (0..(h as i32 / 2)).map(move |y| scene_marks::Point::new(x as f32 * 2.0, y as f32 * 2.0))).find(|p| matches!(table.over(*p), Some(Target::Body(TableTarget::Head(key))) if &*key == "part:infantry")).expect("the infantry header");
+    page.input(1, &kit.cx(), Input::Press(head, Button::Primary));
+    page.input(1, &kit.cx(), Input::Release(head, Button::Primary));
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let table = page.panel_of::<TableFamily>(1).unwrap();
+    assert_eq!(table.state().sort.as_ref().map(|(key, _)| &**key), Some("part:infantry"), "a header press sorts by that column");
+    assert!(page.hosted(1).scene().faults().is_empty());
+}
+
+fn folded(dataset: &str, hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32)) -> Vec<State> {
+    use dataset::fold::{self, Facts};
+    use replay_recording::cells::TableReader;
+    use replay_recording::columnar_frames::Recording;
+    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+    let (bytes, _) = replay_journal::fixtures::written(writers, b"engine tests", &[(1, 0, hours)], &[], |synthetic, _, ordinal| write(synthetic, ordinal));
+    let recording = Recording::open(bytes).unwrap();
+    let dataset = dataset::dataset(dataset).unwrap();
+    let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
+    let mut fold = (dataset.open)(&instance, &Facts::default());
+    let mut readers: Vec<TableReader> = dataset
+        .inputs
+        .iter()
+        .map(|input| {
+            let columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
+            let mut reader = TableReader::new(&recording, 0, input.table, Some(&columns)).unwrap();
+            if input.keyed {
+                reader.index_keys();
+            }
+            reader.seek(&recording, 0).unwrap();
+            reader
+        })
+        .collect();
+    let map: Vec<usize> = (0..readers.len()).collect();
+    let mut before = vec![None; readers.len()];
+    let mut out = Vec::new();
+    for hour in 0..hours {
+        if hour > 0 {
+            for reader in &mut readers {
+                assert!(reader.step(&recording).unwrap());
+            }
+        }
+        fold.hour(&fold::Hour::new(i32::try_from(hour).unwrap(), hour == 0, &readers, &map, &before));
+        fold.take(&mut Vec::new());
+        out.push(fold.shown().clone());
+        for (b, r) in before.iter_mut().zip(&readers) {
+            *b = Some(r.status());
+        }
+    }
+    out
+}
+
+#[test]
+fn readings_the_fold_could_not_place_withhold_the_ranks_by_name_through_the_engine() {
+    use replay_data::rows::{ArmyTotalRow, Recorded, TableId, TagHolderRow};
+    use replay_journal::synthetic::{Input, Sample};
+    let states = folded("land.army", 2, |synthetic, hour| {
+        let mut holders = vec![TagHolderRow { number: 1, epoch: 0, slot: 7, id: 70, tag: b"AAA".to_vec() }];
+        if hour == 1 {
+            holders.push(TagHolderRow { number: u32::MAX, epoch: 0, slot: 0, id: 0, tag: Vec::new() });
+        }
+        synthetic.table(TableId::TagHolders, Input::Snapshot { rows: &holders, partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
+        let totals = |slot: u32| ArmyTotalRow { slot, owner_battalions: Recorded::Value(5), ..Default::default() };
+        synthetic.table(TableId::ArmyTotals, Input::Snapshot { rows: &[totals(7), totals(8), totals(9)], partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
+    });
+    let kit = Kit::new();
+    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 1).unwrap()).unwrap();
+    for (hour, state) in states.into_iter().enumerate() {
+        let at = clock(hour as f64, 0.0, false, 0);
+        let state = Arc::new(state);
+        for request in page.requests(&at) {
+            page.deliver(Delivery { request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, state: Arc::clone(&state) } });
+        }
+        page.update(&kit.cx(), &at, 0.0, Fades::NONE, |_, _| {});
+        let model = page.panel(0).model().expect("a picture of the placed country");
+        let unranked = model.spec.0.unranked.as_deref().unwrap_or_default();
+        let why = if hour == 0 { "2 contenders are not placed" } else { "who holds a tag is not known" };
+        assert!(unranked.contains(why), "hour {hour}: the ranks are withheld saying {why:?}, not {unranked:?}");
+    }
+}
+
+#[test]
+fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours() {
+    use crate::store::Store;
+    let root = std::env::temp_dir().join(format!("engine-store-damage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cache = timeline::Cache::new(&root, u64::MAX).unwrap();
+    let recording = dataset::Recording { identity: b"engine damage".to_vec(), branch: 0, segments: vec![(0, 0, 400)], content: None };
+    let branch = timeline::Span::new(0, 400).unwrap();
+    let chunk = dataset::chunks(branch)[0];
+    let instance = army();
+    let key = dataset::cache_key(&recording, &instance, chunk);
+    let named = |hour: i32| {
+        let mut table = Table::new(vec![Column::new("name", "name")]);
+        table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some(format!("hour {hour}").as_str()), Reason::new("no name").unwrap()))]).unwrap();
+        State::new(table)
+    };
+    let mut writer = cache.writer(&key, chunk, || dataset::StateCodec, || Arc::new(State::default())).unwrap();
+    for hour in chunk.first() + 1..chunk.first() + 24 {
+        writer.append_hour(hour, Some(&Arc::new(named(hour)))).unwrap();
+    }
+    writer.close().unwrap();
+    let path = cache.path(&key);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(6).position(|w| w == b"hour 9").expect("the stored hour");
+    bytes[at] = b'H';
+    std::fs::write(&path, &bytes).unwrap();
+    let mut store = Store::new(cache, recording, branch);
+    let found = store.read(&instance, &Request { source: 0, hour: 12, generation: 0 }).found;
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
 }

@@ -1,0 +1,595 @@
+use std::sync::Arc;
+
+use game_model::calendar::first_hour_of_month;
+use proptest::prelude::*;
+use scene_marks::{Fades, Point, Rect, Role};
+use widget_core::model::{Codec, Model, Paint, RowKey, Valid};
+use widget_core::testing::{Expected, KeptKit, Names, Poke, Refused, Step, expected_facts_hold, kept_matches_full};
+use widget_core::tooltip::TipValue;
+use widget_core::value::Reason;
+use widget_core::{Art, Family, Fixed, Format, Panel, Shown, Target, Value};
+
+use crate::kit_tests::{Kit, at_least, draw, known, partial, reason, records, unread};
+use crate::lanes::layout::{LaneTarget, LanesLayout, LanesState, TileLook};
+use crate::scale::{Category, Scale};
+use crate::{HeatLanes, LaneHead, LanesBuilder, LanesModel, Tile};
+
+fn jan_1936() -> i32 {
+    first_hour_of_month(1936, 1).unwrap()
+}
+
+fn window() -> (i32, i32) {
+    (jan_1936(), jan_1936() + 24 * 365 - 1)
+}
+
+fn body(w: f32, h: f32) -> Rect {
+    Rect::new(0.0, 0.0, w, h)
+}
+
+fn level(v: Value) -> Tile {
+    Tile::Level(v)
+}
+
+fn convoy(hour: i32) -> Valid<LanesModel> {
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + hour, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
+    b.gap(s + 48, s + 71, reason("The collector was paused."));
+    b.lane("10", LaneHead::named("English Channel"));
+    b.lane("11", LaneHead::named("Northern France"));
+    b.run("10", s, Some(s + 47), level(known(70)));
+    b.run("11", s, Some(s + 47), level(unread()));
+    b.run("10", s + 72, if hour > 119 { Some(s + 119) } else { None }, level(partial(40)));
+    if hour > 119 {
+        b.run("10", s + 120, None, level(known(90)));
+    }
+    b.build().unwrap()
+}
+
+fn shown_in(m: &LanesModel, l: &LanesLayout, lane: &str, fact: &str) -> Option<Shown> {
+    HeatLanes::drawn(m, l).into_iter().find(|d| &*d.subject == lane && d.fact == fact).map(|d| d.shown)
+}
+
+#[test]
+fn lanes_draw_each_run_in_its_state_and_hatch_what_was_not_recorded() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let m = convoy(119);
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(720.0, 220.0));
+    assert_eq!(shown_in(&m, &d.layout, "10", &format!("run {s}")), Some(Shown::Exact));
+    assert_eq!(shown_in(&m, &d.layout, "10", &format!("run {}", s + 72)), Some(Shown::Partial));
+    assert_eq!(shown_in(&m, &d.layout, "11", &format!("run {s}")), Some(Shown::Missing));
+    assert_eq!(shown_in(&m, &d.layout, "10", &format!("hole {}", s + 48)), Some(Shown::Missing), "the recording gap is drawn as not recorded");
+    assert_eq!(shown_in(&m, &d.layout, "11", &format!("hole {}", s + 72)), Some(Shown::Missing), "hours a lane has no run for are not recorded, not blank");
+    let gap = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("10"), s + 48)).unwrap();
+    assert_eq!(gap.rows[0].value, TipValue::NotRecorded("The collector was paused.".into()));
+    let ro = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("10"))).unwrap();
+    assert!(matches!(&ro.rows[0].value, TipValue::Partial { exact, .. } if exact == "40"), "{:?}", ro.rows);
+    assert_eq!(shown_in(&m, &d.layout, "10", "readout"), Some(Shown::Partial));
+    let other = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("11"))).unwrap();
+    assert_eq!(other.rows[0].value, TipValue::NotRecorded(crate::lanes::facts::UNCOVERED.into()), "an hour no run covers is not the current readout");
+    let nodes = d.scene.semantics();
+    let item = nodes.iter().find(|n| n.role == Role::ListItem && n.name == "English Channel").expect("a lane node");
+    assert_eq!(item.value.as_ref().map(|v| v.printed.as_str()), Some("40"));
+}
+
+#[test]
+fn the_state_at_an_hour_is_a_prefix_so_the_next_hour_only_appends_and_closes() {
+    let a = convoy(119);
+    let b = convoy(140);
+    let d = a.diff(&b);
+    assert!(d.runs.reset.is_none() && d.spec.is_none(), "advancing the hour never rewrites history");
+    assert_eq!(d.runs.appended.len(), 1);
+    assert_eq!(d.runs.cells.len(), 1, "the open run is closed in place");
+    let mut m = a;
+    m.apply(&crate::LanesDelta::from_bytes(&d.to_bytes()).unwrap()).unwrap();
+    assert_eq!(m, b);
+    assert_eq!(Valid::<LanesModel>::read(&b.to_bytes()).unwrap(), b);
+}
+
+#[test]
+fn the_builder_refuses_runs_a_lane_cannot_draw_by_name() {
+    let s = jan_1936();
+    let base = || {
+        let mut b = LanesBuilder::new(s + 100, window(), Scale::sequential(Format::Integer));
+        b.lane("a", LaneHead::named("A"));
+        b
+    };
+    let rule = |b: LanesBuilder| b.build().unwrap_err().rule;
+    let mut b = base();
+    b.run("zz", s, None, level(known(1)));
+    assert_eq!(rule(b), crate::lanes::model::UNKNOWN_LANE);
+    let mut b = base();
+    b.run("a", s, Some(s + 50), level(known(1))).run("a", s + 40, None, level(known(2)));
+    assert_eq!(rule(b), crate::lanes::model::OVERLAP);
+    let mut b = base();
+    b.run("a", s, None, level(known(1))).run("a", s + 40, None, level(known(2)));
+    assert_eq!(rule(b), crate::lanes::model::OVERLAP, "an open run is the lane's last");
+    let mut b = base();
+    b.run("a", s + 200, None, level(known(1)));
+    assert_eq!(rule(b), crate::lanes::model::RUN_SPAN, "a reading past the displayed hour cannot be held");
+    let mut b = base();
+    b.lane("b", LaneHead::named("B")).run("a", s + 50, None, level(known(1))).run("b", s, None, level(known(1)));
+    assert_eq!(rule(b), crate::lanes::model::RUN_ORDER);
+    let mut b = base();
+    b.run("a", s, None, Tile::Category("rain".into()));
+    assert_eq!(rule(b), crate::lanes::model::UNKNOWN_CATEGORY);
+    let mut b = base();
+    b.category(Category::new("x", "X", None)).category(Category::new("y", "Y", None));
+    b.run("a", s, None, Tile::Parts(Arc::from([(Arc::from("x"), Value::known(Fixed::new(7, 1).unwrap())), (Arc::from("y"), Value::known(Fixed::new(6, 1).unwrap()))])));
+    assert_eq!(rule(b), crate::lanes::model::PARTS_OVER);
+    let mut b = base();
+    b.category(Category::new("x", "X", Some(Paint::Role(scene_style::ColourRole::Accent))));
+    assert_eq!(rule(b), crate::scale::ROLE_PAINT);
+    assert_eq!(rule(LanesBuilder::new(s - 1, window(), Scale::sequential(Format::Integer))), crate::lanes::model::WINDOW);
+}
+
+#[test]
+fn every_state_a_tile_can_report_draws_a_different_scene_from_the_exact_one() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let one = |v: Value| {
+        let mut b = LanesBuilder::new(s + 10, (s, s + 10), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+        b.lane("a", LaneHead::named("A")).run("a", s, None, level(v));
+        b.build().unwrap()
+    };
+    let scene = |m: &LanesModel| {
+        let d = draw::<HeatLanes>(&kit, m, None, &LanesState::default(), body(500.0, 160.0));
+        (records(&d.scene), shown_in(m, &d.layout, "a", &format!("run {s}")))
+    };
+    let (exact, sh) = scene(&one(known(40)));
+    assert_eq!(sh, Some(Shown::Exact));
+    for (v, want) in [(partial(40), Shown::Partial), (at_least(40), Shown::AtLeast), (unread(), Shown::Missing), (Value::NotApplicable(reason("No convoys")), Shown::Withheld)] {
+        let (other, sh) = scene(&one(v.clone()));
+        assert_eq!(sh, Some(want));
+        assert_ne!(other, exact, "{want:?} draws the same scene as an exact 40");
+    }
+}
+
+#[test]
+fn a_categorical_lane_takes_its_legend_from_the_model() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));
+    b.category(Category::new("rain", "Rain", Some(Paint::Series(1)))).category(Category::new("snow", "Snow", Some(Paint::Series(2)))).category(Category::new("clear", "Clear", None));
+    b.lane("r", LaneHead::named("Ardennes")).run("r", s, Some(s + 9), Tile::Category("rain".into())).run("r", s + 10, None, Tile::Category("clear".into()));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(600.0, 200.0));
+    let labels: Vec<&str> = d.layout.legend.entries.iter().map(|e| e.label.as_str()).collect();
+    assert_eq!(labels[..3], ["Rain", "Snow", "Clear"]);
+    assert!(d.layout.legend.ramp.is_none(), "a lane with no levels draws no ramp");
+    let lane = &d.layout.visible[0];
+    assert!(lane.done.iter().any(|t| matches!(t.look, TileLook::Fill(_))));
+    assert!(lane.live.iter().any(|t| t.look == TileLook::Track), "a category with no colour of its own shows the track");
+}
+
+#[test]
+fn a_finished_run_is_a_kept_group_and_only_the_open_run_moves() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = Panel::<HeatLanes>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (720.0, 260.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(convoy(100), None);
+    p.rebuild(&cx, Fades::NONE);
+    let before = p.layout().unwrap().visible[0].done_stamp;
+    p.set_model(convoy(101), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    assert_eq!(l.visible[0].done_stamp, before, "an hour later the finished runs are the same group");
+    let stats = p.scene().last_reconcile();
+    assert!(stats.groups_kept + 4 >= stats.groups, "{stats:?}");
+}
+
+fn big(n: usize) -> Valid<LanesModel> {
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));
+    for i in 0..n {
+        b.lane(&format!("L{i:04}"), LaneHead::named(&format!("Region {i}")));
+    }
+    for i in 0..n {
+        b.run(&format!("L{i:04}"), s, None, level(known(i as i64 % 50)));
+    }
+    b.build().unwrap()
+}
+
+#[test]
+fn fifteen_hundred_lanes_place_only_the_visible_ones() {
+    let kit = Kit::new();
+    let m = big(1500);
+    let mut state = LanesState::default();
+    state.list.scroll = 30.0 * 700.0;
+    let d = draw::<HeatLanes>(&kit, &m, None, &state, body(700.0, 500.0));
+    assert!(d.layout.visible.len() < 30, "{} lanes placed", d.layout.visible.len());
+    assert!(d.layout.visible[0].index > 600);
+    let items = d.scene.semantics().into_iter().filter(|n| n.role == Role::ListItem).count();
+    assert_eq!(items, d.layout.visible.len());
+}
+
+#[test]
+fn a_tile_shorter_than_a_pixel_still_draws_and_nothing_past_the_hour_is_hit() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + 500, (s, s + 24 * 365 * 9), Scale::sequential(Format::Integer));
+    b.lane("r", LaneHead::named("Region")).run("r", s + 500, None, level(known(71)));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(400.0, 120.0));
+    let live = &d.layout.visible[0].live;
+    let tile = live.iter().find(|t| t.target == LaneTarget::Run(RowKey::from("r"), s + 500)).unwrap();
+    assert!(tile.rect.from.width() >= kit.cx().hairline());
+    let past = Point::new(d.layout.geo.plot.x1 - 2.0, d.layout.geo.rows_top + d.layout.tops[0].0 + 4.0);
+    assert!(!matches!(d.scene.hit(past).and_then(|k| d.picture.target(k)), Some(Target::Body(LaneTarget::Run(..) | LaneTarget::Hole(..)))), "nothing after the displayed hour is hit");
+}
+
+#[derive(Clone, Debug)]
+struct Spec {
+    lanes: Vec<Vec<(i32, i32, usize, Value)>>,
+    hour: i32,
+    categorical: bool,
+    diverging: bool,
+    gap: bool,
+    section: bool,
+    art: bool,
+}
+
+fn arb_value() -> impl Strategy<Value = Value> {
+    prop_oneof![
+        4 => (0i64..90).prop_map(known),
+        1 => Just(Value::Zero),
+        1 => Just(unread()),
+        1 => Just(Value::NotApplicable(Reason::new("No convoys").unwrap())),
+        1 => (0i64..90).prop_map(partial),
+        1 => (0i64..90).prop_map(at_least),
+    ]
+}
+
+fn arb_spec() -> impl Strategy<Value = Spec> {
+    let run = (1i32..90, 0i32..30, 0usize..4, arb_value());
+    (prop::collection::vec(prop::collection::vec(run, 0..8), 0..7), 0i32..600, any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(|(lanes, hour, categorical, diverging, gap, section, art)| Spec { lanes, hour, categorical, diverging, gap, section, art })
+}
+
+const CATS: [&str; 4] = ["rain", "snow", "fog", "clear"];
+
+fn model_of(s: &Spec) -> Valid<LanesModel> {
+    let o = jan_1936();
+    let hour = o + s.hour;
+    let scale = if s.diverging { Scale::diverging(Format::Integer).fixed(Fixed::integer(-100), Fixed::integer(100)) } else { Scale::sequential(Format::Integer) };
+    let mut b = LanesBuilder::new(hour, (o, o + 24 * 60), scale);
+    for (i, k) in CATS.iter().enumerate() {
+        b.category(Category::new(k, &k.to_uppercase(), (i < 3).then_some(Paint::Series(i as u8))));
+    }
+    if s.gap {
+        b.gap(o + 100, o + 130, reason("The collector was paused."));
+    }
+    if s.section {
+        b.section("head", "Your regions");
+    }
+    let mut all = Vec::new();
+    for (i, runs) in s.lanes.iter().enumerate() {
+        let head = LaneHead::named(&format!("Region {i}"));
+        b.lane(&format!("L{i}"), if s.art { head.art(Art::new(format!("flag:{i}"), "RG")) } else { head });
+        let mut at = o;
+        let n = runs.len();
+        for (k, (len, skip, cat, v)) in runs.iter().enumerate() {
+            let start = at + skip;
+            if start > hour {
+                break;
+            }
+            let last = start + len - 1;
+            let open = last >= hour || k + 1 == n && k % 2 == 0;
+            let tile = if s.categorical && *cat > 0 { Tile::Category(CATS[*cat].into()) } else { Tile::Level(if s.diverging { v.clone() } else { match v.measured() { Some(x) if x.is_negative() => Value::Zero, _ => v.clone() } }) };
+            all.push((start, format!("L{i}"), if open { None } else { Some(last) }, tile));
+            if open {
+                break;
+            }
+            at = last + 1;
+        }
+    }
+    all.sort_by_key(|r| r.0);
+    for (start, lane, end, tile) in all {
+        b.run(&lane, start, end, tile);
+    }
+    b.build().unwrap()
+}
+
+#[derive(Clone, Debug)]
+enum Change {
+    Hours(i32),
+    Rename(usize),
+    Remove(usize),
+    Insert,
+    Rewrite(usize, Value),
+    Ramp,
+    Categorical,
+    Gap,
+    Resize(f32, f32),
+    Theme,
+}
+
+fn arb_changes() -> impl Strategy<Value = Vec<(Change, Vec<(u8, f32, f32)>)>> {
+    let change = prop_oneof![
+        6 => (1i32..60).prop_map(Change::Hours),
+        1 => any::<usize>().prop_map(Change::Rename),
+        1 => any::<usize>().prop_map(Change::Remove),
+        1 => Just(Change::Insert),
+        1 => (any::<usize>(), arb_value()).prop_map(|(i, v)| Change::Rewrite(i, v)),
+        1 => Just(Change::Ramp),
+        1 => Just(Change::Categorical),
+        1 => Just(Change::Gap),
+        1 => (240.0f32..900.0, 120.0f32..500.0).prop_map(|(w, h)| Change::Resize(w, h)),
+        1 => Just(Change::Theme),
+    ];
+    prop::collection::vec((change, prop::collection::vec((0u8..8, 0.0f32..1.0, 0.0f32..1.0), 0..3)), 1..8)
+}
+
+fn steps_of(spec: Spec, changes: &[(Change, Vec<(u8, f32, f32)>)], with_next: bool, size: (f32, f32)) -> Vec<Step<LanesModel>> {
+    let mut plan = vec![(spec, 0u64, size, true, Vec::new(), Vec::<String>::new())];
+    for (change, pokes) in changes {
+        let (mut s, mut revision, mut size, _, _, mut names) = plan.last().cloned().expect("a step");
+        let mut gives = true;
+        match change {
+            Change::Hours(h) => s.hour = (s.hour + h).min(24 * 60),
+            Change::Rename(i) => names.push(format!("{i}")),
+            Change::Remove(i) if !s.lanes.is_empty() => {
+                let n = s.lanes.len();
+                s.lanes.remove(i % n);
+            }
+            Change::Remove(_) => {}
+            Change::Insert => s.lanes.insert(0, vec![(40, 0, 0, known(5))]),
+            Change::Rewrite(i, v) if !s.lanes.is_empty() => {
+                let n = s.lanes.len();
+                if let Some(r) = s.lanes[i % n].first_mut() {
+                    r.3 = v.clone();
+                }
+            }
+            Change::Rewrite(..) => {}
+            Change::Ramp => s.diverging = !s.diverging,
+            Change::Categorical => s.categorical = !s.categorical,
+            Change::Gap => s.gap = !s.gap,
+            Change::Resize(w, h) => {
+                size = (*w, *h);
+                gives = false;
+            }
+            Change::Theme => {
+                revision += 1;
+                gives = false;
+            }
+        }
+        plan.push((s, revision, size, gives, pokes.clone(), names));
+    }
+    let navs = [widget_core::Nav::Down, widget_core::Nav::Up, widget_core::Nav::End, widget_core::Nav::Home, widget_core::Nav::Pin, widget_core::Nav::Activate];
+    let build = |s: &Spec, names: &[String]| {
+        let mut m = model_of(s);
+        if !names.is_empty() && !m.lanes.is_empty() {
+            let i = names.len() % m.lanes.len();
+            let c = m.lanes.column(crate::lanes::model::col::NAME).unwrap();
+            let fresh = format!("Renamed {}", names.join(""));
+            let mut b = m.clone().into_model();
+            b.lanes.set(i, c, widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new(fresh).unwrap())));
+            if let Ok(v) = Valid::new(b) {
+                m = v;
+            }
+        }
+        m
+    };
+    (0..plan.len())
+        .map(|k| {
+            let (s, revision, size, gives, pokes, names) = &plan[k];
+            let next = if with_next { plan.get(k + 1).map(|p| build(&p.0, &p.5)) } else { None };
+            let pokes = pokes
+                .iter()
+                .map(|&(kind, x, y)| match kind {
+                    0..=2 => Poke::Move(Point::new(size.0 * x, size.1 * y)),
+                    3 => Poke::Leave,
+                    4 => Poke::WheelAt(Point::new(size.0 * x, size.1 * y), Point::new(0.0, size.1 * (y - 0.5))),
+                    _ => Poke::Key(navs[usize::from(kind) % navs.len()]),
+                })
+                .collect();
+            Step { model: gives.then(|| (build(s, names), next)), revision: *revision, size: *size, pokes }
+        })
+        .collect()
+}
+
+fn targets(l: &LanesLayout) -> Vec<Rect> {
+    let dy = l.geo.rows_top - l.scroll;
+    let at = |r: Rect| Rect::new(r.x0, r.y0 + dy, r.x1, r.y1 + dy);
+    let mut out = Vec::new();
+    for p in l.visible.iter().filter(|p| p.section.is_none()) {
+        out.push(at(Rect::new(l.geo.body.x0, p.top, l.geo.name_x1, p.top + p.height)));
+        out.extend(p.done.iter().chain(&p.live).map(|t| at(t.rect.from)));
+        out.extend(p.readout.as_ref().map(|r| at(r.rect)));
+    }
+    out
+}
+
+fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&LanesLayout) -> String, refused: &'a [Refused<LanesModel>], seed: u64) -> KeptKit<'a, HeatLanes> {
+    KeptKit {
+        cx: kit.cx(),
+        frame: widget_core::FrameContent { title: "Convoy health".into(), ..widget_core::FrameContent::default() },
+        subject: widget_core::body::Subject { subject: "convoys".into(), things: "regions".into(), loading_label: None, pinned: false },
+        fractions: &[0.0, 0.5, 1.0],
+        layout: view,
+        targets: &targets,
+        acted: &widget_core::testing::acts_through_intents,
+        refused,
+        seed,
+    }
+}
+
+fn summary(l: &LanesLayout) -> String {
+    let lanes: Vec<String> = l.visible.iter().map(|p| format!("{:?} {:?} {:?}", (p.index, &p.key, p.top, p.height, &p.section, &p.art, &p.art_unshown), (&p.name, p.name_tab, p.name_shown, p.track), (&p.done, &p.live, &p.readout, &p.spoken))).collect();
+    format!("{:?}\n{}\n{:?}\n{:?}\n{:?}", l.geo, lanes.join("\n"), l.legend, l.ticks, (l.scroll, l.window, l.playhead))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    #[test]
+    fn kept_lanes_draw_what_fresh_lanes_draw(spec in arb_spec(), changes in arb_changes(), with_next in any::<bool>(), w in 240.0f32..900.0, h in 120.0f32..500.0, seed in any::<u64>()) {
+        let kit = Kit::new();
+        let list = refused();
+        let check = kit_of(&kit, &summary, &list, seed);
+        let steps = steps_of(spec, &changes, with_next, (w, h));
+        let result = kept_matches_full(&check, &steps);
+        prop_assert!(result.is_ok(), "{}", result.unwrap_err());
+    }
+
+    #[test]
+    fn any_lanes_at_any_size_draw_the_same_bytes_twice(spec in arb_spec(), w in 1.0f32..1600.0, h in 1.0f32..1200.0, scroll in 0.0f32..2000.0) {
+        let kit = Kit::new();
+        let m = model_of(&spec);
+        let mut state = LanesState::default();
+        state.list.scroll = scroll;
+        let a = draw::<HeatLanes>(&kit, &m, None, &state, body(w, h));
+        let b = draw::<HeatLanes>(&kit, &m, None, &state, body(w, h));
+        prop_assert_eq!(a.patch, b.patch);
+    }
+
+    #[test]
+    fn a_missing_level_is_never_drawn_as_a_colour(spec in arb_spec(), w in 300.0f32..1600.0) {
+        let kit = Kit::new();
+        let m = model_of(&spec);
+        let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(w, 900.0));
+        for p in &d.layout.visible {
+            for t in p.done.iter().chain(&p.live) {
+                let hatched = matches!(t.look, TileLook::Hatch | TileLook::Ramp { hatch: true, .. }) || matches!(&t.look, TileLook::Stripes { rest: Some(_), .. });
+                prop_assert_eq!(hatched, matches!(t.shown, Shown::Missing | Shown::Partial | Shown::AtLeast), "{:?} shown {:?}", t.look, t.shown);
+                if t.shown == Shown::Missing {
+                    prop_assert_eq!(&t.look, &TileLook::Hatch);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_lane_node_says_its_readout(spec in arb_spec()) {
+        let kit = Kit::new();
+        let m = model_of(&spec);
+        let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(800.0, 1200.0));
+        let nodes = d.scene.semantics();
+        for p in d.layout.visible.iter().filter(|p| p.section.is_none()) {
+            let n = nodes.iter().find(|n| n.role == Role::ListItem && n.name == p.spoken.0);
+            prop_assert!(n.is_some());
+            let v = n.and_then(|n| n.value.clone()).unwrap();
+            let runs: Vec<&crate::Run> = d.layout.index.runs(&m, &p.key).collect();
+            let now = crate::lanes::facts::at_hour(&runs, m.hour).map(|r| crate::lanes::facts::tile(&m, &r.tile));
+            prop_assert_eq!(v.printed, now.as_ref().map_or_else(|| crate::lanes::facts::UNCOVERED.to_owned(), |t| t.printed()));
+        }
+    }
+
+    #[test]
+    fn hit_testing_finds_the_tile_under_the_point(spec in arb_spec(), fy in 0.2f32..0.8) {
+        let kit = Kit::new();
+        let m = model_of(&spec);
+        let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(800.0, 600.0));
+        let g = d.layout.geo;
+        for p in d.layout.visible.iter().filter(|p| p.section.is_none()) {
+            for t in p.done.iter().chain(&p.live) {
+                let r = t.rect.from;
+                if r.width() < 3.0 {
+                    continue;
+                }
+                let at = Point::new(r.centre().x, g.rows_top - d.layout.scroll + r.y0 + r.height() * fy);
+                if at.y > g.rows_top + g.viewport || at.x >= g.plot.x1 {
+                    continue;
+                }
+                let got = d.scene.hit(at).and_then(|k| d.picture.target(k));
+                prop_assert!(matches!(&got, Some(Target::Body(x)) if *x == t.target), "{got:?} for {:?}", t.target);
+            }
+        }
+    }
+
+    #[test]
+    fn any_lanes_delta_round_trips(a in arb_spec(), b in arb_spec()) {
+        let (ma, mb) = (model_of(&a), model_of(&b));
+        let d = ma.diff(&mb);
+        let back = crate::LanesDelta::from_bytes(&d.to_bytes()).unwrap();
+        prop_assert_eq!(&back, &d);
+        let mut m = ma;
+        m.apply(&back).unwrap();
+        prop_assert_eq!(m, mb);
+    }
+
+    #[test]
+    fn advancing_the_hour_is_admitted_by_the_quick_path_as_by_the_whole_check(spec in arb_spec(), more in 1i32..200) {
+        let a = model_of(&spec);
+        let mut later = spec;
+        later.hour = (later.hour + more).min(24 * 60);
+        let b = model_of(&later);
+        let d = a.diff(&b);
+        prop_assert_eq!(a.admits(&d).is_ok(), { let mut x = a.into_model(); x.change(&d).is_ok() && x.check().is_ok() });
+    }
+}
+
+fn refused() -> Vec<Refused<LanesModel>> {
+    let m = convoy(119);
+    let s = jan_1936();
+    let leak = |k: String| -> &'static str { Box::leak(k.into_boxed_str()) };
+    let mut overlapping = m.clone().into_model();
+    overlapping.runs.append(crate::Run::key(&RowKey::from("11"), s + 20), vec![crate::Run { lane: RowKey::from("11"), start: s + 20, end: None, tile: level(known(1)) }]).unwrap();
+    let mut late = m.clone().into_model();
+    late.runs.append(crate::Run::key(&RowKey::from("11"), s + 200), vec![crate::Run { lane: RowKey::from("11"), start: s + 200, end: None, tile: level(known(1)) }]).unwrap();
+    let mut unknown = m.clone().into_model();
+    unknown.runs.append(crate::Run::key(&RowKey::from("11"), s + 100), vec![crate::Run { lane: RowKey::from("11"), start: s + 100, end: None, tile: Tile::Category("hail".into()) }]).unwrap();
+    let mut late_hour = m.clone().into_model();
+    late_hour.hour = window().1 + 1;
+    let overrun = m.diff(&late_hour);
+    let delta = m.diff(&late);
+    let unknown_delta = m.diff(&unknown);
+    vec![
+        Refused::Bytes { bytes: overlapping.to_bytes(), names: Names { row: Some(leak(format!("11@{}", s + 20))), column: None, rule: crate::lanes::model::RUN_ORDER } },
+        Refused::Delta { from: m.clone(), delta, names: Names { row: Some(leak(format!("11@{}", s + 200))), column: None, rule: crate::lanes::model::RUN_SPAN } },
+        Refused::Delta { from: m.clone(), delta: unknown_delta, names: Names { row: Some(leak(format!("11@{}", s + 100))), column: None, rule: crate::lanes::model::UNKNOWN_CATEGORY } },
+        Refused::Delta { from: m, delta: overrun, names: Names { row: None, column: None, rule: crate::lanes::model::WINDOW } },
+    ]
+}
+
+#[test]
+fn refused_lane_bytes_and_deltas_are_refused_by_name() {
+    let kit = Kit::new();
+    let list = refused();
+    let check = kit_of(&kit, &summary, &list, 0);
+    let r = kept_matches_full(&check, &[Step { model: Some((convoy(119), None)), revision: 0, size: (720.0, 260.0), pokes: Vec::new() }]);
+    assert!(r.is_ok(), "{}", r.unwrap_err());
+}
+
+#[test]
+fn independent_lane_facts_hold_on_kept_and_rebuilt_panels() {
+    let kit = Kit::new();
+    let check = kit_of(&kit, &summary, &[], 0);
+    let size = (720.0, 260.0);
+    let step = |m: Valid<LanesModel>, pokes: Vec<Poke>| Step { model: Some((m, None)), revision: 0, size, pokes };
+    let first = convoy(119);
+    let mut probe = Panel::<HeatLanes>::new(check.frame.clone(), check.subject.clone(), size);
+    probe.set_body(widget_core::Body::Picture);
+    probe.set_model(first.clone(), None);
+    probe.rebuild(&kit.cx(), Fades::NONE);
+    let l = probe.layout().unwrap();
+    let ro = l.visible[0].readout.as_ref().unwrap().rect;
+    let at = Point::new(ro.centre().x, l.geo.rows_top - l.scroll + ro.centre().y);
+    let readout_partial = |p: &Panel<HeatLanes>| {
+        let tip = p.tooltip().ok_or("no tooltip")?;
+        match &tip.rows[0].value {
+            TipValue::Partial { exact, .. } if exact == "40" => Ok(()),
+            other => Err(format!("{other:?}")),
+        }
+    };
+    let gap_hatched = |p: &Panel<HeatLanes>| {
+        let s = jan_1936();
+        let shown = p.drawn();
+        let lanes_hatched = ["10", "11"].iter().all(|k| shown.iter().any(|d| &*d.subject == *k && d.fact == format!("hole {}", s + 48) && d.shown == Shown::Missing));
+        if lanes_hatched { Ok(()) } else { Err(format!("{shown:?}")) }
+    };
+    let later = |p: &Panel<HeatLanes>| {
+        let l = p.layout().ok_or("no layout")?;
+        let lane = l.placed(&RowKey::from("10")).ok_or("no lane")?;
+        let s = jan_1936();
+        let done_has = lane.done.iter().any(|t| t.target == LaneTarget::Run(RowKey::from("10"), s + 72));
+        let live_has = lane.live.iter().any(|t| t.target == LaneTarget::Run(RowKey::from("10"), s + 120) && t.shown == Shown::Exact);
+        if done_has && live_has { Ok(()) } else { Err(format!("{:?}", (&lane.done, &lane.live))) }
+    };
+    let facts = [
+        Expected { name: "the readout of a partial run is partial in the tooltip", steps: vec![step(first.clone(), Vec::new()), step(first.clone(), vec![Poke::Move(at)])], holds: &readout_partial },
+        Expected { name: "a recording gap is hatched in every lane", steps: vec![step(first.clone(), Vec::new())], holds: &gap_hatched },
+        Expected { name: "a closed run becomes finished and its successor is the open one", steps: vec![step(first, Vec::new()), step(convoy(140), Vec::new())], holds: &later },
+    ];
+    assert_eq!(expected_facts_hold(&check, &facts), Ok(()));
+}

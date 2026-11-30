@@ -1,0 +1,167 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use widget_core::model::{Codec, CodecError, Paint, Reader, Refusal, Writer};
+use widget_core::{Fixed, Format, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ramp {
+    Sequential,
+    Diverging,
+}
+
+const RAMPS: &[Ramp] = &[Ramp::Sequential, Ramp::Diverging];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Range {
+    Data,
+    Fixed { low: Fixed, high: Fixed },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RangeTag {
+    Data,
+    Fixed,
+}
+
+const RANGES: &[RangeTag] = &[RangeTag::Data, RangeTag::Fixed];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scale {
+    pub ramp: Ramp,
+    pub range: Range,
+    pub midpoint: Fixed,
+    pub format: Format,
+    pub unit: Option<Arc<str>>,
+}
+
+pub const OUTSIDE_RANGE: &str = "a cell lies outside the range the view declares, so its colour would not show its figure";
+pub const NEGATIVE_SEQUENTIAL: &str = "a sequential ramp drawn from the data starts at zero, so a figure below zero cannot be coloured";
+pub const EMPTY_RANGE: &str = "the declared range is empty: its low end is not below its high end";
+pub const MIDPOINT_OUTSIDE: &str = "the diverging ramp's midpoint lies outside its declared range";
+pub const ROLE_PAINT: &str = "a model holds data colours only; a colour role is chosen by the presentation";
+pub const DUPLICATE_CATEGORY: &str = "two categories share one key";
+pub const BLANK_CATEGORY: &str = "a category has a blank key or label";
+
+impl Scale {
+    pub fn sequential(format: Format) -> Self {
+        Self { ramp: Ramp::Sequential, range: Range::Data, midpoint: Fixed::ZERO, format, unit: None }
+    }
+
+    pub fn diverging(format: Format) -> Self {
+        Self { ramp: Ramp::Diverging, ..Self::sequential(format) }
+    }
+
+    pub fn fixed(self, low: Fixed, high: Fixed) -> Self {
+        Self { range: Range::Fixed { low, high }, ..self }
+    }
+
+    pub fn around(self, midpoint: Fixed) -> Self {
+        Self { midpoint, ..self }
+    }
+
+    pub fn unit(self, unit: &str) -> Self {
+        Self { unit: Some(unit.into()), ..self }
+    }
+
+    pub fn check(&self) -> Result<(), Refusal> {
+        match self.range {
+            Range::Fixed { low, high } if low >= high => Err(Refusal::new(EMPTY_RANGE)),
+            Range::Fixed { low, high } if self.ramp == Ramp::Diverging && (self.midpoint < low || self.midpoint > high) => Err(Refusal::new(MIDPOINT_OUTSIDE)),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn admits(&self, value: &Value) -> Result<(), &'static str> {
+        let Some(v) = value.measured() else { return Ok(()) };
+        match self.range {
+            Range::Fixed { low, high } if v < low || v > high => Err(OUTSIDE_RANGE),
+            Range::Data if self.ramp == Ramp::Sequential && v.is_negative() => Err(NEGATIVE_SEQUENTIAL),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Category {
+    pub key: Arc<str>,
+    pub label: Arc<str>,
+    pub paint: Option<Paint>,
+}
+
+impl Category {
+    pub fn new(key: &str, label: &str, paint: Option<Paint>) -> Self {
+        Self { key: key.into(), label: label.into(), paint }
+    }
+}
+
+pub fn check_paint(paint: Option<Paint>) -> Result<(), &'static str> {
+    match paint {
+        Some(Paint::Role(_)) => Err(ROLE_PAINT),
+        _ => Ok(()),
+    }
+}
+
+pub fn check_categories(all: &[Category]) -> Result<(), Refusal> {
+    let mut seen = HashSet::with_capacity(all.len());
+    for c in all {
+        if c.key.trim().is_empty() || c.label.trim().is_empty() {
+            return Err(Refusal::new(BLANK_CATEGORY).column(c.key.clone()));
+        }
+        if !seen.insert(&*c.key) {
+            return Err(Refusal::new(DUPLICATE_CATEGORY).column(c.key.clone()));
+        }
+        check_paint(c.paint).map_err(|rule| Refusal::new(rule).column(c.key.clone()))?;
+    }
+    Ok(())
+}
+
+pub fn tag<T: PartialEq>(all: &[T], v: &T) -> u8 {
+    all.iter().position(|x| x == v).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
+}
+
+pub fn pick<T: Clone>(all: &[T], t: u8) -> Result<T, CodecError> {
+    all.get(usize::from(t)).cloned().ok_or(CodecError::BadTag(t))
+}
+
+pub fn i32_of(v: i64) -> Result<i32, CodecError> {
+    i32::try_from(v).map_err(|_| CodecError::BadNumber)
+}
+
+impl Codec for Scale {
+    fn encode(&self, w: &mut Writer) {
+        w.u8(tag(RAMPS, &self.ramp));
+        match self.range {
+            Range::Data => w.u8(tag(RANGES, &RangeTag::Data)),
+            Range::Fixed { low, high } => {
+                w.u8(tag(RANGES, &RangeTag::Fixed));
+                low.encode(w);
+                high.encode(w);
+            }
+        }
+        self.midpoint.encode(w);
+        self.format.encode(w);
+        w.opt(&self.unit, |w, u| w.str(u));
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let ramp = pick(RAMPS, r.u8()?)?;
+        let range = match pick(RANGES, r.u8()?)? {
+            RangeTag::Data => Range::Data,
+            RangeTag::Fixed => Range::Fixed { low: Fixed::decode(r)?, high: Fixed::decode(r)? },
+        };
+        Ok(Scale { ramp, range, midpoint: Fixed::decode(r)?, format: Format::decode(r)?, unit: r.opt(Reader::str)? })
+    }
+}
+
+impl Codec for Category {
+    fn encode(&self, w: &mut Writer) {
+        w.str(&self.key);
+        w.str(&self.label);
+        w.opt(&self.paint, |w, p| p.encode(w));
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Category { key: r.str()?, label: r.str()?, paint: r.opt(Paint::decode)? })
+    }
+}

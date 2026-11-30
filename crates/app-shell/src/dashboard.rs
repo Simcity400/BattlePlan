@@ -235,31 +235,31 @@ impl Dashboard {
     pub fn body(&self, at: usize) -> Option<&Body> {
         let widget = self.widgets.get(at)?;
         match &widget.drawn {
-            Drawn::Engine(index) => self.page.as_ref().map(|page| page.panel(*index).body()),
+            Drawn::Engine(index) => self.page.as_ref().map(|page| page.hosted(*index).body()),
             Drawn::Alone(panel) => Some(panel.body()),
         }
     }
 
-    fn panel(&self, at: usize) -> Option<&Panel<Bars>> {
-        match &self.widgets.get(at)?.drawn {
-            Drawn::Engine(index) => self.page.as_ref().map(|page| page.panel(*index)),
-            Drawn::Alone(panel) => Some(panel),
+    pub fn drawn(&self, at: usize) -> Vec<widget_core::fact::Drawn> {
+        let Some(widget) = self.widgets.get(at) else { return Vec::new() };
+        match &widget.drawn {
+            Drawn::Engine(index) => self.page.as_ref().map(|page| page.hosted(*index).drawn()).unwrap_or_default(),
+            Drawn::Alone(panel) => panel.drawn(),
         }
     }
 
-    pub fn drawn(&self, at: usize) -> Vec<widget_core::fact::Drawn> {
-        self.panel(at).map(Panel::drawn).unwrap_or_default()
-    }
-
     pub fn faults(&self, at: usize) -> Option<String> {
-        let faults = self.panel(at)?.scene().faults();
+        let faults = match &self.widgets.get(at)?.drawn {
+            Drawn::Engine(index) => self.page.as_ref()?.hosted(*index).scene().faults(),
+            Drawn::Alone(panel) => panel.scene().faults(),
+        };
         (!faults.is_empty()).then(|| faults.to_string())
     }
 
     pub fn semantics(&self, at: usize) -> Vec<scene_marks::Node> {
         let Some(widget) = self.widgets.get(at) else { return Vec::new() };
         match &widget.drawn {
-            Drawn::Engine(index) => self.page.as_ref().map(|page| page.panel(*index).semantics()).unwrap_or_default(),
+            Drawn::Engine(index) => self.page.as_ref().map(|page| page.hosted(*index).semantics()).unwrap_or_default(),
             Drawn::Alone(panel) => panel.semantics(),
         }
     }
@@ -272,7 +272,7 @@ impl Dashboard {
         let widget = self.widgets.get(at)?;
         let local = scene_marks::Point::new(point[0] - widget.rect.x0, point[1] - widget.rect.y0);
         let target = match &widget.drawn {
-            Drawn::Engine(index) => self.page.as_ref()?.panel(*index).over(local),
+            Drawn::Engine(index) => self.page.as_ref()?.panel_of::<Bars>(*index).and_then(|panel| panel.over(local)),
             Drawn::Alone(panel) => panel.over(local),
         };
         match target {
