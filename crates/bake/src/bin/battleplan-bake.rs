@@ -1,6 +1,6 @@
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use bake::{Content, Done, Ended, Pass, Plan, Progress};
 use dataset::Instance;
@@ -39,7 +39,7 @@ static STOP: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 unsafe extern "system" fn console_control(kind: u32) -> i32 {
     use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
-    if (kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT) && !STOP.swap(true, Ordering::Relaxed) { 1 } else { 0 }
+    if (kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT) && !STOP.swap(true, std::sync::atomic::Ordering::Relaxed) { 1 } else { 0 }
 }
 
 fn stop_on_interrupt() {
