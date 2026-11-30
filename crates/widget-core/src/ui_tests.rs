@@ -2,7 +2,7 @@ use scene_marks::{Fades, Point, Rect, Role, Scene, Tween};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 
 use crate::body::{Action, Body, Failure, Refusal, Retry, Span, Subject};
-use crate::family::{Button, Family, Input, Intent, Mods, Nav, Skeleton};
+use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Skeleton};
 use crate::frame::{self, CountryChip, FrameContent, FrameControl, TimeChip, ViewSwitch};
 use crate::list::{ListEvent, ListRules, ListState, Rows};
 use crate::out::{Axis, AxisKey, Moving, Out, Target};
@@ -18,6 +18,10 @@ struct Kit {
     tokens: Tokens,
     styles: FamilyStyles,
     text: MonoMeasure,
+}
+
+fn hit<T>(target: T, at: Point) -> Option<Hit<T>> {
+    Some(Hit { target, rect: Rect::default(), local: at })
 }
 
 fn kit() -> Kit {
@@ -219,12 +223,12 @@ fn the_list_reducer_moves_focus_scrolls_it_into_view_and_activates_on_click() {
     let (s, _) = s.reduce(&typed('s', 1300), &Five, &rules);
     assert_eq!(s.focus, Some(2), "type-ahead extends the query within the reset window");
     let at = Point::new(10.0, 10.0);
-    let (s, _) = s.reduce(&Input::Press { at, over: Some(3), button: Button::Primary }, &Five, &rules);
-    let (s, e) = s.reduce(&Input::Release { at: Point::new(12.0, 11.0), over: Some(3), button: Button::Primary }, &Five, &rules);
+    let (s, _) = s.reduce(&Input::Press { at, over: hit(3, at), button: Button::Primary }, &Five, &rules);
+    let (s, e) = s.reduce(&Input::Release { at: Point::new(12.0, 11.0), over: hit(3, Point::new(12.0, 11.0)), button: Button::Primary }, &Five, &rules);
     assert_eq!(e, vec![ListEvent::Activate(3)]);
-    let (s, _) = s.reduce(&Input::Press { at, over: Some(3), button: Button::Primary }, &Five, &rules);
-    let (s, _) = s.reduce(&Input::Move { at: Point::new(40.0, 10.0), over: Some(3) }, &Five, &rules);
-    let (s, e) = s.reduce(&Input::Release { at: Point::new(40.0, 10.0), over: Some(3), button: Button::Primary }, &Five, &rules);
+    let (s, _) = s.reduce(&Input::Press { at, over: hit(3, at), button: Button::Primary }, &Five, &rules);
+    let (s, _) = s.reduce(&Input::Move { at: Point::new(40.0, 10.0), over: hit(3, Point::new(40.0, 10.0)) }, &Five, &rules);
+    let (s, e) = s.reduce(&Input::Release { at: Point::new(40.0, 10.0), over: hit(3, Point::new(40.0, 10.0)), button: Button::Primary }, &Five, &rules);
     assert!(e.is_empty(), "a drag is not a click");
     let (s, _) = s.reduce(&Input::Wheel { at, delta: Point::new(0.0, 1000.0) }, &Five, &rules);
     assert_eq!(s.scroll, 60.0, "the wheel stops at the end");
@@ -263,7 +267,7 @@ fn a_row_that_left_the_model_is_no_longer_focused_hovered_or_pinned() {
     let at = Point::new(10.0, 90.0);
     let (focused, _) = ListState::<u8>::default().reduce(&key(Nav::End), &Five, &rules);
     let (pinned, _) = focused.reduce(&key(Nav::Pin), &Five, &rules);
-    let (hovered, _) = pinned.reduce(&Input::Move { at, over: Some(4) }, &Five, &rules);
+    let (hovered, _) = pinned.reduce(&Input::Move { at, over: hit(4, at) }, &Five, &rules);
     let (_, e) = focused.reduce(&key(Nav::Menu), &NoRows, &rules);
     assert_eq!(e, vec![ListEvent::Menu { target: None, at: None }], "no menu for a removed row");
     let (_, e) = focused.reduce(&key(Nav::Activate), &NoRows, &rules);
@@ -297,7 +301,7 @@ impl Family for Dot {
         None
     }
 
-    fn tooltip(_: &(), _: &(), _: &u8) -> Option<Tooltip> {
+    fn tooltip(_: &(), _: &(), _: &u8, _: Option<Rect>) -> Option<Tooltip> {
         None
     }
 
@@ -373,7 +377,7 @@ impl Family for Lit {
     }
 
     fn reduce(_: &(), _: &(), on: &bool, input: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
-        let clicked = matches!(input, Input::Release { over: Some(0), button: Button::Primary, .. });
+        let clicked = matches!(input, Input::Release { over: Some(Hit { target: 0, .. }), button: Button::Primary, .. });
         (*on != clicked, Vec::new())
     }
 
@@ -381,7 +385,7 @@ impl Family for Lit {
         None
     }
 
-    fn tooltip(_: &(), _: &(), _: &u8) -> Option<Tooltip> {
+    fn tooltip(_: &(), _: &(), _: &u8, _: Option<Rect>) -> Option<Tooltip> {
         None
     }
 
@@ -418,6 +422,7 @@ enum Defect {
     Silent,
     Lost,
     Upward,
+    Swapped,
 }
 
 struct Mutant<const D: u8>;
@@ -435,7 +440,7 @@ struct MutantLayout {
     stamp: scene_marks::Stamp,
 }
 
-const DEFECTS: [Defect; 11] = [Defect::None, Defect::LostRows, Defect::NarrowTarget, Defect::Tooltip, Defect::StaleSize, Defect::Intent, Defect::AnyRelease, Defect::TrustsOver, Defect::Silent, Defect::Lost, Defect::Upward];
+const DEFECTS: [Defect; 12] = [Defect::None, Defect::LostRows, Defect::NarrowTarget, Defect::Tooltip, Defect::StaleSize, Defect::Intent, Defect::AnyRelease, Defect::TrustsOver, Defect::Silent, Defect::Lost, Defect::Upward, Defect::Swapped];
 
 impl<const D: u8> Mutant<D> {
     fn defect() -> Defect {
@@ -472,6 +477,10 @@ impl<const D: u8> Family for Mutant<D> {
             out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, l.width, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
         });
         out.hit(if Self::broken(l, Defect::NarrowTarget) { 2 } else { 1 }, Rect::new(7.0, 0.0, 10.0, 400.0));
+        if Self::defect() == Defect::Swapped {
+            let to = if l.kept { Rect::new(80.0, 0.0, 60.0, 100.0) } else { Rect::new(60.0, 0.0, 80.0, 100.0) };
+            out.hit(5, Tween::new(Rect::new(40.0, 0.0, 60.0, 100.0), to));
+        }
         if Self::defect() == Defect::Lost && !l.kept {
             out.hit(4, Rect::new(20.0, 0.0, 30.0, 100.0));
         }
@@ -485,11 +494,11 @@ impl<const D: u8> Family for Mutant<D> {
         match input {
             Input::Move { over, .. } => (on(over.is_some()), Vec::new()),
             Input::Leave => (on(false), Vec::new()),
-            Input::Press { over, .. } => (MutantState { pressed: *over, ..s.clone() }, Vec::new()),
+            Input::Press { over, .. } => (MutantState { pressed: over.as_ref().map(|h| h.target), ..s.clone() }, Vec::new()),
             Input::Release { .. } if Self::broken(l, Defect::Intent) => (s.clone(), vec![Intent::Seek { hour: 1 }]),
             Input::Release { over: None, .. } if Self::defect() == Defect::Upward && s.pressed == Some(3) => (MutantState { pressed: None, ..s.clone() }, vec![Intent::Seek { hour: 2 }]),
             Input::Release { over, .. } => {
-                let trusted = Self::defect() == Defect::TrustsOver || *over == s.pressed;
+                let trusted = Self::defect() == Defect::TrustsOver || over.as_ref().map(|h| h.target) == s.pressed;
                 let acts = (over.is_some() && trusted) || Self::defect() == Defect::AnyRelease;
                 let intents = if acts { vec![Intent::Seek { hour: 2 }] } else { Vec::new() };
                 (MutantState { pressed: None, ..s.clone() }, intents)
@@ -502,7 +511,7 @@ impl<const D: u8> Family for Mutant<D> {
         s.on.then_some(0)
     }
 
-    fn tooltip(_: &(), l: &MutantLayout, _: &u8) -> Option<Tooltip> {
+    fn tooltip(_: &(), l: &MutantLayout, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
         let title = if Self::broken(l, Defect::Tooltip) { "kept" } else { "fresh" };
         Some(Tooltip { title: title.into(), hour: None, rows: Vec::new(), note: None, anchor: Rect::new(0.0, 0.0, 1.0, 1.0) })
     }
@@ -519,7 +528,8 @@ fn mutant_kept<const D: u8>(seed: u64) -> Result<(), String> {
     let view = |l: &MutantLayout| format!("{:?}", l.width);
     let narrow = |l: &MutantLayout| {
         let lost = (Mutant::<D>::defect() == Defect::Lost && !l.kept).then(|| Rect::new(20.0, 0.0, 30.0, 100.0));
-        [Rect::new(7.0, 0.0, 10.0, 400.0), Rect::new(0.0, 0.0, l.width, 200.0), Rect::new(0.0, 200.0, l.width, 400.0)].into_iter().chain(lost).collect()
+        let swapped = (Mutant::<D>::defect() == Defect::Swapped).then(|| Rect::new(40.0, 0.0, 60.0, 100.0));
+        [Rect::new(7.0, 0.0, 10.0, 400.0), Rect::new(0.0, 0.0, l.width, 200.0), Rect::new(0.0, 200.0, l.width, 400.0)].into_iter().chain(lost).chain(swapped).collect()
     };
     let check = KeptKit::<Mutant<D>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &narrow, acted: &crate::testing::acts_through_intents, refused: &[], seed };
     let step = || Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
@@ -539,8 +549,9 @@ fn the_kit_sees_each_kind_of_kept_path_defect_its_steps_never_named() {
         (Defect::Intent, mutant_kept::<5>(0), "intents"),
         (Defect::AnyRelease, mutant_kept::<6>(0), "released on"),
         (Defect::Silent, mutant_kept::<8>(0), "and its reading is empty"),
-        (Defect::Lost, mutant_kept::<9>(0), "rebuilt Some(Body(4))"),
+        (Defect::Lost, mutant_kept::<9>(0), "rebuilt Some(Hit { target: Body(4)"),
         (Defect::Upward, mutant_kept::<10>(0), "a press on Some(Body(3)) released on Some(Body(0))"),
+        (Defect::Swapped, mutant_kept::<11>(0), "posed at 0.75: the target at"),
     ];
     for (defect, result, said) in caught {
         let e = result.expect_err(&format!("{defect:?} is caught"));
@@ -642,7 +653,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
     ]
 }
 
-const NOT_DECLARING: &[&str] = &["begin", "forget", "group", "retain_targets", "node", "hit", "still"];
+const NOT_DECLARING: &[&str] = &["begin", "forget", "group", "retain_targets", "node", "hit", "hit_sector", "still"];
 
 #[test]
 fn every_declaration_through_out_survives_a_kept_group() {
@@ -887,7 +898,7 @@ impl Family for Counted {
         None
     }
 
-    fn tooltip(_: &Count, _: &(), _: &u8) -> Option<Tooltip> {
+    fn tooltip(_: &Count, _: &(), _: &u8, _: Option<Rect>) -> Option<Tooltip> {
         None
     }
 
@@ -982,7 +993,7 @@ impl Family for Stilled {
         None
     }
 
-    fn tooltip(_: &(), _: &(), _: &u8) -> Option<Tooltip> {
+    fn tooltip(_: &(), _: &(), _: &u8, _: Option<Rect>) -> Option<Tooltip> {
         None
     }
 
@@ -1123,4 +1134,73 @@ fn a_target_or_root_declared_in_a_dropped_group_is_not_landed() {
     scene.reconcile_from(&mut out.b, Fades::NONE);
     assert!(!scene.faults().is_empty(), "the group faults and is dropped");
     assert_eq!((out.target_count(), out.root()), (0, None), "the dropped body's target and root are not landed");
+}
+
+struct Glide;
+
+impl Family for Glide {
+    type Model = ();
+    type State = Option<Hit<u8>>;
+    type Layout = Rect;
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &Option<Hit<u8>>, body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(_: &(), body: &Rect, _: &Option<Hit<u8>>, _: &Ctx<'_>, out: &mut Out<u8>) {
+        let at = |x: f32| Rect::new(body.x0 + x, body.y0, body.x0 + x + 100.0, body.y0 + 50.0);
+        out.b.rect(scene_marks::Key::of("glide"), Tween::new(at(0.0), at(200.0)), &scene_marks::RectStyle::fill(scene_marks::Color::hex(0x3d8bf0)));
+        out.hit(0, Tween::new(at(0.0), at(200.0)));
+        out.node(scene_marks::Node::new(scene_marks::Key::of("glide"), Role::Button, at(0.0)).name("glide"));
+    }
+
+    fn reduce(_: &(), _: &Rect, s: &Option<Hit<u8>>, input: &Input<u8>, _: &Ctx<'_>) -> (Option<Hit<u8>>, Vec<Intent>) {
+        match input {
+            Input::Move { over, .. } => (over.clone(), Vec::new()),
+            Input::Leave => (None, Vec::new()),
+            _ => (s.clone(), Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), s: &Option<Hit<u8>>, _: &Rect) -> Option<u8> {
+        s.as_ref().map(|h| h.target)
+    }
+
+    fn tooltip(_: &(), body: &Rect, _: &u8, posed: Option<Rect>) -> Option<Tooltip> {
+        Some(Tooltip { title: "glide".into(), hour: None, rows: Vec::new(), note: None, anchor: posed.unwrap_or(*body) })
+    }
+
+    fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
+        one_reading("glide")
+    }
+}
+
+#[test]
+fn a_family_is_handed_its_target_as_it_is_drawn_mid_tween() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Glide> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let body = p.body_rect().expect("a body");
+    let at = |x: f32| Rect::new(body.x0 + x, body.y0, body.x0 + x + 100.0, body.y0 + 50.0);
+    let nodes = |p: &Panel<Glide>| p.semantics().into_iter().find(|n| n.name == "glide").map(|n| n.bounds);
+    p.pose(&cx, &Clock::still(0.0));
+    let settled = nodes(&p);
+    assert_eq!(settled, Some(at(0.0)));
+    p.pose(&cx, &Clock::still(0.5));
+    assert_eq!(p.over(at(0.0).centre()), None, "where the target started is not where it is drawn halfway");
+    let pointer = Point::new(body.x0 + 150.0, body.y0 + 25.0);
+    p.pointer_move(&cx, pointer);
+    assert_eq!(p.state(), &Some(Hit { target: 0, rect: at(100.0), local: pointer }), "reduce is handed the posed target, its posed rectangle and the pointer in its slot");
+    assert_eq!(p.tooltip().map(|t| t.anchor), Some(at(100.0)), "the tooltip is anchored where the target is drawn");
+    p.pose(&cx, &Clock::still(1.0));
+    assert_eq!(p.tooltip().map(|t| t.anchor), Some(at(200.0)), "the anchor follows the target while the pointer rests off it");
+    assert_eq!(nodes(&p), settled, "the accessibility node describes the settled picture at every fraction");
+    p.pointer_leave(&cx);
+    assert_eq!(p.tooltip(), None);
 }

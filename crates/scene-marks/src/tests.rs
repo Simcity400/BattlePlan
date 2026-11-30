@@ -2627,6 +2627,9 @@ fn a_band_hit_is_its_true_extent_at_the_posed_fraction() {
         scene.set_fraction(0.5);
         assert_eq!(scene.hit(at(u, band_from().lerp(band_to(), 0.5), 0.5)), key, "inside the posed band at {u}");
     }
+    scene.set_fraction(0.5);
+    let (lo, hi) = band_from().lerp(band_to(), 0.5).span();
+    assert_eq!(scene.pick(at(0.5, band_from().lerp(band_to(), 0.5), 0.5)).map(|h| h.rect), Some(Rect::new(25.0, lo + 7.0, 225.0, hi + 7.0)), "the band's posed bounds");
     let chord = |u: f32| 10.0 + 70.0 * u;
     let (top, _) = band_from().at(0.25, 0.5);
     assert!(top < chord(0.25) - 1.0, "the curve is not its chord");
@@ -2712,4 +2715,165 @@ fn infinite_band_endpoint_has_no_hit() {
         assert!(scene.draw_list().iter().all(|(r, _)| r.kind != record::kind::BAND), "{what}: draws nothing");
         assert!(scene.faults().is_empty(), "{what}: no other mark names a non-finite input as a fault: {}", scene.faults());
     }
+}
+
+fn posed_regions(b: &mut SceneBuilder) {
+    let row = b.slot(Key::of("posed row"), Transform { translate: Point::new(10.0, 40.0), scale: Point::new(2.0, 1.0), opacity: 1.0 });
+    b.set_slot(row);
+    let (from, to) = (Rect::new(0.0, 0.0, 20.0, 10.0), Rect::new(30.0, 5.0, 80.0, 25.0));
+    b.rect(Key::of("posed bar"), Tween::new(from, to), &RectStyle::fill(Color::hex(0x3d8bf0)));
+    b.hit(Key::of("posed bar"), Tween::new(from, to));
+    b.node(Node::new(Key::of("posed bar"), Role::Row, from).name("bar"));
+    b.set_slot(SlotId::NONE);
+    let turn = std::f32::consts::TAU;
+    let quarter = -std::f32::consts::FRAC_PI_2;
+    let angles = Tween::new((quarter, quarter + turn * 0.25), (quarter, quarter + turn * 0.75));
+    b.sector(Key::of("posed slice"), Point::new(300.0, 200.0), (40.0, 80.0), angles, 0.0, Color::hex(0xe0794a));
+    b.hit_sector(Key::of("posed slice"), Point::new(300.0, 200.0), (40.0, 80.0), angles);
+}
+
+#[test]
+fn a_kept_tweened_rect_and_sector_hit_what_a_fresh_build_hits() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder| {
+        if !b.group(Key::of("g"), stamp) {
+            posed_regions(b);
+            b.end_group();
+        }
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    draw(&mut b);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    draw(&mut b);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(scene.last_reconcile().records_built, 0, "the regions are kept");
+    let mut fresh = SceneBuilder::new();
+    posed_regions(&mut fresh);
+    let mut full = Scene::new();
+    full.reconcile(fresh.finish(), Fades::NONE);
+    let mut found = 0;
+    for fraction in [0.0, 0.5, 1.0] {
+        scene.set_fraction(fraction);
+        full.set_fraction(fraction);
+        for x in (0..400).step_by(5) {
+            for y in (0..300).step_by(5) {
+                let p = Point::new(x as f32 + 0.5, y as f32 + 0.5);
+                assert_eq!(scene.pick(p), full.pick(p), "at {p:?}, fraction {fraction}");
+                found += usize::from(scene.pick(p).is_some());
+            }
+        }
+        for key in [Key::of("posed bar"), Key::of("posed slice")] {
+            assert_eq!(scene.extent(key), full.extent(key), "{key:?} at fraction {fraction}");
+        }
+    }
+    assert!(found > 100, "the probe crossed the regions: {found}");
+}
+
+#[test]
+fn a_tweened_rect_hit_is_its_true_extent_at_the_posed_fraction_under_its_slot() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    posed_regions(&mut b);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let key = Key::of("posed bar");
+    let shown = |f: f32| {
+        let r = Rect::new(30.0 * f, 5.0 * f, 20.0 + 60.0 * f, 10.0 + 15.0 * f);
+        Rect::new(10.0 + 2.0 * r.x0, 40.0 + r.y0, 10.0 + 2.0 * r.x1, 40.0 + r.y1)
+    };
+    for f in [0.0, 0.25, 0.5, 1.0] {
+        scene.set_fraction(f);
+        let r = shown(f);
+        let hit = scene.pick(r.centre()).expect("the posed centre is on the bar");
+        assert_eq!((hit.key, hit.rect), (key, r), "fraction {f}");
+        assert_eq!(hit.local, Point::new((r.centre().x - 10.0) / 2.0, r.centre().y - 40.0), "the pointer in the slot's own coordinates at {f}");
+        assert_eq!(scene.extent(key), Some(r), "fraction {f}");
+        for outside in [Point::new(r.x1 + 0.5, r.centre().y), Point::new(r.x0 - 0.5, r.centre().y), Point::new(r.centre().x, r.y1 + 0.5), Point::new(r.centre().x, r.y0 - 0.5)] {
+            assert_eq!(scene.hit(outside), None, "{outside:?} is beside the bar at {f}");
+        }
+    }
+    scene.set_fraction(0.5);
+    assert_eq!(scene.hit(Point::new(shown(0.0).x0 + 1.0, shown(0.0).y0 + 1.0)), None, "where the bar started is not where it is halfway");
+    scene.set_transform(Key::of("posed row"), Transform::translate(0.0, 100.0));
+    let moved = Rect::new(15.0, 102.5, 50.0, 117.5);
+    assert_eq!(scene.pick(moved.centre()).map(|h| h.rect), Some(moved), "a hit is found where its slot now is");
+    assert_eq!(scene.semantics()[0].bounds, Rect::new(0.0, 100.0, 20.0, 110.0), "the node describes the settled picture under its slot, not the posed region");
+}
+
+#[test]
+fn a_sector_hit_is_its_true_extent_at_the_posed_fraction() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    posed_regions(&mut b);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let key = Some(Key::of("posed slice"));
+    let on = |turns: f32, r: f32| {
+        let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * turns;
+        Point::new(300.0 + r * a.cos(), 200.0 + r * a.sin())
+    };
+    let near = |r: Rect, want: Rect| [r.x0 - want.x0, r.y0 - want.y0, r.x1 - want.x1, r.y1 - want.y1].iter().all(|d| d.abs() < 1e-3);
+    scene.set_fraction(0.0);
+    assert_eq!(scene.hit(on(0.125, 60.0)), key);
+    assert_eq!(scene.hit(on(0.375, 60.0)), None, "three-eighths of a turn is past the first reading's quarter");
+    let first = scene.extent(Key::of("posed slice")).expect("an extent");
+    assert!(near(first, Rect::new(300.0, 120.0, 380.0, 200.0)), "a quarter turn from the top: {first:?}");
+    scene.set_fraction(0.5);
+    assert_eq!(scene.hit(on(0.375, 60.0)), key, "halfway the slice spans half a turn");
+    assert_eq!(scene.hit(on(0.625, 60.0)), None);
+    assert_eq!(scene.hit(on(0.25, 30.0)), None, "inside the hole");
+    assert_eq!(scene.hit(on(0.25, 85.0)), None, "outside the rim");
+    let half = scene.pick(on(0.25, 60.0)).expect("on the slice");
+    assert_eq!(half.local, on(0.25, 60.0), "a slice under no slot is in panel coordinates");
+    assert!(near(half.rect, Rect::new(300.0, 120.0, 380.0, 280.0)), "the posed half turn's bounds: {:?}", half.rect);
+    scene.set_fraction(1.0);
+    assert_eq!(scene.hit(on(0.625, 60.0)), key);
+    assert_eq!(scene.hit(on(0.875, 60.0)), None);
+}
+
+#[test]
+fn degenerate_and_non_finite_regions_hit_nothing() {
+    let regions: [(&str, &dyn Fn(&mut SceneBuilder)); 7] = [
+        ("a not-a-number corner", &|b| b.hit(Key::of("h"), Rect::new(f32::NAN, 0.0, 100.0, 100.0))),
+        ("an infinite second reading", &|b| b.hit(Key::of("h"), Tween::new(Rect::new(0.0, 0.0, 100.0, 100.0), Rect::new(f32::NEG_INFINITY, 0.0, f32::INFINITY, 100.0)))),
+        ("a rect of no width", &|b| b.hit(Key::of("h"), Rect::new(50.0, 0.0, 50.0, 100.0))),
+        ("a slice of no angle", &|b| b.hit_sector(Key::of("h"), Point::new(50.0, 50.0), (0.0, 80.0), (1.0, 1.0))),
+        ("a slice whose hole is wider than its rim", &|b| b.hit_sector(Key::of("h"), Point::new(50.0, 50.0), (80.0, 10.0), (0.0, 6.0))),
+        ("a slice with a not-a-number angle", &|b| b.hit_sector(Key::of("h"), Point::new(50.0, 50.0), (0.0, 80.0), Tween::new((0.0, 6.0), (0.0, f32::NAN)))),
+        ("a rect under a slot of no width", &|b| {
+            let s = b.slot(Key::of("flat"), Transform { scale: Point::new(0.0, 1.0), ..Transform::IDENTITY });
+            b.set_slot(s);
+            b.hit(Key::of("h"), Rect::new(0.0, 0.0, 100.0, 100.0));
+        }),
+    ];
+    for (what, draw) in regions {
+        let mut scene = Scene::new();
+        let mut b = SceneBuilder::new();
+        draw(&mut b);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        for f in [0.0, 0.5, 1.0] {
+            scene.set_fraction(f);
+            for p in [Point::new(50.0, 50.0), Point::new(10.0, 60.0), Point::new(0.0, 0.0), Point::new(90.0, 20.0)] {
+                assert_eq!(scene.pick(p), None, "{what} at {p:?}, fraction {f}");
+            }
+            assert_eq!(scene.extent(Key::of("h")), None, "{what} has no extent at {f}");
+        }
+        assert!(scene.faults().is_empty(), "{what}: {}", scene.faults());
+    }
+}
+
+#[test]
+fn a_pick_tests_each_hit_once_and_stops_at_the_topmost() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for i in 0..1500u32 {
+        row(&mut b, i, i as f32 * 20.0);
+    }
+    scene.reconcile_from(&mut b, Fades::NONE);
+    work::take(&work::HIT_TESTS);
+    assert_eq!(scene.pick(Point::new(5.0, 5.0)).map(|h| h.key), Some(Key::of(("row", 0u32))));
+    assert_eq!(work::take(&work::HIT_TESTS), 1500, "the bottom row is found after every row above it is tested once");
+    assert_eq!(scene.pick(Point::new(5.0, 1499.0 * 20.0 + 5.0)).map(|h| h.key), Some(Key::of(("row", 1499u32))));
+    assert_eq!(work::take(&work::HIT_TESTS), 1, "the topmost row is found first");
+    assert_eq!(scene.pick(Point::new(500.0, 5.0)), None);
+    assert_eq!(work::take(&work::HIT_TESTS), 1500);
 }

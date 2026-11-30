@@ -104,7 +104,7 @@ impl<T: Clone + PartialEq> ListState<T> {
         let mut events = Vec::new();
         match input {
             Input::Move { at, over } => {
-                s.hover = over.clone();
+                s.hover = over.as_ref().map(|h| h.target.clone());
                 if let Some((from, _)) = &s.press
                     && (at.x - from.x).hypot(at.y - from.y) > rules.click_slop
                 {
@@ -116,25 +116,27 @@ impl<T: Clone + PartialEq> ListState<T> {
                 s.press = None;
             }
             Input::Press { at, over, button } => {
+                let over = over.as_ref().map(|h| h.target.clone());
                 s.keyboard = false;
                 match button {
-                    Button::Primary => s.press = Some((*at, over.clone())),
+                    Button::Primary => s.press = Some((*at, over)),
                     Button::Secondary => {
                         if over.is_some() {
-                            s.focus = over.clone();
+                            s.focus.clone_from(&over);
                         }
-                        events.push(ListEvent::Menu { target: over.clone(), at: Some(*at) });
+                        events.push(ListEvent::Menu { target: over, at: Some(*at) });
                     }
                 }
             }
             Input::Release { at, over, button: Button::Primary } => {
+                let over = over.as_ref().map(|h| h.target.clone());
                 if let Some((from, pressed)) = s.press.take()
                     && (at.x - from.x).hypot(at.y - from.y) <= rules.click_slop
-                    && pressed == *over
+                    && pressed == over
                     && let Some(target) = over
                 {
                     s.focus = Some(target.clone());
-                    events.push(ListEvent::Activate(target.clone()));
+                    events.push(ListEvent::Activate(target));
                 }
             }
             Input::Release { .. } => {}

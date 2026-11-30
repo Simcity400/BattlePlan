@@ -26,6 +26,7 @@ pub(crate) mod work {
         pub static ITEM_VISITS: Cell<usize> = const { Cell::new(0) };
         pub static CLIP_REMAP: Cell<usize> = const { Cell::new(0) };
         pub static MOTION_VISITS: Cell<usize> = const { Cell::new(0) };
+        pub static HIT_TESTS: Cell<usize> = const { Cell::new(0) };
     }
 
     pub fn add(counter: &'static LocalKey<Cell<usize>>, n: usize) {
@@ -44,6 +45,6 @@ pub use builder::{
 pub use fault::{Fault, FaultKind, Faults};
 pub use geom::{Color, Point, Rect, Transform, Tween};
 pub use key::{Key, KeyMap, StableHasher};
-pub use scene::{Fades, Patch, Presented, ReconcileStats, Run, Scene, WidgetState};
+pub use scene::{Fades, Hit, Patch, Presented, ReconcileStats, Run, Scene, WidgetState};
 pub use semantics::{Node, NodeId, Role, SpokenValue};
 pub use text::{GlyphId, PlacedGlyph, ShapedText, TextMeasure};
