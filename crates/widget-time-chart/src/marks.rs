@@ -1,5 +1,5 @@
 use scene_marks::{Area, AreaPaint, ClipId, Color, Key, Node, Point, Rect, RectStyle, Role, ShapedText, SlotId, Tween};
-use scene_style::{ColourRole, RadiusRole};
+use scene_style::RadiusRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::model::series::Summary;
@@ -249,7 +249,7 @@ fn time(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>
         let k = Key::of(("tc", "gap", g.key.as_str()));
         out.b.hatch(k, Rect::new(g.x0 - l.x_origin, plot.y0, g.x1 - l.x_origin, plot.y1), &hatch(cx, 0.0));
         if let Some(words) = &g.label {
-            out.b.text(k.child("words"), Point::new(g.x0 - l.x_origin, (plot.y0 + st.gap_label_gap + words.ascent).round()), &lifted(words.clone(), 0.0), cx.ink(ColourRole::Missing));
+            out.b.text(k.child("words"), Point::new(g.x0 - l.x_origin, (plot.y0 + st.gap_label_gap + words.ascent).round()), &lifted(words.clone(), 0.0), cx.ink(st.missing_ink));
         }
     }
     for (t, _) in &l.time_ticks {
@@ -267,7 +267,7 @@ fn tlabels(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarg
     let st = &cx.styles.time_chart;
     for ((t, text), slot) in l.time_ticks.iter().filter_map(|(t, s)| Some((t, s.as_ref()?))).zip(&slots.tlabels) {
         select(out, Some(*slot));
-        let ink = cx.ink(if t.major { ColourRole::TextPrimary } else { st.tick_ink });
+        let ink = cx.ink(if t.major { st.major_tick_ink } else { st.tick_ink });
         let y = baseline(l.axis_band.y0, l.axis_band.height(), text);
         out.b.text(tlabel_key(t.hour).child("text"), Point::new(-f32::midpoint(text.width, 0.0).round(), y), text, ink);
     }
@@ -317,7 +317,7 @@ fn who(e: &EndLabel, slot: Key, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
         out.b.rect(k.child("swatch"), Rect::from_size(0.0, (-f32::midpoint(sw, 0.0)).round(), sw, sw), &RectStyle::fill(e.colour).radius(cx.radius(RadiusRole::Mark)));
     }
     if let Some(n) = &e.name {
-        out.b.text(k.child("name"), Point::new(label_x(e, cx).0.round(), baseline(row.0, row.1, n)), n, cx.ink(ColourRole::TextSecondary));
+        out.b.text(k.child("name"), Point::new(label_x(e, cx).0.round(), baseline(row.0, row.1, n)), n, cx.ink(cx.styles.time_chart.name_ink));
     }
 }
 
@@ -348,7 +348,7 @@ fn heads(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget
         out.b.line(line_key(line).child("lead"), Tween::new((local(h.from), local(h.now)), (local(h.from), local(h.next))), line.width, line.colour);
         select(out, Some(*dot));
         let r = st.end_dot_radius;
-        let (fill, ring) = if crate::facts::qualified(h.shown) { (Color::TRANSPARENT, line.colour) } else { (line.colour, cx.ink(ColourRole::MarkRing)) };
+        let (fill, ring) = if crate::facts::qualified(h.shown) { (Color::TRANSPARENT, line.colour) } else { (line.colour, cx.ink(st.mark_ring)) };
         out.b.rect(Key::of(("tc", "dot", line.key.as_str())).child("dot"), Rect::new(-r, -r, r, r), &RectStyle::fill(fill).radius(r).stroke(st.end_dot_ring, ring));
     }
 }
@@ -358,13 +358,13 @@ fn hover(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget
     let st = &cx.styles.time_chart;
     let plot = l.plot;
     select(out, Some(cross));
-    out.b.line(Key::of(("tc", "crosshair")).child("rule"), (Point::new(0.0, plot.y0), Point::new(0.0, plot.y1)), cx.hairline(), cx.ink(ColourRole::Crosshair));
+    out.b.line(Key::of(("tc", "crosshair")).child("rule"), (Point::new(0.0, plot.y0), Point::new(0.0, plot.y1)), cx.hairline(), cx.ink(st.crosshair));
     for (d, slot) in h.dots.iter().zip(&slots.halos) {
         select(out, Some(*slot));
         let r = st.hover_halo;
         let partial = crate::facts::qualified(d.shown);
         let fill = if partial { Color::TRANSPARENT } else { d.colour };
-        let ring = if partial { d.colour } else { cx.ink(ColourRole::MarkRing) };
+        let ring = if partial { d.colour } else { cx.ink(st.mark_ring) };
         out.b.rect(Key::of(("tc", "halo", d.key.as_str())).child("dot"), Rect::new(-r, -r, r, r), &RectStyle::fill(fill).radius(r).stroke(st.end_dot_ring, ring));
     }
 }

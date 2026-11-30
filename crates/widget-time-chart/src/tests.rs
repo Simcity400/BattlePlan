@@ -916,7 +916,7 @@ fn a_negative_end_label_figure_uses_the_text_role() {
     for mode in [Mode::Dark, Mode::Light] {
         let kit = Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), ..Kit::new() };
         let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
-        assert_eq!(d.layout.labels[0].value_ink, kit.cx().ink(scene_style::ColourRole::TextNegative), "{mode:?}");
+        assert_eq!(d.layout.labels[0].value_ink, kit.cx().ink(kit.styles.time_chart.negative_value_ink), "{mode:?}");
     }
 }
 

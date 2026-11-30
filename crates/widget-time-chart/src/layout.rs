@@ -1,6 +1,6 @@
 use scene_marks::motion::Decimal;
 use scene_marks::{Color, Key, Point, Rect, ShapedText, Stamp, Tween};
-use scene_style::{ColourRole, TimeChartStyle, TypeRole};
+use scene_style::{TimeChartStyle, TypeRole};
 use widget_core::ctx::Ctx;
 use widget_core::model::series::{BLOCK_HOURS, MAX_SHIFT, Point as Reading};
 use widget_core::model::{Paint, RowKey};
@@ -293,7 +293,7 @@ fn line_look(model: &TimeChartModel, key: &RowKey, state: &ChartState, cx: &Ctx<
     let spec = model.spec();
     let role = model.role(key);
     let colour = match role {
-        Role::Tail => cx.ink(ColourRole::TextTertiary),
+        Role::Tail => cx.ink(st.tail_mark),
         _ => model.paint(key).resolve(cx.tokens),
     };
     let followed = spec.followed.as_ref() == Some(key) || state.focus.as_ref() == Some(key) || state.line.as_ref() == Some(key);
@@ -445,7 +445,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 Some(e) => (e.value.clone(), e.value_ink),
                 None => {
                     let negative = matches!(s.value(&p.reading).measured(), Some(f) if f.is_negative());
-                    (cx.shape(&spokens[i].printed, TypeRole::Data, None), cx.ink(if negative { ColourRole::TextNegative } else { ColourRole::TextPrimary }))
+                    (cx.shape(&spokens[i].printed, TypeRole::Data, None), cx.ink(if negative { st.negative_value_ink } else { st.value_ink }))
                 }
             };
             let art = model.art(k).cloned();
@@ -476,7 +476,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let most = ((f32::midpoint(body.height(), 0.0) / st.legend_height).floor() as usize).max(1);
         let mut next = None;
         if rows(&entries) > most {
-            let more = |hidden: usize| LegendEntry { label: format!("+{hidden} more"), colour: cx.ink(ColourRole::TextTertiary), hatched: true };
+            let more = |hidden: usize| LegendEntry { label: format!("+{hidden} more"), colour: Color::TRANSPARENT, hatched: true };
             let fits = |shown: usize| {
                 let mut e = entries[..shown].to_vec();
                 e.push(more(n - shown));
@@ -650,7 +650,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 last_icon = px;
             }
             let size = if icon.is_some() { st.marker_icon } else if lane_h >= st.marker_lane { st.marker_tick } else { st.marker_tick_small };
-            let colour = row.cells[paint_c].paint().map_or_else(|| cx.ink(ColourRole::TextSecondary), |p: Paint| p.resolve(cx.tokens));
+            let colour = row.cells[paint_c].paint().map_or_else(|| cx.ink(st.marker_mark), |p: Paint| p.resolve(cx.tokens));
             let half = f32::midpoint(size.max(st.marker_icon), 0.0);
             let hit = Rect::new(px - half, marker_lane.y0, px + half, marker_lane.y1);
             Some(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon, colour, hit })
