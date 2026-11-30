@@ -319,9 +319,9 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
             let columns = part_columns(table, parts)?;
             let declared = declared_parts(table, &columns);
             let mut b = if matches!(bind.measure, Measure::Shares { .. }) {
-                BarsBuilder::shares(hour, &label, format.clone(), &declared)
+                BarsBuilder::shares(hour, &label, format, &declared)
             } else {
-                BarsBuilder::stacked(hour, &label, format.clone(), &declared)
+                BarsBuilder::stacked(hour, &label, format, &declared)
             };
             for pick in order(bind, table, w, name, chosen).0 {
                 let i = match pick {
