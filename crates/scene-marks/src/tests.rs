@@ -2434,3 +2434,32 @@ fn two_duplicates_of_a_kept_node_are_one_parent() {
         assert_eq!(&**faults, [fault(FaultKind::DuplicateNode, Key::of("p"), None); 2]);
     }
 }
+
+#[test]
+fn a_dropped_join_gives_back_the_selection_it_opened_with() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    let a = b.slot(Key::of("a"), Transform::translate(100.0, 0.0));
+    b.set_slot(a);
+    let outer = b.clip(Rect::new(0.0, 0.0, 500.0, 500.0));
+    b.set_clip(outer);
+    let root = b.node(Node::new(Key::of("root"), Role::List, Rect::new(0.0, 0.0, 9.0, 9.0)));
+    b.set_parent(Some(root));
+    b.join(Key::of("j"));
+    rect_in(&mut b, "m", 0x111111);
+    let inner = b.node(Node::new(Key::of("inner"), Role::Group, Rect::new(0.0, 0.0, 9.0, 9.0)));
+    b.set_parent(Some(inner));
+    let c = b.clip(Rect::new(0.0, 0.0, 5.0, 5.0));
+    b.set_clip(c);
+    let s = b.slot(Key::of("b"), Transform::translate(0.0, 50.0));
+    b.set_slot(s);
+    b.hit(Key::of("h"), Rect::new(0.0, 0.0, 20.0, 10.0));
+    b.end_join();
+    rect_in(&mut b, "loose", 0x222222);
+    b.node(Node::new(Key::of("leaf"), Role::ListItem, Rect::new(0.0, 0.0, 5.0, 5.0)));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let drawn = scene.draw_list();
+    assert_eq!(drawn.iter().map(|(r, s)| (r.color, r.clip, s.translate)).collect::<Vec<_>>(), [(Color::hex(0x222222).0, 1, [100.0, 0.0])]);
+    assert_eq!(scene.semantics().iter().map(|n| (n.key, n.parent.map(|p| p.0))).collect::<Vec<_>>(), [(Key::of("root"), None), (Key::of("leaf"), Some(0))]);
+    assert_eq!(&*scene.faults(), [fault(FaultKind::JoinOffSlot, Key::of("h"), Some(Key::of("j")))]);
+}
