@@ -12,31 +12,22 @@ pub(crate) fn timed<T>(work: impl FnOnce() -> T) -> (T, u64) {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cost {
-    pub steps: u64,
-    pub evaluate_ns: u64,
-    pub encode_ns: u64,
-    pub advance_ns: u64,
+    pub hours: u64,
+    pub read_ns: u64,
+    pub fold_ns: u64,
+    pub store_ns: u64,
+    pub verify_ns: u64,
     pub readings: u64,
     pub keyframes: u64,
     pub payload_bytes: u64,
-    pub replies: u64,
-    pub states: u64,
-    pub changed: u64,
     pub writer_busy: u64,
     pub in_use: u64,
     pub readers_present: u64,
     pub corrupt: u64,
-    pub quiet_ns: u64,
+    pub rebuilt: u64,
 }
 
 impl Cost {
-    pub(crate) fn add(&mut self, steps: u64, evaluate: u64, encode: u64, advance: u64) {
-        self.steps += steps;
-        self.evaluate_ns += evaluate;
-        self.encode_ns += encode;
-        self.advance_ns += advance;
-    }
-
     pub(crate) fn readings(&mut self, stats: &WriterStats) {
         self.readings += stats.readings + stats.coarse_days;
         self.keyframes += stats.keyframes;
@@ -44,21 +35,19 @@ impl Cost {
     }
 
     fn merge(&mut self, other: &Cost) {
-        self.steps += other.steps;
-        self.evaluate_ns += other.evaluate_ns;
-        self.encode_ns += other.encode_ns;
-        self.advance_ns += other.advance_ns;
+        self.hours += other.hours;
+        self.read_ns += other.read_ns;
+        self.fold_ns += other.fold_ns;
+        self.store_ns += other.store_ns;
+        self.verify_ns += other.verify_ns;
         self.readings += other.readings;
         self.keyframes += other.keyframes;
         self.payload_bytes += other.payload_bytes;
-        self.replies += other.replies;
-        self.states += other.states;
-        self.changed += other.changed;
         self.writer_busy += other.writer_busy;
         self.in_use += other.in_use;
         self.readers_present += other.readers_present;
         self.corrupt += other.corrupt;
-        self.quiet_ns += other.quiet_ns;
+        self.rebuilt += other.rebuilt;
     }
 
     pub(crate) fn skipped(&mut self, skip: Skip) {
@@ -72,12 +61,6 @@ impl Cost {
 
     pub fn skips(&self) -> u64 {
         self.writer_busy + self.in_use + self.readers_present + self.corrupt
-    }
-
-    pub(crate) fn counted(&mut self, before: dashboard_base::datasets::Counts, after: dashboard_base::datasets::Counts) {
-        self.replies += after.replies - before.replies;
-        self.states += after.states - before.states;
-        self.changed += after.changed - before.changed;
     }
 }
 
