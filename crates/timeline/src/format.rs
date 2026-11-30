@@ -12,6 +12,7 @@ pub(crate) const SLOT_LEN: usize = 64;
 const SLOT_BODY: usize = 36;
 pub(crate) const DIR_SLOT: usize = 24;
 pub(crate) const DIR_ENTRY: usize = 2 * DIR_SLOT;
+pub(crate) const INDEX_ENTRY: usize = 12;
 pub(crate) const RECORD_HEADER: usize = 32;
 pub(crate) const ENTRY: usize = 24;
 pub(crate) const RECORD_MAGIC: u32 = u32::from_le_bytes(*b"BPTR");
@@ -28,18 +29,21 @@ pub(crate) const KEY: u8 = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Chain,
+    Stream,
 }
 
 impl Kind {
     fn code(self) -> u32 {
         match self {
             Self::Chain => 1,
+            Self::Stream => 2,
         }
     }
 
     fn of_code(code: u32) -> Option<Self> {
         match code {
             1 => Some(Self::Chain),
+            2 => Some(Self::Stream),
             _ => None,
         }
     }
@@ -47,12 +51,14 @@ impl Kind {
     fn entry_len(self) -> usize {
         match self {
             Self::Chain => DIR_ENTRY,
+            Self::Stream => INDEX_ENTRY,
         }
     }
 
     fn entries(self, span: Span) -> u64 {
         match self {
             Self::Chain => u64::from(span.day_count()),
+            Self::Stream => span.hours(),
         }
     }
 }
@@ -118,6 +124,10 @@ impl Span {
     pub fn day_end(self, day: u32) -> i32 {
         let end = (absolute_day(self.first) + i64::from(day)) * 24 + 23;
         end.min(i64::from(self.last)) as i32
+    }
+
+    pub(crate) fn hours(self) -> u64 {
+        (i64::from(self.last) - i64::from(self.first) + 1) as u64
     }
 
     pub(crate) fn complete_days(self, frontier: i32) -> u32 {
@@ -250,6 +260,10 @@ impl Header {
         self.initial.offset.saturating_add(u64::from(self.initial.len))
     }
 
+    pub(crate) fn index_offset(&self, hour: i32) -> u64 {
+        self.directory + (i64::from(hour) - i64::from(self.span.first)) as u64 * INDEX_ENTRY as u64
+    }
+
     pub(crate) fn dir_offset(&self, pass: Pass, day: u32) -> u64 {
         self.directory + u64::from(day) * DIR_ENTRY as u64 + pass.slot() as u64
     }
@@ -310,6 +324,7 @@ impl Commit {
     pub(crate) fn fits(&self, header: &Header, file_len: u64) -> bool {
         let initial_end = header.initial_end();
         header.span.contains(self.fine_frontier)
+            && (header.kind == Kind::Chain || (self.coarse_days == 0 && self.open.is_none()))
             && self.coarse_days <= header.span.day_count()
             && self.data_end >= initial_end
             && self.data_end <= file_len
