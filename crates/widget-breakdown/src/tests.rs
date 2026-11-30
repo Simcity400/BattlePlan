@@ -816,3 +816,121 @@ proptest! {
         }
     }
 }
+
+fn sector_angles(l: &BreakdownLayout, subject: &str) -> Vec<scene_marks::Tween<(f32, f32)>> {
+    let key = format!("Row({subject:?})");
+    l.picture
+        .iter()
+        .filter_map(|m| (0..l.picture.len()).find_map(|n| match m {
+            Mark::Sector { key: k, angles, radii, .. } if *k == scene_marks::Key::of(("breakdown", "arc", n as u64, key.as_str())) && l.ring.as_ref().is_some_and(|r| *radii == r.inner) => Some(*angles),
+            _ => None,
+        }))
+        .collect()
+}
+
+fn texts(l: &BreakdownLayout) -> Vec<String> {
+    let glyphs = |t: &scene_marks::ShapedText| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>();
+    let rows = l.list.iter().flat_map(|x| x.rows.iter().flat_map(|r| r.marks.iter()));
+    l.picture.iter().chain(rows).filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect()
+}
+
+#[test]
+fn slice_angles_glide_between_readings_by_key_and_printed_figures_never_do() {
+    let kit = Kit::new();
+    let a = exact_world(Form::Ring);
+    let mut b = BreakdownBuilder::ring(11, "Controlled", Format::Integer);
+    b.whole(known(8)).unit("states");
+    b.part("A", who("Arvenia", 0), known(2));
+    b.part("B", who("Belmar", 1), known(3));
+    b.part("C", who("Cordia", 2), known(3));
+    let next = b.build().unwrap();
+    let d = draw(&kit, &a, Some(&next), &BreakdownState::default(), WIDE);
+    let first = sector_angles(&d.layout, "A");
+    assert_eq!(first.len(), 1);
+    assert!((first[0].from.1 - first[0].from.0 - std::f32::consts::TAU / 8.0).abs() < 1e-3);
+    assert!((first[0].to.1 - first[0].to.0 - std::f32::consts::TAU * 2.0 / 8.0).abs() < 1e-3, "the slice glides toward the next reading's share");
+    let printed = texts(&d.layout);
+    assert!(printed.iter().any(|t| t == "12%"), "the printed share is this reading's: {printed:?}");
+    assert!(!printed.iter().any(|t| t == "25%"), "the next reading's share is never printed: {printed:?}");
+
+    let mut b = BreakdownBuilder::ring(11, "Controlled", Format::Integer);
+    b.whole(known(8)).unit("states");
+    b.part("A", who("Arvenia", 0), partial(3, "One state was not read."));
+    b.part("B", who("Belmar", 1), known(3));
+    b.part("C", who("Cordia", 2), known(2));
+    let changed = b.build().unwrap();
+    let d = draw(&kit, &a, Some(&changed), &BreakdownState::default(), WIDE);
+    let switched = sector_angles(&d.layout, "A");
+    assert_eq!(switched[0].from, switched[0].to, "a slice whose facts change kind switches at the reading");
+}
+
+#[test]
+fn activating_a_part_with_sub_parts_opens_it_by_key_and_the_ring_opens_one_at_a_time() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let m = spent(Form::Parts);
+    let state = BreakdownState::default();
+    let l = Breakdown::layout(&m, None, &state, Rect::new(0.0, 0.0, 900.0, 120.0), &cx);
+    assert!(l.open.is_empty(), "a short list opens nothing by default");
+    let decisions = Piece::Row(RowKey::from("Decisions"));
+    let mut s = state;
+    s.list.focus = Some(decisions.clone());
+    let key = |nav| widget_core::Input::Key { nav, mods: widget_core::Mods::default(), time_ms: 0 };
+    let (s, _) = Breakdown::reduce(&m, &l, &s, &key(widget_core::Nav::Activate), &cx);
+    assert_eq!(s.toggled, vec![(RowKey::from("Decisions"), true)]);
+    let l = Breakdown::layout(&m, None, &s, Rect::new(0.0, 0.0, 900.0, 120.0), &cx);
+    assert_eq!(l.open, vec![RowKey::from("Decisions")]);
+    assert!(l.list.as_ref().unwrap().pieces.contains(&Piece::Row(RowKey::from(child_key("Decisions", "Plan A").as_str()))));
+
+    let ring = spent(Form::Ring);
+    let l = Breakdown::layout(&ring, None, &BreakdownState::default(), WIDE, &cx);
+    assert_eq!(l.open, vec![RowKey::from("Decisions")]);
+    let mut s = BreakdownState::default();
+    s.list.focus = Some(decisions);
+    let (s, _) = Breakdown::reduce(&ring, &l, &s, &key(widget_core::Nav::Activate), &cx);
+    let l = Breakdown::layout(&ring, None, &s, WIDE, &cx);
+    assert!(l.open.is_empty(), "activating the open part closes it");
+}
+
+#[test]
+fn a_press_on_one_slice_released_on_another_does_not_act() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let m = spent(Form::Ring);
+    let narrow = Rect::new(0.0, 0.0, 320.0, 260.0);
+    let l = Breakdown::layout(&m, None, &BreakdownState::default(), narrow, &cx);
+    let ring = l.ring.clone().unwrap();
+    let mid = |p: &Piece| {
+        let s = ring.slices.iter().find(|s| &s.piece == p && !s.outer).unwrap();
+        let a = f32::midpoint(s.a0, s.a1);
+        let r = f32::midpoint(ring.inner.0, ring.inner.1);
+        Point::new(ring.centre.x + r * a.cos(), ring.centre.y + r * a.sin())
+    };
+    let (a, b) = (Piece::Row(RowKey::from("Decisions")), Piece::Row(RowKey::from("Daily costs")));
+    let press = widget_core::Input::Press { at: mid(&a), over: Some(Piece::Ring), button: widget_core::Button::Primary };
+    let (s, _) = Breakdown::reduce(&m, &l, &BreakdownState::default(), &press, &cx);
+    let release = widget_core::Input::Release { at: mid(&b), over: Some(Piece::Ring), button: widget_core::Button::Primary };
+    let (s, _) = Breakdown::reduce(&m, &l, &s, &release, &cx);
+    assert!(s.toggled.is_empty() && s.list.focus.is_none(), "{s:?}");
+    let hover = widget_core::Input::Move { at: mid(&a), over: Some(Piece::Ring) };
+    let (s, _) = Breakdown::reduce(&m, &l, &BreakdownState::default(), &hover, &cx);
+    assert_eq!(s.list.hover, Some(a.clone()), "the ring's one hit target resolves to the slice under the point");
+    let tip = Breakdown::tooltip(&m, &l, &a).unwrap();
+    assert_eq!(tip.title, "Decisions");
+    assert!(tip.rows.iter().filter(|r| r.indent).count() == 1 + 1, "the tooltip lists the sub-parts itself");
+}
+
+#[test]
+fn the_whole_and_the_unaccounted_share_have_their_own_tooltips() {
+    let kit = Kit::new();
+    let m = unaccounted(Form::Ring);
+    let d = draw(&kit, &m, None, &BreakdownState::default(), WIDE);
+    let whole = Breakdown::tooltip(&m, &d.layout, &Piece::Whole).unwrap();
+    assert_eq!(whole.rows[0].value, TipValue::Exact("12".into()));
+    let rest = Breakdown::tooltip(&m, &d.layout, &Piece::Rest).unwrap();
+    assert!(matches!(&rest.rows[0].value, TipValue::Partial { exact, .. } if exact == "7"), "{:?}", rest.rows);
+    let p = spent(Form::Ring);
+    let d = draw(&kit, &p, None, &BreakdownState::default(), WIDE);
+    let whole = Breakdown::tooltip(&p, &d.layout, &Piece::Whole).unwrap();
+    assert!(whole.rows.iter().any(|r| r.label == "Spent" && matches!(&r.value, TipValue::Partial { reason, .. } if reason.contains("2 hours"))), "{:?}", whole.rows);
+}

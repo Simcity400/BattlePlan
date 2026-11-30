@@ -193,7 +193,7 @@ fn place_box(w: f32, h: f32, centre: Point, radii: (f32, f32), a0: f32, a1: f32,
     None
 }
 
-pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&Prior<'_>>) -> BreakdownLayout {
+pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> BreakdownLayout {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
@@ -295,7 +295,8 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&Prior<'_>>) -> Breakd
                 if let Split::Withheld(_) = it.split {
                     shown_as(&mut picture, &subject, "split", Shown::Withheld);
                 }
-                if !hatched_ring {
+                let thick = (arc.a1 - arc.a0) * f32::midpoint(inner.0, inner.1) >= cx.ty(st.sector_share_font).size;
+                if !hatched_ring && thick {
                     let share = it.share.as_ref().filter(|s| !s.text().look.is_missing());
                     let on = crate::layout::on_fill(shownc, cx);
                     let name = facts::name_of(it.name).drawn;
@@ -450,13 +451,13 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&Prior<'_>>) -> Breakd
         if c.whole.rest.is_some() {
             lines.push(Line { piece: Piece::Rest, row: None, depth: 0, height: st.legend_row_height, open: None, last: false });
         }
-        let (area, more) = list::area(c, rect, &lines, prior, |line| legend_row(c, line, rect));
+        let (area, more) = list::area(c, rect, &lines, prior, |_| true, |line| legend_row(c, line, rect));
         entries.extend(more);
         area
     });
     composition_shown(c, &mut picture);
     let ring = Some(RingGeo { centre, inner, outer: if w2 < st.outer_min { (0.0, 0.0) } else { outer }, slices, bounds });
-    BreakdownLayout { body, form: Form::Ring, narrow, cols: c.cols.clone(), picture, picture_hits: hits, picture_stamp: Stamp::fresh(), whole_rect, list, entries, ring, open, expandable }
+    BreakdownLayout { body, form: Form::Ring, narrow, cols: c.cols.clone(), picture, picture_hits: hits, picture_stamp: Stamp::fresh(), whole_rect, list, entries, ring, open, expandable, composition: Default::default() }
 }
 
 fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, wide: f32, narrow: bool, nothing: bool, marks: &mut Vec<Mark>) -> Rect {

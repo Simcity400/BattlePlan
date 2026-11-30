@@ -251,7 +251,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
             shown_as(&mut picture, &c.subject(p), "tile", if look.is_missing() { Shown::Missing } else { Shown::Withheld });
         }
     }
-    BreakdownLayout { body, form: Form::Mosaic, narrow, cols: c.cols.clone(), picture, picture_hits: hits, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: None, entries, ring: None, open: Vec::new(), expandable: Vec::new() }
+    BreakdownLayout { body, form: Form::Mosaic, narrow, cols: c.cols.clone(), picture, picture_hits: hits, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: None, entries, ring: None, open: Vec::new(), expandable: Vec::new(), composition: Default::default() }
 }
 
 #[expect(clippy::too_many_arguments, reason = "a tile's labels read its rect, both lines and the ink chosen for its fill")]
