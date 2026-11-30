@@ -89,14 +89,14 @@ impl Transport {
         true
     }
 
-    pub(crate) fn sample(&mut self, head: Option<embed::Head>, extent: Option<embed::Extent>, now: Instant) -> Option<embed::Sample> {
+    pub(crate) fn sample(&mut self, head: Option<embed::Head>, extent: Option<embed::Extent>, now: Instant) -> Result<Option<embed::Sample>, String> {
         if self.clock.sample().is_none()
             && let (Some(head), Some(extent)) = (head, extent)
         {
-            drop(self.clock.open(head.branch, extent, f64::from(head.hour) + head.fraction));
+            self.clock.open(head.branch, extent, f64::from(head.hour) + head.fraction).map_err(|refused| refused.to_string())?;
         }
         self.advance(now);
-        self.clock.sample()
+        Ok(self.clock.sample())
     }
 
     fn release_keys(&mut self) {
@@ -186,7 +186,10 @@ pub(crate) fn run(
             area: embed::Area { x: 0, y: 0, width: size[0], height: size[1] },
             pixels_per_point,
             focused,
-            sample: transport.as_mut().and_then(|transport| transport.sample(head, extent, Instant::now())),
+            sample: match transport.as_mut() {
+                Some(transport) => transport.sample(head, extent, Instant::now())?,
+                None => None,
+            },
         });
         (head, extent) = (output.head, output.extent);
         if let Some(grab) = output.grab {
@@ -306,8 +309,8 @@ mod tests {
         let now = Instant::now();
         let head = Some(embed::Head { branch: 1, hour: 10, fraction: 0.0, playing: false });
         let mut transport = Transport::default();
-        assert_eq!(transport.sample(head, Some(embed::Extent { first: 0, last: 20 }), now).map(|sample| sample.playing), Some(false));
-        let playing = |transport: &mut Transport| transport.sample(None, None, now).is_some_and(|sample| sample.playing);
+        assert_eq!(transport.sample(head, Some(embed::Extent { first: 0, last: 20 }), now).unwrap().map(|sample| sample.playing), Some(false));
+        let playing = |transport: &mut Transport| transport.sample(None, None, now).unwrap().is_some_and(|sample| sample.playing);
         assert!(transport.key(&key(egui::Key::Space, true, false, true), now));
         assert!(playing(&mut transport));
         assert!(transport.key(&key(egui::Key::Space, true, true, false), now), "a repeat after Ctrl was let go is still the transport's");
@@ -321,16 +324,23 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_that_cannot_open_is_reported() {
+        let head = Some(embed::Head { branch: 1, hour: 11, fraction: 0.5, playing: false });
+        let opened = Transport::default().sample(head, Some(embed::Extent { first: 0, last: 11 }), Instant::now());
+        assert_eq!(opened, Err("Position 11.5 is outside branch 1 (0..11)".to_owned()), "the refusal to open at 11.5 is reported, not dropped");
+    }
+
+    #[test]
     fn the_standalone_clock_stops_itself_at_the_end_of_the_branch() {
         let now = Instant::now();
         let head = Some(embed::Head { branch: 1, hour: 10, fraction: 0.0, playing: false });
         let mut transport = Transport::default();
-        transport.sample(head, Some(embed::Extent { first: 0, last: 11 }), now);
+        transport.sample(head, Some(embed::Extent { first: 0, last: 11 }), now).unwrap();
         transport.key(&key(egui::Key::Space, true, false, true), now);
         transport.key(&key(egui::Key::Space, false, false, true), now);
-        let stopped = transport.sample(None, None, now + Duration::from_secs(10)).expect("an open clock");
+        let stopped = transport.sample(None, None, now + Duration::from_secs(10)).unwrap().expect("an open clock");
         assert_eq!((stopped.position, stopped.playing), (11.0, false));
         transport.key(&key(egui::Key::Space, true, false, true), now + Duration::from_secs(11));
-        assert_eq!(transport.sample(None, None, now + Duration::from_secs(11)).map(|sample| (sample.position, sample.playing)), Some((11.0, false)), "a stopped clock at the end cannot play");
+        assert_eq!(transport.sample(None, None, now + Duration::from_secs(11)).unwrap().map(|sample| (sample.position, sample.playing)), Some((11.0, false)), "a stopped clock at the end cannot play");
     }
 }
