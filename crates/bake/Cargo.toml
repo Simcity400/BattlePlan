@@ -13,6 +13,10 @@ doctest = false
 name = "battleplan-bake"
 path = "src/bin/battleplan-bake.rs"
 
+[[bin]]
+name = "battleplan-bake-check"
+path = "src/bin/battleplan-bake-check.rs"
+
 [dependencies]
 content-reader-layers.workspace = true
 dashboard-base.workspace = true

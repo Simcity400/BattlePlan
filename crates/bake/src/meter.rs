@@ -5,9 +5,9 @@ use timeline::{Cache, WriterStats};
 use crate::{Opened, Pass, Plan, Skip, Unit};
 
 pub(crate) fn timed<T>(work: impl FnOnce() -> T) -> (T, u64) {
-    let start = platform::meter::thread_cpu_ns();
+    let start = platform::meter::precise_thread_ns();
     let out = work();
-    (out, platform::meter::thread_cpu_ns().saturating_sub(start))
+    (out, platform::meter::precise_thread_ns().saturating_sub(start))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
