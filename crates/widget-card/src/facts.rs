@@ -1,0 +1,485 @@
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use widget_core::art::ART_UNSHOWN;
+use widget_core::date::format_day;
+use widget_core::fact::printed;
+use widget_core::format::{FormatOptions, format_text};
+use widget_core::model::{Cell, Scalars, Table};
+use widget_core::tooltip::{TipRow, TipValue};
+use widget_core::value::{Reason, Text};
+use widget_core::{Art, Fact, Format, Formatted, Look, TextValue, Value};
+use widget_meter::MeterModel;
+
+use crate::model::{CardSpec, FLAG_KEY, Hero, RowKind, StateMark, col, then_key};
+
+pub const CHANGE_PARTIAL: &str = "The change is not shown as a figure, because a reading it compares is only partly recorded:";
+pub const CHANGE_TOO_LARGE: &str = "The change is too large to work out exactly.";
+pub const NO_READING: &str = "This reading holds no value for this figure.";
+pub const EARLIER: &str = "Earlier reading";
+pub const CHANGE: &str = "Change";
+pub const MORE: &str = "more";
+const PICTURE: &str = "Picture";
+
+fn fixed(text: &'static str) -> Reason {
+    Reason::new(text).expect("a fixed reason")
+}
+
+pub fn text_of(t: &TextValue, figure: &str) -> Formatted {
+    format_text(t, &FormatOptions { figure: Some(figure), ..FormatOptions::default() })
+}
+
+pub fn words(t: &TextValue) -> Option<&str> {
+    t.text().map(Text::as_str)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Cols {
+    pub kind: Option<usize>,
+    pub title: Option<usize>,
+    pub count: Option<usize>,
+    pub sub: Option<usize>,
+    pub sub_art: Option<usize>,
+    pub flag: Option<usize>,
+    pub art: Option<usize>,
+    pub date: Option<usize>,
+    pub place: Option<usize>,
+    pub meter: Option<usize>,
+    pub figure: Option<usize>,
+    pub figure_label: Option<usize>,
+    pub state: Option<usize>,
+    pub state_mark: Option<usize>,
+    pub gutter: Option<usize>,
+    pub none: Option<usize>,
+    pub detail: Option<usize>,
+    pub items: Vec<usize>,
+}
+
+impl Cols {
+    pub fn of(t: &Table) -> Self {
+        let c = |k: &str| t.column(k);
+        let mut items: Vec<(usize, usize)> = t.columns().iter().enumerate().filter_map(|(i, c)| Some((col::item_at(&c.key)?, i))).collect();
+        items.sort_unstable();
+        Cols {
+            kind: c(col::KIND),
+            title: c(col::TITLE),
+            count: c(col::COUNT),
+            sub: c(col::SUB),
+            sub_art: c(col::SUB_ART),
+            flag: c(col::FLAG),
+            art: c(col::ART),
+            date: c(col::DATE),
+            place: c(col::PLACE),
+            meter: c(col::METER),
+            figure: c(col::FIGURE),
+            figure_label: c(col::FIGURE_LABEL),
+            state: c(col::STATE),
+            state_mark: c(col::STATE_MARK),
+            gutter: c(col::GUTTER),
+            none: c(col::NONE),
+            detail: c(col::DETAIL),
+            items: items.into_iter().map(|(_, i)| i).collect(),
+        }
+    }
+}
+
+pub fn cell<'a>(t: &'a Table, row: usize, column: Option<usize>) -> &'a Cell {
+    static EMPTY: Cell = Cell::Empty;
+    column.map_or(&EMPTY, |c| t.cell(row, c))
+}
+
+pub fn kind(t: &Table, cols: &Cols, row: usize) -> RowKind {
+    cell(t, row, cols.kind).int().and_then(RowKind::of).unwrap_or(RowKind::Section)
+}
+
+fn text_at<'a>(t: &'a Table, i: usize, c: Option<usize>) -> Option<&'a TextValue> {
+    cell(t, i, c).text()
+}
+
+fn art_at<'a>(t: &'a Table, i: usize, c: Option<usize>) -> Option<&'a Art> {
+    cell(t, i, c).art()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Up,
+    Down,
+    Flat,
+}
+
+pub struct Change {
+    pub label: Arc<str>,
+    pub value: Value,
+    pub format: Format,
+    text: Formatted,
+}
+
+impl Change {
+    pub fn text(&self) -> &Formatted {
+        &self.text
+    }
+
+    pub fn way(&self) -> Way {
+        match self.value.exact() {
+            Some(v) if v.is_negative() => Way::Down,
+            Some(v) if !v.is_zero() => Way::Up,
+            _ => Way::Flat,
+        }
+    }
+
+    pub fn spoken(&self) -> String {
+        let t = &self.text;
+        if t.look.is_missing() { format!("{CHANGE} {}: {}", self.label, t.spoken) } else { format!("{} {}", t.spoken, self.label) }
+    }
+}
+
+pub fn change_of(now: &Value, then: &Value) -> Value {
+    let partial = [now, then].into_iter().find_map(|v| match v {
+        Value::Partial { reason, .. } => Some(reason),
+        _ => None,
+    });
+    let difference = now.difference(then).unwrap_or_else(|_| Value::NotApplicable(fixed(CHANGE_TOO_LARGE)));
+    match (partial, &difference) {
+        (Some(r), Value::Partial { .. }) => Value::NotApplicable(Reason::new(format!("{CHANGE_PARTIAL} {r}")).expect("a reason with words")),
+        _ => difference,
+    }
+}
+
+pub struct HeroFacts<'a> {
+    pub key: &'a str,
+    pub label: &'a str,
+    pub value: Fact<'a>,
+    pub then: Option<Fact<'a>>,
+    pub change: Option<Change>,
+}
+
+fn reading(head: &Scalars, key: &str) -> Cow<'static, Value> {
+    match head.get(key) {
+        Cell::Value(v) => Cow::Owned(v.clone()),
+        _ => Cow::Owned(Value::NotRecorded(fixed(NO_READING))),
+    }
+}
+
+pub fn hero<'a>(spec: &'a CardSpec, head: &'a Scalars, h: &'a Hero) -> HeroFacts<'a> {
+    let value = Fact::new(&h.label, borrow(head, &h.key), &h.format);
+    let then = h.change.as_ref().map(|_| Fact::new(EARLIER, reading(head, &then_key(&h.key)), &h.format));
+    let change = match (&h.change, &then) {
+        (Some(format), Some(t)) => {
+            let v = change_of(value.value(), t.value());
+            let text = printed(&v, format);
+            Some(Change { label: spec.change.clone(), value: v, format: format.clone(), text })
+        }
+        _ => None,
+    };
+    HeroFacts { key: &h.key, label: &h.label, value, then, change }
+}
+
+fn borrow<'a>(head: &'a Scalars, key: &str) -> Cow<'a, Value> {
+    match head.get(key) {
+        Cell::Value(v) => Cow::Borrowed(v),
+        _ => Cow::Owned(Value::NotRecorded(fixed(NO_READING))),
+    }
+}
+
+pub fn flag_of(head: &Scalars) -> Option<&Art> {
+    head.get(FLAG_KEY).art()
+}
+
+impl HeroFacts<'_> {
+    pub fn speech(&self) -> String {
+        let mut said = format!("{}: {}", self.label, self.value.text().spoken);
+        if let Some(c) = &self.change {
+            said.push_str(", ");
+            said.push_str(&c.spoken());
+        }
+        said
+    }
+
+    pub fn tip_rows(&self) -> Vec<TipRow> {
+        let mut rows = vec![TipRow::new(self.label, TipValue::of(self.value.text()))];
+        if let Some(t) = &self.then {
+            rows.push(TipRow::new(t.label, TipValue::of(t.text())));
+        }
+        if let Some(c) = &self.change {
+            rows.push(TipRow::new(format!("{CHANGE} {}", c.label), TipValue::of(c.text())));
+        }
+        rows
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DateFact<'a> {
+    Hour(i32),
+    Missing(&'a TextValue),
+}
+
+impl DateFact<'_> {
+    pub fn text(&self) -> Formatted {
+        match self {
+            DateFact::Hour(h) => {
+                let day = format_day(*h);
+                Formatted { look: Look::Figure, drawn: day.clone(), exact: day.clone(), spoken: day, reason: None }
+            }
+            DateFact::Missing(t) => text_of(t, "Date"),
+        }
+    }
+
+    pub fn hour(&self) -> Option<i32> {
+        match self {
+            DateFact::Hour(h) => Some(*h),
+            DateFact::Missing(_) => None,
+        }
+    }
+}
+
+pub struct ItemFacts<'a> {
+    pub title: &'a TextValue,
+    pub sub: Option<&'a TextValue>,
+    pub sub_art: Option<&'a Art>,
+    pub flag: Option<&'a Art>,
+    pub art: Option<&'a Art>,
+    pub date: Option<DateFact<'a>>,
+    pub place: Option<&'a TextValue>,
+    pub meter: Option<widget_meter::Facts<'a>>,
+    pub figure: Option<(&'a TextValue, &'a TextValue)>,
+    pub state: Option<(StateMark, &'a TextValue)>,
+    pub detail: Option<&'a Text>,
+    pub unshown: Vec<(&'static str, Arc<str>)>,
+}
+
+pub struct ListFacts<'a> {
+    pub gutter: Option<&'a TextValue>,
+    pub items: Vec<&'a TextValue>,
+    pub none: &'a TextValue,
+}
+
+pub struct MeterRowFacts<'a> {
+    pub gutter: Option<&'a TextValue>,
+    pub meter: widget_meter::Facts<'a>,
+    pub detail: Option<&'a Text>,
+}
+
+pub struct SectionFacts<'a> {
+    pub title: &'a TextValue,
+    pub count: Option<&'a TextValue>,
+}
+
+pub enum RowFacts<'a> {
+    Section(SectionFacts<'a>),
+    Item(Box<ItemFacts<'a>>),
+    List(ListFacts<'a>),
+    Meter(Box<MeterRowFacts<'a>>),
+}
+
+pub struct Meters<'a> {
+    pub model: &'a MeterModel,
+    pub cols: &'a widget_meter::Cols,
+}
+
+fn meter_facts<'a>(t: &'a Table, cols: &Cols, i: usize, meters: &Meters<'a>) -> Option<widget_meter::Facts<'a>> {
+    let key = cell(t, i, cols.meter).key()?;
+    let j = meters.model.rows.position(key)?;
+    Some(widget_meter::compose(&meters.model.rows, meters.cols, &meters.model.spec.0, j))
+}
+
+static UNNAMED: std::sync::LazyLock<TextValue> = std::sync::LazyLock::new(|| TextValue::NotRecorded(fixed(crate::model::NO_NAME)));
+
+pub fn compose<'a>(t: &'a Table, cols: &Cols, i: usize, meters: &Meters<'a>) -> RowFacts<'a> {
+    let title = || text_at(t, i, cols.title).unwrap_or(&UNNAMED);
+    match kind(t, cols, i) {
+        RowKind::Section => RowFacts::Section(SectionFacts { title: title(), count: text_at(t, i, cols.count) }),
+        RowKind::Item => {
+            let date = match cell(t, i, cols.date) {
+                Cell::Int(h) => i32::try_from(*h).ok().map(DateFact::Hour),
+                Cell::Text(r) => Some(DateFact::Missing(r)),
+                _ => None,
+            };
+            let figure = text_at(t, i, cols.figure).map(|f| (text_at(t, i, cols.figure_label).unwrap_or(&UNNAMED), f));
+            let state = cell(t, i, cols.state_mark).int().and_then(StateMark::of).zip(text_at(t, i, cols.state));
+            RowFacts::Item(Box::new(ItemFacts {
+                title: title(),
+                sub: text_at(t, i, cols.sub),
+                sub_art: art_at(t, i, cols.sub_art),
+                flag: art_at(t, i, cols.flag),
+                art: art_at(t, i, cols.art),
+                date,
+                place: text_at(t, i, cols.place),
+                meter: meter_facts(t, cols, i, meters),
+                figure,
+                state,
+                detail: text_at(t, i, cols.detail).and_then(TextValue::text),
+                unshown: Vec::new(),
+            }))
+        }
+        RowKind::List => RowFacts::List(ListFacts {
+            gutter: text_at(t, i, cols.gutter),
+            items: cols.items.iter().map_while(|&c| t.cell(i, c).text()).collect(),
+            none: text_at(t, i, cols.none).unwrap_or(&UNNAMED),
+        }),
+        RowKind::Meter => match meter_facts(t, cols, i, meters) {
+            Some(meter) => RowFacts::Meter(Box::new(MeterRowFacts { gutter: text_at(t, i, cols.gutter), meter, detail: text_at(t, i, cols.detail).and_then(TextValue::text) })),
+            None => RowFacts::Section(SectionFacts { title: title(), count: None }),
+        },
+    }
+}
+
+pub fn detail_of<'a>(f: &RowFacts<'a>) -> Option<&'a Text> {
+    match f {
+        RowFacts::Item(i) => i.detail,
+        RowFacts::Meter(m) => m.detail,
+        _ => None,
+    }
+}
+
+fn join(parts: Vec<String>) -> String {
+    parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
+pub fn unshown_said<'a>(names: &'a [(&'static str, Arc<str>)]) -> impl Iterator<Item = String> + 'a {
+    names.iter().map(|(_, a)| format!("{a} {ART_UNSHOWN}"))
+}
+
+impl SectionFacts<'_> {
+    pub fn name(&self) -> String {
+        text_of(self.title, "Title").spoken
+    }
+
+    pub fn speech(&self) -> String {
+        join(vec![self.name(), self.count.map(|c| text_of(c, "Count").spoken).unwrap_or_default()])
+    }
+}
+
+impl ItemFacts<'_> {
+    pub fn name(&self) -> String {
+        text_of(self.title, "Name").spoken
+    }
+
+    pub fn figure_text(&self) -> Option<Formatted> {
+        self.figure.map(|(label, f)| text_of(f, words(label).unwrap_or("Figure")))
+    }
+
+    pub fn state_text(&self) -> Option<Formatted> {
+        self.state.map(|(_, s)| text_of(s, "State"))
+    }
+
+    pub fn speech(&self) -> String {
+        let mut said = vec![self.name()];
+        said.extend(self.date.map(|d| d.text().spoken));
+        said.extend(self.sub.map(|s| text_of(s, "Detail").spoken));
+        said.extend(self.place.map(|p| text_of(p, "Place").spoken));
+        if let Some(m) = &self.meter {
+            said.push(m.printed().spoken);
+            said.extend(m.fill_reason().map(|r| r.as_str().to_owned()));
+        }
+        said.extend(self.figure_text().map(|f| f.spoken));
+        said.extend(self.state_text().map(|s| s.spoken));
+        said.extend(unshown_said(&self.unshown));
+        join(said)
+    }
+
+    pub fn tip_rows(&self) -> Vec<TipRow> {
+        let mut rows = Vec::new();
+        let name = text_of(self.title, "Name");
+        if name.look.is_missing() {
+            rows.push(TipRow::new("Name", TipValue::of(&name)));
+        }
+        if let Some(d) = self.date {
+            rows.push(TipRow::new("Date", TipValue::of(&d.text())));
+        }
+        if let Some(s) = self.sub {
+            rows.push(TipRow::new("Detail", shown_text(s, "Detail")));
+        }
+        if let Some(p) = self.place {
+            rows.push(TipRow::new("Place", shown_text(p, "Place")));
+        }
+        if let Some(m) = &self.meter {
+            rows.extend(m.tip_rows());
+        }
+        if let Some((label, f)) = self.figure {
+            let label = words(label).unwrap_or("Figure");
+            rows.push(TipRow::new(label, shown_text(f, label)));
+        }
+        if let Some((_, s)) = self.state {
+            rows.push(TipRow::new("State", shown_text(s, "State")));
+        }
+        rows.extend(self.unshown.iter().map(|(label, a)| TipRow::new(*label, TipValue::NotRecorded(format!("{a} {ART_UNSHOWN}")))));
+        rows
+    }
+}
+
+pub fn shown_text(t: &TextValue, label: &str) -> TipValue {
+    match t {
+        TextValue::Known(text) => TipValue::Text(text.as_str().to_owned()),
+        _ => TipValue::of(&text_of(t, label)),
+    }
+}
+
+impl ListFacts<'_> {
+    pub fn label(&self) -> String {
+        self.gutter.and_then(words).unwrap_or("List").to_owned()
+    }
+
+    pub fn missing(&self) -> Option<Formatted> {
+        let f = text_of(self.none, &self.label());
+        f.look.is_missing().then_some(f)
+    }
+
+    pub fn items_text(&self, shown: usize) -> String {
+        let n = self.items.len();
+        let mut s = self.items.iter().take(shown).map(|t| text_of(t, "Item").drawn).collect::<Vec<_>>().join(", ");
+        if shown < n {
+            s.push_str(&format!(" +{} {MORE}", n - shown));
+        }
+        s
+    }
+
+    pub fn speech(&self) -> String {
+        let mut said = vec![self.gutter.map(|g| text_of(g, "Label").spoken).unwrap_or_default()];
+        said.extend(self.items.iter().map(|t| text_of(t, "Item").spoken));
+        match self.missing() {
+            Some(m) => said.push(m.spoken),
+            None if self.items.is_empty() => said.push(text_of(self.none, "None").spoken),
+            None => {}
+        }
+        join(said)
+    }
+
+    pub fn tip_rows(&self) -> Vec<TipRow> {
+        let mut rows: Vec<TipRow> = self.items.iter().map(|t| TipRow::new(text_of(t, "Item").drawn, TipValue::Text(String::new()))).collect();
+        match self.missing() {
+            Some(m) => rows.push(TipRow::new(self.label(), TipValue::of(&m))),
+            None if self.items.is_empty() => rows.push(TipRow::new(self.label(), shown_text(self.none, "None"))),
+            None => {}
+        }
+        rows
+    }
+}
+
+impl MeterRowFacts<'_> {
+    pub fn name(&self) -> String {
+        let id = self.meter.identity();
+        match self.gutter {
+            Some(g) if id.is_empty() => text_of(g, "Label").spoken,
+            _ => id,
+        }
+    }
+
+    pub fn speech(&self) -> String {
+        join(vec![self.gutter.map(|g| text_of(g, "Label").spoken).unwrap_or_default(), self.meter.speech()])
+    }
+}
+
+impl RowFacts<'_> {
+    pub fn name(&self) -> String {
+        match self {
+            RowFacts::Section(s) => s.name(),
+            RowFacts::Item(i) => i.name(),
+            RowFacts::List(l) => l.label(),
+            RowFacts::Meter(m) => m.name(),
+        }
+    }
+}
+
+pub fn picture_label() -> &'static str {
+    PICTURE
+}
