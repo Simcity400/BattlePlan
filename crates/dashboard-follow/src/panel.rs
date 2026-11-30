@@ -7,6 +7,16 @@ use std::{io, sync::Arc};
 
 pub type PanelData = Result<Value, String>;
 
+pub trait TypedReply: std::any::Any + Send + Sync {
+    fn json(&self) -> PanelData;
+    fn version(&self) -> u64;
+    fn as_any(&self) -> &dyn std::any::Any;
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+}
+
+pub type Typed = Arc<dyn TypedReply>;
+
+
 pub type ExactReader = Arc<dyn Fn(Hour, &std::sync::atomic::AtomicBool) -> PanelData + Send + Sync>;
 
 pub mod product;
@@ -31,6 +41,7 @@ impl ProductStep<'_> {
 }
 
 pub struct ProductRead {
+    pub typed: Option<Typed>,
     pub value: Arc<PanelData>,
     pub rows: u64,
     pub fresh: bool,

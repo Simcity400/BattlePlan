@@ -590,7 +590,7 @@ impl StepProduct {
         let step = step.map(|step| panel::ProductStep { held: held.as_deref(), ..step });
         let reader = Arc::clone(&self.read);
         let run = |values, step| catch_unwind(AssertUnwindSafe(|| reader(hour, values, cancelled, step)))
-            .unwrap_or_else(|p| panel::ProductRead { value: Arc::new(Err(format!("Panel read at hour {hour} failed: {}", panicked(&*p)))),
+            .unwrap_or_else(|p| panel::ProductRead { typed: None, value: Arc::new(Err(format!("Panel read at hour {hour} failed: {}", panicked(&*p)))),
                 rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: hour });
         let mut read = run(want_values, step);
         if catch_up && !want_values && !read.fresh && !read.pending && read.live.as_ref().is_some_and(|live| !live.is_empty()) {
@@ -1259,7 +1259,7 @@ fn a_retired_product_read_cannot_publish_its_seed() {
         read: Arc::new(move |_, _, _, _| {
             started.send(()).unwrap();
             wait_release.lock().unwrap().recv().unwrap();
-            panel::ProductRead { value: Arc::new(Ok(Value::Null)), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
+            panel::ProductRead { typed: None, value: Arc::new(Ok(Value::Null)), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
         }),
     };
     let push = Arc::new(Push::default());
@@ -1352,7 +1352,7 @@ fn check_parked_panel(release: &str) {
         read: Arc::new(move |hour, _, _, _| {
             recorded.lock().unwrap().push(hour);
             let pending = pending_at == Some(hour) && !ready.load(Ordering::Acquire);
-            panel::ProductRead { value: Arc::new(Ok(serde_json::json!(hour))), rows: 1, fresh: !pending, pending, live: None, lanes: Vec::new(), from: hour }
+            panel::ProductRead { typed: None, value: Arc::new(Ok(serde_json::json!(hour))), rows: 1, fresh: !pending, pending, live: None, lanes: Vec::new(), from: hour }
         }),
     };
     let wake_gate = Arc::new(WaitGate::new());
@@ -1489,7 +1489,7 @@ fn an_older_handoff_dispatches_the_final_hour_without_another_native_step() {
     let mut at_final = false;
     let mut unarmed_hook = false;
     let mut handoff_hook = false;
-    let advance = Arc::new(|hour, _, _: &AtomicBool, _: Option<panel::ProductStep<'_>>| ProductRead {
+    let advance = Arc::new(|hour, _, _: &AtomicBool, _: Option<panel::ProductStep<'_>>| ProductRead { typed: None,
         value: Arc::new(Ok(serde_json::json!(hour))), rows: 1, fresh: true, pending: false, live: None, lanes: Vec::new(), from: hour,
     });
     let (host, push, ..) = playing_panel_with_hook(advance, true, move |step, last, after| {

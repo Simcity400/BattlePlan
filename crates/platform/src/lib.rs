@@ -1,3 +1,5 @@
+pub mod meter;
+
 use std::{
     ffi::OsString,
     io,

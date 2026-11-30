@@ -143,6 +143,8 @@ name = "app-harness"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.1",
+ "dashboard-engine",
+ "dataset",
  "dpi",
  "engine-heap",
  "indexmap 2.14.2",
@@ -152,6 +154,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "parking_lot",
+ "platform",
  "png 0.18.1",
  "pollster 1.0.1",
  "scene-marks",
@@ -161,7 +164,9 @@ dependencies = [
  "skrifa",
  "test-unify",
  "thiserror 2.0.20",
+ "timeline",
  "tracing",
+ "views",
  "wgpu",
  "widget-bars",
  "widget-core",
@@ -298,6 +303,33 @@ name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+
+[[package]]
+name = "bake"
+version = "0.1.0"
+dependencies = [
+ "content-reader-layers",
+ "dashboard-base",
+ "dashboard-core",
+ "dashboard-engine",
+ "dashboard-follow",
+ "dashboard-land",
+ "dashboard-world",
+ "dataset",
+ "engine-executable",
+ "engine-heap",
+ "platform",
+ "playhead",
+ "proptest",
+ "replay-columnar",
+ "scene-marks",
+ "scene-style",
+ "serde_json",
+ "timeline",
+ "views",
+ "widget-bars",
+ "widget-core",
+]
 
 [[package]]
 name = "base64"
@@ -4851,6 +4883,7 @@ dependencies = [
  "dashboard-follow",
  "dashboard-query",
  "dashboard-text",
+ "dataset",
  "either",
  "engine-allocation",
  "engine-dlc-features",
@@ -4866,6 +4899,7 @@ dependencies = [
  "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
+ "linkme",
  "log",
  "num-traits",
  "once_cell",
@@ -4896,6 +4930,7 @@ dependencies = [
  "ts-rs",
  "uuid",
  "wgpu",
+ "widget-core",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -5084,6 +5119,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dashboard-engine"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "platform",
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "timeline",
+ "views",
+ "widget-bars",
+ "widget-core",
+]
+
+[[package]]
 name = "dashboard-follow"
 version = "0.1.0"
 dependencies = [
@@ -5216,6 +5266,7 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "dataset",
  "either",
  "engine-executable",
  "engine-heap",
@@ -5252,6 +5303,7 @@ dependencies = [
  "ts-rs",
  "uuid",
  "wgpu",
+ "widget-core",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -5786,6 +5838,7 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "dataset",
  "either",
  "engine-allocation",
  "engine-executable",
@@ -5814,6 +5867,8 @@ dependencies = [
  "replay-looks",
  "replay-recording",
  "replay-tools",
+ "scene-marks",
+ "scene-style",
  "serde",
  "serde_json",
  "shader-pipeline",
@@ -5822,6 +5877,7 @@ dependencies = [
  "ts-rs",
  "uuid",
  "wgpu",
+ "widget-core",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -5833,6 +5889,19 @@ name = "dasp_sample"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
+
+[[package]]
+name = "dataset"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "linkme",
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "timeline",
+ "widget-core",
+]
 
 [[package]]
 name = "dbus"
@@ -8475,6 +8544,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
+name = "linkme"
+version = "0.3.38"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10a4e12fd3f6b22d5bc28beccac0f53bb35db4a897c6ddb709c4a0161f72eb6e"
+dependencies = [
+ "linkme-impl",
+]
+
+[[package]]
+name = "linkme-impl"
+version = "0.3.38"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22cd04c256b1cd686a45898c8fd150c79b801d96a3eb7bae1075f9eb3b4b85c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.5",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9763,6 +9852,10 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 [[package]]
 name = "platform"
 version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "playhead"
@@ -17261,6 +17354,16 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "views"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "linkme",
+ "widget-bars",
+ "widget-core",
 ]
 
 [[package]]
