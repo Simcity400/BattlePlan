@@ -18,6 +18,7 @@ pub(crate) enum Input {
     Event(egui::Event),
     Focus(bool),
     Resized,
+    Redraw,
     Repaint(Duration),
     Close,
 }
@@ -238,7 +239,7 @@ impl<S: FnOnce(Window, Inputs)> ApplicationHandler<Request> for Host<S> {
         let Some(window) = self.window.clone() else { return };
         match &event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => return self.send(Input::Close),
-            WindowEvent::RedrawRequested => return self.send(Input::Repaint(Duration::ZERO)),
+            WindowEvent::RedrawRequested => return self.send(Input::Redraw),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Occluded(_) => {
                 self.send(Input::Resized);
             }
