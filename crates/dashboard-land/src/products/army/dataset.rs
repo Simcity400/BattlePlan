@@ -22,7 +22,7 @@ impl Dataset for ArmyByCountry {
     fn state(reply: &ForceAtReply, identities: &Identities, hour: i32) -> State {
         let mut rows = CountryRows::new(&ARMY, identities, hour);
         if let Some(missing) = &reply.missing {
-            return State { table: rows.finish(), missing: Some(missing.as_str().into()) };
+            return State::with_missing(rows.finish(), missing.as_str());
         }
         let total = rows.at("battalions");
         let parts: Vec<usize> = reply
