@@ -7,11 +7,14 @@ use crate::text::ShapedText;
 use crate::{Color, Key, Point, Rect, Transform, Tween};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct SlotId(pub(crate) u16);
+pub struct SlotId(pub(crate) u32);
 
 impl SlotId {
     pub const NONE: SlotId = SlotId(0);
+    const REFUSED: SlotId = SlotId(u32::MAX);
 }
+
+pub(crate) const SLOT_LIMIT: usize = u16::MAX as usize;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct ClipId(pub(crate) u16);
@@ -247,6 +250,7 @@ thread_local! {
 struct Context {
     slot: Option<Key>,
     clip: Option<Rect>,
+    refused: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -264,11 +268,12 @@ struct Open {
     key: Key,
     stamp: Stamp,
     slot: u16,
+    refused: bool,
     clip: u16,
     context: Context,
     clips: u16,
     slots: u32,
-    outside: u16,
+    outside: u32,
     selected: u32,
     faults: usize,
 }
@@ -280,6 +285,7 @@ pub struct SceneBuilder {
     mark_keys: KeyMap<()>,
     skipping: bool,
     slot: u16,
+    refused: bool,
     clip: u16,
     open: Option<Open>,
     loose: bool,
@@ -309,12 +315,16 @@ impl SceneBuilder {
     fn declare(&mut self, key: Key, transform: Transform) -> SlotId {
         if let Some(&id) = self.slot_keys.get(&key) {
             self.build.slots[usize::from(id) - 1].1 = transform;
-            return SlotId(id);
+            return SlotId(u32::from(id));
+        }
+        if self.build.slots.len() == SLOT_LIMIT {
+            self.build.faults += 1;
+            return SlotId::REFUSED;
         }
         self.build.slots.push((key, transform));
-        let id = u16::try_from(self.build.slots.len()).expect("more than 65535 slots in one widget");
+        let id = self.build.slots.len() as u16;
         self.slot_keys.insert(key, id);
-        SlotId(id)
+        SlotId(u32::from(id))
     }
 
     pub fn clip(&mut self, rect: Rect) -> ClipId {
@@ -326,15 +336,20 @@ impl SceneBuilder {
     }
 
     pub fn set_slot(&mut self, slot: SlotId) {
-        self.slot = slot.0;
+        self.refused = slot == SlotId::REFUSED;
+        self.slot = if self.refused { 0 } else { slot.0 as u16 };
         let Some(open) = self.open else { return };
-        if slot.0 == 0 || slot.0 > open.outside {
+        if self.slot == 0 || slot.0 > open.outside {
             return;
         }
-        let picked = (slot.0, self.build.slots[usize::from(slot.0) - 1].0);
+        let picked = (self.slot, self.build.slots[usize::from(self.slot) - 1].0);
         if self.selected.len() as u32 == open.selected || self.selected.last() != Some(&picked) {
             self.selected.push(picked);
         }
+    }
+
+    fn replay_fits(&self, c: &Committed) -> bool {
+        self.build.slots.len() + (c.slots.1 - c.slots.0) as usize <= SLOT_LIMIT
     }
 
     fn selections_hold(&self, c: &Committed) -> bool {
@@ -350,7 +365,7 @@ impl SceneBuilder {
     fn context(&self) -> Context {
         let slot = usize::from(self.slot).checked_sub(1).map(|i| self.build.slots[i].0);
         let clip = usize::from(self.clip).checked_sub(1).map(|i| self.build.clips[i]);
-        Context { slot, clip }
+        Context { slot, clip, refused: self.refused }
     }
 
     fn prefix_holds(&mut self, clips: usize) -> bool {
@@ -376,7 +391,7 @@ impl SceneBuilder {
         let clips = self.build.clips.len();
         let context = self.context();
         let kept = match self.committed.get(&key).copied() {
-            Some(c) if c.keepable && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && self.selections_hold(&c) && self.prefix_holds(clips) => Some(c),
+            Some(c) if c.keepable && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && self.selections_hold(&c) && self.replay_fits(&c) && self.prefix_holds(clips) => Some(c),
             _ => None,
         };
         let b = &mut self.build;
@@ -405,10 +420,10 @@ impl SceneBuilder {
             }
             None => {
                 let slots = self.declared.len() as u32;
-                let outside = self.build.slots.len() as u16;
+                let outside = self.build.slots.len() as u32;
                 let selected = self.selected.len() as u32;
                 let faults = self.build.faults;
-                self.open = Some(Open { key, stamp, slot: self.slot, clip: self.clip, context, clips: clips as u16, slots, outside, selected, faults });
+                self.open = Some(Open { key, stamp, slot: self.slot, refused: self.refused, clip: self.clip, context, clips: clips as u16, slots, outside, selected, faults });
                 false
             }
         }
@@ -417,6 +432,7 @@ impl SceneBuilder {
     pub fn end_group(&mut self) {
         let open = self.open.take().expect("end_group without an open group");
         self.slot = open.slot;
+        self.refused = open.refused;
         self.clip = open.clip;
         let end = u16::try_from(self.build.clips.len()).expect("more than 65535 clips in one widget");
         let record = Committed {
@@ -445,6 +461,7 @@ impl SceneBuilder {
         self.declared.clear();
         self.selected.clear();
         self.slot = 0;
+        self.refused = false;
         self.clip = 0;
         self.open = None;
         self.loose = false;
@@ -486,6 +503,10 @@ impl SceneBuilder {
 
     fn begin_mark(&mut self, key: Key, text: bool) {
         self.item();
+        if self.refused {
+            self.skipping = true;
+            return;
+        }
         self.skipping = self.mark_keys.insert(key, ()).is_some();
         if self.skipping {
             self.build.faults += 1;
@@ -654,6 +675,9 @@ impl SceneBuilder {
 
     pub fn hit(&mut self, key: Key, rect: Rect) {
         self.item();
+        if self.refused {
+            return;
+        }
         self.build.hits.push(BuiltHit { key, slot: self.slot, clip: self.clip, rect });
     }
 
@@ -668,6 +692,9 @@ impl SceneBuilder {
 
     fn push_node(&mut self, node: Node, parent: Option<Key>) -> NodeId {
         self.item();
+        if self.refused {
+            return NodeId(u32::MAX);
+        }
         self.build.nodes.push(BuiltNode { node: Node { parent: None, ..node }, slot: self.slot, clip: self.clip, parent });
         NodeId(self.build.nodes.len() as u32 - 1)
     }

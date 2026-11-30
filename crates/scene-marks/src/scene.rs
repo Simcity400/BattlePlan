@@ -1,4 +1,4 @@
-use crate::builder::{Build, BuiltHit, BuiltItem, BuiltNode, ItemRanges, SceneBuilder, Stamp, ranges};
+use crate::builder::{Build, BuiltHit, BuiltItem, BuiltNode, ItemRanges, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
@@ -600,60 +600,78 @@ impl Scene {
         let map = &mut self.slot_map;
         map.clear();
         map.push(0u16);
+        let mut missing = 0usize;
         for (key, t) in &build.slots {
-            let idx = match self.slot_index.get(key) {
-                Some(&idx) => {
-                    let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
-                    if st.base != *t {
-                        st.base = *t;
-                        self.dirty_slots.push(u32::from(idx));
-                    }
-                    if st.exiting {
-                        st.exiting = false;
-                        if fades.enter > 0.0 {
-                            st.rate = 1.0 / fades.enter;
-                        } else {
-                            st.fade = 1.0;
-                            st.rate = 0.0;
-                        }
-                        self.dirty_slots.push(u32::from(idx));
-                    }
-                    st.seen = generation;
-                    idx
-                }
-                None => {
-                    let (fade, rate) = if fades.enter > 0.0 { (0.0, 1.0 / fades.enter) } else { (1.0, 0.0) };
-                    let st = SlotState { key: *key, base: *t, fade, rate, exiting: false, seen: generation };
-                    let idx = match self.slot_free.pop() {
-                        Some(i) => {
-                            self.slots[usize::from(i)] = Some(st);
-                            i
-                        }
-                        None => {
-                            self.slots.push(Some(st));
-                            u16::try_from(self.slots.len() - 1).expect("more than 65535 slots in one widget")
-                        }
-                    };
-                    self.slot_index.insert(*key, idx);
-                    self.dirty_slots.push(u32::from(idx));
-                    idx
-                }
+            let Some(&idx) = self.slot_index.get(key) else {
+                missing += 1;
+                map.push(0);
+                continue;
             };
+            let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
+            if st.base != *t {
+                st.base = *t;
+                self.dirty_slots.push(u32::from(idx));
+            }
+            if st.exiting {
+                st.exiting = false;
+                if fades.enter > 0.0 {
+                    st.rate = 1.0 / fades.enter;
+                } else {
+                    st.fade = 1.0;
+                    st.rate = 0.0;
+                }
+                self.dirty_slots.push(u32::from(idx));
+            }
+            st.seen = generation;
             map.push(idx);
         }
-        for (i, s) in self.slots.iter_mut().enumerate().skip(1) {
-            let Some(st) = s else { continue };
+        for i in 1..self.slots.len() {
+            let Some(st) = &mut self.slots[i] else { continue };
             if st.seen == generation || st.exiting {
                 continue;
             }
             st.exiting = true;
+            self.dirty_slots.push(i as u32);
             if fades.exit > 0.0 {
                 st.rate = -1.0 / fades.exit;
             } else {
                 st.rate = 0.0;
                 st.fade = 0.0;
+                let key = st.key;
+                self.slots[i] = None;
+                self.slot_index.remove(&key);
+                self.slot_free.push(i as u16);
             }
-            self.dirty_slots.push(i as u32);
+        }
+        if missing == 0 {
+            return;
+        }
+        if self.slot_free.len() + (SLOT_LIMIT + 1 - self.slots.len()) < missing {
+            for st in self.slots.iter_mut().flatten().filter(|s| s.exiting) {
+                st.fade = 0.0;
+                st.rate = 0.0;
+            }
+            self.release_dead_slots();
+        }
+        let (fade, rate) = if fades.enter > 0.0 { (0.0, 1.0 / fades.enter) } else { (1.0, 0.0) };
+        for (at, (key, t)) in build.slots.iter().enumerate() {
+            if self.slot_map[at + 1] != 0 {
+                continue;
+            }
+            let st = SlotState { key: *key, base: *t, fade, rate, exiting: false, seen: generation };
+            let idx = match self.slot_free.pop() {
+                Some(i) => {
+                    self.slots[usize::from(i)] = Some(st);
+                    i
+                }
+                None => {
+                    self.slots.push(Some(st));
+                    (self.slots.len() - 1) as u16
+                }
+            };
+            self.slot_index.insert(*key, idx);
+            self.dirty_slots.push(u32::from(idx));
+            self.slot_map[at + 1] = idx;
         }
     }
 
