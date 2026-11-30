@@ -863,13 +863,17 @@ fn a_cleared_model_is_never_drawn_for_the_model_set_after_it() {
     let mut kept = panel(&kit, size);
     kept.set_model(race_model(), None);
     kept.rebuild(&cx, Fades::NONE);
+    kept.set_model(other(), None);
     kept.clear_model();
+    assert!(kept.tooltip().is_none(), "nothing the cleared model was laid out from is kept for input");
+    assert!(kept.key(&cx, widget_core::Nav::End, widget_core::Mods::default(), 0).is_empty());
+    assert_eq!(kept.recycle(), Some(race_model()), "the model the screen was built from is handed back");
     kept.set_model(other(), None);
     kept.rebuild(&cx, Fades::NONE);
     let mut full = panel(&kit, size);
     full.set_model(other(), None);
     full.rebuild(&cx, Fades::NONE);
-    assert_eq!(scene_bytes(kept.scene()), scene_bytes(full.scene()), "the picture of the cleared model was reused");
+    assert_eq!(kept.scene().draw_list(), full.scene().draw_list(), "the picture of the cleared model was reused");
     assert_eq!(kept.semantics(), full.semantics());
 }
 
