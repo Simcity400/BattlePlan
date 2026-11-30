@@ -1,0 +1,280 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use proptest::prelude::*;
+use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, Recorded, RowCodec, TableId, TagHolderRow, TagNameRow};
+use replay_journal::synthetic::{Input, Sample, Synthetic};
+use replay_recording::columnar_frames::Recording;
+use timeline::Span;
+
+pub const TAGS: [&str; 5] = ["AAA", "BBB", "CCC", "DDD", "EEE"];
+pub const LITERALS: [&str; 3] = ["infantry", "armour", "artillery"];
+pub const WITHHELD: &str = "the generator withheld this table";
+pub const FIRST_DAY: i32 = 29;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coverage {
+    Complete,
+    Truncated,
+    Unavailable,
+    NotRecorded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Hold { slot: u8, number: u8 },
+    Release { slot: u8, number: u8 },
+    Unknown(bool),
+    Unresolved { number: u8, on: bool },
+    Factories { slot: u8, military: Option<u8> },
+    Total { slot: u8, battalions: Option<Option<u8>> },
+    Mix { slot: u8, token: u8, battalions: Option<u8> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HourPlan {
+    pub recorded: bool,
+    pub ops: Vec<Op>,
+    pub coverage: [Coverage; 4],
+}
+
+impl HourPlan {
+    pub fn recorded(ops: Vec<Op>) -> Self {
+        Self { recorded: true, ops, coverage: [Coverage::Complete; 4] }
+    }
+
+    pub fn gap() -> Self {
+        Self { recorded: false, ops: Vec::new(), coverage: [Coverage::Complete; 4] }
+    }
+
+    pub fn covered(mut self, table: TableId, coverage: Coverage) -> Self {
+        self.coverage[COVERED.iter().position(|&t| t == table).expect("a table the generator covers")] = coverage;
+        self
+    }
+}
+
+pub const COVERED: [TableId; 4] = [TableId::TagHolders, TableId::CountryFactories, TableId::ArmyTotals, TableId::ArmyMix];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunPlan {
+    pub after: u8,
+    pub tags: [u8; 3],
+    pub tokens: [u8; 2],
+    pub hours: Vec<HourPlan>,
+}
+
+impl RunPlan {
+    pub fn new(hours: Vec<HourPlan>) -> Self {
+        Self { after: 0, tags: [0, 1, 2], tokens: [0, 1], hours }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub start: u8,
+    pub empty: bool,
+    pub runs: Vec<RunPlan>,
+}
+
+impl Plan {
+    pub fn new(runs: Vec<RunPlan>) -> Self {
+        Self { start: 0, empty: false, runs }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct World {
+    holders: BTreeSet<(u8, u8)>,
+    unknown: bool,
+    unresolved: BTreeSet<u8>,
+    factories: BTreeMap<u8, u8>,
+    totals: BTreeMap<u8, Option<u8>>,
+    mix: BTreeMap<(u8, u8), u8>,
+}
+
+impl World {
+    fn start(empty: bool) -> Self {
+        if empty {
+            return Self::default();
+        }
+        Self {
+            holders: [(0, 0), (1, 1), (2, 2), (3, 0)].into_iter().collect(),
+            factories: (0..4).map(|slot| (slot, 5 + slot)).collect(),
+            totals: (0..4).map(|slot| (slot, Some(10 + slot))).collect(),
+            mix: (0..4).map(|slot| ((slot, slot % 2), 3)).collect(),
+            ..Self::default()
+        }
+    }
+
+    fn apply(&mut self, op: Op) {
+        match op {
+            Op::Hold { slot, number } => {
+                self.holders.insert((slot, number));
+            }
+            Op::Release { slot, number } => {
+                self.holders.remove(&(slot, number));
+            }
+            Op::Unknown(on) => self.unknown = on,
+            Op::Unresolved { number, on } => {
+                if on {
+                    self.unresolved.insert(number);
+                } else {
+                    self.unresolved.remove(&number);
+                }
+            }
+            Op::Factories { slot, military: Some(n) } => {
+                self.factories.insert(slot, n);
+            }
+            Op::Factories { slot, military: None } => {
+                self.factories.remove(&slot);
+            }
+            Op::Total { slot, battalions: Some(n) } => {
+                self.totals.insert(slot, n);
+            }
+            Op::Total { slot, battalions: None } => {
+                self.totals.remove(&slot);
+            }
+            Op::Mix { slot, token, battalions: Some(n) } => {
+                self.mix.insert((slot, token), n);
+            }
+            Op::Mix { slot, token, battalions: None } => {
+                self.mix.remove(&(slot, token));
+            }
+        }
+    }
+}
+
+pub fn object(slot: u8) -> u32 {
+    100 + u32::from(slot)
+}
+
+fn put<R: RowCodec>(synthetic: &mut Synthetic, table: TableId, rows: &[R], coverage: Coverage) {
+    let sample = Sample::FromReadBit;
+    let input = match coverage {
+        Coverage::Complete => Input::Snapshot { rows, partial: None, read: true, sample },
+        Coverage::Truncated => Input::Snapshot { rows, partial: Some(1), read: true, sample },
+        Coverage::Unavailable => Input::Unavailable { reason: WITHHELD, read: false, sample },
+        Coverage::NotRecorded => Input::NotRecorded { read: false, sample },
+    };
+    synthetic.table(table, input).unwrap();
+}
+
+fn write(synthetic: &mut Synthetic, run: &RunPlan, world: &World, coverage: [Coverage; 4]) {
+    let name = |number: u8| TAGS[usize::from(run.tags[usize::from(number)]) % TAGS.len()].as_bytes().to_vec();
+    let mut holders: Vec<TagHolderRow> = world.holders.iter().map(|&(slot, number)| TagHolderRow { number: u32::from(number), epoch: 0, slot: u32::from(slot), id: object(slot), tag: name(number) }).collect();
+    if world.unknown {
+        holders.push(TagHolderRow { number: TagHolderRow::UNKNOWN, epoch: 0, slot: 0, id: 0, tag: Vec::new() });
+    }
+    holders.extend(world.unresolved.iter().map(|&number| TagHolderRow { number: u32::from(number), epoch: 0, slot: TagHolderRow::NONE, id: 0, tag: name(number) }));
+    put(synthetic, TableId::TagHolders, &holders, coverage[0]);
+    let names: Vec<TagNameRow> = (0..3).map(|number| TagNameRow { number: u32::from(number), tag: name(number) }).collect();
+    put(synthetic, TableId::TagNames, &names, Coverage::Complete);
+    let tokens: Vec<LexicalTokenRow> = (0..2).map(|token| LexicalTokenRow { token, literal: LITERALS[usize::from(run.tokens[token as usize]) % LITERALS.len()].as_bytes().to_vec() }).collect();
+    put(synthetic, TableId::LexicalTokens, &tokens, Coverage::Complete);
+    let factories: Vec<CountryFactoriesRow> = world.factories.iter().map(|(&slot, &n)| CountryFactoriesRow { country: object(slot), military_total_raw: i64::from(n) * 100_000, ..Default::default() }).collect();
+    put(synthetic, TableId::CountryFactories, &factories, coverage[1]);
+    let recorded = |n: Option<u8>| n.map_or(Recorded::NotRecorded, |n| Recorded::Value(i64::from(n)));
+    let totals: Vec<ArmyTotalRow> = world.totals.iter().map(|(&slot, &n)| ArmyTotalRow { slot: u32::from(slot), owner_battalions: recorded(n), host_battalions: recorded(n), ..Default::default() }).collect();
+    put(synthetic, TableId::ArmyTotals, &totals, coverage[2]);
+    let mix: Vec<ArmyMixRow> = world.mix.iter().map(|(&(slot, token), &n)| ArmyMixRow { slot: u32::from(slot), attribution: 0, token: u32::from(token), battalions: i64::from(n) }).collect();
+    put(synthetic, TableId::ArmyMix, &mix, coverage[3]);
+}
+
+pub struct Campaign {
+    pub recording: Recording,
+    pub stretches: Vec<(u32, i32, i32)>,
+    pub span: Span,
+}
+
+impl Campaign {
+    pub fn hours(&self) -> std::ops::RangeInclusive<i32> {
+        self.span.first()..=self.span.last()
+    }
+}
+
+impl Plan {
+    pub fn first_hour(&self) -> i32 {
+        FIRST_DAY * 24 + i32::from(self.start % 24)
+    }
+
+    pub fn write(&self) -> Campaign {
+        let mut world = World::start(self.empty);
+        let mut worlds: Vec<Vec<(World, [Coverage; 4])>> = Vec::new();
+        let mut firsts = Vec::new();
+        let mut stretches: Vec<(u32, i32, i32)> = Vec::new();
+        let mut hour = self.first_hour();
+        for (index, run) in (0u32..).zip(&self.runs) {
+            if index > 0 {
+                hour += i32::from(run.after);
+            }
+            firsts.push(hour);
+            let mut held = Vec::new();
+            for planned in &run.hours {
+                for &op in &planned.ops {
+                    world.apply(op);
+                }
+                held.push((world.clone(), planned.coverage));
+                if planned.recorded {
+                    match stretches.last_mut() {
+                        Some((at, _, last)) if *at == index && *last + 1 == hour => *last = hour,
+                        _ => stretches.push((index, hour, hour)),
+                    }
+                }
+                hour += 1;
+            }
+            worlds.push(held);
+        }
+        let last = hour - 1;
+        let runs: Vec<(u64, i32, u32)> = firsts.iter().map(|&first| (1, first, 1)).collect();
+        let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+        let (bytes, _) = replay_journal::fixtures::written(writers, b"generated campaign", &runs, &[], |synthetic, run, ordinal| {
+            let plan = &self.runs[run as usize];
+            let hours = &worlds[run as usize];
+            let (world, coverage) = &hours[(ordinal as usize).min(hours.len() - 1)];
+            let coverage = if (ordinal as usize) < hours.len() { *coverage } else { [Coverage::Complete; 4] };
+            write(synthetic, plan, world, coverage);
+        });
+        Campaign { recording: Recording::open(bytes).unwrap(), stretches, span: Span::new(self.first_hour(), last.max(self.first_hour())).unwrap() }
+    }
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        3 => (0..5u8, 0..3u8).prop_map(|(slot, number)| Op::Hold { slot, number }),
+        3 => (0..5u8, 0..3u8).prop_map(|(slot, number)| Op::Release { slot, number }),
+        1 => any::<bool>().prop_map(Op::Unknown),
+        1 => (0..3u8, any::<bool>()).prop_map(|(number, on)| Op::Unresolved { number, on }),
+        4 => (0..5u8, proptest::option::weighted(0.85, 0..20u8)).prop_map(|(slot, military)| Op::Factories { slot, military }),
+        4 => (0..5u8, proptest::option::weighted(0.85, proptest::option::weighted(0.8, 0..20u8))).prop_map(|(slot, battalions)| Op::Total { slot, battalions }),
+        4 => (0..5u8, 0..2u8, proptest::option::weighted(0.8, 0..9u8)).prop_map(|(slot, token, battalions)| Op::Mix { slot, token, battalions }),
+    ]
+}
+
+fn coverage() -> impl Strategy<Value = Coverage> {
+    prop_oneof![12 => Just(Coverage::Complete), 1 => Just(Coverage::Truncated), 1 => Just(Coverage::Unavailable), 1 => Just(Coverage::NotRecorded)]
+}
+
+fn hour() -> impl Strategy<Value = HourPlan> {
+    (proptest::bool::weighted(0.9), proptest::collection::vec(op(), 0..3), [coverage(), coverage(), coverage(), coverage()]).prop_map(|(recorded, ops, coverage)| HourPlan { recorded, ops, coverage })
+}
+
+fn run() -> impl Strategy<Value = RunPlan> {
+    (0..3u8, [0..5u8, 0..5u8, 0..5u8], [0..3u8, 0..3u8], proptest::collection::vec(hour(), 1..36)).prop_map(|(after, tags, tokens, hours)| RunPlan { after, tags, tokens, hours })
+}
+
+pub fn plans() -> impl Strategy<Value = Plan> {
+    (0..24u8, proptest::bool::weighted(0.1), proptest::collection::vec(run(), 1..4)).prop_map(|(start, empty, runs)| Plan { start, empty, runs })
+}
+
+pub fn snapshot<R: replay_data::rows::RowCodec>(synthetic: &mut Synthetic, table: TableId, rows: &[R]) {
+    synthetic.table(table, Input::Snapshot { rows, partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
+}
+
+pub fn holder(tag: &str, number: u32, slot: u32, id: u32) -> TagHolderRow {
+    TagHolderRow { number, epoch: 0, slot, id, tag: tag.as_bytes().to_vec() }
+}
+
+pub fn recording(hours: u32, mut write: impl FnMut(&mut Synthetic, u32)) -> Recording {
+    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+    let (bytes, _) = replay_journal::fixtures::written(writers, b"fold tests", &[(1, 0, hours)], &[], |synthetic, _, ordinal| write(synthetic, ordinal));
+    Recording::open(bytes).unwrap()
+}
