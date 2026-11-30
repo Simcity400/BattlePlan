@@ -700,7 +700,6 @@ pub struct Viewer {
     combat: combat::Window,
     config: Config,
     options: Options,
-    awaiting_folders: bool,
     document: Option<Document>,
     loading: Option<mpsc::Receiver<Result<LoadedReplay, String>>>,
     startup_content: Option<content_reader_layers::content::Loading>,
@@ -1260,7 +1259,6 @@ impl Viewer {
             placed: None,
             revision: None,
             combat: combat::Window::default(),
-            awaiting_folders: config.resolve_options().is_err(),
             camera: options.camera,
             camera_manual: options.camera.is_some(),
             settled_capture: false,
@@ -2808,14 +2806,6 @@ impl Viewer {
         if !same_reload {
             self.held_view = None;
         }
-        let resolve = match self.config.resolve_options() {
-            Ok(resolve) => resolve,
-            Err(error) => {
-                self.failed_load(error.to_string(), ctx);
-                self.awaiting_folders = true;
-                return;
-            }
-        };
         if self.gpu.is_none() {
             self.failed_load("WGPU renderer is unavailable".to_owned(), ctx);
             return;
@@ -2859,6 +2849,7 @@ impl Viewer {
                     hour_fraction: options.hour_fraction,
                 };
                 let load = std::panic::AssertUnwindSafe(|| -> Result<LoadedReplay, String> {
+                    let resolve = config.resolve_options().map_err(|error| error.to_string())?;
                     let revision = if verify_revision {
                         let _stage = viewer_runtime::load_record::stage("load.replay_revision");
                         let revision = dashboard_core::protocol::replay_revision(&path)
