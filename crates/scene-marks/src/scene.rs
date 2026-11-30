@@ -98,6 +98,8 @@ struct MarkState {
     at: u32,
     cap: u32,
     shown: u32,
+    floor: u32,
+    shrunk: bool,
 }
 
 impl MarkState {
@@ -109,13 +111,13 @@ impl MarkState {
         self.at != UNPLACED && self.len() <= self.cap
     }
 
+    fn need(&self) -> u32 {
+        let len = self.len().max(self.floor);
+        len + if self.text { len / 4 + 2 } else { 0 }
+    }
+
     fn preferred(&self) -> u32 {
-        if self.fits() {
-            self.cap
-        } else {
-            let len = self.len();
-            len + if self.text { len / 4 + 2 } else { 0 }
-        }
+        if self.fits() { self.cap } else { self.need() }
     }
 }
 
@@ -136,7 +138,7 @@ pub struct Scene {
     order: Vec<u32>,
     items: Vec<ItemState>,
     present: usize,
-    live: usize,
+    need: usize,
     slots: Vec<Option<SlotState>>,
     active_slots: usize,
     slot_index: KeyMap<u16>,
@@ -214,7 +216,7 @@ impl Scene {
             order: Vec::new(),
             items: Vec::new(),
             present: 0,
-            live: 0,
+            need: 0,
             slots: vec![None],
             active_slots: 0,
             slot_index: KeyMap::default(),
@@ -300,7 +302,7 @@ impl Scene {
             let slot = self.slot_map[usize::from(m.slot)];
             let recs = &records[m.start as usize..(m.start + m.len) as usize];
             let text = m.text;
-            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), owner, slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0 });
+            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), owner, slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false });
             if let Some(rival) = st.owner.filter(|g| kept > 0 && Some(*g) != owner) {
                 let at = kept_at.get_or_insert_with(|| kept_items(built_items)).get(&rival).copied();
                 if let Some(at) = at {
@@ -315,7 +317,8 @@ impl Scene {
                 }
             }
             let kept_len = st.pool.len().min(recs.len()) as u32;
-            self.live = self.live + recs.len() - st.pool.len();
+            let placed = st.at != UNPLACED;
+            let before = if placed { st.need() as usize } else { 0 };
             st.owner = owner;
             while st.pool.len() > recs.len() {
                 let i = st.pool.pop().expect("pool index");
@@ -344,6 +347,13 @@ impl Scene {
             st.text = m.text;
             st.exiting = false;
             st.seen = generation;
+            if st.shrunk && st.len() > st.cap {
+                st.floor = st.len();
+                st.shrunk = false;
+            }
+            if placed {
+                self.need = self.need + st.need() as usize - before;
+            }
             if st.fits() {
                 for j in kept_len.min(st.shown)..st.len() {
                     put(&mut self.order, &mut self.dirty_order, st.at + j, st.pool[j as usize]);
@@ -490,7 +500,9 @@ impl Scene {
                 }
             } else {
                 let st = self.marks.remove(&key).expect("retained mark");
-                self.live -= st.pool.len();
+                if st.at != UNPLACED {
+                    self.need -= st.need() as usize;
+                }
                 self.free.extend(st.pool);
             }
         }
@@ -522,13 +534,13 @@ impl Scene {
         let mut cursor = 0u32;
         let mut lens = Vec::with_capacity(n);
         let mut preferred = Vec::with_capacity(n);
-        let mut live = 0u32;
+        let mut need = 0u32;
         for (i, k) in self.seq.iter().enumerate() {
             let st = &self.marks[k];
             let len = st.len();
             lens.push(len);
             preferred.push(st.preferred());
-            live += len;
+            need += st.need();
             if keep[i] && st.at >= cursor {
                 cursor = st.at + st.cap;
             } else {
@@ -553,11 +565,14 @@ impl Scene {
         for flag in keep.iter_mut().skip(last.map_or(0, |l| l + 1)) {
             *flag = false;
         }
-        self.live = live as usize;
-        let bloated = cursor > 2 * (live + n as u32) + 64;
+        self.need = need as usize;
+        let bloated = cursor as usize > compaction_threshold(self.need, n);
         if bloated {
+            #[cfg(test)]
+            crate::work::add(&crate::work::COMPACTIONS, 1);
             keep.iter_mut().for_each(|k| *k = false);
             for st in self.marks.values_mut() {
+                st.shrunk = st.cap > st.need();
                 st.at = UNPLACED;
             }
             for (p, k) in preferred.iter_mut().zip(&self.seq) {
@@ -722,13 +737,15 @@ impl Scene {
         let free = &mut self.free;
         let order = &mut self.order;
         let dirty = &mut self.dirty_order;
-        let live = &mut self.live;
+        let need = &mut self.need;
         self.seq.retain(|key| {
             let st = &marks[key];
             let alive = st.slot == 0 || slots[usize::from(st.slot)].is_some();
             if !alive {
                 let st = marks.remove(key).expect("retained mark");
-                *live -= st.pool.len();
+                if st.at != UNPLACED {
+                    *need -= st.need() as usize;
+                }
                 if st.at != UNPLACED {
                     for p in st.at..(st.at + st.cap).min(order.len() as u32) {
                         put(order, dirty, p, BLANK);
@@ -763,7 +780,7 @@ impl Scene {
     }
 
     fn compact_if_bloated(&mut self) {
-        if self.order.len() > 2 * (self.live + self.seq.len()) + 64 {
+        if self.order.len() > compaction_threshold(self.need, self.seq.len()) {
             self.place();
         }
     }
@@ -934,6 +951,10 @@ impl Scene {
             (r, self.slot_record(usize::from(r.slot)))
         }).collect()
     }
+}
+
+pub(crate) fn compaction_threshold(need: usize, marks: usize) -> usize {
+    2 * (need + marks) + 64
 }
 
 fn cut_cycles(parents: &mut [Option<u32>]) -> usize {
