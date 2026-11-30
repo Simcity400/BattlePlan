@@ -22,7 +22,7 @@ pub use pictures::{Pictures, verify_pictures};
 pub use plan::{Pass, Plan, Unit, units, units_of};
 pub use verify::{ReadOnly, Verified, compare, fresh, other_cache_root, read_only, sample_hours, sampled, verify};
 
-pub(crate) const COMMIT_HOURS: i32 = 168;
+pub(crate) const COMMIT_HOURS: i32 = dataset::CHUNK_HOURS / 4;
 
 #[cfg(test)]
 pub(crate) use drive::acquire;
