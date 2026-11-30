@@ -1,0 +1,235 @@
+use scene_marks::{ClipId, Color, Key, Node, NodeId, Point, Rect, RectStyle, Role};
+use scene_style::{ColourRole, RadiusRole, TypeRole};
+use widget_core::art::art;
+use widget_core::ctx::{Ctx, baseline};
+use widget_core::out::{Moving, Out, RowWindow};
+use widget_core::paint::{band, focus_ring, hatch};
+
+use crate::layout::{CELL, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
+use crate::model::TableModel;
+
+fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, cx: &Ctx<'_>) {
+    match m {
+        Mark::Band { rect, role } => band(out, key, *rect, *role, cx),
+        Mark::Fill { rect, colour, radius } => out.b.rect(key, *rect, &RectStyle::fill(*colour).radius(*radius)),
+        Mark::Ring { rect, colour, width, radius } => out.b.rect(key, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(*radius).stroke(*width, *colour)),
+        Mark::Focus { rect } => focus_ring(out, key, *rect, cx),
+        Mark::Rule { rect, role } => out.b.rect(key, *rect, &RectStyle::fill(cx.ink(*role))),
+        Mark::Hatch { rect } => out.b.hatch(key, *rect, &hatch(cx, cx.radius(RadiusRole::Mark))),
+        Mark::Art { rect, art: a, radius } => {
+            if a.handle.is_empty() {
+                out.b.rect(key, *rect, &RectStyle::fill(cx.ink(ColourRole::FillControlHover)).radius(*radius));
+                let label = cx.shape(&a.short, TypeRole::Micro, Some(rect.width()));
+                if !label.truncated {
+                    let x = (rect.centre().x - f32::midpoint(label.width, 0.0)).round();
+                    out.b.text(key.child("short"), Point::new(x, baseline(rect.y0, rect.height(), &label)), &label, cx.ink(ColourRole::TextSecondary));
+                }
+            } else {
+                art(out, key, *rect, a, *radius, cx);
+            }
+        }
+        Mark::Line { from, to, width, colour } => out.b.line(key, (*from, *to), *width, *colour),
+        Mark::Text { origin, text, ink } => out.b.text(key, *origin, text, *ink),
+    }
+}
+
+struct Keys {
+    base: Key,
+    last: u16,
+    n: u32,
+}
+
+impl Keys {
+    fn next(&mut self, tag: u16, kind: &'static str) -> Key {
+        if tag != self.last {
+            self.last = tag;
+            self.n = 0;
+        }
+        self.n += 1;
+        self.base.child((tag, kind, self.n))
+    }
+}
+
+fn kind_of(m: &Mark) -> &'static str {
+    match m {
+        Mark::Band { .. } => "band",
+        Mark::Fill { .. } => "fill",
+        Mark::Ring { .. } => "ring",
+        Mark::Focus { .. } => "focus",
+        Mark::Rule { .. } => "rule",
+        Mark::Hatch { .. } => "hatch",
+        Mark::Art { .. } => "art",
+        Mark::Line { .. } => "line",
+        Mark::Text { .. } => "text",
+    }
+}
+
+pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+    let st = &cx.styles.table;
+    let spec = model.spec();
+    let rows_bottom = l.rows_top + l.viewport;
+    let table_rect = Rect::new(l.body.x0, l.head.map_or(l.rows_top, |h| h.y0), l.body.x1, rows_bottom);
+    let title = spec.title.as_deref().unwrap_or("Table");
+    let table = out.node(Node::new(Key::of(("table", "node")), Role::Table, table_rect).name(title).hour(l.hour));
+
+    for (i, (rect, text)) in l.warnings.iter().enumerate() {
+        let key = Key::of(("table", "warning", i));
+        out.b.text(key, Point::new(rect.x0, baseline(rect.y0, rect.height(), text)), text, cx.ink(ColourRole::Warning));
+        let words = spec.warnings.get(i).map_or_else(String::new, ToString::to_string);
+        out.node(Node::new(key, Role::Alert, *rect).parent(table).name(words));
+    }
+
+    let title_top = crate::layout::titles_top(l) - if l.panes.iter().any(|p| p.title.is_some()) { st.pane_title_height } else { 0.0 };
+    for p in &l.panes {
+        if let Some((text, flag, ink)) = &p.title {
+            let row = (title_top, st.pane_title_height);
+            let mut x = p.x;
+            if let Some(f) = flag {
+                let r = Rect::from_size(x, (title_top + f32::midpoint(row.1, -st.flag_h)).round(), st.flag_w, st.flag_h);
+                art(out, Key::of(("table", "pane-flag", p.index)), r, f, cx.radius(RadiusRole::Mark), cx);
+                x += st.flag_w + st.flag_gap;
+            }
+            let key = Key::of(("table", "pane-title", p.index));
+            out.b.text(key, Point::new(x.round(), baseline(row.0, row.1, text)), text, *ink);
+            let name: String = spec.panes.get(p.index).map_or_else(String::new, |pane| crate::cells::name_of(&pane.title).spoken);
+            out.node(Node::new(key, Role::Label, Rect::new(p.x, row.0, p.x + p.width, row.0 + row.1)).parent(table).name(name));
+        }
+    }
+
+    if let Some(h) = l.head {
+        let scrolled_clips: Vec<ClipId> = l.panes.iter().map(|p| out.b.clip(Rect::new(p.x + l.fit.pinned_w, h.y0, p.x + p.width, rows_bottom))).collect();
+        for (i, head) in l.heads.iter().enumerate() {
+            let pane = i / l.fit.cols.len().max(1);
+            out.b.set_clip(if head.scrolled { scrolled_clips.get(pane).copied().unwrap_or(ClipId::WIDGET) } else { ClipId::WIDGET });
+            let key = Key::of(("table", "head", pane, head.column));
+            out.b.text(key, Point::new(head.x, baseline(h.y0, h.height(), &head.text)), &head.text, head.ink);
+            if let Some(d) = head.sorted {
+                let s = st.chevron_size;
+                let cx0 = head.x + head.text.width + f32::midpoint(st.sort_arrow_width, 0.0);
+                let my = f32::midpoint(h.y0, h.y1);
+                let down = d == widget_core::value::Direction::Descending;
+                let (tip, foot) = if down { (my + f32::midpoint(s, 0.0), my - f32::midpoint(s, 0.0)) } else { (my - f32::midpoint(s, 0.0), my + f32::midpoint(s, 0.0)) };
+                let w = cx.hairline() + cx.hairline();
+                out.b.line(key.child("chevron-a"), (Point::new(cx0 - s, foot), Point::new(cx0, tip)), w, head.ink);
+                out.b.line(key.child("chevron-b"), (Point::new(cx0, tip), Point::new(cx0 + s, foot)), w, head.ink);
+            }
+            if let Some(r) = head.hatch {
+                out.b.hatch(key.child("hatch"), r, &hatch(cx, cx.radius(RadiusRole::Mark)));
+            }
+            for (k, (x, t)) in head.parts.iter().enumerate() {
+                out.b.text(key.child(("part", k)), Point::new(*x, h.y1 - t.descent - cx.hairline()), t, cx.ink(ColourRole::TextTertiary));
+            }
+            if head.sortable {
+                out.hit(TableTarget::Head(u16::try_from(head.column).unwrap_or(u16::MAX)), head.rect);
+            }
+            let label = model.columns()[head.column].label.to_string();
+            let sort = match head.sorted {
+                Some(widget_core::value::Direction::Ascending) => "sorted ascending",
+                Some(widget_core::value::Direction::Descending) => "sorted descending",
+                None if head.sortable => "sortable",
+                None => "",
+            };
+            let mut node = Node::new(key, Role::ColumnHeader, head.rect).parent(table).name(label);
+            if !sort.is_empty() {
+                node = node.value(String::new(), sort);
+            }
+            out.node(node);
+        }
+        out.b.set_clip(ClipId::WIDGET);
+        out.b.rect(Key::of(("table", "head-rule")), Rect::new(h.x0, h.y1 - cx.hairline(), h.x1, h.y1), &RectStyle::fill(cx.ink(st.head_rule)));
+    }
+
+    let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom));
+    let scrolled: Vec<ClipId> = l.panes.iter().map(|p| out.b.clip(Rect::new(p.x + l.fit.pinned_w, l.rows_top, p.x + p.width, rows_bottom))).collect();
+    let offset = l.rows_top - l.scroll;
+    let mut paint: Vec<&Placed> = l.placed.iter().collect();
+    paint.sort_by_key(|p| (p.pane, p.row.map_or((1, p.line), |r| (0, r))));
+    for p in paint {
+        row(l, p, offset, clip, scrolled.get(p.pane).copied().unwrap_or(clip), table, cx, out);
+    }
+    out.b.set_clip(ClipId::WIDGET);
+    out.still();
+
+    if let Some((r, t)) = &l.end_note {
+        out.b.text(Key::of(("table", "end-note")), Point::new(r.x0, baseline(r.y0, r.height(), t)), t, cx.ink(ColourRole::TextSecondary));
+    }
+    if let (Some(first), Some(last)) = (l.placed.iter().map(|p| p.line).min(), l.placed.iter().map(|p| p.line).max()) {
+        let ordinal = |line: usize| match l.window {
+            Some(_) => line,
+            None => line - l.panes.iter().find(|pg| pg.lines.contains(&line)).map_or(0, |pg| pg.lines.start),
+        };
+        let (a, b) = (ordinal(first), ordinal(last));
+        let (a, b) = (a.min(b), a.max(b));
+        let first = u32::try_from(a).unwrap_or(u32::MAX);
+        let count = u32::try_from(b - a + 1).unwrap_or(u32::MAX);
+        out.want_rows(RowWindow { first, count });
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "a row writes into the shared output across its clips")]
+fn row(l: &TableLayout, p: &Placed, offset: f32, clip: ClipId, scrolled: ClipId, table: NodeId, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+    let rk = p.key.as_str();
+    let opacity = if p.ghost { 0.0 } else { 1.0 };
+    let base = Key::of(("table", "row", p.pane, rk));
+    let slot = out.moving(Moving { key: base, x: 0.0, y: p.top, offset, glide: l.sort.is_some(), axis: None, opacity });
+    let mut keys = Keys { base, last: ROW, n: 0 };
+    for text in [false, true] {
+        for pinned in [true, false] {
+            out.b.set_clip(if pinned { clip } else { scrolled });
+            let own = if pinned { &p.marks } else { &p.scrolled };
+            for (tag, m) in own.iter().filter(|(_, m)| m.is_text() == text) {
+                let k = keys.next(*tag, kind_of(m));
+                emit(out, k, m, cx);
+            }
+            for c in p.outs.iter().filter(|c| c.pinned == pinned) {
+                let tag = u16::try_from(c.column).unwrap_or(CELL);
+                for m in c.marks.iter().filter(|m| m.is_text() == text) {
+                    let k = keys.next(tag, kind_of(m));
+                    emit(out, k, m, cx);
+                }
+            }
+        }
+    }
+    out.b.set_slot(slot);
+    out.b.set_clip(clip);
+    if p.ghost {
+        return;
+    }
+    for (target, rect) in &p.hits {
+        out.hit(target.clone(), *rect);
+    }
+    for c in &p.outs {
+        for (target, rect) in &c.hits {
+            out.hit(target.clone(), *rect);
+        }
+    }
+    let rect = Rect::new(l.panes[p.pane].x, 0.0, l.panes[p.pane].x + l.panes[p.pane].width, p.height);
+    let node_key = base.child("node");
+    let mut node = Node::new(node_key, Role::Row, rect).parent(table).name(p.name.clone()).hour(p.hour);
+    match p.kind {
+        PlacedKind::Row => {
+            let mut parts = Vec::new();
+            if p.rank > 0 && l.fit.rank_w > 0.0 {
+                parts.push(format!("rank {}", p.rank));
+            }
+            if p.level > 1 {
+                parts.push(format!("level {}", p.level));
+            }
+            match p.open {
+                Some(true) => parts.push("expanded".to_owned()),
+                Some(false) => parts.push("collapsed".to_owned()),
+                None => {}
+            }
+            let printed = if p.rank > 0 && l.fit.rank_w > 0.0 { p.rank.to_string() } else { String::new() };
+            node = node.value(printed, parts.join("; "));
+        }
+        PlacedKind::Group => node = Node { role: Role::Group, ..node },
+        PlacedKind::Gap => node = Node { role: Role::Status, ..node },
+        PlacedKind::Loading => node = Node { role: Role::Status, ..node },
+    }
+    let id = out.node(node);
+    for c in p.cells() {
+        let key = base.child(("cell-node", c.column));
+        out.node(Node::new(key, Role::Cell, c.rect).parent(id).name(c.label.clone()).value(c.printed.clone(), c.spoken.clone()).hour(p.hour));
+    }
+}

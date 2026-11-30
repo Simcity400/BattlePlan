@@ -1,0 +1,22 @@
+[package]
+name = "widget-table"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+game-model.workspace = true
+scene-marks.workspace = true
+scene-style.workspace = true
+widget-core.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

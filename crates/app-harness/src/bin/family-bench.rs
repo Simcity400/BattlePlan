@@ -6,6 +6,10 @@ use widget_bars::{Bars, BarsBuilder, BarsModel, BarsState, Who};
 use widget_core::model::{Codec, Model, Paint};
 use widget_core::value::Direction;
 use widget_core::{Ctx, Family, Fixed, Format, Out, Value, frame as wframe};
+use widget_table::{TableBuilder, TableFamily, TableModel, TableModelDelta, TableState, Who as TableWho};
+
+#[global_allocator]
+static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 #[cfg(windows)]
 fn thread_cpu_ns() -> u64 {
@@ -24,6 +28,115 @@ fn thread_cpu_ns() -> u64 {
 fn thread_cpu_ns() -> u64 {
     let s = std::fs::read_to_string("/proc/thread-self/schedstat").expect("schedstat");
     s.split_whitespace().next().and_then(|v| v.parse().ok()).expect("on-CPU nanoseconds")
+}
+
+fn table(hour: i32, n: usize) -> TableModel {
+    let mut t = TableBuilder::new(hour);
+    let name = t.who("country", "Country").pinned().id();
+    let cols: Vec<_> = ["Factories", "Divisions", "Ships", "Planes", "Manpower"].iter().enumerate().map(|(k, l)| t.figure(&format!("c{k}"), l, Format::Integer).bars().id()).collect();
+    t.sort(cols[0], Direction::Descending).ranked();
+    for e in 0..n {
+        let h = f64::from(hour - JAN_1936);
+        let mut r = t.row(&format!("C{e:04}")).who(name, TableWho::named(&format!("Country {e}")).paint(Paint::Series((e % 20) as u8)).art(widget_core::Art::new(format!("flag:{}", e % 20), "XX")));
+        for (k, c) in cols.iter().enumerate() {
+            let s = (e * 5 + k) as f64 * 1.37;
+            let quiet = (e + k) % 3 != 0;
+            let hh = if quiet { (h / 24.0).floor() * 24.0 } else { h };
+            let v = (120.0 * (1.0 + 0.4 * (s % 1.3)) * (1.0 + 0.3 * (hh * 0.0011 + s).sin())).round() as i64;
+            r = r.value(*c, Value::known(Fixed::integer(i128::from(v))));
+        }
+    }
+    t.build().expect("table")
+}
+
+struct TableBench {
+    label: &'static str,
+    step: Report,
+    apply: Report,
+    apply_only: Report,
+    order: Report,
+    layout: Report,
+    marks: Report,
+    patch_mean: usize,
+    patch_max: usize,
+    delta_mean: usize,
+    full: usize,
+}
+
+fn bench_table(label: &'static str, n: usize, body: Rect, iterations: usize, cx: &Ctx<'_>) -> TableBench {
+    let hours: Vec<i32> = (0..64).map(|k| JAN_1936 + 2000 + k).collect();
+    let models: Vec<TableModel> = hours.iter().map(|&h| table(h, n)).collect();
+    let deltas: Vec<TableModelDelta> = models.windows(2).map(|w| w[0].diff(&w[1])).collect();
+    let encoded: Vec<Vec<u8>> = deltas.iter().map(Codec::to_bytes).collect();
+    let state = TableState::default();
+    let mut held = models[0].clone();
+    let apply = measure("table: decode + apply one hour's delta", iterations, |i| {
+        let k = i % encoded.len();
+        if k == 0 {
+            held = models[0].clone();
+        }
+        held.apply(&TableModelDelta::from_bytes(&encoded[k]).expect("delta"));
+    });
+    let mut cur = models[0].clone();
+    let mut scene = Scene::new();
+    let (mut patch_total, mut patch_max, mut steps) = (0usize, 0usize, 0usize);
+    let step = measure("table: apply + layout + marks + reconcile + patch", iterations, |i| {
+        let k = i % deltas.len();
+        if k == 0 {
+            cur = models[0].clone();
+        }
+        cur.apply(&deltas[k]);
+        let layout = TableFamily::layout(&cur, None, &state, body, cx);
+        let mut out = Out::new();
+        TableFamily::marks(&cur, &layout, &state, cx, &mut out);
+        scene.reconcile(out.finish().0, Fades::NONE);
+        let bytes = scene.patch().bytes();
+        if k > 0 {
+            patch_total += bytes;
+            patch_max = patch_max.max(bytes);
+            steps += 1;
+        }
+    });
+    let mut cur2 = models[0].clone();
+    let order_cost = measure("table: apply + order", iterations, |i| {
+        let k = i % deltas.len();
+        if k == 0 {
+            cur2 = models[0].clone();
+        }
+        cur2.apply(&deltas[k]);
+        std::hint::black_box(widget_table::sorted_keys(&cur2, &state).len());
+    });
+    let mut cur3 = models[0].clone();
+    let apply_only = measure("table: apply only (decoded)", iterations, |i| {
+        let k = i % deltas.len();
+        if k == 0 {
+            cur3 = models[0].clone();
+        }
+        cur3.apply(&deltas[k]);
+    });
+    let warm = &models[1];
+    let layout = measure("table: layout only (warm order)", iterations, |_| {
+        std::hint::black_box(TableFamily::layout(warm, None, &state, body, cx));
+    });
+    let marks = measure("table: layout + marks (warm order)", iterations, |_| {
+        let l = TableFamily::layout(warm, None, &state, body, cx);
+        let mut out = Out::new();
+        TableFamily::marks(warm, &l, &state, cx, &mut out);
+        std::hint::black_box(out.finish());
+    });
+    TableBench {
+        label,
+        step,
+        apply,
+        apply_only,
+        order: order_cost,
+        layout,
+        marks,
+        patch_mean: patch_total / steps.max(1),
+        patch_max,
+        delta_mean: encoded.iter().map(Vec::len).sum::<usize>() / encoded.len(),
+        full: models[0].to_bytes().len(),
+    }
 }
 
 fn race(hour: i32, n: usize) -> BarsModel {
@@ -145,6 +258,14 @@ fn main() {
     });
     for r in [&built, &applied, &layout_only, &layout_marks, &body_cost, &frame_cost, &big_cost] {
         r.print();
+    }
+    let table_body = Rect::new(12.0, 38.0, 768.0, 1100.0);
+    for t in [bench_table("28 rows x 6 columns", 28, table_body, iterations, &cx), bench_table("1,500 rows x 6 columns (visible window)", 1500, table_body, iterations / 4, &cx)] {
+        println!("-- table, {} --", t.label);
+        for r in [&t.apply, &t.apply_only, &t.order, &t.layout, &t.marks, &t.step] {
+            r.print();
+        }
+        println!("patch bytes per hourly step: mean {}, max {}; encoded delta mean {} bytes; full model {} bytes", t.patch_mean, t.patch_max, t.delta_mean, t.full);
     }
     println!("patch bytes per hourly step (20-row race): mean {}, max {}", patch_total / steps.max(1), patch_max);
     println!("encoded model delta per hourly step: mean {} bytes; full model {} bytes", delta_bytes / applied.iterations.max(1), models[0].to_bytes().len());
