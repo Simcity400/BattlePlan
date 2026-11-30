@@ -678,6 +678,26 @@ fn an_alias_of_a_fading_colour_is_measured_at_its_final_opacity_as_a_floor_targe
 }
 
 #[test]
+fn at_lower_contrast_a_text_role_clears_the_surfaces_its_aliases_are_drawn_on() {
+    let [ink, alias, faint, band] = labels();
+    let mut design = Design::new(Mode::Dark);
+    design.set(ink, literal("#e9edf3", 1.0, Keep::Fixed, true, Some(Floor { ratio: 4.5, on: FloorOn::Panels })));
+    design.set(alias, Source::Role { role: ink, alpha: None });
+    design.set(faint, Source::Role { role: alias, alpha: Some(0.9) });
+    design.set(band, literal("#5a5f66", 1.0, Keep::Fixed, false, None));
+    let on: &'static [&'static [(ColourRole, f32)]] = Box::leak(Box::new([&[] as &[_], Box::leak(Box::new([(band, 1.0)]))]));
+    let pairing = |name, role| Pairing { name, ink: PairingInk::Role(role), text: true, on, opacity: 1.0 };
+    design.gate.pairings = Box::leak(Box::new([pairing("fixture.aliasInk", alias), pairing("fixture.faintInk", faint)]));
+    let theme = design.derive(ThemeInputs { contrast: least(design.range), ..design.reference }).unwrap();
+    let over_band = theme.colour().get(band).srgb.encoded();
+    for role in [alias, faint] {
+        let drawn = theme.colour().get(role);
+        let ratio = crate::colour::ratio_encoded(crate::colour::over_encoded(drawn.srgb.encoded(), f64::from(pack_alpha(drawn.alpha)) / 255.0, over_band), over_band);
+        assert!(ratio >= design.gate.text, "{}: {ratio}", role.name());
+    }
+}
+
+#[test]
 fn an_ink_is_measured_at_the_alpha_the_renderer_packs() {
     let black = Colour::opaque(hex("#000000"));
     let panel = Panel { canvas: black, lights: Vec::new(), tint: black, flat_tint: black, saturation: 1.0 };

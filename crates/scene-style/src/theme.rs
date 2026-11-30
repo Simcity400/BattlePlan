@@ -481,6 +481,16 @@ impl<'a> Derivation<'a> {
         Ok(())
     }
 
+    fn drawn_as(&self, ink: ColourRole, role: ColourRole, alpha: f32) -> Option<f32> {
+        let (mut at, mut own) = (ink, None);
+        while at != role {
+            let Source::Role { role: from, alpha } = self.design.sources[at as usize] else { return None };
+            own = own.or(alpha);
+            at = from;
+        }
+        Some(own.unwrap_or(alpha))
+    }
+
     fn refloor(&self, role: ColourRole, start: Srgb8, alpha: f32, floor: Floor, colours: &[Colour; ColourRole::COUNT]) -> Result<Srgb8, ThemeError> {
         if let FloorOn::Role(on) = floor.on {
             let target = colours[on as usize];
@@ -494,15 +504,17 @@ impl<'a> Derivation<'a> {
             });
         }
         let surfaces = PanelSurfaces::over(&Panel::of(self.design.gate, |r| colours[r as usize]))?;
-        let mut measured: Vec<(f32, Vec<Colour>)> = vec![(1.0, Vec::new())];
-        for p in self.design.gate.pairings.iter().filter(|p| p.text && p.ink == PairingInk::Role(role)) {
+        let mut measured: Vec<(f32, Vec<Colour>)> = vec![(alpha, Vec::new())];
+        for p in self.design.gate.pairings.iter().filter(|p| p.text) {
+            let PairingInk::Role(ink) = p.ink else { continue };
+            let Some(drawn) = self.drawn_as(ink, role, alpha) else { continue };
             for bands in p.on {
                 let bands = bands.iter().map(|&(r, o)| colours[r as usize].with_alpha(colours[r as usize].alpha * o)).collect();
-                measured.push((p.opacity, bands));
+                measured.push((drawn * p.opacity, bands));
             }
         }
-        let layered: Vec<(f32, gate::Layered)> = measured.iter().map(|(opacity, bands)| (*opacity, surfaces.under(bands))).collect();
-        let worst = |c: Srgb8| layered.iter().map(|(opacity, l)| l.all().worst(Colour::new(c, alpha * opacity))).fold(f64::MAX, f64::min);
+        let layered: Vec<(f32, gate::Layered)> = measured.iter().map(|(a, bands)| (*a, surfaces.under(bands))).collect();
+        let worst = |c: Srgb8| layered.iter().map(|(a, l)| l.all().worst(Colour::new(c, *a))).fold(f64::MAX, f64::min);
         solve_by(start, worst, self.design.gate.text, self.inputs.mode == Mode::Dark).ok_or(ThemeError::FloorUnreachable {
             role,
             ratio: self.design.gate.text as f32,
