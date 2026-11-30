@@ -352,6 +352,22 @@ fn a_fading_record_keeps_the_clip_it_was_drawn_with() {
     scene.advance(1.0);
     shown.apply(&scene.patch());
     assert_eq!(shown.draw_list().len(), 1);
+    let fades = Fades { enter: 0.0, exit: 0.5 };
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    clipped(&mut b, 1, 0.0, first, 0x111111);
+    scene.reconcile_from(&mut b, fades);
+    shown.apply(&scene.patch());
+    scene.reconcile_from(&mut b, fades);
+    shown.apply(&scene.patch());
+    b.clip(second);
+    scene.reconcile_from(&mut b, fades);
+    shown.apply(&scene.patch());
+    let drawn = shown.draw_list();
+    assert_eq!(drawn.len(), 1, "the record still fades");
+    assert_eq!(shown.clips.get(usize::from(drawn[0].0.clip) - 1), Some(&first), "a clip declared alone does not take the fading record's place");
+    assert_eq!(bytes(&drawn), bytes(&scene.draw_list()));
 }
 
 #[test]
