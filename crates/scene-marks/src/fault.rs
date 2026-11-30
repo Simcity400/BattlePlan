@@ -1,5 +1,5 @@
 use std::fmt;
-use std::ops::{Add, Deref};
+use std::ops::Deref;
 
 use crate::Key;
 
@@ -47,14 +47,6 @@ impl Deref for Faults {
 
     fn deref(&self) -> &[Fault] {
         &self.0
-    }
-}
-
-impl Add for Faults {
-    type Output = usize;
-
-    fn add(self, other: Faults) -> usize {
-        self.0.len() + other.0.len()
     }
 }
 
