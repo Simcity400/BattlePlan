@@ -279,3 +279,12 @@ fn single_change_visits_single_row() {
         assert!(visits[3] <= 2, "{name}: one changed reading visited {} rows", visits[3]);
     }
 }
+
+#[test]
+fn a_session_longer_than_one_unit_is_written_whole() {
+    let mut hours = vec![crate::testing::HourPlan::recorded(Vec::new()); 730];
+    hours[729] = crate::testing::HourPlan::recorded(vec![crate::testing::Op::Factories { slot: 0, military: Some(17) }]);
+    let campaign = crate::testing::Plan::new(vec![crate::testing::RunPlan::new(hours)]).write();
+    assert_eq!(campaign.span.last() - campaign.span.first(), 729);
+    assert!(campaign.recording.run(0).unwrap().ordinals >= 730, "a 730-hour session is written whole, not cut at one unit");
+}
