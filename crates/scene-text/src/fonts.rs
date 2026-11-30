@@ -87,7 +87,7 @@ impl Face {
     }
 }
 
-fn variation_selector(c: char) -> bool {
+pub(crate) fn variation_selector(c: char) -> bool {
     matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 

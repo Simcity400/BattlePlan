@@ -171,3 +171,21 @@ fn the_demo_refuses_a_present_mode_it_does_not_know() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(!out.status.success() && said.contains("mailbox"), "--present mailbox ended {:?} and said {said}", out.status);
 }
+
+#[test]
+fn the_screenshot_tool_refuses_a_layout_named_sample_upper_json_over_its_picture() {
+    let dir = std::env::temp_dir().join(format!("bp-scene-shot-case-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a scratch folder");
+    std::fs::write(dir.join("probe.txt"), b"x").expect("a probe file");
+    let folds_case = dir.join("PROBE.TXT").exists();
+    let out = dir.join("sample.JSON");
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_scene-shot")).args(["--text-sample", "dark", "--out"]).arg(&out).output().expect("scene-shot runs");
+    let picture = std::fs::read(&out).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    if folds_case {
+        assert!(!run.status.success(), "the layout was written over the picture under another spelling");
+        assert!(picture.starts_with(b"\x89PNG"), "the picture was overwritten");
+    } else {
+        assert!(run.status.success() && picture.starts_with(b"\x89PNG"), "two distinct files were refused: {}", String::from_utf8_lossy(&run.stderr));
+    }
+}

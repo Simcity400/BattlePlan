@@ -341,7 +341,9 @@ fn fs(i: VOut) -> @location(0) vec4f {
         case 2u: {
             let rr = i.g0;
             if ((i.info.w & 0x80000000u) != 0u) {
-                let local = floor((i.px - rr.xy) / 4.0);
+                let side = rr.zw - rr.xy;
+                let cell = max(min(4.0, 0.5 * min(side.x, side.y)), 1e-3);
+                let local = floor((i.px - rr.xy) / cell);
                 let light = (i32(local.x) + i32(local.y)) % 2 == 0;
                 let mark = select(vec3f(0.29, 0.29, 0.33), vec3f(0.80, 0.80, 0.84), light);
                 let d = rect_sd(i.px, rr, i.g2.x, 0u);
