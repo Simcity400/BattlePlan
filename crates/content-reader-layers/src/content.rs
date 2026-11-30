@@ -1240,18 +1240,7 @@ pub(super) fn installed_mod_id(folder: &Path) -> io::Result<Option<String>> {
     Ok(scalar(&document, b"remote_file_id").map_err(unreadable)?.filter(|id| !id.is_empty()))
 }
 
-pub(super) fn mod_id_key(id: &str) -> &str {
-    if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) {
-        let trimmed = id.trim_start_matches('0');
-        if trimmed.is_empty() { "0" } else { trimmed }
-    } else {
-        id
-    }
-}
-
-pub(super) fn same_mod_id(left: &str, right: &str) -> bool {
-    mod_id_key(left) == mod_id_key(right)
-}
+pub(super) use replay_identity::{exact_id, mod_id_key, same_mod_id};
 
 fn descriptor_layer(
     id: String,
@@ -5290,12 +5279,13 @@ fn select_recorded_paths<'a>(
     kind: &str,
     ids: impl Iterator<Item = &'a str>,
     candidates: Vec<(String, PathBuf)>,
+    key: fn(&str) -> &str,
 ) -> io::Result<Vec<PathBuf>> {
     let mut available: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for (id, path) in candidates {
-        available.entry(id).or_default().push(path);
+        available.entry(key(&id).to_owned()).or_default().push(path);
     }
-    ids.map(|id| match available.remove(id).as_deref() {
+    ids.map(|id| match available.remove(key(id)).as_deref() {
         Some([path]) => Ok(path.clone()),
         Some(_) => Err(invalid(format!(
             "{kind} {id}: multiple installed descriptors match the recorded id"
@@ -5325,6 +5315,7 @@ fn recorded_dlc_paths(game_dir: &Path, recorded: &[Dlc]) -> io::Result<Vec<PathB
         "DLC",
         recorded.iter().map(|dlc| dlc.id.as_str()),
         candidates,
+        exact_id,
     )
 }
 
@@ -5357,6 +5348,7 @@ fn recorded_mod_paths(user_dir: &Path, recorded: &[Mod]) -> io::Result<Vec<Strin
         "Mod",
         recorded.iter().map(|layer| layer.id.as_str()),
         candidates,
+        mod_id_key,
     )?
     .into_iter()
     .map(|path| {

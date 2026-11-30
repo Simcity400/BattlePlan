@@ -309,6 +309,10 @@ pub(super) fn discover_installed(
             {
                 candidate.item.id = format!("workshop/{item}");
                 candidate.workshop_item = Some(item.to_owned());
+                let claimed = candidate.document.as_ref().and_then(|document| scalar(document, b"remote_file_id").ok().flatten());
+                if let Some(claimed) = claimed.filter(|id| !id.is_empty() && !same_mod_id(id, item)) {
+                    candidate.item.problem = Some(format!("its descriptor names mod {claimed}, but its folder is Workshop item {item}"));
+                }
             }
         }
     }
