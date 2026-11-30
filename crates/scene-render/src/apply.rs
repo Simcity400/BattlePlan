@@ -23,7 +23,7 @@ pub enum PatchError {
 }
 
 pub(crate) struct Known<'a> {
-    pub glyphs: u32,
+    pub glyphs: &'a scene_text::GlyphIds<'a>,
     pub art: &'a [bool],
     pub ramps: &'a [bool; 256],
 }
@@ -67,7 +67,7 @@ fn check_record(i: u32, r: &Record, slots: usize, known: &Known<'_>) -> Result<(
         return Err(PatchError::SlotOutsideSlots { record: i, slot: r.slot, slots });
     }
     match r.kind {
-        kind::GLYPH if r.color2 >= known.glyphs => Err(PatchError::UnknownGlyph { record: i, glyph: r.color2 }),
+        kind::GLYPH if !known.glyphs.contains(scene_marks::GlyphId(r.color2)) => Err(PatchError::UnknownGlyph { record: i, glyph: r.color2 }),
         kind::ART if !known.art.get(r.color2 as usize).copied().unwrap_or(false) => Err(PatchError::UnknownArt { record: i, art: r.color2 }),
         kind::RECT if r.flags & flag::RAMP != 0 && !known.ramps[(r.color & 0xff) as usize] => {
             Err(PatchError::UnknownRamp { record: i, ramp: (r.color & 0xff) as u8 })

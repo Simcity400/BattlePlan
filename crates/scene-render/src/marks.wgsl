@@ -149,6 +149,9 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
             let p0 = anchor + a.zw + lt;
             quad = vec4f(p0, p0 + wh);
             o.g0 = vec4f(p0, f32(g.xy & 0xffffu), f32(g.xy >> 16u));
+            if ((g.page & 0x80000000u) != 0u) {
+                o.g0 = vec4f(p0, p0 + wh);
+            }
             o.info.w = g.page;
         }
         case 3u: {
@@ -219,8 +222,12 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     }
     o.pos = vec4f(p.x / u.page.x * 2.0 - 1.0, 1.0 - p.y / u.page.y * 2.0, 0.0, 1.0);
     o.px = p;
-    o.c0.a = o.c0.a * opacity;
-    o.c1.a = o.c1.a * opacity;
+    if (kind == 6u) {
+        o.g1.z = opacity;
+    } else {
+        o.c0.a = o.c0.a * opacity;
+        o.c1.a = o.c1.a * opacity;
+    }
     o.g1 = select(o.g1, vec4f(o.g1.xyz, opacity), kind == 8u);
     return o;
 }
@@ -318,6 +325,10 @@ fn fs(i: VOut) -> @location(0) vec4f {
             return col * cov;
         }
         case 1u: {
+            if ((i.info.w & 0x80000000u) != 0u) {
+                let d = rect_sd(i.px, i.g0, 0.0, 0u);
+                return premul(i.c0) * clamp(1.0 - abs(d + 0.5), 0.0, 1.0);
+            }
             let tx = vec2i(floor(i.g0.zw + (i.px - i.g0.xy)));
             let raw = textureLoad(glyph_tex, tx, i32(i.info.w), 0).r;
             let lum = dot(i.c0.rgb, vec3f(0.2126, 0.7152, 0.0722));
@@ -326,7 +337,7 @@ fn fs(i: VOut) -> @location(0) vec4f {
         }
         case 2u: {
             let rr = i.g0;
-            let uv = mix(i.g1.xy, i.g1.zw, (i.px - rr.xy) / max(rr.zw - rr.xy, vec2f(1e-3)));
+            let uv = mix(i.g1.xy, i.g1.zw, clamp((i.px - rr.xy) / max(rr.zw - rr.xy, vec2f(1e-3)), vec2f(0.0), vec2f(1.0)));
             let dims = vec2f(textureDimensions(art_tex));
             let tex = textureSampleLevel(art_tex, lin, uv / dims, i32(i.info.w), 0.0);
             let d = rect_sd(i.px, rr, i.g2.x, 0u);
@@ -387,7 +398,7 @@ fn fs(i: VOut) -> @location(0) vec4f {
             let dist = abs(fract(phase / pd + 0.5) - 0.5) * pd;
             let line = clamp(i.g2.y * 0.5 - dist + 0.5, 0.0, 1.0);
             let col = over(premul(i.c0) * line, premul(i.c1));
-            return col * cov;
+            return col * cov * i.g1.z;
         }
         case 7u: {
             let rs = i.g0;

@@ -14,6 +14,7 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{MetadataProvider, Tag};
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use vello_cpu::kurbo::{self, Shape};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -83,6 +84,24 @@ pub struct GlyphBitmap {
 }
 
 pub const STEM_DARKENING: [f32; 2] = [0.0, 0.46];
+pub const GLYPH_ID_LIMIT: u32 = 1 << 31;
+static NEXT_GLYPH: AtomicU32 = AtomicU32::new(0);
+
+pub struct GlyphIds<'a>(std::sync::MutexGuard<'a, Inner>);
+
+impl GlyphIds<'_> {
+    pub fn contains(&self, id: GlyphId) -> bool {
+        self.0.keys.contains_key(&id.0)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MissingBox {
+    pub left: i16,
+    pub top: i16,
+    pub width: u16,
+    pub height: u16,
+}
 const SHAPE_CACHE_ENTRIES: usize = 16_384;
 const TABULAR_SAFE: &str = "0123456789,.% /kMBK\u{2265}";
 
@@ -104,7 +123,7 @@ struct Inner {
     numerals: HashMap<(u32, u16), Box<Numerals>>,
     stats: TextStats,
     glyphs: HashMap<GlyphKey, GlyphId>,
-    keys: Vec<GlyphKey>,
+    keys: HashMap<u32, GlyphKey>,
     instances: HashMap<(u16, u16), ShaperInstance>,
     cache: HashMap<u64, (CacheKey, ShapedText, u64)>,
     tabular: HashMap<(char, u16), Option<(u32, f32)>>,
@@ -133,7 +152,7 @@ impl TextSystem {
                 numerals: HashMap::new(),
                 stats: TextStats::default(),
                 glyphs: HashMap::new(),
-                keys: Vec::new(),
+                keys: HashMap::new(),
                 instances: HashMap::new(),
                 cache: HashMap::new(),
                 tabular: HashMap::new(),
@@ -152,6 +171,23 @@ impl TextSystem {
         self.lock().keys.len()
     }
 
+    pub fn glyphs(&self) -> GlyphIds<'_> {
+        GlyphIds(self.lock())
+    }
+
+    pub fn missing_box(&self, id: GlyphId) -> Option<MissingBox> {
+        let inner = self.lock();
+        let key = inner.keys.get(&id.0).copied()?;
+        let face = &inner.fonts.faces[usize::from(key.face)];
+        let size = key.size_q as f32 / 64.0;
+        let location = face.location(f32::from(key.weight_q));
+        let advance = face.font().glyph_metrics(Size::new(size), &location).advance_width(skrifa::GlyphId::new(key.glyph)).unwrap_or(size * 0.5);
+        let ascent = (face.ascent * size / face.upem).round();
+        let descent = (face.descent * size / face.upem).round();
+        let width = (advance.round() - 2.0).max(1.0);
+        Some(MissingBox { left: 1, top: -(ascent as i16), width: width as u16, height: (ascent + descent).max(1.0) as u16 })
+    }
+
     pub fn stats(&self) -> TextStats {
         self.lock().stats
     }
@@ -166,7 +202,7 @@ impl TextSystem {
 
     pub fn raster(&self, id: GlyphId, ink: Ink) -> GlyphBitmap {
         let inner = self.lock();
-        let Some(key) = inner.keys.get(id.0 as usize).copied() else { return GlyphBitmap::default() };
+        let Some(key) = inner.keys.get(&id.0).copied() else { return GlyphBitmap::default() };
         let face = &inner.fonts.faces[usize::from(key.face)];
         let font = face.font();
         let size = key.size_q as f32 / 64.0;
@@ -349,8 +385,9 @@ impl Inner {
         if let Some(&id) = self.glyphs.get(&key) {
             return id;
         }
-        let id = GlyphId(self.keys.len() as u32);
-        self.keys.push(key);
+        let id = GlyphId(NEXT_GLYPH.fetch_add(1, Ordering::Relaxed));
+        assert!(id.0 < GLYPH_ID_LIMIT, "more than {GLYPH_ID_LIMIT} glyphs were interned in this process");
+        self.keys.insert(id.0, key);
         self.glyphs.insert(key, id);
         id
     }
@@ -418,7 +455,7 @@ impl Inner {
         let upem = self.fonts.primary().upem;
         let found = if self.fonts.faces[0].covers(c) {
             self.shape_run(0, c.encode_utf8(&mut s), BufferFlags::empty(), &Style { size: upem, weight, tabular: true, tracking: 0.0 }, upem, &mut probe);
-            (probe.glyphs.len() == 1).then(|| (self.keys[probe.glyphs[0].id.0 as usize].glyph, probe.pen / upem))
+            (probe.glyphs.len() == 1).then(|| (self.keys[&probe.glyphs[0].id.0].glyph, probe.pen / upem))
         } else {
             None
         };

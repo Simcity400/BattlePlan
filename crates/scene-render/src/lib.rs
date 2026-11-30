@@ -684,9 +684,12 @@ impl Renderer {
 
     pub fn apply(&mut self, id: WidgetId, patch: &Patch) -> Result<(), RenderError> {
         let i = self.live(id)?;
-        let known = Known { glyphs: self.text.glyph_count() as u32, art: &self.art.known, ramps: &self.ramps_known };
         let w = self.widgets[i].widget.as_mut().expect("live widget");
-        apply::validate(&w.mirror, patch, &known)?;
+        {
+            let glyphs = self.text.glyphs();
+            let known = Known { glyphs: &glyphs, art: &self.art.known, ramps: &self.ramps_known };
+            apply::validate(&w.mirror, patch, &known)?;
+        }
         let (touched, outgoing, incoming) = (&mut self.touched, &mut self.outgoing, &mut self.incoming);
         let lens = apply::commit(&mut w.mirror, &mut w.drawn, touched, patch);
         let pool = lens.pool.1;
@@ -1127,11 +1130,13 @@ fn inked(r: &Record) -> InkedGlyph {
     InkedGlyph { id: GlyphId(r.color2), ink: Ink::of_tint(r.color) }
 }
 
+const MISSING_GLYPH: u32 = 1 << 31;
+
 fn glyph_gpu(e: AtlasEntry) -> GlyphGpu {
     GlyphGpu {
         xy: u32::from(e.x) | (u32::from(e.y) << 16),
         wh: u32::from(e.w) | (u32::from(e.h) << 16),
         lt: u32::from(e.left as u16) | (u32::from(e.top as u16) << 16),
-        page: u32::from(e.page),
+        page: u32::from(e.page) | if e.missing { MISSING_GLYPH } else { 0 },
     }
 }
