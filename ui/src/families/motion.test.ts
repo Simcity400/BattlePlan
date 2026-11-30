@@ -6,7 +6,10 @@ import { engineHour } from '../dashboard/calendar.ts';
 import { datedPanel, datedRecord, message } from '../dashboard/follow/messages.fixture.ts';
 import { Page, SAME, type Ack, type Refusal } from '../dashboard/follow/page.ts';
 import { PayloadSender } from '../dashboard/follow/payloads.ts';
-import type { WarContributionsReply, WarMeasureSide, WarsReply } from '../generated/dashboard.ts';
+import type { ScriptPageRow, WarContributionsReply, WarMeasureSide, WarsReply } from '../generated/dashboard.ts';
+import { decisionsProjection } from '../widgets/decisions/decisionsProjection.ts';
+import { espionageLogProjection } from '../widgets/espionage-log/espionageLogProjection.ts';
+import { buildRowSourceFromHead } from './table/rowSource.ts';
 import { MEASURE_VIEW, warContributionMeasureProjection, type MeasureOptions } from '../widgets/war-contribution/measureProjection.ts';
 import { warContributionSidesProjection } from '../widgets/war-contribution/sidesProjection.ts';
 import { airLossCausesProjection } from '../widgets/air-kills-losses/airKillsLossesProjection.ts';
@@ -85,7 +88,8 @@ import { TABLE_BASE as EXILE_BASE } from '../widgets/governments-in-exile/defini
 import { OCCUPIED_COLUMNS, occupiedStatesProjection } from '../widgets/occupied-states/occupiedProjection.ts';
 import { TABLE_BASE as OCCUPIED_BASE } from '../widgets/occupied-states/definition.ts';
 import { refitsProjection } from '../widgets/refits/refitsProjection.ts';
-import { electionsProjection } from '../widgets/next-elections/electionsProjection.ts';
+import { ELECTION_COLUMNS, electionsProjection } from '../widgets/next-elections/electionsProjection.ts';
+import { TABLE_BASE as ELECTIONS_BASE } from '../widgets/next-elections/definition.ts';
 import { rosterProjection } from '../widgets/operatives-roster/rosterProjection.ts';
 import { factionGoalsProjection } from '../widgets/faction-goals/factionGoalsProjection.ts';
 import { trainingQueueProjection } from '../widgets/training-queue/trainingQueueProjection.ts';
@@ -528,10 +532,11 @@ function fixture(budget: number, table: boolean, chart: ChartLane = timeCharts) 
   lane.bindRoute(1, 1, 9, 1, 0);
   const tablePayloads = new PayloadSender(message => lane.payloads(message));
   const bindTable = (kind = productionLinesProjection.kind, settings = productionMotionSettings(),
-    options: unknown = { country: 'GER', playEfficiency: true }, generation = 1, id = 1, reducedMotion = false, pin: number | null = null, scrollLeft = 190, view?: string) => {
+    options: unknown = { country: 'GER', playEfficiency: true }, generation = 1, id = 1, reducedMotion = false, pin: number | null = null, scrollLeft = 190, view?: string,
+    identitySnapshot = kind === scoreboardProjection.kind ? flowIdentitySnapshot('track') : undefined) => {
     const { wire } = tablePayloads.acquire({
       family: 'table', kind, view, options, sources: { main: 1 },
-      ...(kind === scoreboardProjection.kind ? { identitySnapshot: flowIdentitySnapshot('track') } : {}),
+      ...(identitySnapshot ? { identitySnapshot } : {}),
       settings, width: 480, height: 240, scrollLeft, scrollTop: 0, theme: TEST_THEME, audit: true, reducedMotion,
     } satisfies FamilyTableBinding);
     lane.bind(id, { generation, owner: 'track', surfaces: [{ width: 480, height: 240, dpr: 1 }], offset: 0, pin }, wire);
@@ -687,6 +692,73 @@ describe('Production lines playback', () => {
       assert.deepEqual(fills(f).map(op => op.args), recorded, reason);
     });
   });
+
+  const electionIdentity = (replaceAt?: number) => flowIdentitySnapshot('track', { bounds: [0, 200], replace: replaceAt !== undefined, replaceAt, replaced: 1 });
+
+  it('finds the Next elections day late in a long unchanged reading without projecting every earlier day', async t => withTable(async f => {
+    const elections = { branchId: '1', recorded: true, unknown: 0, refused: null, warnings: [], rows: [{ key: 'GER', tag: 'GER', interval: 48, last: 24 * 295, next: 24 * 305 }] };
+    const late = 24 * 300;
+    f.bindTable(electionsProjection.kind, tableDefaults(ELECTION_COLUMNS, ELECTIONS_BASE), {}, 1, 1, false, null, 190, undefined,
+      flowIdentitySnapshot('track', { bounds: [0, 24 * 400] }));
+    f.lane.receive('panels', datedPanel(1, 0, elections));
+    f.lane.receive('panels', datedPanel(1, 24 * 400));
+    await f.request(late);
+    const projected = t.mock.method(electionsProjection, 'project');
+    f.clock(late + 12, 1, 1, true);
+    f.canvas.clearOps();
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 1, 'the term moves toward the next day');
+    assert.ok(projected.mock.callCount() <= 24, `a cold playback cache projected ${projected.mock.callCount()} times`);
+  }));
+
+  it('holds the Next elections term across a replaced country holder, and after a seek until the stream proves the reading', async () => {
+    for (const reason of ['holder', 'seek'] as const) await withTable(async f => {
+      const elections = { branchId: '1', recorded: true, unknown: 0, refused: null, warnings: [], rows: [{ key: 'GER', tag: 'GER', interval: 48, last: 0, next: 240 }] };
+      const term = () => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 6 && !String(op.fillStyle).startsWith('rgba')).map(op => Number(op.args[2]));
+      f.bindTable(electionsProjection.kind, tableDefaults(ELECTION_COLUMNS, ELECTIONS_BASE), {}, 1, 1, false, null, 190, undefined, electionIdentity(reason === 'holder' ? 120 : undefined));
+      f.lane.receive('panels', datedPanel(1, 96, elections));
+      f.lane.receive('panels', datedPanel(1, 140));
+      if (reason === 'seek') {
+        f.lane.stream(1, 2, 105);
+        await f.request(105, 0, 2);
+      } else await f.request(96);
+      const recorded = term().at(-1);
+      f.clock(110.5, 1, reason === 'seek' ? 2 : 1, true);
+      f.canvas.clearOps();
+      f.tick(0);
+      assert.equal(f.served.at(-1)?.changed, 0, reason);
+      assert.equal(term().at(-1), recorded, reason);
+    });
+  });
+
+  it('moves the Next elections term toward the next day inside one proven reading, and a rescheduled election cuts', async () => withTable(async f => {
+    const elections = (next: number) => ({ branchId: '1', recorded: true, unknown: 0, refused: null, warnings: [],
+      rows: [{ key: 'GER', tag: 'GER', interval: 48, last: 0, next }] });
+    const term = () => f.operations().filter(op => op.op === 'roundRect' && op.args[3] === 6 && !String(op.fillStyle).startsWith('rgba')).map(op => Number(op.args[2]));
+    f.bindTable(electionsProjection.kind, tableDefaults(ELECTION_COLUMNS, ELECTIONS_BASE), {}, 1, 1, false, null, 190, undefined, electionIdentity());
+    f.lane.receive('panels', datedPanel(1, 96, elections(240)));
+    f.lane.receive('panels', datedPanel(1, 124));
+    f.lane.receive('panels', datedPanel(1, 125, elections(480)));
+    f.lane.receive('panels', datedPanel(1, 140));
+    await f.request(96);
+    const dayFour = term().at(-1)!;
+    await f.request(120);
+    const dayFive = term().at(-1)!;
+    assert.ok(dayFour < dayFive, JSON.stringify([dayFour, dayFive]));
+    await f.request(96);
+    f.clock(108, 1, 1, true);
+    f.canvas.clearOps();
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 1, 'the term moves between the recorded days of one proven reading');
+    assert.ok(Math.abs(term().at(-1)! - (dayFour + dayFive) / 2) < .001);
+    const texts = f.operations().filter(op => op.op === 'fillText').map(op => op.args[0]);
+    assert.ok(texts.includes('40%') && !texts.includes('50%'), 'the figure stays at the recorded day');
+    f.clock(121, 1, 1, true);
+    f.canvas.clearOps();
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 0, 'a rescheduled election cuts instead of gliding');
+    assert.equal(term().at(-1), dayFive);
+  }));
 
   it('holds a Production lines Efficiency track that extends into the preceding cell', async () => withTable(async f => {
     const settings = productionMotionSettings();
@@ -6106,16 +6178,15 @@ it('War contribution moves the recorded shares in their panes and holds the side
   assert.equal(readTableMotion(from, at(101, [25, 75], true), 'participation'), false);
 });
 
-it('Operatives roster, Faction goals and Training queue move their recorded progress tracks while Next elections holds', () => {
+it('Operatives roster, Faction goals and Training queue move their recorded progress tracks', () => {
   const moved = (frame: ReturnType<typeof tableMotionFrame>, column: string, key: string) => {
     assert.ok(frame, `${column} ${key}`);
     const fill = (frame as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.columns.get(column)?.get(key);
     assert.ok(fill && fill[0] < fill[1], `${column} ${key} grows toward its next recorded width`);
   };
-  for (const projection of [rosterProjection, factionGoalsProjection, trainingQueueProjection]) {
-    assert.equal(projection.playback?.({}), true, projection.kind);
+  for (const projection of [rosterProjection, factionGoalsProjection, trainingQueueProjection, electionsProjection, decisionsProjection, espionageLogProjection]) {
+    assert.equal((projection.playback as ((options: unknown) => boolean) | undefined)?.({}), true, projection.kind);
   }
-  assert.equal(electionsProjection.playback, undefined, 'the daily term model changes inside one proven reading, so elections hold');
 
 
   const operative = (ratio: number | null, skill = 2) => ({
@@ -6157,6 +6228,48 @@ it('Operatives roster, Faction goals and Training queue move their recorded prog
   moved(tableMotionFrame(queue(100, '20000'), queue(101, '30000'), 'division', { 'order:1': true }), 'training', 'line:197');
   assert.equal(tableMotionFrame(queue(100, '20000'), queue(101, '30000', '200000'), 'division', { 'order:1': true }), null, 'a changed training maximum cuts');
   assert.equal(tableMotionFrame(queue(100, '20000'), queue(101, '20000', '100000', '200000000'), 'division', { 'order:1': true }), null, 'a changed equipment requirement cuts');
+});
+
+it('Decisions and Espionage operations move their day countdowns inside one paged window, and a changed timer or window cuts', () => {
+  const fill = (frame: ReturnType<typeof tableMotionFrame>, column: string, key: string) =>
+    frame ? (frame as typeof frame & { playbackFills: TablePlaybackFills }).playbackFills.columns.get(column)?.get(key) : undefined;
+  const decision = (days: number): ScriptPageRow => ({
+    key: 'd-run', hour: 104, observed: 104, live: true, status: 'active',
+    occurrence: { id: 'd-run', opened: true, edges: [{
+      row: { id: 'd-run-1', hour: 104, readHour: 104, nameHour: 104, exact: true, category: 'politics', kind: 'decisionSelected', tags: ['GER'],
+        participants: ['GER', null], item: { token: 'dec_two', name: 'Mobilize', description: null, icon: null }, amount: null },
+      costs: null, lifecycle: null, days, option: null,
+    }] },
+  });
+  const decisions = (hour: number, days = 10, first = 10) => decisionsProjection.project(createBoundedReadView({ hour, rowWindow: { first, count: 1 },
+    rows: new Map([['main', buildRowSourceFromHead('dec', { offset: '10', total: '40', rows: [decision(days)], missing: [] }, undefined, hour)!]]) }),
+  { artwork: false, breaks: [] });
+  const today = decisions(130);
+  assert.ok(today.windowOffset! > 0 && today.totalRows! > today.rows.length, 'the decision sits inside a paged window');
+  const tomorrow = decisions(today.nextChangeAt!);
+  const timer = fill(tableMotionFrame(today, tomorrow, 'date'), 'timer', 'd-run');
+  assert.ok(timer && timer[0] > timer[1], 'the time left shrinks toward the next recorded day');
+  assert.equal(fill(tableMotionFrame(today, decisions(today.nextChangeAt!, 12), 'date'), 'timer', 'd-run'), undefined, 'a changed duration cuts');
+  assert.equal(fill(tableMotionFrame(today, decisions(today.nextChangeAt!, 10, 11), 'date'), 'timer', 'd-run'), undefined, 'a moved window cuts');
+
+  const operation = (durationDays: number) => ({
+    key: 'op:100', hour: 240, exact: true, observed: 240, live: true, status: 'running' as const,
+    owner: { tag: 'SOV', slot: 2, missing: null }, target: { tag: 'GER', slot: 1, missing: null },
+    operationToken: 'operation_make_resistance_contacts', operationName: 'Make Resistance Contacts', operationMissing: null, icon: null, iconMissing: null,
+    startHour: 240, firstSeen: 120, lastSeen: 480, endedHour: null, durationDays, preparationRatio: 100_000, phaseCount: 3, currentPhase: 0,
+    assignedSlots: 2, autoRepeat: false, autoCommence: true, outcomeMissing: null, completion: null,
+  });
+  const operations = (hour: number, durationDays = 90, first = 10) => espionageLogProjection.project(createBoundedReadView({ hour, rowWindow: { first, count: 1 },
+    rows: new Map([['main', buildRowSourceFromHead('ops', { branchId: '1', total: '40', offset: '10', live: '1', counts: [], operationTypes: [],
+      rows: [operation(durationDays)], missing: [], nextChange: null, unavailable: null, warnings: [] }, undefined, hour)!]]) }),
+  { artwork: false, selected: [] });
+  const running = operations(300);
+  assert.ok(running.windowOffset! > 0 && running.totalRows! > running.rows.length, 'the operation sits inside a paged window');
+  const next = operations(running.nextChangeAt!);
+  const progress = fill(tableMotionFrame(running, next, 'date'), 'progress', 'op:100');
+  assert.ok(progress && progress[0] < progress[1], 'execution progress grows toward the next recorded day');
+  assert.equal(fill(tableMotionFrame(running, operations(running.nextChangeAt!, 60), 'date'), 'progress', 'op:100'), undefined, 'a changed duration cuts');
+  assert.equal(fill(tableMotionFrame(running, operations(running.nextChangeAt!, 90, 11), 'date'), 'progress', 'op:100'), undefined, 'a moved window cuts');
 });
 
 it('Equipment stockpile slides complete variant ranks and keeps collapsed type membership', () => {
