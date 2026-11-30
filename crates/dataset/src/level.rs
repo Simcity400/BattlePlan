@@ -5,10 +5,19 @@ use timeline::Span;
 use widget_core::model::series::{Summary, flag};
 use widget_core::model::{CodecError, Reader, Writer};
 
-use crate::stream::{Decoder, Encoder, Reading};
+use crate::stream::{Decoder, Encoder, Reading, Record};
 use crate::stream_replay::{SeriesEvent, SeriesReplay};
 
 pub const LEVELS: [u32; 3] = [4, 8, 12];
+
+pub const RECORDED: u64 = u64::MAX;
+
+pub fn recorded(replay: &SeriesReplay) -> Held {
+    match replay.dark() {
+        Some(dark) => Held::Missing(Arc::clone(dark.reason())),
+        None => Held::Value(1),
+    }
+}
 
 pub fn bucket_of(hour: i32, shift: u32) -> i64 {
     i64::from(hour) >> shift
@@ -125,6 +134,14 @@ impl Held {
         }
     }
 
+    pub fn reading(&self) -> Reading {
+        match self {
+            Held::Value(v) => Reading::Value(*v),
+            Held::Missing(why) => Reading::Missing(Arc::clone(why)),
+            Held::Absent => Reading::Missing(Arc::from("")),
+        }
+    }
+
     pub fn same_kind(&self, other: &Held) -> bool {
         match (self, other) {
             (Held::Missing(_), Held::Missing(_)) => true,
@@ -138,12 +155,6 @@ pub struct Bucket {
     pub sum: Sum,
     pub end: Held,
     pub reason: Option<Arc<str>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Stored {
-    bucket: Bucket,
-    lead: bool,
 }
 
 const L_SEED: u8 = 0;
@@ -183,10 +194,81 @@ fn take_held(r: &mut Reader<'_>, decoder: &mut Decoder) -> Result<Held, CodecErr
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct Population {
+    replay: SeriesReplay,
+    pub state: BTreeMap<u64, Held>,
+}
+
+impl Population {
+    pub fn replay(&self) -> &SeriesReplay {
+        &self.replay
+    }
+
+    pub fn resume(state: BTreeMap<u64, Held>, absent: Option<Arc<str>>) -> Self {
+        let lines = state.iter().filter(|(k, h)| **k != RECORDED && **h != Held::Absent).map(|(k, h)| (*k, (h.reading(), i32::MIN))).collect();
+        let gap = match state.get(&RECORDED) {
+            Some(Held::Missing(why)) => Some(Arc::clone(why)),
+            _ => None,
+        };
+        Self { replay: SeriesReplay::resume_with(lines, gap, absent), state }
+    }
+
+    fn held(&self, reading: &Reading) -> Held {
+        match reading {
+            _ if self.replay.dark().is_some() => Held::Absent,
+            Reading::Missing(why) if self.replay.absent() == Some(why) => Held::Absent,
+            reading => Held::of(reading),
+        }
+    }
+
+    pub fn hour(&mut self, hour: i32, records: &[Record]) -> Vec<(u64, Held)> {
+        let mut events: Vec<(u64, Reading)> = Vec::new();
+        self.replay.hour(hour, records, |event| {
+            if let SeriesEvent::Reading { key, reading, .. } = event {
+                events.push((key, reading.clone()));
+            }
+        });
+        let mut changes: BTreeMap<u64, Held> = BTreeMap::new();
+        if self.replay.dark().is_some() {
+            for (&key, held) in &self.state {
+                if key != RECORDED && *held != Held::Absent {
+                    changes.insert(key, Held::Absent);
+                }
+            }
+        }
+        if records.iter().any(|r| matches!(r, Record::Sight { .. } | Record::Seed { .. })) {
+            let keys: std::collections::BTreeSet<u64> = self.state.keys().chain(self.replay.lines.keys()).copied().filter(|k| *k != RECORDED).collect();
+            events = keys.into_iter().map(|k| (k, self.replay.lines.get(&k).map_or_else(|| Reading::Missing(Arc::from("")), |(r, _)| r.clone()))).collect();
+            let absent: Vec<u64> = events.iter().filter(|(k, _)| !self.replay.lines.contains_key(k)).map(|(k, _)| *k).collect();
+            events.retain(|(k, _)| self.replay.lines.contains_key(k));
+            for key in absent {
+                if self.state.get(&key).is_some_and(|h| *h != Held::Absent) {
+                    changes.insert(key, Held::Absent);
+                }
+            }
+        }
+        for (key, reading) in events {
+            let next = self.held(&reading);
+            if self.state.get(&key).cloned().unwrap_or_default() == next {
+                changes.remove(&key);
+            } else {
+                changes.insert(key, next);
+            }
+        }
+        let light = recorded(&self.replay);
+        if self.state.get(&RECORDED) != Some(&light) {
+            changes.insert(RECORDED, light);
+        }
+        for (key, held) in &changes {
+            self.state.insert(*key, held.clone());
+        }
+        changes.into_iter().collect()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 struct KeyAcc {
     state: Held,
-    unknown: bool,
-    lead: [bool; LEVELS.len()],
     since: i64,
     acc: [Sum; LEVELS.len()],
     changed: [bool; LEVELS.len()],
@@ -196,7 +278,7 @@ struct KeyAcc {
 pub struct LevelBuilder {
     chunk: Span,
     decoder: Decoder,
-    replay: SeriesReplay,
+    population: Population,
     keys: BTreeMap<u64, KeyAcc>,
     out: [Vec<(i32, Vec<u8>)>; LEVELS.len()],
     encoders: [Encoder; LEVELS.len()],
@@ -204,23 +286,19 @@ pub struct LevelBuilder {
 
 impl LevelBuilder {
     pub fn new(chunk: Span) -> Self {
-        Self { chunk, decoder: Decoder::default(), replay: SeriesReplay::default(), keys: BTreeMap::new(), out: Default::default(), encoders: Default::default() }
+        Self { chunk, decoder: Decoder::default(), population: Population::default(), keys: BTreeMap::new(), out: Default::default(), encoders: Default::default() }
     }
 
     fn change(&mut self, key: u64, hour: i64, next: Held) {
         let first = i64::from(self.chunk.first());
-        let acc = self.keys.entry(key).or_insert_with(|| KeyAcc { since: first, unknown: true, ..KeyAcc::default() });
-        if acc.state == next && !acc.unknown {
+        let acc = self.keys.entry(key).or_insert_with(|| KeyAcc { since: first, ..KeyAcc::default() });
+        if acc.state == next {
             return;
         }
         for (l, &shift) in LEVELS.iter().enumerate() {
             let start = bucket_start(hour >> shift, shift).max(first);
             if hour > start && hour > acc.since {
-                if acc.unknown {
-                    acc.lead[l] = true;
-                } else {
-                    acc.acc[l] = acc.acc[l].then(Sum::held(&acc.state));
-                }
+                acc.acc[l] = acc.acc[l].then(Sum::held(&acc.state));
             }
             acc.changed[l] = true;
             if let Held::Missing(why) = &next
@@ -231,7 +309,6 @@ impl LevelBuilder {
         }
         acc.state = next;
         acc.since = hour;
-        acc.unknown = false;
     }
 
     fn entry(&mut self, level: usize, bucket: i64) -> (&mut Vec<u8>, &mut Encoder) {
@@ -246,15 +323,15 @@ impl LevelBuilder {
 
     fn seed(&mut self) {
         for (l, &shift) in LEVELS.iter().enumerate() {
-            let mut out = Vec::new();
             let mut encoder = Encoder::default();
-            let absent = self.replay.absent().cloned().unwrap_or_else(|| Arc::from(""));
+            let mut out = Vec::new();
+            let absent = self.population.replay().absent().cloned().unwrap_or_else(|| Arc::from(""));
             let id = define(&mut encoder, &absent, &mut out);
             let mut w = Writer { bytes: out };
             w.u8(L_SEED);
             w.u64(id);
             let mut out = w.bytes;
-            for (&key, acc) in &self.keys {
+            for (&key, acc) in self.keys.iter().filter(|(_, acc)| acc.state != Held::Absent) {
                 let mut head = Vec::new();
                 let mut body = Writer::default();
                 body.u8(L_HOLD);
@@ -282,14 +359,13 @@ impl LevelBuilder {
                 body.u64(key);
                 acc.acc[level].encode(&mut body);
                 put_held(&mut body, &mut encoder, &acc.state, &mut head);
-                let lead = if acc.lead[level] { 2 } else { 0 };
                 match &acc.reason[level] {
                     Some(why) => {
                         let id = define(&mut encoder, why, &mut head);
-                        body.u8(1 | lead);
+                        body.u8(1);
                         body.u64(id);
                     }
-                    None => body.u8(lead),
+                    None => body.u8(0),
                 }
                 out.extend_from_slice(&head);
                 out.extend_from_slice(&body.bytes);
@@ -297,7 +373,6 @@ impl LevelBuilder {
             acc.acc[level] = Sum::EMPTY;
             acc.changed[level] = false;
             acc.reason[level] = None;
-            acc.lead[level] = false;
         }
         let (bytes, held) = self.entry(level, bucket);
         bytes.extend_from_slice(&out);
@@ -306,21 +381,7 @@ impl LevelBuilder {
 
     pub fn hour(&mut self, hour: i32, bytes: &[u8]) -> Result<(), CodecError> {
         let records = self.decoder.hour(hour, bytes)?;
-        let mut changes: Vec<(u64, Held)> = Vec::new();
-        let mut gap: Option<Arc<str>> = None;
-        self.replay.hour(hour, &records, |event| match event {
-            SeriesEvent::Reading { key, reading, .. } => changes.push((key, Held::of(reading))),
-            SeriesEvent::GapBegins { reason, .. } => gap = Some(Arc::clone(reason)),
-            SeriesEvent::GapEnds { .. } => {}
-        });
-        if let Some(why) = gap {
-            let known: Vec<u64> = self.keys.keys().copied().collect();
-            for key in known {
-                if !changes.iter().any(|(k, _)| *k == key) {
-                    changes.push((key, Held::Missing(Arc::clone(&why))));
-                }
-            }
-        }
+        let changes = self.population.hour(hour, &records);
         let at = i64::from(hour);
         if hour == self.chunk.first() {
             for (key, next) in changes {
@@ -356,6 +417,7 @@ pub fn build(chunk: Span, hours: &[(i32, Vec<u8>)]) -> Result<[Vec<(i32, Vec<u8>
 #[derive(Clone, Debug, Default)]
 pub struct LevelReader {
     decoder: Decoder,
+    pub absent: Option<Arc<str>>,
     pub carried: BTreeMap<u64, Held>,
     last: Option<(i64, BTreeMap<u64, Bucket>)>,
 }
@@ -364,19 +426,13 @@ impl LevelReader {
     pub fn entry(&mut self, bucket: i64, bytes: &[u8], mut done: impl FnMut(i64, BTreeMap<u64, Bucket>)) -> Result<(), CodecError> {
         self.decoder.reset();
         let mut r = Reader::new(bytes);
-        let mut records: BTreeMap<u64, Stored> = BTreeMap::new();
-        let mut seeded = false;
+        let mut records: BTreeMap<u64, Bucket> = BTreeMap::new();
         while !r.is_done() {
             match r.u8()? {
                 L_REASON => self.decoder.define(&mut r)?,
                 L_SEED => {
-                    let absent = self.decoder.reason(&mut r)?;
-                    seeded = true;
-                    for held in self.carried.values_mut() {
-                        if let Held::Value(_) = held {
-                            *held = Held::Missing(Arc::clone(&absent));
-                        }
-                    }
+                    self.absent = Some(self.decoder.reason(&mut r)?);
+                    self.carried.clear();
                 }
                 L_HOLD => {
                     let key = r.u64()?;
@@ -387,9 +443,8 @@ impl LevelReader {
                     let key = r.u64()?;
                     let sum = Sum::decode(&mut r)?;
                     let end = take_held(&mut r, &mut self.decoder)?;
-                    let bits = r.u8()?;
-                    let reason = if bits & 1 != 0 { Some(self.decoder.reason(&mut r)?) } else { None };
-                    records.insert(key, Stored { bucket: Bucket { sum, end, reason }, lead: bits & 2 != 0 });
+                    let reason = if r.u8()? & 1 != 0 { Some(self.decoder.reason(&mut r)?) } else { None };
+                    records.insert(key, Bucket { sum, end, reason });
                 }
                 tag => return Err(CodecError::BadTag(tag)),
             }
@@ -404,20 +459,18 @@ impl LevelReader {
                 now.insert(*key, Bucket { sum: Sum::held(held), end: held.clone(), reason });
             }
         }
-        for (key, Stored { mut bucket, lead }) in records {
-            if lead {
-                let before = self.carried.get(&key).cloned().unwrap_or_default();
-                bucket.sum = Sum::held(&before).then(bucket.sum);
-                if let Held::Missing(why) = &before {
-                    bucket.reason = Some(Arc::clone(why));
-                }
-            }
+        for (key, bucket) in records {
             self.carried.insert(key, bucket.end.clone());
             now.insert(key, bucket);
         }
-        let _ = seeded;
         match self.last.take() {
             Some((at, mut before)) if at == bucket => {
+                for (key, held) in before.iter_mut() {
+                    if !now.contains_key(key) {
+                        held.sum = held.sum.then(Sum::held(&Held::Absent));
+                        held.end = Held::Absent;
+                    }
+                }
                 for (key, b) in now {
                     match before.get_mut(&key) {
                         Some(held) => {

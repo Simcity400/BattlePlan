@@ -51,12 +51,16 @@ fn a_seed_starts_a_fresh_table_and_lists_what_is_held() {
     out.lit();
     out.set(7, Reading::Value(3));
     out.set(8, missing("inputs were not complete"));
-    out.take(&mut Vec::new());
+    let mut before = Vec::new();
+    out.take(&mut before);
+    let mut through = Decoder::default();
+    through.hour(10, &before).unwrap();
     out.begin(11);
     let mut seed = Vec::new();
     out.seed(&mut seed);
     let records = Decoder::default().hour(11, &seed).unwrap();
-    assert_eq!(records, vec![Record::Seed, Record::Sight { absent: Arc::from(ABSENT) }, Record::Set { key: 7, reading: Reading::Value(3) }, Record::Set { key: 8, reading: missing("inputs were not complete") }]);
+    assert_eq!(through.hour(11, &seed).unwrap(), records, "a reader that read the hours before reads the seed the same as one that starts there");
+    assert_eq!(records, vec![Record::Seed { absent: Arc::from(ABSENT) }, Record::Sight { absent: Arc::from(ABSENT) }, Record::Set { key: 7, reading: Reading::Value(3) }, Record::Set { key: 8, reading: missing("inputs were not complete") }]);
     out.begin(12);
     out.dark(Dark::Blind(Arc::from("Scores read only in part")));
     let mut bytes = Vec::new();
@@ -97,25 +101,31 @@ fn a_new_session_cannot_vouch_for_when_a_run_began() {
 }
 
 #[test]
-fn a_replay_forgets_lines_whose_row_was_gone_when_a_window_starts() {
+fn a_key_without_a_row_and_every_key_in_the_dark_is_absent_as_a_function_of_the_hour() {
     let mut out = SeriesOut::new(ABSENT);
-    let mut replay = SeriesReplay::default();
+    let mut population = crate::level::Population::default();
     let mut decoder = Decoder::default();
-    for hour in 0..3 {
+    let mut seen = Vec::new();
+    for hour in 0..4 {
         out.begin(hour);
-        out.lit();
         match hour {
             0 => {
+                out.lit();
                 out.set(1, Reading::Value(5));
                 out.set(2, Reading::Value(6));
             }
             1 => out.gone(1),
-            _ => out.set(2, missing("inputs were not complete")),
+            2 => out.set(2, missing("inputs were not complete")),
+            _ => out.dark(Dark::Blind(Arc::from("Scores read only in part"))),
         }
         let mut bytes = Vec::new();
         out.take(&mut bytes);
-        replay.hour(hour, &decoder.hour(hour, &bytes).unwrap(), |_| {});
+        population.hour(hour, &decoder.hour(hour, &bytes).unwrap());
+        seen.push(population.state.clone());
     }
-    replay.forget_absent();
-    assert_eq!(replay.lines.keys().copied().collect::<Vec<_>>(), vec![2], "a row gone before the window is no line of it; a reading not recorded still is");
+    use crate::level::{Held, RECORDED};
+    assert_eq!(seen[1].get(&1), Some(&Held::Absent), "a row that is gone is no line at that hour");
+    assert_eq!(seen[2].get(&2), Some(&Held::Missing(Arc::from("inputs were not complete"))), "a row whose value is not recorded is missing, with its reason");
+    assert_eq!(seen[3].get(&2), Some(&Held::Absent), "while the table is not complete nothing says who is there");
+    assert_eq!(seen[3].get(&RECORDED), Some(&Held::Missing(Arc::from("Scores read only in part"))), "and the darkness keeps its reason for the chart's gap");
 }

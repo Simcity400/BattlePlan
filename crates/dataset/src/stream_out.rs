@@ -49,10 +49,11 @@ impl Out {
         changed
     }
 
-    fn seed(&mut self, out: &mut Vec<u8>, records: impl IntoIterator<Item = Record>) {
+    fn seed(&mut self, out: &mut Vec<u8>, absent: &Arc<str>, records: impl IntoIterator<Item = Record>) {
         self.bytes.clear();
         let mut w = Writer { bytes: std::mem::take(out) };
-        self.encoder.encode(&mut w, &Record::Seed);
+        self.encoder.reset();
+        self.encoder.encode(&mut w, &Record::Seed { absent: Arc::clone(absent) });
         for record in records {
             self.encoder.encode(&mut w, &record);
         }
@@ -118,7 +119,7 @@ impl SeriesOut {
     pub fn seed(&mut self, out: &mut Vec<u8>) {
         let mark = self.light.mark(&self.absent);
         let listing: Vec<Record> = if self.light == Light::Lit { self.held.iter().map(|(&key, reading)| Record::Set { key, reading: reading.clone() }).collect() } else { Vec::new() };
-        self.out.seed(out, mark.into_iter().chain(listing));
+        self.out.seed(out, &self.absent, mark.into_iter().chain(listing));
     }
 }
 
@@ -200,6 +201,6 @@ impl HistoryOut {
         let mark = self.light.mark(&Arc::from(""));
         let hour = self.hour;
         let listing: Vec<Record> = self.open.iter().map(|(&key, o)| Record::Open { key, lane: o.lane, known: o.known && o.hour == hour }).collect();
-        self.out.seed(out, mark.into_iter().chain(listing));
+        self.out.seed(out, &Arc::from(""), mark.into_iter().chain(listing));
     }
 }

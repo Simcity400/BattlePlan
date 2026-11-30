@@ -23,15 +23,12 @@ impl SeriesReplay {
         Self { light: gap.map_or(Light::Lit, |why| Light::Dark(Dark::Gap(why))), absent: None, lines }
     }
 
-    pub fn absent(&self) -> Option<&Arc<str>> {
-        self.absent.as_ref()
+    pub fn resume_with(lines: BTreeMap<u64, (Reading, i32)>, gap: Option<Arc<str>>, absent: Option<Arc<str>>) -> Self {
+        Self { absent, ..Self::resume(lines, gap) }
     }
 
-    pub fn forget_absent(&mut self) {
-        if let Some(absent) = &self.absent {
-            let gone = Reading::Missing(Arc::clone(absent));
-            self.lines.retain(|_, (reading, _)| *reading != gone);
-        }
+    pub fn absent(&self) -> Option<&Arc<str>> {
+        self.absent.as_ref()
     }
 
     pub fn dark(&self) -> Option<&Dark> {
@@ -93,7 +90,8 @@ impl SeriesReplay {
                         f(SeriesEvent::Reading { key: *key, hour, reading: &line.0 });
                     }
                 }
-                Record::Open { .. } | Record::Close { .. } | Record::Seed => {}
+                Record::Seed { absent } => self.absent = Some(Arc::clone(absent)),
+                Record::Open { .. } | Record::Close { .. } => {}
             }
         }
         if let Some((seen, absent)) = listed {
@@ -209,7 +207,7 @@ impl HistoryReplay {
                         f(HistoryEvent::Closed(at), &self.runs);
                     }
                 }
-                Record::Set { .. } | Record::Seed => {}
+                Record::Set { .. } | Record::Seed { .. } => {}
             }
         }
         if let Some(seen) = listed {
