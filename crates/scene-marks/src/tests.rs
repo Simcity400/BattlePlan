@@ -2502,6 +2502,22 @@ fn a_dropped_group_retires_an_exit_already_in_flight() {
     }
     assert!(scene.draw_list().is_empty(), "{:?}", scene.draw_list());
     assert_eq!(&*scene.faults(), [fault(FaultKind::DuplicateMark, Key::of("n"), Some(Key::of("g")))]);
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for step in 0..3 {
+        if step != 1 && !b.group(Key::of("g"), Stamp::fresh()) {
+            let s = b.slot(Key::of("s"), Transform::translate(0.0, 10.0));
+            b.set_slot(s);
+            let (mark, copies) = if step == 0 { ("m", 1) } else { ("n", 2) };
+            for _ in 0..copies {
+                rect_in(&mut b, mark, 0x111111);
+            }
+            b.end_group();
+        }
+        scene.reconcile_from(&mut b, fades);
+    }
+    assert!(scene.draw_list().is_empty(), "an omitted group's fading mark goes when the group is dropped: {:?}", scene.draw_list());
+    assert_eq!(&*scene.faults(), [fault(FaultKind::DuplicateMark, Key::of("n"), Some(Key::of("g")))]);
 }
 
 #[test]
