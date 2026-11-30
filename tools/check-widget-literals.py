@@ -1,0 +1,197 @@
+"""Refuse colour, pixel and duration literals in the widget family crates (Python 3.11+).
+
+usage: python tools/check-widget-literals.py [--write] [--root DIR]
+
+Widget code takes every colour, size and duration from scene-style's Tokens and FamilyStyle or
+from the data, so a restyle edits design/*.json and nothing else. In the Rust sources of each
+crates/widget-* crate, outside tests, a numeric literal other than 0 or 1 and a colour written
+in a string (`#rrggbb`, `rgb(`, `rgba(`, `hsl(`, `oklch(`...) are counted per file. Test code is
+left out: files under tests/ or benches/, files named tests.rs or *_tests.rs, and items behind
+`#[cfg(test)]`. Comments, tuple fields (`pair.1`) and lifetimes are not literals.
+
+tools/widget-literals-ratchet.json lists the files that still hold literals with their count;
+it only falls. A file above its count, or unlisted with any, fails; a file below its count fails
+until `--write` lowers the entry. `--write` never raises an entry.
+"""
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RATCHET = Path("tools") / "widget-literals-ratchet.json"
+HELP = "take the value from scene_style::Tokens, the family's FamilyStyle or the data; a new value goes in design/*.json"
+NUMBER = re.compile(
+    r"0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+"
+    r"|\d[\d_]*(?:\.(?![.a-zA-Z_])[\d_]*)?(?:[eE][+-]?[\d_]+)?"
+)
+SUFFIX = re.compile(r"(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64)")
+COLOUR = re.compile(r"#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\s*\(", re.IGNORECASE)
+CHAR = re.compile(r"'(?:\\u\{[0-9a-fA-F]+\}|\\.|[^\\'\n])'")
+RAW = re.compile(r'b?r(#*)"')
+CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+
+
+def tokens(text):
+    """(kind, offset, text) for each number and each string literal; comments are skipped."""
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif text.startswith("/*", i):
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if text.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+        elif (m := RAW.match(text, i)) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            close = '"' + m[1]
+            end = text.find(close, m.end())
+            end = n if end < 0 else end
+            yield "string", i, text[m.end():end]
+            i = end + len(close)
+        elif ch == '"' or (ch == "b" and text.startswith('b"', i) and (i == 0 or not text[i - 1].isalnum())):
+            start = i + (2 if ch == "b" else 1)
+            j = start
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            yield "string", i, text[start:j]
+            i = j + 1
+        elif ch == "'":
+            m = CHAR.match(text, i)
+            i = m.end() if m else i + 1
+        elif ch.isalpha() or ch == "_":
+            j = i
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            i = j
+        elif ch.isdigit():
+            m = NUMBER.match(text, i)
+            j = m.end()
+            s = SUFFIX.match(text, j)
+            if s:
+                j = s.end()
+            if not (i > 0 and text[i - 1] == "."):
+                yield "number", i, m[0]
+            i = j
+        else:
+            i += 1
+
+
+def test_spans(text):
+    """Byte spans of items behind #[cfg(test)]."""
+    spans = []
+    for m in CFG_TEST.finditer(text):
+        i, depth = m.end(), 0
+        while i < len(text):
+            ch = text[i]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            elif ch == ";" and depth == 0:
+                i += 1
+                break
+            i += 1
+        spans.append((m.start(), i))
+    return spans
+
+
+def value(literal):
+    digits = literal.replace("_", "")
+    try:
+        if digits[:2].lower() == "0x":
+            return int(digits, 16)
+        if digits[:2].lower() == "0o":
+            return int(digits, 8)
+        if digits[:2].lower() == "0b":
+            return int(digits, 2)
+        return float(digits)
+    except ValueError:
+        return None
+
+
+def findings(text):
+    """(line, what) for each literal outside test items."""
+    skip = test_spans(text)
+    out = []
+    for kind, offset, literal in tokens(text):
+        if any(a <= offset < b for a, b in skip):
+            continue
+        line = text.count("\n", 0, offset) + 1
+        if kind == "number":
+            if value(literal) not in (0, 1):
+                out.append((line, f"number {literal}"))
+        else:
+            out += [(line, f"colour {m[0].strip()}") for m in COLOUR.finditer(literal)]
+    return out
+
+
+def checked(relative):
+    parts = relative.parts
+    if len(parts) < 3 or parts[0] != "crates" or not parts[1].startswith("widget-") or relative.suffix != ".rs":
+        return False
+    if "tests" in parts[2:-1] or "benches" in parts[2:-1] or parts[2] in ("tests", "benches"):
+        return False
+    return not (relative.name == "tests.rs" or relative.name.endswith("_tests.rs"))
+
+
+def scan(root):
+    counts, lines = {}, []
+    crates = root / "crates"
+    for path in sorted(crates.glob("widget-*/**/*.rs")) if crates.is_dir() else []:
+        relative = path.relative_to(root)
+        if not checked(relative):
+            continue
+        found = findings(path.read_text(encoding="utf-8"))
+        if found:
+            name = relative.as_posix()
+            counts[name] = len(found)
+            lines += [f"{name}:{line}: {what}" for line, what in found]
+    return counts, lines
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser.add_argument("--write", action="store_true", help="lower the ratchet to the current counts")
+    parser.add_argument("--root", type=Path, default=ROOT)
+    args = parser.parse_args(argv)
+    root = args.root
+    ratchet_path = root / RATCHET
+    listed = json.loads(ratchet_path.read_text(encoding="utf-8")) if ratchet_path.is_file() else {}
+    counts, lines = scan(root)
+    raised = sorted(name for name, count in counts.items() if count > listed.get(name, 0))
+    if args.write:
+        if raised:
+            for name in raised:
+                print(f"{name}: {counts[name]} literal(s), above the ratchet's {listed.get(name, 0)}; it only falls")
+            return 1
+        ratchet_path.write_text(json.dumps(dict(sorted(counts.items())), indent=2) + "\n", encoding="utf-8", newline="\n")
+        print(f"widget-literals: wrote {len(counts)} file(s)")
+        return 0
+    errors = []
+    for name in raised:
+        errors += [line for line in lines if line.startswith(name + ":")]
+        errors.append(f"{name}: {counts[name]} literal(s), the ratchet allows {listed.get(name, 0)}: {HELP}")
+    for name, count in sorted(listed.items()):
+        if counts.get(name, 0) < count:
+            errors.append(f"{name}: {counts.get(name, 0)} literal(s) now, below the ratchet's {count}; run python tools/check-widget-literals.py --write")
+    for error in errors:
+        print(error)
+    if errors:
+        return 1
+    print(f"widget-literals: OK ({sum(counts.values())} literal(s) left in {len(counts)} file(s))")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

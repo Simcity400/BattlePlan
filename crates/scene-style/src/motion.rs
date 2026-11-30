@@ -1,0 +1,95 @@
+use crate::generated::SPRING_OMEGA_SETTLE;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CubicBezier {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+}
+
+impl CubicBezier {
+    pub fn at(self, t: f32) -> f32 {
+        let t = f64::from(t.clamp(0.0, 1.0));
+        let curve = |a: f64, b: f64, u: f64| 3.0 * a * u * (1.0 - u).powi(2) + 3.0 * b * u * u * (1.0 - u) + u.powi(3);
+        let (x1, x2) = (f64::from(self.x1), f64::from(self.x2));
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..40 {
+            let mid = (lo + hi) / 2.0;
+            if curve(x1, x2, mid) < t {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        curve(f64::from(self.y1), f64::from(self.y2), (lo + hi) / 2.0) as f32
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Easing {
+    None,
+    CubicBezier(CubicBezier),
+    Spring,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Motion {
+    pub duration_ms: u32,
+    pub easing: Easing,
+}
+
+impl Motion {
+    pub fn seconds(self) -> f32 {
+        self.duration_ms as f32 / 1000.0
+    }
+
+    pub fn progress(self, elapsed_seconds: f32) -> f32 {
+        if self.duration_ms == 0 {
+            return 1.0;
+        }
+        let t = (elapsed_seconds / self.seconds()).clamp(0.0, 1.0);
+        match self.easing {
+            Easing::None => 1.0,
+            Easing::CubicBezier(curve) => curve.at(t),
+            Easing::Spring => 1.0 - Spring::settling_in(self.seconds()).displacement(t * self.seconds()),
+        }
+    }
+
+    pub fn spring(self) -> Option<Spring> {
+        match self.easing {
+            Easing::Spring if self.duration_ms > 0 => Some(Spring::settling_in(self.seconds())),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spring {
+    pub omega: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Follower {
+    pub position: f32,
+    pub velocity: f32,
+}
+
+impl Spring {
+    pub fn settling_in(seconds: f32) -> Self {
+        Self { omega: SPRING_OMEGA_SETTLE / seconds }
+    }
+
+    fn displacement(self, seconds: f32) -> f32 {
+        let x = self.omega * seconds;
+        (1.0 + x) * (-x).exp()
+    }
+
+    pub fn step(self, follower: Follower, target: f32, dt: f32) -> Follower {
+        let w = self.omega;
+        let x = follower.position - target;
+        let e = (-w * dt).exp();
+        let tmp = (follower.velocity + w * x) * dt;
+        Follower { position: target + (x + tmp) * e, velocity: (follower.velocity - w * tmp) * e }
+    }
+}
