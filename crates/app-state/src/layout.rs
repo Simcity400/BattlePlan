@@ -191,6 +191,26 @@ pub const DEFAULT_LAYOUT: &str = "Default";
 pub const UNSUPPORTED_TIME: &str = "This widget does not support that time mode. Choose a supported mode in its settings.";
 pub const UNOFFERED: &str = "That value isn’t one this widget offers.";
 
+pub const OFF_THE_GRID: &str = "A widget must sit inside the grid, at least one cell wide and tall.";
+pub const ZOOM_RANGE: &str = "Zoom runs from 50% to 200%.";
+pub const RANGE_ORDER: &str = "A date range ends after it starts.";
+
+impl Placement {
+    pub fn check(&self) -> Result<(), Refusal> {
+        let cell = self.cell;
+        if cell.w == 0 || cell.h == 0 || cell.x + cell.w > COLUMNS {
+            return Err(Refusal::new(OFF_THE_GRID));
+        }
+        if !ZOOMS.contains(&self.zoom) {
+            return Err(Refusal::new(ZOOM_RANGE));
+        }
+        if matches!(self.time, TimeMode::Range { from, to } if from > to) {
+            return Err(Refusal::new(RANGE_ORDER));
+        }
+        Ok(())
+    }
+}
+
 pub fn not_installed(kind: &str) -> String {
     format!("Widget type “{kind}” is not installed. Its saved settings are retained.")
 }
@@ -294,6 +314,12 @@ impl Catalogue {
     }
 
     pub fn changed(&self, placement: &Placement, change: Change) -> Result<Placement, Refusal> {
+        let next = self.one_change(placement, change)?;
+        next.check()?;
+        Ok(next)
+    }
+
+    fn one_change(&self, placement: &Placement, change: Change) -> Result<Placement, Refusal> {
         let mut next = placement.clone();
         match change {
             Change::View(view) => {
@@ -325,23 +351,25 @@ impl Catalogue {
                 if self.view(&placement.view).is_some_and(|entry| !entry.times.contains(&time.kind())) {
                     return Err(Refusal::new(UNSUPPORTED_TIME));
                 }
-                if let TimeMode::Range { from, to } = time {
-                    if from > to {
-                        return Err(Refusal::new("A date range ends after it starts."));
-                    }
-                }
                 next.time = time;
             }
             Change::Title(title) => next.title = title.map(|title| title.trim().to_owned()).filter(|title| !title.is_empty()),
-            Change::Zoom(zoom) => {
-                if !ZOOMS.contains(&zoom) {
-                    return Err(Refusal::new("Zoom runs from 50% to 200%."));
-                }
-                next.zoom = zoom;
-            }
+            Change::Zoom(zoom) => next.zoom = zoom,
             Change::Reads(reads) => next.reads = reads,
             Change::Map(toggles) => next.map = toggles,
-            Change::Settings(settings) => next = Placement { id: placement.id, cell: placement.cell, ..settings },
+            Change::Settings(settings) => {
+                if settings.view != next.view {
+                    next = self.one_change(&next, Change::View(settings.view.clone()))?;
+                }
+                let options = settings.options.into_iter().map(|(name, value)| Change::Option(name, value));
+                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Map(settings.map)];
+                for change in options.chain(fields) {
+                    let changed = self.one_change(&next, change.clone())?;
+                    if changed != next {
+                        next = changed;
+                    }
+                }
+            }
         }
         Ok(next)
     }
@@ -417,9 +445,11 @@ impl Document for PagesDocument {
                 }
                 let mut placements = BTreeSet::new();
                 for placement in &layout.placements {
-                    let cell = placement.cell;
-                    if !placements.insert(placement.id) || cell.w == 0 || cell.h == 0 || cell.x + cell.w > COLUMNS {
-                        return broken("a widget's place on the grid is invalid");
+                    if !placements.insert(placement.id) {
+                        return broken("two widgets on a layout share an id");
+                    }
+                    if let Err(refusal) = placement.check() {
+                        return broken(refusal.0.trim_end_matches('.'));
                     }
                 }
             }
