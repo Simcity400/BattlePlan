@@ -1688,3 +1688,96 @@ fn a_record_with_a_nan_pattern_equals_its_own_copy() {
     assert_eq!(p, p.clone());
     assert_eq!(scene.draw_list(), scene.draw_list());
 }
+
+#[test]
+fn sliding_a_window_of_joined_rows_writes_order_only_for_the_rows_that_moved() {
+    use crate::work::{ORDER_PUTS, take};
+    let window = |b: &mut SceneBuilder, from: u32| {
+        for k in from..from + 1500 {
+            let s = b.slot(Key::of(("row", k)), Transform::translate(0.0, k as f32));
+            b.set_slot(s);
+            b.join(Key::of(("run", k)));
+            for j in 0..100u32 {
+                b.rect(Key::of(("m", j)), Rect::new(j as f32, 0.0, j as f32 + 1.0, 1.0), &RectStyle::fill(Color::hex(0x123456)));
+            }
+            b.end_join();
+        }
+        b.set_slot(SlotId::NONE);
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for from in 0..3 {
+        window(&mut b, from);
+        take(&ORDER_PUTS);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        let puts = take(&ORDER_PUTS);
+        let _ = scene.patch();
+        if from > 0 {
+            assert!(puts <= 4 * 128, "step {from}: {puts} order puts for one row out and one in");
+        }
+    }
+}
+
+#[test]
+fn a_fading_slot_of_distinctly_clipped_records_remaps_each_clip_once() {
+    use crate::work::{CLIP_REMAP, take};
+    let fades = Fades { enter: 0.0, exit: 0.5 };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    let s = b.slot(Key::of("rows"), Transform::IDENTITY);
+    b.set_slot(s);
+    for k in 0..1500u32 {
+        let c = b.clip(Rect::new(0.0, k as f32, 10.0, k as f32 + 1.0));
+        b.set_clip(c);
+        b.rect(Key::of(("r", k)), Rect::new(0.0, k as f32, 10.0, k as f32 + 1.0), &RectStyle::fill(Color::hex(0x123456)));
+    }
+    scene.reconcile_from(&mut b, fades);
+    take(&CLIP_REMAP);
+    scene.reconcile_from(&mut b, fades);
+    let lookups = take(&CLIP_REMAP);
+    assert_eq!(scene.draw_list().len(), 1500, "the rows fade with their clips");
+    assert!(lookups <= 2 * 1500, "{lookups} clip lookups for 1,500 fading records");
+}
+
+#[test]
+fn an_unchanged_build_with_every_group_kept_visits_its_items_once() {
+    use crate::work::{ITEM_VISITS, take};
+    let stamps: Vec<Stamp> = (0..300).map(|_| Stamp::fresh()).collect();
+    let draw = |b: &mut SceneBuilder| {
+        for (k, s) in stamps.iter().enumerate() {
+            if !b.group(Key::of(("g", k)), *s) {
+                rect_in(b, &format!("r{k}"), 0x123456);
+                b.end_group();
+            }
+        }
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    draw(&mut b);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    draw(&mut b);
+    take(&ITEM_VISITS);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let visits = take(&ITEM_VISITS);
+    assert_eq!(scene.last_reconcile().groups_kept, 300);
+    assert!(visits <= 300, "{visits} item visits for 300 kept groups");
+}
+
+#[test]
+fn a_settled_scene_advances_without_visiting_its_slots() {
+    use crate::work::{MOTION_VISITS, take};
+    let fades = Fades { enter: 0.2, exit: 0.2 };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for k in 0..1000u32 {
+        row(&mut b, k, k as f32);
+    }
+    scene.reconcile_from(&mut b, fades);
+    while !scene.is_settled() {
+        scene.advance(0.1);
+    }
+    take(&MOTION_VISITS);
+    scene.advance(0.1);
+    assert!(scene.is_settled());
+    assert_eq!(take(&MOTION_VISITS), 0);
+}
