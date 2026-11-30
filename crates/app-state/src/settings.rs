@@ -87,6 +87,42 @@ pub struct Theme {
     pub light: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fonts {
+    pub interface: String,
+    pub display: String,
+    pub tables: String,
+    pub diagnostics: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Typography {
+    pub advanced: bool,
+    pub interface_size: u8,
+    pub display_size: u8,
+    pub diagnostics_size: u8,
+    pub smoothing: bool,
+    pub word_wrap: bool,
+}
+
+impl Default for Typography {
+    fn default() -> Self {
+        Typography { advanced: false, interface_size: 16, display_size: 14, diagnostics_size: 12, smoothing: true, word_wrap: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Icon {
+    Named(String),
+    Image(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IconStyle {
+    pub colour: Option<String>,
+    pub icon: Option<Icon>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidebar {
     pub shown: bool,
@@ -130,6 +166,10 @@ pub enum ExportBackend {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub appearance: Appearance,
+    pub fonts: Fonts,
+    pub typography: Typography,
+    pub sidebar_icons: BTreeMap<String, IconStyle>,
+    pub widget_icons: BTreeMap<String, IconStyle>,
     pub themes: Vec<Theme>,
     pub sidebar: Sidebar,
     pub folders: Folders,
@@ -161,6 +201,10 @@ impl Default for Settings {
                 backdrop,
                 workspace_backdrop: None,
             },
+            fonts: Fonts::default(),
+            typography: Typography::default(),
+            sidebar_icons: BTreeMap::new(),
+            widget_icons: BTreeMap::new(),
             themes: Vec::new(),
             sidebar: Sidebar { shown: true, width: 232, library_open: true },
             folders: Folders::default(),
@@ -189,6 +233,10 @@ impl Document for Settings {
             within(f32::from(backdrop.dim), 0.0, 90.0, "Backdrop dimming")?;
             within(f32::from(backdrop.blur), 0.0, 40.0, "Backdrop blur")?;
         }
+        let sizes = &self.typography;
+        within(f32::from(sizes.interface_size), 12.0, 20.0, "The interface text size")?;
+        within(f32::from(sizes.display_size), 12.0, 20.0, "The heading text size")?;
+        within(f32::from(sizes.diagnostics_size), 8.0, 20.0, "The diagnostics text size")?;
         if !SIDEBAR_WIDTHS.contains(&self.sidebar.width) {
             return Err(Refusal::new("The sidebar is between 200 and 400 pixels wide."));
         }
@@ -210,11 +258,31 @@ impl Document for Settings {
 
 pub const NAME_A_THEME: &str = "Enter a theme name.";
 
+pub fn built_in(name: &str) -> String {
+    format!("“{name}” is the name of a built-in theme. Choose another name.")
+}
+
 pub fn theme_taken(name: &str) -> String {
     format!("“{name}” is already a theme. Choose another name.")
 }
 
 impl Settings {
+    pub fn with_image(&self, image: String, use_for: &crate::files::ImageUse) -> Settings {
+        use crate::files::ImageUse;
+        let mut next = self.clone();
+        let icon = |styles: &mut BTreeMap<String, IconStyle>, id: &String| styles.entry(id.clone()).or_default().icon = Some(Icon::Image(image.clone()));
+        match use_for {
+            ImageUse::Backdrop => next.appearance.backdrop.kind = BackdropKind::Image(image),
+            ImageUse::WorkspaceBackdrop => {
+                let base = next.appearance.workspace_backdrop.clone().unwrap_or_else(|| next.appearance.backdrop.clone());
+                next.appearance.workspace_backdrop = Some(Backdrop { kind: BackdropKind::Image(image), ..base });
+            }
+            ImageUse::SidebarIcon(id) => icon(&mut next.sidebar_icons, id),
+            ImageUse::WidgetIcon(kind) => icon(&mut next.widget_icons, kind),
+        }
+        next
+    }
+
     pub fn with_theme(&self, theme: Theme, replacing: Option<&str>) -> Settings {
         let mut next = self.clone();
         match replacing.and_then(|id| next.themes.iter_mut().find(|held| held.id == id)) {

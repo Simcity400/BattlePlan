@@ -6,6 +6,7 @@ use playback_clock::Sample;
 use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
 use crate::document::{Persisted, Save, SaveEffect, SaveEvent, WriteStatus};
 use crate::export::{Export, ExportEffect, ExportEvent, Target};
+use crate::files::{FileJobs, FilesEffect, FilesEvent, Job};
 use crate::frame::{Frames, FramesEffect, FramesEvent};
 use crate::input::{Input, InputEffect, InputEvent, Shortcut};
 use crate::layout::{Catalogue, Change, PagesDocument, PlacementId, Reads};
@@ -44,6 +45,7 @@ pub struct Start {
     pub updates_off: Option<String>,
     pub content_ready: bool,
     pub launch: Option<PathBuf>,
+    pub built_in_themes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +58,7 @@ pub enum AppEvent {
     Header(Role, HeaderEvent),
     Map(MapSurface, MapEvent),
     Notice(NoticeEvent),
+    Files(FilesEvent),
     Library(LibraryEvent),
     Note(NoteEdit),
     NotesWrite(SaveEvent<CampaignNotes>),
@@ -83,6 +86,7 @@ pub enum AppEffect {
     Campaign(Role, CampaignEffect),
     Header(Role, HeaderEffect),
     Map(MapSurface, MapEffect),
+    Files(FilesEffect),
     Library(LibraryEffect),
     Notes(SaveEffect<CampaignNotes>),
     Layouts(SaveEffect<PagesDocument>),
@@ -94,6 +98,7 @@ pub enum AppEffect {
 }
 
 pub const NOTHING_TO_EXPORT: &str = "Open a campaign to export it.";
+pub const FINISH_THEME: &str = "Finish the theme you are editing first.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct App {
@@ -115,6 +120,8 @@ pub struct App {
     headers: BTreeMap<Role, (Option<RecordingId>, Header)>,
     maps: BTreeMap<MapSurface, Map>,
     notices: Notices,
+    files: FileJobs,
+    built_in_themes: Vec<String>,
 }
 
 type Shown = Option<(RecordingId, u64)>;
@@ -144,6 +151,8 @@ impl App {
             headers: BTreeMap::new(),
             maps: BTreeMap::new(),
             notices: Notices::new(notices),
+            files: FileJobs::default(),
+            built_in_themes: start.built_in_themes,
         };
         let mut effects = Vec::new();
         if let Some(folder) = app.settings.value().folders.recordings.clone() {
@@ -221,6 +230,10 @@ impl App {
 
     pub fn followed(&self, role: Role) -> Followed<'_> {
         self.header(role).map_or(Followed::Player, Header::followed)
+    }
+
+    pub fn files(&self) -> &FileJobs {
+        &self.files
     }
 
     pub fn notices(&self) -> &Notices {
@@ -348,6 +361,28 @@ impl App {
                     (outcome, _) => outcome,
                 }
             }
+            AppEvent::Files(FilesEvent::Start(Job::ImportTheme { .. })) if self.theme != ThemeEditor::Closed => Outcome::refuse(FINISH_THEME),
+            AppEvent::Files(event) => {
+                let job = self.files.job().cloned();
+                let reply = event.clone();
+                let effects = match self.files.step(event).split() {
+                    Ok(effects) => effects,
+                    Err(outcome) => return outcome,
+                };
+                let mut out: Vec<AppEffect> = effects.into_iter().map(AppEffect::Files).collect();
+                match (reply, job) {
+                    (FilesEvent::Imported { theme, .. }, _) => {
+                        self.theme.step(ThemeEvent::Begin { base: None, draft: theme });
+                        self.location = Location::Settings(Section::Appearance);
+                    }
+                    (FilesEvent::Stored { image, .. }, Some(Job::StoreImage { use_for, .. })) => {
+                        let next = self.settings.value().with_image(image, &use_for);
+                        out.extend(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings));
+                    }
+                    _ => {}
+                }
+                Outcome::Applied(out)
+            }
             AppEvent::Notice(event) => self.notices.step(event).map(|never| match never {}),
             AppEvent::Library(LibraryEvent::SetFolder(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Library(event) => {
@@ -431,6 +466,9 @@ impl App {
                 let next = effects.into_iter().fold(self.settings.value().clone(), |next, ThemeEffect::Save { theme, replacing }| next.with_theme(theme, replacing.as_deref()));
                 if let Err(refusal) = crate::document::Document::check(&next) {
                     return Outcome::Refused(refusal);
+                }
+                if let Some(theme) = next.themes.iter().find(|theme| self.built_in_themes.iter().any(|name| name.trim().to_lowercase() == theme.name.trim().to_lowercase())) {
+                    return Outcome::Refused(Refusal(crate::settings::built_in(&theme.name)));
                 }
                 self.theme = trial;
                 Outcome::Applied(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect())

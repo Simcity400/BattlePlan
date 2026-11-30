@@ -2,6 +2,7 @@ pub mod app;
 pub mod country;
 pub mod document;
 pub mod export;
+pub mod files;
 pub mod frame;
 pub mod input;
 pub mod layout;
@@ -23,7 +24,7 @@ mod tests;
 
 pub use machine::{Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
-pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 15] {
+pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 16] {
     fn of<M: Machine>(name: &'static str) -> (&'static str, &'static [Transition], &'static [&'static str]) {
         (name, M::TABLE, M::RESTING)
     }
@@ -39,6 +40,7 @@ pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str
         of::<update::Update>("update"),
         of::<leaving::Leaving>("leaving"),
         of::<settings::ThemeEditor>("theme editor"),
+        of::<files::FileJobs>("appearance files"),
         of::<input::Input>("input"),
         of::<map::Map>("map view"),
         of::<notice::Notices>("start-up notices"),

@@ -5,6 +5,7 @@ mod playback;
 mod pages;
 mod frame;
 mod export;
+mod files;
 mod update;
 mod leaving;
 mod map;

@@ -25,7 +25,7 @@ use super::session::recording;
 fn start() -> App {
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("recordings"));
-    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None });
+    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: vec!["BattlePlan".into()] });
     assert!(matches!(effects[..], [AppEffect::Library(LibraryEffect::List { .. })]), "{effects:?}");
     app
 }
@@ -267,7 +267,7 @@ fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_
     assert!(matches!(settings, Restored::Unreadable(Unreadable::Damaged(_))), "{settings:?}");
     let mut inconsistent = crate::session::CampaignNotes::default();
     inconsistent.sets.push(crate::session::ColourSet { id: "a".into(), name: " ".into(), entries: Vec::new() });
-    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None });
+    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new() });
     let named: Vec<_> = app.notices().shown().iter().map(|n| n.document).collect();
     assert_eq!(named, ["pages and layouts", "settings", "campaign notes"]);
     assert_eq!(app.notices().shown()[0].text(), "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
@@ -281,6 +281,33 @@ fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_
     let mut next = app.settings().value().clone();
     next.sidebar.shown = false;
     assert!(matches!(app.step(AppEvent::Settings(next)).effects()[..], [AppEffect::Settings(SaveEffect::Write { .. })]));
+}
+
+#[test]
+fn an_imported_theme_opens_as_a_draft_and_cannot_take_a_built_in_name() {
+    use crate::files::{FilesEffect, FilesEvent, Job};
+    use crate::settings::{Theme, ThemeEvent};
+    let mut app = start();
+    let [AppEffect::Files(FilesEffect::Import { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "dusk.json".into() }))).effects()[..] else { panic!() };
+    let theme = Theme { id: "dusk".into(), name: "battleplan".into(), dark: Default::default(), light: Default::default() };
+    app.step(AppEvent::Files(FilesEvent::Imported { token, theme }));
+    assert_eq!((app.theme().kind(), app.location()), ("editing", Location::Settings(crate::app::Section::Appearance)));
+    assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Save)), Outcome::refuse(crate::settings::built_in("battleplan")));
+    assert_eq!(app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "b.json".into() }))), Outcome::refuse(crate::app::FINISH_THEME));
+}
+
+#[test]
+fn a_stored_backdrop_image_becomes_the_backdrop_and_a_failed_store_is_named() {
+    use crate::files::{failure, FilesEffect, FilesEvent, ImageUse, Job};
+    let mut app = start();
+    let job = Job::StoreImage { from: "sky.png".into(), use_for: ImageUse::Backdrop };
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(job.clone()))).effects()[..] else { panic!() };
+    app.step(AppEvent::Files(FilesEvent::NotDone { token, why: "Not an image.".into() }));
+    assert_eq!(failure(&job), "Couldn’t keep that image.");
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Retry)).effects()[..] else { panic!() };
+    let effects = app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-1".into() })).effects();
+    assert!(matches!(&effects[..], [AppEffect::Settings(SaveEffect::Write { .. })]), "{effects:?}");
+    assert_eq!(app.settings().value().appearance.backdrop.kind, crate::settings::BackdropKind::Image("img-1".into()));
 }
 
 #[test]
