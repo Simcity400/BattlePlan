@@ -483,6 +483,10 @@ fn decision_through(frame: &DecodedFrame, content: &Content, definition: &Law, i
                 accounted = true;
                 through = through.min(war_relation_clock_through(frame));
             }
+            Key::Rows(read) if read.table == TableId::WarRelations => {
+                accounted = true;
+                through = through.min(war_relation_clock_through(frame));
+            }
             Key::World(Query::IndustrialOrganisationFlags(_)) => return frame.hour,
             Key::World(Query::Flag(kind, id, name)) => flag_queries.push((*kind, *id, name.as_slice())),
             _ => {}

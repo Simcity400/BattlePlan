@@ -67,7 +67,7 @@ fn a_helper_thread_credits_its_reads_to_the_recording_caller() {
     assert!(inputs.keys().any(|key| *key == Key::ClockSeed));
     assert_eq!(inputs.tables().collect::<Vec<_>>(), [TableId::Countries]);
     let ((), carried) = handoff().run(|| read(Key::ClockSeed, &7_u64));
-    assert!(carried.inputs.is_none() && carried.views.is_empty());
+    assert!(carried.inputs.is_none() && carried.reads.views.is_empty());
 }
 
 #[derive(Clone, Copy)]
@@ -316,9 +316,11 @@ fn has_war_records_clock_only_when_scanning_relations() {
             "hour {hour}, relation scan {scans}"
         );
         assert_eq!(
-            inputs
-                .keys()
-                .any(|key| matches!(key, Key::Table(TableId::WarRelations))),
+            inputs.keys().any(|key| match key {
+                Key::Table(table) | Key::Fields(table, _) => *table == TableId::WarRelations,
+                Key::Rows(read) => read.table == TableId::WarRelations,
+                _ => false,
+            }),
             scans,
             "hour {hour}, relation scan {scans}"
         );
