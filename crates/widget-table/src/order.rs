@@ -89,8 +89,12 @@ pub fn scales(model: &TableModel, columns: &[usize], shown: Option<&[bool]>) -> 
             continue;
         }
         for ((&c, &signed), (best, complete)) in columns.iter().zip(&signed).zip(&mut out) {
-            let Some(f) = cells.get(c).and_then(TableCell::figure).filter(|f| f.bar.is_none()) else { continue };
-            *complete &= f.value.exact().is_some();
+            let Some(f) = cells.get(c).and_then(TableCell::figure) else { continue };
+            if f.bar.is_some() {
+                *complete = false;
+                continue;
+            }
+            *complete &= f.value.exact().is_some() || matches!(f.value, widget_core::Value::NotApplicable(_));
             let Some(v) = f.value.measured() else { continue };
             let v = if signed { v.abs().unwrap_or(v) } else { v };
             if v.is_negative() {
