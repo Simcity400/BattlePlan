@@ -13,3 +13,4 @@ cc b4634165bcf5a7a65d80fa43bc70363b1b41722100f20fdd4027f64f587a9669 # shrinks to
 cc 2f423e0c9103fa294ff103c65d1750da6242ae49f7ed1e3d92804af7827626f1 # shrinks to n = 55, at = 56, v = 100
 cc 35793fbdb659d9bdbcb46b651f4bfcc3fcb11c3d2efb264007774d5d1b765c32 # shrinks to n = 59, at = 0, v = 100
 cc 317e0fb6eb8d88d7fe5b81473186723991971f945ab9d20392ac3e6828471bfe # shrinks to n = 59, at = 36, v = 105
+cc 1b0301d69d7d7c38a8b4ec5465ef19a3cf8302ebec44780d007d5e0005422aa8 # shrinks to spec = KSpec { rows: [], hour: 1000, gaps: [(1003, 1003), (1003, 1003)], sorted: None, grouped: false, ranks: 0, top: None, shape: 0, cols: ['a', 'b', 't'] }, changes = [(Cells([(0, Zero)]), [])], with_next = false, w = 280.0, h = 120.0

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 pub use cell::{Cell, Paint, RowKey};
 pub use codec::{Codec, CodecError, Reader, Writer};
-pub use log::{Log, LogDelta};
+pub use log::{AppendError, Log, LogDelta};
 pub use series::{Line, Reading, Series, SeriesDelta, SeriesError, SeriesStep, Summary};
 pub use table::{Column, Row, Table, TableDelta, TableError};
 
@@ -24,6 +24,7 @@ pub enum DeltaError {
     Reading,
     Kind,
     Schema,
+    Overflow,
 }
 
 impl fmt::Display for DeltaError {
@@ -37,6 +38,7 @@ impl fmt::Display for DeltaError {
             DeltaError::Bound => "the delta leaves the log holding more rows than its bound",
             DeltaError::Reading => "the delta gives a line a reading it cannot take",
             DeltaError::Kind => "the delta is for a different kind of model",
+            DeltaError::Overflow => "the delta numbers a row past the last position a log can hold",
             DeltaError::Schema => "the delta leaves a table whose columns do not fit the model's form",
         })
     }

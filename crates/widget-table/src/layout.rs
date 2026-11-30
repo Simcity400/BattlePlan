@@ -109,7 +109,7 @@ pub struct Placed {
     pub outs: Vec<CellOut>,
     pub name: String,
     pub rank: u32,
-    pub level: u8,
+    pub level: u32,
     pub open: Option<bool>,
     pub hour: Option<i32>,
     pub cx: Option<RowCx>,
@@ -125,7 +125,7 @@ pub struct RowCx {
     pub rank: u32,
     pub digits: usize,
     pub next_rank: Option<u32>,
-    pub level: u8,
+    pub level: u32,
     pub open: Option<bool>,
     pub followed: bool,
     pub hovered: bool,
@@ -989,7 +989,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     };
     if tree_cell {
         let lane = st.tree_indent;
-        let indent = lane * f32::from(l.level.saturating_sub(1));
+        let indent = lane * l.level.saturating_sub(1) as f32;
         if info.branch {
             let cxp = cc.x0 + indent + f32::midpoint(lane, 0.0);
             let my = f32::midpoint(height, 0.0);
