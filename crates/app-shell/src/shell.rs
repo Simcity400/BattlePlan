@@ -255,20 +255,6 @@ fn restored<T: Document>(path: &Path) -> Restored<T> {
     }
 }
 
-fn overridden(settings: Restored<app_state::settings::Settings>, overrides: &Overrides) -> Restored<app_state::settings::Settings> {
-    let wanted = overrides.game.is_some() || overrides.user.is_some() || overrides.library.is_some();
-    let mut value = match settings {
-        Restored::Read(value) => value,
-        Restored::Missing if wanted => app_state::settings::Settings::default(),
-        other => return other,
-    };
-    let folders = &mut value.folders;
-    folders.game = overrides.game.clone().or(folders.game.take());
-    folders.user = overrides.user.clone().or(folders.user.take());
-    folders.recordings = overrides.library.clone().or(folders.recordings.take());
-    Restored::Read(value)
-}
-
 pub fn zoom(settings: &app_state::settings::Settings) -> f32 {
     f32::from(settings.map.interface_scale) / 100.0
 }
@@ -296,7 +282,8 @@ impl Shell {
         let start = Start {
             catalogue: crate::catalogue::build(),
             pages: restored(&documents.layouts),
-            settings: overridden(restored(&documents.settings), overrides),
+            settings: restored(&documents.settings),
+            session: app_state::settings::Folders { game: overrides.game.clone(), user: overrides.user.clone(), recordings: overrides.library.clone() },
             notes: restored(&documents.notes),
             updates_off: Some(UPDATES_NOT_BUILT.into()),
             content_ready: true,
@@ -763,7 +750,7 @@ impl Shell {
     }
 
     fn flag_pass(&mut self, reader: &Arc<Reader>) {
-        let folders = &self.app.settings().value().folders;
+        let folders = self.app.folders();
         let set = crate::flags::Set { recording: reader.path().to_owned(), game: folders.game.clone(), user: folders.user.clone() };
         if let Some(set) = self.flags.show(Some(set)) {
             let (token, choices, cache) = (self.flags.token(), reader.choices.clone(), self.folders.content_cache.clone());
@@ -863,8 +850,8 @@ impl Shell {
 
 
     fn map_folders(&self) -> crate::map::Folders {
-        let folders = &self.app.settings().value().folders;
-        crate::map::Folders { game: folders.game.clone(), user: folders.user.clone() }
+        let folders = self.app.folders();
+        crate::map::Folders { game: folders.game, user: folders.user }
     }
 
     fn follow_library(&mut self) {
@@ -1232,7 +1219,7 @@ impl Shell {
     }
 
     pub fn guard(&self) -> io::Guard {
-        let folders = &self.app.settings().value().folders;
+        let folders = self.app.folders();
         io::Guard { open: self.readers.values().map(|reader| reader.path().to_owned()).collect(), recordings: folders.recordings.clone(), game: folders.game.clone(), user: folders.user.clone() }
     }
 
