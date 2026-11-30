@@ -69,7 +69,7 @@ impl Kit {
 }
 
 fn page_of(view: &'static View, options: views::Options) -> Page {
-    Page::new(vec![Placement { view, options, rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], Span::new(0, 1_000_000).unwrap()).unwrap()
+    Page::new(vec![Placement { key: 0, view, options, rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], Span::new(0, 1_000_000).unwrap()).unwrap()
 }
 
 fn race_page() -> Page {

@@ -250,8 +250,8 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
     let mix = views::find("army-size", "mix").unwrap();
     let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
     let placements = vec![
-        Placement { view: race, options: race.options(Vec::new()).unwrap(), rect },
-        Placement { view: mix, options: mix.options(Vec::new()).unwrap(), rect },
+        Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect },
+        Placement { key: 1, view: mix, options: mix.options(Vec::new()).unwrap(), rect },
     ];
     let mut page = Page::new(placements, timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
     assert_eq!(page.engine().sources(), 1);
@@ -301,9 +301,17 @@ impl Kit {
     }
 }
 
+fn key(view: &views::View, options: &views::Options) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (view.id(), options).hash(&mut hasher);
+    hasher.finish()
+}
+
 fn placement(kind: &str, view: &str, rect: Rect) -> Placement {
     let view = views::find(kind, view).unwrap();
-    Placement { view, options: view.options(Vec::new()).unwrap(), rect }
+    let options = view.options(Vec::new()).unwrap();
+    Placement { key: key(view, &options), view, options, rect }
 }
 
 #[test]
@@ -327,7 +335,8 @@ fn progress_computed_off_the_frame_thread_is_handed_in_for_each_source_the_page_
 
 fn hosted(rect: Rect) -> Placement {
     let view = views::find("army-size", "race").unwrap();
-    Placement { view, options: view.options([("countFor".to_owned(), views::OptionValue::Choice(Arc::from("host")))]).unwrap(), rect }
+    let options = view.options([("countFor".to_owned(), views::OptionValue::Choice(Arc::from("host")))]).unwrap();
+    Placement { key: key(view, &options), view, options, rect }
 }
 
 fn exact_everywhere(page: &mut Page, clock: &Clock) -> Vec<Request> {
@@ -691,4 +700,33 @@ fn a_source_shown_again_does_not_take_the_reply_to_a_request_made_before_it_was_
     assert!(page.deliver(exact(&after[0])));
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.panel(0).body(), &Body::Picture);
+}
+
+#[test]
+fn a_widget_is_matched_by_the_key_its_host_gives_so_identical_widgets_keep_their_own_state() {
+    use crate::page::Input;
+    use widget_core::{Button, Target};
+    use widget_table::{TableFamily, TableTarget};
+    let kit = Kit::new();
+    let table = views::find("army-size", "table").unwrap();
+    let at = |key: u64, x: f32| Placement { key, view: table, options: table.options(Vec::new()).unwrap(), rect: Rect::new(x, 0.0, x + 640.0, 360.0) };
+    let mut page = Page::new(vec![at(1, 0.0), at(2, 700.0), at(3, 1_400.0)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: army_parts(700) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let middle = page.panel_of::<TableFamily>(1).unwrap();
+    let (w, h) = middle.size();
+    let head = (0..(w as i32 / 2)).flat_map(|x| (0..(h as i32 / 2)).map(move |y| scene_marks::Point::new(x as f32 * 2.0, y as f32 * 2.0))).find(|p| matches!(middle.over(*p), Some(Target::Body(TableTarget::Head(key))) if &*key == "part:infantry")).unwrap();
+    let head = scene_marks::Point::new(head.x + 700.0, head.y);
+    page.input(1, &kit.cx(), Input::Press(head, Button::Primary));
+    page.input(1, &kit.cx(), Input::Release(head, Button::Primary));
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let sort = |page: &Page, w: usize| page.panel_of::<TableFamily>(w).unwrap().state().sort.as_ref().map(|(key, _)| key.to_string());
+    assert_eq!(sort(&page, 1).as_deref(), Some("part:infantry"));
+    page.arrange(vec![at(1, 0.0), at(3, 1_400.0)]).unwrap();
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!((sort(&page, 0), sort(&page, 1)), (None, None), "the right table keeps its own state, not the removed middle one's");
+    assert_eq!(page.hosted(1).placement().key, 3);
 }

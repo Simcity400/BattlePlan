@@ -314,7 +314,7 @@ impl Run {
         let race = views::find("factories", "race").unwrap();
         let country = views::find("factories", "country").unwrap();
         let views = vec![(race, race.options(Vec::new()).unwrap()), (country, country.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap()), (&TABLE, TABLE.options(Vec::new()).unwrap())];
-        let placements = views.iter().map(|(view, options)| Placement { view, options: options.clone(), rect: RECT }).collect();
+        let placements = views.iter().zip(0..).map(|((view, options), key)| Placement { key, view, options: options.clone(), rect: RECT }).collect();
         let mut page = Page::new(placements, Span::new(FIRST, LAST).unwrap()).unwrap();
         page.set_late(case.floor);
         let clock = Clock { position: f64::from(case.start), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
@@ -972,7 +972,7 @@ fn a_damaged_unit_is_a_named_failure_reported_to_the_host_once_and_its_retry_dra
     let kit = Kit::new();
     let cx = Ctx::new(&kit.tokens, &kit.styles, &kit.text, 0);
     let race = views::find("factories", "race").unwrap();
-    let mut page = Page::new(vec![Placement { view: race, options: race.options(Vec::new()).unwrap(), rect: RECT }], Span::new(FIRST, LAST).unwrap()).unwrap();
+    let mut page = Page::new(vec![Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: RECT }], Span::new(FIRST, LAST).unwrap()).unwrap();
     let mut world = World { now: Frontiers { fine: LAST, coarse: LAST }, states: HashMap::new() };
     let chunk = Span::new(FIRST, FIRST + 167).unwrap();
     let instance = page.engine().instance(0).clone();

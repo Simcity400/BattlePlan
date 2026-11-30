@@ -54,7 +54,7 @@ impl Kit {
 
 fn race_page() -> Page {
     let race = views::find("army-size", "race").unwrap();
-    Page::new(vec![Placement { view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap()
+    Page::new(vec![Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap()
 }
 
 struct Scripted<F: FnMut(&Request) -> Found> {
@@ -213,7 +213,7 @@ fn item_8_a_projection_error_lasts_while_its_inputs_do_and_clears_the_picture() 
     let kit = Kit::new();
     let view = views::find("factories", "country").unwrap();
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("BBB"))))]).unwrap();
-    let mut page = Page::new(vec![Placement { view, options, rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
+    let mut page = Page::new(vec![Placement { key: 0, view, options, rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
     let with = factories(&["AAA", "BBB"]);
     let without = factories(&["AAA"]);
     let mut answers = vec![Arc::clone(&without), Arc::clone(&without), with].into_iter();
