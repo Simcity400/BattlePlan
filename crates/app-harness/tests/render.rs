@@ -863,6 +863,7 @@ fn a_failed_art_upload_names_a_placeholder_that_patches_may_use() {
     let mut off = Offscreen::new(&gpu, SIZE, small, text);
     let l = look(&t, GlassTier::Full);
     off.renderer.set_backdrop(l.backdrop);
+    off.renderer.set_art(&gpu.queue, ArtId(6), "flag:ARV", 1, 1, &[200; 4]).expect("one pixel fits");
     assert_eq!(off.renderer.set_art(&gpu.queue, ArtId(7), "flag:KES", 14, 14, &[200; 784]), Err(ArtError::AtlasFull));
     assert!(off.renderer.art_is_placeholder(ArtId(7)));
     assert_eq!(off.renderer.art_name(ArtId(7)), Some("flag:KES"));
@@ -954,4 +955,45 @@ fn live_glass_on_the_page_layer_draws_from_the_baked_backdrop() {
         off.shot(&gpu)
     };
     assert!(draw(GlassSource::Live) == draw(GlassSource::Backdrop), "page-layer live glass sampled the overlay's capture");
+}
+
+#[test]
+fn missing_art_never_looks_like_real_art() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let distinct = |page: u32, tint: Color| {
+        let opts = RendererOptions { art_page: page, art_budget: (page * page * 4) as usize, ..RendererOptions::default() };
+        let mut off = Offscreen::new(&gpu, SIZE, opts, text.clone());
+        off.renderer.set_backdrop(look(&t, GlassTier::Full).backdrop);
+        let _ = off.renderer.set_art(&gpu.queue, ArtId(3), "flag:KES", 1, 1, &[1; 3]);
+        let id = off.renderer.add_widget(full()).expect("a widget handle");
+        let mut b = SceneBuilder::new();
+        b.art(Key::of("flag"), Rect::new(20.0, 20.0, 100.0, 70.0), ArtId(3), 0.0, tint);
+        let mut s = Scene::new();
+        s.reconcile(b.finish(), Fades::NONE);
+        off.renderer.apply(id, &s.patch()).expect("the patch applies");
+        let inside = off.shot(&gpu).crop(24, 24, 72, 42).expect("inside the picture");
+        inside.rgba.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
+    };
+    let uniform: Vec<&str> = [("a black tint", distinct(16, Color::hex(0x000000))), ("the smallest art page", distinct(3, Color::hex(0xffffff)))]
+        .into_iter()
+        .filter(|c| c.1 < 2)
+        .map(|c| c.0)
+        .collect();
+    assert!(uniform.is_empty(), "the placeholder drew one flat colour under {uniform:?}");
+}
+
+#[test]
+fn a_failed_art_placement_changes_nothing() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let small = RendererOptions { art_page: 16, art_budget: 16 * 16 * 4, ..RendererOptions::default() };
+    let mut off = Offscreen::new(&gpu, SIZE, small, text);
+    let q = &gpu.queue;
+    off.renderer.set_art(q, ArtId(0), "a", 1, 1, &[9; 4]).expect("one pixel fits");
+    assert_eq!(off.renderer.set_art(q, ArtId(1), "b", 14, 14, &[9; 784]), Err(ArtError::AtlasFull));
+    assert_eq!(off.renderer.set_art(q, ArtId(2), "c", 12, 2, &[9; 96]), Ok(()), "the failed attempt advanced the shelf");
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "renamed", 14, 14, &[9; 784]), Err(ArtError::AtlasFull));
+    assert_eq!(off.renderer.art_name(ArtId(0)), Some("a"), "a failed replacement renamed the old pixels");
 }

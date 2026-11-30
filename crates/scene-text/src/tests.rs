@@ -99,11 +99,11 @@ fn light_ink_rasters_carry_the_stem_darkening_and_dark_ink_rasters_do_not() {
 
 #[test]
 fn the_atlas_evicts_unreferenced_glyphs_under_its_budget_and_refuses_when_all_are_held() {
-    let text = TextSystem::bundled_only();
+    let text = std::sync::Arc::new(TextSystem::bundled_only());
     let shaped = text.shape("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", &style(12.0, 400, false), None);
-    let mut atlas = GlyphAtlas::new(64, 64 * 64);
+    let mut atlas = GlyphAtlas::new(64, 64 * 64, text.clone());
     for g in &shaped.glyphs {
-        let e = atlas.acquire(InkedGlyph { id: g.id, ink: Ink::Dark }, &text);
+        let e = atlas.acquire(InkedGlyph { id: g.id, ink: Ink::Dark });
         assert!(e.w > 0);
         atlas.release(InkedGlyph { id: g.id, ink: Ink::Dark });
     }
@@ -113,7 +113,7 @@ fn the_atlas_evicts_unreferenced_glyphs_under_its_budget_and_refuses_when_all_ar
     assert_eq!(s.refused, 0);
     let mut held = 0;
     for g in &shaped.glyphs {
-        if atlas.acquire(InkedGlyph { id: g.id, ink: Ink::Dark }, &text).w > 0 {
+        if atlas.acquire(InkedGlyph { id: g.id, ink: Ink::Dark }).w > 0 {
             held += 1;
         }
     }
@@ -124,17 +124,17 @@ fn the_atlas_evicts_unreferenced_glyphs_under_its_budget_and_refuses_when_all_ar
 
 #[test]
 fn a_refused_glyph_keeps_its_reference_and_is_placed_when_space_opens() {
-    let text = TextSystem::bundled_only();
+    let text = std::sync::Arc::new(TextSystem::bundled_only());
     let ids: Vec<InkedGlyph> = text.shape("ABC", &style(12.0, 400, false), None).glyphs.iter().map(|g| InkedGlyph { id: g.id, ink: Ink::Dark }).collect();
     let [a, b, c] = ids[..] else { panic!("three glyphs") };
-    let mut atlas = GlyphAtlas::new(16, 16 * 16);
-    assert!(atlas.acquire(a, &text).w > 0);
-    assert_eq!(atlas.acquire(b, &text).w, 0);
+    let mut atlas = GlyphAtlas::new(16, 16 * 16, text.clone());
+    assert!(atlas.acquire(a).w > 0);
+    assert_eq!(atlas.acquire(b).w, 0);
     atlas.release(a);
-    assert!(atlas.acquire(b, &text).w > 0);
+    assert!(atlas.acquire(b).w > 0);
     atlas.release(b);
     assert_eq!(atlas.stats().referenced, 1);
-    assert_eq!(atlas.acquire(c, &text).w, 0, "b is still held once, so c may not evict it");
+    assert_eq!(atlas.acquire(c).w, 0, "b is still held once, so c may not evict it");
 }
 
 #[test]
@@ -370,4 +370,16 @@ fn a_variation_selector_stays_with_its_base() {
     let inner = text.lock();
     let faces: Vec<&str> = shaped.glyphs.iter().map(|g| names[usize::from(inner.keys[&g.id.0].face)].as_str()).collect();
     assert!(faces.len() == 1 && faces[0].starts_with("Yu Gothic"), "the ideograph and its selector were drawn as {faces:?}");
+}
+
+#[test]
+fn the_glyph_atlas_rasterises_with_its_own_text_system() {
+    let a = std::sync::Arc::new(TextSystem::bundled_only());
+    let b = TextSystem::bundled_only();
+    let id = a.shape("A", &style(12.0, 400, false), None).glyphs[0].id;
+    let foreign = InkedGlyph { id: b.shape("A", &style(12.0, 400, false), None).glyphs[0].id, ink: Ink::Dark };
+    let mut atlas = GlyphAtlas::new(64, 64 * 64, a.clone());
+    assert_eq!(atlas.acquire(foreign), crate::AtlasEntry::default());
+    assert_eq!(atlas.stats().resident, 0, "a glyph its text system never interned was cached");
+    assert!(atlas.acquire(InkedGlyph { id, ink: Ink::Dark }).w > 0);
 }

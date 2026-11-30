@@ -1,4 +1,5 @@
 use crate::{GlyphBitmap, InkedGlyph, TextSystem};
+use std::sync::Arc;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -66,12 +67,13 @@ pub struct GlyphAtlas {
     refused: u64,
     waiting: Vec<InkedGlyph>,
     room: bool,
+    text: Arc<TextSystem>,
 }
 
 const MIN_CLASS: u32 = 8;
 
 impl GlyphAtlas {
-    pub fn new(page_size: u32, budget_bytes: usize) -> Self {
+    pub fn new(page_size: u32, budget_bytes: usize, text: Arc<TextSystem>) -> Self {
         let page_bytes = (page_size * page_size) as usize;
         GlyphAtlas {
             page_size,
@@ -85,6 +87,7 @@ impl GlyphAtlas {
             refused: 0,
             waiting: Vec::new(),
             room: false,
+            text,
         }
     }
 
@@ -108,7 +111,10 @@ impl GlyphAtlas {
         }
     }
 
-    pub fn acquire(&mut self, id: InkedGlyph, text: &TextSystem) -> AtlasEntry {
+    pub fn acquire(&mut self, id: InkedGlyph) -> AtlasEntry {
+        if !self.text.glyphs().contains(id.id) {
+            return AtlasEntry::default();
+        }
         self.tick += 1;
         if let Some(s) = self.slots.get_mut(&id) {
             s.refs += 1;
@@ -117,7 +123,7 @@ impl GlyphAtlas {
                 return s.entry;
             }
         }
-        let bitmap = text.raster(id.id, id.ink);
+        let bitmap = self.text.raster(id.id, id.ink);
         let (entry, cell) = self.place(&bitmap);
         let placed = cell.is_some() || bitmap.width == 0 || bitmap.height == 0;
         if let Some((page, c)) = cell {
@@ -128,7 +134,7 @@ impl GlyphAtlas {
             self.table.push((id, entry));
         } else {
             self.refused += 1;
-            if let Some(b) = text.missing_box(id.id) {
+            if let Some(b) = self.text.missing_box(id.id) {
                 self.table.push((id, AtlasEntry::missing(b)));
             }
             if refs == 1 {
@@ -156,7 +162,7 @@ impl GlyphAtlas {
         }
     }
 
-    pub fn retry(&mut self, text: &TextSystem) {
+    pub fn retry(&mut self) {
         if !std::mem::take(&mut self.room) || self.waiting.is_empty() {
             return;
         }
@@ -165,7 +171,8 @@ impl GlyphAtlas {
             if !self.slots.get(&id).is_some_and(|s| s.refs > 0 && !s.placed) {
                 continue;
             }
-            let (entry, cell) = self.place(&text.raster(id.id, id.ink));
+            let bitmap = self.text.raster(id.id, id.ink);
+            let (entry, cell) = self.place(&bitmap);
             let Some((page, c)) = cell else {
                 self.waiting.push(id);
                 continue;

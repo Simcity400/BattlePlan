@@ -340,6 +340,13 @@ fn fs(i: VOut) -> @location(0) vec4f {
         }
         case 2u: {
             let rr = i.g0;
+            if ((i.info.w & 0x80000000u) != 0u) {
+                let local = floor((i.px - rr.xy) / 4.0);
+                let light = (i32(local.x) + i32(local.y)) % 2 == 0;
+                let mark = select(vec3f(0.29, 0.29, 0.33), vec3f(0.80, 0.80, 0.84), light);
+                let d = rect_sd(i.px, rr, i.g2.x, 0u);
+                return premul(vec4f(mark, i.c0.a)) * clamp(0.5 - d, 0.0, 1.0);
+            }
             let uv = mix(i.g1.xy, i.g1.zw, clamp((i.px - rr.xy) / max(rr.zw - rr.xy, vec2f(1e-3)), vec2f(0.0), vec2f(1.0)));
             let dims = vec2f(textureDimensions(art_tex));
             let tex = textureSampleLevel(art_tex, lin, uv / dims, i32(i.info.w), 0.0);
