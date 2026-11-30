@@ -53,7 +53,16 @@ fn chosen(options: &Options, key: &str) -> bool {
     only.is_empty() || only.iter().any(|t| **t == *tag)
 }
 
-fn army_table(options: &Options, state: &State, hour: i32) -> Result<Valid<TableModel>, String> {
+fn withheld(population: &crate::Population) -> Option<String> {
+    match (&population.refused, population.unplaced) {
+        (Some(why), _) => Some(why.as_str().to_owned()),
+        (None, 0) => None,
+        (None, 1) => Some("The ranking is incomplete: 1 contender is not placed.".to_owned()),
+        (None, n) => Some(format!("The ranking is incomplete: {n} contenders are not placed.")),
+    }
+}
+
+fn army_table(options: &Options, state: &State, population: &crate::Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let t = &state.table;
     let column = |key: &str| t.column(key);
     let total = column("battalions").ok_or(NO_TOTALS)?;
@@ -65,7 +74,15 @@ fn army_table(options: &Options, state: &State, hour: i32) -> Result<Valid<Table
     let spec = &t.columns()[total];
     let sum = b.figure(&spec.key, &spec.label, spec.format.clone()).absent(not_recorded.clone()).id();
     let split: Vec<_> = parts.iter().map(|&c| (c, b.figure(&t.columns()[c].key, &t.columns()[c].label, t.columns()[c].format.clone()).absent(not_recorded.clone()).id())).collect();
-    b.sort(sum, Direction::Descending).ranked();
+    b.sort(sum, Direction::Descending);
+    match withheld(population) {
+        Some(why) => {
+            b.warn(&why);
+        }
+        None => {
+            b.ranked();
+        }
+    }
     if options.countries(COUNTRIES.name).is_empty()
         && let Some(top) = options.count(TOP.name)
     {

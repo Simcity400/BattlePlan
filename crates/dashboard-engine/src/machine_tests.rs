@@ -53,7 +53,7 @@ fn drawable(widget: usize, hour: i32) -> bool {
     !refused(hour) && (widget == 0 || !lacks(hour))
 }
 
-fn table(_: &Options, state: &State, hour: i32) -> Result<widget_core::model::Valid<TableModel>, String> {
+fn table(_: &Options, state: &State, _: &dataset::rows::Population, hour: i32) -> Result<widget_core::model::Valid<TableModel>, String> {
     let t = &state.table;
     let total = t.column("all.available").ok_or("the dataset holds no factory totals")?;
     t.position(&RowKey::from("AAA")).ok_or_else(|| format!("The recording holds no row for AAA at {hour}"))?;
@@ -389,7 +389,7 @@ impl Run {
     }
 
     fn refusal(&self, widget: usize, state: &State, hour: i32) -> Option<String> {
-        if self.views[widget].0.family == Families::Table { table(&self.views[widget].1, state, hour).err() } else { self.bars(widget, state, hour).err() }
+        if self.views[widget].0.family == Families::Table { table(&self.views[widget].1, state, &dataset::rows::population(state), hour).err() } else { self.bars(widget, state, hour).err() }
     }
 
     fn shown(&self, widget: usize) -> Shown {
@@ -500,7 +500,7 @@ impl Run {
     fn cut_is_clean(&self, widget: usize, at: &Expected) -> Result<(), String> {
         match self.page.panel_of::<Bars>(widget) {
             Some(panel) => self.clean(widget, panel, at, |s, n| self.bars(widget, s, n)),
-            None => self.clean(widget, self.page.panel_of::<TableFamily>(widget).expect("a table widget"), at, |s, n| table(&self.views[widget].1, s, n)),
+            None => self.clean(widget, self.page.panel_of::<TableFamily>(widget).expect("a table widget"), at, |s, n| table(&self.views[widget].1, s, &dataset::rows::population(s), n)),
         }
     }
 

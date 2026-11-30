@@ -249,7 +249,7 @@ fn r3_21_an_unbound_selection_asks_for_a_choice_instead_of_saying_not_recorded()
     assert_eq!(*page.panel(0).body(), Body::Choose { choice: widget_core::body::Choice::Country { prompt: Some(prompt.to_owned()) } });
 }
 
-fn by_hour(_: &views::Options, _: &State, hour: i32) -> Result<widget_core::model::Valid<BarsModel>, String> {
+fn by_hour(_: &views::Options, _: &State, _: &dataset::rows::Population, hour: i32) -> Result<widget_core::model::Valid<BarsModel>, String> {
     let mut b = BarsBuilder::race(hour, "Hour", Format::Integer);
     b.row("AAA", Who::named("Hour", Paint::Series(0)), Value::known(Fixed::from(i64::from(hour))));
     b.build().map_err(|e| e.to_string())
