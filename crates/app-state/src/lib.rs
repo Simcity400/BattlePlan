@@ -1,6 +1,8 @@
 pub mod document;
+pub mod layout;
 pub mod library;
 pub mod machine;
+pub mod pages;
 pub mod playback;
 pub mod session;
 

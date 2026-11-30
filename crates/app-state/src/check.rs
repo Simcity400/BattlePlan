@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Debug;
 
 use proptest::collection::vec;
@@ -9,7 +9,7 @@ use proptest::test_runner::{Config, RngSeed, TestRunner};
 use crate::machine::{Event, Ignored, Kind, Machine, Outcome, Token, Transition};
 
 pub fn config(cases: u32, seed: u64) -> Config {
-    Config { cases, rng_seed: RngSeed::Fixed(seed), ..Config::default() }
+    Config { cases, rng_seed: RngSeed::Fixed(seed), failure_persistence: None, ..Config::default() }
 }
 
 pub fn token(awaiting: &[Token], pick: u32) -> Token {
@@ -20,9 +20,12 @@ pub fn token(awaiting: &[Token], pick: u32) -> Token {
     }
 }
 
+type Row = (&'static str, &'static str, &'static str, Vec<&'static str>);
+
 #[derive(Debug, Default)]
 pub struct Audit {
-    seen: BTreeSet<(&'static str, &'static str, &'static str, Vec<&'static str>)>,
+    seen: BTreeSet<Row>,
+    strays: BTreeMap<Row, String>,
 }
 
 impl Audit {
@@ -45,10 +48,9 @@ impl Audit {
         match &outcome {
             Outcome::Applied(effects) => {
                 let row = (from, kind, machine.kind(), effects.iter().map(Kind::kind).collect::<Vec<_>>());
-                assert!(
-                    M::TABLE.iter().any(|t| (t.from, t.event, t.to, t.effects.to_vec()) == row),
-                    "{shown} from {from:?} took the transition {row:?}, which is not in the table"
-                );
+                if !M::TABLE.iter().any(|t| (t.from, t.event, t.to, t.effects.to_vec()) == row) {
+                    self.strays.entry(row.clone()).or_insert(shown);
+                }
                 self.seen.insert(row);
             }
             _ => assert_eq!(*machine, before, "the refused or ignored {shown} changed the state"),
@@ -57,6 +59,10 @@ impl Audit {
     }
 
     pub fn covered(&self, table: &[Transition]) {
+        let strays: Vec<String> = self.strays.iter().map(|((from, event, to, effects), shown)| format!("{from:?}, {event:?} => {to:?} {effects:?}; by {shown}")).collect();
+        assert!(strays.is_empty(), "runs took transitions the table does not hold:
+{}", strays.join("
+"));
         let missing: Vec<_> = table.iter().filter(|t| !self.seen.contains(&(t.from, t.event, t.to, t.effects.to_vec()))).collect();
         assert!(missing.is_empty(), "the table holds transitions no run took: {missing:#?}");
     }
@@ -120,3 +126,4 @@ where
     }
     panic!("no {depth} user events bring {machine:?} to rest");
 }
+
