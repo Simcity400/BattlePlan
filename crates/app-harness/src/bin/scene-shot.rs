@@ -10,6 +10,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 fn main() {
+    if let Err(e) = run() {
+        eprintln!("FAILED {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), String> {
     let mut cfg = PageConfig::default();
     let mut out = PathBuf::from("scene.png");
     let mut seconds = 0.5f64;
@@ -57,37 +64,46 @@ fn main() {
             x => panic!("unknown argument {x}"),
         }
     }
-    let gpu = Gpu::new().expect("GPU");
+    if bench == Some(0) {
+        return Err("--bench needs a positive number of batches".into());
+    }
+    let gpu = Gpu::new()?;
     let (dd, dl) = darken.unwrap_or(app_harness::page::STEM_DARKENING);
     let text = Arc::new(TextSystem::new().with_stem_darkening(dd, dl));
     if let Some(sample) = sample {
-        text_sample(&gpu, &text, sample, cfg.scale, gamma.unwrap_or(app_harness::page::text_gamma()), &out);
-        return;
+        return text_sample(&gpu, &text, sample, cfg.scale, gamma.unwrap_or(app_harness::page::text_gamma()), &out);
     }
     let mut page = app_harness::open_page(cfg);
     if let Some(batches) = bench {
         for _ in 0..60 {
             page.step(1.0 / 60.0, &text, &mut |_, _, _| {});
         }
-        let mut best = [f64::MAX; 5];
+        let mut best: Option<(f64, f64, Option<[f64; 4]>)> = None;
         for _ in 0..batches {
-            let mut phases = [0.0f64; 4];
+            let (mut phases, mut panels) = (None::<[f64; 4]>, 0.0f64);
             let t = std::time::Instant::now();
             for _ in 0..60 {
                 let s = page.step(1.0 / 60.0, &text, &mut |_, _, _| {});
-                for (a, b) in phases.iter_mut().zip(s.phases.unwrap_or_default()) {
-                    *a += b;
+                panels += s.panel_seconds;
+                if let Some(p) = s.phases {
+                    for (a, b) in phases.get_or_insert([0.0; 4]).iter_mut().zip(p) {
+                        *a += b;
+                    }
                 }
             }
             let total = t.elapsed().as_secs_f64();
-            let row = [total, phases[0], phases[1], phases[2], phases[3]];
-            if row[0] < best[0] {
-                best = row;
+            if best.is_none_or(|b| total < b.0) {
+                best = Some((total, panels, phases));
             }
         }
-        let ms = best.map(|v| v * 1000.0 / 60.0);
-        println!("best step ms/frame {:.3} (layout+build {:.3}, reconcile {:.3}, pose {:.3}, advance+patch {:.3})", ms[0], ms[1], ms[2], ms[3], ms[4]);
-        return;
+        let (total, panels, phases) = best.ok_or("the bench measured nothing")?;
+        let ms = |v: f64| v * 1000.0 / 60.0;
+        let mut line = format!("best step ms/frame {:.3} (family panels, whole step {:.3}", ms(total), ms(panels));
+        if let Some(p) = phases {
+            line.push_str(&format!("; hand-built widgets: layout+build {:.3}, reconcile {:.3}, pose {:.3}, advance+patch {:.3}", ms(p[0]), ms(p[1]), ms(p[2]), ms(p[3])));
+        }
+        println!("{line})");
+        return Ok(());
     }
     let mut off = Offscreen::new(&gpu, cfg.size, RendererOptions::default(), text.clone());
     let look = page.look();
@@ -112,23 +128,24 @@ fn main() {
             let path = out.with_file_name(format!("{stem}-{:05}.png", (f + 1) / n));
             let shot = off.shot(&gpu);
             let shot = match crop {
-                Some([x, y, w, h]) => shot.crop(x, y, w, h),
+                Some([x, y, w, h]) => shot.crop(x, y, w, h)?,
                 None => shot,
             };
-            shot.write_png(&path).expect("write frame");
+            shot.write_png(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
     let shot = off.shot(&gpu);
     let shot = match crop {
-        Some([x, y, w, h]) => shot.crop(x, y, w, h),
+        Some([x, y, w, h]) => shot.crop(x, y, w, h)?,
         None => shot,
     };
-    shot.write_png(&out).expect("write PNG");
+    shot.write_png(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let m = off.renderer.memory();
     println!("wrote {} ({}x{}) on {}; instances {}; atlas {:?}; memory {:?}", out.display(), shot.width, shot.height, gpu.adapter.name, off.renderer.instance_count(), off.renderer.atlas_stats(), m);
+    Ok(())
 }
 
-fn text_sample(gpu: &Gpu, text: &Arc<TextSystem>, mode: Mode, scale: f32, gamma: (f32, f32), out: &std::path::Path) {
+fn text_sample(gpu: &Gpu, text: &Arc<TextSystem>, mode: Mode, scale: f32, gamma: (f32, f32), out: &std::path::Path) -> Result<(), String> {
     let (bg, zebra, ink) = match mode {
         Mode::Dark => (Color::hex(0x171a21), Color::hex(0x1d212a), Color::hex(0xe6e8ee)),
         Mode::Light => (Color::hex(0xffffff), Color::hex(0xf3f4f7), Color::hex(0x161a21)),
@@ -168,7 +185,10 @@ fn text_sample(gpu: &Gpu, text: &Arc<TextSystem>, mode: Mode, scale: f32, gamma:
     };
     let placement = Placement { rect: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32), layer: Layer::Page };
     let shot = app_harness::render_scenes(gpu, text, size, &look, &[], vec![(placement, b.finish())]);
-    shot.write_png(out).expect("write PNG");
-    std::fs::write(out.with_extension("json"), format!("{{\"w\":{},\"h\":{},\"bg\":\"{}\",\"zebra\":\"{}\",\"row\":{},\"items\":{}}}", size.0, size.1, hex(bg), hex(zebra), row, layout)).expect("write layout");
+    shot.write_png(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let json = out.with_extension("json");
+    std::fs::write(&json, format!("{{\"w\":{},\"h\":{},\"bg\":\"{}\",\"zebra\":\"{}\",\"row\":{},\"items\":{}}}", size.0, size.1, hex(bg), hex(zebra), row, layout))
+        .map_err(|e| format!("{}: {e}", json.display()))?;
     println!("wrote {}", out.display());
+    Ok(())
 }

@@ -89,13 +89,17 @@ impl Shot {
         Some(Difference { max, mean: sum as f64 / n, over: over as f64 / n })
     }
 
-    pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Shot {
+    pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Result<Shot, String> {
+        let inside = |at: u32, len: u32, max: u32| len > 0 && at.checked_add(len).is_some_and(|end| end <= max);
+        if !inside(x, w, self.width) || !inside(y, h, self.height) {
+            return Err(format!("crop {x},{y},{w},{h} is not inside the {}x{} picture", self.width, self.height));
+        }
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);
         for row in y..y + h {
             let a = ((row * self.width + x) * 4) as usize;
             rgba.extend_from_slice(&self.rgba[a..a + (w * 4) as usize]);
         }
-        Shot { width: w, height: h, rgba }
+        Ok(Shot { width: w, height: h, rgba })
     }
 }
 

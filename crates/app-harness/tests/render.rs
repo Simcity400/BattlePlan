@@ -167,7 +167,7 @@ fn an_overlay_samples_a_live_blur_of_what_is_under_it_and_flat_tier_does_not() {
         })
         .collect();
     golden("overlay_live", &shots[0]);
-    let inside = |s: &Shot| s.crop(30, 50, 40, 30);
+    let inside = |s: &Shot| s.crop(30, 50, 40, 30).expect("the crop is inside the picture");
     let spread = |s: &Shot| {
         let px: Vec<i32> = s.rgba.chunks_exact(4).map(|p| i32::from(p[0]) + i32::from(p[1]) + i32::from(p[2])).collect();
         px.iter().max().copied().unwrap_or(0) - px.iter().min().copied().unwrap_or(0)
