@@ -241,7 +241,7 @@ fn a_click_on_an_hour_never_read_is_answered_over_that_hours_rows_once_they_arri
 fn the_click_reader_makes_no_family_the_view_cannot_click() {
     use super::{Clickable, click_tables, hidden_families};
     let hidden = hidden_families(Clickable::GROUND.shown);
-    assert!(hidden.contains(&TableId::DivisionStatus) && hidden.contains(&TableId::AirWings) && hidden.contains(&TableId::NavalMissionLedgers));
+    assert!(hidden.contains(&TableId::DivisionStatus) && hidden.contains(&TableId::AirMissionInputs) && hidden.contains(&TableId::NavalMissionLedgers));
     let every = Clickable { shown: viewer_counters::counters::Shown::EVERY, air: true, divisions: true, raids: true };
     let mut learning = HeadRows::default();
     learning.clickable(every);
