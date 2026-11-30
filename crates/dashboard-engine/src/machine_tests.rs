@@ -114,6 +114,7 @@ enum Op {
     Deliver { pick: usize },
     Fail { pick: usize },
     DeliverAll,
+    Retry,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -125,6 +126,7 @@ fn op() -> impl Strategy<Value = Op> {
         4 => any::<usize>().prop_map(|pick| Op::Deliver { pick }),
         1 => any::<usize>().prop_map(|pick| Op::Fail { pick }),
         1 => Just(Op::DeliverAll),
+        1 => Just(Op::Retry),
     ]
 }
 
@@ -132,6 +134,7 @@ fn op() -> impl Strategy<Value = Op> {
 struct Told {
     found: Found,
     issued: u64,
+    retried: bool,
 }
 
 impl Told {
@@ -229,7 +232,19 @@ impl Run {
     }
 
     fn told(&self, hour: i32) -> Option<&Told> {
-        self.told.get(&(hour, self.clock.generation))
+        self.told.get(&(hour, self.clock.generation)).filter(|t| !t.retried)
+    }
+
+    fn retry(&mut self) -> Result<(), String> {
+        if !matches!(self.page.panel(0).body, Body::Failed { .. }) {
+            return Ok(());
+        }
+        if !self.page.retry(0) {
+            return Err("the retry the failure advertises does nothing".into());
+        }
+        let key = (expected(&self.clock).hour, self.clock.generation);
+        self.told.get_mut(&key).ok_or("a retry for an hour never answered")?.retried = true;
+        self.check()
     }
 
     fn report(&mut self) {
@@ -243,7 +258,7 @@ impl Run {
 
     fn frame(&mut self) -> Result<(), String> {
         let requests = self.page.requests(&self.clock);
-        invariant_4_asked_once(self, &requests)?;
+        invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(self, &requests)?;
         let snapshot = self.world.now;
         self.pending.extend(requests.into_iter().map(|r| (r, snapshot)));
         self.check()
@@ -265,7 +280,7 @@ impl Run {
             {
                 self.delivered.push(Delivered { generation: request.generation, hour: request.hour, shows: *shows, exact: *quality == Quality::Exact && *shows == request.hour });
             }
-            self.told.insert(key, Told { found: found.clone(), issued });
+            self.told.insert(key, Told { found: found.clone(), issued, retried: false });
         }
         self.page.deliver(Delivery { request, found });
         self.check()
@@ -345,7 +360,7 @@ fn invariant_1_shown_says_what_it_is(run: &Run, d: &Decision) -> Result<(), Stri
         }
         Body::Failed { failure, retry } => {
             let failed = told.is_some_and(|t| matches!(&t.found, Found::Failed(why) if *why == failure.detail));
-            if !failed || *retry != Retry::Local || d.chip != (TimeChip::Reading { hour, spinner: false }) || d.now.is_some() {
+            if !failed || *retry != Retry::Local || d.chip != (TimeChip::Reading { hour, spinner: false }) || d.generation != Some(g) || d.now.is_some() {
                 return Err(format!("failed at {hour} ({failure:?}, {retry:?}, {:?}) from {told:?}", d.chip));
             }
         }
@@ -424,7 +439,7 @@ fn invariant_3_no_older_generation(run: &mut Run, d: &Decision) -> Result<(), St
     Ok(())
 }
 
-fn invariant_4_asked_once(run: &mut Run, requests: &[Request]) -> Result<(), String> {
+fn invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(run: &mut Run, requests: &[Request]) -> Result<(), String> {
     for r in requests {
         let key = (r.hour, r.generation);
         if r.generation != run.clock.generation {
@@ -434,9 +449,9 @@ fn invariant_4_asked_once(run: &mut Run, requests: &[Request]) -> Result<(), Str
             return Err(format!("{key:?} asked while its request is outstanding"));
         }
         if let Some(t) = run.told.get(&key)
-            && (t.is_final(r.hour) || run.revision <= t.issued)
+            && (t.is_final(r.hour) || run.revision <= t.issued && !t.retried)
         {
-            return Err(format!("{key:?} asked again after {:?} (issued at coverage {}, now {})", t.found, t.issued, run.revision));
+            return Err(format!("{key:?} asked again after {:?} (issued at coverage {}, now {}, retried {})", t.found, t.issued, run.revision, t.retried));
         }
         run.outstanding.insert(key, run.revision);
     }
@@ -451,6 +466,7 @@ fn invariant_5_ends_exact(run: &mut Run, then: bool, fail: bool) -> Result<(), S
     let hour = expected(&run.clock).hour;
     for _ in 0..6 {
         run.frame()?;
+        run.retry()?;
         while !run.pending.is_empty() {
             let (request, _) = run.pending[0];
             let how = if fail && request.hour == hour && request.generation == run.clock.generation {
@@ -519,6 +535,7 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
                     run.deliver(last, How::Now)?;
                 }
             }
+            Op::Retry => run.retry()?,
         }
     }
     invariant_5_ends_exact(&mut run, case.then, case.fail)
@@ -532,6 +549,15 @@ fn case() -> impl Strategy<Value = Case> {
 fn a_reading_ahead_is_due_by_the_hour_it_shows() {
     let case = Case { start: 1_010, fine: 1_005, coarse: 1_006, then: false, fail: false };
     assert_eq!(play(&case, &[Op::Play { advance: 0.0, speed: 1, playing: true }, Op::Deliver { pick: 1 }]), Ok(()));
+}
+
+#[test]
+fn a_failed_read_belongs_to_its_generation_and_is_asked_again_by_its_retry() {
+    let case = Case { start: 1_010, fine: LAST, coarse: LAST, then: false, fail: false };
+    let failed = [Op::Report, Op::Deliver { pick: 0 }, Op::Seek { to: 1_100, playing: false }, Op::Fail { pick: 0 }, Op::Report, Op::Report];
+    assert_eq!(play(&case, &failed), Ok(()), "stopped on the failure");
+    let advanced = [&failed[..4], &[Op::Play { advance: 1.0, speed: 0, playing: false }]].concat();
+    assert_eq!(play(&case, &advanced), Ok(()), "advanced past the failure");
 }
 
 proptest! {
