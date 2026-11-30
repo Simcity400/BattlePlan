@@ -11,7 +11,7 @@ fn invalid(message: String) -> io::Error {
 
 fn decoded<T: TableSchema, F: Tables + ?Sized>(frame: &F) -> io::Result<&[T::Row]> {
     match frame.rows::<T>(u64::MAX) {
-        Some(Rowset::Decoded(rows)) => Ok(rows),
+        Some(rows) => Ok(rows.as_slice()),
         None => Ok(&[]),
     }
 }

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, TableError, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, TableError, Valid, Writer};
 use widget_core::value::{Direction, Reason, Text, compare_rows};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
 
@@ -69,11 +69,11 @@ impl Model for BarsModel {
     }
 
     fn change(&mut self, d: &BarsDelta) -> Result<(), DeltaError> {
-        self.rows.apply(&d.rows)?;
+        self.rows.change(&d.rows)?;
         if let Some(h) = d.hour {
             self.hour = h;
         }
-        self.spec.apply(&d.spec)
+        self.spec.change(&d.spec)
     }
 
     fn check(&self) -> Result<(), Refusal> {
@@ -95,6 +95,7 @@ impl From<BuildError> for Refusal {
             BuildError::DuplicateColumn(column) | BuildError::UnknownPart(column) => said.column(column),
             BuildError::MissingColumn { column, .. } => said.column(column),
             BuildError::WrongForm { .. } | BuildError::BlankLabel => said,
+            BuildError::Refused(r) => r,
         }
     }
 }
@@ -182,6 +183,7 @@ pub enum BuildError {
     MissingColumn { form: Form, column: &'static str },
     Negative { form: Form, row: RowKey, column: Arc<str> },
     BlankLabel,
+    Refused(Refusal),
 }
 
 impl fmt::Display for BuildError {
@@ -194,6 +196,7 @@ impl fmt::Display for BuildError {
             BuildError::MissingColumn { form, column } => write!(f, "{form:?} bars need the column {column:?}"),
             BuildError::Negative { form, row, column } => write!(f, "row {row:?} holds a negative {column:?}, which {form:?} bars cannot draw"),
             BuildError::BlankLabel => f.write_str("a section label is blank"),
+            BuildError::Refused(r) => write!(f, "{r}"),
         }
     }
 }
@@ -623,7 +626,11 @@ impl BarsBuilder {
         self
     }
 
-    pub fn build(mut self) -> Result<BarsModel, BuildError> {
+    pub fn build(self) -> Result<Valid<BarsModel>, BuildError> {
+        Valid::new(self.finish()?).map_err(BuildError::Refused)
+    }
+
+    pub(crate) fn finish(mut self) -> Result<BarsModel, BuildError> {
         if let Some(e) = self.error {
             return Err(e);
         }

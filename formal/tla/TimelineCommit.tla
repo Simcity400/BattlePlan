@@ -25,6 +25,8 @@
 (* detect a whole valid record or data block from another file arriving at *)
 (* the same offset, nor that a cache file still exists after a power loss: *)
 (* a file that exists is consistent, and a missing one is rebuilt.         *)
+(* Payload and record integrity is a CRC-32: accidental damage, not chosen *)
+(* bytes.                                                                  *)
 (*                                                                         *)
 (* Reading i's payload bytes sit at file position i, so the file length is *)
 (* the highest position holding bytes and a commit's data end is its       *)

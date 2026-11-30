@@ -18,6 +18,7 @@ pub enum Tone {
 pub enum TipValue {
     Exact(String),
     Partial { exact: String, reason: String },
+    AtLeast { exact: String, reason: String },
     NotRecorded(String),
     NotApplicable(String),
     Pending(String),
@@ -29,7 +30,8 @@ impl TipValue {
         let reason = || formatted.reason.as_ref().map(|r| r.as_str().to_owned()).unwrap_or_default();
         match formatted.look {
             Look::Figure | Look::Zero => TipValue::Exact(formatted.exact.clone()),
-            Look::Partial | Look::AtLeast => TipValue::Partial { exact: formatted.exact.clone(), reason: reason() },
+            Look::Partial => TipValue::Partial { exact: formatted.exact.clone(), reason: reason() },
+            Look::AtLeast => TipValue::AtLeast { exact: formatted.exact.clone(), reason: reason() },
             Look::NotRecorded | Look::GameWindowMissing => TipValue::NotRecorded(reason()),
             Look::NotApplicable => TipValue::NotApplicable(reason()),
             Look::Pending => TipValue::Pending(reason()),
