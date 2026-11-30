@@ -14,6 +14,7 @@ pub mod paint;
 pub mod panel;
 pub mod pose;
 pub mod project;
+pub mod stamp;
 pub mod states;
 pub mod testing;
 pub mod tooltip;

@@ -5,12 +5,13 @@ use scene_marks::{Color, Corners, Key, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{BarsStyle, ColourRole, Density, TypeRole};
 use widget_core::ctx::{Ctx, baseline, mix, readable_on};
 use widget_core::format::{FormatOptions, format_text};
-use widget_core::model::{Cell, Paint, Row as TableRow, RowKey, Table};
+use widget_core::model::{Cell, Paint, RowKey, Table};
 use widget_core::paint::{LegendEntry, legend_height, missing_stub, tick_label};
 use widget_core::value::Reason;
 use widget_core::{Art, Format, Formatted, ListState, Look, Previous, Rows, TextValue, Value};
 
 use crate::facts::{Facts, Part, Said, Shape, compose};
+use widget_core::stamp::{At, row_stamp, unchanged};
 use widget_core::{Fact, Share, Shown};
 use crate::family::Bars;
 
@@ -68,6 +69,7 @@ pub struct Cols {
     pub outflow: Option<usize>,
     pub caption: Option<usize>,
     pub parts: Vec<usize>,
+    pub head: Vec<usize>,
 }
 
 impl Cols {
@@ -97,6 +99,7 @@ impl Cols {
             outflow: c(col::OUT),
             caption: c(col::CAPTION),
             parts: t.columns().iter().enumerate().filter(|(_, c)| c.key.starts_with(col::PART)).map(|(i, _)| i).collect(),
+            head: [col::RANK, col::ART, col::NAME, col::SECTION].iter().filter_map(|k| c(k)).collect(),
         }
     }
 }
@@ -446,18 +449,10 @@ pub fn relayout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, 
     layout_from(model, next, state, body, cx, Some(previous))
 }
 
-fn same_row(a: Option<&TableRow>, b: Option<&TableRow>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => a.cells == b.cells,
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-fn row_at<'a>(t: &'a Table, hint: usize, key: &RowKey) -> Option<&'a TableRow> {
+fn at<'a>(t: &'a Table, hint: usize, key: &RowKey) -> Option<At<'a, Cell>> {
     match t.rows().get(hint) {
-        Some(r) if r.key == *key => Some(r),
-        _ => t.row(key),
+        Some(r) if r.key == *key => Some((t, hint)),
+        _ => t.position(key).map(|i| (t, i)),
     }
 }
 
@@ -485,15 +480,14 @@ impl Reuse<'_> {
             },
         };
         let p = &self.rows[j];
-        let Some(before) = row_at(&self.model.rows, p.index, key) else { return Taken::Nothing };
-        let now = &t.rows()[i];
-        let head = p.height == height
-            && (p.index + 1 < self.model.rows.len()) == (i + 1 < t.len())
-            && [cols.rank, cols.art, cols.name, cols.section].iter().flatten().all(|&c| before.cells.get(c) == now.cells.get(c));
-        if !head {
+        let Some(before) = at(&self.model.rows, p.index, key) else { return Taken::Nothing };
+        let now = (t, i);
+        let shaped = p.height == height && (p.index + 1 < self.model.rows.len()) == (i + 1 < t.len());
+        if row_stamp(now, Some((before, p.head_stamp)), Some(&cols.head), shaped) != p.head_stamp {
             return Taken::Nothing;
         }
-        let whole = self.next_columns && same_row(Some(before), Some(now)) && same_row(next.and_then(|n| row_at(&n.rows, i, key)), self.next.and_then(|n| row_at(&n.rows, p.index, key)));
+        let next_same = unchanged(next.and_then(|n| at(&n.rows, i, key)), self.next.and_then(|n| at(&n.rows, p.index, key)), None);
+        let whole = row_stamp(now, Some((before, p.stamp)), None, self.next_columns && next_same) == p.stamp;
         let mut p = if j + 1 == self.rows.len() { self.rows.pop().expect("reused row") } else { self.rows.remove(j) };
         if !whole {
             return Taken::Head(p);

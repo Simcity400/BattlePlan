@@ -854,3 +854,22 @@ fn the_kit_checks_every_model_it_reaches_by_decode_or_by_a_delta() {
     let e = kept_matches_full(&check, &steps(false, 250)).unwrap_err();
     assert!(e.contains("fails its own check") && e.contains("a count above 200"), "{e}");
 }
+
+#[test]
+fn one_rule_decides_whether_a_row_keeps_its_stamp() {
+    use crate::model::{Cell, Column, RowKey, Table};
+    use crate::stamp::{row_stamp, unchanged};
+    let table = |a: i64, b: i64| {
+        let mut t = Table::new(vec![Column::new("a", "A"), Column::new("b", "B")]);
+        t.push(RowKey::from("r"), vec![Cell::Int(a), Cell::Int(b)]).unwrap();
+        t
+    };
+    let kept = scene_marks::Stamp::fresh();
+    let (before, same, other) = (table(1, 2), table(1, 2), table(1, 3));
+    assert_eq!(row_stamp((&same, 0), Some(((&before, 0), kept)), None, true), kept, "an unchanged row keeps its stamp");
+    assert_ne!(row_stamp((&other, 0), Some(((&before, 0), kept)), None, true), kept, "a changed cell takes a new one");
+    assert_eq!(row_stamp((&other, 0), Some(((&before, 0), kept)), Some(&[0]), true), kept, "a change outside the columns asked about keeps it");
+    assert_ne!(row_stamp((&same, 0), Some(((&before, 0), kept)), None, false), kept, "a changed context takes a new one");
+    assert_ne!(row_stamp((&same, 0), None, None, true), kept, "a row with no earlier picture takes a new one");
+    assert!(unchanged::<Cell>(None, None, None) && !unchanged(Some((&same, 0)), None, None));
+}
