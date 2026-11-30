@@ -1098,3 +1098,35 @@ fn partial_contender_makes_membership_unknown() {
     assert_eq!(shown_as(&d.layout, &End::Others(Side::Left).id(), "membership"), Some(Shown::Withheld));
     assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.2.as_deref() == Some(crate::layout::MEMBERSHIP)));
 }
+
+#[test]
+fn lower_bound_cannot_prove_excess() {
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.node("A", Side::Left, Who::named("Alpha")).total(at_least(10));
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.edge("A", "R", known(20));
+    let m = b.build().unwrap().into_model();
+    let cols = Cols::of(&m);
+    let ix = Index::of(&m, &cols);
+    let f = compose_node(&m, &cols, &ix, 0);
+    assert_ne!(f.unaccounted, Unaccounted::Withheld(reason(FLOWS_EXCEED)), "a total of at least 10 does not bound the flows from above");
+    assert_eq!(f.unaccounted, Unaccounted::Withheld(reason(crate::facts::FLOWS_ABOVE_PART)), "what is unaccounted is not known");
+    let kit = Kit::new();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let tip = Flow::tooltip(&m, &d.layout, &node("A")).unwrap();
+    assert!(tip.rows.iter().all(|r| !format!("{:?}", r.value).contains(FLOWS_EXCEED)), "{:?}", tip.rows);
+    assert!(!placed(&d.layout, &node("A")).sem.spoken.contains(FLOWS_EXCEED));
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.part("oil", text("Oil"), Some(Paint::Series(0)));
+    b.part("steel", text("Steel"), Some(Paint::Series(1)));
+    b.node("A", Side::Left, Who::named("Alpha"));
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.edge("A", "R", at_least(10)).part("oil", known(8)).part("steel", known(6));
+    let m = b.build().unwrap().into_model();
+    let e = compose_edge(&m, &Cols::of(&m), 0);
+    assert_ne!(e.split, Some(reason(PARTS_EXCEED)), "an amount of at least 10 does not bound its parts from above");
+    assert_eq!(e.split, Some(reason(crate::facts::PARTS_ABOVE_PART)), "the split cannot be drawn within the recorded part of the amount");
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "R")).unwrap();
+    assert!(tip.rows.iter().all(|r| !format!("{:?}", r.value).contains(PARTS_EXCEED)), "{:?}", tip.rows);
+}

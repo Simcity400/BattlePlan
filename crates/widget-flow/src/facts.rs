@@ -13,7 +13,9 @@ use crate::model::{FlowModel, Side, col};
 pub const FLOWS: &str = "Flows";
 pub const UNACCOUNTED: &str = "Unaccounted";
 pub const FLOWS_EXCEED: &str = "The flows recorded for this node add up to more than its recorded total, so what is unaccounted cannot be drawn.";
+pub const FLOWS_ABOVE_PART: &str = "The flows recorded for this node add up to more than the part of its total that was recorded, so what is unaccounted is not known.";
 pub const PARTS_EXCEED: &str = "The parts recorded for this flow add up to more than its amount, so the split is not drawn.";
+pub const PARTS_ABOVE_PART: &str = "The parts recorded for this flow add up to more than the part of its amount that was recorded, so the split is not drawn.";
 pub const TOO_LARGE: &str = "These flows add up to more than can be held.";
 const PICTURE: &str = "Picture";
 
@@ -186,7 +188,7 @@ fn unaccounted(total: &Value, flows: &Value) -> Unaccounted {
     }
     match total.difference(flows) {
         Ok(Value::Zero) => Unaccounted::None,
-        Ok(d) if d.measured().is_some_and(|x| x < Fixed::ZERO) => Unaccounted::Withheld(fixed(FLOWS_EXCEED)),
+        Ok(d) if d.measured().is_some_and(|x| x < Fixed::ZERO) => Unaccounted::Withheld(fixed(if total.exact().is_some() { FLOWS_EXCEED } else { FLOWS_ABOVE_PART })),
         Ok(d) => Unaccounted::Some(d),
         Err(_) => Unaccounted::Withheld(fixed(TOO_LARGE)),
     }
@@ -276,7 +278,7 @@ pub fn compose_edge<'a>(m: &'a FlowModel, cols: &Cols, e: usize) -> EdgeFacts<'a
         .collect();
     let known = sum(parts.iter().map(|p| p.amount.value()));
     let split = match (known.measured(), amount.value().measured()) {
-        (Some(k), Some(a)) if k > a => Some(fixed(PARTS_EXCEED)),
+        (Some(k), Some(a)) if k > a => Some(fixed(if amount.value().exact().is_some() { PARTS_EXCEED } else { PARTS_ABOVE_PART })),
         _ => None,
     };
     EdgeFacts { key: &r.key, from: r.cells[cols.from].key().expect("a checked end"), to: r.cells[cols.to].key().expect("a checked end"), amount, parts, split }
