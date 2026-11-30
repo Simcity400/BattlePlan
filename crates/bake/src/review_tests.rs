@@ -852,3 +852,18 @@ fn one_pass_writes_both_the_hours_and_the_days() {
     assert_eq!((cursor.frontier().fine_through, cursor.frontier().coarse_through), (71, Some(71)), "one pass over the chunk wrote every hour and every day");
     cursor.verify_chain().expect("the day chain agrees with the hour chain at every day end");
 }
+
+#[test]
+fn an_unchanged_stretch_commits_rarely() {
+    let root = dir("rare-commits");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 2015).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("rare-commits"), 1);
+    let still: crate::test_fold::Rows = |_| vec![(1, vec![crate::test_fold::text("still")])];
+    let mut lanes = [Lane::new(key.clone())];
+    let mut folds: Vec<Box<dyn dataset::Fold>> = vec![Box::new(Scripted::new(&["name"], still))];
+    drive::produce(&cache, span, &mut lanes, &mut folds, &mut Hours { stop: None }, &AtomicBool::new(false));
+    let commits = lanes[0].writer.as_ref().expect("the lane holds its writer").stats().commits;
+    assert!(commits <= 4, "twelve weeks in which nothing changed paid {commits} commits");
+    assert!(matches!(drive::finish(&cache, span, &mut lanes[0]), Finished::Done(Ok(Done::Baked))));
+}

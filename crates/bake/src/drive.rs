@@ -11,6 +11,7 @@ use timeline::{Cache, CacheKey, Error, Span, Writer};
 use crate::meter::timed;
 use crate::{COMMIT_HOURS, Cost, Done, Skip};
 
+pub(crate) const COMMIT_BYTES: u64 = 64 * 1024;
 pub(crate) const GAP: &str = "No session of this branch was recorded at this hour";
 
 pub(crate) trait Feed {
@@ -193,7 +194,7 @@ impl Lane {
             self.wrote = true;
         }
         self.since += 1;
-        if self.since >= self.commit {
+        if self.since >= self.commit && (writer.pending_bytes() >= COMMIT_BYTES || self.since >= self.commit * 4) {
             self.since = 0;
             writer.commit()?;
         }
