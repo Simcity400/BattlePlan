@@ -2519,3 +2519,134 @@ fn a_refused_node_handle_from_an_earlier_build_is_stale() {
     assert!(scene.semantics().is_empty(), "{:?}", scene.semantics());
     assert_eq!(&*scene.faults(), [fault(FaultKind::OutsideSelection, Key::default(), None)]);
 }
+
+fn band_from() -> BandEdges {
+    BandEdges { a0: 10.0, a1: 30.0, b0: 80.0, b1: 100.0 }
+}
+
+fn band_to() -> BandEdges {
+    BandEdges { a0: 60.0, a1: 64.0, b0: 20.0, b1: 50.0 }
+}
+
+fn banded(b: &mut SceneBuilder, edges: Tween<BandEdges>, colour: u32) {
+    let style = BandStyle::solid(Color::hex(colour)).curvature(0.5);
+    b.band(Key::of("band"), (20.0, 220.0), edges, &style);
+    b.hit_band(Key::of("band hit"), (20.0, 220.0), edges, 0.5);
+}
+
+#[test]
+fn a_band_tweens_all_four_edges_as_one_record_and_is_never_refused_for_a_moving_baseline() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    banded(&mut b, Tween::new(band_from(), band_to()), 0x3d8bf0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert!(scene.faults().is_empty(), "{}", scene.faults());
+    let list = scene.draw_list();
+    assert_eq!(list.len(), 1);
+    let r = list[0].0;
+    assert_eq!((r.kind, r.flags & record::flag::TWO_STATE), (record::kind::BAND, record::flag::TWO_STATE));
+    assert_eq!((r.f, r.a, r.b[..3].to_vec()), ([10.0, 30.0, 80.0, 100.0], [60.0, 64.0, 20.0, 50.0], vec![20.0, 220.0, 0.5]));
+}
+
+#[test]
+fn a_kept_band_draws_and_hits_what_a_fresh_build_does() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, kept: bool| {
+        if !b.group(Key::of("g"), stamp) || !kept {
+            banded(b, Tween::new(band_from(), band_to()), 0x3d8bf0);
+            b.end_group();
+        }
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    draw(&mut b, false);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    draw(&mut b, true);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(scene.last_reconcile().records_built, 0, "the band is kept");
+    let mut fresh = SceneBuilder::new();
+    banded(&mut fresh, Tween::new(band_from(), band_to()), 0x3d8bf0);
+    let fresh = fresh.finish();
+    let mut full = Scene::new();
+    full.reconcile(fresh.clone(), Fades::NONE);
+    same_as_fresh(&scene, fresh);
+    for fraction in [0.0, 0.5, 1.0] {
+        scene.set_fraction(fraction);
+        full.set_fraction(fraction);
+        for x in (20..220).step_by(7) {
+            for y in (0..110).step_by(3) {
+                let p = Point::new(x as f32 + 0.5, y as f32 + 0.5);
+                assert_eq!(scene.hit(p), full.hit(p), "at {p:?}, fraction {fraction}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_band_patch_leaves_nothing_stale() {
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    banded(&mut b, Tween::new(band_from(), band_to()), 0x3d8bf0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    shown.apply(&scene.patch());
+    let mut b = SceneBuilder::new();
+    banded(&mut b, Tween::from(band_to()), 0xe0794a);
+    rect_in(&mut b, "after", 0x111111);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let p = scene.patch();
+    shown.apply(&p);
+    assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()));
+    let band = shown.draw_list()[0].0;
+    assert_eq!((band.flags & record::flag::TWO_STATE, band.f, band.color), (0, [0.0; 4], Color::hex(0xe0794a).0), "a band that stops moving keeps no trace of its old reading");
+    scene.reconcile_from(&mut SceneBuilder::new(), Fades::NONE);
+    shown.apply(&scene.patch());
+    assert!(shown.draw_list().iter().all(|(r, _)| r.kind != record::kind::BAND), "a removed band leaves no record");
+}
+
+#[test]
+fn a_band_hit_is_its_true_extent_at_the_posed_fraction() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    let row = b.slot(Key::of("row"), Transform::translate(5.0, 7.0));
+    b.set_slot(row);
+    banded(&mut b, Tween::new(band_from(), band_to()), 0x3d8bf0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let key = Some(Key::of("band hit"));
+    let at = |u: f32, edges: BandEdges, along: f32| {
+        let (top, bottom) = edges.at(u, 0.5);
+        Point::new(20.0 + 200.0 * u + 5.0, top + (bottom - top) * along + 7.0)
+    };
+    for u in [0.05, 0.25, 0.5, 0.75, 0.95] {
+        scene.set_fraction(0.0);
+        assert_eq!(scene.hit(at(u, band_from(), 0.5)), key, "inside the first reading at {u}");
+        assert_eq!(scene.hit(at(u, band_from(), -0.2)), None, "above it at {u}");
+        assert_eq!(scene.hit(at(u, band_from(), 1.2)), None, "below it at {u}");
+        scene.set_fraction(1.0);
+        assert_eq!(scene.hit(at(u, band_to(), 0.5)), key, "inside the second reading at {u}");
+        scene.set_fraction(0.5);
+        assert_eq!(scene.hit(at(u, band_from().lerp(band_to(), 0.5), 0.5)), key, "inside the posed band at {u}");
+    }
+    let chord = |u: f32| 10.0 + 70.0 * u;
+    let (top, _) = band_from().at(0.25, 0.5);
+    assert!(top < chord(0.25) - 1.0, "the curve is not its chord");
+    scene.set_fraction(0.0);
+    assert_eq!(scene.hit(Point::new(20.0 + 50.0 + 5.0, f32::midpoint(top, chord(0.25)) + 7.0 - 0.0)), key, "a point between the chord and the curve is on the band");
+}
+
+#[test]
+fn band_ease_is_exact_when_straight_and_monotone_and_flat_ended_when_curved() {
+    for k in 0..=20 {
+        let u = k as f32 / 20.0;
+        assert_eq!(band_ease(u, 0.0), (u, 1.0));
+    }
+    let mut last = -1.0;
+    for k in 0..=200 {
+        let (e, slope) = band_ease(k as f32 / 200.0, 0.5);
+        assert!(e >= last - 1e-6 && slope >= 0.0, "monotone at {k}");
+        last = e;
+    }
+    assert!(band_ease(0.0, 0.5).0.abs() < 1e-6 && (band_ease(1.0, 0.5).0 - 1.0).abs() < 1e-6);
+    assert!(band_ease(0.0, 0.5).1 < 1e-3 && band_ease(1.0, 0.5).1 < 1e-3, "horizontal at both ends");
+    assert!((band_ease(0.5, 0.5).0 - 0.5).abs() < 1e-4, "symmetric about the middle");
+}

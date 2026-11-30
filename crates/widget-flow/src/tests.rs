@@ -133,11 +133,7 @@ fn placed<'a>(l: &'a FlowLayout, t: &FlowTarget) -> &'a crate::Placed {
 }
 
 fn areas(p: &crate::Placed) -> usize {
-    p.marks.iter().filter(|m| matches!(m, Mark::Area { .. })).count()
-}
-
-fn hatches(p: &crate::Placed) -> usize {
-    p.marks.iter().filter(|m| matches!(m, Mark::Hatch { .. })).count()
+    p.marks.iter().filter(|m| matches!(m, Mark::Band { .. })).count()
 }
 
 #[test]
@@ -322,7 +318,7 @@ fn a_missing_edge_is_drawn_as_missing_never_as_a_zero_width_ribbon() {
     let raj = placed(&d.layout, &ribbon("RAJ", "USA"));
     assert_eq!(shown_as(&d.layout, "RAJ>USA", "amount"), Some(Shown::Missing));
     assert_eq!(areas(raj), 0, "no band is drawn for an amount that was not recorded");
-    assert!(hatches(raj) >= 2, "both ends carry the missing hatch");
+    assert!(raj.marks.iter().any(|m| matches!(m, Mark::BandHatch { .. })), "the missing edge is a hatched band from end to end");
     assert!(!raj.hits.is_empty(), "the missing edge stays a target");
     assert!(raj.sem.spoken.contains(UNREAD) || raj.sem.spoken.contains("Not recorded"), "{}", raj.sem.spoken);
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("RAJ", "USA")).unwrap();
@@ -429,7 +425,7 @@ fn a_partial_ribbon_is_marked_at_both_ends_whatever_its_width() {
         let m = centred(amount.clone(), known(500), known(600));
         let d = draw(&kit, &m, 846.0, 360.0);
         let p = placed(&d.layout, &ribbon("HOL", "USA"));
-        assert!(hatches(p) >= 2, "{amount:?} is hatched at both ends");
+        assert!(p.marks.iter().any(|m| matches!(m, Mark::BandHatch { .. })), "{amount:?} carries a hatched band from end to end");
     }
 }
 
@@ -461,7 +457,7 @@ fn small_nodes_fold_into_others_which_says_how_many_and_stays_reachable() {
     let tip = Flow::tooltip(&m, &d.layout, &others).unwrap();
     assert_eq!(tip.rows.len(), folded + 1, "the total, then every folded member");
     assert!(tip.rows.iter().any(|r| r.label == "Country 39"));
-    let centre = p.hits[0].centre();
+    let centre = p.hits[0].inside();
     let at = Point::new(centre.x, centre.y + d.layout.offset());
     match d.scene.hit(at).and_then(|k| d.picture.target(k)) {
         Some(Target::Body(t)) => assert_eq!(t, others),
@@ -541,9 +537,10 @@ fn a_group_is_a_bipartite_flow_with_a_country_on_both_sides() {
     let m = group();
     let d = draw(&kit, &m, 846.0, 360.0);
     let back = placed(&d.layout, &ribbon("s:SPD", "r:ITA"));
-    let r = back.hits.first().unwrap();
-    let last = back.hits.last().unwrap();
-    assert!(r.x0 < last.x1, "a link back to a sender runs left to right");
+    match back.hits.first() {
+        Some(crate::Hit::Band { x, .. }) => assert!(x.0 < x.1, "a link back to a sender runs left to right"),
+        other => panic!("{other:?}"),
+    }
     assert!(back.sem.name.contains(" licenses to "), "{}", back.sem.name);
     assert!(d.layout.placed(&node("s:SPD")).is_some() && d.layout.placed(&node("r:SPD")).is_some());
 }
@@ -554,7 +551,7 @@ fn hover_on_a_ribbon_lifts_it_and_hover_on_a_node_lifts_its_ribbons() {
     let m = centred(known(26), known(14), known(74));
     let alpha = |state: &FlowState, t: &FlowTarget| {
         let d = draw_with(&kit, &m, None, state, Rect::new(0.0, 0.0, 846.0, 360.0));
-        placed(&d.layout, t).marks.iter().find_map(|mk| if let Mark::Area { ink, .. } = mk { Some(ink.a()) } else { None }).unwrap()
+        placed(&d.layout, t).marks.iter().find_map(|mk| if let Mark::Band { ink, .. } = mk { Some(ink.a()) } else { None }).unwrap()
     };
     let rest = alpha(&FlowState::default(), &ribbon("HOL", "USA"));
     let mut hovered = FlowState::default();
@@ -571,20 +568,20 @@ fn ribbon_ends_glide_between_readings_and_a_vanishing_ribbon_narrows_to_nothing(
     let now = centred(known(26), known(14), known(74));
     let next = centred(known(40), Value::Zero, known(74));
     let d = draw_with(&kit, &now, Some(&next), &FlowState::default(), Rect::new(0.0, 0.0, 846.0, 360.0));
-    let moving = |t: &FlowTarget| placed(&d.layout, t).marks.iter().any(|m| matches!(m, Mark::Area { area, .. } if area.from != area.to));
+    let moving = |t: &FlowTarget| placed(&d.layout, t).marks.iter().any(|m| matches!(m, Mark::Band { edges, .. } if edges.from != edges.to));
     assert!(moving(&ribbon("HOL", "USA")));
     let raj = placed(&d.layout, &ribbon("RAJ", "USA"));
     assert!(raj.marks.iter().all(|m| match m {
-        Mark::Area { area, .. } => (area.to.top0 - area.to.bottom).abs() < 1e-3 && (area.to.top1 - area.to.bottom).abs() < 1e-3,
+        Mark::Band { edges, .. } => (edges.to.a1 - edges.to.a0).abs() < 1e-3 && (edges.to.b1 - edges.to.b0).abs() < 1e-3,
         _ => true,
     }), "a ribbon gone at the next reading narrows to nothing");
     let bound = centred(partial(20), known(14), known(74));
     let bound_next = centred(partial(30), known(14), known(74));
     let d = draw_with(&kit, &bound, Some(&bound_next), &FlowState::default(), Rect::new(0.0, 0.0, 846.0, 360.0));
-    assert!(placed(&d.layout, &ribbon("HOL", "USA")).marks.iter().all(|m| !matches!(m, Mark::Area { area, .. } if area.from != area.to)), "a partial ribbon keeps its extent until the reading switches");
+    assert!(placed(&d.layout, &ribbon("HOL", "USA")).marks.iter().all(|m| !matches!(m, Mark::Band { edges, .. } if edges.from != edges.to)), "a partial ribbon keeps its extent until the reading switches");
     let unread_next = centred(unread(), known(14), known(74));
     let d = draw_with(&kit, &now, Some(&unread_next), &FlowState::default(), Rect::new(0.0, 0.0, 846.0, 360.0));
-    assert!(placed(&d.layout, &ribbon("HOL", "USA")).marks.iter().all(|m| !matches!(m, Mark::Area { area, .. } if area.from != area.to)), "a ribbon whose next reading is unread changes at the reading");
+    assert!(placed(&d.layout, &ribbon("HOL", "USA")).marks.iter().all(|m| !matches!(m, Mark::Band { edges, .. } if edges.from != edges.to)), "a ribbon whose next reading is unread changes at the reading");
 }
 
 #[test]
@@ -930,8 +927,8 @@ proptest! {
         let m = model_of(&g);
         let d = draw(&kit, &m, 900.0, 2400.0);
         for p in d.layout.links.iter().chain(&d.layout.nodes) {
-            for r in p.hits.iter().filter(|r| r.width() > 1.0 && r.height() > 1.0) {
-                let c = r.centre();
+            for r in p.hits.iter().filter(|r| r.bounds().width() > 1.0 && r.bounds().height() > 1.0) {
+                let c = r.inside();
                 let got = d.scene.hit(Point::new(c.x, c.y + d.layout.offset())).and_then(|k| d.picture.target(k));
                 prop_assert_eq!(got, Some(Target::Body(p.target.clone())), "{} at {:?}", p.subject, c);
             }
@@ -965,7 +962,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let raj = {
         let l = probe.layout().unwrap();
         let p = l.placed(&ribbon("RAJ", "USA")).unwrap();
-        let c = p.hits[p.hits.len() / 2].centre();
+        let c = p.hits[0].inside();
         let b = probe.body_rect().map_or(0.0, |b| b.y0);
         let _ = b;
         Point::new(c.x, c.y + l.offset())
