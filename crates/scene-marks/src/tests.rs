@@ -2487,3 +2487,40 @@ fn a_dropped_group_retires_an_exit_already_in_flight() {
     assert!(scene.draw_list().is_empty(), "{:?}", scene.draw_list());
     assert_eq!(&*scene.faults(), [fault(FaultKind::DuplicateMark, Key::of("n"), Some(Key::of("g")))]);
 }
+
+#[test]
+fn a_join_crossed_by_a_group_drops_its_tail_until_its_end() {
+    let stamp = Stamp::fresh();
+    let opened = |b: &mut SceneBuilder, _: usize| {
+        b.join(Key::of("run"));
+        rect_in(b, "a", 0x111111);
+        if !b.group(Key::of("g"), stamp) {
+            rect_in(b, "b", 0x222222);
+            b.end_group();
+        }
+        rect_in(b, "c", 0x333333);
+        b.end_join();
+        rect_in(b, "after", 0x444444);
+    };
+    let left_open = |b: &mut SceneBuilder, _: usize| {
+        if !b.group(Key::of("g"), stamp) {
+            b.join(Key::of("run"));
+            rect_in(b, "a", 0x111111);
+            b.end_group();
+        }
+        rect_in(b, "c", 0x333333);
+        b.end_join();
+        rect_in(b, "after", 0x444444);
+    };
+    for (draw, drawn) in [(&opened as &dyn Fn(&mut SceneBuilder, usize), &[0x222222, 0x444444][..]), (&left_open, &[0x444444][..])] {
+        let mut scene = Scene::new();
+        let mut b = SceneBuilder::new();
+        for _ in 0..2 {
+            draw(&mut b, 0);
+            scene.reconcile_from(&mut b, Fades::NONE);
+            assert_eq!(scene.draw_list().iter().map(|(r, _)| r.color).collect::<Vec<_>>(), colours(drawn));
+            assert_eq!(scene.faults().len(), 1, "{}", scene.faults());
+        }
+        kept_against_fresh(draw, 2);
+    }
+}
