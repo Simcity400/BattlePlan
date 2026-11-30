@@ -1,0 +1,365 @@
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use widget_core::art::ART_UNSHOWN;
+use widget_core::format::{FormatOptions, format_text};
+use widget_core::model::{Paint, RowKey, Table};
+use widget_core::tooltip::{TipRow, TipValue};
+use widget_core::value::{Bound, Reason};
+use widget_core::{Art, Fact, Fixed, Format, Formatted, Look, Shown, TextValue, Value};
+
+use crate::model::{FlowModel, Side, col};
+
+pub const FLOWS: &str = "Flows";
+pub const UNACCOUNTED: &str = "Unaccounted";
+pub const FLOWS_EXCEED: &str = "The flows recorded for this node add up to more than its recorded total, so what is unaccounted cannot be drawn.";
+pub const PARTS_EXCEED: &str = "The parts recorded for this flow add up to more than its amount, so the split is not drawn.";
+pub const TOO_LARGE: &str = "These flows add up to more than can be held.";
+const PICTURE: &str = "Picture";
+
+fn fixed(text: &'static str) -> Reason {
+    Reason::new(text).expect("a fixed reason")
+}
+
+pub fn text_of(t: &TextValue, figure: &str) -> Formatted {
+    format_text(t, &FormatOptions { figure: Some(figure), ..FormatOptions::default() })
+}
+
+pub fn name_of(t: &TextValue) -> Formatted {
+    text_of(t, "Name")
+}
+
+pub fn shown_of(v: &Value) -> Shown {
+    match v {
+        Value::Known(_) | Value::Zero => Shown::Exact,
+        Value::Partial { bound: Bound::Partial, .. } => Shown::Partial,
+        Value::Partial { bound: Bound::AtLeast, .. } => Shown::AtLeast,
+        Value::NotRecorded(_) | Value::Pending(_) => Shown::Missing,
+        Value::NotApplicable(_) => Shown::Withheld,
+    }
+}
+
+fn sum<'v>(values: impl IntoIterator<Item = &'v Value>) -> Value {
+    Value::sum(values).unwrap_or_else(|_| Value::NotApplicable(fixed(TOO_LARGE)))
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Cols {
+    pub side: usize,
+    pub name: usize,
+    pub art: usize,
+    pub paint: usize,
+    pub total: usize,
+    pub held: usize,
+    pub country: usize,
+    pub from: usize,
+    pub to: usize,
+    pub amount: usize,
+    pub parts: Vec<(usize, usize)>,
+    pub part_name: usize,
+    pub part_paint: usize,
+}
+
+impl Cols {
+    pub fn of(m: &FlowModel) -> Self {
+        let n = |k: &str| m.nodes.column(k).expect("a checked column");
+        let e = |k: &str| m.edges.column(k).expect("a checked column");
+        let parts = m.parts.rows().iter().enumerate().filter_map(|(i, r)| Some((m.edges.column(&col::part(r.key.as_str()))?, i))).collect();
+        Cols {
+            side: n(col::SIDE),
+            name: n(col::NAME),
+            art: n(col::ART),
+            paint: n(col::PAINT),
+            total: n(col::TOTAL),
+            held: n(col::HELD),
+            country: n(col::COUNTRY),
+            from: e(col::FROM),
+            to: e(col::TO),
+            amount: e(col::AMOUNT),
+            parts,
+            part_name: m.parts.column(col::PART_NAME).expect("a checked column"),
+            part_paint: m.parts.column(col::PART_PAINT).expect("a checked column"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Index {
+    pub out: HashMap<RowKey, Vec<usize>>,
+    pub into: HashMap<RowKey, Vec<usize>>,
+}
+
+impl Index {
+    pub fn of(m: &FlowModel, cols: &Cols) -> Self {
+        let mut ix = Index::default();
+        for (i, r) in m.edges.rows().iter().enumerate() {
+            if let (Some(a), Some(b)) = (r.cells[cols.from].key(), r.cells[cols.to].key()) {
+                ix.out.entry(a.clone()).or_default().push(i);
+                ix.into.entry(b.clone()).or_default().push(i);
+            }
+        }
+        ix
+    }
+
+    pub fn of_side(&self, key: &RowKey, side: Side) -> &[usize] {
+        let held = match side {
+            Side::Left => self.out.get(key),
+            Side::Right => self.into.get(key),
+            Side::Centre => None,
+        };
+        held.map_or(&[], Vec::as_slice)
+    }
+}
+
+pub fn side_of(t: &Table, cols: &Cols, i: usize) -> Side {
+    Side::of(t.cell(i, cols.side)).unwrap_or(Side::Left)
+}
+
+pub fn amount_of<'a>(m: &'a FlowModel, cols: &Cols, e: usize) -> &'a Value {
+    static NONE: Value = Value::Zero;
+    m.edges.cell(e, cols.amount).value().unwrap_or(&NONE)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Unaccounted {
+    None,
+    Some(Value),
+    Withheld(Reason),
+}
+
+pub struct NodeFacts<'a> {
+    pub key: &'a RowKey,
+    pub side: Side,
+    pub name: &'a TextValue,
+    pub art: Option<&'a Art>,
+    pub paint: Option<Paint>,
+    pub country: Option<&'a TextValue>,
+    pub held: bool,
+    pub total: Option<Fact<'a>>,
+    pub flows: Fact<'a>,
+    pub outward: Option<Fact<'a>>,
+    pub unaccounted: Unaccounted,
+    pub unshown: Vec<Arc<str>>,
+}
+
+impl<'a> NodeFacts<'a> {
+    pub fn figure(&self) -> &Fact<'a> {
+        self.total.as_ref().unwrap_or(&self.flows)
+    }
+}
+
+fn unaccounted(total: &Value, flows: &Value) -> Unaccounted {
+    if total.measured().is_none() {
+        return Unaccounted::None;
+    }
+    match total.difference(flows) {
+        Ok(Value::Zero) => Unaccounted::None,
+        Ok(d) if d.measured().is_some_and(|x| x < Fixed::ZERO) => Unaccounted::Withheld(fixed(FLOWS_EXCEED)),
+        Ok(d) => Unaccounted::Some(d),
+        Err(_) => Unaccounted::Withheld(fixed(TOO_LARGE)),
+    }
+}
+
+pub fn compose_node<'a>(m: &'a FlowModel, cols: &Cols, ix: &Index, i: usize) -> NodeFacts<'a> {
+    let t = &m.nodes;
+    let key = &t.rows()[i].key;
+    let side = side_of(t, cols, i);
+    let format = &m.edges.columns()[cols.amount].format;
+    let flows_of = |edges: &[usize]| sum(edges.iter().map(|&e| amount_of(m, cols, e)));
+    let (flows, outward) = match side {
+        Side::Centre => (flows_of(ix.into.get(key).map_or(&[], Vec::as_slice)), Some(flows_of(ix.out.get(key).map_or(&[], Vec::as_slice)))),
+        s => (flows_of(ix.of_side(key, s)), None),
+    };
+    let total_column = &t.columns()[cols.total];
+    let total = match (side, t.cell(i, cols.total).value()) {
+        (Side::Centre, _) | (_, None) => None,
+        (_, Some(v)) => Some(Fact::new(&total_column.label, Cow::Borrowed(v), &total_column.format)),
+    };
+    let unaccounted = total.as_ref().map_or(Unaccounted::None, |f| unaccounted(f.value(), &flows));
+    NodeFacts {
+        key,
+        side,
+        name: t.cell(i, cols.name).text().expect("a checked name"),
+        art: t.cell(i, cols.art).art(),
+        paint: t.cell(i, cols.paint).paint(),
+        country: t.cell(i, cols.country).text(),
+        held: t.cell(i, cols.held).int().is_some_and(|h| h != 0),
+        total,
+        flows: Fact::new(FLOWS, Cow::Owned(flows), format),
+        outward: outward.map(|o| Fact::new(FLOWS, Cow::Owned(o), format)),
+        unaccounted,
+        unshown: Vec::new(),
+    }
+}
+
+pub struct PartFact<'a> {
+    pub key: &'a RowKey,
+    pub label: &'a TextValue,
+    pub paint: Option<Paint>,
+    pub amount: Fact<'a>,
+}
+
+pub struct EdgeFacts<'a> {
+    pub key: &'a RowKey,
+    pub from: &'a RowKey,
+    pub to: &'a RowKey,
+    pub amount: Fact<'a>,
+    pub parts: Vec<PartFact<'a>>,
+    pub split: Option<Reason>,
+}
+
+impl EdgeFacts<'_> {
+    pub fn split_drawn(&self) -> bool {
+        self.split.is_none() && self.parts.len() > 1 && self.amount.value().measured().is_some()
+    }
+}
+
+pub fn compose_edge<'a>(m: &'a FlowModel, cols: &Cols, e: usize) -> EdgeFacts<'a> {
+    let t = &m.edges;
+    let r = &t.rows()[e];
+    let column = &t.columns()[cols.amount];
+    let amount = Fact::new(&column.label, Cow::Borrowed(amount_of(m, cols, e)), &column.format);
+    let parts: Vec<PartFact<'a>> = cols
+        .parts
+        .iter()
+        .filter_map(|&(c, p)| {
+            let v = t.cell(e, c).value()?;
+            let part = &m.parts.rows()[p];
+            Some(PartFact {
+                key: &part.key,
+                label: part.cells[cols.part_name].text().expect("a checked part name"),
+                paint: part.cells[cols.part_paint].paint(),
+                amount: Fact::new(&t.columns()[c].label, Cow::Borrowed(v), &t.columns()[c].format),
+            })
+        })
+        .collect();
+    let known = sum(parts.iter().map(|p| p.amount.value()));
+    let split = match (known.measured(), amount.value().measured()) {
+        (Some(k), Some(a)) if k > a => Some(fixed(PARTS_EXCEED)),
+        _ => None,
+    };
+    EdgeFacts { key: &r.key, from: r.cells[cols.from].key().expect("a checked end"), to: r.cells[cols.to].key().expect("a checked end"), amount, parts, split }
+}
+
+pub fn others_label(m: &FlowModel, n: usize) -> String {
+    let s = &m.spec.0;
+    format!("{n} {}", if n == 1 { &s.other } else { &s.others })
+}
+
+pub fn tip(label: &str, f: &Formatted) -> TipRow {
+    TipRow::new(label, TipValue::of(f))
+}
+
+pub fn said(label: &str, f: &Formatted) -> String {
+    format!("{label} {}", f.spoken)
+}
+
+impl NodeFacts<'_> {
+    pub fn named(&self) -> Formatted {
+        name_of(self.name)
+    }
+
+    pub fn speech(&self, m: &FlowModel) -> String {
+        let s = &m.spec.0;
+        let mut words = vec![self.named().spoken];
+        match &self.outward {
+            Some(out) => {
+                words.push(said(&s.left, self.flows.text()));
+                words.push(said(&s.right, out.text()));
+            }
+            None => words.push(self.figure().text().spoken.clone()),
+        }
+        if self.total.is_some() {
+            words.push(said(FLOWS, self.flows.text()));
+        }
+        match &self.unaccounted {
+            Unaccounted::Some(v) => words.push(said(UNACCOUNTED, &widget_core::fact::printed(v, self.flows.format()))),
+            Unaccounted::Withheld(r) => words.push(r.as_str().to_owned()),
+            Unaccounted::None => {}
+        }
+        words.extend(self.unshown.iter().map(|a| format!("{a} {ART_UNSHOWN}")));
+        words.retain(|w| !w.is_empty());
+        words.join(", ")
+    }
+
+    pub fn tip_rows(&self, m: &FlowModel) -> Vec<TipRow> {
+        let s = &m.spec.0;
+        let mut rows = Vec::new();
+        let named = self.named();
+        if named.look.is_missing() || matches!(named.look, Look::Partial | Look::AtLeast) {
+            rows.push(tip("Name", &named));
+        }
+        match &self.outward {
+            Some(out) => {
+                rows.push(tip(&s.left, self.flows.text()));
+                rows.push(tip(&s.right, out.text()));
+            }
+            None => {
+                if let Some(t) = &self.total {
+                    rows.push(tip(t.label, t.text()));
+                }
+                rows.push(tip(FLOWS, self.flows.text()));
+            }
+        }
+        match &self.unaccounted {
+            Unaccounted::Some(v) => rows.push(tip(UNACCOUNTED, &widget_core::fact::printed(v, self.flows.format()))),
+            Unaccounted::Withheld(r) => rows.push(TipRow::new(UNACCOUNTED, TipValue::NotApplicable(r.as_str().to_owned()))),
+            Unaccounted::None => {}
+        }
+        rows.extend(self.unshown.iter().map(|a| TipRow::new(PICTURE, TipValue::NotRecorded(format!("{a} {ART_UNSHOWN}")))));
+        rows
+    }
+}
+
+impl EdgeFacts<'_> {
+    pub fn speech(&self, title: &str) -> String {
+        let mut words = vec![title.to_owned(), self.amount.text().spoken.clone()];
+        for p in &self.parts {
+            let label = text_of(p.label, "Part");
+            let reason = label.reason.as_ref().map(|r| format!(" ({r})")).unwrap_or_default();
+            words.push(format!("{}{reason}: {}", label.spoken, p.amount.text().spoken));
+        }
+        if let Some(r) = &self.split {
+            words.push(r.as_str().to_owned());
+        }
+        words.join(", ")
+    }
+
+    pub fn tip_rows(&self) -> Vec<TipRow> {
+        let mut rows = vec![tip(self.amount.label, self.amount.text())];
+        for p in &self.parts {
+            let label = text_of(p.label, "Part");
+            let mut row = tip(&label.drawn, p.amount.text());
+            if let Some(paint) = p.paint {
+                row = row.swatch(paint);
+            }
+            rows.push(row);
+            if let Some(r) = &label.reason {
+                rows.push(TipRow { indent: true, ..TipRow::new(r.as_str(), TipValue::Text(String::new())) });
+            }
+        }
+        if let Some(r) = &self.split {
+            rows.push(TipRow::new("Parts", TipValue::NotApplicable(r.as_str().to_owned())));
+        }
+        rows
+    }
+}
+
+pub fn ends_named(m: &FlowModel, cols: &Cols, e: &EdgeFacts<'_>) -> (Formatted, Formatted) {
+    let name = |k: &RowKey| m.nodes.position(k).and_then(|i| m.nodes.cell(i, cols.name).text()).map(name_of);
+    let fallback = |k: &RowKey| Formatted { look: Look::Figure, drawn: k.as_str().to_owned(), exact: k.as_str().to_owned(), spoken: k.as_str().to_owned(), reason: None };
+    (name(e.from).unwrap_or_else(|| fallback(e.from)), name(e.to).unwrap_or_else(|| fallback(e.to)))
+}
+
+pub fn title(m: &FlowModel, from: &str, to: &str) -> String {
+    format!("{from}{}{to}", m.spec.0.joiner)
+}
+
+pub fn summed<'v>(values: impl IntoIterator<Item = &'v Value>) -> Value {
+    sum(values)
+}
+
+pub fn format_of(m: &FlowModel, cols: &Cols) -> Format {
+    m.edges.columns()[cols.amount].format.clone()
+}

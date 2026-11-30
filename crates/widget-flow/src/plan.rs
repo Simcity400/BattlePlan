@@ -1,0 +1,375 @@
+use std::collections::HashMap;
+
+use widget_core::model::RowKey;
+use widget_core::value::Bound;
+use widget_core::{Ctx, Fixed, Value};
+
+use crate::facts::{Cols, Index, Unaccounted, amount_of, compose_node, summed};
+use crate::model::{FlowModel, Form, Side};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum End {
+    Node(RowKey),
+    Others(Side),
+}
+
+impl End {
+    pub fn id(&self) -> String {
+        match self {
+            End::Node(k) => k.as_str().to_owned(),
+            End::Others(s) => format!("others:{}", s.name()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub end: End,
+    pub side: Side,
+    pub members: Vec<RowKey>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub from: End,
+    pub to: End,
+    pub edges: Vec<RowKey>,
+    pub at: (usize, usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Plan {
+    pub entries: Vec<Entry>,
+    pub links: Vec<Link>,
+}
+
+impl Plan {
+    pub fn position(&self, end: &End) -> Option<usize> {
+        self.entries.iter().position(|e| &e.end == end)
+    }
+}
+
+fn figure_of(m: &FlowModel, cols: &Cols, ix: &Index, i: usize) -> Value {
+    compose_node(m, cols, ix, i).figure().value().clone()
+}
+
+pub fn slots(viewport: f32, cx: &Ctx<'_>) -> usize {
+    let st = &cx.styles.flow;
+    let fit = ((viewport + st.node_gap) / (st.label_min + st.node_gap)).floor();
+    if fit.is_finite() && fit > 1.0 { fit as usize - 1 } else { 1 }
+}
+
+fn lane(m: &FlowModel, cols: &Cols, ix: &Index, side: Side, limit: usize) -> Vec<Entry> {
+    let t = &m.nodes;
+    let mut ranked: Vec<(usize, Fixed)> = Vec::new();
+    let mut held: Vec<usize> = Vec::new();
+    let mut unread = false;
+    for i in (0..t.len()).filter(|&i| crate::facts::side_of(t, cols, i) == side) {
+        let figure = figure_of(m, cols, ix, i);
+        let pinned = t.cell(i, cols.held).int().is_some_and(|h| h != 0);
+        match figure.measured() {
+            Some(v) if !pinned => ranked.push((i, v)),
+            _ => {
+                unread |= figure.measured().is_none();
+                held.push(i);
+            }
+        }
+    }
+    let key = |i: usize| &t.rows()[i].key;
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| key(a.0).as_str().cmp(key(b.0).as_str())));
+    held.sort_by(|a, b| key(*a).as_str().cmp(key(*b).as_str()));
+    let shown = if ranked.len() > limit.saturating_add(1) { limit } else { ranked.len() };
+    let keep = match (m.spec.0.top, unread) {
+        (Some(top), false) => (top as usize).min(ranked.len()),
+        _ => shown,
+    };
+    let mut entries: Vec<Entry> = ranked[..keep].iter().map(|&(i, _)| Entry { end: End::Node(key(i).clone()), side, members: vec![key(i).clone()] }).collect();
+    if keep < ranked.len() {
+        entries.push(Entry { end: End::Others(side), side, members: ranked[keep..].iter().map(|&(i, _)| key(i).clone()).collect() });
+    }
+    entries.extend(held.into_iter().map(|i| Entry { end: End::Node(key(i).clone()), side, members: vec![key(i).clone()] }));
+    entries
+}
+
+pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, limit: usize) -> Plan {
+    let mut entries = lane(m, cols, ix, Side::Left, limit);
+    if m.spec.0.form == Form::Centred {
+        entries.extend(lane(m, cols, ix, Side::Centre, usize::MAX));
+    }
+    entries.extend(lane(m, cols, ix, Side::Right, limit));
+    let mut of: HashMap<&RowKey, usize> = HashMap::new();
+    for (p, e) in entries.iter().enumerate() {
+        for k in &e.members {
+            of.insert(k, p);
+        }
+    }
+    let mut grouped: HashMap<(usize, usize), Vec<RowKey>> = HashMap::new();
+    for r in m.edges.rows() {
+        let (Some(a), Some(b)) = (r.cells[cols.from].key(), r.cells[cols.to].key()) else { continue };
+        if let (Some(&pa), Some(&pb)) = (of.get(a), of.get(b)) {
+            grouped.entry((pa, pb)).or_default().push(r.key.clone());
+        }
+    }
+    let mut links: Vec<Link> = grouped.into_iter().map(|((pa, pb), edges)| Link { from: entries[pa].end.clone(), to: entries[pb].end.clone(), edges, at: (pa, pb) }).collect();
+    let centre = entries.iter().position(|e| e.side == Side::Centre);
+    links.sort_by(|x, y| match centre {
+        Some(c) => (x.at.1 != c).cmp(&(y.at.1 != c)).then_with(|| if x.at.1 == c { x.at.0.cmp(&y.at.0) } else { x.at.1.cmp(&y.at.1) }),
+        None => x.at.1.cmp(&y.at.1).then_with(|| x.at.0.cmp(&y.at.0)),
+    });
+    Plan { entries, links }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntryRead {
+    pub figure: Value,
+    pub flows: Value,
+    pub unaccounted: Unaccounted,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reading {
+    pub entries: Vec<EntryRead>,
+    pub links: Vec<Value>,
+}
+
+fn zero() -> EntryRead {
+    EntryRead { figure: Value::Zero, flows: Value::Zero, unaccounted: Unaccounted::None }
+}
+
+pub fn read(plan: &Plan, m: &FlowModel, cols: &Cols, ix: &Index) -> Reading {
+    let entries = plan
+        .entries
+        .iter()
+        .map(|e| {
+            let reads: Vec<EntryRead> = e
+                .members
+                .iter()
+                .filter_map(|k| m.nodes.position(k))
+                .map(|i| {
+                    let f = compose_node(m, cols, ix, i);
+                    EntryRead { figure: f.figure().value().clone(), flows: f.flows.value().clone(), unaccounted: f.unaccounted.clone() }
+                })
+                .collect();
+            match (&e.end, reads.len()) {
+                (_, 0) => zero(),
+                (End::Node(_), _) => reads.into_iter().next().unwrap_or_else(zero),
+                (End::Others(_), _) => {
+                    let figure = summed(reads.iter().map(|r| &r.figure));
+                    let flows = summed(reads.iter().map(|r| &r.flows));
+                    let withheld = reads.iter().find_map(|r| if let Unaccounted::Withheld(w) = &r.unaccounted { Some(w.clone()) } else { None });
+                    let some: Vec<&Value> = reads.iter().filter_map(|r| if let Unaccounted::Some(v) = &r.unaccounted { Some(v) } else { None }).collect();
+                    let unaccounted = match (withheld, some.is_empty()) {
+                        (Some(w), _) => Unaccounted::Withheld(w),
+                        (None, true) => Unaccounted::None,
+                        (None, false) => Unaccounted::Some(summed(some)),
+                    };
+                    EntryRead { figure, flows, unaccounted }
+                }
+            }
+        })
+        .collect();
+    let links = plan.links.iter().map(|l| summed(l.edges.iter().filter_map(|k| m.edges.position(k)).map(|e| amount_of(m, cols, e)))).collect();
+    Reading { entries, links }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct NodeGeo {
+    pub slot: (f32, f32),
+    pub bar: (f32, f32),
+    pub solid: f32,
+    pub flows: f32,
+    pub total: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct LinkGeo {
+    pub a: f32,
+    pub b: f32,
+    pub band: f32,
+    pub stub: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Geo {
+    pub nodes: Vec<NodeGeo>,
+    pub links: Vec<LinkGeo>,
+    pub extent: f32,
+    pub scale: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sizes {
+    pub min: f32,
+    pub missing: f32,
+    pub gap: f32,
+    pub label: f32,
+    pub top: f32,
+}
+
+impl Sizes {
+    pub fn of(cx: &Ctx<'_>, centred: bool) -> Self {
+        let st = &cx.styles.flow;
+        Sizes { min: st.ribbon_min, missing: st.missing_ribbon_height, gap: st.node_gap, label: st.label_min, top: if centred { st.centre_label_height } else { 0.0 } }
+    }
+}
+
+fn scaled(v: Fixed, scale: f64, min: f32) -> f32 {
+    if v <= Fixed::ZERO {
+        return 0.0;
+    }
+    let px = (v.approx_f64() * scale) as f32;
+    if px.is_finite() { px.max(min) } else { min }
+}
+
+fn link_extent(v: &Value, scale: f64, s: &Sizes) -> LinkGeo {
+    match v {
+        Value::Partial { value, bound: Bound::Partial | Bound::AtLeast, .. } => LinkGeo { band: scaled(*value, scale, s.min), stub: true, ..LinkGeo::default() },
+        v => match v.measured() {
+            Some(x) => LinkGeo { band: scaled(x, scale, s.min), ..LinkGeo::default() },
+            None => LinkGeo { stub: true, ..LinkGeo::default() },
+        },
+    }
+}
+
+fn extent_of(g: &LinkGeo, s: &Sizes) -> f32 {
+    g.band + if g.stub { s.missing } else { 0.0 }
+}
+
+struct Heights {
+    nodes: Vec<(f32, f32, f32, Option<f32>)>,
+    links: Vec<LinkGeo>,
+}
+
+fn heights(plan: &Plan, r: &Reading, scale: f64, s: &Sizes) -> Heights {
+    let links: Vec<LinkGeo> = r.links.iter().map(|v| link_extent(v, scale, s)).collect();
+    let mut attached = vec![(0.0f32, 0.0f32); plan.entries.len()];
+    for (l, g) in plan.links.iter().zip(&links) {
+        let e = extent_of(g, s);
+        attached[l.at.0].1 += e;
+        attached[l.at.1].0 += e;
+    }
+    let nodes = plan
+        .entries
+        .iter()
+        .zip(&r.entries)
+        .zip(&attached)
+        .map(|((e, read), &(inward, outward))| {
+            let flows = match e.side {
+                Side::Left => outward,
+                Side::Right => inward,
+                Side::Centre => inward.max(outward),
+            };
+            if e.side == Side::Centre {
+                return (flows.max(s.min), flows, flows, None);
+            }
+            let total = read.figure.measured().map(|v| scaled(v, scale, s.min));
+            let height = match total {
+                Some(t) => t.max(flows),
+                None => flows.max(s.missing),
+            };
+            (height, total.unwrap_or(0.0), flows, total)
+        })
+        .collect();
+    Heights { nodes, links }
+}
+
+fn extent(plan: &Plan, h: &Heights, s: &Sizes) -> f32 {
+    let mut left = 0.0f32;
+    let mut right = 0.0f32;
+    let mut centre = 0.0f32;
+    let (mut nl, mut nr) = (0usize, 0usize);
+    for (e, n) in plan.entries.iter().zip(&h.nodes) {
+        let slot = n.0.max(s.label);
+        match e.side {
+            Side::Left => {
+                left += slot;
+                nl += 1;
+            }
+            Side::Right => {
+                right += slot;
+                nr += 1;
+            }
+            Side::Centre => centre = centre.max(n.0),
+        }
+    }
+    let gaps = |n: usize| if n > 1 { (n - 1) as f32 * s.gap } else { 0.0 };
+    (left + gaps(nl)).max(right + gaps(nr)).max(centre)
+}
+
+pub fn most(plan: &Plan, r: &Reading) -> f64 {
+    let mut left = 0.0f64;
+    let mut right = 0.0f64;
+    for (e, read) in plan.entries.iter().zip(&r.entries) {
+        let v = read.figure.measured().map_or(0.0, |v| v.approx_f64().max(0.0));
+        match e.side {
+            Side::Left => left += v,
+            Side::Right => right += v,
+            Side::Centre => {}
+        }
+    }
+    left.max(right)
+}
+
+pub fn geometry(plan: &Plan, r: &Reading, viewport: f32, s: &Sizes) -> Geo {
+    let floor = extent(plan, &heights(plan, r, 0.0, s), s);
+    let available = if floor > viewport { floor + viewport } else { viewport };
+    let most = most(plan, r);
+    let mut scale = 0.0f64;
+    if most > 0.0 {
+        let (mut low, mut high) = (0.0f64, f64::from(available.max(0.0)) / most);
+        for _ in 0..u32::BITS {
+            let middle = f64::midpoint(low, high);
+            if extent(plan, &heights(plan, r, middle, s), s) <= available {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        scale = low;
+    }
+    place(plan, &heights(plan, r, scale, s), s, scale)
+}
+
+fn place(plan: &Plan, h: &Heights, s: &Sizes, scale: f64) -> Geo {
+    let mut nodes = vec![NodeGeo::default(); plan.entries.len()];
+    let mut bottom = s.top;
+    for side in [Side::Left, Side::Right] {
+        let mut cursor = s.top;
+        for (i, _) in plan.entries.iter().enumerate().filter(|(_, e)| e.side == side) {
+            let (height, solid, flows, total) = h.nodes[i];
+            let slot = height.max(s.label);
+            nodes[i] = NodeGeo { slot: (cursor, slot), bar: (cursor + f32::midpoint(slot - height, 0.0), height), solid, flows, total };
+            cursor += slot + s.gap;
+            bottom = bottom.max(cursor - s.gap);
+        }
+    }
+    let span = bottom - s.top;
+    let mut starts: Vec<(f32, f32)> = nodes.iter().map(|n| (n.bar.0, n.bar.0)).collect();
+    if let Some(c) = plan.entries.iter().position(|e| e.side == Side::Centre) {
+        let (height, _, _, _) = h.nodes[c];
+        let top = s.top + f32::midpoint(span - height, 0.0).max(0.0);
+        nodes[c] = NodeGeo { slot: (top - s.top, height + s.top), bar: (top, height), solid: height, flows: height, total: None };
+        bottom = bottom.max(top + height);
+        let (mut inward, mut outward) = (0.0f32, 0.0f32);
+        for (l, g) in plan.links.iter().zip(&h.links) {
+            let e = extent_of(g, s);
+            if l.at.1 == c {
+                inward += e;
+            }
+            if l.at.0 == c {
+                outward += e;
+            }
+        }
+        starts[c] = (top + f32::midpoint(height - inward, 0.0), top + f32::midpoint(height - outward, 0.0));
+    }
+    let mut links = Vec::with_capacity(plan.links.len());
+    for (l, g) in plan.links.iter().zip(&h.links) {
+        let e = extent_of(g, s);
+        let a = starts[l.at.0].1;
+        let b = starts[l.at.1].0;
+        starts[l.at.0].1 += e;
+        starts[l.at.1].0 += e;
+        links.push(LinkGeo { a, b, ..*g });
+    }
+    Geo { nodes, links, extent: bottom, scale }
+}
