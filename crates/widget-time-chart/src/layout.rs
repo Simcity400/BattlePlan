@@ -3,10 +3,10 @@ use scene_marks::{Color, Key, Point, Rect, ShapedText, Tween};
 use scene_style::{ColourRole, TimeChartStyle, TypeRole};
 use widget_core::ctx::Ctx;
 use widget_core::format::{FormatOptions, format_text};
-use widget_core::model::series::{History, MAX_SHIFT, Summary};
+use widget_core::model::series::{BLOCK_HOURS, History, MAX_SHIFT, Summary};
 use widget_core::model::{Paint, RowKey};
 use widget_core::paint::{LegendEntry, legend_rows, tick_label};
-use widget_core::{Art, AxisKey, Domain, Formatted, Look, TextValue, Value, format_value};
+use widget_core::{Art, AxisKey, Domain, Formatted, Look, TextValue, Value, capacity, format_value};
 
 use crate::axis::{TimeTick, ValueAxis, time_ticks, value_axis};
 use crate::model::{Form, Interpolation, Role, Span, TimeChartModel, col};
@@ -146,6 +146,8 @@ pub struct ChartLayout {
     pub chunk: u64,
     pub batch: u64,
     pub px_per_hour: f32,
+    pub grain: u64,
+    pub x_origin: f32,
     pub domain: Domain,
     pub axis: ValueAxis,
     pub y_ticks: Vec<(Decimal, ShapedText)>,
@@ -399,21 +401,44 @@ fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, 
     Some(Head { from, now, next, partial })
 }
 
-fn legend_hits(entries: &[LegendEntry], keys: &[RowKey], rect: Rect, cx: &Ctx<'_>) -> Vec<(RowKey, Rect)> {
-    let rows = legend_rows(entries, rect.width(), None, cx);
+fn legend_hits(entries: &[LegendEntry], keys: &[RowKey], rect: Rect, note: Option<&str>, cx: &Ctx<'_>) -> Vec<(RowKey, Rect)> {
+    let l = &cx.styles.legend;
+    let rows = legend_rows(entries, rect.width(), note, cx);
     let row_h = if rows.is_empty() { rect.height() } else { rect.height() / rows.len() as f32 };
-    let label = cx.ty(TypeRole::Label);
+    let font = cx.ty(l.font);
     let mut out = Vec::new();
     for (r, range) in rows.iter().enumerate() {
         let top = rect.y0 + row_h * r as f32;
         let mut x = rect.x0;
         for i in range.clone() {
-            let w = cx.styles.legend.swatch + cx.styles.legend.swatch_gap + cx.text.width(&entries[i].label, &label);
+            let w = l.swatch + l.swatch_gap + cx.text.width(&entries[i].label, &font).min((rect.x1 - x - l.swatch - l.swatch_gap).max(0.0));
             out.push((keys[i].clone(), Rect::new(x, top, x + w, top + row_h)));
-            x += w + cx.styles.legend.entry_gap;
+            x += w + l.entry_gap;
         }
     }
     out
+}
+
+fn bands_at(model: &TimeChartModel) -> Vec<Option<(f32, f32)>> {
+    let s = &model.series;
+    let Some(head) = s.covered().checked_sub(1) else { return vec![None; s.lines().len()] };
+    let values: Vec<Option<f32>> = s.lines().iter().map(|l| l.history.at(head).and_then(|p| p.reading.drawn())).collect();
+    let share = model.spec().form == Form::Share;
+    let total: f32 = if share { values.iter().flatten().sum() } else { 1.0 };
+    let (mut up, mut down) = (0.0f32, 0.0f32);
+    values
+        .iter()
+        .map(|v| {
+            let v = (*v)? / if share && total != 0.0 { total } else { 1.0 };
+            Some(if v >= 0.0 {
+                up += v;
+                (up - v, up)
+            } else {
+                down += v;
+                (down, down - v)
+            })
+        })
+        .collect()
 }
 
 #[expect(clippy::too_many_lines, reason = "the layout places every part of the chart from one set of measurements, in painter's order")]
@@ -426,13 +451,6 @@ pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Cha
     let keys: Vec<RowKey> = s.lines().iter().map(|l| l.key.clone()).collect();
     let head = s.covered().saturating_sub(1) as f32;
 
-    let legend_keys: Vec<RowKey> = if spec.legend { keys.iter().filter(|k| model.role(k) != Role::Tail).cloned().collect() } else { Vec::new() };
-    let entries: Vec<LegendEntry> = legend_keys
-        .iter()
-        .map(|k| LegendEntry { label: name_of(model.name(k)).drawn, colour: line_look(model, k, state, cx).0, hatched: false })
-        .collect();
-    let legend_h = if entries.is_empty() { 0.0 } else { legend_rows(&entries, body.width(), spec.unit.as_deref(), cx).len() as f32 * st.legend_height };
-    let top = body.y0 + legend_h + st.plot_pad_top;
     let markers_all = model.marker_hours();
     let lane_h = if markers_all.is_empty() { 0.0 } else if small { st.marker_lane_small } else { st.marker_lane };
     let axis_top = body.y1 - st.x_axis_height;
@@ -444,8 +462,8 @@ pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Cha
     let recency = st.end_label_recency_count as f32;
     let in_view = window.1 >= head;
     if spec.end_labels && in_view {
-        let mut lower = 0.0f32;
-        for k in &keys {
+        let bands = bands_at(model);
+        for (i, k) in keys.iter().enumerate() {
             if model.role(k) == Role::Tail {
                 continue;
             }
@@ -457,13 +475,7 @@ pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Cha
             }
             let anchor_now = match spec.form {
                 Form::Lines => v,
-                Form::Stacked | Form::Share => {
-                    let total: f32 = if spec.form == Form::Share { s.lines().iter().filter_map(|l| l.history.last()?.reading.drawn()).map(|x| x.max(0.0)).sum() } else { 1.0 };
-                    let part = if total > 0.0 { v.max(0.0) / total } else { 0.0 };
-                    let mid = lower + f32::midpoint(part, 0.0);
-                    lower += part;
-                    mid
-                }
+                Form::Stacked | Form::Share => bands[i].map_or(0.0, |(a, z)| f32::midpoint(a, z)),
             };
             let gliding = spec.form == Form::Lines && spec.interpolation == Interpolation::Linear;
             let next_v = next.and_then(|n| n.series.line(k)?.history.last()?.reading.drawn()).filter(|_| gliding).unwrap_or(anchor_now);
@@ -477,12 +489,39 @@ pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Cha
             let name_w = name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
             let colour = line_look(model, k, state, cx).0;
             let negative = matches!(s.value(&p.reading).measured(), Some(f) if f.is_negative());
-            let value_ink = cx.ink(if negative { ColourRole::Negative } else { ColourRole::TextPrimary });
+            let value_ink = cx.ink(if negative { ColourRole::TextNegative } else { ColourRole::TextPrimary });
             labels.push(EndLabel { key: k.clone(), colour, art, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0 });
         }
         for l in &mut labels {
             l.width += l.value.width;
         }
+    }
+    let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
+    let legend_for = |keys: &[RowKey]| -> (Vec<RowKey>, Vec<LegendEntry>, f32) {
+        let legend_keys: Vec<RowKey> = keys.iter().filter(|k| model.role(k) != Role::Tail).cloned().collect();
+        let entries: Vec<LegendEntry> = legend_keys
+            .iter()
+            .map(|k| LegendEntry { label: name_of(model.name(k)).drawn, colour: line_look(model, k, state, cx).0, hatched: false })
+            .collect();
+        let h = if entries.is_empty() { 0.0 } else { legend_rows(&entries, body.width(), spec.unit.as_deref(), cx).len() as f32 * st.legend_height };
+        (legend_keys, entries, h)
+    };
+    let (mut legend_keys, mut entries, mut legend_h) = if spec.legend { legend_for(&keys) } else { (Vec::new(), Vec::new(), 0.0) };
+    if labels.len() > fit(body.y0 + legend_h + st.plot_pad_top) && !spec.legend {
+        (legend_keys, entries, legend_h) = legend_for(&keys);
+    }
+    let top = body.y0 + legend_h + st.plot_pad_top;
+    let room = fit(top);
+    if labels.len() > room {
+        let first = |e: &EndLabel| [spec.followed.as_ref(), state.focus.as_ref(), state.line.as_ref()].contains(&Some(&e.key));
+        let mut order: Vec<usize> = (0..labels.len()).collect();
+        order.sort_by_key(|&i| !first(&labels[i]));
+        let mut keep = vec![false; labels.len()];
+        for &i in order.iter().take(room) {
+            keep[i] = true;
+        }
+        let mut k = keep.iter();
+        labels.retain(|_| k.next().copied().unwrap_or(false));
     }
     let column = if labels.is_empty() {
         st.plot_right_pad
@@ -519,6 +558,9 @@ pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Cha
     let target = positive((axis.lo as f32, axis.hi as f32));
     let as32 = |d: Option<(f64, f64)>| d.map_or(target, |(a, b)| positive((a as f32, b as f32)));
     let domain = Domain { key: axis_key(), target, data: Tween::new(as32(data), as32(data_next.or(data))) };
+    let reach = span.max(window_next.1 - window_next.0).max(1.0) as u64;
+    let grain = u64::from(BLOCK_HOURS).max(reach.next_power_of_two());
+    let x_origin = ((window.0.max(0.0) as u64) / grain * grain) as f32;
     let label_x = plot.x1 + st.end_label_offset;
     let budget = (body.x1 - label_x).max(0.0);
     for l in &mut labels {
@@ -607,7 +649,7 @@ pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Cha
 
     let legend = (!entries.is_empty()).then(|| {
         let rect = Rect::new(body.x0, body.y0, body.x1, body.y0 + legend_h);
-        let hits = legend_hits(&entries, &legend_keys, rect, cx);
+        let hits = legend_hits(&entries, &legend_keys, rect, spec.unit.as_deref(), cx);
         (rect, entries, hits)
     });
 
@@ -625,6 +667,8 @@ pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Cha
         chunk: u64::from(st.history_chunk_count.max(1)),
         batch: u64::from(st.history_batch_count.max(1)),
         px_per_hour,
+        grain,
+        x_origin,
         domain,
         axis,
         y_ticks,

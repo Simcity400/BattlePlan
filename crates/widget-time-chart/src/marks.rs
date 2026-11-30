@@ -9,8 +9,8 @@ use widget_core::{Fade, Out, Projection, Stack, StackItem, Window};
 use crate::layout::{ChartLayout, ChartState, ChartTarget, LinePlace, Raw, axis_key, mixed, split};
 use crate::model::{Form, Interpolation, TimeChartModel};
 
-fn window(l: &ChartLayout) -> Window {
-    Window { px: (l.plot.x0, l.plot.x1), data: Tween::new(l.window, l.window_next), origin: 0.0 }
+fn window(l: &ChartLayout, origin: f32) -> Window {
+    Window { px: (l.plot.x0, l.plot.x1), data: Tween::new(l.window, l.window_next), origin }
 }
 
 fn plain(key: Key) -> Projection {
@@ -27,6 +27,31 @@ fn lifted(mut t: ShapedText, dy: f32) -> ShapedText {
 
 fn centred(t: &ShapedText) -> ShapedText {
     lifted(t.clone(), f32::midpoint(t.ascent, -t.descent))
+}
+
+struct Origins(Vec<(u64, SlotId)>);
+
+impl Origins {
+    fn at(&self, origin: u64) -> SlotId {
+        self.0.iter().find(|(o, _)| *o == origin).map_or(SlotId::NONE, |(_, s)| *s)
+    }
+}
+
+fn declare(out: &mut Out<ChartTarget>, l: &ChartLayout, key: Key, origins: impl Iterator<Item = u64>, y: bool, opacity: f32) -> Origins {
+    let mut seen: Vec<(u64, SlotId)> = Vec::new();
+    for o in origins {
+        if seen.iter().any(|(x, _)| *x == o) {
+            continue;
+        }
+        let ys = y.then_some((axis_key(), (l.plot.y1, l.plot.y0)));
+        let slot = out.project(Projection { key: key.child(("origin", o)), x: Some(window(l, o as f32)), y: ys, point: None, fade: None, opacity });
+        seen.push((o, slot));
+    }
+    Origins(seen)
+}
+
+fn chunk_origin(l: &ChartLayout, chunk: u64, offset: u64) -> u64 {
+    (((chunk * l.chunk).saturating_sub(offset)) << l.shift) / l.grain * l.grain
 }
 
 pub fn marks(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
@@ -47,32 +72,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, cx: &C
     out.still();
 
     let clip = out.b.clip(plot);
-    let time = Key::of(("tc", "time"));
     out.b.set_clip(clip);
-    let time_slot = out.project(Projection { x: Some(window(l)), ..plain(time) });
-    for g in &l.gaps {
-        let k = Key::of(("tc", "gap", g.key.as_str()));
-        out.b.hatch(k, Rect::new(g.x0, plot.y0, g.x1, plot.y1), &hatch(cx, 0.0));
-        if let Some(words) = &g.label {
-            out.b.text(k.child("words"), Point::new(g.x0, (plot.y0 + st.gap_label_gap + words.ascent).round()), &lifted(words.clone(), 0.0), cx.ink(ColourRole::Missing));
-        }
-    }
-    for (t, _) in &l.time_ticks {
-        if t.major && t.label.is_some() {
-            let at = (i64::from(t.hour) - i64::from(l.origin)) as f32;
-            out.b.line(Key::of(("tc", "year", t.hour)), (Point::new(at, plot.y0), Point::new(at, plot.y1)), cx.hairline(), cx.ink(st.grid));
-        }
-    }
-
-    let ys2 = (l.plot.y1, l.plot.y0);
-    let slots: Vec<SlotId> = match l.form {
-        Form::Lines => l
-            .lines
-            .iter()
-            .map(|line| out.project(Projection { key: line_key(line), x: Some(window(l)), y: Some((axis_key(), ys2)), point: None, fade: None, opacity: line.opacity }))
-            .collect(),
-        Form::Stacked | Form::Share => vec![out.project(Projection { key: Key::of(("tc", "stack")), x: Some(window(l)), y: Some((axis_key(), ys2)), point: None, fade: None, opacity: 1.0 })],
-    };
     let n = l.lines.len().max(1) as u64;
     let offsets: Vec<u64> = match l.form {
         Form::Lines => (0..n).map(|i| i * l.chunk / n).collect(),
@@ -80,19 +80,48 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, cx: &C
     };
     let ranges: Vec<(u64, u64)> = offsets.iter().map(|o| chunks(l, *o)).collect();
     let (first, head_chunk) = (ranges.iter().map(|r| r.0).min().unwrap_or(0), ranges.iter().map(|r| r.1).max().unwrap_or(0));
+    let x0 = l.x_origin as u64;
+    let stacked = l.form != Form::Lines;
+    let times = declare(out, l, Key::of(("tc", "time")), std::iter::once(x0).chain((first..=head_chunk).filter(|_| stacked).map(|c| chunk_origin(l, c, 0))), false, 1.0);
+    out.b.set_slot(times.at(x0));
+    for g in &l.gaps {
+        let k = Key::of(("tc", "gap", g.key.as_str()));
+        out.b.hatch(k, Rect::new(g.x0 - l.x_origin, plot.y0, g.x1 - l.x_origin, plot.y1), &hatch(cx, 0.0));
+        if let Some(words) = &g.label {
+            out.b.text(k.child("words"), Point::new(g.x0 - l.x_origin, (plot.y0 + st.gap_label_gap + words.ascent).round()), &lifted(words.clone(), 0.0), cx.ink(ColourRole::Missing));
+        }
+    }
+    for (t, _) in &l.time_ticks {
+        if t.major && t.label.is_some() {
+            let at = (i64::from(t.hour) - i64::from(l.origin)) as f32 - l.x_origin;
+            out.b.line(Key::of(("tc", "year", t.hour)), (Point::new(at, plot.y0), Point::new(at, plot.y1)), cx.hairline(), cx.ink(st.grid));
+        }
+    }
+
+    let slots: Vec<Origins> = match l.form {
+        Form::Lines => l
+            .lines
+            .iter()
+            .zip(ranges.iter().zip(&offsets))
+            .map(|(line, (r, off))| declare(out, l, line_key(line), (r.0..=r.1).map(|c| chunk_origin(l, c, *off)), true, line.opacity))
+            .collect(),
+        Form::Stacked | Form::Share => vec![declare(out, l, Key::of(("tc", "stack")), (first..=head_chunk).map(|c| chunk_origin(l, c, 0)), true, 1.0)],
+    };
     for c in first..head_chunk {
         match l.form {
             Form::Lines => {
                 for ((line, slot), (r, off)) in l.lines.iter().zip(&slots).zip(ranges.iter().zip(&offsets)) {
                     if c >= r.0 && c < r.1 {
-                        out.b.set_slot(*slot);
-                        line_chunk(model, l, line, c, *off, cx, out);
+                        let o = chunk_origin(l, c, *off);
+                        out.b.set_slot(slot.at(o));
+                        line_chunk(model, l, line, c, *off, o as f32, cx, out);
                     }
                 }
             }
             Form::Stacked | Form::Share => {
-                out.b.set_slot(slots[0]);
-                stack_chunk(model, l, c, time_slot, cx, out);
+                let o = chunk_origin(l, c, 0);
+                out.b.set_slot(slots[0].at(o));
+                stack_chunk(model, l, c, times.at(o), o as f32, cx, out);
             }
         }
     }
@@ -103,26 +132,29 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, cx: &C
     match l.form {
         Form::Lines => {
             for ((line, slot), (r, off)) in l.lines.iter().zip(&slots).zip(ranges.iter().zip(&offsets)) {
-                out.b.set_slot(*slot);
-                line_chunk(model, l, line, r.1, *off, cx, out);
+                let o = chunk_origin(l, r.1, *off);
+                out.b.set_slot(slot.at(o));
+                line_chunk(model, l, line, r.1, *off, o as f32, cx, out);
             }
-            for (line, slot) in l.lines.iter().zip(&slots) {
-                head(l, line, *slot, cx, out);
+            for ((line, slot), (r, off)) in l.lines.iter().zip(&slots).zip(ranges.iter().zip(&offsets)) {
+                let o = chunk_origin(l, r.1, *off);
+                head(l, line, slot.at(o), o as f32, cx, out);
             }
         }
         Form::Stacked | Form::Share => {
-            out.b.set_slot(slots[0]);
-            stack_chunk(model, l, head_chunk, time_slot, cx, out);
+            let o = chunk_origin(l, head_chunk, 0);
+            out.b.set_slot(slots[0].at(o));
+            stack_chunk(model, l, head_chunk, times.at(o), o as f32, cx, out);
         }
     }
 
     if let Some(h) = &l.hover {
         let k = Key::of(("tc", "crosshair"));
-        out.project(Projection { x: Some(window(l)), point: Some(Tween::from(Point::new(h.at, 0.0))), ..plain(k) });
+        out.project(Projection { x: Some(window(l, l.x_origin)), point: Some(Tween::from(Point::new(h.at, 0.0))), ..plain(k) });
         out.b.line(k.child("rule"), (Point::new(0.0, plot.y0), Point::new(0.0, plot.y1)), cx.hairline(), cx.ink(ColourRole::Crosshair));
         for d in &h.dots {
             let dk = Key::of(("tc", "halo", d.key.as_str()));
-            out.project(Projection { x: Some(window(l)), y: Some((axis_key(), ys)), point: Some(Tween::from(Point::new(h.at, d.value))), ..plain(dk) });
+            out.project(Projection { x: Some(window(l, l.x_origin)), y: Some((axis_key(), ys)), point: Some(Tween::from(Point::new(h.at, d.value))), ..plain(dk) });
             let r = st.hover_halo;
             let fill = if d.partial { Color::TRANSPARENT } else { d.colour };
             let ring = if d.partial { d.colour } else { cx.ink(ColourRole::MarkRing) };
@@ -133,10 +165,10 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, cx: &C
     out.b.set_clip(ClipId::WIDGET);
     let hovered = state.shown_hour().unwrap_or(l.hour);
     out.hit(ChartTarget::Hour(hovered), plot);
-    out.b.set_slot(time_slot);
+    out.b.set_slot(times.at(x0));
     out.b.set_clip(clip);
     for g in &l.gaps {
-        out.hit(ChartTarget::Gap(g.key.clone()), Rect::new(g.x0, plot.y0, g.x1, plot.y1));
+        out.hit(ChartTarget::Gap(g.key.clone()), Rect::new(g.x0 - l.x_origin, plot.y0, g.x1 - l.x_origin, plot.y1));
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
@@ -162,31 +194,35 @@ fn edge(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<Cha
         let k = Key::of(("tc", "tlabel", t.hour));
         let half = f32::midpoint(text.width, 0.0);
         let fade = Fade { at: Point::new(at, 0.0), band: Rect::new(plot.x0 + half, plot.y0, plot.x1 - half, plot.y1), px: st.edge_fade_px, top: false, sides: true };
-        out.project(Projection { x: Some(window(l)), point: Some(Tween::from(Point::new(at, 0.0))), fade: Some(fade), ..plain(k) });
+        out.project(Projection { x: Some(window(l, l.x_origin)), point: Some(Tween::from(Point::new(at, 0.0))), fade: Some(fade), ..plain(k) });
         let ink = cx.ink(if t.major { ColourRole::TextPrimary } else { st.tick_ink });
         let y = baseline(l.axis_band.y0, l.axis_band.height(), text);
         out.b.text(k.child("text"), Point::new(-f32::midpoint(text.width, 0.0).round(), y), text, ink);
     }
 
     if !l.markers.is_empty() {
-        out.project(Projection { x: Some(window(l)), ..plain(Key::of(("tc", "marker-lane"))) });
+        let lane_slot = out.project(Projection { x: Some(window(l, l.x_origin)), ..plain(Key::of(("tc", "marker-lane"))) });
         let lane = l.marker_lane;
         for m in l.markers.iter().filter(|m| m.icon.is_none()) {
             let tick = if lane.height() >= st.marker_lane { st.marker_tick } else { st.marker_tick_small };
             let y = lane.centre().y;
-            out.b.line(Key::of(("tc", "marker", m.key.as_str())), (Point::new(m.at, y - f32::midpoint(tick, 0.0)), Point::new(m.at, y + f32::midpoint(tick, 0.0))), cx.stroke(scene_style::StrokeRole::Axis), m.colour);
+            let x = m.at - l.x_origin;
+            out.b.line(Key::of(("tc", "marker", m.key.as_str())), (Point::new(x, y - f32::midpoint(tick, 0.0)), Point::new(x, y + f32::midpoint(tick, 0.0))), cx.stroke(scene_style::StrokeRole::Axis), m.colour);
         }
         for m in &l.markers {
             let Some(icon) = &m.icon else { continue };
             let k = Key::of(("tc", "marker-icon", m.key.as_str()));
-            out.project(Projection { x: Some(window(l)), point: Some(Tween::from(Point::new(m.at, lane.centre().y))), ..plain(k) });
+            out.project(Projection { x: Some(window(l, l.x_origin)), point: Some(Tween::from(Point::new(m.at, lane.centre().y))), ..plain(k) });
             let h = f32::midpoint(st.marker_icon, 0.0);
             art(out, k.child("art"), Rect::new(-h, -h, h, h), icon, cx.radius(RadiusRole::Mark), cx);
         }
-        out.still();
+        out.b.set_slot(lane_slot);
         for m in &l.markers {
-            out.hit(ChartTarget::Marker(m.key.clone()), m.hit);
+            let half = f32::midpoint(m.hit.width(), 0.0) / l.px_per_hour.max(f32::MIN_POSITIVE);
+            let x = m.at - l.x_origin;
+            out.hit(ChartTarget::Marker(m.key.clone()), Rect::new(x - half, m.hit.y0, x + half, m.hit.y1));
         }
+        out.still();
     }
 
     labels(l, cx, out);
@@ -200,7 +236,8 @@ fn edge(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<Cha
     }
 }
 
-fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: u64, offset: u64, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+#[expect(clippy::too_many_arguments, reason = "a chunk is drawn from the layout, its line, its place in the history and the origin its records are relative to")]
+fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: u64, offset: u64, o: f32, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let Some(series) = model.series.line(&line.key) else { return };
     let h = &series.history;
     let (s, c) = (l.shift, l.chunk);
@@ -219,7 +256,7 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
     }
     let hi = (end - 1).min(last);
     let sealed = end << s < l.covered;
-    let gk = line_key(line).child(("chunk", line.lineage, s, offset, chunk, style, sealed));
+    let gk = line_key(line).child(("chunk", line.lineage, s, offset, chunk, style, sealed, o.to_bits()));
     let mut n = 0u32;
     let from = lo.saturating_sub(1);
     let ahead = (hi + 1).min(last);
@@ -231,11 +268,14 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
     let mut prev: Option<Point> = None;
     if lo > 0 {
         split(&mut raw, s, from, buf[0], headf, &mut pieces);
-        prev = pieces.last().filter(|p| p.sum.has_value() && !p.sum.breaks_after()).map(|p| Point::new(p.x, p.sum.last));
+        prev = pieces.last().filter(|p| p.sum.has_value() && !p.sum.breaks_after()).map(|p| Point::new(p.x - o, p.sum.last));
         pieces.clear();
     }
     for b in lo..=hi {
         split(&mut raw, s, b, buf[usize::try_from(b - from).unwrap_or_default()], headf, &mut pieces);
+    }
+    for p in &mut pieces {
+        p.x -= o;
     }
     let onward = hi < last && {
         let nb = buf[usize::try_from(ahead - from).unwrap_or_default()];
@@ -315,14 +355,15 @@ fn flush(out: &mut Out<ChartTarget>, run: &mut Option<(Point, f32)>, line: &Line
     }
 }
 
-fn head(l: &ChartLayout, line: &LinePlace, slot: SlotId, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+fn head(l: &ChartLayout, line: &LinePlace, slot: SlotId, o: f32, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let st = &cx.styles.time_chart;
     let Some(h) = line.head else { return };
     let key = line_key(line);
     out.b.set_slot(slot);
-    out.b.line(key.child("lead"), Tween::new((h.from, h.now), (h.from, h.next)), line.width, line.colour);
+    let local = |p: Point| Point::new(p.x - o, p.y);
+    out.b.line(key.child("lead"), Tween::new((local(h.from), local(h.now)), (local(h.from), local(h.next))), line.width, line.colour);
     let dk = Key::of(("tc", "dot", line.key.as_str()));
-    out.project(Projection { key: dk, x: Some(window(l)), y: Some((axis_key(), (l.plot.y1, l.plot.y0))), point: Some(Tween::new(h.now, h.next)), fade: None, opacity: line.opacity });
+    out.project(Projection { key: dk, x: Some(window(l, l.x_origin)), y: Some((axis_key(), (l.plot.y1, l.plot.y0))), point: Some(Tween::new(h.now, h.next)), fade: None, opacity: line.opacity });
     let r = st.end_dot_radius;
     let (fill, ring) = if h.partial { (Color::TRANSPARENT, line.colour) } else { (line.colour, cx.ink(ColourRole::MarkRing)) };
     out.b.rect(dk.child("dot"), Rect::new(-r, -r, r, r), &RectStyle::fill(fill).radius(r).stroke(st.end_dot_ring, ring));
@@ -346,7 +387,8 @@ fn columns(raws: &mut [Raw<'_>], shift: u32, b: u64, sums: &[Summary], out: &mut
     columns(raws, k, (b << 1) + 1, &right, out, cols);
 }
 
-fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: SlotId, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+#[expect(clippy::too_many_arguments, reason = "a chunk is drawn from the layout, its place in the history, its slots and the origin its records are relative to")]
+fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: SlotId, o: f32, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let st = &cx.styles.time_chart;
     let (s, c) = (l.shift, l.chunk);
     let head = l.covered.saturating_sub(1);
@@ -360,7 +402,7 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: SlotId
     }
     let hi = ((chunk + 1) * c - 1).min(last);
     let sealed = ((chunk + 1) * c) << s < l.covered;
-    let gk = key.child(("chunk", l.stack_key, s, chunk, sealed));
+    let gk = key.child(("chunk", l.stack_key, s, chunk, sealed, o.to_bits()));
     let mut keys = 0u32;
     let n = usize::try_from(hi - lo + 1).unwrap_or_default();
     let mut sums: Vec<Vec<Summary>> = vec![Vec::new(); lines.len()];
@@ -388,8 +430,8 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: SlotId
     };
     for (p, &(a, z)) in spans.iter().enumerate() {
         let col = &cols[p * width..(p + 1) * width];
-        let x0 = a as f32;
-        let x1 = z.min(l.covered) as f32;
+        let x0 = a as f32 - o;
+        let x1 = z.min(l.covered) as f32 - o;
         let negative_share = share && col.iter().any(|v| v.has_value() && v.last < 0.0);
         let partial = col.iter().any(|v| v.is_missing() || v.is_partial());
         if partial {

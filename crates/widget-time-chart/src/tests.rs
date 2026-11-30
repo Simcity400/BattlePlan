@@ -799,3 +799,120 @@ fn wheel_zoom_clamps_its_span_and_the_whole_campaign_is_not_the_default_window()
     assert_eq!(i64::from(z - a), i64::from(kit.styles.time_chart.min_zoom_count));
     assert_eq!(wheel(&state, -1.0).zoom, at_min, "another inward step at the minimum span leaves the window where it is");
 }
+
+#[test]
+fn a_marker_hit_follows_the_window_the_screen_shows() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 24 * 60, "V", Format::Integer);
+    b.trailing_days(14);
+    b.line("A", who("A", 0)).readings((0..=60).map(|d| (H1936 + 24 * d, known(i64::from(d)))));
+    b.marker("m", H1936 + 24 * 52, "War declared");
+    let m = b.build().unwrap();
+    let mut n = m.clone();
+    let mut st = m.step(m.hour() + 72).unwrap();
+    st.reading("A", &known(7));
+    n.apply(&st.finish().unwrap()).unwrap();
+    let mut d = draw(&kit, &m, Some(&n), &ChartState::default(), 600.0, 240.0);
+    d.pose.apply(&d.picture, &Clock::still(1.0), &kit.tokens, &mut d.scene);
+    let l = &d.layout;
+    let at = l.markers[0].at;
+    let shown = l.plot.x0 + (at - l.window_next.0) * l.plot.width() / (l.window_next.1 - l.window_next.0);
+    assert!((shown - l.markers[0].hit.centre().x).abs() > 4.0, "the window moves far enough to tell");
+    let over = d.scene.hit(Point::new(shown, l.marker_lane.centre().y)).and_then(|k| d.picture.target(k));
+    assert!(matches!(over, Some(widget_core::Target::Body(ChartTarget::Marker(_)))), "{over:?}");
+}
+
+#[test]
+fn end_labels_that_do_not_fit_the_lane_give_way_and_every_series_stays_reachable() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 500, "Divisions", Format::Integer);
+    for e in 0..12 {
+        b.line(&format!("C{e:02}"), who(&format!("Country {e}"), e as u8)).readings([(H1936, known(100)), (H1936 + 500, known(100 + e))]);
+    }
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 190.0);
+    let l = &d.layout;
+    let st = &kit.styles.time_chart;
+    let lane = l.label_lane;
+    assert!(!l.labels.is_empty() && l.labels.len() < 12, "{} labels", l.labels.len());
+    let ys = d.picture.stacks[0].place(0.0, d.pose.domain(crate::axis_key()).unwrap());
+    let half = f32::midpoint(st.end_label_height, 0.0);
+    assert!(ys.iter().all(|y| *y - half >= lane.0 - 1e-3 && *y + half <= lane.1 + 1e-3), "{ys:?} in {lane:?}");
+    let (_, entries, hits) = l.legend.as_ref().expect("a legend once labels give way");
+    assert_eq!((entries.len(), hits.len()), (12, 12));
+    assert_eq!(d.scene.semantics().iter().filter(|n| n.role == Role::Series).count(), 12);
+}
+
+#[test]
+fn stacked_end_labels_anchor_on_the_signed_bands_drawn() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Balance", Format::Integer);
+    b.line("T", who("Others", 0).role(crate::Role::Tail)).reading(H1936, known(10));
+    b.line("N", who("Negative", 1)).reading(H1936 + 100, known(-10));
+    b.line("P", who("Positive", 2)).reading(H1936 + 100, known(10));
+    b.end_labels(true);
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 300.0);
+    let anchor = |k: &str| d.layout.labels.iter().find(|e| e.key == RowKey::from(k)).map(|e| e.anchor.from);
+    assert_eq!(anchor("N"), Some(-5.0), "a negative band anchors at its own middle");
+    assert_eq!(anchor("P"), Some(15.0), "a hidden band below still lifts the band above it");
+}
+
+#[test]
+fn legend_hit_rows_are_the_painted_rows_when_a_unit_note_wraps_them() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
+    b.unit("civilian and military factories, all states");
+    for e in 0..4 {
+        b.line(&format!("C{e}"), who(&format!("Country number {e}"), e as u8)).reading(H1936, known(10));
+    }
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 420.0, 300.0);
+    let (rect, entries, hits) = d.layout.legend.as_ref().unwrap();
+    let rows = widget_core::paint::legend_rows(entries, rect.width(), Some("civilian and military factories, all states"), &cx);
+    assert!(rows.len() > 1, "the note wraps the legend");
+    let mut tops: Vec<f32> = hits.iter().map(|(_, r)| r.y0).collect();
+    tops.dedup();
+    assert_eq!(tops.len(), rows.len());
+    for (r, range) in rows.iter().enumerate() {
+        for i in range.clone() {
+            assert_eq!(hits[i].1.y0, tops[r], "entry {i} is hit in the row it is painted in");
+        }
+    }
+}
+
+#[test]
+fn far_from_the_first_hour_every_hour_lands_on_its_pixel() {
+    let kit = Kit::new();
+    for end in [87_599, 438_000] {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + end, "V", Format::Integer);
+        b.trailing_days(1);
+        b.line("A", who("A", 0)).readings((end - 40..=end).map(|h| (H1936 + h, known(i64::from(h % 7)))));
+        let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
+        let l = &d.layout;
+        assert_eq!(l.shift, 0);
+        let per = f64::from(l.plot.width()) / f64::from(l.window.1 - l.window.0);
+        let worst = presented(&d)
+            .into_iter()
+            .filter(|(r, s)| r.kind == kind::CAPSULE && in_data(s))
+            .flat_map(|(r, s)| [r.a[0], r.a[2]].map(|x| f64::from(x * s.scale[0] + s.translate[0])))
+            .filter(|px| *px >= f64::from(l.plot.x0) && *px <= f64::from(l.plot.x1))
+            .map(|px| {
+                let k = ((px - f64::from(l.plot.x0)) / per - f64::from(l.window.0.fract())).round();
+                (px - (f64::from(l.plot.x0) + (k + f64::from(l.window.0.fract())) * per)).abs()
+            })
+            .fold(0.0f64, f64::max);
+        assert!(worst < 0.01, "end {end}: an hour draws {worst} px from its place");
+    }
+}
+
+#[test]
+fn a_negative_end_label_figure_uses_the_text_role() {
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 50, "V", Format::Integer);
+    b.line("A", who("A", 0)).reading(H1936 + 50, known(-4));
+    let m = b.build().unwrap();
+    for mode in [Mode::Dark, Mode::Light] {
+        let kit = Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), ..Kit::new() };
+        let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
+        assert_eq!(d.layout.labels[0].value_ink, kit.cx().ink(scene_style::ColourRole::TextNegative), "{mode:?}");
+    }
+}
