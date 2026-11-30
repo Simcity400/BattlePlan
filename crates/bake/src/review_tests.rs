@@ -546,3 +546,18 @@ fn completed_resume_verifies_before_publish() {
     let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().expect("the resumed unit opens");
     cursor.verify_chain().expect("a resumed unit that was never verified is checked before it is reported baked");
 }
+
+#[test]
+fn held_damaged_unit_is_not_reported_rebuilt() {
+    let root = dir("held-damaged");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("held-damaged"), 1);
+    damaged_day(&cache, &key, span);
+    let reader = cache.open(&key, span, dataset::StateCodec).unwrap().expect("a reader holds the damaged timeline");
+    let input = root.0.join("campaign.battleplan");
+    std::fs::write(&input, b"the user's recording").unwrap();
+    let done = crate::rebake_with(&input, &cache, &key, span, &AtomicBool::new(false), || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>))).unwrap();
+    assert_eq!(done, Done::Skipped(Skip::ReadersPresent), "a unit that could not be removed was not rebuilt");
+    drop(reader);
+}
