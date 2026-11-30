@@ -193,6 +193,9 @@ where
         }
         let rebuilt = kept.rebuild(&kcx, Fades::NONE);
         full.rebuild(&fcx, Fades::NONE);
+        if kept.scene().faults() + full.scene().faults() != 0 {
+            return fail(&format!("a build counted {} and {} faults", kept.scene().faults(), full.scene().faults()));
+        }
         stats.push(if rebuilt { kept.scene().last_reconcile() } else { ReconcileStats::default() });
         if quiet && rebuilt && step.model.is_some() {
             let r = kept.scene().last_reconcile();
