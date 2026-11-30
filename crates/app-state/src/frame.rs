@@ -1,9 +1,11 @@
+use serde::{Deserialize, Serialize};
+
 use crate::layout::{Change, Placement, PlacementId, TimeMode};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Token, Transition};
 
 pub const UNDO_SECONDS: f64 = 6.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Popover {
     Settings,
     Countries,
@@ -18,15 +20,18 @@ pub enum Frames {
     Undoable { placement: PlacementId, before: Placement, left: f64 },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FramesEvent {
     Open(PlacementId, Popover),
     Close,
     Set(PlacementId, Change),
+    #[serde(skip)]
     Chosen(PlacementId, Change),
+    #[serde(skip)]
     Reset { current: Placement, default: Placement },
     Undo,
     Tick(f64),
+    #[serde(skip)]
     Gone(PlacementId),
 }
 

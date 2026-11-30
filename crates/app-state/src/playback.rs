@@ -8,7 +8,16 @@ pub const DWELL_SECONDS: f64 = 0.15;
 pub const OUTSIDE_BRANCH: &str = "This date is outside the selected history. Choose a date within its recording.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u8")]
 pub struct Speed(u8);
+
+impl TryFrom<u8> for Speed {
+    type Error = String;
+
+    fn try_from(index: u8) -> Result<Self, String> {
+        Speed::at(usize::from(index)).ok_or_else(|| format!("There is no speed {index}; the speeds are 0 to {}.", SPEEDS.len() - 1))
+    }
+}
 
 impl Speed {
     pub const DEFAULT: Speed = Speed(1);
@@ -54,7 +63,7 @@ pub enum Playback {
     Scrubbing { clock: Clock, at: f64, still: Still },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Step {
     HourBack,
     HourOn,
@@ -62,9 +71,11 @@ pub enum Step {
     DayOn,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PlaybackEvent {
+    #[serde(skip)]
     Open { branch: u64, extent: Extent, at: i32 },
+    #[serde(skip)]
     Close,
     Play,
     Pause,

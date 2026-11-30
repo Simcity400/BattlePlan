@@ -618,6 +618,21 @@ impl Space {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    pub row: f32,
+    pub gap: f32,
+}
+
+impl Grid {
+    pub(crate) fn at(scale: Scale) -> Self {
+        Self {
+            row: scale.px(26.0),
+            gap: scale.px(6.0),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RadiusRole {
     Mark,

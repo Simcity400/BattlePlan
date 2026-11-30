@@ -16,16 +16,18 @@ use crate::machine::{Ignored, Machine, Outcome, Token};
 use crate::pages::{PagesEvent, SaveAs};
 use crate::playback::PlaybackEvent;
 use crate::session::{Campaign, CampaignEffect, CampaignEvent, Role, STILL_OPENING};
-use crate::settings::Settings;
+use crate::settings::{PathSyntax, Settings};
 use crate::update::{Found, Offer, UpdateEffect, UpdateEvent};
 
 use super::pages::{catalogue, view};
 use super::session::recording;
 
+pub const GRID: crate::layout::GridMetrics = crate::layout::GridMetrics { row: 26.0, gap: 6.0 };
+
 fn start() -> App {
     let mut settings = Settings::default();
-    settings.folders.recordings = Some(PathBuf::from("recordings"));
-    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: vec!["BattlePlan".into()] });
+    settings.folders.recordings = Some(PathBuf::from("/recordings"));
+    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix, grid: GRID });
     assert!(matches!(effects[..], [AppEffect::Library(LibraryEffect::List { .. })]), "{effects:?}");
     app
 }
@@ -230,6 +232,39 @@ fn the_header_country_is_asked_again_as_the_hour_moves_and_reset_for_a_new_recor
 }
 
 #[test]
+fn a_map_surface_belongs_to_the_shown_recording_and_is_made_again_through_the_machine_when_it_changes() {
+    use crate::map::{MapEffect, MapEvent, MapSurface, MapView};
+    let mut app = start();
+    let creates = |effects: &[AppEffect], want: MapSurface| effects.iter().filter_map(|e| match e {
+        AppEffect::Map(surface, MapEffect::Create { token, showing, .. }) if *surface == want => Some((*token, showing.recording.clone(), showing.branch)),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
+    let [(first, ref shown, 1)] = creates(&opened, MapSurface::Page)[..] else { panic!("{opened:?}") };
+    assert_eq!(app.map(MapSurface::Page).and_then(|map| map.showing()).map(|s| &s.recording), Some(shown));
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: first }));
+    assert!(app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Open)).applied());
+    let branch = app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0))).effects();
+    assert!(!branch.iter().any(|e| matches!(e, AppEffect::Map(..))), "another branch of the same recording is followed by the sample, with no new map: {branch:?}");
+    assert!(matches!(app.map(MapSurface::Page).map(|map| map.state()), Some(MapView::Ready { showing, .. }) if showing.branch == 0));
+    let second = open(&mut app, 1);
+    let shown = app.step(AppEvent::Show(second)).effects();
+    let destroyed: Vec<_> = shown.iter().filter_map(|e| match e { AppEffect::Map(surface, MapEffect::Destroy { token }) => Some((*surface, *token)), _ => None }).collect();
+    assert!(destroyed.contains(&(MapSurface::Page, first)), "the old recording's surface is destroyed: {shown:?}");
+    let [(_, ref recording_now, _)] = creates(&shown, MapSurface::Page)[..] else { panic!("{shown:?}") };
+    assert_eq!(Some(recording_now), app.campaigns().shown().map(|(recording, _)| &recording.id));
+    assert_eq!(creates(&shown, MapSurface::PopOut).len(), 1, "the pop-out follows the shown recording too");
+    assert_eq!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token: first, why: "late".into() })), Outcome::Ignored(Ignored::Stale), "the old surface's late reply is stale by its token");
+    assert_eq!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Shows(None))), Outcome::Ignored(Ignored::NotNow), "only the app says what a surface shows");
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    app.step(AppEvent::Campaign(second, CampaignEvent::Close));
+    assert_eq!(app.map(MapSurface::PopOut).map(Machine::kind), Some("creating"), "the pop-out is the user's and keeps the last recording it showed");
+    app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Close));
+    assert_eq!(app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Open)), Outcome::refuse(crate::app::NOTHING_TO_POP_OUT));
+}
+
+#[test]
 fn map_surfaces_follow_what_is_shown_and_one_that_fails_leaves_the_rest_running() {
     use crate::map::{MapEffect, MapEvent, MapSurface};
     let mut app = start();
@@ -267,20 +302,43 @@ fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_
     assert!(matches!(settings, Restored::Unreadable(Unreadable::Damaged(_))), "{settings:?}");
     let mut inconsistent = crate::session::CampaignNotes::default();
     inconsistent.sets.push(crate::session::ColourSet { id: "a".into(), name: " ".into(), entries: Vec::new() });
-    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new() });
-    let named: Vec<_> = app.notices().shown().iter().map(|n| n.document).collect();
-    assert_eq!(named, ["pages and layouts", "settings", "campaign notes"]);
-    assert_eq!(app.notices().shown()[0].text(), "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
+    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
+    let named: Vec<_> = app.notices().shown().iter().map(|n| n.about.clone()).collect();
+    assert_eq!(named, ["pages and layouts", "settings", "campaign notes"].map(|name| crate::notice::About::Document(name.into())));
+    assert_eq!(app.notices().shown()[0].text, "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
     let mut writes = Vec::new();
     for event in [AppEvent::Tick(1.0), AppEvent::Tick(20.0), AppEvent::Go(Location::Analytics), AppEvent::Width(700), AppEvent::Visible(false)] {
         writes.extend(app.step(event).effects().into_iter().filter(|e| matches!(e, AppEffect::Layouts(_) | AppEffect::Settings(_) | AppEffect::Notes(_))));
     }
     assert!(writes.is_empty(), "nothing is written before the user changes something: {writes:?}");
-    app.step(AppEvent::Notice(NoticeEvent::Dismiss("settings")));
+    app.step(AppEvent::Notice(NoticeEvent::Dismiss(crate::notice::About::Document("settings".into()))));
     assert_eq!(app.notices().shown().len(), 2);
     let mut next = app.settings().value().clone();
     next.sidebar.shown = false;
     assert!(matches!(app.step(AppEvent::Settings(next)).effects()[..], [AppEffect::Settings(SaveEffect::Write { .. })]));
+}
+
+#[test]
+fn a_refusal_is_shown_by_the_app_until_dismissed_or_the_next_step_in_its_area_and_a_newer_one_replaces_it() {
+    use crate::notice::{About, Dismissal, NoticeEvent};
+    let mut app = start();
+    open(&mut app, 0);
+    let playback = About::Refusal("playback".into());
+    assert_eq!(app.step(AppEvent::Playback(PlaybackEvent::Seek(9000))), Outcome::refuse(crate::playback::OUTSIDE_BRANCH));
+    assert!(app.step(AppEvent::ExportOf(Target::Map)).applied());
+    let shown = app.notices().about(&playback).expect("the refusal waits in the notices");
+    assert_eq!((shown.text.as_str(), shown.dismissal), (crate::playback::OUTSIDE_BRANCH, Dismissal::ByUserOrNext));
+    app.step(AppEvent::Width(700));
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(-5)));
+    let areas: Vec<_> = app.notices().shown().iter().map(|notice| notice.about.clone()).collect();
+    assert_eq!(areas, [About::Refusal("pages".into()), playback.clone()], "one notice per area, the newest last");
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(120)));
+    assert!(app.notices().about(&playback).is_none(), "the next playback step carried out ends the playback refusal");
+    assert!(app.step(AppEvent::Notice(NoticeEvent::Dismiss(About::Refusal("pages".into())))).applied());
+    assert_eq!(app.notices().kind(), "clear");
+    let raised = crate::notice::Notice::refusal("pages", "x");
+    assert_eq!(app.step(AppEvent::Notice(NoticeEvent::Raise(raised))), Outcome::Ignored(Ignored::NotNow), "only the app raises a refusal");
 }
 
 #[test]
@@ -327,10 +385,10 @@ fn shortcuts_change_settings_and_never_fire_while_typing() {
 fn choosing_a_recordings_folder_reads_it_and_a_channel_change_checks_again() {
     let mut app = start();
     let mut next = app.settings().value().clone();
-    next.folders.recordings = Some(PathBuf::from("elsewhere"));
+    next.folders.recordings = Some(PathBuf::from("/elsewhere"));
     next.channel = crate::settings::Channel::Nightly;
     let effects = app.step(AppEvent::Settings(next)).effects();
-    assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if *folder == PathBuf::from("elsewhere"))), "{effects:?}");
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if *folder == PathBuf::from("/elsewhere"))), "{effects:?}");
     assert!(effects.iter().any(|e| matches!(e, AppEffect::Update(UpdateEffect::Check { .. }))), "{effects:?}");
 }
 
@@ -391,8 +449,14 @@ fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_se
                 let next = event(&app, choice, pick);
                 let before = app.clone();
                 let outcome = app.step(next.clone());
-                if !outcome.applied() {
-                    assert_eq!(app, before, "the refused or ignored {next:?} changed the app");
+                match &outcome {
+                    Outcome::Applied(_) => {}
+                    Outcome::Refused(refusal) => {
+                        let about = crate::notice::About::Refusal(next.area().into());
+                        assert_eq!(app.notices().shown().last().map(|notice| (&notice.about, &notice.text)), Some((&about, &refusal.0)), "the refused {next:?} is not the newest notice");
+                        assert_eq!(app.without_notices(), before.without_notices(), "the refused {next:?} changed more than the notices");
+                    }
+                    Outcome::Ignored(_) => assert_eq!(app, before, "the ignored {next:?} changed the app"),
                 }
                 if app.leaving().kind() == "going" {
                     break;
@@ -406,10 +470,87 @@ fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_se
                     assert!(!open || (app.location() == Location::Analytics && app.pages().placement(id).is_some()), "a map widget view outlived its widget after {next:?}");
                 }
                 assert_eq!(app.map(crate::map::MapSurface::Page).is_some_and(|map| !map.closed()), app.campaigns().shown().is_some(), "after {next:?}");
+                if let Some((recording, branch)) = app.campaigns().shown() {
+                    for id in app.pages().placements().iter().map(|p| crate::map::MapSurface::Widget(p.id)).chain([crate::map::MapSurface::Page, crate::map::MapSurface::PopOut]) {
+                        let shows = app.map(id).filter(|map| !map.closed()).and_then(|map| map.showing()).map(|showing| (&showing.recording, showing.branch));
+                        assert!(shows.is_none_or(|shows| shows == (&recording.id, branch.id)), "{id:?} shows {shows:?}, not the shown campaign, after {next:?}");
+                    }
+                }
                 if let Some(id) = app.frames().about() {
                     assert!(app.pages().placement(id).is_some(), "a frame state names a placement that is gone after {next:?}");
                 }
             }
             Ok(())
         });
+}
+
+const FOLDERS: [&str; 10] = [r"C:\Games\Hearts", "C:/Games", r"\\server\share\games", "/home/player/games", "games", r"C:games", r"\Games", r"\\server", "", "//server/share"];
+
+pub fn started(paths: PathSyntax, folders: crate::settings::Folders) -> (App, Vec<AppEffect>) {
+    let mut settings = Settings::default();
+    settings.folders = folders;
+    App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new(), paths, grid: GRID })
+}
+
+#[test]
+fn a_full_path_is_judged_by_the_hosts_own_syntax() {
+    let full = |syntax: PathSyntax| FOLDERS.iter().filter(|text| syntax.full(std::path::Path::new(text))).copied().collect::<Vec<_>>();
+    assert_eq!(full(PathSyntax::Windows), [r"C:\Games\Hearts", "C:/Games", r"\\server\share\games", "//server/share"]);
+    assert_eq!(full(PathSyntax::Unix), ["/home/player/games", "//server/share"]);
+}
+
+#[test]
+fn a_folder_that_is_not_a_full_path_here_is_refused_by_name_before_it_is_stored_or_read() {
+    use crate::settings::{not_full, Folders};
+    let windows = PathBuf::from(r"C:\Recordings");
+    let (mut app, effects) = started(PathSyntax::Unix, Folders { game: Some(PathBuf::from(r"D:\Steam\Hearts")), user: Some(PathBuf::from("/home/player/paradox")), recordings: Some(windows.clone()) });
+    assert!(effects.is_empty(), "a folder that is not a full path here is never handed to an effect: {effects:?}");
+    assert_eq!(app.settings().value().folders, Folders { game: None, user: Some(PathBuf::from("/home/player/paradox")), recordings: None });
+    let named = app.notices().about(&crate::notice::About::Refusal("settings".into())).map(|notice| notice.text.clone());
+    assert_eq!(named, Some(format!("{} {}", not_full("game folder", std::path::Path::new(r"D:\Steam\Hearts")), not_full("recordings folder", &windows))));
+    let mut next = app.settings().value().clone();
+    next.folders.recordings = Some(windows.clone());
+    let before = app.settings().clone();
+    assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(not_full("recordings folder", &windows)));
+    assert_eq!(*app.settings(), before);
+    let (mut app, _) = started(PathSyntax::Windows, Folders::default());
+    let mut next = app.settings().value().clone();
+    next.folders.recordings = Some(windows.clone());
+    let effects = app.step(AppEvent::Settings(next)).effects();
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if *folder == windows)), "{effects:?}");
+}
+
+#[test]
+fn no_folder_that_is_not_a_full_path_here_is_ever_stored_or_listed_under_either_syntax() {
+    use crate::settings::Folders;
+    let folder = |pick: u32| Some(PathBuf::from(FOLDERS[pick as usize % FOLDERS.len()])).filter(|_| pick % 11 != 0);
+    for (paths, seed) in [(PathSyntax::Windows, 0xf01d_0001), (PathSyntax::Unix, 0xf01d_0002)] {
+        crate::check::run(256, seed, vec(any::<u32>(), 1..24), |picks| {
+            let (mut app, mut effects) = started(paths, Folders { game: folder(picks[0]), user: folder(picks[0] / 7), recordings: folder(picks[0] / 49) });
+            for pick in &picks[1..] {
+                let mut next = app.settings().value().clone();
+                match pick % 3 {
+                    0 => next.folders.game = folder(pick / 3),
+                    1 => next.folders.user = folder(pick / 3),
+                    _ => next.folders.recordings = folder(pick / 3),
+                }
+                effects.extend(app.step(AppEvent::Settings(next)).effects());
+                if let Some(token) = app.settings().awaiting().first() {
+                    app.step(AppEvent::SettingsWrite(SaveEvent::Written(*token)));
+                }
+            }
+            for (what, path) in app.settings().value().folders.named() {
+                assert!(path.is_none_or(|path| paths.full(path)), "the {what} {path:?} was stored under {paths:?}");
+            }
+            for effect in &effects {
+                if let AppEffect::Library(LibraryEffect::List { folder, .. }) = effect {
+                    assert!(paths.full(folder), "{folder:?} was listed under {paths:?}");
+                }
+                if let AppEffect::Settings(SaveEffect::Write { document, .. }) = effect {
+                    assert!(document.0.folders.check(paths).is_ok(), "{:?} was written under {paths:?}", document.0.folders);
+                }
+            }
+            Ok(())
+        });
+    }
 }
