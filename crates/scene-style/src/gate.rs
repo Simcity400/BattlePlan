@@ -1,6 +1,5 @@
-use crate::colour::{self, Colour, Rgb, Srgb8, decode, encode, luminance_encoded, quantise};
+use crate::colour::{self, Colour, Rgb, Srgb8, decode, luminance_encoded, quantise};
 use crate::generated::{ColourRole, ColourRoles};
-use crate::glass::Blend;
 use crate::palette::{Vision, distance};
 use crate::theme::{Mode, ThemeError};
 
@@ -19,7 +18,6 @@ pub(crate) struct GateDesign {
     pub lights: &'static [ColourRole],
     pub tint: ColourRole,
     pub flat_tint: ColourRole,
-    pub blend: Blend,
     pub saturation: f32,
     pub text: f64,
     pub text_roles: &'static [ColourRole],
@@ -48,7 +46,6 @@ pub(crate) struct Panel {
     pub lights: Vec<Colour>,
     pub tint: Colour,
     pub flat_tint: Colour,
-    pub blend: Blend,
     pub saturation: f32,
 }
 
@@ -59,47 +56,53 @@ impl Panel {
             lights: design.lights.iter().map(|&role| get(role)).collect(),
             tint: get(design.tint),
             flat_tint: get(design.flat_tint),
-            blend: design.blend,
             saturation: design.saturation,
         }
     }
 
-    fn layer(&self, c: Colour, bottom: Rgb) -> Rgb {
-        compose(self.blend, c.srgb.encoded(), f64::from(c.alpha), bottom)
+    fn fold(&self, row: Rgb) -> [f64; 2] {
+        let dot = |c: Rgb| row[0] * c[0] + row[1] * c[1] + row[2] * c[2];
+        let start = dot(self.canvas.srgb.encoded());
+        self.lights.iter().fold([start, start], |[low, high], light| {
+            let (a, z) = (f64::from(light.alpha), dot(light.srgb.encoded()));
+            [low.min((1.0 - a) * low + a * z), high.max((1.0 - a) * high + a * z)]
+        })
     }
 
     pub fn drawn(&self, cover: impl Fn(usize) -> f64) -> [Rgb; 3] {
         let backdrop = self.lights.iter().enumerate().fold(self.canvas.srgb.encoded(), |acc, (i, light)| {
             let c = cover(i);
-            if c > 0.0 { compose(self.blend, light.srgb.encoded(), f64::from(light.alpha) * c, acc) } else { acc }
+            if c > 0.0 { compose(light.srgb.encoded(), f64::from(light.alpha) * c, acc) } else { acc }
         });
-        let saturated = saturate(self.blend, self.saturation, backdrop);
-        [self.layer(self.tint, backdrop), self.layer(self.tint, saturated), self.layer(self.flat_tint, backdrop)]
+        let saturated = colour::saturate(backdrop, f64::from(self.saturation));
+        [layer(self.tint, backdrop), layer(self.tint, saturated), layer(self.flat_tint, backdrop)]
     }
 }
 
+fn layer(c: Colour, bottom: Rgb) -> Rgb {
+    compose(c.srgb.encoded(), f64::from(c.alpha), bottom)
+}
+
 pub(crate) fn calm(design: &GateDesign, get: impl Fn(ColourRole) -> Colour) -> Rgb {
-    let (tint, canvas) = (get(design.tint), get(design.canvas));
-    compose(design.blend, tint.srgb.encoded(), f64::from(tint.alpha), canvas.srgb.encoded())
+    layer(get(design.tint), get(design.canvas).srgb.encoded())
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Against<'s> {
-    blend: Blend,
     spans: &'s [Span],
 }
 
 impl<'s> Against<'s> {
-    pub fn new(blend: Blend, spans: &'s [Span]) -> Self {
-        Self { blend, spans }
+    pub fn new(spans: &'s [Span]) -> Self {
+        Self { spans }
     }
 
     pub fn worst(self, ink: Colour) -> f64 {
         let (top, alpha) = (ink.srgb.encoded(), f64::from(ink.alpha));
         let worst = |&[low, high]: &Span| {
             let (panel_low, panel_high) = (luminance_encoded(low), luminance_encoded(high));
-            let ink_low = luminance_encoded(compose(self.blend, top, alpha, low));
-            let ink_high = luminance_encoded(compose(self.blend, top, alpha, high));
+            let ink_low = luminance_encoded(compose(top, alpha, low));
+            let ink_high = luminance_encoded(compose(top, alpha, high));
             if ink_low > panel_high {
                 (ink_low + 0.05) / (panel_high + 0.05)
             } else if ink_high < panel_low {
@@ -118,7 +121,6 @@ pub(crate) struct PanelSurfaces {
     pub lit: Rgb,
     pub lit_saturated: Rgb,
     pub flat: Rgb,
-    blend: Blend,
     every: [Span; 3],
     unsaturated: [Span; 2],
     calm_only: [Span; 1],
@@ -134,28 +136,21 @@ impl PanelSurfaces {
         }
         in_range(|| "the panel tint".to_owned(), panel.tint)?;
         in_range(|| "the flat panel tint".to_owned(), panel.flat_tint)?;
-        if panel.lights.len() > crate::generated::MAX_LIGHTS {
-            return Err(ThemeError::TooManyLights { count: panel.lights.len(), max: crate::generated::MAX_LIGHTS });
-        }
-        let corner = |lit: usize| panel.drawn(|i| if lit >> i & 1 == 1 { 1.0 } else { 0.0 });
-        let corners = 1usize << panel.lights.len();
-        let mut spans = [[[f64::MAX; 3], [f64::MIN; 3]]; 3];
-        for lit in 0..corners {
-            for (span, surface) in spans.iter_mut().zip(corner(lit)) {
-                for i in 0..3 {
-                    span[0][i] = span[0][i].min(surface[i]);
-                    span[1][i] = span[1][i].max(surface[i]);
-                }
-            }
-        }
-        let [plain, sat, flat] = spans;
-        let (none, all) = (corner(0), corner(corners - 1));
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let backdrop = |rows: [Rgb; 3], clip: bool| {
+            let ends = rows.map(|row| panel.fold(row).map(|v| if clip { v.clamp(0.0, 1.0) } else { v }));
+            [0, 1].map(|end| [ends[0][end], ends[1][end], ends[2][end]])
+        };
+        let [low, high] = backdrop(identity, false);
+        let [sat_low, sat_high] = backdrop(colour::saturation_rows(f64::from(panel.saturation)), true);
+        let over = |tint: Colour, [low, high]: [Rgb; 2]| [layer(tint, low), layer(tint, high)];
+        let (plain, sat, flat) = (over(panel.tint, [low, high]), over(panel.tint, [sat_low, sat_high]), over(panel.flat_tint, [low, high]));
+        let (none, all) = (panel.drawn(|_| 0.0), panel.drawn(|_| 1.0));
         Ok(Self {
             calm: none[0],
             lit: all[0],
             lit_saturated: all[1],
             flat: none[2],
-            blend: panel.blend,
             every: [plain, sat, flat],
             unsaturated: [plain, flat],
             calm_only: [[none[0]; 2]],
@@ -163,31 +158,25 @@ impl PanelSurfaces {
     }
 
     pub fn all(&self) -> Against<'_> {
-        Against::new(self.blend, &self.every)
+        Against::new(&self.every)
+    }
+
+    #[cfg(test)]
+    pub fn spans(&self) -> &[Span; 3] {
+        &self.every
     }
 
     fn unsaturated(&self) -> Against<'_> {
-        Against::new(self.blend, &self.unsaturated)
+        Against::new(&self.unsaturated)
     }
 
     fn calm_only(&self) -> Against<'_> {
-        Against::new(self.blend, &self.calm_only)
+        Against::new(&self.calm_only)
     }
 }
 
-fn compose(blend: Blend, top: Rgb, alpha: f64, bottom: Rgb) -> Rgb {
-    match blend {
-        Blend::Srgb => colour::over_encoded(top, alpha, bottom),
-        Blend::Linear => colour::over_linear(top, alpha, bottom),
-    }
-}
-
-fn saturate(blend: Blend, amount: f32, rgb: Rgb) -> Rgb {
-    let amount = f64::from(amount);
-    match blend {
-        Blend::Srgb => colour::saturate(rgb, amount),
-        Blend::Linear => colour::saturate(rgb.map(decode), amount).map(encode),
-    }
+fn compose(top: Rgb, alpha: f64, bottom: Rgb) -> Rgb {
+    colour::over_encoded(top, alpha, bottom)
 }
 
 fn in_range(name: impl FnOnce() -> String, c: Colour) -> Result<(), ThemeError> {

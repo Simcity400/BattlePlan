@@ -111,13 +111,12 @@ pub enum FloorTarget {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ThemeError {
-    ContrastOutOfRange { contrast: f32, min: f32, max: f32 },
+    ContrastOutOfRange { contrast: f32, min: f64, max: f64 },
     FloorUnreachable { role: ColourRole, ratio: f32, on: FloorTarget },
     TextBelowGate { role: ColourRole, ratio: f32, min: f32 },
     MarkBelowGate { slot: usize, ratio: f32, min: f32 },
     MarkRoleBelowGate { role: ColourRole, ratio: f32, min: f32 },
     FillBelowGate { ratio: f32, min: f32 },
-    TooManyLights { count: usize, max: usize },
     CanvasTranslucent { alpha: f32 },
     AlphaOutOfRange { colour: String, alpha: f32 },
     FloorOnTranslucent { role: ColourRole, on: ColourRole, alpha: f32 },
@@ -151,9 +150,6 @@ impl fmt::Display for ThemeError {
             }
             Self::FillBelowGate { ratio, min } => {
                 write!(f, "the fill is {ratio:.2}:1 at its worst on glass, below {min}:1 for a mark")
-            }
-            Self::TooManyLights { count, max } => {
-                write!(f, "the backdrop has {count} lights; the gate measures every on/off corner and takes at most {max}")
             }
             Self::CanvasTranslucent { alpha } => {
                 write!(f, "the backdrop canvas has alpha {alpha}; the panel is measured over an opaque canvas")
@@ -219,9 +215,9 @@ impl Theme {
         let (min, max) = CONTRAST_RANGE;
         let contrast = f64::from(inputs.contrast);
         if !(contrast >= min && contrast <= max) {
-            return Err(ThemeError::ContrastOutOfRange { contrast: inputs.contrast, min: min as f32, max: max as f32 });
+            return Err(ThemeError::ContrastOutOfRange { contrast: inputs.contrast, min, max });
         }
-        let derived = Derivation::new(inputs).run(&RESOLVE_ORDER)?;
+        let derived = Derivation::new(inputs).run(&RESOLVE_ORDER[inputs.mode.index()])?;
         let report = gate::check(&Gate::of(&GATE, &derived.colour, derived.series.colours(), inputs.mode))?;
         Ok(Theme { inputs, report, ..derived })
     }
@@ -390,7 +386,7 @@ impl Derivation {
         let (against, target) = match floor.on {
             FloorOn::Calm => {
                 point = [[gate::calm(&GATE, |role| self.get(role)); 2]];
-                (Against::new(GATE.blend, &point), FloorTarget::CalmPanel)
+                (Against::new(&point), FloorTarget::CalmPanel)
             }
             FloorOn::Panels => {
                 panels = PanelSurfaces::over(&Panel::of(&GATE, |role| self.get(role)))?;
@@ -399,7 +395,7 @@ impl Derivation {
             FloorOn::Role(on) => {
                 opaque_target(role, on, self.get(on))?;
                 point = [[self.get(on).srgb.encoded(); 2]];
-                (Against::new(GATE.blend, &point), FloorTarget::Role(on))
+                (Against::new(&point), FloorTarget::Role(on))
             }
         };
         let lighter = match floor.on {
