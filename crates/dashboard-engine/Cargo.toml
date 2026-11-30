@@ -17,9 +17,14 @@ timeline.workspace = true
 views.workspace = true
 widget-bars.workspace = true
 widget-core.workspace = true
+widget-table.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+recorder-derive-framework.workspace = true
+replay-data.workspace = true
+replay-journal = { workspace = true, features = ["test-support"] }
+replay-recording.workspace = true
 scene-style.workspace = true
 
 [lints]

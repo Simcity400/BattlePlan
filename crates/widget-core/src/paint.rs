@@ -1,13 +1,20 @@
 use std::hash::Hash;
 
 use scene_marks::motion::Decimal;
-use scene_marks::{Color, Hatch, Key, Point, Rect, RectStyle, ShapedText};
-use scene_style::{ColourRole, RadiusRole, StrokeRole};
+use scene_marks::{Color, Hatch, Key, Point, RampId, Rect, RectStyle, ShapedText};
+use scene_style::{ColourRole, RadiusRole, RampKind, StrokeRole};
 
 use crate::ctx::{Ctx, baseline};
 use crate::fixed::Fixed;
 use crate::format::{Format, Formatted, Look, format_shown};
 use crate::out::Out;
+
+pub fn ramp_id(kind: RampKind) -> RampId {
+    match kind {
+        RampKind::Sequential => RampId(0),
+        RampKind::Diverging => RampId(1),
+    }
+}
 
 pub fn hatch(cx: &Ctx<'_>, radius: f32) -> Hatch {
     Hatch {
