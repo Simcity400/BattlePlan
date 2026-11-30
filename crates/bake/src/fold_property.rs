@@ -277,3 +277,9 @@ fn unplaced_survives_recovery() {
     assert_eq!(dataset::rows::population(&factories[2]).unplaced, 1, "the reading of a slot nobody holds is counted once the table is whole again");
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
+
+#[test]
+fn refused_hour_has_no_part_columns() {
+    let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(Vec::new()).covered(TableId::TagHolders, Coverage::Truncated), HourPlan::recorded(Vec::new()).covered(TableId::TagHolders, Coverage::Truncated)];
+    check(&Plan::new(vec![RunPlan::new(hours)]), &[], (false, 0, 0)).unwrap();
+}
