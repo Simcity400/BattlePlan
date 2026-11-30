@@ -181,6 +181,11 @@ impl BandEdges {
         (self.a0.min(self.a1).min(self.b0).min(self.b1), self.a0.max(self.a1).max(self.b0).max(self.b1))
     }
 
+    pub fn finite(x: (f32, f32), edges: &Tween<BandEdges>, curvature: f32) -> bool {
+        let all = |e: BandEdges| [e.a0, e.a1, e.b0, e.b1];
+        [x.0, x.1, curvature].into_iter().chain(all(edges.from)).chain(all(edges.to)).all(f32::is_finite)
+    }
+
     pub fn crossed(edges: &Tween<BandEdges>) -> bool {
         let gaps = [edges.from.a0 - edges.from.a1, edges.from.b0 - edges.from.b1, edges.to.a0 - edges.to.a1, edges.to.b0 - edges.to.b1];
         gaps.iter().any(|g| *g > 0.0) && gaps.iter().any(|g| *g < 0.0)
@@ -1344,6 +1349,10 @@ impl SceneBuilder {
 
     pub fn band(&mut self, key: Key, x: (f32, f32), edges: impl Into<Tween<BandEdges>>, style: &BandStyle) {
         let t = edges.into();
+        if !BandEdges::finite(x, &t, style.curvature) {
+            self.skipping = true;
+            return;
+        }
         if BandEdges::crossed(&t) {
             self.skipping = true;
             self.fault(FaultKind::CrossedBand, key);
@@ -1430,6 +1439,9 @@ impl SceneBuilder {
 
     pub fn hit_band(&mut self, key: Key, x: (f32, f32), edges: impl Into<Tween<BandEdges>>, curvature: f32) {
         let edges = edges.into();
+        if !BandEdges::finite(x, &edges, curvature) {
+            return;
+        }
         if BandEdges::crossed(&edges) {
             self.fault(FaultKind::CrossedBand, key);
             return;
