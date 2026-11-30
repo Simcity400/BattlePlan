@@ -6,6 +6,8 @@ mod format;
 mod image;
 mod key;
 mod sys;
+#[cfg(test)]
+mod testing;
 mod view;
 mod writer;
 

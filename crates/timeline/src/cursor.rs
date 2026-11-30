@@ -116,7 +116,7 @@ impl Timeline {
 
     fn settle(&mut self) -> Result<(), Error> {
         if self.commit.fine_frontier == self.header.span.last() {
-            self.source = Source::Settled(Image::map(&self.file)?);
+            self.source = Source::Settled(Image::map(&self.file, self.header.directory, self.commit.data_end)?);
         }
         Ok(())
     }
@@ -174,7 +174,7 @@ pub(crate) fn resolve(span: Span, commit: &Commit, hour: i32) -> Result<(Target,
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum BaseId {
     End(Pass, i64),
-    Sub(u64),
+    Sub(u32, Ref),
 }
 
 struct End<S> {
@@ -261,10 +261,10 @@ impl<S: Clone> Engine<S> {
         } else {
             let sub = record.entry(usize::from(entry.base));
             derive(&mut self.sub, view, codec, &self.end.as_ref().expect("day base is held").state, day_base, sub.payload)?;
-            BaseId::Sub(sub.payload.offset)
+            BaseId::Sub(day, sub.payload)
         };
         let base_state = match base {
-            BaseId::Sub(_) => &self.sub.as_ref().expect("sub-base is held").state,
+            BaseId::Sub(..) => &self.sub.as_ref().expect("sub-base is held").state,
             BaseId::End(..) => &self.end.as_ref().expect("day base is held").state,
         };
         derive(&mut self.current, view, codec, base_state, base, entry.payload)?;
@@ -400,53 +400,11 @@ impl<C: Codec> Cursor<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CodecError, ViewKey, Writer};
+    use crate::{
+        Writer,
+        testing::{Dir, Int, Raw, key},
+    };
     use std::path::PathBuf;
-
-    struct Raw;
-
-    impl Codec for Raw {
-        type State = Vec<u8>;
-
-        fn encode_full(&mut self, state: &Vec<u8>, out: &mut Vec<u8>) {
-            out.extend_from_slice(state);
-        }
-
-        fn decode_full(&mut self, bytes: &[u8]) -> Result<Vec<u8>, CodecError> {
-            Ok(bytes.to_vec())
-        }
-
-        fn encode_delta(&mut self, _: &Vec<u8>, new: &Vec<u8>, out: &mut Vec<u8>) {
-            out.extend_from_slice(new);
-        }
-
-        fn apply_delta(&mut self, state: &mut Vec<u8>, delta: &[u8]) -> Result<(), CodecError> {
-            state.clear();
-            state.extend_from_slice(delta);
-            Ok(())
-        }
-    }
-
-    struct Dir(PathBuf);
-
-    impl Dir {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join("timeline-tests").join(format!("unit-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("scratch directory");
-            Self(dir)
-        }
-    }
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn key() -> CacheKey {
-        CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("unit"), 1)
-    }
 
     fn salted(hour: i32, salt: u8) -> Vec<u8> {
         vec![(hour as u8) ^ salt; 256]
@@ -622,6 +580,64 @@ mod tests {
         let position = cursor.seek(1).expect("seek");
         assert_eq!(position.quality, Quality::Exact);
         assert_eq!(cursor.state(), Some(&b"buckeroo".to_vec()));
+        let view = cursor.timeline.view();
+        let record = view.fine_record(0).expect("record").expect("the open record");
+        let entry = record.entry(record.reading_at(1).expect("the reading"));
+        assert!(matches!(view.payload(entry.payload), Ok(std::borrow::Cow::Owned(_))), "read from the file, not borrowed from a map");
         drop(writer);
+    }
+
+    fn sub_bases_sharing_an_offset(dir: &Dir) -> (std::path::PathBuf, Writer<Int>, Span) {
+        let path = dir.file("t.bptl");
+        let span = Span::new(0, 23).expect("span");
+        let mut writer = Writer::create(&path, &key(), span, Int, &0).expect("create");
+        for (hour, state) in (1..).zip([9i64, 10, 2, 1, 2, 4, 5]) {
+            writer.append_hour(hour, Some(&state)).expect("append");
+        }
+        writer.commit().expect("commit");
+        assert_eq!(writer.stats().sub_bases, 3, "states 10, 1 and 4 are sub-bases");
+        (path, writer, span)
+    }
+
+    #[test]
+    fn two_sub_bases_at_one_offset_are_two_bases() {
+        let dir = Dir::new("sub-offset");
+        let (path, writer, span) = sub_bases_sharing_an_offset(&dir);
+        let mut cursor = Cursor::open(&path, &key(), span, Int).expect("open");
+        cursor.seek(5).expect("seek 5");
+        assert_eq!(cursor.state(), Some(&2));
+        let position = cursor.seek(7).expect("seek 7");
+        assert_eq!((position.quality, cursor.state()), (Quality::Exact, Some(&5)));
+        drop(writer);
+    }
+
+    #[test]
+    fn two_sub_bases_at_one_offset_are_two_bases_across_settling() {
+        let dir = Dir::new("sub-offset-settle");
+        let (path, mut writer, span) = sub_bases_sharing_an_offset(&dir);
+        let mut cursor = Cursor::open(&path, &key(), span, Int).expect("open");
+        cursor.seek(5).expect("seek 5");
+        assert_eq!(cursor.state(), Some(&2));
+        while let Some(hour) = writer.next_hour() {
+            writer.append_hour(hour, None).expect("quiet hour");
+        }
+        writer.close().expect("close");
+        let position = cursor.seek(7).expect("seek 7");
+        assert!(matches!(cursor.timeline.source, Source::Settled(_)));
+        assert_eq!((position.quality, cursor.state()), (Quality::Exact, Some(&5)));
+    }
+
+    #[test]
+    fn a_settled_reader_maps_only_the_committed_range() {
+        let dir = Dir::new("mapped-range");
+        let path = dir.file("t.bptl");
+        bake(&path, 0, 99);
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).expect("open");
+        std::io::Write::write_all(&mut file, &[9u8; 5000]).expect("an uncommitted tail");
+        drop(file);
+        let cursor = Cursor::open(&path, &key(), Span::new(0, 99).expect("span"), Raw).expect("open");
+        let committed = cursor.timeline.commit.data_end - cursor.timeline.header.directory;
+        let Source::Settled(image) = &cursor.timeline.source else { panic!("a complete timeline settles") };
+        assert_eq!(image.len(), committed as usize, "the mapping is the committed range, not the file");
     }
 }
