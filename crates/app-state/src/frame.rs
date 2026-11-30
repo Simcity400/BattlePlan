@@ -1,0 +1,153 @@
+use crate::layout::{Change, Placement, PlacementId, TimeMode};
+use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Token, Transition};
+
+pub const UNDO_SECONDS: f64 = 6.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Popover {
+    Settings,
+    Countries,
+    Time,
+    View,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Frames {
+    Resting,
+    Open { placement: PlacementId, popover: Popover },
+    Undoable { placement: PlacementId, before: Placement, left: f64 },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FramesEvent {
+    Open(PlacementId, Popover),
+    Close,
+    Set(PlacementId, Change),
+    Reset { current: Placement, default: Placement },
+    Undo,
+    Tick(f64),
+    Gone(PlacementId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FramesEffect {
+    Change(PlacementId, Change),
+}
+
+impl Kind for FramesEvent {
+    fn kind(&self) -> &'static str {
+        match self {
+            FramesEvent::Open(..) => "open",
+            FramesEvent::Close => "close",
+            FramesEvent::Set(..) => "set",
+            FramesEvent::Reset { .. } => "reset",
+            FramesEvent::Undo => "undo",
+            FramesEvent::Tick(_) => "tick",
+            FramesEvent::Gone(_) => "gone",
+        }
+    }
+}
+
+impl Event for FramesEvent {}
+
+impl Kind for FramesEffect {
+    fn kind(&self) -> &'static str {
+        "change"
+    }
+}
+
+fn settings_of(placement: &Placement) -> Placement {
+    Placement { id: PlacementId(0), cell: crate::layout::Cell { x: 0, y: 0, w: 1, h: 1 }, ..placement.clone() }
+}
+
+impl Frames {
+    fn about(&self) -> Option<PlacementId> {
+        match self {
+            Frames::Resting => None,
+            Frames::Open { placement, .. } | Frames::Undoable { placement, .. } => Some(*placement),
+        }
+    }
+}
+
+impl Machine for Frames {
+    type Event = FramesEvent;
+    type Effect = FramesEffect;
+
+    const TABLE: &'static [Transition] = table! {
+        "resting", "open" => "open";
+        "open", "open" => "open";
+        "undoable", "open" => "open";
+        "open", "close" => "resting";
+        "resting", "set" => "resting" ["change"];
+        "open", "set" => "open" ["change"];
+        "open", "set" => "resting" ["change"];
+        "undoable", "set" => "resting" ["change"];
+        "resting", "reset" => "undoable" ["change"];
+        "open", "reset" => "undoable" ["change"];
+        "undoable", "reset" => "undoable" ["change"];
+        "undoable", "undo" => "resting" ["change"];
+        "undoable", "tick" => "undoable";
+        "undoable", "tick" => "resting";
+        "open", "gone" => "resting";
+        "undoable", "gone" => "resting";
+    };
+    const RESTING: &'static [&'static str] = &["resting", "open", "undoable"];
+
+    fn step(&mut self, event: FramesEvent) -> Outcome<FramesEffect> {
+        match (&*self, event) {
+            (Frames::Open { placement, popover }, FramesEvent::Open(at, chosen)) if *placement == at && *popover == chosen => Outcome::Ignored(Ignored::Unchanged),
+            (_, FramesEvent::Open(placement, popover)) => {
+                *self = Frames::Open { placement, popover };
+                Outcome::none()
+            }
+            (Frames::Open { .. }, FramesEvent::Close) => {
+                *self = Frames::Resting;
+                Outcome::none()
+            }
+            (state, FramesEvent::Set(placement, change)) => {
+                let closes = matches!(state, Frames::Open { placement: at, popover: Popover::Time } if *at == placement)
+                    && matches!(change, Change::Time(TimeMode::Follow | TimeMode::Campaign));
+                if closes || matches!(state, Frames::Undoable { .. }) {
+                    *self = Frames::Resting;
+                }
+                Outcome::one(FramesEffect::Change(placement, change))
+            }
+            (_, FramesEvent::Reset { current, default }) => {
+                if settings_of(&current) == settings_of(&default) {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                let placement = current.id;
+                *self = Frames::Undoable { placement, before: current, left: UNDO_SECONDS };
+                Outcome::one(FramesEffect::Change(placement, Change::Settings(default)))
+            }
+            (Frames::Undoable { placement, before, .. }, FramesEvent::Undo) => {
+                let effect = FramesEffect::Change(*placement, Change::Settings(before.clone()));
+                *self = Frames::Resting;
+                Outcome::one(effect)
+            }
+            (_, FramesEvent::Tick(seconds)) if !(seconds.is_finite() && seconds > 0.0) => Outcome::Ignored(Ignored::NotNow),
+            (Frames::Undoable { placement, before, left }, FramesEvent::Tick(seconds)) => {
+                let left = left - seconds;
+                *self = if left > 0.0 { Frames::Undoable { placement: *placement, before: before.clone(), left } } else { Frames::Resting };
+                Outcome::none()
+            }
+            (state, FramesEvent::Gone(placement)) if state.about() == Some(placement) => {
+                *self = Frames::Resting;
+                Outcome::none()
+            }
+            _ => Outcome::Ignored(Ignored::NotNow),
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Frames::Resting => "resting",
+            Frames::Open { .. } => "open",
+            Frames::Undoable { .. } => "undoable",
+        }
+    }
+
+    fn awaiting(&self) -> Vec<Token> {
+        Vec::new()
+    }
+}

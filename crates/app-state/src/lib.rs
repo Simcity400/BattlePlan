@@ -1,4 +1,5 @@
 pub mod document;
+pub mod frame;
 pub mod layout;
 pub mod library;
 pub mod machine;
