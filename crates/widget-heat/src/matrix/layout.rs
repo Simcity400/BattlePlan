@@ -480,7 +480,7 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
     for c in f.cols.0..f.cols.1 {
         let column = m.columns.rows()[c].key.0.clone();
         let cf = facts::cell(m, i, &column);
-        let nf = next_row.map(|(n, j)| facts::cell(n, j, &column));
+        let nf = next_row.filter(|(n, _)| n.columns.position(&RowKey(column.clone())).is_some()).map(|(n, j)| facts::cell(n, j, &column));
         let (look, shown) = look_of(&cf, f.census, nf.as_ref().zip(f.next_census), cx);
         let x = c as f32 * g.cw;
         let rect = Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half);
@@ -497,8 +497,7 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
         let fig_x1 = r.x1 - st.pad;
         let bar_x0 = r.x0 + st.pad;
         let bar_max = fits(fig_x1 - st.margin_figure_width - st.margin_gap - bar_x0);
-        let look = fact.text().look;
-        let shown = Shown::of(look);
+        let shown = rf.margin_shown().unwrap_or(Shown::Missing);
         let bar_rect = |w: f32| Rect::from_size(bar_x0, (middle - f32::midpoint(st.margin_bar_height, 0.0)).round(), w, st.margin_bar_height);
         let text = rf.margin_printed().map(|s| {
             let t = cx.shape(&s, TypeRole::Data, Some(st.margin_figure_width));
@@ -671,7 +670,12 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
             let group_at = model.rows.column(col::GROUP);
             let group = |t: &MatrixModel, j: usize| group_at.and_then(|c| t.rows.get(j, c)).and_then(|c| c.base().key().cloned());
             let same_divider = p.divider == (i > 0 && group(model, i) != group(model, i - 1));
-            let next_same = unchanged(next.and_then(|n| n.rows.position(key).map(|k| (&n.rows, k))), prev_next.and_then(|n| n.rows.position(key).map(|k| (&n.rows, k))), None);
+            let next_columns = match (next, prev_next) {
+                (Some(n), Some(pn)) => same_keys(&n.columns, &pn.columns),
+                (None, None) => true,
+                _ => false,
+            };
+            let next_same = next_columns && unchanged(next.and_then(|n| n.rows.position(key).map(|k| (&n.rows, k))), prev_next.and_then(|n| n.rows.position(key).map(|k| (&n.rows, k))), None);
             let stamp = row_stamp((&model.rows, i), Some(((&pm.rows, j), p.stamp)), None, i == j && same_divider && next_same);
             if stamp == p.stamp {
                 visible.push(p);

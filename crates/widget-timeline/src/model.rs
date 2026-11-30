@@ -178,6 +178,7 @@ pub struct TimelineDelta {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuildError {
     DuplicateLane(RowKey),
+    LaneKey(RowKey),
     DuplicateRun(RowKey),
     Columns { lanes: bool, column: Arc<str> },
     WrongCell { row: RowKey, column: &'static str },
@@ -205,6 +206,7 @@ impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             BuildError::DuplicateLane(k) => write!(f, "two lanes share the key {k:?}"),
+            BuildError::LaneKey(k) => write!(f, "lane {k:?} holds the run-key separator U+001F; a run's key is its lane, the separator and its id, so no lane key may hold the separator"),
             BuildError::DuplicateRun(k) => write!(f, "two runs share the key {k:?}"),
             BuildError::Columns { lanes: true, column } => write!(f, "the lane columns are not the timeline's; {column:?} is out of place"),
             BuildError::Columns { lanes: false, column } => write!(f, "the run columns are not the timeline's; {column:?} is out of place"),
@@ -238,7 +240,7 @@ impl From<BuildError> for Refusal {
     fn from(e: BuildError) -> Refusal {
         let said = Refusal::new(e.to_string());
         match e {
-            BuildError::DuplicateLane(row) | BuildError::DuplicateRun(row) | BuildError::RunKey(row) => said.row(row),
+            BuildError::DuplicateLane(row) | BuildError::LaneKey(row) | BuildError::DuplicateRun(row) | BuildError::RunKey(row) => said.row(row),
             BuildError::Columns { column, .. } => said.column(column),
             BuildError::WrongCell { row, column } | BuildError::Fixed { row, column } => said.row(row).column(column),
             BuildError::ParentUnknown(row) | BuildError::ParentShut(row) => said.row(row).column(col::PARENT),
@@ -297,6 +299,9 @@ fn check_lane(lanes: &Table, i: usize) -> Result<(), BuildError> {
     let row = &lanes.rows()[i];
     let wrong = |column| BuildError::WrongCell { row: row.key.clone(), column };
     let c = |l: L| &row.cells[l.at()];
+    if row.key.as_str().contains(SEP) {
+        return Err(BuildError::LaneKey(row.key.clone()));
+    }
     if !matches!(c(L::Name), Cell::Text(_)) {
         return Err(wrong(col::NAME));
     }

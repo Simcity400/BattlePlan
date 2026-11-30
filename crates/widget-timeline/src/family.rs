@@ -57,6 +57,7 @@ impl Family for Timeline {
                         intents.push(Intent::Seek { hour });
                     }
                 }
+                ListEvent::Activate(TimelineTarget::Gap(..)) => {}
                 ListEvent::Activate(TimelineTarget::Toggle(lane)) => {
                     toggle(model, &mut next, &lane);
                 }
@@ -156,6 +157,11 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
     let band = l.lane_rect(line);
     match target {
         TimelineTarget::Toggle(_) => None,
+        TimelineTarget::Gap(_, first) => {
+            let g = model.spec.0.gaps.iter().find(|g| g.first == *first).map(|g| facts::gap(g, model.hour))?;
+            let anchor = Rect::new(l.x(g.first).max(l.geo.plot.0), band.y0, l.x(g.last.saturating_add(1)).min(l.geo.plot.1).max(l.x(g.first)), band.y1);
+            Some(Tooltip { title: lane.title(), hour: Some(model.hour), rows: vec![g.tip()], note: None, anchor })
+        }
         TimelineTarget::Run(_, run) => {
             let row = model.runs.row(run)?;
             let f = facts::run(model, row)?;

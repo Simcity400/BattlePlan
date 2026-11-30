@@ -177,6 +177,15 @@ fn a_finished_run_is_a_kept_group_and_only_the_open_run_moves() {
     assert_eq!(l.visible[0].done_stamp, before, "an hour later the finished runs are the same group");
     let stats = p.scene().last_reconcile();
     assert!(stats.groups_kept + 4 >= stats.groups, "{stats:?}");
+    let seeded = |hour: i32| model_of(&Spec { lanes: vec![vec![(14, 23, 0, Value::Zero), (75, 20, 0, Value::Zero)], vec![]], hour, categorical: false, diverging: false, gap: true, section: false, art: false });
+    let mut q = Panel::<HeatLanes>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (240.0, 120.0));
+    q.set_body(widget_core::Body::Picture);
+    q.set_model(seeded(400), None);
+    q.rebuild(&cx, Fades::NONE);
+    let before = q.layout().unwrap().visible[0].done_stamp;
+    q.set_model(seeded(401), None);
+    q.rebuild(&cx, Fades::NONE);
+    assert_eq!(q.layout().unwrap().visible[0].done_stamp, before, "at sub-pixel zoom with a gap, an hour later the finished tiles clear of the playhead are the same group");
 }
 
 fn big(n: usize) -> Valid<LanesModel> {
@@ -217,6 +226,86 @@ fn a_tile_shorter_than_a_pixel_still_draws_and_nothing_past_the_hour_is_hit() {
     assert!(tile.rect.from.width() >= kit.cx().hairline());
     let past = Point::new(d.layout.geo.plot.x1 - 2.0, d.layout.geo.rows_top + d.layout.tops[0].0 + 4.0);
     assert!(!matches!(d.scene.hit(past).and_then(|k| d.picture.target(k)), Some(Target::Body(LaneTarget::Run(..) | LaneTarget::Hole(..)))), "nothing after the displayed hour is hit");
+}
+
+#[test]
+fn gap_hours_have_no_run_target() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let paused = "The collector was paused.";
+    let at = |hour: i32| {
+        let mut b = LanesBuilder::new(s + hour, (s, s + 9), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+        b.gap(s + 4, s + 5, reason(paused));
+        b.lane("a", LaneHead::named("A")).run("a", s, None, level(known(70)));
+        b.build().unwrap()
+    };
+    let m = at(9);
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
+    let g = d.layout.geo;
+    let y = g.rows_top - d.layout.scroll + d.layout.visible[0].track.centre().y;
+    let x = f32::midpoint(g.x(s + 4), g.x(s + 5));
+    let got = d.scene.hit(Point::new(x, y)).and_then(|k| d.picture.target(k));
+    assert_eq!(got, Some(Target::Body(LaneTarget::Hole(RowKey::from("a"), s + 4))), "an hour inside a gap is the gap's, not the run's");
+    let tip = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("a"), s + 4)).unwrap();
+    assert_eq!(tip.rows[0].value, TipValue::NotRecorded(paused.into()));
+    assert_eq!(shown_in(&m, &d.layout, "a", &format!("hole {}", s + 4)), Some(Shown::Missing));
+    let inside = at(5);
+    let d = draw::<HeatLanes>(&kit, &inside, None, &LanesState::default(), body(640.0, 300.0));
+    let ro = crate::lanes::family::tooltip(&inside, &d.layout, &LaneTarget::Readout(RowKey::from("a"))).unwrap();
+    assert_eq!(ro.rows[0].value, TipValue::NotRecorded(paused.into()), "the displayed hour inside a gap reads as the gap");
+    assert_eq!(d.layout.visible[0].spoken.1, paused);
+}
+
+#[test]
+fn negative_lower_bound_does_not_bound_magnitude() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + 9, (s, s + 9), Scale::diverging(Format::Integer));
+    b.lane("a", LaneHead::named("A")).lane("b", LaneHead::named("B"));
+    b.run("a", s, None, level(known(3))).run("b", s, None, level(at_least(-10)));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
+    let high = &d.layout.census.span.high;
+    assert!(matches!(high, Value::Partial { bound: widget_core::value::Bound::Partial, .. }), "a lower bound below the midpoint bounds no magnitude, so the end is not a bound: {high:?}");
+    assert_eq!(high.measured(), Some(Fixed::integer(3)), "the end is what the exact figures give");
+}
+
+#[test]
+fn subpixel_tile_stops_at_playhead() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s, (s, s + 438_000 - 1), Scale::sequential(Format::Integer));
+    b.lane("a", LaneHead::named("A")).run("a", s, None, level(known(71)));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
+    let g = d.layout.geo;
+    let playhead = g.x(s + 1);
+    let lane = &d.layout.visible[0];
+    for t in lane.done.iter().chain(&lane.live) {
+        assert!(t.rect.from.x1 <= playhead && t.rect.to.x1 <= playhead, "{:?} is drawn past the playhead at {playhead}", t.rect);
+        assert!(t.rect.from.width() >= kit.cx().hairline(), "a tile still has area");
+    }
+    let y = g.rows_top - d.layout.scroll + lane.track.centre().y;
+    let got = d.scene.hit(Point::new(playhead + 0.5, y)).and_then(|k| d.picture.target(k));
+    assert!(!matches!(got, Some(Target::Body(LaneTarget::Run(..) | LaneTarget::Hole(..)))), "half a pixel after the playhead hit {got:?}");
+}
+
+#[test]
+fn parts_readout_names_the_swatch() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + 9, (s, s + 9), Scale::sequential(Format::Integer));
+    b.category(Category::new("red", "Red", Some(Paint::Series(0)))).category(Category::new("blue", "Blue", Some(Paint::Series(1))));
+    let share = |n: i128| Value::known(Fixed::new(n, 2).unwrap());
+    b.lane("a", LaneHead::named("A")).run("a", s, None, Tile::Parts(Arc::from([(Arc::from("red"), share(75)), (Arc::from("blue"), share(25))])));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
+    let lane = &d.layout.visible[0];
+    let red = Paint::Series(0).resolve(&kit.tokens);
+    let Some((_, TileLook::Stripes { stripes, .. })) = &lane.readout.as_ref().unwrap().swatch else { panic!("a parts swatch") };
+    let widest = stripes.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).unwrap().2;
+    assert_eq!(widest, red, "the swatch shows the largest part");
+    assert!(lane.spoken.1.starts_with("Red"), "the readout names the part its swatch shows: {:?}", lane.spoken.1);
 }
 
 #[derive(Clone, Debug)]
@@ -470,8 +559,8 @@ proptest! {
             prop_assert!(n.is_some());
             let v = n.and_then(|n| n.value.clone()).unwrap();
             let runs: Vec<&crate::Run> = d.layout.index.runs(&m, &p.key).collect();
-            let now = crate::lanes::facts::at_hour(&runs, m.hour).map(|r| crate::lanes::facts::tile(&m, &r.tile));
-            prop_assert_eq!(v.printed, now.as_ref().map_or_else(|| crate::lanes::facts::UNCOVERED.to_owned(), |t| t.printed()));
+            let now = crate::lanes::facts::at_hour(&m, &runs, m.hour).map(|r| crate::lanes::facts::tile(&m, &r.tile));
+            prop_assert_eq!(v.printed, now.as_ref().map_or_else(|| crate::lanes::facts::missing_at(&m, m.hour).to_owned(), |t| t.printed()));
         }
     }
 
@@ -493,6 +582,40 @@ proptest! {
                 }
                 let got = d.scene.hit(at).and_then(|k| d.picture.target(k));
                 prop_assert!(matches!(&got, Some(Target::Body(x)) if *x == t.target), "{got:?} for {:?}", t.target);
+            }
+        }
+    }
+
+    #[test]
+    fn no_hit_tooltip_or_node_of_a_run_covers_a_gap_hour(spec in arb_spec(), hour in 100i32..140) {
+        let kit = Kit::new();
+        let spec = Spec { gap: true, hour: spec.hour.min(hour), ..spec };
+        let m = model_of(&spec);
+        let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(800.0, 1200.0));
+        let g = d.layout.geo;
+        let nodes = d.scene.semantics();
+        for gap in m.spec.0.gaps.iter().filter(|gap| gap.first <= m.hour) {
+            let (gx0, gx1) = (g.x(gap.first), g.x(gap.last.min(m.hour) + 1));
+            let mid = f32::midpoint(gx0, gx1);
+            let inside = gap.first <= m.hour && m.hour <= gap.last;
+            for p in d.layout.visible.iter().filter(|p| p.section.is_none()) {
+                for t in p.done.iter().chain(&p.live).filter(|t| matches!(t.target, LaneTarget::Run(..))) {
+                    let r = t.rect.from;
+                    prop_assert!(gx1 - gx0 < 3.0 || r.x1 <= mid || r.x0 >= mid, "{:?} covers the gap {:?}", t.target, gap);
+                }
+                let y = g.rows_top - d.layout.scroll + p.track.centre().y;
+                if gx1 - gx0 >= 3.0 && y < g.rows_top + g.viewport {
+                    let got = d.scene.hit(Point::new(mid, y)).and_then(|k| d.picture.target(k));
+                    prop_assert!(matches!(&got, Some(Target::Body(LaneTarget::Hole(..)))), "{got:?} inside the gap {:?}", gap);
+                    if let Some(Target::Body(t)) = got {
+                        let tip = crate::lanes::family::tooltip(&m, &d.layout, &t).unwrap();
+                        prop_assert_eq!(&tip.rows[0].value, &TipValue::NotRecorded(gap.reason.as_str().to_owned()));
+                    }
+                }
+                if inside {
+                    let n = nodes.iter().find(|n| n.role == Role::ListItem && n.name == p.spoken.0).and_then(|n| n.value.clone()).unwrap();
+                    prop_assert_eq!(n.printed.as_str(), gap.reason.as_str(), "the lane's node at an hour inside a gap says the gap");
+                }
             }
         }
     }
