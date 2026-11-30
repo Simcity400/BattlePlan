@@ -231,21 +231,33 @@ pub fn rename_new(source: &Path, target: &Path) -> io::Result<Option<io::Error>>
 
 #[cfg(target_os = "linux")]
 pub fn rename_new(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let text = |path: &Path| {
-        CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))
+    rename_in_folders(source, target, libc::RENAME_NOREPLACE)
+}
+
+#[cfg(target_os = "linux")]
+pub fn rename_replacing(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
+    rename_in_folders(source, target, 0)
+}
+
+#[cfg(target_os = "linux")]
+fn rename_in_folders(source: &Path, target: &Path, flags: libc::c_uint) -> io::Result<Option<io::Error>> {
+    use std::{ffi::CString, fs::File, os::{fd::AsRawFd, unix::ffi::OsStrExt}};
+    let split = |path: &Path| -> io::Result<(std::path::PathBuf, CString)> {
+        let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} names no file", path.display())))?;
+        let name = CString::new(name.as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+        let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        Ok((folder.to_owned(), name))
     };
-    let (from, to) = (text(source)?, text(target)?);
-    let folder = |path: &Path| path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_owned();
-    let (from_folder, to_folder) = (folder(source), folder(target));
-    let to_directory = std::fs::File::open(&to_folder)?;
-    let from_directory = if from_folder == to_folder { None } else { Some(std::fs::File::open(&from_folder)?) };
-    // SAFETY: both paths are NUL-terminated and relative ones resolve against the working folder.
-    if unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
+    let ((from_folder, from), (to_folder, to)) = (split(source)?, split(target)?);
+    let to_directory = File::open(&to_folder)?;
+    let from_directory = if from_folder == to_folder { None } else { Some(File::open(&from_folder)?) };
+    let from_fd = from_directory.as_ref().unwrap_or(&to_directory).as_raw_fd();
+    // SAFETY: both descriptors are folders held open across the call, and both names are NUL-terminated.
+    if unsafe { libc::renameat2(from_fd, from.as_ptr(), to_directory.as_raw_fd(), to.as_ptr(), flags) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let synced = to_directory.sync_all().and_then(|()| from_directory.map_or(Ok(()), |directory| directory.sync_all()));
-    Ok(synced.err())
+    let synced: Vec<io::Result<()>> = [Some(&to_directory), from_directory.as_ref()].into_iter().flatten().map(File::sync_all).collect();
+    Ok(synced.into_iter().find_map(Result::err))
 }
 
 #[cfg(windows)]

@@ -248,17 +248,13 @@ pub fn file_stem(text: &str) -> Option<String> {
         })
         .collect();
     let joined = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut stem = truncate(&joined, MAX_STEM)
-        .trim_end_matches([' ', '.'])
-        .to_owned();
-    if stem.is_empty() {
-        return None;
+    let mut escaped = joined.trim_end_matches([' ', '.']).to_owned();
+    let base = escaped.split('.').next().unwrap_or_default().len();
+    if device_name(&escaped[..base]) {
+        escaped.insert(base, '_');
     }
-    let base = stem.split('.').next().unwrap_or_default().len();
-    if device_name(&stem[..base]) {
-        stem.insert(base, '_');
-    }
-    Some(stem)
+    let stem = truncate(&escaped, MAX_STEM).trim_end_matches([' ', '.']);
+    (!stem.is_empty()).then(|| stem.to_owned())
 }
 
 fn numbered(folder: &Path, stem: &str, number: u64) -> PathBuf {
@@ -469,6 +465,8 @@ mod tests {
         let long = "Ж".repeat(400) + "😀";
         let stem = file_stem(&long).unwrap();
         assert!((MAX_STEM - 1..=MAX_STEM).contains(&name_units(&stem)), "cut at a character boundary");
+        let device = file_stem(&format!("CON.{}", "a".repeat(400))).unwrap();
+        assert!(device.starts_with("CON_.") && name_units(&device) == MAX_STEM, "{}", name_units(&device));
         let name = format!("{stem} (18446744073709551615).{EXTENSION}");
         assert!(name_units(&name) <= MAX_COMPONENT);
         let folder = scratch("longest");

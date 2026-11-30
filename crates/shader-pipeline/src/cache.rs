@@ -96,6 +96,11 @@ pub struct Cache {
 }
 
 impl Default for Cache {
+    #[cfg(any(test, feature = "test-support"))]
+    fn default() -> Self {
+        Self::new(None, Arc::new(Runtime::default()))
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
     fn default() -> Self {
         let root = platform::cache_dir().map(|root| root.join("shader-cache").join("v2"));
         let unset = root.as_ref().err().map(ToString::to_string);
@@ -291,6 +296,11 @@ pub(crate) mod tests {
             b"gfx/FX/common.fxh" => format!("Code [[ {include} ]]\n").into_bytes(),
             _ => Vec::new(),
         })).unwrap()
+    }
+
+    #[test]
+    fn a_default_cache_in_a_test_build_persists_nowhere() {
+        assert_eq!(Cache::default().root, None);
     }
 
     #[test]
