@@ -376,6 +376,17 @@ impl NamesLock {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    struct Permit(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for Permit {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644));
+        }
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
             "hoi4-recording-files-{name}-{}-{}",
@@ -589,9 +600,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
     fn a_recording_that_cannot_be_read_is_an_error_not_an_absence() {
-        use std::os::windows::fs::OpenOptionsExt;
         let folder = scratch("unreadable");
         let campaign = b"00000000-0000-4000-8000-000000000000";
         fs::write(folder.join("damaged.battleplan"), b"junk").unwrap();
@@ -600,11 +609,17 @@ mod tests {
         fs::remove_file(folder.join("damaged.battleplan")).unwrap();
         let held_path = folder.join("held.battleplan");
         header(&held_path, "00000000-0000-4000-8000-000000000000");
-        let held = OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&held_path)
-            .unwrap();
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            OpenOptions::new().read(true).share_mode(0).open(&held_path).unwrap()
+        };
+        #[cfg(unix)]
+        let held = {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&held_path, fs::Permissions::from_mode(0o000)).unwrap();
+            Permit(held_path.clone())
+        };
         assert!(recording_of(&folder, campaign).is_err());
         drop(held);
         assert_eq!(recording_of(&folder, campaign).unwrap(), Some(held_path));
@@ -657,17 +672,19 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
     fn the_naming_lock_is_one_holder_at_a_time_and_hidden() {
-        use std::os::windows::fs::MetadataExt;
         let folder = scratch("lock");
         let lock = NamesLock::wait(&folder).unwrap();
         assert!(NamesLock::try_now(&folder).unwrap().is_none());
-        let attributes = fs::metadata(folder.join(LOCK)).unwrap().file_attributes();
-        assert_ne!(
-            attributes & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN,
-            0
-        );
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            let attributes = fs::metadata(folder.join(LOCK)).unwrap().file_attributes();
+            assert_ne!(
+                attributes & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN,
+                0
+            );
+        }
         drop(lock);
         assert!(NamesLock::try_now(&folder).unwrap().is_some());
         fs::remove_dir_all(folder).unwrap();
