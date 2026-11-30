@@ -1,0 +1,106 @@
+use widget_core::value::{Bound, Reason};
+use widget_core::{Fixed, Value};
+
+use crate::scale::{Ramp, Range, Scale};
+
+pub const NO_RANGE: &str = "No cell holds a recorded figure, so the colour range is unknown.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub low: Value,
+    pub high: Value,
+    pub midpoint: Fixed,
+    pub ramp: Ramp,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub missing: bool,
+    pub partial: bool,
+    pub not_applicable: bool,
+}
+
+impl Seen {
+    pub fn note(&mut self, v: &Value) {
+        match v {
+            Value::NotRecorded(_) | Value::Pending(_) => self.missing = true,
+            Value::NotApplicable(_) => self.not_applicable = true,
+            Value::Partial { .. } => self.partial = true,
+            Value::Known(_) | Value::Zero => {}
+        }
+    }
+}
+
+fn negated(v: &Value) -> Value {
+    let flip = |x: Fixed| Fixed::ZERO.checked_sub(x).unwrap_or(x);
+    match v {
+        Value::Known(x) => Value::known(flip(x.get())),
+        Value::Partial { value, reason, bound } => Value::partial(flip(*value), reason.clone(), *bound),
+        other => other.clone(),
+    }
+}
+
+fn magnitude(v: &Value, midpoint: Fixed) -> Option<Value> {
+    let d = v.difference(&Value::known(midpoint)).ok()?;
+    let m = d.measured()?;
+    Some(if m.is_negative() { negated(&d) } else { d })
+}
+
+fn lower_bound(v: Value) -> Value {
+    match v {
+        Value::Partial { value, reason, .. } => Value::partial(value, reason, Bound::AtLeast),
+        other => other,
+    }
+}
+
+impl Span {
+    pub fn of<'a>(scale: &Scale, values: impl IntoIterator<Item = &'a Value>) -> Span {
+        let at = |low: Value, high: Value| Span { low, high, midpoint: scale.midpoint, ramp: scale.ramp };
+        if let Range::Fixed { low, high } = scale.range {
+            return at(Value::known(low), Value::known(high));
+        }
+        let measured = values.into_iter().filter(|v| v.measured().is_some());
+        let unknown = || Value::NotRecorded(Reason::new(NO_RANGE).expect("a fixed reason"));
+        match scale.ramp {
+            Ramp::Sequential => {
+                let list: Vec<&Value> = measured.collect();
+                match Value::max_of(list) {
+                    Some(high) => at(Value::Zero, lower_bound(high)),
+                    None => at(Value::Zero, unknown()),
+                }
+            }
+            Ramp::Diverging => {
+                let list: Vec<Value> = measured.filter_map(|v| magnitude(v, scale.midpoint)).collect();
+                match Value::max_of(&list) {
+                    Some(m) => {
+                        let m = lower_bound(m);
+                        let mid = Value::known(scale.midpoint);
+                        let low = mid.difference(&m).unwrap_or_else(|_| unknown());
+                        let high = Value::sum([&mid, &m]).unwrap_or_else(|_| unknown());
+                        at(low, high)
+                    }
+                    None => at(unknown(), unknown()),
+                }
+            }
+        }
+    }
+
+    pub fn known(&self) -> bool {
+        self.low.measured().is_some() && self.high.measured().is_some()
+    }
+
+    pub fn position(&self, v: Fixed) -> Option<f32> {
+        let (low, high) = (self.low.measured()?, self.high.measured()?);
+        let f = |x: Fixed| x.approx_f64();
+        let half = f64::midpoint(0.0, 1.0);
+        let t = match self.ramp {
+            Ramp::Sequential if high > low => (f(v) - f(low)) / (f(high) - f(low)),
+            Ramp::Sequential => 0.0,
+            Ramp::Diverging if v == self.midpoint => half,
+            Ramp::Diverging if v > self.midpoint && high > self.midpoint => half + half * (f(v) - f(self.midpoint)) / (f(high) - f(self.midpoint)),
+            Ramp::Diverging if v < self.midpoint && low < self.midpoint => half - half * (f(self.midpoint) - f(v)) / (f(self.midpoint) - f(low)),
+            Ramp::Diverging => half,
+        };
+        Some(t.clamp(0.0, 1.0) as f32)
+    }
+}
