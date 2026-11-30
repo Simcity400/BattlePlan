@@ -83,6 +83,9 @@ fn parse() -> Result<Opts, String> {
     if o.cache.as_os_str().is_empty() {
         return Err(USAGE.into());
     }
+    for output in [Some(&o.cache), o.shot.as_ref(), o.stats.as_ref()].into_iter().flatten() {
+        platform::refuse_overwriting(&o.recording, output).map_err(|e| e.to_string())?;
+    }
     Ok(o)
 }
 
@@ -100,10 +103,19 @@ fn headless(opts: &Opts, out: &PathBuf) -> Result<(), String> {
     let mut demo = Demo::open(&opts.recording, &opts.cache, opts.size, opts.scale, opts.mode, opts.country.clone()).map_err(|e| e.to_string())?;
     let (mut off, ids) = demo.offscreen(&gpu);
     let hours = if opts.hours.is_empty() { vec![opts.at.or(opts.at_share).unwrap_or(0.5)] } else { opts.hours.clone() };
-    for (i, h) in hours.iter().enumerate() {
-        let hour = hour_of(&demo, *h).floor() as i32;
+    let shots: Vec<(i32, PathBuf)> = hours
+        .iter()
+        .map(|h| {
+            let hour = hour_of(&demo, *h).floor() as i32;
+            let path = if hours.len() == 1 { out.clone() } else { out.with_file_name(format!("{}-{hour}.png", out.file_stem().and_then(|s| s.to_str()).unwrap_or("shot"))) };
+            (hour, path)
+        })
+        .collect();
+    for (_, path) in &shots {
+        platform::refuse_overwriting(&opts.recording, path).map_err(|e| e.to_string())?;
+    }
+    for (i, (hour, path)) in shots.into_iter().enumerate() {
         let shot = demo.shot(&mut off, &ids, &gpu, &text, hour, i as u64 + 1);
-        let path = if hours.len() == 1 { out.clone() } else { out.with_file_name(format!("{}-{hour}.png", out.file_stem().and_then(|s| s.to_str()).unwrap_or("shot"))) };
         shot.write_png(&path).map_err(|e| e.to_string())?;
         println!("{} hour {hour} country {:?}", path.display(), demo.country);
     }
