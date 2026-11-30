@@ -274,7 +274,9 @@ dependencies = [
  "views",
  "wgpu",
  "widget-bars",
+ "widget-breakdown",
  "widget-core",
+ "widget-meter",
  "widget-table",
  "widget-time-chart",
  "windows 0.62.2",
@@ -18430,6 +18432,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "widget-breakdown"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
+]
+
+[[package]]
 name = "widget-core"
 version = "0.1.0"
 dependencies = [
@@ -18440,6 +18452,16 @@ dependencies = [
  "scene-marks",
  "scene-style",
  "test-unify",
+]
+
+[[package]]
+name = "widget-meter"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
 ]
 
 [[package]]

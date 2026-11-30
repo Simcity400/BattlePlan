@@ -4,14 +4,14 @@ use scene_marks::Rect;
 use widget_core::date::format_hour_span;
 use widget_core::list::{ListEvent, ListRules, clamp_scroll};
 use widget_core::model::RowKey;
-use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue, Tone, Tooltip};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::value::Direction;
-use widget_core::{Ctx, Family, Formatted, Input, Intent, Look, Nav, Out, Previous, Rows, Skeleton};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous, Rows, Shown, Skeleton};
 
-use crate::cells::{date_of, formatted, name_of, text_of};
-use crate::layout::{self, TableLayout, TableState, TableTarget};
+use crate::facts::{self, name_of};
+use crate::layout::{self, Mark, TableLayout, TableState, TableTarget};
 use crate::marks;
-use crate::model::{FlagList, Kind, TableCell, TableModel, TipFigure, TipLine, TipTone};
+use crate::model::{HeadGroup, Kind, TableCell, TableModel};
 use crate::order;
 
 pub struct TableFamily;
@@ -53,20 +53,8 @@ impl Family for TableFamily {
         tooltip(model, layout, target)
     }
 
-    fn drawn(model: &TableModel, layout: &TableLayout) -> Vec<widget_core::Drawn> {
-        let look = |r: usize, c: usize| match model.rows.cell(r, c) {
-            TableCell::Figure(f) => formatted(&f.value, &model.columns()[c].format).look,
-            TableCell::Hour(v) => formatted(v, &model.columns()[c].format).look,
-            TableCell::Text(t, _) => text_of(t).look,
-            _ => Look::Figure,
-        };
-        layout
-            .placed
-            .iter()
-            .filter(|p| !p.ghost)
-            .filter_map(|p| p.row.map(|r| (p, r)))
-            .flat_map(|(p, r)| p.cells().map(move |s| widget_core::Drawn { subject: p.key.0.clone(), fact: model.columns()[s.column].key.to_string(), shown: widget_core::Shown::of(look(r, s.column)) }))
-            .collect()
+    fn drawn(model: &TableModel, layout: &TableLayout) -> Vec<Drawn> {
+        drawn(model, layout)
     }
 }
 
@@ -88,49 +76,11 @@ pub fn sort_after_click(model: &TableModel, current: Option<(u16, Direction)>, c
     })
 }
 
-fn copied(f: &Formatted) -> String {
-    match f.look {
-        Look::Partial | Look::AtLeast => f.spoken.clone(),
-        _ => f.exact.clone(),
-    }
-}
-
 pub fn exact_text(model: &TableModel, row: usize, column: usize) -> String {
-    let Some(col) = model.columns().get(column) else { return String::new() };
-    let format = &col.format;
-    let value = |v: &widget_core::Value| copied(&formatted(v, format));
-    match model.rows.cell(row, column) {
-        TableCell::Figure(f) => {
-            let mut text = value(&f.value);
-            if let Some(of) = &f.of {
-                text = format!("{text} / {}", value(of));
-            }
-            if let Some(note) = &f.note {
-                text = format!("{text} {}", note.as_str());
-            }
-            text
-        }
-        TableCell::Text(t, _) => copied(&text_of(t)),
-        TableCell::Who(w) => copied(&name_of(&w.name)),
-        TableCell::Hour(v) => copied(&date_of(v)),
-        TableCell::WinRate(w) => format!("{}\u{2013}{}", value(&w.won), value(&w.lost)),
-        TableCell::Stock(s) => format!("{} \u{2212} {} = {}", value(&s.produced), value(&s.need), value(&s.balance)),
-        TableCell::Status(s) => copied(&text_of(&s.word)),
-        TableCell::Pair(p) => format!("{} / {}", value(&p.a), value(&p.b)),
-        TableCell::Flags(FlagList::Listed(f)) => f.iter().map(|w| copied(&name_of(&w.name))).collect::<Vec<_>>().join(", "),
-        TableCell::Flags(FlagList::Absent(v)) => value(v),
-        TableCell::Icons(crate::model::Icons::Listed(i)) => i
-            .iter()
-            .map(|x| match x.count.filter(|c| *c > 1) {
-                Some(c) => format!("{} \u{d7}{c}", x.name.as_str()),
-                None => x.name.as_str().to_owned(),
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
-        TableCell::Icons(crate::model::Icons::Missing(r)) => format!("Not recorded: {r}"),
-        TableCell::Action(t) => t.as_str().to_owned(),
-        TableCell::Info(_) | TableCell::Blank | TableCell::Mark(_) => String::new(),
+    if column == crate::model::INFO || column >= model.columns().len() || row >= model.len() {
+        return String::new();
     }
+    facts::compose(model, row, column, None).copy()
 }
 
 fn row_of(model: &TableModel, target: &TableTarget) -> Option<usize> {
@@ -334,38 +284,29 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
     (s, intents)
 }
 
-fn tip_tone(t: TipTone) -> Tone {
-    match t {
-        TipTone::Default => Tone::Default,
-        TipTone::Positive => Tone::Positive,
-        TipTone::Negative => Tone::Negative,
-        TipTone::Muted => Tone::Muted,
+fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Tooltip> {
+    let look = model.spec().looks.get(column)?;
+    let label = model.columns()[column].label.to_string();
+    let mut rows = Vec::new();
+    if let Some(r) = &look.missing {
+        rows.push(TipRow::new(label.clone(), TipValue::NotRecorded(r.to_string())));
+    } else if let Some(r) = &look.partial {
+        rows.push(TipRow::new(label.clone(), TipValue::Partial { exact: label.clone(), reason: r.to_string() }));
     }
-}
-
-fn tip_row(line: &TipLine) -> TipRow {
-    let value = match &line.figure {
-        TipFigure::Value(v, f) => TipValue::of(&formatted(v, f)),
-        TipFigure::Text(t) => TipValue::of(&text_of(t)),
+    if let Some(HeadGroup::Parts(parts)) = &look.head {
+        rows.extend(parts.iter().filter_map(|p| p.missing.as_ref().map(|r| TipRow::new(p.label.to_string(), TipValue::NotRecorded(r.to_string())))));
+    }
+    let anchor = l.heads.iter().find(|h| h.column == column).map_or(l.body, |h| h.rect);
+    let title = match &look.unit {
+        Some(u) => format!("{label} {u}"),
+        None => label,
     };
-    let mut row = TipRow::new(line.label.to_string(), value).tone(tip_tone(line.tone));
-    row.indent = line.indent;
-    row.divider = line.divider;
-    row.strong = line.strong;
-    row
+    Some(Tooltip { title, hour: None, rows, note: look.hint.as_ref().map(ToString::to_string), anchor })
 }
 
 pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
     if let TableTarget::Head(c) = target {
-        let column = model.column(c)?;
-        let look = model.spec().looks.get(column)?;
-        let label = model.columns()[column].label.to_string();
-        let mut rows = Vec::new();
-        if let Some(r) = &look.missing {
-            rows.push(TipRow::new(label.clone(), TipValue::NotRecorded(r.to_string())));
-        }
-        let anchor = l.heads.iter().find(|h| h.column == column).map_or(l.body, |h| h.rect);
-        return Some(Tooltip { title: label, hour: None, rows, note: look.hint.as_ref().map(ToString::to_string), anchor });
+        return head_tip(model, l, model.column(c)?);
     }
     let line_anchor = |id: &order::LineId| l.placed.iter().find(|p| &p.id == id).map_or(l.body, |p| Rect::new(l.body.x0, l.rows_top + p.top - l.scroll, l.body.x1, l.rows_top + p.top - l.scroll + p.height));
     if let TableTarget::Gap { pane, first } = target {
@@ -384,81 +325,68 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     let name = name_of(&info.name);
     let title = info.tip_title.as_ref().map_or_else(|| name.drawn.clone(), ToString::to_string);
     let mut rows = Vec::new();
-    if name.look.is_missing() || matches!(name.look, widget_core::Look::Partial) {
+    if name.look.is_missing() || matches!(name.look, widget_core::Look::Partial | widget_core::Look::AtLeast) {
         rows.push(TipRow::new("Name", TipValue::of(&name)));
+    }
+    let placed = l.placed(key);
+    if l.fit.rank_w > 0.0 && info.parent.is_none() && !info.total {
+        let rank = l.order.position(&order::LineId::Row(key.clone())).map_or(0, |i| l.order.lines[i].rank);
+        rows.extend(facts::rank_row(rank, l.order.unranked.as_deref()));
     }
     for column in 1..model.columns().len() {
         let look = model.look(column);
         if matches!(look.kind, Kind::Mark | Kind::Action) {
             continue;
         }
-        let label = model.columns()[column].label.to_string();
-        if label.is_empty() && look.kind != Kind::Date {
+        if model.columns()[column].label.is_empty() && look.kind != Kind::Date {
             continue;
         }
-        let format = &model.columns()[column].format;
-        let cell = model.rows.cell(row, column);
         let focus = matches!(target, TableTarget::Cell(_, c) if *c == model.columns()[column].key);
-        let tone = |r: TipRow| if focus { r.tone(Tone::Positive) } else { r };
-        match cell {
-            TableCell::Blank | TableCell::Info(_) | TableCell::Mark(_) | TableCell::Action(_) => {}
-            TableCell::Figure(f) if !f.tips.is_empty() => rows.extend(f.tips.iter().map(tip_row)),
-            TableCell::Figure(f) => {
-                let fv = formatted(&f.value, format);
-                if !fv.look.is_missing() && fv.exact != fv.drawn && focus {
-                    rows.push(TipRow::new(EXACT_VALUE, TipValue::Exact(fv.exact.clone())));
-                }
-                rows.push(tone(TipRow::new(label.clone(), TipValue::of(&fv))));
-                if let Some(of) = &f.of {
-                    rows.push(TipRow::new(format!("{label} (of)"), TipValue::of(&formatted(of, format))));
-                }
-            }
-            TableCell::Who(w) => {
-                let f = name_of(&w.name);
-                if f.drawn != title || f.look.is_missing() {
-                    rows.push(tone(TipRow::new(label, TipValue::of(&f))));
-                }
-            }
-            TableCell::Text(t, _) => {
-                let f = text_of(t);
-                if f.drawn != title || f.look.is_missing() {
-                    rows.push(tone(TipRow::new(label, TipValue::of(&f))));
-                }
-            }
-            TableCell::Hour(v) => rows.push(tone(TipRow::new(if label.is_empty() { "Date".to_owned() } else { label }, TipValue::of(&date_of(v))))),
-            TableCell::WinRate(w) => {
-                rows.push(TipRow::new("Won", TipValue::of(&formatted(&w.won, format))));
-                rows.push(TipRow::new("Lost", TipValue::of(&formatted(&w.lost, format))));
-            }
-            TableCell::Stock(s) => {
-                rows.push(TipRow::new("Produced", TipValue::of(&formatted(&s.produced, format))));
-                rows.push(TipRow::new("Needed", TipValue::of(&formatted(&s.need, format))));
-                rows.push(tone(TipRow::new("Balance", TipValue::of(&formatted(&s.balance, format)))));
-            }
-            TableCell::Status(st) => rows.push(tone(TipRow::new(label, TipValue::of(&text_of(&st.word))))),
-            TableCell::Pair(p) => {
-                let (la, lb) = match &look.head {
-                    Some(crate::model::HeadGroup::Pair(a, b)) => (a.to_string(), b.to_string()),
-                    _ => (String::new(), String::new()),
-                };
-                rows.push(TipRow::new(format!("{label} ({la})"), TipValue::of(&formatted(&p.a, format))));
-                rows.push(TipRow::new(format!("{label} ({lb})"), TipValue::of(&formatted(&p.b, format))));
-            }
-            TableCell::Flags(FlagList::Absent(v)) => rows.push(TipRow::new(label, TipValue::of(&formatted(v, format)))),
-            TableCell::Flags(FlagList::Listed(f)) => {
-                let names: Vec<String> = f.iter().map(|w| name_of(&w.name).drawn).collect();
-                rows.push(TipRow::new(label, TipValue::Text(names.join(", "))));
-            }
-            TableCell::Icons(crate::model::Icons::Listed(i)) => {
-                let names: Vec<String> = i.iter().map(|x| x.name.as_str().to_owned()).collect();
-                rows.push(TipRow::new(label, TipValue::Text(if names.is_empty() { "None".to_owned() } else { names.join(", ") })));
-            }
-            TableCell::Icons(crate::model::Icons::Missing(r)) => rows.push(TipRow::new(label, TipValue::NotRecorded(r.to_string()))),
+        let mut f = facts::compose(model, row, column, None);
+        if let Some(out) = placed.and_then(|p| p.outs.iter().find(|o| o.column == column)) {
+            f.art = out.art.clone();
         }
+        rows.extend(f.tip_rows(focus, &title));
     }
-    rows.extend(info.tips.iter().map(tip_row));
+    rows.extend(info.tips.iter().map(facts::tip_line));
     let note: Vec<&str> = [info.tip_note.as_deref(), info.tip_action.as_deref()].into_iter().flatten().collect();
     Some(Tooltip { title, hour: Some(info.hour.unwrap_or(model.hour)), rows, note: (!note.is_empty()).then(|| note.join(" \u{b7} ")), anchor })
+}
+
+pub fn drawn(model: &TableModel, l: &TableLayout) -> Vec<Drawn> {
+    let mut out = Vec::new();
+    let chrome: Arc<str> = Arc::from("");
+    if l.fit.rank_w > 0.0 && l.order.unranked.is_some() {
+        out.push(Drawn { subject: chrome.clone(), fact: "ranking".into(), shown: Shown::Withheld });
+    }
+    for h in l.heads.iter().filter(|h| h.hatch.is_some()) {
+        let look = model.look(h.column);
+        let shown = if look.missing.is_some() { Shown::Missing } else { Shown::Partial };
+        out.push(Drawn { subject: chrome.clone(), fact: format!("head {}", model.columns()[h.column].key), shown });
+    }
+    if l.notice.is_some() {
+        out.push(Drawn { subject: chrome, fact: "notice".into(), shown: Shown::Missing });
+    }
+    for p in l.placed.iter().filter(|p| !p.ghost) {
+        let subject: Arc<str> = match &p.id {
+            order::LineId::Row(k) => k.0.clone(),
+            order::LineId::Group { .. } | order::LineId::Gap { .. } => continue,
+        };
+        for (_, m) in p.marks.iter().chain(&p.scrolled) {
+            if let Mark::Shown { field, shown } = m {
+                out.push(Drawn { subject: subject.clone(), fact: field.name(""), shown: *shown });
+            }
+        }
+        for o in &p.outs {
+            let key = &model.columns()[o.column].key;
+            for m in &o.marks {
+                if let Mark::Shown { field, shown } = m {
+                    out.push(Drawn { subject: subject.clone(), fact: field.name(key), shown: *shown });
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn sorted_keys(model: &TableModel, state: &TableState) -> Vec<RowKey> {

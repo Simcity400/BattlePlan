@@ -7,6 +7,7 @@ use widget_core::model::RowKey;
 use widget_core::value::{Direction, compare_tie, natural_cmp};
 use widget_core::Text;
 
+use crate::facts;
 use crate::model::{INFO, Kind, Order, SortKey, Store, TableCell, TableModel, TableSpec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -54,6 +55,7 @@ pub struct Ordered {
     pub ties: Arc<[u32]>,
     pub revealing: bool,
     pub unplaced: Vec<u16>,
+    pub unranked: Option<Arc<str>>,
 }
 
 pub const HIDDEN: u32 = u32::MAX;
@@ -80,15 +82,6 @@ pub fn sortable(spec: &TableSpec, column: usize) -> bool {
 pub struct Scale {
     pub max: Option<f64>,
     pub complete: bool,
-}
-
-pub fn magnitude(kind: Kind, cell: &TableCell) -> Option<f64> {
-    let f = cell.figure()?;
-    if f.bar.is_some() {
-        return None;
-    }
-    let v = f.value.measured()?.approx_f64();
-    Some(if matches!(kind, Kind::TwoWay | Kind::Shaded) { v.abs() } else { v.max(0.0) })
 }
 
 pub fn shown_rows(store: &Store, hour: i32) -> Option<Vec<bool>> {
@@ -209,20 +202,25 @@ fn name_of(store: &Store, row: usize) -> &str {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Compact {
-    Num(u8, i128),
-    Missing,
+    Num(u8, i128, bool),
+    Missing(bool),
     Slow,
 }
 
 impl Compact {
     fn of(key: SortKey<'_>) -> Compact {
+        let unread = facts::unread(key);
         match key {
-            SortKey::Value(v) => v.measured().map_or(Compact::Missing, |f| Compact::Num(f.scale(), f.units())),
+            SortKey::Value(v) => v.measured().map_or(Compact::Missing(unread), |f| Compact::Num(f.scale(), f.units(), unread)),
             SortKey::Text(t) if t.text().is_some() => Compact::Slow,
             SortKey::Rate(r) if r.measured().is_some() => Compact::Slow,
-            _ => Compact::Missing,
+            _ => Compact::Missing(unread),
         }
     }
+}
+
+fn key_at(store: &Store, row: usize, column: usize) -> SortKey<'_> {
+    facts::sort_key(store.cell(row, column))
 }
 
 fn fixed(scale: u8, units: i128) -> widget_core::Fixed {
@@ -241,7 +239,7 @@ pub struct Sorter<'a> {
 impl<'a> Sorter<'a> {
     pub fn new(store: &'a Store, sort: Option<(usize, Direction)>, order: Order, ties: Arc<[u32]>) -> Self {
         let keys = match sort.filter(|_| order != Order::Product) {
-            Some((c, _)) => (0..store.len()).map(|i| Compact::of(store.cell(i, c).sort_key())).collect(),
+            Some((c, _)) => (0..store.len()).map(|i| Compact::of(key_at(store, i, c))).collect(),
             None => Vec::new(),
         };
         Sorter { store, sort, order, tail: matches!(store, Store::Tail(_)), keys, ties }
@@ -249,7 +247,7 @@ impl<'a> Sorter<'a> {
 
     pub fn refresh(&mut self, row: usize) {
         if let (Some((c, _)), Some(k)) = (self.sort, self.keys.get_mut(row)) {
-            *k = Compact::of(self.store.cell(row, c).sort_key());
+            *k = Compact::of(key_at(self.store, row, c));
         }
     }
 
@@ -261,11 +259,11 @@ impl<'a> Sorter<'a> {
         let (ka, kb) = (self.keys.get(a).copied().unwrap_or(Compact::Slow), self.keys.get(b).copied().unwrap_or(Compact::Slow));
         let directed = |o: Ordering| if d == Direction::Descending { o.reverse() } else { o };
         match (ka, kb) {
-            (Compact::Num(sa, ua), Compact::Num(sb, ub)) => directed(if sa == sb { ua.cmp(&ub) } else { fixed(sa, ua).cmp(&fixed(sb, ub)) }),
-            (Compact::Missing, Compact::Missing) => Ordering::Equal,
-            (Compact::Missing, _) => Ordering::Greater,
-            (_, Compact::Missing) => Ordering::Less,
-            _ => sort_cmp(self.store.cell(a, c).sort_key(), self.store.cell(b, c).sort_key(), d),
+            (Compact::Num(sa, ua, _), Compact::Num(sb, ub, _)) => directed(if sa == sb { ua.cmp(&ub) } else { fixed(sa, ua).cmp(&fixed(sb, ub)) }),
+            (Compact::Missing(_), Compact::Missing(_)) => Ordering::Equal,
+            (Compact::Missing(_), _) => Ordering::Greater,
+            (_, Compact::Missing(_)) => Ordering::Less,
+            _ => sort_cmp(key_at(self.store, a, c), key_at(self.store, b, c), d),
         }
     }
 
@@ -289,9 +287,9 @@ impl<'a> Sorter<'a> {
 
     pub fn ties(&self, a: usize, b: usize) -> bool {
         match (self.keys.get(a), self.keys.get(b)) {
-            (Some(Compact::Num(sa, ua)), Some(Compact::Num(sb, ub))) => if sa == sb { ua == ub } else { fixed(*sa, *ua) == fixed(*sb, *ub) || fixed(*sa, *ua).cmp(&fixed(*sb, *ub)) == Ordering::Equal },
-            (Some(Compact::Missing), _) | (_, Some(Compact::Missing)) => false,
-            _ => self.sort.is_some_and(|(c, _)| same_sort(self.store.cell(a, c).sort_key(), self.store.cell(b, c).sort_key())),
+            (Some(Compact::Num(sa, ua, _)), Some(Compact::Num(sb, ub, _))) => if sa == sb { ua == ub } else { fixed(*sa, *ua) == fixed(*sb, *ub) || fixed(*sa, *ua).cmp(&fixed(*sb, *ub)) == Ordering::Equal },
+            (Some(Compact::Missing(_)), _) | (_, Some(Compact::Missing(_))) => false,
+            _ => self.sort.is_some_and(|(c, _)| same_sort(key_at(self.store, a, c), key_at(self.store, b, c))),
         }
     }
 }
@@ -341,7 +339,7 @@ pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<
         }
         if let Some(c) = column {
             let cell = a.get(c).unwrap_or(&TableCell::Blank);
-            let k = Compact::of(cell.sort_key());
+            let k = Compact::of(facts::sort_key(cell));
             if o.keys.get(i) != Some(&k) || (k == Compact::Slow && a.get(c) != b.get(c)) {
                 touched.push(i);
             }
@@ -502,7 +500,7 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
 
     let unplaced = if spec.gaps.is_empty() { Vec::new() } else { place_gaps(model, &mut lines, &mut panes) };
 
-    let mut o = Ordered { sort, lines, at: vec![HIDDEN; n], panes, specials: Vec::new(), flat, keys: Vec::new(), ties: Arc::from([]), revealing, unplaced };
+    let mut o = Ordered { sort, lines, at: vec![HIDDEN; n], panes, specials: Vec::new(), flat, keys: Vec::new(), ties: Arc::from([]), revealing, unplaced, unranked: None };
     o.reindex(0..o.lines.len());
     rank(&mut o, &sorter);
     o.keys = sorter.keys;
@@ -616,7 +614,7 @@ impl Ordered {
 
 fn measured_row(sorter: &Sorter<'_>, row: usize) -> bool {
     match sorter.sort {
-        Some((c, _)) => match sorter.store.cell(row, c).sort_key() {
+        Some((c, _)) => match key_at(sorter.store, row, c) {
             SortKey::Value(v) => v.measured().is_some(),
             SortKey::Text(t) => t.text().is_some(),
             SortKey::Rate(r) => r.measured().is_some(),
@@ -626,7 +624,27 @@ fn measured_row(sorter: &Sorter<'_>, row: usize) -> bool {
     }
 }
 
+fn contenders(o: &Ordered, sorter: &Sorter<'_>) -> usize {
+    let Some((c, _)) = sorter.sort.filter(|_| sorter.order != Order::Product) else { return 0 };
+    o.lines.iter().filter(|l| l.is_row() && l.level == 1 && !sorter.store.info(l.row as usize).total && facts::unread(key_at(sorter.store, l.row as usize, c))).count()
+}
+
+fn withhold(o: &mut Ordered, sorter: &Sorter<'_>) {
+    let n = contenders(o, sorter);
+    o.unranked = (n > 0).then(|| Arc::from(facts::incomplete(n)));
+    if n > 0 {
+        for line in &mut o.lines {
+            line.rank = 0;
+        }
+    }
+}
+
 fn rank(o: &mut Ordered, sorter: &Sorter<'_>) {
+    rank_all(o, sorter);
+    withhold(o, sorter);
+}
+
+fn rank_all(o: &mut Ordered, sorter: &Sorter<'_>) {
     let mut place = 0u32;
     let mut last: Option<(usize, u32)> = None;
     for line in &mut o.lines {
@@ -694,7 +712,12 @@ fn replace(o: &mut Ordered, model: &TableModel, rows: &[usize]) {
         let l = &o.lines[i];
         o.at[l.row as usize] = i as u32;
     }
-    rank_range(o, &sorter, lo, hi);
+    if o.unranked.is_some() {
+        rank(o, &sorter);
+    } else {
+        rank_range(o, &sorter, lo, hi);
+        withhold(o, &sorter);
+    }
     o.keys = sorter.keys;
         o.ties = sorter.ties;
 }
