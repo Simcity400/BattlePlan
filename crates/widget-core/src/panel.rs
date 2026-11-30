@@ -88,6 +88,14 @@ impl<F: Family> Panel<F> {
         self.dirty = true;
     }
 
+    pub fn clear_model(&mut self) {
+        if self.model.is_some() || self.next.is_some() {
+            self.model = None;
+            self.next = None;
+            self.dirty = true;
+        }
+    }
+
     pub fn set_body(&mut self, body: Body) {
         if self.body != body {
             self.body = body;
