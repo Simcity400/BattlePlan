@@ -5,7 +5,7 @@ pub const PART: &str = "part:";
 
 pub static ARMY: Descriptor = Descriptor {
     name: "land.army",
-    version: 1,
+    version: 2,
     title: "Army size by country",
     shape: Shape::Table,
     key: "The country's tag; one row for every country the recording holds army totals for at the hour",
@@ -53,7 +53,7 @@ macro_rules! factory_columns {
 
 pub static FACTORIES: Descriptor = Descriptor {
     name: "world.factories",
-    version: 1,
+    version: 2,
     title: "Factories by country",
     shape: Shape::Table,
     key: "The country's tag; one row for every country the recording holds factory counts for at the hour",
