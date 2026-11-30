@@ -735,3 +735,17 @@ fn a_retried_layout_write_that_lands_closes_the_save_panel_and_a_new_name_writes
     assert_eq!(app.layouts().value(), app.pages().document());
     assert!(writes(&app.step(AppEvent::Pages(PagesEvent::Name("Y".into()))).effects()).is_empty(), "no old document is written over X");
 }
+
+#[test]
+fn a_whole_placement_is_checked_like_each_of_its_fields() {
+    let mut app = start();
+    let id = app.pages().placements()[0].id;
+    let refused = app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Zoom(0))));
+    assert!(matches!(refused, Outcome::Refused(_)), "{refused:?}");
+    let whole = crate::layout::Placement { zoom: 0, ..app.pages().placements()[0].clone() };
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(whole)))), refused, "the same zoom through the whole placement is refused the same way");
+    assert_ne!(app.pages().placements()[0].zoom, 0);
+    let mut document = app.pages().document().clone();
+    document.pages[0].layouts[0].placements[0].zoom = 0;
+    assert!(crate::document::Document::check(&document).is_err(), "a document holding it is refused where it is read");
+}
