@@ -87,7 +87,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     let mut slots = vec![SlotId::NONE; l.placed.len()];
     for i in paint {
         let p = &l.placed[i];
-        let base = Key::of(("table", "row", p.pane, p.key.as_str()));
+        let base = Key::of(("table", "line", &p.id));
         let opacity = if p.ghost { 0.0 } else { 1.0 };
         slots[i] = out.moving(Moving { key: base, x: 0.0, y: p.top, offset, glide: l.sort.is_some(), axis: None, opacity });
         let pane_clip = scrolled.get(p.pane).copied().unwrap_or(clip);
@@ -95,7 +95,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     }
     out.b.set_clip(clip);
     for (p, &slot) in l.placed.iter().zip(&slots).filter(|(p, _)| !p.ghost) {
-        let base = Key::of(("table", "row", p.pane, p.key.as_str()));
+        let base = Key::of(("table", "line", &p.id));
         out.b.set_slot(slot);
         out.group(base.child("nodes"), p.stamp, |out| nodes(l, p, base, table, out));
     }
@@ -161,9 +161,7 @@ fn chrome(model: &TableModel, l: &TableLayout, table: NodeId, head_clips: &[Clip
             for (k, (x, t)) in head.parts.iter().enumerate() {
                 out.b.text(key.child(("part", k)), Point::new(*x, h.y1 - t.descent - cx.hairline()), t, cx.ink(ColourRole::TextTertiary));
             }
-            if head.sortable {
-                out.hit(TableTarget::Head(model.columns()[head.column].key.clone()), head.rect);
-            }
+            out.hit(TableTarget::Head(model.columns()[head.column].key.clone()), head.rect);
             let label = model.columns()[head.column].label.to_string();
             let sort = match head.sorted {
                 Some(widget_core::value::Direction::Ascending) => "sorted ascending",

@@ -23,4 +23,4 @@ pub use model::{
     BarsMode, Detail, Empty, Figure, FlagList, Glyph, Group, HeadGroup, Icon, Icons, Kind, Look, Mark as MarkCell, Narrow, NarrowMode, Order, Pane, Part, Ranks, RowInfo, Segment, Status,
     StatusMark, Stock, StockForm, Store, StoreDelta, TableCell, TableModel, TableModelDelta, TableSpec, TipFigure, TipLine, TipTone, Tone, Who, Width, WinRate,
 };
-pub use order::{Line, LineKind, Ordered, Scale};
+pub use order::{Line, LineId, LineKind, Ordered, Scale};
