@@ -281,25 +281,16 @@ impl Scene {
             }
             let owner = it.group.map(|g| g.0);
             for m in &mut built[ranges(built_items, ends, ii).marks] {
-            let taken = self.marks.get(&m.key).and_then(|st| st.owner).filter(|g| Some(*g) != owner);
-            let duplicate = taken.is_some_and(|g| built_items.iter().any(|i| i.kept && i.group.map(|x| x.0) == Some(g)));
-            debug_assert!(!duplicate, "duplicate mark key {:?}: it is kept in its group and drawn again", m.key);
-            if duplicate {
-                m.key = m.key.child(2u32);
-            }
             let slot = self.slot_map[usize::from(m.slot)];
             let recs = &records[m.start as usize..(m.start + m.len) as usize];
-            let st = self.marks.entry(m.key).or_insert_with(|| MarkState {
-                pool: Vec::new(),
-                owner,
-                slot,
-                text: m.text,
-                exiting: false,
-                seen: 0,
-                at: UNPLACED,
-                cap: 0,
-                shown: 0,
-            });
+            let fresh = || MarkState { pool: Vec::new(), owner, slot, text: m.text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0 };
+            let mut st = self.marks.entry(m.key).or_insert_with(fresh);
+            let taken = st.owner.filter(|g| Some(*g) != owner);
+            if taken.is_some_and(|g| built_items.iter().any(|i| i.kept && i.group.map(|x| x.0) == Some(g))) {
+                debug_assert!(false, "duplicate mark key {:?}: it is kept in its group and drawn again", m.key);
+                m.key = m.key.child(2u32);
+                st = self.marks.entry(m.key).or_insert_with(fresh);
+            }
             self.live = self.live + recs.len() - st.pool.len();
             st.owner = owner;
             while st.pool.len() > recs.len() {
