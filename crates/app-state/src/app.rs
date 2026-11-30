@@ -353,7 +353,7 @@ impl App {
         self.follow_maps(&mut effects);
         self.follow_settings(&settings, &mut effects);
         self.follow_frames();
-        self.follow_layout_save();
+        self.follow_layout_save(&mut effects);
         self.follow_leaving(pages_event, &mut effects);
         Outcome::Applied(effects)
     }
@@ -783,15 +783,22 @@ impl App {
         }
     }
 
-    fn follow_layout_save(&mut self) {
-        if self.pages.kind() != "saving" {
-            return;
+    fn follow_layout_save(&mut self, effects: &mut Vec<AppEffect>) {
+        match (self.pages.kind(), self.layouts.state()) {
+            ("saving", Save::Saved { .. }) => {
+                self.pages.step(PagesEvent::Written);
+            }
+            ("saving", Save::Failed { why, .. }) => {
+                let why = why.clone();
+                self.pages.step(PagesEvent::NotWritten(why));
+            }
+            ("saving" | "not-saved", _) => {}
+            _ if self.layouts.value() != self.pages.document() => {
+                let current = self.pages.document().clone();
+                effects.extend(self.layouts.step(SaveEvent::Change(current)).effects().into_iter().map(AppEffect::Layouts));
+            }
+            _ => {}
         }
-        match self.layouts.state() {
-            Save::Saved { .. } => self.pages.step(PagesEvent::Written),
-            Save::Failed { why, .. } => self.pages.step(PagesEvent::NotWritten(why.clone())),
-            Save::Saving { .. } => return,
-        };
     }
 
     fn follow_frames(&mut self) {
