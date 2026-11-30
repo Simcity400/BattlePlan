@@ -73,9 +73,13 @@ impl Drop for Run {
 }
 
 fn synthetic(path: &Path) {
-    use dashboard_core::test_fixtures::{CAMPAIGN, records, source};
+    synthetic_of(path, dashboard_core::test_fixtures::CAMPAIGN);
+}
+
+fn synthetic_of(path: &Path, campaign: &[u8]) {
+    use dashboard_core::test_fixtures::{records, source};
     let frames = (0..48).map(|hour| source(1, hour, Some(1))).collect();
-    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), CAMPAIGN.into(), &[records(1, frames)]).unwrap();
+    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), campaign.into(), &[records(1, frames)]).unwrap();
     std::fs::write(path, replay.bytes()).unwrap();
 }
 
@@ -369,8 +373,8 @@ fn the_library_opens_by_click_and_by_enter_and_refreshes_when_search_gains_focus
     let run = Run::new("library");
     let folder = run.dir.join("library");
     std::fs::create_dir_all(&folder).unwrap();
-    synthetic(&folder.join("alpha.battleplan"));
-    synthetic(&folder.join("bravo.battleplan"));
+    synthetic_of(&folder.join("alpha.battleplan"), b"campaign-alpha");
+    synthetic_of(&folder.join("bravo.battleplan"), b"campaign-bravo");
     let lib = folder.to_string_lossy().into_owned();
     let steps = script([
         vec![frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("listed.json") })],
@@ -921,4 +925,25 @@ fn script_end_persists_the_last_settings_change() {
     assert_eq!(written["document"]["appearance"]["scheme"], end["app"]["settings"]["appearance"]["scheme"], "the file equals the app's settings");
     assert_eq!(end["app"]["settings"]["appearance"]["contrast"], 80.0);
     assert_eq!(end["app"]["awaiting"], json!([]), "nothing is awaited at the end");
+}
+
+#[test]
+fn equal_size_and_mtime_keep_campaign_notes_separate() {
+    let run = Run::new("identity");
+    let (first, second) = (run.dir.join("first.battleplan"), run.dir.join("second.battleplan"));
+    synthetic_of(&first, b"campaign-alpha");
+    synthetic_of(&second, b"campaign-bravo");
+    let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    for path in [&first, &second] {
+        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(when).unwrap();
+    }
+    assert_eq!(std::fs::metadata(&first).unwrap().len(), std::fs::metadata(&second).unwrap().len(), "the case needs equal lengths");
+    let (first, second) = (first.to_string_lossy().into_owned(), second.to_string_lossy().into_owned());
+    let id = |path: &str| run.play(script([vec![app(json!({ "Load": path })), json!("settle"), frames(1)]]), &[])["app"]["campaigns"][0]["recording"].clone();
+    let (a, b) = (id(&first), id(&second));
+    assert_ne!(a, b, "two recordings of different campaigns are different recordings");
+    let end = run.play(script([vec![app(json!({ "Load": first })), json!("settle"), frames(1), app(json!({ "Note": { "Rename": [a, "Alpha notes"] } })), frames(1), app(json!({ "Load": second })), json!("settle"), frames(2)]]), &[]);
+    let names: Vec<(&str, &str)> = end["app"]["campaigns"].as_array().unwrap().iter().map(|c| (c["path"].as_str().unwrap(), c["name"].as_str().unwrap())).collect();
+    assert!(names.iter().any(|(path, name)| path.ends_with("first.battleplan") && *name == "Alpha notes"), "{names:?}");
+    assert!(names.iter().any(|(path, name)| path.ends_with("second.battleplan") && *name != "Alpha notes"), "renaming one leaves the other: {names:?}");
 }

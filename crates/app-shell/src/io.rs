@@ -17,7 +17,8 @@ pub const NOT_A_RECORDING: &str = "This file isn’t a BattlePlan recording.";
 
 pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
     off_frame();
-    dashboard_core::protocol::replay_revision(path).map(RecordingId)
+    let campaign = replay::campaign::Replay::read_campaign_id(path)?;
+    Ok(RecordingId(campaign.iter().map(|byte| format!("{byte:02x}")).collect()))
 }
 
 pub struct Reader {
@@ -139,7 +140,8 @@ pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Res
         return Err(NOT_A_RECORDING.into());
     }
     let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
-    let key = dashboard_base::SourceKey { source_id: "battleplan".into(), revision: id.0.clone() };
+    let revision = dashboard_core::protocol::replay_revision(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
+    let key = dashboard_base::SourceKey { source_id: "battleplan".into(), revision };
     let mut choices = std::collections::BTreeMap::new();
     for (segment, parent) in joins {
         let (Ok(segment), Ok(parent)) = (segment.parse::<u64>(), parent.parse::<u64>()) else {
