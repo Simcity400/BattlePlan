@@ -2,7 +2,7 @@ use scene_marks::{ClipId, Color, Key, Node, NodeId, Point, Rect, RectStyle, Role
 use scene_style::{ColourRole, RadiusRole, TypeRole};
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::out::{Moving, Out, RowWindow};
+use widget_core::out::{Moving, Out};
 use widget_core::paint::{band, focus_ring, hatch};
 
 use crate::layout::{CELL, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
@@ -70,11 +70,12 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     let table_rect = Rect::new(l.body.x0, l.head.map_or(l.rows_top, |h| h.y0), l.body.x1, rows_bottom);
     let title = spec.title.as_deref().unwrap_or("Table");
     let table = out.node(Node::new(Key::of(("table", "node")), Role::Table, table_rect).name(title).hour(l.hour));
-    let head_clips: Vec<ClipId> = match l.head {
-        Some(h) => l.panes.iter().map(|p| out.b.clip(Rect::new(p.x + l.fit.pinned_w, h.y0, p.x + p.width, rows_bottom))).collect(),
+    let head_clips: Vec<(ClipId, ClipId)> = match l.head {
+        Some(h) => l.panes.iter().map(|p| (out.b.clip(Rect::new(p.x, h.y0, p.x + p.width, h.y1)), out.b.clip(Rect::new(p.x + l.fit.pinned_w, h.y0, p.x + p.width, h.y1)))).collect(),
         None => Vec::new(),
     };
     let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom));
+    let pinned: Vec<ClipId> = l.panes.iter().map(|p| out.b.clip(Rect::new(p.x, l.rows_top, p.x + p.width, rows_bottom))).collect();
     let scrolled: Vec<ClipId> = l.panes.iter().map(|p| out.b.clip(Rect::new(p.x + l.fit.pinned_w, l.rows_top, p.x + p.width, rows_bottom))).collect();
     out.group(Key::of(("table", "chrome")), l.chrome, |out| chrome(model, l, table, &head_clips, cx, out));
 
@@ -90,8 +91,8 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         let base = Key::of(("table", "line", &p.id));
         let opacity = if p.ghost { 0.0 } else { 1.0 };
         slots[i] = out.moving(Moving { key: base, x: 0.0, y: p.top, offset, glide: l.sort.is_some(), axis: None, opacity });
-        let pane_clip = scrolled.get(p.pane).copied().unwrap_or(clip);
-        out.group(base.child("group"), p.stamp, |out| row(p, base, clip, pane_clip, cx, out));
+        let (fixed, moving) = (pinned.get(p.pane).copied().unwrap_or(clip), scrolled.get(p.pane).copied().unwrap_or(clip));
+        out.group(base.child("group"), p.stamp, |out| row(p, base, fixed, moving, cx, out));
     }
     out.b.set_clip(clip);
     for (p, &slot) in l.placed.iter().zip(&slots).filter(|(p, _)| !p.ghost) {
@@ -101,18 +102,9 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     }
     out.b.set_clip(ClipId::WIDGET);
     out.still();
-
-    if let (Some(first), Some(last)) = (l.placed.iter().map(|p| p.line).min(), l.placed.iter().map(|p| p.line).max()) {
-        let ordinal = |line: usize| line - l.panes.iter().find(|pg| pg.lines.contains(&line)).map_or(0, |pg| pg.lines.start);
-        let (a, b) = (ordinal(first), ordinal(last));
-        let (a, b) = (a.min(b), a.max(b));
-        let first = u32::try_from(a).unwrap_or(u32::MAX);
-        let count = u32::try_from(b - a + 1).unwrap_or(u32::MAX);
-        out.want_rows(RowWindow { first, count });
-    }
 }
 
-fn chrome(model: &TableModel, l: &TableLayout, table: NodeId, head_clips: &[ClipId], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+fn chrome(model: &TableModel, l: &TableLayout, table: NodeId, head_clips: &[(ClipId, ClipId)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let st = &cx.styles.table;
     let spec = model.spec();
     for (i, (rect, text)) in l.warnings.iter().enumerate() {
@@ -120,6 +112,13 @@ fn chrome(model: &TableModel, l: &TableLayout, table: NodeId, head_clips: &[Clip
         out.b.text(key, Point::new(rect.x0, baseline(rect.y0, rect.height(), text)), text, cx.ink(ColourRole::TextWarning));
         let words = spec.warnings.get(i).map_or_else(String::new, ToString::to_string);
         out.node(Node::new(key, Role::Alert, *rect).parent(table).name(words));
+    }
+    if let Some((r, text, name)) = &l.notice {
+        let key = Key::of(("table", "notice"));
+        let band = Rect::new(r.x0 + st.row_margin_x, r.y0 + cx.hairline(), r.x1 - st.row_margin_x, r.y1 - cx.hairline());
+        out.b.hatch(key.child("hatch"), band, &hatch(cx, cx.radius(RadiusRole::Mark)));
+        out.b.text(key, Point::new((band.x0 + st.cell_pad_x).round(), baseline(r.y0, r.height(), text)), text, cx.ink(st.missing_ink));
+        out.node(Node::new(key, Role::Status, *r).parent(table).name(name.clone()));
     }
 
     let title_top = crate::layout::titles_top(l) - if l.panes.iter().any(|p| p.title.is_some()) { st.pane_title_height } else { 0.0 };
@@ -142,7 +141,7 @@ fn chrome(model: &TableModel, l: &TableLayout, table: NodeId, head_clips: &[Clip
     if let Some(h) = l.head {
         for (i, head) in l.heads.iter().enumerate() {
             let pane = i / l.fit.cols.len().max(1);
-            out.b.set_clip(if head.scrolled { head_clips.get(pane).copied().unwrap_or(ClipId::WIDGET) } else { ClipId::WIDGET });
+            out.b.set_clip(head_clips.get(pane).map_or(ClipId::WIDGET, |&(fixed, moving)| if head.scrolled { moving } else { fixed }));
             let key = Key::of(("table", "head", pane, head.column));
             out.b.text(key, Point::new(head.x, baseline(h.y0, h.height(), &head.text)), &head.text, head.ink);
             if let Some(d) = head.sorted {

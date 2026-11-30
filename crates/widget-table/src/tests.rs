@@ -316,7 +316,7 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 600.0));
     let order: Vec<LineId> = d.layout.placed.iter().map(|p| p.id.clone()).collect();
     let row = |k: &str| LineId::Row(RowKey::from(k));
-    assert_eq!(order, [row("e4"), row("e3"), LineId::Gap(base + day), row("e2"), row("e1")]);
+    assert_eq!(order, [row("e4"), row("e3"), LineId::Gap { pane: 0, first: base + day }, row("e2"), row("e1")]);
     let date = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().cells().find(|c| c.column == 1).cloned().unwrap();
     assert!(texts(d.layout.placed(&RowKey::from("e2")).unwrap()).iter().any(|t| t.contains("1936")));
     assert!(!texts(d.layout.placed(&RowKey::from("e1")).unwrap()).iter().any(|t| t.contains("1936")), "a repeated day prints once");
@@ -324,7 +324,7 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     assert_eq!(date("e1").spoken, widget_core::date::format_date_time(base), "and speaks the day and hour");
     let gap = &d.layout.placed[2];
     assert!(gap.name.starts_with("Not recorded"));
-    let tip = tooltip(&m, &d.layout, &TableTarget::Gap(base + day)).unwrap();
+    let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day }).unwrap();
     assert_eq!(tip.note.as_deref(), Some("Collector stopped"));
     let e4 = d.layout.placed(&RowKey::from("e4")).unwrap();
     assert!(e4.height > d.layout.panes[0].geo.base, "the live block ends with a gap");
@@ -1144,7 +1144,7 @@ fn keyboard_focus_follows_the_column_key_and_acts_only_on_what_is_navigable() {
 }
 
 #[test]
-fn a_grouped_table_with_a_recording_gap_lays_out() {
+fn a_grouped_table_with_a_recording_gap_says_so_above_its_groups() {
     let kit = Kit::new();
     let mut t = TableBuilder::log(100, None);
     let name = t.text("n", "Event").id();
@@ -1154,7 +1154,8 @@ fn a_grouped_table_with_a_recording_gap_lays_out() {
     t.gap(91, 93, reason("Collector stopped"));
     let m = t.build().unwrap();
     let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 400.0));
-    assert!(d.layout.placed.iter().any(|p| p.kind == PlacedKind::Gap));
+    assert!(!d.layout.placed.iter().any(|p| p.kind == PlacedKind::Gap), "groups are not one time order, so no gap line goes among them");
+    assert!(d.layout.notice.as_ref().is_some_and(|n| n.2.contains("Collector stopped")), "the table says what is missing");
     assert!(d.layout.placed.iter().any(|p| p.kind == PlacedKind::Group));
 }
 
@@ -1461,7 +1462,7 @@ fn rows_keyed_like_gaps_or_groups_are_their_own_lines() {
     let m = t.build().unwrap();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 600.0));
     let lines = d.scene.semantics().into_iter().filter(|n| matches!(n.role, Role::Row | Role::Group | Role::Status)).count();
-    assert_eq!(lines, d.layout.placed.len(), "every line draws and speaks once");
+    assert_eq!(lines, d.layout.placed.len() + usize::from(d.layout.notice.is_some()), "every line draws and speaks once");
 }
 
 #[test]
@@ -1483,8 +1484,7 @@ fn ranks_move_only_between_comparable_sorts_and_a_withheld_column_never_sorts() 
     let now = mk(&["factories", "divisions"], 1);
     let next = mk(&["divisions"], 2);
     let d = draw(&kit, &now, Some(&next), &TableState::default(), body(700.0, 300.0));
-    let markers = d.layout.placed.iter().flat_map(|p| p.marks.iter()).filter(|(_, m)| matches!(m, Mark::Line { .. })).count();
-    assert_eq!(markers, 0, "no rank movement between factories and divisions");
+    assert!(d.layout.placed.iter().all(|p| p.cx.as_ref().is_some_and(|c| c.next_rank.is_none())), "no rank movement between factories and divisions");
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
     let v = t.figure("v", "Value", Format::Integer).not_recorded(reason("Not read")).id();
@@ -1883,4 +1883,351 @@ proptest! {
             }
         }
     }
+}
+
+fn tv(s: &str) -> TextValue {
+    TextValue::Known(Text::new(s).unwrap())
+}
+
+fn nav_targets(l: &TableLayout) -> Vec<TableTarget> {
+    (0..widget_core::Rows::len(l)).map(|i| widget_core::Rows::target(l, i)).collect()
+}
+
+fn press(p: &mut widget_core::Panel<TableFamily>, cx: &Ctx<'_>, nav: Nav, times: usize) {
+    for k in 0..times {
+        p.key(cx, nav, Mods::default(), k as u64);
+        p.rebuild(cx, Fades::NONE);
+    }
+}
+
+#[test]
+fn a_group_header_counts_its_own_members_and_speaks_its_qualified_label() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(100, None);
+    let n = t.text("n", "Event").id();
+    let g = t.group("war", TextValue::Partial { text: Text::new("War").unwrap(), reason: reason("Fronts unread"), bound: Bound::Partial }, 0);
+    t.row("e1").label(n, "First").hour(97).group(g);
+    t.row("e2").label(n, "Second").hour(95).group(g);
+    t.gap(98, 99, reason("Collector stopped"));
+    let m = t.build().unwrap();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let head = d.layout.placed.iter().find(|p| p.kind == PlacedKind::Group).unwrap();
+    assert!(head.name.ends_with(", 2 rows"), "a gap after the header is not a member's end: {}", head.name);
+    assert!(head.name.contains("Fronts unread"), "the spoken label keeps its qualification: {}", head.name);
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.sort(s, Direction::Descending);
+    let (a, b) = (t.pane("a", tv("A"), None), t.pane("b", tv("B"), None));
+    let g = t.group("g", tv("Group"), 0);
+    t.row("x").who(who, Who::named("X")).value(s, known(3)).pane(a).group(g);
+    t.row("t").who(who, Who::named("Total")).value(s, known(3)).pane(b).total();
+    t.row("y").who(who, Who::named("Y")).value(s, known(2)).pane(b);
+    t.row("z").who(who, Who::named("Z")).value(s, known(1)).pane(b);
+    let m = t.build().unwrap();
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
+    let head = d.layout.placed.iter().find(|p| p.kind == PlacedKind::Group).unwrap();
+    assert_eq!(head.name, "Group, 1 row", "the last group of pane one does not count pane two");
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let (a, b) = (t.pane("a", tv("A"), None), t.pane("b", tv("B"), None));
+    let g = t.group("g", tv("Group"), 0);
+    t.row("x").who(who, Who::named("X")).pane(a).group(g);
+    t.row("w").who(who, Who::named("W")).pane(b).group(g);
+    t.row("y").who(who, Who::named("Y")).pane(b);
+    let m = t.build().unwrap();
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
+    let heads: Vec<(usize, String)> = d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Group).map(|p| (p.pane, p.name.clone())).collect();
+    assert_eq!(heads, [(0, "Group, 1 row".to_owned()), (1, "Group, 1 row".to_owned()), (1, "Other, 1 row".to_owned())], "a group in two panes heads each");
+    assert_eq!(d.scene.semantics().into_iter().filter(|n| n.role == Role::Group).count(), 3);
+}
+
+#[test]
+fn top_n_keeps_the_followed_row_at_its_true_rank_and_headers_only_for_kept_members() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.sort(s, Direction::Descending).ranked().top(2).follow("d");
+    for (k, v) in [("a", 6), ("b", 5), ("c", 4), ("d", 3), ("e", 2)] {
+        t.row(k).who(who, Who::named(k)).value(s, known(v));
+    }
+    let m = t.build().unwrap();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let row = |k: &str| TableTarget::Row(RowKey::from(k));
+    let real: Vec<TableTarget> = d.layout.placed.iter().filter(|p| !p.ghost).map(|p| TableTarget::Row(p.key.clone())).collect();
+    assert_eq!(real, [row("a"), row("b"), row("d")], "the followed row is placed");
+    assert_eq!(nav_targets(&d.layout), [row("a"), row("b"), row("d")], "and navigable");
+    assert_eq!(d.layout.placed(&RowKey::from("d")).unwrap().rank, 4, "at its true rank");
+    let ghosts: Vec<&str> = d.layout.placed.iter().filter(|p| p.ghost).map(|p| p.key.as_str()).collect();
+    assert_eq!(ghosts, ["c"], "the next row waits unseen below");
+    let rows: Vec<String> = d.scene.semantics().into_iter().filter(|n| n.role == Role::Row).map(|n| n.name).collect();
+    assert_eq!(rows, ["a", "b", "d"]);
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.sort(s, Direction::Descending).ranked().top(2);
+    let (one, two) = (t.group("one", tv("One"), 0), t.group("two", tv("Two"), 1));
+    for (k, v, g) in [("a", 6, one), ("b", 5, two), ("c", 4, one), ("d", 3, two)] {
+        t.row(k).who(who, Who::named(k)).value(s, known(v)).group(g);
+    }
+    let m = t.build().unwrap();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let heads: Vec<&str> = d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Group && !p.ghost).map(|p| p.name.as_str()).collect();
+    assert_eq!(heads, ["One, 2 rows"], "a group with no kept member has no header");
+    assert_eq!(nav_targets(&d.layout).len(), 3);
+}
+
+#[test]
+fn the_wheel_starts_from_the_scroll_the_layout_shows() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = table_panel();
+    p.set_model(big(1500, 1, None), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 1.0e7));
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(big(20, 1, None), None);
+    p.rebuild(&cx, Fades::NONE);
+    let shown = p.layout().unwrap().scroll;
+    assert!(shown > 0.0);
+    p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, -10.0));
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.layout().unwrap().scroll, shown - 10.0, "the first wheel up moves the list");
+
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").pinned().id();
+    let cols: Vec<_> = (0..12).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).id()).collect();
+    t.sort(cols[0], Direction::Descending).scroll_when_narrow();
+    let mut r = t.row("A").who(name, Who::named("Arvenia"));
+    for c in &cols {
+        r = r.value(*c, known(1));
+    }
+    let mut p = table_panel();
+    p.resize((400.0, 300.0));
+    p.set_model(t.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.wheel(&cx, Point::new(100.0, 100.0), Point::new(1.0e7, 0.0));
+    p.rebuild(&cx, Fades::NONE);
+    p.resize((700.0, 300.0));
+    p.rebuild(&cx, Fades::NONE);
+    let shown = p.layout().unwrap().scroll_x;
+    assert!(shown > 0.0);
+    p.wheel(&cx, Point::new(100.0, 100.0), Point::new(-10.0, 0.0));
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.layout().unwrap().scroll_x, shown - 10.0, "the first wheel left moves the columns");
+}
+
+fn dated(hour: i32, rows: &[(&str, i32, i64)], panes: bool) -> TableModel {
+    let mut t = TableBuilder::new(hour);
+    t.by_date(true);
+    let date = t.date("date", "Date").id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    let ps = if panes { vec![t.pane("a", tv("A"), None), t.pane("b", tv("B"), None)] } else { Vec::new() };
+    t.sort(date, Direction::Descending);
+    for (i, (k, h, v)) in rows.iter().enumerate() {
+        let r = t.row(k).at(date, *h).hour(*h).value(s, known(*v));
+        if let Some(p) = ps.get(i % 2) {
+            r.pane(*p);
+        }
+    }
+    t.gap(rows[0].1 + 1, rows[0].1 + 5, reason("Collector stopped"));
+    t.build().unwrap()
+}
+
+#[test]
+fn gaps_stay_in_chronological_views_and_otherwise_become_a_table_notice() {
+    let kit = Kit::new();
+    let day = cells::hours_per_day();
+    let base = 60_759_360;
+    let rows = [("e1", base, 1), ("e2", base + day, 3), ("e3", base + day * 2, 2)];
+    let m = dated(base + day * 3, &rows, false);
+    let kinds = |d: &Drawn| d.layout.placed.iter().map(|p| if p.kind == PlacedKind::Gap { "gap".to_owned() } else { p.key.as_str().to_owned() }).collect::<Vec<_>>();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    assert_eq!(kinds(&d), ["e3", "e2", "gap", "e1"], "sorted newest first by date");
+    let up = TableState { sort: Some(("date".into(), Direction::Ascending)), ..TableState::default() };
+    let d = draw(&kit, &m, None, &up, body(700.0, 400.0));
+    assert_eq!(kinds(&d), ["e1", "gap", "e2", "e3"], "and oldest first");
+    let notice = |d: &Drawn| d.scene.semantics().into_iter().filter(|n| n.role == Role::Status && n.name.contains("Collector stopped")).count();
+    assert_eq!(notice(&d), 1);
+    let by_score = TableState { sort: Some(("s".into(), Direction::Descending)), ..TableState::default() };
+    let d = draw(&kit, &m, None, &by_score, body(700.0, 400.0));
+    assert_eq!(kinds(&d), ["e2", "e3", "e1"], "a gap is not placed among rows that are not in time order");
+    assert_eq!(notice(&d), 1, "the missing span is said once for the table");
+
+    let m = dated(base + day * 3, &[("e1", base, 1), ("e2", base, 3), ("e3", base + day * 2, 2), ("e4", base + day * 2, 2)], true);
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
+    let gaps: Vec<usize> = d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Gap).map(|p| p.pane).collect();
+    assert_eq!(gaps, [0, 1], "each pane keeps the gap in its own time order");
+    assert_eq!(notice(&d), 2);
+
+    let mut t = TableBuilder::log(100, None);
+    t.text("n", "Event");
+    t.gap(150, 160, reason("Collector stopped"));
+    assert!(matches!(t.build().unwrap().body(), Some(widget_core::Body::Empty { .. })), "a gap still to come is not shown at this hour");
+}
+
+#[test]
+fn keyboard_focus_is_revealed_pages_within_its_pane_and_marks_every_line() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").pinned().id();
+    let cols: Vec<_> = (0..12).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).id()).collect();
+    t.sort(cols[0], Direction::Descending).scroll_when_narrow();
+    let mut r = t.row("A").who(name, Who::named("Arvenia"));
+    for c in &cols {
+        r = r.value(*c, known(1));
+    }
+    let mut p = table_panel();
+    p.resize((400.0, 300.0));
+    p.set_model(t.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    press(&mut p, &cx, Nav::Down, 1);
+    press(&mut p, &cx, Nav::Right, 13);
+    let l = p.layout().unwrap();
+    let pane = &l.panes[0];
+    let last = l.fit.cols.last().unwrap();
+    assert!(last.x + last.width - l.scroll_x <= pane.width + 0.5, "the focused last column is scrolled into view: {} {}", last.x + last.width - l.scroll_x, pane.width);
+    p.wheel(&cx, Point::new(100.0, 100.0), Point::new(1.0e7, 0.0));
+    p.rebuild(&cx, Fades::NONE);
+    press(&mut p, &cx, Nav::Left, 12);
+    let l = p.layout().unwrap();
+    let first = &l.fit.cols[1];
+    assert!(first.x - l.scroll_x >= l.fit.pinned_w - 0.5, "a column focused behind the pinned region comes out from under it");
+
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Template").id();
+    let n = t.figure("n", "Divisions", Format::Integer).id();
+    t.sort(n, Direction::Descending);
+    t.row("p").label(name, "Parent").value(n, known(100)).open();
+    for i in 0..40 {
+        t.row(&format!("p/{i:02}")).label(name, &format!("Child {i}")).value(n, known(40 - i)).parent("p");
+    }
+    let mut p = table_panel();
+    p.set_model(t.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    press(&mut p, &cx, Nav::End, 1);
+    assert!(p.layout().unwrap().scroll > 0.0);
+    press(&mut p, &cx, Nav::Left, 1);
+    assert_eq!(p.state().list.focus, Some(TableTarget::Row(RowKey::from("p"))));
+    let l = p.layout().unwrap();
+    let (top, h) = widget_core::Rows::span(l, widget_core::Rows::position(l, &TableTarget::Row(RowKey::from("p"))).unwrap());
+    assert!(top >= l.scroll && top + h <= l.scroll + l.viewport, "the parent is scrolled into view");
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.sort(s, Direction::Descending);
+    let (a, b) = (t.pane("a", tv("A"), None), t.pane("b", tv("B"), None));
+    for i in 0..30 {
+        t.row(&format!("a{i:02}")).who(who, Who::named(&format!("A {i}"))).value(s, known(100 - i)).pane(a);
+        t.row(&format!("b{i:02}")).who(who, Who::named(&format!("B {i}"))).value(s, known(100 - i)).pane(b);
+    }
+    let mut p = table_panel();
+    p.set_model(t.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    press(&mut p, &cx, Nav::Down, 27);
+    press(&mut p, &cx, Nav::PageDown, 1);
+    assert_eq!(p.state().list.focus, Some(TableTarget::Row(RowKey::from("a29"))), "a page stops at the end of its pane");
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let g = t.group("g", tv("Group"), 0);
+    t.row("x").who(who, Who::named("X")).group(g);
+    let mut p = table_panel();
+    p.set_model(t.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    press(&mut p, &cx, Nav::Home, 1);
+    let l = p.layout().unwrap();
+    let head = l.placed.iter().find(|q| q.kind == PlacedKind::Group).unwrap();
+    assert!(head.marks.iter().any(|(_, m)| matches!(m, Mark::Focus { .. })), "a focused group header shows its focus");
+}
+
+#[test]
+fn a_frozen_prefix_stays_in_its_own_pane_and_leaves_a_scrolling_region() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").pinned().widest(&["The Very Long Name Of A Country That Cannot Fit"]).id();
+    let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).id()).collect();
+    t.sort(cols[0], Direction::Descending).scroll_when_narrow();
+    let (a, b) = (t.pane("a", tv("A"), None), t.pane("b", tv("B"), None));
+    for (k, pane) in [("a0", a), ("a1", a), ("a2", a), ("b0", b)] {
+        let mut r = t.row(k).who(name, Who::named(k)).pane(pane);
+        for c in &cols {
+            r = r.value(*c, known(1));
+        }
+    }
+    let m = t.build().unwrap();
+    let d = draw(&kit, &m, None, &TableState::default(), body(400.0, 300.0));
+    let l = &d.layout;
+    assert!(l.fit.pinned_w < l.panes[0].width, "a scrolling region is left: {} of {}", l.fit.pinned_w, l.panes[0].width);
+    let a2 = l.placed(&RowKey::from("a2")).unwrap();
+    let at = Point::new(l.panes[1].x + 4.0, l.rows_top + a2.top + f32::midpoint(a2.height, 0.0));
+    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), None, "pane one takes no clicks in pane two");
+}
+
+#[test]
+fn dates_and_day_ends_are_judged_within_the_pane() {
+    let kit = Kit::new();
+    let base = 60_759_360;
+    let mut t = TableBuilder::log(base + 10, None);
+    let date = t.date("date", "Date").id();
+    let n = t.text("n", "Event").id();
+    let (a, b) = (t.pane("a", tv("A"), None), t.pane("b", tv("B"), None));
+    t.row("e1").at(date, base).hour(base).label(n, "One").pane(a);
+    t.row("e2").at(date, base + 1).hour(base + 1).label(n, "Two").pane(b);
+    let m = t.build().unwrap();
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
+    let row = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().cx.clone().unwrap();
+    assert!(row("e1").show_date && row("e2").show_date, "pane two shows its first date");
+    assert!(row("e1").rule && row("e2").rule, "each pane ends its own day");
+}
+
+#[test]
+fn a_strong_figure_and_a_tooltip_lines_emphasis_are_kept() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.row("plain").who(who, Who::named("Plain")).value(s, known(5));
+    t.row("strong").who(who, Who::named("Strong")).figure(s, Figure::of(known(5)).strong()).tips(vec![
+        TipLine::text("Side", tv("Allies")).divider(),
+        TipLine::value("Ships", known(3), Format::Integer).indent().strong(),
+    ]);
+    t.row("total").who(who, Who::named("Total")).value(s, known(5)).total();
+    let m = t.build().unwrap();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let drawn = |k: &str| marks_of(d.layout.placed(&RowKey::from(k)).unwrap(), s.index()).into_iter().cloned().collect::<Vec<_>>();
+    assert_eq!(drawn("strong"), drawn("total"), "a strong figure is drawn as a total's is");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("strong"))).unwrap();
+    let side = tip.rows.iter().find(|r| r.label == "Side").unwrap();
+    let ships = tip.rows.iter().find(|r| r.label == "Ships").unwrap();
+    assert!(side.divider && !side.indent && !side.strong);
+    assert!(ships.indent && ships.strong && !ships.divider);
+}
+
+#[test]
+fn reusing_placed_lines_from_a_disjoint_window_costs_linear_probes() {
+    let kit = Kit::new();
+    let m = big(400, 1, None);
+    let d = draw(&kit, &m, None, &TableState::default(), body(800.0, 20_000.0));
+    let n = d.layout.placed.len();
+    assert!(n > 300, "{n}");
+    let mut pool = crate::layout::Pool::new(d.layout.placed.clone());
+    for i in 0..n {
+        assert!(pool.take(0, &LineId::Row(RowKey::new(format!("Z{i}")))).is_none());
+    }
+    for p in d.layout.placed.iter().rev() {
+        assert!(pool.take(p.pane, &p.id).is_some(), "{:?}", p.id);
+    }
+    assert!(pool.probes <= 4 * n, "{} probes for {n} lines", pool.probes);
+    let mut pool = crate::layout::Pool::new(d.layout.placed.clone());
+    for p in &d.layout.placed {
+        assert!(pool.take(p.pane, &p.id).is_some());
+    }
+    assert_eq!(pool.probes, n, "a window that did not move is one probe a line");
 }
