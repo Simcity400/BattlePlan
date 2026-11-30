@@ -332,6 +332,7 @@ class Design(unittest.TestCase):
 
 SEED = int(os.environ.get("DESIGN_PROPERTY_SEED", "20261130"))
 HANDED = "handed::every_design_handed_as_data_derives_themes_that_draw_what_the_gate_passes"
+DRAWS = 8
 SCALAR_KINDS = ("size", "size0", "ms", "count", "opacity", "opacity:series", "ratio")
 
 
@@ -399,31 +400,39 @@ class Property(unittest.TestCase):
                     keys.add((owner or family, name))
         return sorted(k for k in keys if self.gen.kind_of(*k) == "opacity")
 
+    def fresh(self, fields, now, draw):
+        start = self.rng.randrange(len(fields))
+        for field in fields[start:] + fields[:start]:
+            for _ in range(DRAWS):
+                value = draw()
+                if decimal.Decimal(str(value)) != decimal.Decimal(str(now(field))):
+                    return field, value
+        self.fail(f"no field among {fields} takes a drawn value other than its own")
+
     def ranges(self):
         for kind in SCALAR_KINDS:
-            family, key = self.rng.choice(self.drawn_opacities() if kind == "opacity" else self.scalar_keys(kind))
-            value = {
-                "size": round(self.rng.uniform(0.25, 64), 2),
-                "size0": self.rng.choice([0, round(self.rng.uniform(0, 64), 2)]),
-                "ms": self.rng.randrange(0, 2001),
-                "count": self.rng.randrange(0, 65),
-                "opacity": self.rng.choice([0, 1, round(self.rng.uniform(0, 1), 3)]),
-                "opacity:series": self.rng.choice([0, 1, round(self.rng.uniform(0, 1), 3)]),
-                "ratio": round(self.rng.uniform(0, 4), 3),
+            draw = {
+                "size": lambda: round(self.rng.uniform(0.25, 64), 2),
+                "size0": lambda: self.rng.choice([0, round(self.rng.uniform(0, 64), 2)]),
+                "ms": lambda: self.rng.randrange(0, 2001),
+                "count": lambda: self.rng.randrange(0, 65),
+                "opacity": lambda: self.rng.choice([0, 1, round(self.rng.uniform(0, 1), 3)]),
+                "opacity:series": lambda: self.rng.choice([0, 1, round(self.rng.uniform(0, 1), 3)]),
+                "ratio": lambda: round(self.rng.uniform(0, 4), 3),
             }[kind]
+            fields = self.drawn_opacities() if kind == "opacity" else self.scalar_keys(kind)
+            (family, key), value = self.fresh(fields, lambda f: self.styles[f[0]][f[1]], draw)
             written = str(value) if kind in ("ms", "count") else real(value)
             expect = f"scale.px({written})" if kind in ("size", "size0") else written
             yield f"range-{kind.replace(':', '-')}-{family}.{key}", "named" if kind.startswith("opacity") else "equal", (f"{design.pascal(family)}Style", expect), lambda t, s, family=family, key=key, value=value: s[family].update({key: value})
-        space = self.rng.randrange(len(self.tokens["space"]))
-        value = round(self.rng.uniform(0.5, 48), 2)
+        space, value = self.fresh(list(range(len(self.tokens["space"]))), lambda i: self.tokens["space"][i]["value"], lambda: round(self.rng.uniform(0.5, 48), 2))
         yield f"size-{self.tokens['space'][space]['role']}", "equal", ("Space", f"scale.px({real(value)})"), lambda t, s: t["space"][space].update(value=value)
         stroke = self.rng.randrange(len(self.tokens["stroke"]))
         entry = self.tokens["stroke"][stroke]
         device, width = not entry["device"], round(self.rng.uniform(0.5, 4), 2)
         rule = "scale.device" if device else "scale.px"
         yield f"stroke-{entry['role']}", "equal", ("Strokes", f"{rule}({real(width)})"), lambda t, s: t["stroke"][stroke].update(device=device, value=width)
-        motion = self.rng.randrange(len(self.tokens["motion"]))
-        ms = self.rng.randrange(1, 2001)
+        motion, ms = self.fresh(list(range(len(self.tokens["motion"]))), lambda i: self.tokens["motion"][i]["ms"], lambda: self.rng.randrange(1, 2001))
         yield f"motion-{self.tokens['motion'][motion]['role']}", "equal", ("MOTIONS", f"Motion {{ duration_ms: {ms}, "), lambda t, s: t["motion"][motion].update(ms=ms)
         yield "series-tail", "hold", None, lambda t, s: t["series"].update(dark=t["series"]["dark"][:-1], light=t["series"]["light"][:-1])
 
