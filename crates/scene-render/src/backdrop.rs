@@ -1,5 +1,24 @@
+use crate::QueueWrites;
 use crate::gpu::{LightsGpu, PassGpu};
 use scene_marks::Color;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct PassStats {
+    pub passes: u64,
+    pub allocations: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct Counters {
+    pub writes: QueueWrites,
+    pub passes: PassStats,
+}
+
+impl Counters {
+    fn allocated(&mut self, n: u64) {
+        self.passes.allocations += n;
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Light {
@@ -136,7 +155,8 @@ impl Chain {
         }
     }
 
-    fn bind(&self, device: &wgpu::Device, pass: &wgpu::Buffer, src: &wgpu::TextureView) -> wgpu::BindGroup {
+    fn bind(&self, device: &wgpu::Device, count: &mut Counters, pass: &wgpu::Buffer, src: &wgpu::TextureView) -> wgpu::BindGroup {
+        count.allocated(1);
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene backdrop"),
             layout: &self.layout,
@@ -149,7 +169,9 @@ impl Chain {
         })
     }
 
-    fn pass_buffer(device: &wgpu::Device, queue: &wgpu::Queue, texel: [f32; 2], saturation: f32) -> wgpu::Buffer {
+    fn pass_buffer(device: &wgpu::Device, queue: &wgpu::Queue, count: &mut Counters, texel: [f32; 2], saturation: f32) -> wgpu::Buffer {
+        count.allocated(1);
+        count.writes.count(size_of::<PassGpu>() as u64);
         let b = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scene blur pass"),
             size: size_of::<PassGpu>() as u64,
@@ -160,7 +182,8 @@ impl Chain {
         b
     }
 
-    fn run(&self, encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, bind: &wgpu::BindGroup, out: &wgpu::TextureView) {
+    fn run(&self, encoder: &mut wgpu::CommandEncoder, count: &mut Counters, pipeline: &wgpu::RenderPipeline, bind: &wgpu::BindGroup, out: &wgpu::TextureView) {
+        count.passes.passes += 1;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene blur"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -193,36 +216,60 @@ fn texture(device: &wgpu::Device, label: &str, w: u32, h: u32, format: wgpu::Tex
     })
 }
 
+struct BlurPass {
+    uniform: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    out: wgpu::TextureView,
+    texel: [f32; 2],
+}
+
 struct Blurred {
     levels: Vec<wgpu::Texture>,
     out: wgpu::Texture,
+    passes: Vec<BlurPass>,
+    saturation: f32,
 }
 
 impl Blurred {
-    fn new(device: &wgpu::Device, w: u32, h: u32, first: u32) -> Self {
+    fn new(chain: &Chain, device: &wgpu::Device, queue: &wgpu::Queue, count: &mut Counters, src: &wgpu::Texture, (w, h): (u32, u32), first: u32, saturation: f32) -> Self {
         let ra = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let levels = (first..=3).map(|k| texture(device, "scene blur level", (w >> k).max(1), (h >> k).max(1), CHAIN_FORMAT, ra)).collect();
-        Blurred { levels, out: texture(device, "scene blurred", (w >> 2).max(1), (h >> 2).max(1), CHAIN_FORMAT, ra) }
+        let levels: Vec<wgpu::Texture> = (first..=3).map(|k| texture(device, "scene blur level", (w >> k).max(1), (h >> k).max(1), CHAIN_FORMAT, ra)).collect();
+        let out = texture(device, "scene blurred", (w >> 2).max(1), (h >> 2).max(1), CHAIN_FORMAT, ra);
+        count.allocated(levels.len() as u64 + 1);
+        let mut passes = Vec::with_capacity(levels.len() + 1);
+        let mut prev = (src.create_view(&Default::default()), (src.width(), src.height()));
+        for target in levels.iter().chain([&out]) {
+            let texel = [1.0 / prev.1.0 as f32, 1.0 / prev.1.1 as f32];
+            let last = std::ptr::eq(target, &out);
+            let uniform = Chain::pass_buffer(device, queue, count, texel, if last { saturation } else { 1.0 });
+            let bind = chain.bind(device, count, &uniform, &prev.0);
+            let view = target.create_view(&Default::default());
+            prev = (view.clone(), (target.width(), target.height()));
+            passes.push(BlurPass { uniform, bind, out: view, texel });
+        }
+        Blurred { levels, out, passes, saturation }
     }
 
     fn bytes(&self) -> u64 {
         self.levels.iter().chain([&self.out]).map(|t| u64::from(t.width()) * u64::from(t.height()) * 4).sum()
     }
 
-    fn encode(&self, chain: &Chain, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, src: &wgpu::Texture, saturation: f32) {
-        let mut prev = src.create_view(&Default::default());
-        let mut size = (src.width(), src.height());
-        for level in &self.levels {
-            let pb = Chain::pass_buffer(device, queue, [1.0 / size.0 as f32, 1.0 / size.1 as f32], 1.0);
-            let bind = chain.bind(device, &pb, &prev);
-            let out = level.create_view(&Default::default());
-            chain.run(encoder, &chain.down, &bind, &out);
-            prev = out;
-            size = (level.width(), level.height());
+    fn set_saturation(&mut self, queue: &wgpu::Queue, count: &mut Counters, saturation: f32) {
+        if saturation == self.saturation {
+            return;
         }
-        let pb = Chain::pass_buffer(device, queue, [1.0 / size.0 as f32, 1.0 / size.1 as f32], saturation);
-        let bind = chain.bind(device, &pb, &prev);
-        chain.run(encoder, &chain.up, &bind, &self.out.create_view(&Default::default()));
+        self.saturation = saturation;
+        if let Some(p) = self.passes.last() {
+            queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&PassGpu { texel: p.texel, saturation, pad: 0.0 }));
+            count.writes.count(size_of::<PassGpu>() as u64);
+        }
+    }
+
+    fn encode(&self, chain: &Chain, encoder: &mut wgpu::CommandEncoder, count: &mut Counters) {
+        let n = self.passes.len();
+        for (i, p) in self.passes.iter().enumerate() {
+            chain.run(encoder, count, if i + 1 == n { &chain.up } else { &chain.down }, &p.bind, &p.out);
+        }
     }
 }
 
@@ -235,6 +282,7 @@ pub(crate) struct Backdrop {
     blurred: Option<Blurred>,
     sharp_bind: Option<wgpu::BindGroup>,
     placeholder: wgpu::Texture,
+    pub count: Counters,
 }
 
 impl Backdrop {
@@ -248,6 +296,7 @@ impl Backdrop {
             blurred: None,
             sharp_bind: None,
             placeholder: texture(device, "scene placeholder", 1, 1, CHAIN_FORMAT, wgpu::TextureUsages::empty()),
+            count: Counters::default(),
         }
     }
 
@@ -289,8 +338,8 @@ impl Backdrop {
             && self.blurred.is_none()
             && let Some(sharp) = &self.sharp
         {
-            let blurred = Blurred::new(device, size.0, size.1, 2);
-            blurred.encode(&self.chain, device, queue, encoder, sharp, spec.saturation);
+            let blurred = Blurred::new(&self.chain, device, queue, &mut self.count, sharp, size, 2, spec.saturation);
+            blurred.encode(&self.chain, encoder, &mut self.count);
             self.blurred = Some(blurred);
             changed = true;
         }
@@ -312,11 +361,13 @@ impl Backdrop {
             lights.colours[i] = rgba(l.color);
         }
         queue.write_buffer(&self.chain.lights, 0, bytemuck::bytes_of(&lights));
+        self.count.writes.count(size_of::<LightsGpu>() as u64);
         let sharp = texture(device, "scene backdrop", (size.0 / 2).max(1), (size.1 / 2).max(1), CHAIN_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
-        let pb = Chain::pass_buffer(device, queue, [0.0, 0.0], 1.0);
-        let bind = self.chain.bind(device, &pb, &self.placeholder.create_view(&Default::default()));
-        self.chain.run(encoder, &self.chain.generate, &bind, &sharp.create_view(&Default::default()));
-        self.sharp_bind = Some(self.chain.bind(device, &pb, &sharp.create_view(&Default::default())));
+        self.count.allocated(1);
+        let pb = Chain::pass_buffer(device, queue, &mut self.count, [0.0, 0.0], 1.0);
+        let bind = self.chain.bind(device, &mut self.count, &pb, &self.placeholder.create_view(&Default::default()));
+        self.chain.run(encoder, &mut self.count, &self.chain.generate, &bind, &sharp.create_view(&Default::default()));
+        self.sharp_bind = Some(self.chain.bind(device, &mut self.count, &pb, &sharp.create_view(&Default::default())));
         self.sharp = Some(sharp);
         self.blurred = None;
     }
@@ -330,7 +381,7 @@ impl Backdrop {
     }
 
     pub fn live(&self) -> LiveBlur {
-        LiveBlur { chain: self.chain.clone(), src: None, blurred: None, region: [0; 4], placeholder: self.placeholder.clone() }
+        LiveBlur { chain: self.chain.clone(), src: None, blurred: None, region: [0; 4], placeholder: self.placeholder.clone(), count: Counters::default() }
     }
 }
 
@@ -340,6 +391,7 @@ pub(crate) struct LiveBlur {
     blurred: Option<Blurred>,
     region: [u32; 4],
     placeholder: wgpu::Texture,
+    pub count: Counters,
 }
 
 impl LiveBlur {
@@ -351,26 +403,29 @@ impl LiveBlur {
         self.blurred.as_ref().map_or(&self.placeholder, |b| &b.out).create_view(&Default::default())
     }
 
-    pub fn ensure(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, r: [u32; 4]) -> bool {
+    pub fn ensure(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, r: [u32; 4], saturation: f32) -> bool {
         let (w, h) = (r[2] - r[0], r[3] - r[1]);
         let same = self.src.as_ref().is_some_and(|t| t.width() == w && t.height() == h && t.format() == format);
         self.region = r;
         if same {
             return false;
         }
-        self.src = Some(texture(device, "scene live source", w, h, format, wgpu::TextureUsages::COPY_DST));
-        self.blurred = Some(Blurred::new(device, w, h, 1));
+        let src = texture(device, "scene live source", w, h, format, wgpu::TextureUsages::COPY_DST);
+        self.count.allocated(1);
+        self.blurred = Some(Blurred::new(&self.chain, device, queue, &mut self.count, &src, (w, h), 1, saturation));
+        self.src = Some(src);
         true
     }
 
-    pub fn capture(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture, saturation: f32) {
-        let (Some(src), Some(blurred)) = (&self.src, &self.blurred) else { return };
+    pub fn capture(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture, saturation: f32) {
+        let (Some(src), Some(blurred)) = (&self.src, &mut self.blurred) else { return };
         let r = self.region;
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo { texture: target, mip_level: 0, origin: wgpu::Origin3d { x: r[0], y: r[1], z: 0 }, aspect: wgpu::TextureAspect::All },
             src.as_image_copy(),
             wgpu::Extent3d { width: r[2] - r[0], height: r[3] - r[1], depth_or_array_layers: 1 },
         );
-        blurred.encode(&self.chain, device, queue, encoder, src, saturation);
+        blurred.set_saturation(queue, &mut self.count, saturation);
+        blurred.encode(&self.chain, encoder, &mut self.count);
     }
 }

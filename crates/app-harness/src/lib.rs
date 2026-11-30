@@ -3,11 +3,13 @@ pub mod family_charts;
 pub mod family_page;
 pub mod table_page;
 pub mod page;
+pub mod present;
 
 use scene_marks::{Build, Fades, Scene};
 use scene_render::{BackdropSpec, GlassTier, Placement, Renderer, RendererOptions, Target, WidgetId};
 use scene_text::TextSystem;
 use std::path::Path;
+use std::sync::Arc;
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -105,7 +107,7 @@ pub struct Offscreen {
 }
 
 impl Offscreen {
-    pub fn new(gpu: &Gpu, size: (u32, u32), options: RendererOptions) -> Self {
+    pub fn new(gpu: &Gpu, size: (u32, u32), options: RendererOptions, text: Arc<TextSystem>) -> Self {
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("harness target"),
             size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
@@ -123,7 +125,7 @@ impl Offscreen {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        Offscreen { renderer: Renderer::new(&gpu.device, FORMAT, options), texture, readback, size }
+        Offscreen { renderer: Renderer::new(&gpu.device, FORMAT, options, text), texture, readback, size }
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -178,8 +180,8 @@ pub struct Look {
     pub text_gamma: (f32, f32),
 }
 
-pub fn render_scenes(gpu: &Gpu, text: &TextSystem, size: (u32, u32), look: &Look, ramps: &[(scene_marks::RampId, &scene_style::Ramp)], scenes: Vec<(Placement, Build)>) -> Shot {
-    let mut off = Offscreen::new(gpu, size, RendererOptions::default());
+pub fn render_scenes(gpu: &Gpu, text: &Arc<TextSystem>, size: (u32, u32), look: &Look, ramps: &[(scene_marks::RampId, &scene_style::Ramp)], scenes: Vec<(Placement, Build)>) -> Shot {
+    let mut off = Offscreen::new(gpu, size, RendererOptions::default(), text.clone());
     off.renderer.set_backdrop(look.backdrop.clone());
     off.renderer.set_tier(look.tier);
     off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
@@ -188,10 +190,10 @@ pub fn render_scenes(gpu: &Gpu, text: &TextSystem, size: (u32, u32), look: &Look
     }
     let mut held: Vec<(WidgetId, Scene)> = Vec::new();
     for (placement, build) in scenes {
-        let id = off.renderer.add_widget(placement);
+        let id = off.renderer.add_widget(placement).expect("a widget handle");
         let mut scene = Scene::new();
         scene.reconcile(build, Fades::NONE);
-        off.renderer.apply(id, &scene.patch(), text);
+        off.renderer.apply(id, &scene.patch()).expect("the scene patch applies");
         held.push((id, scene));
     }
     off.shot(gpu)
