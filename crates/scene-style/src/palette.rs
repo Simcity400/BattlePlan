@@ -75,7 +75,7 @@ impl Palette {
     }
 
     pub fn touching_safe(&self) -> usize {
-        (1..=self.slots.len()).rev().find(|&k| crate::gate::passes_together(self, k)).unwrap_or(1)
+        crate::gate::touching_safe(&self.slots, crate::generated::GATE.cvd_target, crate::generated::GATE.normal_floor)
     }
 }
 
