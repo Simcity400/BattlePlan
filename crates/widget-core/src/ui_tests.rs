@@ -1,0 +1,261 @@
+use scene_marks::{Fades, Point, Rect, Role, Scene, Tween};
+use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+
+use crate::body::{Action, Body, Failure, Refusal, Retry, Span, Subject};
+use crate::family::{Button, Input, Mods, Nav, Skeleton};
+use crate::frame::{self, CountryChip, FrameContent, FrameControl, TimeChip, ViewSwitch};
+use crate::list::{ListEvent, ListRules, ListState, Rows};
+use crate::out::{Axis, AxisKey, Moving, Out, Target};
+use crate::pose::{Clock, Pose};
+use crate::testing::MonoMeasure;
+use crate::{Art, Ctx, states};
+
+struct Kit {
+    tokens: Tokens,
+    styles: FamilyStyles,
+    text: MonoMeasure,
+}
+
+fn kit() -> Kit {
+    Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
+}
+
+fn content() -> FrameContent {
+    FrameContent {
+        title: "Army size".into(),
+        icon: Some(Art::new("icon:army", "A")),
+        subtitle: None,
+        summary: Some("Ranked by divisions".into()),
+        country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")) }),
+        views: Some(ViewSwitch { label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
+        time: Some(TimeChip::Live { playing: true }),
+        editing: false,
+    }
+}
+
+fn subject() -> Subject {
+    Subject { subject: "naval losses".into(), things: "battles".into(), loading_label: None, pinned: true }
+}
+
+#[test]
+fn the_header_collapses_in_its_five_stages_as_it_narrows() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text);
+    let c = content();
+    let mut stages = Vec::new();
+    for w in (120..=900).rev().step_by(20) {
+        let l = frame::layout(&c, w as f32, 300.0, true, &cx);
+        stages.push(l.stage);
+        let menu = l.controls.iter().find(|p| p.control == FrameControl::Menu).unwrap();
+        assert!(menu.rect.x1 <= w as f32);
+        for p in &l.controls {
+            assert!(p.hit.width() >= k.styles.frame.hit_target - 1e-3, "{:?} hit {:?}", p.control, p.hit);
+        }
+        if l.stage == 0 {
+            assert!(l.summary.is_some());
+        } else {
+            assert!(l.summary.is_none());
+        }
+    }
+    let mut sorted = stages.clone();
+    sorted.sort_unstable();
+    assert_eq!(stages, sorted, "stages only grow as the width falls");
+    assert_eq!(stages.first(), Some(&0));
+    assert_eq!(stages.last(), Some(&4));
+    let tight = frame::layout(&c, 120.0, 300.0, true, &cx);
+    let controls: Vec<FrameControl> = tight.controls.iter().map(|p| p.control).collect();
+    assert_eq!(controls, vec![FrameControl::Time, FrameControl::Menu], "stage 4 keeps only the time dot and the menu");
+}
+
+#[test]
+fn time_chip_labels_name_the_hour_the_figures_belong_to() {
+    let hour = 24 * 365 * 4 + 24 * 40;
+    assert_eq!(TimeChip::Live { playing: false }.label(), "Live");
+    assert_eq!(TimeChip::Campaign.label(), "Whole campaign");
+    assert!(TimeChip::Held { hour }.label().starts_with("Held · "));
+    assert!(TimeChip::Reading { hour, spinner: true }.label().starts_with("Reading · "));
+    assert_eq!(TimeChip::Pinned { hour: None }.label(), "Pinned");
+    assert_eq!(TimeChip::Range { span: None }.label(), "Date range");
+}
+
+#[test]
+fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text);
+    let c = content();
+    let l = frame::layout(&c, 900.0, 300.0, true, &cx);
+    let mut out: Out<()> = Out::new();
+    frame::marks(&c, &l, None, &cx, &mut out);
+    let (build, picture) = out.finish();
+    let mut scene = Scene::new();
+    scene.reconcile(build, Fades::NONE);
+    let nodes = scene.semantics();
+    let names: Vec<&str> = nodes.iter().filter(|n| n.role == Role::Button).map(|n| n.name.as_str()).collect();
+    for want in ["Configure Army size", "Army size: choose countries", "Army size: time, Live", "Race", "Mix"] {
+        assert!(names.contains(&want), "{want} missing from {names:?}");
+    }
+    for p in &l.controls {
+        let at = p.rect.centre();
+        let got = scene.hit(at).and_then(|key| picture.target(key));
+        let want = match p.control {
+            FrameControl::View(_) => matches!(got, Some(Target::Frame(FrameControl::View(_)))),
+            c => got == Some(Target::Frame(c)),
+        };
+        assert!(want, "{:?} at {at:?} hit {got:?}", p.control);
+    }
+}
+
+fn state(body: &Body) -> (Vec<String>, Vec<Target<()>>, bool) {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text);
+    let mut out: Out<()> = Out::new();
+    let text = body.text(&subject());
+    let rect = Rect::new(12.0, 38.0, 588.0, 390.0);
+    states::marks(body, &text, Skeleton::Rows, rect, &cx, &mut out);
+    let (build, picture) = out.finish();
+    let mut scene = Scene::new();
+    scene.reconcile(build, Fades::NONE);
+    let spoken: Vec<String> = scene.semantics().into_iter().map(|n| n.name).collect();
+    let mut targets: Vec<Target<()>> = picture.targets.values().cloned().collect();
+    targets.sort_by_key(|t| format!("{t:?}"));
+    let hatched = scene.draw_list().iter().any(|(r, _)| r.kind == scene_marks::record::kind::HATCH);
+    (spoken, targets, hatched)
+}
+
+#[test]
+fn every_body_state_draws_its_sentence_and_offers_its_actions() {
+    let failure = Failure { reason: None, detail: "socket closed".into() };
+    let (spoken, targets, _) = state(&Body::Failed { failure, retry: Retry::Stream });
+    assert!(spoken.iter().any(|s| s.starts_with("Couldn’t load naval losses.")));
+    assert!(targets.contains(&Target::Action(Action::Retry(Retry::Stream))), "failed always offers retry");
+
+    let (spoken, _, hatched) = state(&Body::NotRecorded { reason: Some("spy table absent".into()), span: Some(Span { first: 100, last: 200 }) });
+    assert!(spoken.iter().any(|s| s.starts_with("Not recorded at this time.")));
+    assert!(hatched, "not recorded hatches the body");
+
+    let (spoken, targets, hatched) = state(&Body::OutsideRecording { covers: Some(Span { first: 0, last: 1000 }) });
+    assert!(spoken.iter().any(|s| s.starts_with("This time is outside the recording.")));
+    assert!(targets.contains(&Target::Action(Action::ChangeTime)));
+    assert!(!hatched, "outside is not missing data");
+
+    let refusal = Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for vanilla seas.".into(), detail: "sea zone table".into() };
+    let (spoken, targets, _) = state(&Body::Refused { refusal });
+    assert!(spoken.iter().any(|s| s.starts_with("Convoy routes can’t be shown.")));
+    assert!(targets.iter().any(|t| matches!(t, Target::Action(Action::Details { .. }))));
+
+    let (spoken, _, _) = state(&Body::NotApplicable { reason: "Estrel has no navy at this time.".into() });
+    assert_eq!(spoken, vec!["Estrel has no navy at this time.".to_owned()]);
+
+    let (spoken, _, hatched) = state(&Body::Empty { reason: crate::body::EmptyReason::Nothing { message: None, partial: true } });
+    assert!(spoken[0].starts_with("No battles yet."));
+    assert!(hatched, "a partly recorded period shows the hatch swatch");
+
+    let (spoken, targets, _) = state(&Body::Choose { choice: crate::body::Choice::Country { prompt: None } });
+    assert_eq!(spoken[0], "Choose a country to see its naval losses.");
+    assert!(targets.contains(&Target::Action(Action::ChooseCountry)));
+
+    let (spoken, targets, _) = state(&Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: true });
+    assert_eq!(spoken, vec!["Loading naval losses…".to_owned()]);
+    assert!(targets.is_empty());
+
+    for picture in [Body::Picture, Body::Waiting, Body::Held { since: 5 }] {
+        let (spoken, targets, _) = state(&picture);
+        assert!(spoken.is_empty() && targets.is_empty(), "{picture:?} leaves the body to the family");
+    }
+}
+
+struct Five;
+
+impl Rows<u8> for Five {
+    fn len(&self) -> usize {
+        5
+    }
+    fn target(&self, i: usize) -> u8 {
+        i as u8
+    }
+    fn position(&self, t: &u8) -> Option<usize> {
+        Some(usize::from(*t))
+    }
+    fn span(&self, i: usize) -> (f32, f32) {
+        (i as f32 * 20.0, 20.0)
+    }
+    fn name(&self, i: usize) -> &str {
+        ["Arvenia", "Belmar", "Belsen", "Cordia", "Dravia"][i]
+    }
+    fn viewport(&self) -> f32 {
+        40.0
+    }
+    fn extent(&self) -> f32 {
+        100.0
+    }
+}
+
+#[test]
+fn the_list_reducer_moves_focus_scrolls_it_into_view_and_activates_on_click() {
+    let rules = ListRules { click_slop: 4.0, typeahead_ms: 700 };
+    let s = ListState::<u8>::default();
+    let key = |nav| Input::Key { nav, mods: Mods::default(), time_ms: 0 };
+    let (s, _) = s.reduce(&key(Nav::Down), &Five, &rules);
+    assert_eq!(s.focus, Some(0));
+    let (s, _) = s.reduce(&key(Nav::End), &Five, &rules);
+    assert_eq!((s.focus, s.scroll), (Some(4), 60.0));
+    let (s, _) = s.reduce(&key(Nav::Home), &Five, &rules);
+    assert_eq!((s.focus, s.scroll), (Some(0), 0.0));
+    let (s, e) = s.reduce(&key(Nav::Activate), &Five, &rules);
+    assert_eq!(e, vec![ListEvent::Activate(0)]);
+    let (s, _) = s.reduce(&key(Nav::Pin), &Five, &rules);
+    assert_eq!(s.pinned, Some(0));
+    let (s, _) = s.reduce(&key(Nav::Escape), &Five, &rules);
+    assert_eq!(s.pinned, None);
+    let typed = |c, t| Input::Key { nav: Nav::Char(c), mods: Mods::default(), time_ms: t };
+    let (s, _) = s.reduce(&typed('b', 1000), &Five, &rules);
+    assert_eq!(s.focus, Some(1));
+    let (s, _) = s.reduce(&typed('e', 1100), &Five, &rules);
+    let (s, _) = s.reduce(&typed('l', 1200), &Five, &rules);
+    let (s, _) = s.reduce(&typed('s', 1300), &Five, &rules);
+    assert_eq!(s.focus, Some(2), "type-ahead extends the query within the reset window");
+    let at = Point::new(10.0, 10.0);
+    let (s, _) = s.reduce(&Input::Press { at, over: Some(3), button: Button::Primary }, &Five, &rules);
+    let (s, e) = s.reduce(&Input::Release { at: Point::new(12.0, 11.0), over: Some(3), button: Button::Primary }, &Five, &rules);
+    assert_eq!(e, vec![ListEvent::Activate(3)]);
+    let (s, _) = s.reduce(&Input::Press { at, over: Some(3), button: Button::Primary }, &Five, &rules);
+    let (s, _) = s.reduce(&Input::Move { at: Point::new(40.0, 10.0), over: Some(3) }, &Five, &rules);
+    let (s, e) = s.reduce(&Input::Release { at: Point::new(40.0, 10.0), over: Some(3), button: Button::Primary }, &Five, &rules);
+    assert!(e.is_empty(), "a drag is not a click");
+    let (s, _) = s.reduce(&Input::Wheel { at, delta: Point::new(0.0, 1000.0) }, &Five, &rules);
+    assert_eq!(s.scroll, 60.0, "the wheel stops at the end");
+}
+
+#[test]
+fn pose_glides_rows_settles_on_seek_and_never_lets_the_axis_clip() {
+    let k = kit();
+    let key = scene_marks::Key::of("row");
+    let axis = AxisKey(scene_marks::Key::of("axis"));
+    let build = |y: f32, target: f32, data: f32| {
+        let mut out: Out<()> = Out::new();
+        out.axis(Axis { key: axis, span: 200.0, target, data: Tween::from(data) });
+        out.moving(Moving { key, x: 10.0, y, offset: 0.0, glide: true, axis: Some((axis, 1.0)), opacity: 1.0 });
+        out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 50.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.finish()
+    };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let (b, p) = build(0.0, 100.0, 90.0);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    let (b, p) = build(80.0, 100.0, 300.0);
+    scene.reconcile(b, Fades::NONE);
+    let clock = Clock { dt: 1.0 / 60.0, fraction: 0.5, interval: 1.0, playing: true, reduced: false, reset: false };
+    pose.apply(&p, &clock, &k.tokens, &mut scene);
+    let t = scene.transform(key).unwrap();
+    assert!(t.translate.y > 0.0 && t.translate.y < 80.0, "the row glides toward its slot: {}", t.translate.y);
+    assert!(t.scale.x <= 200.0 / 300.0 + 1e-6, "data above the target raises the domain in the same frame");
+    for _ in 0..120 {
+        pose.apply(&p, &clock, &k.tokens, &mut scene);
+    }
+    assert!((scene.transform(key).unwrap().translate.y - 80.0).abs() < 1.0);
+    let (b, p) = build(10.0, 100.0, 90.0);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert_eq!(scene.transform(key).unwrap().translate.y, 10.0, "a seek snaps");
+}

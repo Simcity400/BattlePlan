@@ -17,6 +17,10 @@ pub enum Role {
     Group,
     Label,
     Image,
+    Button,
+    Region,
+    Status,
+    Alert,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

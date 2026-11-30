@@ -15,15 +15,23 @@ name = "scene-shot"
 [[bin]]
 name = "scene-demo"
 
+[[bin]]
+name = "family-bench"
+
 [dependencies]
 scene-marks.workspace = true
 scene-style.workspace = true
 scene-text.workspace = true
 scene-render.workspace = true
+widget-core.workspace = true
+widget-bars.workspace = true
 wgpu = "30.0.1"
 winit = "=0.30.13"
 pollster.workspace = true
 png.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

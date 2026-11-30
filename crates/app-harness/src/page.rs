@@ -1,7 +1,7 @@
 use crate::Look;
 use scene_marks::motion::{AxisFollower, AxisRules};
 use scene_marks::{
-    ArtId, Color, Corners, Fades, Glass, GlassSource, Hatch, Key, Node, Paint, Patch, Point, RampId, Rect,
+    ArtId, Color, Fades, Glass, GlassSource, Hatch, Key, Node, Paint, Patch, Point, RampId, Rect,
     RectStyle, Role, Scene, SceneBuilder, Shadow, ShapedText, SlotId, TextMeasure, Transform, Tween,
 };
 use scene_render::{BackdropSpec, GlassTier, Layer, Placement};
@@ -22,6 +22,7 @@ pub struct PageConfig {
     pub hours_per_second: f64,
     pub figures_every_frame: bool,
     pub overlay: bool,
+    pub family: bool,
 }
 
 impl Default for PageConfig {
@@ -33,6 +34,7 @@ impl Default for PageConfig {
             hours_per_second: 1440.0,
             figures_every_frame: false,
             overlay: true,
+            family: false,
         }
     }
 }
@@ -186,6 +188,7 @@ struct Ranked {
 }
 
 pub struct Widget {
+    pub live: Option<Box<crate::family_page::Live>>,
     pub family: Family,
     pub placement: Placement,
     pub scene: Scene,
@@ -197,8 +200,6 @@ pub struct Widget {
     axis: AxisFollower,
     ranked: Option<Ranked>,
     chart_step: i64,
-    plot_w: f32,
-    plot_x0: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -293,6 +294,7 @@ impl DemoPage {
                 let x = (gap + c * (cw + gap)).round();
                 let y = (top + r * (rh + gap)).round();
                 Widget {
+                    live: (family == Family::Bars).then(|| Box::new(crate::family_page::Live::new(crate::family_page::Kind::Race, (cw, rh)))),
                     family,
                     placement: Placement { rect: Rect::new(x, y, x + cw, y + rh), layer: Layer::Page },
                     scene: Scene::new(),
@@ -304,8 +306,6 @@ impl DemoPage {
                     axis: AxisFollower::at(1.0),
                     ranked: None,
                     chart_step: i64::MIN,
-                    plot_w: 0.0,
-                    plot_x0: 0.0,
                 }
             })
             .collect();
@@ -314,6 +314,7 @@ impl DemoPage {
             let a = widgets[13].placement.rect;
             let (x, y) = ((a.x0 + 0.55 * a.width()).round(), (a.y0 + 0.35 * a.height()).round());
             widgets.push(Widget {
+                live: None,
                 family: Family::Overlay,
                 placement: Placement { rect: Rect::new(x, y, x + w, y + h), layer: Layer::Overlay },
                 scene: Scene::new(),
@@ -325,11 +326,9 @@ impl DemoPage {
                 axis: AxisFollower::at(1.0),
                 ranked: None,
                 chart_step: i64::MIN,
-                plot_w: 0.0,
-                plot_x0: 0.0,
             });
         }
-        DemoPage { cfg, tokens, styles, theme, entities, widgets, hour: 2000.0, figure_clock: 0.0 }
+        DemoPage { cfg, tokens, styles, theme, entities, widgets, hour: f64::from(crate::family_page::JAN_1936 + 2000), figure_clock: 0.0 }
     }
 
     pub fn look(&self) -> Look {
@@ -372,7 +371,24 @@ impl DemoPage {
         let mut stats = StepStats::default();
         let ctx = Ctx { t: &self.tokens, s: &self.styles, e: &self.entities, text };
         let hour = self.hour;
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, text).with_art(&crate::family_page::Flags);
+        let clock = widget_core::Clock { dt: dt as f32, fraction: hour.fract() as f32, interval: interval as f32, playing: true, reduced: false, reset: false };
         for (i, w) in self.widgets.iter_mut().enumerate() {
+            if let Some(live) = w.live.as_mut() {
+                let t0 = std::time::Instant::now();
+                let p = live.step(&cx, hour, &clock, fades, true);
+                stats.seconds[0] += t0.elapsed().as_secs_f64();
+                let b = p.bytes();
+                stats.patch_bytes += b;
+                stats.max_patch_bytes = stats.max_patch_bytes.max(b);
+                let f = &mut stats.family_bytes[w.family as usize];
+                f.0 += b;
+                f.1 += 1;
+                stats.marks += live.panel.scene().mark_count();
+                stats.records += live.panel.scene().record_count();
+                out(i, &w.placement, p);
+                continue;
+            }
             let rebuilt = w.update(&ctx, hour, figure_tick, settle, fades, dt as f32, &mut stats.seconds);
             stats.rebuilt += usize::from(rebuilt);
             let t3 = std::time::Instant::now();
@@ -524,7 +540,7 @@ impl Widget {
                     let t0 = std::time::Instant::now();
                     let b = match self.family {
                         Family::Table => self.build_table(c, k, figure_tick),
-                        Family::Bars => self.build_bars(c, k, figure_tick),
+                        Family::Bars => unreachable!("bars widgets are live family panels"),
                         Family::Heat => self.build_heat(c, k),
                         Family::Ring => self.build_ring(c, k, figure_tick),
                         Family::Chart | Family::Overlay => self.build_overlay(c, figure_tick),
@@ -537,7 +553,7 @@ impl Widget {
                 let t2 = std::time::Instant::now();
                 self.scene.set_fraction(frac);
                 if matches!(self.family, Family::Table | Family::Bars) {
-                    self.pose_ranks(c, settle, dt, hour);
+                    self.pose_ranks(settle, dt);
                 }
                 t[2] += t2.elapsed().as_secs_f64();
                 changed
@@ -584,15 +600,8 @@ impl Widget {
         self.ranked = Some(Ranked { order, rows });
     }
 
-    fn pose_ranks(&mut self, c: &Ctx<'_>, settle: f32, dt: f32, hour: f64) {
+    fn pose_ranks(&mut self, settle: f32, dt: f32) {
         let Some(r) = &self.ranked else { return };
-        let mut sx = 1.0;
-        if self.family == Family::Bars {
-            let data_max = r.rows.iter().map(|&(e, _)| c.e[e].value(hour)).fold(1.0, f64::max);
-            let rules = AxisRules { settle: c.t.motion.axis.seconds(), grow: 0.4, shrink_ratio: 0.18, shrink_delay: 0.4 };
-            let hi = self.axis.step(nice(data_max) as f32, data_max as f32, &rules, dt).max(1.0);
-            sx = self.plot_w / hi;
-        }
         let spring = Spring::settling_in(settle);
         let visible = r.rows.len().saturating_sub(1) as f32;
         let row_h = if r.rows.len() > 1 { r.rows[1].1 } else { 1.0 };
@@ -602,13 +611,6 @@ impl Widget {
             let opacity = (visible - f.position / row_h.max(1.0)).clamp(0.0, 1.0);
             let t = self.scene.transform(Key::of(("row", e))).unwrap_or(Transform::IDENTITY);
             self.scene.set_transform(Key::of(("row", e)), Transform { translate: Point::new(t.translate.x, f.position.round()), opacity, ..t });
-            if let Some(t) = self.scene.transform(Key::of(("bar", e))) {
-                self.scene.set_transform(Key::of(("bar", e)), Transform { translate: Point::new(t.translate.x, f.position.round()), scale: Point::new(sx, 1.0), opacity });
-                let k = hour.floor();
-                let (v0, v1) = (c.e[e].value(k), c.e[e].value(k + 1.0));
-                let v = (v0 + (v1 - v0) * (hour - k)) as f32;
-                self.scene.set_transform(Key::of(("val", e)), Transform::translate(self.plot_x0 + v * sx, f.position.round()).with_opacity(opacity));
-            }
         }
         for &e in r.order.iter().skip(r.rows.len()) {
             self.followers[e] = Follower { position: visible * row_h + row_h, velocity: 0.0 };
@@ -693,60 +695,6 @@ impl Widget {
             b.hit(Key::of(("row", e)), Rect::new(body.x0, ry, body.x1, ry + row_h));
             let row = b.node(Node::new(Key::of(("row", e)), Role::Row, Rect::new(body.x0, ry, body.x1, ry + row_h)).parent(table).name(ent.name.clone()).hour(fig as i32));
             b.node(Node::new(Key::of(("cell", e)), Role::Cell, Rect::new(col_x[0] - fig_w, ry, col_x[0], ry + row_h)).parent(row).value(group(vals[0]), format!("{} people", vals[0].round())).hour(fig as i32));
-        }
-        b.set_slot(SlotId::NONE);
-        b.finish()
-    }
-
-    fn build_bars(&mut self, c: &Ctx<'_>, k: i64, fig: i64) -> scene_marks::Build {
-        let mut b = SceneBuilder::new();
-        let body = frame(&mut b, c, self, "Ranked by strength");
-        let st = &c.s.bars;
-        let row_h = st.row_height;
-        let visible = ((body.height() - st.pad_top) / row_h).floor().max(1.0) as usize;
-        let members = self.members(24);
-        self.rank(c, k, &members, visible, row_h);
-        let ranked = self.ranked.as_ref().expect("ranked");
-        let rows = ranked.rows.clone();
-        let max = rows.first().map_or(1.0, |&(e, _)| c.e[e].value(k as f64 + 1.0)) as f32;
-        let x0 = body.x0 + st.rank_width + st.flag_gap + st.flag_w + st.flag_gap + st.name_width;
-        let plot_w = body.x1 - x0 - st.value_gap - st.value_slot;
-        let target = nice(f64::from(max)) as f32;
-        let shown = self.axis.value().max(max);
-        self.plot_w = plot_w;
-        self.plot_x0 = x0;
-        let sx = plot_w / shown.max(1.0);
-        let top = body.y0 + st.pad_top;
-        let clip = b.clip(Rect::new(body.x0, top, body.x1, body.y1));
-        b.set_clip(clip);
-        b.rect(Key::of("baseline"), Rect::new(x0 - c.hair(), top, x0, body.y1), &RectStyle::fill(c.ink(st.baseline)));
-        let _ = target;
-        for (rank, &(e, _)) in rows.iter().enumerate() {
-            let ent = &c.e[e];
-            let y = self.followers[e].position.round();
-            let label = b.slot(Key::of(("row", e)), Transform::translate(0.0, y));
-            b.set_slot(label);
-            let rk = c.shape(&(rank + 1).to_string(), st.rank_font, None);
-            b.text(Key::of(("rank", e)), Point::new((body.x0 + st.rank_width - rk.width).round(), baseline(top, row_h, &rk)), &rk, c.ink(st.rank_ink));
-            let fx = body.x0 + st.rank_width + st.flag_gap;
-            let fy = (top + (row_h - st.flag_h) * 0.5).round();
-            b.art(Key::of(("flag", e)), Rect::new(fx, fy, fx + st.flag_w, fy + st.flag_h), ent.art, 2.0 * c.t.scale.factor(), Color::hex(0xffffff));
-            let nm = c.text.shape(&ent.name, &c.ty(st.name_font), Some(st.name_width - st.flag_gap));
-            b.text(Key::of(("name", e)), Point::new(fx + st.flag_w + st.flag_gap, baseline(top, row_h, &nm)), &nm, c.ink(ColourRole::TextPrimary));
-            let bar = b.slot(Key::of(("bar", e)), Transform { translate: Point::new(x0, y), scale: Point::new(sx, 1.0), opacity: 1.0 });
-            b.set_slot(bar);
-            let by = (top + (row_h - st.bar_height) * 0.5).round();
-            let (v0, v1) = (ent.value(k as f64) as f32, ent.value(k as f64 + 1.0) as f32);
-            b.rect(
-                Key::of(("len", e)),
-                Tween::new(Rect::new(0.0, by, v0, by + st.bar_height), Rect::new(0.0, by, v1, by + st.bar_height)),
-                &RectStyle::fill(ent.colour).radius(c.t.radius.get(st.bar_radius).min(st.bar_height / 3.0)).corners(Corners::ROUND_RIGHT),
-            );
-            b.hit(Key::of(("row", e)), Rect::new(0.0, top, v1, top + row_h));
-            let val = b.slot(Key::of(("val", e)), Transform::translate(x0 + v0 * sx, y));
-            b.set_slot(val);
-            let t = shifted(c.text.shape(&compact(ent.value(fig as f64)), &c.ty(st.value_font), None), st.value_gap);
-            b.text(Key::of(("val", e)), Point::new(0.0, baseline(top, row_h, &t)), &t, c.ink(ColourRole::TextPrimary));
         }
         b.set_slot(SlotId::NONE);
         b.finish()

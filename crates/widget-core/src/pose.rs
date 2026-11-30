@@ -1,0 +1,113 @@
+use std::collections::{HashMap, HashSet};
+
+use scene_marks::motion::{AxisFollower, AxisRules};
+use scene_marks::{Key, Point, Scene, Transform};
+use scene_style::{Easing, Follower, Motion, Spring, Tokens};
+
+use crate::out::{AxisKey, Picture};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clock {
+    pub dt: f32,
+    pub fraction: f32,
+    pub interval: f32,
+    pub playing: bool,
+    pub reduced: bool,
+    pub reset: bool,
+}
+
+impl Clock {
+    pub fn still(fraction: f32) -> Self {
+        Self { dt: 0.0, fraction, interval: f32::INFINITY, playing: false, reduced: false, reset: true }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Pose {
+    glides: HashMap<Key, Follower>,
+    axes: HashMap<AxisKey, AxisFollower>,
+    time: f32,
+}
+
+impl Pose {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn shown(&self, axis: AxisKey) -> Option<f32> {
+        self.axes.get(&axis).map(AxisFollower::value)
+    }
+
+    pub fn apply<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, scene: &mut Scene) {
+        let snap = clock.reduced || clock.reset;
+        self.time = if clock.playing && !clock.reduced { self.time + clock.dt } else { 0.0 };
+        scene.set_fraction(clock.fraction);
+
+        let rank = tokens.followers.rank_follower;
+        let settle = (f64::from(rank.interval_count) * f64::from(clock.interval)).clamp(f64::from(seconds(rank.min_ms)), f64::from(seconds(rank.max_ms))) as f32;
+        let spring = Spring::settling_in(settle);
+        let axis_tokens = tokens.followers.axis_follower;
+        let rules = AxisRules {
+            settle: tokens.motion.axis.seconds(),
+            grow: axis_tokens.grow_ratio,
+            shrink_ratio: axis_tokens.shrink_ratio,
+            shrink_delay: seconds(axis_tokens.shrink_delay_ms),
+        };
+
+        let mut shown: HashMap<AxisKey, f32> = HashMap::with_capacity(picture.axes.len());
+        for axis in &picture.axes {
+            let data = axis.data.at(clock.fraction);
+            let target = axis.target.max(data);
+            let follower = self.axes.entry(axis.key).or_insert_with(|| AxisFollower::at(target));
+            if snap {
+                *follower = AxisFollower::at(target);
+            } else {
+                follower.step(target, data, &rules, clock.dt);
+            }
+            shown.insert(axis.key, follower.value());
+        }
+        self.axes.retain(|k, _| shown.contains_key(k));
+
+        let mut seen = HashSet::with_capacity(picture.moving.len());
+        for m in &picture.moving {
+            let y = if m.glide {
+                let f = self.glides.entry(m.key).or_insert(Follower { position: m.y, velocity: 0.0 });
+                *f = if snap { Follower { position: m.y, velocity: 0.0 } } else { spring.step(*f, m.y, clock.dt) };
+                seen.insert(m.key);
+                f.position
+            } else {
+                m.y
+            };
+            let sx = match m.axis {
+                Some((key, sign)) => {
+                    let axis = picture.axes.iter().find(|a| a.key == key);
+                    match (axis, shown.get(&key)) {
+                        (Some(a), Some(&s)) => sign * a.scale_at(s),
+                        _ => 0.0,
+                    }
+                }
+                None => 1.0,
+            };
+            scene.set_transform(
+                m.key,
+                Transform { translate: Point::new(m.x, (m.offset + y).round()), scale: Point::new(sx, 1.0), opacity: m.opacity },
+            );
+        }
+        self.glides.retain(|k, _| seen.contains(k));
+
+        for p in &picture.pulses {
+            let live = !clock.reduced && (clock.playing || !p.only_playing) && p.period > 0.0;
+            let opacity = if live {
+                let phase = (self.time / p.period).fract() * std::f32::consts::TAU;
+                p.low + (p.high - p.low) * f32::midpoint(phase.cos(), 1.0)
+            } else {
+                p.high
+            };
+            scene.set_transform(p.key, Transform::IDENTITY.with_opacity(opacity));
+        }
+    }
+}
+
+pub fn seconds(ms: u32) -> f32 {
+    Motion { duration_ms: ms, easing: Easing::None }.seconds()
+}

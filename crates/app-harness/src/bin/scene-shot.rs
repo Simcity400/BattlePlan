@@ -1,4 +1,4 @@
-use app_harness::page::{DemoPage, PageConfig};
+use app_harness::page::PageConfig;
 use app_harness::{Gpu, Look, Offscreen};
 use scene_marks::{Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
 use scene_render::{BackdropSpec, Layer, Placement};
@@ -34,6 +34,7 @@ fn main() {
             "--speed" => cfg.hours_per_second = v().parse().expect("hours per second"),
             "--tier" => tier = if v() == "flat" { GlassTier::Flat } else { GlassTier::Full },
             "--no-overlay" => cfg.overlay = false,
+            "--page" => cfg.family = v() == "family",
             "--darken" => {
                 let s = v();
                 let (d, l) = s.split_once(',').expect("dark,light");
@@ -60,17 +61,17 @@ fn main() {
         text_sample(&gpu, &text, sample, cfg.scale, gamma.unwrap_or(app_harness::page::text_gamma()), &out);
         return;
     }
-    let mut page = DemoPage::new(cfg);
+    let mut page = app_harness::open_page(cfg);
     if let Some(batches) = bench {
         for _ in 0..60 {
-            page.step(1.0 / 60.0, &text, |_, _, _| {});
+            page.step(1.0 / 60.0, &text, &mut |_, _, _| {});
         }
         let mut best = [f64::MAX; 5];
         for _ in 0..batches {
             let mut phases = [0.0f64; 4];
             let t = std::time::Instant::now();
             for _ in 0..60 {
-                let s = page.step(1.0 / 60.0, &text, |_, _, _| {});
+                let s = page.step(1.0 / 60.0, &text, &mut |_, _, _| {});
                 for (a, b) in phases.iter_mut().zip(s.seconds) {
                     *a += b;
                 }
@@ -97,10 +98,10 @@ fn main() {
     for (id, w, h, px) in page.flags() {
         off.renderer.set_art(&gpu.queue, id, w, h, &px);
     }
-    let ids: Vec<_> = page.widgets.iter().map(|w| off.renderer.add_widget(w.placement)).collect();
+    let ids: Vec<_> = page.placements().into_iter().map(|p| off.renderer.add_widget(p)).collect();
     let frames = (seconds * 60.0).round().max(1.0) as usize;
     for _ in 0..frames {
-        page.step(1.0 / 60.0, &text, |i, _, p| off.renderer.apply(ids[i], &p, &text));
+        page.step(1.0 / 60.0, &text, &mut |i, _, p| off.renderer.apply(ids[i], &p, &text));
     }
     let shot = off.shot(&gpu);
     let shot = match crop {
