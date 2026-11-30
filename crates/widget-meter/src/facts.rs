@@ -107,6 +107,7 @@ pub enum Reached {
 }
 
 pub struct Tick<'a> {
+    pub k: usize,
     pub at: Fact<'a>,
     pub label: Option<&'a TextValue>,
     pub place: Value<Ratio>,
@@ -200,12 +201,13 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &MeterSpec, i: usize) -> Fac
     let ticks = cols
         .ticks
         .iter()
-        .filter(|(at, _)| t.cell(i, *at).value().is_some())
-        .map(|&(at, label)| {
+        .enumerate()
+        .filter(|(_, (at, _))| t.cell(i, *at).value().is_some())
+        .map(|(k, &(at, label))| {
             let at = fact_at(t, i, Some(at), &INTEGER);
             let place = place_on(at.value(), max.value());
             let reached = reached(value.value(), at.value());
-            Tick { at, label: text_at(t, i, Some(label)), place, reached }
+            Tick { k, at, label: text_at(t, i, Some(label)), place, reached }
         })
         .collect();
     let note = cols.note.and_then(|c| t.cell(i, c).text().map(|n| (&*t.columns()[c].label, n)));
